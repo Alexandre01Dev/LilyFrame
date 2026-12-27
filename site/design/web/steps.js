@@ -23,7 +23,9 @@ export async function steps(root, t, calm) {
   const $ = s => root.querySelector(s), pin = $('.web-pin'), app = $('iframe'), parts = [...root.querySelectorAll('.step')], words = [...root.querySelectorAll('.web-all a')], hand = $('.hand'), threads = $('.threads')
   const narrow = innerWidth <= 900; parts.forEach((e, i) => e.querySelector('.files').innerHTML = (narrow && SMALL[i] || SHOWN[i]).map(([f, p]) => paint(f, texts[f], p)).join(''))
   const doc = () => app.contentDocument, q = s => doc()?.querySelector(s), named = w => [...doc().querySelectorAll('button')].find(b => (b.ariaLabel || b.textContent).includes(w)), theme = v => doc().documentElement.dataset.theme = v
-  let now = -1, run = 0, taken = 0
+  let now = -1, run = 0, taken = 0, keys = false
+  /** Someone with a keyboard is in the app: even when the button they pressed is gone, and its place with it. */
+  const held = () => document.activeElement === app && (keys || !!doc().activeElement?.matches(':focus-visible'))
 
   /** Where something is, in the pinned view: an element of the page, or one of the app inside the frame. */
   const place = e => { const p = pin.getBoundingClientRect(), r = e.getBoundingClientRect(); if (e.ownerDocument === document) return { x: r.left - p.left, y: r.top - p.top, w: r.width, h: r.height }; const o = app.getBoundingClientRect(), k = o.width / app.offsetWidth, c = e.ownerSVGElement?.getBoundingClientRect() ?? { left: 0, top: 0, right: 1e5, bottom: 1e5 }, x = o.left - p.left + max(0, c.left, r.left) * k, y = o.top - p.top + max(0, c.top, r.top) * k; return { x, y, w: min(o.right - p.left, o.left - p.left + min(c.right, r.right) * k) - x, h: min(o.bottom - p.top, o.top - p.top + min(c.bottom, r.bottom) * k) - y } }
@@ -63,7 +65,7 @@ export async function steps(root, t, calm) {
   const show = async i => {
     if (i === now) return; now = i; const my = ++run; clear(); hand.classList.remove('on', 'down'); app.classList.remove('away'); parts.forEach((e, n) => { e.classList.toggle('on', n === i); e.inert = n !== i }); words.forEach((e, n) => { e.classList.toggle('now', n === i); n === i ? e.setAttribute('aria-current', 'step') : e.removeAttribute('aria-current') }); root.querySelectorAll('.lit').forEach(e => e.classList.remove('lit'))
     if (i < 0 || !q('main')) return void (i >= 0 && setTimeout(() => { if (my === run) { now = -1; show(i) } }, 200)); theme('light'); if (calm) return still(i)
-    try { await wait(500, my); for (;;) { if (performance.now() < taken) { await wait(500, my); continue } await PLAY[i](my) } } catch (e) { if (e !== 'left') throw e }
+    try { await wait(500, my); for (;;) { if (performance.now() < taken || held()) { await wait(500, my); continue } await PLAY[i](my) } } catch (e) { if (e !== 'left') throw e }
   }
   const look = () => { const r = root.getBoundingClientRect(), each = (r.height - innerHeight) / parts.length, seen = r.top < innerHeight * .5 && r.bottom > innerHeight * .5; show(seen ? max(0, min(parts.length - 1, floor(-r.top / each))) : -1) }
   // the threads follow what they hold: the page may scroll, the app may change under them
@@ -72,8 +74,9 @@ export async function steps(root, t, calm) {
   const to = i => { const r = root.getBoundingClientRect(), each = (r.height - innerHeight) / parts.length; scrollTo({ top: scrollY + r.top + each * (i + .35), behavior: calm ? 'instant' : 'smooth' }) }
   words.forEach((e, i) => e.addEventListener('click', v => { v.preventDefault(); to(i) }))
   // whoever takes the app, with the hand or with the keys, keeps it: the step plays again twelve seconds after, and never while a key's place is in it
-  let later = 0; const back = () => { if (now !== -2) return; if (document.activeElement === app && doc().activeElement?.matches(':focus-visible')) return void (later = setTimeout(back, 4000)); now = -1; look() }
-  const mine = e => { if (!e.isTrusted || calm) return; taken = performance.now() + 12000; clear(); hand.classList.remove('on'); app.classList.remove('away'); run++; now = -2; clearTimeout(later); later = setTimeout(back, 12000) }
-  const hear = () => { for (const k of ['pointerdown', 'keydown', 'keyup']) doc().addEventListener(k, mine, true) }; app.addEventListener('load', hear); if (q('main')) hear()
+  let later = 0; const back = () => { if (now !== -2) return; if (held()) return void (later = setTimeout(back, 4000)); now = -1; look() }
+  const mine = e => { if (!e.isTrusted || calm) return; keys = e.type !== 'pointerdown'; taken = performance.now() + 12000; clear(); hand.classList.remove('on'); app.classList.remove('away'); run++; now = -2; clearTimeout(later); later = setTimeout(back, 12000) }
+  // the app may have loaded before us, or not yet have drawn anything: each of its documents is heard once, whenever we meet it
+  const heard = new WeakSet, hear = () => { const d = doc(); if (!d || heard.has(d)) return; heard.add(d); for (const k of ['pointerdown', 'keydown', 'keyup']) d.addEventListener(k, mine, true) }; app.addEventListener('load', hear); hear()
   return { show: to, get now() { return now } }
 }
