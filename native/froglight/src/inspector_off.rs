@@ -119,6 +119,12 @@ impl Panel {
     pub fn text(&mut self, _: &mut dyn Host, _: u32) -> bool {
         false
     }
+    pub fn compose(&mut self, _: &mut dyn Host, _: &lilyframe_host::composing::Composing) -> bool {
+        false
+    }
+    pub fn text_caret(&mut self) -> Option<Option<lilyframe_host::composing::TextCaret>> {
+        None
+    }
     pub fn pointer(&mut self, _: &mut dyn Host, _: &View, _: Pointer, _: i32) -> Route {
         Route::default()
     }
