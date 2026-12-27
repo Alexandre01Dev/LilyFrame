@@ -9,13 +9,15 @@
 //! so that one not seen is not one the test missed; and the test's main process counts what it was asked for.
 //! It plays the main process over a pair of sockets, and answers as unbound-electron's does (protocol.cjs); the JS bridge
 //! is `LFH_JSBRIDGE`'s (skipped without it).
-#![cfg(unix)]
 
 #[path = "support/lfh.rs"]
 mod lfh;
 
 use std::collections::BTreeSet;
-use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use std::net::TcpStream as Stream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Stream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -544,11 +546,17 @@ fn resource(url: &str) -> Option<(&'static str, &'static str, Vec<u8>)> {
 /// iframe's document by its file, for a frame of its own. What it
 /// refuses besides (orb.cjs: another site's JSON and HTML named as a script, a picture, a film) is given here: the page is
 /// told no more of it.
-fn main_process(mut main: UnixStream, dir: PathBuf, asked: Arc<Mutex<BTreeSet<String>>>) {
+fn main_process(mut main: Stream, dir: PathBuf, asked: Arc<Mutex<BTreeSet<String>>>) {
     std::thread::spawn(move || {
         assert_eq!(read_frame(&mut main).unwrap().unwrap().0, HELLO);
         write_frame(&mut main, INIT, br#"{"network":true,"url":"https://page.test/"}"#).unwrap();
         let kept = |url: &str, cors: &str, bytes: &[u8]| {
+            // (What Windows takes in no file's name: an address's question mark.)
+            let own_name = |url: &str| if cfg!(windows) { url.replace(['?', '*', '"', '<', '>', '|'], "_") } else { url.to_owned() };
+            let url = &*match url.split_once("://") {
+                Some((scheme, rest)) => format!("{scheme}://{}", own_name(rest).replace(':', if cfg!(windows) { "_" } else { ":" })),
+                None => own_name(url),
+            };
             let file = match url.strip_prefix("https://page.test/") {
                 Some(own) => dir.join(own),
                 None => dir.with_extension("others").join(cors).join(url.replacen("https://", "", 1)),
@@ -631,7 +639,7 @@ fn main_process(mut main: UnixStream, dir: PathBuf, asked: Arc<Mutex<BTreeSet<St
 /// The page run with its built-ins replaced: what it was told and what was seen, a line for each thing it asked for, and
 /// how the main process was asked for it.
 fn run(bridge: &str, accessors: bool) -> Vec<String> {
-    let (window_side, main) = UnixStream::pair().unwrap();
+    let (window_side, main) = pair();
     let asked = Arc::new(Mutex::new(BTreeSet::new()));
     let page = PAGE.replace("WATCH", WATCH).replace("LIES", LIES).replace("MODE", if accessors { "true" } else { "false" });
     let dir = site("foreign-answers", &[("index.html", &page)]);
@@ -675,6 +683,24 @@ fn run(bridge: &str, accessors: bool) -> Vec<String> {
         .collect();
     lines.push(format!("pixels: seen by {}", if seen("pixels").is_empty() { "nothing".into() } else { seen("pixels").join(", ") }));
     lines
+}
+
+#[cfg(unix)]
+fn pair() -> (Stream, Stream) {
+    Stream::pair().unwrap()
+}
+
+/// Two ends of one connection of this computer (Windows has no pair of sockets of its own).
+#[cfg(windows)]
+fn pair() -> (Stream, Stream) {
+    let door = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let one = Stream::connect(door.local_addr().unwrap()).unwrap();
+    let (other, from) = door.accept().unwrap();
+    assert_eq!(from, one.local_addr().unwrap());
+    for end in [&one, &other] {
+        end.set_nodelay(true).unwrap();
+    }
+    (one, other)
 }
 
 fn remove(dir: &Path) -> std::io::Result<()> {
