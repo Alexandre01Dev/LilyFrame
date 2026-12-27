@@ -12,7 +12,7 @@ export fun App(): Node {
 
         <h2>Show a page</h2>
         <Code file="hud.py" text={"import lilyframe\n\nhud = lilyframe.Page.open(\n    \"ui/hud.fletx\", 300, 260, scale=2)"}/>
-        <p>In tkinter, <code>lilyframe.tk.Page(root, "ui/hud.fletx", width=300, height=260)</code> is a widget: call <code>pack()</code> on it.</p>
+        <p>In tkinter, <code>lilyframe.tk.Page(root, "ui/hud.fletx", width=300, height=260)</code> is a widget: call <code>pack()</code> on it. It needs Tk 8.6.11 or later, which comes with the Python of python.org.</p>
 
         <h2>Give a value</h2>
         <Code file="hud.py" text={"hud.set(\"health\", 73)\nnow = hud.call(\"heal\", 10)\nhud.on_change(\"health\", print)"}/>
