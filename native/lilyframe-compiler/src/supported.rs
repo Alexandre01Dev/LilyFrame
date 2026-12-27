@@ -12,6 +12,10 @@
 //!
 //! The properties Chromium has and this engine draws nothing of (groups of a view transition in one another, gap decorations...) are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
 
+//! What the table lacks of a property it has is asked of Chromium's own grammar (`grammar::takes`): a value it keeps is one
+//! this engine does something with, unless `NOT_DONE` names it. (WPT's values are not all there are: `opacity: 3%`, `content:
+//! open-quote`, two radii for one corner, any `env()` or `attr()` were told no, 3,050 of the 53,215 values of the control page.)
+
 use crate::validity;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -25,6 +29,56 @@ struct Row {
     words: Vec<&'static str>,
     words_beside: Vec<&'static str>,
     functions: Vec<&'static str>,
+}
+
+/// What this engine keeps, gives back to a script, and does nothing with: properties, and the words or the functions
+/// (`name(`) of theirs that are so; none named: whatever `supported.txt` has not of them.
+const NOT_DONE: &[(&str, &[&str])] = &[
+    // The placements tried are the ones that flip as a whole, and the page's own (`anchor.rs`).
+    ("position-try position-try-fallbacks position-visibility", &[]),
+    // Containers of a scroll's state contain nothing.
+    ("container-type", &[]),
+    ("container", &["scroll-state", "anchored"]),
+    // Lists of rules, one a gap.
+    ("rule column-rule column-rule-width column-rule-style column-rule-color -webkit-column-rule -webkit-column-rule-width -webkit-column-rule-style -webkit-column-rule-color", &[]),
+    // The core sizes no flex basis so; a line of flex boxes has no first baseline.
+    ("flex-basis -webkit-flex-basis flex -webkit-flex", &["calc-size("]),
+    ("align-content -webkit-align-content place-content", &["first"]),
+    // Drawn as if they were not there: an svg's order of painting and strokes that keep their width, hints to the renderer.
+    ("paint-order vector-effect buffered-rendering color-rendering shape-rendering text-rendering dynamic-range-limit", &[]),
+    ("pointer-events touch-action speak text-indent scroll-snap-type font-palette font-variant-alternates", &[]),
+    ("list-style-type list-style", &["symbols("]),
+    // (An edge alone, or one that does not go with another: `text_box_of` judges, the grammar takes them.)
+    ("text-box text-box-trim text-box-edge", &[]),
+    ("-webkit-rtl-ordering -webkit-text-decorations-in-effect -webkit-user-drag -webkit-user-modify", &[]),
+];
+
+/// Values the table or the grammar has, and that Chromium says no of all the same: its own style sheet's, or older names it
+/// reads as another word. (Asked of Edge 159: 87 of the 653,510 questions of `edge-written.js`.)
+const REFUSED: &[(&str, &[&str])] = &[
+    ("border-shape", &["border-box", "content-box", "fill-box", "margin-box", "padding-box", "stroke-box", "view-box"]),
+    ("offset offset-path", &["margin-box"]),
+    ("flex-basis -webkit-flex-basis flex -webkit-flex", &["-webkit-fill-available", "-webkit-fit-content", "-webkit-max-content", "-webkit-min-content"]),
+    ("-webkit-background-clip", &["border", "content", "padding"]),
+    ("text-box text-box-edge", &["cap", "ex"]),
+    ("scroll-marker-group", &["links", "tabs"]),
+    ("background-position-x -webkit-mask-position-x", &["x-start", "x-end"]),
+    ("background-position-y -webkit-mask-position-y", &["y-start", "y-end"]),
+    ("user-select -webkit-user-select", &["contain"]),
+    ("timeline-scope", &["all"]),
+    ("image-rendering", &["smooth"]),
+    ("-webkit-text-orientation", &["mixed"]),
+    ("-webkit-box-reflect", &["none"]),
+];
+
+/// What `NOT_DONE` says of a value: None when it names nothing of it; whether it names it (else its property as a whole).
+fn not_done(property: &str, value: &str) -> Option<bool> {
+    let (_, what) = NOT_DONE.iter().find(|(names, _)| names.split(' ').any(|name| name == property))?;
+    if what.is_empty() {
+        return Some(false);
+    }
+    let named = parts(value).is_none_or(|parts| parts.iter().any(|part| what.iter().any(|w| if w.ends_with('(') { part.starts_with(w) } else { part == w })));
+    named.then_some(true)
 }
 
 /// The table's rows, and each property's.
@@ -72,12 +126,30 @@ pub fn declaration(property: &str, value: &str) -> bool {
         return declaration(property, &counted);
     }
     // (Kept until it is computed, whatever it holds.)
-    if value.contains("var(") || validity::WIDE_KEYWORDS.contains(&value) || value.contains('(') && crate::compiler::chooses_or_calls(value) {
+    if validity::WIDE_KEYWORDS.contains(&value) || crate::compiler::has_substitution(value) {
         return true;
     }
-    if crate::grammar::takes(property, value) == Some(false) {
+    let takes = crate::grammar::takes(property, value);
+    if takes == Some(false) {
         return false;
     }
+    if REFUSED.iter().any(|(names, values)| values.contains(&value) && names.split(' ').any(|name| name == property)) {
+        return false;
+    }
+    // (A gradient's own arguments: the table and the grammar know its name only.)
+    if value.contains("gradient(") && crate::gradient_grammar::refused(value) {
+        return false;
+    }
+    match not_done(property, value) {
+        Some(true) => false,
+        Some(false) => row_takes(row, property, value),
+        // (This engine's own functions, and an anchor's, which only some lengths may be, are the table's side to judge.)
+        None => row_takes(row, property, value) || takes == Some(true) && parts(value).is_some() && !["-unbound-", "anchor(", "anchor-size("].iter().any(|f| value.contains(f)),
+    }
+}
+
+/// Whether the table has it, and the engine's own readers take it.
+fn row_takes(row: &Row, property: &str, value: &str) -> bool {
     // (This engine's own functions, which Chromium's table has not: as the filter's reader takes them, any length for one.)
     if property == "filter" && value.contains("-unbound-") {
         let length = &mut |token: &str| matches!(kind(token), b'p' | b'P' | b'z').then_some(1.0);
@@ -92,10 +164,6 @@ pub fn declaration(property: &str, value: &str) -> bool {
     if matches!(property, "text-box" | "text-box-trim" | "text-box-edge")
         && crate::compiler::paint::text_box_of(value, property != "text-box-edge", property != "text-box-trim").is_none()
     {
-        return false;
-    }
-    // (A gradient's own arguments: the row knows its name only.)
-    if value.contains("gradient(") && crate::gradient_grammar::refused(value) {
         return false;
     }
     row.takes(value)
@@ -269,6 +337,7 @@ mod tests {
 
     #[test]
     fn what_chromium_keeps_and_this_engine_draws_is_supported() {
+        let mut wrong = Vec::new();
         for (property, value) in [
             ("view-transition-name", "a"),
             ("view-transition-name", "match-element"),
@@ -312,13 +381,31 @@ mod tests {
             ("animation-timeline", "scroll()"),
             ("animation-timeline", "--name, view(inline 10px)"),
             ("animation-range", "entry 25% cover 50%"),
+            // (What the table lacks, and the grammar has.)
+            ("opacity", "3%"),
+            ("width", "env(safe-area-inset-top, 20px)"),
+            ("width", "attr(data-w type(<length>), 3px)"),
+            ("color", "env(none, red)"),
+            ("content", "open-quote"),
+            ("border-top-right-radius", "3px 4px"),
+            ("font", "caption"),
+            ("writing-mode", "sideways-rl"),
+            ("border", "light-dark(red, blue)"),
+            ("container-name", "hidden auto"),
+            ("container", "hidden auto / inline-size"),
+            ("appearance", "checkbox"),
+            ("text-overflow", "\"…\""),
         ] {
-            assert!(declaration(property, value), "{property}: {value}");
+            if !declaration(property, value) {
+                wrong.push(format!("{property}: {value}"));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
     fn what_chromium_drops_or_this_engine_draws_nothing_of_is_not() {
+        let mut wrong = Vec::new();
         for (property, value) in [
             ("filter", "-unbound-depth(1px)"),
             ("filter", "-unbound-other(1px 1px)"),
@@ -352,12 +439,27 @@ mod tests {
             ("bottom", "calc(100% + )"),
             ("bottom", "calc(100% +4px)"),
             ("margin-trim", "inline"),
+            // (Kept, and nothing done with it: `NOT_DONE`.)
+            ("position-try-fallbacks", "flip-x"),
+            ("position-try-fallbacks", "top"),
+            ("margin-top", "anchor(top)"),
+            ("container-type", "scroll-state"),
+            ("container", "a / scroll-state"),
+            ("vector-effect", "non-scaling-stroke"),
+            ("paint-order", "markers"),
+            ("user-select", "contain"),
+            ("border-shape", "border-box"),
+            ("flex-basis", "calc-size(auto, size)"),
+            ("nothing-known", "env(a, 1px)"),
             ("nothing-known", "inherit"),
             // Chromium knows these two by no prefix, whatever they hold.
             ("-webkit-backdrop-filter", "blur(5px)"),
             ("-webkit-overflow-scrolling", "var(--x)"),
         ] {
-            assert!(!declaration(property, value), "{property}: {value}");
+            if declaration(property, value) {
+                wrong.push(format!("{property}: {value}"));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

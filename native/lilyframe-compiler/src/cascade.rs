@@ -4363,7 +4363,15 @@ fn supports_parts(text: &str) -> Option<(Vec<String>, Vec<String>)> {
     Some((parts, joins))
 }
 
-/// One part of an @supports condition: `selector()`, `font-tech()`, `font-format()`, a nested condition, or a
+/// The rules this engine reads, as Chromium answers of them (it says nothing of `@charset`, which is no rule).
+const AT_RULES: &[&str] = &[
+    "container", "counter-style", "font-face", "font-feature-values", "font-palette-values", "function", "import", "keyframes", "-webkit-keyframes", "layer", "media", "namespace", "page",
+    "position-try", "property", "scope", "starting-style", "supports", "view-transition", "annotation", "character-variant", "ornaments", "styleset", "stylistic", "swash", "top-left-corner",
+    "top-left", "top-center", "top-right", "top-right-corner", "bottom-left-corner", "bottom-left", "bottom-center", "bottom-right", "bottom-right-corner", "left-top", "left-middle", "left-bottom",
+    "right-top", "right-middle", "right-bottom",
+];
+
+/// One part of an @supports condition: `selector()`, `at-rule()`, `font-tech()`, `font-format()`, a nested condition, or a
 /// declaration.
 fn supports_part(part: &str, nesting: usize) -> Result<bool, TooDeep> {
     let p = part.trim();
@@ -4372,7 +4380,13 @@ fn supports_part(part: &str, nesting: usize) -> Result<bool, TooDeep> {
         // (Not closed where the condition ends: `(selector(a`.)
         let inside = &p["selector(".len()..];
         let inside = inside.strip_suffix(')').unwrap_or(inside);
-        return Ok(!inside.is_empty() && selector::parse(inside, false).is_ok());
+        // (`&` is the rule around, or the page's root: a compound of its own, whatever it is.)
+        let whole = if inside.contains('&') { inside.replace('&', ":where(*)") } else { String::new() };
+        return Ok(!inside.is_empty() && selector::parse(if whole.is_empty() { inside } else { &whole }, false).is_ok());
+    }
+    // A rule by its name (CSS Conditional 5 §2.3), those of a rule's own among them.
+    if let Some(name) = lower.strip_prefix("at-rule(").and_then(|v| v.strip_suffix(')')) {
+        return Ok(name.trim().strip_prefix('@').is_some_and(|name| AT_RULES.contains(&name)));
     }
     // What a font's file and its tables may be, as Chromium answers (CSS Conditional 5 §2).
     if let Some(format) = lower.strip_prefix("font-format(").and_then(|v| v.strip_suffix(')')) {
@@ -5148,6 +5162,8 @@ mod tests {
         assert_eq!(c.evaluate("not all and (monochrome)"), Some(true));
         assert!(supports("(display: grid) and (not (display: inline-grid))") == false);
         assert!(supports("selector(:is(a))"));
+        assert!(supports("selector(&)") && supports("selector(& > a)") && supports("selector(:has(&))") && !supports("selector(> &)"));
+        assert!(supports("at-rule(@media)") && supports("at-rule( @STARTING-STYLE )") && !supports("at-rule(media)") && !supports("at-rule(@document)"));
         assert!(supports("selector(é)") && supports("(selector(é") && supports("(selector(aé"));
         assert!(!supports("selector()") && !supports("(selector("));
     }
