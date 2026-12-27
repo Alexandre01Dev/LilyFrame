@@ -2,7 +2,7 @@
 // where the lamps and the friends are in the picture. `draw(d)`: d comes from gaming.js, sixty times a second.
 import { LAMPS, MAP, WATER } from './world.js'
 import { ISLANDS, ROUTES, FINISH, PACE, near, clamp, soft } from './flights.js'
-const { PI, abs, atan2, hypot, round, sin, cos, max, min } = Math, ART = '../../home/sections/game/pc/trial-all/hud/art/', art = n => `<img src="${ART}${n}.svg" alt="">`, deg = a => a * 180 / PI
+const { PI, abs, atan2, hypot, round, sin, cos, max, min } = Math, ART = '../../home/sections/game/pc/frogs/hud/art/', art = n => `<img src="${ART}${n}.svg" alt="">`, deg = a => a * 180 / PI
 const at = (e, x, y) => { e.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)` }, show = (e, on) => { if (e.on !== on) { e.on = on; e.classList.toggle('off', !on) } }, say = (e, v) => { if (e.said !== v) e.textContent = e.said = v }
 const from = html => { const t = document.createElement('template'); t.innerHTML = html; return t.content.firstElementChild }
 

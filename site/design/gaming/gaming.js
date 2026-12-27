@@ -13,7 +13,7 @@ import { huds } from './huds.js'
 import { inside } from './inside.js'
 import { words } from './words.js'
 const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', t = words[lang], calm = matchMedia('(prefers-reduced-motion: reduce)').matches, main = document.querySelector('main'), { sin, min, max, PI, abs, exp } = Math
-const ART = '../../home/sections/game/pc/trial-all/hud/art/', art = n => `<img src="${ART}${n}.svg" alt="">`, esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+const ART = '../../home/sections/game/pc/frogs/hud/art/', art = n => `<img src="${ART}${n}.svg" alt="">`, esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 document.title = t.page; document.querySelector('meta[name=description]').content = t.about; nav({ lang, here: 'games', root: '../../' })
 /** A line of code, and the places in it where a value stands. */
 const code = s => esc(s).replace(/"([^"]*)"/g, '<q>"$1"</q>').replace(/(&lt;\/?)(\w+)/g, '$1<b>$2</b>').replace(/\{(\w+)\}/g, '<var data-v="$1"></var>')
@@ -112,7 +112,7 @@ const VALUES = [73, 35, 100, 58], line5 = s => { if (!shownAt || calm) return; w
 set5(73)
 
 // ---- the two clocks: the pictures of the game come at an even pace; each shows the last page that was ready
-const clocks = $('.clocks'), ink = clocks.querySelector('canvas'), x2 = ink.getContext('2d'), photo = Object.assign(new Image, { src: '../../home/sections/game/pc/trial-all/still.jpg', onload: () => drawClocks() }); let ticking = false, flow = 0
+const clocks = $('.clocks'), ink = clocks.querySelector('canvas'), x2 = ink.getContext('2d'), photo = Object.assign(new Image, { src: '../../home/sections/game/pc/frogs/still.jpg', onload: () => drawClocks() }); let ticking = false, flow = 0
 const LONG = [1.3, 1.5, 3.6, 1.2, 1.7, 1.4, 2.7, 1.3, 1.6, 1.4], SUM = LONG.reduce((a, b) => a + b), LIFE = [100, 92, 85, 64, 58, 41, 35, 60, 72, 88]
 const drawClocks = () => {
   const w = clocks.clientWidth, h = clocks.clientHeight, dots = min(2, devicePixelRatio || 1), small = w < 700; if (ink.width !== Math.round(w * dots) || ink.height !== Math.round(h * dots)) { ink.width = Math.round(w * dots); ink.height = Math.round(h * dots) } x2.setTransform(dots, 0, 0, dots, 0, 0); x2.clearRect(0, 0, w, h)
@@ -132,7 +132,7 @@ const drawClocks = () => {
 // ---- what is in sight, and the time
 const look = new IntersectionObserver(l => { for (const e of l) e.target.share = e.intersectionRatio; const best = all('[data-view]').reduce((a, b) => (b.share ?? 0) > (a.share ?? 0) ? b : a); const is = best.dataset.view; if (is === view.is || !best.share) return; view.is = is; stage.dataset.view = is; tall(); if (is === 'top') { want = null; if (!calm) fly('adventure') } else fly(is === 'in' ? 'desk' : 'still'); if (is === 'in') one.begin(); if (is === 'over') want = [1, 1, 1, 1, 1]; if (calm) { way = 1; from = null; if (is === 'top') { scene = 'adventure'; clock = 9.4 } frame(0); play(0); pose(0); frame(0) } }, { threshold: [0, .2, .4, .5, .6, .8, 1] }); for (const e of all('[data-view]')) look.observe(e)
 new IntersectionObserver(l => { seen = l.at(-1).isIntersecting }).observe(stage); new IntersectionObserver(l => { shownAt = l.at(-1).isIntersecting }, { threshold: .4 }).observe(five); new IntersectionObserver(l => { ticking = l.at(-1).isIntersecting }).observe(clocks)
-stage.dataset.view = 'top'; $('[data-flight=adventure]').classList.add('now'); if (calm) { clock = 9.4; flow = 12.6 } size(); new ResizeObserver(size).observe(stage); drawClocks(); new ResizeObserver(drawClocks).observe(clocks)
+stage.dataset.view = 'top'; $('[data-flight=adventure]').classList.add('now'); if (calm) { clock = 19; flow = 12.6 } size(); new ResizeObserver(size).observe(stage); drawClocks(); new ResizeObserver(drawClocks).observe(clocks)
 let last = 0; const loop = now => { const gap = now - last; if (!document.hidden && gap > 14) { const s = last ? min(.05, gap / 1000) : 0; last = now; if (seen) { play(s); frame(s); pose(s); through(s) } line5(s); if (ticking) { flow += s * .95; drawClocks() } } requestAnimationFrame(loop) }
 if (calm) { const again = () => { frame(0); if (!world.picture.set) setTimeout(again, 120); else setTimeout(() => frame(0), 700) }; again() } else requestAnimationFrame(loop)
-window.gaming = { POSES, fly, view, get scene() { return scene }, skip(v) { clock = v; way = 1; from = null } }; window.done = true
+window.gaming = { POSES, fly, view, world, get scene() { return scene }, skip(v) { clock = v; way = 1; from = null } }; window.done = true

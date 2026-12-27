@@ -17,7 +17,7 @@ li.held i{outline:.7vw solid #FFCF5C}</style></head>
 <script>
 const NAMES = new URLSearchParams(location.search).get('names').split(','), row = document.querySelector('ul'), arrow = document.querySelector('.arrow'), count = document.querySelector('.count')
 document.documentElement.lang = new URLSearchParams(location.search).get('lang'); document.querySelector('h1').textContent = new URLSearchParams(location.search).get('title')
-row.innerHTML = NAMES.map(n => `<li><img src="../../home/sections/game/pc/trial-all/hud/art/lantern.svg" alt=""><p>${n}</p><i><u></u></i></li>`).join('')
+row.innerHTML = NAMES.map(n => `<li><img src="../../home/sections/game/pc/frogs/hud/art/lantern.svg" alt=""><p>${n}</p><i><u></u></i></li>`).join('')
 const tiles = [...row.children]; let said = ''
 /** What the page shows: which lamps burn, its ground and its ink, and where its pointer is (from 0 to 1). */
 window.show = (lamps, back, ink, x, y) => {

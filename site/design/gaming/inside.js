@@ -1,7 +1,7 @@
 // One page, two places. Laid over the finished picture, it stays where it is while the camera moves. Then it goes on the glass of a computer that
 // stands in the scene: the game's own code (home/sections/game, screen.js) makes a texture of it, and its colours light the table.
-import { Screen } from '../../home/sections/game/pc/trial-all/screen.js'
-import { SCREEN, caps } from '../../home/sections/game/pc/trial-all/computer.js'
+import { Screen } from '../../home/sections/game/pc/frogs/screen.js'
+import { SCREEN, caps } from '../../home/sections/game/pc/frogs/computer.js'
 import { clamp, mix, soft } from './flights.js'
 const CORAL = [255, 142, 114], SUN = [255, 207, 92], SKY = [122, 176, 255], BACK = [CORAL, SUN, SKY, CORAL, SUN, SKY]
 /** A round of it, in seconds: over the picture, into the scene, out again. And when the pointer presses which lamp. */
