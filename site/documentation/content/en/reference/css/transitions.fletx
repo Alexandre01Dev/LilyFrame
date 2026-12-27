@@ -1,0 +1,43 @@
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A transition makes a change take time: the colour, the size or the place slides from the old value to the new one.</Lead>
+        <Example id="reference/css/transitions"/>
+        <p>Point at the pond: the four pills travel with four rhythms. Change <code>1.2s</code>, or the numbers of <code>cubic-bezier</code>.</p>
+        <Care>Some people ask their system for less movement. Under <code>@media (prefers-reduced-motion: reduce)</code>, take the transitions away, as this example does at the end of <code>style.css</code>.</Care>
+        <h2>The parts</h2>
+        <h3><code>transition</code></h3>
+        <p>Sets the four below at once: <code>transition: background 0.3s ease 0.1s</code>. Separate several with commas.</p>
+        <h3><code>transition-property</code></h3>
+        <p>Which changes take time: a name, <code>all</code> or <code>none</code>. Text, background and border colours, transforms, lengths, opacity, font size and letter spacing move.</p>
+        <p>First value: <code>all</code>. Not passed to the children.</p>
+        <h3><code>transition-duration</code>, <code>transition-delay</code></h3>
+        <p>How long it takes, and how long it waits first: <code>0.2s</code> or <code>200ms</code>. A negative delay starts in the middle.</p>
+        <p>First value: <code>0s</code>. Not passed to the children.</p>
+        <h3><code>transition-timing-function</code></h3>
+        <p>The rhythm of the change.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>ease</code></td><td>Starts gently, speeds up, ends gently.</td></tr>
+            <tr><td><code>linear</code></td><td>Always the same speed.</td></tr>
+            <tr><td><code>ease-in</code>, <code>ease-out</code>, <code>ease-in-out</code></td><td>Gentle at the start, at the end, at both.</td></tr>
+            <tr><td><code>cubic-bezier(0.3, 1.6, 0.5, 1)</code></td><td>Your own curve: a number above 1 overshoots and comes back.</td></tr>
+            <tr><td><code>steps(4)</code>, <code>step-start</code>, <code>step-end</code></td><td>In jumps.</td></tr>
+            <tr><td><code>linear(0, 0.9 20%, 1)</code></td><td>A curve given point by point.</td></tr>
+        </tbody></table>
+        <p>First value: <code>ease</code>. Not passed to the children.</p>
+        <h2>Appearing and leaving</h2>
+        <h3><code>transition-behavior</code></h3>
+        <p><code>allow-discrete</code> lets <code>display</code> wait for the end of the fade before the box leaves. A rule <code>@starting-style</code> gives the values that a box starts from when it appears.</p>
+        <p>First value: <code>normal</code>. Not passed to the children.</p>
+        <h3><code>interpolate-size</code></h3>
+        <p><code>allow-keywords</code>, on <code>:root</code>, lets a height slide from a number to <code>auto</code>: a panel that opens.</p>
+        <p>First value: <code>numeric-only</code>. Passes to the children.</p>
+        <h3><code>overlay</code></h3>
+        <p>A sheet may list it next to <code>display</code> when a popover closes: LilyFrame reads it. The fade of your box comes from <code>opacity</code> and <code>display</code>.</p>
+        <h2>Changes of view</h2>
+        <h3><code>view-transition-name</code>, <code>view-transition-class</code>, <code>view-transition-group</code>, <code>view-transition-scope</code></h3>
+        <p><code>document.startViewTransition()</code> runs your change at once, and the page shows its new state. The names above are read without error. To show a movement between two states, use a transition or <Xref page="reference/css/animations">an animation</Xref>.</p>
+    </Page>;
+}

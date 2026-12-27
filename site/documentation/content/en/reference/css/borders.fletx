@@ -1,0 +1,69 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Borders, corners and shadows give a box its edge: a line around it, round or cut corners, a soft shadow that lifts it off the page.</Lead>
+        <Example id="reference/css/borders"/>
+        <p>Write <code>bevel</code> or <code>scoop</code> in the place of <code>squircle</code>, or change the numbers of a shadow.</p>
+        <h2>The line</h2>
+        <h3><code>border</code></h3>
+        <p>Sets the width, the style and the colour of the four sides: <code>border: 2px solid teal</code>.</p>
+        <h3><code>border-width</code>, <code>border-style</code>, <code>border-color</code></h3>
+        <p>One value for all sides, or two, three or four, going around from the top. A border without a style is not drawn.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>solid</code>, <code>dashed</code>, <code>dotted</code></td><td>A line, dashes, dots.</td></tr>
+            <tr><td><code>double</code></td><td>Two lines.</td></tr>
+            <tr><td><code>groove</code>, <code>ridge</code>, <code>inset</code>, <code>outset</code></td><td>A relief, made of a light and a dark shade.</td></tr>
+            <tr><td><code>none</code>, <code>hidden</code></td><td>No line.</td></tr>
+            <tr><td><code>thin</code>, <code>medium</code>, <code>thick</code></td><td>Widths, besides any length.</td></tr>
+        </tbody></table>
+        <p>First value: <code>medium</code> for the width, <code>none</code> for the style, <code>currentcolor</code> for the colour. Not passed to the children.</p>
+        <p>Each side has its own: <code>border-top</code>, <code>border-right</code>, <code>border-bottom</code>, <code>border-left</code>, and for each the <code>-width</code>, <code>-style</code> and <code>-color</code>: <code>border-top-width</code>, <code>border-top-style</code>, <code>border-top-color</code>, <code>border-right-width</code>, <code>border-right-style</code>, <code>border-right-color</code>, <code>border-bottom-width</code>, <code>border-bottom-style</code>, <code>border-bottom-color</code>, <code>border-left-width</code>, <code>border-left-style</code>, <code>border-left-color</code>.</p>
+        <p>The same by the direction of writing: <code>border-block</code>, <code>border-block-start</code>, <code>border-block-end</code>, <code>border-inline</code>, <code>border-inline-start</code>, <code>border-inline-end</code>, with <code>border-block-width</code>, <code>border-block-style</code>, <code>border-block-color</code>, <code>border-block-start-width</code>, <code>border-block-start-style</code>, <code>border-block-start-color</code>, <code>border-block-end-width</code>, <code>border-block-end-style</code>, <code>border-block-end-color</code>, <code>border-inline-width</code>, <code>border-inline-style</code>, <code>border-inline-color</code>, <code>border-inline-start-width</code>, <code>border-inline-start-style</code>, <code>border-inline-start-color</code>, <code>border-inline-end-width</code>, <code>border-inline-end-style</code>, <code>border-inline-end-color</code>.</p>
+        <h2>Corners</h2>
+        <h3><code>border-radius</code></h3>
+        <p>Rounds the corners: <code>12px</code>, <code>50%</code> for an oval or a circle, four values for the four corners, or <code>60px / 20px</code> for a wide and low curve.</p>
+        <p>Each corner: <code>border-top-left-radius</code>, <code>border-top-right-radius</code>, <code>border-bottom-right-radius</code>, <code>border-bottom-left-radius</code>, <code>border-start-start-radius</code>, <code>border-start-end-radius</code>, <code>border-end-start-radius</code>, <code>border-end-end-radius</code>.</p>
+        <p>First value: <code>0</code>. Not passed to the children.</p>
+        <h3><code>corner-shape</code></h3>
+        <p>Says what curve fills the radius. It needs a <code>border-radius</code>.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>round</code></td><td>A quarter of an ellipse.</td></tr>
+            <tr><td><code>squircle</code></td><td>Between round and square, like an app icon.</td></tr>
+            <tr><td><code>scoop</code></td><td>A curve that goes inwards.</td></tr>
+            <tr><td><code>bevel</code></td><td>A straight cut.</td></tr>
+            <tr><td><code>notch</code></td><td>A square cut out.</td></tr>
+            <tr><td><code>square</code></td><td>A plain corner.</td></tr>
+            <tr><td><code>superellipse(2)</code></td><td>Any curve in between, by a number.</td></tr>
+        </tbody></table>
+        <p>First value: <code>round</code>. Not passed to the children.</p>
+        <p>By side and by corner: <code>corner-top-shape</code>, <code>corner-right-shape</code>, <code>corner-bottom-shape</code>, <code>corner-left-shape</code>, <code>corner-block-start-shape</code>, <code>corner-block-end-shape</code>, <code>corner-inline-start-shape</code>, <code>corner-inline-end-shape</code>, <code>corner-top-left-shape</code>, <code>corner-top-right-shape</code>, <code>corner-bottom-right-shape</code>, <code>corner-bottom-left-shape</code>, <code>corner-start-start-shape</code>, <code>corner-start-end-shape</code>, <code>corner-end-start-shape</code>, <code>corner-end-end-shape</code>.</p>
+        <h2>Shadows and outlines</h2>
+        <h3><code>box-shadow</code></h3>
+        <p><code>box-shadow: 0 6px 16px rgb(0 0 0 / 25%)</code> is: to the right, down, blur, colour. A fourth number spreads the shadow, <code>inset</code> draws it inside, and several shadows are separated by commas.</p>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <h3><code>outline</code>, <code>outline-width</code>, <code>outline-style</code>, <code>outline-color</code>, <code>outline-offset</code></h3>
+        <p>A second line outside the border that takes no room: nothing moves when it appears. <code>outline-offset</code> pushes it away, and it follows the round corners. <code>auto</code> is the ring of the focused field.</p>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <h2>A picture for a border</h2>
+        <h3><code>border-image</code></h3>
+        <p>Cuts a picture, or a gradient, into nine pieces and lays them around the box. It sets the five properties below at once: <code>border-image: url(frame.svg) 14 round</code>.</p>
+        <h3><code>border-image-source</code>, <code>border-image-slice</code>, <code>border-image-width</code>, <code>border-image-outset</code>, <code>border-image-repeat</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>border-image-source</code></td><td>The picture, <code>url()</code> or a gradient.</td></tr>
+            <tr><td><code>border-image-slice</code></td><td>Where to cut, from the edges. <code>fill</code> also paints the middle.</td></tr>
+            <tr><td><code>border-image-width</code></td><td>How wide the frame is drawn.</td></tr>
+            <tr><td><code>border-image-outset</code></td><td>How far it goes past the box.</td></tr>
+            <tr><td><code>border-image-repeat</code></td><td><code>stretch</code>, <code>repeat</code>, <code>round</code> or <code>space</code> for the middle of each side.</td></tr>
+        </tbody></table>
+        <h3><code>border-shape</code></h3>
+        <p>Gives the border any shape: <code>border-shape: circle()</code>, or a <code>polygon()</code>, drawn with the border's width and colour.</p>
+        <h2>Broken lines and tables</h2>
+        <h3><code>box-decoration-break</code></h3>
+        <p>When a highlighted word goes over two lines, <code>clone</code> closes the frame on each line, <code>slice</code> cuts it in two.</p>
+        <p>First value: <code>slice</code>. Not passed to the children.</p>
+        <h3><code>border-collapse</code>, <code>border-spacing</code></h3>
+        <p>In a table, one line between cells or two, and the room between them: see <Xref page="reference/css/flow">columns, floats and tables</Xref>.</p>
+    </Page>;
+}

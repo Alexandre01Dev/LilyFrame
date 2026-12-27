@@ -1,0 +1,46 @@
+// from: 669f7027
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une ancre fait tenir un panneau à côté d’une boîte : une bulle au-dessus d’un bouton, un menu dessous, où que la boîte aille.</Lead>
+        <Example id="reference/css/anchors"/>
+        <p>Écrivez <code>bottom</code> ou <code>right</code> à la place de <code>top</code> dans <code>span</code>.</p>
+        <h2>Nommer et suivre</h2>
+        <h3><code>anchor-name</code></h3>
+        <p>Donne un nom à une boîte, précédé de deux tirets : <code>anchor-name: --save</code>.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>position-anchor</code></h3>
+        <p>Sur un panneau en <code>position: absolute</code> ou <code>fixed</code>, dit quelle ancre il suit.</p>
+        <p><code>anchor-scope</code> garde un nom dans une partie de la page, pour que chaque ligne d’une liste ait sa propre ancre.</p>
+        <h2>Où va le panneau</h2>
+        <h3><code>position-area</code></h3>
+        <p>Met le panneau dans une des places autour de l’ancre : une grille de neuf cases, l’ancre au milieu.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>top</code>, <code>bottom</code>, <code>left</code>, <code>right</code></td><td>D’un côté, centré sur l’ancre.</td></tr>
+            <tr><td><code>top left</code>, <code>bottom right</code></td><td>Dans un coin.</td></tr>
+            <tr><td><code>bottom span-right</code>, <code>span-all bottom</code></td><td>Sur deux cases, ou toute la ligne.</td></tr>
+            <tr><td><code>block-start</code>, <code>inline-end</code></td><td>Selon le sens de l’écriture.</td></tr>
+            <tr><td><code>center</code></td><td>Sur l’ancre.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <p>Pour placer plus finement, les fonctions <code>anchor(bottom)</code>, <code>anchor(center)</code> et <code>anchor-size(width)</code> lisent les bords et la taille de l’ancre dans <code>top</code>, <code>left</code> ou <code>width</code>. <code>anchor-center</code> centre un panneau avec <code>justify-self</code>.</p>
+        <h2>Quand la place manque</h2>
+        <h3><code>position-try-fallbacks</code>, <code>position-try</code>, <code>position-try-order</code></h3>
+        <p>Liste ce qu’il faut essayer quand le panneau sortirait de l’écran : <code>flip-block</code> le passe de l’autre côté en haut ou en bas, <code>flip-inline</code> à gauche ou à droite, <code>flip-start</code> échange les deux. Un nom comme <code>--up</code> renvoie à une règle <code>@position-try --up {"{"} position-area: top; {"}"}</code>. <code>position-try</code> règle d’un coup l’ordre et la liste.</p>
+        <p>Valeur de départ : <code>none</code>, <code>normal</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>position-visibility</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>always</code></td><td>Le panneau reste.</td></tr>
+            <tr><td><code>anchors-visible</code></td><td>Caché quand l’ancre l’est.</td></tr>
+            <tr><td><code>no-overflow</code></td><td>Caché plutôt que coupé.</td></tr>
+            <tr><td><code>anchors-valid</code></td><td>Lu ; donnez au panneau une ancre qui existe.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>anchors-visible</code>. Les enfants n’en héritent pas.</p>
+        <h2>Au-dessus de la page</h2>
+        <h3><code>overlay</code></h3>
+        <p>Un panneau ouvert par l’attribut HTML <code>popover</code>, ou une boîte de dialogue, se tient au-dessus du reste de la page. Une feuille peut citer <code>overlay</code> à côté de <code>display</code> dans sa transition : LilyFrame le lit. Le fondu de votre panneau vient de <code>opacity</code> et <code>display</code>, avec [<code>transition-behavior</code>](reference/css/transitions).</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+    </Page>;
+}

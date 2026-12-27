@@ -1,0 +1,44 @@
+// from: d07f3423
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une transition donne du temps à un changement : la couleur, la taille ou la place glisse de l’ancienne valeur à la nouvelle.</Lead>
+        <Example id="reference/css/transitions"/>
+        <p>Survolez la mare : les quatre pilules avancent sur quatre rythmes. Changez <code>1.2s</code>, ou les nombres de <code>cubic-bezier</code>.</p>
+        <Care>Certaines personnes demandent à leur système moins de mouvement. Sous <code>@media (prefers-reduced-motion: reduce)</code>, retirez les transitions, comme le fait la fin de <code>style.css</code>.</Care>
+        <h2>Les réglages</h2>
+        <h3><code>transition</code></h3>
+        <p>Règle d’un coup les quatre suivantes : <code>transition: background 0.3s ease 0.1s</code>. Séparez-en plusieurs par des virgules.</p>
+        <h3><code>transition-property</code></h3>
+        <p>Les changements qui prennent du temps : un nom, <code>all</code> ou <code>none</code>. Les couleurs du texte, du fond et des bordures, les transformations, les longueurs, l’opacité, la taille et l’espacement des lettres bougent.</p>
+        <p>Valeur de départ : <code>all</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>transition-duration</code>, <code>transition-delay</code></h3>
+        <p>Combien de temps il dure, et combien de temps il attend : <code>0.2s</code> ou <code>200ms</code>. Un délai négatif commence au milieu.</p>
+        <p>Valeur de départ : <code>0s</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>transition-timing-function</code></h3>
+        <p>Le rythme du changement.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>ease</code></td><td>Démarre doucement, accélère, finit doucement.</td></tr>
+            <tr><td><code>linear</code></td><td>Toujours la même vitesse.</td></tr>
+            <tr><td><code>ease-in</code>, <code>ease-out</code>, <code>ease-in-out</code></td><td>Doux au début, à la fin, aux deux.</td></tr>
+            <tr><td><code>cubic-bezier(0.3, 1.6, 0.5, 1)</code></td><td>Votre courbe : un nombre au-dessus de 1 dépasse puis revient.</td></tr>
+            <tr><td><code>steps(4)</code>, <code>step-start</code>, <code>step-end</code></td><td>Par sauts.</td></tr>
+            <tr><td><code>linear(0, 0.9 20%, 1)</code></td><td>Une courbe donnée point par point.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>ease</code>. Les enfants n’en héritent pas.</p>
+        <h2>Apparaître et disparaître</h2>
+        <h3><code>transition-behavior</code></h3>
+        <p><code>allow-discrete</code> fait attendre à <code>display</code> la fin du fondu avant que la boîte parte. Une règle <code>@starting-style</code> donne les valeurs de départ d’une boîte qui apparaît.</p>
+        <p>Valeur de départ : <code>normal</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>interpolate-size</code></h3>
+        <p><code>allow-keywords</code>, sur <code>:root</code>, laisse une hauteur glisser d’un nombre à <code>auto</code> : un panneau qui s’ouvre.</p>
+        <p>Valeur de départ : <code>numeric-only</code>. Les enfants en héritent.</p>
+        <h3><code>overlay</code></h3>
+        <p>Une feuille peut le citer à côté de <code>display</code> quand un panneau se ferme : LilyFrame le lit. Le fondu de votre boîte vient de <code>opacity</code> et <code>display</code>.</p>
+        <h2>Les changements de vue</h2>
+        <h3><code>view-transition-name</code>, <code>view-transition-class</code>, <code>view-transition-group</code>, <code>view-transition-scope</code></h3>
+        <p><code>document.startViewTransition()</code> exécute votre changement tout de suite, et la page montre son nouvel état. Les noms ci-dessus sont lus sans erreur. Pour montrer un mouvement d’un état à l’autre, utilisez une transition ou <Xref page="reference/css/animations">une animation</Xref>.</p>
+    </Page>;
+}

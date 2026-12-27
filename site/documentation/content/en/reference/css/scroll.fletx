@@ -1,0 +1,56 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>What does not fit can scroll. These properties say where it scrolls, how the bar looks, where it stops and what follows it.</Lead>
+        <Example id="reference/css/scroll"/>
+        <p>Swipe the days, scroll the list and watch the bar above. Change <code>190px</code>, or <code>mandatory</code> for <code>proximity</code>. The bar follows the list because <code>index.html</code> has a script tag.</p>
+        <h2>What scrolls</h2>
+        <h3><code>overflow</code>, <code>overflow-x</code>, <code>overflow-y</code>, <code>overflow-block</code>, <code>overflow-inline</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>visible</code></td><td>Sticks out of the box.</td></tr>
+            <tr><td><code>hidden</code>, <code>clip</code></td><td>Cut at the edge.</td></tr>
+            <tr><td><code>auto</code></td><td>A bar when needed.</td></tr>
+            <tr><td><code>scroll</code></td><td>Always a bar.</td></tr>
+            <tr><td><code>overlay</code></td><td>Like <code>auto</code>.</td></tr>
+        </tbody></table>
+        <p>First value: <code>visible</code>. Not passed to the children.</p>
+        <h3><code>overflow-anchor</code>, <code>overflow-clip-margin</code></h3>
+        <p><code>overflow-anchor</code> is read; to keep your place when something grows above, add its height to <code>scrollTop</code> in a script. For room around what is cut, give the box some <code>padding</code>.</p>
+        <h2>Following the scroll</h2>
+        <p>A box that scrolls can give its movement a name, and another box can animate along it: the bar of the example fills as the list moves. The page needs a script tag, which may be empty.</p>
+        <h3><code>scroll-timeline</code>, <code>scroll-timeline-name</code>, <code>scroll-timeline-axis</code></h3>
+        <p>On the box that scrolls, <code>scroll-timeline: --list block</code> sets both: the name, two dashes first, and the direction followed. The box that moves says <code>animation-timeline: --list</code>. When neither of the two holds the other, put <code>timeline-scope: --list</code> on a parent of both.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>block</code>, <code>inline</code></td><td><code>scroll-timeline-axis</code>: the way the page is read down, or along a line of text.</td></tr>
+            <tr><td><code>x</code>, <code>y</code></td><td>Across, or down.</td></tr>
+        </tbody></table>
+        <p>First value: <code>none</code>, <code>block</code>. Not passed to the children.</p>
+        <h2>The bar</h2>
+        <h3><code>scrollbar-width</code>, <code>scrollbar-color</code>, <code>scrollbar-gutter</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>thin</code>, <code>none</code></td><td>A narrow bar, or no bar: the box still scrolls.</td></tr>
+            <tr><td><code>#12806a #d6ece4</code></td><td><code>scrollbar-color</code>: the thumb, then the track.</td></tr>
+            <tr><td><code>stable</code>, <code>stable both-edges</code></td><td><code>scrollbar-gutter</code>: keeps the room of the bar, so that nothing jumps. Systems whose bar floats over the content need none.</td></tr>
+        </tbody></table>
+        <p><code>::-webkit-scrollbar</code> and <code>::-webkit-scrollbar-thumb</code> style the bar too: width, colour, round corners.</p>
+        <h2>Where it stops</h2>
+        <h3><code>scroll-snap-type</code>, <code>scroll-snap-align</code>, <code>scroll-snap-stop</code></h3>
+        <p>The box that scrolls says <code>scroll-snap-type: x mandatory</code> (or <code>y</code>, <code>both</code>, and <code>proximity</code> to snap only when close); each child says <code>scroll-snap-align: start</code>, <code>center</code> or <code>end</code>. <code>scroll-snap-stop: always</code> stops at each one.</p>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <h3><code>scroll-padding</code>, <code>scroll-margin</code></h3>
+        <p><code>scroll-padding</code> on the scrolling box keeps a band free, for a fixed header; <code>scroll-margin</code> does the same around one child.</p>
+        <p>Each side: <code>scroll-padding-top</code>, <code>scroll-padding-right</code>, <code>scroll-padding-bottom</code>, <code>scroll-padding-left</code>, <code>scroll-padding-block</code>, <code>scroll-padding-block-start</code>, <code>scroll-padding-block-end</code>, <code>scroll-padding-inline</code>, <code>scroll-padding-inline-start</code>, <code>scroll-padding-inline-end</code>, and <code>scroll-margin-top</code>, <code>scroll-margin-right</code>, <code>scroll-margin-bottom</code>, <code>scroll-margin-left</code>, <code>scroll-margin-block</code>, <code>scroll-margin-block-start</code>, <code>scroll-margin-block-end</code>, <code>scroll-margin-inline</code>, <code>scroll-margin-inline-start</code>, <code>scroll-margin-inline-end</code>.</p>
+        <h2>How it moves</h2>
+        <h3><code>scroll-behavior</code></h3>
+        <p>A jump to a link or <code>scrollIntoView()</code> lands at once. To glide there, move <code>scrollTop</code> a little at each frame with <code>requestAnimationFrame</code>.</p>
+        <h3><code>overscroll-behavior</code>, <code>overscroll-behavior-x</code>, <code>overscroll-behavior-y</code>, <code>overscroll-behavior-block</code>, <code>overscroll-behavior-inline</code></h3>
+        <p>At the end of the page, <code>html {"{"} overscroll-behavior-y: none {"}"}</code> stops the window there, without a bounce.</p>
+        <p>First value: <code>auto</code>. Not passed to the children.</p>
+        <h3><code>scroll-marker-group</code></h3>
+        <p><code>scroll-marker-group: after</code>, with <code>::scroll-marker</code> on each child, draws the dots of a row of cards; <code>::scroll-button()</code> draws arrows.</p>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <p>The other ways to drive an animation by scrolling, <code>scroll()</code> and <code>view()</code>, are on <Xref page="reference/css/animations">the animations page</Xref>.</p>
+    </Page>;
+}

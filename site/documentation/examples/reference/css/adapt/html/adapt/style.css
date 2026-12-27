@@ -1,0 +1,38 @@
+/* Day or night, as the system is. */
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+  padding: 20px;
+  font: 15px/1.4 system-ui, sans-serif;
+  background: light-dark(#f4f7f5, #10201c);
+  color: light-dark(#14342c, #e3f2ea);
+}
+
+/* The card asks how wide its column is. */
+.column {
+  container-type: inline-size;
+}
+
+article {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 16px;
+  background: light-dark(white, #1c3a32);
+}
+
+.pad {
+  height: 90px;
+  border-radius: 12px;
+  background: linear-gradient(#8fc7dd, #3f8f6a);
+}
+
+/* Change 420px, then narrow the window. */
+@container (width > 420px) {
+  article { flex-direction: row; }
+  .pad { width: 180px; flex: none; }
+}

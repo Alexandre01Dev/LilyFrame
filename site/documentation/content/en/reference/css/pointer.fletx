@@ -1,0 +1,56 @@
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>How the pointer looks, what it can touch, what one can select, and how the fields that one types in behave.</Lead>
+        <Example id="reference/css/pointer"/>
+        <p>Change <code>#c4508c</code> once: the box, the slider and the caret follow their line. Write in the field, and it grows.</p>
+        <h2>The pointer</h2>
+        <h3><code>cursor</code></h3>
+        <p>The shape of the pointer over the box. Where the system has no drawing for a shape, the arrow stays. <code>url()</code> puts your own picture, with a keyword after it.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>auto</code>, <code>default</code>, <code>none</code></td><td>Chosen by the content, the arrow, hidden.</td></tr>
+            <tr><td><code>pointer</code>, <code>help</code>, <code>context-menu</code></td><td>A hand, a question, a menu.</td></tr>
+            <tr><td><code>progress</code>, <code>wait</code></td><td>Working.</td></tr>
+            <tr><td><code>text</code>, <code>vertical-text</code>, <code>cell</code>, <code>crosshair</code></td><td>Writing and pointing exactly.</td></tr>
+            <tr><td><code>alias</code>, <code>copy</code>, <code>move</code>, <code>no-drop</code>, <code>not-allowed</code></td><td>Dragging things.</td></tr>
+            <tr><td><code>grab</code>, <code>grabbing</code>, <code>all-scroll</code></td><td>Holding the page.</td></tr>
+            <tr><td><code>col-resize</code>, <code>row-resize</code>, <code>n-resize</code>, <code>e-resize</code>, <code>s-resize</code>, <code>w-resize</code>, <code>ne-resize</code>, <code>nw-resize</code>, <code>se-resize</code>, <code>sw-resize</code>, <code>ew-resize</code>, <code>ns-resize</code>, <code>nesw-resize</code>, <code>nwse-resize</code></td><td>Resizing.</td></tr>
+            <tr><td><code>zoom-in</code>, <code>zoom-out</code></td><td>Magnifying glass.</td></tr>
+        </tbody></table>
+        <p>First value: <code>auto</code>. Passes to the children.</p>
+        <h3><code>pointer-events</code></h3>
+        <p><code>none</code> lets the pointer go through the box, to what is under it: for a veil that only decorates.</p>
+        <p>First value: <code>auto</code>. Passes to the children.</p>
+        <p>To make a whole part of the page deaf to clicks and keys, put the HTML attribute <code>inert</code> on it.</p>
+        <h2>Selecting</h2>
+        <h3><code>user-select</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>auto</code>, <code>text</code>, <code>contain</code></td><td>As usual.</td></tr>
+            <tr><td><code>none</code></td><td>The text cannot be selected: for buttons and tiles.</td></tr>
+            <tr><td><code>all</code></td><td>One click takes the whole box: for a code to copy.</td></tr>
+        </tbody></table>
+        <p>First value: <code>auto</code>. Passes to the children.</p>
+        <h2>Fields</h2>
+        <h3><code>accent-color</code></h3>
+        <p>Colours checkboxes, radio buttons, sliders and progress bars.</p>
+        <p>First value: <code>auto</code>. Passes to the children.</p>
+        <h3><code>caret-color</code></h3>
+        <p>The colour of the blinking bar where one types.</p>
+        <p>First value: <code>auto</code>. Passes to the children.</p>
+        <h3><code>appearance</code></h3>
+        <p><code>none</code> takes away the look of the system, so that your borders and backgrounds are all there is. <code>base-select</code> gives a list that you can style.</p>
+        <p>First value: <code>auto</code>. Not passed to the children.</p>
+        <h3><code>field-sizing</code></h3>
+        <p><code>content</code> makes a field as wide or as tall as what is written; set <code>min-width</code> and <code>max-width</code>.</p>
+        <p>First value: <code>fixed</code>. Not passed to the children.</p>
+        <h3><code>resize</code></h3>
+        <p><code>both</code>, <code>vertical</code>, <code>horizontal</code> or <code>none</code>: the corner one drags on a <code>&lt;textarea&gt;</code>. For another box, put a handle in it and change its width in a script.</p>
+        <h2>Touch and window</h2>
+        <h3><code>touch-action</code></h3>
+        <p><code>auto</code>, <code>none</code>, <code>manipulation</code>, <code>pan-x</code>, <code>pan-y</code> are read. To keep a finger's drag for your own drawing, call <code>preventDefault()</code> in a <code>touchmove</code> listener added with <code>{"{"}passive: false{"}"}</code>.</p>
+        <h3><code>app-region</code></h3>
+        <p><code>-webkit-app-region: drag</code> makes a box move the window when it is dragged, for a title bar that you draw; <code>no-drag</code> gives a button its click back.</p>
+    </Page>;
+}

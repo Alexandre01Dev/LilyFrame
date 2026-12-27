@@ -1,0 +1,41 @@
+body {
+  margin: 0;
+  padding: 20px;
+  font: 15px/1.4 system-ui, sans-serif;
+  background: #f4f7f5;
+  color: #14342c;
+}
+
+body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+
+figure {
+  margin: 0;
+}
+
+/* Change the width and the height. */
+img {
+  width: 140px;
+  height: 190px;
+  display: block;
+  background: #dbe7e1;
+}
+
+.cover {
+  object-fit: cover;
+}
+
+.contain {
+  object-fit: contain;
+}
+
+/* Try right, or 70% 20%. */
+.round {
+  object-fit: cover;
+  object-position: left;
+  border-radius: 50%;
+  height: 140px;
+}

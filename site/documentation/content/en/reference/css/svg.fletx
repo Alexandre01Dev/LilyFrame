@@ -1,0 +1,42 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>An SVG drawing lives in the page: its lines and fills are styled with CSS, like the rest.</Lead>
+        <Example id="reference/css/svg"/>
+        <p>The ring is 289 units long; write <code>72 289</code> for a quarter. Then change the colour of the line.</p>
+        <h2>Fill and line</h2>
+        <p>These pass to the shapes inside, so set them on the <code>&lt;svg&gt;</code> or on a <code>&lt;g&gt;</code>.</p>
+        <h3><code>fill</code>, <code>stroke</code></h3>
+        <p>The colour inside and the colour of the line: a colour, <code>none</code>, <code>currentColor</code> (the colour of the text), <code>url(#name)</code> for a gradient or a pattern.</p>
+        <p>First value: <code>black</code> for <code>fill</code>, <code>none</code> for <code>stroke</code>. Passes to the children.</p>
+        <h3><code>fill-opacity</code>, <code>stroke-opacity</code>, <code>fill-rule</code></h3>
+        <p>Transparency of each, from 0 to 1. <code>fill-rule: evenodd</code> leaves holes where shapes cross, <code>nonzero</code> fills them.</p>
+        <h3><code>stroke-width</code>, <code>stroke-linecap</code>, <code>stroke-linejoin</code>, <code>stroke-miterlimit</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>butt</code>, <code>round</code>, <code>square</code></td><td><code>stroke-linecap</code>: the two ends.</td></tr>
+            <tr><td><code>miter</code>, <code>round</code>, <code>bevel</code></td><td><code>stroke-linejoin</code>: the corners.</td></tr>
+            <tr><td><code>4</code></td><td><code>stroke-miterlimit</code>: past it, a sharp corner is cut.</td></tr>
+        </tbody></table>
+        <h3><code>stroke-dasharray</code>, <code>stroke-dashoffset</code></h3>
+        <p>Dashes: a length of line, then of space. <code>stroke-dashoffset</code> slides them along, which is how a line draws itself in an animation.</p>
+        <h2>Shape and place</h2>
+        <h3><code>cx</code>, <code>cy</code>, <code>r</code>, <code>rx</code>, <code>ry</code>, <code>x</code>, <code>y</code>, <code>d</code></h3>
+        <p>The geometry of the shapes can be written in CSS: <code>cx: 40px; r: 30px</code> for a circle, <code>x</code>, <code>y</code>, <code>rx</code> for a rectangle, <code>d: path("M10 80 …")</code> for a path. So it can change on <code>:hover</code>.</p>
+        <h2>Text in a drawing</h2>
+        <h3><code>text-anchor</code>, <code>dominant-baseline</code>, <code>alignment-baseline</code>, <code>baseline-shift</code></h3>
+        <p><code>text-anchor: start</code>, <code>middle</code> or <code>end</code> places the text on its point; <code>dominant-baseline: middle</code>, <code>central</code> or <code>hanging</code> does it up and down. <code>baseline-shift</code> raises or lowers, on <Xref page="reference/css/text">the text page</Xref>.</p>
+        <h2>Gradients and effects</h2>
+        <h3><code>stop-color</code>, <code>stop-opacity</code>, <code>flood-color</code>, <code>flood-opacity</code>, <code>lighting-color</code></h3>
+        <p>The colours of the stops of a <code>&lt;linearGradient&gt;</code>, and of the shadow of a <code>&lt;feDropShadow&gt;</code>. <code>lighting-color</code> is read; for light on a shape, use a gradient.</p>
+        <h3><code>clip-rule</code>, <code>color-interpolation</code>, <code>color-interpolation-filters</code>, <code>color-rendering</code>, <code>shape-rendering</code>, <code>buffered-rendering</code></h3>
+        <p><code>clip-rule</code> is <code>fill-rule</code> for a <code>&lt;clipPath&gt;</code>. The others are read, so that a drawing from another tool keeps its sheet; LilyFrame draws in sRGB with smooth edges.</p>
+        <h2>Arrowheads and outlines</h2>
+        <h3><code>marker</code>, <code>marker-start</code>, <code>marker-mid</code>, <code>marker-end</code></h3>
+        <p>Draw an arrowhead as a small <code>&lt;path&gt;</code> of its own at the end of the line.</p>
+        <h3><code>paint-order</code>, <code>vector-effect</code></h3>
+        <p>For letters or shapes with an outline behind the fill, draw them twice: first with the wide <code>stroke</code>, then filled on top. To keep a line the same width in a stretched drawing, stretch the numbers of the path rather than using a <code>transform</code>.</p>
+        <p>A <code>&lt;mask&gt;</code> and a <code>&lt;clipPath&gt;</code> work on the shapes of a drawing: <code>clip-path="url(#name)"</code>.</p>
+    </Page>;
+}

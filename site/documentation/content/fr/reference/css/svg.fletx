@@ -1,0 +1,43 @@
+// from: a5fa9636
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un dessin SVG vit dans la page : ses traits et ses remplissages se règlent en CSS, comme le reste.</Lead>
+        <Example id="reference/css/svg"/>
+        <p>L’anneau mesure 289 unités ; écrivez <code>72 289</code> pour un quart. Puis changez la couleur de la courbe.</p>
+        <h2>Remplir et tracer</h2>
+        <p>Ces propriétés passent aux formes qui sont dedans : posez-les sur le <code>&lt;svg&gt;</code> ou sur un <code>&lt;g&gt;</code>.</p>
+        <h3><code>fill</code>, <code>stroke</code></h3>
+        <p>La couleur de l’intérieur et celle du trait : une couleur, <code>none</code>, <code>currentColor</code> (la couleur du texte), <code>url(#nom)</code> pour un dégradé ou un motif.</p>
+        <p>Valeur de départ : <code>black</code> pour <code>fill</code>, <code>none</code> pour <code>stroke</code>. Les enfants en héritent.</p>
+        <h3><code>fill-opacity</code>, <code>stroke-opacity</code>, <code>fill-rule</code></h3>
+        <p>La transparence de chacun, de 0 à 1. <code>fill-rule: evenodd</code> laisse des trous là où la forme se croise, <code>nonzero</code> les remplit.</p>
+        <h3><code>stroke-width</code>, <code>stroke-linecap</code>, <code>stroke-linejoin</code>, <code>stroke-miterlimit</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>butt</code>, <code>round</code>, <code>square</code></td><td><code>stroke-linecap</code> : les deux bouts.</td></tr>
+            <tr><td><code>miter</code>, <code>round</code>, <code>bevel</code></td><td><code>stroke-linejoin</code> : les coins.</td></tr>
+            <tr><td><code>4</code></td><td><code>stroke-miterlimit</code> : au-delà, une pointe est coupée.</td></tr>
+        </tbody></table>
+        <h3><code>stroke-dasharray</code>, <code>stroke-dashoffset</code></h3>
+        <p>Les tirets : une longueur de trait, puis de vide. <code>stroke-dashoffset</code> les fait glisser : c’est ainsi qu’un trait se dessine dans une animation.</p>
+        <h2>Forme et place</h2>
+        <h3><code>cx</code>, <code>cy</code>, <code>r</code>, <code>rx</code>, <code>ry</code>, <code>x</code>, <code>y</code>, <code>d</code></h3>
+        <p>La géométrie des formes peut s’écrire en CSS : <code>cx: 40px; r: 30px</code> pour un cercle, <code>x</code>, <code>y</code>, <code>rx</code> pour un rectangle, <code>d: path("M10 80 …")</code> pour un chemin. Elle peut donc changer au survol.</p>
+        <h2>Le texte d’un dessin</h2>
+        <h3><code>text-anchor</code>, <code>dominant-baseline</code>, <code>alignment-baseline</code>, <code>baseline-shift</code></h3>
+        <p><code>text-anchor: start</code>, <code>middle</code> ou <code>end</code> place le texte sur son point ; <code>dominant-baseline: middle</code>, <code>central</code> ou <code>hanging</code> le fait en hauteur. <code>baseline-shift</code> monte ou descend, sur <Xref page="reference/css/text">la page du texte</Xref>.</p>
+        <h2>Dégradés et effets</h2>
+        <h3><code>stop-color</code>, <code>stop-opacity</code>, <code>flood-color</code>, <code>flood-opacity</code>, <code>lighting-color</code></h3>
+        <p>Les couleurs des arrêts d’un <code>&lt;linearGradient&gt;</code>, et de l’ombre d’un <code>&lt;feDropShadow&gt;</code>. <code>lighting-color</code> est lu ; pour de la lumière sur une forme, utilisez un dégradé.</p>
+        <h3><code>clip-rule</code>, <code>color-interpolation</code>, <code>color-interpolation-filters</code>, <code>color-rendering</code>, <code>shape-rendering</code>, <code>buffered-rendering</code></h3>
+        <p><code>clip-rule</code> est le <code>fill-rule</code> d’un <code>&lt;clipPath&gt;</code>. Les autres sont lus, pour qu’un dessin venu d’un autre outil garde sa feuille ; LilyFrame dessine en sRGB, les bords lissés.</p>
+        <h2>Pointes de flèche et contours</h2>
+        <h3><code>marker</code>, <code>marker-start</code>, <code>marker-mid</code>, <code>marker-end</code></h3>
+        <p>Dessinez une pointe de flèche comme un petit <code>&lt;path&gt;</code> à part, au bout du trait.</p>
+        <h3><code>paint-order</code>, <code>vector-effect</code></h3>
+        <p>Pour un contour derrière le remplissage, dessinez la forme deux fois : d’abord avec le <code>stroke</code> large, puis remplie par-dessus. Pour garder la même épaisseur dans un dessin étiré, étirez les nombres du chemin plutôt que d’utiliser une <code>transform</code>.</p>
+        <p>Un <code>&lt;mask&gt;</code> et un <code>&lt;clipPath&gt;</code> s’appliquent aux formes d’un dessin : <code>clip-path="url(#nom)"</code>.</p>
+    </Page>;
+}

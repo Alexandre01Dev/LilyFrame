@@ -1,0 +1,58 @@
+body {
+  margin: 0;
+  padding: 20px;
+  font: 15px/1.4 system-ui, sans-serif;
+  background: #f4f7f5;
+  color: #14342c;
+}
+
+.cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  padding: 8px;
+}
+
+article {
+  flex: 1 1 90px;
+  max-width: 160px;
+  height: 66px;
+  padding: 14px;
+  background: white;
+}
+
+.round {
+  border-radius: 18px;
+  box-shadow: 0 10px 24px rgb(20 52 44 / 25%);
+}
+
+/* Try bevel, scoop or notch. */
+.soft {
+  background: #dff3e4;
+  border-radius: 34px;
+  corner-shape: squircle;
+}
+
+.stamp {
+  border: 4px double #c4508c;
+  border-radius: 50%;
+  color: #c4508c;
+  text-align: center;
+}
+
+.ticket {
+  border: 3px dashed #12806a;
+  border-left: 14px solid #12806a;
+}
+
+.rainbow {
+  border: 6px solid;
+  border-image: linear-gradient(45deg,
+    #f4d35e, #ee6c4d, #7a5cc4) 1;
+}
+
+.focus {
+  border-radius: 8px;
+  outline: 3px solid #3d8ad6;
+  outline-offset: 6px;
+}

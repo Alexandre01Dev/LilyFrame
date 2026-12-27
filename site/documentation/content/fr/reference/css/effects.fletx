@@ -1,0 +1,71 @@
+// from: 57dafe62
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Les effets changent l’apparence d’une boîte sans rien déplacer : flou, couleurs transformées, transparence, formes découpées et fondus, verre, mélanges de couleurs.</Lead>
+        <Example id="reference/css/effects"/>
+        <p>Changez le flou de <code>.glass</code>, ou les points du <code>polygon</code> de l’étoile.</p>
+        <h2>Transparence et filtres</h2>
+        <h3><code>opacity</code></h3>
+        <p>De <code>0</code>, invisible, à <code>1</code>. La boîte et tout ce qu’elle contient pâlissent ensemble, comme une seule image.</p>
+        <p>Valeur de départ : <code>1</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>filter</code></h3>
+        <p>Fait passer la boîte par un ou plusieurs filtres, dans l’ordre écrit.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>blur(6px)</code></td><td>Floutée.</td></tr>
+            <tr><td><code>brightness(1.4)</code>, <code>contrast(2)</code></td><td>Plus claire, plus contrastée.</td></tr>
+            <tr><td><code>grayscale(1)</code>, <code>sepia(1)</code></td><td>Grise, ou brune comme une vieille photo.</td></tr>
+            <tr><td><code>saturate(3)</code>, <code>hue-rotate(90deg)</code></td><td>Plus vive, ou d’autres couleurs.</td></tr>
+            <tr><td><code>invert(1)</code>, <code>opacity(40%)</code></td><td>En négatif, ou pâlie.</td></tr>
+            <tr><td><code>drop-shadow(8px 8px 4px black)</code></td><td>Une ombre qui suit la forme du contenu, et non de la boîte.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>backdrop-filter</code></h3>
+        <p>Filtre ce qui est derrière la boîte : le verre dépoli. Donnez à la boîte un fond qui laisse passer la lumière, comme <code>rgb(255 255 255 / 35%)</code>.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>dynamic-range-limit</code></h3>
+        <p>Dit jusqu’où peut briller une image faite pour les écrans très lumineux : <code>standard</code>, <code>constrained</code> ou <code>no-limit</code>. LilyFrame lit les trois, pour qu’une feuille écrite pour ces écrans fonctionne telle quelle.</p>
+        <p>Valeur de départ : <code>no-limit</code>. Les enfants en héritent.</p>
+        <h2>Les mélanges</h2>
+        <h3><code>mix-blend-mode</code></h3>
+        <p>Dit comment les couleurs de la boîte se mêlent à ce qui est dessous.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>normal</code></td><td>Par-dessus, comme d’habitude.</td></tr>
+            <tr><td><code>multiply</code>, <code>darken</code>, <code>color-burn</code></td><td>Assombrit.</td></tr>
+            <tr><td><code>screen</code>, <code>lighten</code>, <code>color-dodge</code></td><td>Éclaircit.</td></tr>
+            <tr><td><code>overlay</code>, <code>hard-light</code>, <code>soft-light</code></td><td>Ajoute du contraste.</td></tr>
+            <tr><td><code>difference</code>, <code>exclusion</code></td><td>Retranche une couleur de l’autre.</td></tr>
+            <tr><td><code>hue</code>, <code>saturation</code>, <code>color</code>, <code>luminosity</code></td><td>Ne prend qu’une part de la couleur.</td></tr>
+            <tr><td><code>plus-lighter</code></td><td>Rend comme <code>screen</code>.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>normal</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>isolation</code></h3>
+        <p>Pour garder un mélange à l’intérieur d’une carte, donnez à la carte son propre fond : les couleurs se mêlent alors à ce fond. <code>isolation: isolate</code> est lu aussi.</p>
+        <h2>Les découpes</h2>
+        <h3><code>clip-path</code></h3>
+        <p>Ne montre que l’intérieur d’une forme. La forme peut bouger avec une transition ou une animation.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>circle(40px at 50% 50%)</code>, <code>ellipse()</code></td><td>Un cercle, une ellipse.</td></tr>
+            <tr><td><code>inset(10px 20px round 20px)</code>, <code>rect()</code>, <code>xywh()</code></td><td>Un rectangle, aux coins ronds si vous voulez.</td></tr>
+            <tr><td><code>polygon(50% 0, 100% 100%, 0 100%)</code></td><td>Des points reliés par des droites ; <code>round 8px</code> les arrondit.</td></tr>
+            <tr><td><code>path("M10 80 C …")</code>, <code>shape()</code></td><td>Des courbes.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>clip</code></h3>
+        <p>L’ancienne forme, pour les boîtes en <code>position: absolute</code>. Écrivez <code>clip-path: rect()</code> pour la même découpe.</p>
+        <h2>Les masques</h2>
+        <p>Un masque est une image dont les endroits transparents cachent la boîte. Le fondu habituel au bas d’une liste est un dégradé posé en masque.</p>
+        <h3><code>mask</code>, <code>mask-image</code></h3>
+        <p><code>mask-image: linear-gradient(black 60%, transparent)</code> fond la fin. <code>url(star.svg)</code> découpe la boîte selon le dessin. <code>mask</code> règle d’un coup toutes les propriétés du masque.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>mask-size</code>, <code>mask-position</code>, <code>mask-repeat</code>, <code>mask-origin</code>, <code>mask-clip</code></h3>
+        <p>Elles fonctionnent comme les propriétés de même nom des <Xref page="reference/css/backgrounds">fonds</Xref> : la taille, la place, la répétition, et la boîte où le masque commence et s’arrête.</p>
+        <h3><code>mask-composite</code></h3>
+        <p>Avec deux masques : <code>add</code> montre ce que l’un ou l’autre montre, <code>intersect</code> seulement ce que les deux montrent. Pour un trou, utilisez un <code>radial-gradient</code> transparent au milieu.</p>
+        <p>Valeur de départ : <code>add</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>mask-mode</code>, <code>mask-type</code></h3>
+        <p>C’est la transparence du masque qui compte : écrivez <code>transparent</code> pour les parties cachées. Dans un <code>&lt;mask&gt;</code> SVG, <code>mask-type</code> choisit la lumière (<code>luminance</code>) ou la transparence (<code>alpha</code>).</p>
+    </Page>;
+}

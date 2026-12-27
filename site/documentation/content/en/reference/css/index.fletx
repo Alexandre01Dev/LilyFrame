@@ -330,7 +330,7 @@ fun LetterD0(): Node {
         <li><Xref page="reference/css/writing#direction"><code>direction</code></Xref></li>
         <li><Xref page="reference/css/box#display"><code>display</code></Xref></li>
         <li><Xref page="reference/css/svg#text-anchor-dominant-baseline-alignment-baseline-baseline-shift"><code>dominant-baseline</code></Xref></li>
-        <li><Xref page="reference/css/effects"><code>dynamic-range-limit</code></Xref></li>
+        <li><Xref page="reference/css/effects#dynamic-range-limit"><code>dynamic-range-limit</code></Xref></li>
     </ul>;
 }
 
@@ -442,7 +442,7 @@ fun LetterI0(): Node {
         <li><Xref page="reference/css/position#inset-block"><code>inset-inline</code></Xref></li>
         <li><Xref page="reference/css/position#inset-block"><code>inset-inline-end</code></Xref></li>
         <li><Xref page="reference/css/position#inset-block"><code>inset-inline-start</code></Xref></li>
-        <li><Xref page="reference/css/animations"><code>interpolate-size</code></Xref></li>
+        <li><Xref page="reference/css/animations#interpolate-size"><code>interpolate-size</code></Xref></li>
         <li><Xref page="reference/css/effects#isolation"><code>isolation</code></Xref></li>
     </ul>;
 }
@@ -548,7 +548,7 @@ fun LetterO1(): Node {
         <li><Xref page="reference/css/text#overflow-wrap"><code>overflow-wrap</code></Xref></li>
         <li><Xref page="reference/css/scroll#overflow-overflow-x-overflow-y-overflow-block-overflow-inline"><code>overflow-x</code></Xref></li>
         <li><Xref page="reference/css/scroll#overflow-overflow-x-overflow-y-overflow-block-overflow-inline"><code>overflow-y</code></Xref></li>
-        <li><Xref page="reference/css/anchors"><code>overlay</code></Xref></li>
+        <li><Xref page="reference/css/anchors#overlay"><code>overlay</code></Xref></li>
         <li><Xref page="reference/css/scroll#overscroll-behavior-overscroll-behavior-x-overscroll-behavior-y-overscroll-behavior-block-overscroll-behavior-inline"><code>overscroll-behavior</code></Xref></li>
         <li><Xref page="reference/css/scroll#overscroll-behavior-overscroll-behavior-x-overscroll-behavior-y-overscroll-behavior-block-overscroll-behavior-inline"><code>overscroll-behavior-block</code></Xref></li>
         <li><Xref page="reference/css/scroll#overscroll-behavior-overscroll-behavior-x-overscroll-behavior-y-overscroll-behavior-block-overscroll-behavior-inline"><code>overscroll-behavior-inline</code></Xref></li>
@@ -654,9 +654,9 @@ fun LetterS1(): Node {
         <li><Xref page="reference/css/scroll#scroll-snap-type-scroll-snap-align-scroll-snap-stop"><code>scroll-snap-align</code></Xref></li>
         <li><Xref page="reference/css/scroll#scroll-snap-type-scroll-snap-align-scroll-snap-stop"><code>scroll-snap-stop</code></Xref></li>
         <li><Xref page="reference/css/scroll#scroll-snap-type-scroll-snap-align-scroll-snap-stop"><code>scroll-snap-type</code></Xref></li>
-        <li><Xref page="reference/css/scroll"><code>scroll-timeline</code></Xref></li>
-        <li><Xref page="reference/css/scroll"><code>scroll-timeline-axis</code></Xref></li>
-        <li><Xref page="reference/css/scroll"><code>scroll-timeline-name</code></Xref></li>
+        <li><Xref page="reference/css/scroll#scroll-timeline-scroll-timeline-name-scroll-timeline-axis"><code>scroll-timeline</code></Xref></li>
+        <li><Xref page="reference/css/scroll#scroll-timeline-scroll-timeline-name-scroll-timeline-axis"><code>scroll-timeline-axis</code></Xref></li>
+        <li><Xref page="reference/css/scroll#scroll-timeline-scroll-timeline-name-scroll-timeline-axis"><code>scroll-timeline-name</code></Xref></li>
         <li><Xref page="reference/css/scroll#scrollbar-width-scrollbar-color-scrollbar-gutter"><code>scrollbar-color</code></Xref></li>
         <li><Xref page="reference/css/scroll#scrollbar-width-scrollbar-color-scrollbar-gutter"><code>scrollbar-gutter</code></Xref></li>
         <li><Xref page="reference/css/scroll#scrollbar-width-scrollbar-color-scrollbar-gutter"><code>scrollbar-width</code></Xref></li>
@@ -773,7 +773,7 @@ fun LetterW0(): Node {
         <li><Xref page="reference/css/text#white-space-collapse"><code>white-space-collapse</code></Xref></li>
         <li><Xref page="reference/css/flow#orphans"><code>widows</code></Xref></li>
         <li><Xref page="reference/css/box#width"><code>width</code></Xref></li>
-        <li><Xref page="reference/css/animations"><code>will-change</code></Xref></li>
+        <li><Xref page="reference/css/animations#will-change"><code>will-change</code></Xref></li>
         <li><Xref page="reference/css/text#word-break"><code>word-break</code></Xref></li>
         <li><Xref page="reference/css/text#letter-spacing"><code>word-spacing</code></Xref></li>
         <li><Xref page="reference/css/text#overflow-wrap"><code>word-wrap</code></Xref></li>

@@ -1,0 +1,16 @@
+{
+    "id": "reference/css/transitions",
+    "folder": "transitions",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": {
+        "html": "froglight --site transitions --size 720x270",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 270,
+        "under": true
+    }
+}

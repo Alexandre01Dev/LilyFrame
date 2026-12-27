@@ -1,0 +1,16 @@
+{
+    "id": "reference/css/svg",
+    "folder": "svg",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": {
+        "html": "froglight --site svg --size 720x300",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 300,
+        "under": true
+    }
+}

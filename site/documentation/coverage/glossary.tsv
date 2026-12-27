@@ -48,3 +48,6 @@ glyph	Glyph	The drawing of a letter in a font.	Glyphe	Le dessin d’une lettre d
 baseline	Baseline	The line that letters stand on.	Ligne de base	La ligne sur laquelle les lettres sont posées.
 stacking	Stacking order	Which box is in front when two of them share a place.	Ordre des plans	Quelle boîte passe devant quand deux partagent une place.
 timer	Timer	What the system calls back after a time that you give.	Minuterie	Ce que le système rappelle après un temps que vous donnez.
+gradient	Gradient	A colour that turns into another along a line or around a point.	Dégradé	Une couleur qui en devient une autre le long d’une ligne ou autour d’un point.
+mask	Mask	A picture that says which parts of an element are seen.	Masque	Une image qui dit quelles parties d’un élément se voient.
+anchor	Anchor	An element that another one keeps beside it, wherever it goes.	Ancre	Un élément à côté duquel un autre reste, où qu’il aille.

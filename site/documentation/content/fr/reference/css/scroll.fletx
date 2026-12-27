@@ -1,0 +1,57 @@
+// from: 6c7fa5fb
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Ce qui ne tient pas peut défiler. Ces propriétés disent ce qui défile, à quoi ressemble la barre, où l’on s’arrête et ce qui suit le mouvement.</Lead>
+        <Example id="reference/css/scroll"/>
+        <p>Faites glisser les jours, faites défiler la liste et regardez la barre du haut. Changez <code>190px</code>, ou <code>mandatory</code> en <code>proximity</code>. La barre suit la liste parce qu’<code>index.html</code> contient une balise de script.</p>
+        <h2>Ce qui défile</h2>
+        <h3><code>overflow</code>, <code>overflow-x</code>, <code>overflow-y</code>, <code>overflow-block</code>, <code>overflow-inline</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>visible</code></td><td>Dépasse de la boîte.</td></tr>
+            <tr><td><code>hidden</code>, <code>clip</code></td><td>Coupé au bord.</td></tr>
+            <tr><td><code>auto</code></td><td>Une barre quand il le faut.</td></tr>
+            <tr><td><code>scroll</code></td><td>Toujours une barre.</td></tr>
+            <tr><td><code>overlay</code></td><td>Comme <code>auto</code>.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>visible</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>overflow-anchor</code>, <code>overflow-clip-margin</code></h3>
+        <p><code>overflow-anchor</code> est lu ; pour garder votre place quand quelque chose grandit au-dessus, ajoutez sa hauteur à <code>scrollTop</code> dans un script. Pour de l’air autour de ce qui est coupé, donnez du <code>padding</code> à la boîte.</p>
+        <h2>Suivre le défilement</h2>
+        <p>Une boîte qui défile peut donner un nom à son mouvement, et une autre boîte s’animer en le suivant : la barre de l’exemple se remplit à mesure que la liste avance. La page a besoin d’une balise de script, qui peut être vide.</p>
+        <h3><code>scroll-timeline</code>, <code>scroll-timeline-name</code>, <code>scroll-timeline-axis</code></h3>
+        <p>Sur la boîte qui défile, <code>scroll-timeline: --list block</code> règle les deux : le nom, précédé de deux tirets, et la direction suivie. La boîte qui bouge dit <code>animation-timeline: --list</code>. Quand aucune des deux ne contient l’autre, posez <code>timeline-scope: --list</code> sur un parent commun.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>block</code>, <code>inline</code></td><td><code>scroll-timeline-axis</code> : dans le sens où les lignes s’empilent, ou le long d’une ligne de texte.</td></tr>
+            <tr><td><code>x</code>, <code>y</code></td><td>En largeur, ou en hauteur.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>none</code>, <code>block</code>. Les enfants n’en héritent pas.</p>
+        <h2>La barre</h2>
+        <h3><code>scrollbar-width</code>, <code>scrollbar-color</code>, <code>scrollbar-gutter</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>thin</code>, <code>none</code></td><td>Une barre fine, ou pas de barre : la boîte défile toujours.</td></tr>
+            <tr><td><code>#12806a #d6ece4</code></td><td><code>scrollbar-color</code> : le curseur, puis le rail.</td></tr>
+            <tr><td><code>stable</code>, <code>stable both-edges</code></td><td><code>scrollbar-gutter</code> : garde la place de la barre, pour que rien ne saute. Les systèmes dont la barre flotte sur le contenu n’en ont pas besoin.</td></tr>
+        </tbody></table>
+        <p><code>::-webkit-scrollbar</code> et <code>::-webkit-scrollbar-thumb</code> habillent aussi la barre : largeur, couleur, coins ronds.</p>
+        <h2>Où l’on s’arrête</h2>
+        <h3><code>scroll-snap-type</code>, <code>scroll-snap-align</code>, <code>scroll-snap-stop</code></h3>
+        <p>La boîte qui défile dit <code>scroll-snap-type: x mandatory</code> (ou <code>y</code>, <code>both</code>, et <code>proximity</code> pour n’accrocher que de près) ; chaque enfant dit <code>scroll-snap-align: start</code>, <code>center</code> ou <code>end</code>. <code>scroll-snap-stop: always</code> s’arrête à chacun.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>scroll-padding</code>, <code>scroll-margin</code></h3>
+        <p><code>scroll-padding</code> sur la boîte qui défile garde une bande libre, pour un en-tête fixe ; <code>scroll-margin</code> fait de même autour d’un seul enfant.</p>
+        <p>Chaque côté : <code>scroll-padding-top</code>, <code>scroll-padding-right</code>, <code>scroll-padding-bottom</code>, <code>scroll-padding-left</code>, <code>scroll-padding-block</code>, <code>scroll-padding-block-start</code>, <code>scroll-padding-block-end</code>, <code>scroll-padding-inline</code>, <code>scroll-padding-inline-start</code>, <code>scroll-padding-inline-end</code>, et <code>scroll-margin-top</code>, <code>scroll-margin-right</code>, <code>scroll-margin-bottom</code>, <code>scroll-margin-left</code>, <code>scroll-margin-block</code>, <code>scroll-margin-block-start</code>, <code>scroll-margin-block-end</code>, <code>scroll-margin-inline</code>, <code>scroll-margin-inline-start</code>, <code>scroll-margin-inline-end</code>.</p>
+        <h2>Comment on avance</h2>
+        <h3><code>scroll-behavior</code></h3>
+        <p>Un saut vers un lien, ou <code>scrollIntoView()</code>, arrive tout de suite. Pour glisser jusque-là, avancez <code>scrollTop</code> un peu à chaque image avec <code>requestAnimationFrame</code>.</p>
+        <h3><code>overscroll-behavior</code>, <code>overscroll-behavior-x</code>, <code>overscroll-behavior-y</code>, <code>overscroll-behavior-block</code>, <code>overscroll-behavior-inline</code></h3>
+        <p>Au bout de la page, <code>html {"{"} overscroll-behavior-y: none {"}"}</code> arrête la fenêtre là, sans rebond.</p>
+        <p>Valeur de départ : <code>auto</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>scroll-marker-group</code></h3>
+        <p><code>scroll-marker-group: after</code>, avec <code>::scroll-marker</code> sur chaque enfant, dessine les points d’une rangée de cartes ; <code>::scroll-button()</code> dessine des flèches.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <p>Les autres façons de mener une animation par le défilement, <code>scroll()</code> et <code>view()</code>, sont sur <Xref page="reference/css/animations">la page des animations</Xref>.</p>
+    </Page>;
+}

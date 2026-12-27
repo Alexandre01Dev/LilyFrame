@@ -7,6 +7,8 @@ export fun App(): Node {
         <Lead>{"The words that this documentation uses with a meaning of their own, from A to Z."}</Lead>
         <h3 id="accessibility-tree">{"Accessibility tree"}</h3>
         <p>{"What a screen reader is told of the page: names, roles and states."}</p>
+        <h3 id="anchor">{"Anchor"}</h3>
+        <p>{"An element that another one keeps beside it, wherever it goes."}</p>
         <h3 id="attribute">{"Attribute"}</h3>
         <p>{"A value written in a tag, such as "}<code>{"href"}</code>{" in "}<code>{"<a href=\"…\">"}</code>{"."}</p>
         <h3 id="baseline">{"Baseline"}</h3>
@@ -45,6 +47,8 @@ export fun App(): Node {
         <p>{"The program that opens a page in a window of its own."}</p>
         <h3 id="glyph">{"Glyph"}</h3>
         <p>{"The drawing of a letter in a font."}</p>
+        <h3 id="gradient">{"Gradient"}</h3>
+        <p>{"A colour that turns into another along a line or around a point."}</p>
         <h3 id="grant">{"Grant"}</h3>
         <p>{"A permission given when the application starts, with "}<code>{"--grant"}</code>{"."}</p>
         <h3 id="grid">{"Grid"}</h3>
@@ -61,6 +65,8 @@ export fun App(): Node {
         <p>{"A page with its styles, its pictures and its fonts, compiled into one file."}</p>
         <h3 id="manifest">{"Manifest"}</h3>
         <p>{"The file that gives the application its name, its icon and its colours."}</p>
+        <h3 id="mask">{"Mask"}</h3>
+        <p>{"A picture that says which parts of an element are seen."}</p>
         <h3 id="media-query">{"Media query"}</h3>
         <p>{"A condition of a style sheet on the screen, such as its width or its colours at night."}</p>
         <h3 id="module">{"Module"}</h3>

@@ -1,0 +1,18 @@
+{
+    "id": "reference/css/adapt",
+    "folder": "adapt",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": {
+        "html": "froglight --site adapt --size 720x260",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 260,
+        "under": true,
+        "width": true,
+        "scheme": true
+    }
+}
