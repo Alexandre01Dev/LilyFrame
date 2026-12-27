@@ -26,7 +26,7 @@ if (!window.lilyframe?.watch) (() => {
     const rule = [...document.styleSheets].flatMap((s) => [...s.cssRules]).find((r) => r.style?.backdropFilter), said = rule?.style.backdropFilter ?? 'blur(.8rem) brightness(var(--light)) saturate(.5)';
     asks = { where: rule?.selectorText ?? '.glass' }; [, asks.blur, asks.light, asks.hues] = /blur\((.*?)rem\) brightness\((.*)\) saturate\((.*)\)/.exec(said); if (rule) rule.style.backdropFilter = '';
   };
-  document.addEventListener('DOMContentLoaded', () => { for (const name in known) show(name, known[name]); if (top === window) example(); });
+  document.addEventListener('DOMContentLoaded', () => { for (const name in known) show(name, known[name]); if (top !== window) return; if (location.search.includes('play')) document.body.append(Object.assign(document.createElement('script'), { type: 'module', src: '../window.js' })); /* (the whole game, in this window) */ else example(); });
   document.addEventListener('click', (event) => { const e = event.target.closest?.('[data-call]'); if (e) ask(e.dataset.call, JSON.parse(e.dataset.with || '[]')); });
 
   /** Opened in a tab of its own, without a game: a few values, so that there is something to see. */

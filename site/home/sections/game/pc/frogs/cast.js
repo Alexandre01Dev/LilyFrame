@@ -30,7 +30,7 @@ const paint = (x, node, ids) => {
 export class Cast {
   constructor(world) {
     this.world = world; this.swarm = world.lamps.map(() => 0)
-    this.all = world.lamps.map((l, i) => { const svg = el('svg'), fig = figure(svg, l.colour), ids = {}; set(fig.shadow, 'opacity', 0); for (const e of svg.querySelectorAll('[id]')) ids[e.id] = e; const sheet = Object.assign(document.createElement('canvas'), { width: DOTS[0], height: DOTS[1] }); return { i, svg, fig, ids, sheet, ink: sheet.getContext('2d'), side: 1, thick: 1, since: 9, q: null, rest: 1 + i * 0.6, clock: i * 1.7, wait: 0, wake: 0, stale: true } })
+    this.all = world.lamps.map((l, i) => { const svg = el('svg'), fig = figure(svg, l.colour), ids = {}; set(fig.shadow, 'opacity', 0); for (const e of svg.querySelectorAll('[id]')) ids[e.id] = e; const sheet = Object.assign(document.createElement('canvas'), { width: DOTS[0], height: DOTS[1] }); return { i, svg, fig, ids, sheet, ink: sheet.getContext('2d'), side: 1, thick: 1, since: 9, q: null, rest: 1 + i * 0.6, clock: i * 1.7, wait: i * 0.008, wake: 0, stale: true, level: 0 } })
   }
   /** The card is new, or was lost. */
   start({ g }) {
@@ -61,17 +61,19 @@ export class Cast {
       const asleep = f.wake < 0.5, pose = asleep ? { rise: -0.42, dx: 0, tilt: 9 + 1.5 * sin(t * 0.9), mouth: 0, px: 0, py: 8, shut: 1, iris: 1, breath: 1.2 * sin(t * 0.9), gulp: 0 } : { rise: aims ? -0.42 : shoots ? 0.62 : v.chase ? 0.45 + 0.12 * sin(t * 6) : 0.1 * sin(t * 1.1), dx: aims ? -16 : shoots ? 16 : v.chase ? 8 * sin(t * 6 + 1) : 0, tilt: tilt - (aims ? 5 : 0), mouth: shoots && f.q < AIM + OUT + STICK + BACK * 0.86 ? 1 : 0, px: look[0], py: look[1], shut: f.since < 0.34 ? 1 : 0, iris: hunts ? 1.16 : prey ? 1.09 : 1, breath: hunts ? 0 : sin(t * 1.9), gulp: sin(PI * clamp(f.since / 0.42, 0, 1)) }
       if (settled) Object.assign(P, pose); else f.fig.to(pose, dt, { _: asleep ? 4 : 13, mouth: 42, tilt: hunts ? 30 : asleep ? 3 : 9, rise: hunts ? 24 : asleep ? 3 : 9, dx: hunts ? 24 : 9, px: 20, py: 20, shut: 60, iris: 18, gulp: 30 }); f.fig.step(dt)
       f.tongue = null; if (shoots) { const m = this.place(f, f.fig.mouth); let e; if (f.q < AIM + OUT) { const z = (f.q - AIM) / OUT; e = 1 - (1 - z) ** 3 } else if (f.q < AIM + OUT + STICK) e = 1; else { const z = clamp((f.q - AIM - OUT - STICK) / BACK, 0, 1); e = 1 - z * z * (0.35 + 0.65 * z) } const end = m.map((w, j) => mix(w, f.last[j], e)); f.tongue = [m, end]; if (f.q > AIM + OUT) this.flies.push({ at: end, turn: s.time * 9, size: 1, far }) }
-      // Painted when it is seen: each time from near, one time in three from far.
-      const seen = !picture.view || this.shown(picture, v, far); f.wait -= 1; if ((seen && f.wait <= 0) || f.stale) { f.wait = far < 13 ? 1 : 3; f.stale = false; this.draw(picture.g, f) }
+      // Painted when it is seen, as a drawing moves: 24 times a second from near, 10 from far, and no larger than it is in the picture.
+      const seen = settled || !picture.view || this.shown(picture, v, far); f.wait -= dt; if ((seen && f.wait <= 0) || f.stale) { f.wait = max(f.wait, -0.02) + (far < 13 ? 1 / 24 : 0.1); f.stale = false; const tall = picture.view ? BOX[3] * UNIT * picture.view.f * picture.h / 2 / max(0.5, far) : DOTS[1]; f.level = clamp(floor(Math.log2(DOTS[1] / tall)), 0, 3); this.draw(picture.g, f) }
     })
   }
-  shown({ view: { right, ahead } }, v, far) { const d = [v.x - this.eye[0], v.z - this.eye[2]]; return far < 4 || (far < 70 && d[0] * ahead[0] + d[1] * ahead[2] > 0) }
+  /** In front of the eye, and between the sides of the picture, with its own width to spare. */
+  shown({ view: { right, ahead, f }, w, h }, v, far) { const d = [v.x - this.eye[0], v.z - this.eye[2]], deep = d[0] * ahead[0] + d[1] * ahead[2]; return far < 4 || (far < 70 && deep > 0 && abs(d[0] * right[0] + d[1] * right[2]) < deep * w / h / f + 1.8) }
   /** A place of the drawing, in the world; a place beside the pad: so far to the right of who looks, so high. */
   place(f, [x, y]) { const a = (x - STAND[0]) * UNIT * f.side, b = (STAND[1] - y) * UNIT; return this.at(f, a - b * sin(f.roll), b + a * sin(f.roll)) }
   at(f, x, y) { return [f.foot[0] + f.right[0] * x, f.foot[1] + y, f.foot[2] + f.right[2] * x] }
   draw(g, f) {
-    const x = f.ink, k = DOTS[0] / BOX[2]; x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, ...DOTS); x.setTransform(k, 0, 0, k, -BOX[0] * k, -BOX[1] * k); paint(x, f.svg, f.ids)
-    g.activeTexture(g.TEXTURE4); g.bindTexture(g.TEXTURE_2D, f.tex); g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); g.texSubImage2D(g.TEXTURE_2D, 0, 0, 0, g.RGBA, g.UNSIGNED_BYTE, f.sheet); g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); g.generateMipmap(g.TEXTURE_2D); g.activeTexture(g.TEXTURE0)
+    // (The size of a level of the texture: the levels under it are not read, those over it are made from it.)
+    const x = f.ink, n = f.level, W = DOTS[0] >> n, H = DOTS[1] >> n, k = W / BOX[2]; if (f.sheet.width !== W) { f.sheet.width = W; f.sheet.height = H } x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, W, H); x.setTransform(k, 0, 0, k, -BOX[0] * k, -BOX[1] * k); paint(x, f.svg, f.ids)
+    g.activeTexture(g.TEXTURE4); g.bindTexture(g.TEXTURE_2D, f.tex); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_BASE_LEVEL, n); g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); g.texSubImage2D(g.TEXTURE_2D, n, 0, 0, g.RGBA, g.UNSIGNED_BYTE, f.sheet); g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); g.generateMipmap(g.TEXTURE_2D); g.activeTexture(g.TEXTURE0)
   }
 
   /** Among the solids of the game, with their light. `put(name, matrix)` draws one. */

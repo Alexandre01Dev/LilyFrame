@@ -1,5 +1,5 @@
 // The page's side. The game gives values (health, place, lamps...) and calls notify, hurt, pick; the page calls use, answer, again.
-const { watch, provide } = lilyframe;
+const { watch, provide, values } = lilyframe; // (taken once: FrogLight's window withdraws the name when the page is loaded)
 const root = document.documentElement, $ = (s, e = document) => e.querySelector(s), $$ = (s, e = document) => [...e.querySelectorAll(s)];
 const style = (name, value) => root.style.setProperty(name, value);
 const TINTS = { lantern: '#FFC24D', orange: '#FF9A3D', plank: '#FFE3A6', net: '#6FE0C0', whistle: '#F78BB6' };
@@ -57,7 +57,7 @@ function mark() {
 // ---- the objects
 watch('bag', (all) => {
   $('.bag').innerHTML = all.map(([kind, count, name]) => `<li class="${kind} glass${count ? '' : ' none'}" style="--own:${TINTS[kind]}"><img src="art/${kind}.svg" alt=""><span>${name}</span>${count > 1 ? `<b>${count}</b>` : ''}</li>`).join('');
-  hold(lilyframe.values.hand);
+  hold(values.hand);
 });
 function hold(n) { $$('.bag li').forEach((e, i) => e.classList.toggle('on', i === n)); }
 watch('hand', hold);
