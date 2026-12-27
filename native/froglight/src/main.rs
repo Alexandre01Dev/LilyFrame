@@ -5230,6 +5230,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // seconds made more pictures than the screen takes, and a letter typed meanwhile waited with them.) That time is the
         // beat of the page's animation frames, for what they change to be drawn as they run.
         let beat = next_beat(scripts.as_ref(), frame_begun, frame_step);
+        // (A frame the screen took only after that beat leaves them some room all the same: each frame then ended past the
+        // next one's time, and a page's timers waited for a frame each, 62 of them a second in place of a thousand, one run
+        // in three. Not what waits for the beat itself, the page's animation frames.)
+        let beat = match scripts.as_ref() {
+            Some(s) if !s.wakes_on_a_beat() => beat.max(last_frame + frame_step / 4),
+            _ => beat,
+        };
         if (news || timer) && !due && !dirty && settle == 0 && !step_due && splash.is_none() && !hidden_window && !unseen
             && now < beat
             && capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always

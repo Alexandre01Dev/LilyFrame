@@ -3348,6 +3348,11 @@ impl Running {
         [self.next_due.and_then(|ms| instant_after(self.started, ms)), self.pictures_wake()].into_iter().flatten().min()
     }
 
+    /// Whether what its scripts wait for next is an animation frame: it is due on a beat (`beat_after`).
+    pub fn wakes_on_a_beat(&self) -> bool {
+        self.told_frame_step.zip(self.next_due).is_some_and(|(step, due)| on_a_beat(due, (step.as_secs_f64() * 1e7).round() / 1e4))
+    }
+
     /// The records its scripts have made since it started: as many as before, they changed nothing of the page.
     pub fn records(&self) -> u64 {
         self.records
@@ -4553,6 +4558,9 @@ mod tests {
         assert_eq!(beat_after(8.0, 8.0), Some(16.0));
         assert_eq!(beat_after(100.0, 8.0), Some(104.0));
         assert_eq!(beat_after(1.0, 0.0), None);
+        // An animation frame waits for a beat; a timer, hardly ever.
+        assert!(on_a_beat(beat_after(12_345.6, 16.6667).unwrap(), 16.6667) && on_a_beat(16.0, 8.0));
+        assert!(!on_a_beat(12_345.6, 16.6667) && !on_a_beat(4.0, 8.0) && !on_a_beat(1.0, 0.0));
     }
 
     /// A script's request says one of the policies, or that its page said none yet when it was made.
@@ -4730,6 +4738,11 @@ pub fn due_time(text: &str, now: f64) -> Option<f64> {
     let due: f64 = text.trim().parse().ok()?;
     let now = if now.is_finite() { now.max(0.0) } else { 0.0 };
     Some(if due.is_nan() { now } else { due.clamp(0.0, now + MAX_TIMER_DELAY_MS) })
+}
+
+/// Whether `at` is one of the beats `step` milliseconds apart, to a hundredth of a millisecond.
+fn on_a_beat(at: f64, step: f64) -> bool {
+    step > 0.0 && (at / step - (at / step).round()).abs() * step < 0.01
 }
 
 /// The first of the beats `step` milliseconds apart, counted from zero, that comes after `at`.
