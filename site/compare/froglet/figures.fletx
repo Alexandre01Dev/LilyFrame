@@ -1,17 +1,17 @@
 include std.dom;
 import kit.{tr};
 
-// What was measured: the same figures as ../data.js, under the same conditions. A figure that is null is being measured.
+// The same figures as ../data.js, under the same conditions.
 
-/// One app: memory and graphics in MB of 1,048,576 bytes, disk in MB of a million bytes.
-export record Weighed { name: String, memory: Float?, graphics: Float?, disk: Float?, opening: Float?, answer: Float? }
+/// One app: memory in MB of 1,048,576 bytes, disk in MB of a million bytes.
+export record Weighed { name: String, memory: Float, disk: Float, processes: Int }
 
 export fun weighed(app: String): Weighed {
-    if (app == "froglet") { return Weighed(name: "LilyFrame", memory: 28.8, graphics: 7.5, disk: 26.4, opening: null, answer: null); }
-    if (app == "unbound") { return Weighed(name: "LilyFrame Unbound", memory: 33.3, graphics: 7.5, disk: 76.6, opening: null, answer: null); }
-    if (app == "electron") { return Weighed(name: "Electron", memory: 94.1, graphics: 6.9, disk: 300.7, opening: null, answer: null); }
-    if (app == "tauri") { return Weighed(name: "Tauri", memory: 66.3, graphics: 8.2, disk: 3.2, opening: null, answer: null); }
-    return Weighed(name: "CEF 127", memory: 150.9, graphics: 7.5, disk: 271.9, opening: null, answer: null);
+    if (app == "froglet") { return Weighed(name: "LilyFrame", memory: 28.8, disk: 26.4, processes: 1); }
+    if (app == "unbound") { return Weighed(name: "LilyFrame Unbound", memory: 33.3, disk: 76.6, processes: 1); }
+    if (app == "electron") { return Weighed(name: "Electron", memory: 94.1, disk: 300.7, processes: 4); }
+    if (app == "tauri") { return Weighed(name: "Tauri", memory: 66.3, disk: 3.2, processes: 4); }
+    return Weighed(name: "CEF 127", memory: 150.9, disk: 271.9, processes: 6);
 }
 
 /// One decimal at most: std.math does not work in a page yet (GAPS.md).
@@ -37,9 +37,8 @@ export fun log2(v: Float): Float {
     return whole + 2.0 * sum / 0.6931471805599453;
 }
 
-/// By how much the lighter one takes less. A gap in our favour is told down to the whole megabyte below, one in theirs as it is.
+/// By how much LilyFrame takes less, down to the whole megabyte below.
 export fun gap(ours: Float, theirs: Float): String {
-    if (ours > theirs) { return sized(ours - theirs); }
     const n: Int = Int(theirs - ours + 0.000001);
     return unit(str(n));
 }

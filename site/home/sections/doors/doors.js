@@ -1,0 +1,41 @@
+// Where should your interface show? A signpost at the edge of the water: each sign is a link to a page, and the object that stands on the
+// water at the right is the picture of the page one aims at. It follows the mouse and the keyboard; a finger opens the page at once.
+import { PAGES, ready } from '../../../nav/pages.js'
+import { FACES, strings as chat } from '../../weights/app.js'
+import { strings as firms } from '../../../enterprise/words.js'
+import { strings } from './words.js'
+
+/** From the top sign to the bottom one: [its picture and its words, the page it leads to, the one that stands in until that page exists]. */
+const WAYS = [['window', 'create'], ['software', 'embed', 'enterprise'], ['game', 'games'], ['web', 'web'], ['device', 'nano']]
+const ART = new URL('../game/pc/trial-all/hud/art/', import.meta.url).href, dots = '<i></i><i></i><i></i>'
+// what grows on the bank: three reeds, those of the game, and the grass at the foot of the post
+const REEDS = '<svg class="doors-reeds" viewBox="0 0 90 170"><g fill="none" stroke-linecap="round"><path stroke="#2F6E47" stroke-width="4" d="M22 168Q20 100 26 50M46 168Q46 90 44 24M66 168Q70 120 66 78"/><path stroke="#2F6E47" stroke-width="3.500" d="M34 168Q26 130 6 104M58 168Q66 140 84 122"/><path stroke="#6B3A22" stroke-width="10" d="M26 50L27 28M44 26V4M66 78V58"/></g></svg>'
+const GRASS = '<svg class="doors-grass" viewBox="0 0 120 40" aria-hidden="true"><path fill="#103F37" d="M0 40Q60 14 120 40z"/><path fill="none" stroke="#2F6E47" stroke-width="3" stroke-linecap="round" d="M26 36Q24 24 16 16M34 34Q34 20 30 8M46 33Q48 22 56 14M66 33Q66 22 60 12M80 34Q82 20 90 10M88 35Q92 26 102 20"/></svg>'
+
+const PICTURES = {
+  // the little chat of the kit (design/window), at rest
+  window: (t, c) => `<p class="doors-bar">${dots}Chat</p><p class="doors-room"><b>${c.room}</b>${['lily', 'moss', 'mint', 'you'].map(w => `<svg viewBox="0 0 40 40">${FACES[w]}</svg>`).join('')}</p><ul>${c.talk.slice(0, 3).map(([w, s]) => `<li><b>${c.names[w]}</b> ${s}</li>`).join('')}</ul><p class="doors-field">${c.write}<svg viewBox="0 0 16 16"><path d="M2.2 7.6 13.6 2.4 9.4 13.6 7.4 8.8Z"/></svg></p>`,
+  // the stock screen of the page for companies: the same three products on both sides of the line
+  software: (t, c, s) => `<div class="doors-old"><p>${s.name}</p><ul>${s.rows.map(([ref, name, n]) => `<li${n < 10 ? ' class="low"' : ''}>${ref} ${name.toUpperCase()}</li>`).join('')}</ul><b>F5 ${s.order.toUpperCase()}</b></div><div class="doors-new"><p>${s.title}</p><ul>${s.rows.map(([, name, n]) => `<li${n < 10 ? ' class="low"' : ''}>${name}<em>${n < 10 ? s.low : s.ok}</em></li>`).join('')}</ul><b>${s.order}</b></div>`,
+  // the game of the games page, simpler, and two pieces of its HUD
+  game: t => `<svg class="doors-land" viewBox="0 0 560 350" preserveAspectRatio="xMidYMid slice"><path fill="#123A46" d="M0 0H560V350H0z"/><g fill="#CFE9E4"><circle cx="58" cy="44" r="1.600"/><circle cx="118" cy="92" r="1.300"/><circle cx="296" cy="36" r="1.500"/><circle cx="402" cy="74" r="1.600"/><circle cx="470" cy="32" r="1.300"/><circle cx="522" cy="98" r="1.500"/><circle cx="352" cy="118" r="1.200"/></g><circle cx="204" cy="86" r="50" fill="#1C5160"/><circle cx="204" cy="86" r="30" fill="#FFF1C4"/><g fill="#EBD69A"><circle cx="195" cy="77" r="6"/><circle cx="213" cy="94" r="7.500"/><circle cx="196" cy="99" r="4"/></g><path fill="#0B252D" d="M0 176q70-18 150-6t160-8 130 8 120-8v40H0z"/><path fill="#1A5663" d="M0 190h560v160H0z"/><g fill="#23697680"><path d="M30 214h70v3H30zM430 206h90v3h-90zM470 236h64v3h-64z"/></g><path fill="#1E8A55" d="M96 214h330l64 70H34z"/><path fill="#125A3B" d="M34 284h456v66H34z"/><g><path fill="#4A35A8" d="M112 186h56v46h-56z"/><path fill="#5D46C9" d="M118 192h44v34h-44z"/><path fill="#4A35A8" d="M140 142h54v46h-54z"/><path fill="#5D46C9" d="M146 148h42v34h-42z"/><path fill="#3C2A8C" d="M168 188h46v44h-46z"/><path fill="#4F3AB3" d="M174 194h34v32h-34z"/></g><path fill="#B98248" d="M218 262h108l54 88H160z"/><path fill="#9A6735" d="M212 278h120l3 4H209zM199 299h146l3 5H195zM184 324h176l4 5H180z"/><path fill="#8A5528" d="M206 236h15v46h-15zM324 236h15v46h-15z"/><g stroke-linecap="round" stroke-width="5" stroke="#4C9A50"><path d="M396 268V150M416 276V128M434 280V166M66 282V176M84 270V198"/></g><g stroke-linecap="round" stroke-width="11" stroke="#7A3A1E"><path d="M396 150V126M416 126V100M434 166V144M66 176V152M84 198V178"/></g><g><circle cx="500" cy="232" r="84" fill="#FFC24D" opacity=".1"/><circle cx="500" cy="232" r="58" fill="#FFC24D" opacity=".16"/><path fill="#2A3338" d="M486 172h28v12h-28zM462 184h76l-10 14h-56zM460 268h80v14h-80z"/><path fill="#FFD777" d="M470 198h60v70h-60z"/><path fill="#FFF3C9" d="M480 206h40v54h-40z"/><path fill="#2A3338" d="M466 198h6v70h-6zM528 198h6v70h-6zM497 198h6v70h-6z"/></g></svg><div class="doors-life"><svg viewBox="0 0 250 100" preserveAspectRatio="none"><path fill="#FF8A6B" d="M0 7Q12.500 0 25 7T50 7T75 7T100 7T125 7T150 7T175 7T200 7T225 7T250 7V100H0Z"/></svg><img src="${ART}lotus.svg" alt=""><b>100</b></div><ul class="doors-bag"><li><img src="${ART}lantern.svg" alt="">${t.lantern}</li>${['orange', 'plank', 'net', 'whistle'].map(n => `<li><img src="${ART}${n}.svg" alt=""></li>`).join('')}</ul>`,
+  // the counter of LilyFrame Web, under the tab of a browser
+  web: t => `<p class="doors-tab">${t.counter}</p><p class="doors-address"><span>${t.address}</span></p><div class="doors-count"><b>3</b><p><strong>${t.counter}</strong><span>${t.add}</span><span class="quiet">${t.reset}</span></p></div>`,
+  // the thermostat of Nano. The smallest of the five, on purpose
+  device: t => `<div class="doors-glass"><p>${t.room}</p><svg viewBox="0 0 200 200"><g fill="none" stroke-width="15" stroke-linecap="round"><path stroke="#2A5058" d="M43.400 156.600A80 80 0 1 1 156.600 156.600"/><path stroke="#F78BB6" d="M43.400 156.600A80 80 0 0 1 133.800 27.500"/></g><text x="103" y="119" text-anchor="middle">${t.degrees}</text></svg><i class="less"></i><i class="more"></i></div>`,
+}
+
+export function doors(root, { lang = 'en' } = {}) {
+  const t = strings[lang] ?? strings.en, say = [t, chat[lang] ?? chat.en, (firms[lang] ?? firms.en).till], keep = new URLSearchParams(location.search).has('plan') ? '&plan' : ''
+  const ways = WAYS.map(([what, ...pages]) => ({ what, page: pages.find(ready) })).filter(w => w.page).map(w => ({ ...w, sign: t.ways[w.what][0], about: t.ways[w.what][1], name: PAGES[w.page][lang][0], to: new URL(`../../../${PAGES[w.page].url}?lang=${lang}${keep}`, import.meta.url).href }))
+  const thing = w => `<div class="doors-thing doors-${w.what}">${PICTURES[w.what](...say)}</div>`
+  root.classList.add('doors')
+  root.innerHTML = `<div class="doors-water" aria-hidden="true"></div><div class="doors-bank" aria-hidden="true"><svg viewBox="0 0 640 150" preserveAspectRatio="none"><path fill="#0B2E2F" d="M0 34C90 14 190 22 280 50S470 112 640 150H0z"/><path fill="#103F37" d="M0 76C110 56 210 70 300 98S420 138 500 150H0z"/></svg>${REEDS}</div>
+  <div class="doors-post"><h2>${t.title}</h2><ul>${ways.map((w, i) => `<li class="doors-${i}"><a href="${w.to}" aria-describedby="doors-${w.what}"><span class="sign back"><b>${w.sign}</b></span></a><p id="doors-${w.what}">${w.about}</p></li>`).join('')}</ul>${GRASS}</div>
+  <div class="doors-views" aria-hidden="true">${ways.map(w => `<a class="doors-view" href="${w.to}" tabindex="-1"><div class="doors-stand">${thing(w)}<div class="doors-mirror">${thing(w)}</div></div><p><b>${w.name}</b>${w.about}</p></a>`).join('')}</div>`
+  const signs = [...root.querySelectorAll('li>a')], views = [...root.querySelectorAll('.doors-view')]; let clock = 0
+  const aim = n => { clearTimeout(clock); signs.forEach((s, i) => s.classList.toggle('aimed', i === n)); views.forEach((v, i) => v.classList.toggle('shown', i === n)) }
+  // the mouse has to stay a moment on a sign: on its way to the picture it may cross another one. A finger changes nothing, it opens the page
+  signs.forEach((s, i) => { s.addEventListener('focus', () => aim(i)); s.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') { clearTimeout(clock); clock = setTimeout(aim, 70, i) } }); s.addEventListener('pointerleave', () => clearTimeout(clock)) })
+  aim(0); return {}
+}

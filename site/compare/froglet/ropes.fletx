@@ -10,15 +10,10 @@ record Hang { x: Float, loose: Float }
 
 store { width: Int = 900 }
 
-fun between(a: Float?, b: Float?): Hang {
-    if (a == null || b == null) { return Hang(x: 0.0, loose: 1.0); }
-    const apart = a - b;
-    // under 1 MB apart, five runs do not tell one from the other
-    if (apart < 1.0 && apart > -1.0) { return Hang(x: 0.0, loose: 0.0); }
-    return Hang(x: log2(a / b) / 4.700439718141092, loose: 0.0);
-}
+/// From the middle to our side, as far as it is times less: a doubling is always the same step.
+fun between(a: Float, b: Float): Hang { return Hang(x: log2(a / b) / 4.700439718141092, loose: 0.0); }
 
-fun middle(h: Hang, w: Float): Float { return w / 2.0 + h.x * (w / 2.0 - 68.0); }
+fun middle(h: Hang, w: Float): Float { return w / 2.0 + h.x * (w / 2.0 - (if (w > 500.0) 88.4 else 68.0)); }
 
 /// The height of the rope at X: a hollow when it hangs, a dip under the sign when it is tight.
 fun height(h: Hang, w: Float, X: Float): Float {
@@ -55,9 +50,10 @@ fun twist(h: Hang, w: Float): String {
     return d;
 }
 
-fun Rope(name: fun(): String, a: fun(): Float?, b: fun(): Float?): Node {
+/// One rope: what it is about, the two numbers, how they are written, and what the sign says.
+fun Rope(name: fun(): String, a: fun(): Float, b: fun(): Float, shown: fun(Float): String, number: fun(): String, word: fun(): String): Node {
     state now = between(a(), b());
-    // a click slides the sign and tightens the rope in 400 ms; nothing moves by itself
+    // a click slides the sign in 400 ms; nothing moves by itself
     var at: Hang = between(a(), b());
     var from: Hang = at;
     var goal: Hang = at;
@@ -67,7 +63,7 @@ fun Rope(name: fun(): String, a: fun(): Float?, b: fun(): Float?): Node {
         step = step + 1;
         const left = 1.0 - Float(step) / 24.0;
         const k = 1.0 - left * left * left;
-        at = Hang(x: from.x + (goal.x - from.x) * k, loose: from.loose + (goal.loose - from.loose) * k);
+        at = Hang(x: from.x + (goal.x - from.x) * k, loose: 0.0);
         now = at;
         if (step < 24) { setTimeout(walk, 16); }
     };
@@ -82,38 +78,34 @@ fun Rope(name: fun(): String, a: fun(): Float?, b: fun(): Float?): Node {
         }
     }
     const w = fun(): Float { return Float(width()); };
-    const tight = fun(): Bool { return a() != null && b() != null; };
-    const apart = fun(): Float { const u = a(); const v = b(); return if (u == null || v == null) 0.0 else if (u > v) u - v else v - u; };
-    const told = fun(): String { const u = a(); const v = b(); return if (u == null || v == null) "" else gap(u, v); };
-    const least = fun(first: Bool): Bool { const u = a(); const v = b(); return u != null && v != null && (apart() < 1.0 || (if (first) u < v else v < u)); };
-    const hung = <div class={s.ropesTied}>{if (apart() < 1.0) <p class={s.ropesEven}>{(if (apart() == 0.0) tr(fr: "autant", en: "the same") else tr(fr: "presque autant", en: "almost the same"))}</p> else <Sign number={told()} word={tr(fr: "de moins", en: "less")} back={now.x > 0.0}/>}</div>;
+    const won = fun(): Bool { return a() < b(); };
+    const hung = <div class={s.ropesTied(broad: roomy())}><Sign number={number()} word={word()}/></div>;
     effect {
         const x = middle(now, w());
         hung.style.setProperty("--x", str(tenths(x)) + "px");
         hung.style.setProperty("--y", str(tenths(height(now, w(), x) + 3.0)) + "px");
     }
-    return <li class={s.ropesRow(broad: roomy())}>
+    return <li class={s.ropesRow(broad: roomy(), two: rival() == "tauri", lost: !won())}>
         <h2 class={s.ropesName(broad: roomy())}>{name()}</h2>
-        <b class={s.ropesFigure(broad: roomy(), least: least(true))}>{shown(a())}</b>
+        <b class={s.ropesFigure(broad: roomy())}>{shown(a())}</b>
         <div class={s.ropesSpan(broad: roomy())}>
-            {if (tight()) hung else <em class={s.ropesSoon}>{tr(fr: "Mesure en cours", en: "Being measured")}</em>}
+            {hung}
             <svg class={s.ropesDrawing} aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
                 <path class={s.ropesStrand(part: RopesStrandPart.edge)} d={line(now, w())}/>
                 <path class={s.ropesStrand(part: RopesStrandPart.body)} d={line(now, w())}/>
                 <path class={s.ropesStrand(part: RopesStrandPart.twist)} d={twist(now, w())}/>
             </svg>
         </div>
-        <b class={s.ropesFigure(broad: roomy(), theirs: true, least: least(false))}>{shown(b())}</b>
+        <b class={s.ropesFigure(broad: roomy(), theirs: true)}>{shown(b())}</b>
     </li>;
 }
 
-fun shown(v: Float?): String { return if (v == null) "" else sized(v); }
-
 fun note(): String {
-    const by = if (rival() == "electron") tr(fr: "Electron 44, repris d’une app installée.", en: "Electron 44, taken from an installed app.")
-        else if (rival() == "tauri") tr(fr: "Tauri 2.12, avec les trois processus de WebKit que macOS lance pour lui.", en: "Tauri 2.12, with the three WebKit processes that macOS starts for it.")
-        else tr(fr: "CEF 127, de 2024 : une version récente peut peser autrement.", en: "CEF 127, of 2024: a recent version may weigh something else.");
-    return tr(fr: "27 décembre 2026, Mac M1 Pro, macOS 27, fenêtre ouverte, dix secondes au repos, cinq essais. Les graphismes font partie de la mémoire. ", en: "27 December 2026, M1 Pro Mac, macOS 27, window open, ten seconds at rest, five runs. Graphics are part of the memory. ") + by;
+    const by = if (rival() == "electron") "Electron 44."
+        else if (rival() == "tauri") tr(fr: "Tauri 2.12, avec les processus de WebKit que macOS lance pour lui.", en: "Tauri 2.12, with the WebKit processes that macOS starts for it.")
+        else tr(fr: "CEF 127, de 2024.", en: "CEF 127, of 2024.");
+    const ours8 = if (ours() == "unbound") tr(fr: "LilyFrame Unbound avec V8. ", en: "LilyFrame Unbound with V8. ") else "";
+    return tr(fr: "27 décembre 2026, Mac M1 Pro, macOS 27, fenêtre ouverte, dix secondes au repos, cinq essais. ", en: "27 December 2026, M1 Pro Mac, macOS 27, window open, ten seconds at rest, five runs. ") + ours8 + by;
 }
 
 export fun Ropes(): Node {
@@ -121,20 +113,21 @@ export fun Ropes(): Node {
         <li class={s.ropesMiddle(broad: roomy())} aria-hidden="true"></li>
         <li class={s.ropesPost(broad: roomy())} aria-hidden="true"></li>
         <li class={s.ropesPost(broad: roomy(), theirs: true)} aria-hidden="true"></li>
-        <Rope name={fun(): String { return tr(fr: "Mémoire", en: "Memory"); }} a={fun(): Float? { return weighed(ours()).memory; }} b={fun(): Float? { return weighed(rival()).memory; }}/>
-        <Rope name={fun(): String { return tr(fr: "Graphismes", en: "Graphics"); }} a={fun(): Float? { return weighed(ours()).graphics; }} b={fun(): Float? { return weighed(rival()).graphics; }}/>
-        <Rope name={fun(): String { return tr(fr: "Disque", en: "Disk"); }} a={fun(): Float? { return weighed(ours()).disk; }} b={fun(): Float? { return weighed(rival()).disk; }}/>
-        <Rope name={fun(): String { return tr(fr: "Ouverture", en: "Opening"); }} a={fun(): Float? { return weighed(ours()).opening; }} b={fun(): Float? { return weighed(rival()).opening; }}/>
-        <Rope name={fun(): String { return tr(fr: "Temps de réponse", en: "Response time"); }} a={fun(): Float? { return weighed(ours()).answer; }} b={fun(): Float? { return weighed(rival()).answer; }}/>
+        <Rope name={fun(): String { return tr(fr: "Mémoire", en: "Memory"); }} a={fun(): Float { return weighed(ours()).memory; }} b={fun(): Float { return weighed(rival()).memory; }}
+            shown={fun(v: Float): String { return sized(v); }} number={fun(): String { return gap(weighed(ours()).memory, weighed(rival()).memory); }} word={fun(): String { return tr(fr: "de moins", en: "less"); }}/>
+        <Rope name={fun(): String { return tr(fr: "Sur le disque", en: "On disk"); }} a={fun(): Float { return weighed(ours()).disk; }} b={fun(): Float { return weighed(rival()).disk; }}
+            shown={fun(v: Float): String { return sized(v); }} number={fun(): String { return gap(weighed(ours()).disk, weighed(rival()).disk); }} word={fun(): String { return tr(fr: "de moins", en: "less"); }}/>
+        <Rope name={fun(): String { return tr(fr: "Processus", en: "Processes"); }} a={fun(): Float { return Float(weighed(ours()).processes); }} b={fun(): Float { return Float(weighed(rival()).processes); }}
+            shown={fun(v: Float): String { return str(Int(v)); }} number={fun(): String { return tr(fr: "Un seul", en: "Just one"); }} word={fun(): String { return tr(fr: "processus", en: "process"); }}/>
     </ul>;
     // the ropes are as long as the room between the posts
-    const measure = fun() { if (list.clientWidth > 0) { setWidth(if (roomy()) list.clientWidth - 442 else list.clientWidth - 24); } };
+    const measure = fun() { if (list.clientWidth > 0) { setWidth(if (roomy()) list.clientWidth - 482 else list.clientWidth - 24); } };
     window.addEventListener("resize", fun(e: Event) { setTimeout(fun() { measure(); }, 0); });
     setTimeout(fun() { measure(); }, 0);
     return <section class={s.ropesView(broad: roomy())} id="less">
         <div class={s.ropesWords(broad: roomy())}>
-            <h1 class={s.ropesTitle}>{tr(fr: "Qui prend le moins ?", en: "Which one takes less?")}</h1>
-            <p class={s.ropesLead}>{tr(fr: "Le même petit chat des deux côtés. Sur chaque corde, la pancarte va vers celui qui prend le moins. Plus elle est loin du milieu, plus il est petit à côté de l’autre.", en: "The same small chat on both sides. On each rope, the sign goes to the one that takes less. The farther from the middle, the smaller it is beside the other.")}</p>
+            <h1 class={s.ropesTitle}>{tr(fr: "La même app, avec moins de mémoire.", en: "The same app, with less memory.")}</h1>
+            <p class={s.ropesLead}>{tr(fr: "Le même petit chat des deux côtés. Sur chaque corde, la pancarte dit ce que LilyFrame vous fait gagner.", en: "The same small chat on both sides. On each rope, the sign says what LilyFrame saves you.")}</p>
         </div>
         {list}
         <p class={s.ropesSame(broad: roomy())} aria-hidden="true">{tr(fr: "autant", en: "the same")}</p>

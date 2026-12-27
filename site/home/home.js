@@ -41,7 +41,7 @@ $('.site-foot').innerHTML = `<div class="rows"><div><div class="logo">${LOGO}Lil
 
 // ---- the sections. The pond begins alone. Each of the others comes when one is less than two windows away from it: one at a time, the nearest
 // first, between two movements of the page. Until then its place is kept (heights.js), so nothing jumps when it comes
-const WHERE = { weights: 'weights/weights', compile: 'sections/compile/compile', race: 'sections/race/race', froglet: 'sections/froglet/froglet', game: 'sections/game/pc/trial-all/game', embed: 'sections/embed/live/embed', ai: 'sections/ai/ai', studio: 'sections/studio/studio', start: 'start' }
+const WHERE = { weights: 'weights/weights', compile: 'sections/compile/compile', race: 'sections/race/race', froglet: 'sections/froglet/froglet', doors: 'sections/doors/doors', embed: 'sections/embed/live/embed', ai: 'sections/ai/ai', studio: 'sections/studio/studio', start: 'start' }
 const page = window.page = {}, coming = {}, wanted = new Set(), wait = ms => new Promise(ok => setTimeout(ok, ms)), rest = () => new Promise(ok => window.requestIdleCallback ? requestIdleCallback(ok, { timeout: 400 }) : setTimeout(ok, 30))
 // A file can get lost on the way: it is asked for twice more before the section gives up. (An address that failed is remembered by the
 // browser as a failed module, so a second try of a script has an address of its own.)
@@ -52,14 +52,14 @@ if (new URLSearchParams(location.search).has('draft')) { import('../all/draft.js
 let moved = 0; addEventListener('scroll', () => { moved = performance.now() }, { passive: true })
 
 /** How tall a section will be at this width: between the two widths that were measured. */
-const tall = id => { if (id === 'weights' && innerWidth > 860) return Math.max(640, Math.min(innerHeight - 62, 900)); const l = HEIGHTS[lang][id] ?? [], W = HEIGHTS.widths, w = innerWidth, i = W.findIndex(v => v >= w); return i < 0 ? l.at(-1) : !i ? l[0] : Math.round(l[i - 1] + (l[i] - l[i - 1]) * (w - W[i - 1]) / (W[i] - W[i - 1])) }
+const tall = id => { if (id === 'doors' && innerWidth > 900) return Math.max(620, Math.min(innerHeight - 62, 800)); if (id === 'weights' && innerWidth > 860) return Math.max(640, Math.min(innerHeight - 62, 900)); const l = HEIGHTS[lang][id] ?? [], W = HEIGHTS.widths, w = innerWidth, i = W.findIndex(v => v >= w); return i < 0 ? l.at(-1) : !i ? l[0] : Math.round(l[i - 1] + (l[i] - l[i - 1]) * (w - W[i - 1]) / (W[i] - W[i - 1])) }
 const keep = () => { for (const id in WHERE) if (!page[id]) $('#' + id).style.minHeight = (tall(id) ?? 900) + 'px' }; keep(); addEventListener('resize', keep)
 
 /** Brings a section, once: its files, then, when the page is quiet, the section itself. One that cannot start leaves the rest of the page alone. */
 const bring = id => coming[id] ??= (async () => {
   const root = $('#' + id), at = `./${WHERE[id]}`
   try {
-    const [m] = await Promise.all([script(at + '.js'), sheet(at + '.css')]); if (distance(id) > innerHeight && id !== 'game') await rest()
+    const [m] = await Promise.all([script(at + '.js'), sheet(at + '.css')]); if (distance(id) > innerHeight) await rest()
     page[id] = await m[id](root, { lang }) ?? {}; root.style.minHeight = ''; turn()
   } catch (e) { root.hidden = true; console.warn(`${id}: not shown,`, e) }
 })()
@@ -67,12 +67,11 @@ let busy = false; const distance = id => { const r = $('#' + id).getBoundingClie
 async function next() { if (busy) return; busy = true; while (wanted.size) { const id = [...wanted].sort((a, b) => distance(a) - distance(b))[0]; wanted.delete(id); await bring(id) } busy = false }
 page.bring = bring // (for the tests)
 
-// Let the game start as soon as its canvas enters the window. Its own observer
-// pauses it out of view. Other scenes still share a single turn.
+// One scene at a time: the one that is most in view.
 const shown = new Map(), far = new Set(), sections = [...document.querySelectorAll('main>section')], idOf = e => e.id; let active = null
 function turn() {
   const best = sections.reduce((a, e) => (shown.get(e) ?? 0) > (shown.get(a) ?? 0) ? e : a, sections[0])
-  for (const e of sections) { const s = page[e.id], on = (e === best || e.id === 'game') && shown.get(e) > 0 && !document.hidden; if (s && s.runs !== on) { s.runs = on; s[on ? 'resume' : 'pause']?.() } } active = best
+  for (const e of sections) { const s = page[e.id], on = e === best && shown.get(e) > 0 && !document.hidden; if (s && s.runs !== on) { s.runs = on; s[on ? 'resume' : 'pause']?.() } } active = best
 }
 // Intersection ratios can stay at 1 when an empty placeholder grows into
 // a full window. Compare the current visible heights together after layout.
@@ -105,15 +104,8 @@ document.addEventListener('visibilitychange', turn)
 
 // ---- it begins. An address that names a section goes to it first
 const aim = document.getElementById(location.hash.slice(1)); if (aim) aim.scrollIntoView()
-// Start the game module in parallel, even while the pond is appearing.
-// The stage's own observer decides when to allocate the WebGL buffers.
-const earlyGame = new IntersectionObserver(events => {
-  if (!events.some(e => e.isIntersecting)) return
-  earlyGame.disconnect(); bring('game')
-}, { rootMargin: '3600px 0px' })
-earlyGame.observe($('#game'))
 page.pond = await script('./pond/pond.js').then(m => m.pond($('#pond'), { lang, learn: '#start' })).catch(e => { $('#pond').hidden = true; console.warn('pond: not shown,', e) }); window.scene = page.pond; visibility()
 if (!aim) await page.pond?.ready?.catch(e => console.warn('pond: a window is missing,', e)); await rest()
-for (const id in WHERE) { const e = $('#' + id); away.observe(e); if (id !== 'game') perf.near(e, () => { wanted.add(id); next() }, '1100px 0px') }
+for (const id in WHERE) { const e = $('#' + id); away.observe(e); perf.near(e, () => { wanted.add(id); next() }, '1100px 0px') }
 if (aim && WHERE[aim.id]) { await bring(aim.id); if (performance.now() - moved > 300 || Math.abs(aim.getBoundingClientRect().top) < innerHeight) aim.scrollIntoView() }
 page.ready = true
