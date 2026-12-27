@@ -3,7 +3,7 @@ const lab = document.querySelector('[data-lab]')
 const lang = document.documentElement.lang, fr = lang === 'fr'
 const t = (a,b) => fr ? a : b
 const items = [
-  [t('Automobile','Automotive'), t('Un habitacle à votre mesure','A cabin that feels like yours'), t('Réglez la température côté conducteur. Le cadran et la lumière de l’habitacle suivent votre geste.', 'Adjust the driver’s temperature. The dial and cabin lighting follow the control.'), 'rendering', t('Découvrir le rendu 3D','Explore 3D rendering')],
+  [t('Automobile','Automotive'), t('Un habitacle à votre mesure','A cabin that feels like yours'), t('Réglez l’air côté conducteur. Le cadran suit votre geste.', 'Set the air on the driver’s side. The dial follows your hand.'), 'rendering', t('Découvrir le rendu 3D','Explore 3D rendering')],
   [t('Navigateur IA','AI browser'), t('Laissez l’agent vérifier la commande','Let the agent check an order'), t('Bientôt. Ici, un exemple sans IA. Faites varier le stock du dépôt. Vérifiez la quantité manquante puis relisez le message proposé au client.', 'Coming soon. This example runs without AI. Adjust the warehouse stock. Check the shortfall, then review the proposed reply to the customer.'), 'coming-soon', t('Voir le prototype Unbound','Explore the Unbound prototype')],
   [t('Embarqué','Embedded'), t('Une interface, trois formats','One interface, three displays'),t('Passez d’un grand panneau à un écran de poche. La courbe et la commande restent accessibles, même sur une surface étroite.','Switch from a wide panel to a handheld screen. The chart and control stay within reach on the narrow screen.'),'', t('Intégrer le moteur natif','Embed the native engine')],
   [t('Logiciels','Software'),t('Repérez la mémoire retenue','See what stays in memory'),t('Ouvrez puis fermez un album de travail. Comparez la mémoire conservée avec et sans libération des images.', 'Open and close a project album. Compare memory use when images are retained or released.'),'scalpel', t('Essayer Scalpel','Try Scalpel')]
@@ -12,7 +12,7 @@ const items = [
 const base = lab.dataset.base ?? '../../', docs = !lab.dataset.base
 const local = k => base+'computer/page/'+k+'.html?lang='+lang
 lab.innerHTML = `<div class="cases" role="group" aria-label="${t('Secteur','Sector')}">${items.map(([name],i)=>`<button type="button" data-case="${i}" aria-pressed="false">${name}</button>`).join('')}</div>
-<div class="showroom"><div class="description"><small></small><strong></strong><p></p><a></a></div><div class="display"></div></div>`
+<div class="showroom"><div class="description"><strong></strong><p></p><small></small><a></a></div><div class="display"></div></div>`
 const display = lab.querySelector('.display'), about = lab.querySelector('.description')
 const $ = s=>display.querySelector(s)
 const demo = t('Données simulées','Simulated data')
@@ -25,16 +25,12 @@ const views = [
     <path class="arc" pathLength="100" d="M63.34 215.68 A118 118 0 1 1 256.66 215.68" fill="none" stroke-width="7" stroke-linecap="round"/>
     <g fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"><path d="M138 81h32a6 6 0 1 0-5-9M145 90h33M149 99h10a6 6 0 1 1-5 9"/></g>
     <text x="160" y="185" text-anchor="middle" fill="#f3fcff" font-size="68"></text>
-    <text x="160" y="216" text-anchor="middle" fill="#bad5df" font-size="14" letter-spacing="3">AUTO</text></svg>
-    <label>${t('Température conducteur','Driver temperature')}<input type="range" min="16" max="28" value="21.5" step=".5"></label></div>`
+    <text class="unit" x="160" y="216" text-anchor="middle" fill="#bad5df" font-size="17">${t('Ventilation','Fan')}</text></svg>
+    <label>${t('Ventilation, de 0 à 5','Fan, from 0 to 5')}<input type="range" min="0" max="5" value="3" step="1"></label></div>`
     const input=$('input')
     input.oninput=()=>{
-      const v=Number(input.value), percent=(v-16)/12
-      const color=v<20?'#61dbff':v<23?'#77f1c2':v<25?'#ffd687':'#ff9679'
-      $('.dash').style.setProperty('--air',color)
-      $('text').textContent=v.toLocaleString(lang,{minimumFractionDigits:1})+'°'
-      input.setAttribute('aria-valuetext',$('text').textContent+' C')
-      $('.arc').setAttribute('stroke-dasharray',100*percent+' 100')
+      $('text').textContent=input.value
+      $('.arc').setAttribute('stroke-dasharray',20*input.value+' 100')
     }
     input.oninput()
   },

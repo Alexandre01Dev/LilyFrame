@@ -4,7 +4,7 @@ import { strings } from './words.js'
 
 const HILLS = '<svg viewBox="0 0 540 460" aria-hidden="true"><circle cx="392" cy="196" r="62" fill="#FFD27A"/><path fill="#4A6BE8" d="M0 332C70 268 128 250 196 286S330 372 396 330 498 250 540 262V460H0z"/><path fill="#2B4BC9" d="M0 392C88 338 170 330 250 366S420 414 540 336V460H0z"/><path fill="none" stroke="#FFE9C4" stroke-width="4" d="M0 392C88 338 170 330 250 366S420 414 540 336"/><circle cx="206" cy="348" r="9" fill="#fff"/></svg>'
 /** From the top layer to the bottom one: [its number, the element, what is written in it, its rule]. */
-const ROWS = t => [[3, 'button', `>${t.act}</`, 'background', '#07161b'], [2, 'h1', `>${t.km}</`, 'font', '500 132px Fira'], [1, 'img', ' src="hills.svg"', 'width', '100%'], [0, 'main', '', 'background', '#e8613c']]
+const ROWS = t => [[3, 'button', `>${t.act}</`, 'background', '#07161b'], [2, 'h1', `>${t.km}</`, 'font', '500 132px Fira'], [1, 'img', ' src="hills.svg"', 'width', '100%'], [0, 'main', '', 'background', '#ff8c6b']]
 const tag = (e, more) => `&lt;<i>${e}</i>${more.endsWith('</') ? more.slice(0, -2).replace('>', '&gt;') + `&lt;/<i>${e}</i>` : more}&gt;`
 
 export function compile(root, { lang = 'en' } = {}) {
