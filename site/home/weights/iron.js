@@ -1,7 +1,7 @@
 // An iron weight, drawn flat: its ring, its casting, the number in its hollow. The same one on the moving water and on the still one.
 const { max, round, sin, exp, PI } = Math
-// on the left what one knows, in grey; on the right ours, in green
-export const TONES = [{ top: '#A3B7BF', mid: '#4F6570', low: '#1A262C', deep: '#17232A', edge: '#DCEBF0' }, { top: '#9CEBB8', mid: '#3F9F63', low: '#154A2C', deep: '#0C3320', edge: '#D2FFE2' }]
+// what one knows, in grey; ours, in green
+export const TONES = { rival: { top: '#A3B7BF', mid: '#4F6570', low: '#1A262C', deep: '#17232A', edge: '#DCEBF0' }, ours: { top: '#9CEBB8', mid: '#3F9F63', low: '#154A2C', deep: '#0C3320', edge: '#D2FFE2' } }
 const trace = (x, p, r = 0) => { x.beginPath(); if (!r) p.forEach(([a, b], i) => i ? x.lineTo(a, b) : x.moveTo(a, b)); else { const n = p.length, [a, b] = p[n - 1], [c, d] = p[0]; x.moveTo((a + c) / 2, (b + d) / 2); p.forEach(([a, b], i) => { const [c, d] = p[(i + 1) % n]; x.arcTo(a, b, (a + c) / 2, (b + d) / 2, r) }) } x.closePath() }
 /** `w`: where it is, how it leans, its size and its number. `time` and `line`: the light of the water that moves on it, and where the surface is. */
 export function iron(x, w, tone, lang, lit, time, line = 0) {

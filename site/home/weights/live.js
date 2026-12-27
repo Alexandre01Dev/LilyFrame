@@ -46,7 +46,7 @@ export async function painter(p, perf) {
       const angle = Math.atan2(at(X + dx) - at(X - dx), dx * 2) * .7
       lotus.style.transform = `translate(${X.toFixed(1)}px,${(at(X) + row.scale).toFixed(1)}px) rotate(${angle.toFixed(4)}rad) scale(${row.scale})`
     }
-    lines.forEach(P => P && drawRope(x, P)); irons.forEach((w, i) => { if (w.load > 3.5) iron(x, w, TONES[i], lang, p.over === i || world.hand?.s === w, y, y0) })
+    lines.forEach(P => P && drawRope(x, P)); irons.forEach((w, i) => { if (w.load > 3.5) iron(x, w, TONES[p.sides[i]], lang, p.over === i || world.hand?.s === w, y, y0) })
     if (!rays) { x.beginPath(); for (let X = 0; X <= W + 6; X += 6) x.lineTo(X, water.at(X)); x.strokeStyle = '#8FE0DC90'; x.lineWidth = 2; x.stroke() }
     for (const b of water.bubbles) { x.strokeStyle = '#C9F3EE88'; x.lineWidth = 1; x.beginPath(); x.arc(b.x, b.y, b.r, 0, 7); x.stroke(); x.fillStyle = '#E8FFFB55'; x.beginPath(); x.arc(b.x - b.r * .35, b.y - b.r * .35, b.r * .28, 0, 7); x.fill() }
     rafts.forEach((r, i) => { views[i].style.transform = `translate(${(r.x - r.w0 / 2).toFixed(2)}px,${(r.y - r.h0 / 2).toFixed(2)}px) rotate(${r.a.toFixed(4)}rad)` })
