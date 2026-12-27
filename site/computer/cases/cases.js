@@ -32,8 +32,7 @@ export function cases(root, { lang = 'en' } = {}) {
       <div class="foot"><span>main</span><span>TypeScript</span><span>UTF-8</span></div></div>
     <div class="about"><h3>${c.name}</h3><p>${c.say}</p><div class="steps" role="group" aria-label="${c.name}">${c.steps.map((s, i) => `<button type="button" aria-pressed="${!i}">${s}</button>`).join('')}</div><p class="done" role="status">${c.done[0]}</p><p class="small">${c.note}</p></div>
   </div>
-  <div class="terms"><div><h3>${t.asks.title}</h3><dl>${t.asks.rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl></div>
-    <div id="limits" tabindex="-1"><h3>${t.limits.title}</h3><ul>${t.limits.rows.map(r => `<li>${r}</li>`).join('')}</ul></div></div>
+  <div class="terms"><div><h3>${t.asks.title}</h3><dl>${t.asks.rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl></div></div>
   <div class="case turned">
     <div class="about"><h3>${o.name}</h3><p>${o.say}</p><p class="small">${o.note}</p></div>
     <table><thead><tr><td></td>${o.sides.map((s, i) => `<th scope="col" class="s${i}">${s}</th>`).join('')}</tr></thead><tbody>${o.rows.map(([name, a, b, unit]) => `<tr><th scope="row">${name}</th>${side(a, unit, 0)}${side(b, unit, 1)}</tr>`).join('')}</tbody></table>
