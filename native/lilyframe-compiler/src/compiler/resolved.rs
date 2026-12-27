@@ -155,9 +155,9 @@ const FONT_VARIANTS: [(&str, &[&str]); 3] = [
         "ordinal", "slashed-zero"]),
 ];
 
-const BLENDS: [&str; 16] = [
+const BLENDS: [&str; 17] = [
     "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light",
-    "difference", "exclusion", "hue", "saturation", "color", "luminosity",
+    "difference", "exclusion", "hue", "saturation", "color", "luminosity", "plus-lighter",
 ];
 
 const GENERIC_FAMILIES: &[&str] = &[
@@ -309,15 +309,23 @@ impl Compilation {
             "before" | "after" | "marker" | "placeholder" | "selection" | "first-line" | "first-letter" | "backdrop" | "file-selector-button"
                 | "highlight" | "target-text" | "spelling-error" | "grammar-error" | "details-content" | "picker" | "picker-icon" | "checkmark"
         ) || name.starts_with("-webkit-");
+        let mut p = Computed::inherit(c);
+        if let Some(given) = super::view_transition::of_none(name) {
+            let given: Vec<_> = given.into_iter().map(Rc::new).collect();
+            self.apply_declarations(&mut p, c, &given, &mut HashSet::new(), &mut HashSet::new(), false);
+            return Some(p);
+        }
         if !known {
             return None;
         }
-        let mut p = Computed::inherit(c);
         if name == "marker" {
             // The browser's own rule for it (Chromium's html.css).
             p.white_space = "pre".into();
             p.display = "inline-block".into();
             Rc::make_mut(&mut p.text_other).remove("text-transform");
+        }
+        if matches!(name, "placeholder" | "-webkit-input-placeholder") {
+            (p.color, p.color_canvas_text) = (super::build::PLACEHOLDER, false);
         }
         let list = self.declared_list(element, Some(name));
         self.apply_declarations(&mut p, c, &list, &mut HashSet::new(), &mut HashSet::new(), false);
@@ -465,6 +473,10 @@ impl Compilation {
                 without_unit(&given, value)
             }
             "-webkit-locale" => Some(self.locale(element, c)),
+            // (The box of a view transition is in the window whatever the page's scroll, and said to be in what contains it.)
+            "position" if self.dom[element].tree == crate::html::VIEW_TRANSITION_TREE && value == "fixed" => Some("absolute".into()),
+            // (The browser's sheet's, where the page says nothing.)
+            "view-transition-name" if Some(element) == self.root_element && pseudo.is_none() => own!(&[name]).is_none().then(|| "root".into()),
             // (What is drawn on its text, its own lines and those of what is around it: nothing sets it.)
             "-webkit-text-decorations-in-effect" => Some(self.lines_in_effect(element, pseudo)),
             "app-region" => (own!(&["app-region", "-webkit-app-region"])? == "none").then(|| "no-drag".into()),
@@ -509,7 +521,6 @@ impl Compilation {
             "font-kerning" | "line-break" if value == "auto" => (self.nearest_declared(element, pseudo, &[name], c)?.1.eq_ignore_ascii_case("normal")).then(|| "normal".into()),
             // (A tag of four letters at most: what an attribute brings may be none.)
             "font-language-override" => (value.starts_with('"') && value.chars().count() > 6).then(|| "normal".into()),
-            "mix-blend-mode" => own!(&[name]).map(|value| lower_invariant(&value)).filter(|value| value == "plus-lighter"),
             "min-width" | "min-height" | "max-width" | "max-height" | "flex-basis" => {
                 // (A size by the lines' directions says which it is.)
                 let (axis, sides) = if name.ends_with("width") { ("width", ["inline-size", "block-size"]) } else { ("height", ["block-size", "inline-size"]) };
@@ -1318,7 +1329,7 @@ impl Compilation {
     fn browsers_overflow(&self, element: ElementId, pseudo: Option<&str>) -> Option<&'static str> {
         let node = &self.dom[element];
         match node.tag.as_str() {
-            _ if pseudo.is_some() => None,
+            _ if pseudo.is_some() || node.tree == crate::html::VIEW_TRANSITION_TREE => None,
             "textarea" => Some("auto"),
             "input" => (!["range", "checkbox", "radio"].contains(&lower_invariant(node.attr("type").unwrap_or("text")).as_str())).then_some("clip"),
             "img" | "canvas" | "video" | "iframe" | "object" | "embed" | "select" => Some("clip"),

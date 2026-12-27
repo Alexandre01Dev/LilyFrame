@@ -1132,6 +1132,13 @@ impl Compilation {
                 self.tree[old].text_overflow = self.tree[fresh].text_overflow;
                 changed = true;
             }
+            // (Written only where it says something else: what a node says rarely is made for it at the first write.)
+            if self.tree[old].transitions != self.tree[fresh].transitions {
+                self.tree[old].transitions = self.tree[fresh].transitions;
+            }
+            if self.tree[old].fit != self.tree[fresh].fit {
+                self.tree[old].fit = self.tree[fresh].fit.clone();
+            }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             if o.filter != f.filter || o.background_clip != f.background_clip || o.clip_path != f.clip_path || o.border_shape != f.border_shape || o.backdrop != f.backdrop || o.blend != f.blend {
                 let (filter, clip, clip_path, backdrop, blend) = (f.filter.clone(), f.background_clip, f.clip_path.clone(), f.backdrop.clone(), f.blend);

@@ -33,6 +33,11 @@ const BLEND_LAYER: i32 = 12;
 const BLEND_MULTIPLY: i32 = 2;
 /// ONE, ZERO: a blend's result, which holds what was under it, written in place.
 const BLEND_REPLACE: i32 = 10;
+/// What a layer added to what is under it is drawn with (`write_added`): SRC_ALPHA, ONE (colour and alpha), the same taken
+/// off, and ONE_MINUS_DST_COLOR, ZERO, which turns a white quad into what its target lacks.
+const BLEND_ADD: i32 = 1;
+const BLEND_SUBTRACT: i32 = 5;
+const BLEND_INVERT: i32 = 9;
 /// A turned image is nine quads (`write_feathered`).
 const FEATHER_QUADS: usize = 9;
 /// The clear pixels a turned layer's picture keeps around what it holds (the margin `on_surface` gives each item).
@@ -50,6 +55,9 @@ enum LayerMode {
     Fold,
     Target,
 }
+
+/// `plus-lighter`, after the modes of the shader, which has none for it: drawn by the engine's blending (`write_added`).
+const BLEND_PLUS_LIGHTER: u8 = 16;
 
 #[derive(Debug, Clone, Copy)]
 struct Layer {
@@ -87,6 +95,8 @@ struct Layer {
     /// Its mix-blend-mode (`DrawList::push_blend_layer`, on an engine with UI shader mode 10; 0 normal): its picture and
     /// what is under it copied side by side into its second target (twice its width), then blended in place.
     blend: u8,
+    /// Those drawn together with it (`group`): the number of their group, 0 for none.
+    group: u32,
     /// The plane its picture is laid down through (`DrawList::push_turned_layer`), as an item names a matrix; 0: flat.
     plane: u32,
     mode: LayerMode,
@@ -101,6 +111,13 @@ struct Layer {
     color: u32,
 }
 
+impl Layer {
+    /// Whether what is under it is read to blend its picture with it.
+    fn reads_under(&self) -> bool {
+        self.blend != 0 && self.blend != BLEND_PLUS_LIGHTER
+    }
+}
+
 /// The engine's textures for one layer target (`LayerTarget::bytes`).
 const TEXTURES_PER_TARGET: usize = 2;
 
@@ -113,6 +130,8 @@ struct LayerTarget {
     /// The last frame it was used in, and the spans of items it was used for in that frame (`Span`).
     frame: u64,
     busy: Vec<Span>,
+    /// From the first of them to the end of the last: what is past them all is free without a look at each.
+    taken: Span,
 }
 
 /// The items a target is in use for, both ends included: a layer's from its LayerBegin (cleared and drawn into) to its
@@ -152,7 +171,7 @@ enum Slot {
 impl LayerTarget {
     /// Whether it can be taken for `span` in `frame`: not used in that frame yet, or only for spans that do not meet it.
     fn free_for(&self, frame: u64, span: Span) -> bool {
-        self.frame != frame || self.busy.iter().all(|&(begin, end)| end < span.0 || span.1 < begin)
+        self.frame != frame || self.taken.1 < span.0 || span.1 < self.taken.0 || self.busy.iter().all(|&(begin, end)| end < span.0 || span.1 < begin)
     }
 
     /// Of `targets` that fit `tw` x `th` (and are not more than four times as large: clearing one costs its whole area)
@@ -188,7 +207,9 @@ impl LayerTarget {
         if self.frame != frame {
             self.frame = frame;
             self.busy.clear();
+            self.taken = span;
         }
+        self.taken = (self.taken.0.min(span.0), self.taken.1.max(span.1));
         self.busy.push(span);
     }
 }
@@ -202,6 +223,10 @@ enum Batch {
     /// A layer's picture over what is under it, within a clip (a filtered layer's: the clip it was opened in) or none; a
     /// blend's result, which holds what was under it, written in place when `replace`.
     Composite { first: usize, texture: u32, clip: i32, replace: bool },
+    /// A step of a layer's picture added to what is under it (`write_added`), blended as `how` says.
+    Added { first: usize, texture: u32, how: Adding },
+    /// Half its alpha and a half, in the layer's second target; `inverted`: what that lacks to be opaque, in its place.
+    Half { first: usize, layer: usize, inverted: bool },
     /// A turned layer's picture over what is under it, through its plane (`Layer::plane`), wherever that takes it.
     Turned { first: usize, texture: u32, plane: u32 },
     /// One step of a layer's filter: from one of its targets (`texture`) into another (`target`, 0 to 2), cleared first
@@ -217,6 +242,14 @@ enum Batch {
     Mask,
     /// A layer's picture given apart (`-unbound-layer()`): in its place in the sheet under the page, and not on the page.
     Apart { first: usize, texture: u32, thing: Apart },
+}
+
+/// How a step of a layer added to what is under it is blended: its colours as they are, its alpha added, or taken off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Adding {
+    Colours,
+    Alpha,
+    LessAlpha,
 }
 
 /// The sheet under a page host's page (`Renderer::plan_sheet`), where the things of the page given apart are drawn.
@@ -339,6 +372,8 @@ pub struct Renderer {
     pipeline: u32,
     layer_pipeline: u32,
     composite_pipeline: u32,
+    /// The pipelines of `BLEND_ADD`, `BLEND_SUBTRACT` and `BLEND_INVERT`, once a layer is drawn with them.
+    adding: Option<[u32; 3]>,
     mask_pipeline: u32,
     replace_pipeline: u32,
     frame_ubo: u32,
@@ -417,6 +452,7 @@ impl Renderer {
                 pipeline,
                 layer_pipeline,
                 composite_pipeline,
+                adding: None,
                 mask_pipeline,
                 replace_pipeline,
                 frame_ubo,
@@ -558,9 +594,14 @@ impl Renderer {
         let mut layer_at = vec![-1i32; count];
         let mut bounds = vec![Rect::default(); count];
         let mut open: Vec<usize> = Vec::new();
+        // The nearest layer around each whose masked part it is in.
+        let mut masked_in: Vec<Option<usize>> = Vec::new();
+        // The targets the layers drawn into one want, taken once all are planned (`take_targets`).
+        let mut wants: Vec<Want> = Vec::new();
         for (i, item) in items.iter().enumerate() {
             match item.kind {
                 ItemKind::LayerBegin => {
+                    masked_in.push(open.iter().rev().copied().find(|&k| layers[k].mask_at.is_some()));
                     let index = (item.texture as usize).checked_sub(1).filter(|&f| f < list.filters.len());
                     let filter = index.map(|f| &list.filters[f]);
                     // A blur or a shadow drawn step by step where the engine blurs; elsewhere its colours only.
@@ -585,6 +626,7 @@ impl Renderer {
                         isolated: DrawList::is_isolated(item),
                         is_backdrop: false,
                         is_root: false,
+                        group: 0,
                         on_output: false,
                         blend: if self.blend_composite && !effects { DrawList::blend_of(item) } else { 0 },
                         plane: DrawList::plane_of(item),
@@ -603,7 +645,13 @@ impl Renderer {
                 }
                 ItemKind::Backdrop => {
                     bounds[i] = on_surface(list, item, scale);
-                    let backdrop = self.plan_backdrop(e, list, item, i, scale, fb_w, fb_h);
+                    let backdrop = self.plan_backdrop(list, item, i, scale, fb_w, fb_h);
+                    if backdrop.mode == LayerMode::Target {
+                        // In use at its own item only: copied into, filtered and laid down there.
+                        let (layer, w, h) = (layers.len(), backdrop.w, backdrop.h);
+                        wants.extend([Slot::First, Slot::Second, Slot::Third].map(|slot| Want { layer, slot, w, h, span: (i, i) }));
+                    }
+                    masked_in.push(None);
                     layers.push(backdrop);
                     layer_at[i] = layers.len() as i32 - 1;
                 }
@@ -625,8 +673,6 @@ impl Renderer {
                 _ => bounds[i] = on_surface(list, item, scale),
             }
         }
-        // The targets the layers drawn into one want, taken once all are planned (`take_targets`).
-        let mut wants: Vec<Want> = Vec::new();
         // Inner layers first (a layer's own mode is decided once those inside it are).
         for l in (0..layers.len()).rev() {
             if layers[l].is_backdrop {
@@ -692,10 +738,7 @@ impl Renderer {
             // a clip-path's and a rounded clip's are, that box lies within its own.
             if layers[l].isolated && drawn > 0 {
                 let begin = layers[l].begin;
-                let owner = (0..layers.len())
-                    .filter(|&k| k != l && layers[k].begin < begin && layers[k].end.is_some_and(|end| end > begin))
-                    .filter(|&k| layers[k].mask_at.is_some_and(|at| at < begin))
-                    .max_by_key(|&k| layers[k].begin);
+                let owner = masked_in[l].filter(|&k| layers[k].end.is_some());
                 // A rectangle alone (an icon's: a colour through a mask) needs no picture of its own: its shader writes
                 // where it covers nothing too, and the mask layer's box is no larger than it (`covers_mask`).
                 if let Some(owner) = owner
@@ -823,15 +866,26 @@ impl Renderer {
             (layer.mode, layer.x, layer.y, layer.w, layer.h) = (LayerMode::Target, bx, by, bw, bh);
             wants.push(Want { layer: l, slot: Slot::First, w: bw, h: bh, span });
             // A blend mode: room for its picture and what is under it side by side (else laid over as usual).
-            if layers[l].blend != 0 {
+            if layers[l].reads_under() {
                 wants.push(Want { layer: l, slot: Slot::Side, w: 2 * bw, h: bh, span });
+            } else if layers[l].blend == BLEND_PLUS_LIGHTER {
+                match added_onto(items, &layers, &layer_at, l) {
+                    // (Added to nothing: laid down as usual.)
+                    Onto::Nothing => layers[l].blend = 0,
+                    // (For its alpha, once it is drawn.)
+                    Onto::Room => wants.push(Want { layer: l, slot: Slot::Second, w: bw, h: bh, span: (end, end) }),
+                    Onto::Unknown => {}
+                }
+                let window = self.window;
+                self.adding.get_or_insert_with(|| [BLEND_ADD, BLEND_SUBTRACT, BLEND_INVERT].map(|mode| unsafe { (e.create_pipeline)(mode, false, 0, GL_FILL, window) }));
             }
         }
+        group(items, &bounds, &mut layers, &layer_at, &mut wants);
         self.take_targets(e, list, &mut layers, wants);
         // Backdrops and blends read what was drawn under them: the page goes into a target of the whole surface, laid down
         // at the end (without one, the backdrops are not drawn and the blends lay over as usual).
         let mut root = None;
-        let reads = layers.iter().any(|l| l.mode == LayerMode::Target && (l.is_backdrop || l.blend != 0));
+        let reads = layers.iter().any(|l| l.mode == LayerMode::Target && (l.is_backdrop || l.reads_under()));
         if reads {
             // The whole frame: it is drawn into from the first item to the last. (The surface itself where it can be read
             // and the page covers it before anything reads it, the same picture then: a target of a Retina window's size
@@ -859,6 +913,7 @@ impl Renderer {
                         isolated: false,
                         is_backdrop: false,
                         is_root: true,
+                        group: 0,
                         on_output: output.is_some(),
                         blend: 0,
                         plane: 0,
@@ -879,7 +934,7 @@ impl Renderer {
                         if layer.is_backdrop {
                             layer.mode = LayerMode::Skip;
                         }
-                        layer.blend = 0;
+                        layer.blend = if layer.reads_under() { 0 } else { layer.blend };
                     }
                 }
             }
@@ -921,9 +976,10 @@ impl Renderer {
     }
 
     /// A backdrop (`DrawList::add_backdrop`): its box on the pixel grid within the surface, and its three targets of that
-    /// size; not drawn (Skip) without them, or on an engine without the mirrored blur (FrogUI's PlanBackdrop).
+    /// size, asked for with the layers'; not drawn (Skip) without them, or on an engine without the mirrored blur (FrogUI's
+    /// PlanBackdrop).
     #[allow(clippy::too_many_arguments)]
-    fn plan_backdrop(&mut self, e: &Engine, list: &DrawList, item: &Item, index: usize, scale: f32, fb_w: i32, fb_h: i32) -> Layer {
+    fn plan_backdrop(&self, list: &DrawList, item: &Item, index: usize, scale: f32, fb_w: i32, fb_h: i32) -> Layer {
         let filter = (item.texture as usize).checked_sub(1).filter(|&f| f < list.filters.len());
         let matrix = match item.matrix {
             0 => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
@@ -945,6 +1001,7 @@ impl Renderer {
             isolated: false,
             is_backdrop: true,
             is_root: false,
+            group: 0,
             on_output: false,
             blend: 0,
             plane: 0,
@@ -968,15 +1025,7 @@ impl Renderer {
         if x1 <= x0 || y1 <= y0 {
             return b;
         }
-        // In use at its own item only: copied into, filtered and laid down there.
-        let span = (index, index);
-        let first = self.acquire_target(e, x1 - x0, y1 - y0, span);
-        let second = first.and_then(|_| self.acquire_target(e, x1 - x0, y1 - y0, span));
-        let third = second.and_then(|_| self.acquire_target(e, x1 - x0, y1 - y0, span));
-        let (Some(first), Some(second), Some(third)) = (first, second, third) else { return b };
         (b.mode, b.x, b.y, b.w, b.h) = (LayerMode::Target, x0, y0, x1 - x0, y1 - y0);
-        (b.fbo, b.color, b.target_w, b.target_h) = first;
-        (b.second, b.third) = (second, third);
         b
     }
 
@@ -1004,7 +1053,9 @@ impl Renderer {
                 (Some(t), Slot::First) => (layer.fbo, layer.color, layer.target_w, layer.target_h) = t,
                 (Some(t), Slot::Second | Slot::Side) => layer.second = t,
                 (Some(t), Slot::Third) => layer.third = t,
+                (None, _) if layer.is_backdrop => layer.mode = LayerMode::Skip,
                 (None, Slot::Side) => layer.blend = 0,
+                (None, Slot::Second) if layer.blend == BLEND_PLUS_LIGHTER => {}
                 (None, _) => match layer.effects {
                     Some(index) => (layer.effects, layer.mode, layer.filter) = (None, LayerMode::Fold, list.filters[index].color_matrix()),
                     None => layer.mode = LayerMode::Fold,
@@ -1044,7 +1095,7 @@ impl Renderer {
             self.without_targets = true;
             return None;
         }
-        self.targets.push(LayerTarget { fbo, color, depth, w: tw, h: th, frame, busy: vec![span] });
+        self.targets.push(LayerTarget { fbo, color, depth, w: tw, h: th, frame, busy: vec![span], taken: span });
         Some((fbo, color, tw, th))
     }
 
@@ -1111,7 +1162,11 @@ impl Renderer {
                             let target = layer_at[i] >= 0 && layers[layer_at[i] as usize].mode == LayerMode::Target;
                             // A filtered layer's steps: an instance each; a blend's two copies.
                             let passes = if target { layers[layer_at[i] as usize].effects.map_or(0, |f| pass_count(&list.filters[f])) } else { 0 };
-                            let blend = if target && layers[layer_at[i] as usize].blend != 0 { 2 } else { 0 };
+                            let blend = match layers.get(layer_at[i].max(0) as usize) {
+                                Some(layer) if target && layer.blend == BLEND_PLUS_LIGHTER => 4,
+                                Some(layer) if target && layer.blend != 0 => 2,
+                                _ => 0,
+                            };
                             usize::from(target) + passes + blend
                         }
                         _ if feathers(item) => FEATHER_QUADS,
@@ -1248,21 +1303,24 @@ impl Renderer {
                     drawn_into.pop();
                 }
                 lifted = lifts.pop().unwrap_or(-1);
-                if layer.blend != 0 && !drawn_into.is_empty() {
+                if layer.blend == BLEND_PLUS_LIGHTER && layer.filter.is_none() {
+                    // Its picture added to what is under it.
+                    write_added(&mut self.vertices, &mut cursor, &mut batches, &layer, index as usize);
+                } else if layer.reads_under() && !drawn_into.is_empty() {
                     // Its picture blended with what is under it, in place.
                     let under = *drawn_into.last().unwrap_or(&0);
                     write_blend(&mut self.vertices, &mut cursor, &mut batches, &layer, index as usize, &layers[under], under);
                 } else if let Some((f, &(begin, thing))) = layer.effects.and_then(|f| Some((f, places.iter().find(|(at, _)| *at == layer.begin)?))) {
                     // Given apart: its filter's steps, then its picture in the sheet, as faded as the layers around it are.
                     let filter = &list.filters[f];
-                    let current = write_filter_passes(&mut self.vertices, &mut cursor, &mut batches, &layer, index as usize, filter, false);
+                    let current = write_filter_passes(&mut self.vertices, &mut cursor, &mut batches, &layer, index as usize, filter, false, false);
                     let around: f32 = layers
                         .iter()
                         .filter(|o| o.mode == LayerMode::Target && !o.is_root && !o.is_backdrop && o.begin < layer.begin && o.end > layer.end)
                         .map(|o| o.alpha)
                         .product();
                     write_filtered_picture(&mut self.vertices, &Layer { alpha: layer.alpha * around * fold, ..layer }, filter, current);
-                    batches.push(Batch::Apart { first: cursor, texture: target_at(&layer, current).1, thing });
+                    batches.push(Batch::Apart { first: cursor, texture: target_at(&layer, current.target).1, thing });
                     given.push((begin, thing));
                     cursor += 1;
                 } else if let Some(f) = layer.effects {
@@ -1387,6 +1445,7 @@ impl Renderer {
             batches.push(Batch::Composite { first: cursor, texture: layers[root].color, clip: -1, replace: false });
             cursor += 1;
         }
+        let batches = gather(batches, &layers);
         given.sort_by_key(|(begin, _)| *begin);
         self.sheet.drawn = given.into_iter().map(|(_, thing)| thing).collect();
         let _ = cursor;
@@ -1550,6 +1609,34 @@ impl Renderer {
                         (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
                         (e.texture_bind_rt)(texture, 0);
                         (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, 1, first as u32);
+                        self.rebind(e, surface.pipeline);
+                        (active_matrix, active, bound) = (u32::MAX, i32::MIN, 0);
+                    }
+                    Batch::Added { first, texture, how } => {
+                        unclipped(e, &surface);
+                        let [add, subtract, _] = self.adding.unwrap_or_default();
+                        self.rebind(e, match how { Adding::Colours => self.composite_pipeline, Adding::Alpha => add, Adding::LessAlpha => subtract });
+                        (e.update_uniform_buffer_rt)(self.frame_ubo, frame_block(&surface).as_ptr().cast(), FRAME_BYTES);
+                        (e.texture_bind_rt)(texture, 0);
+                        (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, 1, first as u32);
+                        self.rebind(e, surface.pipeline);
+                        (active_matrix, active, bound) = (u32::MAX, i32::MIN, 0);
+                    }
+                    Batch::Half { first, layer, inverted } => {
+                        let l = &layers[layer];
+                        let (fbo, _, tw, th) = l.second;
+                        (e.engine_scissor_enable_rt)(false);
+                        if let Some(push) = e.optional.render_target_push_rt {
+                            push(fbo, tw, th, u32::from(!inverted), 0.0, 0.0, 0.0, 0.5, 1.0);
+                        }
+                        self.rebind(e, if inverted { self.adding.unwrap_or_default()[2] } else { self.composite_pipeline });
+                        let block = frame_block(&Surface { x: l.x, y: l.y, w: tw, h: th, below: 0, pipeline: 0 });
+                        (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
+                        (e.texture_bind_rt)(l.color, 0);
+                        (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, 1, first as u32);
+                        if let Some(pop) = e.optional.render_target_pop_rt {
+                            pop();
+                        }
                         self.rebind(e, surface.pipeline);
                         (active_matrix, active, bound) = (u32::MAX, i32::MIN, 0);
                     }
@@ -1812,6 +1899,190 @@ fn masked_part_draws(items: &[Item], bounds: &[Rect], layers: &[Layer], layer_at
     false
 }
 
+/// How many targets the layers of a group take at most, and how many pixels.
+const GROUP_TARGETS: usize = 64;
+const GROUP_PIXELS: i64 = 4 << 20;
+
+/// The layers to draw together: a graphics card waits each time a picture just drawn is read, so a frame of many layers
+/// (masks, blurs, backdrops) drew each and waited for it, twice to six times a layer. Those of a group have targets of
+/// their own, all drawn before any is read (`gather`), then each step of their filters. In a group:
+/// - layers on the page itself that read nothing of what is under them: their pictures are the same made earlier;
+/// - backdrops on the page itself, while nothing drawn since the first of them is under the next.
+fn group(items: &[Item], bounds: &[Rect], layers: &mut [Layer], layer_at: &[i32], wants: &mut [Want]) {
+    // What each takes: targets, and their pixels.
+    let mut costs = vec![(0usize, 0i64); layers.len()];
+    for want in wants.iter() {
+        let cost = &mut costs[want.layer];
+        (cost.0, cost.1) = (cost.0 + 1, cost.1 + i64::from((want.w + 63) / 64 * 64) * i64::from((want.h + 63) / 64 * 64));
+    }
+    // Each group's number less one: its items, from the first of the first layer to the last of the last, and its layers.
+    let mut spans: Vec<(Span, usize)> = Vec::new();
+    // The groups being made, of layers and of backdrops, with what they take so far.
+    let mut together = (0usize, 0usize, 0i64);
+    let mut behind = (0usize, 0usize, 0i64);
+    // What was drawn on the page since the first backdrop of its group.
+    let mut since: Vec<Rect> = Vec::new();
+    let join = |spans: &mut Vec<(Span, usize)>, open: &mut (usize, usize, i64), cost: (usize, i64), span: Span, may: bool| {
+        if open.0 == 0 || !may || open.1 + cost.0 > GROUP_TARGETS || open.2 + cost.1 > GROUP_PIXELS {
+            spans.push((span, 0));
+            *open = (spans.len(), 0, 0);
+        }
+        (open.1, open.2) = (open.1 + cost.0, open.2 + cost.1);
+        let one = &mut spans[open.0 - 1];
+        (one.0.1, one.1) = (span.1, one.1 + 1);
+        open.0
+    };
+    let mut i = 0;
+    while i < items.len() {
+        let layer = usize::try_from(layer_at[i]).ok().filter(|&l| l < layers.len());
+        match (items[i].kind, layer) {
+            (ItemKind::LayerBegin, Some(l)) => {
+                let (mode, end) = (layers[l].mode, layers[l].end);
+                if let (LayerMode::Skip | LayerMode::Target, Some(end)) = (mode, end) {
+                    if mode == LayerMode::Target {
+                        // (The layers inside are those after it that begin before its end.)
+                        let inside = l..l + layers[l..].iter().take_while(|n| n.begin <= end).count();
+                        if inside.clone().all(|k| layers[k].mode != LayerMode::Target || !layers[k].is_backdrop && layers[k].blend == 0) {
+                            let cost = inside.clone().fold((0, 0), |c, k| (c.0 + costs[k].0, c.1 + costs[k].1));
+                            let number = join(&mut spans, &mut together, cost, (i, end), true) as u32;
+                            for k in inside {
+                                layers[k].group = number;
+                            }
+                        }
+                        let n = &layers[l];
+                        since.push(Rect::new(n.x as f32, n.y as f32, n.w as f32, n.h as f32));
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            }
+            (ItemKind::Backdrop, Some(l)) if layers[l].mode == LayerMode::Target => {
+                let n = &layers[l];
+                let place = Rect::new(n.x as f32, n.y as f32, n.w as f32, n.h as f32);
+                let before = behind.0;
+                let number = join(&mut spans, &mut behind, costs[l], (i, i), since.len() < 1024 && !since.iter().any(|r| overlaps(r, &place)));
+                if number != before {
+                    since.clear();
+                }
+                since.push(place);
+                layers[l].group = number as u32;
+            }
+            (kind, _) if !kind.is_layer_mark() && kind != ItemKind::Backdrop && behind.0 != 0 && since.len() < 1024 => since.push(bounds[i]),
+            _ => {}
+        }
+        i += 1;
+    }
+    // One alone is drawn where it is.
+    for layer in layers.iter_mut() {
+        if layer.group != 0 && spans[layer.group as usize - 1].1 < 2 {
+            layer.group = 0;
+        }
+    }
+    for want in wants.iter_mut() {
+        if let Some(number) = (layers[want.layer].group as usize).checked_sub(1) {
+            want.span = spans[number].0;
+        }
+    }
+}
+
+/// The batches in the order that has a group's pictures (`group`) made where the first of them was: every layer's items, the
+/// innermost layers' first, then the first step of each one's filter, then the second… What lays them down stays in its
+/// place.
+fn gather(batches: Vec<Batch>, layers: &[Layer]) -> Vec<Batch> {
+    if layers.iter().all(|l| l.group == 0) {
+        return batches;
+    }
+    let mut rest: Vec<Batch> = Vec::with_capacity(batches.len());
+    // Each group: its number, its place in the rest, and its batches by turn.
+    let mut groups: Vec<(u32, usize, Vec<Vec<Batch>>)> = Vec::new();
+    let mut i = 0;
+    while i < batches.len() {
+        let (group, behind) = match (batches[i], batches.get(i + 1)) {
+            (Batch::Push(l), _) => (layers[l].group, false),
+            (Batch::Suspend(_), Some(&(Batch::Pass { layer: l, .. } | Batch::Copy { layer: l, .. }))) if layers[l].is_backdrop => (layers[l].group, true),
+            _ => (0, false),
+        };
+        if group == 0 {
+            rest.push(batches[i]);
+            i += 1;
+            continue;
+        }
+        let at = groups.iter().rposition(|g| g.0 == group).unwrap_or_else(|| {
+            if behind {
+                // (The page's target set aside once for all of them.)
+                rest.push(batches[i]);
+            }
+            groups.push((group, rest.len(), Vec::new()));
+            if behind && let Batch::Suspend(into) = batches[i] {
+                rest.push(Batch::Resume(into));
+            }
+            groups.len() - 1
+        });
+        let turns = &mut groups[at].2;
+        if behind {
+            let mut turn = 0;
+            i += 1;
+            while i < batches.len() && !matches!(batches[i], Batch::Resume(_)) {
+                put(turns, turn, &[batches[i]]);
+                (turn, i) = (turn + 1, i + 1);
+            }
+            i += 1;
+        } else {
+            i = gather_layer(&batches, i, turns).0;
+        }
+    }
+    // (A group begins where its first layer does: in the order of their places.)
+    groups.sort_by_key(|g| g.1);
+    let mut all = Vec::with_capacity(batches.len());
+    let mut from = 0;
+    for (_, place, turns) in groups {
+        all.extend_from_slice(&rest[from..place]);
+        all.extend(turns.into_iter().flatten());
+        from = place;
+    }
+    all.extend_from_slice(&rest[from..]);
+    all
+}
+
+fn put(turns: &mut Vec<Vec<Batch>>, turn: usize, batches: &[Batch]) {
+    if turns.len() <= turn {
+        turns.resize_with(turn + 1, Vec::new);
+    }
+    turns[turn].extend_from_slice(batches);
+}
+
+/// The batches of the layer whose target is pushed at `from`, and of those in it, each in its turn: after those in it, whose
+/// pictures it lays down, and its filter's steps one after the other. Gives the batch that follows them, and the turn its
+/// picture is there from.
+fn gather_layer(batches: &[Batch], from: usize, turns: &mut Vec<Vec<Batch>>) -> (usize, usize) {
+    let mut own = vec![batches[from]];
+    let (mut turn, mut i) = (0, from + 1);
+    while i < batches.len() {
+        match batches[i] {
+            Batch::Push(_) => {
+                let (next, ready) = gather_layer(batches, i, turns);
+                (i, turn) = (next, turn.max(ready));
+            }
+            batch => {
+                own.push(batch);
+                i += 1;
+                if matches!(batch, Batch::Pop) {
+                    break;
+                }
+            }
+        }
+    }
+    put(turns, turn, &own);
+    let mut ready = turn + 1;
+    while let (Batch::Push(own), Some(&Batch::Pass { layer, .. })) = (batches[from], batches.get(i))
+        && layer == own
+    {
+        put(turns, ready, &[batches[i]]);
+        (ready, i) = (ready + 1, i + 1);
+    }
+    (i, ready)
+}
+
 /// Whether the list's first items, before any layer or backdrop, cover the whole surface with an opaque colour (a page's
 /// canvas): nothing of what was there is left under what follows.
 fn covers_surface(items: &[Item], list: &DrawList, scale: f32, (fb_w, fb_h): (i32, i32)) -> bool {
@@ -1985,8 +2256,9 @@ fn pass_count(filter: &NodeFilter) -> usize {
         .enumerate()
         .map(|(k, op)| match op.kind {
             FilterOpKind::Matrix => usize::from(k != n - 1),
-            FilterOpKind::Blur => 2,
-            FilterOpKind::DropShadow => if op.sigma > 0.0 { 3 } else { 2 },
+            // (One more, at most, for one made small to be made large again: `reduced`.)
+            FilterOpKind::Blur => 3,
+            FilterOpKind::DropShadow => if op.sigma > 0.0 { 4 } else { 2 },
             // A text shadow two (one without a blur: the picture is not laid over text shadows).
             FilterOpKind::TextShadow => if op.sigma > 0.0 { 2 } else { 1 },
             FilterOpKind::Apart => 0,
@@ -1996,20 +2268,45 @@ fn pass_count(filter: &NodeFilter) -> usize {
         .sum()
 }
 
+/// How small a blurred picture `w` by `h` is made: a wide blur has nothing finer than a third of its standard deviation, so
+/// it is worked out for one pixel in 2, 4, 8… each way and stretched over the others, within a level or two of 255 of the
+/// whole of it. Its cost is by pixel and by standard deviation: at 12 px, a sixth of what it was; at 80 px, a thirtieth.
+/// (Skia's makes them smaller too.) Gives that step, and the standard deviation less what the stretching blurs by itself
+/// (a tent's, `step² / 6`); None: the blur is narrow, or its picture small.
+fn reduced(w: i32, h: i32, sigma: f32) -> Option<(i32, f32)> {
+    let mut step = 1;
+    while step < 64 && sigma >= (step * 2 * 3) as f32 {
+        step *= 2;
+    }
+    let wide = (step * step) as f32 / 6.0;
+    (step > 1 && w > step && h > step).then(|| (step, (sigma * sigma - wide).sqrt()))
+}
+
+/// Where a layer's filter left its picture: in which of its targets, and one pixel in how many each way (1: all of them;
+/// else to be stretched over them: `reduced`).
+#[derive(Clone, Copy)]
+struct Filtered {
+    target: usize,
+    step: i32,
+}
+
 /// A filtered layer's steps (its target 0 holding its items' picture), each a pass from one of its three targets into
 /// another, then its composite (within the clip it was opened in): the instances written, the batches recorded (FrogUI's
 /// UIRenderer.WriteFilterSteps).
 fn write_filter_steps(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>, layer: &Layer, index: usize, filter: &NodeFilter) {
-    let current = write_filter_passes(v, cursor, batches, layer, index, filter, false);
+    let current = write_filter_passes(v, cursor, batches, layer, index, filter, false, false);
     write_filtered_composite(v, cursor, batches, layer, filter, current);
 }
 
-/// A filtered layer's passes, its blurs mirrored past its picture's edges or not (a backdrop's); returns the target the
-/// last one drew into (0 when there are none, its last colour matrix left to the composite).
-fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>, layer: &Layer, index: usize, filter: &NodeFilter, mirror: bool) -> usize {
+/// A filtered layer's passes, its blurs mirrored past its picture's edges or not (a backdrop's); returns what the last one
+/// drew (target 0 when there are none, its last colour matrix left to the composite), at its own size when `whole`.
+#[allow(clippy::too_many_arguments)]
+fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>, layer: &Layer, index: usize, filter: &NodeFilter, mirror: bool, whole: bool) -> Filtered {
     let ops = &filter.ops;
     let mut current = 0usize;
-    let mut pass = |cursor: &mut usize, from: usize, into: usize, clear: bool| {
+    // One pixel in how many of the picture is in it (`reduced`).
+    let mut step = 1;
+    let pass = |batches: &mut Vec<Batch>, cursor: &mut usize, from: usize, into: usize, clear: bool| {
         batches.push(Batch::Pass { first: *cursor, texture: target_at(layer, from).1, layer: index, target: into, clear, multiply: None });
         *cursor += 1;
     };
@@ -2018,9 +2315,31 @@ fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<B
     };
     let (x, y, w, h) = (layer.x, layer.y, layer.w, layer.h);
     let mut k = 0;
+    // A blur made small: both its passes, into `through` then `into`. Mirrored, with a pixel more past its right and lower
+    // edges, which the stretching reads (past the others, it reads their own again).
+    let small_blur = |v: &mut Vec<f32>, batches: &mut Vec<Batch>, cursor: &mut usize, [from, through, into]: [usize; 3], step: i32, sigma: f32, tint: Option<u32>| {
+        let few = |length: i32| (length + step - 1) / step + i32::from(mirror);
+        let (sw, sh) = (few(w), few(h));
+        // (Each reads its source at the middle of a texel, half a one past the middle of the pixels it stands for: the shader
+        // takes the texel it falls in. `stretch` puts it back.)
+        let read = |few: i32| (0.5, (few * step) as f32 + 0.5);
+        let size = |target: usize| (target_at(layer, target).2, target_at(layer, target).3);
+        write_blur_pass_from(v, (x, y, sw, h), read(sw), (0.0, h as f32), (w, h), size(from), false, sigma, None, mirror);
+        pass(batches, cursor, from, through, true);
+        write_blur_pass_from(v, (x, y, sw, sh), (0.0, sw as f32), read(sh), (sw, h), size(through), true, sigma, tint, mirror);
+        pass(batches, cursor, through, into, true);
+    };
     while k < ops.len() {
         let op = &ops[k];
-        let (other, third) = ((current + 1) % 3, (current + 2) % 3);
+        let (mut other, mut third) = ((current + 1) % 3, (current + 2) % 3);
+        if step > 1 && !(op.kind == FilterOpKind::Matrix && k == ops.len() - 1) {
+            // Made small by the blur before: large again for this step.
+            let (_, _, tw, th) = target_at(layer, current);
+            write_stretched_picture(v, (x, y, w, h), step, (tw, th));
+            pass(batches, cursor, current, other, true);
+            (current, step) = (other, 1);
+            (other, third) = ((current + 1) % 3, (current + 2) % 3);
+        }
         let (_, _, w0, h0) = target_at(layer, current);
         let (_, _, w1, h1) = target_at(layer, other);
         match op.kind {
@@ -2042,11 +2361,11 @@ fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<B
                     let (mut from, mut wf, mut hf) = (current, w0, h0);
                     if sigma > 0.0 {
                         write_blur_pass(v, x, y, w, h, w0, h0, false, sigma, None, 1.0);
-                        pass(cursor, current, other, true);
+                        pass(batches, cursor, current, other, true);
                         (from, wf, hf) = (other, w1, h1);
                     }
                     write_blur_pass(v, x + dx, y + dy, w, h, wf, hf, true, sigma, Some(shadow.rgba), 1.0);
-                    pass(cursor, from, third, j == last);
+                    pass(batches, cursor, from, third, j == last);
                 }
                 current = third;
                 k = last + 1;
@@ -2059,15 +2378,21 @@ fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<B
                     break; // the composite goes through it
                 }
                 write_through_matrix(v, x, y, w, h, w0, h0, &op.matrix, 1.0);
-                pass(cursor, current, other, true);
+                pass(batches, cursor, current, other, true);
                 current = other;
             }
             FilterOpKind::Blur => {
                 let sigma = op.sigma * layer.effect_scale;
+                if let Some((small, narrower)) = reduced(w, h, sigma) {
+                    small_blur(v, batches, cursor, [current, other, third], small, narrower, None);
+                    (current, step) = (third, small);
+                    k += 1;
+                    continue;
+                }
                 write_blur_pass(v, x, y, w, h, w0, h0, false, sigma, None, 1.0);
-                pass(cursor, current, other, true);
+                pass(batches, cursor, current, other, true);
                 write_blur_pass(v, x, y, w, h, w1, h1, true, sigma, None, 1.0);
-                pass(cursor, other, third, true);
+                pass(batches, cursor, other, third, true);
                 current = third;
             }
             FilterOpKind::Depth => {
@@ -2084,19 +2409,19 @@ fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<B
                     let (_, _, wf, hf) = target_at(layer, from);
                     let light = if n == 0 { op.rgba | 0xFF } else { 0xFFFF_FFFF };
                     write_lit_picture(v, x + dx, y + dy, w, h, wf, hf, light);
-                    pass(cursor, from, into, true);
+                    pass(batches, cursor, from, into, true);
                     write_lit_picture(v, x, y, w, h, wf, hf, light);
-                    pass(cursor, from, into, false);
+                    pass(batches, cursor, from, into, false);
                     (from, into) = (into, if into == other { third } else { other });
                 }
                 if op.rgba & 0xFF != 0xFF {
                     let (_, _, wf, hf) = target_at(layer, from);
                     write_picture(v, x, y, w, h, wf, hf, (op.rgba & 0xFF) as f32 / 255.0);
-                    pass(cursor, from, into, true);
+                    pass(batches, cursor, from, into, true);
                     from = into;
                 }
                 write_picture(v, x, y, w, h, w0, h0, 1.0);
-                pass(cursor, current, from, false);
+                pass(batches, cursor, current, from, false);
                 current = from;
             }
             FilterOpKind::DropShadow => {
@@ -2106,39 +2431,61 @@ fn write_filter_passes(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<B
                 let m = &layer.effect_matrix;
                 let (ox, oy) = ((op.dx * m[0] + op.dy * m[2]) * layer.pixel_scale, (op.dx * m[1] + op.dy * m[3]) * layer.pixel_scale);
                 let (dx, dy) = (ox.round_ties_even() as i32, oy.round_ties_even() as i32);
+                if let Some((small, narrower)) = reduced(w, h, sigma) {
+                    // Made small, then stretched in its place in the target its first pass was in, under the picture.
+                    small_blur(v, batches, cursor, [current, other, third], small, narrower, Some(op.rgba));
+                    let (_, _, tw, th) = target_at(layer, third);
+                    write_stretched_picture(v, (x + dx, y + dy, w, h), small, (tw, th));
+                    pass(batches, cursor, third, other, true);
+                    write_picture(v, x, y, w, h, w0, h0, 1.0);
+                    pass(batches, cursor, current, other, false);
+                    current = other;
+                    k += 1;
+                    continue;
+                }
                 let (mut from, mut wf, mut hf) = (current, w0, h0);
                 if sigma > 0.0 {
                     write_blur_pass(v, x, y, w, h, w0, h0, false, sigma, None, 1.0);
-                    pass(cursor, current, other, true);
+                    pass(batches, cursor, current, other, true);
                     (from, wf, hf) = (other, w1, h1);
                 }
                 write_blur_pass(v, x + dx, y + dy, w, h, wf, hf, true, sigma, Some(op.rgba), 1.0);
-                pass(cursor, from, third, true);
+                pass(batches, cursor, from, third, true);
                 write_picture(v, x, y, w, h, w0, h0, 1.0);
-                pass(cursor, current, third, false);
+                pass(batches, cursor, current, third, false);
                 current = third;
             }
         }
         k += 1;
     }
-    current
+    if whole && step > 1 {
+        let (other, (_, _, tw, th)) = ((current + 1) % 3, target_at(layer, current));
+        write_stretched_picture(v, (x, y, w, h), step, (tw, th));
+        pass(batches, cursor, current, other, true);
+        (current, step) = (other, 1);
+    }
+    Filtered { target: current, step }
 }
 
-/// A filtered layer's picture, in its target `current`, over what is under it at its alpha (through its last matrix when
+/// A filtered layer's picture, as its filter left it, over what is under it at its alpha (through its last matrix when
 /// the filter ends with one), within the clip it was opened in.
-fn write_filtered_composite(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>, layer: &Layer, filter: &NodeFilter, current: usize) {
+fn write_filtered_composite(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>, layer: &Layer, filter: &NodeFilter, current: Filtered) {
     write_filtered_picture(v, layer, filter, current);
-    batches.push(Batch::Composite { first: *cursor, texture: target_at(layer, current).1, clip: layer.clip, replace: false });
+    batches.push(Batch::Composite { first: *cursor, texture: target_at(layer, current.target).1, clip: layer.clip, replace: false });
     *cursor += 1;
 }
 
 /// The quad of that picture, where it is on the page.
-fn write_filtered_picture(v: &mut Vec<f32>, layer: &Layer, filter: &NodeFilter, current: usize) {
+fn write_filtered_picture(v: &mut Vec<f32>, layer: &Layer, filter: &NodeFilter, current: Filtered) {
     let (x, y, w, h) = (layer.x, layer.y, layer.w, layer.h);
-    let (_, _, wc, hc) = target_at(layer, current);
+    let (_, _, wc, hc) = target_at(layer, current.target);
+    let first = v.len();
     match filter.ops.last() {
         Some(last) if last.kind == FilterOpKind::Matrix => write_through_matrix(v, x, y, w, h, wc, hc, &last.matrix, layer.alpha),
         _ => write_picture(v, x, y, w, h, wc, hc, layer.alpha),
+    }
+    if current.step > 1 {
+        stretch(v, first, (w, h), current.step, (wc, hc));
     }
 }
 
@@ -2177,18 +2524,104 @@ fn write_backdrop(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>
         batches.push(Batch::Pass { first: *cursor, texture: from.color, layer: index, target: 0, clear: true, multiply: None });
         *cursor += 1;
     }
-    let current = write_filter_passes(v, cursor, batches, b, index, filter, true);
-    if let Some(cut) = backdrop_cut(b, list) {
+    let cut = backdrop_cut(b, list);
+    // (Its corners are cut in its picture's own pixels.)
+    let current = write_filter_passes(v, cursor, batches, b, index, filter, true, cut.is_some());
+    if let Some(cut) = cut {
         match cut.kind {
             ItemKind::Shape => write_shape(v, &cut, &list.shapes[cut.texture as usize - 1], scale, None),
             _ => write_quad(v, &cut, scale, 0),
         }
-        batches.push(Batch::Pass { first: *cursor, texture: from.color, layer: index, target: current, clear: false, multiply: Some(cut.matrix) });
+        batches.push(Batch::Pass { first: *cursor, texture: from.color, layer: index, target: current.target, clear: false, multiply: Some(cut.matrix) });
         *cursor += 1;
     }
     batches.push(Batch::Resume(into));
     write_filtered_composite(v, cursor, batches, b, filter, current);
 }
+
+/// What a layer added to what is under it is added to: nothing, pictures no more opaque than it leaves room for (one that
+/// fades as the other shows), or anything.
+#[derive(Debug, PartialEq)]
+enum Onto {
+    Nothing,
+    Room,
+    Unknown,
+}
+
+/// The same for the layer `l`: known in an isolated layer that holds, before it, only layers added too.
+fn added_onto(items: &[Item], layers: &[Layer], layer_at: &[i32], l: usize) -> Onto {
+    let begin = layers[l].begin;
+    let around = (0..l).rev().find(|&k| !layers[k].is_backdrop && layers[k].end.is_some_and(|end| end > begin));
+    let Some(around) = around.filter(|&k| layers[k].isolated && layers[k].mask_at.is_none_or(|at| at > begin)) else { return Onto::Unknown };
+    let (mut at, mut before) = (layers[around].begin + 1, 0.0);
+    while at < begin {
+        let added = usize::try_from(layer_at[at]).ok().map(|k| &layers[k]).filter(|k| items[at].kind == ItemKind::LayerBegin && DrawList::blend_of(&items[k.begin]) == BLEND_PLUS_LIGHTER);
+        let Some((added, end)) = added.and_then(|k| Some((k, k.end?))) else { return Onto::Unknown };
+        before += added.alpha;
+        at = end + 1;
+    }
+    // (A hair more: the two are rounded apart.)
+    match before {
+        0.0 => Onto::Nothing,
+        _ if before + layers[l].alpha <= 1.004 => Onto::Room,
+        _ => Onto::Unknown,
+    }
+}
+
+/// A layer whose picture is added to what is under it (CSS `plus-lighter`: two pictures that fade into one another keep
+/// their light and stay opaque). Its colours first, at an alpha of 0, which leaves what is under them as it is (ONE,
+/// ONE_MINUS_SRC_ALPHA). Then its alpha: the engine's blend that adds squares it (SRC_ALPHA, ONE), so it is added as the
+/// difference of two squares, a = ((1 + a) / 2)² - ((1 - a) / 2)², both of them made in its second target: neither goes
+/// past opaque where what is under leaves it room (`Onto::Room`). Without that target its square is added: right where it is
+/// opaque or clear.
+fn write_added(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>, layer: &Layer, index: usize) {
+    let alpha = layer.alpha.clamp(0.0, 1.0);
+    let byte = |a: f32| (a * 255.0).round_ties_even() as u32;
+    let tinted = |v: &mut Vec<f32>, (tw, th): (i32, i32), tint: u32| {
+        let first = v.len();
+        write_picture(v, layer.x, layer.y, layer.w, layer.h, tw, th, 1.0);
+        let (lo, hi) = packed(tint);
+        for corner in 0..4 {
+            (v[first + 8 + corner * 2], v[first + 9 + corner * 2]) = (lo, hi);
+        }
+    };
+    let own = (layer.target_w, layer.target_h);
+    let mut push = |batch: fn(usize, &Layer, usize) -> Batch| {
+        batches.push(batch(*cursor, layer, index));
+        *cursor += 1;
+    };
+    tinted(v, own, byte(alpha) << 24 | byte(alpha) << 16 | byte(alpha) << 8);
+    push(|first, layer, _| Batch::Added { first, texture: layer.color, how: Adding::Colours });
+    let root = byte(alpha.sqrt());
+    let (fbo, _, tw, th) = layer.second;
+    if fbo == 0 {
+        tinted(v, own, root);
+        return push(|first, layer, _| Batch::Added { first, texture: layer.color, how: Adding::Alpha });
+    }
+    tinted(v, own, 0xFF);
+    push(|first, _, layer| Batch::Half { first, layer, inverted: false });
+    tinted(v, (tw, th), root);
+    push(|first, layer, _| Batch::Added { first, texture: layer.second.1, how: Adding::Alpha });
+    let (x, y, w, h) = (layer.x as f32, layer.y as f32, layer.w as f32, layer.h as f32);
+    let white = Item { kind: ItemKind::Rect, rgba: 0xFFFF_FFFF, rect: Rect::new(x - 1.0, y - 1.0, w + 2.0, h + 2.0), ..NO_ITEM };
+    write_quad(v, &white, 1.0, 0);
+    push(|first, _, layer| Batch::Half { first, layer, inverted: true });
+    tinted(v, (tw, th), root);
+    push(|first, layer, _| Batch::Added { first, texture: layer.second.1, how: Adding::LessAlpha });
+}
+
+const NO_ITEM: Item = Item {
+    kind: ItemKind::Rect,
+    rgba: 0,
+    rect: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    uv: Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 },
+    radius: 0.0,
+    bottom_radius: 0.0,
+    thickness: 0.0,
+    texture: 0,
+    clip: -1,
+    matrix: 0,
+};
 
 /// A blending layer (CSS mix-blend-mode): the target drawn into set aside; its picture copied to the left of its second
 /// target (through its colours' matrix when it has one: the filter first, then the blend), what is under it (in the target
@@ -2235,6 +2668,37 @@ fn write_layer_quad(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, t
 #[allow(clippy::too_many_arguments)]
 fn write_picture(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, th: i32, alpha: f32) {
     write_picture_from(v, x, y, w, h, x, y, tw, th, alpha);
+}
+
+/// The quad written at `first` reads its target (`tw` × `th`) from `across.0` to `across.1` texels from its left, and as much
+/// from its top as `down` says, whatever its own size.
+fn read_from(v: &mut [f32], first: usize, across: (f32, f32), down: (f32, f32), (tw, th): (i32, i32)) {
+    let (u, t) = (|x: f32| x / tw as f32, |y: f32| 1.0 - y / th as f32);
+    (v[first + 4], v[first + 5], v[first + 6], v[first + 7]) = (u(across.0), t(down.0), u(across.1), t(down.1));
+}
+
+/// The quad written at `first`, a picture's of `w` × `h`, shows it stretched from one pixel in `step` of it (`reduced`),
+/// each at the middle of those it stands for and half a pixel further.
+fn stretch(v: &mut [f32], first: usize, (w, h): (i32, i32), step: i32, target: (i32, i32)) {
+    let at = |length: i32| (-0.5 / step as f32, (length as f32 - 0.5) / step as f32);
+    read_from(v, first, at(w), at(h), target);
+}
+
+/// That picture over its place, at its size.
+fn write_stretched_picture(v: &mut Vec<f32>, (x, y, w, h): (i32, i32, i32, i32), step: i32, (tw, th): (i32, i32)) {
+    let first = v.len();
+    write_picture(v, x, y, w, h, tw, th, 1.0);
+    stretch(v, first, (w, h), step, (tw, th));
+}
+
+/// A blur pass drawn at `x`, `y`, `w`, `h` from those texels of a target (`tw` × `th`) whose picture is `picture` large (what
+/// a mirrored one is reflected in): fewer than they are along the pass.
+#[allow(clippy::too_many_arguments)]
+fn write_blur_pass_from(v: &mut Vec<f32>, (x, y, w, h): (i32, i32, i32, i32), across: (f32, f32), down: (f32, f32), picture: (i32, i32), (tw, th): (i32, i32), vertical: bool, sigma: f32, tint: Option<u32>, mirror: bool) {
+    let first = v.len();
+    write_blur_pass_at(v, x, y, picture.0, picture.1, tw, th, vertical, sigma, tint, 1.0, mirror);
+    (v[first + 2], v[first + 3]) = ((x + w) as f32, (y + h) as f32);
+    read_from(v, first, across, down, (tw, th));
 }
 
 /// The same darkened: each of its colours times those of `light` (0xRRGGBBAA, opaque).
@@ -2651,7 +3115,7 @@ mod tests {
     use super::*;
 
     fn target(fbo: u32, w: i32, h: i32) -> LayerTarget {
-        LayerTarget { fbo, color: fbo, depth: 0, w, h, frame: 0, busy: Vec::new() }
+        LayerTarget { fbo, color: fbo, depth: 0, w, h, frame: 0, busy: Vec::new(), taken: (0, 0) }
     }
 
     /// Takes a target for `span` from `pool` as acquire_target does (a new one when none is free), and gives its fbo.
@@ -2662,8 +3126,163 @@ mod tests {
             return pool[k].fbo;
         }
         let fbo = pool.len() as u32 + 1;
-        pool.push(LayerTarget { busy: vec![span], frame, ..target(fbo, tw, th) });
+        pool.push(LayerTarget { busy: vec![span], taken: span, frame, ..target(fbo, tw, th) });
         fbo
+    }
+
+    fn plain_layer() -> Layer {
+        Layer {
+            begin: 0,
+            end: None,
+            alpha: 1.0,
+            filter: None,
+            effects: None,
+            clip: -1,
+            effect_scale: 1.0,
+            pixel_scale: 1.0,
+            effect_matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            second: (0, 0, 0, 0),
+            third: (0, 0, 0, 0),
+            mask_at: None,
+            isolated: false,
+            is_backdrop: false,
+            is_root: false,
+            group: 0,
+            on_output: false,
+            blend: BLEND_PLUS_LIGHTER,
+            plane: 0,
+            mode: LayerMode::Target,
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            target_w: 0,
+            target_h: 0,
+            fbo: 1,
+            color: 0,
+        }
+    }
+
+    /// Two pictures that fade into one another in a layer of their own: the first is on nothing, the second where it has room.
+    /// One on anything else, or as opaque as the first, is on it knows not what.
+    /// The layers of a group are made one step at a time, the innermost first, where the first of them was; what lays them
+    /// down, and what is drawn between them, stays in its order.
+    #[test]
+    fn a_group_s_pictures_are_made_together_and_laid_down_in_their_order() {
+        let draw = |first| Batch::Draw { first, count: 1, texture: 0, clip: -1, matrix: 0 };
+        let laid = |first| Batch::Composite { first, texture: 0, clip: -1, replace: false };
+        let pass = |first, layer| Batch::Pass { first, texture: 0, layer, target: 1, clear: true, multiply: None };
+        // A mask (0) with a picture in it (1), a blur (2) in two steps, two backdrops (3, 4), one layer alone (5).
+        let batches = vec![
+            draw(0), Batch::Push(0), draw(1), Batch::Mask, Batch::Push(1), draw(2), Batch::Pop, laid(3), Batch::Pop, laid(4), draw(5),
+            Batch::Push(2), draw(6), Batch::Pop, pass(7, 2), pass(8, 2), laid(9), Batch::Suspend(6), pass(10, 3), pass(11, 3), Batch::Resume(6), laid(12),
+            draw(13), Batch::Suspend(6), pass(14, 4), pass(15, 4), Batch::Resume(6), laid(16), Batch::Push(5), draw(17), Batch::Pop, laid(18),
+        ];
+        let layers: Vec<Layer> = [(1, false), (1, false), (1, false), (2, true), (2, true), (0, false)]
+            .into_iter()
+            .map(|(group, is_backdrop)| Layer { group, is_backdrop, ..plain_layer() })
+            .collect();
+        let expected = vec![
+            draw(0), Batch::Push(1), draw(2), Batch::Pop, Batch::Push(2), draw(6), Batch::Pop,
+            Batch::Push(0), draw(1), Batch::Mask, laid(3), Batch::Pop, pass(7, 2), pass(8, 2), laid(4), draw(5), laid(9),
+            Batch::Suspend(6), pass(10, 3), pass(14, 4), pass(11, 3), pass(15, 4), Batch::Resume(6), laid(12), draw(13), laid(16),
+            Batch::Push(5), draw(17), Batch::Pop, laid(18),
+        ];
+        assert_eq!(format!("{:?}", gather(batches, &layers)), format!("{expected:?}"));
+    }
+
+    /// Backdrops go together until something drawn since the first is under the next; layers that read nothing always do.
+    #[test]
+    fn a_backdrop_over_what_was_drawn_since_starts_a_group_of_its_own() {
+        let backdrop = |begin, x| Layer { begin, end: Some(begin), is_backdrop: true, mode: LayerMode::Target, x, y: 0, w: 10, h: 10, ..plain_layer() };
+        let item = |kind| Item { kind, ..NO_ITEM };
+        let items = [ItemKind::Backdrop, ItemKind::Rect, ItemKind::Backdrop, ItemKind::Rect, ItemKind::Backdrop, ItemKind::Backdrop].map(item);
+        // (The second rectangle is under the third backdrop.)
+        let bounds = [0.0, 0.0, 0.0, 40.0, 0.0, 0.0].map(|x| Rect::new(x, 0.0, 10.0, 10.0));
+        let mut layers = vec![backdrop(0, 0), backdrop(2, 20), backdrop(4, 45), backdrop(5, 60)];
+        let mut wants: Vec<Want> = (0..4).map(|layer| Want { layer, slot: Slot::First, w: 10, h: 10, span: (0, 0) }).collect();
+        group(&items, &bounds, &mut layers, &[0, -1, 1, -1, 2, 3], &mut wants);
+        assert_eq!(layers.iter().map(|l| l.group).collect::<Vec<_>>(), [1, 1, 2, 2]);
+        assert_eq!(wants.iter().map(|w| w.span).collect::<Vec<_>>(), [(0, 2), (0, 2), (4, 5), (4, 5)]);
+    }
+
+    #[test]
+    fn what_a_layer_is_added_to_is_known_in_a_layer_of_added_ones() {
+        let onto = |isolated: bool, thing: bool, alphas: [f32; 2]| {
+            let mut list = DrawList::default();
+            if isolated {
+                list.push_isolated_layer(1.0, None);
+            }
+            if thing {
+                list.rect(Rect::new(0.0, 0.0, 9.0, 9.0), 0xFF, 0.0, None);
+            }
+            for alpha in alphas {
+                list.push_blend_layer(alpha, None, BLEND_PLUS_LIGHTER);
+                list.rect(Rect::new(0.0, 0.0, 9.0, 9.0), 0xFF, 0.0, None);
+                list.pop_layer();
+            }
+            if isolated {
+                list.pop_layer();
+            }
+            let (mut layers, mut layer_at, mut open) = (Vec::new(), vec![-1; list.items.len()], Vec::new());
+            for (i, item) in list.items.iter().enumerate() {
+                match item.kind {
+                    ItemKind::LayerBegin => {
+                        open.push(layers.len());
+                        layer_at[i] = layers.len() as i32;
+                        layers.push(Layer { begin: i, alpha: item.thickness, isolated: DrawList::is_isolated(item), blend: DrawList::blend_of(item), ..plain_layer() });
+                    }
+                    ItemKind::LayerEnd => layers[open.pop().unwrap()].end = Some(i),
+                    _ => {}
+                }
+            }
+            let first = usize::from(isolated);
+            [first, first + 1].map(|l| added_onto(&list.items, &layers, &layer_at, l))
+        };
+        assert_eq!(onto(true, false, [0.25, 0.75]), [Onto::Nothing, Onto::Room]);
+        assert_eq!(onto(true, false, [1.0, 1.0]), [Onto::Nothing, Onto::Unknown]);
+        assert_eq!(onto(true, true, [0.25, 0.75]), [Onto::Unknown, Onto::Unknown]);
+        assert_eq!(onto(false, false, [0.25, 0.75]), [Onto::Unknown, Onto::Unknown]);
+    }
+
+    /// A layer added to what is under it (`plus-lighter`): the steps, blended as the engine blends them on bytes, add its
+    /// colours and its alpha, whatever that is.
+    #[test]
+    fn a_layer_is_added_colour_and_alpha() {
+        let quantized = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+        for under in [0.0f32, 0.1, 0.35, 0.5] {
+            for a in [0.0f32, 0.2, 0.5, 0.8, 1.0] {
+                for alpha in [0.0f32, 0.25, 0.5, 1.0].into_iter().filter(|alpha| under + alpha <= 1.0) {
+                    let layer = Layer { alpha, x: 0, y: 0, w: 8, h: 8, second: (2, 3, 64, 64), color: 1, target_w: 64, target_h: 64, ..plain_layer() };
+                    let (mut v, mut cursor, mut batches) = (Vec::new(), 0, Vec::new());
+                    write_added(&mut v, &mut cursor, &mut batches, &layer, 0);
+                    assert_eq!((cursor, v.len()), (5, 5 * FLOATS_PER_QUAD));
+                    let tint = |first: usize| {
+                        let (lo, hi) = (v[first * FLOATS_PER_QUAD + 8] as u32, v[first * FLOATS_PER_QUAD + 9] as u32);
+                        [lo & 0xFF, lo >> 8, hi & 0xFF, hi >> 8].map(|c| c as f32 / 255.0)
+                    };
+                    let (mut colour, mut whole, mut half) = (under * 0.5, under, 0.0);
+                    for batch in &batches {
+                        match *batch {
+                            Batch::Half { first, inverted: false, .. } => half = quantized(a * tint(first)[3] + 0.5 * (1.0 - a * tint(first)[3])),
+                            Batch::Half { inverted: true, .. } => half = quantized(1.0 - half),
+                            Batch::Added { first, texture, how } => {
+                                let (t, from) = (tint(first), if texture == layer.color { a } else { half });
+                                let (c, s) = (a * 0.5 * t[0], from * t[3]);
+                                match how {
+                                    Adding::Colours => (colour, whole) = (quantized(c + colour * (1.0 - s)), quantized(s + whole * (1.0 - s))),
+                                    Adding::Alpha => (colour, whole) = (quantized(c * s + colour), quantized(s * s + whole)),
+                                    Adding::LessAlpha => (colour, whole) = (quantized(colour - c * s), quantized(whole - s * s)),
+                                }
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    let near = |got: f32, wanted: f32| (got - wanted).abs() < 0.013;
+                    assert!(near(whole, under + a * alpha) && near(colour, under * 0.5 + a * 0.5 * alpha), "{under} {a} {alpha}: {whole} {colour}");
+                }
+            }
+        }
     }
 
     /// Once frames are rare, the targets the last frame did not use go and those it used stay, in their order.

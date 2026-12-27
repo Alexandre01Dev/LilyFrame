@@ -425,8 +425,8 @@ pub(crate) enum Taped {
 
 /// A block container's inline runs as the painter last set them (`UiDocument::run_cache`): the commands and glyphs
 /// they gave the sink, a `Text` command's first glyph counted from the runs' first. Drawn again while `key` holds: the
-/// same layout of the block's subtree, the same content box and the same move to the sink (a touched node in it
-/// drops it, `UiDocument::forget_runs`).
+/// same layout of the block's subtree and a content box of the same size, wherever it is now (`CachedRuns::moved`; a
+/// touched node in it drops it, `UiDocument::forget_runs`).
 #[derive(Clone, Debug)]
 pub(crate) struct CachedRuns {
     key: (super::LayoutIdentity, PaintRect, Map),
@@ -434,9 +434,24 @@ pub(crate) struct CachedRuns {
     /// False once something in the block changed (`UiDocument::forget_runs`): set again into the same tape, so that a
     /// paint in a steady state allocates nothing.
     pub(crate) valid: bool,
+    /// Whether all of it moves with the block: not what a vertical block's lines are turned through, whose matrices
+    /// hold their place.
+    moves: bool,
 }
 
 impl CachedRuns {
+    /// What moves the runs from where they were set to where the block is now; None when they are to be set again.
+    fn moved(&self, (identity, content_box, shift): (super::LayoutIdentity, PaintRect, Map)) -> Option<Map> {
+        let (of, was, from) = self.key;
+        if !self.valid || of != identity || was.width != content_box.width || was.height != content_box.height || from.sx != shift.sx || from.sy != shift.sy {
+            return None;
+        }
+        // (In one sum, so that a block that did not move gives nought.)
+        let tx = shift.sx * (content_box.x - was.x) + (shift.tx - from.tx);
+        let ty = shift.sy * (content_box.y - was.y) + (shift.ty - from.ty);
+        ((tx, ty) == (0.0, 0.0) || self.moves).then_some(Map { tx, ty, ..Map::IDENTITY })
+    }
+
     /// The layout of the block they are of.
     pub(super) fn laid_out(&mut self) -> &mut super::LayoutIdentity {
         &mut self.key.0
@@ -1626,11 +1641,11 @@ impl UiDocument {
         let key = (identity, content_box, out.shift);
         if out.tape.is_none()
             && let Ok(cache) = self.run_cache.try_borrow()
-            && let Some(runs) = cache.get(&slot).filter(|runs| runs.valid && runs.key == key)
+            && let Some((runs, moved)) = cache.get(&slot).and_then(|runs| Some((runs, runs.moved(key)?)))
         {
-            // Moved already: given as they were, their glyphs counted from where the list is now.
+            // Moved already, but for what the block moved since: their glyphs counted from where the list is now.
             let (shift, base) = (out.shift, out.counts.glyphs as u32);
-            out.shift = Map::IDENTITY;
+            out.shift = moved;
             for taped in &runs.tape {
                 match *taped {
                     Taped::Glyph(glyph) => out.glyph(glyph),
@@ -1663,6 +1678,7 @@ impl UiDocument {
         }
         let mut tape = out.tape.take().unwrap_or_default();
         let valid = !out.counts.over_budget;
+        let moves = !tape.iter().any(|taped| matches!(taped, Taped::Command(PaintCommand::PushTransform { .. } | PaintCommand::PushPlane { .. })));
         for taped in &mut tape {
             if let Taped::Command(PaintCommand::Text { first_glyph, .. }) = taped {
                 *first_glyph = first_glyph.wrapping_sub(base);
@@ -1670,9 +1686,9 @@ impl UiDocument {
         }
         if let Ok(mut cache) = self.run_cache.try_borrow_mut() {
             match cache.get_mut(&slot) {
-                Some(runs) => *runs = CachedRuns { key, tape, valid },
+                Some(runs) => *runs = CachedRuns { key, tape, valid, moves },
                 None => {
-                    cache.insert(slot, CachedRuns { key, tape, valid });
+                    cache.insert(slot, CachedRuns { key, tape, valid, moves });
                 }
             }
         }

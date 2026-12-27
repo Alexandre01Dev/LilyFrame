@@ -27304,6 +27304,24 @@ fn cached_runs_paint_what_the_block_holds_now() {
         assert_eq!(a.3, b.3, "glyphs counted alike");
     }
     assert_eq!(moved.glyphs, recoloured.glyphs);
+    // By parts of a pixel, and along the line: as if they were set there (what a sum loses aside), and not set again.
+    for (step, left) in [(1, 0.3), (2, 7.25), (3, 1.0 / 3.0)] {
+        let mut aside = Style::default();
+        aside.layout.margin.left = Length::Points(left);
+        aside.layout.height = Length::Auto;
+        apply(&mut document, &[patch(ids[2], fields::MARGIN, aside)], "");
+        let (kept, width) = (document.display_list(), texts(&moved)[0].1.width);
+        document.run_cache.get_mut().clear();
+        let anew = document.display_list();
+        assert_eq!(kept.commands.len(), anew.commands.len(), "step {step}");
+        for (k, a) in texts(&kept).iter().zip(texts(&anew)) {
+            assert!((k.1.x - a.1.x).abs() < 1e-9 && (k.1.y - a.1.y).abs() < 1e-9 && k.1.width == a.1.width && k.3 == a.3, "step {step}: {k:?} {a:?}");
+        }
+        assert!(kept.glyphs.iter().zip(&anew.glyphs).all(|(k, a)| (k.x - a.x).abs() < 1e-9 && k.character == a.character), "step {step}");
+        let first = texts(&kept)[0].1;
+        // (Places are laid out in 64ths of a pixel.)
+        assert!((first.x - left).abs() <= 1.0 / 64.0 && (first.width - width).abs() < 1e-9, "step {step}: at {} for {left}, {} wide for {width}", first.x, first.width);
+    }
 }
 
 

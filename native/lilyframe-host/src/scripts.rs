@@ -585,6 +585,9 @@ pub fn css_supports(arg: &str) -> Option<bool> {
     }
 }
 
+/// The ids the boxes of a view transition have among those of the elements the scripts animate, downward: no element's.
+const TRANSITION_BOXES: i32 = -1_000_000;
+
 /// The page's timeline's time at the scripts' clock's 0 (Web Animations' times are the scripts' clock plus this).
 const PAGE_TIME_OFFSET: f64 = 1.0;
 
@@ -727,6 +730,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         view.reflow();
         scripts.sync_view_rebase(view);
         return Some("1".into());
+    }
+    if let Some(step) = op.strip_prefix("vt.") {
+        // A view transition of the page, a step at a time (0867-animations.js leads it, view_transition.rs draws it). An
+        // iframe's realm has none: its page is another's.
+        if !asked_by_page() {
+            return None;
+        }
+        return unsafe { &mut *scripts }.view_transition(view, step).map(str::to_string);
     }
     if matches!(op, "layout" | "layouts" | "box" | "rects" | "computed" | "hit" | "window.size") {
         let asked = arg.split(|c: char| !c.is_ascii_digit()).next().and_then(|id| id.parse::<i32>().ok());
@@ -991,7 +1002,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let id = parts.next()?.trim().parse::<i32>().ok()?;
             let pseudo = parts.next().filter(|p| !p.is_empty());
             let only = parts.next().filter(|p| !p.is_empty());
-            let element = unsafe { &*scripts }.live.as_ref()?.element(id)?;
+            let live = unsafe { &*scripts }.live.as_ref()?;
+            // (A box of a view transition is an element here.)
+            let (element, pseudo, at) = match pseudo.filter(|p| p.starts_with("view-transition")) {
+                Some(name) if live.transition_element(name).is_some() => (live.transition_element(name)?, None, view.transition_box(name)),
+                _ => (live.element(id)?, pseudo, data.element_node.get(&id).copied()),
+            };
             if crate::motion::begun() {
                 view.clocks_set = true;
                 view.bring_clocks();
@@ -999,18 +1015,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if let Some(name) = only.filter(|p| p.starts_with("--")) {
                 // (One an animation or a transition moves; the transitions its last change starts.)
                 view.start_declared();
-                if let Some(now) = styled_node(view, data.element_node.get(&id).copied(), pseudo).and_then(|node| view.value_in_motion(node, name, None)) {
+                if let Some(now) = styled_node(view, at, pseudo).and_then(|node| view.value_in_motion(node, name, None)) {
                     return Some(json::quote(&now));
                 }
                 return Some(json::quote(&view.page.live_mut()?.resolved_custom(element, pseudo, name).unwrap_or_default()));
             }
             // (The transitions its last change starts.)
             view.start_declared();
-            let used = if only.is_none_or(asks_a_box) { used_box(view, data.element_node.get(&id).copied(), pseudo) } else { None };
+            let used = if only.is_none_or(asks_a_box) { used_box(view, at, pseudo) } else { None };
             let mut values = view.page.live_mut()?.resolved_style(element, pseudo, used.as_ref(), only)?;
             // What an animation or a transition moves: as it is this moment (the compiler's is without it, or its end), but
             // what is read of the box laid out, which moves with it.
-            if let Some(node) = styled_node(view, data.element_node.get(&id).copied(), pseudo) {
+            if let Some(node) = styled_node(view, at, pseudo) {
                 let boxed = used.as_ref().filter(|b| !b.inline);
                 let relative = view.page.nodes[node].style.position() == crate::style::POSITION_RELATIVE;
                 for (name, value) in values.iter_mut() {
@@ -2320,8 +2336,13 @@ pub(crate) fn element_of(page: &crate::page::Page, node_element: &HashMap<usize,
             return Some(e);
         }
         let node = page.nodes.get(n);
-        // (An element of the top layer is placed just after its `::backdrop`, `Tree::placed`.)
-        at = if node.is_some_and(|x| x.name.as_deref() == Some("::backdrop")) { Some(n + 1) } else { node.and_then(|x| x.parent) };
+        // (An element of the top layer is placed just after its `::backdrop`, `Tree::placed`; the boxes of a view transition
+        // are the root element's, in its top layer too.)
+        at = match node.and_then(|x| x.name.as_deref()) {
+            Some("::backdrop") => Some(n + 1),
+            Some("::view-transition") => page.nodes[page.root()].children.first().copied().filter(|&root| root != n),
+            _ => node.and_then(|x| x.parent),
+        };
     }
     None
 }
@@ -2329,7 +2350,7 @@ pub(crate) fn element_of(page: &crate::page::Page, node_element: &HashMap<usize,
 /// The pseudo-element a node is the box of, as events name it (`::before`); empty for an element's own.
 fn pseudo_of(page: &crate::page::Page, node: usize) -> &str {
     let name = page.nodes.get(node).and_then(|n| n.name.as_deref()).unwrap_or("");
-    if matches!(name, "::before" | "::after" | "::marker" | "::backdrop") { name } else { "" }
+    if matches!(name, "::before" | "::after" | "::marker" | "::backdrop") || name.starts_with("::view-transition") { name } else { "" }
 }
 
 /// A key as the page gets it (KeyboardEvent): "keydown" or "keyup", its `key` (what it types or names), its `code` (the
@@ -2348,6 +2369,9 @@ pub struct Scripts {
     data: Rc<RefCell<HostData>>,
     /// A text node's element (from the DOM tree, and the text nodes scripts give).
     text_parent: HashMap<i32, i32>,
+    /// The boxes of a view transition the scripts animate, by their pseudo-elements: their ids by their places
+    /// (`TRANSITION_BOXES`).
+    transition_boxes: Vec<String>,
     /// The page's style elements (a script changing one restyles the page).
     styles: std::collections::HashSet<i32>,
     started: Instant,
@@ -2604,6 +2628,7 @@ impl Scripts {
                 answer_bytes: None,
             })),
             text_parent,
+            transition_boxes: Vec::new(),
             styles,
             started: Instant::now(),
             next_due: None,
@@ -3848,7 +3873,58 @@ impl Scripts {
     /// The scripts' animations' elements found at their nodes again (the page's tree changed, or it was compiled again).
     fn rebind_animations(&self, view: &mut View) {
         let data = self.data.borrow();
-        view.rebind_script_animations(&|e| data.element_node.get(&e).copied());
+        let boxes: Vec<Option<usize>> = self.transition_boxes.iter().map(|name| view.transition_box(name.strip_prefix("::")?)).collect();
+        view.rebind_script_animations(&|e| match TRANSITION_BOXES.checked_sub(e) {
+            Some(at) if at >= 0 => boxes.get(at as usize).copied().flatten(),
+            _ => data.element_node.get(&e).copied(),
+        });
+    }
+
+    /// A step of a view transition of the page (`vt.…`), and its answer.
+    fn view_transition(&mut self, view: &mut View, step: &str) -> Option<&'static str> {
+        match step {
+            "ask" => view.ask_view_transition(),
+            "state" => return Some(view.view_transition_state()),
+            "changed" => view.view_transition_changed(),
+            "show" => {
+                let boxes = view.show_view_transition()?;
+                self.live.as_mut()?.show_view_transition(Some(&boxes));
+                self.boxes_changed(view);
+            }
+            "step" => {
+                if let Some(boxes) = view.view_transition_moved() {
+                    let live = self.live.as_mut()?;
+                    if !live.move_view_transition(&boxes) {
+                        live.show_view_transition(Some(&boxes));
+                    }
+                    self.boxes_changed(view);
+                }
+                return Some(match view.view_transition_state() {
+                    "ready" if view.view_transition_runs() => "run",
+                    "ready" => "over",
+                    why => why,
+                });
+            }
+            "end" => {
+                view.end_view_transition();
+                if let Some(live) = self.live.as_mut() {
+                    live.show_view_transition(None);
+                    self.boxes_changed(view);
+                }
+                self.transition_boxes.clear();
+            }
+            _ => return None,
+        }
+        Some("1")
+    }
+
+    /// The boxes of a view transition changed in the page's DOM: in its tree too.
+    fn boxes_changed(&mut self, view: &mut View) {
+        let changes = self.live.as_mut().map(|l| l.take_changes()).unwrap_or_default();
+        if !changes.is_empty() && !self.restructure(view, &changes, &[]) {
+            self.recompile(view);
+        }
+        self.reclaim(view);
     }
 
     /// The canvases' nodes after the page's tree changed (their elements' ids stay).
@@ -3987,8 +4063,16 @@ impl Scripts {
         }
         match m.get("k").and_then(Json::str) {
             Some("set") => {
-                let element = m.get("i").and_then(Json::int).map(|v| v as i32).unwrap_or(-1);
-                let node = self.data.borrow().element_node.get(&element).copied();
+                let mut element = m.get("i").and_then(Json::int).map(|v| v as i32).unwrap_or(-1);
+                let mut node = self.data.borrow().element_node.get(&element).copied();
+                if let Some(name) = m.get("p").and_then(Json::str) {
+                    // (A box of a view transition, the page's scripts name by its pseudo-element: it has no id of theirs.)
+                    let at = self.transition_boxes.iter().position(|b| b == name).unwrap_or_else(|| {
+                        self.transition_boxes.push(name.to_string());
+                        self.transition_boxes.len() - 1
+                    });
+                    (element, node) = (TRANSITION_BOXES - at as i32, name.strip_prefix("::").and_then(|name| view.transition_box(name)));
+                }
                 let easing = |v: Option<&Json>| v.and_then(Json::str).and_then(Easing::parse).unwrap_or_else(Easing::linear);
                 let keyframes = m
                     .get("f")

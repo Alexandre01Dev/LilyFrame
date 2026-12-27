@@ -326,8 +326,12 @@
     if (scrolls) driveAnimations(false);
     // HTML's "update animations and send events" (0867-animations.js).
     updateAnimations(time + PAGE_TIME_OFFSET);
-    const callbacks = [...frameCallbacks];
-    frameCallbacks.clear();
+    // (Those asked for wait while a view transition shows the page as it was.)
+    let held = false;
+    if (activeTransition) runTask(() => { held = stepViewTransition(); });
+    const callbacks = held ? [] : [...frameCallbacks];
+    if (!held) frameCallbacks.clear();
+    else if (frameCallbacks.size) wantFrame();
     for (const [, cb] of callbacks) runTask(() => cb(time + PAGE_TIME_OFFSET));
     if (renderingWanted) {
       renderingWanted = false;
@@ -335,6 +339,9 @@
     }
     // The animations played or paused before it ready with its time, as Blink's PendingAnimations::Update.
     commitPendingAnimations();
+  }
+  function wantFrame() {
+    if (frameDue === null) frameDue = nextFrame();
   }
   function requestAnimationFrame(callback) {
     if (typeof callback !== 'function') throw new TypeError("Failed to execute 'requestAnimationFrame': parameter 1 is not of type 'FrameRequestCallback'.");
@@ -3059,9 +3066,10 @@
   function getComputedStyle(element, pseudo) {
     const id = idOf(element);
     if (id === undefined || N.kind(id) !== 1) throw new TypeError("Failed to execute 'getComputedStyle': parameter 1 is not of type 'Element'.");
-    // (A second argument that does not start with a colon is ignored: the element's own, CSSOM §7.2.)
+    // (A second argument that does not start with a colon is ignored: the element's own, CSSOM §7.2. What is between its
+    // parentheses is a name of the page's: `::view-transition-old(Hero)`.)
     pseudo = pseudo === undefined || pseudo === null ? '' : String(pseudo).trim();
-    return computedStyle(id, pseudo[0] === ':' ? pseudo.replace(/^::?/, '').toLowerCase() || ':' : '');
+    return computedStyle(id, pseudo[0] === ':' ? pseudo.replace(/^::?/, '').replace(/^[^(]*/, (name) => name.toLowerCase()) || ':' : '');
   }
   const CSS = {
     escape(value) {

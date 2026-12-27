@@ -204,6 +204,20 @@ fn a_page_at_rest_asks_for_none_of_its_boxes_pictures() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// What few nodes have is kept apart from the node (`Rare`), in a box made at the first write: a frame writes nothing to the
+/// nodes that have none of it. (Clearing a flag on all of them made each one's, on every page.)
+#[test]
+fn a_frame_gives_a_plain_node_no_box_of_rare_members() {
+    let (base, mut view, mut host) = opened_page("plain", true, "<!doctype html><body><div><p>a</p><p>b</p></div><p>c</p></body>");
+    let apart = |view: &View| view.page.nodes.iter().filter(|n| n.rare.is_apart()).count();
+    let before = apart(&view);
+    for _ in 0..3 {
+        drawn(&mut view, &mut host, 1.0);
+    }
+    assert_eq!(apart(&view), before, "of {} nodes", view.page.nodes.len());
+    let _ = std::fs::remove_dir_all(base);
+}
+
 /// `background-clip: text` on a picture, which has no text: nothing of its background is seen, and it is drawn whole, not
 /// through the mask its text would be (Chromium 152; the icons of dreamnetwork.cloud, an svg's with a gradient behind it).
 #[test]

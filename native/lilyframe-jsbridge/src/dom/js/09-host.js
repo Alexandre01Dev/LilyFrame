@@ -3374,6 +3374,8 @@
       if (hidden === pageHidden) return;
       pageHidden = hidden;
       restTimers();
+      // (No frame would come for it.)
+      if (hidden && activeTransition) skipTransition(activeTransition, aborted('InvalidStateError', 'aborted because of invalid state. The page is hidden'));
       if (hidden) releasePointerLock(false);
       else if (frameDue !== null && frameDue <= clock) frameDue = nextFrame();
       childRealms.each((r) => { if (r.__lily_visibility) r.__lily_visibility(hidden ? 'hidden' : 'visible'); });

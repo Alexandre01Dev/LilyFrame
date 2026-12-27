@@ -731,6 +731,8 @@ impl Compilation {
             node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };
             node.anchor = anchor.as_deref().filter(|a| !none && !a.is_empty()).map(|a| Box::new(a.clone()));
             node.blend = if none { 0 } else { c.mix_blend };
+            node.transitions = !none && c.context_reasons & crate::computed::context::VIEW_TRANSITION != 0;
+            node.fit = (self.dom[element].tree == crate::html::VIEW_TRANSITION_TREE).then(|| Box::new(super::compute::object_fit(&c)));
             // Its own bars (scrollbar-width, scrollbar-color, ::-webkit-scrollbar), on a box that scrolls.
             let scrolls = |o: &str| matches!(o, "auto" | "scroll" | "overlay");
             node.scrollbar = c.scrollbar.filter(|_| !none && (scrolls(&c.overflow_x) || scrolls(&c.overflow_y))).map(Box::new);
@@ -765,7 +767,7 @@ impl Compilation {
             _ => self.control_of(element, &tag, &c, &own),
         };
         self.theme_paint(&mut node, element, &c);
-        node.page_look = matches!(node.control, Control::Select | Control::ListBox | Control::Checkbox | Control::Radio) && c.appearance == "none" || base;
+        node.page_look = matches!(node.control, Control::Select | Control::ListBox | Control::Checkbox | Control::Radio | Control::Range) && c.appearance == "none" || base;
         self.form_attributes(&mut node, element, &tag, &c, inside);
         node.field = field.map(Box::new);
         node.iframe = if iframe { Some(Box::new(self.iframe_of(element))) } else { None };
@@ -1075,7 +1077,27 @@ impl Compilation {
             style.align_items = UiAlign::Center;
             style.shrink = 0.0;
         }
+        // Of the browser's own colours and border: a button as the others, which the host draws (its box marked, `view.rs`).
+        let (dark, disabled) = (self.used_dark(c), selector::disabled(&self.dom, element));
+        let (face, line) = match (dark, disabled) {
+            (false, false) => (0xEFEFEFFF, label.color),
+            (true, false) => (0x6B6B6BFF, label.color),
+            (false, true) => (0xEFEFEF4D, 0x7676764D),
+            (true, true) => (0x1301014D, 0xC3C3C34D),
+        };
+        let native = label.border_style_top == "outset"
+            && label.border_color_top.is_none_or(|own| own == line)
+            && label.background == Some(face)
+            && label.radii == UiCorners::default()
+            && backdrop.is_none()
+            && matches!(label.appearance.as_str(), "button" | "push-button");
+        if native {
+            (style.rgba, style.border_rgba) = (FILL_MARKER, 0);
+        }
         let mut face = Node::new(style);
+        if native {
+            (face.control_dark, face.disabled) = (dark, disabled);
+        }
         face.name = Some(shared_name("::file-selector-button"));
         face.background = backdrop.map(Box::new);
         face.shadows = shadows_of(&label);
@@ -1220,7 +1242,7 @@ impl Compilation {
         let widest = if is_turned(edit_style) { &mut edit_style.min_height } else { &mut edit_style.min_width };
         *widest = px(widest_text.ceil());
         let disabled = selector::disabled(&self.dom, element);
-        // Disabled in the platform's look: the field painted #F8F8F8 by the theme (Edge 158), whatever its CSS background.
+        // Disabled in the platform's look: the field painted as the theme has it (#F8F8F8 on white) (Edge 158), whatever its CSS background.
         if disabled && self.native_field_look(c, true) {
             self.tree[node].style.rgba = SheetColors::disabled_field(self.used_dark(c));
         }
@@ -1941,10 +1963,12 @@ impl Compilation {
         node.disabled = selector::disabled(&self.dom, element);
         if !inside {
             node.gauge = gauge_of(&self.dom, element).map(Box::new);
-            if tag == "audio" || !node.page_look && !matches!(node.control, Control::None | Control::ListOption) {
+            // (A slider the page draws the track of has the browser's thumb all the same.)
+            let drawn = !node.page_look || node.control == Control::Range;
+            if tag == "audio" || drawn && !matches!(node.control, Control::None | Control::ListOption) {
                 node.control_dark = self.used_dark(c);
             }
-            if !node.page_look && matches!(node.control, Control::Checkbox | Control::Radio | Control::Progress | Control::Range | Control::Meter) {
+            if drawn && matches!(node.control, Control::Checkbox | Control::Radio | Control::Progress | Control::Range | Control::Meter) {
                 node.mixed = node.control == Control::Checkbox && e.indeterminate;
                 node.control_accent = c.accent_color.map(|colour| colour.unwrap_or(c.color));
             }
@@ -1978,11 +2002,21 @@ impl Compilation {
                 let colors = SheetColors::of(dark, disabled);
                 let shown = |rgba: u32| fade(rgba, if c.shows_contents() { c.group_opacity() } else { 0.0 });
                 if c.border_color_top.unwrap_or(c.color) == colors.button_border {
-                    node.style.border_rgba = shown(colors.field_border);
+                    // (Dark, the host draws its face's colour, disabled or not.)
+                    node.style.border_rgba = shown(if dark { SheetColors::of(true, false).field_border } else { colors.field_border });
                 }
                 if c.background == Some(colors.button) {
-                    node.style.rgba = shown(if dark { 0x6B6B6BFF } else if disabled { 0xEEEEEEFF } else { 0xEFEFEFFF });
+                    node.style.rgba = shown(match (dark, disabled) {
+                        (true, false) => 0x6B6B6BFF,
+                        (true, true) => 0x363636FF,
+                        (false, true) => DISABLED_FACE,
+                        (false, false) => 0xEFEFEFFF,
+                    });
                 }
+            }
+            // (A drop-down list of the browser's own background: a field's when disabled.)
+            Control::Select if !node.page_look && selector::disabled(&self.dom, element) && !self.used_dark(c) && c.background == Some(0xFFFFFFFF) => {
+                node.style.rgba = fade(SheetColors::disabled_field(false), if c.shows_contents() { c.group_opacity() } else { 0.0 });
             }
             _ => {}
         }
@@ -2274,9 +2308,9 @@ impl Compilation {
     /// Compute the placeholder independently: its colour, its opacity (a translucent hint must not fade the typed value)
     /// and its case (svelte.dev's "search"). Its font is the field's.
     fn placeholder_look(&mut self, element: ElementId, c: &Computed) -> Computed {
-        let default = if self.used_dark(c) { 0xA9A9A9FF } else { 0x757575FF };
         let mut hint = c.clone();
-        hint.color = default;
+        // (In both schemes, Edge 159.)
+        hint.color = PLACEHOLDER;
         hint.opacity = 1.0;
         let Some(pseudo) = self.pseudo_of.get(&element).cloned() else { return hint };
         let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
@@ -2837,6 +2871,8 @@ impl Compilation {
             let backdrop = self.backdrop(&row, &mut paint);
             self.finish_paint(&mut style, &row, &mut paint, backdrop.is_some());
             let normal = self.list_line_height(&row);
+            // (A group's label is as high as an option: 1.2em at least, and a pixel.)
+            let label = normal.max((row.font_size * 1.2 * 64.0).round() / 64.0) + 1.0;
             let edges = block_edges(&style);
             let inside = style.box_sizing == UiBoxSizing::BorderBox;
             if !group && block_size(&mut style).unit == UiLengthUnit::Auto {
@@ -2852,7 +2888,7 @@ impl Compilation {
                 widest = widest.max(width + inset + if group { 4.0 } else { 0.0 });
                 let least = if is_turned(&style) { style.min_width } else { style.min_height };
                 let height = points(*block_size(&mut style)).max(points(least));
-                tallest = tallest.max(if group { normal + 1.0 } else if inside { height } else { height + edges });
+                tallest = tallest.max(if group { label } else if inside { height } else { height + edges });
             }
             style.shrink = 0.0;
             let mut n = Node::new(style);
@@ -2876,7 +2912,7 @@ impl Compilation {
             not_drawn.sort();
             elements.push(CompiledElement { element: item, tag, node: b, unsupported, not_drawn });
             if group {
-                self.group_label_row(item, b, normal + 1.0, &row);
+                self.group_label_row(item, b, label, &row);
                 let (width, height) = self.list_rows(item, b, &row, elements);
                 if self.tree[b].style.display != UiDisplay::None {
                     widest = widest.max(width);
@@ -3215,6 +3251,7 @@ pub(super) fn background_clip_of(c: &Computed) -> u8 {
         Some("padding-box") => crate::node::BACKGROUND_CLIP_PADDING_BOX,
         Some("content-box") => crate::node::BACKGROUND_CLIP_CONTENT_BOX,
         Some("text") => crate::node::BACKGROUND_CLIP_TEXT,
+        Some("border-area") => crate::node::BACKGROUND_CLIP_BORDER_AREA,
         _ => crate::node::BACKGROUND_CLIP_BORDER_BOX,
     }
 }
@@ -3579,6 +3616,12 @@ fn date_input_type(dom: &crate::html::Dom, element: ElementId) -> Option<String>
 }
 
 /// The colours the browser's sheet (`ua.rs`) gives controls: one that has others is styled by the page.
+/// The colour of a placeholder the page gives none.
+pub(super) const PLACEHOLDER: u32 = 0x757575FF;
+
+/// A disabled button's face, light: the page shows through it, as through its frame (Edge 159, on white and on green).
+const DISABLED_FACE: u32 = 0xD8D8D870;
+
 struct SheetColors {
     field: u32,
     field_border: u32,
@@ -3598,7 +3641,7 @@ impl SheetColors {
 
     /// What Edge's theme fills a disabled field of its own look with, whatever its background.
     fn disabled_field(dark: bool) -> u32 {
-        if dark { 0x3B3B3BFF } else { 0xF8F8F8FF }
+        if dark { 0x3B3B3BFF } else { 0xF5F5F5AD }
     }
 }
 
@@ -3714,7 +3757,11 @@ impl Compilation {
     /// Whether one of the page's @keyframes these animations name gives an opacity.
     pub(super) fn animates_opacity(&self, lists: &crate::motion::AnimationLists) -> bool {
         lists.names.iter().any(|name| {
-            self.cascade.keyframes.get(name).is_some_and(|rules| rules.iter().any(|(_, ds)| ds.iter().any(|d| d.property == "opacity")))
+            let fades = |rules: &[(String, Vec<crate::css_parser::Declaration>)]| rules.iter().any(|(_, ds)| ds.iter().any(|d| d.property == "opacity"));
+            match self.cascade.keyframes.get(name) {
+                Some(rules) => fades(rules),
+                None => name.starts_with("-ua-") && self.browsers_keyframes(name).is_some_and(|rules| fades(&rules)),
+            }
         })
     }
 
@@ -3748,7 +3795,7 @@ impl Compilation {
             if name == "none" {
                 continue;
             }
-            let Some(rules) = self.cascade.keyframes.get(name).cloned() else { continue };
+            let Some(rules) = self.keyframes_named(name) else { continue };
             // (One of no duration has its start until its delay is over and its end from then on, as its fill keeps them:
             // `animation-duration: 0s` under reduced motion leaves what fades in shown.)
             let mut timing = lists.timing(i);

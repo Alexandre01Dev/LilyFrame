@@ -21,6 +21,8 @@ use crate::selection::{SelectionStyle, TextSelection};
 
 #[path = "view_painted.rs"]
 mod painted;
+#[path = "view_transition.rs"]
+pub mod transition;
 #[path = "view_lazy.rs"]
 mod lazy;
 #[path = "view_pictures.rs"]
@@ -423,8 +425,13 @@ const RESIZE_GRIP: u32 = 0x666666FF;
 const DARK_BORDER: u32 = 0x858585FF;
 const DARK_BORDER_HOVER: u32 = 0xACACACFF;
 const DARK_BORDER_DISABLED: u32 = 0x626262FF;
-/// A disabled list's, faded with the whole of it.
+/// A disabled list's, as the page has it: faded with the whole of it.
 const DARK_LIST_BORDER_DISABLED: u32 = 0x626262B3;
+// What is drawn of a disabled control, light: the page shows through its frame, and through its face inside it (Edge 159, on
+// white and on green).
+const FIELD_FRAME_DISABLED: u32 = 0x7E7E7E5F;
+const BUTTON_FRAME_DISABLED: u32 = 0x97979776;
+const BUTTON_FACE_DISABLED: u32 = 0xD8D8D870;
 const DARK_FACE: u32 = 0x6B6B6BFF;
 const DARK_FACE_HOVER: u32 = 0x7B7B7BFF;
 const DARK_FACE_PRESSED: u32 = 0x616161FF;
@@ -635,6 +642,13 @@ fn uses_page_frame(node: &crate::page::Node) -> bool {
             } else {
                 matches!(node.style.border_rgba(), CONTROL_BORDER | CONTROL_BORDER_DISABLED)
             })
+}
+
+/// Whether a node is the button of a file input of the browser's own look (the compiler marks its box, which has no control of
+/// its own: a click on it is the input's).
+fn is_file_button(node: &crate::page::Node) -> bool {
+    node.control == Control::None && node.tag.is_none() && node.style.rgba() == FILL_MARKER && node.background.is_none()
+        && node.name.as_deref() == Some("::file-selector-button")
 }
 
 /// A node whose background is its image only (LilyImage.FillMarker): the core paints a FILL, the host no colour.
@@ -899,6 +913,9 @@ pub struct View {
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
+    /// The texts each background cut to them is seen through (`paint_text_mask`), by its element, and the list they were
+    /// found in: the frame, where the list is and how long, and which reading of it.
+    clip_texts: ((u64, usize, usize, u64), HashMap<usize, Vec<(usize, usize)>>),
     /// The box-shadow textures asked of the host, by what they hold (found again without a string).
     pub(crate) shadow_textures: crate::shadow::Cache,
     /// The page's `<video>` nodes, and what the view keeps of each (its player, its picture).
@@ -907,6 +924,11 @@ pub struct View {
     /// Videos let go while the host was not at hand (their nodes went in `rebase`): their textures given back at the
     /// next frame.
     retired_videos: Vec<crate::video::Video>,
+    /// The view transition of the page that is on, the elements the frame being drawn draws apart for it, and the rasters it
+    /// kept from being forgotten, forgotten at the next frame.
+    transition: Option<Box<transition::ViewTransition>>,
+    apart: Option<Box<transition::Apart>>,
+    rasters_let_go: Vec<String>,
     /// The right end of each line of the blocks that ellipsize (text-overflow), by block and baseline: their text runs'
     /// furthest right edge in this frame's commands.
     ellipsis_lines: HashMap<(usize, u32), (f32, f32)>,
@@ -1573,7 +1595,7 @@ impl View {
             failed, failure_told,
             // Its clock, and what goes on on its elements' new nodes.
             frames, motion_epoch, svg_motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
-            mut canvases, mut media, videos, retired_videos, page_serial, lazy,
+            mut canvases, mut media, videos, retired_videos, transition, rasters_let_go, page_serial, lazy,
             // Its nodes, for what `adopt` matches.
             page: mut replaced,
             // What the user is in the middle of: where the window is scrolled to and still going, a gesture, a press, a drag.
@@ -1595,15 +1617,16 @@ impl View {
             least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
             refocus: _, focus_watch: _, caret_shown: _, reveal_caret: _, hold: _, scrollports: _, clip_commands: _, planes: _, turned: _, plane_places: _, lately_found: _, dark_bars: _,
-            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
+            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
             native_gutter: _, rest_look: _, cursor_key: _, cursor_generation: _,
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_at: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
             animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_stale_lays: _, motion_core_transformed: _, frame_step: _,
             text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
-            images_decoding: _, previous: _, adoption: _, window_border: _,
+            images_decoding: _, previous: _, adoption: _, window_border: _, apart: _,
         } = old;
+        (self.transition, self.rasters_let_go) = (transition, rasters_let_go);
         (self.origin, self.asker, self.sandboxed, self.opens_pages) = (origin, asker, sandboxed, opens_pages);
         self.froglet_worlds = froglet_worlds;
         (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
@@ -2231,10 +2254,14 @@ impl View {
             page_bar: false,
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
+            clip_texts: Default::default(),
             shadow_textures: crate::shadow::Cache::default(),
             media_nodes,
             videos: HashMap::new(),
             retired_videos: Vec::new(),
+            transition: None,
+            apart: None,
+            rasters_let_go: Vec::new(),
             ellipsis_lines: HashMap::new(),
             ellipsis_clips: HashMap::new(),
             box_drag: None,
@@ -5185,7 +5212,10 @@ impl View {
 
     /// Releases transient shadow textures and redundant style storage at rest.
     pub fn trim_idle(&mut self, host: &mut dyn Host) {
-        self.shadow_textures.release(host);
+        // (A view transition's pictures are drawn with them, whatever the page shows now.)
+        if self.transition.is_none() {
+            self.shadow_textures.release(host);
+        }
         self.page.trim_styles();
         self.doc.trim_idle();
         crate::images::put_web_images_away();
@@ -5215,6 +5245,9 @@ impl View {
     /// The memory budget's releaser: the shadow textures the last frame did not draw given back (made again when
     /// drawn); returns their pixels.
     pub fn release_undrawn_shadows(&mut self, host: &mut dyn Host) -> u64 {
+        if self.transition.is_some() {
+            return 0;
+        }
         self.shadow_textures.release_undrawn(host)
     }
 
@@ -5358,14 +5391,22 @@ impl View {
         self.retired_frames.clear();
         self.late_moments = 0;
         // The textures of the canvases let go (their views gone, those of the frames just dropped too) given back.
-        let retired = RETIRED_CANVAS_TEXTURES.lock().map(|mut keys| std::mem::take(&mut *keys)).unwrap_or_default();
-        for key in retired {
-            host.forget_texture(&key);
+        // (Not while a view transition shows what was drawn with them.)
+        if self.transition.is_none() {
+            let retired = RETIRED_CANVAS_TEXTURES.lock().map(|mut keys| std::mem::take(&mut *keys)).unwrap_or_default();
+            for key in retired {
+                host.forget_texture(&key);
+            }
+            for raster in std::mem::take(&mut self.rasters_let_go) {
+                host.forget_image(&raster);
+            }
         }
         self.bounds = bounds;
         self.screen_bounds = list.on_screen(bounds);
         // The shadow textures no frame drew for long, or past their pixels, given back.
-        self.shadow_textures.begin_frame(host);
+        if self.transition.is_none() {
+            self.shadow_textures.begin_frame(host);
+        }
         list.round_shapes = host.round_shapes();
         list.cut_shapes = list.round_shapes && host.cut_shapes();
         list.round_clips = host.round_clips();
@@ -5498,14 +5539,18 @@ impl View {
         self.sync_field_focus();
         self.reveal_caret_now();
         mark("page's display list read");
-        self.paint_page(host, list, bounds, pixel_scale);
+        if self.transition.is_some() {
+            self.paint_transition(host, list, bounds, pixel_scale);
+        } else {
+            self.paint_page(host, list, bounds, pixel_scale);
+        }
         mark("page's quads made");
         // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
         if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
             self.load_undrawn_frames(pixel_scale * self.pinch.raster_scale());
         }
         self.find_near_pictures();
-        if !self.nested && self.take_frame_fonts_changed() {
+        if !self.nested && self.transition.is_none() && self.take_frame_fonts_changed() {
             host.fonts_in_use(&self.all_fonts());
         }
         // The page laid out and drawn (its iframes' pages too): the cursor where the pointer rests, if what is under it
@@ -5566,6 +5611,7 @@ impl View {
                 kinds.extend(raw_kinds.iter().map(|&k| k.min(255) as u8));
                 let planning = Instant::now();
                 planned = true;
+                self.isolate_blends();
                 if let Some(store) = self.initial_plan.take() {
                     paint_order::first_plan(&store, &self.page, &owners, &raw_kinds, &self.motion_core_transformed, &mut steps);
                 } else {
@@ -5664,6 +5710,7 @@ impl View {
             around.extend(list.move_clip(sideways));
         }
         self.box_geometry.clear();
+        self.begin_apart(list, bounds);
         // Each scrolling box's bars where its clip closes for the last time: over the positioned boxes it clips too.
         let mut clip_commands = std::mem::take(&mut self.clip_commands);
         clip_commands.clear();
@@ -5681,8 +5728,19 @@ impl View {
                             layers -= 1;
                         }
                     }
+                    self.turn_apart(list, faded, true, matrices, bounds);
                 } else {
+                    self.turn_apart(list, faded, false, matrices, bounds);
                     let node = &self.page.nodes[faded];
+                    if !node.has_effects() {
+                        // (What blends in it, two pictures of a view transition too, blends in a picture of its own.)
+                        if node.isolated {
+                            list.push_isolated_layer(1.0, None);
+                            layers += 1;
+                        }
+                        layer_pushes.push(usize::from(node.isolated));
+                        continue;
+                    }
                     let (alpha, filter, blend) = (node.group_opacity.unwrap_or(1.0) as f32, node.filter.clone(), node.blend);
                     let (shape, backdrop, border_shape) = (node.clip_path.clone(), node.backdrop.clone(), node.border_shape.clone());
                     let laid = self.settled_box(faded).map(|b| {
@@ -5896,7 +5954,7 @@ impl View {
                         self.note_ahead(step.command, owner, rect, |view| view.clip_of(&walk, &clip_commands));
                     }
                 }
-                core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
+                core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, view, &commands),
                 // A border-shape's border: the shape's stroke instead of the box's sides (CSS Borders 4 §7.2).
                 core::PAINT_BORDER if owner.is_some_and(|n| self.page.nodes[n].border_shape.is_some()) => {
                     if let Some(shape) = owner.and_then(|n| self.page.nodes[n].border_shape.clone()) {
@@ -5982,6 +6040,7 @@ impl View {
             list.pop_layer();
         }
         list.close_masks();
+        self.end_apart(list);
         self.ready_ahead(host, list, &owners, &commands, scale);
         self.doc.paint = commands;
         self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps });
@@ -6474,6 +6533,7 @@ impl View {
         owner: Option<usize>,
         rect: Rect,
         scale: f32,
+        view: Option<Rect>,
         commands: &[core::PaintCommand],
     ) {
         if c.rgba == FILL_MARKER && owner.is_some_and(|n| {
@@ -6534,8 +6594,26 @@ impl View {
             list.begin_masked_content();
             list.push_isolated_layer(1.0, None);
         }
+        // background-clip: border-area: its background seen only where its border is, whatever colours that has (a mask
+        // layer: the border in white, then the background times it). Its layers with boxes of their own have a mask each.
+        let boxed = owner.is_some_and(|n| {
+            !bare
+                && self.page.nodes[self.page.root()].children.first() != Some(&n)
+                && self.page.nodes[n].background.as_deref().is_some_and(|b| b.layers().len() == self.page.nodes[n].background_boxes.len())
+        });
+        let area = owner.filter(|&n| self.page.nodes[n].background_clip == 4 && self.page.nodes[n].control == Control::None);
+        let borders = owner.filter(|&n| area.is_some() || boxed && self.page.nodes[n].background_boxes.iter().any(|b| b[1] == 4)).map(|n| {
+            BorderArea { widths: self.borders_of_part(n, c, commands), radii, oval, view }
+        });
+        if let (Some(n), Some(borders)) = (area, &borders) {
+            self.begin_border_area(list, n, rect, borders, scale);
+        }
         let mut fill_radii = radii;
         let mut fill_oval = oval;
+        if area.is_some() {
+            // (The border's outer edge cuts it.)
+            (fill_radii, fill_oval) = ([0.0; 4], None);
+        }
         if let Some(n) = clipped {
             let (b, [left, top, right, bottom]) = self.clip_background(n, rect);
             fill = b;
@@ -6556,9 +6634,22 @@ impl View {
                     && self.page.nodes[n].gauge.is_some() =>
             {
                 if c.rgba != FILL_MARKER {
-                    list.rect_corners(fill, self.doc.fill_rgba(c), fill_radii, scale);
+                    let rgba = self.doc.fill_rgba(c);
+                    // (A color well is a button's face and frame around its swatch.)
+                    if self.page.nodes[n].control == Control::ColorWell && !uses_page_frame(&self.page.nodes[n]) {
+                        self.paint_control_face(list, rect, n, rgba);
+                    } else {
+                        list.rect_corners(fill, rgba, fill_radii, scale);
+                    }
                 }
-                self.paint_gauge(list, rect, n);
+                // (A slider's thumb is over the background the page gives it.)
+                if self.page.nodes[n].background.is_none() {
+                    self.paint_gauge(list, rect, n, scale);
+                }
+            }
+            Some(n) if is_file_button(&self.page.nodes[n]) => {
+                self.paint_control_face(list, rect, n, 0);
+                self.paint_control_frame(list, rect, n, scale);
             }
             Some(n) if self.page.nodes[n].control != Control::None
                 && !(self.page.nodes[n].is_toggle() && self.page.nodes[n].page_look)
@@ -6573,6 +6664,10 @@ impl View {
             },
             _ => {}
         }
+        if area.is_some() && boxed {
+            list.pop_layer();
+            list.pop_layer();
+        }
         // Its images (a background's within its clip).
         if let Some(n) = owner
             && (self.page.nodes[n].background.is_some() || self.page.nodes[n].image.is_some())
@@ -6583,9 +6678,6 @@ impl View {
             let canvas = self.page.nodes[self.page.root()].children.first() == Some(&n);
             // Layers with boxes of their own (BACKGROUND_BOXES): each from its origin box, cut at its clip box with its
             // corners (a gradient border: a padding-box layer over a border-box one).
-            let boxed = !canvas
-                && !bare
-                && self.page.nodes[n].background.as_deref().is_some_and(|b| b.layers().len() == self.page.nodes[n].background_boxes.len());
             if boxed {
                 let (fill, fill_radii, fill_oval) = (rect, radii, oval);
                 let rounded = fill_radii.iter().any(|&r| r > 0.0);
@@ -6599,7 +6691,7 @@ impl View {
                     list.push_clip(fill);
                     false
                 };
-                self.paint_boxed_layers(host, list, n, rect, radii, oval, scale);
+                self.paint_boxed_layers(host, list, n, rect, radii, oval, scale, borders.as_ref());
                 list.pop_rounded_clip(layered);
             }
             let alike = fill_oval.is_none() && fill_radii.iter().all(|&r| r == fill_radii[0]);
@@ -6629,6 +6721,13 @@ impl View {
             if !boxed && (clipped.is_some() || rounded) {
                 list.pop_rounded_clip(layered);
             }
+        }
+        if area.is_some() && !boxed {
+            list.pop_layer();
+            list.pop_layer();
+        }
+        if let Some(n) = owner.filter(|&n| self.page.nodes[n].background.is_some() && self.page.nodes[n].gauge.is_some()) {
+            self.paint_gauge(list, rect, n, scale);
         }
         if text_clip.is_some() || masked.is_some() {
             list.pop_layer();
@@ -6679,6 +6778,10 @@ impl View {
             && self.page.nodes[n].media.is_some()
         {
             self.paint_video(host, list, n, rect, scale);
+        }
+        // A box of a view transition: the picture of what it shows.
+        if self.transition.is_some() && owner.is_some_and(|n| self.paint_transition_picture(list, n, rect, radii, scale)) {
+            return;
         }
         // A canvas: what its page's scripts drew, in its content box (scaled to it, as a browser shows its bitmap).
         if let Some(n) = owner
@@ -6989,6 +7092,31 @@ impl View {
         }
     }
 
+    /// The boxes the blends of the page stop at: what blends in a stacking context blends with what is in it, not with what
+    /// is under it (Compositing and Blending 1 §3.4.1), but for the page's own.
+    fn isolate_blends(&mut self) {
+        let mut holders = Vec::new();
+        let page_box = self.page.nodes[self.page.root()].children.first().copied();
+        for (n, node) in self.page.nodes.iter().enumerate().filter(|(_, node)| node.blend != 0) {
+            let mut at = node.parent;
+            while let Some(p) = at.filter(|&p| p != self.page.root() && Some(p) != page_box) {
+                if paint_order::positioned_as(&self.page, p, &self.motion_core_transformed) && paint_order::real_context(&self.page, p, &self.motion_core_transformed) {
+                    holders.push(p);
+                    break;
+                }
+                at = self.page.nodes[p].parent;
+            }
+            debug_assert!(n > 0);
+        }
+        // (Only those that were: writing to a rare member makes a box for the node that has none, on every node of every page.)
+        for node in self.page.nodes.iter_mut().filter(|node| node.isolated) {
+            node.isolated = false;
+        }
+        for p in holders {
+            self.page.nodes[p].isolated = true;
+        }
+    }
+
     fn paint_border(
         &self,
         host: &mut dyn Host,
@@ -7275,10 +7403,45 @@ impl View {
         }
     }
 
+    /// The borders of the part of a box a fill command is of (left, top, right, bottom): a box cut between lines has its
+    /// first and last ones at its two ends.
+    fn borders_of_part(&self, n: usize, c: &core::PaintCommand, commands: &[core::PaintCommand]) -> [f32; 4] {
+        let node = &self.page.nodes[n];
+        let mut widths = node.style.border().map(|w| w as f32);
+        if node.style.display() == crate::style::DISPLAY_INLINE {
+            let mut parts = commands.iter().filter(|o| o.kind == core::PAINT_FILL && o.node == c.node);
+            let first = parts.next().is_none_or(|first| std::ptr::eq(first, c));
+            let last = parts.next_back().is_none_or(|last| std::ptr::eq(last, c));
+            let (left, right) = if node.style.text_direction_rtl() { (last, first) } else { (first, last) };
+            widths = [if left { widths[0] } else { 0.0 }, widths[1], if right { widths[2] } else { 0.0 }, widths[3]];
+        }
+        widths
+    }
+
+    /// Opens the layers of a background seen only where its box's border is (`background-clip: border-area`), its lines
+    /// drawn, not its colours: what follows, up to two `pop_layer`.
+    fn begin_border_area(&self, list: &mut DrawList, n: usize, rect: Rect, borders: &BorderArea, scale: f32) {
+        const WHITE: u32 = 0xFFFF_FFFF;
+        let [left, top, right, bottom] = borders.widths;
+        let widths = [top, right, bottom, left];
+        let sides: crate::page::BorderSides = std::array::from_fn(|i| {
+            let line = self.page.nodes[n].border_sides.as_ref().map_or(crate::page::BorderLine::Solid, |sides| sides[i].line);
+            // (A groove's two halves are one here.)
+            let line = if line == crate::page::BorderLine::TwoTone { crate::page::BorderLine::Solid } else { line };
+            crate::page::BorderSide { line, rgba: WHITE, inner_rgba: WHITE }
+        });
+        list.push_mask_layer();
+        if borders.radii == [0.0; 4] || !border_shapes(list, rect, widths, borders.radii, borders.oval, &sides, scale) {
+            paint::border_sides(list, rect, widths, &sides, borders.view);
+        }
+        list.begin_masked_content();
+        list.push_isolated_layer(1.0, None);
+    }
+
     /// Its background layers that have boxes of their own (`background_boxes`), the lowest first: each from its origin
     /// box, cut at its clip box, its corners the border box's less the insets beside them (CSS Backgrounds 3 §5.2).
     #[allow(clippy::too_many_arguments)]
-    fn paint_boxed_layers(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, radii: Corners, oval: Option<(Corners, Corners)>, scale: f32) {
+    fn paint_boxed_layers(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, radii: Corners, oval: Option<(Corners, Corners)>, scale: f32, borders: Option<&BorderArea>) {
         let Some(background) = self.page.nodes[n].background.as_deref() else { return };
         let layers: Vec<crate::page::Image> = background.layers().into_iter().map(|l| crate::page::Image { under: None, ..l.clone() }).collect();
         let boxes = self.page.nodes[n].background_boxes.clone();
@@ -7290,6 +7453,13 @@ impl View {
             // (The boxes list the top layer first.)
             let [origin, clip] = boxes[count - 1 - i];
             layer.origin = origin;
+            if let Some(borders) = borders.filter(|_| clip == 4) {
+                self.begin_border_area(list, n, rect, borders, scale);
+                self.paint_image_list(host, list, n, std::slice::from_ref(&layer), rect, 0.0, scale, false, Some(placement), None);
+                list.pop_layer();
+                list.pop_layer();
+                continue;
+            }
             let (at, [left, top, right, bottom]) = self.background_box(n, rect, clip);
             let less = |r: f32, a: f32, b: f32| (r - a.max(b)).max(0.0);
             let corners = [less(radii[0], left, top), less(radii[1], right, top), less(radii[2], right, bottom), less(radii[3], left, bottom)];
@@ -7367,7 +7537,7 @@ impl View {
         });
         // As they were drawn in the last frame, when nothing they come from changed (not the canvas's, which are the
         // window's; and each is looked at when the pictures are traced).
-        let place = (canvas.is_none() && !crate::images::trace_images()).then(|| self.painted_place(list, n, border, radius, scale, &placement));
+        let place = (canvas.is_none() && !crate::images::trace_images()).then(|| self.painted_place(list, n, border, radius, scale));
         if let Some(place) = &place
             && self.paint_again(host, list, n, place, backgrounds, placement)
         {
@@ -7519,6 +7689,7 @@ impl View {
             };
             // A dithered gradient's strip: a band of whole dither-table periods across (its width), drawn in runs.
             let (mut band, mut band_vertical, mut local) = (0i32, false, false);
+            let mut dither = None;
             let mut late = None;
             if let Some(b) = before.take().filter(|_| !repeat_x && !repeat_y) {
                 let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
@@ -7569,6 +7740,15 @@ impl View {
                             };
                         }
                     }
+                    if !local {
+                        // (Of a band, the place along it is found where it is drawn: `add_band`.)
+                        let (across, down) = ((pw as i32, dither_phase(ox, pw as i32, tw)), (ph as i32, dither_phase(oy, ph as i32, th)));
+                        dither = Some(painted::Dither {
+                            at: (x, y),
+                            across: (band == 0 || !band_vertical).then_some(across),
+                            down: (band == 0 || band_vertical).then_some(down),
+                        });
+                    }
                 } else {
                     match strip {
                         Some(true) => pw = 1,
@@ -7585,6 +7765,7 @@ impl View {
                         // worker's time, nothing in its place meanwhile.
                         (pw, ph) = (small_w, small_h);
                         phase.clear();
+                        dither = None;
                     } else {
                         meanwhile = Some(format!("{}|{small_w}x{small_h}|{w}x{h}", image.address));
                     }
@@ -7788,6 +7969,7 @@ impl View {
                 band,
                 band_vertical,
                 placed: !local && placement.is_some(),
+                dither,
                 halves,
                 tiles: Vec::new(),
             };
@@ -7913,7 +8095,7 @@ impl View {
         }
         // (Another node may show the same picture: it has its bands made again.)
         for raster in gone {
-            host.forget_image(&raster);
+            self.let_go_of_raster(host, &raster);
         }
     }
 
@@ -7989,6 +8171,15 @@ impl View {
     // A raster let go once no node shows it, as its last size or the one beside it.
     fn drop_raster(&mut self, host: &mut dyn Host, raster: &str) {
         if !self.shown_rasters.shows(raster) && !self.twin_rasters.shows(raster) {
+            self.let_go_of_raster(host, raster);
+        }
+    }
+
+    /// A raster forgotten, or once the view transition that is on is over: the pictures it keeps may show it.
+    fn let_go_of_raster(&mut self, host: &mut dyn Host, raster: &str) {
+        if self.transition.is_some() || self.apart.is_some() {
+            self.rasters_let_go.push(raster.to_string());
+        } else {
             host.forget_image(raster);
         }
     }
@@ -8078,7 +8269,10 @@ impl View {
             return;
         }
         let all = self.all_fonts();
-        host.fonts_in_use(&all);
+        // (Those of what a view transition still shows stay: told again once it is over, the order made again.)
+        if self.transition.is_none() && self.apart.is_none() {
+            host.fonts_in_use(&all);
+        }
     }
 
     fn font_file(&mut self, face: &str) -> String {
@@ -8109,21 +8303,32 @@ impl View {
     /// with all its colours black into a layer over it, with destination-in: a grayscale mask through opaque black's
     /// table (the C# host's PaintTextMask).
     fn paint_text_mask(&mut self, host: &mut dyn Host, list: &mut DrawList, element: usize, commands: &[core::PaintCommand]) {
-        for (k, text) in commands.iter().enumerate() {
-            if text.kind != core::PAINT_TEXT || text.font_size <= 0.0 {
-                continue;
-            }
-            let Some(leaf) = self.doc.node_of(text.node) else { continue };
-            let mut at = Some(leaf);
-            while let Some(n) = at {
-                if n == element {
-                    let dy = self.shift(Some(leaf));
-                    self.paint_glyphs(host, list, text, Some(leaf), dy, k, true);
-                    break;
+        // The texts of each such element, found once for all of them. (Each looked through all the texts of the page, up to
+        // the root from each: 448 boxes, 200 000 climbs a frame.)
+        let of = (self.frames, commands.as_ptr() as usize, commands.len(), self.doc.paint_read());
+        if self.clip_texts.0 != of {
+            let mut texts: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+            for (k, text) in commands.iter().enumerate() {
+                if text.kind != core::PAINT_TEXT || text.font_size <= 0.0 {
+                    continue;
                 }
-                at = self.page.nodes[n].parent;
+                let Some(leaf) = self.doc.node_of(text.node) else { continue };
+                let mut at = Some(leaf);
+                while let Some(n) = at {
+                    if self.page.nodes[n].background_clip == 3 {
+                        texts.entry(n).or_default().push((k, leaf));
+                    }
+                    at = self.page.nodes[n].parent;
+                }
             }
+            self.clip_texts = (of, texts);
         }
+        let texts = std::mem::take(&mut self.clip_texts.1);
+        for &(k, leaf) in texts.get(&element).into_iter().flatten() {
+            let dy = self.shift(Some(leaf));
+            self.paint_glyphs(host, list, &commands[k], Some(leaf), dy, k, true);
+        }
+        self.clip_texts.1 = texts;
     }
 
     /// Transparent text over a background clipped to it: the compiler gives it an alpha of 1 (of 255) so the core places
@@ -8825,12 +9030,16 @@ impl View {
     }
 
     /// Range and progress use the CSS accent. Meters indicate regions independently of the accent. Each goes along the
-    /// lines of its writing mode, from where they start.
-    fn paint_gauge(&self, list: &mut DrawList, rect: Rect, n: usize) {
+    /// lines of its writing mode, from where they start. (Edge 159, measured pixel by pixel.)
+    fn paint_gauge(&mut self, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
+        // (A meter's bar and a slider's thumb are boxes in it, put on whole pixels from where they are laid out: not from
+        // where its own box is put.)
+        let laid = if list.has_matrix() || !matches!(self.page.nodes[n].control, Control::Meter | Control::Range) { None } else { self.drawn_offset(n) };
+        let exact = laid.map_or(rect, |(x, y, w, h)| Rect::new(self.bounds.x + x, self.bounds.y + y + self.shift(Some(n)), w, h));
         let node = &self.page.nodes[n];
         let Some(gauge) = node.gauge.as_ref() else { return };
-        let content = self.content_box(rect, n);
         if node.control == Control::ColorWell {
+            let content = self.content_box(rect, n);
             let swatch = Rect::new(content.x + 2.0, content.y + 4.0, content.w - 4.0, content.h - 8.0);
             if swatch.w > 0.0 && swatch.h > 0.0 {
                 list.rect(swatch, gauge.rgba, 0.0, None);
@@ -8838,6 +9047,8 @@ impl View {
             }
             return;
         }
+        let exact = self.content_box(exact, n);
+        let content = if node.control == Control::Meter { exact } else { self.content_box(rect, n) };
         let bar = matches!(node.control, Control::Meter | Control::Progress);
         let (vertical, back) = node.style.line_axis();
         let (long, thick) = if vertical { (content.h, content.w) } else { (content.w, content.h) };
@@ -8850,41 +9061,82 @@ impl View {
                 Rect::new(content.x + from, content.y + beside, length, height)
             }
         };
+        // The corners of what fills a groove `whole` long up to `length`: the groove's where it starts, square where it ends.
+        let corners = |length: f32, whole: f32, radius: f32| -> Corners {
+            let end = (radius - (whole - length)).max(0.0);
+            match (vertical, back) {
+                (false, false) => [radius, end, end, radius],
+                (false, true) => [end, radius, radius, end],
+                (true, false) => [radius, radius, end, end],
+                (true, true) => [end, end, radius, radius],
+            }
+        };
         let height = if bar { thick * 0.5 } else { 8.0 };
-        let track = part(0.0, long, height);
-        let dark = node.control_dark;
-        let accent = node.control_accent.unwrap_or(if dark { 0x99C8FFFF } else { 0x0075FFFF });
         if long <= 0.0 || height <= 0.0 {
             return;
         }
-        let meter = node.control == Control::Meter;
-        let radius = height * 0.5;
-        list.rect(track, if dark { 0x3B3B3BFF } else { 0xEFEFEFFF }, radius, None);
-        list.ring(track, if dark { 0x757575FF } else if meter { 0xCBCBCBFF } else { 0xB2B2B2FF }, 1.0, radius);
-        if node.control == Control::Progress && gauge.indeterminate {
+        let fraction = gauge.fraction() as f32;
+        if node.control == Control::Meter {
+            // A box of whole pixels with a border, its value inside it.
+            let dark = node.control_dark;
+            let track = if list.has_matrix() { part(0.0, long, height) } else { snap(part(0.0, long, height), scale) };
+            let radius = height * 0.5;
+            list.rect(track, if dark { 0x3B3B3BFF } else { 0xEFEFEFFF }, radius, None);
+            let inside = Rect::new(track.x + 1.0, track.y + 1.0, (track.w - 2.0).max(0.0), (track.h - 2.0).max(0.0));
+            let whole = if vertical { inside.h } else { inside.w };
+            let length = whole * fraction;
+            if length > 0.0 {
+                let fill = match (gauge.region(), dark) {
+                    (0, true) => 0x74B374FF,
+                    (0, false) => 0x107C10FF,
+                    (1, true) => 0xF2C812FF,
+                    (1, false) => 0xFFB900FF,
+                    (_, true) => 0xE98F6DFF,
+                    (_, false) => 0xD83B01FF,
+                };
+                let from = if back { whole - length } else { 0.0 };
+                let filled = if vertical { Rect::new(inside.x, inside.y + from, inside.w, length) } else { Rect::new(inside.x + from, inside.y, length, inside.h) };
+                list.rect_corners(filled, fill, corners(length, whole, (radius - 1.0).max(0.0)), scale);
+            }
+            list.ring(track, if dark { 0x858585FF } else { 0xCACACAFF }, 1.0, radius);
             return;
         }
-        let fraction = gauge.fraction() as f32;
-        let end = if node.control == Control::Range { 8.0 + (long - 16.0) * fraction } else { long * fraction };
-        if end > 0.0 {
-            let filled = part(0.0, end, height);
-            let fill = if !meter {
-                accent
-            } else {
-                match gauge.region() {
-                    0 if dark => 0x75B575FF,
-                    0 => 0x107C10FF,
-                    1 => 0xFFB900FF,
-                    _ => 0xD83B01FF,
-                }
-            };
-            list.rect(filled, fill, radius, None);
-            if !meter && node.control_accent.is_none() && !dark {
-                list.ring(filled, 0x3B75BAFF, 1.0, radius);
+        // The scheme it is drawn in, the accent's own where that one tells too little from the groove.
+        let (disabled, accent) = (node.disabled, node.control_accent);
+        let dark = match accent {
+            Some(accent) if !disabled => crate::svg::accent_in_dark(accent, node.control_dark, 0xEFEFEFFF),
+            _ => node.control_dark,
+        };
+        let (groove, frame, fill) = match (dark, disabled) {
+            (false, false) => (0xEFEFEFFF, 0x76767680, accent.unwrap_or(0x0075FFFF)),
+            (true, false) => (0x3B3B3BFF, 0x858585FF, accent.unwrap_or(0x99C8FFFF)),
+            (false, true) => (0xEFEFEF4D, 0x7676764D, 0xCBCBCBFF),
+            (true, true) => (0x363636FF, 0x626262FF, 0x757575FF),
+        };
+        let radius = height * 0.5;
+        // (A hair more: the pixels it half covers at its end are drawn as those at its start.)
+        let part = |from: f32, length: f32, height: f32| {
+            let r = part(from, length, height);
+            Rect::new(r.x, r.y, r.w + 0.004, r.h + 0.004)
+        };
+        let slider = node.control == Control::Range;
+        // (A slider's groove stops a pixel short of its box at both ends. One the page draws has none.)
+        let short = if slider { 1.0 } else { 0.0 };
+        let end = if slider { 8.0 + (long - 16.0) * fraction } else { long * fraction };
+        if !node.page_look {
+            let whole = long - 2.0 * short;
+            let track = part(short, whole, height);
+            list.rect(track, groove, radius, None);
+            if end > short && !(node.control == Control::Progress && gauge.indeterminate) {
+                list.rect_corners(part(short, end - short, height), fill, corners(end - short, whole, radius), scale);
             }
+            list.ring(track, frame, 1.0, radius);
         }
-        if node.control == Control::Range {
-            list.rect(part(end - 8.0, 16.0, 16.0), accent, 8.0, None);
+        if slider {
+            let r = part(end - 8.0, 16.0, 16.0);
+            let r = Rect::new(r.x + exact.x - content.x, r.y + exact.y - content.y, 16.0, 16.0);
+            let r = if list.has_matrix() { r } else { snap(r, scale) };
+            list.rect(Rect::new(r.x + 0.5, r.y + 0.5, 15.0, 15.0), fill, 7.5, None);
         }
     }
 
@@ -8902,10 +9154,17 @@ impl View {
     }
 
     fn paint_control_face(&self, list: &mut DrawList, rect: Rect, n: usize, rgba: u32) {
-        let face = if self.page.nodes[n].control != Control::Button {
+        let node = &self.page.nodes[n];
+        let button = node.control == Control::Button || is_file_button(node);
+        // (Disabled, light, it stops at its frame: the page shows through both. A list box and its options are as they were.)
+        let faded = node.disabled && !node.control_dark && !matches!(node.control, Control::ListBox | Control::ListOption);
+        let rect = if faded { Rect::new(rect.x + 1.0, rect.y + 1.0, (rect.w - 2.0).max(0.0), (rect.h - 2.0).max(0.0)) } else { rect };
+        let face = if !button {
             rgba
-        } else if self.page.nodes[n].control_dark {
+        } else if node.control_dark {
             self.dark_button_face(n)
+        } else if node.disabled {
+            BUTTON_FACE_DISABLED
         } else if self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered) {
             BUTTON_FACE_PRESSED
         } else if self.is_hot(n, self.hovered) {
@@ -8913,7 +9172,12 @@ impl View {
         } else {
             BUTTON_FACE
         };
-        list.rect(rect, face, CONTROL_RADIUS, None);
+        let radius = match node.control {
+            Control::ListOption => 0.0,
+            _ if faded => CONTROL_RADIUS - 1.0,
+            _ => CONTROL_RADIUS,
+        };
+        list.rect(rect, face, radius, None);
     }
 
     /// A folded photo with a transparent tear. Keep the alternative text as
@@ -8988,20 +9252,27 @@ impl View {
 
     fn paint_control_frame(&self, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
         let node = &self.page.nodes[n];
-        let pressed = node.control == Control::Button && self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered);
+        let button = node.control == Control::Button || is_file_button(node);
+        let pressed = button && self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered);
         let dark = node.control_dark;
         let ring = if dark { DARK_FOCUS_RING } else { FOCUS_RING };
         // A disabled control's frame at 0.3 opacity, whatever the pointer does (Edge 158).
         let border = if dark {
             match node.control {
-                Control::Button | Control::ColorWell => self.dark_button_face(n),
-                Control::Select | Control::ListBox if node.disabled => DARK_LIST_BORDER_DISABLED,
+                _ if button => self.dark_button_face(n),
+                Control::ColorWell => self.dark_button_face(n),
+                Control::ListBox if node.disabled => CONTROL_BORDER_DISABLED,
                 _ if node.disabled => DARK_BORDER_DISABLED,
                 _ if self.is_hot(n, self.hovered) => DARK_BORDER_HOVER,
                 _ => DARK_BORDER,
             }
         } else if node.disabled {
-            CONTROL_BORDER_DISABLED
+            match node.control {
+                Control::ListBox => CONTROL_BORDER_DISABLED,
+                _ if button => BUTTON_FRAME_DISABLED,
+                Control::ColorWell => BUTTON_FRAME_DISABLED,
+                _ => FIELD_FRAME_DISABLED,
+            }
         } else if pressed {
             CONTROL_BORDER_PRESSED
         } else if self.is_hot(n, self.hovered) {
@@ -9679,6 +9950,15 @@ fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32
     }
 }
 
+/// Where a box's border is, for a background seen only there (`background-clip: border-area`): its widths (left, top, right,
+/// bottom), its corners, and what of it shows (`paint::border_sides`).
+struct BorderArea {
+    widths: [f32; 4],
+    radii: Corners,
+    oval: Option<(Corners, Corners)>,
+    view: Option<Rect>,
+}
+
 /// A border around rounded corners as shapes (`crate::draw::ItemKind::Shape`), where the renderer draws them and its sides are solid,
 /// dashed or dotted: one shape a colour, drawing the sides of that colour (all of them when they share one), each corner
 /// split between its two sides as Chromium splits it, a dashed or dotted side's pattern along the centre line (UI shader
@@ -10007,6 +10287,9 @@ mod hit_stacking_tests;
 #[cfg(test)]
 #[path = "top_layer_tests.rs"]
 mod top_layer_tests;
+#[cfg(test)]
+#[path = "view_transition_tests.rs"]
+mod view_transition_tests;
 
 /// A CSS animation's or transition's uid as the scripts have it (`a<n>`, `t<n>`, `t<n>.<property index>`): its kind and
 /// its runner's number.

@@ -522,3 +522,90 @@ fn an_animation_along_a_scroll_is_told_where_it_is() {
     w.call("__lily_scrolled", "[null,0,430]");
     assert_eq!(at(&w), Some(-1.0));
 }
+
+/// A view transition the host draws, led a step at a time: its pictures asked for, the update callback once they are taken,
+/// `ready` with its boxes, `finished` once nothing of them moves; the page's own frames wait while it is updated.
+#[test]
+fn a_view_transition_is_led_to_its_end() {
+    let mut w = page();
+    let steps = |w: &World| -> String { w.host.asked.iter().filter(|(op, _)| op.starts_with("vt.") && op != "vt.state").map(|(op, _)| &op[3..]).collect::<Vec<_>>().join(",") };
+    w.host.view_transition = Some(["wait", "run"]);
+    w.eval(
+        "var t = document.startViewTransition({update: () => { seen.push('update'); return new Promise((r) => { window.updated = r; }); }, types: ['slide']});
+         t.updateCallbackDone.then(() => seen.push('done'));
+         t.ready.then(() => { seen.push('ready'); document.documentElement.animate({opacity: [0, 1]}, {duration: 6000, pseudoElement: '::view-transition-new(Hero)'}); });
+         t.finished.then(() => seen.push('finished ' + document.activeViewTransition));
+         seen.push([document.activeViewTransition === t, document.documentElement.matches(':active-view-transition'), t.transitionRoot === document.documentElement].join());
+         requestAnimationFrame(() => seen.push('a frame'));",
+    );
+    assert!(w.call("__lily_mutations", "").contains(r#""n":"viewTransition","v":"slide""#));
+    w.call("__lily_pump", "17");
+    assert_eq!(w.eval("seen.join(' | ')"), "true,true,true | a frame", "the next frame draws the pictures");
+    w.host.view_transition = Some(["ready", "run"]);
+    w.call("__lily_pump", "34");
+    assert_eq!(w.eval("seen.slice(2).join(' | ')"), "update");
+    // (Its update is not over: no frame of the page's.)
+    w.eval("requestAnimationFrame(() => seen.push('later'))");
+    w.call("__lily_pump", "51");
+    assert_eq!(w.eval("seen.slice(3).join(' | ')"), "");
+    w.eval("updated()");
+    w.call("__lily_pump", "68");
+    assert_eq!(w.eval("seen.slice(3).join(' | ')"), "done | ready | later");
+    assert_eq!(steps(&w), "ask,changed,show");
+    // The animation of one of its boxes goes to the host by the box's name, its letters as they are.
+    let sent = records(&w);
+    assert!(sent.iter().any(|r| r.contains(r#""k":"set""#) && r.contains(r#""p":"::view-transition-new(Hero)""#)), "{sent:?}");
+    // (One that runs longer than an update may take goes on: its update is over.)
+    w.call("__lily_pump", "5000");
+    assert_eq!(w.eval("document.activeViewTransition === t"), "true");
+    // The host's animations over, the script's not: it goes on.
+    w.host.view_transition = Some(["ready", "over"]);
+    w.call("__lily_pump", "5017");
+    assert_eq!(w.eval("seen.slice(6).join()"), "");
+    w.call("__lily_pump", "6300");
+    w.call("__lily_pump", "6317");
+    assert_eq!(w.eval("seen.slice(6).join() + document.documentElement.matches(':active-view-transition')"), "finished nullfalse");
+    assert!(steps(&w).ends_with("step,end"), "{}", steps(&w));
+}
+
+/// One skipped, by its page, by another one begun, by what the host says or as its page is hidden, never waits: its callback runs,
+/// `ready` says why, and the host is told it is over.
+#[test]
+fn a_view_transition_skipped_waits_for_nothing() {
+    let mut w = page();
+    let ended = |w: &World| w.host.asked.iter().filter(|(op, _)| op == "vt.end").count();
+    w.eval(
+        "globalThis.begin = (name) => { const t = document.startViewTransition(() => seen.push(name)); \
+           t.ready.catch((e) => seen.push(name + ' ' + e.name + ': ' + e.message)); t.finished.then(() => seen.push(name + ' finished')); return t; }",
+    );
+    w.host.view_transition = Some(["wait", "run"]);
+    w.eval("begin('a').skipTransition()");
+    w.call("__lily_pump", "17");
+    assert_eq!(w.eval("seen.join(' | ')"), "a AbortError: Transition was skipped. skipTransition() called | a | a finished");
+    w.eval("seen = []; begin('b'); begin('c')");
+    w.call("__lily_pump", "34");
+    assert_eq!(w.eval("seen.join(' | ')"), "b AbortError: Transition was skipped. New ViewTransition started | b | b finished");
+    assert_eq!(ended(&w), 2);
+    // The page hidden: no frame would come.
+    w.eval("seen = []");
+    w.call("__lily_visibility", "hidden");
+    w.call("__lily_pump", "1500");
+    assert_eq!(w.eval("seen.join(' | ')"), "c InvalidStateError: Transition was aborted because of invalid state. The page is hidden | c | c finished");
+    assert_eq!(ended(&w), 3);
+    w.eval("seen = []; begin('d')");
+    w.call("__lily_pump", "3000");
+    assert_eq!(w.eval("seen.join(' | ')"), "d InvalidStateError: Transition was aborted because of invalid state. The page is hidden | d | d finished");
+    w.call("__lily_visibility", "visible");
+    // Two elements of one name.
+    w.host.view_transition = Some(["named twice", "run"]);
+    w.eval("seen = []; begin('e')");
+    w.call("__lily_pump", "3017");
+    w.call("__lily_pump", "3034");
+    assert_eq!(w.eval("seen.join(' | ')"), "e InvalidStateError: Transition was aborted because of invalid state. Snapshot capture failed | e | e finished");
+    // An update that takes too long.
+    w.host.view_transition = Some(["ready", "run"]);
+    w.eval("seen = []; var slow = document.startViewTransition(() => new Promise(() => {})); slow.ready.catch((e) => seen.push(e.name))");
+    w.call("__lily_pump", "3051");
+    w.call("__lily_pump", "7500");
+    assert_eq!(w.eval("seen.join(' | ')"), "TimeoutError");
+}

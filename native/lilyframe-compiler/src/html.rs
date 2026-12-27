@@ -13,6 +13,9 @@ pub type ElementId = usize;
 /// The document's element (its index in the arena).
 pub const DOCUMENT: ElementId = 0;
 
+/// The tree of a view transition's boxes (`Element::tree`), under the root element beside the page's: no shadow tree's.
+pub const VIEW_TRANSITION_TREE: i32 = i32::MIN;
+
 /// An element, or a text node (tag `#text`), of a page.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Element {

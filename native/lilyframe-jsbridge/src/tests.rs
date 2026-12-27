@@ -150,6 +150,8 @@ struct HostState {
     anim_list: Option<String>,
     /// What it says of the rules' `animation-timeline` (`anim.driven`).
     anim_driven: bool,
+    /// What the host says of a view transition (`vt.state`, `vt.step`); None: it draws none.
+    view_transition: Option<[&'static str; 2]>,
     /// The site's files the host has, by their path under file:///site/ (the canvas images' tests): `fetch` answers
     /// their bytes (body64), typed by their extension, and `image.size` the size an image shows at, as lilyframe-host
     /// answers them (decode.rs; "0" for a file it lacks or one that is no image). With none, neither is answered.
@@ -336,6 +338,9 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "anim.values" => Some(r#"{"opacity":"0.3"}"#.to_string()),
         "anim.list" => state.anim_list.clone(),
         "anim.driven" => Some(u8::from(state.anim_driven).to_string()),
+        "vt.state" => state.view_transition.map(|v| v[0].to_string()),
+        "vt.step" => state.view_transition.map(|v| v[1].to_string()),
+        "vt.ask" | "vt.changed" | "vt.show" | "vt.end" => state.view_transition.map(|_| "1".to_string()),
         "computed" => arg.rsplit_once('\t').and_then(|(of, name)| {
             let table = state.computed.get(of)?;
             if name.is_empty() {

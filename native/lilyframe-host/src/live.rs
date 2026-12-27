@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges, UsedBox};
-use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT};
+use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT, VIEW_TRANSITION_TREE};
 use lilyframe_compiler::node::{NodeId, Tree};
 use lilyframe_compiler::record::{node_records, record};
 use lilyframe_compiler::site::{AskedAs, asking, decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
@@ -1025,6 +1025,24 @@ impl LiveStates {
     pub fn resolved_style(&mut self, element: ElementId, pseudo: Option<&str>, used: Option<&UsedBox>, only: Option<&str>) -> Option<Vec<(&'static str, String)>> {
         self.resume().ok()?;
         self.page.resolved_style(element, pseudo, used, only)
+    }
+
+    /// The elements a view transition may show apart, with their nodes' places (`CompiledPage::view_transitions`).
+    pub fn view_transitions(&mut self) -> Vec<(ElementId, usize)> {
+        if self.resume().is_err() {
+            return Vec::new();
+        }
+        self.page.view_transitions().into_iter().filter_map(|(e, n)| Some((e, self.at.place(n)?))).collect()
+    }
+
+    /// What one of them is shown by.
+    pub fn view_transition_of(&mut self, element: ElementId) -> Option<lilyframe_compiler::compiler::view_transition::Named> {
+        self.page.view_transition_of(element)
+    }
+
+    /// How a transition's picture is fitted in the box at this place, as a background's size and position.
+    pub fn picture_fit(&self, place: usize) -> Option<&(String, String)> {
+        self.page.tree[*self.at.nodes.get(place)?].fit.as_deref()
     }
 
     /// Whether an animation of the page goes along something else than the clock (`CompiledPage::names_timeline`).
@@ -2950,6 +2968,19 @@ impl LiveSite {
                     self.changes.note_previous(e, lilyframe_compiler::compiler::DEFINED, None);
                     return true;
                 }
+                // (A view transition of the page is on, of these types: `:active-view-transition`.)
+                if name == "viewTransition" {
+                    use lilyframe_compiler::selector::VIEW_TRANSITION;
+                    let before = self.dom[e].attr(VIEW_TRANSITION).map(str::to_string);
+                    if let crate::record::PropValue::Text(types) = value {
+                        self.dom.el(e).set_attr(VIEW_TRANSITION, types.clone());
+                    } else {
+                        self.dom.el(e).remove_attr(VIEW_TRANSITION);
+                    }
+                    self.changes.attributes.insert(e);
+                    self.changes.note_previous(e, VIEW_TRANSITION, before.as_deref());
+                    return true;
+                }
                 self.changes.attributes.insert(e);
                 // Noted as the attribute the compiler reads it from, with its value before (a textarea's value, its
                 // text): what a rule naming it can reach is restyled, no more (`[value]`, `:checked`, `:empty`). Monaco
@@ -3108,6 +3139,77 @@ impl LiveSite {
             }
             _ => false,
         }
+    }
+
+    /// The boxes of a view transition of the page put under its root element, beside its own, in place of those there; None:
+    /// taken out. They are in a tree of their own (`VIEW_TRANSITION_TREE`), and the scripts' side knows nothing of them.
+    pub fn show_view_transition(&mut self, boxes: Option<&crate::view::transition::TransitionBox>) {
+        let Some(root) = self.dom.elements(DOCUMENT).next() else { return };
+        let old = self.dom[root].children.iter().copied().find(|&c| self.dom[c].tree == VIEW_TRANSITION_TREE);
+        if old.is_none() && boxes.is_none() {
+            return;
+        }
+        self.note_children(root);
+        if let Some(old) = old {
+            self.dom.detach(old);
+            self.detached.push(old);
+        }
+        if let Some(boxes) = boxes {
+            let made = self.transition_box(boxes);
+            // (Over all there is, the page's own top layer too.)
+            self.dom.el(made).top_layer = u32::MAX / 4;
+            self.dom.insert_before(root, made, None);
+        }
+        self.changes.note_children(root, None);
+    }
+
+    /// The boxes changed: what they are given, where they are the same ones; whether they were.
+    pub fn move_view_transition(&mut self, boxes: &crate::view::transition::TransitionBox) -> bool {
+        let Some(root) = self.dom.elements(DOCUMENT).next() else { return false };
+        let Some(old) = self.dom[root].children.iter().copied().find(|&c| self.dom[c].tree == VIEW_TRANSITION_TREE) else { return false };
+        let mut pairs = vec![(old, boxes)];
+        let mut at = 0;
+        while let Some(&(element, one)) = pairs.get(at) {
+            let children = &self.dom[element].children;
+            if children.len() != one.children.len() || self.dom[element].attr("id") != Some(one.id.as_str()) {
+                return false;
+            }
+            pairs.extend(children.iter().copied().zip(&one.children));
+            at += 1;
+        }
+        for (element, one) in pairs {
+            for (name, value) in one.attributes() {
+                if self.dom[element].attr(name) != Some(value.as_str()) {
+                    let before = self.dom[element].attr(name).map(str::to_string);
+                    self.dom.el(element).set_attr(name, value);
+                    self.changes.attributes.insert(element);
+                    self.changes.note_previous(element, name, before.as_deref());
+                }
+            }
+        }
+        true
+    }
+
+    /// The box of a transition that is this pseudo-element (without its colons).
+    pub fn transition_element(&self, pseudo: &str) -> Option<ElementId> {
+        let root = self.dom.elements(DOCUMENT).next()?;
+        let boxes = self.dom[root].children.iter().copied().find(|&c| self.dom[c].tree == VIEW_TRANSITION_TREE)?;
+        let is_it = |&e: &ElementId| self.dom[e].attr("id").and_then(|id| id.strip_prefix("::")) == Some(pseudo);
+        self.dom.descendants_and_self(boxes).into_iter().find(is_it)
+    }
+
+    fn transition_box(&mut self, one: &crate::view::transition::TransitionBox) -> ElementId {
+        let mut element = Element::new(if one.picture.is_some() { "canvas" } else { "div" });
+        element.tree = VIEW_TRANSITION_TREE;
+        for (name, value) in one.attributes() {
+            element.set_attr(name, value);
+        }
+        let made = self.dom.create(element);
+        for child in &one.children {
+            let child = self.transition_box(child);
+            self.dom.insert_before(made, child, None);
+        }
+        made
     }
 
     /// The DOM element the JS bridge knows by `id`.

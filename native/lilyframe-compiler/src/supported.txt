@@ -221,7 +221,7 @@ mask-mode|1,|||alpha luminance match-source||
 mask-origin|1|||border-box content-box fill-box padding-box stroke-box view-box||
 mask-type|1|||alpha luminance||
 math-shift math-style|1|||normal||
-mix-blend-mode|1|||color color-burn color-dodge darken difference exclusion hard-light hue lighten luminosity multiply normal overlay saturation screen soft-light||
+mix-blend-mode|1|||color color-burn color-dodge darken difference exclusion hard-light hue lighten luminosity multiply normal overlay plus-lighter saturation screen soft-light||
 object-fit|1|||contain cover fill none scale-down||
 offset|8/|CPcpz|d|auto border-box bottom center content-box fill-box left none normal padding-box right stroke-box top view-box|reverse|path ray url
 offset-anchor|4|CPcpz||auto bottom center left right top||
@@ -335,3 +335,5 @@ view-timeline-inset|2,|CPcpz||auto||
 timeline-scope|1,|v||all none||
 column-height|1|pz||auto||
 column-wrap|1|||auto nowrap wrap||
+view-transition-name|1|vw||||
+view-transition-class|99|vw||||

@@ -40,5 +40,5 @@ for l in ['`getComputedStyle(grid).gridTemplateColumns` gives the tracks as writ
  '`transition-behavior: allow-discrete` moves `display` alone; the other properties that switch halfway change at once.',
  'The first color of the new notations (`oklch()`...) that a script brings to a page without any starts its transition from black on an element that holds no text.',
  '`@container` inside `@function` is ignored.',
- 'A view transition is for a change within a page. Between two documents (`@view-transition { navigation: auto }`), the new page opens at once; no group is put in another (`view-transition-group: nearest`); one asked for in an iframe, in a page scrolled sideways or magnified by a pinch is skipped, its change made at once.']: w(f'- {l}')
+ 'A view transition is for a change within a page. Between two documents (`@view-transition { navigation: auto }`), the new page opens at once; no group is put in another (`view-transition-group: nearest`); one asked for in a page scrolled sideways or magnified by a pinch is skipped, its change made at once.']: w(f'- {l}')
 open(sys.argv[4] if len(sys.argv) > 4 else 'reste.md', 'w', encoding='utf-8', newline='\n').write('\n'.join(out) + '\n'); print(len(out), 'lines;', bad, 'of the generator,', f['trou'], 'of the families')

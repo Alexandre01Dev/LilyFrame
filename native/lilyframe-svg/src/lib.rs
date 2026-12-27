@@ -3405,21 +3405,45 @@ fn f(v: f64) -> String {
 /// A checkbox or radio button as SVG in CSS pixels, as Edge 158 draws it on Windows (state 0 at rest, 1 under the
 /// pointer, 2 pressed): 13 by 13 at its default size; a checkbox a 1 px border with 2 px corners (#767676, #4F4F4F under
 /// the pointer, #8D8D8D pressed) on white, checked the accent colour filled (#0075FF, #005CC8, #3793FF) with Chromium's
-/// white check mark; a radio button the same colours on a circle, checked a ring of the accent with a dot of a quarter
-/// of the size; disabled #F8F8F8 within #D1D1D1. A box of another size is drawn at it, as Chromium does.
+/// white check mark; a radio button the same colours on a circle, checked a ring of the accent with a dot of three tenths
+/// of the size across its middle (Edge 159; a quarter in 158); disabled #F8F8F8 within #D1D1D1 on
+/// white, what is under it showing through. A box of another size is drawn at it, as Chromium does.
 pub fn toggle_svg(radio: bool, checked: bool, state: u8, disabled: bool, width: f32, height: f32) -> String {
     styled_toggle_svg(radio, checked, state, disabled, width, height, None, false, false)
 }
 
-/// The browser chooses a contrasting mark for a light accent. Disabled controls
+/// Whether a control of this accent is drawn in the dark scheme: its page's (`dark`), or the other one where the accent
+/// tells too little from what is beside it (`light`, `#3b3b3b` in the dark one) and tells more there (Edge 159: a contrast of
+/// 3 at least).
+pub fn accent_in_dark(accent: u32, dark: bool, light: u32) -> bool {
+    let channel = |rgba: u32, shift: u32| {
+        let v = ((rgba >> shift) & 255) as f64 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let luminance = |rgba: u32| 0.2126 * channel(rgba, 24) + 0.7152 * channel(rgba, 16) + 0.0722 * channel(rgba, 8);
+    let contrast = |other: u32| {
+        let (a, b) = (luminance(accent) + 0.05, luminance(other) + 0.05);
+        a.max(b) / a.min(b)
+    };
+    let (on_light, on_dark) = (contrast(light), contrast(0x3B3B3BFF));
+    if dark { on_dark >= 3.0 || on_dark >= on_light } else { on_light < 3.0 && on_light < on_dark }
+}
+
+/// The browser chooses the scheme an accent tells best in (`accent_in_dark`). Disabled controls
 /// retain their system palette even if the form has its own accent.
 #[allow(clippy::too_many_arguments)]
 pub fn styled_toggle_svg(
     radio: bool, checked: bool, state: u8, disabled: bool, width: f32, height: f32, accent: Option<u32>, dark: bool, mixed: bool,
 ) -> String {
-    let grey = if dark { "#757575" } else { "#d1d1d1" };
+    let dark = match accent {
+        Some(accent) if !disabled && (checked || mixed) => accent_in_dark(accent, dark, 0xFFFFFFFF),
+        _ => dark,
+    };
+    // (Disabled, light: a face the page shows through, and what goes over it.)
+    let grey = if dark { "#757575" } else { "#7676764d" };
     let border = match (disabled, dark, state) {
-        (true, _, _) => grey,
+        (true, true, _) => "#626262",
+        (true, ..) => grey,
         (_, true, 1) => "#acacac",
         (_, true, 2) => "#6e6e6e",
         (_, true, _) => "#858585",
@@ -3427,7 +3451,8 @@ pub fn styled_toggle_svg(
         (_, false, 1) => "#4f4f4f",
         _ => "#767676",
     };
-    let face = if dark { "#3b3b3b" } else if disabled { "#f8f8f8" } else { "#ffffff" };
+    let through = disabled && !dark;
+    let face = if dark { "#3b3b3b" } else if through { "none" } else { "#ffffff" };
     let colour = accent.unwrap_or(match (dark, state) {
         (true, 1) => 0xC2E7FFFF,
         (true, 2) => 0x7FC1FFFF,
@@ -3436,12 +3461,7 @@ pub fn styled_toggle_svg(
         (_, 1) => 0x005CC8FF,
         _ => 0x0075FFFF,
     });
-    let channel = |shift: u32| {
-        let v = ((colour >> shift) & 255) as f64 / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    let luminance = 0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8);
-    let mark = if disabled { face } else if luminance > 0.30 { "#3b3b3b" } else { "#ffffff" };
+    let mark = if dark { "#3b3b3b" } else if through { "#ffffff9b" } else { "#ffffff" };
     let accent = if disabled {
         grey.to_string()
     } else if colour & 255 == 255 {
@@ -3462,7 +3482,7 @@ pub fn styled_toggle_svg(
                 f(r),
                 f(cx),
                 f(cy),
-                f(size * 0.25)
+                f(size * 0.3)
             )
         } else {
             format!("<circle cx='{}' cy='{}' r='{}' fill='{face}' stroke='{border}' stroke-width='1'/>", f(cx), f(cy), f(r))
@@ -3497,8 +3517,13 @@ pub fn styled_toggle_svg(
             f(size - 1.0)
         )
     };
+    let under = match (through, radio) {
+        (false, _) => String::new(),
+        (true, true) => format!("<circle cx='{}' cy='{}' r='{}' fill='#f5f5f5ad'/>", f(width / 2.0), f(height / 2.0), f(size / 2.0)),
+        (true, false) => format!("<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='#f5f5f5ad'/>", f(x0), f(y0), f(size), f(size)),
+    };
     format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' data-lily-stroke='legacy' width='{}' height='{}' viewBox='0 0 {} {}'>{shape}</svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' data-lily-stroke='legacy' width='{}' height='{}' viewBox='0 0 {} {}'>{under}{shape}</svg>",
         f(width),
         f(height),
         f(width),
@@ -3741,6 +3766,15 @@ mod tests {
         assert_eq!(pixel(&render(&yellow, 20, 20).unwrap(), 20, 4, 4), [255, 204, 68, 255]);
         assert_eq!(draw(0xFFCC44FF, true, true), draw(0x06715EFF, true, true));
         assert_ne!(draw(0xFFCC44FF, true, true), draw(0xFFCC44FF, true, false));
+        // Disabled, light: what is under it shows through, the same greys as before on white.
+        let on = |rgba: [u8; 4], under: f64| rgba.map(|c| (f64::from(c) * f64::from(rgba[3]) / 255.0 + under * (1.0 - f64::from(rgba[3]) / 255.0)).round() as i32)[0];
+        let near = |got: i32, wanted: i32| assert!((got - wanted).abs() <= 1, "{got}, not {wanted}");
+        for (radio, checked, at, white, black) in [(false, false, 10, 0xF8, 166), (true, false, 10, 0xF8, 166), (false, true, 4, 0xD1, 152), (true, true, 10, 0xD1, 152)] {
+            let drawn = render(&styled_toggle_svg(radio, checked, 0, true, 20.0, 20.0, None, false, false), 20, 20).unwrap();
+            let middle = pixel(&drawn, 20, at, at);
+            near(on(middle, 255.0), white);
+            near(on(middle, 0.0), black);
+        }
     }
 
     #[test]

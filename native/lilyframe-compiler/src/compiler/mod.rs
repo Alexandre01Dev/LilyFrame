@@ -61,6 +61,7 @@ pub use resolved::UsedBox;
 pub use lazy_images::LazyImages;
 pub use structure::{DomChanges, Restructured, ASLEEP, DEFINED, REFUSED};
 pub mod transform;
+pub mod view_transition;
 
 /// A CSS colour as straight 0xRRGGBBAA (the C# `HtmlCssCompiler.ParseColor`): what an SVG image's paints are read with.
 pub use paint::parse_color;

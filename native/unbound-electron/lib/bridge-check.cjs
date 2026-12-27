@@ -45,7 +45,7 @@ const BRIDGE_FEATURES = [
   { what: "another origin's iframe as HTML's cross-origin WindowProxy", since: 'b5304054', file: '086-frames.js', text: "const crossOriginFallback = new Set(['then', Symbol.toStringTag" },
   { what: "postMessage needs its message, and an undefined message arrives as undefined", since: 'eca8abf0', file: '07-window.js', text: "postMessageArity(arguments.length, 'Window');" },
   { what: 'Web Animations: Element.animate, Animation, KeyframeEffect, document.timeline', since: 'b4ab2e63', file: '0867-animations.js', text: 'function animateElement(element, keyframes, options) {' },
-  { what: 'document.startViewTransition as a skipped view transition (ViewTransition, its promises)', since: 'fd6af6d3', file: '0867-animations.js', text: "v.ready.reject(new DOMException('Transition was skipped', 'AbortError'));" },
+  { what: 'document.startViewTransition (ViewTransition, its promises)', since: 'fd6af6d3', file: '0867-animations.js', text: 'function startViewTransition(callbackOptions) {' },
   { what: 'CSSAnimation and CSSTransition in getAnimations, controlled by script', since: '0175053f', file: '0867-animations.js', text: 'function cssAnimationsOf(root, subtree, scope) {' },
   { what: "the console as V8 writes it, running nothing of the page's (LFJS_CONSOLE_DETAIL for the detailed text)", since: '064eb6a8', file: '07-window.js', text: "else say('info', 'console.trace');" },
   { what: "an img's image as a record kept by its URL: natural size turned by its EXIF orientation, srcset and currentSrc, decode()", since: '26ea6b76', file: '03-html.js', text: 'function imageRecordAt(href, raw, doc, blob' },

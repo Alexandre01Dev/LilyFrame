@@ -479,6 +479,7 @@
     getAnimations() { return animationsOf(this[ID], false, true); }
     get timeline() { return documentTimeline(this[ID]); }
     startViewTransition(callbackOptions = undefined) { return startViewTransition(callbackOptions); }
+    get activeViewTransition() { return activeTransition && this[ID] === N.main() ? activeTransition.transition : null; }
     get onreadystatechange() { return handlerOf(this, 'readystatechange'); }
     set onreadystatechange(v) { setHandler(this, 'readystatechange', v); }
     get onvisibilitychange() { return handlerOf(this, 'visibilitychange'); }

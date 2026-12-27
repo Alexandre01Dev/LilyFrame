@@ -242,9 +242,11 @@ impl Compilation {
         }
         if tag == "canvas" {
             let e = &self.dom[element];
-            let width = self.pixels(e.attr("width").map(str::trim)).unwrap_or(300);
-            let height = self.pixels(e.attr("height").map(str::trim)).unwrap_or(150);
-            let [_, _, width, height] = shown_part(c, width as f64, height as f64);
+            // (A view transition's picture is as large as what it shows, a part of a pixel too.)
+            let whole = e.tree != crate::html::VIEW_TRANSITION_TREE;
+            let side = |name: &str| if whole { self.pixels(e.attr(name).map(str::trim)).map(f64::from) } else { e.attr(name).and_then(|v| v.parse().ok()) };
+            let (width, height) = (side("width").unwrap_or(300.0), side("height").unwrap_or(150.0));
+            let [_, _, width, height] = shown_part(c, width, height);
             self.natural(s, width, height);
             self.hinted_ratio(s, element, c);
             // (A fill for the host to draw its pixels in, where the page paints it.)
@@ -1299,6 +1301,7 @@ impl Compilation {
                 "border-box" => crate::node::BACKGROUND_CLIP_BORDER_BOX,
                 "content-box" => crate::node::BACKGROUND_CLIP_CONTENT_BOX,
                 "text" => crate::node::BACKGROUND_CLIP_TEXT,
+                "border-area" => crate::node::BACKGROUND_CLIP_BORDER_AREA,
                 _ => crate::node::BACKGROUND_CLIP_PADDING_BOX,
             };
             layer.origin = boxed(pick(&c.background_origins, &"padding-box".to_string()));
@@ -2221,6 +2224,9 @@ impl Compilation {
         // HTML's presentational attributes: after the browser's style, under the page's.
         let mut hints = declarations.hinted(self.hints(element));
         self.base_select_hints(element, &declarations, &mut hints);
+        if self.dom[element].tree == crate::html::VIEW_TRANSITION_TREE {
+            self.view_transition_hints(element, &declarations, &mut hints);
+        }
         self.movable_now = if self.options.states { declarations.movable(&hints, self.page_moves()) } else { None };
         let is_root_element = self.dom[element].parent.is_some_and(|p| self.dom[p].tag == "#document");
         // The pass's cache (`MatchedCache`): an element matched as one before it, under a parent of the same values,

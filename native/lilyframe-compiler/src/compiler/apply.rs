@@ -3291,10 +3291,31 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             let content = source.motion.as_ref().is_some_and(|m| m.transform_box_content);
             c.with_motion(|m| m.transform_box_content = content);
         }
-        "animation" | "animation-name" | "animation-duration" | "animation-timing-function" | "animation-delay" | "animation-iteration-count"
-        | "animation-direction" | "animation-fill-mode" | "animation-play-state" => {
+        "animation" => {
             let v = source.motion.as_ref().and_then(|m| m.animations.clone());
             c.with_motion(|m| m.animations = v);
+        }
+        // (One part of them alone: `animation-duration: inherit` takes no name.)
+        "animation-name" | "animation-duration" | "animation-timing-function" | "animation-delay" | "animation-iteration-count"
+        | "animation-direction" | "animation-fill-mode" | "animation-play-state" => {
+            let given = source.motion.as_ref().and_then(|m| m.animations.as_ref());
+            if given.is_none() && c.motion.as_ref().is_none_or(|m| m.animations.is_none()) {
+                return true;
+            }
+            let given = given.cloned().unwrap_or_default();
+            c.with_motion(|m| {
+                let had = m.animations.get_or_insert_with(Default::default);
+                match property {
+                    "animation-name" => had.names = given.names,
+                    "animation-duration" => had.durations = given.durations,
+                    "animation-timing-function" => had.easings = given.easings,
+                    "animation-delay" => had.delays = given.delays,
+                    "animation-iteration-count" => had.iterations = given.iterations,
+                    "animation-direction" => had.directions = given.directions,
+                    "animation-fill-mode" => had.fills = given.fills,
+                    _ => had.states = given.states,
+                }
+            });
         }
         // Containment and perspective with their stacking contexts (document ABI 45; contain's wide keywords changed
         // nothing before).

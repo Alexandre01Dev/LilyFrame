@@ -799,9 +799,9 @@ fn write_gauge(b: &mut Writer, g: &crate::node::Gauge) {
 }
 
 /// Whether a node has a CHOICE: a list box, option, checkbox, radio button or drop-down list, or any other disabled
-/// control.
+/// control (a file input's button, which is a box in one).
 fn has_choice(n: &crate::node::Node) -> bool {
-    n.disabled && n.control != crate::node::Control::None
+    n.disabled && (n.control != crate::node::Control::None || n.name.as_deref() == Some("::file-selector-button"))
         || matches!(
             n.control,
             crate::node::Control::ListBox

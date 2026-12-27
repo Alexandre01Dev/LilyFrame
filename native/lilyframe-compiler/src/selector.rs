@@ -248,17 +248,19 @@ const STRUCTURAL: &[&str] = &[
     "link", "any-link", "-webkit-any-link", "defined", "scope", "checked", "disabled", "enabled", "required",
     "optional", "read-only", "read-write", "placeholder-shown", "default", "indeterminate", "valid", "invalid",
     "in-range", "out-of-range", "open", "closed", "blank", "popover-open", "modal", "fullscreen",
-    "-webkit-full-screen",
+    "-webkit-full-screen", "active-view-transition",
 ];
 
+/// The attribute the root element has while a view transition of the page runs: its types.
+pub const VIEW_TRANSITION: &str = "-lilyframe-view-transition";
+
 const WITH_ARGUMENTS: &[&str] =
-    &["not", "is", "where", "matches", "has", "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type", "lang", "dir"];
+    &["not", "is", "where", "matches", "has", "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type", "lang", "dir", "active-view-transition-type"];
 
 const PSEUDO_ELEMENTS: &[&str] = &[
     "before", "after", "first-line", "first-letter", "marker", "placeholder", "selection", "backdrop",
     "file-selector-button", "cue", "grammar-error", "spelling-error", "target-text", "highlight", "part",
-    "slotted", "view-transition", "view-transition-group", "view-transition-image-pair", "view-transition-old",
-    "view-transition-new", "details-content", "column", "scroll-marker", "scroll-marker-group", "scroll-button",
+    "slotted", "details-content", "column", "scroll-marker", "scroll-marker-group", "scroll-button",
     "checkmark", "picker-icon", "picker",
 ];
 
@@ -753,6 +755,10 @@ pub fn host_of(dom: &Dom, element: ElementId) -> Option<ElementId> {
     let tree = dom[element].tree;
     if tree == 0 {
         return None;
+    }
+    if tree == crate::html::VIEW_TRANSITION_TREE {
+        // (The root element hosts no shadow tree: its children are the page's.)
+        return std::iter::successors(Some(element), |&e| parent_element(dom, e)).last();
     }
     let mut at = parent_element(dom, element);
     while let Some(p) = at {
@@ -1434,9 +1440,11 @@ fn place(dom: &Dom, element: ElementId, unknown: &mut Option<String>) -> Option<
             if !spend(children.len() as u64, unknown) {
                 return None;
             }
+            // (A view transition's box is beside the page's elements, in a tree of its own: none of them.)
+            let apart = (dom[parent].tag == "html").then_some(dom[parent].tree);
             let mut places = Places::default();
             for (i, &c) in children.iter().enumerate() {
-                if dom[c].is_text() {
+                if dom[c].is_text() || apart.is_some_and(|tree| dom[c].tree != tree) {
                     continue;
                 }
                 let of_type = places.types.entry(dom[c].tag.clone()).or_insert(0);
@@ -1794,6 +1802,10 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
         "popover-open" => of(e.popover_open && e.has_attr("popover")),
         "modal" => of(e.modal),
         "fullscreen" | "-webkit-full-screen" => of(e.fullscreen),
+        "active-view-transition" => of(e.has_attr(VIEW_TRANSITION)),
+        "active-view-transition-type" => of(e.attr(VIEW_TRANSITION).is_some_and(|types| {
+            pseudo.argument.split(',').any(|asked| types.split_ascii_whitespace().any(|t| t == asked.trim()))
+        })),
         "indeterminate" => of(match tag {
             "input" if e.indeterminate => eq_ci(e.attr("type").unwrap_or(""), "checkbox"),
             // (A radio button none of whose group is chosen.)
@@ -2285,6 +2297,9 @@ fn parse_through_shadow(s: &str, i: &mut usize) -> Result<Option<(u8, Compound)>
         return Ok(None);
     }
     let (_, name, argument) = read_pseudo(s, i)?;
+    if name.starts_with("view-transition") {
+        return view_transition_part(&name, argument.as_deref(), s, i).map(Some);
+    }
     let Some(argument) = argument else { return invalid(format!("::{name} without its argument")) };
     let argument = argument.trim();
     let (combinator, mut parts) = if name == "slotted" {
@@ -2319,6 +2334,45 @@ fn parse_through_shadow(s: &str, i: &mut usize) -> Result<Option<(u8, Compound)>
     Ok(Some((combinator, Compound { parts: parts.into_boxed_slice(), pseudo_element })))
 }
 
+/// An identifier alone, its escapes read; None for anything else.
+fn whole_name(s: &str) -> Option<String> {
+    let mut end = 0;
+    let read = is_ident_start(s, 0).then(|| name(s, &mut end))?;
+    (end == s.len()).then_some(read)
+}
+
+/// A view transition's boxes (`::view-transition-old(hero)`, CSS View Transitions 1 §4), which the host puts beside the
+/// page's elements in a tree of the root element's own (`LiveSite::show_view_transition`): a part of it, by the name of the
+/// pseudo-element, that of what it shows (`=hero`, `*` any) and its classes (`.card`). `:only-child` may follow.
+fn view_transition_part(name: &str, argument: Option<&str>, s: &str, i: &mut usize) -> Result<(u8, Compound), ParseError> {
+    let wrong = || ParseError::Invalid(format!("::{name}({})", argument.unwrap_or("")));
+    let mut named = format!("::{name}");
+    match (name, argument.map(str::trim)) {
+        ("view-transition", None) => {}
+        ("view-transition-group" | "view-transition-group-children" | "view-transition-image-pair" | "view-transition-old" | "view-transition-new", Some(of)) => {
+            let mut pieces = split_top_level(of, b'.').into_iter();
+            match pieces.next().unwrap_or("") {
+                "*" => named.push_str(" *"),
+                "" if of.starts_with('.') => {}
+                one => named = format!("{named} ={}", whole_name(one).ok_or_else(wrong)?),
+            }
+            for class in pieces {
+                named = format!("{named} .{}", whole_name(class).ok_or_else(wrong)?);
+            }
+        }
+        _ => return Err(wrong()),
+    }
+    let mut parts = vec![Simple::Pseudo(Arc::new(PseudoClass::new("part".to_string(), None, None, named)))];
+    if s.as_bytes().get(*i) == Some(&b':') {
+        let rest = parse_compound(s, i)?;
+        if rest.pseudo_element.is_some() || !rest.parts.iter().all(|p| matches!(p, Simple::Pseudo(p) if p.name == "only-child")) {
+            return Err(wrong());
+        }
+        parts.extend(rest.parts);
+    }
+    Ok((PART, Compound { parts: parts.into_boxed_slice(), pseudo_element: None }))
+}
+
 /// The pseudo-elements of a slotted element a shadow tree may style: those that are boxes of the tree (CSS Pseudo 4,
 /// "tree-abiding"), in no state of the element or of theirs (Chromium 152, probed).
 const AFTER_SLOTTED: &[&str] = &[
@@ -2337,10 +2391,10 @@ fn after_part(simple: &Simple) -> bool {
     !(name.ends_with("-child") || name.ends_with("-of-type") || matches!(name, "empty" | "has" | "root" | "scope" | "host" | "host-context"))
 }
 
-/// Whether `::slotted(` or `::part(` is at `i`.
+/// Whether `::slotted(` or `::part(` is at `i`, or a view transition's box.
 fn through_shadow(s: &str, i: usize) -> bool {
     let at = |name: &str| s.as_bytes().get(i..i + name.len()).is_some_and(|b| b.eq_ignore_ascii_case(name.as_bytes()));
-    at("::slotted(") || at("::part(")
+    at("::slotted(") || at("::part(") || at("::view-transition")
 }
 
 /// What `::slotted()` weighs besides its argument: a pseudo-element's. (`::part()`'s compound has its own.)
@@ -2360,7 +2414,8 @@ fn compound_specificity(compound: &Compound) -> Specificity {
                 Simple::Pseudo(p) if matches!(p.name.as_str(), "not" | "is" | "matches" | "has") => {
                     max_of(p.selectors.as_ref().unwrap())
                 }
-                Simple::Pseudo(p) if p.name == "part" => Specificity::new(0, 0, 1),
+                // (`::view-transition-old(*)`: any, which weighs nothing.)
+                Simple::Pseudo(p) if p.name == "part" => Specificity::new(0, 0, i32::from(!p.argument.ends_with(" *"))),
                 Simple::Pseudo(p) if p.selectors.is_some() && matches!(p.name.as_str(), "nth-child" | "nth-last-child" | "host" | "host-context") => {
                     Specificity::new(0, 1, 0) + max_of(p.selectors.as_ref().unwrap())
                 }
@@ -2611,6 +2666,12 @@ fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClas
                 return invalid(format!(":lang({argument})"));
             }
             Ok(pc(None, None, range.to_string()))
+        }
+        "active-view-transition-type" => {
+            if !split_top_level(&argument, b',').iter().all(|t| whole_name(t.trim()).is_some()) {
+                return invalid(format!(":{name}({argument})"));
+            }
+            Ok(pc(None, None, argument))
         }
         "dir" => {
             let d = argument.trim().lower_invariant();

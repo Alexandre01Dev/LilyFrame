@@ -395,3 +395,13 @@ fn a_text_decorations_thickness_is_drawn() {
     assert_eq!(thick("text-decoration-thickness: 3px; text-decoration: underline"), None);
     assert_eq!(thick("text-decoration: underline; text-decoration-thickness: 3px"), Some(3.0));
 }
+
+/// `border-area` in the `background` shorthand is the box it is cut at, no place of its picture.
+#[test]
+fn border_area_in_the_background_shorthand_is_no_place() {
+    let mut p = page("<!DOCTYPE html><div id=a style='background: linear-gradient(red, blue) border-area'></div><div id=b style='background: 3px 4px red border-area'></div>");
+    let (a, b) = (of(&p, "a"), of(&p, "b"));
+    let mut say = |e, name| told(&mut p, e, name).unwrap_or_default();
+    assert_eq!([say(a, "background-position"), say(a, "background-clip"), say(a, "background-origin")], ["0% 0%", "border-area", "border-box"]);
+    assert_eq!([say(b, "background-position"), say(b, "background-clip")], ["3px 4px", "border-area"]);
+}

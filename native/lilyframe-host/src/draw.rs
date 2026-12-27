@@ -542,7 +542,7 @@ impl DrawList {
 
     /// The blend mode a LayerBegin was pushed with (0 normal).
     pub fn blend_of(item: &Item) -> BlendMode {
-        if item.kind == ItemKind::LayerBegin { item.uv.x.clamp(0.0, 15.0) as BlendMode } else { 0 }
+        if item.kind == ItemKind::LayerBegin { item.uv.x.clamp(0.0, 16.0) as BlendMode } else { 0 }
     }
 
     /// `push_isolated_layer` whose picture is turned as a whole: what it holds is drawn flat, its clips and their corners
@@ -1000,6 +1000,82 @@ impl DrawList {
         self.has_blends |= page.has_blends;
         (self.dash_budget, self.corner_budget, self.mask_budget) = (page.dash_budget, page.corner_budget, page.mask_budget);
         (self.small_mask_budget, self.blur_budget, self.stand_ins) = (page.small_mask_budget, page.blur_budget, page.stand_ins);
+    }
+
+    /// An empty list for a part of the page this one is of, drawn as it is drawn here (`append_drawn` puts it back).
+    pub(crate) fn beside(&self) -> DrawList {
+        DrawList { pixel_scale: self.pixel_scale, ..self.for_zoomed() }
+    }
+
+    /// What is left of the frame's budgets after a list drawn out of them (`for_zoomed`).
+    pub(crate) fn takes_budgets(&mut self, page: &DrawList) {
+        (self.dash_budget, self.corner_budget, self.mask_budget) = (page.dash_budget, page.corner_budget, page.mask_budget);
+        (self.small_mask_budget, self.blur_budget, self.stand_ins) = (page.small_mask_budget, page.blur_budget, page.stand_ins);
+    }
+
+    /// Adds what `page` draws, a list of its own closed already, through `map` and the matrix in force: a picture of
+    /// something kept, or drawn elsewhere, in the box that shows it (`view_transition`). In the clip in force.
+    pub fn append_drawn(&mut self, page: &DrawList, map: [f32; 6]) {
+        let [a, b, c, d, e, f] = map;
+        let budgets = self.for_zoomed();
+        if !self.has_matrix() && (b, c) == (0.0, 0.0) && a == d && a > 0.0 {
+            self.append_zoomed(page.clone(), a, (e, f));
+            return self.takes_budgets(&budgets);
+        }
+        self.reach(Some(Default::default()));
+        let whole = self.tilt(self.matrix_now()).copied();
+        let map = if self.current_matrix >= 0 { multiply(&map, &self.matrices[self.current_matrix as usize]) } else { map };
+        let base = |n: usize| n as u32;
+        // (The map itself first: what no matrix of the page's own moves goes through it.)
+        let (clips, matrices, filters, shapes, items) =
+            (self.clips.len() as i32, base(self.matrices.len()) + 1, base(self.filters.len()), base(self.shapes.len()), base(self.items.len()));
+        let around = usize::try_from(self.current).ok().map(|at| (self.clips[at], self.clip_rounds[at]));
+        self.matrices.push(map);
+        if let Some(around) = &whole {
+            // (Seen in depth: the pictures of a transition lie flat on the plane they are on.)
+            let [a, b, c, d, e, f] = [a, b, c, d, e, f].map(f64::from);
+            self.tilts.push((matrices, composed(around, &[[a, c, e], [b, d, f], [0.0, 0.0, 1.0]])));
+        }
+        let moved = |r: Rect| -> Rect {
+            let p = |x: f32, y: f32| (map[0] * x + map[2] * y + map[4], map[1] * x + map[3] * y + map[5]);
+            let corners = [p(r.x, r.y), p(r.right(), r.y), p(r.right(), r.bottom()), p(r.x, r.bottom())];
+            let least = |k: fn(&(f32, f32)) -> f32| corners.iter().map(k).fold(f32::INFINITY, f32::min);
+            let most = |k: fn(&(f32, f32)) -> f32| corners.iter().map(k).fold(f32::NEG_INFINITY, f32::max);
+            let (x, y) = (least(|c| c.0), least(|c| c.1));
+            Rect::new(x, y, most(|c| c.0) - x, most(|c| c.1) - y)
+        };
+        for clip in &page.clips {
+            let clip = moved(*clip);
+            self.clips.push(around.map_or(clip, |(a, _)| clip.intersect(&a)));
+            self.clip_rounds.push(around.map_or(ClipRound::default(), |(_, outer)| outer));
+        }
+        self.matrices.extend(page.matrices.iter().map(|m| multiply(m, &map)));
+        self.filters.extend(page.filters.iter().cloned());
+        self.shapes.extend(page.shapes.iter().copied());
+        self.items.extend(page.items.iter().map(|item| {
+            let mut out = Item { clip: if item.clip < 0 { self.current } else { item.clip + clips }, matrix: item.matrix + matrices, ..*item };
+            if DrawList::plane_of(item) != 0 {
+                out.uv.y = (DrawList::plane_of(item) + matrices) as f32;
+            }
+            match item.kind {
+                ItemKind::Shape => out.texture = item.texture + shapes,
+                ItemKind::LayerBegin if item.texture != 0 => out.texture = item.texture + filters,
+                ItemKind::Backdrop => {
+                    out.texture = item.texture + filters;
+                    if item.uv.x >= 1.0 {
+                        out.uv.x = item.uv.x + shapes as f32;
+                    }
+                }
+                _ => {}
+            }
+            out
+        }));
+        if self.track_owners {
+            self.owner_marks.extend(page.owner_marks.iter().map(|m| OwnerMark { item: m.item + items, ..*m }));
+        }
+        self.has_layers |= page.has_layers;
+        self.has_backdrops |= page.has_backdrops;
+        self.has_blends |= page.has_blends;
     }
 
     /// An empty list for a page to be added by `append_zoomed`: drawn by the same renderer, out of the same budgets.

@@ -24,6 +24,8 @@ py reference.py                                # what Edge says: edge.js, edge-g
 py ours.py check <folder of a build>           # the whole page in our browser, 1 minute; then reste.md
 py performance.py quick                        # 5 minutes, one run; `py performance.py`: 15, three runs and Edge's drawing
 py memory.py <froglight.exe> all 3             # 15 minutes, no window; 3 pages at once
+py memory_edge.py <froglight.exe>              # 20 minutes: the same pages in Edge and here, by what the process of the page holds
+py performance.py 2 window                     # 30 minutes: Edge in a window too, to compare its drawing
 ```
 
 `ours.py` says at its top how it finds the build and `unbound-electron`. `performance.py` waits until nothing is being built:

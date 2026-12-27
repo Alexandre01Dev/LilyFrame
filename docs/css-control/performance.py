@@ -1,5 +1,6 @@
 # Measures what each property and each effect costs, in our engine and in Edge, and writes perf-data.js and performance.md.
 #   python performance.py [runs]     3 runs of each by default, the median kept; Edge's drawing once (15 minutes)
+#   python performance.py 2 window     Edge in a window too, its drawing at each run: the comparison (30 minutes)
 #   python performance.py quick      a first look: one run, without Edge's drawing (5 minutes)
 # Our browser is started by ours.py, which says how its build is found; the measures are kept in its folder (perf.json).
 # The page (performance.js) does the work and tells this server when each effect starts and ends; the processor's time, the
@@ -10,7 +11,7 @@ from ctypes import wintypes
 from urllib.parse import parse_qs, quote, unquote, urlparse
 import ours as browser
 HERE = os.path.dirname(os.path.abspath(__file__)); EDGE = r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-QUICK = 'quick' in sys.argv; RUNS = 1 if QUICK else int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 3
+WINDOW = 'window' in sys.argv; QUICK = 'quick' in sys.argv; RUNS = 1 if QUICK else int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 3
 median = statistics.median
 def names(): return [n for n in subprocess.run(['tasklist', '/fo', 'csv', '/nh'], capture_output=True, text=True, errors='replace').stdout.lower().split('"') if n.endswith('.exe')]
 def busy(): return [n for n in names() if n in ('rustc.exe', 'cl.exe', 'ninja.exe', 'cargo.exe', 'link.exe', 'lld-link.exe', 'rust-lld.exe')]
@@ -96,7 +97,7 @@ def measure(start, only, log=None, isolated=True):
     end(); srv.shutdown(); return (json.loads(done[0]) if done else None), marks
 def edge(parts):
     def start(port):
-        d = tempfile.mkdtemp(prefix='edge-perf-'); p = subprocess.Popen([EDGE, '--headless=new', '--no-first-run', '--window-size=1280,860', '--user-data-dir=' + d, f'http://127.0.0.1:{port}/index.html#perf={quote(parts)}'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        d = tempfile.mkdtemp(prefix='edge-perf-'); p = subprocess.Popen([EDGE, *([] if WINDOW else ['--headless=new']), '--no-first-run', '--no-default-browser-check', '--disable-features=CalculateNativeWinOcclusion', '--window-position=0,0', '--window-size=1280,900', '--user-data-dir=' + d, f'http://127.0.0.1:{port}/index.html#perf={quote(parts)}'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         def end(): subprocess.run(['taskkill', '/PID', str(p.pid), '/T', '/F'], capture_output=True); time.sleep(1); shutil.rmtree(d, ignore_errors=True)
         return p, end
     return measure(start, None)
@@ -116,10 +117,10 @@ def steps(text):
     return {n: round(median([r[i] for r in rows]), 2) for n, i in (('scripts', 3), ('view', 4), ('draw', 5), ('present', 6))} if len(rows) > 5 else {}
 
 if __name__ == '__main__' and 'raw' not in sys.argv:
-    raw = {'edge': [], 'here': [], 'waited': 0, 'when': time.strftime('%Y-%m-%d %H:%M')}
+    raw = {'window': WINDOW, 'edge': [], 'here': [], 'waited': 0, 'when': time.strftime('%Y-%m-%d %H:%M')}
     for k in range(RUNS):
         for who, run in (('edge', lambda parts: edge(parts)), ('here', lambda parts: ours(f'perf-{k}', parts, 'draw' in parts))):
-            for parts in ('style',) if who == 'edge' and (QUICK or k) else ('style', 'draw'):
+            for parts in ('style',) if who == 'edge' and (QUICK or k and not WINDOW) else ('style', 'draw'):
                 quiet(); page, marks = run(parts + ' quick' if QUICK else parts)
                 if page is None: print(who, parts, 'nothing came'); continue
                 for m in marks: m['steps'] = steps(m.pop('log'))

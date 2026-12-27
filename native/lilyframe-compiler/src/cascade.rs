@@ -1459,6 +1459,7 @@ fn compound_features(compound: &selector::Compound, out: &mut Vec<(u8, selector:
             Simple::Attribute(a) => out.push((3, selector::intern(&a.name.to_ascii_lowercase()))),
             Simple::Pseudo(p) if p.name == "has" => {}
             Simple::Pseudo(p) if p.name == "part" => out.push((3, selector::intern("part"))),
+            Simple::Pseudo(p) if p.name.starts_with("active-view-transition") => out.push((3, selector::intern(selector::VIEW_TRANSITION))),
             Simple::Pseudo(p) => {
                 out.push((4, selector::intern(&p.name)));
                 if let Some(list) = &p.selectors {

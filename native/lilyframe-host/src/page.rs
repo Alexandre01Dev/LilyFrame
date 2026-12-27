@@ -479,6 +479,10 @@ pub struct Rare {
     /// Its background layers' origin and clip boxes, the top one first (BACKGROUND_BOXES; 0 border box, 1 padding box,
     /// 2 content box): empty when every layer starts at its padding box and is clipped as `background_clip` says.
     pub background_boxes: Vec<[u8; 2]>,
+    /// Whether a view transition of the page draws it apart (`View::draw_apart`).
+    pub apart: bool,
+    /// Whether what blends in it blends with what it holds alone (`View::isolate_blends`).
+    pub isolated: bool,
     /// A MathML box's layout (MATH, document ABI 42): its kind, flags and parameters in points, which the core lays it
     /// out by; None for any other node.
     pub math: Option<Box<crate::core::Math>>,
@@ -549,6 +553,8 @@ impl Rare {
         text_overflow: false,
         background_clip: 0,
         background_boxes: Vec::new(),
+        apart: false,
+        isolated: false,
         math: None,
         multicol: None,
         shape: None,
@@ -1701,6 +1707,11 @@ impl Node {
     /// Whether it is drawn as one picture (its group opacity, its filter, its clip-path, its backdrop-filter or its blend
     /// mode): a stacking context (the C# `LilyNode.IsLayer`).
     pub fn is_layer(&self) -> bool {
+        self.apart || self.isolated || self.has_effects()
+    }
+
+    /// Whether something of its style has it drawn as one picture.
+    pub(crate) fn has_effects(&self) -> bool {
         self.group_opacity.is_some()
             || self.filter.is_some()
             || self.clip_path.is_some()

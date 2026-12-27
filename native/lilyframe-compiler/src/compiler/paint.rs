@@ -36,6 +36,9 @@ pub const PAINT: &[&str] = &[
     "-webkit-border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat",
 ];
 
+/// `border-color` in the browser's sheet: the text's colour, as the page has it for the element (`ua.rs`, a table's).
+pub(super) const TEXT_COLOR: &str = "-lilyframe-text";
+
 const BORDER_STYLE_WORDS: &[&str] = &["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"];
 const OUTLINE_STYLE_WORDS: &[&str] = &["none", "hidden", "auto", "solid", "dotted", "dashed", "double", "groove", "ridge", "inset", "outset"];
 
@@ -132,7 +135,7 @@ impl Compilation {
                 // Its bottom layer's boxes: one is the origin and the clip, two the origin then the clip.
                 let boxes: Vec<String> = tokens(layers.last().unwrap())
                     .into_iter()
-                    .filter(|t| matches!(t.as_str(), "border-box" | "padding-box" | "content-box" | "text"))
+                    .filter(|t| matches!(t.as_str(), "border-box" | "padding-box" | "content-box" | "text" | "border-area"))
                     .collect();
                 c.background_clip = boxes.last().cloned();
                 // Each layer's boxes (CSS Backgrounds 3 §3.10): one box is its origin and its clip, two its origin then
@@ -141,9 +144,14 @@ impl Compilation {
                 for l in &layers {
                     let boxes: Vec<String> = tokens(l)
                         .into_iter()
-                        .filter(|t| matches!(t.as_str(), "border-box" | "padding-box" | "content-box" | "text"))
+                        .filter(|t| matches!(t.as_str(), "border-box" | "padding-box" | "content-box" | "text" | "border-area"))
                         .collect();
-                    origins.push(boxes.first().filter(|b| *b != "text").cloned().unwrap_or_else(|| "padding-box".into()));
+                    // (`border-area` alone: from the border box, Edge 159.)
+                    origins.push(match boxes.first().map(String::as_str) {
+                        None | Some("text") => "padding-box".into(),
+                        Some("border-area") => "border-box".into(),
+                        Some(of) => of.to_string(),
+                    });
                     clips.push(boxes.last().cloned().unwrap_or_else(|| "border-box".into()));
                 }
                 (c.background_origins, c.background_clips) = (Some(origins), Some(clips));
@@ -481,7 +489,7 @@ impl Compilation {
                 }
                 // (The browser's sheet's: the text's colour as a table has it, given to its rows, shaded where `currentcolor`'s
                 // grey is not.)
-                if value == "-lilyframe-text" {
+                if value == TEXT_COLOR {
                     let text = Some(c.color);
                     (c.border_color_top, c.border_color_right, c.border_color_bottom, c.border_color_left) = (text, text, text, text);
                     return;
@@ -931,7 +939,7 @@ impl Compilation {
                     return;
                 }
                 let clips: Vec<String> = split_top_level(value, ',').iter().map(|s| s.trim().to_string()).collect();
-                if !clips.iter().all(|clip| matches!(clip.as_str(), "border-box" | "padding-box" | "content-box" | "text")) {
+                if !clips.iter().all(|clip| matches!(clip.as_str(), "border-box" | "padding-box" | "content-box" | "text" | "border-area")) {
                     self.invalid(property, value);
                     return;
                 }
@@ -1277,7 +1285,7 @@ impl Compilation {
             }
             "mix-blend-mode" => {
                 // Compositing and Blending 1 §3.2: the element, one picture, blended with what is under it (not
-                // inherited); plus-darker and plus-lighter are reported (the C# host's 75fb4adb).
+                // inherited); plus-darker is reported (the C# host's 75fb4adb).
                 if wide {
                     c.mix_blend = if inherit { parent.mix_blend } else { 0 };
                     return;
@@ -1299,15 +1307,13 @@ impl Compilation {
                     "saturation" => Some(13),
                     "color" => Some(14),
                     "luminosity" => Some(15),
+                    // (Added to what is under it, at most white.)
+                    "plus-lighter" => Some(16),
                     _ => None,
                 };
                 match blend {
                     Some(mode) => c.mix_blend = mode,
-                    None if matches!(value, "plus-darker" | "plus-lighter") => {
-                        // (The nearest there is, a screen: not as light where both are light.)
-                        if value == "plus-lighter" {
-                            c.mix_blend = 2;
-                        }
+                    None if value == "plus-darker" => {
                         not_drawn.insert(property.to_string());
                     }
                     None => self.invalid(property, value),
@@ -2256,7 +2262,7 @@ fn layer(layer: &str) -> (String, String, String) {
             after_slash = true;
         } else if t.contains('(') && !crate::values::MATH_FUNCTIONS.iter().any(|f| t.starts_with(f))
             || try_color(t).is_some()
-            || matches!(t, "none" | "scroll" | "fixed" | "local" | "border-box" | "padding-box" | "content-box" | "text")
+            || matches!(t, "none" | "scroll" | "fixed" | "local" | "border-box" | "padding-box" | "content-box" | "text" | "border-area")
         {
             continue;
         } else if matches!(t, "repeat" | "no-repeat" | "repeat-x" | "repeat-y" | "space" | "round") {

@@ -55,6 +55,8 @@ enum Pseudo {
     Checked,
     /// `:open`: a details or a dialog element that is (Selectors 4 §11.2).
     Open,
+    /// `:active-view-transition`: the root element while a view transition of the page is on.
+    Transition,
     Empty,
     State(u16),
     NotState(u16),
@@ -686,6 +688,7 @@ fn simple_pseudo(name: &str) -> R<Pseudo> {
         "indeterminate" => Pseudo::State(INDETERMINATE),
         "popover-open" => Pseudo::State(POPOVER_OPEN),
         "modal" => Pseudo::State(MODAL),
+        "active-view-transition" => Pseudo::Transition,
         "fullscreen" | "-webkit-full-screen" => Pseudo::State(FULLSCREEN),
         "open" => Pseudo::Open,
         "defined" => Pseudo::Defined,
@@ -988,7 +991,9 @@ fn matches_pseudo(dom: &Dom, p: &Pseudo, id: Id, scope: Id) -> bool {
         }
         Pseudo::Empty => dom.children(id).all(|c| !matches!(dom.kind(c), ELEMENT | TEXT | CDATA) || (dom.kind(c) != ELEMENT && dom.data(c).is_empty())),
         // (A list's is that its options show: `Pseudo::Open`.)
-        Pseudo::State(s) => flags & s != 0 && (*s != MODAL || dom.local_name(id) != "select"),
+        Pseudo::State(s) => flags & s != 0 && (*s != MODAL || !matches!(dom.local_name(id), "select" | "html")),
+        // (The root element's.)
+        Pseudo::Transition => flags & MODAL != 0 && dom.local_name(id) == "html",
         Pseudo::Open => {
             dom.node(id).ns == NS_HTML && match dom.local_name(id) {
                 "details" | "dialog" => dom.get_attr(id, "open").is_some(),

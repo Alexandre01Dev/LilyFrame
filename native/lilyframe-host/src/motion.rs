@@ -1532,6 +1532,15 @@ struct Playing {
     cancelled: bool,
 }
 
+impl Animations {
+    /// Whether an animation of a style of these nodes has not ended.
+    pub fn runs_in(&self, nodes: &std::ops::RangeInclusive<usize>) -> bool {
+        // (One a script finished is held at its end.)
+        let over = |p: &Playing| p.frozen.is_some_and(|time| if p.rate < 0.0 { time <= 0.0 } else { ended(&p.animation, time) });
+        self.playing.iter().any(|p| !p.cancelled && nodes.contains(&p.node) && !over(p))
+    }
+}
+
 impl Playing {
     /// Whether nothing drawn comes of it: scripts alone are told what it gives, by the clock when they ask (`told_value`). No
     /// frame is made for it, but for what it reports (`next_report`).
@@ -1753,6 +1762,13 @@ struct Scripted {
     // Its keyframes to compile again for its node (it moved, its element was restyled); its values to write again.
     stale: bool,
     dirty: bool,
+}
+
+impl Transitions {
+    /// Whether a transition of these nodes has not ended.
+    pub fn runs_in(&self, nodes: &std::ops::RangeInclusive<usize>) -> bool {
+        self.running.iter().any(|r| !r.cancelled && nodes.contains(&r.node))
+    }
 }
 
 /// An element's children, each with the one before it.

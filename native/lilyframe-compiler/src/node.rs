@@ -1164,6 +1164,10 @@ pub struct Rare {
     /// place among them, twice the order its element was opened in, one more for the element than for its backdrop; 0
     /// for the others. `Tree::placed` puts it, whatever holds it here, last under the page's top.
     pub top_layer: u32,
+    /// Whether it has a `view-transition-name`: a view transition of the page shows it apart (`LiveStates::view_transitions`).
+    pub transitions: bool,
+    /// Of a box that shows a view transition's picture: its size there and its place, as a background's (`object_fit`).
+    pub fit: Option<Box<(String, String)>>,
     /// An element's mix-blend-mode: 0 normal, else the bundle's BLEND byte; drawn, with all it holds, as one picture
     /// blended with what is under it, a stacking context (the C# `LilyNode.Blend`).
     pub blend: u8,
@@ -1321,6 +1325,8 @@ impl Rare {
         anchor: None,
         backdrop: None,
         top_layer: 0,
+        transitions: false,
+        fit: None,
         blend: 0,
         scrollbar: None,
         text_overflow: false,
@@ -1420,6 +1426,8 @@ pub const BACKGROUND_CLIP_PADDING_BOX: u8 = 1;
 pub const BACKGROUND_CLIP_CONTENT_BOX: u8 = 2;
 /// Its text (background-clip: text, 3fd9d1de): seen only through the glyphs of its text and its descendants'.
 pub const BACKGROUND_CLIP_TEXT: u8 = 3;
+/// What its border covers (CSS Backgrounds 4, border-area): its widths and lines, whatever their colours.
+pub const BACKGROUND_CLIP_BORDER_AREA: u8 = 4;
 
 /// The nodes a compilation makes.
 /// Corners as a node keeps them (`Node::radii_percent`): None for none.

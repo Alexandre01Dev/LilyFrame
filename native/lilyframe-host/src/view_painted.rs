@@ -10,6 +10,9 @@ use crate::page::Image;
 const KEPT_FRAMES: u64 = 240;
 /// How many rectangles a picture kept has at most (one tiled finely is drawn anew).
 const MOST_KEPT_TILES: usize = 64;
+/// How many looks of a box are kept: a gradient's dither has a period of eight pixels, so has a box that moves along an
+/// axis.
+const MOST_LOOKS: usize = 8;
 
 /// What a box's pictures are placed by, but where it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,8 +29,27 @@ pub(super) struct PaintedAt {
     turned: [bool; 2],
 }
 
-/// Where a gradient's dither starts (its box on the page's pixels), and the tiles of the page's raster.
-type DitheredAt = (i32, i32, i32, i32);
+/// Along an axis, how many pixels of a gradient's picture are dithered, and from where in the dither's table
+/// (`gradient::dither_phase`).
+pub(super) type Phase = (i32, (i32, i32, i32));
+
+/// What a gradient's picture owes to its place: its corner, and its dither across and down (None: it does not depend on it).
+#[derive(Clone, Copy)]
+pub(super) struct Dither {
+    pub at: (f32, f32),
+    pub across: Option<Phase>,
+    pub down: Option<Phase>,
+}
+
+impl Dither {
+    /// Whether the picture moved to `x`, `y` is dithered the same.
+    fn holds(&self, x: f32, y: f32, placement: &Placement, density: f32) -> bool {
+        let same = |phase: Option<Phase>, at: f32, tile: i32| {
+            phase.is_none_or(|(length, was)| lilyframe_compiler::gradient::dither_phase(round(at * density) as i32, length, tile) == was)
+        };
+        same(self.across, x + placement.x, placement.tile_width) && same(self.down, y + placement.y, placement.tile_height)
+    }
+}
 
 /// One picture as it was drawn.
 pub(super) struct DrawnPicture {
@@ -42,6 +64,7 @@ pub(super) struct DrawnPicture {
     pub band: i32,
     pub band_vertical: bool,
     pub placed: bool,
+    pub dither: Option<Dither>,
     /// Whether an edge of it fell half way between two pixels (`halves`): which of them it is snapped to is not known
     /// once it moved, so it is then drawn anew.
     pub halves: bool,
@@ -54,11 +77,15 @@ struct Painted {
     /// How many of them, from the first, are its backgrounds.
     backgrounds: usize,
     at: PaintedAt,
-    dithered: Option<DitheredAt>,
-    corner: (f32, f32),
-    pictures: Vec<DrawnPicture>,
+    /// As they were drawn in each of the last places that made them other pictures, the latest last.
+    looks: Vec<Look>,
     web: u64,
     frame: u64,
+}
+
+struct Look {
+    corner: (f32, f32),
+    pictures: Vec<DrawnPicture>,
 }
 
 /// The pictures kept, by their box's node.
@@ -68,7 +95,6 @@ pub(super) struct PaintedPictures(HashMap<usize, Painted>);
 /// What a box is drawn with now, for its pictures to be kept under (`View::painted_place`).
 pub(super) struct PaintedPlace {
     at: PaintedAt,
-    dithered: DitheredAt,
     corner: (f32, f32),
 }
 
@@ -85,6 +111,11 @@ fn same_layer(a: &Image, b: &Image) -> bool {
 impl PaintedPictures {
     pub fn clear(&mut self) {
         self.0.clear();
+    }
+
+    /// The textures they are drawn with, each with what tells whether the host still has it.
+    pub fn textures(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
+        self.0.values().flat_map(|p| p.looks.iter().flat_map(|l| l.pictures.iter().map(|one| (one.texture, one.stays))))
     }
 
     /// The nodes moved (`place`: where each is now, None for one that went).
@@ -128,12 +159,11 @@ impl Painted {
 
 impl View {
     /// What `n`'s pictures in the border box `border` are placed by.
-    pub(super) fn painted_place(&self, list: &DrawList, n: usize, border: Rect, radius: f32, scale: f32, placement: &Placement) -> PaintedPlace {
+    pub(super) fn painted_place(&self, list: &DrawList, n: usize, border: Rect, radius: f32, scale: f32) -> PaintedPlace {
         let parent = self.page.nodes[n].parent.unwrap_or(n);
         let width = self.doc.box_of(parent).map(|b| b.width);
         let zero = Rect::new(0.0, 0.0, border.w, border.h);
         let of = |padding: bool| paint::inset(zero, &self.page.nodes[n].style, width.unwrap_or(f64::from(border.w)), padding);
-        let density = scale.max(1.0);
         PaintedPlace {
             at: PaintedAt {
                 size: (border.w, border.h),
@@ -144,12 +174,6 @@ impl View {
                 unit: self.laid_out_size(n, 4096.0, 4096.0),
                 turned: [list.has_matrix(), list.is_turned()],
             },
-            dithered: (
-                round((border.x + placement.x) * density) as i32,
-                round((border.y + placement.y) * density) as i32,
-                placement.tile_width,
-                placement.tile_height,
-            ),
             corner: (border.x, border.y),
         }
     }
@@ -158,28 +182,34 @@ impl View {
     pub(super) fn paint_again(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, place: &PaintedPlace, backgrounds: bool, placement: Placement) -> bool {
         let Some(kept) = self.painted.0.get_mut(&n) else { return false };
         let density = place.at.scale.max(1.0);
-        let (dx, dy) = (place.corner.0 - kept.corner.0, place.corner.1 - kept.corner.1);
-        // (Moved by whole pixels of the screen: their edges fall where they would.)
-        let halves = kept.pictures.iter().any(|p| p.halves);
-        let whole = |d: f32| d == 0.0 || !halves && (d * density - round(d * density)).abs() < 0.001;
-        if kept.at != place.at
-            || kept.dithered.is_some_and(|d| d != place.dithered)
-            || !whole(dx)
-            || !whole(dy)
-            || kept.web != crate::images::web_images_changed()
-            || !kept.are_of(&self.page.nodes[n], backgrounds)
-            || !kept.pictures.iter().all(|p| host.image_again(p.texture, p.stays))
-        {
+        if kept.at != place.at || kept.web != crate::images::web_images_changed() || !kept.are_of(&self.page.nodes[n], backgrounds) {
             self.painted.0.remove(&n);
             return false;
         }
-        kept.frame = self.frames;
         // (An edge on the screen's pixels stays on them, whatever the sum loses.)
         let moved = |v: f32, d: f32| {
             let at = (v + d) * density;
             if d != 0.0 && (at - round(at)).abs() < 0.01 { round(at) / density } else { v + d }
         };
-        for p in &kept.pictures {
+        let by = |look: &Look| (place.corner.0 - look.corner.0, place.corner.1 - look.corner.1);
+        let Some(at) = kept.looks.iter().rposition(|look| {
+            let (dx, dy) = by(look);
+            // (Moved by whole pixels of the screen: their edges fall where they would.)
+            let halves = look.pictures.iter().any(|p| p.halves);
+            let whole = |d: f32| d == 0.0 || !halves && (d * density - round(d * density)).abs() < 0.001;
+            whole(dx) && whole(dy) && look.pictures.iter().all(|p| p.dither.is_none_or(|d| d.holds(moved(d.at.0, dx), moved(d.at.1, dy), &placement, density)))
+        }) else {
+            return false;
+        };
+        if !kept.looks[at].pictures.iter().all(|p| host.image_again(p.texture, p.stays)) {
+            kept.looks.remove(at);
+            return false;
+        }
+        kept.frame = self.frames;
+        kept.looks[at..].rotate_left(1);
+        let look = &kept.looks[kept.looks.len() - 1];
+        let (dx, dy) = by(look);
+        for p in &look.pictures {
             let clip = Rect::new(moved(p.clip.x, dx), moved(p.clip.y, dy), p.clip.w, p.clip.h);
             let layered = p.cut.map(|(area, r)| push_cut(list, Rect::new(moved(area.x, dx), moved(area.y, dy), area.w, area.h), r, place.at.scale));
             list.push_clip(clip);
@@ -202,9 +232,25 @@ impl View {
             return;
         };
         let backgrounds = images.len() - usize::from(self.page.nodes[n].image.is_some());
-        let dithered = images.iter().any(|i| lilyframe_compiler::gradient::is_gradient(&i.address)).then_some(place.dithered);
         let web = crate::images::web_images_changed();
-        self.painted.0.insert(n, Painted { images, backgrounds, at: place.at, dithered, corner: place.corner, pictures, web, frame: self.frames });
+        let look = Look { corner: place.corner, pictures };
+        // The same pictures in another place, where a gradient is dithered otherwise: that look too.
+        if look.pictures.iter().any(|p| p.dither.is_some())
+            && let Some(kept) = self.painted.0.get_mut(&n)
+            && kept.at == place.at
+            && kept.web == web
+            && kept.backgrounds == backgrounds
+            && kept.images.len() == images.len()
+            && kept.images.iter().zip(&images).all(|(a, b)| same_layer(a, b))
+        {
+            if kept.looks.len() >= MOST_LOOKS {
+                kept.looks.remove(0);
+            }
+            kept.looks.push(look);
+            kept.frame = self.frames;
+            return;
+        }
+        self.painted.0.insert(n, Painted { images, backgrounds, at: place.at, looks: vec![look], web, frame: self.frames });
     }
 }
 

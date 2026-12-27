@@ -10,7 +10,7 @@
 //! - `alone`, `beside`: the kinds (`kind`) of a value's only part, and those it takes among others only;
 //! - `words`, `words beside`: its keywords, the same way; `functions`: those at its top level.
 //!
-//! The properties Chromium has and this engine draws nothing of (view transitions, gap decorations...) are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
+//! The properties Chromium has and this engine draws nothing of (groups of a view transition in one another, gap decorations...) are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
 
 use crate::validity;
 use std::collections::HashMap;
@@ -270,6 +270,9 @@ mod tests {
     #[test]
     fn what_chromium_keeps_and_this_engine_draws_is_supported() {
         for (property, value) in [
+            ("view-transition-name", "a"),
+            ("view-transition-name", "match-element"),
+            ("view-transition-class", "a b"),
             ("filter", "-unbound-depth(1px 1px)"),
             ("filter", "blur(1px) -unbound-depth(-0.3em 0 0.5 1) drop-shadow(0 1px 2px red)"),
             ("filter", "-unbound-layer(12)"),
@@ -338,7 +341,10 @@ mod tests {
             ("background", "red linear-gradient(left, red, blue)"),
             ("font", "99%"),
             ("animation-timeline", "scroll(any)"),
-            ("view-transition-name", "a"),
+            ("view-transition-name", "auto"),
+            ("view-transition-name", "a b"),
+            ("view-transition-class", "a none"),
+            ("view-transition-group", "nearest"),
             ("text-box", "trim-both cap"),
             ("text-box-edge", "ideographic"),
             ("interpolate-size", "always"),
