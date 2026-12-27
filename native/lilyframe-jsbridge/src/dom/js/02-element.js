@@ -553,14 +553,37 @@
   // Element.scrollIntoView (CSSOM View, "scroll an element into view"): each box that scrolls around the element,
   // innermost first, then the window, scrolled so that it shows it as block and inline ask ('start', 'center', 'end',
   // 'nearest'). The host's boxes are where they show, the window's and the boxes' scroll counted (as `box` and `layout`
-  // answer): the element followed as each box around it scrolls.
+  // answer): the element followed as each box around it scrolls. With its scroll-margin around it, in the scroll-padding of
+  // each scrollport (CSS Scroll Snap 1); one without a box scrolls nothing.
   function scrollIntoViewOf(id, block, inline) {
-    if (N.kind(id) !== 1 || !isConnected(id)) return;
-    bringIntoView(id, flatParent(id), boxOf(id), block, inline);
+    if (N.kind(id) !== 1 || !isConnected(id) || layoutOf(id)?.none) return;
+    let area = boxOf(id);
+    // (Not for what takes the focus, asked at every focus: it is most often in view already.)
+    const spaced = block !== 'shown';
+    if (spaced) {
+      const [top, right, bottom, left] = scrollSides(id, 'scroll-margin', 0, 0);
+      area = { x: area.x - left, y: area.y - top, width: area.width + left + right, height: area.height + top + bottom };
+    }
+    bringIntoView(id, flatParent(id), area, block, inline, spaced);
+  }
+  // An element's scroll-margin or scroll-padding, in pixels: top, right, bottom, left. (A percentage is of the scrollport, of
+  // `width` and `height`; `auto` is none.)
+  function scrollSides(id, name, width, height) {
+    const style = resolvedStyle(id, '');
+    return ['top', 'right', 'bottom', 'left'].map((side, i) => {
+      const v = style.value(`${name}-${side}`), n = parseFloat(v) || 0;
+      return v.endsWith('%') ? n * (i % 2 ? width : height) / 100 : n;
+    });
   }
   // The same for `area`, where it shows, a part of the element (a caret): `around`, the first box that may scroll to it.
   // 'shown', of what takes the focus: in the middle when none of it is in view, else as 'nearest' (Blink's).
-  function bringIntoView(id, around, area, block, inline) {
+  function bringIntoView(id, around, area, block, inline, spaced = false) {
+    // What of a scrollport is left inside its box's scroll-padding.
+    const inside = (p, [left, top, right, bottom], sx, sy) => {
+      if (!spaced || !p) return [left, top, right, bottom];
+      const pad = scrollSides(p, 'scroll-padding', (right - left) / sx, (bottom - top) / sy);
+      return [left + pad[3] * sx, top + pad[0] * sy, right - pad[1] * sx, bottom - pad[2] * sy];
+    };
     const delta = (start, size, portStart, portSize, how) => {
       const end = start + size, portEnd = portStart + portSize;
       if (how === 'start') return start - portStart;
@@ -581,7 +604,7 @@
       const s = scrollState.get(p) || { left: l.scrollX, top: l.scrollY };
       // Its scrollport where it is drawn; what it scrolls is in its own units (a box drawn at half its size scrolls
       // twice as far as the element moves on the screen).
-      const { port: [left, top, right, bottom], scale: [sx, sy] } = drawnPort(l);
+      const { port, scale: [sx, sy] } = drawnPort(l), [left, top, right, bottom] = inside(p, port, sx, sy);
       const dx = delta(x, area.width, left, right - left, inline);
       const dy = delta(y, area.height, top, bottom - top, block);
       // A box drawn flat, or so small that the distance in its units is not a number, is left where it is.
@@ -592,7 +615,8 @@
       y -= (now.top - s.top) * sy;
     }
     if (fixed) return;
-    const dx = delta(x, area.width, 0, viewport[0], inline), dy = delta(y, area.height, 0, viewport[1], block);
+    const [left, top, right, bottom] = inside(documentElementOf(N.main()), [0, 0, viewport[0], viewport[1]], 1, 1);
+    const dx = delta(x, area.width, left, right - left, inline), dy = delta(y, area.height, top, bottom - top, block);
     if (dx || dy) scrollWindow(windowScroll.x + dx, windowScroll.y + dy, false);
   }
 

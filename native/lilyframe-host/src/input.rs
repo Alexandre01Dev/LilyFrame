@@ -655,7 +655,8 @@ impl View {
                 self.doc.text_changed(&self.page, label);
             }
         }
-        if let Some(href) = self.page.nodes[n].href.clone()
+        // (A page's scripts go there themselves, as its DOM's click has it, or not when it was cancelled: 07-window.js.)
+        if let Some(href) = self.page.nodes[n].href.clone().filter(|_| !self.scripted)
             && let Some(id) = href.strip_prefix('#')
         {
             self.scroll_to_id(&percent_decode(id));

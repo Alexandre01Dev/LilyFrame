@@ -321,6 +321,7 @@
     const time = frameDue;
     lastFrame = time;
     frameDue = null;
+    if (fragmentOwed) runTask(() => goToFragment(false));
     if (focusOwed && focusOwed === focused) runTask(() => showFocused(focused, false));
     if (autofocused && autofocused.size) runTask(flushAutofocus);
     const scrolls = pendingScrolls.size > 0;
@@ -2374,8 +2375,12 @@
     // (HTML's "navigate to a javascript: URL": run in this page, in a task of its own.)
     if (isScriptAddress(target.href)) { queueTask(() => runScriptAddress(target.href)); return; }
     const current = new URL(currentURL());
-    if (!windowForm && !how.post && target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
+    // (`#` alone too: the top of this page.)
+    if (!windowForm && !how.post && target.href.includes('#') && target.href.split('#')[0] === current.href.split('#')[0]) {
       const oldURL = current.href;
+      keepPlace();
+      // (Its own address again is no step of the history.)
+      replace ||= oldURL === target.href;
       if (replace) sessionHistory[historyIndex] = { url: target.href, state: null };
       else {
         sessionHistory.splice(historyIndex + 1);
@@ -2385,6 +2390,7 @@
       setURL(target.href);
       updateTarget();
       if (hostGoes) hostCall('history', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}');
+      goToFragment();
       if (oldURL !== target.href) queueTask(() => fireEvent(G, new HashChangeEvent('hashchange', { oldURL, newURL: target.href })));
       return;
     }
@@ -2437,22 +2443,41 @@
     }
     navigate(href, false, { policy: policyToGo(id) });
   };
-  // :target follows the URL's fragment.
-  let targetElement = 0;
+  // :target follows the URL's fragment: the element of that id, else the `<a>` of that name, by the fragment as it is
+  // written, then percent-decoded. `#` and `#top` lead to the top of the page, when nothing has that name.
+  let targetElement = 0, targetIsTop = false;
   function updateTarget() {
     if (targetElement) N.setState(targetElement, STATE_TARGET, false);
     targetElement = 0;
-    const hash = new URL(currentURL()).hash;
-    if (!hash) return;
-    let id;
-    try { id = decodeURIComponent(hash.slice(1)); } catch { id = hash.slice(1); }
-    const e = N.elements(N.main(), 3, id)[0] || N.elements(N.main(), 0, '').find((x) => isHtml(x, 'a') && N.getAttr(x, 'name') === id);
+    const url = currentURL(), at = url.indexOf('#');
+    targetIsTop = at >= 0 && at === url.length - 1;
+    if (at < 0 || targetIsTop) return;
+    const named = (id) => N.elements(N.main(), 3, id)[0] || N.elements(N.main(), 0, '').find((x) => isHtml(x, 'a') && N.getAttr(x, 'name') === id);
+    const raw = url.slice(at + 1);
+    let id = raw, e = named(raw);
+    if (!e) {
+      try { id = decodeURIComponent(raw); } catch { /* as it is written */ }
+      if (id !== raw) e = named(id);
+    }
+    targetIsTop = !e && asciiLower(id) === 'top';
     if (e) {
       targetElement = e;
       N.setState(e, STATE_TARGET, true);
       revealAncestors(e);
     }
   }
+  // The page scrolled to what its fragment leads to, at once, as that element's scrollIntoView() does it (HTML's "scroll to
+  // the fragment"); nowhere for one that leads to nothing. A page not laid out yet (an iframe's scripts, as it is read) goes
+  // there at its next frame.
+  let fragmentOwed = false;
+  function goToFragment(again = true) {
+    fragmentOwed = false;
+    if (again && targetElement && layoutCacheOn && layoutOf(documentElementOf(N.main()))?.none) { fragmentOwed = true; queueRenderingStep(); }
+    else if (targetElement) scrollIntoViewOf(targetElement, 'start', 'nearest');
+    else if (targetIsTop) scrollWindow(0, 0, false);
+  }
+  // Where the window is scrolled, kept with the step of the history it leaves: it comes back there with it.
+  function keepPlace() { sessionHistory[historyIndex].place = [windowScroll.x, windowScroll.y]; }
   // What hides the element a fragment leads to is opened (HTML's ancestor revealing algorithm): what is hidden until found,
   // itself or around it, told first by a beforematch, and the closed details it is in.
   function revealAncestors(e) {
@@ -2491,10 +2516,11 @@
     set search(v) { const u = new URL(currentURL()); u.search = v; navigate(u.href, false); }
     get hash() { return new URL(currentURL()).hash; }
     set hash(v) {
-      const u = new URL(currentURL());
+      const u = new URL(currentURL()), was = u.hash;
       v = `${v}`.replace(/^#/, '');
       u.hash = v;
-      navigate(u.href, false);
+      // (The one it has: nothing, not even a scroll. None: `#`, the top of the page.)
+      if (u.hash !== was) navigate(u.hash ? u.href : u.href.split('#')[0] + '#', false);
     }
     // (The origins of the pages around this one, the nearest first: a game or a player asks them whose page shows it.)
     get ancestorOrigins() {
@@ -2544,6 +2570,7 @@
         throw fail('SecurityError', `A history state with the URL '${u.href}' cannot be created in a document with the URL '${cur.href}'.`);
       newURL = u.href;
     }
+    keepPlace();
     if (replace) sessionHistory[historyIndex] = { url: newURL, state };
     else {
       sessionHistory.splice(historyIndex + 1);
@@ -2555,11 +2582,15 @@
   }
   function traverse(index) {
     const oldURL = currentURL();
+    keepPlace();
     historyIndex = index;
     const entry = sessionHistory[index];
     setURL(entry.url);
     updateTarget();
     fireEvent(G, new PopStateEvent('popstate', { state: entry.state }));
+    // (The window where it was at that step, wherever its popstate scrolled it; a page that sees to it itself is left alone.)
+    // (Nor does one whose popstate went to another step.)
+    if (mainState().scrollRestoration !== 'manual' && historyIndex === index) { if (entry.place) scrollWindow(...entry.place, false); else goToFragment(); }
     if (oldURL.split('#')[0] === entry.url.split('#')[0] && oldURL !== entry.url) fireEvent(G, new HashChangeEvent('hashchange', { oldURL, newURL: entry.url }));
     hostCall('history', JSON.stringify({ url: entry.url, replace: true }));
   }

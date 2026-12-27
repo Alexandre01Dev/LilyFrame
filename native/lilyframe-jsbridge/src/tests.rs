@@ -64,6 +64,8 @@ mod current_script;
 /// Properties by their old names in an element's style (dom/js/03-html.js).
 mod old_names;
 mod shorthands;
+/// A script that goes to a fragment of its page scrolls it there (dom/js/07-window.js).
+mod fragments;
 #[cfg(test)]
 mod until_found;
 

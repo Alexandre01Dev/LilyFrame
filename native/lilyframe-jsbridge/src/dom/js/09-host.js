@@ -3038,6 +3038,8 @@
     reorderParseInserted();
     for (const host of declaredHosts.splice(0)) N.resend(host);
     updateTarget();
+    // (To what a script asked before it was read, or the page's own address.)
+    goToFragment();
     const read = () => {
       currentScript = null;
       reportTitle();
