@@ -9,10 +9,11 @@ import { perf } from '../../computer/perf/perf.js'
 import { flower } from '../flora.js'
 const { min, max, sin, hypot, exp, round, PI } = Math
 
-/** What was weighed, in MB: the memory, the graphics in it when they were counted apart, the folder to ship. macOS: this very chat, 27 December 2026. Windows: a
+/** What was weighed, in MB: the memory, the graphics in it when they were counted apart, the folder to ship. macOS: this very chat, 27 December 2026; Tauri with
+ *  the three processes of WebKit that macOS starts for it (29.0 without them), in a second series whose controls gave 28.8 and 94.0. Windows: a
  *  "Hello World!" page, 6 December 2026. `scale` is what the bottom of the pond stands for. An opponent without a figure is offered as coming. */
 export const WEIGHED = {
-  macos: { scale: 100, froglet: { memory: 28.6, graphics: 7.5, disk: 26.4 }, unbound: { memory: 33.6, graphics: 7.4, disk: 76.6 }, electron: { memory: 92.6, graphics: 6.9, disk: 300.6 } },
+  macos: { scale: 100, froglet: { memory: 28.6, graphics: 7.5, disk: 26.4 }, unbound: { memory: 33.6, graphics: 7.4, disk: 76.6 }, electron: { memory: 92.6, graphics: 6.9, disk: 300.6 }, tauri: { memory: 62.6, graphics: 7.9, disk: 3.2 } },
   windows: { scale: 150, quickjs: { memory: 41.5, disk: 33.7 }, electron: { memory: 157.1, disk: 375.1 } },
 }
 /** From left to right. `?ours=right` shows the other order, to compare the two. */
@@ -20,15 +21,15 @@ const LEFT = new URLSearchParams(location.search).get('ours') !== 'right', SIDES
 const OURS = ['froglet', 'unbound', 'quickjs'], RIVALS = ['electron', 'tauri', 'cef']
 export const strings = {
   en: { title: 'The same page, weighed twice.', unit: 'MB', graphics: v => `${v}<i> of it</i> for graphics`, disk: v => `${v} on disk`, less: 'less', more: 'See the measurements', hold: (n, v) => `The weight of ${n}, ${v}. Enter picks it up or lets it go, the arrows move it.`,
-    system: 'System', windows: 'Windows', macos: 'macOS',
-    lead: { macos: ['The same small chat on both sides.', 'The weight is the memory it takes.'], windows: ['Here, the same one-line page.', 'The weight is the memory it takes.'] }, side: { ours: 'LilyFrame', rival: LEFT ? 'Compared with' : 'Today' }, soon: 'coming soon', soonAll: 'Tauri and CEF: coming soon.',
+    system: 'System', unbound: 'See LilyFrame Unbound', windows: 'Windows', macos: 'macOS',
+    lead: { macos: ['The same small chat on both sides.', 'The weight is the memory it takes.'], windows: ['Here, the same one-line page.', 'The weight is the memory it takes.'] }, side: { ours: 'LilyFrame', rival: LEFT ? 'Compared with' : 'Today' }, soon: 'coming soon', soonAll: l => `${l.join(' and ')}: coming soon.`,
     names: { froglet: ['LilyFrame', 'Without JavaScript'], unbound: ['LilyFrame Unbound', 'With JavaScript'], quickjs: ['LilyFrame', 'With JavaScript'], electron: ['Electron', 'Electron'], tauri: ['Tauri', 'Tauri'], cef: ['CEF', 'CEF'] },
-    notes: { macos: { unbound: '<a href="../computer/page/?lang=en">See LilyFrame Unbound</a>.', all: 'Measured on 27\u00a0December\u00a02026 on an M1\u00a0Pro Mac, macOS\u00a027, window open, ten seconds at rest, five runs. Electron\u00a044, taken from an installed app.' }, windows: { all: 'On Windows a “Hello World!” page was weighed, not this chat. 6\u00a0December\u00a02026, Windows\u00a011, windows hidden, one run on each side.' } } },
+    notes: { macos: { electron: 'Electron\u00a044, taken from an installed app.', tauri: 'Tauri\u00a02.12 is lighter than us on disk: it uses the web engine of macOS, whose memory is counted here.', all: '27\u00a0December\u00a02026, M1\u00a0Pro Mac, macOS\u00a027, ten seconds at rest, five runs, without the small services of macOS.' }, windows: { all: 'On Windows a “Hello World!” page was weighed, not this chat. 6\u00a0December\u00a02026, Windows\u00a011, windows hidden, one run on each side.' } } },
   fr: { title: 'La même page, pesée deux fois.', unit: 'Mo', graphics: v => `<i>dont </i>${v} de graphismes`, disk: v => `${v} sur le disque`, less: 'de moins', more: 'Voir les mesures', hold: (n, v) => `Le poids ${n === 'Electron' ? 'd’' : 'de '}${n}, ${v}. Entrée le prend ou le lâche, les flèches le déplacent.`,
-    system: 'Système', windows: 'Windows', macos: 'macOS',
-    lead: { macos: ['Le même petit chat des deux côtés.', 'Le poids, c’est la mémoire qu’il prend.'], windows: ['Ici, la même page d’une ligne.', 'Le poids, c’est la mémoire qu’elle prend.'] }, side: { ours: 'LilyFrame', rival: LEFT ? 'Comparé à' : 'Aujourd’hui' }, soon: 'bientôt', soonAll: 'Tauri et CEF\u00a0: bientôt.',
+    system: 'Système', unbound: 'Voir LilyFrame Unbound', windows: 'Windows', macos: 'macOS',
+    lead: { macos: ['Le même petit chat des deux côtés.', 'Le poids, c’est la mémoire qu’il prend.'], windows: ['Ici, la même page d’une ligne.', 'Le poids, c’est la mémoire qu’elle prend.'] }, side: { ours: 'LilyFrame', rival: LEFT ? 'Comparé à' : 'Aujourd’hui' }, soon: 'bientôt', soonAll: l => `${l.join(' et ')}\u00a0: bientôt.`,
     names: { froglet: ['LilyFrame', 'Sans JavaScript'], unbound: ['LilyFrame Unbound', 'Avec JavaScript'], quickjs: ['LilyFrame', 'Avec JavaScript'], electron: ['Electron', 'Electron'], tauri: ['Tauri', 'Tauri'], cef: ['CEF', 'CEF'] },
-    notes: { macos: { unbound: '<a href="../computer/page/?lang=fr">Voir LilyFrame Unbound</a>.', all: 'Mesuré le 27\u00a0décembre\u00a02026 sur un Mac M1\u00a0Pro, macOS\u00a027, fenêtre ouverte, dix secondes au repos, cinq essais. Electron\u00a044, repris d’une app installée.' }, windows: { all: 'Sous Windows, c’est une page «\u00a0Hello World!\u00a0» qui a été pesée, pas ce chat. 6\u00a0décembre\u00a02026, Windows\u00a011, fenêtres masquées, un essai de chaque côté.' } } },
+    notes: { macos: { electron: 'Electron\u00a044, repris d’une app installée.', tauri: 'Tauri\u00a02.12 est plus léger que nous sur le disque\u00a0: il utilise le moteur web de macOS, dont la mémoire est comptée ici.', all: '27\u00a0décembre\u00a02026, Mac M1\u00a0Pro, macOS\u00a027, dix secondes au repos, cinq essais, sans les petits services de macOS.' }, windows: { all: 'Sous Windows, c’est une page «\u00a0Hello World!\u00a0» qui a été pesée, pas ce chat. 6\u00a0décembre\u00a02026, Windows\u00a011, fenêtres masquées, un essai de chaque côté.' } } },
 }
 
 /** `water`: 'calm' (a gradient and a few shafts) or 'lit' (the net of light, the stems and their leaves). */
@@ -45,7 +46,7 @@ export function weights(root, { lang = document.documentElement.lang, water: loo
     const m = weighed(); if (!m[chosen.ours]) chosen.ours = OURS.find(k => m[k]); if (!m[chosen.rival]) chosen.rival = RIVALS.find(k => m[k])
     const row = (k, list, words, open = () => true) => list.map(x => { const on = chosen[k] === x; return `<button type="button" role="radio" data-k="${k}" data-v="${x}" aria-checked="${on}" tabindex="${on ? 0 : -1}"${open(x) ? '' : ` disabled title="${t.soon}"`}>${words(x)}</button>` }).join('')
     $('[data-side=ours] .choice').innerHTML = row('ours', ['froglet', m.unbound ? 'unbound' : 'quickjs'], k => t.names[k][1], k => !!m[k]); $('[data-side=rival] .choice').innerHTML = row('rival', RIVALS, k => t.names[k][1], k => !!m[k])
-    $('.choices').innerHTML = `<div class="choice" role="radiogroup" aria-label="${t.system}">${row('system', Object.keys(WEIGHED), x => t[x])}</div>` }
+    $('.choices').innerHTML = `<div class="choice" role="radiogroup" aria-label="${t.system}">${row('system', Object.keys(WEIGHED), x => t[x])}</div>${chosen.ours === 'unbound' ? `<a href="../computer/page/?lang=${lang}">${t.unbound}</a>` : ''}` }
   // One click, one movement: on the side that changes the number goes, the weight winds up behind its window, and the new one comes down.
   let turned = 0; const sides = () => SIDES.map(k => chosen[k]), hung = [null, null]
   const choose = (k, v, focus) => { if (chosen[k] === v && !focus) return; chosen[k] = v; choices(); if (focus) $(`[data-k=${k}][data-v=${v}]`)?.focus(); tell()
@@ -53,7 +54,7 @@ export function weights(root, { lang = document.documentElement.lang, water: loo
     turned = setTimeout(() => { hang(); scene.away.fill(false); if (calm) settle(); else { draw(); wake() } }, calm ? 160 : 320) }
   /** What is said in words, at once. */
   const tell = () => { const m = weighed(), now = sides(), v = now.map(k => m[k].memory), names = now.map(k => t.names[k][0]), note = t.notes[chosen.system], gap = round(Math.abs(v[1] - v[0])) + '\u00a0' + t.unit
-    $('.lead').innerHTML = t.lead[chosen.system].map(l => `<span>${l}</span>`).join(' '); $('.note').innerHTML = [note.all, RIVALS.some(k => !m[k]) && t.soonAll, note[chosen.ours]].filter(Boolean).join(' '); $('.aloud').textContent = names.map((n, i) => `${n}, ${number(v[i])}`).join('. ') + `. ${names[v[0] > v[1] ? 1 : 0]}, ${gap} ${t.less}.`; holds.forEach((b, i) => b.setAttribute('aria-label', t.hold(names[i], number(v[i])))) }
+    $('.lead').innerHTML = t.lead[chosen.system].map(l => `<span>${l}</span>`).join(' '); $('.note').innerHTML = [note.all, note[chosen.rival], RIVALS.some(k => !m[k]) && t.soonAll(RIVALS.filter(k => !m[k]).map(k => t.names[k][0]))].filter(Boolean).join(' '); $('.aloud').textContent = names.map((n, i) => `${n}, ${number(v[i])}`).join('. ') + `. ${names[v[0] > v[1] ? 1 : 0]}, ${gap} ${t.less}.`; holds.forEach((b, i) => b.setAttribute('aria-label', t.hold(names[i], number(v[i])))) }
   /** What hangs in the pond, and what is written beside it. */
   const hang = () => { const m = weighed(), now = sides(), v = now.map(k => m[k].memory), gap = round(Math.abs(v[1] - v[0])) + '\u00a0' + t.unit, light = v[0] > v[1] ? 1 : 0; now.forEach((k, i) => { hung[i] = chosen.system + k }); scene.weigh(v, m.scale); root.dataset.system = chosen.system; less.firstChild.textContent = gap; less.classList.toggle('back', light === 1)
     tags.forEach((e, i) => { const w = m[now[i]], [, name, graphics, disk, thin] = e.children; name.textContent = t.names[now[i]][0]; graphics.innerHTML = w.graphics ? t.graphics(number(w.graphics)) : ''; disk.textContent = t.disk(number(w.disk)); thin.textContent = i === light ? `${gap} ${t.less}` : ''; e.long = 0 }) }
@@ -80,7 +81,18 @@ export function weights(root, { lang = document.documentElement.lang, water: loo
   // ---- the picture: the water, the ropes and the irons are the painter's; the numbers and what one can hold are elements, in both
   const draw = at_once => {
     shows?.draw(); tie(); show()
-    irons.forEach((w, i) => { const e = tags[i], s = w.size; const say = number(w.mb); if (e.firstChild.textContent !== say) e.firstChild.textContent = say; const wide = e.wide = e.wide && e.long === e.firstChild.textContent.length ? e.wide : (e.long = e.firstChild.textContent.length, e.offsetWidth), Y = w.y - (small ? 24 : 36), far = s * .56 + (small ? 10 : 20), free = X => X + wide < W - 8 && X > (small ? 8 : W * .42) && !rafts.some(r => X < r.box[2] + 6 && X + wide > r.box[0] - 6 && Y < r.box[3] - 6 && Y + 74 > r.box[1]), sides = [w.x + far, w.x - far - wide], side = sides[e.left = free(sides[e.left ?? 0]) ? e.left ?? 0 : free(sides[1 - (e.left ?? 0)]) ? 1 - (e.left ?? 0) : sides[0] + wide > W - 8 ? 1 : 0], k = e.at && !calm && !at_once ? .22 : 1; e.at = [(e.at?.[0] ?? side) + (side - (e.at?.[0] ?? side)) * k, (e.at?.[1] ?? Y) + (Y - (e.at?.[1] ?? Y)) * k]; e.style.transform = `translate(${e.at[0].toFixed(1)}px,${e.at[1].toFixed(1)}px)`; const z = max(s * 1.06, 48) / 100; holds[i].style.transform = `translate(${w.x.toFixed(1)}px,${w.y.toFixed(1)}px) rotate(${w.a.toFixed(3)}rad) scale(${z.toFixed(3)}) translate(-50px,-62px)` })
+    // where each number stands: beside its weight, on the side that has the room; the lower one makes way when the two weights are close
+    const to = irons.map((w, i) => {
+      const e = tags[i], say = number(w.mb); if (e.firstChild.textContent !== say) e.firstChild.textContent = say
+      if (!e.wide || e.long !== say.length) { e.long = say.length; e.wide = e.offsetWidth; e.tall = e.offsetHeight }
+      const wide = e.wide, Y = w.y - (small ? 24 : 36), far = w.size * .56 + (small ? 10 : 20), sides = [w.x + far, w.x - far - wide], was = e.left ?? 0
+      const free = X => X + wide < W - 8 && X > (small ? 8 : W * .42) && !rafts.some(r => X < r.box[2] + 6 && X + wide > r.box[0] - 6 && Y < r.box[3] - 6 && Y + 74 > r.box[1])
+      e.left = free(sides[was]) ? was : free(sides[1 - was]) ? 1 - was : sides[0] + wide > W - 8 ? 1 : 0
+      return [sides[e.left], Y]
+    }), low = to[1][1] >= to[0][1] ? 1 : 0, [x0, y0_] = to[1 - low], [x1] = to[low]
+    if (x1 < x0 + tags[1 - low].wide + 12 && x0 < x1 + tags[low].wide + 12) to[low][1] = max(to[low][1], y0_ + tags[1 - low].tall + 14)
+    irons.forEach((w, i) => { const e = tags[i], k = e.at && !calm && !at_once ? .22 : 1, was = e.at ?? to[i]; e.at = was.map((v, j) => v + (to[i][j] - v) * k); e.style.transform = `translate(${e.at[0].toFixed(1)}px,${e.at[1].toFixed(1)}px)`
+      const z = max(w.size * 1.06, 48) / 100; holds[i].style.transform = `translate(${w.x.toFixed(1)}px,${w.y.toFixed(1)}px) rotate(${w.a.toFixed(3)}rad) scale(${z.toFixed(3)}) translate(-50px,-62px)` })
   }
 
   // ---- the hand
