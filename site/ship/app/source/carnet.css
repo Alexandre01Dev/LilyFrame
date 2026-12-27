@@ -1,0 +1,15 @@
+@font-face { font-family: Newsreader; src: url(newsreader.woff2); font-weight: 500; }
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: #FFE3AE; color: #2B2838; }
+button { font: inherit; color: inherit; border: 0; cursor: pointer; }
+.book { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 16px; height: 100vh; padding: 18px 26px 20px; font: 500 19px/1.2 Newsreader, serif; }
+header { display: flex; align-items: center; justify-content: space-between; }
+h1 { margin: 0; font: inherit; font-size: 36px; letter-spacing: -0.02em; }
+.keep { min-height: 44px; padding: 0 20px; border-radius: 12px; background: #2B2838; color: #FFF6E2; }
+.sheet { position: relative; display: grid; place-items: center; border-radius: 6px; background: #FFFDF6; }
+.sheet > * { grid-area: 1 / 1; width: 396px; }
+.sheet > img { margin-top: 218px; }
+.inks { display: flex; justify-content: center; gap: 16px; }
+.inks button { width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+.inks [aria-pressed=true] { outline: 3px solid #2B2838; outline-offset: 3px; }

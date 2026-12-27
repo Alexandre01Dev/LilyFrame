@@ -1,0 +1,5 @@
+export const name = "Notebook";
+export const keep = "Save";
+export const kept = "Saved";
+export const flower = "A lotus on its pad";
+export const ink = "Ink";
