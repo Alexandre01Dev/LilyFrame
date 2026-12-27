@@ -60,8 +60,8 @@ export fun App(): Node {
 
         <h2>What you have now</h2>
         <p>
-            An application with several rooms, and a Back button that you did not write. Next,
-            <Xref page="learn/13-share">what the screens share</Xref> when there are more of them.
+            An application with several rooms, and a Back button that you did not write. Next, see <Xref page="learn/13-share">what the screens share</Xref> when
+            there are more of them.
         </p>
         <Folder id="learn/12-screens"/>
     </Page>;

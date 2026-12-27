@@ -1,4 +1,4 @@
-// from: 515e86f5
+// from: 8c9f9abe
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Folder, Shot, Xref};
 
@@ -63,8 +63,8 @@ export fun App(): Node {
 
         <h2>Ce que vous avez maintenant</h2>
         <p>
-            Une application à plusieurs pièces, et un bouton Retour que vous n’avez pas écrit. Ensuite, voyez
-            <Xref page="learn/13-share">ce que les écrans partagent</Xref> quand ils sont plus nombreux.
+            Une application à plusieurs pièces, et un bouton Retour que vous n’avez pas écrit. Ensuite, voyez <Xref page="learn/13-share">ce que les écrans
+            partagent</Xref> quand ils sont plus nombreux.
         </p>
         <Folder id="learn/12-screens"/>
     </Page>;
