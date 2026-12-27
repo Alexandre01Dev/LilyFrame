@@ -1145,10 +1145,15 @@ fn froglet_world_on(
 }
 
 /// Whether the user approved what the project's manifest asks for (its `capability` lines), and what it asks for among
-/// lilyframe-host's capabilities: asked once at the application's first start (lilyframe-host's `approvals`), the answer
-/// kept for that folder and that request; refused without asking when the run cannot ask (a capture, a hidden window).
+/// lilyframe-host's capabilities: asked once at the application's first start (`ask`, a box of the system's own;
+/// lilyframe-host's `approvals`), the answer kept for that folder and that request; refused without asking when the run
+/// cannot ask (a capture, a hidden window), and refused for this run alone when nobody could be asked (`ask` answers None).
 /// A manifest that asks for nothing is approved as it is.
-fn manifest_approval(project: Option<&std::path::Path>, interactive: bool) -> (bool, lilyframe_host::grants::Grants) {
+fn manifest_approval(
+    project: Option<&std::path::Path>,
+    interactive: bool,
+    ask: impl FnOnce(&str, &str) -> Option<bool>,
+) -> (bool, lilyframe_host::grants::Grants) {
     use lilyframe_host::grants::Grants;
     let Some(root) = project else { return (false, Grants::none()) };
     let text = std::fs::read_to_string(root.join(lilyframe_host::project::MANIFEST)).unwrap_or_default();
@@ -1182,7 +1187,13 @@ fn manifest_approval(project: Option<&std::path::Path>, interactive: bool) -> (b
                 lilyframe_host::grants::display(&std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())),
                 what.join("\n- ")
             );
-            let allowed = sys::ask_user("FrogLight: an application asks for access", &text);
+            let Some(allowed) = ask("FrogLight: an application asks for access", &text) else {
+                eprintln!(
+                    "froglight: the project's capabilities are not granted for this run: no box of the system's could ask you (--grant gives them by name): {}",
+                    lines.join("; ")
+                );
+                return (false, requested);
+            };
             if let Err(e) = lilyframe_host::approvals::remember(root, &request, allowed) {
                 eprintln!("froglight: the decision is not kept: {e}");
             }
@@ -3323,7 +3334,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // that cannot ask grants it nothing), then --net. Nothing granted by default: the page reaches its own site only.
     // (Declared before the page's world is made just below.)
     let interactive = capture.is_none() && !args.hidden && args.bench.is_none() && !args.self_test && args.exit_after.is_none();
-    let (approved, requested) = manifest_approval(modules.project.as_deref(), interactive);
+    let (approved, requested) = manifest_approval(modules.project.as_deref(), interactive, lilyframe_host::desktop::ask_to_allow);
     let mut grants = args.grant.clone();
     if approved {
         grants.merge(&requested);
@@ -8082,10 +8093,10 @@ mod tests {
         // SAFETY (edition 2024): only this test reads the variable.
         unsafe { std::env::set_var("LILYFRAME_APPROVALS", downloads.join("approvals.txt")) };
         // No --project: nothing beside the content is read (FrogLight's run reads modules from --project only).
-        let (approved, _) = super::manifest_approval(None, false);
+        let (approved, _) = super::manifest_approval(None, false, |_, _| panic!("asked"));
         assert!(!approved);
         // --project on it, a run that cannot ask: nothing granted.
-        let (approved, requested) = super::manifest_approval(Some(&downloads), false);
+        let (approved, requested) = super::manifest_approval(Some(&downloads), false, |_, _| panic!("asked"));
         assert!(!approved);
         let mut grants = lilyframe_host::grants::Grants::none();
         if approved {
@@ -8095,7 +8106,7 @@ mod tests {
         // Approved: its network, never the local network.
         let request = "capability net * localNetwork=true\ncapability pty";
         lilyframe_host::approvals::remember(&downloads, request, true).unwrap();
-        let (approved, requested) = super::manifest_approval(Some(&downloads), false);
+        let (approved, requested) = super::manifest_approval(Some(&downloads), false, |_, _| panic!("asked"));
         assert!(approved);
         let text = super::capabilities(&requested, None);
         assert_eq!(text, "capability pty\ncapability net *\n");
@@ -8117,12 +8128,27 @@ mod tests {
         // SAFETY (edition 2024): only this test reads the variable.
         unsafe { std::env::set_var("LILYFRAME_APPROVALS", root.join("approvals.txt")) };
         std::fs::write(root.join(lilyframe_host::project::MANIFEST), "capability pty\ncapability net *\n").unwrap();
-        let (approved, requested) = super::manifest_approval(Some(&root), false);
+        let (approved, requested) = super::manifest_approval(Some(&root), false, |_, _| panic!("asked"));
         assert!(!approved && requested.pty, "not asked, not granted");
         lilyframe_host::approvals::remember(&root, "capability pty\ncapability net *", true).unwrap();
-        assert!(super::manifest_approval(Some(&root), false).0, "approved before");
-        std::fs::write(root.join(lilyframe_host::project::MANIFEST), "capability pty\ncapability net *\ncapability fs\n").unwrap();
-        assert!(!super::manifest_approval(Some(&root), false).0, "asking for more is a new request");
+        assert!(super::manifest_approval(Some(&root), false, |_, _| panic!("asked")).0, "approved before");
+        std::fs::write(root.join(lilyframe_host::project::MANIFEST), "capability pty\ncapability net *\ncapability node\n").unwrap();
+        assert!(!super::manifest_approval(Some(&root), false, |_, _| panic!("asked")).0, "asking for more is a new request");
+        // Nobody could be asked: refused for this run, and asked again at the next, whose answer is kept.
+        let mut asked = String::new();
+        let mut answers = |answer: Option<bool>| {
+            super::manifest_approval(Some(&root), true, |_, text| {
+                asked.push_str(text);
+                answer
+            })
+            .0
+        };
+        assert!(!answers(None) && answers(Some(true)));
+        assert!(super::manifest_approval(Some(&root), true, |_, _| panic!("asked again")).0);
+        assert_eq!(asked.matches("The application in").count(), 2, "{asked}");
+        std::fs::write(root.join(lilyframe_host::project::MANIFEST), "capability pty\n").unwrap();
+        assert!(!super::manifest_approval(Some(&root), true, |_, _| Some(false)).0);
+        assert!(!super::manifest_approval(Some(&root), true, |_, _| panic!("asked again")).0, "a refusal the user gave is kept");
         unsafe { std::env::remove_var("LILYFRAME_APPROVALS") };
         let _ = std::fs::remove_dir_all(&root);
     }

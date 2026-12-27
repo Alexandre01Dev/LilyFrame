@@ -139,6 +139,28 @@ pub fn save_dialog(options: &SaveOptions) -> Option<Option<PathBuf>> {
     }
 }
 
+/// Asks the user whether to allow something, in a box of the system's own, refused by default: what they answered. None when
+/// nobody was asked: no such box here (Linux without zenity or kdialog, or without a screen), or not the main thread on macOS.
+pub fn ask_to_allow(title: &str, text: &str) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::message(title, text, &["Don\u{2019}t Allow", "Allow"]).map(|pressed| pressed == 1)
+    }
+    #[cfg(windows)]
+    {
+        win::ask_to_allow(title, text)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::ask_to_allow(title, text)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (title, text);
+        None
+    }
+}
+
 /// What the user chose in the system's dialogs since the process started and the page was granted for it (a page with
 /// `fs`: a folder outside its folders opened from the dialog), as the system names it: kept for the next FrogLight
 /// started on another page of the app (`navigate`, another window), which grants the folders again. A page without
@@ -622,6 +644,27 @@ mod win {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
+    /// A yes-or-no box, No by default. None when it could not be shown.
+    pub fn ask_to_allow(title: &str, text: &str) -> Option<bool> {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBoxW(window: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        const MB_YESNO: u32 = 0x4;
+        const MB_ICONWARNING: u32 = 0x30;
+        const MB_DEFBUTTON2: u32 = 0x100;
+        const MB_SETFOREGROUND: u32 = 0x10000;
+        const IDYES: i32 = 6;
+        const IDNO: i32 = 7;
+        let (t, c) = (wide(text), wide(title));
+        // SAFETY: two NUL-terminated strings alive through the call; no owner window.
+        match unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) } {
+            IDYES => Some(true),
+            IDNO => Some(false),
+            _ => None,
+        }
+    }
+
     /// The dialog in a single-threaded apartment: this thread's, else a thread of its own.
     pub fn dialog(save: bool, o: OpenOptions) -> Option<Vec<PathBuf>> {
         // SAFETY: COM entered here and left here when this entered it.
@@ -753,6 +796,37 @@ mod linux {
     pub fn tool() -> Option<&'static str> {
         let path = std::env::var_os("PATH")?;
         ["zenity", "kdialog"].into_iter().find(|t| std::env::split_paths(&path).any(|d| d.join(t).is_file()))
+    }
+
+    /// The arguments of a yes-or-no box, No by default.
+    pub fn allow_arguments(tool: &str, title: &str, text: &str) -> Vec<String> {
+        let words: &[&str] = if tool == "zenity" {
+            &["--question", "--no-markup", "--default-cancel", "--icon-name=dialog-warning", "--ok-label=Allow", "--cancel-label=Don\u{2019}t Allow"]
+        } else {
+            &["--yes-label", "Allow", "--no-label", "Don\u{2019}t Allow"]
+        };
+        let mut all: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        all.extend(if tool == "zenity" { vec![format!("--title={title}"), format!("--text={text}")] } else { vec!["--title".into(), title.into(), "--warningyesno".into(), text.into()] });
+        all
+    }
+
+    /// What a box's end says: 0 is yes and 1 is no; but a tool that could not reach the screen ends with 1 too, and says so.
+    /// Any other end (killed, another failure) is nobody's answer.
+    pub fn allowed(code: Option<i32>, complaint: &str) -> Option<bool> {
+        match code {
+            Some(0) => Some(true),
+            Some(1) if !complaint.to_ascii_lowercase().contains("display") => Some(false),
+            _ => None,
+        }
+    }
+
+    pub fn ask_to_allow(title: &str, text: &str) -> Option<bool> {
+        if !["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())) {
+            return None;
+        }
+        let tool = tool()?;
+        let out = Command::new(tool).args(allow_arguments(tool, title, text)).output().ok()?;
+        allowed(out.status.code(), &String::from_utf8_lossy(&out.stderr))
     }
 
     pub fn dialog(save: bool, o: &OpenOptions) -> Option<Vec<PathBuf>> {
@@ -909,6 +983,34 @@ mod mac {
 
     fn file_url(path: &str) -> Id {
         msg![Id; class!("NSURL"), "fileURLWithPath:", ns_string(path) => Id]
+    }
+
+    /// A box of the system's with these buttons, the first the default: the index of the one pressed. (Shown before any window
+    /// of the program's: it is an application with a place in the Dock from then on, in front.)
+    pub fn message(title: &str, text: &str, buttons: &[&str]) -> Option<usize> {
+        if !on_main_thread() {
+            return None;
+        }
+        let _pool = Pool::new();
+        msg![bool; app(), "setActivationPolicy:", 0isize => isize];
+        msg![(); app(), "activateIgnoringOtherApps:", true => bool];
+        let alert = msg![Id; msg![Id; class!("NSAlert"), "alloc"], "init"];
+        if alert.is_null() {
+            return None;
+        }
+        msg![Id; alert, "autorelease"];
+        msg![(); alert, "setMessageText:", ns_string(title) => Id];
+        msg![(); alert, "setInformativeText:", ns_string(text) => Id];
+        for label in buttons {
+            msg![Id; alert, "addButtonWithTitle:", ns_string(label) => Id];
+        }
+        let window = msg![Id; app(), "keyWindow"];
+        // NSAlertFirstButtonReturn is 1000; a modal session that ended otherwise (the program quitting) is nobody's answer.
+        let answer = msg![isize; alert, "runModal"] - 1000;
+        if !window.is_null() {
+            msg![(); window, "makeKeyAndOrderFront:", std::ptr::null_mut::<c_void>() => Id];
+        }
+        usize::try_from(answer).ok().filter(|&pressed| pressed < buttons.len())
     }
 
     pub fn open_dialog(o: &OpenOptions) -> Option<Vec<PathBuf>> {
@@ -1510,6 +1612,18 @@ mod tests {
     fn a_label_cannot_hide_text_in_direction_controls() {
         let items = parse_template("[{\"label\":\"Open\u{202E}exe.txt\",\"id\":\"x\"}]").unwrap();
         assert_eq!(items[0].label, "Openexe.txt");
+    }
+
+    #[test]
+    fn a_box_nobody_saw_is_no_answer() {
+        assert_eq!(linux::allowed(Some(0), ""), Some(true));
+        assert_eq!(linux::allowed(Some(1), "Gtk-Message: a module is not there"), Some(false));
+        assert_eq!(linux::allowed(Some(1), "Gtk-WARNING **: cannot open display: :9"), None);
+        assert_eq!((linux::allowed(Some(255), ""), linux::allowed(None, "")), (None, None));
+        // The page's folder is no option of the tool's.
+        let words = linux::allow_arguments("zenity", "T", "--ok-label=No");
+        assert!(words.contains(&"--text=--ok-label=No".to_string()) && words.contains(&"--default-cancel".to_string()), "{words:?}");
+        assert_eq!(linux::allow_arguments("kdialog", "T", "ask").last().map(String::as_str), Some("ask"));
     }
 
     #[test]
