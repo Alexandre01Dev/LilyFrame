@@ -32,7 +32,7 @@ export function inside(world, t, lang, calm) {
         const next = PRESS[Math.min(n + 1, 4)], prev = n < 0 ? [.62, .3] : spots[PRESS[n][1]], go = n < 4 ? soft((clock - next[0] + .95) / .85) : 0, goal = BACK[(round + +(n === 4)) % 6], ease = 1 - Math.exp(-s * 5); back = back.map((v, i) => Math.abs(goal[i] - v) < 1 ? goal[i] : mix(v, goal[i], ease))
         const full = clamp((k - .08) / .5, 0, 1), ink = [[255, 243, 214], [42, 20, 32]] /* over the picture the page has no ground of its own: the game shows through it */
         page.show(lamps, `rgba(${back.map(Math.round)},${full.toFixed(2)})`, `rgb(${[0, 1, 2].map(i => Math.round(mix(ink[0][i], ink[1][i], clamp(full * 2.4 - .5, 0, 1))))})`, mix(prev[0], spots[next[1]][0], go), mix(prev[1], spots[next[1]][1], go))
-      } else { k = calm && here ? 0 : 1; page.show(burn.map(v => +(v > .5)), k ? `rgb(${CORAL})` : 'transparent', k ? '#2A1420' : '#FFF3D6', .62, .3) }
+      } else { k = 1; page.show(burn.map(v => +(v > .5)), `rgb(${CORAL})`, '#2A1420', .62, .3) }
       // the picture of the page, for the scene: made again when it has changed
       rest -= s; if (desk.job) desk.work(3); else if (desk.dirty && rest <= 0 && (k > 0 || !desk.sheet2d)) { desk.begin(); rest = here ? .03 : .5 }
       desk.lit = desk.sheet2d ? clamp((k - .93) / .07, 0, 1) : 0

@@ -6,14 +6,13 @@
 //   over     three layers apart: the game, its interface, and the overlay that lies over both
 // Below, on the plain ground: the engines, the two clocks, and how to write to us.
 import { nav } from '../../nav/nav.js'
-import { MAIL, mail } from '../../enterprise/words.js'
 import { marsh, LAMPS } from './world.js'
 import { FLIGHTS, clamp, mix, soft, swing } from './flights.js'
 import { huds } from './huds.js'
 import { inside } from './inside.js'
 import { words } from './words.js'
 const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', t = words[lang], calm = matchMedia('(prefers-reduced-motion: reduce)').matches, main = document.querySelector('main'), { sin, min, max, PI, abs, exp } = Math
-const ART = '../../home/sections/game/pc/frogs/hud/art/', art = n => `<img src="${ART}${n}.svg" alt="">`, esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+const WRITE = `../../enterprise/?lang=${lang}`, ART = '../../home/sections/game/pc/frogs/hud/art/', art = n => `<img src="${ART}${n}.svg" alt="">`, esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 document.title = t.page; document.querySelector('meta[name=description]').content = t.about; nav({ lang, here: 'games', root: '../../' })
 /** A line of code, and the places in it where a value stands. */
 const code = s => esc(s).replace(/"([^"]*)"/g, '<q>"$1"</q>').replace(/(&lt;\/?)(\w+)/g, '$1<b>$2</b>').replace(/\{(\w+)\}/g, '<var data-v="$1"></var>')
@@ -23,13 +22,13 @@ main.innerHTML = `<div class="show"><div class="stage" aria-hidden="true"><div c
   <div class="timer"><p>${t.timer}</p><b>04:12</b></div><dl class="stats"><dt>${t.stats}</dt>${t.rows.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl></div>
   ${[0, 1, 2].map(i => `<i class="drop d${i}"></i>`).join('')}<svg class="arrow" viewBox="0 0 24 28"><path d="M3 2v20l5.200-4.600 3.500 8 3.900-1.700-3.500-7.800 7-.6z"/></svg>${t.layers.map((n, i) => `<b class="tag t${i}">${n}</b>`).join('')}</div></div>
 <div class="acts">
-<section class="top" data-view="top"><div><h1>${t.title.join('<br>')}</h1><p>${t.lead.map(w => typeof w === 'string' ? w : `<em data-flight="${w[0]}">${w[1]}</em>`).join('')}</p><p class="ways"><a class="button main" href="${mail(t.end.subject)}">${t.talk}</a><a class="button" href="../../home/?lang=${lang}#game">${t.play}</a></p></div></section>
+<section class="top" data-view="top"><div><h1>${t.title.join('<br>')}</h1><p>${t.lead.map(w => typeof w === 'string' ? w : `<em data-flight="${w[0]}">${w[1]}</em>`).join('')}</p><p class="ways"><a class="button main" href="${WRITE}">${t.talk}</a><a class="button" href="../../home/?lang=${lang}#game">${t.play}</a></p></div></section>
 <section class="inside" data-view="in"><div><h2>${t.inside.title}</h2><p>${t.inside.lead}</p><ol class="lines">${t.inside.ways.map(([name, says, c]) => `<li><h3>${name}</h3><p>${says}</p><code>${code(c)}</code></li>`).join('')}</ol></div></section>
 <section class="value" data-view="value"><div><h2>${t.value.title}</h2><p>${t.value.lead}</p><ol class="lines">${t.steps.map(([name, a, b]) => `<li><h3>${name}</h3><code>${code(a)}</code><code class="page">${code(b)}</code></li>`).join('')}</ol></div></section>
 <section class="overlay" data-view="over"><div><h2>${t.over.title}</h2><p class="soon">${t.over.soon}</p><p>${t.over.lead}</p><p class="today">${t.over.today}</p></div></section></div></div>
-<section class="engines"><div><h2>${t.engines.title}</h2><p>${t.engines.lead}</p></div><div class="five"><ol>${t.engines.rows.map(([n, k, c, s]) => `<li${s === t.over.soon ? ' class="later"' : ''}><h3>${n}<small>${k}</small></h3><code>${code(c)}</code><span>${s}</span></li>`).join('')}</ol><figure aria-hidden="true"><div class="life"><div>${art('lotus')}<b>73</b></div><span><i></i></span></div></figure></div></section>
+<section class="engines"><div><h2>${t.engines.title}</h2><p>${t.engines.lead}</p></div><div class="five"><ol>${t.engines.rows.map(([n, k, c, s]) => `<li${s === t.over.soon ? ' class="later"' : ''}><h3>${n}<small>${k}</small></h3><code>${code(c)}</code>${s ? `<span>${s}</span>` : ''}</li>`).join('')}</ol><figure aria-hidden="true"><div class="life"><div>${art('lotus')}<b>73</b></div><span><i></i></span></div></figure></div><p class="where">${t.engines.where}</p></section>
 <section class="wait"><div><h2>${t.wait.title}</h2><p>${t.wait.lead}</p><p>${t.wait.less}</p></div><div class="clocks" aria-hidden="true"><canvas></canvas><b>${t.wait.game}</b><b>${t.wait.sheet}</b></div></section>
-<section class="end"><h2>${t.end.title}</h2><p>${t.end.lead}</p><p class="ways"><a class="button main" href="${mail(t.end.subject)}">${t.end.write}</a><a class="link" href="${mail(t.end.subject)}">${MAIL}</a></p></section>`
+<section class="end"><div><h2>${t.end.title}</h2><p>${t.end.lead}</p><p class="ways"><a class="button main" href="${WRITE}">${t.end.write}</a></p></div><img src="lamp.jpg" width="1280" height="800" alt="${t.end.alt}" loading="lazy"></section>`
 const $ = s => main.querySelector(s), all = s => [...main.querySelectorAll(s)], stage = $('.stage'), rig = $('.rig'), panes = all('.pane'), page = $('.pane.page'), view = { is: 'top' }
 
 // ---- the world and its camera
@@ -50,7 +49,7 @@ const tall = () => {
 }
 /** To the next flight: the one we leave goes on under us while we go to the other. */
 const fly = name => { if (name === scene) return; from = { scene, clock, at: way < 1 ? camera : null }; scene = name; clock = 0; way = 0; for (const e of all('[data-flight]')) e.classList.toggle('now', e.dataset.flight === name) }
-const hudOf = () => scene === 'still' ? 'adventure' : scene
+const hudOf = () => scene === 'still' || (calm && scene === 'desk') ? 'adventure' : scene
 const frame = s => {
   time += s; clock += s; count++; const f = FLIGHTS[scene]; if (view.is === 'top' && !calm && clock > f.time) return fly(ORDER[(ORDER.indexOf(scene) + 1) % 4]), frame(0)
   way = min(1, way + s / GO); const k = soft(way), now = f.at(clock); let c = now
@@ -59,7 +58,7 @@ const frame = s => {
   const pads = (way < .45 && from ? FLIGHTS[from.scene] : f).pads(way < .45 && from ? from.clock : clock, time)
   if (s && scene === 'race' && way > .4 && count % 9 === 0) { const p = pads[count / 9 % 5 | 0]; world.ring(p.x - 1, p.z, .5) }
   if (s && eye) speed = mix(speed, Math.hypot(...c.eye.map((v, i) => v - eye[i])) / s * 3.6, .12); eye = c.eye; world.eye = c.eye; world.step(s); if (view.is === 'in') { want = one.lamps; const n = one.k > .5 ? 1 : 0; places.forEach((e, i) => e.classList.toggle('now', calm || i === n)) } if (view.is !== 'value' || hide.v < .99 || calm) world.draw({ ...c, lamps, pads }); one.step(s, view.is === 'in' && (way > .5 || calm), lamps, W, H, narrow, now_.gap)
-  const on = calm || (way > .62 && (view.is !== 'top' || clock < f.time - .25)), id = hudOf(), hud = made[id]; for (const n in made) if (made[n].on !== (on && n === id)) { made[n].on = on && n === id; made[n].e.classList.toggle('on', made[n].on) }
+  const on = calm || view.is === 'value' || (way > .62 && (view.is !== 'top' || clock < f.time - .25)), id = hudOf(), hud = made[id]; for (const n in made) if (made[n].on !== (on && n === id)) { made[n].on = on && n === id; made[n].e.classList.toggle('on', made[n].on) }
   if (hud) hud.draw({ scene, t: clock, W, H, narrow, spot: world.spot, ground: (x, y) => world.ground(x, y), eye: c.eye, turn: heading, nod: c.nod, speed, lamps, pads, tick: calm || count % 8 === 0 })
 }
 
@@ -67,13 +66,14 @@ const frame = s => {
 const spring = (v, stiff, slow = 2 * Math.sqrt(stiff)) => ({ v, to: v, d: 0, step(h) { this.d += ((this.to - this.v) * stiff - this.d * slow) * h; this.v += this.d * h }, set(x) { this.v = this.to = x; this.d = 0 } })
 const turn = spring(0, 30, 5.2), lean = spring(0, 40), given = v => .5 * Math.tanh(v / .5), hide = spring(0, 22), apart = spring(0, 14)
 const KEYS = ['x', 'y', 'k', 'turn', 'tilt', 'gap'], now_ = { ...POSES.top, k: 0 }, going = Object.fromEntries(KEYS.map(k => [k, spring(POSES.top[k], 13)])), poseOf = () => { const p = (narrow ? SMALL : POSES)[view.is], room = free[view.is]; return narrow ? { ...p, y: (BAR + room / 2 + 4) / SH, k: min(fit * p.k, room / (H * (view.is === 'over' ? 1.34 : 1.09))) } : { ...p, y: p.y + 14 / SH, k: p.k * fit } }
+const under = () => { for (const v in texts) { const e = texts[v], r = narrow ? e.getBoundingClientRect() : null, edge = narrow ? stage.getBoundingClientRect().top + SH * now_.y + H * now_.k * .56 : 0, cut = narrow ? max(0, edge - r.top) : 0; if (e.cut === cut) continue; e.cut = cut; e.style.clipPath = cut ? `inset(${min(cut, r.height).toFixed(1)}px -20px -20px)` : ''; e.style.opacity = cut ? clamp(1 - cut / 190, 0, 1).toFixed(2) : '' } }; addEventListener('scroll', under, { passive: true })
 const pose = s => {
   const p = poseOf(); for (const k of KEYS) { const g = going[k]; g.to = p[k]; if (calm || rig.narrow !== narrow) g.set(p[k]); else g.step(s); now_[k] = g.v } rig.narrow = narrow; hide.to = +(view.is === 'value'); apart.to = +(view.is === 'over'); if (calm) { hide.set(hide.to); apart.set(apart.to) } else { hide.step(s); apart.step(s) }
   if (!press) { turn.to = calm ? 0 : .11 * sin(time * .5); turn.step(s); lean.step(s) }
   const { x, y, k, turn: yaw, tilt, gap } = now_, X = SW * x, Y = SH * y
   rig.style.setProperty('--p', clamp(apart.v, 0, 1).toFixed(3)); rig.style.setProperty('--gap', gap.toFixed(1) + 'px'); rig.style.setProperty('--glass', mix(view.is === 'in' ? 0 : .6, 1, clamp(max(hide.v, apart.v), 0, 1)).toFixed(3)); panes[0].style.opacity = clamp(1 - hide.v, 0, 1).toFixed(3); panes[0].style.visibility = hide.v > .99 ? 'hidden' : ''
   rig.style.transform = `translate(${X.toFixed(1)}px,${Y.toFixed(1)}px) translate(-50%,-50%) scale(${k.toFixed(4)}) rotateX(${(tilt + lean.v * 60).toFixed(2)}deg) rotateY(${(yaw + given(turn.v) * 57).toFixed(2)}deg) translateZ(${(-gap / 2).toFixed(1)}px)`
-  panes.forEach((e, i) => { e.style.transform = `translateZ(${(gap * i).toFixed(1)}px)` })
+  panes.forEach((e, i) => { e.style.transform = `translateZ(${(gap * i).toFixed(1)}px)` }); if (s && narrow) under()
 }
 let press = null; rig.addEventListener('pointerdown', e => { if (!e.button) press = { x: e.clientX, y: e.clientY, id: e.pointerId } })
 addEventListener('pointermove', e => { if (!press) return; const d = (e.clientX - press.x) * .0052; if (!press.on && abs(e.clientX - press.x) < 6) return; if (!press.on) { press.on = true; rig.setPointerCapture(press.id); stage.classList.add('held') } turn.v = clamp(turn.v + d, -1.6, 1.6); turn.d = 0; if (e.pointerType === 'mouse') lean.v = .1 * Math.tanh(-(e.clientY - press.y) / H * 3); press.x = e.clientX })
@@ -112,7 +112,7 @@ const VALUES = [73, 35, 100, 58], line5 = s => { if (!shownAt || calm) return; w
 set5(73)
 
 // ---- the two clocks: the pictures of the game come at an even pace; each shows the last page that was ready
-const clocks = $('.clocks'), ink = clocks.querySelector('canvas'), x2 = ink.getContext('2d'), photo = Object.assign(new Image, { src: '../../home/sections/game/pc/frogs/still.jpg', onload: () => drawClocks() }); let ticking = false, flow = 0
+const clocks = $('.clocks'), ink = clocks.querySelector('canvas'), x2 = ink.getContext('2d'), photo = Object.assign(new Image, { src: 'race.jpg', onload: () => drawClocks() }); let ticking = false, flow = 0
 const LONG = [1.3, 1.5, 3.6, 1.2, 1.7, 1.4, 2.7, 1.3, 1.6, 1.4], SUM = LONG.reduce((a, b) => a + b), LIFE = [100, 92, 85, 64, 58, 41, 35, 60, 72, 88]
 const drawClocks = () => {
   const w = clocks.clientWidth, h = clocks.clientHeight, dots = min(2, devicePixelRatio || 1), small = w < 700; if (ink.width !== Math.round(w * dots) || ink.height !== Math.round(h * dots)) { ink.width = Math.round(w * dots); ink.height = Math.round(h * dots) } x2.setTransform(dots, 0, 0, dots, 0, 0); x2.clearRect(0, 0, w, h)
@@ -122,9 +122,9 @@ const drawClocks = () => {
     if (X + wide > -20 && X < now) { x2.save(); box(X, y2, wide * done, 50, 12); x2.clip(); x2.fillStyle = done < 1 ? '#D9CDB0' : '#FFF3D6'; x2.fillRect(X, y2, wide, 50); x2.fillStyle = '#2C2012'; say(LIFE[i], X + 16, y2 + 26, 22); x2.fillStyle = '#E4D3AA'; box(X + 64, y2 + 20, max(0, wide - 82), 11, 5); x2.fill(); x2.fillStyle = '#FF7E6B'; box(X + 64, y2 + 20, max(0, (wide - 82) * LIFE[i] / 100), 11, 5); x2.fill(); x2.restore() } a = b
   }
   for (let n = Math.floor(flow); n > flow - now / u - 1; n--) {
-    const X = now + (n - flow) * u - u + 8, last = ends.filter(([b]) => b <= n).at(-1); if (!last) continue; const L = now + (last[0] - flow) * u - 14, wide = u - 10, shift = (((n * 7) % 60 + 60) % 60) / 60
-    if (n - last[0] < 1) { x2.strokeStyle = '#FFCF5C'; x2.lineWidth = 2; const T = X + wide / 2; x2.beginPath(); x2.moveTo(L, y2); x2.bezierCurveTo(L, y2 - 44, T, y1 + tall + 50, T, y1 + tall + 4); x2.stroke(); x2.fillStyle = '#FFCF5C'; x2.beginPath(); x2.arc(L, y2, 4, 0, 7); x2.fill() }
-    x2.save(); box(X, y1, wide, tall, 10); x2.clip(); if (photo.naturalWidth) { const s = photo.naturalWidth * .62; x2.drawImage(photo, photo.naturalWidth * (.08 + .22 * shift), photo.naturalHeight * .16, s, s * tall / wide, X, y1, wide, tall) } else { x2.fillStyle = '#17414A'; x2.fillRect(X, y1, wide, tall) }
+    const X = now + (n - flow) * u, last = ends.filter(([b]) => b <= n).at(-1); if (!last) continue; const L = now + (last[0] - flow) * u - 14, wide = u - 10, there = min(wide, now - X), shift = (((n * 7) % 60 + 60) % 60) / 60
+    if (there < 2) continue; if (n - last[0] < 1) { x2.strokeStyle = '#FFCF5C'; x2.lineWidth = 2; const T = X + min(22, there); x2.beginPath(); x2.moveTo(L, y2); x2.bezierCurveTo(L, y2 - 44, T, y1 + tall + 50, T, y1 + tall + 4); x2.stroke(); x2.fillStyle = '#FFCF5C'; x2.beginPath(); x2.arc(L, y2, 4, 0, 7); x2.fill() }
+    x2.save(); box(X, y1, there, tall, min(10, there / 2)); x2.clip(); if (photo.naturalWidth) { const s = photo.naturalWidth * .62; x2.drawImage(photo, photo.naturalWidth * (.08 + .22 * shift), photo.naturalHeight * .32, s, s * tall / wide, X, y1, wide, tall) } else { x2.fillStyle = '#17414A'; x2.fillRect(X, y1, wide, tall) }
     x2.fillStyle = '#FFF3D6'; box(X + 8, y1 + tall - 34, 46, 26, 8); x2.fill(); x2.fillStyle = '#2C2012'; x2.textAlign = 'center'; say(LIFE[last[1]], X + 31, y1 + tall - 20, 17); x2.textAlign = 'left'; x2.restore()
   }
 }

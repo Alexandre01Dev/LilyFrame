@@ -3,7 +3,7 @@ export const strings = {
   en: {
     title: 'The HUD is a page.',
     lead: 'Five Lamps is a small game made for this site. The health, the map, the objects and the messages are HTML and CSS, the way LilyFrame draws them over a game of your own. Point at a piece to read its lines, and change it while the game runs.',
-    state: 'Today it runs in a C or C++ program on macOS, and with FrogEngine on Windows. Godot, Unity and Unreal Engine 5 are in preparation.',
+    state: 'Today it runs in a C or C++ program on macOS, in Godot’s .NET edition on macOS, and with FrogEngine on Windows. Unity and Unreal Engine 5 are coming soon.',
     yours: 'Your browser draws this game and its page.',
     play: 'Play', goOn: 'Go on', lift: 'Lift the page off', land: 'Put it back', hands: 'to walk, the mouse to look, a click to act, 1 to 5 for the objects, T for the phone.', use: 'Use', pocket: 'Take the phone out, or put it away', phone: 'The marsh’s page, on the phone', laptop: 'The marsh’s page, on the laptop', leave: 'Leave the game', frame: 'Five Lamps, a small game', computer: 'The marsh’s page, on the old computer', still: 'This game needs WebGL 2, which this browser does not have.',
     panel: { clear: 'Transparency', bend: 'Curve', swing: 'Movement', look: 'Colour', size: 'Size', side: 'Side', left: 'Left', right: 'Right', looks: { pond: 'Pond', lotus: 'Lotus', sky: 'Sky', paper: 'Paper' }, small: 'Smaller', large: 'Larger' },
@@ -29,7 +29,7 @@ export const strings = {
   fr: {
     title: 'Le HUD est une page.',
     lead: 'Cinq Lampes est un petit jeu fait pour ce site. La santé, la carte, les objets et les messages y sont en HTML et CSS, comme LilyFrame les dessine par-dessus votre propre jeu. Montrez un élément pour lire ses lignes, et changez-le pendant que le jeu tourne.',
-    state: 'Aujourd’hui, cela marche dans un programme en C ou C++ sur macOS, et avec FrogEngine sur Windows. Godot, Unity et Unreal Engine 5 sont en préparation.',
+    state: 'Aujourd’hui, cela marche dans un programme en C ou C++ sur macOS, dans l’édition .NET de Godot sur macOS, et avec FrogEngine sur Windows. Unity et Unreal Engine 5 : bientôt.',
     yours: 'C’est votre navigateur qui dessine ce jeu et sa page.',
     play: 'Jouer', goOn: 'Continuer', lift: 'Décoller la page', land: 'La remettre', hands: 'pour marcher, la souris pour regarder, un clic pour agir, 1 à 5 pour les objets, T pour le téléphone.', use: 'Agir', pocket: 'Sortir ou ranger le téléphone', phone: 'La page du marais, sur le téléphone', laptop: 'La page du marais, sur le portable', leave: 'Quitter le jeu', frame: 'Cinq Lampes, un petit jeu', computer: 'La page du marais, sur le vieil ordinateur', still: 'Ce jeu demande WebGL 2, que ce navigateur n’a pas.',
     panel: { clear: 'Transparence', bend: 'Courbe', swing: 'Mouvement', look: 'Couleur', size: 'Taille', side: 'Côté', left: 'Gauche', right: 'Droite', looks: { pond: 'Étang', lotus: 'Lotus', sky: 'Ciel', paper: 'Papier' }, small: 'Plus petit', large: 'Plus grand' },

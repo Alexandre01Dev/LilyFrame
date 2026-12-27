@@ -24,7 +24,7 @@ export const FLIGHTS = {
   // The whole marsh from above. Two friends go from one island to another.
   board: { time: 12, aside: [0, 11], lamps: () => ALL, pads: (t, time) => { const p = waiting(time); for (const [i, to] of ROUTES) { const k = soft((t - 1.6) / 9), a = LAMPS[i].stop; p[i].x = mix(a[0], to[0], k); p[i].z = mix(a[1], to[1], k); p[i].turn = atan2(-(to[0] - a[0]), -(to[1] - a[1])) } return p }, at: t => ({ eye: [mix(29, 24, soft(t / 12)), mix(35, 31, soft(t / 12)), mix(58, 53, soft(t / 12))], turn: mix(-.05, .05, soft(t / 12)), nod: -.8, zoom: 1.06 }) },
   // Around the computer on its table: the camera sways, and what is in the scene turns with it.
-  desk: { time: 1e9, aside: [.37, 0], lamps: null, pads: (t, time) => waiting(time), at: t => { const a = .2 + .46 * sin(t * .42 - .6), o = [24.05, 2.13, 38.75], r = 1.72, eye = [o[0] + r * sin(a), o[1] + .42, o[2] + r * cos(a)]; return { eye, turn: atan2(o[0] - eye[0], eye[2] - o[2]), nod: -.2, zoom: 1 } } },
+  desk: { time: 1e9, aside: [.37, 0], lamps: null, pads: (t, time) => { const p = waiting(time); p[0].x = 18.9; p[0].z = 35.5; return p }, /* (a frog on the water beside it: a page too) */ at: t => { const a = .2 + .46 * sin(t * .42 - .6), o = [24.05, 2.13, 38.75], r = 1.72, eye = [o[0] + r * sin(a), o[1] + .42, o[2] + r * cos(a)]; return { eye, turn: atan2(o[0] - eye[0], eye[2] - o[2]), nod: -.2, zoom: 1 } } },
   // Quiet: a place on the first island, from where one sees the lamps.
   still: { time: 1e9, lamps: null, pads: (t, time) => waiting(time), at: t => ({ eye: [21.4 + .12 * sin(t * .3), 3.5 + .06 * sin(t * .5), 40.4], turn: -.02 + .014 * sin(t * .27), nod: -.075, zoom: 1.12 }) },
 }
