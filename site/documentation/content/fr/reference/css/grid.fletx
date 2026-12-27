@@ -1,0 +1,144 @@
+// from: c7b1894a
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une grille découpe une boîte en lignes et en colonnes, et place chaque enfant dans une ou plusieurs cases. C’est l’outil d’une page entière, d’une galerie, d’un calendrier.</Lead>
+        <Example id="reference/css/grid"/>
+        <p>Passez <code>grid-template-columns</code> à <code>repeat(2, 1fr)</code>, ou déplacez un nom dans <code>grid-template-areas</code>.</p>
+        <p>Commencez par <code>display: grid</code> sur le parent. L’écart entre les cases se règle avec <Xref page="reference/css/flex#gap"><code>gap</code></Xref>, et l’alignement avec les mêmes propriétés que les <Xref page="reference/css/flex">boîtes flexibles</Xref>.</p>
+
+        <h2>Les colonnes et les lignes</h2>
+
+        <h3 id="grid-template-columns"><code>grid-template-columns</code>, <code>grid-template-rows</code></h3>
+        <p>Les tailles des colonnes, ou des lignes, l’une après l’autre.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>aucune piste à elle : elles se créent au besoin</td></tr>
+                <tr><td><code>200px 1fr</code></td><td>une fixe, puis tout le reste</td></tr>
+                <tr><td><code>1fr 2fr</code></td><td>une part, puis deux</td></tr>
+                <tr><td><code>repeat(3, 1fr)</code></td><td>trois égales</td></tr>
+                <tr><td><code>minmax(120px, 1fr)</code></td><td>au moins 120px, au plus une part</td></tr>
+                <tr><td><code>fit-content(20em)</code></td><td>aussi large que le contenu, jusqu’à 20em</td></tr>
+                <tr><td><code>repeat(auto-fill, minmax(140px, 1fr))</code></td><td>autant de colonnes qu’il en tient ; les vides restent</td></tr>
+                <tr><td><code>repeat(auto-fit, minmax(140px, 1fr))</code></td><td>la même chose, les vides se referment</td></tr>
+                <tr><td><code>min-content max-content auto</code></td><td>des tailles prises au contenu</td></tr>
+                <tr><td>[start] 1fr [middle] 1fr [end]</td><td>des traits nommés, entre crochets</td></tr>
+                <tr><td><code>subgrid</code></td><td>la grille enfant reprend les pistes de son parent</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+
+        <h3 id="grid-template-areas"><code>grid-template-areas</code></h3>
+        <p>Un dessin de la grille avec des noms, une chaîne par ligne. Un point laisse une case vide.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>"head head" "side main"</code></td><td>l’en-tête sur toute la largeur, puis deux cases</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+
+        <h3 id="grid-template"><code>grid-template</code></h3>
+        <p>Les lignes, puis les colonnes après une barre oblique, avec le dessin si vous le voulez.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto 1fr / 200px 1fr</code></td><td>deux lignes et deux colonnes</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+
+        <h2>Les pistes créées en chemin</h2>
+
+        <h3 id="grid-auto-columns"><code>grid-auto-columns</code>, <code>grid-auto-rows</code></h3>
+        <p>La taille des pistes que vous n’avez pas écrites.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>la taille du contenu</td></tr>
+                <tr><td><code>80px</code></td><td>toutes à 80px</td></tr>
+                <tr><td><code>minmax(80px, auto)</code></td><td>au moins 80px</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="grid-auto-flow"><code>grid-auto-flow</code></h3>
+        <p>La façon dont les enfants sans place se rangent.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>row</code></td><td>ligne après ligne</td></tr>
+                <tr><td><code>column</code></td><td>colonne après colonne</td></tr>
+                <tr><td><code>row dense</code></td><td>les petits bouchent les trous laissés derrière</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>row</code>. Passe aux enfants : non.</p>
+
+        <h3 id="grid"><code>grid</code></h3>
+        <p>Toute la grille en un : le gabarit, ou la façon dont les autres pistes sont créées.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>100px / auto-flow 80px</code></td><td>une ligne de 100px, des colonnes de 80px au besoin</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+
+        <h2>La place d’un enfant</h2>
+
+        <h3 id="grid-column-start"><code>grid-column-start</code>, <code>grid-column-end</code>, <code>grid-row-start</code>, <code>grid-row-end</code></h3>
+        <p>Le trait où l’enfant commence, ou finit. Les traits sont numérotés à partir de 1 ; -1 est le dernier.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>la prochaine case libre</td></tr>
+                <tr><td><code>2</code></td><td>le deuxième trait</td></tr>
+                <tr><td><code>-1</code></td><td>le dernier trait</td></tr>
+                <tr><td><code>span 2</code></td><td>couvre deux pistes</td></tr>
+                <tr><td><code>main-start</code></td><td>un trait par son nom</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="grid-column"><code>grid-column</code>, <code>grid-row</code></h3>
+        <p>Le début et la fin en un, avec une barre oblique.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>1 / 3</code></td><td>du trait 1 au trait 3, deux pistes</td></tr>
+                <tr><td><code>1 / -1</code></td><td>d’un bout à l’autre</td></tr>
+                <tr><td><code>2 / span 2</code></td><td>depuis le trait 2, deux pistes</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="grid-area"><code>grid-area</code></h3>
+        <p>Le nom d’une zone de <code>grid-template-areas</code>, ou les quatre traits : début de ligne, début de colonne, fin de ligne, fin de colonne.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>side</code></td><td>la zone nommée <code>side</code></td></tr>
+                <tr><td><code>1 / 1 / 3 / 2</code></td><td>deux lignes de la première colonne</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="grid-gap"><code>grid-gap</code>, <code>grid-row-gap</code>, <code>grid-column-gap</code></h3>
+        <p>Les anciens noms de <code>gap</code>, <code>row-gap</code> et <code>column-gap</code>. Ils sont lus de la même façon.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>12px</code></td><td>12px entre les cases</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : non.</p>
+
+        <h2>Des colonnes de hauteurs inégales</h2>
+        <p>Pour empiler des cartes de hauteurs différentes en colonnes, comme dans une galerie, utilisez les <Xref page="reference/css/flow">colonnes de texte</Xref> et gardez chaque carte entière.</p>
+        <Code type="css" text={".gallery { columns: 3; column-gap: 8px; }\n" +
+            ".gallery > div { break-inside: avoid; margin-bottom: 8px; }"}/>
+    </Page>;
+}

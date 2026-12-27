@@ -1,0 +1,12 @@
+{
+    "id": "reference/css/colours",
+    "folder": "demo",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": "froglight --site demo --size 640x180",
+    "window": {
+        "height": 180
+    }
+}

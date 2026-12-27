@@ -1,0 +1,19 @@
+body {
+  margin: 16px;
+  font: 16px system-ui, sans-serif;
+  color: #1d3326;
+  background: #f4f7f5;
+}
+.card {
+  padding: 16px;
+  border-radius: 10px;
+  background: white;
+}
+h2 { margin: 0; font-size: 20px; }
+
+#title { color: #2f7d55; }
+.title { color: #6a4fb0; }
+
+p     { color: #1d3326; }
+.note { color: gray; }
+p     { color: teal; }

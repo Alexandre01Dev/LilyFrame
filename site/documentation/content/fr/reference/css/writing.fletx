@@ -1,0 +1,116 @@
+// from: 856adae3
+include std.dom;
+import site.{Page, Lead, Example, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une ligne peut aller vers la droite, vers la gauche ou vers le bas. Ces propriétés donnent le sens, et le petit texte qui se lit au-dessus des caractères.</Lead>
+        <Example id="reference/css/writing"/>
+        <p>Passez <code>writing-mode</code> à <code>vertical-lr</code>, ou <code>direction</code> à <code>rtl</code>.</p>
+
+        <h2>Le sens des lignes</h2>
+
+        <h3 id="writing-mode"><code>writing-mode</code></h3>
+        <p>La façon dont les lignes courent et se suivent.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>horizontal-tb</code></td><td>des lignes horizontales, l’une sous l’autre</td></tr>
+                <tr><td><code>vertical-rl</code></td><td>des colonnes, de droite à gauche</td></tr>
+                <tr><td><code>vertical-lr</code></td><td>des colonnes, de gauche à droite</td></tr>
+                <tr><td><code>sideways-rl</code></td><td>la ligne entière tournée d’un quart de tour à droite</td></tr>
+                <tr><td><code>sideways-lr</code></td><td>tournée à gauche</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>horizontal-tb</code>. Passe aux enfants : oui.</p>
+        <p>Les anciennes valeurs de SVG, <code>lr</code>, <code>rl</code>, <code>tb</code> et leurs cousines, sont lues aussi.</p>
+
+        <h3 id="text-orientation"><code>text-orientation</code></h3>
+        <p>En écriture verticale, la façon dont les lettres se tiennent.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>mixed</code></td><td>les lettres latines sont couchées, celles d’Asie de l’Est debout</td></tr>
+                <tr><td><code>upright</code></td><td>toutes debout</td></tr>
+                <tr><td><code>sideways</code></td><td>toutes couchées</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>mixed</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="text-combine-upright"><code>text-combine-upright</code></h3>
+        <p>Met quelques caractères côte à côte dans une case d’une ligne verticale, comme un nombre à deux chiffres.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>all</code></td><td>tout l’élément dans une case</td></tr>
+                <tr><td><code>none</code></td><td>l’un après l’autre</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="direction"><code>direction</code></h3>
+        <p>Le côté où une ligne commence. Écrivez <code>dir="rtl"</code> dans le HTML pour toute une page en arabe ou en hébreu ; cette propriété fait la même chose depuis la feuille de style.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>ltr</code></td><td>de gauche à droite</td></tr>
+                <tr><td><code>rtl</code></td><td>de droite à gauche</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>ltr</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="unicode-bidi"><code>unicode-bidi</code></h3>
+        <p>La façon dont un passage d’un sens se place dans un texte de l’autre.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>isolate</code></td><td>isolé de ce qui l’entoure</td></tr>
+                <tr><td><code>embed</code></td><td>un niveau avec son propre sens</td></tr>
+                <tr><td><code>bidi-override</code></td><td>l’ordre des lettres est forcé</td></tr>
+                <tr><td><code>isolate-override</code></td><td>les deux</td></tr>
+                <tr><td><code>plaintext</code></td><td>le sens vient de la première lettre forte</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : non.</p>
+        <p>Les propriétés nommées <code>inline-start</code> et <code>block-end</code> suivent ces réglages : une seule feuille de style sert tous les sens.</p>
+
+        <h2>Le texte au-dessus des caractères</h2>
+        <p>L’élément <code>&lt;ruby&gt;</code> place une lecture, dans <code>&lt;rt&gt;</code>, au-dessus des caractères.</p>
+        <Code type="html" text={"<ruby>漢<rt>kan</rt>字<rt>ji</rt></ruby>"}/>
+
+        <h3 id="ruby-position"><code>ruby-position</code></h3>
+        <p>De quel côté du texte se place la lecture.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>over</code></td><td>au-dessus, ou à droite d’une colonne</td></tr>
+                <tr><td><code>under</code></td><td>en dessous</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>over</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="ruby-align"><code>ruby-align</code></h3>
+        <p>La façon dont les deux textes se partagent la largeur quand l’un est plus long.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>space-around</code></td><td>de la place autour de chaque lettre</td></tr>
+                <tr><td><code>space-between</code></td><td>les lettres poussées aux bouts</td></tr>
+                <tr><td><code>center</code></td><td>les deux centrés</td></tr>
+                <tr><td><code>start</code></td><td>les deux commencent ensemble</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>space-around</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="ruby-overhang"><code>ruby-overhang</code></h3>
+        <p>Dit si une lecture longue peut déborder sur les caractères voisins.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>elle le peut</td></tr>
+                <tr><td><code>none</code></td><td>elle ne le peut pas</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : oui.</p>
+    </Page>;
+}

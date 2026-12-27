@@ -1,0 +1,31 @@
+body {
+  margin: 16px;
+  font: 16px system-ui, sans-serif;
+  color: #1d3326;
+  background: #f4f7f5;
+}
+h2 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+p { margin: 0 0 8px; line-height: 1.5; }
+.note {
+  max-width: 34em;
+  text-align: left;
+  text-indent: 1.5em;
+  hyphens: manual;
+}
+.cut {
+  width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: none;
+}
+a {
+  color: #2f7d55;
+  text-decoration: underline wavy;
+  text-underline-offset: 4px;
+}

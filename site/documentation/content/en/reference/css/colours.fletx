@@ -1,0 +1,91 @@
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A colour can be a name, a code or a function, and every property that takes a colour takes them all.</Lead>
+        <Example id="reference/css/colours"/>
+        <p>Change <code>--leaf</code> in <code>style.css</code>: every square is made from it.</p>
+
+        <h2>Write a colour</h2>
+        <table>
+            <thead><tr><th>Form</th><th>Example</th><th>What it is</th></tr></thead>
+            <tbody>
+                <tr><td>Name</td><td><code>rebeccapurple</code></td><td>one of the 148 names of CSS</td></tr>
+                <tr><td>Hex code</td><td><code>#2f7d55</code></td><td>red, green, blue; a fourth pair is the opacity</td></tr>
+                <tr><td><code>rgb()</code></td><td><code>rgb(47 125 85 / 50%)</code></td><td>red, green, blue, and the opacity after the slash</td></tr>
+                <tr><td><code>hsl()</code></td><td><code>hsl(150 45% 34%)</code></td><td>hue, saturation, lightness</td></tr>
+                <tr><td><code>hwb()</code></td><td><code>hwb(150 18% 51%)</code></td><td>hue, white, black</td></tr>
+                <tr><td><code>lab()</code>, <code>lch()</code></td><td><code>lch(47% 35 155)</code></td><td>lightness as the eye sees it</td></tr>
+                <tr><td><code>oklab()</code>, <code>oklch()</code></td><td><code>oklch(52% 0.1 155)</code></td><td>the same, more even: change the hue and the lightness holds</td></tr>
+                <tr><td><code>color()</code></td><td><code>color(display-p3 0.2 0.6 0.4)</code></td><td>a colour of a wider space, such as <code>display-p3</code> or <code>rec2020</code></td></tr>
+                <tr><td><code>transparent</code></td><td><code>transparent</code></td><td>fully see-through</td></tr>
+                <tr><td><code>currentcolor</code></td><td><code>currentcolor</code></td><td>the colour of the text of the element</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Make a colour from another</h2>
+        <table>
+            <thead><tr><th>Function</th><th>What it gives</th></tr></thead>
+            <tbody>
+                <tr><td><code>color-mix(in oklab, red 30%, blue)</code></td><td>a mix of two colours</td></tr>
+                <tr><td><code>rgb(from var(--leaf) r g b / 40%)</code></td><td>the channels of a colour, to change one at a time; the same with <code>hsl()</code>, <code>oklch()</code> and the others</td></tr>
+                <tr><td><code>light-dark(#1d3326, #e8f0ea)</code></td><td>the first by day, the second by night</td></tr>
+                <tr><td><code>contrast-color(var(--leaf))</code></td><td>black or white, the one that reads on that colour</td></tr>
+            </tbody>
+        </table>
+        <Care><code>light-dark()</code> needs <code>color-scheme: light dark</code> on the page. See <Xref page="guides/dark">Light and dark</Xref>.</Care>
+
+        <h2>The colours of the system</h2>
+        <p>These names give the colours that the system uses, and follow it by night: <code>canvas</code>, <code>canvastext</code>, <code>linktext</code>, <code>visitedtext</code>, <code>activetext</code>, <code>buttonface</code>, <code>buttontext</code>, <code>buttonborder</code>, <code>field</code>, <code>fieldtext</code>, <code>highlight</code>, <code>highlighttext</code>, <code>mark</code>, <code>marktext</code>, <code>graytext</code>, <code>accentcolor</code>, <code>accentcolortext</code>, <code>selecteditem</code>, <code>selecteditemtext</code>.</p>
+
+        <h2>The properties</h2>
+
+        <h3 id="color"><code>color</code></h3>
+        <p>The colour of the text. Borders, underlines and <code>currentcolor</code> follow it.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;color&gt;</code></td><td>any of the forms above</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>canvastext</code>. Passes to children: yes.</p>
+
+        <h3 id="color-scheme"><code>color-scheme</code></h3>
+        <p>The looks that the page accepts: by day, by night, or both. Fields, scroll bars and <code>canvas</code> follow.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>the day look</td></tr>
+                <tr><td><code>light</code></td><td>the day look</td></tr>
+                <tr><td><code>dark</code></td><td>the night look</td></tr>
+                <tr><td><code>light dark</code></td><td>what the system asks</td></tr>
+                <tr><td><code>only light</code></td><td>the day look, without forced darkening</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="forced-color-adjust"><code>forced-color-adjust</code></h3>
+        <p>When the system forces its own colours for a reader who needs them, whether this element follows.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>it follows</td></tr>
+                <tr><td><code>none</code></td><td>it keeps its own, for a colour chart for instance</td></tr>
+                <tr><td><code>preserve-parent-color</code></td><td>it keeps the colour of its parent</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="print-color-adjust"><code>print-color-adjust</code></h3>
+        <p>Whether backgrounds and colours may be left out to save ink.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>economy</code></td><td>they may be</td></tr>
+                <tr><td><code>exact</code></td><td>printed as seen</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>economy</code>. Passes to children: yes.</p>
+    </Page>;
+}

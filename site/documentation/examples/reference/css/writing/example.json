@@ -1,0 +1,12 @@
+{
+    "id": "reference/css/writing",
+    "folder": "demo",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": "froglight --site demo --size 640x240",
+    "window": {
+        "height": 240
+    }
+}

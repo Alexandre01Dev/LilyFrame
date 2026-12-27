@@ -1,0 +1,12 @@
+{
+    "id": "reference/css/box",
+    "folder": "demo",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": "froglight --site demo --size 640x220",
+    "window": {
+        "height": 220
+    }
+}

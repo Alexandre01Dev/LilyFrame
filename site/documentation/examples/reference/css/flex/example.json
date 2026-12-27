@@ -1,0 +1,12 @@
+{
+    "id": "reference/css/flex",
+    "folder": "demo",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": "froglight --site demo --size 640x210",
+    "window": {
+        "height": 210
+    }
+}

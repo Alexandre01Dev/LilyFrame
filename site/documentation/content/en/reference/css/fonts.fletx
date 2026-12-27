@@ -1,0 +1,297 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>These properties choose the letters: their family, size and weight, and the finer forms that a font holds.</Lead>
+        <Example id="reference/css/fonts"/>
+        <p>Change <code>font-family</code>, <code>font-weight</code> or <code>font-variant-numeric</code> in <code>style.css</code>.</p>
+        <p>To ship a font of your own with the page, see <Xref page="guides/fonts">Fonts</Xref> and <Xref page="reference/css/rules"><code>@font-face</code></Xref>.</p>
+
+        <h2>The family and the size</h2>
+
+        <h3 id="font-family"><code>font-family</code></h3>
+        <p>The names of the fonts, in the order in which they are tried.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>system-ui</code></td><td>the font of the system</td></tr>
+                <tr><td><code>sans-serif</code></td><td>a plain font</td></tr>
+                <tr><td><code>serif</code></td><td>a font with feet</td></tr>
+                <tr><td><code>monospace</code></td><td>letters of one width, for code</td></tr>
+                <tr><td><code>"Inter", sans-serif</code></td><td>your font, and what to use without it</td></tr>
+            </tbody>
+        </table>
+        <p>Passes to children: yes.</p>
+
+        <h3 id="font-size"><code>font-size</code></h3>
+        <p>The height of the letters.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>medium</code></td><td>16px</td></tr>
+                <tr><td><code>14px</code></td><td>a fixed size</td></tr>
+                <tr><td><code>1.2em</code></td><td>1.2 times the size of the parent</td></tr>
+                <tr><td><code>1.125rem</code></td><td>times the size of <code>html</code>: follows the reader’s settings</td></tr>
+                <tr><td><code>small</code></td><td>also <code>xx-small</code>, <code>x-small</code>, <code>large</code>, <code>x-large</code>, <code>xx-large</code>, <code>xxx-large</code></td></tr>
+                <tr><td><code>larger</code></td><td>a step above the parent; <code>smaller</code> a step below</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>medium</code>. Passes to children: yes.</p>
+
+        <h3 id="line-height"><code>line-height</code></h3>
+        <p>The height of one line.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>what the font asks for</td></tr>
+                <tr><td><code>1.5</code></td><td>one and a half times the size: comfortable for text</td></tr>
+                <tr><td><code>24px</code></td><td>a fixed height</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-weight"><code>font-weight</code></h3>
+        <p>How thick the strokes are, from 1 to 1000.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>400</td></tr>
+                <tr><td><code>bold</code></td><td>700</td></tr>
+                <tr><td><code>250</code></td><td>any number, when the font varies</td></tr>
+                <tr><td><code>lighter</code></td><td>thinner than the parent; <code>bolder</code> thicker</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-style"><code>font-style</code></h3>
+        <p>Upright or slanted.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>upright</td></tr>
+                <tr><td><code>italic</code></td><td>the italic of the font</td></tr>
+                <tr><td><code>oblique</code></td><td>slanted letters</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-stretch"><code>font-stretch</code></h3>
+        <p>The narrow or wide forms of the font.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>condensed</code></td><td>narrower</td></tr>
+                <tr><td><code>expanded</code></td><td>wider</td></tr>
+                <tr><td><code>80%</code></td><td>a share of the normal width</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font"><code>font</code></h3>
+        <p>Style, weight, size, line height and family in one. Size and family are needed.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>italic bold 18px/1.4 serif</code></td><td>the whole look at once</td></tr>
+            </tbody>
+        </table>
+        <p>Passes to children: yes.</p>
+
+        <h2>The forms that the font holds</h2>
+        <p>Each of these asks the font for a variant. A font that does not have it shows its ordinary letters.</p>
+
+        <h3 id="font-variant-numeric"><code>font-variant-numeric</code></h3>
+        <p>The shape of the digits.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>tabular-nums</code></td><td>all the same width, so that columns of numbers line up</td></tr>
+                <tr><td><code>oldstyle-nums</code></td><td>digits that rise and fall like small letters</td></tr>
+                <tr><td><code>diagonal-fractions</code></td><td>1/2 drawn as a fraction</td></tr>
+                <tr><td><code>slashed-zero</code></td><td>a zero with a stroke</td></tr>
+                <tr><td><code>ordinal</code></td><td>raised letters after a number</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-variant-caps"><code>font-variant-caps</code></h3>
+        <p>Small capitals and their kin.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>small-caps</code></td><td>small letters drawn as small capitals</td></tr>
+                <tr><td><code>all-small-caps</code></td><td>capitals too</td></tr>
+                <tr><td><code>unicase</code></td><td>one mixed alphabet</td></tr>
+                <tr><td><code>titling-caps</code></td><td>capitals made for titles</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-variant-ligatures"><code>font-variant-ligatures</code></h3>
+        <p>Whether letters are joined, such as <code>fi</code>.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>the usual joins</td></tr>
+                <tr><td><code>none</code></td><td>none</td></tr>
+                <tr><td><code>discretionary-ligatures</code></td><td>the rare ones too</td></tr>
+                <tr><td><code>no-common-ligatures</code></td><td>the usual ones off</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-variant-position"><code>font-variant-position</code></h3>
+        <p>Index and power letters drawn by the font. To lower or raise text with any font, use the <code>&lt;sub&gt;</code> and <code>&lt;sup&gt;</code> elements, or <code>vertical-align</code>.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>sub</code></td><td>index</td></tr>
+                <tr><td><code>super</code></td><td>power</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-variant-east-asian"><code>font-variant-east-asian</code></h3>
+        <p>The forms of Japanese and Chinese letters.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>jis04</code></td><td>the shapes of the 2004 Japanese standard</td></tr>
+                <tr><td><code>simplified</code></td><td>simplified forms</td></tr>
+                <tr><td><code>full-width</code></td><td>letters as wide as characters</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-variant-alternates"><code>font-variant-alternates</code></h3>
+        <p>The other drawings of a letter that a font offers, named in <code>@font-feature-values</code>. To turn one on by its tag, use <code>font-feature-settings</code>.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>historical-forms</code></td><td>old forms</td></tr>
+                <tr><td><code>styleset(name)</code></td><td>a set of the font</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-variant-emoji"><code>font-variant-emoji</code></h3>
+        <p>Whether a character that can be both is drawn as text or as a picture. To choose for one character, write the variation selector U+FE0E (text) or U+FE0F (picture) after it.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>text</code></td><td>as text</td></tr>
+                <tr><td><code>emoji</code></td><td>as a picture</td></tr>
+                <tr><td><code>unicode</code></td><td>as Unicode says</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-variant"><code>font-variant</code></h3>
+        <p>The variants of the properties above, in one.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>small-caps</code></td><td>small capitals</td></tr>
+                <tr><td><code>tabular-nums slashed-zero</code></td><td>both at once</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-kerning"><code>font-kerning</code></h3>
+        <p>Whether the room between two letters follows their shapes.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>the engine chooses</td></tr>
+                <tr><td><code>normal</code></td><td>on</td></tr>
+                <tr><td><code>none</code></td><td>off</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="font-feature-settings"><code>font-feature-settings</code></h3>
+        <p>Turns a feature of the font on by its four-letter tag, when no property above has it.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>"ss01"</code></td><td>the first style set</td></tr>
+                <tr><td><code>"tnum" 1, "zero" 1</code></td><td>two features</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-variation-settings"><code>font-variation-settings</code></h3>
+        <p>The axes of a variable font, by their tags.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>"wght" 650</code></td><td>a weight</td></tr>
+                <tr><td><code>"wdth" 90, "slnt" -8</code></td><td>narrower and slanted</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-optical-sizing"><code>font-optical-sizing</code></h3>
+        <p>Lets a variable font redraw itself for small and large sizes.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>follows the size</td></tr>
+                <tr><td><code>none</code></td><td>one drawing</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="font-palette"><code>font-palette</code></h3>
+        <p>The colours of a font that has several. For a mark whose colours you choose, draw it in SVG.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>light</code></td><td>the palette made for light backgrounds</td></tr>
+                <tr><td><code>dark</code></td><td>the one for dark backgrounds</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: yes.</p>
+
+        <h3 id="font-size-adjust"><code>font-size-adjust</code></h3>
+        <p>Keeps the height of the small letters when another font takes over.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>the size as written</td></tr>
+                <tr><td><code>0.5</code></td><td>small letters half the size</td></tr>
+                <tr><td><code>from-font</code></td><td>taken from the first font</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>none</code>. Passes to children: yes.</p>
+
+        <h2>Letters that the engine would make</h2>
+
+        <h3 id="font-synthesis"><code>font-synthesis</code>, <code>font-synthesis-weight</code>, <code>font-synthesis-style</code>, <code>font-synthesis-small-caps</code></h3>
+        <p>When a font has no bold, italic or small capitals, the engine draws them from the ordinary letters. These say whether it may.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>it may not</td></tr>
+                <tr><td><code>weight style</code></td><td>bold and italic only</td></tr>
+                <tr><td><code>auto</code></td><td>for the three long names: allowed</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>weight style small-caps</code>. Passes to children: yes.</p>
+
+        <h2>Formulas</h2>
+
+        <h3 id="math-style"><code>math-style</code>, <code>math-depth</code>, <code>math-shift</code></h3>
+        <p>In a <code>&lt;math&gt;</code> formula: whether it is drawn in its compact form, how small the letters of indices become, and how high powers sit.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>compact</code></td><td>the small form, as in a line of text</td></tr>
+                <tr><td><code>auto-add</code></td><td><code>math-depth</code>: one level more when the parent is compact</td></tr>
+                <tr><td><code>add(1)</code></td><td><code>math-depth</code>: one level deeper</td></tr>
+            </tbody>
+        </table>
+        <p>Passes to children: yes.</p>
+    </Page>;
+}

@@ -1,0 +1,112 @@
+// from: 1318a3ae
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Les règles qui commencent par <code>@</code> n’habillent aucun élément à elles seules : elles posent des conditions, ordonnent les feuilles ou déclarent ce que la feuille utilise.</Lead>
+        <Example id="reference/css/rules"/>
+        <p>Rendez la fenêtre plus étroite que 500px, ou changez la valeur de <code>--gap</code>.</p>
+
+        <h2>Les conditions</h2>
+
+        <h3 id="media"><code>@media</code></h3>
+        <p>Applique des règles quand la fenêtre ou le système convient : <code>(width &lt; 600px)</code>, <code>(400px &lt;= width)</code>, <code>(orientation: portrait)</code>, <code>(prefers-color-scheme: dark)</code>, <code>(prefers-reduced-motion: reduce)</code>, <code>(prefers-contrast: more)</code>, <code>(forced-colors: active)</code>, <code>(hover: none)</code>, <code>(pointer: coarse)</code>, <code>(resolution &gt;= 2dppx)</code>, <code>(display-mode: standalone)</code>. Reliez-les avec <code>and</code>, <code>or</code>, <code>not</code> et des virgules.</p>
+        <Code type="css" text={"@media (width < 600px) {\n" +
+            "  .side { display: none; }\n" +
+            "}"}/>
+
+        <h3 id="container"><code>@container</code></h3>
+        <p>La même chose, demandée à une boîte autour de l’élément plutôt qu’à la fenêtre : voyez <Xref page="reference/css/adapt">S’adapter à l’écran et au conteneur</Xref>.</p>
+
+        <h3 id="supports"><code>@supports</code></h3>
+        <p>Applique des règles quand une propriété et sa valeur, ou un sélecteur, sont compris : <code>@supports (display: grid)</code>, <code>@supports selector(:has(a))</code>, avec <code>not</code>, <code>and</code>, <code>or</code>.</p>
+
+        <h2>L’ordre et la portée</h2>
+
+        <h3 id="import"><code>@import</code></h3>
+        <p>Fait venir une autre feuille de style de votre dossier. Elle se place avant les autres règles. Une condition ou une couche peut suivre : <code>@import url("print.css") layer(base);</code>.</p>
+
+        <h3 id="layer"><code>@layer</code></h3>
+        <p>Nomme des couches et fixe leur ordre : la couche suivante gagne, quels que soient les sélecteurs. Voyez <Xref page="reference/css/cascade">Quelle règle gagne</Xref>.</p>
+        <Code type="css" text={"@layer base, theme;\n" +
+            "@layer theme { button { background: #2f7d55; } }\n" +
+            "@layer base  { button.big { background: gray; } }"}/>
+
+        <h3 id="scope"><code>@scope</code></h3>
+        <p>Garde des règles à l’intérieur d’une partie de la page, et peut s’arrêter avant une partie intérieure.</p>
+        <Code type="css" text={"@scope (.card) to (.comment) {\n" +
+            "  p { margin: 0; }\n" +
+            "}"}/>
+
+        <h3 id="namespace"><code>@namespace</code></h3>
+        <p>Dit de quel langage de balises parle un sélecteur, quand une page mêle HTML et SVG : <code>@namespace svg url(http://www.w3.org/2000/svg);</code>, puis <code>svg|a</code>.</p>
+
+        <h2>Déclarer ce que la feuille utilise</h2>
+
+        <h3 id="font-face"><code>@font-face</code></h3>
+        <p>Donne un nom à une police de votre dossier, ou du système. Voyez <Xref page="guides/fonts">Les polices</Xref>.</p>
+        <Code type="css" text={"@font-face {\n" +
+            "  font-family: \"Pond\";\n" +
+            "  src: url(\"fonts/pond.woff2\") format(\"woff2\");\n" +
+            "  font-weight: 100 900;\n" +
+            "  font-display: swap;\n" +
+            "}"}/>
+
+        <h3 id="font-feature-values"><code>@font-feature-values</code></h3>
+        <p>Donne des noms aux autres dessins d’une police, pour <code>font-variant-alternates</code>. Pour en activer un par son code, utilisez <Xref page="reference/css/fonts#font-feature-settings"><code>font-feature-settings</code></Xref>.</p>
+
+        <h3 id="counter-style"><code>@counter-style</code></h3>
+        <p>Crée une façon de numéroter, utilisée par <code>list-style-type</code>. Son <code>system</code> est <code>cyclic</code>, <code>fixed</code>, <code>symbolic</code>, <code>alphabetic</code>, <code>numeric</code>, <code>additive</code> ou <code>extends</code>.</p>
+        <Code type="css" text={"@counter-style lily {\n" +
+            "  system: cyclic;\n" +
+            "  symbols: \"❀\";\n" +
+            "  suffix: \" \";\n" +
+            "}\n" +
+            "ul { list-style-type: lily; }"}/>
+
+        <h3 id="property"><code>@property</code></h3>
+        <p>Déclare une variable avec un type, une première valeur et son passage aux enfants. Une variable typée peut être animée.</p>
+        <Code type="css" text={"@property --gap {\n" +
+            "  syntax: \"<length>\";\n" +
+            "  inherits: true;\n" +
+            "  initial-value: 12px;\n" +
+            "}"}/>
+
+        <h3 id="function"><code>@function</code></h3>
+        <p>Crée une fonction à vous, appelée par son nom à tirets.</p>
+        <Code type="css" text={"@function --double(--x) {\n" +
+            "  result: calc(var(--x) * 2);\n" +
+            "}\n" +
+            ".box { width: --double(80px); }"}/>
+
+        <h3 id="keyframes"><code>@keyframes</code></h3>
+        <p>Nomme les étapes d’une animation. Voyez <Xref page="reference/css/animations">Les animations</Xref>.</p>
+
+        <h2>Autour de l’affichage</h2>
+
+        <h3 id="starting-style"><code>@starting-style</code></h3>
+        <p>Donne les valeurs d’où part une transition quand un élément apparaît. Voyez <Xref page="reference/css/transitions">Les transitions</Xref>.</p>
+
+        <h3 id="position-try"><code>@position-try</code></h3>
+        <p>Nomme une autre place pour une boîte flottante, essayée quand la première ne tient pas. Voyez <Xref page="reference/css/anchors">Les ancres et les panneaux flottants</Xref>.</p>
+
+        <h3 id="view-transition"><code>@view-transition</code></h3>
+        <p>Demande un changement animé d’une page à l’autre. Les pages changent d’un coup ; animez vos éléments avec des <Xref page="reference/css/transitions">transitions</Xref> ou des <Xref page="reference/css/animations">animations</Xref>.</p>
+
+        <h3 id="at-page"><code>@page</code></h3>
+        <p>Décrit les pages imprimées : leur taille et leurs marges. Pour remettre une page sous forme d’image, voyez <Xref page="guides/picture-of-a-page">Prendre une page en photo</Xref>.</p>
+
+        <h3 id="page"><code>page</code>, <code>page-orientation</code></h3>
+        <p><code>page</code> envoie un élément vers une règle <code>@page</code> nommée. <code>page-orientation</code>, écrite dans <code>@page</code>, tourne la feuille imprimée.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>la page ordinaire</td></tr>
+                <tr><td><code>upright</code></td><td><code>page-orientation</code> : non tournée</td></tr>
+                <tr><td><code>rotate-left</code></td><td>un quart de tour à gauche</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+    </Page>;
+}
