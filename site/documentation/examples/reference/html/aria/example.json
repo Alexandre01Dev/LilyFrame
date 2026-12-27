@@ -1,0 +1,1 @@
+{"id": "reference/html/aria", "folder": "aria", "order": ["index.html", "frog.svg", "style.css"], "run": {"html": "froglight --site aria --size 480x320"}, "window": {"height": 320}}

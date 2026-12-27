@@ -1,0 +1,1 @@
+{"id": "reference/html/lists-tables", "folder": "lists-tables", "order": ["index.html", "add.js", "style.css"], "run": {"html": "froglight --site lists-tables --size 480x400"}, "window": {"height": 400}}

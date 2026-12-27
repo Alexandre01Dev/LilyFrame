@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<title>Commander</title>
+<link rel="stylesheet" href="style.css">
+
+<form id="order">
+  <fieldset>
+    <legend>Un nénuphar</legend>
+    <label>Votre nom <input name="name" required></label>
+    <label>Taille
+      <select name="size">
+        <optgroup label="Nénuphars">
+          <option value="s">Petit</option>
+          <option value="l">Grand</option>
+        </optgroup>
+      </select></label>
+    <label>Note <input name="note" list="ideas">
+      <datalist id="ideas"><option value="Près des roseaux">
+      </datalist></label>
+    <label><input type="checkbox" name="soft">
+      Un moelleux</label>
+  </fieldset>
+  <button>Commander</button>
+  <input type="reset" value="Recommencer">
+</form>
+<p><output id="out"></output></p>
+<script src="order.js"></script>

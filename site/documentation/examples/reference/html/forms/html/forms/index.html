@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Order a pad</title>
+<link rel="stylesheet" href="style.css">
+
+<form id="order">
+  <fieldset>
+    <legend>A lily pad</legend>
+    <label>Your name <input name="name" required></label>
+    <label>Size
+      <select name="size">
+        <optgroup label="Pads">
+          <option value="s">Small</option>
+          <option value="l">Large</option>
+        </optgroup>
+      </select></label>
+    <label>Note <input name="note" list="ideas">
+      <datalist id="ideas"><option value="Near the reeds">
+      </datalist></label>
+    <label><input type="checkbox" name="soft">
+      A soft one</label>
+  </fieldset>
+  <button>Order</button>
+  <input type="reset" value="Start again">
+</form>
+<p><output id="out"></output></p>
+<script src="order.js"></script>

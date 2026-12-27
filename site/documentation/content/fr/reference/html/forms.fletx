@@ -1,0 +1,147 @@
+// from: b5c13291
+include std.dom;
+import site.{Page, Lead, Example, Xref, Yet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un formulaire rassemble ce que quelqu’un choisit et le remet en une fois. Votre script le reçoit à l’envoi.</Lead>
+        <Example id="reference/html/forms"/>
+        <p>Pressez <em>Commander</em> sans nom, puis avec un nom. La dernière ligne montre ce que contient le formulaire : un nom et une valeur pour chaque champ qui a un <code>name</code>.</p>
+        <h2>Recevoir ce qui est envoyé</h2>
+        <p>La touche <code>Entrée</code> dans un champ, ou un clic sur un bouton du formulaire, l’envoie. Écoutez <code>submit</code>, appelez <code>preventDefault()</code>, puis lisez les champs avec <code>new FormData(form)</code>. Décidez là si les valeurs conviennent, et faites ensuite ce qu’il faut, un <code>fetch</code> par exemple.</p>
+        <h2>Les éléments</h2>
+        <h3 id="el-form"><code>&lt;form&gt;</code></h3>
+        <p>L’ensemble de ce qui est envoyé.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code></td><td>un nom pour <code>document.forms</code></td></tr>
+                <tr><td><code>action</code>, <code>method</code></td><td>où il est censé aller : lisez-les dans votre script</td></tr>
+                <tr><td><code>method="dialog"</code></td><td>dans un <code>&lt;dialog&gt;</code> : l’envoi le ferme</td></tr>
+                <tr><td><code>autocomplete</code>, <code>novalidate</code></td><td>gardés sur l’élément pour votre script</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : un bloc.</p>
+        <p>Attention. Un formulaire ne part pas tout seul vers un serveur : c’est votre script qui l’envoie, dans <code>submit</code>.</p>
+        <h3 id="el-fieldset"><code>&lt;fieldset&gt;</code></h3>
+        <p>Un groupe de champs qui vont ensemble.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>disabled</code></td><td>désactive tous les champs qu’il contient</td></tr>
+                <tr><td><code>name</code></td><td>un nom pour les scripts</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : une bordure creusée et un peu de marge intérieure.</p>
+        <h3 id="el-legend"><code>&lt;legend&gt;</code></h3>
+        <p>Le titre d’un <code>&lt;fieldset&gt;</code>. Il vient en premier à l’intérieur.</p>
+        <p>Au départ : posé sur la bordure du haut.</p>
+        <h3 id="el-label"><code>&lt;label&gt;</code></h3>
+        <p>Les mots d’un champ. Un clic dessus agit sur le champ.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>for</code></td><td>le <code>id</code> du champ. Sans lui, le label contient le champ</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : comme le texte autour.</p>
+        <h3 id="el-button"><code>&lt;button&gt;</code></h3>
+        <p>Un bouton. Il contient du texte, des images, tout ce qui n’est pas un autre contrôle.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>type</code></td><td><code>submit</code> (par défaut dans un formulaire), <code>reset</code> ou <code>button</code></td></tr>
+                <tr><td><code>name</code>, <code>value</code></td><td>envoyés avec le formulaire quand c’est le bouton pressé</td></tr>
+                <tr><td><code>disabled</code></td><td>ne peut pas être pressé</td></tr>
+                <tr><td><code>popovertarget</code>, <code>commandfor</code>, <code>command</code></td><td>ouvre ou ferme un <Xref page="reference/html/panels">panneau</Xref></td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : du petit texte en Arial, une bordure en relief, un fond gris.</p>
+        <p>Attention. Dans un formulaire, un <code>&lt;button&gt;</code> sans <code>type</code> l’envoie. Pour un bouton qui lance seulement votre script, écrivez <code>type="button"</code>.</p>
+        <h3 id="el-select"><code>&lt;select&gt;</code></h3>
+        <p>Une liste dans laquelle choisir.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>multiple</code></td><td>plusieurs choix</td></tr>
+                <tr><td><code>size</code></td><td>combien de lignes sont visibles</td></tr>
+                <tr><td><code>name</code>, <code>required</code>, <code>disabled</code></td><td>comme pour un champ</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : une case à bordure avec une flèche. Elle s’ouvre au clic, avec <code>Entrée</code> et avec les flèches.</p>
+        <p>Attention. Pour donner au champ fermé vos couleurs et vos coins, écrivez <code>appearance: base-select;</code> et habillez-le comme une boîte. La fenêtre dessine la liste ouverte.</p>
+        <h3 id="el-optgroup"><code>&lt;optgroup&gt;</code></h3>
+        <p>Un groupe avec un titre dans une liste.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>label</code></td><td>le titre du groupe</td></tr>
+                <tr><td><code>disabled</code></td><td>aucune de ses options ne peut être choisie</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : son titre en gras.</p>
+        <h3 id="el-option"><code>&lt;option&gt;</code></h3>
+        <p>Un choix.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>ce qui est envoyé. Sans lui, le texte de l’option</td></tr>
+                <tr><td><code>selected</code></td><td>choisie au départ</td></tr>
+                <tr><td><code>disabled</code></td><td>ne peut pas être choisie</td></tr>
+                <tr><td><code>label</code></td><td>un autre texte à montrer</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : une ligne de la liste.</p>
+        <h3 id="el-selectedcontent"><code>&lt;selectedcontent&gt;</code></h3>
+        <p>Dans un <code>&lt;button&gt;</code> qui est le premier enfant d’un <code>&lt;select&gt;</code> : une copie de ce que contient l’option choisie, images comprises.</p>
+        <p>Au départ : le contenu de l’option choisie.</p>
+        <h3 id="el-datalist"><code>&lt;datalist&gt;</code></h3>
+        <p>Des valeurs proposées pour un champ, qui le désigne avec <code>list="id"</code>.</p>
+        <p>Au départ : rien. Un script lit les valeurs avec <code>input.list.options</code>.</p>
+        <p>Attention. Les suggestions affichées sous le champ : <Yet/> Aujourd’hui, proposez les valeurs dans un <code>&lt;select&gt;</code>, ou dessinez votre liste sous le champ.</p>
+        <h3 id="el-textarea"><code>&lt;textarea&gt;</code></h3>
+        <p>Un champ de plusieurs lignes.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>rows</code>, <code>cols</code></td><td>sa taille en lignes et en lettres (2 et 20 sans eux)</td></tr>
+                <tr><td><code>placeholder</code></td><td>un mot gris tant qu’il est vide</td></tr>
+                <tr><td><code>maxlength</code></td><td>le plus grand nombre de lettres qu’on peut taper</td></tr>
+                <tr><td><code>required</code>, <code>readonly</code></td><td>à remplir ; en lecture seule</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : une bordure fine, une police à chasse fixe. <code>Entrée</code> ajoute une ligne.</p>
+        <p>Attention. Le texte d’un <code>&lt;textarea&gt;</code> se met entre ses deux balises, pas dans un attribut <code>value</code>.</p>
+        <h3 id="el-output"><code>&lt;output&gt;</code></h3>
+        <p>L’endroit d’un résultat.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>for</code></td><td>les <code>id</code> des champs dont il vient</td></tr>
+                <tr><td><code>name</code></td><td>un nom pour les scripts</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : comme le texte autour. On l’écrit avec <code>output.value</code>.</p>
+        <h3 id="el-progress"><code>&lt;progress&gt;</code></h3>
+        <p>Où en est une tâche.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>ce qui est fait</td></tr>
+                <tr><td><code>max</code></td><td>le total, 1 sans lui</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : une barre large de 10 lettres. Sans <code>value</code>, elle montre que la fin n’est pas connue.</p>
+        <h3 id="el-meter"><code>&lt;meter&gt;</code></h3>
+        <p>Une mesure dans des limites connues : un niveau, une note.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code>, <code>min</code>, <code>max</code></td><td>la mesure et ses limites (0 et 1)</td></tr>
+                <tr><td><code>low</code>, <code>high</code>, <code>optimum</code></td><td>ce qui est bas, haut et idéal. La barre change de couleur</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : une barre large de 5 lettres.</p>
+        <p>Attention. Pour une tâche qui avance, prenez <code>&lt;progress&gt;</code>.</p>
+    </Page>;
+}

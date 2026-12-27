@@ -1,0 +1,1 @@
+{"id": "reference/html/index", "folder": "index", "order": ["index.html", "style.css"], "run": {"html": "froglight --site index --size 480x300"}, "window": {"height": 300}}

@@ -1,0 +1,108 @@
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A list holds things that follow each other, a table things that have two directions. Both are built from the inside out: the items, then what holds them.</Lead>
+        <Example id="reference/html/lists-tables"/>
+        <p>Press the button: the script adds a row with <code>insertRow()</code>. Remove <code>reversed</code> from the code and the list counts upward.</p>
+        <h2>Lists</h2>
+        <h3 id="el-ul"><code>&lt;ul&gt;</code></h3>
+        <p>A list in which the order does not matter.</p>
+        <p>At first: a disc before each item, 40 px of indent, one line of margin. A list inside a list gets a circle, the next one a square.</p>
+        <p>Watch out. For a menu made of a list, write <code>list-style: none; padding: 0;</code>.</p>
+        <h3 id="el-ol"><code>&lt;ol&gt;</code></h3>
+        <p>A numbered list.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>start</code></td><td>the first number</td></tr>
+                <tr><td><code>reversed</code></td><td>count down</td></tr>
+                <tr><td><code>type</code></td><td><code>1</code>, <code>a</code>, <code>A</code>, <code>i</code> or <code>I</code></td></tr>
+            </tbody>
+        </table>
+        <p>At first: numbers before the items, 40 px of indent.</p>
+        <h3 id="el-li"><code>&lt;li&gt;</code></h3>
+        <p>One item of a list.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>in an <code>&lt;ol&gt;</code>, the number of this item. The next ones count from it</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a line with its marker.</p>
+        <h3 id="el-menu"><code>&lt;menu&gt;</code></h3>
+        <p>A list of commands, such as the buttons of a toolbar.</p>
+        <p>At first: the same as <code>&lt;ul&gt;</code>.</p>
+        <h3 id="el-dl"><code>&lt;dl&gt;</code></h3>
+        <p>Pairs of a term and what is said of it.</p>
+        <p>At first: a block with one line of margin.</p>
+        <h3 id="el-dt"><code>&lt;dt&gt;</code></h3>
+        <p>The term.</p>
+        <p>At first: a block.</p>
+        <h3 id="el-dd"><code>&lt;dd&gt;</code></h3>
+        <p>What is said of the term.</p>
+        <p>At first: a block moved in by 40 px.</p>
+        <h2>Tables</h2>
+        <h3 id="el-table"><code>&lt;table&gt;</code></h3>
+        <p>Data in rows and columns.</p>
+        <p>At first: no borders, 2 px between cells.</p>
+        <p>Watch out. For lines between the cells, write <code>border-collapse: collapse;</code> on the table and a <code>border</code> on the cells.</p>
+        <h3 id="el-caption"><code>&lt;caption&gt;</code></h3>
+        <p>The title of the table. It is the first thing inside it.</p>
+        <p>At first: centred, above the table.</p>
+        <h3 id="el-colgroup"><code>&lt;colgroup&gt;</code></h3>
+        <p>A group of columns, to give them a style.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>span</code></td><td>how many columns, when it holds no <code>&lt;col&gt;</code></td></tr>
+            </tbody>
+        </table>
+        <p>At first: nothing of its own.</p>
+        <h3 id="el-col"><code>&lt;col&gt;</code></h3>
+        <p>One column.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>span</code></td><td>how many columns it stands for</td></tr>
+            </tbody>
+        </table>
+        <p>At first: nothing of its own. A <code>background</code> or a <code>width</code> given to it shows on the column.</p>
+        <h3 id="el-thead"><code>&lt;thead&gt;</code></h3>
+        <p>The rows of the column titles.</p>
+        <p>At first: its rows come first.</p>
+        <h3 id="el-tbody"><code>&lt;tbody&gt;</code></h3>
+        <p>The rows of data.</p>
+        <p>At first: rows centred on their height. The engine adds it when you write rows straight inside the table.</p>
+        <p>Watch out. <code>table &gt; tr</code> in a selector finds nothing in a page read from a file: aim at <code>tbody tr</code>.</p>
+        <h3 id="el-tfoot"><code>&lt;tfoot&gt;</code></h3>
+        <p>The rows of totals.</p>
+        <p>At first: its rows come last.</p>
+        <h3 id="el-tr"><code>&lt;tr&gt;</code></h3>
+        <p>A row.</p>
+        <p>At first: a row of the table.</p>
+        <h3 id="el-th"><code>&lt;th&gt;</code></h3>
+        <p>A cell that titles a row or a column.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>scope</code></td><td><code>row</code> or <code>col</code>: what it titles</td></tr>
+                <tr><td><code>abbr</code></td><td>a short form of the title</td></tr>
+                <tr><td><code>colspan</code>, <code>rowspan</code></td><td>how many columns or rows it covers</td></tr>
+            </tbody>
+        </table>
+        <p>At first: bold and centred.</p>
+        <h3 id="el-td"><code>&lt;td&gt;</code></h3>
+        <p>A cell of data.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>colspan</code></td><td>how many columns it covers</td></tr>
+                <tr><td><code>rowspan</code></td><td>how many rows it covers</td></tr>
+                <tr><td><code>headers</code></td><td>the <code>id</code>s of the cells that title it</td></tr>
+            </tbody>
+        </table>
+        <p>At first: 1 px of padding, text at its left.</p>
+    </Page>;
+}
