@@ -52,7 +52,7 @@ if (new URLSearchParams(location.search).has('draft')) { import('../all/draft.js
 let moved = 0; addEventListener('scroll', () => { moved = performance.now() }, { passive: true })
 
 /** How tall a section will be at this width: between the two widths that were measured. */
-const tall = id => { const l = HEIGHTS[lang][id] ?? [], W = HEIGHTS.widths, w = innerWidth, i = W.findIndex(v => v >= w); return i < 0 ? l.at(-1) : !i ? l[0] : Math.round(l[i - 1] + (l[i] - l[i - 1]) * (w - W[i - 1]) / (W[i] - W[i - 1])) }
+const tall = id => { if (id === 'weights' && innerWidth > 860) return Math.max(640, Math.min(innerHeight - 62, 900)); const l = HEIGHTS[lang][id] ?? [], W = HEIGHTS.widths, w = innerWidth, i = W.findIndex(v => v >= w); return i < 0 ? l.at(-1) : !i ? l[0] : Math.round(l[i - 1] + (l[i] - l[i - 1]) * (w - W[i - 1]) / (W[i] - W[i - 1])) }
 const keep = () => { for (const id in WHERE) if (!page[id]) $('#' + id).style.minHeight = (tall(id) ?? 900) + 'px' }; keep(); addEventListener('resize', keep)
 
 /** Brings a section, once: its files, then, when the page is quiet, the section itself. One that cannot start leaves the rest of the page alone. */
