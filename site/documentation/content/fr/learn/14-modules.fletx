@@ -1,4 +1,4 @@
-// from: dbfe2545
+// from: ad4d9381
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Folder, Shot, Xref};
 
@@ -71,12 +71,12 @@ export fun App(): Node {
         </p>
         <Run command="frog build --target web crossing -o out" output="learn/14-modules/output/not-exported.txt"/>
         <p>
-            <strong>Vous cherchez un canvas.</strong> Depuis Froglet, une page ne peut pas encore dessiner dans un canvas 2D.
+            <strong>Vous cherchez un canvas.</strong> Un script y dessine, et la <Xref page="learn/29-draw">leçon 29</Xref> montre comment.
             Pour des barres comme celles-ci, des éléments et un style suffisent.
         </p>
 
         <h2>Ce que vous avez maintenant</h2>
-        <p>Un calcul testé, et une fenêtre qui répond pendant qu’il tourne. Ensuite, le carnet reçoit son nom.</p>
+        <p>Un calcul testé, et une fenêtre qui répond pendant qu’il tourne. Ensuite, les données viennent <Xref page="learn/15-data">d’ailleurs</Xref>.</p>
         <Folder id="learn/14-modules"/>
     </Page>;
 }

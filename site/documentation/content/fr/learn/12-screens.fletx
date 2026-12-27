@@ -1,4 +1,4 @@
-// from: c88eaee1
+// from: 515e86f5
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Folder, Shot, Xref};
 
@@ -63,8 +63,8 @@ export fun App(): Node {
 
         <h2>Ce que vous avez maintenant</h2>
         <p>
-            Le chemin entier : une fenêtre, un écran, des fichiers, un menu, un fichier à donner, et une application à plusieurs pièces. À
-            partir d’ici, choisissez : <Xref page="guides/index">les guides</Xref> répondent chacun à une question.
+            Une application à plusieurs pièces, et un bouton Retour que vous n’avez pas écrit. Ensuite, voyez
+            <Xref page="learn/13-share">ce que les écrans partagent</Xref> quand ils sont plus nombreux.
         </p>
         <Folder id="learn/12-screens"/>
     </Page>;

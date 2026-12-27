@@ -70,12 +70,12 @@ export fun App(): Node {
         </p>
         <Run command="frog build --target web crossing -o out" output="learn/14-modules/output/not-exported.txt"/>
         <p>
-            <strong>You look for a canvas.</strong> From Froglet, a page cannot draw in a 2D canvas yet. For bars like these,
+            <strong>You look for a canvas.</strong> A script draws in it, and <Xref page="learn/29-draw">lesson 29</Xref> shows how. For bars like these,
             elements and a style are enough.
         </p>
 
         <h2>What you have now</h2>
-        <p>A calculation that is tested, and a window that answers while it runs. Next, the notebook gets its name.</p>
+        <p>A calculation that is tested, and a window that answers while it runs. Next, the data comes <Xref page="learn/15-data">from elsewhere</Xref>.</p>
         <Folder id="learn/14-modules"/>
     </Page>;
 }

@@ -1,4 +1,4 @@
-// from: b01b4211
+// from: f31468a3
 include std.dom;
 import site.{Page, Lead, Run, Shot, Xref};
 
@@ -70,7 +70,7 @@ export fun App(): Node {
         <h2>Ce que vous avez maintenant</h2>
         <p>
             Des yeux à l’intérieur. Si votre question est la mémoire, elle a <Xref page="guides/memory">son guide</Xref>.
-            Ensuite, un écran plus grand : <Xref page="learn/11-components">une liste, un composant, un style</Xref>.
+            Ensuite, ce qui rend une page <Xref page="learn/24-light">rapide et légère</Xref>.
         </p>
     </Page>;
 }
