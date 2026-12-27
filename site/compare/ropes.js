@@ -1,16 +1,16 @@
 // The ropes: what LilyFrame takes less of, tied to a post on each side. The paper sign says how much, and slides to our side as the gap grows.
 import { CHAT, NAMES, amount, gap as less, wins } from './data.js'
 const WORDS = {
-  en: { title: 'The same app, with less memory.', lead: 'The same small chat on both sides. On each rope, the sign says what LilyFrame saves you.', rows: { memory: 'Memory', disk: 'On disk', processes: 'Processes' }, less: 'less', one: ['Just one', 'process'], boxed: ['engine included', 'engine not included'], answer: ['Engine included', 'the same everywhere'], same: 'the same',
-    note: '27\u00a0December\u00a02026, M1\u00a0Pro Mac, macOS\u00a027, window open, ten seconds at rest, five runs.', v8: 'LilyFrame Unbound with V8.', by: { electron: 'Electron\u00a044.', tauri: 'Tauri\u00a02.12, with the WebKit processes that macOS starts for it.', cef: 'CEF\u00a0127, of 2024.' }, wins: (n, l) => `LilyFrame against ${n}: ${l.join(', ')}.` },
-  fr: { title: 'La même app, avec moins de mémoire.', lead: 'Le même petit chat des deux côtés. Sur chaque corde, la pancarte dit ce que LilyFrame vous fait gagner.', rows: { memory: 'Mémoire', disk: 'Sur le disque', processes: 'Processus' }, less: 'de moins', one: ['Un seul', 'processus'], boxed: ['moteur compris', 'moteur non compris'], answer: ['Moteur compris', 'le même partout'], same: 'autant',
-    note: '27\u00a0décembre\u00a02026, Mac M1\u00a0Pro, macOS\u00a027, fenêtre ouverte, dix secondes au repos, cinq essais.', v8: 'LilyFrame Unbound avec V8.', by: { electron: 'Electron\u00a044.', tauri: 'Tauri\u00a02.12, avec les processus de WebKit que macOS lance pour lui.', cef: 'CEF\u00a0127, de 2024.' }, wins: (n, l) => `LilyFrame face à ${n}\u00a0: ${l.join(', ')}.` },
+  en: { title: 'The same app, with less memory.', leads: { electron: 'Electron ships the whole of Chromium. LilyFrame draws with its own engine.', cef: 'CEF ships the whole of Chromium. LilyFrame draws with its own engine.', tauri: 'Tauri borrows the web engine of each system. Ours is the same everywhere.' }, rows: { memory: 'Memory', disk: 'On disk', processes: 'Processes' }, less: 'less', one: ['Just one', 'process'], boxed: ['engine included', 'engine not included'], answer: ['Engine included', 'the same everywhere'], same: 'the same',
+    note: 'The same small chat on both sides, 27\u00a0December\u00a02026, M1\u00a0Pro Mac, macOS\u00a027, window open, ten seconds at rest, five runs.', v8: 'LilyFrame Unbound with V8.', by: { electron: 'Electron\u00a044.', tauri: 'Tauri\u00a02.12, with the WebKit processes that macOS starts for it.', cef: 'CEF\u00a0127, of 2024.' }, wins: (n, l) => `LilyFrame against ${n}: ${l.join(', ')}.` },
+  fr: { title: 'La même app, avec moins de mémoire.', leads: { electron: 'Electron embarque Chromium en entier. LilyFrame dessine avec son propre moteur.', cef: 'CEF embarque Chromium en entier. LilyFrame dessine avec son propre moteur.', tauri: 'Tauri emprunte le moteur web de chaque système. Le nôtre est le même partout.' }, rows: { memory: 'Mémoire', disk: 'Sur le disque', processes: 'Processus' }, less: 'de moins', one: ['Un seul', 'processus'], boxed: ['moteur compris', 'moteur non compris'], answer: ['Moteur compris', 'le même partout'], same: 'autant',
+    note: 'Le même petit chat des deux côtés, le 27\u00a0décembre\u00a02026, Mac M1\u00a0Pro, macOS\u00a027, fenêtre ouverte, dix secondes au repos, cinq essais.', v8: 'LilyFrame Unbound avec V8.', by: { electron: 'Electron\u00a044.', tauri: 'Tauri\u00a02.12, avec les processus de WebKit que macOS lance pour lui.', cef: 'CEF\u00a0127, de 2024.' }, wins: (n, l) => `LilyFrame face à ${n}\u00a0: ${l.join(', ')}.` },
 }
 const KEYS = Object.keys(WORDS.en.rows), FAR = Math.log2(26)
 
 export function ropes(root, { lang, calm }) {
 const t = WORDS[lang], $ = s => root.querySelector(s); let chosen = {}
-root.innerHTML = `<div class="words"><h1>${t.title}</h1><p>${t.lead}</p></div><ul class="ropes"></ul><p class="marks" aria-hidden="true">${t.same}</p><p class="measured"></p><p class="aloud" aria-live="polite"></p>`
+root.innerHTML = `<div class="words"><h1>${t.title}</h1><p class="lead"></p></div><ul class="ropes"></ul><p class="marks" aria-hidden="true">${t.same}</p><p class="measured"></p><p class="aloud" aria-live="polite"></p>`
 const list = $('.ropes'); list.innerHTML = '<i aria-hidden="true"></i>' + KEYS.map(k => `<li data-k="${k}"><h2>${t.rows[k]}</h2><b></b><div class="span"><p class="sign tied"><b></b><span></span></p><svg class="rope" aria-hidden="true"><path/><path/><path/></svg></div><b></b></li>`).join('')
 const rows = KEYS.map(k => { const e = list.querySelector(`[data-k=${k}]`), [, ours, span, theirs] = e.children; return { k, e, ours, theirs, span, sign: span.children[0], gap: span.querySelector('.sign b'), under: span.querySelector('.sign span'), lines: [...span.querySelectorAll('path')], x: 0, loose: 1, to: { x: 0, loose: 1 }, from: { x: 0, loose: 1 } } })
 
@@ -24,7 +24,7 @@ const aim = () => {
     [r.gap.textContent, r.under.textContent] = answered ? t.answer : r.k === 'processes' && u === 1 ? t.one : [less(r.k, u, v, lang), t.less]
   }
   list.style.setProperty('--ropes', rows.filter(r => !r.e.hidden).length)
-  $('.measured').textContent = [t.note, chosen.ours === 'unbound' && t.v8, t.by[chosen.rival]].filter(Boolean).join(' ')
+  $('.lead').textContent = t.leads[chosen.rival]; $('.measured').textContent = [t.note, chosen.ours === 'unbound' && t.v8, t.by[chosen.rival]].filter(Boolean).join(' ')
 }
 const tell = () => { $('.aloud').textContent = t.wins(NAMES[chosen.rival], rows.filter(r => !r.e.hidden).map(r => `${t.rows[r.k].toLowerCase()}, ${r.gap.textContent} ${r.under.textContent}`)) }
 

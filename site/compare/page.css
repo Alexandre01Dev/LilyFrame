@@ -4,7 +4,7 @@ main{position:relative;overflow-x:clip}
 .against.stuck{background:#07161B;box-shadow:0 1px 0 #ffffff14}
 [hidden]{display:none!important}
 /* a view: under the bar and the choices, it has the rest of the window */
-.view{box-sizing:border-box;min-height:min(calc(100svh - 146px),760px);padding:44px var(--marge) 40px;scroll-margin-top:146px}
+.view{box-sizing:border-box;min-height:min(calc(100svh - 146px),760px);padding:44px var(--marge) 40px;scroll-margin-top:146px}#race{scroll-margin-top:146px}
 .view h2{font-weight:500;font-size:clamp(32px,3.5vw,50px);line-height:1.05;letter-spacing:-.034em;text-wrap:balance}.view .lead{margin-top:12px;max-width:40em;font-size:18px;line-height:1.5;color:var(--text);text-wrap:pretty}
 @media(max-width:860px){
   /* the opponent alone stays in sight: our side goes with the page */

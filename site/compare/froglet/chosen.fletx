@@ -1,7 +1,7 @@
 include std.dom;
 include "chosen.moss" as s;
 import kit.{tr, roomy, speaks};
-import choice.{Picker, option};
+import choice.{Choice, Picker, option};
 
 // The two choices of the page, one on each side. They stay in sight, and every view follows them.
 store { left: String = "froglet"; right: String = "electron"; scrolled: Bool = false }
@@ -16,10 +16,13 @@ export fun Sides(): Node {
     if (location.search.contains("with=tauri")) { setRight("tauri"); }
     if (location.search.contains("with=cef")) { setRight("cef"); }
     window.addEventListener("scroll", fun(e: Event) { setScrolled(document.documentElement.scrollTop > 30); });
+    const against = fun(): String { return tr(fr: "Comparé à", en: "Compared with"); };
+    const choose = fun(v: String): Void { setRight(v); remember(); };
+    const others = [option("electron", "Electron"), option("tauri", "Tauri"), option("cef", "CEF 127")];
     return <div class={s.chosenSides(broad: roomy(), stuck: scrolled())}>
-        <Picker label="LilyFrame" value={fun(): String { return left(); }} onChoose={fun(v: String): Void { setLeft(v); remember(); }}
-            options={[option("froglet", tr(fr: "Sans JavaScript", en: "Without JavaScript")), option("unbound", tr(fr: "Avec JavaScript", en: "With JavaScript"))]}/>
-        <Picker label={tr(fr: "Comparé à", en: "Compared with")} value={fun(): String { return right(); }} onChoose={fun(v: String): Void { setRight(v); remember(); }}
-            options={[option("electron", "Electron"), option("tauri", "Tauri"), option("cef", "CEF 127")]}/>
+        <div class={s.chosenOurs(broad: roomy())}><Picker label="LilyFrame" value={fun(): String { return left(); }} onChoose={fun(v: String): Void { setLeft(v); remember(); }}
+            options={[option("froglet", tr(fr: "Sans JavaScript", en: "Without JavaScript")), option("unbound", tr(fr: "Avec JavaScript", en: "With JavaScript"))]}/></div>
+        {if (roomy()) <Picker label={against()} value={fun(): String { return right(); }} onChoose={choose} options={others}/>
+        else <div class={s.chosenRival(stuck: scrolled())}><p class={s.chosenLabel} aria-hidden="true">{against()}</p><Choice label={against()} value={fun(): String { return right(); }} onChoose={choose} options={others}/></div>}
     </div>;
 }

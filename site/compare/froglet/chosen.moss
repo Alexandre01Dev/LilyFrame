@@ -1,11 +1,12 @@
-// The two choices of the page Compare, in sight all the way down.
-tokens { ground: #07161Bf7 }
-page { * { box-sizing: border-box } }
+// The two choices of the page Compare. On a wide window both stay in sight all the way down; on a narrow one, the opponent alone.
+tokens { ground: #07161B; ink: #EFF7F2 }
+page {
+    * { box-sizing: border-box }
+    // a link to a view stops under the bar and the choices
+    html { scroll-padding-top: 146px }
+}
 style chosen-sides {
-    display: grid
-    grid: max-content
-    gap: 14px
-    padding: 92px 18px 0
+    display: contents
     variant broad {
         position: sticky
         z-index: 9
@@ -16,9 +17,24 @@ style chosen-sides {
         align: end
         height: 84px
         margin-top: 84px
-        padding: 0 max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 10px
+        padding: 0 max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 6px
         transition: background-color 200ms
     }
     variant stuck { }
     when broad and stuck { background: ground; shadow: 0 1px 0 #ffffff14 }
 }
+style chosen-ours { margin: 92px 18px 0; variant broad { margin: 0 } }
+style chosen-rival {
+    position: sticky
+    z-index: 9
+    top: 62px
+    display: flex
+    direction: row
+    align: center
+    gap: 12px
+    margin-top: 14px
+    padding: 8px 18px
+    transition: background-color 200ms
+    variant stuck { background: ground; shadow: 0 1px 0 #ffffff14 }
+}
+style chosen-label { flex: none; font-weight: 500; font-size: 17px; line-height: 20px; color: ink }

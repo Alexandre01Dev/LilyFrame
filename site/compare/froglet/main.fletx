@@ -1,16 +1,27 @@
 include std.dom;
-import kit.{listen};
+import kit.{listen, tr};
 import bar.{SiteBar, SiteFoot};
+import room.{measureRoom};
 import chosen.{Sides};
 import ropes.{Ropes};
+import ship.{Ship};
+import race.{Race};
+import systems.{Systems};
+import onweb.{OnWeb};
 
 export fun App(): Node {
     listen();
+    measureRoom();
+    effect { document.title = tr(fr: "LilyFrame, comparé", en: "LilyFrame, compared"); }
     return <div>
         <SiteBar here="compare"/>
         <main>
             <Sides/>
             <Ropes/>
+            <Ship/>
+            <Race/>
+            <Systems/>
+            <OnWeb/>
         </main>
         <SiteFoot/>
     </div>;

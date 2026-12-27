@@ -1,0 +1,14 @@
+include std.dom;
+
+// The size of the window, for the views that need a finer answer than roomy(): MOSS writes nothing for its blocks of width (GAPS.md).
+store { across: Int = 1440; down: Int = 750 }
+
+export fun width(): Int { return across(); }
+export fun tall(): Int { return down(); }
+
+/// Called once, before the views are made.
+export fun measureRoom() {
+    const look = fun() { setAcross(window.innerWidth); setDown(window.innerHeight); };
+    look();
+    window.addEventListener("resize", fun(e: Event) { look(); });
+}

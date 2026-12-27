@@ -1,0 +1,38 @@
+include std.dom;
+include "onweb.moss" as s;
+import kit.{tr, roomy};
+import button.{ButtonTo};
+import bar.{to};
+import room.{width};
+
+// On the web: the same small counter as a page, beside the same one with Vue, Svelte and React. Every file served, gzip level 9, headers
+// left out, 27 December 2026, Vue and React the day before: the figures of WEB, in ../data.js.
+record Page { name: String, note: String, bytes: Int, ours: Bool }
+
+/// 12700 is "12 700" or "12,700", as the reader's language writes it. The thin space does not break the line.
+fun counted(v: Int): String {
+    const n = str(v);
+    const cut = n.length - 3;
+    return n.substring(0, cut) + tr(fr: " ", en: ",") + n.substring(cut, 3) + " " + tr(fr: "octets", en: "bytes");
+}
+
+fun wide(): Bool { return width() > 600; }
+
+fun Row(page: Page): Node {
+    return <li class={s.onwebRow(wide: wide())}>
+        <span class={s.onwebName}>{if (page.ours) "LilyFrame" else if (page.name == "react") tr(fr: "React et React DOM", en: "React and React DOM") else page.name}<small class={s.onwebNote}>{if (page.ours) tr(fr: "en .fletx", en: "in .fletx") else page.note}</small></span>
+        <div class={s.onwebRoom(wide: wide())}><i class={s.onwebBar(ours: page.ours)} style={{"--part": str(Float(page.bytes) / 700.0) + "%"}}></i></div>
+        <b class={s.onwebNumber}>{counted(page.bytes)}</b>
+    </li>;
+}
+
+export fun OnWeb(): Node {
+    const pages = [Page(name: "lily", note: "", bytes: 12700, ours: true), Page(name: "Vue", note: "3.5.48", bytes: 23009, ours: false),
+        Page(name: "Svelte", note: "5.63.0", bytes: 23765, ours: false), Page(name: "react", note: "19.3.1", bytes: 69419, ours: false)];
+    return <section class={s.onwebView(broad: roomy())} id="web">
+        <h2 class={s.onwebTitle} id="onweb-name">{tr(fr: "Et plus léger sur le web.", en: "And lighter on the web.")}</h2>
+        <p class={s.onwebLead}>{tr(fr: "Le même petit compteur, avec chacun d’eux : voici ce que charge votre visiteur. Et le même projet donne aussi l’app de bureau.", en: "The same small counter, with each of them: this is what your visitor loads. And the same project gives you the desktop app too.")}</p>
+        <ul class={s.onwebRows} role="list" aria-labelledby="onweb-name">{for (p in pages) <Row page={p}/>}</ul>
+        <div class={s.onwebEnd}><ButtonTo says={tr(fr: "Voir LilyFrame Web", en: "See LilyFrame Web")} href={to("web/")}/><span class={s.onwebHow}>{tr(fr: "Sur ce compteur, tous les fichiers livrés, compressés en gzip niveau 9. 27 décembre 2026, Vue et React la veille.", en: "On this counter, every file served, compressed with gzip level 9. 27 December 2026, Vue and React the day before.")}</span></div>
+    </section>;
+}

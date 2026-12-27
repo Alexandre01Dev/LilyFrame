@@ -43,13 +43,12 @@ style ropes-row {
     position: relative
     display: grid
     grid: 1fr auto 1fr
-    height: 116px
+    height: 118px
     padding: 0 24px
     variant broad { grid: 150px 148px minmax(0, 1fr) 148px; height: 112px; padding: 0 }
-    // against Tauri two ropes share the room of three
-    variant two { }
-    when broad and two { height: 168px }
-    variant lost { display: none }
+    // on a narrow window, what the numbers hold needs a line or two above the rope
+    variant answered { height: 158px }
+    when broad and answered { height: 112px }
 }
 style ropes-name { font-weight: 400; font-size: 17px; line-height: 34px; color: text; order: 1; variant broad { order: 0; font-size: 20px } }
 style ropes-figure {
@@ -66,7 +65,8 @@ style ropes-figure {
     when broad and theirs { order: 3; padding: 0 0 0 18px; text-align: left }
 }
 // what lies between the posts. On a narrow screen it is under the names
-style ropes-span { position: absolute; left: 12px; right: 12px; top: 34px; bottom: 0; variant broad { position: relative; left: 0; right: 0; top: 0; margin: 0 18px; order: 2 } }
+style ropes-span { position: absolute; left: 12px; right: 12px; top: 34px; bottom: 0; variant answered { top: 74px }
+    variant broad { position: relative; left: 0; right: 0; top: 0; margin: 0 18px; order: 2 } }
 style ropes-drawing { position: absolute; z-index: 2; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none }
 style ropes-strand {
     stroke: #5F5236
@@ -77,6 +77,12 @@ style ropes-strand {
     }
 }
 style ropes-tied { position: absolute; z-index: 1; left: var(x); top: var(y); transform-origin: 50% 6px; transform: translate(-50%, -6px); pointer-events: none; variant broad { transform: translate(-50%, -6px) scale(1.3) } }
+
+// our answer: a strip of paper without a point, in the middle
+style ropes-even { min-width: 114px; min-height: 60px; padding: 15px 16px 0; background: paper; color: on-paper; text-align: center; white-space: nowrap }
+style ropes-even-name { display: block; font-weight: 500; font-size: 22px; line-height: 1; letter-spacing: -0.02em }
+style ropes-even-word { display: block; margin-top: 3px; font-size: 14.5px; line-height: 1.1 }
+style ropes-holds { display: block; margin-top: -2px; font-weight: 400; font-size: 15px; line-height: 1.25; letter-spacing: 0; white-space: normal; color: text; variant broad { font-size: 16px; line-height: 1.3 } }
 
 style ropes-same { height: 24px; font-size: 15px; text-align: center; color: soft; variant broad { margin: 0 166px 0 316px } }
 style ropes-note { margin-top: 14px; font-size: 15px; line-height: 1.55; color: soft }

@@ -3,10 +3,14 @@ include "ship.moss" as s;
 import kit.{tr, roomy};
 import figures.{weighed, tenths};
 import chosen.{ours, rival};
+import room.{width, tall};
 
 // What you ship: each app is a parcel on the same floor, and the face of a parcel is as large as its weight on disk.
 // pixels: the side of a parcel of one MB, the same for every parcel. Only the window changes it. largest: the side of the heaviest one.
-store { pixels: Float = 0.0; largest: Float = 0.0; snug: Bool = false }
+store { pixels: Float = 0.0; largest: Float = 0.0 }
+
+/// A middling window: the words are narrower.
+fun snug(): Bool { return roomy() && width() <= 1160; }
 
 /// The square root of a positive number, in a few steps of Newton: std.math does not work in a page yet (GAPS.md).
 fun root(v: Float): Float {
@@ -18,14 +22,20 @@ fun root(v: Float): Float {
 fun side(app: String): Float { return root(weighed(app).disk) * pixels(); }
 fun widest(apps: List<String>): Float {
     var most: Float = 0.0;
-    for (app in apps) {
-        const v = weighed(app).disk;
-        if (v != null && v > most) { most = v; }
-    }
+    for (app in apps) { if (weighed(app).disk > most) { most = weighed(app).disk; } }
     return root(most);
 }
 fun least(a: Float, b: Float): Float { return if (a < b) a else b; }
 
+fun heading(): String {
+    if (rival() == "tauri") { return tr(fr: "Chez nous, le moteur est compris.", en: "With us, the engine is included."); }
+    return tr(fr: "Ce que vous livrez", en: "What you ship");
+}
+fun lead(): String {
+    if (rival() == "tauri") { return tr(fr: "Tauri emprunte le moteur web de chaque système. Le nôtre est le même partout.", en: "Tauri borrows the web engine of each system. Ours is the same everywhere."); }
+    const them = if (rival() == "cef") "CEF" else "Electron";
+    return them + tr(fr: " embarque Chromium en entier. LilyFrame dessine avec son propre moteur.", en: " ships the whole of Chromium. LilyFrame draws with its own engine.");
+}
 fun inside(app: String): List<String> {
     const own = tr(fr: "votre app", en: "your app");
     const engine = tr(fr: "son propre moteur", en: "its own engine");
@@ -33,32 +43,21 @@ fun inside(app: String): List<String> {
     if (app == "unbound") { return [own, engine, tr(fr: "V8, pour le JavaScript", en: "V8, for JavaScript")]; }
     if (app == "electron") { return [own, "Chromium", "Node"]; }
     if (app == "cef") { return [own, "Chromium"]; }
-    return [own];
+    return [own, tr(fr: "moteur non compris", en: "engine not included")];
 }
 fun title(app: String): String {
     if (app == "electron") { return tr(fr: "Dans le colis d’Electron", en: "In the Electron parcel"); }
     if (app == "tauri") { return tr(fr: "Dans le colis de Tauri", en: "In the Tauri parcel"); }
-    if (app == "cef") { return tr(fr: "Dans le colis de CEF", en: "In the CEF 127 parcel"); }
+    if (app == "cef") { return tr(fr: "Dans le colis de CEF 127", en: "In the CEF 127 parcel"); }
     return tr(fr: "Dans le colis de LilyFrame", en: "In the LilyFrame parcel");
 }
 fun why(app: String): String {
-    if (app != "tauri") { return tr(fr: "Chromium est un navigateur entier. Il part avec chaque app.", en: "Chromium is a whole browser. It leaves with every app."); }
-    return tr(fr: "Avec Tauri, la page est dessinée par la vue web du système : WebView2 sous Windows, WebKit sur macOS et Linux. Ce moteur est déjà sur la machine, vous ne le livrez pas. ",
-        en: "With Tauri, the page is drawn by the system’s web view: WebView2 on Windows, WebKit on macOS and Linux. That engine is already on the machine, so you don’t ship it. ") + small();
+    if (app == "tauri") { return tr(fr: "WebView2 sous Windows, WebKit sur un Mac : une même page peut changer de l’un à l’autre.", en: "WebView2 on Windows, WebKit on a Mac: the same page can change from one to the other."); }
+    return tr(fr: "Chromium est un navigateur entier. Il part avec chaque app.", en: "Chromium is a whole browser. It leaves with every app.");
 }
-/// Said only when the figures say it, or while they are on their way.
-fun small(): String {
-    const theirs = weighed("tauri").disk;
-    const mine = weighed(ours()).disk;
-    if (theirs == null) { return tr(fr: "Le colis sera petit.", en: "The parcel will be small."); }
-    return if (mine != null && theirs < mine) tr(fr: "C’est pour cela que le colis est petit.", en: "That is why the parcel is small.") else "";
-}
-fun soon(): String { return tr(fr: "Mesure en cours", en: "Being measured"); }
+/// One decimal, always: 3.0 and not 3.
 fun weight(app: String): String {
-    const v = weighed(app).disk;
-    if (v == null) { return soon(); }
-    // one decimal, always: 3.0 and not 3
-    const n = str(tenths(v));
+    const n = str(tenths(weighed(app).disk));
     const said = if (n.contains(".")) n else n + ".0";
     return tr(fr: said.replace(".", ",") + " Mo", en: said + " MB");
 }
@@ -70,23 +69,14 @@ fun fits(app: String, long: Float): Bool {
 }
 
 fun Parcel(app: fun(): String, theirs: Bool): Node {
-    // a weight that is not known keeps the last size: the parcel fades where it stands
-    state long: Float = 0.0;
-    state label = "";
-    effect {
-        const to = side(app());
-        if (to != null) { long = to; label = weight(app()); }
-    }
-    const known = fun(): Bool { return weighed(app()).disk != null; };
-    const out = fun(): Bool { return !fits(app(), long); };
-    const large = fun(): Bool { return long > (if (roomy()) 240.0 else 168.0); };
+    const long = fun(): Float { return side(app()); };
+    const large = fun(): Bool { return long() > (if (roomy()) 240.0 else 168.0); };
     return <div class={s.shipSpot(broad: roomy(), theirs: theirs, snug: snug())}>
-        <div class={s.shipBox(away: !known())} aria-hidden={!known()}>
+        <div class={s.shipBox}>
             <i class={s.shipTape(theirs: theirs)}></i>
             <svg class={s.shipUp(broad: roomy(), large: large())} viewBox="0 0 52 48" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 36V6M4 15l9-9 9 9M39 36V6M30 15l9-9 9 9M3 45H49"/></svg>
-            <b class={s.shipPaper(broad: roomy(), theirs: theirs, large: large(), out: out())}>{label}</b>
+            <b class={s.shipPaper(broad: roomy(), theirs: theirs, large: large(), out: !fits(app(), long()))}>{weight(app())}</b>
         </div>
-        <p class={s.shipSoon(broad: roomy(), theirs: theirs, away: known())} aria-hidden={known()}>{soon()}<svg class={s.shipPlace} viewBox="0 0 190 28" preserveAspectRatio="none" stroke-linejoin="round" aria-hidden="true"><path d="M20 1H170L189 27H1Z"/></svg></p>
     </div>;
 }
 
@@ -103,7 +93,7 @@ fun Said(app: fun(): String, apps: List<String>, theirs: Bool): Node {
 
 export fun Ship(): Node {
     const mine = ["froglet", "unbound"];
-    const others = ["electron", "tauri", "cef"];
+    const others = ["electron", "cef", "tauri"];
     state asked = false;
     const sides = <div class={s.shipSides(broad: roomy())}>
         <Said app={fun(): String { return ours(); }} apps={mine} theirs={false}/>
@@ -113,47 +103,38 @@ export fun Ship(): Node {
     </div>;
     const view = <section class={s.shipView(broad: roomy())} id="ship">
         <div class={s.shipWords(broad: roomy())}>
-            <h2 class={s.shipTitle(broad: roomy(), snug: snug())}>{tr(fr: "Ce que vous livrez", en: "What you ship")}</h2>
-            <p class={s.shipLead(broad: roomy(), snug: snug())}>{tr(fr: "Le même petit chat, emballé à la même échelle : deux fois plus de carton, c’est deux fois plus de Mo sur le disque.", en: "The same small chat, packed to one scale: twice the cardboard is twice the megabytes on disk.")}</p>
+            <h2 class={s.shipTitle(broad: roomy(), snug: snug())}>{heading()}</h2>
+            <p class={s.shipLead(broad: roomy(), snug: snug())}>{lead()}</p>
         </div>
         {sides}
-        <p class={s.shipNote}>{tr(fr: "Le même petit chat sur macOS, le 27 décembre 2026 : le dossier à livrer, sur le disque. Un Mo vaut un million d’octets.", en: "The same small chat on macOS, 27 December 2026: the folder you ship, on disk. One MB is a million bytes.")}</p>
+        <p class={s.shipNote}>{tr(fr: "Le même petit chat sur macOS, le 27 décembre 2026 : le dossier à livrer, sur le disque. Deux fois plus de carton, c’est deux fois plus de Mo.", en: "The same small chat on macOS, 27 December 2026: the folder you ship, on disk. Twice the cardboard is twice the megabytes.")}</p>
         <p class={s.shipAloud} aria-live="polite">{if (asked) told(ours()) + " " + told(rival()) else ""}</p>
     </section>;
-    // only a choice makes a parcel slide, and only from a known size: a window that changes size does not
+    // only a choice makes a parcel slide: a window that changes size does not
     const pace = fun(name: String, before: String, now: String): Void {
         if (before == now) { return; }
-        view.style.setProperty(name, if (weighed(before).disk == null) "0ms" else "360ms");
+        view.style.setProperty(name, "360ms");
         asked = true;
     };
-    // a side that is being measured when the page opens has no size yet
-    view.style.setProperty("--ours", "0px");
-    view.style.setProperty("--theirs", "0px");
     var left: String = ours();
     var right: String = rival();
     effect {
-        const a = ours();
-        const b = rival();
-        pace("--pace-ours", left, a);
-        pace("--pace-theirs", right, b);
-        left = a;
-        right = b;
-        const x = side(a);
-        const y = side(b);
-        if (x != null) { view.style.setProperty("--ours", str(x) + "px"); }
-        if (y != null) { view.style.setProperty("--theirs", str(y) + "px"); }
+        pace("--pace-ours", left, ours());
+        pace("--pace-theirs", right, rival());
+        left = ours();
+        right = rival();
+        view.style.setProperty("--ours", str(side(ours())) + "px");
+        view.style.setProperty("--theirs", str(side(rival())) + "px");
         view.style.setProperty("--big", str(largest()) + "px");
     }
     const measure = fun() {
-        if (sides.clientWidth == 0) { return; }
-        setSnug(roomy() && window.innerWidth <= 1160);
         view.style.setProperty("--pace-ours", "0ms");
         view.style.setProperty("--pace-theirs", "0ms");
         const a = widest(mine);
         const b = widest(others);
         const top = if (a > b) a else b;
         const taken = if (roomy()) (if (snug()) 466.0 else 492.0) else 24.0;
-        const free = Float(window.innerHeight - 320);
+        const free = Float(tall() - 320);
         const high = if (free < 280.0) 280.0 else least(free, 400.0);
         setPixels(least(high / top, (Float(sides.clientWidth) - taken) / (a + b)));
         setLargest(top * pixels());
@@ -163,6 +144,4 @@ export fun Ship(): Node {
     return view;
 }
 
-fun told(app: String): String {
-    return weighed(app).name + tr(fr: " : ", en: ": ") + (if (weighed(app).disk == null) tr(fr: "mesure en cours", en: "being measured") else weight(app)) + ".";
-}
+fun told(app: String): String { return weighed(app).name + tr(fr: " : ", en: ": ") + weight(app) + "."; }

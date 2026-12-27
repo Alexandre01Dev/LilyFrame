@@ -10,8 +10,8 @@ record Hang { x: Float, loose: Float }
 
 store { width: Int = 900 }
 
-/// From the middle to our side, as far as it is times less: a doubling is always the same step.
-fun between(a: Float, b: Float): Hang { return Hang(x: log2(a / b) / 4.700439718141092, loose: 0.0); }
+/// From the middle to our side, as far as it is times less: a doubling is always the same step. Not less: our answer stays in the middle.
+fun between(a: Float, b: Float): Hang { return Hang(x: if (a < b) log2(a / b) / 4.700439718141092 else 0.0, loose: 0.0); }
 
 fun middle(h: Hang, w: Float): Float { return w / 2.0 + h.x * (w / 2.0 - (if (w > 500.0) 88.4 else 68.0)); }
 
@@ -78,17 +78,18 @@ fun Rope(name: fun(): String, a: fun(): Float, b: fun(): Float, shown: fun(Float
         }
     }
     const w = fun(): Float { return Float(width()); };
-    const won = fun(): Bool { return a() < b(); };
-    const hung = <div class={s.ropesTied(broad: roomy())}><Sign number={number()} word={word()}/></div>;
+    // our answer to a figure of theirs: a plain strip of paper, and under each number what it holds
+    const answered = fun(): Bool { return a() >= b(); };
+    const hung = <div class={s.ropesTied(broad: roomy())}>{if (answered()) <p class={s.ropesEven}><b class={s.ropesEvenName}>{tr(fr: "Moteur compris", en: "Engine included")}</b><span class={s.ropesEvenWord}>{tr(fr: "le même partout", en: "the same everywhere")}</span></p> else <Sign number={number()} word={word()}/>}</div>;
     effect {
         const x = middle(now, w());
         hung.style.setProperty("--x", str(tenths(x)) + "px");
         hung.style.setProperty("--y", str(tenths(height(now, w(), x) + 3.0)) + "px");
     }
-    return <li class={s.ropesRow(broad: roomy(), two: rival() == "tauri", lost: !won())}>
+    return <li class={s.ropesRow(broad: roomy(), answered: answered())}>
         <h2 class={s.ropesName(broad: roomy())}>{name()}</h2>
-        <b class={s.ropesFigure(broad: roomy())}>{shown(a())}</b>
-        <div class={s.ropesSpan(broad: roomy())}>
+        <b class={s.ropesFigure(broad: roomy())}>{shown(a())}{if (answered()) <small class={s.ropesHolds(broad: roomy())}>{tr(fr: "moteur compris", en: "engine included")}</small>}</b>
+        <div class={s.ropesSpan(broad: roomy(), answered: answered())}>
             {hung}
             <svg class={s.ropesDrawing} aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
                 <path class={s.ropesStrand(part: RopesStrandPart.edge)} d={line(now, w())}/>
@@ -96,19 +97,31 @@ fun Rope(name: fun(): String, a: fun(): Float, b: fun(): Float, shown: fun(Float
                 <path class={s.ropesStrand(part: RopesStrandPart.twist)} d={twist(now, w())}/>
             </svg>
         </div>
-        <b class={s.ropesFigure(broad: roomy(), theirs: true)}>{shown(b())}</b>
+        <b class={s.ropesFigure(broad: roomy(), theirs: true)}>{shown(b())}{if (answered()) <small class={s.ropesHolds(broad: roomy())}>{tr(fr: "moteur non compris", en: "engine not included")}</small>}</b>
     </li>;
 }
 
 fun note(): String {
-    const by = if (rival() == "electron") "Electron 44."
-        else if (rival() == "tauri") tr(fr: "Tauri 2.12, avec les processus de WebKit que macOS lance pour lui.", en: "Tauri 2.12, with the WebKit processes that macOS starts for it.")
-        else tr(fr: "CEF 127, de 2024.", en: "CEF 127, of 2024.");
+    const by = if (rival() == "electron") "Electron 44."
+        else if (rival() == "tauri") tr(fr: "Tauri 2.12, avec les processus de WebKit que macOS lance pour lui.", en: "Tauri 2.12, with the WebKit processes that macOS starts for it.")
+        else tr(fr: "CEF 127, de 2024.", en: "CEF 127, of 2024.");
     const ours8 = if (ours() == "unbound") tr(fr: "LilyFrame Unbound avec V8. ", en: "LilyFrame Unbound with V8. ") else "";
-    return tr(fr: "27 décembre 2026, Mac M1 Pro, macOS 27, fenêtre ouverte, dix secondes au repos, cinq essais. ", en: "27 December 2026, M1 Pro Mac, macOS 27, window open, ten seconds at rest, five runs. ") + ours8 + by;
+    return tr(fr: "27 décembre 2026, Mac M1 Pro, macOS 27, fenêtre ouverte, dix secondes au repos, cinq essais. ", en: "27 December 2026, M1 Pro Mac, macOS 27, window open, ten seconds at rest, five runs. ") + ours8 + by;
+}
+
+/// One sentence for those who do not see the ropes, after a choice.
+fun told(): String {
+    const a = weighed(ours());
+    const b = weighed(rival());
+    const less = tr(fr: " de moins, ", en: " less, ");
+    return tr(fr: "LilyFrame face à ", en: "LilyFrame against ") + b.name + tr(fr: " : mémoire, ", en: ": memory, ") + gap(a.memory, b.memory) + less + tr(fr: "sur le disque, ", en: "on disk, ")
+        + (if (a.disk < b.disk) gap(a.disk, b.disk) + less else tr(fr: "Moteur compris, le même partout, ", en: "Engine included, the same everywhere, ")) + tr(fr: "un seul processus.", en: "just one process.");
 }
 
 export fun Ropes(): Node {
+    state asked = false;
+    const first = ours() + rival();
+    effect { if (ours() + rival() != first) { asked = true; } }
     const list = <ul class={s.ropesList(broad: roomy())}>
         <li class={s.ropesMiddle(broad: roomy())} aria-hidden="true"></li>
         <li class={s.ropesPost(broad: roomy())} aria-hidden="true"></li>
@@ -132,5 +145,6 @@ export fun Ropes(): Node {
         {list}
         <p class={s.ropesSame(broad: roomy())} aria-hidden="true">{tr(fr: "autant", en: "the same")}</p>
         <p class={s.ropesNote}>{note()}</p>
+        <p class={s.ropesAloud} aria-live="polite">{if (asked) told() else ""}</p>
     </section>;
 }
