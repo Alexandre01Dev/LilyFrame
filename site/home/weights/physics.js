@@ -44,7 +44,7 @@ function meet(A, B) {
 }
 
 export class World {
-  constructor() { Object.assign(this, { solids: [], ropes: [], hand: null, kept: new Map(), left: -1e9, right: 1e9, floor: 1e9, line: () => 1e9, gate: null, contacts: [] }) }
+  constructor() { Object.assign(this, { solids: [], ropes: [], hand: null, kept: new Map(), left: -1e9, right: 1e9, floor: 1e9, line: () => 1e9, level: 0, gate: null, contacts: [] }) }
   add(s) { this.solids.push(s); return s }
   /** A rope from a place of one solid to a place of another: it pulls when it is tight, and `long` is what is let out. */
   rope(A, pa, B, pb) { const r = { A, B, pa, pb, long: 0, p: 0, tight: 0 }; this.ropes.push(r); return r }
@@ -80,7 +80,7 @@ export class World {
   }
   /** What the water does to a solid: it lifts the part that is under, and slows it. */
   water(s) {
-    const [l, t, r, b] = s.box, yl = this.line(l + 4), yr = this.line(r - 4); s.was = s.wet; if (b < min(yl, yr)) { s.wet = 0; return }
+    const [l, t, r, b] = s.box, still = s.steady ?? 0, line = x => { const y = this.line(x); return y + (this.level - y) * still }, yl = line(l + 4), yr = line(r - 4); s.was = s.wet; if (b < min(yl, yr)) { s.wet = 0; return }
     const under = ([x, y]) => y - (yl + (yr - yl) * (x - l) / (r - l || 1)), W = s.world, P = []; W.forEach((p, i) => { const q = W[(i + 1) % W.length], a = under(p), c = under(q); if (a >= 0) P.push(p); if (a >= 0 !== c >= 0) { const f = a / (a - c); P.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]) } }); if (P.length < 3) { s.wet = 0; return }
     let A = 0, x = 0, y = 0; P.forEach(([x1, y1], i) => { const [x2, y2] = P[(i + 1) % P.length], c = x1 * y2 - x2 * y1; A += c / 2; x += (x1 + x2) * c / 6; y += (y1 + y2) * c / 6 }); if (A < 1e-3) { s.wet = 0; return } x /= A; y /= A
     const f = s.wet = min(1, A / s.area), v = hypot(s.vx, s.vy); s.push(0, -A * s.floats * GRAVITY, x, y); s.push(-s.vx * s.m * f * (1.1 + v * .0016), -s.vy * s.m * f * (s.slow ?? 1.1 + v * .0016)); s.fw -= s.w * f * 2.6 / s.ii

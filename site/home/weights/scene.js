@@ -2,8 +2,6 @@
 // can be run and checked outside a page. A load is a mass and an area: 400 is what the bottom of the pond stands for.
 import { Solid, World } from './physics.js'
 import { Surface } from './water.js'
-// What a window floats by: under the heaviest load it sinks by some eleven pixels, and one still reads all of it.
-const LIFT = 34
 const { abs, min, max, sqrt, sin, hypot, exp, sign } = Math
 export const RATE = 240, FULL = 400
 const EMPTY = 60, STAYS = 7 // what a window weighs with nothing under it; how long a weight stays where one put it, in seconds
@@ -21,12 +19,15 @@ export class Scene {
   /** What each side weighs, and what the bottom of the pond stands for. */
   weigh(far, scale) { this.far = far; this.scale = scale }
   size(load) { return sqrt(load * 60 / .84) * this.room }
-  /** How deep a window sits under its load, and how much rope brings the ring of the weight to its place on the scale. */
-  draught(load) { return (EMPTY + load * .87) * this.room / LIFT }
+  /** How deep a window sits under its load: a light one skims the pond, a heavy one is drawn into it, up to its last line of text.
+   *  Then how much rope brings the ring of the weight to its place on the scale. */
+  draught(load) { return (4 + 50 * min(1.05, load / FULL) ** 2) * this.room ** 2 }
+  /** What carries a window at that depth; the more it carries, the less the waves move it. */
+  bear(i) { const r = this.rafts[i], load = this.irons[i].load, x = min(1, load / FULL) ** 2; r.floats = (EMPTY + load * .87) / this.draught(load) / r.w0; r.slow = 5.5 + 80 * x; r.steady = .92 * x }
   rope(i) { return max(10, this.irons[i].load * this.unit - this.draught(this.irons[i].load)) }
   place({ W, H, y0, room, windows, homes, sides, margin, small }) {
     const again = this.W !== W; Object.assign(this, { W, H, y0, room }); this.unit = (H - y0 - margin - this.size(375) * 1.15) / 375; this.water.size(W, y0); [this.world.left, this.world.right] = sides; this.world.floor = H - 6
-    this.rafts.forEach((r, i) => { const [w, h] = windows[i]; r.w0 = w; r.h0 = h; r.home = W * homes[i]; r.floats = LIFT / room / w; if (again) { r.x = r.home; r.y = y0 + this.draught(this.irons[i].load) - h / 2; r.a = r.vx = r.vy = r.w = 0 } r.form([[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]], EMPTY); r.under = null; this.ropes[i].pa = [0, h / 2 - 1] })
+    this.rafts.forEach((r, i) => { const [w, h] = windows[i]; r.w0 = w; r.h0 = h; r.home = W * homes[i]; this.bear(i); if (again) { r.x = r.home; r.y = y0 + this.draught(this.irons[i].load) - h / 2; r.a = r.vx = r.vy = r.w = 0 } r.form([[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]], EMPTY); r.under = null; this.ropes[i].pa = [0, h / 2 - 1] }); this.world.level = y0
     { const [a, b] = this.rafts, up = r => -r.h0 / 2 + (small ? 11 : 13.5), apart = max(8, b.home - a.home - (a.w0 + b.w0) / 2); this.link.pa = [a.w0 / 2, up(a)]; this.link.pb = [-b.w0 / 2, up(b)]; this.link.long = apart * 1.1 + 4; if (again) this.line = null }
     this.irons.forEach((w, i) => { this.cast(w, i); if (again) { this.ropes[i].long = this.rope(i); w.x = this.rafts[i].x; w.y = y0 + w.load * this.unit + w.size * .7; w.vx = w.vy = w.w = w.a = 0; w.place(); this.lines[i] = null } w.under = null })
   }
@@ -34,7 +35,7 @@ export class Scene {
   step(h) {
     const { world, water, rafts } = this, q = FULL / this.scale, ease = 1 - exp(-h * 5); this.zoom += (q - this.zoom) * ease
     this.irons.forEach((w, i) => {
-      const mb = this.came ? this.far[i] : 0, load = this.came ? mb * q : 3; w.mb += (mb - w.mb) * ease; if (abs(load - w.load) > .02) { w.load += (load - w.load) * ease; this.cast(w, i) }
+      const mb = this.came ? this.far[i] : 0, load = this.came ? mb * q : 3; w.mb += (mb - w.mb) * ease; if (abs(load - w.load) > .02) { w.load += (load - w.load) * ease; this.cast(w, i); this.bear(i) }
       const r = this.ropes[i], held = world.hand?.s === w; w.idle = held ? 0 : w.idle + h; if (w.on instanceof Solid) { w.last = w.on; w.since = 0 } else w.since = (w.since ?? 9) + h
       const on = w.since < .3 ? w.last : null, off = !!on?.deck && !held && w.idle > STAYS; w.rub = off ? .02 : .6 // it lies on something; in the end a window lets it slide
       if (held || on && (on.deck || w.idle < STAYS)) r.long = max(r.long, min(r.far ?? 0, 2400) + 14) // the reel gives rope to the hand, and to a weight that lies somewhere
