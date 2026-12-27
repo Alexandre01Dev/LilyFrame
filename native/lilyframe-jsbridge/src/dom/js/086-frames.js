@@ -244,12 +244,15 @@
       },
     });
     frameEventTargets.set(proxy, own.eventTarget);
+    standIns.set(proxy, () => realm ?? proxy);
     frameWindowOf.set(doc, proxy);
     return proxy;
   }
   // The page a frame navigates away from is no longer fully active: its listeners stop running.
   function retire(previous) {
     if (!previous) return;
+    if (previous.page) previous.page.die();
+    delete writers[previous.doc];
     frameWindowOf.delete(previous.doc);
     (shared.deadDocs || (shared.deadDocs = new Set())).add(previous.doc);
     // Its realm's requests and sockets end, and what they left waiting goes (076-net.js): nobody reads it any more.
@@ -275,6 +278,7 @@
       // (And those of its templates' contents, with the document these belong to.)
       for (const stack = [previous.doc, N.inert(previous.doc)]; stack.length;) {
         const id = stack.pop();
+        registered.delete(id);
         const w = wrappers.get(id);
         if (w !== undefined) {
           wrappers.delete(id);
@@ -338,6 +342,8 @@
     const owner = N.owner(iframe);
     const blank = srcdoc === null && (src === null || src === '' || /^about:blank/i.test(src));
     const atOnce = initial && blank;
+    // (A javascript: address runs in an empty page of its own, and may write it.)
+    const scripted = srcdoc === null && !blank && isScriptAddress(src);
     let doc;
     // A realm of its own (frameScripts) only for a page of the parent's origin that may run scripts: the realms of a world
     // are not isolated from each other (their objects pass between them), so another origin's page (a data: address,
@@ -359,6 +365,9 @@
     // contentDocument null, its document a SecurityError), as Blink's binding_security.cc rules each access. (The
     // page is not even fetched here, which would read another origin's response into this realm.)
     if (flags !== null && !flags.has('allow-same-origin')) return loadCrossOrigin(iframe, atOnce);
+    // (The host has it live in this world, as its iframe shows it: 0869-pages.js.)
+    const comesHere = sharesWorld && !frameScripts && owner === mainDocument;
+    if (comesHere && srcdoc !== null) return awaitPage(iframe);
     if (srcdoc === null && !blank) {
       let url;
       try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
@@ -367,13 +376,14 @@
       if (holdsLoad && shared.network && !frameScripts && !here && !near && owner === mainDocument && !hasPage(url)) return loadOnceCome(iframe, scriptsAllowed);
       // (A javascript: address's document is an about:blank of this page's origin, HTML's "evaluate a javascript: URL".)
       if (url !== 'about:blank' && !/^javascript:/i.test(url) && !sameOriginRealm(url, owner)) return loadCrossOrigin(iframe, false);
+      if (comesHere && url !== 'about:blank' && !/^javascript:/i.test(url)) return awaitPage(iframe);
     }
     if (frameScripts && newRealm && scriptsAllowed && (srcdoc !== null || blank))
       return loadRealm(iframe, srcdoc !== null ? 'about:srcdoc' : 'about:blank', srcdoc ?? '', atOnce);
     if (srcdoc !== null) {
       doc = newDocument('html', 'text/html', 'about:srcdoc');
       N.parseDocument(doc, srcdoc);
-    } else if (blank) {
+    } else if (blank || scripted) {
       doc = blankDocument('about:blank');
     } else {
       let url;
@@ -417,14 +427,16 @@
     holdNode(iframe);
     frames.set(iframe, entry);
     // An about:blank or srcdoc page of this origin that may run script: a realm of its own once its window is used.
-    const lazyUrl = scriptsAllowed && (srcdoc !== null || blank) ? (srcdoc !== null ? 'about:srcdoc' : 'about:blank') : null;
+    const lazyUrl = scriptsAllowed && (srcdoc !== null || blank || scripted) ? (srcdoc !== null ? 'about:srcdoc' : 'about:blank') : null;
     entry.window = entry.proxy = frameWindow(iframe, doc, lazyUrl);
     documents.get(doc).readyState = 'complete';
     if (atOnce) {
       fireLoadOrError(iframe, 'load');
       return;
     }
-    whenFrameLoads(iframe, entry, !blank, () => {
+    // (One that does nothing but keep the page empty is not worth a window: `void(0)`, `''`, `false`.)
+    if (scripted && lazyUrl !== null && !/^javascript:\s*(?:void\s*\(?\s*0\s*\)?|''|""|false|;|\s)*$/i.test(src)) queueTask(() => { if (frames.get(iframe) === entry) writerOf(doc)?.script(src); });
+    whenFrameLoads(iframe, entry, !blank && !scripted, () => {
       fireEvent(frameEventTargets.get(entry.proxy), new Event('DOMContentLoaded'));
       fireLoadOrError(iframe, 'load');
     });
@@ -604,15 +616,18 @@
     const realm = made[0], entries = made[1];
     entry.realm = realm;
     entry.window = realm;
+    entry.number = made[2];
     frameApply(frameMapSet, frameWindowOf, [doc, realm]);
     childRealms.add(realm, entries);
-    frameDefine(realm, 'frameElement', { __proto__: null, value: wrap(iframe), configurable: true, writable: true });
+    frameDefine(realm, 'frameElement', { __proto__: null, get: () => (frames.get(iframe)?.realm === realm ? wrap(iframe) : null), configurable: true });
     frameDefine(realm, 'name', { __proto__: null, value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
     entries.__lily_adopt('{"href":' + frameJson('' + url) + ',"name":' + frameJson('' + (N.getAttr(iframe, 'name') ?? '')) + ',"viewport":[' +
       frameJson(+viewport[0]) + ',' + frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"liveClock":' + frameJson(!!clockLive) + '}');
     if (pageHidden) entries.__lily_visibility('hidden');
     if (frameStep) entries.__lily_frame_step('' + frameStep);
     if (frameStep || clockLive) entries.__lily_clock('' + liveNow());
+    // (What it has of its own: the rest is what this page puts on it.)
+    entry.had = new Set(Reflect.ownKeys(realm));
     return realm;
   }
   {
@@ -663,12 +678,12 @@
   }
   isFrameWindow = (v) => [...frames.values()].some((f) => f.window === v || (f.proxy !== undefined && f.proxy === v)) || [...steadyWindows.values()].includes(v);
   Object.defineProperties(G.HTMLIFrameElement.prototype, {
-    contentDocument: { get() { const f = frames.get(this[ID]); return f && !f.crossOrigin ? (f.realm ? f.realm.document : wrap(f.doc)) : null; }, configurable: true },
+    contentDocument: { get() { const f = frames.get(this[ID]); if (f && f.unopened) openFrame(this[ID]); return f && !f.crossOrigin ? (f.realm ? f.realm.document : wrap(f.doc)) : null; }, configurable: true },
     contentWindow: { get() { return windowOf(this[ID]); }, configurable: true },
   });
   Object.defineProperty(Document.prototype, 'defaultView', {
     get() {
-      if (this[ID] === mainDocument) return G;
+      if (this[ID] === mainDocument) return ownHooks.dead ? null : ownWindowForCaller();
       const w = frameWindowOf.get(this[ID]) ?? null;
       if (w !== null && steadyWindows.size) for (const [iframe, f] of frames) if (f.doc === this[ID]) return windowOf(iframe);
       return w;

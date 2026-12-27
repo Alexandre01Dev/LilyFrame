@@ -56,6 +56,33 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
   starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
   natively, per-world state in `World::slot`).
 
+## The pages of one origin
+
+An iframe's page of the origin of the page around it lives in that page's world (`lfjs_new_page`), as HTML's similar-origin
+window agent has it: `parent`, `top`, `frames[0]`, `contentWindow`, `contentDocument` and `frameElement` are the things
+themselves, a node goes from one document to the other with its object, an observer of one hears of the other's changes. One
+of another origin has a world of its own (`lfjs_new_in_port_hub`) and shares no object: what crosses is a message. The host
+says which pages are of one origin, by its own word of their origins; a page never does.
+
+- Each page is a realm of the engine (`src/v8world.rs`, `src/lilyjs.c`) with its own globals, its own host entries, its own
+  `World` on this side (its grants, its workers, its gesture) and its own host callback. The host enters the page it calls
+  (`lfjs_enter_page`); an operation a script asks goes to the host of the page whose function asked it, whichever page's
+  script is under way (`src/tests_pages.rs`).
+- The native DOM is one for all. Each document a host shows has its records and its host ids (`Dom::add_page`), so that each
+  host is told the changes of its own page alone, whoever made them; a page that another left something to do has its host
+  told by `page.wake`.
+- What is by document is asked of the page that shows it: a node's box or resolved style, whichever realm asks
+  (`awayPage`, `src/dom/js/0869-pages.js`). A node adopted by another page's document takes that page's prototypes (Blink
+  keeps the first's, whose methods are native): `instanceof` differs there, and there alone.
+- A page without scripts gets its window when the page around it reaches for it (`frame.open`). An iframe with an empty page
+  has a realm only once its window is used, and a host page once something is put in it (`frame.blank`, `__lily_attach`,
+  `src/dom/js/08695-written.js`: `document.open`, `write` and `close` with it).
+- `document.domain` brings no two origins together (Edge 159 does it in a page that is not a secure context). An iframe's
+  `contentWindow` is one object wherever the iframe goes, and its own scripts are given their window itself, so
+  `parent.frames[0] === window` holds there; the two are not equal once a script keeps one to compare it with the other.
+
+Engines without realms (JavaScriptCore, Hermes) give each iframe's page a world of its own: `lfjs_new_page` answers 0.
+
 ## Realms and the stack
 
 A world's realms (the page's, an iframe's under `frameScripts`, each worker's scope) are contexts of one engine, and one
@@ -333,8 +360,8 @@ kept live, the event dispatch algorithm with shadow retargeting, event handlers,
 `requestAnimationFrame` frames, `MessageChannel`), `URL` and `URLSearchParams`, `TextEncoder`/`TextDecoder`, `Blob`,
 `fetch` and `XMLHttpRequest` over the host, `location` and `history` (same-document navigation, hashes, `pushState`),
 storage, cookies, `matchMedia`, ES modules with import maps, and iframes: each connected iframe has its document, and
-when the host asks for it (`"frameScripts"`) a realm of its own (a QuickJS context on the world's runtime, the same
-native DOM, its own globals) where its page's scripts run.
+its page's scripts run in a realm of their own: that of a page the host shows ("The pages of one origin"), or, for a test
+runner that shows none, when it asks for it (`"frameScripts"`), one on the same native DOM.
 
 The host's protocol: it gives the page (`__lily_load`: the tree it parsed, or the HTML itself), runs it (`__lily_run`:
 the nodes put in as a parser would, each script seeing what precedes it), sends events and the time (`__lily_event`,

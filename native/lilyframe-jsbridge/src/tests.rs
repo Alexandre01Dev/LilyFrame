@@ -6979,6 +6979,9 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
         .unwrap();
 }
 
+// An iframe's page of its page's origin, in its page's world.
+#[path = "tests_pages.rs"]
+mod tests_pages;
 // Modal dialogs and popovers: focus, Escape, light dismiss, what is inert.
 #[path = "tests_autofocus.rs"]
 mod autofocus;

@@ -324,8 +324,9 @@ fn a_sandboxed_iframe_stays_told_nothing_when_the_pages_tree_changes() {
         ("sandbox removed from #a", told_nothing),
     ] {
         world.armed = true;
-        scripts.frame(&mut world, view);
+        // (The page's turn before each frame, its iframes' with it, as the hosts give them.)
         for _ in 0..3 {
+            scripts.frame(&mut world, view);
             draw(view);
         }
         assert!(!world.armed, "{step}: its batch taken");
@@ -334,6 +335,7 @@ fn a_sandboxed_iframe_stays_told_nothing_when_the_pages_tree_changes() {
     assert!(world.batches.is_empty());
     view.set_scroll_y(2800.0);
     for _ in 0..3 {
+        scripts.frame(&mut world, view);
         draw(view);
     }
     assert_eq!(withheld(view, "lazybox"), told_nothing, "the lazy one, reached after the tree changed");

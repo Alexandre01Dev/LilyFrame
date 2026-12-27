@@ -138,6 +138,10 @@ struct lilyjs {
     /* The realm whose script is in the host call in progress (lilyjs_calling_realm): 0 the main one, else its index + 1,
        and its kind. */
     int calling_realm, calling_kind;
+    /* The page the host is in (lilyjs_enter_page), or whose script asks it something: 0 the world's own, else the realm of
+       an iframe's page of the same origin that lives here too (lilyjs_new_page). What the host calls runs in it, and
+       lilyjs_user is its. */
+    int page;
     /* The internal classes value_kind_call tells apart, by the class ids of values made as the world's first realm was
        made (kind_classes set then): a runtime keeps one id per built-in class for all its contexts. */
     JSClassID kind_class[11];
@@ -163,6 +167,11 @@ struct lilyjs_realm {
        known by while it lives (a context freed since, its address taken by a newer realm, is found in that one's slot
        first: realm_of looks from the newest). */
     int released;
+    /* The page it is of: itself when it is an iframe's page the host shows (lilyjs_new_page), else the one that made it;
+       that page's document (0: the world's own), and what the host's callback is given for it (NULL: the world's). */
+    int page;
+    uint32_t root;
+    void *user;
 };
 
 void lfdom_free(void *w);
@@ -182,6 +191,29 @@ static struct lilyjs_realm *realm_of(lilyjs *js, JSContext *ctx, int *id)
     if (id)
         *id = 0;
     return NULL;
+}
+
+/* What the host's callback is given for the page it is in (`page`). */
+static void *user_of(lilyjs *js)
+{
+    if (js->page > 0 && (size_t)js->page <= js->realm_count && js->realms[js->page - 1].user)
+        return js->realms[js->page - 1].user;
+    return js->user;
+}
+
+/* The context of the page the host is in. */
+static JSContext *here(lilyjs *js)
+{
+    if (js->page > 0 && (size_t)js->page <= js->realm_count && !js->realms[js->page - 1].released)
+        return js->realms[js->page - 1].ctx;
+    return js->ctx;
+}
+
+/* The document of the page a context is of (0: the world's own): dombind.c's records and host ids are that page's. */
+uint32_t lilyjs_root_of(JSContext *ctx)
+{
+    struct lilyjs_realm *r = realm_of((lilyjs *)JS_GetContextOpaque(ctx), ctx, NULL);
+    return r ? r->root : 0;
 }
 
 extern uint32_t lfdom_past_budget(void);
@@ -250,7 +282,7 @@ void *lilyjs_dom(lilyjs *js)
 
 LILYJS_API void *lilyjs_user(lilyjs *js)
 {
-    return js ? js->user : NULL;
+    return js ? user_of(js) : NULL;
 }
 
 LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom)
@@ -605,7 +637,7 @@ static JSValue evaluate_in(lilyjs *js, JSContext *ctx, const char *code, size_t 
 
 static JSValue evaluate(lilyjs *js, const char *code, size_t length, const char *filename, int module)
 {
-    return evaluate_in(js, js->ctx, code, length, filename, module);
+    return evaluate_in(js, here(js), code, length, filename, module);
 }
 
 /* A script by its source, or by its bytecode, in a realm. */
@@ -772,7 +804,7 @@ static void give_turn(lilyjs *js)
     js->calling_realm = 0;
     js->calling_kind = js->main_kind;
     js->in_host++;
-    js->host(js->user, js, op, sizeof op - 1, "", 0);
+    js->host(user_of(js), js, op, sizeof op - 1, "", 0);
     js->in_host--;
     JS_FreeValue(js->ctx, js->result);
     js->result = result;
@@ -858,7 +890,7 @@ static void leave(lilyjs *js)
 /* The pending exception as text: its message and, for an Error, its stack. */
 static void take_exception(lilyjs *js)
 {
-    JSContext *ctx = js->ctx;
+    JSContext *ctx = here(js);
     JSValue exception = JS_GetException(ctx);
     size_t message_length = 0, stack_length = 0;
     const char *message = JS_ToCStringLen(ctx, &message_length, exception);
@@ -910,17 +942,17 @@ static int take_value(lilyjs *js, JSValue value)
         set_buffer(&js->text, &js->text_length, "", 0);
     } else {
         size_t length = 0;
-        const char *text = JS_ToCStringLen(js->ctx, &length, value);
+        const char *text = JS_ToCStringLen(here(js), &length, value);
         if (text == NULL) {
-            JS_FreeValue(js->ctx, value);
+            JS_FreeValue(here(js), value);
             take_exception(js);
             return LILYJS_EXCEPTION;
         }
         set_buffer(&js->text, &js->text_length, text, length);
-        JS_FreeCString(js->ctx, text);
+        JS_FreeCString(here(js), text);
         js->text_length = lilyjs_utf8_in_place(js->text, js->text_length);
     }
-    JS_FreeValue(js->ctx, value);
+    JS_FreeValue(here(js), value);
     return LILYJS_OK;
 }
 
@@ -979,10 +1011,13 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     struct lilyjs_realm *realm = realm_of(js, ctx, &realm_id);
     js->calling_realm = realm_id;
     js->calling_kind = realm ? realm->kind : js->main_kind;
+    int saved_page = js->page;
+    js->page = realm ? realm->page : 0;
     js->in_host++;
-    int status = joined ? js->host(js->user, js, op, op_length, joined, joined_length)
-                        : js->host(js->user, js, op, op_length, arg ? arg : "", arg_length);
+    int status = joined ? js->host(user_of(js), js, op, op_length, joined, joined_length)
+                        : js->host(user_of(js), js, op, op_length, arg ? arg : "", arg_length);
     js->in_host--;
+    js->page = saved_page;
     js->calling_realm = saved_realm;
     js->calling_kind = saved_kind;
     JSValue result = js->result;
@@ -1311,7 +1346,11 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
             name_length = lilyjs_utf8_in_place(clean, name_length);
         }
         js->in_host++;
-        int status = js->host(js->user, js, "module.load", 11, clean ? clean : name, name_length);
+        struct lilyjs_realm *asks = realm_of(js, ctx, NULL);
+        int saved_page = js->page;
+        js->page = asks ? asks->page : 0;
+        int status = js->host(user_of(js), js, "module.load", 11, clean ? clean : name, name_length);
+        js->page = saved_page;
         js->in_host--;
         free(clean);
         source = status == 0 ? js->result : JS_UNDEFINED;
@@ -1528,9 +1567,13 @@ static JSValue entries_call(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return JS_UNDEFINED;
 }
 
-/* A new realm of the world's runtime, of `kind` (its slot kept, its globals installed): NULL when out of memory. */
-static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
+/* A new realm of the world's runtime, of `kind`, made by a script of `by` (its slot kept, its globals installed): NULL when
+   out of memory. */
+static struct lilyjs_realm *add_realm(lilyjs *js, int kind, JSContext *by)
 {
+    struct lilyjs_realm *maker = realm_of(js, by, NULL);
+    int page = maker ? maker->page : 0;
+    uint32_t root = maker ? maker->root : 0;
     if (js->realm_count == js->realm_capacity) {
         size_t capacity = js->realm_capacity ? js->realm_capacity * 2 : 4;
         struct lilyjs_realm *realms = (struct lilyjs_realm *)realloc(js->realms, capacity * sizeof *realms);
@@ -1548,6 +1591,9 @@ static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
     r->dom = NULL;
     r->entries = JS_UNDEFINED;
     r->released = 0;
+    r->page = page;
+    r->root = root;
+    r->user = NULL;
     JS_SetContextOpaque(ctx, js);
 #ifndef LILYJS_BELLARD
     JS_AddIntrinsicDOMException(ctx);
@@ -1563,9 +1609,31 @@ static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
  * a global a page could read) and `secure` its secure context as the parent decided it. [its global object, its host
  * entries] is returned.
  */
+static JSValue make_realm(JSContext *ctx, int argc, JSValueConst *argv, int shown, void *user, int *id);
+
 static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     (void)this_val;
+    return make_realm(ctx, argc, argv, 0, NULL, NULL);
+}
+
+extern void lfdom_page(void *w, uint32_t doc, uint32_t on);
+
+/* Realm `id` is an iframe's page the host shows from now on, of document `root`, its host's callback given `user`. */
+static void page_shown(lilyjs *js, int id, uint32_t root, void *user)
+{
+    struct lilyjs_realm *r = &js->realms[id - 1];
+    r->kind = LILYJS_REALM_MAIN;
+    r->page = id;
+    r->root = root;
+    r->user = user;
+    lfdom_page(js->dom, root, 1);
+}
+
+/* new_realm_call's realm (`shown` 0), or that of an iframe's page of the same origin, which the host shows (`user` its
+   callback's); `id`, when asked, is given its number. */
+static JSValue make_realm(JSContext *ctx, int argc, JSValueConst *argv, int shown, void *user, int *id)
+{
     lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
     const uint8_t *payload;
     size_t payload_length;
@@ -1574,11 +1642,20 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     if (js->dom == NULL || js->dom_bytecode == NULL
         || !open_envelope(js->dom_bytecode, js->dom_bytecode_length, &payload, &payload_length, &flags, &hash))
         return JS_ThrowTypeError(ctx, "this world has no DOM for a realm");
-    struct lilyjs_realm *r = add_realm(js, LILYJS_REALM_FRAME);
+    struct lilyjs_realm *r = add_realm(js, LILYJS_REALM_FRAME, ctx);
     if (r == NULL)
         return JS_ThrowOutOfMemory(ctx);
+    int number = (int)js->realm_count;
+    if (id)
+        *id = number;
     JSContext *realm = r->ctx;
     JSValue global = JS_GetGlobalObject(realm);
+    if (shown) {
+        uint32_t root = 0;
+        JS_ToUint32(ctx, &root, argv[0]);
+        page_shown(js, number, root, user);
+        JS_SetPropertyStr(realm, global, "__lily_realm_page", JS_NewInt32(realm, number));
+    }
     JS_SetPropertyStr(realm, global, "__lily_realm_main", argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED);
     JS_SetPropertyStr(realm, global, "__lily_realm_parent", argc > 1 ? JS_DupValue(ctx, argv[1]) : JS_UNDEFINED);
     JS_SetPropertyStr(realm, global, "__lily_realm_shared", argc > 2 ? JS_DupValue(ctx, argv[2]) : JS_UNDEFINED);
@@ -1594,8 +1671,20 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     /* Defined, not set: a setter a page put on Array.prototype is never handed the realm or its entries. */
     JSValue pair = JS_NewArray(ctx);
     JS_DefinePropertyValueUint32(ctx, pair, 0, global, JS_PROP_C_W_E);
-    JS_DefinePropertyValueUint32(ctx, pair, 1, JS_DupValue(realm, r->entries), JS_PROP_C_W_E);
+    JS_DefinePropertyValueUint32(ctx, pair, 1, JS_DupValue(realm, js->realms[number - 1].entries), JS_PROP_C_W_E);
+    JS_DefinePropertyValueUint32(ctx, pair, 2, JS_NewInt32(ctx, number), JS_PROP_C_W_E);
     return pair;
+}
+
+/* Realm `id` (not the main one) let go by the bridge: release_realm_call, lilyjs_free_page. */
+static void release_realm(lilyjs *js, int id)
+{
+    JSValue entries = js->realms[id - 1].entries;
+    JSContext *ctx = js->realms[id - 1].ctx;
+    js->realms[id - 1].entries = JS_UNDEFINED;
+    js->realms[id - 1].released = 1;
+    JS_FreeValue(ctx, entries);
+    JS_FreeContext(ctx);
 }
 
 /*
@@ -1615,11 +1704,7 @@ static JSValue release_realm_call(JSContext *ctx, JSValueConst this_val, int arg
         if (r->released || r->kind != LILYJS_REALM_FRAME || !JS_IsObject(r->entries)
             || JS_VALUE_GET_PTR(r->entries) != JS_VALUE_GET_PTR(argv[0]))
             continue;
-        JSValue entries = r->entries;
-        r->entries = JS_UNDEFINED;
-        r->released = 1;
-        JS_FreeValue(r->ctx, entries);
-        JS_FreeContext(r->ctx);
+        release_realm(js, (int)i + 1);
         break;
     }
     return JS_UNDEFINED;
@@ -2118,6 +2203,80 @@ LILYJS_API void lilyjs_free(lilyjs *js)
 
 LILYJS_API void lilyjs_set_budget(lilyjs *js, uint32_t milliseconds) { js->budget = milliseconds; }
 
+/* v8world.rs's lilyjs_new_page: an iframe's page of the world's origin made in this world (`realm` 0), or the realm of an
+   iframe's window a page's script made (new_realm_call), which the host shows from now on. Its number, 0 when it cannot
+   be made. */
+LILYJS_API int lilyjs_new_page(lilyjs *js, void *user, int realm)
+{
+    int made = 0, page = js->page;
+    js->page = 0;
+    enter(js);
+    if (realm > 0) {
+        if ((size_t)realm <= js->realm_count && !js->realms[realm - 1].released && js->realms[realm - 1].kind == LILYJS_REALM_FRAME) {
+            JSContext *ctx = js->realms[realm - 1].ctx;
+            JSValue said = JS_GetPropertyStr(ctx, js->realms[realm - 1].entries, "__lily_document");
+            JSValue document = JS_IsFunction(ctx, said) ? JS_Call(ctx, said, JS_UNDEFINED, 0, NULL) : JS_UNDEFINED;
+            uint32_t root = 0;
+            if (JS_IsException(document))
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            else
+                JS_ToUint32(ctx, &root, document);
+            JS_FreeValue(ctx, document);
+            JS_FreeValue(ctx, said);
+            if (root != 0) {
+                page_shown(js, realm, root, user);
+                made = realm;
+            }
+        }
+    } else if (JS_IsObject(js->entries)) {
+        JSContext *ctx = js->ctx;
+        JSValue seed = JS_GetPropertyStr(ctx, js->entries, "__lily_new_page");
+        JSValue pair = JS_IsFunction(ctx, seed) ? JS_Call(ctx, seed, JS_UNDEFINED, 0, NULL) : JS_UNDEFINED;
+        JS_FreeValue(ctx, seed);
+        if (JS_IsObject(pair)) {
+            JSValue argv[3] = { JS_GetPropertyUint32(ctx, pair, 0), JS_UNDEFINED, JS_GetPropertyUint32(ctx, pair, 1) };
+            JSValue realms = make_realm(ctx, 3, argv, 1, user, &made);
+            if (JS_IsException(realms)) {
+                take_exception(js);
+                made = 0;
+            }
+            JS_FreeValue(ctx, realms);
+            JS_FreeValue(ctx, argv[0]);
+            JS_FreeValue(ctx, argv[2]);
+        } else if (JS_IsException(pair)) {
+            take_exception(js);
+        }
+        JS_FreeValue(ctx, pair);
+    }
+    leave(js);
+    js->page = page;
+    return made;
+}
+
+/* The page the host's next calls are for (0 the world's own); the one it was in. */
+LILYJS_API int lilyjs_enter_page(lilyjs *js, int page)
+{
+    int was = js->page;
+    js->page = page;
+    return was;
+}
+
+/* An iframe's page let go (never the world's own): its realm, freed once no script holds it, and its document. Its code
+   that runs on asks the world's own page. */
+LILYJS_API void lilyjs_free_page(lilyjs *js, int page)
+{
+    if (page <= 0 || (size_t)page > js->realm_count || js->realms[page - 1].page != page || js->realms[page - 1].released)
+        return;
+    js->page = 0;
+    JS_UpdateStackTop(js->rt);
+    uint32_t root = js->realms[page - 1].root;
+    release_realm(js, page);
+    js->realms[page - 1].kind = LILYJS_REALM_FRAME;
+    js->realms[page - 1].page = 0;
+    js->realms[page - 1].user = NULL;
+    lfdom_page(js->dom, root, 0);
+}
+
 static int finish(lilyjs *js, JSValue value, int module);
 
 LILYJS_API int lilyjs_eval(lilyjs *js, const char *code, size_t length, const char *filename, int module)
@@ -2143,20 +2302,21 @@ LILYJS_API int lilyjs_eval(lilyjs *js, const char *code, size_t length, const ch
 static int finish(lilyjs *js, JSValue value, int module)
 {
     int status;
+    JSContext *ctx = here(js);
     if (module && !JS_IsException(value) && JS_IsPromise(value)) {
         /* A module evaluates to a promise (top-level await): its jobs run now, its rejection is the error. */
-        JSContext *ctx;
-        while (JS_ExecutePendingJob(js->rt, &ctx) > 0) { }
-        if (JS_PromiseState(js->ctx, value) == JS_PROMISE_REJECTED) {
-            JSValue reason = JS_PromiseResult(js->ctx, value);
+        JSContext *ran;
+        while (JS_ExecutePendingJob(js->rt, &ran) > 0) { }
+        if (JS_PromiseState(ctx, value) == JS_PROMISE_REJECTED) {
+            JSValue reason = JS_PromiseResult(ctx, value);
             /* (Given to the host as the error: not a rejection left unhandled too.) */
-            rejection_tracker(js->ctx, value, reason, 1, js);
-            JS_Throw(js->ctx, reason);
-            JS_FreeValue(js->ctx, value);
+            rejection_tracker(ctx, value, reason, 1, js);
+            JS_Throw(ctx, reason);
+            JS_FreeValue(ctx, value);
             take_exception(js);
             status = js->interrupted ? LILYJS_INTERRUPTED : LILYJS_EXCEPTION;
         } else {
-            JS_FreeValue(js->ctx, value);
+            JS_FreeValue(ctx, value);
             set_buffer(&js->text, &js->text_length, "", 0);
             status = LILYJS_OK;
         }
@@ -2169,23 +2329,25 @@ static int finish(lilyjs *js, JSValue value, int module)
 LILYJS_API int lilyjs_call(lilyjs *js, const char *name, const char *arg, size_t length)
 {
     enter(js);
-    JSValue global = JS_GetGlobalObject(js->ctx);
+    JSContext *ctx = here(js);
+    JSValue entries = ctx == js->ctx ? js->entries : js->realms[js->page - 1].entries;
+    JSValue global = JS_GetGlobalObject(ctx);
     /* A host entry (`__lily_…`) is the DOM's own, registered natively (__lily_entries): never a global of that name. */
-    JSValue function = !JS_IsUndefined(js->entries) && strncmp(name, "__lily_", 7) == 0
-        ? JS_GetPropertyStr(js->ctx, js->entries, name)
-        : JS_GetPropertyStr(js->ctx, global, name);
+    JSValue function = !JS_IsUndefined(entries) && strncmp(name, "__lily_", 7) == 0
+        ? JS_GetPropertyStr(ctx, entries, name)
+        : JS_GetPropertyStr(ctx, global, name);
     int status;
-    if (!JS_IsFunction(js->ctx, function)) {
+    if (!JS_IsFunction(ctx, function)) {
         status = LILYJS_NO_FUNCTION;
         set_buffer(&js->text, &js->text_length, "", 0);
     } else {
-        JSValue argument = JS_NewStringLen(js->ctx, arg ? arg : "", arg ? length : 0);
-        JSValue value = JS_Call(js->ctx, function, global, 1, &argument);
-        JS_FreeValue(js->ctx, argument);
+        JSValue argument = JS_NewStringLen(ctx, arg ? arg : "", arg ? length : 0);
+        JSValue value = JS_Call(ctx, function, global, 1, &argument);
+        JS_FreeValue(ctx, argument);
         status = take_value(js, value);
     }
-    JS_FreeValue(js->ctx, function);
-    JS_FreeValue(js->ctx, global);
+    JS_FreeValue(ctx, function);
+    JS_FreeValue(ctx, global);
     leave(js);
     return status;
 }
@@ -2228,25 +2390,25 @@ LILYJS_API void lilyjs_result(lilyjs *js, const char *text, size_t length)
 {
     if (js->in_host == 0)
         return;
-    JS_FreeValue(js->ctx, js->result);
-    js->result = JS_NewStringLen(js->ctx, text ? text : "", text ? length : 0);
+    JS_FreeValue(here(js), js->result);
+    js->result = JS_NewStringLen(here(js), text ? text : "", text ? length : 0);
 }
 
 LILYJS_API void lilyjs_result_buffer(lilyjs *js, const uint8_t *bytes, size_t length)
 {
     if (js->in_host == 0)
         return;
-    JS_FreeValue(js->ctx, js->result);
+    JS_FreeValue(here(js), js->result);
     /* (Out of memory: the exception stands, and is what __lily_host gives.) */
-    js->result = JS_NewArrayBufferCopy(js->ctx, bytes, length);
+    js->result = JS_NewArrayBufferCopy(here(js), bytes, length);
 }
 
 LILYJS_API int lilyjs_result_lent(lilyjs *js, uint8_t *bytes, size_t length, void *(*keep)(void *, void *, void *, size_t), void *owner)
 {
     if (js->in_host == 0)
         return 0;
-    JS_FreeValue(js->ctx, js->result);
-    js->result = JS_NewArrayBuffer(js->ctx, bytes, length, 0, (JSReallocArrayBufferDataFunc *)keep, owner, false);
+    JS_FreeValue(here(js), js->result);
+    js->result = JS_NewArrayBuffer(here(js), bytes, length, 0, (JSReallocArrayBufferDataFunc *)keep, owner, false);
     return !JS_IsException(js->result);
 }
 

@@ -140,14 +140,16 @@ impl Clock {
 }
 
 struct Watched {
-    world: World,
+    world: Box<dyn JsWorld>,
     clock: Rc<Clock>,
-    /// An iframe's, counted among those alive.
-    frame: Option<Rc<()>>,
+    /// The view's, counted by its holders: it, and its iframes' worlds.
+    alive: Rc<()>,
+    /// Whether it is an iframe's.
+    frame: bool,
 }
 
 impl Watched {
-    fn timed<R: Default>(&mut self, run: impl FnOnce(&mut World) -> Result<R, String>) -> Result<R, String> {
+    fn timed<R: Default>(&mut self, run: impl FnOnce(&mut dyn JsWorld) -> Result<R, String>) -> Result<R, String> {
         if self.clock.ending.load(Ordering::Relaxed) {
             // (No error: the engine writes those of a page's scripts on stderr, and this is none of theirs.)
             return Ok(R::default());
@@ -157,7 +159,7 @@ impl Watched {
             return Err("the page's scripts took too long: they are cut until its next turn".into());
         }
         let start = Instant::now();
-        let answer = run(&mut self.world);
+        let answer = run(self.world.as_mut());
         self.clock.used.set(self.clock.used.get() + start.elapsed());
         answer
     }
@@ -166,7 +168,7 @@ impl Watched {
 impl JsWorld for Watched {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
         let answer = self.timed(|w| w.call(name, arg));
-        if self.frame.is_some() && name == "__lily_load" && answer.is_ok() {
+        if self.frame && name == "__lily_load" && answer.is_ok() {
             // (An iframe's page gets no preload from the host.)
             for ours in [LIMITS_JS, MEND_JS] {
                 let _ = self.world.eval(ours, "lilyframe-embed");
@@ -176,7 +178,7 @@ impl JsWorld for Watched {
     }
 
     fn run_jobs(&mut self) -> Result<(), String> {
-        self.timed(World::run_jobs)
+        self.timed(|w| w.run_jobs())
     }
 
     fn eval(&mut self, code: &str, filename: &str) -> Result<(), String> {
@@ -192,11 +194,11 @@ impl JsWorld for Watched {
     }
 
     fn set_budget(&mut self, ms: u32) {
-        JsWorld::set_budget(&mut self.world, ms);
+        self.world.set_budget(ms);
     }
 
     fn trim(&mut self) {
-        JsWorld::trim(&mut self.world);
+        self.world.trim();
     }
 
     fn runs_host_scripts(&self) -> bool {
@@ -208,7 +210,7 @@ impl JsWorld for Watched {
     }
 
     fn pending(&self) -> bool {
-        JsWorld::pending(&self.world)
+        self.world.pending()
     }
 
     fn take_records(&mut self) -> Option<Vec<Record>> {
@@ -217,6 +219,28 @@ impl JsWorld for Watched {
 
     fn asker(&self) -> Option<lilyframe_host::held::Asker> {
         self.world.asker()
+    }
+
+    /// The pages of its iframes in this same world, watched as an iframe's world is: their time is this view's, and they
+    /// count among its worlds.
+    fn pages(&self) -> Option<lilyframe_host::family::Pages> {
+        let (pages, clock, alive) = (self.world.pages()?, self.clock.clone(), self.alive.clone());
+        Some(Rc::new(move |realm| {
+            if Rc::strong_count(&alive) > MAX_WORLDS {
+                return None;
+            }
+            let world = pages(realm)?;
+            world.set_wake(worker_news);
+            Some(Box::new(Watched { world, clock: clock.clone(), alive: alive.clone(), frame: true }) as Box<dyn JsWorld>)
+        }))
+    }
+
+    fn page_number(&self) -> Option<i32> {
+        self.world.page_number()
+    }
+
+    fn answers(&mut self, page: &Rc<lilyframe_host::family::Answers>) {
+        self.world.answers(page);
     }
 
     fn take_scroll_axes(&mut self) -> Vec<(i32, bool, f64)> {
@@ -411,16 +435,17 @@ impl Page {
                     w.set_wake(worker_news);
                     let (hub, frames, frames_clock) = (w.port_hub(), grants::frame_lines(&lines), clock.clone());
                     let alive = Rc::new(());
+                    let counted = alive.clone();
                     view.worlds = Some(Rc::new(move || {
                         if Rc::strong_count(&alive) > MAX_WORLDS {
                             return None;
                         }
                         let world = World::open_in(api, &frames, Some(clipboard_op), hub)?;
                         world.set_wake(worker_news);
-                        Some(Box::new(Watched { world, clock: frames_clock.clone(), frame: Some(alive.clone()) })
+                        Some(Box::new(Watched { world: Box::new(world), clock: frames_clock.clone(), alive: alive.clone(), frame: true })
                             as Box<dyn JsWorld>)
                     }));
-                    world = Some(Box::new(Watched { world: w, clock: clock.clone(), frame: None }));
+                    world = Some(Box::new(Watched { world: Box::new(w), clock: clock.clone(), alive: counted, frame: false }));
                 } else {
                     why_none = Some("the page's scripts do not run: no world could be made for them on this thread".to_owned());
                 }

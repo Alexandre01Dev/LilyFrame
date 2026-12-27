@@ -54,9 +54,13 @@
     throw new DOMException(`Failed to set the 'href' property on 'Location': The current window does not have permission to navigate the target frame to '${href}'.`, 'SecurityError');
   }
   // An about:blank or srcdoc page this world runs (086-frames.js's realizeFrame) that sends itself elsewhere.
-  if (!realmParent) {
+  function sendOwnFrame(doc, url, how) {
+    for (const [iframe, f] of frames) if (f.doc === doc && hostGoes) { sendFrame(iframe, url, how); return true; }
+    return false;
+  }
+  if (!shared.sendDocument) {
     shared.sendDocument = (doc, url, how) => {
-      for (const [iframe, f] of frames) if (f.doc === doc && hostGoes) { sendFrame(iframe, url, how); return true; }
+      for (const n of Object.keys(shared.pages.all)) if (shared.pages.all[n].sendDocument(doc, url, how)) return true;
       return false;
     };
   }
@@ -147,19 +151,27 @@
     if (entry === undefined) return null;
     if (!hostGoes || frameScripts) return entry.window;
     const known = steadyWindows.get(iframe);
+    // (To the scripts of the other pages of this world, its window itself: in it, `parent.frames[0] === window`.)
+    // (And one of another origin is, to a page beside it, the window that page knows it by: what it posts is from itself.)
+    const caller = callerPage();
+    if (caller !== null) {
+      if (entry.page) return entry.window;
+      if (entry.crossOrigin && frameOf(caller)) return caller.siblingAt(N.elements(mainDocument, 1, 'iframe').indexOf(iframe)) ?? entry.window;
+    }
     if (known !== undefined) return known;
     let last = entry, proxy;
-    const now = () => {
+    const now = (k) => {
       if (steadyWindows.get(iframe) === proxy) last = frames.get(iframe) ?? last;
+      if (last.unopened && !readUnopened.has(k)) openFrame(iframe);
       return last.window;
     };
     const target = {};
     // (What it is asked of itself is itself; a property that is not this target's is configurable, as a proxy must say.)
     const same = (v) => v !== undefined && v !== null && (v === last.window || v === last.proxy) ? proxy : v;
     proxy = new Proxy(target, {
-      get(t, k) { return same(Reflect.get(now(), k)); },
-      set(t, k, v) { return Reflect.set(now(), k, v); },
-      has(t, k) { return Reflect.has(now(), k); },
+      get(t, k) { return same(Reflect.get(now(k), k)); },
+      set(t, k, v) { return Reflect.set(now(k), k, v); },
+      has(t, k) { return Reflect.has(now(k), k); },
       deleteProperty(t, k) { return Reflect.deleteProperty(now(), k); },
       defineProperty(t, k, d) {
         if (!Reflect.defineProperty(now(), k, d)) return false;
@@ -167,7 +179,7 @@
         return true;
       },
       getOwnPropertyDescriptor(t, k) {
-        const d = Reflect.getOwnPropertyDescriptor(now(), k);
+        const d = Reflect.getOwnPropertyDescriptor(now(k), k);
         if (d === undefined) return Reflect.getOwnPropertyDescriptor(t, k);
         if ('value' in d) d.value = same(d.value);
         const mine = Reflect.getOwnPropertyDescriptor(t, k);
@@ -184,6 +196,7 @@
       preventExtensions() { return false; },
     });
     steadyWindows.set(iframe, proxy);
+    standIns.set(proxy, () => now('window'));
     return proxy;
   }
   // The host's word that an iframe of this page shows another document now: this world's idea of it made again, and its
@@ -191,5 +204,7 @@
   function frameWent(iframe) {
     if (!frames.has(iframe)) return;
     const here = hostCall('frame.here', '' + N.hostId(iframe));
+    // (A page of this world came in it by itself: `frameCame`.)
+    if (sharesWorld && typeof here === 'string' && here !== '') { awaitPage(iframe); return; }
     loadFrame(iframe, false, typeof here === 'string' && here !== '' ? here : null);
   }

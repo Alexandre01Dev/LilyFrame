@@ -34,7 +34,7 @@
   // what its own markup says, a `<base>` least of all), and its base URL as it was then, which no `<base>` there changes
   // later. Its realm asks the one that made it as it starts: the document's wrapper maker is still the other's, and no page
   // has reached the functions used here.
-  makeWrapper.pageMade = (doc) => ({ __proto__: null, base: documents.get(doc)?.base, origin: ownOrigin(), opaque: ofNoOrigin() });
+  makeWrapper.pageMade = (doc) => ({ __proto__: null, base: documents.get(doc)?.base, origin: ownOrigin(), opaque: ofNoOrigin(), state: documents.get(doc), take: (id) => takeState(id) });
   const madeBy = (realmParent && shared.makerOf(N.main())?.pageMade?.(N.main())) || { __proto__: null, base: undefined, origin: null, opaque: false };
   function documentElementOf(doc) {
     for (let c = N.first(doc); c; c = N.next(c)) if (N.kind(c) === 1) return c;
@@ -421,9 +421,10 @@
     get currentScript() { return this[ID] === N.main() ? currentScript : null; }
     open() {
       if (documents.get(this[ID])?.kind === 'xml') throw fail('InvalidStateError', 'open() is for HTML documents.');
+      writerOf(this[ID])?.open();
       return this;
     }
-    close() {}
+    close() { writerOf(this[ID])?.close(); }
     write(...text) { documentWrite(this[ID], text.join('')); }
     writeln(...text) { documentWrite(this[ID], text.join('') + '\n'); }
     get defaultView() { return this[ID] === N.main() ? G : null; }

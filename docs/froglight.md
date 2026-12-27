@@ -1188,10 +1188,17 @@ An iframe whose `srcdoc` or `src` names a page of the site, or whose `src` is a 
 - **Loading**: as Edge 158 (the C# `IframeLoading.Browser`): every iframe once the page is laid out, a `loading="lazy"`
   one once within 2,500 px of the window, on each side (Chromium 152's distance on a fast link, by its own table);
   none with an empty box (`display: none`).
-- **Scripts**: a page with scripts (and an iframe without a `sandbox` that forbids them) runs them in a JS world of its
-  own (`View::worlds`, FrogLight's JS bridge), started when the page is loaded, its timers pumped each frame, drawn or
-  not; its DOM changes compile the page again (`LiveSite`), as the page's own. Its `window.name` is the iframe's
-  `name`. A capture waits for the iframes' timers too.
+- **Scripts**: an iframe's page runs its scripts (without a `sandbox` that forbids them) in its page's JS world when it is
+  of the same origin, a realm of its own there: `parent.x`, `contentWindow.x`, `contentDocument`, `frameElement` are the
+  objects themselves, both ways, and each page's changes are its own view's to show (`family.rs`, the bridge's
+  `0869-pages.js`). Of another origin, it has a world of its own (`View::worlds`, FrogLight's JS bridge). They start once
+  the scripts of the page around have, and have their turns after its own and before the drawing (`View::frames_turn`), drawn or
+  not; their DOM changes compile their page again (`LiveSite`), as the page's own. Its `window.name` is the iframe's
+  `name`. A capture waits for the iframes' timers too. An empty iframe a script writes in (`document.write`, nodes put in
+  its body) shows it.
+- **Which pages share a world**: those of a window whose origin, the host's word (`family::key_of`), is the same; the files
+  of a site's folder are one. Not a page of an opaque origin, nor one with a power beyond a web page's (`Grants::powers`), which
+  its iframes would reach through `parent`.
 - **Pointer and keys**: the pointer over an iframe, or pressed in one until the release, goes to its page; its scripts
   hear it first as the window's page hears its own (`session::script_input`): its moves once a frame, what it goes
   over and leaves, the pointer events and their mouse ones, clicks, double clicks and the context menu, the button the
@@ -1205,7 +1212,7 @@ An iframe whose `srcdoc` or `src` names a page of the site, or whose `src` is a 
   `allow-same-origin`, or a `data:` URL's document, whose origin is opaque, as HTML §7.1.1 gives it) and its page reach each other only as HTML's cross-origin `WindowProxy`
   and `Location`, both ways: `parent.document`, `contentWindow.document` and the like throw a `SecurityError`, and
   `contentDocument` is null. Their messages carry the sender's origin and its window as `source`, and messages waiting
-  for an iframe follow it when the page's nodes move. The host tells the iframe's world (`crossOrigin` in the load);
+  for an iframe follow it when the page's nodes move. The host tells the iframe's page (`crossOrigin` in the load);
   the bridge keeps the rules (`086-frames.js`, `09-host.js`). There is no site isolation: the iframe's world runs in
   its page's process, as every iframe here does. `tests/frame_ports.rs` checks it without any Electron layer.
   ([Electron compatibility](electron-compat.md#windows): what unbound-electron adds for a page from the web.)
@@ -1656,7 +1663,8 @@ loaded, its bytecode was run unchecked, it read the clipboard and opened the sys
   approved them in a dialog at the application's first start (kept in `%LOCALAPPDATA%\LilyFrame\approvals.txt` for that
   folder and that exact request; a capture or a hidden run cannot ask and grants nothing). A manifest found beside the
   content or above it is not read at all: neither its modules nor its capabilities.
-- **No inheritance**: an iframe's world (srcdoc, a file of the site, `sandbox` or not) is declared nothing; a `sandbox`
+- **No inheritance**: an iframe's page (srcdoc, a file of the site, `sandbox` or not) is granted nothing, and is out of the
+  world of a page that has a power (`Grants::powers`: any but the network and the scripts' memory); a `sandbox`
   without `allow-scripts` runs no script; a bundle's own `site` is not taken (its iframes read the bundle's folder).
 - **Native libraries** (the JS bridge, the web view) come from beside froglight.exe, `FROG_JSBRIDGE` / `FROG_WEBVIEW`,
   or the packages of the `--project` named, whose `native` lines must name a file inside the package (no absolute

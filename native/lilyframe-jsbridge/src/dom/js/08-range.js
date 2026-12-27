@@ -48,6 +48,8 @@
   // A text's characters a to b as the host draws them: a box on each line (the host's question is by its element and
   // the offsets in the element's text); null when the host does not answer (an older host, an element it has not).
   function textRects(id, a, b) {
+    const away = layoutPage(id);
+    if (away !== null) return away.textRects(id, a, b);
     const p = N.parent(id);
     if (!p || N.kind(p) !== 1) return null;
     const t = N.hostId(id);

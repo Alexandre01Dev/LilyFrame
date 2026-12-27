@@ -195,6 +195,7 @@
   let workersDue = (_now) => Infinity;
   let sendNative = null, closeNative = null;
   function nextDue() {
+    if (ownHooks.dead) return '';
     let due = tasks.length || portsPending() || rejectionsPending() ? clock : Infinity;
     childRealms.each((r) => {
       let d = Infinity;
@@ -229,6 +230,7 @@
   // Runs what is due by the host's clock: tasks in order, timers by due time, a frame when one is due; up to the host's
   // turn (pumpSlice), at least one of them.
   function pump(now) {
+    if (ownHooks.dead) return '';
     pumpTurns++;
     setClock(now);
     netPoll();
@@ -566,6 +568,8 @@
   // transfer list names arrive as the event's `ports`, as an Electron preload hands a page its MessagePorts.)
   function postMessage(message, targetOrigin, transfer) {
     postMessageArity(arguments.length, 'Window');
+    const from = callerPage();
+    if (from !== null) { postedByPage(from, message, targetOrigin, transfer); return; }
     const options = typeof targetOrigin === 'object' && targetOrigin !== null ? targetOrigin : { targetOrigin, transfer };
     const origin = options.targetOrigin === undefined ? '/' : String(options.targetOrigin);
     if (origin !== '*' && origin !== '/' && origin !== ownOrigin()) {
@@ -2282,7 +2286,8 @@
   const mainState = () => documents.get(N.main());
   const currentURL = () => mainState().url;
   // What the host says of where the page came from and what is around it (09-host.js, `__lily_load`).
-  let pageReferrer = '', pageAncestors = [], ancestorList = null;
+  // (`pageStatus`: the HTTP status of the answer it came in; 0, not told.)
+  let pageReferrer = '', pageAncestors = [], ancestorList = null, pageStatus = 0;
   // What a document at `url` made in the page of the window `around` is told of it: its address (about:blank's), or its
   // origin alone (a srcdoc's), as Chromium says them.
   function referrerWithin(around, url) {
@@ -2385,11 +2390,11 @@
     }
     // An iframe's page: the host's to carry on. Before its `load` is over it leaves no step in the history (but on the
     // user's gesture), nor does its own address again.
-    if (shownInFrame(target.href) && (frameWorld && hostGoes || realmParent && shared.sendDocument)) {
+    if (shownInFrame(target.href) && (frameWorld && hostGoes || unshown() && shared.sendDocument)) {
       askedToGo();
       if (gone) return;
       const asked = { ...how, replace: replace || target.href === current.href && !how.post || (!loadOver && !transientActivation()) };
-      if (realmParent) shared.sendDocument(mainDocument, target.href, asked);
+      if (unshown()) shared.sendDocument(mainDocument, target.href, asked);
       else if (askToGo(OWN_PAGE, target.href, asked) === 'goes') stopReading();
       return;
     }
@@ -2500,7 +2505,7 @@
     replace(url) { navigate(url, true); }
     reload() {
       if (gone) return;
-      if (realmParent && shared.sendDocument && shared.sendDocument(mainDocument, currentURL(), { reload: true })) return;
+      if (unshown() && shared.sendDocument && shared.sendDocument(mainDocument, currentURL(), { reload: true })) return;
       askedToGo();
       const goes = frameWorld && hostGoes ? askToGo(OWN_PAGE, currentURL(), { reload: true }) === 'goes' : hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}') === 'goes';
       if (goes) stopReading();
@@ -3563,7 +3568,7 @@
       name: currentURL(), entryType: 'navigation', startTime: 0, duration: since('loadEventEnd'), initiatorType: 'navigation', nextHopProtocol: '',
       workerStart: 0, redirectStart: 0, redirectEnd: 0, fetchStart: 0, domainLookupStart: 0, domainLookupEnd: 0, connectStart: 0, secureConnectionStart: 0,
       connectEnd: 0, requestStart: 0, responseStart: 0, responseEnd: 0, transferSize: 0, encodedBodySize: 0, decodedBodySize: 0, serverTiming: [],
-      unloadEventStart: 0, unloadEventEnd: 0,
+      unloadEventStart: 0, unloadEventEnd: 0, responseStatus: pageStatus,
     };
     for (const moment of Object.keys(pageTiming)) entry[moment] = since(moment);
     return Object.assign(entry, { type: 'navigate', redirectCount: 0, activationStart: 0, toJSON() { const { toJSON, ...kept } = this; return kept; } });

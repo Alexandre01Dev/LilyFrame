@@ -62,6 +62,13 @@ pub struct World {
     /// page's. Set before its engine is made (`new_world`, a worker's setup) and never replaced after: the engine's
     /// allocator holds it by its address.
     pub memory: RefCell<std::sync::Arc<crate::memory::Family>>,
+    /// The world's own page's World, for an iframe's page that lives in the same engine's world (`lfjs_new_page`); null for
+    /// a world's own page.
+    pub first: Cell<*const World>,
+    /// Those iframes' pages, by their numbers (the world's own page's alone keeps them).
+    pub pages: RefCell<Vec<(c_int, *mut World)>>,
+    /// The page is gone (`let_go`): its scripts that still run, held by another page of its world, ask the host nothing.
+    pub left: Cell<bool>,
     /// How deep the host's entries into the world are (`lfjs_call`, `lfjs_run_jobs`): a worker's requests are served at
     /// the outermost only, never inside a host call.
     pub entries: Cell<u32>,
@@ -91,8 +98,17 @@ impl World {
             served: RefCell::new(None),
             limits: Cell::new((0, 0)),
             memory: RefCell::new(crate::memory::Family::new(0)),
+            first: Cell::new(std::ptr::null()),
+            pages: RefCell::new(Vec::new()),
+            left: Cell::new(false),
             entries: Cell::new(0),
         }))
+    }
+
+    /// The World of its engine's world's own page, when this is an iframe's page in it.
+    pub fn beside(&self) -> Option<&'static World> {
+        // SAFETY: the world's own page's World goes after the pages' (`free_world`).
+        unsafe { self.first.get().as_ref() }
     }
 
     /// Whether this is a worker's world (workers.rs).
@@ -276,6 +292,9 @@ unsafe fn serve(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: 
         unsafe { crate::lfjs_result(js, text.as_ptr().cast(), text.len()) };
         status
     };
+    if world.left.get() {
+        return 0;
+    }
     // Which realm asks, as the engine knows it (the context the call comes from).
     let (realm, kind) = crate::calling_realm(js);
     let Ok(op_text) = std::str::from_utf8(op_bytes) else { return answer("NotSupportedError: an operation's name", 1) };

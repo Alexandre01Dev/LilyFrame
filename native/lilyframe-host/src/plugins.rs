@@ -202,8 +202,13 @@ pub fn folders() -> Vec<PathBuf> {
     list.iter().filter_map(|p| p.path.parent().map(Path::to_path_buf)).collect()
 }
 
-pub fn has_any() -> bool {
+/// Whether the host loaded a library as a plugin (its own, as `electron`'s channel, are not).
+pub fn has_loaded() -> bool {
     PLUGINS.get().is_some_and(|r| !r.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
+}
+
+pub fn has_any() -> bool {
+    has_loaded()
         || BUILTINS.get().is_some_and(|b| !b.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
 }
 

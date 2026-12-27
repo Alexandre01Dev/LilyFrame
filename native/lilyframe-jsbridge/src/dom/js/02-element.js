@@ -507,6 +507,8 @@
   const scrollState = new Map();
   const finite = (v) => (Number.isFinite(+v) ? +v : 0);
   function scrollTo(id, left, top) {
+    const away = layoutPage(id);
+    if (away !== null) { away.scrollTo(id, left, top); return; }
     if (scrollsViewport(id)) { scrollWindow(left, top, false); return; }
     // How far it scrolls is the layout's: what the page changed is laid out first.
     forceLayout();
@@ -677,6 +679,8 @@
     if (computedDeclsCache.size) computedDeclsCache.clear();
   }
   function layoutOf(id) {
+    const away = layoutPage(id);
+    if (away !== null) return away.layoutOf(id);
     const h = N.hostId(id);
     if (numberIsNaN(h)) return null;
     forceLayout();
@@ -721,6 +725,8 @@
     return { port: [left, top, left + l.clientWidth * sx, top + l.clientHeight * sy], scale: [sx, sy] };
   }
   function boxOf(id) {
+    const away = layoutPage(id);
+    if (away !== null) return away.boxOf(id);
     const h = N.hostId(id);
     if (numberIsNaN(h)) return new DOMRect(0, 0, 0, 0);
     forceLayout();
@@ -738,6 +744,8 @@
   // An element's boxes where they show: one for each line an inline element is on (from the host's lines; an older host's: its
   // border box), none for an element without a box.
   function rectsOf(id) {
+    const away = layoutPage(id);
+    if (away !== null) return away.rectsOf(id);
     const h = N.hostId(id);
     if (numberIsNaN(h)) return [];
     forceLayout();

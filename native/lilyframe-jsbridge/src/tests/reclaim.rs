@@ -419,7 +419,7 @@ fn an_observed_element_script_let_go_of_is_freed_and_its_id_not_taken_for_it() {
     // Its id given to a new element of the page, laid out: the observers forgot it, they do not take it for theirs.
     w.eval("fresh = document.createElement('section'); document.body.append(fresh)");
     assert!(dom(&w).is_html(gone, "section"), "the new element did not get the freed id: the test proves nothing");
-    let host = dom(&w).host_id_of(gone).expect("a host id");
+    let host = dom(&w).host_id_of(0, gone).expect("a host id");
     let rect = |y: f64| Laid { rect: [0.0, y, 400.0, 50.0], around: None, scrolls: None, drawn: None };
     w.host.laid_out.insert(Box::leak(host.to_string().into_boxed_str()), rect(0.0));
     w.host.laid_out.insert("3", rect(50.0));

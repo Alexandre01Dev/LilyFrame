@@ -9,11 +9,14 @@
 //! `scripts::clipboard_permitted` says the world may, whatever the page's scripts made of the bridge's own check (E2,
 //! audit 2026-11-25). Nothing panics across the callback.
 
+use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
+use crate::family::{Answers, Pages};
 use crate::scripts::JsWorld;
 
 /// The bridge's ABI this loader speaks (`lfjs_abi_version`).
@@ -132,6 +135,16 @@ pub struct Api {
     ask_turn: Option<unsafe extern "C" fn(*mut c_void)>,
     /// `lfjs_pending` (optional): whether a world has news of its workers or through its ports.
     pending: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    /// `lfjs_new_page`, `lfjs_enter_page` and `lfjs_free_page` (optional, together): pages of one origin in one world.
+    pages: Option<PageFns>,
+}
+
+/// The bridge's functions for the pages of a world (`lfjs_new_page`).
+#[derive(Clone, Copy)]
+struct PageFns {
+    new: unsafe extern "C" fn(*mut c_void, Option<HostFn>, *mut c_void, i32) -> i32,
+    enter: unsafe extern "C" fn(*mut c_void, i32) -> i32,
+    free: unsafe extern "C" fn(*mut c_void, i32),
 }
 
 type NewInHubFn = unsafe extern "C" fn(Option<HostFn>, *mut c_void, usize, usize, u32, u64) -> *mut c_void;
@@ -322,6 +335,17 @@ fn open(path: &Path) -> Result<Api, String> {
         new_in_port_hub: sym(b"lfjs_new_in_port_hub\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, NewInHubFn>(p) }),
         ask_turn: sym(b"lfjs_ask_turn\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p) }),
         pending: sym(b"lfjs_pending\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
+        pages: match (sym(b"lfjs_new_page\0"), sym(b"lfjs_enter_page\0"), sym(b"lfjs_free_page\0")) {
+            // SAFETY: as above.
+            (Some(new), Some(enter), Some(free)) => Some(unsafe {
+                PageFns {
+                    new: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, Option<HostFn>, *mut c_void, i32) -> i32>(new),
+                    enter: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, i32) -> i32>(enter),
+                    free: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, i32)>(free),
+                }
+            }),
+            _ => None,
+        },
     };
     if api.calling_realm.is_none() {
         eprintln!("scripts: {} does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted", path.display());
@@ -373,6 +397,16 @@ pub type ClipboardOp = fn(op: &str, arg: &str) -> Option<Option<String>>;
 struct Context {
     api: &'static Api,
     clipboard: Option<ClipboardOp>,
+    /// The page its operations are answered from (`JsWorld::answers`), whichever page's script is under way in its world.
+    page: RefCell<Option<Rc<Answers>>>,
+    /// That page is gone.
+    gone: Cell<bool>,
+}
+
+impl Context {
+    fn new(api: &'static Api, clipboard: Option<ClipboardOp>) -> Box<Context> {
+        Box::new(Context { api, clipboard, page: RefCell::new(None), gone: Cell::new(false) })
+    }
 }
 
 /// The bridge's `lfjs_keep_rule`: `electron::scripts_site`.
@@ -416,6 +450,9 @@ unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, 
         }
         // SAFETY: the context is the world's own (`World::open`), alive while the world is.
         let ctx = unsafe { &*(ctx as *const Context) };
+        if ctx.gone.get() {
+            return;
+        }
         // SAFETY: the bridge passes valid (pointer, length) pairs for the call.
         let bytes = |p: *const c_char, n: usize| if p.is_null() || n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p.cast::<u8>(), n) } };
         let op = String::from_utf8_lossy(bytes(op, op_len)).into_owned();
@@ -425,7 +462,8 @@ unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, 
         // the page's realm).
         // SAFETY: a live world, inside its host call.
         let realm = unsafe { realm_asking(ctx.api.calling_realm, js) };
-        let answer = crate::scripts::with_calling_realm(realm, || {
+        let page = ctx.page.borrow().clone();
+        let answer = crate::scripts::with_calling_realm(realm, || crate::scripts::answered_from(page.as_deref(), || {
             // (An argument that ends with bytes as they are, never read as text: a canvas's pixels.)
             if crate::scripts::takes_bytes(&op) {
                 return crate::scripts::host_op_bytes(&op, raw);
@@ -443,10 +481,10 @@ unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, 
             } else {
                 crate::scripts::host_op(&op, &arg)
             }
-        });
+        }));
         // The envelopes the answer's markers name, given by file before the bridge reads the answer.
         if let Some(load_file) = ctx.api.load_bytecode_file {
-            for path in crate::scripts::take_bytecode_files() {
+            for path in crate::scripts::answered_from(page.as_deref(), crate::scripts::take_bytecode_files) {
                 if let Ok(c) = CString::new(path) {
                     // SAFETY: a live world, a NUL-terminated path.
                     unsafe { load_file(js, c.as_ptr()) };
@@ -458,7 +496,7 @@ unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, 
             unsafe { (ctx.api.result)(js, answer.as_ptr().cast(), answer.len()) };
         }
         // (`fetch.body`'s answer, an ArrayBuffer to the script.)
-        if let (Some(bytes), Some(result_buffer)) = (crate::scripts::take_answer_bytes(), ctx.api.result_buffer) {
+        if let (Some(bytes), Some(result_buffer)) = (crate::scripts::answered_from(page.as_deref(), crate::scripts::take_answer_bytes), ctx.api.result_buffer) {
             unsafe extern "C" fn gone(owner: *mut c_void) {
                 // SAFETY: the box given with the buffer, given back once.
                 drop(unsafe { Box::from_raw(owner.cast::<Vec<u8>>()) });
@@ -476,13 +514,34 @@ unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, 
 const OUT_OF_MEMORY: &str = "out of memory";
 const LFJS_INTERRUPTED: i32 = 2;
 
-/// One isolated world of the bridge, with the emulated DOM.
-pub struct World {
+/// An isolated world of the bridge, for as long as a page lives in it.
+struct Engine {
     api: &'static Api,
-    /// Null once the world was freed for passing its memory limit.
-    js: *mut c_void,
-    /// Boxed: its address is the callback's context for the world's life.
-    _context: Box<Context>,
+    /// Null once the world was freed, for passing its memory limit or with its last page.
+    js: Cell<*mut c_void>,
+    /// The calls into it under way: it is not freed within one.
+    calls: Cell<u32>,
+}
+
+impl Engine {
+    /// Frees the world. (Nothing is called in it from here on.)
+    fn free(&self) {
+        let js = self.js.replace(std::ptr::null_mut());
+        if !js.is_null() {
+            // SAFETY: a live world, not used again, no call into it under way.
+            unsafe { (self.api.free)(js) };
+        }
+    }
+}
+
+/// A page's own world of the bridge, with the emulated DOM: a world of its own, or its place in that of the pages of its
+/// origin (`JsWorld::pages`).
+pub struct World {
+    engine: Rc<Engine>,
+    /// Its number there (0: the first).
+    page: i32,
+    /// Boxed: its address is the callback's context for the page's life.
+    context: Box<Context>,
     /// The bridge refused the capabilities it was declared (malformed): the world has none of them.
     pub capabilities_refused: bool,
 }
@@ -510,8 +569,8 @@ impl Api {
         if js.is_null() {
             return Err("could not create JS compiler world".into());
         }
-        let context = Box::new(Context { api: self, clipboard: None });
-        let mut world = World { api: self, js, _context: context, capabilities_refused: false };
+        let engine = Rc::new(Engine { api: self, js: Cell::new(js), calls: Cell::new(0) });
+        let mut world = World { engine, page: 0, context: Context::new(self, None), capabilities_refused: false };
         world.set_budget(5000);
         if let Some(bootstrap) = self.cache_dom {
             // SAFETY: this is the same empty, live world that owns the script compiler.
@@ -550,7 +609,7 @@ impl World {
             eprintln!("scripts: too little of the thread's stack is left to run any ({} KiB at least): the page runs none", 2 * SCRIPT_STACK_LEAST >> 10);
             return None;
         };
-        let mut context = Box::new(Context { api, clipboard });
+        let mut context = Context::new(api, clipboard);
         let ctx = &mut *context as *mut Context as *mut c_void;
         // SAFETY: the callback and its context live as long as the world; 64 MB of script memory at most.
         let in_hub = match (hub, api.new_in_port_hub) {
@@ -575,57 +634,92 @@ impl World {
         }
         // SAFETY: a live world.
         unsafe { (api.set_budget)(js, 5000) };
-        Some(World { api, js, _context: context, capabilities_refused })
+        let engine = Rc::new(Engine { api, js: Cell::new(js), calls: Cell::new(0) });
+        Some(World { engine, page: 0, context, capabilities_refused })
+    }
+
+    /// Another page in this world, of its origin (`lfjs_new_page`): the realm the bridge named, or a new one (0). It is
+    /// granted nothing, and shares the world's ports and memory limit.
+    pub fn page_beside(&self, realm: i32) -> Option<World> {
+        Self::page_in(&self.engine, self.context.clipboard, realm)
+    }
+
+    fn page_in(engine: &Rc<Engine>, clipboard: Option<ClipboardOp>, realm: i32) -> Option<World> {
+        let (pages, js) = (engine.api.pages?, engine.js.get());
+        if js.is_null() {
+            return None;
+        }
+        let mut context = Context::new(engine.api, clipboard);
+        let ctx = &mut *context as *mut Context as *mut c_void;
+        // SAFETY: a live world on its thread; the callback and its context live as long as the page.
+        let page = unsafe { (pages.new)(js, Some(host), ctx, realm) };
+        (page > 0).then(|| World { engine: engine.clone(), page, context, capabilities_refused: false })
+    }
+
+    /// `f` with the world, this page the one its calls are for; None once the world is gone.
+    fn within<T>(&self, f: impl FnOnce(*mut c_void) -> T) -> Option<T> {
+        struct Back<'a>(&'a Engine, Option<(PageFns, i32)>);
+        impl Drop for Back<'_> {
+            fn drop(&mut self) {
+                self.0.calls.set(self.0.calls.get() - 1);
+                if let Some((pages, was)) = self.1.filter(|_| !self.0.js.get().is_null()) {
+                    // SAFETY: a live world.
+                    unsafe { (pages.enter)(self.0.js.get(), was) };
+                }
+            }
+        }
+        let js = self.engine.js.get();
+        if js.is_null() {
+            return None;
+        }
+        // SAFETY: a live world, a page of it.
+        let was = self.engine.api.pages.map(|pages| (pages, unsafe { (pages.enter)(js, self.page) }));
+        self.engine.calls.set(self.engine.calls.get() + 1);
+        let _back = Back(&self.engine, was);
+        Some(f(js))
+    }
+
+    fn api(&self) -> &'static Api {
+        self.engine.api
     }
 
     /// Gives the bridge the wake its workers call from their threads with news for the page (a function of the
     /// program, callable from any thread); false when the bridge has none (an older one pumps its workers with the page).
     pub fn set_wake(&self, wake: WakeFn) -> bool {
-        match self.api.set_wake {
-            Some(set) if !self.js.is_null() => {
-                // SAFETY: a live world; the wake lives for the program.
-                unsafe { set(self.js, Some(wake), std::ptr::null_mut()) };
-                true
-            }
-            _ => false,
-        }
+        // SAFETY: a live world; the wake lives for the program.
+        self.api().set_wake.is_some_and(|set| self.within(|js| unsafe { set(js, Some(wake), std::ptr::null_mut()) }).is_some())
     }
 
     /// The id of the world's ports' hub, for its iframes' pages' worlds to be made in it (`open_in`); None from a
     /// bridge that cannot share one.
     pub fn port_hub(&self) -> Option<u64> {
-        match self.api.port_hub {
-            // SAFETY: a live world.
-            Some(f) if !self.js.is_null() => Some(unsafe { f(self.js) }).filter(|&h| h != 0),
-            _ => None,
-        }
+        let f = self.api().port_hub?;
+        // SAFETY: a live world.
+        self.within(|js| unsafe { f(js) }).filter(|&h| h != 0)
     }
 
     /// How long a call may run, in milliseconds.
     pub fn set_budget(&mut self, ms: u32) {
-        if self.js.is_null() {
-            return;
-        }
         // SAFETY: a live world.
-        unsafe { (self.api.set_budget)(self.js, ms) };
+        self.within(|js| unsafe { (self.api().set_budget)(js, ms) });
     }
 
     /// Asks the bridge for a collection in steps, when there is garbage enough (`lfjs_collect_soon`): whether one is under
     /// way, for `trim_step`. None under an engine whose collections come whole.
     pub fn collect_soon(&mut self) -> Option<bool> {
-        let collect = self.api.collect_soon.filter(|_| self.api.trim_step.is_some() && !self.js.is_null())?;
+        let collect = self.api().collect_soon.filter(|_| self.api().trim_step.is_some())?;
         // SAFETY: a live world on its owning thread, outside any host callback.
-        let under_way = unsafe { collect(self.js) };
+        let under_way = self.within(|js| unsafe { collect(js) })?;
         (under_way >= 0).then_some(under_way > 0)
     }
 
     /// `trim_if_worth` in steps of about `milliseconds`: how long to wait for the next, None when none is left. (Whole at
     /// once under a bridge without them.)
     pub fn trim_step(&mut self, milliseconds: u32) -> Option<std::time::Duration> {
-        match self.api.trim_step {
-            // SAFETY: a live world on its owning thread, outside any host callback.
-            Some(step) if !self.js.is_null() => u64::try_from(unsafe { step(self.js, milliseconds) }).ok().filter(|&ms| ms > 0).map(std::time::Duration::from_millis),
-            _ => {
+        // SAFETY: a live world on its owning thread, outside any host callback.
+        match self.api().trim_step.and_then(|step| self.within(|js| unsafe { step(js, milliseconds) })) {
+            Some(wait) => u64::try_from(wait).ok().filter(|&ms| ms > 0).map(std::time::Duration::from_millis),
+            None => {
                 self.trim_if_worth();
                 None
             }
@@ -634,20 +728,17 @@ impl World {
 
     /// `trim`, when the world let go of enough since the last one (at once under a bridge that cannot tell).
     pub fn trim_if_worth(&mut self) {
-        match self.api.trim_if_worth {
-            // SAFETY: a live world on its owning thread, outside any host callback.
-            Some(trim) if !self.js.is_null() => _ = unsafe { trim(self.js) },
-            _ => self.trim(),
+        // SAFETY: a live world on its owning thread, outside any host callback.
+        if self.api().trim_if_worth.and_then(|trim| self.within(|js| unsafe { trim(js) })).is_none() {
+            self.trim();
         }
     }
 
     /// Hints the bridge that the world is at rest so it can compact its heap.
     pub fn trim(&mut self) {
-        if !self.js.is_null()
-            && let Some(trim) = self.api.trim
-        {
+        if let Some(trim) = self.api().trim {
             // SAFETY: a live world on its owning thread, outside any host callback.
-            unsafe { trim(self.js) };
+            self.within(|js| unsafe { trim(js) });
         }
     }
 
@@ -655,14 +746,11 @@ impl World {
     /// first, then each worker's, each with its heap's totals and spaces in bytes). None when the bridge cannot say, or
     /// the world is gone.
     pub fn heap_stats(&mut self) -> Option<String> {
-        let stats = self.api.heap_stats?;
-        if self.js.is_null() {
-            return None;
-        }
+        let stats = self.api().heap_stats?;
         let mut length = 0usize;
         // SAFETY: a live world on its owning thread, outside any host callback; the text is the bridge's until its next
         // call on this thread, copied at once.
-        let text = unsafe { stats(self.js, &mut length) };
+        let text = self.within(|js| unsafe { stats(js, &mut length) })?;
         if text.is_null() {
             return None;
         }
@@ -673,22 +761,18 @@ impl World {
     /// The bytes the world's JS heap and its workers' use (`lfjs_heap_used`: the engines' totals, no walk of the heap). None
     /// when the bridge cannot say so cheaply (then `heap_stats`), or the world is gone.
     pub fn heap_used(&mut self) -> Option<u64> {
-        let used = self.api.heap_used?;
-        if self.js.is_null() {
-            return None;
-        }
+        let used = self.api().heap_used?;
         // SAFETY: a live world on its owning thread, outside any host callback.
-        Some(unsafe { used(self.js) })
+        self.within(|js| unsafe { used(js) })
     }
 
     /// After an entry: a world that passed its memory limit runs nothing more, so it is freed now rather than when the
-    /// page goes (its scripts stop; the page stays as it is).
+    /// page goes (its scripts stop; the page stays as it is). Not within another page's call, which is stopped too and
+    /// frees it.
     fn finished(&mut self, status: i32, error: &str) {
-        if status == LFJS_INTERRUPTED && error.starts_with(OUT_OF_MEMORY) && !self.js.is_null() {
+        if status == LFJS_INTERRUPTED && error.starts_with(OUT_OF_MEMORY) && self.engine.calls.get() == 0 && !self.engine.js.get().is_null() {
             eprintln!("scripts: the page's scripts were stopped and their world freed: {error}");
-            // SAFETY: a live world, not used again.
-            unsafe { (self.api.free)(self.js) };
-            self.js = std::ptr::null_mut();
+            self.engine.free();
         }
     }
 
@@ -699,77 +783,89 @@ impl World {
     fn string(&self, f: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char) -> String {
         let mut n = 0usize;
         // SAFETY: the bridge's buffer is valid until its next call.
-        let p = unsafe { f(self.js, &mut n) };
+        let p = if self.engine.js.get().is_null() { std::ptr::null() } else { unsafe { f(self.engine.js.get(), &mut n) } };
         if p.is_null() { String::new() } else { unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned() } }
     }
 }
 
 impl Drop for World {
     fn drop(&mut self) {
-        if self.js.is_null() {
-            return;
+        // (Its scripts, held by another page of its world, are answered nothing from here on.)
+        self.context.gone.set(true);
+        self.context.page.borrow_mut().take();
+        if Rc::strong_count(&self.engine) == 1 {
+            self.engine.free();
+        } else if let Some(pages) = self.api().pages
+            && !self.engine.js.get().is_null()
+        {
+            // SAFETY: a live world, a page of it, not used again.
+            unsafe { (pages.free)(self.engine.js.get(), self.page) };
         }
-        // SAFETY: the world is not used again; its context is freed after it.
-        unsafe { (self.api.free)(self.js) };
     }
 }
 
 impl JsWorld for World {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
-        if self.js.is_null() {
-            return Err(Self::gone());
-        }
         let name = CString::new(name).map_err(|e| e.to_string())?;
         // NUL-terminated: QuickJS reads one byte past what it is given.
         let mut buffer = Vec::with_capacity(arg.len() + 1);
         buffer.extend_from_slice(arg.as_bytes());
         buffer.push(0);
         // SAFETY: both strings live through the call.
-        let status = unsafe { (self.api.call)(self.js, name.as_ptr(), buffer.as_ptr().cast(), arg.len()) };
+        let status = self.within(|js| unsafe { (self.api().call)(js, name.as_ptr(), buffer.as_ptr().cast(), arg.len()) }).ok_or_else(Self::gone)?;
         if status == 0 {
-            return Ok(self.string(self.api.text));
+            return Ok(self.string(self.api().text));
         }
-        let error = self.string(self.api.error);
+        let error = self.string(self.api().error);
         self.finished(status, &error);
         Err(error)
     }
 
     fn run_jobs(&mut self) -> Result<(), String> {
-        if self.js.is_null() {
-            return Err(Self::gone());
-        }
         // SAFETY: a live world.
-        let status = unsafe { (self.api.run_jobs)(self.js) };
+        let status = self.within(|js| unsafe { (self.api().run_jobs)(js) }).ok_or_else(Self::gone)?;
         if status == LFJS_INTERRUPTED {
-            let error = self.string(self.api.error);
+            let error = self.string(self.api().error);
             self.finished(status, &error);
-            return if self.js.is_null() { Err(error) } else { Ok(()) };
+            return if self.engine.js.get().is_null() { Err(error) } else { Ok(()) };
         }
-        if status < 0 { Err(self.string(self.api.error)) } else { Ok(()) }
+        if status < 0 { Err(self.string(self.api().error)) } else { Ok(()) }
     }
 
     fn load_bytecode(&mut self, envelope: &[u8]) -> bool {
-        if self.js.is_null() {
-            return false;
-        }
         // SAFETY: the envelope lives through the call; the bridge checks it (its version and checksum).
-        unsafe { (self.api.load_bytecode)(self.js, envelope.as_ptr(), envelope.len()) == 0 }
+        self.within(|js| unsafe { (self.api().load_bytecode)(js, envelope.as_ptr(), envelope.len()) }) == Some(0)
     }
 
     fn loads_bytecode_files(&self) -> bool {
-        self.api.load_bytecode_file.is_some()
+        self.api().load_bytecode_file.is_some()
     }
 
     fn asker(&self) -> Option<crate::held::Asker> {
-        self.api.ask_turn.filter(|_| !self.js.is_null()).map(|ask| crate::held::Asker(ask, self.js))
+        self.api().ask_turn.filter(|_| !self.engine.js.get().is_null()).map(|ask| crate::held::Asker(ask, self.engine.js.get()))
     }
 
     fn pending(&self) -> bool {
-        match self.api.pending {
-            // SAFETY: a live world.
-            Some(f) if !self.js.is_null() => (unsafe { f(self.js) }) > 0,
-            _ => false,
-        }
+        // SAFETY: a live world.
+        self.api().pending.and_then(|f| self.within(|js| unsafe { f(js) })).is_some_and(|n| n > 0)
+    }
+
+    fn pages(&self) -> Option<Pages> {
+        self.api().pages?;
+        let (engine, clipboard) = (Rc::downgrade(&self.engine), self.context.clipboard);
+        Some(Rc::new(move |realm| Some(Box::new(World::page_in(&engine.upgrade()?, clipboard, realm)?) as Box<dyn JsWorld>)))
+    }
+
+    fn set_wake(&self, wake: WakeFn) {
+        World::set_wake(self, wake);
+    }
+
+    fn page_number(&self) -> Option<i32> {
+        self.api().pages.map(|_| self.page)
+    }
+
+    fn answers(&mut self, page: &Rc<Answers>) {
+        *self.context.page.borrow_mut() = Some(page.clone());
     }
 
     fn set_budget(&mut self, ms: u32) {
@@ -785,21 +881,18 @@ impl JsWorld for World {
     }
 
     fn eval(&mut self, code: &str, filename: &str) -> Result<(), String> {
-        if self.js.is_null() {
-            return Err(Self::gone());
-        }
-        let Some(eval) = self.api.eval else { return Err("the JS bridge has no lfjs_eval".into()) };
+        let Some(eval) = self.api().eval else { return Err("the JS bridge has no lfjs_eval".into()) };
         let name = CString::new(filename).map_err(|e| e.to_string())?;
         // NUL-terminated: QuickJS reads one byte past what it is given.
         let mut buffer = Vec::with_capacity(code.len() + 1);
         buffer.extend_from_slice(code.as_bytes());
         buffer.push(0);
         // SAFETY: both strings live through the call; a classic script (module 0).
-        let status = unsafe { eval(self.js, buffer.as_ptr().cast(), code.len(), name.as_ptr(), 0) };
+        let status = self.within(|js| unsafe { eval(js, buffer.as_ptr().cast(), code.len(), name.as_ptr(), 0) }).ok_or_else(Self::gone)?;
         if status == 0 {
             return Ok(());
         }
-        let error = self.string(self.api.error);
+        let error = self.string(self.api().error);
         self.finished(status, &error);
         Err(error)
     }

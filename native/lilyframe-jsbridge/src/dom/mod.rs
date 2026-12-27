@@ -290,10 +290,26 @@ impl Atoms {
     }
 }
 
-/// What changed in the host's document since it last asked (`__lily_mutations`), as JSON records.
-#[derive(Default)]
-pub struct Records {
-    pub json: Vec<String>,
+/// A document the host shows: the world's page (`Dom::main`), and the pages of its origin's iframes that live in the same
+/// world (`Dom::add_page`), each with the ids its own host page knows its nodes by and the changes to tell it.
+struct Page {
+    /// Its document.
+    root: Id,
+    /// The host's ids: the page's own nodes keep theirs; nodes script made get negative ones when the host first sees them.
+    host_ids: host_ids::HostIds,
+    next_host_id: i64,
+    /// What changed in the host's document since it last asked (`__lily_mutations`), as JSON records.
+    records: Vec<String>,
+    /// A script or style element whose text changed by a removal, recorded with the next records.
+    pending_raw: Option<Id>,
+    /// The constructed style sheets the host was sent as they are now, by their numbers.
+    sheets_sent: HashSet<u32>,
+}
+
+impl Page {
+    fn of(root: Id) -> Page {
+        Page { root, host_ids: Default::default(), next_host_id: -1, records: Vec::new(), pending_raw: None, sheets_sent: HashSet::new() }
+    }
 }
 
 /// The whole emulated DOM of one world.
@@ -313,8 +329,8 @@ pub struct Dom {
     pub inert_of: HashMap<Id, Id>,
     /// The constructed style sheets each shadow root, or the main document, adopted, in order, by their numbers.
     adopted: HashMap<Id, Vec<u32>>,
-    /// Those sheets' texts, and whether the host was sent each as it is now.
-    sheet_texts: HashMap<u32, (String, bool)>,
+    /// Those sheets' texts.
+    sheet_texts: HashMap<u32, String>,
     /// Other namespaces' URIs, by node (NS_OTHER).
     pub ns_uris: HashMap<Id, u32>,
     pub doctype_ids: HashMap<Id, (String, String)>,
@@ -324,12 +340,11 @@ pub struct Dom {
     pub html_documents: std::collections::HashSet<Id, std::hash::BuildHasherDefault<IdHasher>>,
     /// A document's mode (treebuilder::NO_QUIRKS, QUIRKS, LIMITED_QUIRKS).
     pub quirks: HashMap<Id, u8>,
-    /// The host's ids: the page's own nodes keep theirs; nodes script made get negative ones when the host first sees them.
-    host_ids: host_ids::HostIds,
-    next_host_id: i64,
-    /// The document the host shows, whose changes are recorded.
+    /// The document the host shows, whose changes are recorded: the first of `pages`.
     pub main: Id,
-    pub records: Records,
+    /// The documents hosts show, and the one the change being recorded is in (`shown`). Never empty.
+    pages: Vec<Page>,
+    on: usize,
     /// Bumped on every change of any tree: what depends on more than its shape is read again when it moved.
     pub version: u64,
     /// Bumped when a node, and when an element, is put in or taken out of a tree: the live collections of those alone are
@@ -340,8 +355,6 @@ pub struct Dom {
     record_pause: u32,
     /// Recording turned off by the JavaScript side (while it puts in the nodes the host already has).
     muted: bool,
-    /// A script or style element whose text changed by a removal, recorded with the next records.
-    pending_raw: Option<Id>,
     /// The nodes taken out of their parent since the last `reclaim`, the fragments emptied into a tree and the parsers'
     /// scratch documents: the roots of the subtrees that may be no one's any more.
     detached: Vec<Id>,
@@ -432,16 +445,14 @@ impl Dom {
             quirks: HashMap::new(),
             selectors: HashMap::new(),
             html_documents: Default::default(),
-            host_ids: Default::default(),
-            next_host_id: -1,
             main: NONE,
-            records: Records::default(),
+            pages: Vec::new(),
+            on: 0,
             version: 0,
             nodes_moved: 0,
             elements_moved: 0,
             record_pause: 0,
             muted: false,
-            pending_raw: None,
             detached: Vec::new(),
             detached_cap: DETACHED_CAP,
             quarantine: std::collections::VecDeque::new(),
@@ -467,7 +478,37 @@ impl Dom {
         dom.base_atom = dom.atoms.intern("base");
         dom.main = dom.create_document();
         dom.html_documents.insert(dom.main);
+        dom.pages.push(Page::of(dom.main));
         dom
+    }
+
+    /// Document `root` is shown by a host page of its own from now on (an iframe's, in the world of the page around it):
+    /// its changes are recorded, its nodes have that page's ids.
+    pub fn add_page(&mut self, root: Id) {
+        if root != NONE && self.kind(root) == DOCUMENT && !self.pages.iter().any(|p| p.root == root) {
+            self.pages.push(Page::of(root));
+        }
+    }
+
+    /// That page is gone: nobody shows its document any more, which goes once nothing holds it. (Never the world's own.)
+    pub fn drop_page(&mut self, root: Id) {
+        if root == self.main {
+            return;
+        }
+        if let Some(at) = self.pages.iter().position(|p| p.root == root) {
+            self.pages.remove(at);
+            self.on = 0;
+            self.note_detached(root);
+        }
+    }
+
+    /// Where the page of document `root` is among `pages`: the world's own for NONE.
+    fn page_at(&self, root: Id) -> Option<usize> {
+        if root == NONE || root == self.main { Some(0) } else { self.pages.iter().position(|p| p.root == root) }
+    }
+
+    fn record(&mut self, json: String) {
+        self.pages[self.on].records.push(json);
     }
 
     pub fn node(&self, id: Id) -> &Node {
@@ -1373,7 +1414,7 @@ impl Dom {
         let mut held = Vec::new();
         let mut again = Vec::new();
         for root in roots {
-            if self.nodes[root as usize].flags & FREE != 0 || root == self.main {
+            if self.nodes[root as usize].flags & FREE != 0 || self.pages.iter().any(|p| p.root == root) {
                 continue;
             }
             let start = freed.len();
@@ -1486,9 +1527,11 @@ impl Dom {
                 self.note_detached(inert);
             }
         }
-        self.host_ids.remove(id);
-        if self.pending_raw == Some(id) {
-            self.pending_raw = None;
+        for page in &mut self.pages {
+            page.host_ids.remove(id);
+            if page.pending_raw == Some(id) {
+                page.pending_raw = None;
+            }
         }
         self.nodes[id as usize] = Node { flags: FREE, ..Node::default() };
     }
@@ -1691,15 +1734,20 @@ impl Dom {
     // document's), and a shadow host that it is one (`"h"`, the style sheets its root adopted): the page's style sheets
     // style one tree each. (Slots assigned by hand, `slot.assign()`, are not followed.)
 
-    /// Whether the host sees this node: in the main document, or in a shadow tree whose host it sees.
-    fn in_main(&self, id: Id) -> bool {
-        if self.main == NONE {
-            return false;
-        }
+    /// Whether a host sees this node: in a document one shows, or in a shadow tree whose host it sees. What is recorded
+    /// next is that page's.
+    fn shown(&mut self, id: Id) -> bool {
         let mut at = id;
         for _ in 0..64 {
             let root = self.root_of(at);
             if root == self.main {
+                self.on = 0;
+                return !self.pages.is_empty();
+            }
+            if self.pages.len() > 1
+                && let Some(page) = self.pages.iter().position(|p| p.root == root)
+            {
+                self.on = page;
                 return true;
             }
             match self.shadow_host(root) {
@@ -1753,7 +1801,7 @@ impl Dom {
     /// An element the host has, sent again whole as it is now where it is.
     pub fn resend(&mut self, id: Id) {
         self.version += 1;
-        if self.record_pause > 0 || self.muted || !self.in_main(id) {
+        if self.record_pause > 0 || self.muted || !self.shown(id) {
             return;
         }
         if let Some((parent, before)) = self.shown_place(id) {
@@ -1786,35 +1834,39 @@ impl Dom {
         shown[at + 1..].iter().copied().find(|&c| matches!(self.kind(c), ELEMENT | TEXT | CDATA))
     }
 
-    /// The style sheets the tree under `root` (a shadow root, or the main document) adopted.
+    /// The style sheets the tree under `root` (a shadow root, or a document a host shows) adopted.
     pub fn adopt_sheets(&mut self, root: Id, sheets: Vec<u32>) {
         let host = self.shadow_host(root);
-        if self.adopted.get(&root).map_or(sheets.is_empty(), |known| *known == sheets) || (host.is_none() && root != self.main) {
+        if self.adopted.get(&root).map_or(sheets.is_empty(), |known| *known == sheets) || (host.is_none() && self.page_at(root).is_none()) {
             return;
         }
         self.version += 1;
         self.adopted.insert(root, sheets);
-        if self.in_main(host.unwrap_or(root)) {
+        if self.shown(host.unwrap_or(root)) {
             let list = self.adopted_list(root);
             let i = host.map(|h| format!("\"i\":{},", self.host_id(h))).unwrap_or_default();
-            self.records.json.push(format!("{{\"o\":\"adopt\",{i}\"l\":{list}}}"));
+            self.record(format!("{{\"o\":\"adopt\",{i}\"l\":{list}}}"));
         }
     }
 
     /// A constructed style sheet's text, `sheet` its number.
     pub fn set_sheet_text(&mut self, sheet: u32, text: &str) {
         self.version += 1;
-        let sent = self.sheet_texts.get(&sheet).is_some_and(|s| s.1);
-        self.sheet_texts.insert(sheet, (text.to_string(), false));
-        if sent {
-            self.send_sheet(sheet);
+        self.sheet_texts.insert(sheet, text.to_string());
+        for page in 0..self.pages.len() {
+            if self.pages[page].sheets_sent.remove(&sheet) {
+                self.on = page;
+                self.send_sheet(sheet);
+            }
         }
     }
 
     fn send_sheet(&mut self, sheet: u32) {
-        if let Some((text, sent)) = self.sheet_texts.get_mut(&sheet).filter(|s| !s.1) {
-            *sent = true;
-            self.records.json.push(format!("{{\"o\":\"sheet\",\"i\":{sheet},\"x\":{}}}", json(text)));
+        if let Some(text) = self.sheet_texts.get(&sheet)
+            && self.pages[self.on].sheets_sent.insert(sheet)
+        {
+            let record = format!("{{\"o\":\"sheet\",\"i\":{sheet},\"x\":{}}}", json(text));
+            self.record(record);
         }
     }
 
@@ -1833,14 +1885,14 @@ impl Dom {
         // A subtree hosting a shadow tree is never freed (`Subtree::Pinned`): its wrappers strong again.
         self.strengthen(host);
         self.version += 1;
-        if self.in_main(host) && self.record_pause == 0 && !self.muted && self.kind(host) == ELEMENT {
+        if self.shown(host) && self.record_pause == 0 && !self.muted && self.kind(host) == ELEMENT {
             let shown: Vec<Id> = self.children(host).filter(|&c| matches!(self.kind(c), ELEMENT | TEXT | CDATA)).collect();
             let p = self.host_id(host);
             for c in shown {
                 let i = self.host_id(c);
-                self.records.json.push(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
+                self.record(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
             }
-            self.records.json.push(format!("{{\"o\":\"shadow\",\"i\":{p}}}"));
+            self.record(format!("{{\"o\":\"shadow\",\"i\":{p}}}"));
         }
         self.shadows.insert(host, root);
         self.outer.insert(root, host);
@@ -1886,12 +1938,13 @@ impl Dom {
     }
 
     fn host_id(&mut self, id: Id) -> i64 {
-        if let Some(h) = self.host_ids.host(id) {
+        let page = &mut self.pages[self.on];
+        if let Some(h) = page.host_ids.host(id) {
             return h;
         }
-        let h = self.next_host_id;
-        self.next_host_id -= 1;
-        self.host_ids.set(id, h);
+        let h = page.next_host_id;
+        page.next_host_id -= 1;
+        page.host_ids.set(id, h);
         h
     }
 
@@ -1986,11 +2039,11 @@ impl Dom {
     fn record_raw(&mut self, element: Id) {
         let h = self.host_id(element);
         let text = self.text_content(element);
-        self.records.json.push(format!("{{\"o\":\"raw\",\"i\":{h},\"x\":{}}}", json(&text)));
+        self.record(format!("{{\"o\":\"raw\",\"i\":{h},\"x\":{}}}", json(&text)));
     }
 
     fn changed_insert(&mut self, parent: Id, node: Id) {
-        if self.record_pause > 0 || self.muted || !self.in_main(parent) {
+        if self.record_pause > 0 || self.muted || !self.shown(parent) {
             return;
         }
         if self.is_html(parent, "script") || self.is_html(parent, "style") {
@@ -2018,7 +2071,7 @@ impl Dom {
             let own: Vec<Id> = self.children(slot).filter(|&c| matches!(self.kind(c), ELEMENT | TEXT | CDATA)).collect();
             for c in own {
                 let i = self.host_id(c);
-                self.records.json.push(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
+                self.record(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
             }
         }
         self.record_insert(slot, node, self.assigned_after(slot, node));
@@ -2030,7 +2083,7 @@ impl Dom {
         let Some(slot) = self.slot_for(root, node) else { return };
         let (p, i) = (self.host_id(slot), self.host_id(node));
         let last = self.shown_children(slot).len() == 1;
-        self.records.json.push(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
+        self.record(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
         if last {
             for c in self.children(slot).collect::<Vec<_>>() {
                 self.record_insert(slot, c, None);
@@ -2047,7 +2100,7 @@ impl Dom {
         }
         let p = self.host_id(shown);
         let b = before.map_or("null".to_string(), |b| self.host_id(b).to_string());
-        self.records.json.push(format!("{{\"o\":\"insert\",\"p\":{p},\"b\":{b},\"n\":{n}}}"));
+        self.record(format!("{{\"o\":\"insert\",\"p\":{p},\"b\":{b},\"n\":{n}}}"));
         // What is under the elements at RECORD_DEPTH: each of their children appended in a record of its own, the
         // parents' before what is under them.
         let mut waiting = std::collections::VecDeque::from(deferred);
@@ -2056,7 +2109,7 @@ impl Dom {
             for child in self.shown_children(parent) {
                 let (mut n, mut deeper) = (String::new(), Vec::new());
                 if self.host_node(child, &mut n, &mut deeper) {
-                    self.records.json.push(format!("{{\"o\":\"insert\",\"p\":{p},\"b\":null,\"n\":{n}}}"));
+                    self.record(format!("{{\"o\":\"insert\",\"p\":{p},\"b\":null,\"n\":{n}}}"));
                     waiting.extend(deeper);
                 }
             }
@@ -2064,12 +2117,12 @@ impl Dom {
     }
 
     fn changed_remove(&mut self, parent: Id, node: Id) {
-        if self.record_pause > 0 || self.muted || !self.in_main(parent) || !matches!(self.kind(node), ELEMENT | TEXT | CDATA) {
+        if self.record_pause > 0 || self.muted || !self.shown(parent) || !matches!(self.kind(node), ELEMENT | TEXT | CDATA) {
             return;
         }
         if self.is_html(parent, "script") || self.is_html(parent, "style") {
             // After the removal: the parent's new text.
-            self.pending_raw = Some(parent);
+            self.pages[self.on].pending_raw = Some(parent);
             return;
         }
         if let Some(&root) = self.shadows.get(&parent) {
@@ -2080,17 +2133,17 @@ impl Dom {
         }
         let Some(shown) = self.shown_parent(parent) else { return };
         let (p, i) = (self.host_id(shown), self.host_id(node));
-        self.records.json.push(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
+        self.record(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
     }
 
     fn changed_attr(&mut self, id: Id, name: &str, value: Option<&str>) {
         self.version += 1;
-        if self.record_pause > 0 || self.muted || !self.in_main(id) {
+        if self.record_pause > 0 || self.muted || !self.shown(id) {
             return;
         }
         let h = self.host_id(id);
         let v = value.map_or("null".to_string(), json);
-        self.records.json.push(format!("{{\"o\":\"attr\",\"i\":{h},\"n\":{},\"v\":{v}}}", json(name)));
+        self.record(format!("{{\"o\":\"attr\",\"i\":{h},\"n\":{},\"v\":{v}}}", json(name)));
         // What a slot shows, by its name and by the `slot` of its host's children.
         if self.shadows.is_empty() {
             return;
@@ -2108,7 +2161,7 @@ impl Dom {
     }
 
     fn changed_data(&mut self, id: Id) {
-        if self.record_pause > 0 || self.muted || !self.in_main(id) {
+        if self.record_pause > 0 || self.muted || !self.shown(id) {
             return;
         }
         if let Some(p) = self.raw_parent(id) {
@@ -2119,11 +2172,11 @@ impl Dom {
         }
         let h = self.host_id(id);
         let x = json(self.data(id));
-        self.records.json.push(format!("{{\"o\":\"data\",\"i\":{h},\"x\":{x}}}"));
+        self.record(format!("{{\"o\":\"data\",\"i\":{h},\"x\":{x}}}"));
     }
 
     fn changed_text(&mut self, id: Id, created: Id, text: &str) {
-        if self.record_pause > 0 || self.muted || !self.in_main(id) {
+        if self.record_pause > 0 || self.muted || !self.shown(id) {
             return;
         }
         if self.is_html(id, "script") || self.is_html(id, "style") {
@@ -2138,21 +2191,28 @@ impl Dom {
         let Some(shown) = self.shown_parent(id) else { return };
         let h = self.host_id(shown);
         if created == NONE {
-            self.records.json.push(format!("{{\"o\":\"text\",\"i\":{h},\"x\":\"\"}}"));
+            self.record(format!("{{\"o\":\"text\",\"i\":{h},\"x\":\"\"}}"));
         } else {
             let t = self.host_id(created);
-            self.records.json.push(format!("{{\"o\":\"text\",\"i\":{h},\"t\":{t},\"x\":{}}}", json(text)));
+            self.record(format!("{{\"o\":\"text\",\"i\":{h},\"t\":{t},\"x\":{}}}", json(text)));
         }
     }
 
-    /// The records since the last call, as a JSON array.
-    pub fn take_records(&mut self) -> String {
-        if let Some(p) = self.pending_raw.take() {
+    /// The records of the page of document `root` since the last call, as a JSON array (NONE: the world's own page).
+    pub fn take_records(&mut self, root: Id) -> String {
+        let Some(page) = self.page_at(root) else { return "[]".into() };
+        self.on = page;
+        if let Some(p) = self.pages[page].pending_raw.take() {
             self.record_raw(p);
         }
-        let out = format!("[{}]", self.records.json.join(","));
-        self.records.json.clear();
+        let out = format!("[{}]", self.pages[page].records.join(","));
+        self.pages[page].records.clear();
         out
+    }
+
+    /// Whether the page of document `root` has records its host has not taken.
+    pub fn records_wait(&self, root: Id) -> bool {
+        self.page_at(root).is_some_and(|page| !self.pages[page].records.is_empty() || self.pages[page].pending_raw.is_some())
     }
 
     /// After a panic under a call (panics.rs): what it had counted up is put back, and nothing kept by the version is
@@ -2166,17 +2226,19 @@ impl Dom {
         self.muted = !on;
     }
 
-    /// A node of the host's page gets the host's id.
-    pub fn set_host_id(&mut self, id: Id, host: i64) {
-        self.host_ids.set(id, host);
+    /// A node of the host's page of document `root` gets the host's id.
+    pub fn set_host_id(&mut self, root: Id, id: Id, host: i64) {
+        if let Some(page) = self.page_at(root) {
+            self.pages[page].host_ids.set(id, host);
+        }
     }
 
-    pub fn host_id_of(&self, id: Id) -> Option<i64> {
-        self.host_ids.host(id)
+    pub fn host_id_of(&self, root: Id, id: Id) -> Option<i64> {
+        self.pages[self.page_at(root)?].host_ids.host(id)
     }
 
-    pub fn node_of_host_id(&self, host: i64) -> Id {
-        self.host_ids.node(host)
+    pub fn node_of_host_id(&self, root: Id, host: i64) -> Id {
+        self.page_at(root).map_or(NONE, |page| self.pages[page].host_ids.node(host))
     }
 
     /// The world at rest: what its lists grew past their contents given back.
@@ -2187,7 +2249,6 @@ impl Dom {
         shrink(&mut self.free_texts);
         shrink(&mut self.attrs);
         shrink(&mut self.free_attrs);
-        shrink(&mut self.records.json);
         shrink(&mut self.detached);
         shrink(&mut self.held_report);
         for text in &mut self.texts {
@@ -2195,7 +2256,10 @@ impl Dom {
                 text.shrink_to_fit();
             }
         }
-        self.host_ids.trim();
+        for page in &mut self.pages {
+            shrink(&mut page.records);
+            page.host_ids.trim();
+        }
         if self.quarantine.capacity() > 2 * self.quarantine.len() + 64 {
             self.quarantine.shrink_to_fit();
         }
