@@ -9,11 +9,11 @@ import kit.{tr};
 
 // Written by draw.mjs, from site/nav/pages.js and pictures.js: change those, then run it again.
 
-/// A page of the site: its place in it, the group of the bar that holds it ("" for none), whether it stands beside the site.
-export record Page { id: String, url: String, group: String, beside: Bool }
+/// A page of the site: its place in it, the group of the bar that holds it ("" for none), the one it goes with although the bar names it alone, whether it stands beside the site.
+export record Page { id: String, url: String, group: String, near: String, beside: Bool }
 export fun allPages(): List<Page> { return PAGES; }
 const PAGES: List<Page> = [
-${ids.map(id => `    Page(id: ${q(id)}, url: ${q(PAGES[id].url)}, group: ${q(PAGES[id].group ?? '')}, beside: ${!!PAGES[id].beside})`).join(',\n')}
+${ids.map(id => `    Page(id: ${q(id)}, url: ${q(PAGES[id].url)}, group: ${q(PAGES[id].group ?? '')}, near: ${q(PAGES[id].near ?? '')}, beside: ${!!PAGES[id].beside})`).join(',\n')}
 ];
 /// The bar from left to right: a group opens its pages, a page is a link.
 export fun inBar(): List<String> { return BAR; }

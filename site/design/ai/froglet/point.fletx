@@ -1,0 +1,105 @@
+include std.dom;
+include std.webgl;
+include "point.moss" as s;
+import kit.{tr, roomy};
+import board.{Board};
+
+// One shows the assistant what is wrong, and it tries the change on the open app. Three corrections, one after the other, by themselves.
+// Each was made in LilyFrame itself, through its inspector, with these very values (check/).
+
+/// What is wrong, where, and what is written instead: the property, its value, the new one.
+record Fix { at: String, all: Bool, fr: String, en: String, set: List<List<String>> }
+fun fixes(): List<Fix> {
+    return [
+        Fix(at: "track-12", all: true, fr: "Le quai, je ne le lis pas de loin.", en: "I can’t read the platform from afar.", set: [["font-size", "17px", "44px"], ["font-weight", "500", "650"]]),
+        Fix(at: "state-12", all: false, fr: "Ce train est en retard, et ça se voit à peine.", en: "This train is late, and you can hardly tell.", set: [["color", "#6F695D", "#C2340A"], ["font-weight", "500", "650"]]),
+        Fix(at: "follow-3", all: false, fr: "Le bouton est trop petit pour mon pouce.", en: "The button is too small for my thumb.", set: [["height", "28px", "52px"], ["font-size", "14px", "18px"]]),
+    ];
+}
+
+/// Where one is in a correction: nothing yet, the hand goes there, it is said, the assistant looks, it is done.
+enum Step { idle, going, said, looks, done }
+
+export fun Point(): Node {
+    state now = 0;
+    state step = Step.idle;
+    /// How many corrections stand on the page.
+    state made = 0;
+    var turn: Int = 0;
+    var begun = false;
+    /// One has taken the first correction back: the button starts them again.
+    state empty = false;
+    const calm = lessMotion();
+
+    const app: Element = <div class={s.pointApp}><Board phone={true}/></div>;
+    const ring: Element = <div class={s.pointRing(shown: step != Step.idle && step != Step.going, theirs: step == Step.looks || step == Step.done)} aria-hidden="true"><b class={s.pointTag(theirs: step == Step.looks || step == Step.done, under: now >= 1)}>{if (step == Step.looks || step == Step.done) tr(fr: "IA", en: "AI") else tr(fr: "Vous", en: "You")}</b></div>;
+    const hand: Element = <svg class={s.pointHand(shown: step == Step.going || step == Step.said)} viewBox="0 0 20 24" width="26" height="31" aria-hidden="true"><path d="M2 1.500v17.200l4.300-3.900 2.900 7 3.300-1.400-2.900-6.800 5.900-.4z" fill="#fff" stroke="#15120E" stroke-width="1.400" stroke-linejoin="round"/></svg>;
+    const glass: Element = <div class={s.pointGlass}>{app}{ring}{hand}</div>;
+
+    const put = fun(n: Int, yes: Bool) {
+        const f = fixes()[n];
+        for (e in app.querySelectorAll(if (f.all) "[data-seen^=track-]" else "[data-seen=" + f.at + "]")) {
+            for (v in f.set) { if (yes) { (e as Element).style.setProperty(v[0], v[2]); } else { (e as Element).style.removeProperty(v[0]); } }
+        }
+    };
+    const place = fun() {
+        const e = app.querySelector("[data-seen=" + fixes()[now].at + "]");
+        if (e == null) { return; }
+        const box = glass.getBoundingClientRect();
+        const r = e.getBoundingClientRect();
+        const x = Float(r.left) - Float(box.left);
+        const y = Float(r.top) - Float(box.top);
+        for (v in [["left", str(x - 6.0)], ["top", str(y - 6.0)], ["width", str(Float(r.width) + 12.0)], ["height", str(Float(r.height) + 12.0)]]) { ring.style.setProperty(v[0], v[1] + "px"); }
+        hand.style.setProperty("transform", "translate(" + str(x + Float(r.width) * 0.62) + "px," + str(y + Float(r.height) * 0.6) + "px)");
+    };
+    // (what one looks at grows while it is changed: its ring goes with it)
+    const follow = fun() { place(); for (ms in [120, 260, 420, 640]) { setTimeout(place, ms); } };
+
+    var play: fun(Int): Void = fun(n: Int) { };
+    play = fun(n: Int) {
+        turn = turn + 1;
+        const mine = turn;
+        const later = fun(ms: Int, f: fun(): Void) { setTimeout(fun() { if (turn == mine) { f(); } }, ms); };
+        now = n;
+        empty = false;
+        step = Step.going;
+        place();
+        later(900, fun() { place(); step = Step.said; });
+        later(2700, fun() { step = Step.looks; });
+        later(4000, fun() { put(n, true); made = n + 1; step = Step.done; follow(); });
+        if (n + 1 < fixes().length) { later(6600, fun() { play(n + 1); }); }
+    };
+    const again = fun() {
+        if (made > 0) { turn = turn + 1; now = made - 1; put(now, false); made = now; empty = now == 0; step = Step.said; follow(); } else { play(0); }
+    };
+
+    const inView = fun(): Bool { const r = glass.getBoundingClientRect(); const mid = (Float(r.top) + Float(r.bottom)) / 2.0; return Float(r.height) > 2.0 && mid > 0.0 && mid < Float(window.innerHeight) * 0.92; };
+    const look = fun() {
+        if (begun || !inView()) { return; }
+        begun = true;
+        if (calm) { for (n in 0..fixes().length) { put(n, true); }; made = fixes().length; now = made - 1; } else { play(0); }
+    };
+    window.addEventListener("scroll", fun(e: Event) { look(); });
+    window.addEventListener("resize", fun(e: Event) { place(); });
+    setTimeout(look, 1200);
+
+    return <section class={s.point(thin: !roomy())}>
+        <div class={s.pointWords}>
+            <h2 class={s.pointTitle} style={{"text-wrap": "balance"}}>{tr(fr: "Montrez-lui ce qui ne va pas.", en: "Show it what is wrong.")}</h2>
+            <p class={s.pointLead} style={{"text-wrap": "pretty"}}>{tr(fr: "Cliquez sur ce qui vous gêne et dites-le avec vos mots. L’assistant essaie sur l’app ouverte, et vous pouvez annuler chaque essai.", en: "Click on what bothers you and say it in your own words. The assistant tries it on the open app, and you can undo every try.")}</p>
+            <ol class={s.pointList(thin: !roomy())}>{for (n in 0..fixes().length) <li class={s.pointSaid(away: !roomy() && n != now, lit: n < made || (n == now && step != Step.idle && step != Step.going))}>
+                <q class={s.pointQuote}>{tr(fr: "« " + fixes()[n].fr + " »", en: "“" + fixes()[n].en + "”")}</q>
+                <p class={s.pointValues(shown: n < made)}>{for (v in fixes()[n].set) <span class={s.pointValue}>{v[0]} <s class={s.pointOld}>{v[1]}</s> <b class={s.pointNew}>{v[2]}</b></span>}</p>
+            </li>}</ol>
+            <p class={s.pointWays}><button type="button" class={s.pointUndo(ready: made > 0 || empty)} tabindex={if (made > 0 || empty) "0" else "-1"} onClick={fun(e: Event) { if (made > 0 || empty) { begun = true; again(); } }}>{if (made > 0) tr(fr: "Annuler le dernier essai", en: "Undo the last try") else tr(fr: "Recommencer", en: "Start again")}</button></p>
+            {if (roomy()) <Note/>}
+        </div>
+        <div class={s.pointPhone}>{glass}</div>
+        {if (!roomy()) <Note/>}
+    </section>;
+}
+
+/// How the assistant comes in, and where these corrections come from.
+fun Note(): Node {
+    return <p class={s.pointNote} style={{"text-wrap": "pretty"}}>{tr(fr: "Votre assistant se branche par MCP. La connexion reste sur votre ordinateur : une clé neuve à chaque ouverture, et aucune page web ne peut entrer. Ces trois corrections ont été faites dans LilyFrame le 27 décembre 2026 ; votre navigateur les rejoue.", en: "Your assistant connects through MCP. The connection stays on your computer: a new key each time it opens, and no web page can come in. These three corrections were made in LilyFrame on 27 December 2026; your browser replays them.")}</p>;
+}

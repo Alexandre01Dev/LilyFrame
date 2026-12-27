@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LilyFrame and your AI assistant</title>
+<meta name="description" content="LilyFrame opens your app and tells your assistant what is in it. Show it what is wrong, and it changes it on the open app.">
+<meta property="og:title" content="What you see, your assistant sees too."><meta property="og:description" content="LilyFrame opens your app and tells your assistant what is in it. Show it what is wrong, and it changes it on the open app."><meta property="og:type" content="website"><meta property="og:image" content="https://lilyframe.dev/home/share.jpg"><meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../computer/page/pond.svg">
+<style>/* what Froglet compiles is in layers: the reset stands under them */@layer reset;@import url(../design/base.css) layer(reset);</style>
+<link rel="stylesheet" href="../nav/nav.css"><link rel="stylesheet" href="../home/code.css"><link rel="stylesheet" href="app/main.css"><link rel="stylesheet" href="ai.css">
+<link rel="preload" href="../home/fonts/FiraSans-Medium.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="../polices/Inter-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="modulepreload" href="app/main.js">
+<script>if (new URLSearchParams(location.search).get('lang') === 'fr') { document.documentElement.lang = 'fr'; document.title = 'LilyFrame et votre assistant IA'; document.querySelector('meta[name=description]').content = 'LilyFrame ouvre votre app et dit à votre assistant ce qu’il y a dedans. Montrez-lui ce qui ne va pas, il le change sur l’app ouverte.' }</script>
+</head>
+<body>
+<div id="bar" class="ai-bar"><svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>LilyFrame</div>
+<main>
+<div id="see"><div data-still lang="fr"><h1>Ce que vous voyez,<br>votre assistant le voit aussi.</h1><div><p>LilyFrame ouvre votre app et dit à votre assistant ce qu’il y a dedans : chaque élément, sa place, ses couleurs. Il n’a rien à deviner.</p></div></div>
+<div data-still lang="en"><h1>What you see,<br>your assistant sees too.</h1><div><p>LilyFrame opens your app and tells your assistant what is in it: each element, its place, its colours. It does not have to guess.</p></div></div></div>
+<div id="point"></div>
+<section id="ai"></section>
+<section id="studio"></section>
+</main>
+<div class="nav-next"></div>
+<footer class="nav-foot"></footer>
+<script type="module" src="ai.js"></script>
+</body>
+</html>

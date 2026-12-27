@@ -15,6 +15,8 @@ fun groups(): List<String> { return inBar().filter(fun(b: String): Bool { return
 fun page(id: String): Page? { for (p in allPages()) { if (p.id == id) { return p; } }; return null; }
 fun inside(group: String): List<Page> { return allPages().filter(fun(p: Page): Bool { return p.group == group; }); }
 fun beside(): List<Page> { return allPages().filter(fun(p: Page): Bool { return p.beside; }); }
+/// The same, and those that go with them although the bar names them alone: the menu of a phone.
+fun listed(group: String): List<Page> { return allPages().filter(fun(p: Page): Bool { return p.group == group || p.near == group; }); }
 /// The pages that the bar names one by one.
 fun alone(): List<Page> { return allPages().filter(fun(p: Page): Bool { return inBar().contains(p.id); }); }
 
@@ -106,8 +108,8 @@ export fun Nav(here: String, site: String): Node {
         {if (broad()) <nav class={s.navMain(beside: true)} aria-label={tr(fr: "À côté", en: "Beside it")}>{for (p in beside()) <Word p={p} here={here}/>}<Tongues tall={false}/></nav>}
         {if (!broad()) <button type="button" class={s.navMenu} data-menu="" aria-expanded={sheet()} aria-controls="nav-sheet" onClick={fun(e: Event) { unfold(!sheet()); }}>{if (sheet()) tr(fr: "Fermer", en: "Close") else "Menu"}</button>}
         {if (!broad()) <div class={s.navSheet(shown: sheet())} id="nav-sheet" inert={!sheet()}>
-            {for (b in groups()) <Part says={groupName(b)} pages={inside(b)} here={here}/>}
-            <Part says={tr(fr: "Se décider", en: "Make up your mind")} pages={alone()} here={here}/>
+            {for (b in groups()) <Part says={groupName(b)} pages={listed(b)} here={here}/>}
+            <Part says={tr(fr: "Se décider", en: "Make up your mind")} pages={alone().filter(fun(p: Page): Bool { return p.near == ""; })} here={here}/>
             <Part says={tr(fr: "À côté", en: "Beside it")} pages={beside()} here={here}/>
             <Tongues tall={true}/>
         </div>}
