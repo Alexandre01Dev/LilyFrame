@@ -10,7 +10,7 @@ import { readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import { basename, dirname, extname, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Steps, runFlow, until } from "./flow-host.mjs";
+import { Steps, runFlow, until, atDeadline } from "./flow-host.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const site = process.env.SITE ?? join(dirname(here), basename(here).replace(/-server$/, ""));
@@ -39,7 +39,7 @@ async function run(name, input) {
 }
 
 for (const [name, { when }] of Object.entries(flows)) {
-    const again = () => { const ms = until(when); if (ms !== null) { setTimeout(async () => { await run(name, null); again(); }, Math.min(ms, 2 ** 31 - 1)); } };
+    const again = () => { const ms = until(when); if (ms !== null) { atDeadline(ms, async () => { try { await run(name, null); } catch { say(name + " failed"); } finally { again(); } }); } };
     again();
 }
 

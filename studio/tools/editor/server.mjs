@@ -133,10 +133,14 @@ export async function launch({ folder, frog: asked, engine: askedEngine, port = 
             return compiler.build(slot, texts, removed ?? []);
         },
         "POST publish": async () => {
-            const pages = services.read().flows.some((f) => f.when === "page");
+            const plan = await flows.prepare();
+            if (!plan.ready) {
+                return { folder: "", files: [], others: [], problems: plan.problems, server: { folder: "", files: [], needs: [] } };
+            }
+            const pages = plan.flows.some((f) => f.when === "page");
             const made = await compiler.publish(pages ? TRANSPORT : "");
             if (!made.folder) { return made; }
-            const server = await flows.publish(made.folder);
+            const server = await flows.publish(made.folder, plan);
             return { ...made, problems: [...made.problems, ...server.problems], server: { folder: server.folder, files: server.files, needs: server.needs } };
         },
         "GET flows": async () => ({ ...flows.kit(), ...(await flows.state()) }),
