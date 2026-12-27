@@ -3,7 +3,7 @@
 // Everyone is Froglet's mascot, its own head (froglet-identite/mascotte/01-debout.svg), told apart by one flat thing each.
 const HEAD = 'M102.3 292C111.4 236.1 123.2 181.5 137.1 128.5C143.9 102.7 166.9 84.5 193.6 83.8L568.4 74C577.7 73.8 586.2 79.4 589.5 88.1C592.9 96.8 590.4 106.7 583.3 112.7C512 172 343.7 238.9 215.4 283.7C189.4 292.7 178 302 170 324C152 350 106.3 336 102.3 292Z'
 const frog = (disc, skin, more = '') => `<circle cx="20" cy="20" r="20" fill="${disc}"/><g transform="translate(-4.4 6.8) scale(.07)"><path fill="${skin}" d="${HEAD}"/><circle cx="282" cy="104" r="62" fill="#FFD25A"/><rect x="272" y="78" width="54" height="54" rx="9" fill="#173D2B"/><circle cx="312" cy="92" r="8.8" fill="#fff"/>${more}</g>`
-const FACES = { // a water lily behind the eye, a tuft of moss, another green, and nothing for the visitor
+export const FACES = { // a water lily behind the eye, a tuft of moss, another green, and nothing for the visitor
   lily: frog('#173D2B', '#97D44E', `<g transform="translate(168 108) scale(3.6)"><g fill="#F78BB6">${[0, 60, 120, 180, 240, 300].map(a => `<path transform="rotate(${a})" d="M0 0Q15-10 0-22Q-15-10 0 0"/>`).join('')}</g><circle r="6" fill="#FFD25A"/></g>`),
   moss: frog('#173D2B', '#6FAE33', '<path fill="#B9E37A" d="M112 206A33 33 0 0 1 106 146A35 35 0 0 1 138 88A36 36 0 0 1 206 64A30 30 0 0 1 214 116Q160 122 146 190A30 30 0 0 1 112 206Z"/>'),
   mint: frog('#173D2B', '#35C2AE'), you: frog('#F8FBF2', '#86C440'),
