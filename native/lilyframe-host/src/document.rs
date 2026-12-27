@@ -188,6 +188,16 @@ impl FontFiles {
         }
     }
 
+    /// Why a page has no font for a face. (`lib.rs` names Windows' Times New Roman when the machine gave none: elsewhere
+    /// that says nothing of what is missing.)
+    fn unread(&self, face: &str) -> CoreError {
+        let file = self.file_of(face);
+        if !cfg!(windows) && file.to_ascii_lowercase().contains("/windows/fonts/") {
+            return CoreError("this machine has no font: install one, or give the page its own (@font-face)".to_owned());
+        }
+        CoreError(format!("the font file of '{face}' ({file}) cannot be read"))
+    }
+
     /// The face read as a browser reads it. A face whose own file cannot be read (a damaged font, a file that is not
     /// one) is measured and drawn in the page's font from then on, rather than failing the page (the C# host's
     /// `LilyFrameView.LoadedFace`).
@@ -731,13 +741,13 @@ impl Document {
         let source = self
             .fonts
             .metrics(glyph_face)
-            .ok_or_else(|| CoreError(format!("the font file of '{glyph_face}' ({}) cannot be read", self.fonts.file_of(glyph_face))))?;
+            .ok_or_else(|| self.fonts.unread(glyph_face))?;
         let line_source = if metrics_face == glyph_face {
             source.clone()
         } else {
             self.fonts
                 .metrics(metrics_face)
-                .ok_or_else(|| CoreError(format!("the font file of '{metrics_face}' ({}) cannot be read", self.fonts.file_of(metrics_face))))?
+                .ok_or_else(|| self.fonts.unread(metrics_face))?
         };
         // Printable ASCII and what the page uses (a character typed later rebuilds the font): the C# host adds Latin-1
         // too, which measures nothing differently but multiplies the kerning pairs the core keeps per font.

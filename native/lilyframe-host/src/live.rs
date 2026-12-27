@@ -2366,8 +2366,7 @@ impl LiveSite {
         let (at, _) = Placement::of(&page.tree, page.tree.placed(root));
         let mut bundle = Bundle { nodes: node_records(&page.tree, root), page_scrollbar, ..Bundle::default() };
         // The fonts: the page's own (Times New Roman), then each face its texts and struts name.
-        let faces = platform_faces();
-        bundle.faces.push((String::new(), faces.get("times new roman").cloned().unwrap_or_default()));
+        bundle.faces.push((String::new(), lilyframe_compiler::site::default_font_file().unwrap_or_default()));
         let mut used: Vec<String> = Vec::new();
         for &n in &at.nodes {
             let node = &page.tree[n];

@@ -2,7 +2,9 @@
 //! faces, and a site's own font found on macOS, where a site path built in Windows' form (`\Users\…`) names no file.
 #![cfg(not(windows))]
 
-use lilyframe_compiler::site::{add_font_file, add_stand_ins, compile_site, desktop_options, face_file, platform_faces, read_font_folder};
+use lilyframe_compiler::site::{
+    add_font_file, add_linux_stand_ins, add_stand_ins, compile_site, default_font_file, desktop_options, face_file, platform_faces, read_font_folder,
+};
 use std::collections::HashMap;
 
 /// A TrueType face's bytes reduced to what names it: an sfnt header and a name table whose full name (name 4, Windows
@@ -114,6 +116,67 @@ fn the_system_font_is_what_apple_system_names_and_stands_in_for_segoe_ui() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// The faces of a folder that holds fonts of these full names, with those a Linux machine has stand in for others.
+fn linux_faces(name: &str, fonts: &[&str]) -> HashMap<String, String> {
+    let folder = temporary(name);
+    for font in fonts {
+        std::fs::write(folder.join(format!("{font}.ttf")), named_face(font)).unwrap();
+    }
+    let mut faces = HashMap::new();
+    read_font_folder(&folder.to_string_lossy(), &mut faces, 0);
+    add_linux_stand_ins(&mut faces);
+    let _ = std::fs::remove_dir_all(&folder);
+    faces.into_iter().map(|(face, file)| (face, file.rsplit('/').next().unwrap().trim_end_matches(".ttf").to_owned())).collect()
+}
+
+#[test]
+fn a_linux_machines_fonts_stand_in_for_those_pages_name() {
+    let faces = linux_faces(
+        "fonts-linux",
+        &["Liberation Sans", "Liberation Sans Bold", "Liberation Serif", "Liberation Serif Italic", "Liberation Mono", "DejaVu Sans", "DejaVu Sans Bold Oblique", "Carlito"],
+    );
+    let file = |face: &str| faces.get(face).map(String::as_str);
+    assert_eq!((file("arial"), file("arial bold"), file("helvetica")), (Some("Liberation Sans"), Some("Liberation Sans Bold"), Some("Liberation Sans")));
+    assert_eq!((file("times new roman"), file("times italic")), (Some("Liberation Serif"), Some("Liberation Serif Italic")));
+    assert_eq!((file("courier new"), file("consolas")), (Some("Liberation Mono"), Some("Liberation Mono")));
+    assert_eq!((file("system-ui"), file("system-ui bold italic")), (Some("DejaVu Sans"), Some("DejaVu Sans Bold Oblique")));
+    assert_eq!(file("calibri"), Some("Carlito"));
+    // One family gives all four styles: no bold italic of DejaVu's beside Liberation's regular.
+    assert_eq!(file("arial bold italic"), None);
+    // The page's next name is taken for these, as in a browser.
+    assert_eq!((file("verdana"), file("menlo"), file("georgia")), (None, None, None));
+}
+
+#[test]
+fn a_linux_machines_own_arial_is_kept_and_its_only_font_serves_every_page() {
+    let faces = linux_faces("fonts-linux-arial", &["Arial", "Liberation Sans", "Liberation Sans Bold"]);
+    assert_eq!(faces.get("arial").map(String::as_str), Some("Arial"));
+    assert!(!faces.contains_key("arial bold"), "Liberation's bold is not Arial's");
+    let faces = linux_faces("fonts-linux-one", &["Noto Sans"]);
+    for face in ["arial", "times new roman", "courier new", "consolas", "system-ui"] {
+        assert_eq!(faces.get(face).map(String::as_str), Some("Noto Sans"), "{face}");
+    }
+}
+
+/// A device that holds an application and no font: its pages are set in the one they bring.
+#[test]
+fn a_page_with_no_font_named_is_set_in_the_machines_or_in_its_own() {
+    let folder = temporary("fonts-default");
+    std::fs::write(folder.join("own.ttf"), named_face("Own")).unwrap();
+    std::fs::write(
+        folder.join("index.html"),
+        "<!DOCTYPE html><style>@font-face { font-family: \"lily own\"; src: url(own.ttf); } p { font-family: 'lily own' }</style><p>x</p>",
+    )
+    .unwrap();
+    compile_site(&folder.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
+    let file = default_font_file();
+    match platform_faces().get("times new roman") {
+        Some(machine) => assert_eq!(file.as_ref(), Some(machine)),
+        None => assert!(file.is_some(), "neither the page's font nor the machine's"),
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn a_file_that_is_not_a_font_adds_no_face() {
     let folder = temporary("fonts-none");
@@ -132,7 +195,9 @@ fn a_sites_truetype_font_is_found_where_the_platform_keeps_the_file() {
     // A TrueType face the machine has, copied into the site as VS Code's codicon.ttf is in its media folder. (By name: the
     // first of a HashMap was at times a variable one, San Francisco's, whose face is named with the weight it is set at.)
     let known = ["arial", "dejavu sans", "liberation sans"].iter().filter_map(|n| platform_faces().get(*n));
-    let Some(source) = known.filter(|f| f.ends_with(".ttf")).next().cloned() else { return };
+    // (Nor a variable one that stands in for Arial on a Linux machine: its table directory names `fvar`.)
+    let fixed = |f: &String| std::fs::read(f).is_ok_and(|b| !b[..b.len().min(1024)].windows(4).any(|tag| tag == b"fvar"));
+    let Some(source) = known.filter(|f| f.ends_with(".ttf") && fixed(f)).next().cloned() else { return };
     let folder = temporary("site-ttf");
     std::fs::create_dir_all(folder.join("media")).unwrap();
     std::fs::copy(&source, folder.join("media").join("icons.ttf")).unwrap();
