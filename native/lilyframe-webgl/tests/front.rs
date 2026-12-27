@@ -568,3 +568,43 @@ fn a_context_made_for_nothing_is_lost_at_rest() {
     p.rest();
     assert_eq!(p.count(), 3, "made again for the page: it has a use");
 }
+
+/// An object the page names no more (its wrapper collected) goes only once nothing uses it: a texture made in the call that
+/// binds it, as many a page does, was deleted at the first collection, and every call about it failed from then on.
+#[test]
+fn what_a_page_names_no_more_stays_while_it_is_used() {
+    let mut p = page();
+    let mut g = context(&mut p, 2.0);
+    let kept = |g: &mut G, kind: f64, o: f64| g.n("deleteObject", &[kind, o, 1.0]) == Ret::Bool(false);
+    const FRAMEBUFFER: f64 = 0x8D40 as f64;
+    let (t, other) = (g.object(2.0), g.object(2.0));
+    g.n("bindTexture", &[TEX2D, t]);
+    assert!(kept(&mut g, 2.0, t), "bound");
+    assert!(!kept(&mut g, 2.0, other), "used by nothing");
+    // (Attached to a framebuffer, bound no more.)
+    let f = g.object(4.0);
+    g.n("bindFramebuffer", &[FRAMEBUFFER, f]);
+    g.n("framebufferTexture2D", &[FRAMEBUFFER, 0x8CE0 as f64, TEX2D, t, 0.0]);
+    g.n("bindTexture", &[TEX2D, 0.0]);
+    assert!(kept(&mut g, 2.0, t), "attached");
+    assert!(kept(&mut g, 4.0, f), "the framebuffer bound");
+    g.n("bindFramebuffer", &[FRAMEBUFFER, 0.0]);
+    assert!(!kept(&mut g, 4.0, f), "bound no more");
+    assert!(!kept(&mut g, 2.0, t), "gone with it");
+    // (A buffer of a vertex array.)
+    let (b, v) = (g.object(1.0), g.object(8.0));
+    g.n("bindVertexArray", &[v]);
+    g.n("bindBuffer", &[ARRAY, b]);
+    assert!(kept(&mut g, 1.0, b), "bound");
+    g.n("vertexAttribPointer", &[0.0, 2.0, 0x1406 as f64, 0.0, 0.0, 0.0, 0.0]);
+    g.n("bindBuffer", &[ARRAY, 0.0]);
+    g.n("bindVertexArray", &[0.0]);
+    assert!(kept(&mut g, 1.0, b), "read by a vertex array");
+    assert!(!kept(&mut g, 8.0, v), "a vertex array bound no more");
+    assert!(!kept(&mut g, 1.0, b), "read by none");
+    // (Deleted by the page: gone from where it was bound, as ever.)
+    let t = g.object(2.0);
+    g.n("bindTexture", &[TEX2D, t]);
+    assert_ne!(g.n("deleteObject", &[2.0, t]), Ret::Bool(false));
+    assert_eq!(g.err(), 0);
+}

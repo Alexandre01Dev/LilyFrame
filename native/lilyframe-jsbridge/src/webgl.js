@@ -105,29 +105,50 @@
   }
   const make = (cls, v) => { const o = Object.create(cls.prototype); new Slot(o, v); return o; };
 
-  // Objects collected without being deleted: deleted then, as a browser's are.
+  // Objects collected without being deleted: deleted then, as a browser's are. But not one the context still uses, which a
+  // browser's holds (`gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())`: the page never names it again, and every call
+  // about it failed from the first collection on): it is asked for again now and then (`letGo`).
   const registry = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry((v) => {
     const st = v.st;
-    st.objs.delete(v.id);
     // (an object of before a loss is gone with it: its id is no longer the context's)
-    if (!v.deleted && !st.lost && !st.destroyed && v.gen === st.gen) native(st.id, OP.deleteObject, v.kind, v.id);
+    if (st.lost || st.destroyed || v.gen !== st.gen) return;
+    const known = st.objs.get(v.id);
+    // (Named again since, `objectOf`.)
+    if (known && known.v === v && known.ref.deref() !== undefined) return;
+    if (v.deleted || native(st.id, OP.deleteObject, v.kind, v.id, 1) !== false) st.objs.delete(v.id);
+    else st.unnamed.add(v);
   }) : null;
+  function letGo(st) {
+    for (const v of st.unnamed) {
+      if (native(st.id, OP.deleteObject, v.kind, v.id, 1) === false) continue;
+      st.unnamed.delete(v);
+      st.objs.delete(v.id);
+    }
+  }
   // Contexts collected (their canvas with them): their buffers and objects freed.
   const contextRegistry = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry((st) => destroy(st)) : null;
 
   function created(st, cls, kind, id) {
     if (id === null || id === undefined) return null;
     const v = { st, id, kind, cls, deleted: false, label: '', gen: st.gen };
-    const o = make(cls, v);
-    st.objs.set(id, new WeakRef(o));
+    return named(st, v);
+  }
+  function named(st, v) {
+    const o = make(v.cls, v);
+    st.objs.set(v.id, { __proto__: null, ref: new WeakRef(o), v });
     if (registry) registry.register(o, v);
     return o;
   }
-  // The wrapper of a native id (getParameter's bindings), null when none or collected.
+  // The wrapper of a native id (getParameter's bindings), null when none; one collected while the context uses the object
+  // is made again.
   function objectOf(st, id) {
     if (!id) return null;
-    const r = st.objs.get(id);
-    return (r && r.deref()) || null;
+    const known = st.objs.get(id);
+    if (!known) return null;
+    const o = known.ref.deref();
+    if (o !== undefined) return o;
+    st.unnamed.delete(known.v);
+    return named(st, known.v);
   }
   // An object argument's id: 0 for null, FOREIGN for another context's; a TypeError for anything else.
   function idOf(st, v, cls, what, i) {
@@ -1449,7 +1470,7 @@
     }
     const gl = Object.create((version === 2 ? WebGL2RenderingContext : WebGLRenderingContext).prototype);
     const st = { __proto__: null, id: r[0], version, ref: new WeakRef(gl), slot, canvas, attrs, lost: false, destroyed: false, lostTold: false, simulated: false,
-      restoreAllowed: false, restoring: false, gen: 0, objs: new Map(), exts: new Map(), errors: [], w: 0, h: 0, px: null, marked: false,
+      restoreAllowed: false, restoring: false, gen: 0, objs: new Map(), unnamed: new Set(), frames: 0, exts: new Map(), errors: [], w: 0, h: 0, px: null, marked: false,
       colorSpace: 'srgb', unpackColorSpace: 'srgb', fs: new Float32Array(4), is: new Int32Array(4), us: new Uint32Array(4) };
     new Slot(gl, st);
     const d = native(st.id, OP.drawingSize);
@@ -1515,6 +1536,7 @@
       const slot = st.slot;
       slot.px = null;
       if (st.lost || st.destroyed) continue;
+      if (frameEnded && st.unnamed.size !== 0 && (st.frames = (st.frames + 1) % 120) === 0) letGo(st);
       const px = pixelsOf(st);
       if (!px) continue;
       // (An element's own: the host may be given a texture in place of its pixels. An OffscreenCanvas's go to a script.)
@@ -1547,6 +1569,7 @@
     st.restoreAllowed = false;
     st.errors.length = 0;
     st.objs.clear();
+    st.unnamed.clear();
     st.marked = false;
     drawn.delete(st);
     shownStates.delete(st);
