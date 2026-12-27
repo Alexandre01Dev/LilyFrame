@@ -19,12 +19,14 @@ body{margin:0;background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-seri
 .c .words{position:absolute;z-index:5;left:var(--marge);right:var(--marge);bottom:clamp(24px,5vh,46px);display:flex;align-items:end;justify-content:space-between;gap:40px}.c .words p{margin:0;max-width:36em;color:#D5E6E2;font-size:clamp(17px,1.32vw,20px);line-height:1.5;text-wrap:balance;text-shadow:0 1px 14px #07161B}.c .words .pond-links{flex:none;margin:0!important}
 @media(max-width:859px){.c h1{font-size:clamp(38px,11.6vw,60px);text-wrap:balance;padding:0 18px}.c .words{display:block;bottom:24px}.c .words p{font-size:16.5px;text-wrap:pretty}.c .words .pond-links{margin-top:16px!important}.c .words .pond-links a{height:48px;padding:0 18px;font-size:17px}}
 
-/* D: the pond of today, and one app that goes through its six windows */
-.d .water{position:absolute;inset:0;width:100%;height:100%;display:block}.d .row{position:absolute;inset:0;z-index:1}
-.d .picker{position:absolute;z-index:6;left:0;right:0;top:74px;display:grid;justify-items:center}.d .choice{overflow-x:auto;scrollbar-width:none}.d .choice button{flex:none;min-height:36px;font-size:15.5px}
-.d .win{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;background:#0A1A20;clip-path:inset(0 0 5px)}.d .hold{position:absolute;left:var(--edge);right:var(--edge);top:calc(var(--edge) + var(--top));bottom:0;overflow:hidden}
+/* D: the pond of today, and one app that goes through its six windows, by itself */
+.d .water{position:absolute;inset:0;width:100%;height:100%;display:block}.d .row{position:absolute;inset:0;z-index:1;touch-action:pan-y}.d .narrow .row{cursor:grab}
+.d .hush{position:absolute;z-index:9;left:50%;top:84px;translate:-50% 0;padding:12px 18px;border-radius:12px;background:#EFF7F2;color:#07161B;font-weight:500;font-size:16px;opacity:0;pointer-events:none}.d .hush:focus-visible{opacity:1;pointer-events:auto;outline:3px solid #FFCF5C;outline-offset:2px}
+.d .win{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;background:#0A1A20;will-change:transform;pointer-events:none}.d .hold{position:absolute;left:var(--edge);right:var(--edge);top:calc(var(--edge) + var(--top));bottom:0;overflow:hidden}
 .d .pane{position:absolute;inset:0;overflow:hidden}.d .pane>.app{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;border-radius:0!important;outline:0}
-.d .address{position:absolute;left:0;right:0;top:0;height:var(--top);margin:0;display:flex;align-items:center;gap:6px;padding:0 11px;overflow:hidden;background:#E4EEEA;color:#17333B;font-size:13px}.d .address i{flex:none;width:8px;height:8px;border-radius:50%;background:#9DB5B3}.d .address span{flex:1;margin-left:8px;padding:0 11px;border-radius:99px;background:#fff;line-height:19px}
-.d .run.device .page>em{top:calc(var(--h)*.73px)!important}.d .run.device :is(.dots,.route,.note){display:none!important}.d .run.device .page>b{top:calc(var(--h)*.078px);font-size:44px}.d .run.device .page>span{top:calc(var(--h)*.078px + 47px);font-size:15px}
-@media(max-width:859px){.d .picker{top:66px;justify-items:start;padding:0 12px}}
-.d .choice button:focus-visible{outline:3px solid #FFCF5C;outline-offset:2px}
+.d .bar{position:absolute;left:0;right:0;top:0;height:var(--top);margin:0;display:flex;align-items:center;gap:6px;padding:0 11px;overflow:hidden;background:#E4EEEA;color:#17333B;font-size:13px;line-height:1}.d .bar i{flex:none;width:9px;height:9px;border-radius:50%;background:#9DB5B3}.d .bar span{flex:1;margin-left:8px;padding:0 11px;border-radius:99px;background:#fff;line-height:19px}.d .bar b{font-weight:500}
+.d .mac .bar i:nth-child(1){background:#F2695E}.d .mac .bar i:nth-child(2){background:#F4BE4F}.d .mac .bar i:nth-child(3){background:#5FC454}.d .mac .bar b{flex:1;text-align:center;margin-right:39px}.d .windows .bar b{flex:1}
+.d :is(.android,.iphone)::after{content:"";position:absolute;z-index:2;left:50%;translate:-50% 0;background:#0A1A20;border-radius:99px}.d .android::after{top:12px;width:9px;height:9px}.d .iphone::after{top:13px;width:42px;height:12px}
+.d .heat.small{background:none}
+.d .own::after{display:none}
+.d .run.device .page>em{top:calc(var(--h)*.73px)!important}.d .run.device :is(.dots,.route,.note){display:none!important}.d .run.device .page>b{top:calc(var(--h)*.078px);font-size:44px}.d .run.device .page>span{top:calc(var(--h)*.078px + 50px);font-size:15px}.d :is(.android,.iphone) .run.device .page>b{top:calc(var(--h)*.12px)}.d :is(.android,.iphone) .run.device .page>span{top:calc(var(--h)*.12px + 53px)}

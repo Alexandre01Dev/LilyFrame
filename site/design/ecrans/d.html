@@ -4,10 +4,13 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Premier écran, direction D</title>
 <link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../tokens.css"><link rel="stylesheet" href="../choice/choice.css"><link rel="stylesheet" href="../../nav/nav.css"><link rel="stylesheet" href="../../home/pond/pond.css"><link rel="stylesheet" href="../../home/pond/six.css"><link rel="stylesheet" href="ecrans.css">
-
 </head>
 <body class="d">
-<script>if (new URLSearchParams(location.search).has('bare')) document.body.classList.add('bare')</script>
+<script>
+const asked = new URLSearchParams(location.search); if (asked.has('bare')) document.body.classList.add('bare')
+// ?film: the time goes by only when `tick` says so, to take the animation picture by picture
+if (asked.has('film')) { let T = 0, wait = []; performance.now = () => T; window.requestAnimationFrame = f => wait.push(f); window.tick = ms => { T += ms; const l = wait; wait = []; for (const f of l) f(T) } }
+</script>
 <header class="nav"></header>
 <section id="pond"></section>
 <script type="module" src="d.js"></script>
