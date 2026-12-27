@@ -1,0 +1,26 @@
+/* An application's window, laid on the night. What it holds is free; the bar, the corners and these browns are the piece, and live only here. */
+.window{--shell:#292623;--bar:#1F1D1A;--dots:#55504A;--crease:#38342F;--field:#3A3631;--words:#ECE8E1;--said:#D8D2C8;--dim:#B0A99F;--hint:#A39B90;--voice:#F0A04B;
+  position:relative;display:flex;flex-direction:column;width:264px;max-width:100%;height:205px;overflow:hidden;border-radius:10px;background:var(--shell);color:var(--words);font:400 12.5px/17px Inter,system-ui,sans-serif;letter-spacing:-.005em;text-align:left}
+.window::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 .5px #ffffff24;pointer-events:none}
+.window>.bar{flex:none;display:flex;align-items:center;gap:5px;height:27px;padding:0 10px;background:var(--bar);color:var(--dim);font-size:11.5px}.window>.bar i{width:8px;height:8px;border-radius:50%;background:var(--dots)}.window>.bar b{margin-left:5px;font-weight:500}
+.window>.hello{flex:1;display:grid;place-items:center;padding-bottom:18px;font-weight:500;font-size:20px;line-height:1.2}
+
+/* a chat between friends, to put in it */
+.chat{flex:1;min-height:0;display:flex;flex-direction:column}
+.chat .room{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px 8px;border-bottom:1px solid var(--crease);font-weight:600;font-size:13px}
+.chat .people{display:flex;gap:6px}.chat .people svg{display:block;width:26px;height:26px;border-radius:50%;transition:box-shadow .2s}.chat .people .on{box-shadow:0 0 0 1.5px var(--shell),0 0 0 3.5px var(--voice)}
+.chat .said{flex:1;display:flex;flex-direction:column;justify-content:flex-end;gap:3px;min-height:0;padding:6px 11px 8px;overflow:hidden;color:var(--said)}.chat .said li{flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chat .said b{margin-right:4px;font-weight:600;color:var(--words)}
+.chat .said .new{animation:window-said .32s cubic-bezier(.2,.8,.3,1)}@keyframes window-said{from{opacity:0;transform:translateY(9px)}}
+.chat form{flex:none;position:relative;margin:0 9px 10px}.chat label{display:block;line-height:28px}
+.chat input{display:block;width:100%;height:28px;padding:0 30px 0 10px;border:0;border-radius:7px;background:var(--field);color:var(--words)}.chat input:is(:focus,[data-show=focus]){outline:0;box-shadow:0 0 0 1.5px var(--voice)}
+/* the hint is a real text, so it has both languages; it leaves when one writes */
+.chat label>span{position:absolute;left:10px;top:0;color:var(--hint);pointer-events:none}.chat input:not(:placeholder-shown)+span{opacity:0}
+.chat button{position:absolute;right:2px;top:2px;width:26px;height:24px;border-radius:6px}.chat button svg{display:block;width:14px;height:14px;margin:auto;fill:none;stroke:var(--hint);stroke-width:1.4;stroke-linejoin:round}.chat button:hover svg{stroke:var(--voice)}.chat button:focus-visible{outline:2px solid var(--voice);outline-offset:0}
+@media(pointer:coarse){.chat label{line-height:44px}.chat input{height:44px;padding-right:46px;font-size:16px}.chat button{right:0;top:0;width:44px;height:44px}.chat button svg{width:18px;height:18px}}
+@media(prefers-reduced-motion:reduce){.chat .said .new{animation:none}.chat .people svg{transition:none}}
+
+/* the workshop only: three windows a row; the wide one takes the room left under the words */
+#window .states{display:grid;grid-template-columns:repeat(3,minmax(0,264px));justify-content:space-between;gap:34px 28px}#window .larger{max-width:none}#window .larger .window{width:100%}
+@media(min-width:1180px){#window .larger{margin-left:calc(-300px - clamp(36px,5vw,90px))}}
+@media(max-width:1179px){#window .states{grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),264px));justify-content:start}#window .larger{grid-column:1/-1}}
+@media(max-width:600px){#window .states{grid-template-columns:minmax(0,1fr)}}

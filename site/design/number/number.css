@@ -1,0 +1,21 @@
+/* A measured number: the number and its unit, whose it is, one or two small lines. It is set on the night or on the moving water. */
+.measure{white-space:nowrap;text-shadow:0 1px 14px #04121799}
+.measure>b{display:block;font-weight:500;font-size:44px;line-height:1;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.measure>span{display:block;margin-top:7px;font-size:19px;line-height:1.2;color:var(--text)}
+.measure>small{display:block;font-size:15.5px;line-height:1.35;color:var(--soft)}
+.measure i{font-style:normal}
+/* no number: words, in an element of their own inside the <b>. The line keeps its height and its foot, so what stands beside stays level */
+.measure.absent>b>*{font-weight:400;font-size:.55em;letter-spacing:-.005em;color:var(--soft)}
+/* how it was measured: the day, the machine, the way */
+.measured{max-width:33em;font-size:15.5px;line-height:1.55;color:var(--soft)}
+@media(max-width:860px){.measure>b{font-size:27px}.measure>span{margin-top:3px;font-size:15.5px}.measure>small{font-size:14px}.measure i{display:none}.measure.absent>b>*{font-size:.7em}}
+
+.measured>.link{white-space:nowrap}
+
+/* the workshop only */
+#number .row{flex:1 0 100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px 44px}
+#number .row>.state{display:grid;grid-template-rows:1fr auto}
+#number .pairs{flex:1 0 100%;display:grid;grid-template-columns:auto auto;justify-content:space-between;gap:34px 40px;margin-top:18px}
+#number .pair{display:grid;grid-template-columns:repeat(2,max-content);gap:20px clamp(20px,20vw - 236px,52px)}
+#number .pair>.measured{grid-column:1/-1;width:0;min-width:100%}
+@media(max-width:1240px){#number .pairs{grid-template-columns:minmax(0,1fr)}}@media(max-width:900px){#number .row{grid-template-columns:minmax(0,1fr)}}

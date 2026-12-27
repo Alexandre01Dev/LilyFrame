@@ -20,6 +20,6 @@
 #button .mood>figcaption{margin:0}
 #button .together{flex:1 0 100%;display:grid;grid-template-columns:repeat(2,auto);justify-content:start;gap:30px 32px}
 #button .ways{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px}
-#button .panel{padding:28px;border-radius:18px;background:var(--lagoon)}
+#button .panel{container-type:normal;padding:28px;border-radius:18px;background:var(--lagoon)}
 #button .said{max-width:19em;color:var(--text)}
 @media(max-width:900px){#button :is(.moods,.together){display:block}#button .together>.state+.state{margin-top:28px}#button .mood{display:flex;flex-wrap:wrap;gap:14px 20px;margin-bottom:26px}#button .mood>figcaption{flex:1 0 100%}}

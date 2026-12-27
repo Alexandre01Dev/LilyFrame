@@ -1,0 +1,40 @@
+/* The lines of a comparison: a name, a bar, a number. The group gives the scale (--max), the line its value (--v).
+   Every bar starts from the same zero, and the number is always written. */
+.compare{--names:190px;--numbers:92px}
+.compare>li{position:relative;display:grid;grid-template-columns:var(--names) minmax(0,1fr) var(--numbers);align-items:center;min-height:42px}
+.compare .name{padding-right:16px;font-size:18px;line-height:1.15}
+.compare small{display:block;margin-top:2px;font-size:14px;line-height:1.15;color:var(--soft)}
+.compare b{text-align:right;font-weight:500;font-size:20px;line-height:1.15;letter-spacing:-.01em;font-variant-numeric:tabular-nums;white-space:nowrap}
+/* the bar slides out from behind the zero, so its round end keeps its shape at any length */
+.compare .bar{height:18px;overflow:hidden}
+.compare .bar::before{content:"";display:block;height:100%;border-radius:0 5px 5px 0;background:var(--iron);transform:translateX(calc((var(--v)/var(--max) - 1)*100%))}
+.compare .ours .bar::before{background:var(--lily)}
+/* no number (.absent, and .soon when it is still to come): a word, where the bar and the number would be. No bar and no line of zero either: nothing that looks like 0 */
+.compare>.absent>.bar{display:none}
+.compare>.absent>b{grid-column:2/-1;text-align:left;font-weight:400;font-size:17px;letter-spacing:0;color:var(--soft)}
+/* the scale: a thin line as long as the largest bar could be, and the line of zero that goes down from it */
+.compare>.scale{min-height:24px;font-size:13.5px;line-height:1.15;color:var(--faint)}
+.compare>.scale>*{grid-row:1;grid-column:2;font:inherit;letter-spacing:0;color:inherit}
+.compare>li:not(.absent)::after{content:"";position:absolute;left:var(--names);top:0;bottom:0;width:1px;background:var(--rim)}
+.compare>li.scale::after{top:auto;right:var(--numbers);width:auto;height:1px}
+@media(prefers-reduced-motion:no-preference){.compare .bar::before{transition:transform .36s cubic-bezier(.25,.8,.35,1)}}
+@media(max-width:600px){
+  .compare>li{grid-template-columns:minmax(0,1fr) auto;align-content:center;row-gap:7px;min-height:78px}
+  .compare>.soon{min-height:46px}
+  .compare .bar{grid-area:2/1/auto/-1;height:14px}
+  .compare>.absent>b{grid-column:2;text-align:right}
+  .compare>.scale{min-height:22px}.compare>.scale>span{grid-column:1}.compare>.scale>b{grid-column:2}
+  .compare>li:not(.absent,.scale)::after{display:none}.compare>li.scale::after{left:0;right:0}
+}
+
+/* the workshop only */
+#compare .about p+p{color:var(--soft)}
+#compare [data-piece]{max-width:900px}
+#compare [data-piece]>.compare{margin-top:14px}
+#compare [data-piece]>.measured{max-width:none;margin-top:12px}
+#compare .lines{flex:1 0 100%;min-width:0;max-width:900px}
+#compare .line{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:0 36px;align-items:center}
+#compare .line>figcaption{margin:0}
+#compare .line li{min-height:32px}@media(max-width:600px){#compare .line li{min-height:0}#compare .line li+li{margin-top:16px}}
+#compare .lines{display:grid;gap:10px}
+@media(max-width:900px){#compare .lines{gap:26px}#compare .line{display:block}#compare .line>figcaption{margin-top:6px}}

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The window</title>
+<link rel="icon" href="../../computer/page/pond.svg">
+<link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../sheet.css"><link rel="stylesheet" href="window.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<main class="sheet">
+  <section class="piece" id="window">
+    <div class="about">
+      <h2><span lang="fr">La fenêtre</span><span lang="en">The window</span></h2>
+      <p><span lang="fr">Elle montre une app qui marche, en petit, posée sur la nuit. On y met ce qu’on veut : la barre, les coins et les bruns ne changent pas.</span><span lang="en">It shows a running app, small, on the dark page. Put anything in it: the bar, the corners and the browns stay the same.</span></p>
+      <!-- the four heads of the chat, drawn once -->
+      <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+          <symbol id="frog-lily" viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" fill="#173D2B"/><g transform="translate(-4.4 6.8) scale(.07)"><path fill="#97D44E" d="M102.3 292C111.4 236.1 123.2 181.5 137.1 128.5C143.9 102.7 166.9 84.5 193.6 83.8L568.4 74C577.7 73.8 586.2 79.4 589.5 88.1C592.9 96.8 590.4 106.7 583.3 112.7C512 172 343.7 238.9 215.4 283.7C189.4 292.7 178 302 170 324C152 350 106.3 336 102.3 292Z"/><circle cx="282" cy="104" r="62" fill="#FFD25A"/><rect x="272" y="78" width="54" height="54" rx="9" fill="#173D2B"/><circle cx="312" cy="92" r="8.8" fill="#fff"/><g transform="translate(168 108) scale(3.6)"><g fill="#F78BB6"><path transform="rotate(0)" d="M0 0Q15-10 0-22Q-15-10 0 0"/><path transform="rotate(60)" d="M0 0Q15-10 0-22Q-15-10 0 0"/><path transform="rotate(120)" d="M0 0Q15-10 0-22Q-15-10 0 0"/><path transform="rotate(180)" d="M0 0Q15-10 0-22Q-15-10 0 0"/><path transform="rotate(240)" d="M0 0Q15-10 0-22Q-15-10 0 0"/><path transform="rotate(300)" d="M0 0Q15-10 0-22Q-15-10 0 0"/></g><circle r="6" fill="#FFD25A"/></g></g></symbol>
+          <symbol id="frog-moss" viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" fill="#173D2B"/><g transform="translate(-4.4 6.8) scale(.07)"><path fill="#6FAE33" d="M102.3 292C111.4 236.1 123.2 181.5 137.1 128.5C143.9 102.7 166.9 84.5 193.6 83.8L568.4 74C577.7 73.8 586.2 79.4 589.5 88.1C592.9 96.8 590.4 106.7 583.3 112.7C512 172 343.7 238.9 215.4 283.7C189.4 292.7 178 302 170 324C152 350 106.3 336 102.3 292Z"/><circle cx="282" cy="104" r="62" fill="#FFD25A"/><rect x="272" y="78" width="54" height="54" rx="9" fill="#173D2B"/><circle cx="312" cy="92" r="8.8" fill="#fff"/><path fill="#B9E37A" d="M112 206A33 33 0 0 1 106 146A35 35 0 0 1 138 88A36 36 0 0 1 206 64A30 30 0 0 1 214 116Q160 122 146 190A30 30 0 0 1 112 206Z"/></g></symbol>
+          <symbol id="frog-mint" viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" fill="#173D2B"/><g transform="translate(-4.4 6.8) scale(.07)"><path fill="#35C2AE" d="M102.3 292C111.4 236.1 123.2 181.5 137.1 128.5C143.9 102.7 166.9 84.5 193.6 83.8L568.4 74C577.7 73.8 586.2 79.4 589.5 88.1C592.9 96.8 590.4 106.7 583.3 112.7C512 172 343.7 238.9 215.4 283.7C189.4 292.7 178 302 170 324C152 350 106.3 336 102.3 292Z"/><circle cx="282" cy="104" r="62" fill="#FFD25A"/><rect x="272" y="78" width="54" height="54" rx="9" fill="#173D2B"/><circle cx="312" cy="92" r="8.8" fill="#fff"/></g></symbol>
+          <symbol id="frog-you" viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" fill="#F8FBF2"/><g transform="translate(-4.4 6.8) scale(.07)"><path fill="#86C440" d="M102.3 292C111.4 236.1 123.2 181.5 137.1 128.5C143.9 102.7 166.9 84.5 193.6 83.8L568.4 74C577.7 73.8 586.2 79.4 589.5 88.1C592.9 96.8 590.4 106.7 583.3 112.7C512 172 343.7 238.9 215.4 283.7C189.4 292.7 178 302 170 324C152 350 106.3 336 102.3 292Z"/><circle cx="282" cy="104" r="62" fill="#FFD25A"/><rect x="272" y="78" width="54" height="54" rx="9" fill="#173D2B"/><circle cx="312" cy="92" r="8.8" fill="#fff"/></g></symbol>
+      </svg>
+    </div>
+    <div class="states">
+      <figure class="state">
+        <div class="window"><div class="bar"><i></i><i></i><i></i><b>Hello World!</b></div><p class="hello">Hello World!</p></div>
+        <figcaption><span lang="fr">La fenêtre seule</span><span lang="en">The window alone</span></figcaption>
+      </figure>
+      <figure class="state">
+        <div class="window" data-piece="window">
+          <div class="bar"><i></i><i></i><i></i><b>Chat</b></div>
+          <div class="chat">
+            <div class="room"><span lang="fr">Tout le monde</span><span lang="en">Everyone</span><div class="people" aria-hidden="true"><svg data-who="lily"><use href="#frog-lily"/></svg><svg data-who="moss"><use href="#frog-moss"/></svg><svg data-who="mint"><use href="#frog-mint"/></svg><svg data-who="you"><use href="#frog-you"/></svg></div></div>
+            <ol class="said" aria-live="polite"><li><b>Lily</b> <span lang="fr">Nénuphar prêt.</span><span lang="en">Lily pad ordered.</span></li><li><b>Moss</b> <span lang="fr">On coupe en 4 ?</span><span lang="en">How many slices?</span></li><li><b>Mint</b> <span lang="fr">Avec des mouches.</span><span lang="en">With flies.</span></li></ol>
+            <form><label><input type="text" maxlength="70" autocomplete="off" placeholder=" "><span><span lang="fr">Écrire à tout le monde</span><span lang="en">Write to everyone</span></span></label><button type="submit"><span class="aloud"><span lang="fr">Envoyer</span><span lang="en">Send</span></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 7.6 13.6 2.4 9.4 13.6 7.4 8.8Z"/></svg></button></form>
+            <template><li><b><span lang="fr">Vous</span><span lang="en">You</span></b> </li><li><b>Moss</b> <span lang="fr">Bien reçu.</span><span lang="en">Got it.</span></li></template>
+          </div>
+        </div>
+        <figcaption><span lang="fr">Au repos. Écrivez, une grenouille répond.</span><span lang="en">At rest. Write, and a frog answers.</span></figcaption>
+      </figure>
+      <figure class="state">
+        <div class="window" inert>
+          <div class="bar"><i></i><i></i><i></i><b>Chat</b></div>
+          <div class="chat">
+            <div class="room"><span lang="fr">Tout le monde</span><span lang="en">Everyone</span><div class="people" aria-hidden="true"><svg data-who="lily"><use href="#frog-lily"/></svg><svg data-who="moss"><use href="#frog-moss"/></svg><svg data-who="mint" class="on"><use href="#frog-mint"/></svg><svg data-who="you"><use href="#frog-you"/></svg></div></div>
+            <ol class="said"><li><b>Lily</b> <span lang="fr">Nénuphar prêt.</span><span lang="en">Lily pad ordered.</span></li><li><b>Moss</b> <span lang="fr">On coupe en 4 ?</span><span lang="en">How many slices?</span></li><li><b>Mint</b> <span lang="fr">Avec des mouches.</span><span lang="en">With flies.</span></li></ol>
+            <form><label><input type="text" maxlength="70" autocomplete="off" placeholder=" " tabindex="-1"><span><span lang="fr">Écrire à tout le monde</span><span lang="en">Write to everyone</span></span></label><button type="submit" tabindex="-1"><span class="aloud"><span lang="fr">Envoyer</span><span lang="en">Send</span></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 7.6 13.6 2.4 9.4 13.6 7.4 8.8Z"/></svg></button></form>
+          </div>
+        </div>
+        <figcaption><span lang="fr">Quelqu’un parle</span><span lang="en">Someone is talking</span></figcaption>
+      </figure>
+      <figure class="state larger">
+        <div class="window" data-piece="window">
+          <div class="bar"><i></i><i></i><i></i><b>Chat</b></div>
+          <div class="chat">
+            <div class="room"><span lang="fr">Tout le monde</span><span lang="en">Everyone</span><div class="people" aria-hidden="true"><svg data-who="lily"><use href="#frog-lily"/></svg><svg data-who="moss"><use href="#frog-moss"/></svg><svg data-who="mint"><use href="#frog-mint"/></svg><svg data-who="you"><use href="#frog-you"/></svg></div></div>
+            <ol class="said" aria-live="polite"><li><b>Lily</b> <span lang="fr">Nénuphar prêt.</span><span lang="en">Lily pad ordered.</span></li><li><b>Moss</b> <span lang="fr">On coupe en 4 ?</span><span lang="en">How many slices?</span></li><li><b>Mint</b> <span lang="fr">Avec des mouches.</span><span lang="en">With flies.</span></li></ol>
+            <form><label><input type="text" maxlength="70" autocomplete="off" placeholder=" "><span><span lang="fr">Écrire à tout le monde</span><span lang="en">Write to everyone</span></span></label><button type="submit"><span class="aloud"><span lang="fr">Envoyer</span><span lang="en">Send</span></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 7.6 13.6 2.4 9.4 13.6 7.4 8.8Z"/></svg></button></form>
+            <template><li><b><span lang="fr">Vous</span><span lang="en">You</span></b> </li><li><b>Moss</b> <span lang="fr">Bien reçu.</span><span lang="en">Got it.</span></li></template>
+          </div>
+        </div>
+        <figcaption><span lang="fr">Plus large : la barre et les coins ne changent pas</span><span lang="en">Wider: the bar and the corners stay the same</span></figcaption>
+      </figure>
+      <figure class="state">
+        <div class="window" inert>
+          <div class="bar"><i></i><i></i><i></i><b>Chat</b></div>
+          <div class="chat">
+            <div class="room"><span lang="fr">Tout le monde</span><span lang="en">Everyone</span><div class="people" aria-hidden="true"><svg data-who="lily"><use href="#frog-lily"/></svg><svg data-who="moss"><use href="#frog-moss"/></svg><svg data-who="mint"><use href="#frog-mint"/></svg><svg data-who="you"><use href="#frog-you"/></svg></div></div>
+            <ol class="said"><li><b>Lily</b> <span lang="fr">Nénuphar prêt.</span><span lang="en">Lily pad ordered.</span></li><li><b>Moss</b> <span lang="fr">On coupe en 4 ?</span><span lang="en">How many slices?</span></li><li><b>Mint</b> <span lang="fr">Avec des mouches.</span><span lang="en">With flies.</span></li></ol>
+            <form><label><input type="text" maxlength="70" autocomplete="off" placeholder=" " tabindex="-1" data-show="focus"><span><span lang="fr">Écrire à tout le monde</span><span lang="en">Write to everyone</span></span></label><button type="submit" tabindex="-1"><span class="aloud"><span lang="fr">Envoyer</span><span lang="en">Send</span></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 7.6 13.6 2.4 9.4 13.6 7.4 8.8Z"/></svg></button></form>
+          </div>
+        </div>
+        <figcaption><span lang="fr">Le champ est choisi</span><span lang="en">The field is selected</span></figcaption>
+      </figure>
+      <figure class="state">
+        <div class="window" inert>
+          <div class="bar"><i></i><i></i><i></i><b>Chat</b></div>
+          <div class="chat">
+            <div class="room"><span lang="fr">Tout le monde</span><span lang="en">Everyone</span><div class="people" aria-hidden="true"><svg data-who="lily"><use href="#frog-lily"/></svg><svg data-who="moss"><use href="#frog-moss"/></svg><svg data-who="mint"><use href="#frog-mint"/></svg><svg data-who="you"><use href="#frog-you"/></svg></div></div>
+            <ol class="said"><li><b>Moss</b> <span lang="fr">On coupe en 4 ?</span><span lang="en">How many slices?</span></li><li><b>Mint</b> <span lang="fr">Avec des mouches.</span><span lang="en">With flies.</span></li><li class="new"><b><span lang="fr">Vous</span><span lang="en">You</span></b> <span lang="fr">Il est où ?</span><span lang="en">Where is it?</span></li></ol>
+            <form><label><input type="text" maxlength="70" autocomplete="off" placeholder=" " tabindex="-1"><span><span lang="fr">Écrire à tout le monde</span><span lang="en">Write to everyone</span></span></label><button type="submit" tabindex="-1"><span class="aloud"><span lang="fr">Envoyer</span><span lang="en">Send</span></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 7.6 13.6 2.4 9.4 13.6 7.4 8.8Z"/></svg></button></form>
+          </div>
+        </div>
+        <figcaption><span lang="fr">Un message vient d’arriver</span><span lang="en">A message has just arrived</span></figcaption>
+      </figure>
+    </div>
+  </section>
+</main>
+<script type="module">
+import { chat } from './window.js'
+for (const e of document.querySelectorAll('[data-piece=window]')) chat(e)
+</script>
+</body>
+</html>
