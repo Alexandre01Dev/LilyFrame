@@ -17,7 +17,7 @@ const T = {
     build: 'This command turns it into a site: one page, one style sheet and two JavaScript files, which any file host can serve.',
     change: 'One project, two ways out', asApp: 'As an app', asPage: 'On the web',
     rows: [['Who draws it', 'LilyFrame', 'The visitor’s browser'], ['Where it opens', 'In its own window', 'In a tab, from a link'], ['What you hand over', 'An app, with its engine', 'A few files, on any host'], ['The code', 'The same', 'The same']],
-    so: 'You write it once. Your users choose how to open it.', compare: 'Compare the app with Electron and Tauri',
+    so: 'You write it once. Your users choose how to open it.', compare: 'Compare the app with Electron and Tauri', learn: 'Follow the first lesson',
   },
   fr: {
     size: 'Ce que votre visiteur reçoit', sizeLead: 'Le même petit compteur, écrit avec chacun d’eux. Plus la barre est courte, moins votre visiteur a de choses à charger.', bytes: 'octets',
@@ -29,7 +29,7 @@ const T = {
     build: 'Cette commande en fait un site : une page, une feuille de style et deux fichiers JavaScript, que tout hébergeur de fichiers sait servir.',
     change: 'Un projet, deux sorties', asApp: 'En app', asPage: 'Sur le web',
     rows: [['Qui la dessine', 'LilyFrame', 'Le navigateur du visiteur'], ['Où elle s’ouvre', 'Dans sa propre fenêtre', 'Dans un onglet, depuis un lien'], ['Ce que vous donnez', 'Une app, avec son moteur', 'Quelques fichiers, chez n’importe quel hébergeur'], ['Le code', 'Le même', 'Le même']],
-    so: 'Vous l’écrivez une fois. Vos utilisateurs choisissent comment l’ouvrir.', compare: 'Comparer l’app à Electron et Tauri',
+    so: 'Vous l’écrivez une fois. Vos utilisateurs choisissent comment l’ouvrir.', compare: 'Comparer l’app à Electron et Tauri', learn: 'Suivre la première leçon',
   },
 }
 
@@ -42,7 +42,7 @@ ${Object.entries(WEB).map(([k, v]) => `<li${k === 'lily' ? ' class="ours"' : ''}
 <section class="web-code" id="code"><div class="web-words"><h2>${t.code}</h2><p class="lead">${t.codeLead}</p></div>
 <div class="web-tools"><div class="choice" role="radiogroup" aria-label="${t.file}">${[CODE, STYLE].map((f, i) => `<button type="button" role="radio" data-v="${f}" aria-checked="${!i}" tabindex="${i ? -1 : 0}">${f}</button>`).join('')}</div><button type="button" class="link">${t.whole}</button></div>
 <div class="panel"><iframe src="${APP}?lang=${lang}" title="${t.app}" loading="lazy"></iframe><pre class="web-text"></pre><svg class="web-ties" aria-hidden="true"></svg><p class="aloud"></p></div>
-<p class="web-command"><code>frog build --target web ${CODE} -o site</code></p><p class="web-out">${t.build}</p></section>
+<p class="web-command"><code>frog build --target web ${CODE} -o site</code></p><p class="web-out">${t.build} <a class="link" href="../docs/${lang}/learn/index.html">${t.learn}</a></p></section>
 <section class="web-change" id="change"><h2 id="web-change-name">${t.change}</h2>
 <table role="table" aria-labelledby="web-change-name"><thead role="rowgroup"><tr role="row"><td role="cell"></td><th role="columnheader" scope="col"><span class="web-as-app"><i></i><i></i><i></i>${t.asApp}</span></th><th role="columnheader" scope="col"><span class="web-as-page"><b>${t.asPage}</b></span></th></tr></thead>
 <tbody role="rowgroup">${t.rows.map(([what, app, page]) => `<tr role="row"><th role="rowheader" scope="row">${what}</th><td role="cell">${app}</td><td role="cell">${page}</td></tr>`).join('')}</tbody></table>

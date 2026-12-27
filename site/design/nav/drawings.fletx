@@ -16,13 +16,14 @@ const PAGES: List<Page> = [
     Page(id: "nano", url: "nano/", group: "place", near: "", beside: false, ask: "", of: ""),
     Page(id: "compare", url: "compare/", group: "", near: "", beside: false, ask: "", of: ""),
     Page(id: "enterprise", url: "enterprise/", group: "", near: "", beside: false, ask: "", of: ""),
+    Page(id: "docs", url: "docs/{lang}/learn/index.html", group: "", near: "make", beside: false, ask: "", of: ""),
     Page(id: "unbound", url: "computer/page/", group: "", near: "", beside: true, ask: "", of: ""),
     Page(id: "scalpel", url: "scalpel/", group: "", near: "", beside: true, ask: "", of: ""),
     Page(id: "guide", url: "computer/page/docs.html", group: "", near: "", beside: false, ask: "&topic=scalpel", of: "scalpel")
 ];
 /// The bar from left to right: a group opens its pages, a page is a link.
 export fun inBar(): List<String> { return BAR; }
-const BAR: List<String> = ["make", "place", "froglet", "compare", "enterprise"];
+const BAR: List<String> = ["make", "place", "froglet", "compare", "enterprise", "docs"];
 export fun groupName(id: String): String { return if (id == "make") tr(fr: "Créer", en: "Create") else if (id == "place") tr(fr: "Intégrer", en: "Embed") else ""; }
 export fun pageName(id: String): String {
     if (id == "home") { return tr(fr: "Accueil", en: "Home"); }
@@ -33,6 +34,7 @@ export fun pageName(id: String): String {
     if (id == "nano") { return tr(fr: "Nano", en: "Nano"); }
     if (id == "compare") { return tr(fr: "Comparer", en: "Compare"); }
     if (id == "enterprise") { return tr(fr: "Entreprises", en: "Enterprise"); }
+    if (id == "docs") { return tr(fr: "Documentation", en: "Documentation"); }
     if (id == "unbound") { return tr(fr: "Unbound", en: "Unbound"); }
     if (id == "scalpel") { return tr(fr: "Scalpel", en: "Scalpel"); }
     if (id == "guide") { return tr(fr: "Documentation", en: "Documentation"); }
@@ -52,6 +54,7 @@ export fun pageLine(id: String): String {
     if (id == "nano") { return tr(fr: "Un prototype pour les tout petits écrans.", en: "A prototype for very small screens."); }
     if (id == "compare") { return tr(fr: "Moins de mémoire, un seul moteur, la même app.", en: "Less memory, one engine, the same app."); }
     if (id == "enterprise") { return tr(fr: "Gardez le logiciel, changez l’écran.", en: "Keep the software, change the screen."); }
+    if (id == "docs") { return tr(fr: "Votre première app, puis tout le reste.", en: "Your first app, then all the rest."); }
     if (id == "unbound") { return tr(fr: "Pour l’application que vous avez déjà.", en: "For the app you already have."); }
     if (id == "scalpel") { return tr(fr: "Voyez où passe la mémoire.", en: "See where the memory goes."); }
     if (id == "guide") { return tr(fr: "Mesurez une app, puis comparez deux moments.", en: "Measure an app, then compare two moments."); }
@@ -66,6 +69,7 @@ fun DrawGames(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="x
 fun DrawNano(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#4FB36B"/><circle cx="160" cy="92" r="66" fill="#0F2A31"/><path d="M116.900 132.200A59 59 0 1 1 203.100 132.200" fill="none" stroke="#24505A" stroke-width="9" stroke-linecap="round"/><path d="M116.900 132.200A59 59 0 0 1 189.500 40.900" fill="none" stroke="#FF8C6B" stroke-width="9" stroke-linecap="round"/><text x="162" y="105" text-anchor="middle" font-family="Fira,sans-serif" font-weight="500" font-size="36" letter-spacing="-1" fill="#EFF7F2">21°</text></svg>; }
 fun DrawCompare(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#12333C"/><rect x="34" y="26" width="14" height="128" rx="6" fill="#4FB36B"/><rect x="272" y="26" width="14" height="128" rx="6" fill="#F2875B"/><path d="M112 62L286 54M88 128L286 118" fill="none" stroke="#F2875B" stroke-width="10"/><path d="M34 54L112 62M34 118L88 128" fill="none" stroke="#4FB36B" stroke-width="10"/><path d="M112 54v16M88 120v16" stroke="#F3EAD0" stroke-width="4"/><path d="M78 92l16-24h68v48H94z" fill="#F3EAD0"/><rect x="104" y="76" width="44" height="9" rx="4" fill="#33270F"/><rect x="110" y="92" width="32" height="7" rx="3.500" fill="#8A7B55"/></svg>; }
 fun DrawEnterprise(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#C9D8D2"/><rect x="48" y="26" width="224" height="130" rx="12" fill="#10180F"/><path d="M160 26h100a12 12 0 0 1 12 12v106a12 12 0 0 1-12 12H160z" fill="#F4F1E6"/><g fill="#F2B44E"><rect x="66" y="46" width="60" height="6"/><rect x="66" y="74" width="80" height="6"/><rect x="66" y="96" width="70" height="6"/><rect x="62" y="114" width="98" height="16"/></g><g><rect x="176" y="68" width="82" height="16" rx="5" fill="#fff"/><rect x="176" y="90" width="82" height="16" rx="5" fill="#fff"/><rect x="176" y="112" width="82" height="16" rx="5" fill="#FFE0A6"/><rect x="182" y="73" width="34" height="6" rx="3" fill="#4FB36B"/><rect x="182" y="95" width="50" height="6" rx="3" fill="#4FB36B"/><rect x="182" y="117" width="14" height="6" rx="3" fill="#E08A1E"/></g><path d="M160 20v142" stroke="#F78BB6" stroke-width="4"/><circle cx="160" cy="142" r="11" fill="#F78BB6"/></svg>; }
+fun DrawDocs(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#C7DDF2"/><rect x="34" y="30" width="132" height="150" rx="10" fill="#fff"/><circle cx="58" cy="54" r="11" fill="#F78BB6"/><rect x="78" y="49" width="66" height="10" rx="5" fill="#173036"/><rect x="50" y="80" width="100" height="7" rx="3.5" fill="#B5C4CF"/><rect x="50" y="94" width="80" height="7" rx="3.5" fill="#B5C4CF"/><rect x="50" y="114" width="100" height="66" rx="7" fill="#12333C"/><rect x="62" y="127" width="40" height="7" rx="3.5" fill="#F78BB6"/><rect x="62" y="142" width="66" height="7" rx="3.5" fill="#8FE3A8"/><rect x="62" y="157" width="52" height="7" rx="3.5" fill="#CFE3E0"/><rect x="186" y="52" width="100" height="84" rx="10" fill="#F78BB6"/><rect x="206" y="74" width="60" height="12" rx="6" fill="#3B0B22"/><rect x="214" y="98" width="44" height="18" rx="9" fill="#3B0B22"/></svg>; }
 fun DrawUnbound(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#0B2B3A"/><path d="M0 140h320v40H0z" fill="#0F4150"/><path d="M92 28h136a10 10 0 0 1 10 10v84a10 10 0 0 1-10 10H92a10 10 0 0 1-10-10V38a10 10 0 0 1 10-10z" fill="#D8CDB4"/><rect x="98" y="42" width="124" height="74" rx="10" fill="#0A1A20"/><rect x="106" y="50" width="26" height="42" rx="4" fill="#FF8C6B"/><rect x="138" y="54" width="22" height="38" rx="4" fill="#FFD27A"/><rect x="166" y="48" width="22" height="44" rx="4" fill="#4FB36B"/><rect x="194" y="54" width="20" height="38" rx="4" fill="#3557D6"/><path d="M70 142h180l10 14H60z" fill="#C2B697"/></svg>; }
 fun DrawScalpel(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#F78BB6"/><g><rect x="58" y="100" width="44" height="50" rx="5" fill="#3557D6"/><rect x="112" y="64" width="44" height="86" rx="5" fill="#7A3FB0"/><rect x="166" y="120" width="44" height="30" rx="5" fill="#2E8C97"/><rect x="220" y="44" width="44" height="106" rx="5" fill="#FF6B4A"/><rect x="220" y="44" width="44" height="26" rx="5" fill="#FFD27A"/></g><path d="M44 150h234" stroke="#3B0B22" stroke-width="5" stroke-linecap="round"/></svg>; }
 fun DrawGuide(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#25346F"/><rect x="58" y="30" width="204" height="150" rx="10" fill="#F4F1E6"/><rect x="80" y="52" width="96" height="12" rx="6" fill="#25346F"/><rect x="80" y="76" width="160" height="7" rx="3.5" fill="#B9B4A3"/><rect x="80" y="90" width="132" height="7" rx="3.5" fill="#B9B4A3"/><rect x="80" y="110" width="160" height="70" rx="7" fill="#12333C"/><rect x="92" y="123" width="62" height="7" rx="3.5" fill="#8FE3A8"/><rect x="92" y="138" width="118" height="7" rx="3.5" fill="#CFE3E0"/><rect x="92" y="153" width="88" height="7" rx="3.5" fill="#F78BB6"/></svg>; }
@@ -77,6 +81,7 @@ export fun Drawing(id: String): Node {
     if (id == "nano") { return <DrawNano/>; }
     if (id == "compare") { return <DrawCompare/>; }
     if (id == "enterprise") { return <DrawEnterprise/>; }
+    if (id == "docs") { return <DrawDocs/>; }
     if (id == "unbound") { return <DrawUnbound/>; }
     if (id == "scalpel") { return <DrawScalpel/>; }
     if (id == "guide") { return <DrawGuide/>; }

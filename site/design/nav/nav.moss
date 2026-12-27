@@ -32,7 +32,7 @@ style nav-logo { display: flex; direction: row; align: center; gap: 10px; font-w
 style nav-badge { padding: 6px 10px; radius: 8px; background: #CFE9E424; color: #CFE3E0; font-size: 14px; font-weight: 400; line-height: 1; letter-spacing: 0 }
 style nav-version { margin-right: 5px; font-weight: 500; color: ink }
 
-style nav-main { display: flex; direction: row; align: center; gap: clamp(16px, 2vw, 30px); variant beside { margin-left: auto } }
+style nav-main { display: flex; direction: row; align: center; gap: clamp(16px, 2vw, 30px); variant beside { margin-left: auto } variant close { gap: 18px } }
 // (a word, and its panel just after it for the keyboard)
 style nav-group { display: flex; direction: row }
 // where one is: the page's name, or the group it is in

@@ -6,11 +6,12 @@ import drawings.{Page, allPages, inBar, groupName, pageName, fullName, pageLine,
 // The bar of every page, in Froglet: site/nav/nav.js. A group opens a panel, at a click or when the mouse stays on its word. Escape, a click outside
 // or the keyboard that leaves close it. On a phone, one button opens the whole site on one sheet.
 
-/// below: the page has moved. broad: there is room for the words. shown: the group that is open, "" for none. sheet: the menu of a phone is open.
-store { below: Bool = false; broad: Bool = true; shown: String = ""; sheet: Bool = false }
+/// room: how wide the window is. below: the page has moved. broad: there is room for the words. shown: the group that is open, "" for none. sheet: the menu of a phone is open.
+store { below: Bool = false; broad: Bool = true; room: Int = 1440; shown: String = ""; sheet: Bool = false }
 
 var root: String = "../";
-fun to(p: Page): String { return root + p.url + "?lang=" + speaks() + p.ask; }
+/// (the documentation has the language in its path)
+fun to(p: Page): String { return if (p.url.contains("{lang}")) root + p.url.replace("{lang}", speaks()) else root + p.url + "?lang=" + speaks() + p.ask; }
 fun groups(): List<String> { return inBar().filter(fun(b: String): Bool { return groupName(b) != ""; }); }
 fun page(id: String): Page? { for (p in allPages()) { if (p.id == id) { return p; } }; return null; }
 fun inside(group: String): List<Page> { return allPages().filter(fun(p: Page): Bool { return p.group == group; }); }
@@ -21,6 +22,9 @@ fun guides(here: String): List<Page> { return allPages().filter(fun(p: Page): Bo
 fun listed(group: String): List<Page> { return allPages().filter(fun(p: Page): Bool { return p.group == group || p.near == group; }); }
 /// The pages that the bar names one by one.
 fun alone(): List<Page> { return allPages().filter(fun(p: Page): Bool { return inBar().contains(p.id); }); }
+
+/// The same, in the bar: a page that has a guide of its own names that one, beside itself, and not the documentation of everything.
+fun words(here: String): List<Page> { return alone().filter(fun(p: Page): Bool { return p.id != "docs" || guides(here).length == 0; }); }
 
 // ---- the panels
 var timer: Int = 0;
@@ -79,7 +83,7 @@ fun Logo(here: String): Node {
     return <a class={s.navLogo} href={if (here == "home") "#" else root + "home/?lang=" + speaks()} aria-label={tr(fr: "LilyFrame, page d’accueil", en: "LilyFrame, home page")}>
         <svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>
         <span>LilyFrame</span>
-        {if (window.innerWidth > 360 && (guides(here).length == 0 || window.innerWidth > 1300 || window.innerWidth <= 1120)) <small class={s.navBadge}>{if (window.innerWidth > 430) <b class={s.navVersion}>0.1.0</b>}{tr(fr: "expérimental", en: "experimental")}</small>}
+        {if (room() > 360 && (room() > 1230 || room() <= 1120)) <small class={s.navBadge}>{if (room() > 1300 || (room() > 430 && room() <= 1120)) <b class={s.navVersion}>0.1.0</b>}{tr(fr: "expérimental", en: "experimental")}</small>}
     </a>;
 }
 
@@ -87,7 +91,7 @@ fun Logo(here: String): Node {
 export fun Nav(here: String, site: String): Node {
     root = site;
     const look = fun() { setBelow(document.documentElement.scrollTop > 24); };
-    const measure = fun() { const wide = window.innerWidth > 1120; if (wide != broad()) { unfold(false); show(""); }; setBroad(wide); };
+    const measure = fun() { const wide = window.innerWidth > 1120; if (wide != broad()) { unfold(false); show(""); }; setBroad(wide); setRoom(window.innerWidth); };
     look();
     measure();
     window.addEventListener("scroll", fun(e: Event) { look(); });
@@ -106,8 +110,8 @@ export fun Nav(here: String, site: String): Node {
     const left = fun(e: Event) { setTimeout(fun() { const now = document.activeElement; if (shown() != "" && now != null && now.tagName != "BODY" && !isIn(now)) { show(""); } }, 0); };
     return <header class={s.navBar(solid: below() || sheet() || shown() != "")} data-nav="" onFocusOut={left}>
         <Logo here={here}/>
-        {if (broad()) <nav class={s.navMain} aria-label={tr(fr: "Le site", en: "The site")}>{for (b in groups()) <div class={s.navGroup}><Group id={b} here={here}/><Panel id={b} here={here}/></div>}{for (p in alone()) <Word p={p} here={here}/>}</nav>}
-        {if (broad()) <nav class={s.navMain(beside: true)} aria-label={tr(fr: "À côté", en: "Beside it")}>{for (p in beside()) <Word p={p} here={here}/>}{for (p in guides(here)) <Word p={p} here={here}/>}<Tongues tall={false}/></nav>}
+        {if (broad()) <nav class={s.navMain(close: room() <= 1300)} aria-label={tr(fr: "Le site", en: "The site")}>{for (b in groups()) <div class={s.navGroup}><Group id={b} here={here}/><Panel id={b} here={here}/></div>}{for (p in words(here)) <Word p={p} here={here}/>}</nav>}
+        {if (broad()) <nav class={s.navMain(beside: true, close: room() <= 1300)} aria-label={tr(fr: "À côté", en: "Beside it")}>{for (p in beside()) <Word p={p} here={here}/>}{for (p in guides(here)) <Word p={p} here={here}/>}<Tongues tall={false}/></nav>}
         {if (!broad()) <button type="button" class={s.navMenu} data-menu="" aria-expanded={sheet()} aria-controls="nav-sheet" onClick={fun(e: Event) { unfold(!sheet()); }}>{if (sheet()) tr(fr: "Fermer", en: "Close") else "Menu"}</button>}
         {if (!broad()) <div class={s.navSheet(shown: sheet())} id="nav-sheet" inert={!sheet()}>
             {for (b in groups()) <Part says={groupName(b)} pages={listed(b)} here={here}/>}

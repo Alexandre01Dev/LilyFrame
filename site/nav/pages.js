@@ -15,6 +15,8 @@ export const PAGES = {
   compare: { url: 'compare/', ready: true, next: 'demos', en: ['Compare', 'Less memory, one engine, the same app.'], fr: ['Comparer', 'Moins de mémoire, un seul moteur, la même app.'] },
   demos: { url: 'demos/', ready: false, next: 'unbound', en: ['Demos', 'Real programs, filmed as they run.'], fr: ['Démonstrations', 'De vrais programmes, filmés en marche.'] },
   enterprise: { url: 'enterprise/', ready: true, next: 'compare', en: ['Enterprise', 'Keep the software, change the screen.'], fr: ['Entreprises', 'Gardez le logiciel, changez l’écran.'] },
+  // (the documentation is a site of its own, built beside this one: the language is in its path. On a page that has a guide, below, that one takes its place)
+  docs: { url: 'docs/{lang}/learn/index.html', near: 'make', ready: true, en: ['Documentation', 'Your first app, then all the rest.'], fr: ['Documentation', 'Votre première app, puis tout le reste.'] },
   unbound: { url: 'computer/page/', beside: true, ready: true, next: 'scalpel', en: ['Unbound', 'For the app you already have.'], fr: ['Unbound', 'Pour l’application que vous avez déjà.'] },
   scalpel: { url: 'scalpel/', beside: true, ready: true, next: 'compare', en: ['Scalpel', 'See where the memory goes.'], fr: ['Scalpel', 'Voyez où passe la mémoire.'] },
   // (`of`: the page whose bar names it; everywhere else, the menu of a phone and the foot do, by its third name. `ask`: what its address says after the language)
@@ -22,7 +24,7 @@ export const PAGES = {
 }
 export const GROUPS = { make: { en: 'Create', fr: 'Créer' }, place: { en: 'Embed', fr: 'Intégrer' } }
 /** The bar from left to right: a group opens its pages, a page is a link. */
-export const BAR = ['make', 'place', 'froglet', 'compare', 'demos', 'enterprise'], BESIDE = ['unbound', 'scalpel'], GUIDES = ['guide']
+export const BAR = ['make', 'place', 'froglet', 'compare', 'demos', 'enterprise', 'docs'], BESIDE = ['unbound', 'scalpel'], GUIDES = ['guide']
 
 const plan = new URLSearchParams(location.search).has('plan')
 export const ready = id => plan || PAGES[id].ready
