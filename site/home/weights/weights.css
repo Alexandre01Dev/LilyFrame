@@ -42,3 +42,5 @@
   .small-chat .people{gap:7px}
   .small-chat em{width:20px;height:20px}
 }
+
+.weights .tag small{display:block;font-size:15.5px;line-height:1.35;color:#BBD5D2}.weights .note a{color:#EFF7F2;text-decoration:underline;text-underline-offset:4px}.weights .choices{display:flex;flex-wrap:wrap;gap:8px;margin:22px 0 16px}.weights .choices .choice{margin:0}

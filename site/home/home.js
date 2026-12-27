@@ -41,7 +41,7 @@ $('.site-foot').innerHTML = `<div class="rows"><div><div class="logo">${LOGO}Lil
 
 // ---- the sections. The pond begins alone. Each of the others comes when one is less than two windows away from it: one at a time, the nearest
 // first, between two movements of the page. Until then its place is kept (heights.js), so nothing jumps when it comes
-const WHERE = { weights: 'weights/weights', compile: 'sections/compile/compile', froglet: 'sections/froglet/froglet', game: 'sections/game/pc/trial-all/game', embed: 'sections/embed/live/embed', ai: 'sections/ai/ai', studio: 'sections/studio/studio', start: 'start' }
+const WHERE = { weights: 'weights/weights', compile: 'sections/compile/compile', race: 'sections/race/race', froglet: 'sections/froglet/froglet', game: 'sections/game/pc/trial-all/game', embed: 'sections/embed/live/embed', ai: 'sections/ai/ai', studio: 'sections/studio/studio', start: 'start' }
 const page = window.page = {}, coming = {}, wanted = new Set(), wait = ms => new Promise(ok => setTimeout(ok, ms)), rest = () => new Promise(ok => window.requestIdleCallback ? requestIdleCallback(ok, { timeout: 400 }) : setTimeout(ok, 30))
 // A file can get lost on the way: it is asked for twice more before the section gives up. (An address that failed is remembered by the
 // browser as a failed module, so a second try of a script has an address of its own.)
