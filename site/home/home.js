@@ -4,21 +4,25 @@ import { HEIGHTS } from './heights.js'
 const $ = s => document.querySelector(s), lang = document.documentElement.lang, LANGUAGES = { en: 'English', fr: 'Français' }
 const t = {
   en: {
-    learn: 'Learn', reference: 'Reference', studio: 'Studio', unbound: 'Unbound', enterprise: 'Enterprise', site: 'The site', beside: 'Beside it', menu: 'Menu', language: 'Language', stage: 'experimental', stageNote: 'LilyFrame still changes from one version to the next.',
+    learn: 'Learn', attempt: 'Try it', weight: 'What it weighs', reference: 'Reference', studio: 'Studio', unbound: 'Unbound', enterprise: 'Enterprise', site: 'The site', beside: 'Beside it', menu: 'Menu', language: 'Language', stage: 'experimental', stageNote: 'LilyFrame still changes from one version to the next.',
     door: { title: 'You already have an app?', text: 'Electron, Tauri, WebView2 or CEF: Unbound takes the app you have and draws its windows with LilyFrame. Your JavaScript stays as it is.', go: 'See Unbound', picture: 'An old computer on a wooden pier, at night. A web page is open on its screen and lights the water.' },
-    foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence', 'Where I stand on AI']], licence: 'LilyFrame and Unbound · AGPLv3, Community or Enterprise.', made: 'This site is made with Froglet and LilyFrame.' },
+    foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence', 'Where I stand on AI']], licence: 'LilyFrame’s source will be available to read. The licence terms will be published with the first release.', made: 'This site is made with Froglet and LilyFrame.' },
   },
   fr: {
-    learn: 'Apprendre', reference: 'Référence', studio: 'Studio', unbound: 'Unbound', enterprise: 'Entreprises', site: 'Le site', beside: 'À côté', menu: 'Menu', language: 'Langue', stage: 'expérimental', stageNote: 'LilyFrame change encore d’une version à l’autre.',
+    learn: 'Apprendre', attempt: 'Essayer', weight: 'Ce que ça pèse', reference: 'Référence', studio: 'Studio', unbound: 'Unbound', enterprise: 'Entreprises', site: 'Le site', beside: 'À côté', menu: 'Menu', language: 'Langue', stage: 'expérimental', stageNote: 'LilyFrame change encore d’une version à l’autre.',
     door: { title: 'Vous avez déjà une application ?', text: 'Electron, Tauri, WebView2 ou CEF : Unbound reprend votre application et dessine ses fenêtres avec LilyFrame. Votre JavaScript reste tel quel.', go: 'Voir Unbound', picture: 'Un vieil ordinateur sur un ponton en bois, la nuit. Une page web est ouverte sur son écran et éclaire l’eau.' },
-    foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence', 'Mon rapport à l’IA']], licence: 'LilyFrame et Unbound · AGPLv3, Community ou Enterprise.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
+    foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence', 'Mon rapport à l’IA']], licence: 'Le code source de LilyFrame sera consultable. Les conditions de licence seront publiées avec la première version.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
   },
 }[lang]
-const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>', learn = `../site/${lang}/learn/index.html`, to = { [t.foot.learn[1][2]]: `../site/${lang}/reference/index.html`, [t.foot.learn[1][0]]: learn, [t.foot.learn[1][1]]: `../site/${lang}/guides/index.html`, [t.foot.around[1][0]]: '#studio', [t.foot.around[1][1]]: `../computer/page/?lang=${lang}`, [t.foot.around[1][2]]: `/${lang}/index.html`, [t.foot.project[1][0]]: `../site/${lang}/measures.html`, [t.foot.project[1][1]]: `../site/${lang}/enterprise.html`, [t.foot.project[1][2]]: `../site/${lang}/licence.html`, [t.foot.project[1][3]]: `/${lang}/ai.html` }
+// Whether the documentation is built beside this folder (../site). Until it is, the page has no link to it: the bar and the footer
+// say what one can do here, and Enterprise writes to us.
+const DOCS = false
+document.documentElement.classList.toggle('no-docs', !DOCS)
+const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>', learn = DOCS ? `../site/${lang}/learn/index.html` : '#start', firms = DOCS ? `../site/${lang}/enterprise.html` : `mailto:ata@taillet.net?subject=${encodeURIComponent('LilyFrame, ' + t.enterprise)}`, to = { [t.foot.learn[1][2]]: `../site/${lang}/reference/index.html`, [t.foot.learn[1][0]]: learn, [t.foot.learn[1][1]]: `../site/${lang}/guides/index.html`, [t.foot.around[1][0]]: '#studio', [t.foot.around[1][1]]: `../computer/page/?lang=${lang}`, [t.foot.around[1][2]]: `/${lang}/index.html`, [t.foot.project[1][0]]: `../site/${lang}/measures.html`, [t.foot.project[1][1]]: firms, [t.foot.project[1][2]]: `../site/${lang}/licence.html`, [t.foot.project[1][3]]: `/${lang}/ai.html` }
 
 // ---- the bar
-$('.site-bar').innerHTML = `<a class="logo" href="#pond">${LOGO}LilyFrame<span class="version-badge" title="${t.stageNote}"><b>0.1.0</b>${t.stage}</span></a><button class="menu" type="button" aria-expanded="false" aria-controls="menu">${t.menu}</button><div class="panel" id="menu"><nav aria-label="${t.site}"><a href="${learn}">${t.learn}</a><a href="../site/${lang}/reference/index.html">${t.reference}</a><a href="#studio">${t.studio}</a></nav>
-<nav class="beside" aria-label="${t.beside}"><a href="../computer/page/?lang=${lang}">${t.unbound}</a><a class="firms" href="../site/${lang}/enterprise.html">${t.enterprise}</a></nav><label class="language"><span>${t.language}</span><select>${Object.entries(LANGUAGES).map(([k, n]) => `<option value="${k}" lang="${k}"${k === lang ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div>`
+$('.site-bar').innerHTML = `<a class="logo" href="#pond">${LOGO}LilyFrame<span class="version-badge" title="${t.stageNote}"><b>0.1.0</b>${t.stage}</span></a><button class="menu" type="button" aria-expanded="false" aria-controls="menu">${t.menu}</button><div class="panel" id="menu"><nav aria-label="${t.site}">${DOCS ? `<a href="${learn}">${t.learn}</a><a href="../site/${lang}/reference/index.html">${t.reference}</a>` : `<a href="#start">${t.attempt}</a><a href="#weights">${t.weight}</a>`}<a href="#studio">${t.studio}</a></nav>
+<nav class="beside" aria-label="${t.beside}"><a href="../computer/page/?lang=${lang}">${t.unbound}</a><a class="firms" href="${firms}">${t.enterprise}</a></nav><label class="language"><span>${t.language}</span><select>${Object.entries(LANGUAGES).map(([k, n]) => `<option value="${k}" lang="${k}"${k === lang ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div>`
 $('.site-bar select').addEventListener('change', e => { const u = new URL(location.href); u.searchParams.set('lang', e.target.value); location.href = u.href })
 // the menu of narrow screens
 const bar = $('.site-bar'), menu = $('.site-bar .menu'), open = on => { bar.classList.toggle('open', on); menu.setAttribute('aria-expanded', on) }
@@ -30,7 +34,9 @@ const follow = () => $('.site-bar').classList.toggle('follows', scrollY > 24); a
 
 // ---- the door to Unbound, the first page, the footer
 $('#unbound').innerHTML = `<img src="door.jpg" width="1760" height="900" alt="${t.door.picture}" loading="lazy" decoding="async"><div><h2>${t.door.title}</h2><p>${t.door.text}</p><p class="links"><a href="../computer/page/?lang=${lang}">${t.door.go}</a></p></div>`
-const list = ([title, items]) => `<div><h3>${title}</h3><ul>${items.map(n => `<li><a href="${to[n] ?? '#'}">${n}</a></li>`).join('')}</ul></div>`
+const there = n => DOCS || /^(#|mailto:|\.\.\/computer)/.test(to[n] ?? '')
+if (!DOCS) { t.foot.learn[1] = [t.attempt, t.weight]; to[t.attempt] = '#start'; to[t.weight] = '#weights' }
+const list = ([title, items]) => `<div><h3>${title}</h3><ul>${items.filter(there).map(n => `<li><a href="${to[n]}">${n}</a></li>`).join('')}</ul></div>`
 $('.site-foot').innerHTML = `<div class="rows"><div><div class="logo">${LOGO}LilyFrame</div><p>${t.foot.say}</p><p class="by">${t.foot.by}</p></div>${[t.foot.learn, t.foot.around, t.foot.project].map(list).join('')}</div><p class="last"><span>© 2026 Alexandre Taillet</span><span>${t.foot.licence}</span><span>${t.foot.made}</span></p>`
 
 // ---- the sections. The pond begins alone. Each of the others comes when one is less than two windows away from it: one at a time, the nearest
@@ -103,7 +109,7 @@ const earlyGame = new IntersectionObserver(events => {
   earlyGame.disconnect(); bring('game')
 }, { rootMargin: '3600px 0px' })
 earlyGame.observe($('#game'))
-page.pond = await import('./pond/pond.js').then(m => m.pond($('#pond'), { lang, learn })).catch(e => { $('#pond').hidden = true; console.warn('pond: not shown,', e) }); window.scene = page.pond; visibility()
+page.pond = await import('./pond/pond.js').then(m => m.pond($('#pond'), { lang, learn: '#start' })).catch(e => { $('#pond').hidden = true; console.warn('pond: not shown,', e) }); window.scene = page.pond; visibility()
 if (!aim) await page.pond?.ready; await rest()
 for (const id in WHERE) { const e = $('#' + id); away.observe(e); if (id !== 'game') perf.near(e, () => { wanted.add(id); next() }, '1100px 0px') }
 if (aim && WHERE[aim.id]) { await bring(aim.id); if (performance.now() - moved > 300 || Math.abs(aim.getBoundingClientRect().top) < innerHeight) aim.scrollIntoView() }

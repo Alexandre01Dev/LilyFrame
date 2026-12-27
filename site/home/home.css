@@ -33,3 +33,6 @@ html{background:#07161B}body{background:#07161B;color:#EFF7F2;font:400 18px/1.55
 /* Keep the menu within the viewport when the experimental badge doesn't fit. */
 @media(max-width:450px){.site-bar .version-badge b{display:none}}
 @media(max-width:394px){.site-bar .version-badge{display:none}}
+
+/* Until the documentation is built (home.js, DOCS), no link leads to it. */
+.no-docs a[href*="../site/"]{display:none!important}
