@@ -222,8 +222,12 @@ pub struct Optional {
     /// The last copy another process shared under a name (above) taken into a texture of this one's, made when it is 0: 0
     /// taken, 1 none new, -1 where there is none.
     pub engine_take_shared_texture: Option<unsafe extern "C" fn(*const c_char, i32, i32, *mut u32) -> i32>,
-    /// A texture another device of this process shares by a handle (Direct3D 11's), drawn from as it is: 0 opened.
+    /// A texture another device of this process shares by a handle (Direct3D 11's; an IOSurfaceRef on Metal), drawn from as
+    /// it is: 0 opened.
     pub engine_open_shared_texture: Option<unsafe extern "C" fn(u64, i32, i32, *mut u32) -> i32>,
+    /// What is drawn from now on, the frame begun included, waits on the graphics card for an event (Metal: an
+    /// `id<MTLSharedEvent>`) to reach a value: 0 asked.
+    pub engine_wait_shared_event: Option<unsafe extern "C" fn(*mut c_void, u64) -> i32>,
     /// Other pixels (RGBA) in a texture made of that size: 0 written, -1 where the backend cannot (all but Direct3D 11).
     pub engine_rewrite_texture: Option<unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>,
     /// As `engine_rewrite_texture`, a part of it alone: its left, top, width and height, its first pixel, and the bytes from
@@ -396,6 +400,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char, i32, i32, *mut u32) -> i32>(p)),
                         engine_open_shared_texture: find(b"engine_open_shared_texture\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u64, i32, i32, *mut u32) -> i32>(p)),
+                        engine_wait_shared_event: find(b"engine_wait_shared_event\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, u64) -> i32>(p)),
                         engine_rewrite_texture: find(b"engine_rewrite_texture\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>(p)),
                         engine_rewrite_texture_part: find(b"engine_rewrite_texture_part\0")

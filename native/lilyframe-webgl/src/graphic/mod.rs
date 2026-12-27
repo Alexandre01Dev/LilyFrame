@@ -307,9 +307,9 @@ pub trait Executor {
     fn default_framebuffer(&self) -> Name;
     /// The drawing buffer, as RGBA rows from the top, straight alpha when `unpremultiply`, into `out` (w * h * 4).
     fn present(&mut self, out: &mut [u8], unpremultiply: bool) -> bool;
-    /// The same in a texture another graphics device of the process opens by the handle given, the first row at the top:
-    /// None where there is none, or it could not be.
-    fn present_shared(&mut self, _unpremultiply: bool) -> Option<u64> {
+    /// The same in a texture another graphics device of the process opens, the first row at the top: None where there is
+    /// none, or it could not be.
+    fn present_shared(&mut self, _unpremultiply: bool) -> Option<crate::shared::Texture> {
         None
     }
     /// The drawing buffer cleared to its defaults, the page's state untouched (after a present that does not keep it).

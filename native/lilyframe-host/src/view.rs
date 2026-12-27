@@ -45,14 +45,27 @@ pub struct Glyph {
     pub uv: Rect,
 }
 
+/// A picture on the graphics card, drawn there by another device of this process (`lilyframe_webgl::shared::Texture`).
+#[derive(Clone, Debug)]
+pub struct SharedTexture {
+    /// What the host opens it by (`Host::shared_texture`).
+    pub handle: u64,
+    /// Which one it is: the same for every picture drawn in it, no other's.
+    pub name: u64,
+    /// What the host's own device waits for before it reads it: an event and its value, or zeros.
+    pub ready: (u64, u64),
+    /// Its memory, kept for as long as the picture is.
+    pub kept: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+}
+
 /// A canvas's pixels as its page's scripts drew them (RGBA, its bitmap's size), and which of them is on the GPU.
 #[derive(Debug)]
 pub struct CanvasPicture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
-    /// The texture its picture is in, in place of pixels (`set_canvas_texture`); 0 for none.
-    pub texture: u64,
+    /// The texture its picture is in, in place of pixels (`set_canvas_texture`).
+    pub texture: Option<SharedTexture>,
     pub version: u64,
     pub uploaded: u64,
     /// Its texture's key in the host, never another canvas's. A page and its iframes' pages draw through one host, and
@@ -71,7 +84,7 @@ static RETIRED_CANVAS_TEXTURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 impl Default for CanvasPicture {
     fn default() -> Self {
         let key = format!("canvas:{}", NEXT_CANVAS_KEY.fetch_add(1, Ordering::Relaxed));
-        Self { width: 0, height: 0, rgba: Vec::new(), texture: 0, version: 0, uploaded: 0, key }
+        Self { width: 0, height: 0, rgba: Vec::new(), texture: None, version: 0, uploaded: 0, key }
     }
 }
 
@@ -79,7 +92,7 @@ impl Clone for CanvasPicture {
     /// The same pixels under a key of its own, uploaded the first time it is drawn.
     fn clone(&self) -> Self {
         let mut picture = Self::default();
-        (picture.width, picture.height, picture.rgba, picture.texture, picture.version) = (self.width, self.height, self.rgba.clone(), self.texture, self.version);
+        (picture.width, picture.height, picture.rgba, picture.texture, picture.version) = (self.width, self.height, self.rgba.clone(), self.texture.clone(), self.version);
         picture
     }
 }
@@ -287,9 +300,9 @@ pub trait Host: Textures {
     /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
     /// (a window resized through font sizes in vw makes new sizes at each width).
     fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
-    /// The texture another graphics device of this process shares by `handle` (`View::set_canvas_texture`), under `key`, in
-    /// place of the one there; `changed`: drawn into since it was last asked for. 0 for a host that opens none.
-    fn shared_texture(&mut self, _key: &str, _width: u32, _height: u32, _handle: u64, _changed: bool) -> u32 {
+    /// The texture another graphics device of this process shares (`View::set_canvas_texture`), under `key`, in place of the
+    /// one there; `changed`: drawn into since it was last asked for. 0 for a host that opens none.
+    fn shared_texture(&mut self, _key: &str, _width: u32, _height: u32, _texture: &SharedTexture, _changed: bool) -> u32 {
         0
     }
     /// The last picture another process shared under `name` (a view's page host's, `view_pages.rs`), `width` by `height`
@@ -7404,9 +7417,9 @@ impl View {
         if area.w <= 0.0 || area.h <= 0.0 || picture.width == 0 || picture.height == 0 {
             return;
         }
-        let texture = if picture.texture != 0 {
+        let texture = if let Some(texture) = &picture.texture {
             let changed = std::mem::replace(&mut picture.uploaded, picture.version) != picture.version;
-            host.shared_texture(&picture.key, picture.width, picture.height, picture.texture, changed)
+            host.shared_texture(&picture.key, picture.width, picture.height, texture, changed)
         } else if picture.uploaded != picture.version {
             picture.uploaded = picture.version;
             host.replace_texture(&picture.key, picture.width, picture.height, &picture.rgba)
@@ -7421,13 +7434,13 @@ impl View {
     /// What a page's script drew into a canvas (its element's id, its node now when drawn, its bitmap's size and RGBA
     /// pixels): shown at the next frame (and once its box appears if the element had none yet).
     pub fn set_canvas(&mut self, id: i32, node: Option<usize>, width: u32, height: u32, rgba: Vec<u8>) {
-        self.show_canvas(id, node, |picture| (picture.width, picture.height, picture.rgba, picture.texture) = (width, height, rgba, 0));
+        self.show_canvas(id, node, |picture| (picture.width, picture.height, picture.rgba, picture.texture) = (width, height, rgba, None));
     }
 
-    /// `set_canvas`, its picture in a texture that another graphics device of the process shares by `handle`
-    /// (`lilyframe_webgl::shared`): drawn from there, the same one for as long as the canvas has its size.
-    pub fn set_canvas_texture(&mut self, id: i32, node: Option<usize>, width: u32, height: u32, handle: u64) {
-        self.show_canvas(id, node, |picture| (picture.width, picture.height, picture.rgba, picture.texture) = (width, height, Vec::new(), handle));
+    /// `set_canvas`, its picture in a texture that another graphics device of the process shares
+    /// (`lilyframe_webgl::shared`): drawn from there.
+    pub fn set_canvas_texture(&mut self, id: i32, node: Option<usize>, width: u32, height: u32, texture: SharedTexture) {
+        self.show_canvas(id, node, |picture| (picture.width, picture.height, picture.rgba, picture.texture) = (width, height, Vec::new(), Some(texture)));
     }
 
     fn show_canvas(&mut self, id: i32, node: Option<usize>, set: impl FnOnce(&mut CanvasPicture)) {

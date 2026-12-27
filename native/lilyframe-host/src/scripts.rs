@@ -510,8 +510,11 @@ pub fn host_op_bytes(op: &str, arg: &[u8]) -> Option<String> {
     let node = data.borrow().element_node.get(&id).copied();
     // (A WebGL canvas's, that stand for a texture of the GPU's: their mark may come alone.)
     #[cfg(feature = "webgl")]
-    if let Some(handle) = lilyframe_webgl::shared::marked(rgba) {
-        view.set_canvas_texture(id, node, w, h, handle);
+    if let Some(texture) = lilyframe_webgl::shared::marked(rgba) {
+        if let Some((handle, kept)) = texture.open() {
+            let name = if texture.serial != 0 { texture.serial } else { texture.handle };
+            view.set_canvas_texture(id, node, w, h, crate::view::SharedTexture { handle, name, ready: texture.ready, kept });
+        }
         return Some("1".into());
     }
     if rgba.len() as u64 != w as u64 * h as u64 * 4 {

@@ -103,6 +103,8 @@ mod kept_picture;
 mod view_out;
 #[cfg(target_os = "macos")]
 mod view_surface;
+#[cfg(target_os = "macos")]
+mod canvas_surfaces;
 #[cfg(windows)]
 #[path = "view_surface_win.rs"]
 mod view_surface;
@@ -3812,7 +3814,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     host.images.displayed = args.images_displayed;
     // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
     host.reuses_textures = args.view_out.is_some() || cfg!(windows);
-    host::share_canvases(e);
+    host::share_canvases(e, window);
     host::lend_graphics(e);
     // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
     host.images.set_site(opened.site.clone());
@@ -4374,6 +4376,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 #[cfg(windows)]
                 screen_room::takes();
                 unsafe { (e.render_swap_buffers)(window) };
+                host.frame_sent();
                 // The black box: a live resize frame and its phases (a slow size is a slow frame).
                 {
                     use lilyframe_host::blackbox as bb;
@@ -7011,6 +7014,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             #[cfg(windows)]
             screen_room::takes();
             unsafe { (e.render_swap_buffers)(window) };
+            host.frame_sent();
             #[cfg(target_os = "macos")]
             if let Some(r) = window_rest.as_mut() {
                 r.drawn(Instant::now());

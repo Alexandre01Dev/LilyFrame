@@ -1,7 +1,7 @@
 //! ANGLE, loaded at run time: where its library is taken from (`places`), its EGL display (`Display`), OpenGL ES
 //! contexts made current on a thread (`Context`), its entry points (`Egl`, `Gl`: unsafe to call, as any C function
 //! is) and a surface shared (`SharedSurface`): on macOS by the GPU and the CPU (or Metal), over an IOSurface; on Windows
-//! by ANGLE and another Direct3D 11 device.
+//! by ANGLE and another Direct3D 11 device. On macOS, `Context::send` says when what it drew is whole (`Drawn`).
 //!
 //! Nothing here panics when ANGLE is missing or unusable: every step answers an `Error`. Nothing here knows what the
 //! contexts are used for.
@@ -15,6 +15,8 @@
 #![allow(non_snake_case)]
 
 mod dl;
+#[cfg(target_os = "macos")]
+mod event;
 #[cfg(feature = "ffi")]
 pub mod ffi;
 mod owner;
@@ -26,8 +28,12 @@ mod shared;
 mod tables;
 
 pub use owner::{adopt, is_lent, owner, set_lender, Lender};
+#[cfg(target_os = "macos")]
+pub use event::Drawn;
 #[cfg(any(target_os = "macos", windows))]
 pub use shared::SharedSurface;
+#[cfg(target_os = "macos")]
+pub use shared::Kept;
 pub use tables::{Egl, Gl};
 
 use std::ffi::{CStr, c_void};
@@ -185,6 +191,9 @@ pub struct Display {
     place: Place,
     backend: Backend,
     max_major: u8,
+    /// What `Context::send` asks EGL for, looked for once; None where this ANGLE has it not.
+    #[cfg(target_os = "macos")]
+    syncs: std::sync::OnceLock<Option<event::Syncs>>,
     // The libraries stay loaded for the process's life (ANGLE keeps threads of its own: never unloaded).
     _libs: Vec<dl::Lib>,
 }
@@ -232,7 +241,7 @@ impl Display {
             // display that is not kept is terminated before the next is asked for.
             match unsafe { Display::display_on(&egl, backend) } {
                 Ok((display, config, version, max_major)) => {
-                    return Ok(Display { egl, gl, display: display.into(), config: config.into(), version, place: place.clone(), backend, max_major, _libs: libs });
+                    return Ok(Display { egl, gl, display: display.into(), config: config.into(), version, place: place.clone(), backend, max_major, #[cfg(target_os = "macos")] syncs: Default::default(), _libs: libs });
                 }
                 // Not ANGLE at all: no other API will change that.
                 Err(e @ Error::Version(_)) => return Err(e),
@@ -242,8 +251,6 @@ impl Display {
         Err(Error::NoBackend(failed))
     }
 
-    /// An entry point not every ANGLE has, by its name (NUL-terminated), or null.
-    #[cfg(windows)]
     /// Has the driver give back what it keeps for this display's Direct3D 11 device (`IDXGIDevice3::Trim`): the memory it
     /// sends textures and buffers through, 32 MB at a time, which it holds for good after a scene that sent some at each
     /// frame (325 MB for three pictures of 610 px). It takes some again as it draws. Its contexts are to be idle (glFinish).
@@ -280,6 +287,8 @@ impl Display {
         true
     }
 
+    /// An entry point not every ANGLE has, by its name (NUL-terminated).
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn optional(&self, name: &[u8]) -> Option<Handle> {
         entry(&self._libs, name)
     }
@@ -301,7 +310,7 @@ impl Display {
     /// A display another copy of this crate opened, of the library at `place`: its handles (display, configuration).
     fn of(place: &Place, (display, config): (Handle, Handle), version: String, backend: Backend, max_major: u8) -> Result<Display, Error> {
         let (egl, gl, libs) = Display::library(place)?;
-        Ok(Display { egl, gl, display: display.into(), config: config.into(), version, place: place.clone(), backend, max_major, _libs: libs })
+        Ok(Display { egl, gl, display: display.into(), config: config.into(), version, place: place.clone(), backend, max_major, #[cfg(target_os = "macos")] syncs: Default::default(), _libs: libs })
     }
 
     /// A display on the ID3D11Device `device`, another's of this process (owner.rs, `Lender`), of the first place that gives
@@ -314,7 +323,7 @@ impl Display {
             match unsafe { Display::display_of(&egl, &libs, device) } {
                 Ok((display, config, version, 3)) => {
                     let (display, config, backend) = (display.into(), config.into(), Backend::D3D11);
-                    return Ok(Display { egl, gl, display, config, version, place, backend, max_major: 3, _libs: libs });
+                    return Ok(Display { egl, gl, display, config, version, place, backend, max_major: 3, #[cfg(target_os = "macos")] syncs: Default::default(), _libs: libs });
                 }
                 Ok((display, ..)) => {
                     // SAFETY: the display just made, which nothing uses.
