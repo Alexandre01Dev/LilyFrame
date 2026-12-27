@@ -1227,6 +1227,13 @@ Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a ho
   in script (Bootstrap's color-modes.js: bs5-album) is drawn dark on a dark system, as Edge draws it.
 - **Each frame**: `__lily_pump(now)` runs the timers due, `requestAnimationFrame` among them; the window wakes when the
   next one is due.
+- **Between two frames**: a timer due before the screen's next beat, or news for the scripts (the network, a worker),
+  has its turn without a frame; the frame comes at the beat, which is the one of the page's animation frames
+  (`Scripts::beat_after`). Timers of no delay that follow each other have a turn each millisecond.
+- **A busy screen (macOS)**: a picture made while the window's three drawables are all on their way to the screen is not
+  drawn, for drawing it would wait for one; the scripts and the input go on, and a picture is drawn as soon as there is
+  room, or at the next beat. A thread waits for the drawable (`screen_room.rs`). After a tenth of a second without a
+  picture the loop waits as it did.
 - **Input**: presses and releases become `mousedown`, `mouseup` and `click` on the element under the pointer; keys
   become `keydown` and `keyup` on the focused element.
 - **Host operations**: `console`, `box`, `script.load` (from the bundle), `focus` and `active` are answered.

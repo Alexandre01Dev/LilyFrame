@@ -74,6 +74,7 @@ mod resident;
 mod private_dir;
 mod proc_server;
 mod screen;
+mod screen_room;
 mod pwserve;
 mod pwtest;
 mod snapshot;
@@ -3928,6 +3929,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // When the last frame began, and when the one that shows what the scripts made of news taken since is due (`news`).
     let mut frame_begun = last_frame;
     let mut owed: Option<Instant> = None;
+    // The screen's room for another picture, and whether the last one made is still to be drawn for want of it.
+    let mut screen_room = screen_room::ScreenRoom::default();
+    let mut undrawn = false;
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     // The scripts' garbage of a page seen, given back in small steps: when the next one is, if some is left.
@@ -5135,9 +5139,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let blind = false;
         let view_wake = view.wake_at().filter(|_| !blind);
         owed = owed.filter(|_| !blind);
+        let timer = script_wake.is_some_and(|t| now >= t);
         let due = view_wake.is_some_and(|t| now >= t)
-            || script_wake.is_some_and(|t| now >= t)
             || owed.is_some_and(|t| now >= t)
+            || undrawn && screen_room.free_within(Duration::ZERO)
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
@@ -5146,7 +5151,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || hot.is_some()
             // (The window's buttons hovered, pressed or left: drawn at once, not on the next heartbeat.)
             || app_chrome.buttons_changed(e, window, &view);
-        let woken = news || due;
+        let woken = news || timer || due;
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
@@ -5207,18 +5212,21 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 || dirty
                 || settle > 0
                 || splash_wake.is_some_and(|t| now >= t)
-                || view.animating()
-                || host.images.moving()
+                // (What moves, a frame being owed: with that frame.)
+                || (view.animating() || host.images.moving()) && owed.is_none_or(|t| now >= t)
                 || host.webviews.as_ref().is_some_and(|w| w.animating())
                 || woken
                 || step_due
         };
-        // News for the page's scripts (an answer of the network, a worker's message) and nothing else to draw for, before
-        // the screen takes another frame: their turn now, and the frame at the screen's time, as a browser runs its tasks
-        // between two renderings. (A frame for each answer: a page that asks for its files one after the other waited for a
-        // layout and a picture before each.)
-        if news && !due && !dirty && settle == 0 && !step_due && splash.is_none() && !hidden_window && !unseen
-            && now < frame_begun + frame_step
+        // News for the page's scripts (an answer of the network, a worker's message), or a timer of theirs, and nothing else
+        // to draw for, before the screen takes another frame: their turn now, and the frame at the screen's time, as a
+        // browser runs its tasks between two renderings. (A frame for each answer: a page that asks for its files one after
+        // the other waited for a layout and a picture before each. A frame for each timer: a chat given 200 messages in two
+        // seconds made more pictures than the screen takes, and a letter typed meanwhile waited with them.) That time is the
+        // beat of the page's animation frames, for what they change to be drawn as they run.
+        let beat = next_beat(scripts.as_ref(), frame_begun, frame_step);
+        if (news || timer) && !due && !dirty && settle == 0 && !step_due && splash.is_none() && !hidden_window && !unseen
+            && now < beat
             && capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always
             && view.scroll_going_on().is_none()
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
@@ -5226,12 +5234,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if of_page!(s.frame(w, &mut view)).is_none() {
                 continue;
             }
-            owed.get_or_insert(frame_begun + frame_step);
+            owed.get_or_insert(beat);
             let took = ms_since(now, Instant::now());
             times.scripts += took;
             if took >= BUSY_FRAME_MS {
                 quiet_since = Instant::now();
                 moving_rest.worked(quiet_since);
+            }
+            // (Timers of no delay, each asking for the next: a turn each millisecond, not a core spent on them.)
+            let waiting = Instant::now();
+            if scripts.as_ref().is_some_and(|s| !s.io_pending() && s.next_wake().is_some_and(|t| t <= waiting)) {
+                wait_for_input_for(e, Duration::from_millis(1));
+                times.waited += ms_since(waiting, Instant::now());
             }
             continue;
         }
@@ -5446,6 +5460,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         settle = settle.saturating_sub(1);
         (frame_begun, owed) = (now, None);
+        // Soon after a picture, the screen may have no room for this one: asked while it is made (screen_room.rs).
+        let may_wait = slow_presents.since_last(now) < SlowPresents::GAP && !unseen && !hidden_window;
+        #[cfg(any(target_os = "macos", windows))]
+        let may_wait = may_wait && view_out.is_none();
+        if may_wait {
+            screen_room.ask(unsafe { (e.window_get_glfw_handle)(window) }.cast(), e.optional.window_post_empty_event);
+        }
         // (Out of sight, nothing moves: a page with an animation, woken by its timers, never came to rest there.)
         if !unseen && (view.animating() || host.images.moving()) {
             quiet_since = now;
@@ -6268,6 +6289,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         if target.is_none() && !drawn_anyway && shown == Some(picture) {
+            undrawn = false;
             last_frame = Instant::now();
             skipped += 1;
             unchanged_frames += 1;
@@ -6298,6 +6320,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     times.waited += ms_since(now, Instant::now());
                 }
             }
+            continue;
+        }
+        // No room for it on the screen: drawing would wait for some, the scripts and the input too. The page goes on, its
+        // next beat makes a picture again, and there is one drawn as soon as there is room.
+        if may_wait && target.is_none() && !drawn_anyway && splash.is_none() && !screen_room.free_within(Duration::from_millis(1))
+            && slow_presents.since_last(Instant::now()) < SlowPresents::GAP
+        {
+            undrawn = true;
+            owed = Some(next_beat(scripts.as_ref(), frame_begun, frame_step));
+            last_frame = Instant::now();
+            skipped += 1;
+            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
             continue;
         }
         // FROGLIGHT_TRACE_CHANGES=1: what a presented frame changed of the last one's list (a page that repaints at rest).
@@ -6726,6 +6760,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         presented_frames += 1;
+        undrawn = false;
         if slow_presents.presented(Instant::now()) {
             spares_due = true;
         }
@@ -7012,6 +7047,12 @@ fn view_sizes(view_out: &Option<view_out::ViewOut>) -> Option<(i32, i32, i32, i3
     let l = view_out.as_ref()?.laid_out().filter(|l| l.width > 0.0 && l.height > 0.0 && l.scale > 0.0)?;
     let (fb_w, fb_h) = l.pixels();
     Some((fb_w, fb_h, (fb_w as f32 / l.scale).round() as i32, (fb_h as f32 / l.scale).round() as i32))
+}
+
+/// When the frame after one begun at `begun` is due: at the next beat of the page's animation frames, a step of the
+/// screen later for a page without them.
+fn next_beat(scripts: Option<&lilyframe_host::scripts::Scripts>, begun: Instant, step: Duration) -> Instant {
+    scripts.and_then(|s| s.beat_after(begun)).unwrap_or(begun + step)
 }
 
 /// The time between two frames of the screen the window is on: its rate on macOS (120 a second on a ProMotion display),

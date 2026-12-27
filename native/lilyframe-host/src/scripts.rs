@@ -3092,6 +3092,14 @@ impl Scripts {
         self.call(world, view, "__lily_frame_step", &format!("{:.4}", step.as_secs_f64() * 1000.0));
     }
 
+    /// The first beat of the page's animation frames after `after`: the bridge counts them from its clock's start, a step
+    /// apart (`nextFrame`), once it was told the screen's (`report_frame_step`). None before, or on a virtual clock.
+    pub fn beat_after(&self, after: Instant) -> Option<Instant> {
+        // (As told: to a ten-thousandth of a millisecond.)
+        let step = (self.told_frame_step?.as_secs_f64() * 1e7).round() / 1e4;
+        instant_after(self.started, beat_after(after.saturating_duration_since(self.started).as_secs_f64() * 1000.0, step)?)
+    }
+
     /// Whether the page's document is still read, its scripts' files on their way (a page from the web): it has not loaded.
     pub fn reads_page(&self) -> bool {
         self.data.borrow().reads
@@ -4314,6 +4322,16 @@ mod tests {
         }
     }
 
+    /// The host's frames fall on the beats the bridge gives the page's animation frames (`nextFrame`, 07-window.js).
+    #[test]
+    fn a_frame_is_due_at_the_next_beat() {
+        assert_eq!(beat_after(0.0, 8.0), Some(8.0));
+        assert_eq!(beat_after(7.9, 8.0), Some(8.0));
+        assert_eq!(beat_after(8.0, 8.0), Some(16.0));
+        assert_eq!(beat_after(100.0, 8.0), Some(104.0));
+        assert_eq!(beat_after(1.0, 0.0), None);
+    }
+
     /// A script's request says one of the policies, or that its page said none yet when it was made.
     #[test]
     fn a_requests_own_policy_is_its_own_the_answers_or_none() {
@@ -4489,6 +4507,11 @@ pub fn due_time(text: &str, now: f64) -> Option<f64> {
     let due: f64 = text.trim().parse().ok()?;
     let now = if now.is_finite() { now.max(0.0) } else { 0.0 };
     Some(if due.is_nan() { now } else { due.clamp(0.0, now + MAX_TIMER_DELAY_MS) })
+}
+
+/// The first of the beats `step` milliseconds apart, counted from zero, that comes after `at`.
+fn beat_after(at: f64, step: f64) -> Option<f64> {
+    (step > 0.0).then(|| ((at / step).floor() + 1.0) * step)
 }
 
 /// The instant `ms` milliseconds after `origin` (a time of the page's clock on the system's): a negative or NaN time
