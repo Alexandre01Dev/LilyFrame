@@ -1,0 +1,55 @@
+include std.dom;
+include "drive.moss" as s;
+import sums.{sine, below};
+
+// The car. The app paints it on a canvas; std.dom has no canvas to paint on, so the same shapes are an SVG here (gaps.md).
+// way: how far the road has gone by, in dashes.
+store { way: Float = 0.0 }
+
+export fun drives(by: Float) { setWay(way() + by - Float(below(way() + by))); }
+
+fun hill(y: Float, high: Float, long: Float, from: Float): String {
+    var d = "M0 226";
+    for (n in 0..35) { d = d + "L" + str(n * 8) + " " + (y - high * (1.0 + sine(Float(n * 8) / long + from))).toFixed(1); }
+    return d + "L268 226Z";
+}
+/// The dashes of the middle of the road: a = 1 is at our feet, 59.89 at the horizon.
+fun dashes(): String {
+    var d = "";
+    for (i in 0..12) {
+        const a: Float = 1.0 + (Float(11 - i) - way()) * 0.8;
+        if (a > 0.6) {
+            const near: Float = max(1.0, a);
+            const far: Float = a + 0.4;
+            const w: Float = 4.315 / near;
+            const v: Float = 4.315 / far;
+            const low = (106.22 + 119.78 / near).toFixed(2);
+            const top = (106.22 + 119.78 / far).toFixed(2);
+            d = d + "M" + (134.0 - w).toFixed(2) + " " + low + "L" + (134.0 - v).toFixed(2) + " " + top + "L" + (134.0 + v).toFixed(2) + " " + top + "L" + (134.0 + w).toFixed(2) + " " + low + "Z";
+        }
+    }
+    return d;
+}
+
+export fun Drive(): Node {
+    return <div class={s.driveApp}>
+        <svg class={s.driveView} viewBox="0 0 268 226" aria-hidden="true">
+            <path d={hill(112.22, 19.21, 46.0, 1.1)} fill="#0FA9B2"/>
+            <path d={hill(114.22, 9.04, 31.0, 3.4)} fill="#0B8F9A"/>
+            <path d="M0 112.22H268V226H0Z" fill="#0B8F9A"/>
+            <path d="M10.72 226L131 108.22L137 108.22L257.28 226Z" fill="#173448"/>
+            <path d={dashes()} fill="#fff"/>
+            <path d="M19.35 226L131 108.22L131.6 108.22L26.75 226ZM248.65 226L137 108.22L136.4 108.22L241.25 226Z" fill="#fff"/>
+            <g transform="translate(134 210.18) scale(.9942)">
+                <rect x="-37" y="-7" width="15" height="14" rx="4" fill="#0A1A26"/>
+                <rect x="22" y="-7" width="15" height="14" rx="4" fill="#0A1A26"/>
+                <rect x="-42" y="-31" width="84" height="31" rx="9" fill="#fff"/>
+                <rect x="-38" y="-24" width="17" height="9" rx="3" fill="#FF3D3D"/>
+                <rect x="21" y="-24" width="17" height="9" rx="3" fill="#FF3D3D"/>
+                <rect x="-11" y="-15" width="22" height="8" rx="2" fill="#C9DADF"/>
+            </g>
+        </svg>
+        <b class={s.driveSpeed} data-lift="76">72</b>
+        <span class={s.driveUnit} data-lift="58">km/h</span>
+    </div>;
+}

@@ -1,0 +1,64 @@
+include std.dom;
+include "first.moss" as s;
+import kit.{tr, speaks};
+import button.{ButtonTo};
+import shapes.{opens, apps, shapesOf};
+import screen.{Screen};
+import flora.{Flora};
+import way.{way};
+import scene.{Win, Face, join, awaken, settle, hush, shut, press, hover, isFree, isUp, isHushed, isThin, isStanding};
+
+// The first screen of the home page: one app on every screen, at night, standing in the water.
+
+/// (It is made again for each app: the size in style does not follow a state.)
+fun Body(face: Face): Node { return <div class={s.firstBody} style={{"width": str(face.shape.wide) + "px", "height": str(face.shape.high) + "px"}}><Screen app={face.app} shape={face.shape}/></div>; }
+
+fun Window(i: Int): Node {
+    state face: Face = Face(app: apps()[i], shape: shapesOf("")[i]);
+    const w = Win(i: i, face: face, show: fun(now: Face): Void { face = now; });
+    join(w);
+    const e = <div class={s.firstWin} data-win={str(i)}>
+        {Body(face)}
+        <span class={s.firstGlass} data-glass=""><i class={s.firstSheen} data-sheen=""></i></span>
+        <button type="button" class={s.firstOpen} aria-label={opens(face.app, face.shape.kind)}
+            onClick={fun(e: Event) { if (e.detail == 0) { press(w); } }}
+            onFocus={fun(e: Event) { if (!isUp() && (e.target as Element).matches(":focus-visible")) { hover(w); } }}
+            onBlur={fun(e: Event) { if (!isUp()) { hover(null); } }}></button>
+    </div>;
+    w.e = e;
+    return e;
+}
+
+export fun First(): Node {
+    const probe = <img class={s.firstProbe} alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"/>;
+    const root = <section class={s.firstPond(thin: isThin())}>
+        <picture><source media="(prefers-reduced-motion: reduce)" srcset="data:image/gif;base64,R0lGODlhAgABAIAAAAAAAP///yH5BAEAAAAALAAAAAACAAEAAAICBAoAOw=="/>{probe}</picture>
+        <button type="button" class={s.firstHush} data-aside="" onClick={fun(e: Event) { hush(); }}>{if (isHushed()) tr(fr: "Relancer l’animation", en: "Play the animation again") else tr(fr: "Arrêter l’animation", en: "Stop the animation")}</button>
+        <div class={s.firstRow(stands: isStanding())} role="group" aria-label={tr(fr: "Six écrans, à ouvrir", en: "Six screens to open")}>{for (i in 0..6) <Window i={i}/>}</div>
+        <Flora/>
+        <div class={s.firstWords(thin: isThin())} data-words="">
+            <h1 class={s.firstTitle(thin: isThin())}>
+                <span class={s.firstSaid(away: isFree())}>{tr(fr: "Une app.", en: "One app.")}<br/>{tr(fr: "Tous vos écrans.", en: "Every screen.")}</span>
+                <span class={s.firstThen(here: isFree())} aria-hidden="true">{tr(fr: "Possibilités", en: "Unlimited")}<br/>{tr(fr: "illimitées.", en: "possibilities.")}</span>
+            </h1>
+            <div>
+                <p class={s.firstText(thin: isThin())}>
+                    <span class={s.firstSaid(away: isFree())}>{tr(fr: "Gardez votre HTML et votre CSS. LilyFrame les dessine avec son propre moteur, sans embarquer Chromium. Windows, macOS, iOS, Android et le web : c’est la même app.", en: "Keep your HTML and your CSS. LilyFrame draws them with its own engine, with no Chromium inside. Windows, macOS, iOS, Android and the web: it is the same app.")}</span>
+                    <span class={s.firstThen(here: isFree())} aria-hidden="true">{tr(fr: "Un tableau de bord, un thermostat, une montre : c’est toujours votre HTML et votre CSS, dessinés par le même moteur.", en: "A dashboard, a thermostat, a watch: still your HTML and your CSS, drawn by the same engine.")}</span>
+                </p>
+                <p class={s.firstLinks(thin: isThin())}>
+                    <ButtonTo says={tr(fr: "Modifier une page", en: "Change a page")} href={way() + "home/?lang=" + speaks() + "#start"} main={true}/>
+                    <ButtonTo says={tr(fr: "Voir ce que ça pèse", en: "See what it weighs")} href={way() + "compare/?lang=" + speaks()}/>
+                </p>
+            </div>
+        </div>
+        {if (isUp()) <button type="button" class={s.firstShut} data-aside="" onClick={fun(e: Event) { shut(false); }}>{tr(fr: "Fermer", en: "Close")}</button>}
+    </section>;
+    effect { if (speaks() != "") { settle(); } }
+    // the probe is known a moment after the page: one waits for it, a second at most
+    var tries = 0;
+    var look: fun(): Void = fun(): Void { };
+    look = fun(): Void { tries = tries + 1; if (probe.clientWidth > 0 || tries > 60) { awaken(root, probe); } else { setTimeout(look, 16); } };
+    setTimeout(look, 0);
+    return root;
+}

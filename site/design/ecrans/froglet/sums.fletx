@@ -1,0 +1,84 @@
+// The mathematics of the scene, written out: std.math does not work in a page yet (site/design/GAPS.md, 7).
+
+export fun pi(): Float { return 3.141592653589793; }
+
+export fun mix(a: Float, b: Float, t: Float): Float { return a + (b - a) * t; }
+export fun held(v: Float, low: Float, high: Float): Float {
+    if (v < low) { return low; }
+    if (v > high) { return high; }
+    return v;
+}
+export fun size(v: Float): Float { return if (v < 0.0) -v else v; }
+
+/// The whole number just below.
+export fun below(v: Float): Int {
+    const n: Int = Int(v);
+    return if (Float(n) > v) n - 1 else n;
+}
+
+export fun sine(v: Float): Float {
+    const turn = 6.283185307179586;
+    var x: Float = v - turn * Float(below(v / turn));
+    if (x > 3.141592653589793) { x = x - turn; }
+    if (x > 1.5707963267948966) { x = 3.141592653589793 - x; }
+    if (x < -1.5707963267948966) { x = -3.141592653589793 - x; }
+    const q: Float = x * x;
+    return x * (1.0 - q / 6.0 * (1.0 - q / 20.0 * (1.0 - q / 42.0 * (1.0 - q / 72.0 * (1.0 - q / 110.0)))));
+}
+export fun cosine(v: Float): Float { return sine(v + 1.5707963267948966); }
+
+/// e to the power of v.
+export fun grown(v: Float): Float {
+    if (v < -40.0) { return 0.0; }
+    const k: Int = below(v / 0.6931471805599453);
+    const r: Float = v - Float(k) * 0.6931471805599453;
+    var out: Float = 1.0 + r * (1.0 + r / 2.0 * (1.0 + r / 3.0 * (1.0 + r / 4.0 * (1.0 + r / 5.0 * (1.0 + r / 6.0 * (1.0 + r / 7.0))))));
+    var n: Int = k;
+    while (n > 0) { out = out * 2.0; n = n - 1; }
+    while (n < 0) { out = out / 2.0; n = n + 1; }
+    return out;
+}
+/// The natural logarithm of a positive number.
+export fun logged(v: Float): Float {
+    var x: Float = v;
+    var whole: Float = 0.0;
+    while (x >= 1.5) { x = x / 2.0; whole = whole + 1.0; }
+    while (x < 0.75) { x = x * 2.0; whole = whole - 1.0; }
+    const y: Float = (x - 1.0) / (x + 1.0);
+    const z: Float = y * y;
+    return whole * 0.6931471805599453 + 2.0 * y * (1.0 + z * (1.0 / 3.0 + z * (1.0 / 5.0 + z * (1.0 / 7.0 + z / 9.0))));
+}
+export fun power(v: Float, by: Float): Float { return if (v <= 0.0) 0.0 else grown(logged(v) * by); }
+export fun root(v: Float): Float { return power(v, 0.5); }
+/// Goes less and less far: 1 at most.
+export fun bent(v: Float): Float {
+    if (v > 12.0) { return 1.0; }
+    if (v < -12.0) { return -1.0; }
+    const a = grown(2.0 * v);
+    return (a - 1.0) / (a + 1.0);
+}
+/// From 0 to 1 between a and b, slow at both ends.
+export fun ease(a: Float, b: Float, t: Float): Float {
+    const k = held((t - a) / (b - a), 0.0, 1.0);
+    return k * k * (3.0 - 2.0 * k);
+}
+/// The way of something heavy that is let down into still water.
+export fun sunk(t: Float): Float { return t * t * t * (t * (6.0 * t - 15.0) + 10.0); }
+
+/// A length in pixels.
+export fun px(v: Float): String { return v.toFixed(2) + "px"; }
+
+/// A number that goes to another as a spring does.
+export class Spring {
+    var v: Float = 0.0
+    var to: Float = 0.0
+    var d: Float = 0.0
+    var stiff: Float = 46.0
+    var slow: Float = 13.6
+    init(v: Float, stiff: Float, slow: Float) { this.v = v; this.to = v; this.stiff = stiff; this.slow = slow; }
+    fun step(h: Float) {
+        this.d = this.d + ((this.to - this.v) * this.stiff - this.d * this.slow) * h;
+        this.v = this.v + this.d * h;
+    }
+    fun put(x: Float) { this.v = x; this.to = x; this.d = 0.0; }
+}

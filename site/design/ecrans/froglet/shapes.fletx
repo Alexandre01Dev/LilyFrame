@@ -1,0 +1,86 @@
+import kit.{tr};
+
+// The screens: how wide, how high, whether one stands near us, its corners, the edge of the device, the height of its bar.
+
+export record Shape { wide: Float, high: Float, near: Bool, corner: Float, edge: Float, top: Float, kind: String }
+
+/// The six apps, in the order of the row.
+export fun apps(): List<String> { return ["notebook", "heat", "talk", "run", "drive", "charge"]; }
+
+export fun nameOf(app: String): String {
+    if (app == "notebook") { return tr(fr: "Carnet", en: "Notebook"); }
+    if (app == "heat") { return "Thermostat"; }
+    if (app == "talk") { return "Messages"; }
+    if (app == "run") { return tr(fr: "Course à pied", en: "Run"); }
+    if (app == "drive") { return tr(fr: "Voiture", en: "Car"); }
+    return tr(fr: "Recharge", en: "Charging");
+}
+
+/// The window that an app has when each has its own.
+fun restOf(app: String): Shape {
+    if (app == "notebook") { return Shape(wide: 200.0, high: 290.0, near: true, corner: 9.0, edge: 0.0, top: 0.0, kind: ""); }
+    if (app == "heat") { return Shape(wide: 160.0, high: 256.0, near: false, corner: 40.0, edge: 0.0, top: 0.0, kind: ""); }
+    if (app == "talk") { return Shape(wide: 252.0, high: 252.0, near: true, corner: 26.0, edge: 0.0, top: 0.0, kind: ""); }
+    if (app == "run") { return Shape(wide: 212.0, high: 228.0, near: false, corner: 26.0, edge: 0.0, top: 0.0, kind: ""); }
+    if (app == "drive") { return Shape(wide: 268.0, high: 226.0, near: true, corner: 26.0, edge: 0.0, top: 0.0, kind: ""); }
+    return Shape(wide: 262.0, high: 228.0, near: false, corner: 22.0, edge: 0.0, top: 0.0, kind: "");
+}
+
+/// Whether a shape is an object of its own, with a page made for it.
+export fun whole(kind: String): Bool { return kind == "dial" || kind == "car" || kind == "car-tall"; }
+
+export fun shapeOf(kind: String): Shape {
+    if (kind == "tablet") { return Shape(wide: 212.0, high: 284.0, near: true, corner: 20.0, edge: 7.0, top: 0.0, kind: kind); }
+    if (kind == "android") { return Shape(wide: 140.0, high: 276.0, near: false, corner: 23.0, edge: 5.0, top: 0.0, kind: kind); }
+    if (kind == "iphone") { return Shape(wide: 138.0, high: 268.0, near: false, corner: 28.0, edge: 6.0, top: 0.0, kind: kind); }
+    if (kind == "watch") { return Shape(wide: 150.0, high: 178.0, near: false, corner: 44.0, edge: 7.0, top: 0.0, kind: kind); }
+    if (kind == "mac") { return Shape(wide: 384.0, high: 246.0, near: true, corner: 11.0, edge: 0.0, top: 26.0, kind: kind); }
+    if (kind == "windows") { return Shape(wide: 384.0, high: 246.0, near: true, corner: 8.0, edge: 0.0, top: 26.0, kind: kind); }
+    // the whole objects: the face of the thermostat, and the screen of the car, wide or for a phone
+    if (kind == "dial") { return Shape(wide: 300.0, high: 300.0, near: true, corner: 150.0, edge: 0.0, top: 0.0, kind: kind); }
+    if (kind == "car") { return Shape(wide: 1040.0, high: 300.0, near: true, corner: 29.0, edge: 0.0, top: 0.0, kind: kind); }
+    if (kind == "car-tall") { return Shape(wide: 420.0, high: 372.0, near: true, corner: 26.0, edge: 0.0, top: 0.0, kind: kind); }
+    return Shape(wide: 330.0, high: 250.0, near: true, corner: 11.0, edge: 0.0, top: 30.0, kind: "web");
+}
+
+/// The screens that one app takes, from left to right.
+export fun kindsOf(app: String): List<String> {
+    if (app == "heat") { return ["iphone", "web", "watch", "tablet", "android", "windows"]; }
+    if (app == "notebook") { return ["mac", "iphone", "tablet", "web", "watch", "android"]; }
+    if (app == "talk") { return ["web", "watch", "android", "windows", "iphone", "tablet"]; }
+    return ["tablet", "android", "mac", "watch", "web", "iphone"];
+}
+
+/// The six shapes of the row while this app plays; "" is each app in its own window.
+export fun shapesOf(app: String): List<Shape> {
+    var out: List<Shape> = [];
+    if (app == "") {
+        for (one in apps()) { out.add(restOf(one)); }
+    } else {
+        for (kind in kindsOf(app)) { out.add(shapeOf(kind)); }
+    }
+    return out;
+}
+
+/// What the button over a window says.
+export fun opens(app: String, kind: String): String {
+    const where = if (kind == "tablet") tr(fr: " sur tablette", en: " on a tablet")
+        else if (kind == "android") tr(fr: " sur Android", en: " on Android")
+        else if (kind == "iphone") tr(fr: " sur iPhone", en: " on iPhone")
+        else if (kind == "watch") tr(fr: " sur montre", en: " on a watch")
+        else if (kind == "mac") tr(fr: " sur Mac", en: " on a Mac")
+        else if (kind == "windows") tr(fr: " sous Windows", en: " on Windows")
+        else if (kind == "web") tr(fr: " dans un navigateur", en: " in a browser")
+        else "";
+    return tr(fr: "Ouvrir ", en: "Open ") + nameOf(app) + where;
+}
+
+/// The colour of an app, which fills its screen whatever its shape.
+export fun colourOf(app: String): String {
+    if (app == "notebook") { return "#FFE6AE"; }
+    if (app == "heat") { return "#FFB534"; }
+    if (app == "talk") { return "#17B26A"; }
+    if (app == "run") { return "#FF8C6B"; }
+    if (app == "drive") { return "#16C1C6"; }
+    return "#22154B";
+}

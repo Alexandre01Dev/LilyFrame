@@ -1,0 +1,89 @@
+include std.dom;
+include "screen.moss" as s;
+import kit.{tr};
+import shapes.{Shape, nameOf, colourOf, whole};
+import run.{Run};
+import heat.{Heat, heatColour};
+import talk.{Talk, TalkLarge};
+import notebook.{Notebook, NotebookLarge};
+import drive.{Drive};
+import charge.{Charge};
+import dial.{Dial};
+import cockpit.{Cockpit};
+
+// One app on one screen: the edge of the device, its bar, and the app in the one of its two shapes that is nearer to the screen's.
+
+fun Bar(shape: Shape, app: String): Node {
+    return <p class={s.screenBar} style={{"height": str(shape.top) + "px"}}>
+        {if (shape.kind != "windows") <i class={s.screenDot(red: shape.kind == "mac")}></i>}
+        {if (shape.kind != "windows") <i class={s.screenDot(amber: shape.kind == "mac")}></i>}
+        {if (shape.kind != "windows") <i class={s.screenDot(green: shape.kind == "mac")}></i>}
+        {if (shape.kind == "web") <span class={s.screenAddress}>{tr(fr: "votre-site.fr", en: "your-site.com")}</span> else <b class={s.screenName(middle: shape.kind == "mac")}>{nameOf(app)}</b>}
+        {if (shape.kind == "windows") <svg viewBox="0 0 66 12" width="66" height="12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M1 6.5h10M28 1.5h9v9h-9zM55 1l10 10M65 1L55 11"/></svg>}
+    </p>;
+}
+
+/// The size of an app, in its own pixels, and how it stands on its screen.
+record Fit { wide: Float, high: Float, x: Float, y: Float, k: Float, large: Bool }
+
+fun small(app: String): List<Float> {
+    if (app == "notebook") { return [200.0, 290.0]; }
+    if (app == "heat") { return [160.0, 256.0]; }
+    if (app == "talk") { return [252.0, 252.0]; }
+    if (app == "run") { return [212.0, 228.0]; }
+    if (app == "drive") { return [268.0, 226.0]; }
+    return [262.0, 228.0];
+}
+/// How far apart two shapes are: 1 when they are the same.
+fun apart(a: Float, b: Float): Float { return if (a > b) a / b else b / a; }
+
+fun fit(app: String, shape: Shape, notch: Float): Fit {
+    const w: Float = shape.wide - 2.0 * shape.edge;
+    const h: Float = shape.high - shape.edge - shape.top - notch;
+    if (shape.kind == "" || whole(shape.kind)) { return Fit(wide: shape.wide, high: shape.high, x: 0.0, y: 0.0, k: 1.0, large: false); }
+    if (app == "run") {
+        const k: Float = min(1.0, w / 165.0);
+        return Fit(wide: w / k, high: h / k, x: 0.0, y: 0.0, k: k, large: true);
+    }
+    const own = small(app);
+    const big = if (app == "notebook") [760.0, 475.0] else [300.0, 620.0];
+    const large = (app == "notebook" || app == "talk") && apart(big[0] / big[1], w / h) < apart(own[0] / own[1], w / h);
+    const a: Float = if (large) big[0] else own[0];
+    const b: Float = if (large) big[1] else own[1];
+    if (app == "heat") {
+        const k: Float = min(w / 150.0, h / 214.0);
+        return Fit(wide: a, high: b, x: (w - a * k) / 2.0, y: h / 2.0 - 5.0 - 108.0 * k, k: k, large: false);
+    }
+    const k: Float = min(w / a, h / b) * (if (w / h > 1.35 && b > a) 0.94 else 1.0);
+    return Fit(wide: a, high: b, x: (w - a * k) / 2.0, y: notch + (if (app != "notebook" && b * k < h - 1.0) (h - b * k) / 2.0 else 0.0), k: k, large: large);
+}
+
+fun Inside(app: String, shape: Shape, at: Fit): Node {
+    const own = shape.kind == "";
+    if (shape.kind == "dial") { return Dial(); }
+    if (shape.kind == "car") { return Cockpit(tall: false); }
+    if (shape.kind == "car-tall") { return Cockpit(tall: true); }
+    if (app == "notebook") { return if (at.large) NotebookLarge() else Notebook(); }
+    if (app == "heat") { return Heat(moving: !own); }
+    if (app == "talk") { return if (at.large) TalkLarge() else Talk(); }
+    if (app == "run") { return Run(wide: at.wide, high: at.high, small: own, tall: shape.kind == "iphone" || shape.kind == "android"); }
+    if (app == "drive") { return Drive(); }
+    return Charge();
+}
+
+/// The whole face of a window. Nothing in it answers the mouse: the app shows itself.
+export fun Screen(app: String, shape: Shape): Node {
+    const phone = shape.kind == "iphone" || shape.kind == "android";
+    const at = fit(app, shape, if (phone && app == "notebook") 22.0 else 0.0);
+    const edge = str(shape.edge) + "px";
+    const inner = str(max(0.0, shape.corner - shape.edge)) + "px";
+    const live = app == "heat" && shape.kind != "" && !whole(shape.kind);
+    return <div class={s.screenFace} inert={true} data-screen={app}>
+        {if (shape.top > 0.0) <Bar shape={shape} app={app}/>}
+        <div class={s.screenHold} data-hold="" style={{"left": edge, "right": edge, "top": str(shape.edge + shape.top) + "px", "border-radius": if (shape.top > 0.0) "0" else inner + " " + inner + " 0 0"}}>
+            <svg class={s.screenGround} aria-hidden="true"><rect width="100%" height="100%" fill={if (whole(shape.kind)) "#0B0B0C" else if (live) heatColour() else colourOf(app)}/></svg>
+            <div class={s.screenApp} data-app="" style={{"width": str(at.wide) + "px", "height": str(at.high) + "px", "transform": "translate(" + at.x.toFixed(2) + "px, " + at.y.toFixed(2) + "px) scale(" + at.k.toFixed(4) + ")"}}>{Inside(app, shape, at)}</div>
+        </div>
+        {if (phone && !(app == "talk")) <i class={s.screenEye(island: shape.kind == "iphone")}></i>}
+    </div>;
+}

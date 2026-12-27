@@ -1,0 +1,118 @@
+include std.dom;
+include "talk.moss" as s;
+import kit.{tr};
+
+// The messages: a water lily pad that five frogs share, like a pizza.
+
+fun Bloom(): Node {
+    return <g>
+        <path fill="#F78BB6" d="M0 0Q15-10 0-22Q-15-10 0 0"/>
+        <path fill="#F78BB6" transform="rotate(60)" d="M0 0Q15-10 0-22Q-15-10 0 0"/>
+        <path fill="#F78BB6" transform="rotate(120)" d="M0 0Q15-10 0-22Q-15-10 0 0"/>
+        <path fill="#F78BB6" transform="rotate(180)" d="M0 0Q15-10 0-22Q-15-10 0 0"/>
+        <path fill="#F78BB6" transform="rotate(240)" d="M0 0Q15-10 0-22Q-15-10 0 0"/>
+        <path fill="#F78BB6" transform="rotate(300)" d="M0 0Q15-10 0-22Q-15-10 0 0"/>
+        <circle r="6" fill="#FFD25A"/>
+    </g>;
+}
+
+/// One slice of the pad, and its drop of dew. last: which side its notch is on; 0 for none.
+fun Slice(at: String, dew: String, last: Int): Node {
+    return <g transform={at}>
+        <path fill="#138A7A" transform={if (last == 2) "scale(1 -1)" else "scale(1 1)"} d={"M0 0L67-33Q70-35 71-32A78 78 0 0 1 " + (if (last > 0) "77 10Q70 35 46 23Z" else "71 32Q70 35 67 33Z")}/>
+        <path fill="none" stroke="#35C2AE" stroke-width="2.4" stroke-linecap="round" d="M12 0H66M12-4L62-20M12 4L62 20"/>
+        {if (dew != "") <circle cx={dew} cy={if (dew == "53" || dew == "51" || dew == "49") "12" else "-9"} r="5" fill="#CFF1F5"/>}
+    </g>;
+}
+
+/// The hand of Lily, which takes it.
+fun Paw(): Node {
+    return <g>
+        <path fill="#4A8420" d="M69.5 -22a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0zM75.4 -17.1L105.4 -1.1L110.6 -10.9L80.6 -26.9ZM102.5 -6a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0 -11 0zM108 -0.5H420V-11.5H108ZM57.5 -8a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0zM65 -2.6L107 5.4L109 -5.4L67 -13.4ZM102.5 0a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0 -11 0zM108 5.5H420V-5.5H108ZM57.5 8a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0zM67 13.4L109 5.4L107 -5.4L65 2.6ZM69.5 22a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0 -17 0zM80.6 26.9L110.6 10.9L105.4 1.1L75.4 17.1ZM102.5 6a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0 -11 0zM108 11.5H420V0.5H108Z"/>
+        <path fill="#86C440" d="M71 -22a7 7 0 1 0 14 0a7 7 0 1 0 -14 0zM76.1 -18.5L106.1 -2.5L109.9 -9.5L79.9 -25.5ZM104 -6a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM108 -2H420V-10H108ZM59 -8a7 7 0 1 0 14 0a7 7 0 1 0 -14 0zM65.3 -4.1L107.3 3.9L108.7 -3.9L66.7 -11.9ZM104 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM108 4H420V-4H108ZM59 8a7 7 0 1 0 14 0a7 7 0 1 0 -14 0zM66.7 11.9L108.7 3.9L107.3 -3.9L65.3 4.1ZM71 22a7 7 0 1 0 14 0a7 7 0 1 0 -14 0zM79.9 25.5L109.9 9.5L106.1 2.5L76.1 18.5ZM104 6a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM108 10H420V2H108Z"/>
+        <path fill="#F78BB6" d="M138-10H146V10H138Z"/>
+    </g>;
+}
+
+/// The pad. pulled: the first slice, the one with the flower, is on its way out.
+fun Pad(pulled: Bool): Node {
+    return <g>
+        <g transform={if (pulled) "translate(14.03 -9.6) rotate(-34.38)" else "translate(1.65 -1.13) rotate(-34.38)"}>
+            <Slice at="" dew="" last={0}/>
+            <g transform="translate(34 0)"><Bloom/></g>
+            {if (pulled) <Paw/>}
+        </g>
+        <Slice at="translate(1.9 .64) rotate(18.62)" dew="53" last={0}/>
+        <Slice at="translate(.63 1.9) rotate(71.63)" dew="52" last={0}/>
+        <Slice at="translate(-1.14 1.65) rotate(124.63)" dew="51" last={1}/>
+        <Slice at="translate(-1.54 -1.28) rotate(-140.39)" dew="50" last={2}/>
+        <Slice at="translate(.09 -2) rotate(-87.38)" dew="49" last={0}/>
+    </g>;
+}
+
+fun Photo(large: Bool): Node {
+    return <svg class={s.talkPhoto(large: large)} viewBox="0 0 300 180" aria-hidden="true">
+        <g transform="translate(140 112) scale(1.32)">
+            <circle r="92" fill="none" stroke="#fff" stroke-width="1.3" opacity=".4"/>
+            <circle r="108" fill="none" stroke="#fff" stroke-width="1.3" opacity=".4"/>
+            <Pad pulled={true}/>
+        </g>
+    </svg>;
+}
+
+/// A frog: its green, and what it wears.
+fun Frog(skin: String, wears: String): Node {
+    return <svg class={s.talkFace} viewBox="0 0 100 100" aria-hidden="true">
+        <circle cx="50" cy="50" r="34" fill="#F8FBF2"/>
+        <g transform="translate(8.6 27.6) scale(.119)">
+            <path fill={skin} d="M102.3 292C111.4 236.1 123.2 181.5 137.1 128.5C143.9 102.7 166.9 84.5 193.6 83.8L568.4 74C577.7 73.8 586.2 79.4 589.5 88.1C592.9 96.8 590.4 106.7 583.3 112.7C512 172 343.7 238.9 215.4 283.7C189.4 292.7 178 302 170 324C152 350 106.3 336 102.3 292Z"/>
+            <circle cx="282" cy="104" r="62" fill="#FFD25A"/>
+            <rect x="272" y="78" width="54" height="54" rx="9" fill="#173D2B"/>
+            <circle cx="312" cy="92" r="8.8" fill="#fff"/>
+            {if (wears == "lily") <g transform="translate(168 108) scale(3.6)"><Bloom/></g>}
+            {if (wears == "moss") <path fill="#B9E37A" d="M112 206A33 33 0 0 1 106 146A35 35 0 0 1 138 88A36 36 0 0 1 206 64A30 30 0 0 1 214 116Q160 122 146 190A30 30 0 0 1 112 206Z"/>}
+        </g>
+    </svg>;
+}
+
+fun arrived(): String { return tr(fr: "Il est arrivé !", en: "It’s here!"); }
+fun missing(): String { return tr(fr: "Il manque une part.", en: "There’s a slice missing."); }
+
+/// The poster, 252 by 252: the photo and what is said of it.
+export fun Talk(): Node {
+    return <div class={s.talkApp}>
+        <div class={s.talkLine}><div class={s.talkBubble(photo: true)} data-lift="50"><Photo large={false}/><p class={s.talkSaid(under: true)}>{arrived()}</p></div></div>
+        <div class={s.talkLine(mine: true)}><div class={s.talkBubble(mine: true)} data-lift="92"><p class={s.talkSaid}>{missing()}</p></div></div>
+    </div>;
+}
+
+/// The whole conversation, 300 by 620, on a telephone.
+export fun TalkLarge(): Node {
+    return <div class={s.talkPhone}>
+        <i class={s.talkWash}></i>
+        <div class={s.talkThread}>
+            <p class={s.talkDate}>{tr(fr: "Aujourd’hui", en: "Today")}</p>
+            <div class={s.talkRow}><div class={s.talkBubble} data-lift="50"><p class={s.talkText}>{tr(fr: "Nénuphar commandé.", en: "Lily pad ordered.")}</p></div></div>
+            <div class={s.talkRow(mine: true)}><div class={s.talkBubble(mine: true)} data-lift="92"><p class={s.talkText}>{tr(fr: "En combien de parts ?", en: "How many slices?")}</p></div></div>
+            <div class={s.talkRow}><div class={s.talkBubble(photo: true)} data-lift="50"><Photo large={true}/><p class={s.talkText(under: true)}>{arrived()}</p></div></div>
+            <div class={s.talkRow(mine: true)}><div class={s.talkBubble(mine: true)} data-lift="92"><p class={s.talkText}>{missing()}</p></div></div>
+        </div>
+        <div class={s.talkHead}>
+            <div class={s.talkAbout} data-lift="40">
+                <i class={s.talkFriend}><Frog skin="#86C440" wears="lily"/></i>
+                <span><b class={s.talkName}>Lily</b><span class={s.talkPlace}>{tr(fr: "au bord de l’eau", en: "by the water")}</span></span>
+            </div>
+            <div class={s.talkOthers} data-lift="62">
+                <i class={s.talkFriend(small: true)}><Frog skin="#6FAE33" wears="moss"/></i>
+                <i class={s.talkFriend(small: true)}><Frog skin="#35C2AE" wears=""/></i>
+                <i class={s.talkFriend(small: true)}><svg class={s.talkFace} viewBox="0 0 100 100" aria-hidden="true"><g transform="translate(50 50) scale(.4)"><circle r="88" fill="#D5F1EC"/><Pad pulled={false}/></g></svg></i>
+                <span class={s.talkNews}>3</span>
+            </div>
+        </div>
+        <i class={s.talkCamera}></i>
+        <div class={s.talkFoot} data-lift="56">
+            <span class={s.talkField}>{tr(fr: "Écrire à Lily", en: "Write to Lily")}</span>
+            <i class={s.talkDraw}><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></i>
+        </div>
+    </div>;
+}

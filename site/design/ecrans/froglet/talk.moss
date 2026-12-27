@@ -1,0 +1,35 @@
+// The messages: 252 x 252 in their own window, 300 x 620 on a telephone.
+tokens {
+    ground: #17B26A
+    low: #0F9857
+    ink: #0B2A1B
+    soft: #3F6856
+    mine: #0A6A3E
+    sun: #FFC42B
+}
+page { * { box-sizing: border-box } }
+
+style talk-app { width: 252px; height: 252px; padding: 15px 15px 0; color: ink; font-size: 16px; line-height: 1.35 }
+style talk-line { display: flex; direction: row; margin-bottom: 9px; variant mine { justify: flex-end } }
+style talk-bubble { max-width: 232px; radius: 19px; background: #ffffff; variant photo { padding: 7px } variant mine { background: mine; color: #ffffff } }
+style talk-said { margin: 0; padding: 8px 16px; font-size: 18px; line-height: 23px; variant under { padding: 6px 7px 1px; font-weight: 500; font-size: 19px } }
+style talk-photo { display: block; width: 182px; height: 109px; radius: 13px; background: #D5F1EC; variant large { width: 206px; height: 124px } }
+
+style talk-phone { position: relative; width: 300px; height: 620px; color: ink; font-size: 16px; line-height: 1.35 }
+style talk-wash { position: absolute; left: 0; right: 0; top: 534px; bottom: 0; background: low }
+style talk-thread { position: absolute; left: 0; right: 0; top: 106px; bottom: 86px; display: flex; direction: column; justify: flex-end; padding: 14px 14px 20px }
+style talk-date { margin: 0 4px 0; font-size: 14px }
+style talk-row { display: flex; direction: row; margin-top: 7px; variant mine { justify: flex-end } }
+style talk-text { margin: 0; padding: 9px 14px; variant under { padding: 6px 7px 1px; font-weight: 500 } }
+style talk-head { position: absolute; left: 0; right: 0; top: 0; height: 106px; padding: 46px 10px 6px 14px; display: flex; direction: row; align: center; justify: space-between; background: ground; shadow: 0 5px 8px ground }
+style talk-about { display: flex; direction: row; align: center; gap: 8px }
+style talk-friend { display: block; flex: none; width: 46px; height: 46px; variant small { width: 27px; height: 27px; margin-left: -12px } }
+style talk-face { display: block; width: 142%; height: 142%; margin: -21% }
+style talk-name { display: block; font-weight: 500; font-size: 23px; line-height: 1.15; letter-spacing: -0.03em }
+style talk-place { font-size: 14px }
+style talk-others { position: relative; display: flex; direction: row; align: center; gap: 3px; height: 54px; padding: 0 8px 0 12px }
+style talk-news { position: absolute; right: -2px; top: -2px; min-width: 24px; padding: 0 6px; radius: 12px; background: sun; font-weight: 500; font-size: 15px; line-height: 24px; text-align: center }
+style talk-camera { position: absolute; z-index: 9; left: 108px; top: 13px; width: 84px; height: 23px; radius: 12px; background: #07090A }
+style talk-foot { position: absolute; left: 14px; right: 14px; top: 554px; display: flex; direction: row; align: center; gap: 8px }
+style talk-field { flex: 1; height: 46px; padding: 0 18px; radius: 23px; background: #ffffff; color: soft; line-height: 46px }
+style talk-draw { display: flex; align: center; justify: center; flex: none; width: 46px; height: 46px; radius: 50%; background: sun }

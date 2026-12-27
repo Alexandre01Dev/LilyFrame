@@ -1,0 +1,65 @@
+include std.dom;
+include "dial.moss" as s;
+import kit.{tr};
+import sums.{sine, cosine, held, mix};
+import colour.{painted, between, shade};
+
+// The thermostat as an object: a round black glass, the temperature, and a mark for each tenth of a turn of its ring. The ring is WebGL's (gaps.md).
+// since: for how many seconds a hand has been turning it, by itself: up, a rest, down, a rest.
+store { since: Float = 0.0 }
+
+export fun dialTurns(by: Float) { setSince(if (since() + by > 10.0) since() + by - 10.0 else since() + by); }
+export fun dialAgain() { setSince(0.0); }
+
+/// The temperature wanted at this moment.
+fun wanted(): Float {
+    const at = [0.0, 1.5, 3.7, 6.4, 8.4, 10.0];
+    const to = [18.5, 18.5, 22.5, 22.5, 18.5, 18.5];
+    var i = 1;
+    while (i < 5 && since() > at[i]) { i = i + 1; }
+    const k = held((since() - at[i - 1]) / (at[i] - at[i - 1]), 0.0, 1.0);
+    return mix(to[i - 1], to[i], k * k * (3.0 - 2.0 * k));
+}
+fun hue(): List<Float> { return shade([16.0, 18.5, 20.5, 22.0, 24.0], [[76.0, 157.0, 255.0], [86.0, 197.0, 232.0], [255.0, 194.0, 77.0], [255.0, 154.0, 61.0], [255.0, 112.0, 56.0]], wanted()); }
+fun ember(k: Float): String { return painted(between([11.0, 11.0, 12.0], hue(), k)); }
+
+const SWEEP = 2.42;
+fun angle(v: Float): Float { return -SWEEP + (v - 14.0) / 14.0 * 2.0 * SWEEP; }
+fun spoke(a: Float, near: Float, far: Float): String {
+    const x = sine(a);
+    const y = cosine(a);
+    return "M" + (150.0 + near * x).toFixed(1) + " " + (150.0 - near * y).toFixed(1) + "L" + (150.0 + far * x).toFixed(1) + " " + (150.0 - far * y).toFixed(1);
+}
+/// The marks of the ring: the lit ones go from the warmth of the room to the one that is wanted.
+fun marks(lit: Bool): String {
+    const a = angle(wanted());
+    const room = angle(19.5);
+    var d = "";
+    for (i in 0..85) {
+        const k = -SWEEP + Float(i) / 84.0 * 2.0 * SWEEP;
+        const inside = k >= min(a, room) - 0.01 && k <= max(a, room) + 0.01;
+        if (inside == lit) { d = d + (if (lit) spoke(k, 108.0, 131.0) else spoke(k, if (i - i / 6 * 6 == 0) 109.0 else 114.0, 129.0)); }
+    }
+    return d;
+}
+fun said(): String {
+    const n = (Float(Int(wanted() * 2.0 + 0.5)) / 2.0).toFixed(1).replace(".0", "") + "°";
+    return tr(fr: n.replace(".", ","), en: n);
+}
+
+export fun Dial(): Node {
+    return <div class={s.dialFace}>
+        <svg class={s.dialGlass} viewBox="0 0 300 300" aria-hidden="true">
+            <defs><radialGradient id="dial-ember" gradientUnits="userSpaceOnUse" cx="150" cy="150" r="212.13"><stop offset="0" stop-color={ember(0.42)}/><stop offset=".48" stop-color={ember(0.13)}/><stop offset=".74" stop-color="#0B0B0C"/></radialGradient></defs>
+            <circle cx="150" cy="150" r="150" fill="url(#dial-ember)"/>
+        </svg>
+        <svg class={s.dialGlass} viewBox="0 0 300 300" fill="none" stroke-linecap="round" aria-hidden="true" data-lift="10">
+            <path stroke="#ffffff" stroke-opacity=".3" stroke-width="2.4" d={marks(false)}/>
+            <path stroke={painted(hue())} stroke-width="3.4" d={marks(true)}/>
+            <path stroke="#ffffff" stroke-width="6" d={spoke(angle(wanted()), 100.0, 134.0)}/>
+        </svg>
+        <span class={s.dialRoom} data-lift="24">{tr(fr: "Salon", en: "Living room")}</span>
+        <b class={s.dialNow} data-lift="40">{said()}</b>
+        <span class={s.dialSays} data-lift="24">{if (wanted() > 19.6) tr(fr: "Le chauffage tourne", en: "The heating is on") else tr(fr: "Bonne température", en: "Just right")}</span>
+    </div>;
+}

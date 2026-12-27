@@ -1,0 +1,35 @@
+include std.dom;
+include "charge.moss" as s;
+import kit.{tr};
+import sums.{mix, below};
+
+// The charging post: what has gone into the battery.
+
+/// The power of the last hour, from 0 to 1, as the post draws it: forty points on a line of twenty.
+fun line(): String {
+    const flow = [0.0, 0.1, 0.42, 0.78, 0.95, 1.0, 0.99, 1.0, 0.97, 0.99, 0.94, 0.97, 0.92, 0.95, 0.9, 0.93, 0.91, 0.88, 0.9, 0.86];
+    var d = "";
+    for (i in 0..40) {
+        const a: Float = Float(i) / 39.0 * 19.0;
+        const k: Int = below(a);
+        const v = mix(flow[k], flow[if (k > 18) 19 else k + 1], a - Float(k));
+        d = d + (if (i > 0) "L" else "M") + (Float(i) / 39.0 * 276.0).toFixed(1) + " " + (146.0 - v * 128.0).toFixed(1);
+    }
+    return d;
+}
+
+export fun Charge(): Node {
+    const d = line();
+    return <div class={s.chargeApp}>
+        <b class={s.chargeSum} data-lift="80">{tr(fr: "2,38 kWh", en: "2.38 kWh")}</b>
+        <span class={s.chargeTold} data-lift="58">{tr(fr: "En charge, 6,4 kW", en: "Charging, 6.4 kW")}</span>
+        <div class={s.chargePlot} data-lift="30">
+            <svg class={s.chargeCurve} viewBox="0 0 306 150" preserveAspectRatio="none" aria-hidden="true">
+                <path d={d + "V150H0Z"} fill="#5A3490"/>
+                <path d={d} fill="none" stroke="#FFC24D" stroke-width="4" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+            </svg>
+            <i class={s.chargeSpot}></i>
+        </div>
+        <span class={s.chargeStop} data-lift="84">{tr(fr: "Arrêter", en: "Stop")}</span>
+    </div>;
+}

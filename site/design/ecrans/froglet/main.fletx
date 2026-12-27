@@ -1,0 +1,11 @@
+include std.dom;
+import kit.{listen, tr};
+import bar.{SiteBar};
+import first.{First};
+
+// The first screen alone, with the bar of the site, to see it.
+export fun App(): Node {
+    listen();
+    effect { document.title = tr(fr: "Premier écran, direction D", en: "First screen, direction D"); }
+    return <div><SiteBar here="start"/><main><First/></main></div>;
+}

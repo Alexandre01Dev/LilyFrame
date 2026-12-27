@@ -1,0 +1,68 @@
+import sums.{pi, mix, held, sine, cosine, ease, bent};
+import shapes.{Shape};
+
+// How an open window stands in space: the same eye and the same sizes as site/home/pond/stand.js and design/ecrans/gadgets.js.
+// What is here is the page itself, which the browser turns; the body of the device is WebGL's (gaps.md).
+
+/// What an open screen becomes. wide, tall: the room it takes; most: how large at most; yaw: how it stands turned; swing: how far it turns on its
+/// way; lens: how far the eye is; the screen: how wide it is, how high its middle stands, how far back, how it leans. fill: how much of the picture it may take in width, 0 for the usual;
+/// stay: how long it stays when it comes by alone.
+export record Device { wide: Float, tall: Float, most: Float, yaw: Float, swing: Float, lens: Float, screen: Float, y: Float, z: Float, lean: Float, pitch: Float, afloat: Float, fill: Float, stay: Float }
+
+fun hand(a: Float, b: Float, u: Float): Device {
+    return Device(wide: a * u + 40.0, tall: b * u + 18.0, most: 1.35, yaw: 0.34, swing: 0.9, lens: 1700.0, screen: a * u, y: b * u / 2.0 + 5.0, z: 0.0, lean: 0.0, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 4.6);
+}
+
+export fun deviceOf(shape: Shape): Device {
+    const a = shape.wide;
+    const b = shape.high;
+    if (shape.kind == "iphone") { return hand(a, b, 1.9); }
+    if (shape.kind == "android") { return hand(a, b, 1.84); }
+    if (shape.kind == "tablet") { return hand(a, b, 1.76); }
+    if (shape.kind == "watch") { return Device(wide: 300.0, tall: 376.0, most: 1.5, yaw: 0.44, swing: 0.8, lens: 1500.0, screen: 214.0, y: 176.0, z: 0.0, lean: 0.0, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 4.6); }
+    if (shape.kind == "web") { return Device(wide: a * 1.62 + 40.0, tall: b * 1.62 + 116.0, most: 1.2, yaw: 0.3, swing: 0.7, lens: 2300.0, screen: a * 1.62, y: 104.0 + b * 0.81, z: 0.0, lean: 0.0, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 4.6); }
+    if (shape.kind == "mac" || shape.kind == "windows") { return Device(wide: 756.0, tall: 500.0, most: 1.2, yaw: 0.3, swing: 0.5, lens: 2900.0, screen: 624.0, y: 16.0 + 212.0 * cosine(0.2), z: -212.0 * sine(0.2), lean: 0.2, pitch: 0.17, afloat: 418.0, fill: 0.0, stay: 4.6); }
+    if (shape.kind == "dial") { return Device(wide: 372.0, tall: 392.0, most: 1.3, yaw: 0.42, swing: 0.8, lens: 1500.0, screen: 266.0, y: 208.0, z: 0.0, lean: 0.12, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 7.4); }
+    if (shape.kind == "car") { return Device(wide: 1022.0, tall: 419.0, most: 1.24, yaw: 0.1, swing: 0.42, lens: 2900.0, screen: 940.0, y: 269.5, z: 0.0, lean: 0.07, pitch: 0.0, afloat: 0.0, fill: 0.76, stay: 8.2); }
+    if (shape.kind == "car-tall") { return Device(wide: 502.0, tall: 520.0, most: 1.24, yaw: 0.1, swing: 0.42, lens: 2900.0, screen: 420.0, y: 320.0, z: 0.0, lean: 0.07, pitch: 0.0, afloat: 0.0, fill: 0.92, stay: 8.2); }
+    // an app in its own window: a plain card of its shape
+    return hand(a, b, 396.0 / b);
+}
+
+fun times(a: List<Float>, b: List<Float>): List<Float> {
+    var r: List<Float> = [];
+    for (c in 0..4) { for (i in 0..4) { r.add(a[i] * b[c * 4] + a[4 + i] * b[c * 4 + 1] + a[8 + i] * b[c * 4 + 2] + a[12 + i] * b[c * 4 + 3]); } }
+    return r;
+}
+fun moved(x: Float, y: Float, z: Float): List<Float> { return [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 1.0]; }
+fun leant(a: Float): List<Float> { return [1.0, 0.0, 0.0, 0.0, 0.0, cosine(a), sine(a), 0.0, 0.0, -sine(a), cosine(a), 0.0, 0.0, 0.0, 0.0, 1.0]; }
+fun turned(a: Float): List<Float> { return [cosine(a), 0.0, -sine(a), 0.0, 0.0, 1.0, 0.0, 0.0, sine(a), 0.0, cosine(a), 0.0, 0.0, 0.0, 0.0, 1.0]; }
+fun sized(k: Float): List<Float> { return [k, 0.0, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, 0.0, 1.0]; }
+
+/// Where a window stands now: css is its place, under how many of its pixels are still in the water, high its height on the picture.
+export record Stood { css: String, under: Float, high: Float }
+
+/// o: 0 in the row, 1 open. x, foot: where it stands on the picture; eye: how high the horizon is above its foot; under: how deep it is.
+/// k0, k1: how large a pixel of the page is at both ends; c: the scale of the device; yaw, pitch: how it is turned.
+export fun stand(d: Device, shape: Shape, o: Float, x: Float, foot: Float, eye: Float, under: Float, k0: Float, k1: Float, c: Float, yaw: Float, pitch: Float): Stood {
+    const lens = d.lens * max(0.7, c);
+    const u = ease(0.28, 1.0, o);
+    const k = mix(k0, k1, o);
+    const wide = shape.wide * k / c;
+    const high = shape.high * k / c;
+    const mid = mix((shape.high * k0 / 2.0 - under) / c, d.y, o) + sine(pi() * o) * 12.0;
+    const tilt = pitch * u;
+    const lift = d.afloat * sine(tilt) * u * c;
+    const body = times(times(times(moved(0.0, lift, 0.0), turned(yaw)), leant(tilt)), sized(c));
+    const all = times(body, times(moved(0.0, mid, d.z * o), leant(-d.lean * o)));
+    const seen: List<Float> = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, -x / lens, (eye - foot) / lens, 0.0, -1.0 / lens, x, foot, 0.0, 1.0];
+    const page: List<Float> = [k / c, 0.0, 0.0, 0.0, 0.0, -k / c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -wide / 2.0, high / 2.0, 0.0, 1.0];
+    const m = times(times(seen, all), page);
+    var css = "matrix3d(";
+    for (i in 0..16) {
+        const v = if (i == 2 || i == 6 || i == 14 || i == 8 || i == 9 || i == 11) 0.0 else if (i == 10) 1.0 else m[i];
+        css = css + (if (i > 0) "," else "") + v.toFixed(9);
+    }
+    const wet = if (lift != 0.0) 0.0 else max(0.0, (high / 2.0 - mid) * c / k);
+    return Stood(css: css + ")", under: wet, high: shape.high * k);
+}

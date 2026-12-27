@@ -1,0 +1,86 @@
+include std.dom;
+include "run.moss" as s;
+import kit.{tr};
+import sums.{grown, logged, root, mix, held, below};
+
+// The run, on the watch and on every other screen: a runner on the hills around a lake, from ten past eight.
+// gone: the kilometres behind him, the same on all the screens.
+store { gone: Float = 5.2 }
+
+export fun runs(by: Float) { if (gone() + by < 5.736) { setGone(gone() + by); } }
+export fun runsAgain() { setGone(5.2); }
+
+/// The height of the ground at a kilometre: each hill is a place, a height in metres and a slope; one sees the highest, with soft folds between them.
+fun ground(at: List<Float>, high: List<Float>, steep: List<Float>, km: Float): Float {
+    var tall: List<Float> = [2.0];
+    var top: Float = 2.0;
+    for (i in 0..at.length) {
+        const d: Float = km - at[i];
+        const h: Float = high[i] - steep[i] * (root(d * d + 0.09) - 0.3);
+        tall.add(h);
+        if (h > top) { top = h; }
+    }
+    var sum: Float = 0.0;
+    for (h in tall) { if (h - top > -26.0) { sum = sum + grown((h - top) / 2.2); } }
+    return top + 2.2 * logged(sum);
+}
+fun lake(km: Float): Float { return ground([-0.3, 0.85, 2.2, 3.35, 5.39, 6.85, 8.0, 9.0], [9.0, 16.0, 32.0, 15.0, 60.0, 25.0, 11.0, 7.0], [20.0, 34.0, 46.0, 30.0, 66.0, 44.0, 26.0, 20.0], km); }
+/// The hills behind, where nobody runs today.
+fun far(km: Float): Float { return ground([-0.5, 0.5, 1.7, 3.34, 4.5, 5.6], [40.0, 60.0, 28.0, 93.0, 48.0, 70.0], [50.0, 70.0, 55.0, 137.0, 60.0, 90.0], km); }
+
+/// What he is told: the top is at 5.39 km.
+fun told(): String {
+    const km = gone();
+    if (km < 5.31) { return tr(fr: "Bientôt la descente", en: "Downhill soon"); }
+    if (km < 5.47) { return tr(fr: "Au sommet", en: "At the top"); }
+    return tr(fr: "Ça descend", en: "Downhill");
+}
+fun distance(): String {
+    const n = (Float(below(gone() * 10.0 + 0.01)) / 10.0).toFixed(1);
+    return tr(fr: n.replace(".", ","), en: n);
+}
+/// Thirty-five minutes at 5.2 km, then a little more than seven a kilometre.
+fun minutes(): String { return str(below(35.6 + (gone() - 5.2) * 7.05)) + " min"; }
+
+/// wide, high: the size of the screen. small: the poster of the app, its words on the left; tall: a telephone, whose words stand lower.
+export fun Run(wide: Float, high: Float, small: Bool, tall: Bool): Node {
+    const y: Float = high / 244.0;
+    // a kilometre stands at a + b km, from 0 on the left to 1 on the right
+    const a: Float = if (small) -2.764 else -2.96;
+    const b: Float = if (small) 0.5896 else 0.625;
+    const front = fun(u: Float): Float { return if (small) high * (0.939 - 0.00395 * lake((u - a) / b)) else (172.0 - 0.75 * lake((u - a) / b)) * y; };
+    const back = fun(u: Float): Float { return if (small) high * (0.939 - 0.00395 * far(1.642 + u * 1.696)) else (178.0 - 0.72 * far(2.4912 + (u - 0.5) * 1.6)) * y; };
+    const point = fun(u: Float, v: Float): String { return (u * wide).toFixed(1) + " " + v.toFixed(1); };
+    var near: List<Float> = [];
+    var hills = "";
+    var behind = "";
+    for (i in 0..56) {
+        const u: Float = Float(i) * 0.02 - 0.05;
+        const v = front(u);
+        near.add(v);
+        hills = hills + "L" + point(u, v);
+        behind = behind + "L" + point(u, back(u));
+    }
+    const foot = str(below(high + 10.0));
+    const close = "L" + str(below(wide + 11.0)) + " " + foot + "Z";
+    const here = fun(): Float { return a + b * gone(); };
+    const trail = fun(): String {
+        const x = here();
+        var d = "M" + point(-0.05, near[0]);
+        for (i in 1..56) { const u: Float = Float(i) * 0.02 - 0.05; if (u < x) { d = d + "L" + point(u, near[i]); } }
+        return d + "L" + point(x, front(x));
+    };
+    const sun = fun(): Float { return 8.7628 + (gone() - 5.2) * 0.1175; };
+    return <div class={s.runApp} style={{"width": str(wide) + "px", "height": str(high) + "px"}}>
+        <svg class={s.runView} viewBox={"0 0 " + str(wide) + " " + str(high)} aria-hidden="true">
+            <circle data-lift="-52" fill="#FFF3C9" cx={if (small) wide * 0.64 else (134.0 + (sun() - 8.75) * 30.0) * wide / 200.0} cy={if (small) high * 0.72 else (134.0 - (sun() - 8.75) * 40.0) * y} r={if (small) 40 else 28}/>
+            <path data-lift="-20" fill="#3D7DF6" d={"M-9 " + foot + behind + close}/>
+            <path fill="#1D4FD0" d={"M-9 " + foot + hills + close}/>
+            <path fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" d={trail()}/>
+            <circle fill="#fff" r="6" cx={here() * wide} cy={front(here()) - 4.5}/>
+        </svg>
+        <b class={s.runFar(small: small)} data-lift="78" style={{"top": if (small) "13px" else (if (tall) high * 0.12 else 19.0).toFixed(1) + "px"}}>{distance()} <span class={s.runUnit(small: small)}>km</span></b>
+        <span class={s.runTold(small: small)} data-lift="54" style={{"top": if (small) "56px" else (if (tall) high * 0.12 + 53.0 else 72.0).toFixed(1) + "px"}}>{told()}</span>
+        {if (!small) <em class={s.runTime} data-lift="70" style={{"top": (high * 0.73).toFixed(1) + "px"}}>{minutes()}</em>}
+    </div>;
+}

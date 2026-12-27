@@ -1,0 +1,4 @@
+include std.dom;
+
+/// The way from this page to the folder of the site: this screen is tried three folders deeper (design/built/design/ecrans-page), shown one folder deep.
+export fun way(): String { return if (location.pathname.contains("/built/design/")) "../../../../" else if (location.pathname.contains("/built/")) "../../../" else "../"; }

@@ -1,0 +1,45 @@
+// The first screen: the night, the row of windows, the words under it.
+tokens {
+    night: #07161B
+    ink: #EFF7F2
+    soft: #C9DEDB
+    deep: #17414A
+    sun: #FFCF5C
+    dark: #0A1A20
+}
+page { * { box-sizing: border-box } }
+
+style first-pond { position: relative; height: max(100vh, 660px); overflow: hidden; background: night; color: ink; font: 400 18px 1.55 Fira, sans-serif; user-select: none; variant thin { cursor: grab } }
+style first-probe { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none }
+
+style first-row { position: absolute; left: 0; right: 0; top: 0; bottom: 0; opacity: 0; variant stands { opacity: 1 } }
+style first-win { position: absolute; z-index: 1; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: dark; cursor: pointer; :focus { outline: none } }
+style first-body { position: absolute; left: 0; top: 0 }
+style first-glass { position: absolute; left: 0; right: 0; top: 0; bottom: 0; radius: inherit; overflow: hidden; pointer-events: none; opacity: 0 }
+style first-sheen { position: absolute; left: 0; top: 0; width: 260%; height: 100%; background: linear-gradient(104deg, #ffffff00 34%, #ffffff2e 46%, #ffffff14 54%, #ffffff00 62%) }
+style first-open { position: absolute; left: 0; top: 0; width: 100%; height: 100%; radius: inherit; :focus { outline: 4px solid sun; outline-offset: -6px } }
+
+style first-words {
+    position: absolute
+    z-index: 5
+    left: max(clamp(18px, 4vw, 60px), calc(50% - 780px))
+    right: max(clamp(18px, 4vw, 60px), calc(50% - 780px))
+    bottom: clamp(26px, 5.2vh, 56px)
+    display: grid
+    grid: minmax(0, 1.25fr) minmax(0, 1fr)
+    gap: clamp(24px, 5vw, 90px)
+    align: end
+    pointer-events: none
+    variant thin { grid: minmax(0, 1fr); gap: 14px; bottom: 24px }
+}
+style first-title { position: relative; margin: 0; font-weight: 500; font-size: clamp(40px, min(5.9vw, 10.4vh), 104px); line-height: 1; letter-spacing: -0.042em; variant thin { font-size: clamp(34px, 9.4vw, 52px) } }
+style first-text { position: relative; margin: 0; max-width: 34em; color: soft; font-size: clamp(17px, 1.32vw, 20px); line-height: 1.55; variant thin { font-size: 16.5px; line-height: 1.5 } }
+style first-links { display: flex; direction: row; wrap: wrap; gap: 12px; margin: 22px 0 0; pointer-events: auto; variant thin { margin-top: 16px } }
+
+// the words change with what one sees: the windows, then the whole objects
+style first-said { display: block; transition: opacity 500ms 280ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1) 280ms, filter 500ms 280ms; variant away { opacity: 0; transform: translate(0, -0.34em); filter: blur(7px); transition: opacity 500ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1), filter 500ms } }
+style first-then { position: absolute; left: 0; right: 0; top: 0; opacity: 0; transform: translate(0, 0.34em); filter: blur(7px); transition: opacity 500ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1), filter 500ms; variant here { opacity: 1; transform: none; filter: none; transition: opacity 500ms 280ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1) 280ms, filter 500ms 280ms } }
+
+// for the keyboard: what moves can be stopped, what is open can be closed. Seen only when the keyboard is on them
+style first-hush { position: absolute; z-index: 9; left: 50%; top: 84px; transform: translate(-50%, 0); padding: 12px 18px; radius: 12px; background: ink; color: night; font-weight: 500; font-size: 16px; opacity: 0; pointer-events: none; :focus { opacity: 1; pointer-events: auto; outline: 3px solid sun; outline-offset: 2px } }
+style first-shut { position: absolute; z-index: 6; left: 50%; top: 84px; transform: translate(-50%, 0); min-height: 44px; padding: 0 20px; radius: 12px; background: deep; color: ink; font-weight: 500; font-size: 16px; opacity: 0; pointer-events: none; :focus { opacity: 1; pointer-events: auto; outline: 3px solid sun; outline-offset: 2px } }

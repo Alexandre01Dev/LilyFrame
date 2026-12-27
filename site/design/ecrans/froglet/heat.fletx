@@ -1,0 +1,47 @@
+include std.dom;
+include "heat.moss" as s;
+import kit.{tr};
+import sums.{sine, cosine};
+import colour.{painted, shade};
+
+// The thermostat: its colour is the warmth. set: half degrees above or below 21.5, the same on every screen that plays.
+store { set: Int = 0 }
+
+export fun setHeat(by: Int) { setSet(by); }
+export fun heatSet(): Int { return set(); }
+
+fun degrees(moving: Bool): Float { return if (moving) 21.5 + Float(set()) / 2.0 else 21.5; }
+
+
+/// The colour of a temperature: blue, green, amber, red.
+fun warmth(t: Float): String {
+    return painted(shade([14.0, 17.0, 19.0, 21.5, 24.0, 28.0], [[76.0, 141.0, 255.0], [86.0, 197.0, 232.0], [154.0, 210.0, 104.0], [255.0, 181.0, 52.0], [255.0, 128.0, 56.0], [238.0, 64.0, 53.0]], t));
+}
+/// The colour around the thermostat, on the screens where it plays.
+export fun heatColour(): String { return warmth(degrees(true)); }
+
+fun place(a: Float): String { return (84.0 + 68.0 * sine(a)).toFixed(2) + " " + (84.0 - 68.0 * cosine(a)).toFixed(2); }
+fun reach(t: Float): Float { return -2.36 + (t - 14.0) / 14.0 * 4.72; }
+fun arc(to: Float): String { return "M" + place(-2.36) + "A68 68 0 " + (if (to + 2.36 > 3.141592653589793) "1" else "0") + " 1 " + place(to); }
+fun said(t: Float): String {
+    const n = t.toFixed(1) + "°";
+    return tr(fr: n.replace(".", ","), en: n);
+}
+
+/// moving: it turns with the others; otherwise it stays at 21.5.
+export fun Heat(moving: Bool): Node {
+    return <div class={s.heatApp}>
+        <div class={s.heatDial}>
+            <svg class={s.heatRing} viewBox="0 0 168 168" aria-hidden="true" data-lift="34">
+                <path d={arc(2.36)} fill="none" stroke="#1E1205" stroke-opacity=".15" stroke-width="13" stroke-linecap="round"/>
+                <path d={arc(reach(degrees(moving)))} fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round"/>
+                <circle cx={84.0 + 68.0 * sine(reach(degrees(moving)))} cy={84.0 - 68.0 * cosine(reach(degrees(moving)))} r="11" fill="#1E1205"/>
+            </svg>
+            <b class={s.heatNow} data-lift="88">{said(degrees(moving))}</b>
+        </div>
+        <div class={s.heatTold}>
+            <strong class={s.heatRoom} data-lift="62">{tr(fr: "Salon", en: "Living room")}</strong>
+            <span class={s.heatDoes} data-lift="42">{if (degrees(moving) > 20.9) tr(fr: "Le chauffage tourne", en: "The heating is on") else tr(fr: "La pièce refroidit", en: "Cooling down")}</span>
+        </div>
+    </div>;
+}
