@@ -1,7 +1,7 @@
 // How tall each section of the page is, at several widths: ../heights.js, which keeps their places until they come. Run it again when a section changes its shape.
 //   node heights.mjs [address of the page] [port of a Chrome]
 import { writeFileSync } from 'node:fs'
-const [base = 'http://localhost:8125/lilyframe/home-next/', port = 9333] = process.argv.slice(2), nap = ms => new Promise(r => setTimeout(r, ms)), WIDTHS = [360, 390, 430, 600, 768, 861, 1024, 1180, 1366, 1440, 1920, 2560], IDS = ['weights', 'compile', 'race', 'game', 'embed', 'ai', 'studio', 'start'], out = { widths: WIDTHS, en: {}, fr: {} }
+const [base = 'http://localhost:8125/lilyframe/home-next/', port = 9333] = process.argv.slice(2), nap = ms => new Promise(r => setTimeout(r, ms)), WIDTHS = [360, 390, 430, 600, 768, 861, 1024, 1180, 1366, 1440, 1920, 2560], IDS = ['weights', 'compile', 'race', 'embed', 'ai', 'studio', 'start'], out = { widths: WIDTHS, en: {}, fr: {} }
 for (const lang of ['fr', 'en']) {
   const c = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json(), ws = new WebSocket(c.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r); let n = 0; const p = {}; ws.onmessage = e => { const m = JSON.parse(e.data); p[m.id]?.(m.result) }
   const say = (method, params = {}) => new Promise(r => { p[++n] = r; ws.send(JSON.stringify({ id: n, method, params })) }), run = async s => (await say('Runtime.evaluate', { expression: s, awaitPromise: true, returnByValue: true })).result.value, size = w => say('Emulation.setDeviceMetricsOverride', { width: w, height: w < 700 ? 844 : w < 1400 ? 768 : 900, deviceScaleFactor: 1, mobile: false })

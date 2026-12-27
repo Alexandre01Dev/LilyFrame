@@ -1,12 +1,12 @@
 // LilyFrame Nano. The thermostat is the chip's program itself, compiled to WebAssembly: the page gives it the two functions that a board
 // would, a window to fill and its pixels (RGB565), and the finger.
-import { bar } from '../home/bar.js'
+import { nav } from '../nav/nav.js'
 import { MAIL, mail } from '../enterprise/words.js'
 import { strings } from './words.js'
 
 const lang = document.documentElement.lang, t = strings[lang] ?? strings.en, main = document.querySelector('main')
 document.title = t.page; document.querySelector('meta[name=description]').content = t.about
-bar(document.querySelector('.site-bar'), document.querySelector('.site-foot'), { lang, here: 'nano' })
+nav({ lang, here: 'nano' })
 main.innerHTML = `<section class="top"><div class="left"><div class="words"><h1>${t.title}</h1><p class="stage">${t.stage}</p><p class="lead">${t.lead}</p></div>
   <div class="facts"><dl>${t.facts.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}<div><dt>${t.sent}</dt><dd class="sent" aria-live="polite"></dd></div></dl><p>${t.true}</p></div></div>
   <div class="right"><div class="device"><div class="glass"><canvas width="320" height="240" role="img" aria-label="${t.device}"></canvas><button type="button" class="less" aria-label="${t.less}"></button><button type="button" class="more" aria-label="${t.more}"></button></div></div><button type="button" class="again">${t.again}</button></div></section>

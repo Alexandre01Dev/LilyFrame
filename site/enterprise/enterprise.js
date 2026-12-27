@@ -1,11 +1,11 @@
 // LilyFrame for companies: one screen of a program, before and after, on the same data; four screens to try; how to write to us.
-import { bar } from '../home/bar.js'
+import { nav } from '../nav/nav.js'
 import { MAIL, mail, strings } from './words.js'
 
 const lang = document.documentElement.lang, t = strings[lang] ?? strings.en, s = t.till, main = document.querySelector('main')
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
 document.title = t.page; document.querySelector('meta[name=description]').content = t.about
-bar(document.querySelector('.site-bar'), document.querySelector('.site-foot'), { lang, here: 'enterprise' })
+nav({ lang, here: 'enterprise' })
 
 const old = () => `<div class="old"><p class="name">${s.name}</p><table><thead><tr>${s.head.map(h => `<th scope="col">${h}</th>`).join('')}<th></th></tr></thead><tbody>${s.rows.map(([ref, name, n]) => `<tr data-ref="${ref}"><td>${ref}</td><td>${name.toUpperCase()}</td><td>${n}</td><td></td></tr>`).join('')}</tbody></table><button type="button" class="order">F5 ${s.order.toUpperCase()}</button></div>`
 const fresh = () => `<div class="new"><p class="name">${s.title}</p><ul>${s.rows.map(([ref, name, n]) => `<li data-ref="${ref}"><span><b>${name}</b><small>${ref}</small></span><i style="--full:${Math.min(1, n / 60)}"></i><output>${n}</output><em></em></li>`).join('')}</ul><button type="button" class="order">${s.order}</button></div>`

@@ -18,7 +18,7 @@ const t = {
     follows: 'Tick a task, the rest follows.', followsLead: 'Only what changes is drawn again: the row, and the number.', file: 'File', whole: 'The whole file', part: 'Just the extract', lost: 'Reload the page to read the file.',
     does: { called: () => 'the box calls it', sent: () => 'the button calls it', changes: () => 'changes', counts: l => `counts again: ${l.left}`, row: l => l.why === 'add' ? 'a row arrives' : 'redrawn', number: () => 'redrawn', ticked: l => l.done ? 'you tick' : 'you untick', box: () => 'follows', variant: l => l.done ? 'put on the row' : 'taken off the row' },
     said: l => `${l.why === 'add' ? 'A row arrives' : 'The row is drawn again'}, and the number is drawn again: ${l.left} left. The lines that did it are lit in the code.`,
-    pond: 'Written in Froglet, the language of LilyFrame', pondAbout: 'A file of code and the pond it draws, side by side. Change a value, the pond follows.',
+    site: 'See the Froglet site', pond: 'Written in Froglet, the language of LilyFrame', pondAbout: 'A file of code and the pond it draws, side by side. Change a value, the pond follows.',
     now: 'Your turn: change a value in the code, and the pond follows.',
     begin: 'HTML or Froglet?', pick: 'What you write', soon: 'Coming soon', html: 'Keep your tags, your CSS and your JavaScript. Nothing to compile: FrogLight opens the folder in its own window.', froglet: 'The same tags, and names that are checked. frog makes the page, FrogLight opens it.', wrong: 'A misspelt name does not compile, and frog suggests the nearest one.',
     shot: 'Picture of the list as LilyFrame draws it: Today, three tasks, one of them ticked, 2 left', both: 'A picture of what LilyFrame draws. It is the same, whichever you write.',
@@ -30,7 +30,7 @@ const t = {
     follows: 'Cochez une tâche, le reste suit.', followsLead: 'Seul ce qui change est redessiné\u00a0: la ligne et le nombre.', file: 'Fichier', whole: 'Tout le fichier', part: 'Juste l’extrait', lost: 'Rechargez la page pour lire le fichier.',
     does: { called: () => 'la case l’appelle', sent: () => 'le bouton l’appelle', changes: () => 'change', counts: l => `se recompte\u00a0: ${l.left}`, row: l => l.why === 'add' ? 'une ligne arrive' : 'redessinée', number: () => 'redessiné', ticked: l => l.done ? 'vous cochez' : 'vous décochez', box: () => 'suit', variant: l => l.done ? 'mis sur la ligne' : 'enlevé de la ligne' },
     said: l => `${l.why === 'add' ? 'Une ligne arrive' : 'La ligne est redessinée'}, et le nombre est redessiné\u00a0: ${l.left} à faire. Les lignes qui ont travaillé sont éclairées dans le code.`,
-    pond: 'Écrit en Froglet, le langage de LilyFrame', pondAbout: 'Un fichier de code et l’étang qu’il dessine, côte à côte. Changez une valeur, l’étang suit.',
+    site: 'Voir le site de Froglet', pond: 'Écrit en Froglet, le langage de LilyFrame', pondAbout: 'Un fichier de code et l’étang qu’il dessine, côte à côte. Changez une valeur, l’étang suit.',
     now: 'À vous\u00a0: changez une valeur dans le code, l’étang suit.',
     begin: 'Du HTML ou du Froglet\u00a0?', pick: 'Ce que vous écrivez', soon: 'Bientôt', html: 'Gardez vos balises, votre CSS et votre JavaScript. Rien à compiler\u00a0: FrogLight ouvre le dossier dans sa propre fenêtre.', froglet: 'Les mêmes balises, et des noms vérifiés. frog fabrique la page, FrogLight l’ouvre.', wrong: 'Un nom mal écrit ne compile pas, et frog propose le plus proche.',
     shot: 'Image de la liste dessinée par LilyFrame\u00a0: Aujourd’hui, trois tâches dont une cochée, 2 à faire', both: 'Une image de ce que LilyFrame dessine. C’est la même, que vous écriviez l’un ou l’autre.',
@@ -53,8 +53,7 @@ const list = code(main.querySelector('.create-code'), { t, calm, from: new URL(`
 for (const f of main.querySelectorAll('iframe')) ready(f, () => hold(f))
 for (const a of main.querySelectorAll('[data-file]')) a.addEventListener('click', () => list.pick(a.dataset.file))
 choice(main.querySelector('.create-start .choice'), v => { for (const e of main.querySelectorAll('[data-way]')) e.classList.toggle('create-off', e.dataset.way !== v) })
-// Is the site of the language online beside this one? Its lessons and its workshop (Ribbit) are what two buttons of the pond open, and its name leads to it.
-const LANGUAGE = false
+// On its own page the pond leads to the site of the language. (Its workshop, Ribbit, opens from files that stand beside that site: its button stays away.)
 // the frog and its code: the home page's own section, as it is there
-const pond = main.querySelector('#froglet'); host(pond, './sections/froglet/froglet', 'froglet', { lang }).then(() => { if (!alone) return; const h = pond.querySelector('h2'); if (h) { h.setAttribute('role', 'heading'); h.setAttribute('aria-level', 1) } if (!LANGUAGE) { for (const e of pond.querySelectorAll('.learn,.large')) e.style.display = 'none'; pond.querySelector('.froglet-name')?.removeAttribute('href') } }).catch(e => { pond.hidden = true; main.querySelector('.create-now')?.remove(); console.warn('froglet: not shown,', e) })
+const pond = main.querySelector('#froglet'); host(pond, './sections/froglet/froglet', 'froglet', { lang }).then(() => { if (!alone) return; const h = pond.querySelector('h2'); if (h) { h.setAttribute('role', 'heading'); h.setAttribute('aria-level', 1) } const out = pond.querySelector('.learn'), large = pond.querySelector('.large'); if (out) { out.href = `https://froglet.run/${lang}/`; out.textContent = t.site } if (large) large.style.display = 'none' }).catch(e => { pond.hidden = true; main.querySelector('.create-now')?.remove(); console.warn('froglet: not shown,', e) })
 if (['#code', '#start'].includes(location.hash)) main.querySelector(location.hash).scrollIntoView({ behavior: 'instant' })

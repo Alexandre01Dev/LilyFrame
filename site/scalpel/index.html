@@ -6,23 +6,25 @@
 <meta name="description" content="Scalpel looks inside an application while it runs, on a Mac. It shows what takes memory, and whether it leaks.">
 <link rel="icon" href="../computer/page/pond.svg">
 <link rel="stylesheet" href="../commun.css"><link rel="stylesheet" href="../home/home.css">
+<link rel="stylesheet" href="../design/tokens.css"><link rel="stylesheet" href="../design/choice/choice.css"><link rel="stylesheet" href="../nav/nav.css">
 <link rel="stylesheet" href="scalpel.css">
 <style>
 @font-face{font-family:Inter;src:url(../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
 html{background:#07161B}body{color:#EFF7F2;font-family:Fira,system-ui,sans-serif;overflow-x:hidden}
-.site-bar nav [aria-current]{color:var(--ink);text-decoration:underline;text-decoration-color:var(--pink);text-decoration-thickness:2px;text-underline-offset:7px}
 </style>
 </head>
 <body>
-<header class="site-bar"></header>
+<header class="nav"></header>
 <main><section></section></main>
+<div class="nav-next"></div>
+<footer class="nav-foot"></footer>
 <script type="module">
-import { bar } from "../home/bar.js";
+import { nav } from "../nav/nav.js";
 import { scalpel } from "./scalpel.js";
 const lang = new URLSearchParams(location.search).get("lang") === "fr" ? "fr" : "en", fr = lang === "fr";
 document.documentElement.lang = lang;
 if (fr) { document.title = "Scalpel\u00a0: où passe la mémoire\u00a0?"; document.querySelector("meta[name=description]").content = "Scalpel regarde dans une application pendant qu’elle tourne, sur un Mac. Il montre ce qui pèse, et si la mémoire fuit."; }
-bar(document.querySelector(".site-bar"), null, { lang, here: "scalpel" });
+nav({ lang, here: "scalpel" });
 scalpel(document.querySelector("section"), { lang });
 </script>
 </body>
