@@ -13,7 +13,7 @@ main.innerHTML = `<section class="top"><div class="words"><h1>${t.title}</h1><p 
 <figure><div class="screen" style="--cut:46%" role="group" aria-label="${s.picture}">${old()}${fresh()}<input class="slide" type="range" min="0" max="100" value="${calm ? 46 : 70}" aria-label="${s.pick}" aria-valuetext="${s.pick}"><div class="edge" aria-hidden="true"><i></i></div></div>
 <p class="ages"><span>${s.old}</span><span>${s.new}</span></p><p class="aloud" aria-live="polite"></p><figcaption>${s.note}</figcaption></figure></section>
 <section class="four" id="lab"><h2>${t.lab}</h2><p>${t.labText}</p><div class="lab" data-lab data-base="../"></div></section>
-<section class="partner"><div><h2>${t.partner.title}</h2>${t.partner.text.map(p => `<p>${p}</p>`).join('')}<p class="write"><a href="${mail(t.subject)}">${MAIL}</a></p></div><div><h3>${t.partner.bring}</h3><ul>${t.partner.list.map(l => `<li>${l}</li>`).join('')}</ul><h3>${t.licence.title}</h3><p>${t.licence.text}</p></div></section>`
+<section class="partner" id="partner"><div><h2>${t.partner.title}</h2>${t.partner.text.map(p => `<p>${p}</p>`).join('')}<p class="write"><a href="${mail(t.subject)}">${MAIL}</a></p></div><div><h3>${t.partner.bring}</h3><ul>${t.partner.list.map(l => `<li>${l}</li>`).join('')}</ul><h3>${t.licence.title}</h3><p>${t.licence.text}</p></div></section>`
 
 // the wipe: one screen, two ages; the same stock behind both
 const screen = main.querySelector('.screen'), wipe = main.querySelector('.slide'), edge = main.querySelector('.edge'), parts = [screen.querySelector('.old'), screen.querySelector('.new')]

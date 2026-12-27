@@ -12,7 +12,7 @@ import { huds } from './huds.js'
 import { inside } from './inside.js'
 import { words } from './words.js'
 const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', t = words[lang], calm = matchMedia('(prefers-reduced-motion: reduce)').matches, main = document.querySelector('main'), { sin, min, max, PI, abs, exp } = Math
-const WRITE = `../../enterprise/?lang=${lang}`, ART = '../../home/sections/game/pc/frogs/hud/art/', art = n => `<img src="${ART}${n}.svg" alt="">`, esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+const WRITE = `../../enterprise/?lang=${lang}#partner`, ART = '../../home/sections/game/pc/frogs/hud/art/', art = n => `<img src="${ART}${n}.svg" alt="">`, esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 document.title = t.page; document.querySelector('meta[name=description]').content = t.about; nav({ lang, here: 'games', root: '../../' })
 /** A line of code, and the places in it where a value stands. */
 const code = s => esc(s).replace(/"([^"]*)"/g, '<q>"$1"</q>').replace(/(&lt;\/?)(\w+)/g, '$1<b>$2</b>').replace(/\{(\w+)\}/g, '<var data-v="$1"></var>')
@@ -73,7 +73,7 @@ const pose = s => {
   const { x, y, k, turn: yaw, tilt, gap } = now_, X = SW * x, Y = SH * y
   rig.style.setProperty('--p', clamp(apart.v, 0, 1).toFixed(3)); rig.style.setProperty('--gap', gap.toFixed(1) + 'px'); rig.style.setProperty('--glass', mix(view.is === 'in' ? 0 : .6, 1, clamp(max(hide.v, apart.v), 0, 1)).toFixed(3)); panes[0].style.opacity = clamp(1 - hide.v, 0, 1).toFixed(3); panes[0].style.visibility = hide.v > .99 ? 'hidden' : ''
   rig.style.transform = `translate(${X.toFixed(1)}px,${Y.toFixed(1)}px) translate(-50%,-50%) scale(${k.toFixed(4)}) rotateX(${(tilt + lean.v * 60).toFixed(2)}deg) rotateY(${(yaw + given(turn.v) * 57).toFixed(2)}deg) translateZ(${(-gap / 2).toFixed(1)}px)`
-  panes.forEach((e, i) => { e.style.transform = `translateZ(${(gap * i).toFixed(1)}px)` }); if (s && narrow) under()
+  panes.forEach((e, i) => { e.style.transform = `translateZ(${(gap * i).toFixed(1)}px)` }); if (narrow) under()
 }
 let press = null; rig.addEventListener('pointerdown', e => { if (!e.button) press = { x: e.clientX, y: e.clientY, id: e.pointerId } })
 addEventListener('pointermove', e => { if (!press) return; const d = (e.clientX - press.x) * .0052; if (!press.on && abs(e.clientX - press.x) < 6) return; if (!press.on) { press.on = true; rig.setPointerCapture(press.id); stage.classList.add('held') } turn.v = clamp(turn.v + d, -1.6, 1.6); turn.d = 0; if (e.pointerType === 'mouse') lean.v = .1 * Math.tanh(-(e.clientY - press.y) / H * 3); press.x = e.clientX })
