@@ -1,0 +1,18 @@
+* { box-sizing: border-box }
+body { margin: 0; background: #FFD27A; color: #33270F; font: 18px/1.4 system-ui, sans-serif }
+main { max-width: 520px; margin: 0 auto; padding: 20px 26px 0 }
+h1 { margin: 0 0 10px; font-size: 28px; line-height: 1.15; font-weight: 700; letter-spacing: -.02em }
+form { display: flex; gap: 8px }
+form input { flex: 1; min-width: 0; height: 48px; padding: 0 14px; background: #FFF; color: #33270F; border: 0; border-radius: 12px; font: inherit }
+button { height: 48px; padding: 0 18px; background: #33270F; color: #FFD27A; border: 0; border-radius: 12px; font: inherit; font-weight: 600; cursor: pointer }
+ul { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none }
+li { position: relative; display: block; background: #FFF; border-radius: 12px }
+li::before { content: ""; box-sizing: border-box; position: absolute; left: 16px; top: 13px; width: 24px; height: 24px; border: 2px solid #C9B88F; border-radius: 7px; background: #FFF; pointer-events: none }
+li.done { background: #FFE7B5; color: #7A5B22; text-decoration: line-through }
+li.done::before { border-color: #2F8F4E; background: #2F8F4E }
+li.done::after { content: ""; position: absolute; left: 24px; top: 17px; width: 7px; height: 12px; transform: rotate(42deg); border-right: 3px solid #FFF; border-bottom: 3px solid #FFF; pointer-events: none }
+label { display: flex; align-items: center; gap: 14px; min-height: 50px; padding: 8px 16px; cursor: pointer }
+label input { flex: none; width: 20px; height: 20px; margin: 2px; cursor: pointer }
+label input:focus-visible { outline: 3px solid #33270F; outline-offset: 4px }
+p { position: sticky; bottom: 0; margin: 0; padding: 4px 0 10px; background: #FFD27A }
+b { margin-right: 6px; font-weight: 700; font-size: 52px; line-height: 1.1; letter-spacing: -.03em }
