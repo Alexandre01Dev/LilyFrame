@@ -1,0 +1,16 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Ask FrogLight to draw a page, save the picture and quit. Use the notes from <Xref page="learn/01-window">lesson 1</Xref>.</Lead>
+        <InFroglet><Run command="frog build --target web notes -o out"/></InFroglet>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture notes.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture notes.bmp"/></InHtml>
+        <p>The folder follows --site. The window size follows --size. The last name is the picture that will appear in the current folder. Choose a new name to keep the previous picture.</p>
+        <h2>What do you want to check?</h2>
+        <ul><li><Xref page="platforms/one-code">Read the page in a narrower window</Xref></li>
+        <li><Xref page="guides/picture-of-a-page">Compare two pictures after a click</Xref></li>
+        <li><Xref page="learn/12-inside">Find the rule that drew an element</Xref></li></ul>
+    </Page>;
+}

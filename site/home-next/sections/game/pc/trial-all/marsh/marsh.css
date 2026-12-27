@@ -1,5 +1,5 @@
 /* The marsh's own page. It is the pond: a map of it, a sheet of paper for the words, and the water in front, as high as the water of the game. */
-@font-face { font-family: Fira; font-weight: 500; src: url(../hud/FiraSans-Medium.woff2); }
+@font-face { font-family: Fira; font-weight: 500; src: url(../../../../../fonts/FiraSans-Medium.woff2); }
 @font-face { font-family: News; font-weight: 500; src: url(Newsreader-latin-Medium.woff2); }
 
 :root {

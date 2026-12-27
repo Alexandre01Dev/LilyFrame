@@ -36,8 +36,9 @@ export async function alive(p, perf) {
   }
 
   // ---- the place: the row keeps the room that the words leave; on a tall and narrow screen it stands in two rows
+  let wordTop = 0
   const place = () => {
-    ({ W, H, S, Y, foot, rowed, narrow } = p.measure()); area = null
+    ({ W, H, S, Y, foot, rowed, narrow } = p.measure()); wordTop = words.offsetTop; area = null
     spread(); for (const w of wins) { w.gx.set(w.gx.to); w.gy.set(w.gy.to); w.f.set(w.f.to); if (w.m.linked) w.m.end(); w.s.classList.remove('moves'); if (w.mode !== 'small' && w.o.to === 0) { w.o.set(0); wear(w, 'small') } else { if (w.mode !== 'small') w.o.set(1); wear(w, w.mode) } }
     dots(); garden(); need = 3; wake()
   }
@@ -45,7 +46,7 @@ export async function alive(p, perf) {
   /** Where each one goes: in the row, or beside the device that is open, smaller and farther on the water. On a telephone they stand before it, in a small row. */
   const spread = () => {
     const w = wins[open]; for (const o of wins) { o.gx.to = o.x; o.gy.to = o.foot; o.f.to = 1 } if (!w) return
-    const d = w.dev, top = narrow ? 66 : 82, low = words.offsetTop - (narrow ? 12 : 56), all = wins.filter(o => o !== w).sort((a, b) => a.x - b.x), sum = l => l.reduce((a, o) => a + o.app.small[0] * S, 0), tallOf = l => max(...l.map(w => w.app.small[1]))
+    const d = w.dev, top = narrow ? 66 : 82, low = wordTop - (narrow ? 12 : 56), all = wins.filter(o => o !== w).sort((a, b) => a.x - b.x), sum = l => l.reduce((a, o) => a + o.app.small[0] * S, 0), tallOf = l => max(...l.map(w => w.app.small[1]))
     if (narrow) {
       const f = min(.7, (W - 20 - 4 * 8) / sum(all)), floor = low - tallOf(all) * S * f - 16; let x = (W - sum(all) * f - 32) / 2; for (const o of all) { const a = o.app.small[0] * S * f; o.gx.to = x + a / 2; o.gy.to = low; o.f.to = f; x += a + 8 }
       w.c = min(d.most, (floor - top) / d.tall, (W - 10) / d.wide); w.ox = W / 2; w.oy = floor - max(0, floor - top - d.tall * w.c) * .4
@@ -59,7 +60,24 @@ export async function alive(p, perf) {
 
   // ---- leaves and flower, on the same water: a device that comes near pushes them aside
   const garden = () => { for (const p of plants) p.away ??= spring(0, 16) }
-  const part = () => { const w = wins[open]; for (const p of plants) { const [x, y, k] = p.at, r = p.wide * k * clamp(S, .62, 1.25); let to = 0; if (w && w.oy > y - r * .5) { const a = w.dev.wide * w.c / 2, l = w.ox - a - r * .82, m = w.ox + a + r * .82; if (x > l && x < m) to = x - l < m - x ? l - x : m - x } p.away.to = to } }
+  // Move neighbouring leaves together. Independent displacements used
+  // to drive them through one another or detach the flower from its leaf.
+  const beds = [[0, 1, 4], [2, 3]]
+  const part = () => {
+    const w = wins[open]
+    for (const bed of beds) {
+      let shift = 0
+      if (w) {
+        const half = w.dev.wide * w.c / 2
+        for (const i of bed) {
+          const p = plants[i], [x, y, k] = p.at, radius = p.wide * k * 1.06
+          if (w.oy <= y - radius * .5) continue
+          shift = Math.max(shift, half + radius + 5 + (bed[0] === 0 ? w.ox - x : x - w.ox))
+        }
+      }
+      for (const i of bed) plants[i].away.to = bed[0] === 0 ? shift : -shift
+    }
+  }
 
   // ---- the picture
   const show = (now, h) => {
@@ -74,11 +92,11 @@ export async function alive(p, perf) {
       w.e.style.transform = p.css; w.e.style.clipPath = `inset(0 ${(pw - p.w).toFixed(2)}px ${(ph - p.h + p.under).toFixed(2)}px 0 round ${[round4(0), round4(1), low, low].map(v => v.toFixed(1) + 'px').join(' ')})`; w.e.style.willChange = o === 1 ? 'auto' : 'transform'
       w.now = { left: mix(x - a / 2, w.ox - d.wide * w.c / 2, o), foot: base, width: mix(a, d.wide * w.c, o), height: p.H, sink: 0, middle: p.middle, tall: p.H }
     }
-    plants.forEach((p, i) => { p.away.step(h); p.style.translate = `${p.away.v.toFixed(2)}px ${(abs(p.away.v) * .16 + (dark ? 0 : 1) * sin(T * .7 + i * 2.1) * 1.4 * p.at[2]).toFixed(2)}px` })
+    plants.forEach((p, i) => { p.away.step(h); p.style.translate = `${p.away.v.toFixed(2)}px ${((dark ? 0 : 1) * sin(T * .7 + (i === 4 ? 0 : i) * 2.1) * 1.4 * p.at[2]).toFixed(2)}px` })
     const worst = wins.filter(w => w.stale && w.handle && now - w.printed > (w.mode === 'small' ? 220 : w.m.linked ? 60 : 160) + w.cost * 14).sort((a, b) => a.printed - b.printed)[0]; if (view && worst && now - printed > 34) { worst.printed = printed = now; worst.stale = false; const a = performance.now(); paint(worst); worst.cost = performance.now() - a }
     const deep = wins.filter(w => w.p).sort((a, b) => a.o.to - b.o.to); if (view) reflect(deep); solids(deep); if (!view) return
     const boxes = [], glows = []; for (const w of wins) { const r = w.now; boxes.push(r.left + r.width / 2, r.middle, (w.p?.W ?? r.width) / 2, r.tall / 2); glows.push(...light3(w.handle?.glow ?? w.app.glow), w.lit) } const at = deep.at(-1)
-    view.draw({ time: T, horizon: Y, scale: S, end: H + 2, near: rowed, words: max(.42, (words.offsetTop - Y - rowed) / 430 * 1.22), front: at ? [at.now.left, at.now.left + at.now.width, at.now.foot - Y, clamp(at.o.v, 0, 1)] : [0, 0, 0, 0], win: boxes, glow: glows, lamp: LAMPS.flatMap(([X, y, warm, k]) => [X * W + cam.v * .3, y * S, warm, dark > 1 ? 0 : k]) })
+    view.draw({ time: T, horizon: Y, scale: S, end: H + 2, near: rowed, words: max(.42, (wordTop - Y - rowed) / 430 * 1.22), front: at ? [at.now.left, at.now.left + at.now.width, at.now.foot - Y, clamp(at.o.v, 0, 1)] : [0, 0, 0, 0], win: boxes, glow: glows, lamp: LAMPS.flatMap(([X, y, warm, k]) => [X * W + cam.v * .3, y * S, warm, dark > 1 ? 0 : k]) })
   }
   const paint = w => print(w.e, w.picture, clamp((w.mode === 'small' ? S : w.K) * view.q * 1.25, .3, .9)), glowOf = w => light3(w.handle?.glow ?? w.app.glow).map(v => v ** 2.2 * w.lit)
   /** What the water sees: the windows upside down, and the devices drawn once more from under the water. */
@@ -109,7 +127,7 @@ export async function alive(p, perf) {
 
   // ---- it begins where the still pond stands, and gives everything back
   for (const w of wins) { w.now = { left: 0, foot: 0, width: 1, height: 1, sink: 1, middle: 0, tall: 1 }; w.cut = { x: 0, x2: 0, y: 0, y2: 0 } } place()
-  const eye = new ResizeObserver(() => { if (root.clientWidth !== W || root.clientHeight !== H) place() }); eye.observe(root)
+  const eye = new ResizeObserver(() => { if (root.clientWidth !== W || root.clientHeight !== H || words.offsetTop !== wordTop) place() }); eye.observe(root); eye.observe(words)
   return {
     choose, place, dots, body, get open() { return open }, get view() { return view },
     /** A window has painted something new; a window has just come. */

@@ -26,7 +26,7 @@
 
 /* what one presses */
 .game-section .start{position:absolute;left:50%;top:73%;transform:translate(-50%,-50%);height:60px;padding:0 34px;border-radius:16px 16px 7px 7px;background:#F78BB6;color:#3B0B22;font-weight:500;font-size:21px;transition:background-color .16s,opacity .25s}.game-section .start:hover{background:#FFA3C6}.game-section :is(.lifted,.playing,.ended) .start{opacity:0;pointer-events:none}.game-section .ended .start:focus-visible{opacity:1}
-.game-section .still .picture{background:url(still.jpg) center/cover;cursor:default}.game-section .still .start{display:none}
+.game-section .waiting .picture,.game-section .still .picture{background:url(still.jpg) center/cover;cursor:default}.game-section .still .start{display:none}
 .game-section .foot{display:flex;flex-wrap:wrap;align-items:center;gap:14px 28px;margin-top:24px;min-height:52px}
 .game-section .lift{height:52px;padding:0 24px;border-radius:14px;background:#17414A;font-weight:500;font-size:18px}.game-section .lift:hover{background:#1F525D}
 .game-section .go{display:none;height:52px;padding:0 30px;border-radius:14px;background:#F78BB6;color:#3B0B22;font-weight:500;font-size:18px}.game-section .go:hover{background:#FFA3C6}.game-section .lifted~.foot .go{display:block}

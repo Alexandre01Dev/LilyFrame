@@ -5,7 +5,7 @@ export const axes = turn => ({ x: [Math.cos(turn * RAD), 0, -Math.sin(turn * RAD
 
 /** An open-air cinema on the pond: a cloth laced in a wooden frame, on two posts; a cassette on the planks, a lantern beside it. */
 export const cinema = {
-  files: 'motion/set/',
+  files: 'motion/set/', sharp: true,
   views: {
     wide: { frame: [1440, 1000], eye: [0, 24, 0], focal: 1650, middle: [720, 395], lamp: { at: [24.6, 27.4, -153], turn: -7, half: [33.6, 18.9] }, plane: -150, top: 64,
       deck: { at: [1.5, 5.2, -116], turn: 5, rows: 8, half: 66 }, tape: { at: [-8.2, 5.2, -88], turn: -12 }, lantern: [-22.5, 5.2, -77], pads: [[27, -92, 9.5, 2.2], [39, -104, 7, .4], [15.5, -101, 6, 4.1], [46, -86, 8, 5.2], [-20, -146, 7.5, 1.2], [34, -76, 6.5, 3.3]], flower: [29.5, -95.5, 7.4], bud: [44, -84] },

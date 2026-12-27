@@ -4,23 +4,21 @@ import { HEIGHTS } from './heights.js'
 const $ = s => document.querySelector(s), lang = document.documentElement.lang, LANGUAGES = { en: 'English', fr: 'Français' }
 const t = {
   en: {
-    learn: 'Learn', reference: 'Reference', examples: 'Examples', studio: 'Studio', unbound: 'Unbound', enterprise: 'Enterprise', site: 'The site', beside: 'Beside it', menu: 'Menu', language: 'Language', stage: 'experimental', stageNote: 'LilyFrame still changes from one version to the next.',
-    water: 'To choose', lit: 'Reflections and stems', calm: 'Calm water',
+    learn: 'Learn', reference: 'Reference', studio: 'Studio', unbound: 'Unbound', enterprise: 'Enterprise', site: 'The site', beside: 'Beside it', menu: 'Menu', language: 'Language', stage: 'experimental', stageNote: 'LilyFrame still changes from one version to the next.',
     door: { title: 'You already have an app?', text: 'Electron, Tauri, WebView2 or CEF: Unbound takes the app you have and draws its windows with LilyFrame. Your JavaScript stays as it is.', go: 'See Unbound', picture: 'An old computer on a wooden pier, at night. A web page is open on its screen and lights the water.' },
-    foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The examples', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence', 'Where I stand on AI']], licence: 'LilyFrame and Unbound · AGPLv3, Community or Enterprise.', made: 'This site is made with Froglet and LilyFrame.' },
+    foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence', 'Where I stand on AI']], licence: 'LilyFrame and Unbound · AGPLv3, Community or Enterprise.', made: 'This site is made with Froglet and LilyFrame.' },
   },
   fr: {
-    learn: 'Apprendre', reference: 'Référence', examples: 'Exemples', studio: 'Studio', unbound: 'Unbound', enterprise: 'Entreprises', site: 'Le site', beside: 'À côté', menu: 'Menu', language: 'Langue', stage: 'expérimental', stageNote: 'LilyFrame change encore d’une version à l’autre.',
-    water: 'Pour choisir', lit: 'Reflets et tiges', calm: 'Eau calme',
+    learn: 'Apprendre', reference: 'Référence', studio: 'Studio', unbound: 'Unbound', enterprise: 'Entreprises', site: 'Le site', beside: 'À côté', menu: 'Menu', language: 'Langue', stage: 'expérimental', stageNote: 'LilyFrame change encore d’une version à l’autre.',
     door: { title: 'Vous avez déjà une application ?', text: 'Electron, Tauri, WebView2 ou CEF : Unbound reprend votre application et dessine ses fenêtres avec LilyFrame. Votre JavaScript reste tel quel.', go: 'Voir Unbound', picture: 'Un vieil ordinateur sur un ponton en bois, la nuit. Une page web est ouverte sur son écran et éclaire l’eau.' },
-    foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'Les exemples', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence', 'Mon rapport à l’IA']], licence: 'LilyFrame et Unbound · AGPLv3, Community ou Enterprise.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
+    foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence', 'Mon rapport à l’IA']], licence: 'LilyFrame et Unbound · AGPLv3, Community ou Enterprise.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
   },
 }[lang]
-const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>', to = { [t.foot.around[1][0]]: '#studio', [t.foot.around[1][1]]: `../computer/?lang=${lang}`, [t.foot.around[1][2]]: `/${lang}/index.html`, [t.foot.project[1][3]]: `/${lang}/ai.html` }
+const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>', learn = `../site/${lang}/learn/index.html`, to = { [t.foot.learn[1][2]]: `../site/${lang}/reference/index.html`, [t.foot.learn[1][0]]: learn, [t.foot.learn[1][1]]: `../site/${lang}/guides/index.html`, [t.foot.around[1][0]]: '#studio', [t.foot.around[1][1]]: `../computer/page/?lang=${lang}`, [t.foot.around[1][2]]: `/${lang}/index.html`, [t.foot.project[1][0]]: `../site/${lang}/measures.html`, [t.foot.project[1][1]]: `../site/${lang}/enterprise.html`, [t.foot.project[1][2]]: `../site/${lang}/licence.html`, [t.foot.project[1][3]]: `/${lang}/ai.html` }
 
 // ---- the bar
-$('.site-bar').innerHTML = `<a class="logo" href="#pond">${LOGO}LilyFrame<span class="version-badge" title="${t.stageNote}"><b>0.1.0</b>${t.stage}</span></a><button class="menu" type="button" aria-expanded="false" aria-controls="menu">${t.menu}</button><div class="panel" id="menu"><nav aria-label="${t.site}"><a href="#">${t.learn}</a><a href="#">${t.reference}</a><a href="#">${t.examples}</a><a href="#studio">${t.studio}</a></nav>
-<nav class="beside" aria-label="${t.beside}"><a href="../computer/?lang=${lang}">${t.unbound}</a><a class="firms" href="#">${t.enterprise}</a></nav><label class="language"><span>${t.language}</span><select>${Object.entries(LANGUAGES).map(([k, n]) => `<option value="${k}" lang="${k}"${k === lang ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div>`
+$('.site-bar').innerHTML = `<a class="logo" href="#pond">${LOGO}LilyFrame<span class="version-badge" title="${t.stageNote}"><b>0.1.0</b>${t.stage}</span></a><button class="menu" type="button" aria-expanded="false" aria-controls="menu">${t.menu}</button><div class="panel" id="menu"><nav aria-label="${t.site}"><a href="${learn}">${t.learn}</a><a href="../site/${lang}/reference/index.html">${t.reference}</a><a href="#studio">${t.studio}</a></nav>
+<nav class="beside" aria-label="${t.beside}"><a href="../computer/page/?lang=${lang}">${t.unbound}</a><a class="firms" href="../site/${lang}/enterprise.html">${t.enterprise}</a></nav><label class="language"><span>${t.language}</span><select>${Object.entries(LANGUAGES).map(([k, n]) => `<option value="${k}" lang="${k}"${k === lang ? ' selected' : ''}>${n}</option>`).join('')}</select></label></div>`
 $('.site-bar select').addEventListener('change', e => { const u = new URL(location.href); u.searchParams.set('lang', e.target.value); location.href = u.href })
 // the menu of narrow screens
 const bar = $('.site-bar'), menu = $('.site-bar .menu'), open = on => { bar.classList.toggle('open', on); menu.setAttribute('aria-expanded', on) }
@@ -31,7 +29,7 @@ addEventListener('keydown', e => { if (e.key === 'Escape' && bar.classList.conta
 const follow = () => $('.site-bar').classList.toggle('follows', scrollY > 24); addEventListener('scroll', follow, { passive: true }); follow()
 
 // ---- the door to Unbound, the first page, the footer
-$('#unbound').innerHTML = `<img src="door.jpg" width="1760" height="900" alt="${t.door.picture}" loading="lazy" decoding="async"><div><h2>${t.door.title}</h2><p>${t.door.text}</p><p class="links"><a href="../computer/?lang=${lang}">${t.door.go}</a></p></div>`
+$('#unbound').innerHTML = `<img src="door.jpg" width="1760" height="900" alt="${t.door.picture}" loading="lazy" decoding="async"><div><h2>${t.door.title}</h2><p>${t.door.text}</p><p class="links"><a href="../computer/page/?lang=${lang}">${t.door.go}</a></p></div>`
 const list = ([title, items]) => `<div><h3>${title}</h3><ul>${items.map(n => `<li><a href="${to[n] ?? '#'}">${n}</a></li>`).join('')}</ul></div>`
 $('.site-foot').innerHTML = `<div class="rows"><div><div class="logo">${LOGO}LilyFrame</div><p>${t.foot.say}</p><p class="by">${t.foot.by}</p></div>${[t.foot.learn, t.foot.around, t.foot.project].map(list).join('')}</div><p class="last"><span>© 2026 Alexandre Taillet</span><span>${t.foot.licence}</span><span>${t.foot.made}</span></p>`
 
@@ -42,7 +40,7 @@ const page = window.page = {}, coming = {}, wanted = new Set(), wait = ms => new
 const sheet = href => new Promise((ok, no) => document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL(href, import.meta.url).href, onload: ok, onerror: no })))
 // ?draft keeps the links inside the work under way (all/draft.js)
 if (new URLSearchParams(location.search).has('draft')) { import('../all/draft.js').then(d => d.tag()); $('.site-bar nav a').href = '../all/docs.html'; for (const a of document.querySelectorAll('.site-foot ul a[href="#"]')) if (a.closest('div').querySelector('h3').textContent === t.foot.learn[0]) a.href = '../all/docs.html' }
-let water = new URLSearchParams(location.search).get('water') === 'calm' ? 'calm' : 'lit', moved = 0; addEventListener('scroll', () => { moved = performance.now() }, { passive: true })
+let moved = 0; addEventListener('scroll', () => { moved = performance.now() }, { passive: true })
 
 /** How tall a section will be at this width: between the two widths that were measured. */
 const tall = id => { const l = HEIGHTS[lang][id] ?? [], W = HEIGHTS.widths, w = innerWidth, i = W.findIndex(v => v >= w); return i < 0 ? l.at(-1) : !i ? l[0] : Math.round(l[i - 1] + (l[i] - l[i - 1]) * (w - W[i - 1]) / (W[i] - W[i - 1])) }
@@ -52,34 +50,61 @@ const keep = () => { for (const id in WHERE) if (!page[id]) $('#' + id).style.mi
 const bring = id => coming[id] ??= (async () => {
   const root = $('#' + id), at = `./${WHERE[id]}`
   try {
-    const [m] = await Promise.all([import(at + '.js'), sheet(at + '.css')]); while (performance.now() - moved < 140 && !shown.get(root)) await wait(60); await rest()
-    page[id] = await m[id](root, { lang, water }) ?? {}; root.style.minHeight = ''; if (id === 'weights') choice(); turn()
+    const [m] = await Promise.all([import(at + '.js'), sheet(at + '.css')]); if (distance(id) > innerHeight && id !== 'game') await rest()
+    page[id] = await m[id](root, { lang }) ?? {}; root.style.minHeight = ''; turn()
   } catch (e) { root.hidden = true; console.warn(`${id}: not shown,`, e) }
 })()
 let busy = false; const distance = id => { const r = $('#' + id).getBoundingClientRect(); return Math.max(0, r.top - innerHeight, -r.bottom) }
 async function next() { if (busy) return; busy = true; while (wanted.size) { const id = [...wanted].sort((a, b) => distance(a) - distance(b))[0]; wanted.delete(id); await bring(id) } busy = false }
 page.bring = bring // (for the tests)
 
-// ---- who has the turn: the section that takes the most of the window. The others stop; far away, they give back what is heavy
+// Let the game start as soon as its canvas enters the window. Its own observer
+// pauses it out of view. Other scenes still share a single turn.
 const shown = new Map(), far = new Set(), sections = [...document.querySelectorAll('main>section')], idOf = e => e.id; let active = null
 function turn() {
   const best = sections.reduce((a, e) => (shown.get(e) ?? 0) > (shown.get(a) ?? 0) ? e : a, sections[0])
-  for (const e of sections) { const s = page[e.id], on = e === best && shown.get(e) > 0 && !document.hidden; if (s && s.runs !== on) { s.runs = on; s[on ? 'resume' : 'pause']?.() } } active = best
+  for (const e of sections) { const s = page[e.id], on = (e === best || e.id === 'game') && shown.get(e) > 0 && !document.hidden; if (s && s.runs !== on) { s.runs = on; s[on ? 'resume' : 'pause']?.() } } active = best
 }
-const eye = new IntersectionObserver(l => { for (const e of l) shown.set(e.target, e.isIntersecting ? e.intersectionRect.height : 0); turn() }, { threshold: [0, .1, .25, .4, .55, .7, .85, 1] }); for (const e of sections) eye.observe(e)
-const away = new IntersectionObserver(l => { for (const { target: e, isIntersecting: near } of l) if (far.has(e) === near) { near ? far.delete(e) : far.add(e); page[e.id]?.[near ? 'back' : 'free']?.() } }, { rootMargin: '220% 0px' })
+// Intersection ratios can stay at 1 when an empty placeholder grows into
+// a full window. Compare the current visible heights together after layout.
+let visibilityFrame = 0
+const visibility = () => {
+  if (visibilityFrame) return
+  visibilityFrame = requestAnimationFrame(() => {
+    visibilityFrame = 0
+    for (const section of sections) {
+      const r = section.getBoundingClientRect()
+      shown.set(section, Math.max(0, Math.min(innerHeight, r.bottom) - Math.max(0, r.top)))
+    }
+    turn()
+  })
+}
+const eye = new IntersectionObserver(visibility, { threshold: [0, .1, .25, .4, .55, .7, .85, 1] })
+const sizes = new ResizeObserver(visibility)
+for (const section of sections) { eye.observe(section); sizes.observe(section) }
+// Keep the interactive DOM (including unsaved text), release expensive decorative layers far away.
+const away = new IntersectionObserver(entries => {
+  for (const {target: e, isIntersecting: near} of entries) {
+    if (far.has(e) !== near) continue
+    near ? far.delete(e) : far.add(e)
+    e.classList.toggle('far-away', !near)
+    page[e.id]?.[near ? 'back' : 'free']?.()
+  }
+}, { rootMargin: '170% 0px' })
+away.observe($('#pond'))
 document.addEventListener('visibilitychange', turn)
 
-/** Both waters stay until the owner has chosen. */
-function choice() {
-  const c = document.createElement('div'); c.className = 'choose-water'; c.setAttribute('role', 'radiogroup'); c.setAttribute('aria-label', t.water); c.innerHTML = `<span>${t.water}</span>${['lit', 'calm'].map(w => `<button type="button" role="radio" data-w="${w}" aria-checked="${w === water}">${t[w]}</button>`).join('')}`; $('#weights').append(c)
-  c.addEventListener('click', e => { const w = e.target.dataset.w; if (!w) return; page.weights.wear(w); for (const b of c.querySelectorAll('button')) b.setAttribute('aria-checked', b.dataset.w === w) })
-}
-
 // ---- it begins. An address that names a section goes to it first
-const aim = location.hash.length > 1 ? $(location.hash) : null; if (aim) aim.scrollIntoView()
-page.pond = await import('./pond/pond.js').then(m => m.pond($('#pond'), { lang })).catch(e => { $('#pond').hidden = true; console.warn('pond: not shown,', e) }); window.scene = page.pond
+const aim = document.getElementById(location.hash.slice(1)); if (aim) aim.scrollIntoView()
+// Start the game module in parallel, even while the pond is appearing.
+// The stage's own observer decides when to allocate the WebGL buffers.
+const earlyGame = new IntersectionObserver(events => {
+  if (!events.some(e => e.isIntersecting)) return
+  earlyGame.disconnect(); bring('game')
+}, { rootMargin: '3600px 0px' })
+earlyGame.observe($('#game'))
+page.pond = await import('./pond/pond.js').then(m => m.pond($('#pond'), { lang, learn })).catch(e => { $('#pond').hidden = true; console.warn('pond: not shown,', e) }); window.scene = page.pond; visibility()
 if (!aim) await page.pond?.ready; await rest()
-for (const id in WHERE) { const e = $('#' + id); away.observe(e); perf.near(e, () => { wanted.add(id); next() }, '110% 0px') }
+for (const id in WHERE) { const e = $('#' + id); away.observe(e); if (id !== 'game') perf.near(e, () => { wanted.add(id); next() }, '1100px 0px') }
 if (aim && WHERE[aim.id]) { await bring(aim.id); if (performance.now() - moved > 300 || Math.abs(aim.getBoundingClientRect().top) < innerHeight) aim.scrollIntoView() }
 page.ready = true

@@ -5,7 +5,7 @@ canvas,.speed,.unit,.arc,.dial,.turn,section,section p,.places svg,.air *,nav{po
 &.device{background:#0C1F2B;font-size:15.5px;line-height:1.35}&.device canvas{left:236px;width:262px}&.device :is(.speed,.unit){left:26px;width:184px;text-align:center}&.device .speed{top:58px;font-size:68px}&.device .unit{top:128px;font-size:16px;color:#9CC4CE}
 svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}:is(button,.turn) svg{width:24px;height:24px}.full{fill:currentColor}.cover *{stroke:none}
 .arc{left:26px;top:15px;width:184px;height:184px}.arc path{stroke:#1C3B4B;stroke-width:12}.arc path+path{stroke:#4FE0EE}.arc circle{fill:#fff;stroke:none}[role=slider]{touch-action:none}.dial{left:18px;top:7px;width:200px;height:200px;border-radius:50%;cursor:grab}.dial:active{cursor:grabbing}
-.turn{left:248px;top:12px;height:38px;padding:0 13px 0 8px;display:flex;align-items:center;gap:7px;border-radius:12px;background:#0C1F2B;font-size:16px}.port svg{transform:scaleX(-1)}
+.turn{left:248px;top:12px;height:38px;padding:0 13px 0 8px;display:flex;align-items:center;gap:7px;border-radius:12px;background:#0C1F2B;font-size:16px}.leftward svg{transform:scaleX(-1)}
 
 /* the pages */
 button{border-radius:13px;background:#1C3B4B;font-size:16px;font-weight:500}.hot{background:#4FE0EE;color:#06202A}.hot:hover{background:#86EEF7}button:not(.hot,[aria-pressed=true],nav *):hover{background:#274F63}[aria-pressed=true]{background:#DDF6F9;color:#06202A}

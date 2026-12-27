@@ -1,0 +1,14 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Leave the window open while you change the background of <Xref page="learn/01-window">lesson 1</Xref>.</Lead>
+        <InFroglet><Run command="froglight --site out --watch --watch-capture latest.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --watch --watch-capture latest.bmp"/></InHtml>
+        <InFroglet><p>In the output folder, open the copy of notes.css. A new build will replace that copy.</p></InFroglet><InHtml><p>Open notes.css in the notes folder.</p></InHtml>
+        <Code file="notes.css" text={"body { background: #ffdfaa; }"}/>
+        <p>Add this rule at the end and save. Look for HOTRELOAD and restyle in the terminal. Open latest.bmp and check the paper around the field. Copy the picture elsewhere before saving again.</p>
+        <p>Remove the rule and save once more. If nothing changes, compare the folder named in the terminal with the folder you edited.</p>
+    </Page>;
+}

@@ -1,0 +1,9 @@
+// from: 0a1dd6ee
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>LilyFrame et Unbound proposent trois choix. L’AGPLv3 est ouverte à tous. Community permet une application propriétaire en production si le chiffre d’affaires du groupe au dernier exercice clos est strictement inférieur à un million d’euros. Enterprise nécessite un accord écrit. Voir LICENSE et LICENSES/EXCLUSIONS.md.</Lead>
+    </Page>;
+}

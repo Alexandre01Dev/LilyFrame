@@ -2,6 +2,9 @@
 # level: all, or soon for a page about something that cannot be used yet. group: a heading of the menu. question: the reader's own words.
 page	level	title	group	question
 search	all	Search		
+enterprise	all	Enterprise		
+licence	all	The licence		
+measures	all	Measurements		
 learn/index	all	Your first application		
 learn/01-window	all	A page in a window	The page	How do I put my page in a window?
 learn/02-change	all	Change it while it runs	The page	Must I start again at each change?
@@ -39,6 +42,7 @@ froglight/inspector	all	The inspector and its port	Look inside	How do I look ins
 froglight/program	all	From a program, from an assistant	Look inside	Can another program drive it?
 froglight/options	all	Every option	Look inside	What are all the options?
 guides/index	all	One task, one page		
+guides/compilation	all	From HTML and CSS to a native window		
 guides/open-save	all	Open and save files		How does my page reach the user’s files?
 guides/title-bar	all	Draw the title bar		Can my page draw its own title bar?
 guides/network	all	Use the network		Why is my request refused?
@@ -54,4 +58,10 @@ ai/set-up	all	Give it what it needs
 ai/try	all	Let it try the page		
 ai/see	all	Let it look		
 ai/allow	all	What it may touch		
-ai/studio	soon	In LilyFrame Studio		
+ai/studio	soon	In LilyFrame Studio
+reference/index	all	Reference		
+reference/native	all	Native rendering API		
+reference/examples	all	Examples		
+reference/permissions	all	Permissions by name		
+reference/host	all	The desktop host		
+reference/tests	all	Page tests		

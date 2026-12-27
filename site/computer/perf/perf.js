@@ -4,7 +4,7 @@
 //   'still'  no WebGL and no loop: pictures made beforehand, moved by transform and opacity only. Every page begins here, on every machine.
 //   'light'  the scene itself, with fewer dots.
 //   'high'   the scene as it was designed.
-// Sixty pictures a second at every level: when a machine cannot, it is the picture that gives way. One goes up once, and only when the
+// Sixty pictures a second at every level: when a machine cannot, adjust its raster budget first. One goes up once, and only when the
 // machine has proved by measurement that it has the room (prove(), below); one goes down at the first signs, and does not come back up.
 //
 // WHAT A PAGE USES
@@ -28,7 +28,7 @@
 // WHAT IT DOES FOR THEM
 //   - One loop for the whole page. Only the scene that takes the most of the window is drawn; nothing is when the tab is hidden.
 //   - After REST seconds without the pointer, the keys or the wheel, the water slows down and the loop stops: a page left open costs nothing.
-//   - At most ALIVE scenes hold the card; the others have given everything back. They are made one at a time, never while one scrolls.
+//   - At most ALIVE scenes hold the card; the others have given everything back. They are made one at a time, including while scrolling towards an animated section.
 //   - It measures the time between pictures and goes down by itself.
 //
 // FOR THE STYLES: <html data-level="…">. What costs (a blur behind something, a reflection, a large soft shadow) is written for [data-level=high] alone.
@@ -38,7 +38,7 @@
 const REST = 30, ALIVE = 2, LEVELS = ['still', 'light', 'high'], { min, max, sqrt } = Math
 const query = new URLSearchParams(location.search), forced = LEVELS.includes(query.get('level')) ? query.get('level') : null
 const above = (() => { try { for (let w = self; w !== w.parent;) if ((w = w.parent).__perf) return w.__perf } catch {} return null })() // (a page shown in a page that uses this file too)
-const store = { get() { try { return sessionStorage.getItem('perf-most') } catch { return null } }, set(v) { try { sessionStorage.setItem('perf-most', v) } catch {} } }
+// Re-evaluate each page. A frame lost on one page says nothing about the next.
 const now = () => performance.now(), after = ms => new Promise(r => setTimeout(r, ms)), picture = () => new Promise(r => requestAnimationFrame(r)), middle = list => [...list].sort((a, b) => a - b)[list.length >> 1] ?? 0
 
 let level = 'still', scale = 1, why = 'the beginning', beat = 1000 / 60, held = 0
@@ -46,18 +46,17 @@ const told = new Set(), scenes = new Set(), facts = {}, mark = name => { documen
 
 function set(next, reason) {
   why = reason; if (next === level) return
-  const down = LEVELS.indexOf(next) < LEVELS.indexOf(level); mark(next); level = next; if (down) store.set(next); else scale = 1
+  mark(next); level = next; scale = 1
   for (const f of told) f(level); for (const s of scenes) if (!s.can) s.drop(); settle()
 }
 
 // ---- The proof. It runs once the page is there, quiet and read: it costs a few milliseconds, spread over many pictures.
 /** What the machine says of itself is only used to stay low: never to go up. */
 function modest() {
-  const { deviceMemory, hardwareConcurrency, connection } = navigator
+  const { connection } = navigator
   if (connection?.saveData) return 'less data was asked for'
-  if (/(^|-)(2g|3g)$/.test(connection?.effectiveType ?? '')) return 'a slow network'
-  if (deviceMemory <= 4) return 'four gigabytes of memory or less'
-  if (hardwareConcurrency <= 2) return 'two cores or fewer'
+  // Network latency says nothing about local drawing speed.
+  // Privacy protections may round memory and core counts. Measure the device instead.
   return null
 }
 /** A fixed piece of arithmetic, about one millisecond on a machine of today; the best of five, in five pictures. */
@@ -79,8 +78,8 @@ async function card() {
   const times = []; for (let i = 0; i < 5; i++) { await picture(); times.push(once(1), once(9)) } end()
   const one = middle(times.filter((_, i) => !(i % 2))), nine = middle(times.filter((_, i) => i % 2)); return max(.01, nine - one) / (8 * side * side / 1e6) // (the way there and back is taken away; blended, or some cards would only draw the last one)
 }
-/** Thirty pictures with nothing drawn: does this browser hold its rhythm at all, and which one? */
-async function rhythm() { const list = []; let before = await picture(); for (let i = 0; i < 30; i++) { const t = await picture(); list.push(t - before); before = t } beat = min(...[middle(list)].map(v => max(6, v))); return list.filter(v => v > beat * 1.5).length }
+/** Observe twelve frame intervals while testing the two processors. */
+async function rhythm() { const list = []; let before = await picture(); for (let i = 0; i < 12; i++) { const t = await picture(); list.push(t - before); before = t } beat = min(...[middle(list)].map(v => max(6, v))); return list.filter(v => v > beat * 1.5).length }
 
 // How long a machine may take. The processor: that sum, 1 to 1.8 ms on an Apple M2. The card: a scene costs about COST times the test (4.4 ms for a million dots
 // on an M2 at rest), dot for dot; so the time of one picture can be told before anything heavy is asked for. Half of a picture's time, no more: the rest is room.
@@ -90,13 +89,17 @@ async function prove() {
   if (above) return set(LEVELS[min(LEVELS.indexOf(above.level), 1)], 'the page around it decides')
   const low = modest(); if (low) return why = low
   if (typeof WebGL2RenderingContext !== 'function') return why = 'no WebGL 2'
-  // the page first: loaded, and nobody scrolling for a moment
-  if (document.readyState !== 'complete') await new Promise(r => addEventListener('load', r, { once: true })); await after(400); while (document.hidden || now() - moved < 500) await after(250)
-  const speed = facts.sum = +(await processor()).toFixed(2); if (speed > ROOM.sum) return why = 'the processor is slow'
-  const missed = await rhythm(); facts.beat = +beat.toFixed(1); if (missed > 3) return why = 'pictures are late with nothing to draw'
-  const ms = facts.card = await card(); if (ms === null) return why = 'no graphics card answers'; facts.card = +ms.toFixed(2)
-  const most = store.get(), shown = innerWidth * innerHeight, dots = (most, k) => min(most, shown * k * k) / 1e6, wish = ms * COST * dots(FULL, min(2, devicePixelRatio || 1)) <= ROOM.picture ? 'high' : ms * COST * dots(SMALL, .8) <= ROOM.picture ? 'light' : 'still', next = LEVELS[min(LEVELS.indexOf(wish), most ? LEVELS.indexOf(most) : 2)]
-  if (next === 'still') return why = most === 'still' ? 'it was too much before' : 'the graphics card is slow'; set(next, 'proved')
+  // The hero has already been laid out. Do not wait for all the images
+  // further down the page, or run the CPU and GPU probes in series.
+  while (document.hidden) await after(250)
+  await picture()
+  const [speed, missed, ms] = await Promise.all([processor(), rhythm(), card()])
+  facts.sum = +speed.toFixed(2); facts.beat = +beat.toFixed(1); facts.missed = missed
+  if (ms === null) return why = 'no graphics card answers'
+  facts.card = +ms.toFixed(2)
+  const pixels = min(FULL, innerWidth * innerHeight * min(2, devicePixelRatio || 1) ** 2)
+  const high = speed <= ROOM.sum && missed <= 2 && ms * COST * pixels / 1e6 <= ROOM.picture
+  set(high ? 'high' : 'light', 'proved')
 }
 
 // ---- One loop for everybody.
@@ -106,12 +109,14 @@ function settle() {
   const best = [...scenes].filter(s => s.room > 0 && !s.held).sort((a, b) => b.room - a.room)[0] ?? null; if (best !== active) { active = best; warm = 0; times.length = 0 }
   if (level === 'still') { cancelAnimationFrame(frame); frame = 0; return } queue(); run()
 }
-let making = null, later = 0
-/** Scenes are made one at a time, the nearest first, when the page does not move. */
+let making = null, later = 0, scrolled = -1e9
+/** Scenes are made one at a time, the nearest first. Do not postpone visible motion while the pointer moves. */
 function queue() {
   clearTimeout(later); if (making || level === 'still' || document.hidden) return
   const wanted = [...scenes].filter(s => s.close && !s.held && s.can).sort((a, b) => b.room - a.room || a.away() - b.away()).slice(0, ALIVE); for (const s of scenes) if (s.there && !s.close) s.drop()
-  const next = wanted.find(s => !s.there); if (!next) return; if (now() - moved < 160) { later = setTimeout(queue, 170); return }
+  const next = wanted.find(s => !s.there); if (!next) return; // Avoid building and immediately dropping textures when scrolling by pages.
+  const wait = next.does.keepMotion ? 0 : max(160 - (now() - moved), 380 - (now() - scrolled))
+  if (wait > 0) { later = setTimeout(queue, wait + 10); return }
   for (const s of scenes) if (s.there && !wanted.includes(s)) s.drop()
   making = next; Promise.resolve(next.does.load(level)).then(() => { making = null; if (!next.close || !next.can) { next.there = true; next.drop() } else { next.there = true; next.due = true } warm = 0; settle() }, e => { making = null; next.held = true; console.warn('scene:', e.message); settle() })
 }
@@ -126,18 +131,26 @@ function tick(t) {
 }
 /** Three pictures late among the last thirty: fewer dots, twice at most; then the level below. */
 function judge(past) {
-  if (past > 700 || forced) return; times.push(past > beat * 1.45 ? 1 : 0); if (times.length > 30) times.shift(); if (times.reduce((a, b) => a + b, 0) < 3) return
-  times.length = 0; warm = -10; if (scale > .6) { scale *= .75; for (const f of told) f(level); for (const s of scenes) s.due = s.there } else { scale = 1; set(LEVELS[max(0, LEVELS.indexOf(level) - 1)], 'pictures were late') }
+  if (past > 700 || forced || now() - scrolled < 350) return; times.push(past > beat * 1.45 ? 1 : 0); if (times.length > 30) times.shift(); if (times.reduce((a, b) => a + b, 0) < 3) return
+  times.length = 0; warm = -10; if (scale > .6) { scale *= .75; for (const f of told) f(level); for (const s of scenes) s.due = s.there } else if (level === 'high') set('light', 'pictures were late')
+  // Never turn a running 3D scene into a poster on a late frame.
 }
-const wake = e => { moved = e?.timeStamp || now(); run() }
+const wake = e => { moved = e?.timeStamp || now(); if (e?.type === 'scroll') scrolled = moved; run() }
 let listening = false; const listen = () => { if (listening || level === 'still') return; listening = true; begun = now(); for (const n of ['pointermove', 'pointerdown', 'wheel', 'keydown', 'touchstart', 'scroll']) addEventListener(n, wake, { passive: true, capture: true }) }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { cancelAnimationFrame(frame); frame = 0 } else { begun = now(); settle() } })
 
+// An observer may report the next section before its neighbour has updated
+// its visible height. Rank them once, after all callbacks for this frame.
+// Otherwise a scroll can discard and recreate the canvas already in view.
+let visibilityFrame = 0
+function visibilityChanged() {
+  if (!visibilityFrame) visibilityFrame = requestAnimationFrame(() => { visibilityFrame = 0; settle() })
+}
 class Scene {
   constructor(element, does) {
     Object.assign(this, { element, does, room: 0, close: false, there: false, held: false, due: false, lively: false }); scenes.add(this)
-    this.eye = new IntersectionObserver(l => { const e = l.at(-1); this.room = e.isIntersecting ? e.intersectionRect.height : 0; settle() }, { threshold: [0, .1, .25, .4, .55, .7, .85, 1] }); this.eye.observe(element)
-    this.scout = new IntersectionObserver(l => { this.close = l.at(-1).isIntersecting; settle() }, { rootMargin: '70% 0px' }); this.scout.observe(element)
+    this.eye = new IntersectionObserver(l => { const e = l.at(-1); this.room = e.isIntersecting ? e.intersectionRect.height : 0; visibilityChanged() }, { threshold: [0, .1, .25, .4, .55, .7, .85, 1] }); this.eye.observe(element)
+    this.scout = new IntersectionObserver(l => { this.close = l.at(-1).isIntersecting; visibilityChanged() }, { rootMargin: '70% 0px' }); this.scout.observe(element)
   }
   get can() { return LEVELS.indexOf(level) >= max(1, LEVELS.indexOf(this.does.from)) }
   away() { const r = this.element.getBoundingClientRect(); return r.top > innerHeight ? r.top - innerHeight : r.bottom < 0 ? -r.bottom : 0 }

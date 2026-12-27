@@ -1,0 +1,14 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Check the text in the notes from <Xref page="learn/01-window">lesson 1</Xref> even if the field moves.</Lead>
+        <p>Save the following file beside the folder you open with FrogLight.</p>
+        <Code file="notes.test.flet" text={"test(\"notes\") {\n    const field = page.locator(\"textarea\");\n    expect(field).toBeVisible();\n    field.fill(\"Lily\");\n    expect(field).toHaveValue(\"Lily\");\n}"}/>
+        <InFroglet><Run command="froglight --site out --hidden --test notes.test.flet"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --hidden --test notes.test.flet"/></InHtml>
+        <p>The selector finds the only textarea. The first check waits for it to be visible. The test fills it, then reads the value back. Look for one pass and zero failures.</p>
+        <p>Change only the last Lily to Mint. Run the command again and <Xref page="froglight/results">read the failure</Xref>.</p>
+    </Page>;
+}

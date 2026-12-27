@@ -1,0 +1,15 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Open the notes from <Xref page="learn/01-window">lesson 1</Xref> and find the rule that sets the width of the field.</Lead>
+        <InFroglet><Run command="froglight --site out --inspect"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --inspect"/></InHtml>
+        <p>Pick the field and look for width among the rules. Follow the selector to notes.css. For the steps in pictures, see <Xref page="learn/12-inside">lesson 12</Xref>.</p>
+        <h2>Connect a local tool</h2>
+        <InFroglet><Run command="froglight --site out --inspect-port 0"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --inspect-port 0"/></InHtml>
+        <p>Zero asks for an available port. FrogLight prints a local WebSocket address. It works while the window stays open. Treat the token in that address as a password. Keep it out of reports and shared pictures.</p>
+    </Page>;
+}

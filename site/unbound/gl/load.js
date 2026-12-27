@@ -74,38 +74,55 @@ export function askedBySheet(css, codes) {
 
 /** Fetches a page and what it names. `files`: path in the archive → bytes; `scripts`: the same for its scripts, as text, when they are
  *  wanted; `text`: all that was written, for the letters in it; `missing`: what the server refused. */
-export async function load(address, { scripts: wanted = false } = {}) {
-  const page = new URL(address), files = new Map(), scripts = new Map(), missing = [], started = new Map();
-  const answer = await fetch(page), place = placeOf(answer.url || page, page.origin).replace(/\/$/, '/index.html');
-  const bytes = new Uint8Array(await answer.arrayBuffer()), html = decoder.decode(bytes);
-  files.set(place, bytes);
+export async function load(address, { scripts: wanted = false, readPublic = null } = {}) {
+  const request = readPublic || (url => fetch(url));
+  const answer = await request(new URL(address), 'document');
+  const page = new URL(answer.url || address), files = new Map(), scripts = new Map(), missing = [], started = new Map();
+  const place = placeOf(page, page.origin).replace(/\/$/, '/index.html');
+  const remote = readPublic ? await import('./public.js') : null;
+  const assets = remote?.assets(page);
+  const bytes = new Uint8Array(await answer.arrayBuffer());
+  const html = assets ? assets.markup(decoder.decode(bytes)) : decoder.decode(bytes);
+  const late = remote && new remote.Pictures();
+  const pictures = remote?.picturesFor(html);
+  files.set(place, assets ? utf8.encode(html) : bytes);
   const codes = [...new Set(html)].map(c => c.codePointAt(0)), base = answer.url || page.href, written = [html];
 
-  const get = (reference, from, then) => {
+  const get = (reference, from, then, kind = 'image') => {
     let url;
     try { url = new URL(reference, from); } catch { return; }
-    const path = placeOf(url, page.origin);
-    if (!path || started.has(path)) return started.get(path);
+    let path;
+    try { path = placeOf(url, page.origin); } catch { return; }
+    if (!path || files.has(path)) return;
+    if (started.has(path)) return readPublic ? undefined : started.get(path);
     const work = (async () => {
-      const response = await fetch(url);
+      const source = assets ? assets.source(url) : url;
+      const response = await request(source, kind);
       if (!response.ok) throw Error(response.status);
-      await then(path, new Uint8Array(await response.arrayBuffer()), url);
+      await then(path, new Uint8Array(await response.arrayBuffer()), url, response.url);
     })().catch(() => missing.push(url.href));
     started.set(path, work);
+    if (late && kind === 'image') return late.track(path, work);
     return work;
   };
   const keep = (path, bytes) => files.set(path, bytes), read = bytes => { const text = decoder.decode(bytes); written.push(text); return text; };
-  const keepSheet = (path, bytes, url) => { keep(path, bytes); return within(read(bytes), url); };
+  const keepSheet = (path, bytes, url, address) => {
+    const css = assets ? assets.css(read(bytes), address) : read(bytes);
+    if (late) late.sheets.set(path, css);
+    keep(path, assets ? utf8.encode(css) : bytes);
+    return within(css, url);
+  };
   const within = (css, from) => {
     const found = askedBySheet(css, codes);
-    return Promise.all([...found.sheets.map(a => get(a, from, keepSheet)), ...found.fonts.map(a => get(a, from, keep))]);
+    const images = pictures ? pictures(css) : [];
+    return Promise.all([...found.sheets.map(a => get(a, from, keepSheet, 'style')), ...found.fonts.map(a => get(a, from, keep, 'font')), ...images.map(a => get(a, from, keep))]);
   };
   const found = asked(html);
   await Promise.all([
-    ...found.sheets.map(a => get(a, base, keepSheet)),
+    ...found.sheets.map(a => get(a, base, keepSheet, 'style')),
     ...found.styles.map(css => within(css, base)),
     ...found.pictures.map(a => get(a, base, keep)),
-    ...(wanted ? found.scripts : []).map(a => get(a, base, (path, bytes) => scripts.set(path, read(bytes)))),
+    ...(wanted && !readPublic ? found.scripts : []).map(a => get(a, base, (path, bytes) => scripts.set(path, read(bytes)))),
   ]);
-  return { address: base, origin: page.origin, status: answer.status, place, files, scripts, text: written.join('\n'), missing };
+  return { address: base, origin: page.origin, status: answer.status, place, files, late, scripts, text: written.join('\n'), missing };
 }

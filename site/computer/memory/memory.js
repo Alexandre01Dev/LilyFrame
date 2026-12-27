@@ -2,7 +2,7 @@
 // The album opens and closes three times and leaves something behind each time; then the visitor repairs the leak. Scalpel's own window is under it, in a fold.
 //   memory(emptySection, { lang }) → { pause(), resume() }
 import { strings } from './words.js'
-import { CODE } from './blocks.js'
+import { blocks } from './blocks.js'
 import { stage, calm } from '../night/stage.js'
 import { memory as set } from './set.js'
 
@@ -33,7 +33,8 @@ export function memory(root, { lang = 'en' } = {}) {
   function repair() { if (mended) { mended = false; times = kept = 0; return tell(t.said.start) } mended = true; kept = 0; tell(t.said.mended) }
 
   const scene = stage(box, set, {
-    focus: { wide: [.72, .6], tall: [.5, .3] }, options: async () => { app ??= (await import('./chat.js')).chat(t, lang); await app.ready; return { live: { code: CODE }, levels: [1280, 768] } }, picture: name => `${name}-${lang}-${Math.min(3, kept / LEAK)}${open ? 'o' : ''}.webp`, narrow: '(max-width: 899px)',
+    sharp: true,
+    focus: { wide: [.72, .6], tall: [.5, .3] }, options: async (name, view, dots) => { app ??= (await import('./chat.js')).chat(t, lang); await app.ready; return { live: { code: blocks(dots >= 1.65) }, levels: [1280, 768] } }, picture: name => `${name}-${lang}-${Math.min(3, kept / LEAK)}${open ? 'o' : ''}.webp`, narrow: '(max-width: 899px)',
     made(night) { n = night; laid = -1; dirty = true; want().forEach((v, i) => { now[i] = v; speed[i] = 0 }) },
     step(past) {
       const goal = want(), quiet = calm.matches; let lively = false

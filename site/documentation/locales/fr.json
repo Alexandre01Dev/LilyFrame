@@ -190,5 +190,16 @@
     "question/guides/every-screen": "Que donne ma page sur un téléphone ?",
     "question/guides/memory": "Qu’est-ce qui prend toute cette mémoire ?",
     "question/guides/picture-of-a-page": "Comment faire une image de ma page ?",
-    "question/guides/package": "Qu’est-ce que j’envoie à quelqu’un ?"
+    "question/guides/package": "Qu’est-ce que j’envoie à quelqu’un ?",
+    "part/reference": "Référence",
+    "page/reference/index": "Référence",
+    "page/reference/examples": "Exemples",
+    "page/reference/permissions": "Les autorisations par nom",
+    "page/reference/host": "Le programme hôte",
+    "page/reference/tests": "Les tests de page",
+    "page/enterprise": "Entreprises",
+    "page/licence": "La licence",
+    "page/measures": "Les mesures",
+    "page/guides/compilation": "Du HTML et du CSS à une fenêtre native",
+    "page/reference/native": "API de rendu natif"
 }

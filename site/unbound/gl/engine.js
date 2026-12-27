@@ -27,7 +27,12 @@ export class Engine {
     return typeof WebAssembly === 'object' && typeof DecompressionStream === 'function' && typeof OffscreenCanvas === 'function' && typeof WebGL2RenderingContext === 'function';
   }
   /** Fetches and compiles the module, once; `open` does it too. */
-  load() { return this.module ||= compiled(new URL('engine.wasm.gz', here)); }
+  load() {
+    return this.module ||= compiled(new URL('engine.wasm.gz', here)).catch(error => {
+      this.module = null;
+      throw error;
+    });
+  }
   /** Opens a page: `address`, `width`, `height` (CSS pixels), `scale` (device pixels in one), `dark`, `clear` (nothing under a page
    *  that paints no ground), `fragment`, `program` and `given` (INTERFACE.md), `owners` (each frame says whose its items are: relief.js).
    *  The document is there at once; `await page.ready` for its first picture. */

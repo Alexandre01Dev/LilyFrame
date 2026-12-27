@@ -1,13 +1,13 @@
-// What comes next on Unbound's page, two scenes one after the other: a film made with code, and a browser an agent drives.
-//   soon(section, { lang }) fills the empty section and gives { pause, resume }.  film: false leaves the film out (Unbound's page has its own, ../motion/).
+// A browser an agent drives. The older standalone example can supply a player.
+//   soon(section, { lang }) fills the empty section and gives { pause, resume }.  The film is omitted by default (Unbound's page has its own, ../motion/).
 import { strings } from './strings.js'
-import { player } from './player.js'
+// The cinema lives in motion/. This section only runs the browser demonstration.
 import { agent } from './agent.js'
 
 const SHEET = new URL('soon.css', import.meta.url).href
 
-export function soon(root, { lang = 'en', film: both = true } = {}) {
-  const t = strings[lang] ?? strings.en, still = matchMedia('(prefers-reduced-motion: reduce)').matches
+export function soon(root, { lang = 'en', player = null } = {}) {
+  const both = !!player, t = strings[lang] ?? strings.en, still = matchMedia('(prefers-reduced-motion: reduce)').matches
   if (![...document.styleSheets].some(s => s.href === SHEET)) document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: SHEET }))
   root.classList.add('soon-section')
   root.innerHTML = (both ? '<div class="soon-film"></div>' : '') + '<div class="soon-agent"></div>'

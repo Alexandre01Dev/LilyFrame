@@ -16,20 +16,20 @@ export const MEASURES = [
   { what: 'disk', system: 'windows', lily: 33.7, electron: 375.1, scale: 400 },
 ]
 export const strings = {
-  en: { title: 'The same page, weighed twice.', lead: 'One small app, made with LilyFrame, then with Electron. Pick up the weights: you will feel which is which.', what: 'What is weighed', memory: 'In memory', disk: 'On disk', unit: 'MB', more: 'Every measure, even where we lose', hold: (n, v) => `The weight of ${n}, ${v}. Enter picks it up or lets it go, the arrows move it.`,
+  en: { title: 'The same page, weighed twice.', lead: 'LilyFrame can compile your HTML and CSS before you ship. Its own engine lays out text and draws buttons without bundling Chromium.', why: 'How compilation works', what: 'What is weighed', memory: 'In memory', disk: 'On disk', unit: 'MB', more: 'See the measurements', hold: (n, v) => `The weight of ${n}, ${v}. Enter picks it up or lets it go, the arrows move it.`,
     system: 'System', windows: 'Windows', macos: 'macOS', linux: 'Linux', draws: 'Drawn by', gpu: 'Graphics card', cpu: 'Processor',
-    notes: { memory: 'All its processes, after ten seconds at rest, windows hidden. Windows 11, 6 December 2026, one run on each side, with a page of one line. This very app will be weighed on Windows, macOS and Linux before the site opens.', disk: 'The folder to ship. Windows x64, 6 December 2026, Electron 45.6.1. Tools that use the web view of the system, such as Tauri, take even less room.' } },
-  fr: { title: 'La même page, pesée deux fois.', lead: 'Une petite application, faite avec LilyFrame, puis avec Electron. Soulevez les poids : vous sentirez lequel est lequel.', what: 'Ce qu’on pèse', memory: 'En mémoire', disk: 'Sur le disque', unit: 'Mo', more: 'Toutes les mesures, même celles où nous perdons', hold: (n, v) => `Le poids de ${n}, ${v}. Entrée le prend ou le lâche, les flèches le déplacent.`,
+    notes: { memory: 'Lift a weight to compare private memory. A one-line app on Windows 11, after ten seconds at rest, all windows hidden. One run with QuickJS and one with Electron.', disk: 'Files shipped with the same app on Windows x64, using QuickJS or Electron 45.6.1. A system web view can take less disk space.' } },
+  fr: { title: 'La même page, pesée deux fois.', lead: 'LilyFrame peut compiler votre HTML et votre CSS avant la livraison. Son propre moteur place le texte et dessine les boutons sans embarquer Chromium.', why: 'Comment ça se compile', what: 'Ce qu’on pèse', memory: 'En mémoire', disk: 'Sur le disque', unit: 'Mo', more: 'Voir les mesures', hold: (n, v) => `Le poids de ${n}, ${v}. Entrée le prend ou le lâche, les flèches le déplacent.`,
     system: 'Système', windows: 'Windows', macos: 'macOS', linux: 'Linux', draws: 'Dessiné par', gpu: 'Carte graphique', cpu: 'Processeur',
-    notes: { memory: 'Tous les processus, après dix secondes au repos, fenêtres cachées. Windows 11, 6 décembre 2026, un essai de chaque côté, avec une page d’une ligne. Cette application-ci sera pesée sur Windows, macOS et Linux avant l’ouverture du site.', disk: 'Le dossier à livrer. Windows x64, 6 décembre 2026, Electron 45.6.1. Les outils qui passent par la vue web du système, comme Tauri, prennent encore moins de place.' } },
+    notes: { memory: 'Soulevez un poids pour comparer la mémoire privée. Une page d’une ligne sous Windows 11, après dix secondes au repos, fenêtres masquées. Un essai avec QuickJS et un avec Electron.', disk: 'Dossier à livrer pour la même page sous Windows x64, avec QuickJS ou Electron 45.6.1. Une vue web du système peut prendre encore moins de place.' } },
 }
 const NAMES = ['LilyFrame', 'Electron']
 
 /** `water`: 'calm' (a gradient and a few shafts) or 'lit' (the net of light, the stems and their leaves). */
-export function weights(root, { lang = document.documentElement.lang, water: look = 'calm' } = {}) {
+export function weights(root, { lang = document.documentElement.lang, water: look = 'lit' } = {}) {
   const t = strings[lang] ?? strings.en, number = v => v.toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' ' + t.unit, calm = matchMedia('(prefers-reduced-motion: reduce)').matches, whats = [...new Set(MEASURES.map(m => m.what))]
   root.classList.add('weights'); root.innerHTML = `<div class="pool"><svg class="lotus" width="1" height="1" aria-hidden="true">${flower(66, 'wl')}</svg><div class="small-chat"></div><div class="small-chat"></div>${NAMES.map(n => `<p class="tag" aria-hidden="true"><b></b><span>${n}</span></p>`).join('')}${NAMES.map((_, i) => `<button type="button" class="hold" data-i="${i}"></button>`).join('')}</div>
-  <div class="words"><h2>${t.title}</h2><p class="lead">${t.lead}</p><div class="choices"></div><p class="note"></p><a class="more" href="#">${t.more}</a></div><p class="aloud" aria-live="polite"></p>`
+  <div class="words"><h2>${t.title}</h2><p class="lead">${t.lead}</p><div class="choices"></div><p class="note"></p><div class="explain"><a class="more" href="../site/${lang}/guides/compilation.html">${t.why}</a><a href="../site/${lang}/measures.html">${t.more}</a></div></div><p class="aloud" aria-live="polite"></p>`
   const $ = s => root.querySelector(s), $$ = s => [...root.querySelectorAll(s)], pool = $('.pool'), tags = $$('.tag'), holds = $$('.hold'), views = $$('.small-chat'), lotus = $('.lotus'), chosen = { what: whats[0] }
   const scene = new Scene({ calm }), { world, water, rafts, irons } = scene, p = { root, pool, scene, views, lotus, lang, t, look, over: -1 }; let W = 0, H = 0, small = false, y0 = 0, seen = false, shows = null, live = false; scene.flat = true; water.calm = 0
 
@@ -46,7 +46,9 @@ export function weights(root, { lang = document.documentElement.lang, water: loo
   // ---- the place
   const place = () => {
     W = p.W = pool.clientWidth; H = p.H = pool.clientHeight; small = p.small = W < 861; y0 = p.y0 = small ? 220 : 322
-    scene.place({ W, H, y0, room: small ? .62 : 1, windows: views.map(v => [v.offsetWidth, v.offsetHeight]), homes: small ? [.27, .73] : [.572, .815], sides: small ? [-30, W + 30] : [W * .43, W], margin: small ? 40 : 58 }); shows?.place()
+    // Reserve room for the flower and leave both title bars reachable.
+    const inset = min(.27, max(.22, .41 - 86 / W))
+    scene.place({ W, H, y0, room: small ? .62 : 1, windows: views.map(v => [v.offsetWidth, v.offsetHeight]), homes: small ? [inset, 1 - inset] : [.572, .815], sides: small ? [-30, W + 30] : [W * .43, W], margin: small ? 40 : 58 }); shows?.place()
   }
 
   // ---- the picture: the water, the ropes and the irons are the painter's; the numbers and what one can hold are elements, in both
@@ -72,22 +74,23 @@ export function weights(root, { lang = document.documentElement.lang, water: loo
   /** With less movement asked for: where things end, at once. */
   const settle = () => { scene.rest(); place(); draw(true) }
   /** Changes the look of the water. */
-  const wear = v => { p.look = v; shows.wear(v); draw() }
+  const wear = v => { p.look = v; shows.wear(v); draw(); wake() }
   choices(); tell(); place(); shows = still(p); if (calm) settle(); else { scene.live(.4); draw(true) }
   document.fonts?.ready.then(() => { for (const e of tags) e.wide = 0; draw(true) })
   new ResizeObserver(() => { if (pool.clientWidth !== W || pool.clientHeight !== H) { place(); if (calm) settle(); else { draw(true); wake() } } }).observe(pool)
 
   // ---- who runs, and when
-  let touched = 0, clock = 0; const speak = () => { const on = seen && !document.hidden && !calm && performance.now() - touched < 30000; talk[on ? 'resume' : 'pause'](); clearTimeout(clock); if (on) clock = setTimeout(speak, 5000) } // the friends talk while somebody is there
+  let touched = 0, clock = 0; const speak = () => { const on = seen && !document.hidden && !calm && perf.level !== 'still' && performance.now() - touched < 30000; talk[on ? 'resume' : 'pause'](); clearTimeout(clock); if (on) clock = setTimeout(speak, 5000) } // the friends talk while somebody is there
   for (const n of ['pointermove', 'pointerdown', 'keydown']) root.addEventListener(n, () => { const slept = performance.now() - touched > 29000; touched = performance.now(); if (slept) speak() }, { passive: true })
   new IntersectionObserver(l => { const e = l.at(-1), was = seen; seen = e.isIntersecting; if (e.intersectionRatio > .28 || e.intersectionRect.height > innerHeight * .55) { if (!scene.came) { scene.came = true; wake() } } if (seen !== was) { touched = performance.now(); speak(); if (seen) wake() } }, { threshold: [0, .1, .2, .3, .5] }).observe(pool)
   document.addEventListener('visibilitychange', () => { speak(); if (!document.hidden && seen) wake() })
   const change = next => { const was = shows; shows = next; was?.free(); draw(true) }
   const stage = calm ? null : perf.scene(pool, {
+    from: 'light', keepMotion: true,
     async load() { const { painter } = await import('./live.js'), next = await painter(p, perf); live = true; scene.flat = false; change(next) },
     draw(h) { water.calm = min(1, water.calm + h * .5); pass(h); return world.hand ? true : 'idle' },
     free() { if (!live) return; live = false; scene.flat = true; water.calm = 0; water.u.fill(0); water.v.fill(0); water.drops = []; water.bubbles = []; change(still(p)); wake() },
-  }); perf.on(() => { if (live && perf.level !== 'still') shows.dots() })
+  }); perf.on(() => { speak(); if (live && perf.level !== 'still') shows.dots() })
   /** For the tests: `advance(2)` lives two seconds at once. */
   return { scene, choose, wear, pause: () => stage?.hold(), resume: () => stage?.release(), get shows() { return shows }, advance(s) { scene.live(s); draw(true) } }
 }

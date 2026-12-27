@@ -58,7 +58,10 @@ export function flat(root, { lang, box, still, named, found, played }) {
     const one = new Image(); one.alt = ''; one.src = file(`${lang}-last.webp`); await one.decode().catch(() => {}); if (stage !== 'told') return; side.replaceChildren(one); await new Promise(r => setTimeout(r, 700)); side.classList.add('late'); one.classList.add('on'); requestAnimationFrame(() => side.classList.add('on')); found((await import('./last.js')).said); setTimeout(() => side.classList.remove('late'), 1800); quiet = setTimeout(again, 14000)
   }
 
-  perf.near(box, () => { ground.src = file(`page-${lang}.webp`) })
+  new IntersectionObserver(entries => {
+    if (entries.at(-1).isIntersecting) ground.src = file(`page-${lang}.webp`)
+    else ground.removeAttribute('src')
+  }, { rootMargin: '100% 0px' }).observe(box)
   return {
     get touched() { return touched }, get going() { return going }, get yaw() { return yaw() }, get stage() { return stage }, get gone() { return gone },
     fit(w, h) {
@@ -68,8 +71,15 @@ export function flat(root, { lang, box, still, named, found, played }) {
     names: slim => NAMES.map(([x, y], i) => [ax + x * k, ay + y * k, max(20, (y - TOP) * k + (slim ? 16 + (4 - i) * 18 : i % 2 ? 26 : 58))]),
     play,
     /** One sees it: it goes round once by itself. */
-    meet() { on = true; if (met || still.matches || slow() || perf.level !== 'still' && perf.level !== 'light') return; met = true; setTimeout(() => { if (on && !touched && !going && by === 0 && !root.closest('.ready')) play(true) }, 900) },
-    pause() { on = false; if (going) { play(false); by = 0; show() } },
+    meet() { on = true; if (met || still.matches || slow() || perf.level !== 'light') return; met = true; setTimeout(() => { if (on && !touched && !going && by === 0 && !root.closest('.ready')) play(true) }, 900) },
+    pause() {
+      on = false
+      if (going) { play(false); by = 0; show() }
+      // When the poster alone is showing, the video decoder can give its frames back.
+      if (stage === 'turn' && !by && !hand && whole.hasAttribute('src')) {
+        whole.removeAttribute('src'); whole.load()
+      }
+    },
     /** The scene takes its place, or gives it back. */
     stop() { going = false; clearTimeout(quiet); for (const c of clips) { c.pause(); c.removeAttribute('src'); c.load(); c.classList.remove('on') } side.replaceChildren(); side.classList.remove('on'); named(false) },
     show() { stage = 'turn'; by = gone = 0; at = -1; open = false; touched = false; named(true) },

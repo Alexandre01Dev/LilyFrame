@@ -50,10 +50,11 @@ export const MAP = [
   '                         pp                         ',
   '                                                    ',
 ]
+export const heightOf = top => (x, z) => (x < 0 || z < 0 || x >= WIDE || z >= LONG ? DEEP : top[z * WIDE + x])
 export const WIDE = MAP[0].length, LONG = MAP.length, DEEP = -2
 const TOP = { ' ': DEEP, g: 1, h: 1.5, k: 2, p: 1, s: 0.42 }
 
-/** Who waits for which lamp, where it stands, where their lily pad comes from and where it stops. (Nour is inside the ring of paths: from outside, one would cross the stones.) */
+/** Who waits for which lamp, where it stands, where their lily pad comes from and where it stops. (Lily is inside the ring of paths: from outside, one would cross the stones.) */
 export const LAMPS = [
   { who: 'nour', x: 28, z: 30, stop: [33, 29.2], from: [25.5, 19.5], colour: '#6D5BFF' },
   { who: 'basile', x: 7, z: 25, stop: [2.6, 28.4], from: [-12, 40], colour: '#14C4B2' },
@@ -145,7 +146,7 @@ export function* build({ things = {}, ground } = {}) {
   for (let z = 0; z < LONG; z++) for (let x = 0; x < WIDE; x++) { const c = at(x, z), i = z * WIDE + x; kind[i] = c; top[i] = TOP[c]; hue[i] = 'ghk'.includes(c) ? HUES.grass[Math.floor(chance(x, z) * 3)] : null }
   for (const [x, z, n, c] of STACKS) { const i = z * WIDE + x; top[i] += n; kind[i] = 'x'; hue[i] = typeof c === 'number' ? LAMPS[c].colour : HUES[c][Math.floor(chance(x, z) * 3)] }
   for (const [x, z] of ROOM.cells) top[z * WIDE + x] = ROOM.stop
-  const high = (x, z) => (x < 0 || z < 0 || x >= WIDE || z >= LONG ? DEEP : top[z * WIDE + x])
+  const high = heightOf(top)
   for (const l of LAMPS) l.y = high(l.x, l.z)
 
   const mesh = new Mesh(), solid = (x, z) => { const c = kind[z * WIDE + x]; return c !== undefined && 'ghkx'.includes(c) }

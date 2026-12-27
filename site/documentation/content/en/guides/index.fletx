@@ -4,6 +4,7 @@ import site.{Page, Lead, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>A guide answers one question. Open the one that you have; no order is needed.</Lead>
+        <p><Xref page="guides/compilation">From HTML and CSS to a native window</Xref>. Compile a counter and check it with a click.</p>
         <ul>
             <li><Xref page="guides/open-save">Open and save files</Xref>. Open the system’s dialogs, read what was chosen, write it back.</li>
             <li><Xref page="guides/title-bar">Draw the title bar</Xref>. Take the system’s bar away and put a search field in its place.</li>

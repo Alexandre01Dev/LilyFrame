@@ -1,0 +1,17 @@
+// from: a899501a
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Les poids sur l’étang comparent deux façons d’afficher une page d’une ligne sous Windows. Chaque valeur vient d’un seul essai.</Lead>
+        <p>Pour cet essai, FrogLight a ouvert directement le dossier avec <code>--site</code>. LilyFrame utilisait son moteur de rendu et QuickJS dans un processus. Electron en utilisait quatre. Cet essai compare deux applications complètes. Il ne permet pas de chiffrer le gain de la <Xref page="guides/compilation">compilation à l’avance</Xref>.</p>
+        <h2>Mémoire au repos</h2>
+        <p>Après dix secondes, fenêtres masquées, l’ensemble des processus occupait <strong>41,5 Mo avec LilyFrame</strong> et <strong>157,1 Mo avec Electron</strong> sous Windows 11.</p>
+        <h2>Place sur le disque</h2>
+        <p>Le dossier à livrer pour Windows x64 pesait <strong>33,7 Mo pour LilyFrame</strong> et <strong>375,1 Mo pour Electron 45.6.1</strong>. Un outil qui utilise la vue web du système peut livrer un dossier encore plus petit.</p>
+        <h2>Faire la comparaison sur votre propre application</h2>
+        <p>Ouvrez <Xref page="learn/01-window">le même carnet</Xref> avec les deux moteurs, à la même taille. Relevez la mémoire de tous les processus après le même temps de repos, puis mesurez séparément le dossier à distribuer. Répétez les essais et conservez les écarts.</p>
+        <p>Les chiffres de l’étang ne mesurent ni la mémoire de ce site dans le navigateur, ni les performances du jeu. Les comparaisons du carnet sous macOS et Linux restent à faire.</p>
+    </Page>;
+}

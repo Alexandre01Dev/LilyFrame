@@ -1,5 +1,5 @@
 /* What is written in the world of Five Lamps. The game hangs each of these on its own thing, and the night does the rest. */
-@font-face { font-family: Fira; font-weight: 500; src: url(FiraSans-Medium.woff2); }
+@font-face { font-family: Fira; font-weight: 500; src: url(../../../../../fonts/FiraSans-Medium.woff2); }
 :root { --deep: #FCEBCB; --text: #2B2838; }
 
 body { margin: 40px; font: 500 44px/1.2 Fira, sans-serif; letter-spacing: -.01em; white-space: nowrap; }

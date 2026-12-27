@@ -5,7 +5,7 @@ import { LANGUE, mots } from './mots.js';
 
 const LANGUES = ['fr-FR', 'fr-BE', 'en-GB', 'en-US'];
 const nommee = (tag) => { try { return new Intl.DisplayNames([tag], { type: 'language', languageDisplay: 'standard' }).of(tag); } catch { return tag; } };
-/** Le moteur qui fait vraiment tourner les pages ici : celui du navigateur du visiteur. */
+/** Le moteur JavaScript des deux sites de démonstration. */
 const moteur = () => (/Firefox\//.test(navigator.userAgent) ? 'SpiderMonkey' : /Chrom(e|ium)\//.test(navigator.userAgent) ? 'V8' : 'JavaScriptCore');
 
 /** Une commande de la fenêtre que rien ici ne peut faire → ce que le navigateur en dit. */
@@ -57,7 +57,7 @@ export const ici = {
   },
   /** Couper, copier, coller, tout choisir, dans la page de l'onglet. */
   edite(o, quoi) {
-    if (!o.win) return; // (une page du dehors : elle a ses propres touches)
+    if (!o.win) return; // La surface WebGL gère les touches de son document.
     o.win.focus();
     o.win.document.execCommand({ cut: 'cut', copy: 'copy', paste: 'paste', select: 'selectAll' }[quoi]);
   },

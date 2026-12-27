@@ -32,7 +32,10 @@ class Document {
   }
 
   async open({ module, address, fragment, program, given }) {
-    const [page, ...fonts] = await Promise.all([load(address, { scripts: !!program }), ...FONTS.map(([name]) => bytesOf(new URL('fonts/' + name, import.meta.url)))]);
+    const readPublic = given?.publicPage ? (await import('./public.js')).reader(given.lang) : null;
+    if (readPublic && program) throw Error('An external document cannot run scripts.');
+    this.publicPage = !!readPublic;
+    const [page, ...fonts] = await Promise.all([load(address, { scripts: !!program, readPublic }), ...FONTS.map(([name]) => bytesOf(new URL('fonts/' + name, import.meta.url)))]);
     this.page = page;
     const instance = this.instance = new Instance(module, { decode, glyph, file: path => this.file(path) }, () => this.wake());
     instance.mount(FONTS.map(([, path], i) => [path, fonts[i]]));
@@ -47,6 +50,16 @@ class Document {
     this.opened = true;
     this.show();
     post({ kind: 'ready', address: page.address, status: page.status, missing: page.missing });
+    // The initial files are already mounted. Following updates only add
+    // completed pictures, on this worker and in this same document.
+    if (page.late) {
+      if (page.late.pending.size) page.late.start(instance, page.files, run => after(() => attempt(() => {
+        run();
+        this.wanted = true;
+        this.wake();
+      }), 32));
+      else page.late = null;
+    }
     early.splice(0).forEach(m => this.take(m));
     this.wake();
   }
@@ -70,6 +83,7 @@ class Document {
 
   /** A file the page did not come with (a picture its style sheets name, something its program adds): the worker waits for it. */
   file(path) {
+    if (this.publicPage) return null; // Only the files read for this page, no other requests.
     if (this.refused.has(path) || !/\.(svg|png|jpe?g|gif|webp|avif|css|woff2?|ttf|otf)$/i.test(path)) return null;
     const request = new XMLHttpRequest();
     request.open('GET', addressOf(path, this.page.origin), false);
@@ -120,7 +134,7 @@ class Document {
     const { events, copied, ...now } = this.instance.state(...this.pointer), news = {};
     for (const [name, value] of Object.entries(now)) if (`${this.told[name]}` !== `${value}`) news[name] = value;
     this.told = now;
-    if (!this.complete && !this.instance.api.waiting()) news.complete = this.complete = true;
+    if (!this.complete && !this.page.late?.busy && !this.instance.api.waiting()) news.complete = this.complete = true;
     if (Object.keys(news).length) post({ kind: 'state', ...news });
     if (copied) post({ kind: 'event', name: 'copy', text: copied });
     const theirs = events.filter(e => ['link', 'submit', 'secret'].includes(e.kind));

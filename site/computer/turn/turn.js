@@ -3,6 +3,7 @@
 // It is drawn (slabs.js) where the machine has the room for it; before that, and elsewhere, pictures of it made beforehand take its place (flat.js).
 //   turn(emptySection, { lang }) → { pause(), resume(), at(seconds) }
 import { strings } from './words.js'
+import { detail } from '../perf/detail.js'
 import { perf } from '../perf/perf.js'
 import { flat } from './flat.js'
 
@@ -60,9 +61,10 @@ export function turn(root, { lang = 'en' } = {}) {
     water += moves; act.step(moves, stopped && (mine || !still.matches) ? 0 : past, now); paint()
     return stopped && (act.away || !still.matches || mine) ? false : held || !act.away || Math.abs(hand) > .5 ? true : 'idle'
   }
-  function fit() { wide = box.clientWidth; high = box.clientHeight; if (!wide) return; pictures.fit(wide, high); if (!scene) return; scene.size(wide, high, perf.dots(wide, high, 3.8e6)); act.step(0, 0, 0); paint(); run() }
+  function fit() { wide = box.clientWidth; high = box.clientHeight; if (!wide) return; pictures.fit(wide, high); if (!scene) return; scene.size(wide, high, detail(wide, high)); act.step(0, 0, 0); paint(); run() }
 
   const mine_ = perf.scene(box, {
+    from: 'light', keepMotion: true,
     async load() {
       const [{ slabs }, { cake, PAGE: size }, { hands }] = await Promise.all([import('./slabs.js'), import('./cake.js'), import('./hands.js')]); PAGE = size
       await Promise.all([['500 38px Fira', Object.values(w.page).join()], ['400 20px JB', '<div class="sponge">' + w.page.title]].map(([font, text]) => document.fonts.load(font, text).catch(() => {})))
@@ -82,7 +84,7 @@ export function turn(root, { lang = 'en' } = {}) {
   }), run = () => mine_.ask()
   /** Without the scene, the names stand where the picture has the layers. */
   function names(on) { if (scene) return; $('.turn-names').style.opacity = on ? 1 : 0; if (on) pictures.names(narrow()).forEach(([x, y, long], k) => { tags[k].style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; tags[k].style.setProperty('--long', long.toFixed(1) + 'px') }) }
-  new ResizeObserver(fit).observe(box); perf.on(() => scene && fit())
+  new ResizeObserver(fit).observe(box)
   function word() { button.textContent = scene ? stopped ? w.go : w.stop : pictures.going ? w.stop : w.once } word()
   button.addEventListener('click', () => { if (!scene) return pictures.play(!pictures.going); stopped = !stopped; mine = true; word(); run() })
 

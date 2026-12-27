@@ -1,8 +1,26 @@
-// The six applications of the pond. They share one manner: one frank colour, one thing to see, hardly any words. Each is a real page with
-// two layouts: `small`, as it stands in the row, and `device`, on the screen of its device (`device`: its name in devices.js). What the two
-// have in common carries data-key, so that it glides from one to the other (see morph.js). `mount` gives { shape, grow, pause, resume, glow }.
-// Each one is in apps/, with its own sheet; for the tests, ?next=run,heat takes those from apps/next/ instead, and ?draft all of them.
-const IDS = ['notebook', 'heat', 'talk', 'run', 'drive', 'charge'], params = new URLSearchParams(location.search), next = params.has('draft') ? IDS : (params.get('next') ?? '').split(','), from = id => new URL(`./apps/${next.includes(id) ? 'next/' : ''}${id}`, import.meta.url).href
-const sheet = href => new Promise(ok => document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href, onload: ok, onerror: ok })))
-const [apps] = await Promise.all([Promise.all(IDS.map(id => import(from(id) + '.js').then(m => m.default))), ...IDS.map(id => sheet(from(id) + '.css'))])
-export const SIX = apps
+// Opening a poster imports the application only once. The high quality water needs all six live surfaces.
+// ?classic restores the former four apps. ?next=… and ?draft still work for side-by-side testing.
+const ids = ['notebook', 'heat', 'talk', 'run', 'drive', 'charge']
+const posters = new Set(['notebook', 'heat', 'drive', 'charge'])
+const params = new URLSearchParams(location.search)
+const trial = params.has('draft') ? ids : (params.get('next') ?? '').split(',')
+const from = id => new URL('./apps/' + id, import.meta.url).href
+async function load(path) {
+  const sheet = new Promise((ok, no) => {
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'
+    link.href = path + '.css'
+    link.onload = ok
+    link.onerror = () => { link.remove(); no(Error('Missing sheet: ' + link.href)) }
+    document.head.append(link)
+  })
+  const [module] = await Promise.all([import(path + '.js'), sheet])
+  return module.default
+}
+export const SIX = await Promise.all(ids.map(async id => {
+  const rich = trial.includes(id) || (posters.has(id) && !params.has('classic'))
+  const full = () => load(from((rich ? 'next/' : '') + id))
+  if (!posters.has(id) || trial.includes(id) || document.documentElement.dataset.level === 'high') return full()
+  const poster = await load(from('poster/' + id))
+  return { ...poster, full }
+}))

@@ -1,5 +1,5 @@
 /* The HUD of Five Lamps: an ordinary page over a game. It is a pane of old glass bent around the eye, and it weighs something. */
-@font-face { font-family: Fira; font-weight: 500; src: url(FiraSans-Medium.woff2); }
+@font-face { font-family: Fira; font-weight: 500; src: url(../../../../../fonts/FiraSans-Medium.woff2); }
 
 /* the look: change these and the whole HUD follows */
 :root {

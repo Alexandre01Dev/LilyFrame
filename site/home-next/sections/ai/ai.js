@@ -193,7 +193,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
       const k = 1 - ease(p / 650), way = story?.way; big.style.transform = k && way ? `translate(${(way.x * indent * k).toFixed(1)}px,${(way.y * k).toFixed(1)}px) scale(${1 + (way.size - 1) * k})` : ''
     }, act: p => point(p > NAME.mend ? FOUND[app] : null) })
     // a look
-    parts.look = at; const shot = (n, more = '') => `<figure${more}>${(how.said ? ['tools', 'panel'] : ['']).map(c => `<div class="${c}"><img src="${f.at(`look-${n}.png`)}" alt="${n === 1 ? t.before : t.after}"></div>`).join('')}`
+    parts.look = at; const shot = (n, more = '') => `<figure${more}>${(how.said ? ['tools', 'panel'] : ['']).map(c => `<div class="${c}"><img decoding="async" data-shot="${f.at(`look-${n}.png`)}" alt="${n === 1 ? t.before : t.after}"></div>`).join('')}`
     const look = make('div', 'scene look ' + how.shape, `<h3>${t.rails[how.words]}</h3><div class="shots" style="--ratio:${how.ratio}">${[1, 2].map(n => shot(n, ` data-on="${n === 1 ? SEEN.first : SEEN.second}"`) + `<figcaption>${n === 1 ? t.before : t.after}</figcaption></figure>`).join('')}</div><p class="fault" data-on="${SEEN.fault}"></p><pre class="mend" data-on="${SEEN.line}"></pre>`)
     add(look, at, at += PACE.look, { part: 'look', show: p => {
       put(look.querySelector('.fault'), t.faults[app][p < SEEN.second ? 0 : 1])
@@ -209,10 +209,14 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
     add(tests, at, at += end(from.length - 1) + 400, { part: 'tests', show: p => tests.querySelectorAll('li').forEach(li => li.classList.toggle('done', p >= +li.dataset.ok)), act: (p, quick) => player.at(p, quick) })
     // what stays: the files, and what each tool found; each of these leads back to its moment
     const swap = (a, b) => `<s>${safe(a)}</s> <b>${safe(b)}</b>`, right = /^[\w-]+/.exec(r.name.right.slice(r.name.from))[0]
-    const proofs = { name: [swap(r.name.wrong.slice(r.name.from, r.name.from + r.name.length), right), t.rails[RAIL[app]]], look: [how.said ? swap(...how.said) : `<span class="shots" style="--ratio:${how.ratio}">${[1, 2].map(n => `<img src="${f.at(`look-${n}.png`)}" alt="${n === 1 ? t.before : t.after}">`).join('')}</span>`, t.rails[how.words]], tests: [`<b>${r.tests.length} ${t.passed}</b>`, t.rails.tests] }
+    const proofs = { name: [swap(r.name.wrong.slice(r.name.from, r.name.from + r.name.length), right), t.rails[RAIL[app]]], look: [how.said ? swap(...how.said) : `<span class="shots" style="--ratio:${how.ratio}">${[1, 2].map(n => `<img decoding="async" data-shot="${f.at(`look-${n}.png`)}" alt="${n === 1 ? t.before : t.after}">`).join('')}</span>`, t.rails[how.words]], tests: [`<b>${r.tests.length} ${t.passed}</b>`, t.rails.tests] }
     sum.innerHTML = `<p class="yours">${t.yours[app]}</p><ul class="files">${['page', 'style', 'logic'].map(p => `<li><button type="button" data-file="${p}" aria-expanded="false">${FILES[p]}</button> <span>${f[p].length} ${t.lines}</span></li>`).join('')}</ul><pre class="code whole" tabindex="0" role="region" hidden></pre>
       <ul class="proofs">${Object.entries(proofs).map(([part, [proof, words]]) => `<li class="${part} ${part === 'look' ? how.shape : ''}"><button type="button" data-part="${part}"><span class="proof">${proof}</span><span class="words">${words}</span></button></li>`).join('')}</ul>`
-    return { app, f, blocks, parts, length: at }
+    const shots = [...root.querySelectorAll('img[data-shot]')]
+    const pictures = () => {
+      for (const image of shots.splice(0)) image.src = image.dataset.shot
+    }
+    return { app, f, blocks, parts, length: at, pictures }
   }
 
   /** Where each line is, and the way the wrong one goes from the code to its place among the tools' answers. */
@@ -227,6 +231,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
 
   // ---- the state at one instant. Everything is computed from `now`, so one can go back as easily as forward
   function draw(quick = false) {
+    if (story && now >= story.parts.look - 1500) story.pictures()
     if (!story || over) return // at the end the window belongs to the visitor: nothing here touches it any more
     const { blocks } = story, i = Math.max(0, blocks.findLastIndex(b => b.from <= now)), b = blocks[i], at = now - b.from, reading = root.classList.contains('reading')
     if (i !== step) {
@@ -236,7 +241,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
     if (b.show) { tell(b, at); b.act(at, quick); if (b.part === 'look') written(b) }
     else { const y = place(b); if (!reading) roll.style.transform = `translate3d(0,${-y.toFixed(1)}px,0)`; stream.classList.toggle('high', y > 4) }
     if (reading) stream.scrollTop = b.show ? 0 : place(b)
-    if (document.activeElement !== range || playing) range.value = Math.round(now); root.style.setProperty('--at', (now / story.length).toFixed(4))
+    if (document.activeElement !== range || playing) range.value = Math.round(now); range.parentElement.style.setProperty('--at', (now / story.length).toFixed(4))
   }
   function tell(b, at) { for (const e of b.el.querySelectorAll('[data-on]')) e.classList.toggle('on', at >= +e.dataset.on); b.show(at) }
   function chapters(b) {
@@ -298,7 +303,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
   /** The end: the page is loaded afresh, and belongs to the visitor. */
   async function finish(touched) {
     if (!story || over) return; const mine = story, { blocks, app } = story, b = blocks.at(-1); if (step !== blocks.length - 1) { blocks[step]?.end?.(); step = blocks.length - 1; now = story.length; write(b); chapters(b) }
-    now = story.length; told = performance.now(); open(true); go(false); read(false); range.value = Math.round(now); root.style.setProperty('--at', 1); point(null); mark.classList.remove('on', 'inspect', 'press'); player.fresh(true); await player.ready(); if (mine !== story || !over) return
+    story.pictures(); now = story.length; told = performance.now(); open(true); go(false); read(false); range.value = Math.round(now); range.parentElement.style.setProperty('--at', 1); point(null); mark.classList.remove('on', 'inspect', 'press'); player.fresh(true); await player.ready(); if (mine !== story || !over) return
     real.classList.add('on'); real.inert = false; if (touched) real.contentWindow.focus(); watch(); $('.aloud').textContent = t.yours[app]; if (!still.matches) { box = null; point(HINT[app]); hint = performance.now() + 2600; settle = hint + 400; wake() }
   }
   /** From the story to the visitor's turn, or back. On a phone the window then comes up under the controls, and what the tools found goes below it: it slides there. */

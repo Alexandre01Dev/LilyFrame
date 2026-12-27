@@ -1,22 +1,22 @@
 // The car: a road that comes towards us. On its dashboard one drives, and what one changes shows on the road
-import { $, $$, PI, sin, cos, min, max, round, floor, atan2, clamp, mix, blend, shade, calm, number, clock, line, HULL } from '../tools.js'
+import { $, $$, PI, sin, cos, min, max, round, floor, atan2, clamp, mix, blend, shade, calm, number, clock, line } from '../tools.js'
 const { sqrt, abs } = Math, ARROWS = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }
 
-// ---- one road along the coast: where the three places are, the turns of a drive (at which part of it, to which side)
+// ---- one road around the pond: where the three places are, the turns of a drive (at which part of it, to which side)
 const PLACES = [10.8, 5.4, 24], TURNS = [[.15, 1], [.37, -1], [.6, -1], [.81, 1]], KM = 16.3, LONG = 15, BEND = 7 // how long a km and a turn are
-const SONGS = [['Drunken Sailor', 161, 2.1], ['Skye Boat Song', 192, .8], ['Brave Marin', 178, 1.3]] // seconds, and how fast the hills dance
+const SONGS = [['Blue Hour', 161, 2.1], ['Fireflies', 192, .8], ['Sous les saules', 178, 1.3]] // seconds, and how fast the hills dance
 const AIR = [[16, '#6FA8FF'], [20, '#4FE0EE'], [23, '#FFC24D'], [26, '#FF7A4D']]
 
 // ---- icons (lines, then what is filled), and the pictures of the songs
 const ICONS = { 0: 'M7 20.5L10.5 3.5M17 20.5L13.5 3.5M12 7V8.5M12 12.5V14.5M12 18.5V20.5', 1: 'M9 17.5V6.5L19 4V15|M9 17.5a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0ZM19 15a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0Z', 2: 'M10 13.5V6A2 2 0 0 1 14 6V13.5A4 4 0 1 1 10 13.5ZM12 10V17', 3: 'M4.5 17V12L7 6H17L19.5 12V17ZM4.5 12H19.5M6.5 17V19.5M17.5 17V19.5M8 14.5H8.5M15.5 14.5H16', 4: 'M12 3.5V15.5M12 5L18.5 15.5H5.5L10 8.5M4 19H20', 5: 'M12 21V10.5M12 10.5V2.5M12 10.5L19 14.5M12 10.5L5 14.5', 6: 'M9 21L10.2 9.5H13.8L15 21ZM9.5 9.5V6L12 3.5L14.5 6V9.5M18 6.5H21M3 6.5H6', turn: 'M7 20V12A3.5 3.5 0 0 1 10.5 8.5H18.5M14 4L18.5 8.5L14 13', back: 'M6.5 6.5V17.5|M18 6V18L9 12Z', next: 'M17.5 6.5V17.5|M6 6V18L15 12Z', play: '|M8 5.5V18.5L19 12Z', pause: '|M8 6.5H9V17.5H8ZM15 6.5H16V17.5H15Z' }
 const icon = n => line(ICONS[n].split('|').map((d, i) => `<path${i ? ' class="full"' : ''} d="${d}"/>`).join(''))
-const COVERS = [['#FF9FBE', '#FFF3C9', 142, 24, '#1D4FD0', 15], ['#2C2F80', '#EDEBFF', 40, 22, '#17205C', -4], ['#FF8C6B', '#FFF3C9', 134, 52, '#3D7DF6', 4]].map(([sky, sun, a, b, sea, lean]) => `<svg viewBox="0 0 180 84" aria-hidden="true"><path fill="${sky}" d="M0 0H180V84H0Z"/><circle cx="${a}" cy="${b}" r="17" fill="${sun}"/><g transform="translate(92 60) rotate(${lean}) scale(.42) translate(-152 -138)">${HULL}</g><path fill="${sea}" d="M0 62Q15 56 30 62T60 62T90 62T120 62T150 62T180 62V84H0Z"/></svg>`)
+const COVERS = [['#FF9FBE', '#FFF3C9', 142, 24, '#1D4FD0', 15], ['#2C2F80', '#EDEBFF', 40, 22, '#17205C', -4], ['#FF8C6B', '#FFF3C9', 134, 52, '#3D7DF6', 4]].map(([sky, sun, a, b, sea, lean]) => `<svg viewBox="0 0 180 84" aria-hidden="true"><path fill="${sky}" d="M0 0H180V84H0Z"/><circle cx="${a}" cy="${b}" r="17" fill="${sun}"/><g transform="translate(92 60) rotate(${lean}) scale(.42) translate(-152 -138)"><path fill="#317D69" d="M56 133Q144 92 244 140L202 169H71Z"/><path fill="#FFADCB" d="M152 139Q96 140 86 83Q121 84 134 99Q129 69 152 38Q175 69 170 99Q183 84 218 83Q208 140 152 139Z"/></g><path fill="${sea}" d="M0 62Q15 56 30 62T60 62T90 62T120 62T150 62T180 62V84H0Z"/></svg>`)
 
 export default {
   id: 'drive', device: 'car', near: 1, small: [268, 226], glow: '#16C1C6', name: { en: 'Car', fr: 'Voiture' },
   words: {
-    en: { dial: 'Speed', go: 'Faster', slow: 'Slower', left: 'of range', places: ['Reed Island', 'Windy Point', 'The lighthouse'], at: 'at', there: 'You are there', on: 'Drive on', tabs: ['Route', 'Music', 'Climate', 'Car'], turn: ['Left', 'Right'], songs: ['Sea shanty', 'Scottish air', 'French song'], back: 'Previous song', next: 'Next song', play: 'Play', pause: 'Pause', song: 'Position', air: ['You', 'Passenger'], glass: 'Windscreen', manner: 'Driving', ways: ['Calm', 'Lively'], how: ['She pulls away gently', 'She leaps away'], stop: 'Stop', start: 'Set off', took: '0 to', took2: 'in', night: 'Night', doors: 'Doors', wait: 'Once stopped' },
-    fr: { dial: 'Vitesse', go: 'Accélérer', slow: 'Ralentir', left: 'd’autonomie', places: ['Île aux Roseaux', 'Pointe du Vent', 'Le phare'], at: 'à', there: 'Vous y êtes', on: 'Repartir', tabs: ['Trajet', 'Musique', 'Climat', 'Voiture'], turn: ['À gauche', 'À droite'], songs: ['Chant de marins', 'Air d’Écosse', 'Vieille chanson'], back: 'Chanson d’avant', next: 'Chanson d’après', play: 'Écouter', pause: 'Pause', song: 'Position', air: ['Vous', 'Passager'], glass: 'Pare-brise', manner: 'Conduite', ways: ['Calme', 'Vive'], how: ['Elle part en douceur', 'Elle bondit'], stop: 'S’arrêter', start: 'Partir', took: 'De 0 à', took2: 'en', night: 'Nuit', doors: 'Portes', wait: 'À l’arrêt seulement' },
+    en: { dial: 'Speed', go: 'Faster', slow: 'Slower', left: 'of range', places: ['Reed Pond', 'Windy Point', 'The orchard'], at: 'at', there: 'You are there', on: 'Drive on', tabs: ['Route', 'Music', 'Climate', 'Car'], turn: ['Left', 'Right'], songs: ['Evening', 'Nocturne', 'French song'], back: 'Previous song', next: 'Next song', play: 'Play', pause: 'Pause', song: 'Position', air: ['You', 'Passenger'], glass: 'Windscreen', manner: 'Driving', ways: ['Calm', 'Lively'], how: ['She pulls away gently', 'She leaps away'], stop: 'Stop', start: 'Set off', took: '0 to', took2: 'in', night: 'Night', doors: 'Doors', wait: 'Once stopped' },
+    fr: { dial: 'Vitesse', go: 'Accélérer', slow: 'Ralentir', left: 'd’autonomie', places: ['Étang aux roseaux', 'Pointe du Vent', 'Le verger'], at: 'à', there: 'Vous y êtes', on: 'Repartir', tabs: ['Trajet', 'Musique', 'Climat', 'Voiture'], turn: ['À gauche', 'À droite'], songs: ['Soirée', 'Nocturne', 'Vieille chanson'], back: 'Chanson d’avant', next: 'Chanson d’après', play: 'Écouter', pause: 'Pause', song: 'Position', air: ['Vous', 'Passager'], glass: 'Pare-brise', manner: 'Conduite', ways: ['Calme', 'Vive'], how: ['Elle part en douceur', 'Elle bondit'], stop: 'S’arrêter', start: 'Partir', took: 'De 0 à', took2: 'en', night: 'Nuit', doors: 'Portes', wait: 'À l’arrêt seulement' },
   },
   html: t => {
     const key = (n, name, more = '') => `<button type="button" data-do="${n}"${more}>${name}</button>`, sign = (n, more = '') => key(n, icon(n), ` aria-label="${t[n]}"${more}`), slide = (kind, name, inside, low, high) => `<div class="${kind}" role="slider" tabindex="0" aria-label="${name}" aria-valuemin="${low}" aria-valuemax="${high}">${inside}</div>`, hot = ' class="hot"', bar = '<i class="bar"><u></u></i>'
@@ -35,18 +35,24 @@ export default {
 
     // ---- to draw
     const ink = (colour, path) => { x.fillStyle = colour; x.beginPath(); path(); x.fill() }, poly = (colour, ...p) => ink(colour, () => { for (let i = 0; i < p.length; i += 2) x[i ? 'lineTo' : 'moveTo'](p[i], p[i + 1]) }), dot = (colour, a, b, r) => ink(colour, () => x.arc(a, b, r, 0, 7)), rect = (colour, ...r) => { x.fillStyle = colour; x.fillRect(...r) }, tone = (a, b) => N > .004 ? blend(a, b, N) : a, pale = () => tone('#ffffff', '#C3CFE4')
-    /** Where one goes, `k` large: the sea, a mound, and a boat by the reeds, three wind turbines, or a lighthouse. */
+    /** Where one goes, `k` large: the pond, a flower by the reeds, three wind turbines or an orchard. */
     const sight = k => {
-      const sea = clamp((k - .16) / .3, 0, 1), white = pale(), green = tone('#0A6B62', '#0B2B40'), red = tone('#EF4A31', '#B23A3A'), [a, w, h] = [[-34, 78, 24], [24, 118, 11], [66, 58, 15]][to]
+      const sea = clamp((k - .16) / .3, 0, 1), white = pale(), green = tone('#0A6B62', '#0B2B40'), [a, w, h] = [[-34, 78, 24], [24, 118, 11], [66, 58, 15]][to]
       rect(tone('#2A86E8', '#1B3F86'), -900, -3 * sea, 1800, 34 * sea); ink(green, () => x.ellipse(a, 5, w, h, 0, PI, 2 * PI))
       if (!to) {
         if (k > .2) for (let j = 0; j < 12; j++) { const b = j * 10 - 92 + 3 * sin(j * 5), l = b + 3 + 2 * sin(T * 1.3 + j), h = 32 + 13 * sin(j * 2.3); poly(green, b - 1.3, 0, b + 1.3, 0, l + .5, -h, l - .5, -h); poly(tone('#8A5230', '#463A50'), l - 1.8, 4 - h, l + 1.8, 4 - h, l + 1.6, -7 - h, l - 1.6, -7 - h) }
-        x.translate(-2, -52 + 1.3 * sin(T * 1.7)); x.scale(.5, .5); poly('#FFC42B', 144, 40, 144, 110, 104, 110); poly('#fff', 155, 22, 213, 110, 155, 110); poly('#EF4A31', 82, 118, 224, 118, 200, 150, 106, 150)
+        const y = 8 + 1.3 * sin(T * 1.7)
+        ink(green, () => x.ellipse(76, y, 34, 7, 0, 0, 2 * PI))
+        for (let i = -2; i <= 2; i++) ink(i % 2 ? '#F988B4' : '#FFC5D4', () => x.ellipse(76 + 8*i, y - 11, 6, 16, i*.52, 0, 2 * PI))
+        dot('#FFD360', 76, y - 6, 6)
       } else if (to < 2) for (const [a, h, f] of [[-68, 62, 0], [98, 54, 2], [52, 82, 1]]) {
         poly(white, a - 1.6, 2, a + 1.6, 2, a + .7, -h, a - .7, -h); for (let j = 0; j < 3; j++) { const t = T * .9 + f + j * 2 * PI / 3, c = cos(t) * h * .5, s = sin(t) * h * .5; poly(white, a, -h, a + c * .2 - s * .07, s * .2 - h + c * .07, a + c, s - h) } dot(N > .5 && sin(T * 2.4) > 0 ? '#FF4D4D' : white, a, -h, 2.6)
       } else {
-        x.translate(62, 0); x.scale(.72, .72); if (N > .1) for (const s of [270, -270]) { const l = cos(T * .8) * s; poly(`rgba(255,236,170,${.3 * N})`, 0, -111, l, -134, l, -88) }
-        for (const [a, b, c] of [[-3, 102, white], [28, 54, red], [78, 98, red]]) { const g = 11 - a * .045, h = 11 - b * .045; poly(c, -g, -a, g, -a, h, -b, -h, -b) } rect(N > .1 ? '#FFE9A0' : '#1C5566', -4.5, -117, 9, 15); poly(red, -7, -117, 7, -117, 0, -126)
+        for (const [b, h] of [[30, 42], [96, 55], [63, 72]]) {
+          rect('#734639', b - 3, -h, 6, h)
+          dot(green, b, -h, 24)
+          for (const [u, v] of [[-12, 4], [3, -11], [10, 9]]) dot('#FF815E', b+u, v-h, 4)
+        }
       }
     }
 
@@ -91,7 +97,7 @@ export default {
     const here = () => mix(from, PLACES[to], done / all), reach = i => i === to ? all - done : max(1.6, abs(PLACES[i] - here())), told = i => there && i === to ? t.there : `${number(reach(i), lang)} km` + (want ? `, ${t.at} ${clock(hour + reach(i) / want)}` : '')
     const write = () => {
       const v = mix(72, speed, m), n = turn(), [name, long] = SONGS[song], r = km * (lively ? .95 : 1), p = plays ? 'pause' : 'play'; say('.speed', round(v) + ''); set('.arc path+path', 'd', arc(clamp(v, .6, 140))); set('.arc circle', 'transform', `translate(${spot(on(want))})`); set('.dial', 'aria-valuenow', want)
-      get('.turn').hidden = !n || there; if (n) { say('.turn span', n.d > .05 ? `${round(n.d * 10) * 100 || 100} m` : t.turn[+(n.side > 0)]); get('.turn').classList.toggle('port', n.side < 0) }
+      get('.turn').hidden = !n || there; if (n) { say('.turn span', n.d > .05 ? `${round(n.d * 10) * 100 || 100} m` : t.turn[+(n.side > 0)]); get('.turn').classList.toggle('leftward', n.side < 0) }
       say('.route button b', t.places[to]); say('.route button span', told(to)); say('.range', `${round(r)} km`); get('.route u').style.width = r / 4.2 + '%'; get('slow').hidden = there; say('go', there ? t.on : t.go); $$('.places button', e).forEach((b, i) => { set(b, 'aria-pressed', i === to); say(b.lastChild, told(i)) })
       if (get('.music>b').textContent !== name) { say('.music>b', name); say('.music>span', t.songs[song]); get('.cover').innerHTML = COVERS[song] } get('.song u').style.width = at / long * 100 + '%'; set('.song', 'aria-valuenow', round(at)); set('.song', 'aria-valuetext', clock(at / 60)); if (get('play').name !== p) { get('play').name = p; get('play').innerHTML = icon(p); set('play', 'aria-label', t[p]) }
       airs.forEach((n, i) => { const v = air[i], u = n.firstChild, s = shade(AIR, v); say(u.nextSibling, number(v, lang, 0, 1) + '°'); Object.assign(u.style, { height: 32 + (v - 16) * 6.8 + '%', borderColor: s, background: blend('#0C1F2B', s, .5) }); set(n, 'aria-valuenow', v) })

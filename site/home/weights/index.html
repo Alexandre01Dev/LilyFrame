@@ -9,8 +9,8 @@ body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflo
 </style>
 <section id="weights"></section>
 <script type="module">
-// The section alone. ?lang=fr for French; window.scene holds its solids for the tests.
+// The section alone. ?lang=fr for French, ?water=calm for the plain water; window.scene holds its solids for the tests.
 import { weights } from './weights.js'
-const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang; window.scene = weights(document.querySelector('#weights'), { lang })
+const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang; window.scene = weights(document.querySelector('#weights'), { lang, water: new URLSearchParams(location.search).get('water') ?? 'lit' })
 </script>
 </html>

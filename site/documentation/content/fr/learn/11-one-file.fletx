@@ -1,4 +1,4 @@
-// from: 21f69b13
+// from: 1508082b
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Folder, Care, InFroglet, InHtml, Shot, Xref};
 
@@ -55,8 +55,8 @@ export fun App(): Node {
             pas et la liste reste vide.
         </p></InHtml>
         <Care>
-            Le fichier n’est pas signé. FrogLight voit s’il est abîmé, pas qui l’a fait. Envoyez-le par un moyen en qui vous avez
-            confiance tous les deux.
+            Le fichier n’est pas signé. FrogLight peut détecter un fichier endommagé, sans pouvoir en identifier l’auteur.
+            Pour le partager, choisissez un moyen de transmission auquel vous faites confiance tous les deux.
         </Care>
 
         <h2>Ce qui change dans la fenêtre</h2>
@@ -67,8 +67,8 @@ export fun App(): Node {
 
         <h2>Quand quelque chose ne va pas</h2>
         <p>
-            <strong>Votre dernier changement n’y est pas.</strong> Le fichier est une copie. Refaites-le après chaque
-            changement ; <code>--watch</code> ne marche que sur le dossier.
+            <strong>Votre dernier changement n’y est pas.</strong> Le fichier est une copie. Créez-le à nouveau après chaque
+            modification. L’option <code>--watch</code> fonctionne uniquement sur le dossier.
         </p>
         <InFroglet><p>
             <strong>Il ne s’ouvre pas sur un autre système.</strong> Le programme est compilé pour un seul. Faites un fichier sur

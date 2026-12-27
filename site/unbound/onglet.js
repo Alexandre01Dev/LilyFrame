@@ -1,9 +1,9 @@
-// Un onglet : sa page, dans un iframe à lui ; ses adresses d'avant et d'après ; ce que le noyau sait de lui. Il ne décide de
+// Un onglet : un site local dans son cadre ou une page publique en WebGL ; ses adresses d'avant et d'après ; ce que le noyau sait de lui. Il ne décide de
 // rien. D'après live/tab.cjs du navigateur, dont il a les faits et les mots.
 import { History } from './page/historique.js';
 import { ecoute } from './page.js';
 import { servie, montree, DOCUMENTATION } from './sites.js';
-import { asked, leave, line, named, reachable, SANDBOX } from './outside.js';
+import { leave, reachable } from './outside.js';
 import { nomme } from './recherche.js';
 import { mots } from './mots.js';
 
@@ -35,6 +35,10 @@ export class Onglet {
   }
   /** La fin : il ne reste rien de sa page. */
   fini() {
+    this.stays();
+    this.web?.close();
+    this.web = null;
+    clearTimeout(this.du);
     this.tour = null;
     this.doc = null;
     this.boite.remove();
@@ -49,7 +53,7 @@ export class Onglet {
     return {
       id: this.id, url: this.url, title: (histoire.current && histoire.current.title) || '', icon: message ? '' : this.icone, pending: route && !route.committed && route.typed ? route.url : '',
       loading: this.charge_, stoppable: !!(route && !route.committed), back: histoire.canGoBack, forward: histoire.canGoForward, blank: !message && histoire.live === 0 && !this.promis,
-      insecure: false, doubtful: false, version: '', problem: '', flet: false, ...this.look, message: message || {},
+      insecure: /^http:/i.test(this.url), doubtful: false, version: '', problem: '', flet: false, ...this.look, message: message || {},
     };
   }
   /** Quelque chose en a changé : le noyau l'apprend, si c'est autre chose que la dernière fois. */
@@ -81,6 +85,7 @@ export class Onglet {
     const but = servie(url);
     if (but) url = but.adresse;
     // (Où elle était, pour le jour où l'on y revient.)
+    if (this.web && this.montrable && this.histoire.current) this.histoire.current.scroll = [0, this.web.page.y];
     if (this.win && this.montrable && this.histoire.current) this.histoire.current.scroll = [this.win.scrollX, this.win.scrollY];
     // (Un autre endroit de la même page : rien n'est chargé.)
     if (but && !encore && at === null && !this.message && this.win && url.includes('#') && url.split('#')[0] === this.url.split('#')[0]) return this.endroit(url, but.vrai);
@@ -131,34 +136,63 @@ export class Onglet {
       go: () => { this.leaving = null; this.goes(route); },
       stay: () => { this.leaving = null; this.route = null; this.change(); this.nav.repose(); if (!this.histoire.current) this.nav.commande({ type: 'close-tab', id: this.id }); },
     });
-    if (this.route !== route) this.leaving = null; // (it was agreed already: one is there)
+    if (this.leaving) import('./web.js').then(m => m.prepareWeb()).catch(() => {});
     this.nav.repose();
   }
-  stays() { this.leaving?.(); this.leaving = null; }
-  /** A page nobody here can read: its name is its address, and a line under it says what may be missing. */
-  goes(route) {
-    const { url } = route;
-    this.home(true);
-    this.tour = null;
-    this.histoire.commit(url, route);
-    this.histoire.current.title = named(url);
-    Object.assign(this, { route: null, message: null, geste: false, doc: null, win: null, parties: new Map(), icone: '', look: { kind: '', tone: '', paper: '' }, charge_: true, outside: line(url) });
-    this.boite.append(this.outside);
-    this.cadre.addEventListener('load', () => { this.charge_ = false; this.change(); }, { once: true });
-    this.cadre.contentWindow.location.replace(asked(url));
-    this.change();
-    this.nav.dis('committed', { id: this.id, url, title: this.histoire.current.title });
+  stays() {
+    this.leaving?.();
+    this.leaving = null;
+    this.pending?.abort();
+    this.pending = null;
   }
-  /** Back to the sites served here, or `out`: another frame, because a page from outside cannot be asked anything. */
-  home(out = false) {
-    if (!out && !this.outside) return;
-    this.outside?.remove();
-    this.outside = null;
+  /** Unbound fetches a public document for its own WebGL surface. Its old
+   *  page stays in place until the first frame or a navigation error. */
+  async goes(route) {
+    const task = this.pending = new AbortController();
+    this.charge_ = true;
+    this.change();
+    let web;
+    try {
+      const { openWeb } = await import('./web.js');
+      if (task.signal.aborted) return;
+      web = await openWeb(this, route, task.signal);
+    } catch (error) {
+      if (task.signal.aborted || this.route !== route) return;
+      this.pending = this.route = null;
+      this.histoire.commit(route.url, { ...route, failed: true });
+      const problem = this.nav.message({ kind: 'failed', url: route.url, code: '' });
+      this.montreMessage({
+        ...problem, title: mots.leaving.pageUnavailable,
+        text: error.message === 'WebGL' ? mots.leaving.unavailable : mots.leaving.failed,
+        url: route.url, code: '', actions: ['retry'],
+      });
+      return;
+    }
+    if (this.route !== route || task.signal.aborted) return web.close();
+    const focus = this.nav.tenu;
+    this.pending = this.tour = null;
+    const { url, title, canvas } = web;
+    this.histoire.commit(url, route);
+    this.histoire.current.title = title;
+    this.web?.close(web);
+    Object.assign(this, { web, route: null, message: null, geste: false, doc: null, win: null, revient: null, parties: new Map(), icone: '', look: { kind: '', tone: '', paper: '' }, charge_: false });
+    if (this.cadre !== canvas) this.cadre.replaceWith(canvas);
+    this.cadre = canvas;
+    web.attach();
+    this.veille = () => web.wake();
+    this.veille();
+    this.change();
+    this.nav.dis('committed', { id: this.id, url, title });
+    if (focus && this.nav.actif === this) web.focus();
+  }
+  /** Only the two bundled interactive sites use a local document. */
+  home() {
+    if (!this.web) return;
+    this.web.close();
+    this.web = this.veille = null;
     const cadre = Object.assign(document.createElement('iframe'), { title: 'Page' });
-    if (out) { cadre.setAttribute('sandbox', SANDBOX); cadre.referrerPolicy = 'no-referrer'; }
     this.cadre.replaceWith(cadre);
     this.cadre = cadre;
-    this.win = this.doc = null;
     this.habille();
     if (this.place) this.mets(this.place, parseFloat(this.boite.style.borderRadius) || 0);
   }
@@ -248,6 +282,8 @@ export class Onglet {
   }
   /** Il rend sa mémoire : sa page sera chargée de nouveau quand il sera choisi. */
   dort() {
+    this.stays();
+    this.home();
     this.tour = this.doc = this.win = null;
     this.histoire.live = 0;
     this.histoire.liveAt = -1;
@@ -258,7 +294,8 @@ export class Onglet {
     this.route = null;
     this.tour = null;
     this.charge_ = false;
-    this.cadre.contentWindow.stop();
+    this.stays();
+    this.cadre.contentWindow?.stop();
     this.change();
   }
   /** La page va ailleurs : à la place de celle-ci quand elle le dit, ou quand personne ne l'a touchée. */
@@ -271,9 +308,10 @@ export class Onglet {
   /** `boite` : sa place dans la fenêtre. Agrandie, la page est posée dans moins de points, montrés plus grands : elle le sait, comme partout. */
   mets(place, rond) {
     this.place = place;
-    const { style } = this.boite, z = this.zoom, foot = this.outside ? 44 : 0;
+    const { style } = this.boite, z = this.zoom;
     Object.assign(style, { left: `${place.x}px`, top: `${place.y}px`, width: `${place.width}px`, height: `${place.height}px`, borderRadius: `${rond}px` });
-    Object.assign(this.cadre.style, { width: `${place.width / z}px`, height: `${(place.height - foot) / z}px`, transform: z === 1 ? '' : `scale(${z})` });
+    if (this.web) return this.web.zoom(z);
+    Object.assign(this.cadre.style, { width: `${place.width / z}px`, height: `${place.height / z}px`, transform: z === 1 ? '' : `scale(${z})` });
   }
   montre(oui) {
     this.boite.classList.toggle('vue', oui);
@@ -281,7 +319,7 @@ export class Onglet {
     this.vu = oui;
     this.veille?.();
   }
-  habille() { this.cadre.style.colorScheme = this.nav.sombre ? 'dark' : 'light'; }
+  habille() { this.web?.theme(this.nav.sombre); this.cadre.style.colorScheme = this.nav.sombre ? 'dark' : 'light'; }
 
   /** Ce que le navigateur ajoute à la page (page/<nom>.js), dont le code est donné une fois à chaque document. */
   async partie(nom, donne) {

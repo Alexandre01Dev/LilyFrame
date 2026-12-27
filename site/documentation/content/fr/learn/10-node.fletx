@@ -1,4 +1,4 @@
-// from: 909342cb
+// from: 80276597
 include std.dom;
 import site.{Page, Lead, Run, Example, Folder, Care, InFroglet, InHtml, Shot, Xref};
 
@@ -45,11 +45,11 @@ export fun App(): Node {
         <h2>Ce qu’il a le droit de faire</h2>
         <Care>
             <code>--grant node</code> donne à votre programme tout ce que vous pouvez faire : lire et écrire vos fichiers, utiliser le
-            réseau, lancer d’autres programmes. Rien ne le retient dans un dossier. Donnez-la à du code que vous connaissez.
+            réseau, lancer d’autres programmes. Rien ne le retient dans un dossier. Réservez cette autorisation au code que vous connaissez.
         </Care>
         <p>
-            Le programme vit aussi longtemps que la fenêtre, et s’arrête avec elle. Il n’a pas de processus à lui : il tourne dans
-            celui de FrogLight. Node à l’intérieur marche sur macOS.
+            Le programme s’exécute dans le processus de FrogLight et s’arrête à la fermeture de la fenêtre.
+            Cette intégration de Node fonctionne sur macOS.
         </p>
 
         <h2>Quand quelque chose ne va pas</h2>

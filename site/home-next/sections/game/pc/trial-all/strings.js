@@ -9,13 +9,13 @@ export const strings = {
     panel: { clear: 'Transparency', bend: 'Curve', swing: 'Movement', look: 'Colour', size: 'Size', side: 'Side', left: 'Left', right: 'Right', looks: { pond: 'Pond', lotus: 'Lotus', sky: 'Sky', paper: 'Paper' }, small: 'Smaller', large: 'Larger' },
     pieces: { health: 'Health', task: 'Task', map: 'Map', bag: 'Objects', news: 'Messages', aim: 'Aim' },
     game: {
-      task: 'Light the five lamps', until: 'Under water in', names: { nour: 'Nour', basile: 'Basile', ines: 'Inès', theo: 'Théo', mint: 'Mint', lily: 'Lily' },
+      task: 'Light the five lamps', until: 'Under water in', names: { nour: 'Lily', basile: 'Mint', ines: 'Moss', theo: 'Dew', mint: 'You', lily: 'Lily' },
       objects: { lantern: 'Lantern', orange: 'Orange', plank: 'Planks', net: 'Net', whistle: 'Whistle' }, many: { plank: 'planks' },
       aim: { lamp: 'Light the lamp', wisp: 'Catch it', eat: 'Eat it', plank: 'Lay a plank', sit: 'Use the computer', rise: 'Step back' },
       calls: { nour: 'I hear you.', basile: 'Sorry, what? I was playing.', ines: 'I have all the oranges. Where is my lamp?', theo: 'I am paddling. With my hands.', mint: 'I fell in again. The water is lovely.' },
       found: { orange: 'It gives health back', plank: 'Lay one on the water', net: 'It catches the cold lights' }, from: (who) => `From ${who}`,
       lamp: 'Lamp lit', left: (n) => (n === 1 ? 'One is still dark' : `${['', '', 'Two', 'Three', 'Four'][n]} are still dark`), none: 'That was the last one',
-      back: (who) => `${who} is back`, saw: { nour: 'She saw your lamp', basile: 'His guitar on his back', ines: 'With a crate of oranges', theo: 'He paddled with his hands', mint: 'Soaked, and very happy' },
+      back: (who) => `${who} ${who === 'You' ? 'are' : 'is'} back`, saw: { nour: 'She saw your lamp', basile: 'His guitar on his back', ines: 'With a crate of oranges', theo: 'He paddled with his hands', mint: 'Soaked, and very happy' },
       stones: ['The water is rising', 'The stones will go under'], soon: ['Under water in 30 seconds', 'Stay on the boards'], wisp: ['A cold light', 'The net catches it'], caught: ['Caught', 'It is gone for a while'],
       talks: {
         hello: { who: 'lily', text: 'Five friends are drifting on their lily pads, and the water is rising. Will you light the lamps?', replies: [{ text: 'On my way', says: 'The boards stay dry.' }, { text: 'Where are they?', seek: true, says: 'On your map. The white rings.' }] },
@@ -35,13 +35,13 @@ export const strings = {
     panel: { clear: 'Transparence', bend: 'Courbe', swing: 'Mouvement', look: 'Couleur', size: 'Taille', side: 'Côté', left: 'Gauche', right: 'Droite', looks: { pond: 'Étang', lotus: 'Lotus', sky: 'Ciel', paper: 'Papier' }, small: 'Plus petit', large: 'Plus grand' },
     pieces: { health: 'Santé', task: 'Tâche', map: 'Carte', bag: 'Objets', news: 'Messages', aim: 'Visée' },
     game: {
-      task: 'Allumez les cinq lampes', until: 'Inondé dans', names: { nour: 'Nour', basile: 'Basile', ines: 'Inès', theo: 'Théo', mint: 'Mint', lily: 'Lily' },
+      task: 'Allumez les cinq lampes', until: 'Inondé dans', names: { nour: 'Lily', basile: 'Mint', ines: 'Moss', theo: 'Dew', mint: 'Vous', lily: 'Lily' },
       objects: { lantern: 'Lanterne', orange: 'Orange', plank: 'Planches', net: 'Filet', whistle: 'Sifflet' }, many: { plank: 'planches' },
       aim: { lamp: 'Allumer la lampe', wisp: 'L’attraper', eat: 'La manger', plank: 'Poser une planche', sit: 'Utiliser l’ordinateur', rise: 'Reculer' },
       calls: { nour: 'Je vous entends.', basile: 'Pardon\u00a0? Je jouais.', ines: 'J’ai toutes les oranges. Où est ma lampe\u00a0?', theo: 'Je pagaie. Avec les mains.', mint: 'Je suis encore tombée. L’eau est bonne.' },
       found: { orange: 'Elle rend de la santé', plank: 'Posez-en une sur l’eau', net: 'Il attrape les lueurs froides' }, from: (who) => `De la part d’${who}`,
       lamp: 'Lampe allumée', left: (n) => (n === 1 ? 'Il en reste une' : `Il en reste ${['', '', 'deux', 'trois', 'quatre'][n]}`), none: 'C’était la dernière',
-      back: (who) => `${who} est de retour`, saw: { nour: 'Elle a vu votre lampe', basile: 'Sa guitare sur le dos', ines: 'Avec une caisse d’oranges', theo: 'Il a pagayé avec les mains', mint: 'Trempée, et ravie' },
+      back: (who) => `${who} ${who === 'Vous' ? 'êtes' : 'est'} de retour`, saw: { nour: 'Elle a vu votre lampe', basile: 'Sa guitare sur le dos', ines: 'Avec une caisse d’oranges', theo: 'Il a pagayé avec les mains', mint: 'Trempée, et ravie' },
       stones: ['L’eau monte', 'Les pierres vont disparaître'], soon: ['Inondé dans 30 secondes', 'Restez sur les planches'], wisp: ['Une lueur froide', 'Le filet l’attrape'], caught: ['Attrapée', 'Partie pour un moment'],
       talks: {
         hello: { who: 'lily', text: 'Cinq amis dérivent sur leurs nénuphars, et l’eau monte. Vous allumez les lampes\u00a0?', replies: [{ text: 'J’y vais', says: 'Les planches restent au sec.' }, { text: 'Où sont-elles\u00a0?', seek: true, says: 'Sur votre carte. Les anneaux blancs.' }] },

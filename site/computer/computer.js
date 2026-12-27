@@ -20,7 +20,7 @@ const least = tall => (tall ? 390 : innerWidth < 1200 ? 720 : clamp(innerWidth *
 export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn = null, tall = false, ask = () => {}, shown: seen = () => {}, other = () => {} }) {
   const stage = canvas.parentElement, calm = matchMedia('(prefers-reduced-motion: reduce)').matches, inside = screen.querySelector('iframe') || screen
   let S = null, W = 1, H = 1, view = null, stale = true // the renderer; the canvas; the camera; has the canvas the wrong size?
-  let time = 40, last = 0, due = 3, touched = 0, turned = -1e3
+  let time = 40, last = 0, due = 3, touched = 0, previousTop = 0
   let loaded = false, lit = false, over = false, met = 0             // the page is there; the tube is lit; is the pointer in the screen? since when it is ready to be seen
   const end = new AbortController(), watches = [], on = (o, names, f, how) => names.split(' ').forEach(n => o.addEventListener(n, f, { ...(how === true ? { capture: true } : how), signal: end.signal }))
 
@@ -40,10 +40,13 @@ export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn =
     view = { C, eye, scale, cx, cy, low: Math.ceil(cy - min(front[1], posts[1]) * scale + 44) }; fit(picture)
   }
   /** The size of the page: that of the picture. When it bends it is drawn finer than it is shown. */
+  // The page is still bent on the glass. In light mode rasterise it at
+  // native resolution instead of asking the browser for an extra 2x layer.
+  const lightMode = () => document.documentElement.dataset.level === 'light'
   function fit(p) {
     const w = Math.round(clamp(p.w * view.scale * ROOMY, least(tall), 1280)), sized = (el, l, k) => { el.style.width = l + 'px'; el.style.height = k + 'px' }; page = [w, Math.round(w * p.h / p.w)]
     if (bending ??= inside !== screen && bends()) {
-      const dots = devicePixelRatio || 1; fine = clamp(min(2.4, sqrt(DOTS / (page[0] * page[1]))) / dots, 1, 2); glass ||= bend(inside); glass.size(...page, fine * dots, S.M.bow); inside.style.zoom = fine; sized(inside, ...page)
+      const dots = devicePixelRatio || 1; fine = lightMode() ? 1 : clamp(min(2.4, sqrt(DOTS / (page[0] * page[1]))) / dots, 1, 2); glass ||= bend(inside); glass.size(...page, fine * dots, S.M.bow); inside.style.zoom = fine; sized(inside, ...page)
       screen.style.filter = 'brightness(1)' // (changes nothing to see: with it the page is bent at its own fineness first, and only then put in perspective)
     }
     sized(screen, w * fine, page[1] * fine)
@@ -85,14 +88,18 @@ export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn =
   const drift = { x: 0, y: 0, tx: 0, ty: 0 }, rings = new Float32Array(32), keys = []; let ring = 0
   const used = () => over || document.activeElement === inside
   function draw(past, now) {
-    if (!S || !view) return false; const lively = !met || fade || now - touched < 1200 || keys.some(k => k.v > .01), late = now - last, dt = clamp(late / 1000, .001, .1), inUse = used(); last = now; if (!calm) time += past
+    if (!S || !view) return false
+    const lively = !met || fade || now - touched < 1200 || keys.some(k => k.v > .01), late = now - last, dt = clamp(late / 1000, .001, .1), inUse = used(); last = now; if (!calm) time += past
     if (now >= looks[0] && (!work || begun < changed)) { while (now >= looks[0]) looks.shift(); work = null; next = now } if (loaded && !fade && !work && now >= next) look(); light(); lit ||= loaded
     if (!calm) for (const k of ['x', 'y']) { const way = (inUse ? 0 : drift['t' + k]) - drift[k], go = max(abs(way) * (1 - exp(-dt * 3)), dt * .15); drift[k] = abs(way) <= go ? (inUse ? 0 : drift['t' + k]) : drift[k] + go * sign(way) } // (it comes to rest, so that the machine can be drawn once, in all its fineness)
     for (const k of keys) k.v = calm ? +k.down : mix(k.v, +k.down, 1 - exp(-dt * (k.down ? 42 : 16)))
     if (stale) { sharpen(); stale = false }
+    // Read layout before writing the transform. Scissor only outside the
+    // window, with room for the next frames even during a fast wheel turn.
+    const top = canvas.getBoundingClientRect().top
+    const cushion = min(H, 140 + 4 * abs(top - previousTop)); previousTop = top
     const c = camera(), a = time * 7.3, shake = calm ? 1 : 1 + .010 * sin(a) + .008 * sin(a * 2.7 + 1) + .006 * sin(a * 6.1); hang(c)
-    const r = canvas.getBoundingClientRect(), all = now - turned < 400
-    const more = S.draw({ ...c, tape: tape * (calm ? .8 : 1), cut: 0, fill: fill(), glow: lit ? 1 : 0, pulse: lit ? shake : 1, time, step: dt, live: calm ? 0 : 1, pxy: S.M.measures.picture.h * c.k, rings, lensing: .9, rows: all ? [0, H] : [-r.top - 90, innerHeight - r.top + 130], led: 1, pressed: keys })
+    const more = S.draw({ ...c, tape: tape * (calm ? .8 : 1), cut: 0, fill: fill(), glow: lit ? 1 : 0, pulse: lit ? shake : 1, time, step: dt, live: calm ? 0 : 1, pxy: S.M.measures.picture.h * c.k, rings, lensing: .9, rows: [-top - cushion, innerHeight - top + cushion], led: 1, pressed: keys })
     pace(late); due = more ? 2 : due - 1
     // ready to be seen: the page is there, its light is on the case, and everything is drawn in all its fineness
     if (!met && loaded && version && !more && !fade) { met = now; screen.style.visibility = ''; seen() }
@@ -100,7 +107,7 @@ export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn =
   }
   /** How fine the scene is drawn: as fine as the window at rest, less while the camera moves. When those pictures come late, still less; if that changed nothing, it gets its dots back. */
   let ratio = 1, sum = 0, count = 0, was = 0, poor = 0
-  function sharpen() { const all = W * H, k = min(devicePixelRatio || 1, 2, sqrt(FINE / all)), q = min(k, sqrt(QUICK / (W * min(H, view.low)))) * ratio, [w, h, , quick, rows] = S.size; if (abs(w - W * k) > 1 || abs(h - H * k) > 1 || abs(q - quick) > .01 || rows !== min(H, view.low)) S.resize(W, H, k, q, view.low) }
+  function sharpen() { const all = W * H, k = min(devicePixelRatio || 1, lightMode() ? 1 : 2, sqrt(FINE / all)), q = min(k, sqrt(QUICK / (W * min(H, view.low)))) * ratio, [w, h, , quick, rows] = S.size; if (abs(w - W * k) > 1 || abs(h - H * k) > 1 || abs(q - quick) > .01 || rows !== min(H, view.low)) S.resize(W, H, k, q, view.low) }
   function pace(late) {
     // (at rest the scene costs little: when pictures come very late for ten seconds, it is the page that bends, and it goes flat)
     if (S.resting) { poor = glass && late > 70 && late < 1000 ? poor + 1 : max(0, poor - 2); if (poor > 140) { poor = 0; bending = false; straight(); measure() } return }
@@ -170,14 +177,14 @@ export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn =
     on(doc, 'pointerdown pointerup', e => { point(e, win); change(120, 500, 1200, 2400) }, true); on(doc, 'scroll', () => soon(200, 600), { capture: true, passive: true }); on(doc, 'pointermove', e => point(e, win), { capture: true, passive: true })
     const each = () => doc.querySelectorAll('iframe').forEach(f => listen(f.contentWindow)); each(); on(doc, 'load', e => { if (e.target.localName === 'iframe') { each(); change(80, 500, 1500, 3000) } }, true); const watch = new win.MutationObserver(each); watch.observe(doc, { childList: true, subtree: true }); watches.push(watch)
   }
-  on(document, 'scroll', () => { touched = turned = performance.now(); due = max(due, 2); ask() }, { capture: true, passive: true }) // (only what is seen of the scene is drawn, all of it while the site moves)
+  on(document, 'scroll', () => { due = max(due, 2); ask() }, { capture: true, passive: true }) // (only what is seen of the scene is drawn, all of it while the site moves)
   on(window, 'keydown', e => press(e.code, true)); on(window, 'keyup', e => press(e.code, false)); on(window, 'blur', up)
 
   // ---- It begins, and ends.
   Object.assign(screen.style, { position: 'absolute', left: 0, top: 0, transformOrigin: '0 0', border: 0, visibility: 'hidden' }); canvas.style.pointerEvents = 'none'
   const arrived = () => { if (end.signal.aborted) return; loaded = true; next = 0; change(500, 1500, 3000); listen(inside.contentWindow); ask() }
   if (drawn) drawn.then(arrived); else if (inside.localName !== 'iframe') arrived(); else on(inside, 'load', arrived)
-  const ready = scene(canvas, { lang, tall }).catch(e => { console.warn(e); return null }).then(s => { if (!s || end.signal.aborted) return false; S = s; measure(); if (sheets()) S.picture(shown); next = 0; stale = true; due = 3; last = performance.now(); ask(); return true })
+  const ready = scene(canvas, { lang, tall }).catch(e => { console.warn(e); return null }).then(s => { if (!s) return false; if (end.signal.aborted) { s.g.getExtension('WEBGL_lose_context')?.loseContext(); return false } S = s; measure(); if (sheets()) S.picture(shown); next = 0; stale = true; due = 3; last = performance.now(); ask(); return true })
   on(canvas, 'webglcontextlost', e => { e.preventDefault(); S = null; other() })
   const sizes = new ResizeObserver(() => { if (S) { measure(); change(150, 800) } }); sizes.observe(canvas); sizes.observe(place)
   /** Everything goes back: the card's memory, what is heard, and the page is an ordinary page again. */

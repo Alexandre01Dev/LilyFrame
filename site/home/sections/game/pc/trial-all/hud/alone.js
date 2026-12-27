@@ -37,8 +37,8 @@ if (!window.lilyframe?.watch) (() => {
     const land = (z) => [...Array(52)].map((_, x) => (Math.hypot(x - 26, (z - 22) * 1.2) < 6 ? 'g' : x === 26 && z > 22 && z < 40 ? 'p' : z === 22 && x > 26 && x < 44 ? 's' : ' ')).join('');
     const values = { task: 'Light the five lamps', until: 'Under water in', left: 97, water: 0.35, health: 72, ground: [...Array(44)].map((_, z) => land(z)), place: [26, 27, 0.3], lamps: [[27, 20, true], [12, 14, false], [44, 22, false], [30, 4, false], [6, 30, false]], pads: [[31, 25]], bag: [['lantern', 1, 'Lantern'], ['orange', 2, 'Orange'], ['plank', 3, 'Planks'], ['net', 0, 'Net'], ['whistle', 1, 'Whistle']], hand: 0, aim: null, over: null };
     for (const name in values) store(name, values[name]);
-    functions.notify({ kind: 'friend', who: 'nour', title: 'Nour is back', text: 'She saw your lamp' });
-    functions.notify({ kind: 'message', id: 'orange', who: 'ines', title: 'Inès', text: 'I have oranges. Only oranges. Want one?', answers: ['Yes please', 'Keep them'] });
+    functions.notify({ kind: 'friend', who: 'nour', title: 'Lily is back', text: 'She saw your lamp' });
+    functions.notify({ kind: 'message', id: 'orange', who: 'ines', title: 'Moss', text: 'I have oranges. Only oranges. Want one?', answers: ['Yes please', 'Keep them'] });
     document.addEventListener('keydown', (event) => { if (/^[1-5]$/.test(event.key)) store('hand', event.key - 1); if (event.key === 'f') functions.pick(0); if (event.key === 'g') functions.pick(1); });
   }
 })();

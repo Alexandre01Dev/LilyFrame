@@ -77,8 +77,8 @@
     "foot.made": "a778b5b8",
     "markdown.output": "81d588c6",
     "part/front": "6c901c1c",
-    "part/platforms": "78c5a364",
-    "part/froglight": "b9a0a433",
+    "part/platforms": "7c24b7c8",
+    "part/froglight": "66e9810d",
     "part/guides": "4b7dc524",
     "part/ai": "06aec811",
     "group/learn/The page": "84286dc6",
@@ -190,5 +190,16 @@
     "question/guides/every-screen": "c700328a",
     "question/guides/memory": "dc82f286",
     "question/guides/picture-of-a-page": "13fef2dc",
-    "question/guides/package": "8cc9c271"
+    "question/guides/package": "8cc9c271",
+    "part/reference": "6b13f83f",
+    "page/reference/index": "6b13f83f",
+    "page/reference/examples": "d7a75458",
+    "page/reference/permissions": "21bb2478",
+    "page/reference/host": "a4145c23",
+    "page/reference/tests": "962615a1",
+    "page/enterprise": "5d5cb32d",
+    "page/licence": "c631b62b",
+    "page/measures": "67597bc2",
+    "page/guides/compilation": "e72334d8",
+    "page/reference/native": "eaeeb8e4"
 }

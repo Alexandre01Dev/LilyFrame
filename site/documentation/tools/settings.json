@@ -10,8 +10,8 @@
     "links": {
         "home": "../home/?lang={language}",
         "studio": "../home/?lang={language}#studio",
-        "unbound": "../computer/?lang={language}",
-        "enterprise": "",
+        "unbound": "../computer/page/?lang={language}",
+        "enterprise": "{language}/enterprise.html",
         "froglet": "/{language}/index.html",
         "froglet-ai": "/{language}/ai.html"
     },

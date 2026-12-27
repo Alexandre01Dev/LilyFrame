@@ -1,6 +1,6 @@
 // blocks.js: what stands on the pond in this scene, computed for each picture (night.js calls `standing`): the case of the lit window, the lily pads, and
 // four blocks of coloured glass whose height is a quantity of memory. The window behind shines through them.
-export const CODE = `
+export const blocks = dense => `
 uniform vec4 BLK[4];uniform vec3 INK[4];uniform vec2 LEAK;uniform vec4 LEAF[6]; // BLK: x, z, half its width, its height; LEAK: from which height the first one is made of the last one, and how much the mark shines; LEAF: x, z, radius, where its notch is
 const float GROUND0=1.15;
 vec3 eF(vec3 a,vec3 b){float x=dot(a,b),y=abs(x),v=(.8543985+(.4965155+.0145206*y)*y)/(3.417594+(4.1616724+y)*y);return cross(a,b)*(x>0.?v:.5*inversesqrt(max(1.-x*x,1e-7))-v);}
@@ -15,7 +15,7 @@ vec4 once(vec2 x,bool turned){
   // the case of the window
   {vec3 a=(SC*vec4(o,1.)).xyz,l=mat3(SC)*d;float t=-(a.z+.6)/l.z;vec2 q=a.xy+l.xy*t;float s=corner(q,HP+vec2(.75),1.1);if(t>0.&&s<0.){float in_=corner(q,HP,.4);all=vec4(mix(vec3(.020,.052,.056),vec3(.10,.20,.19),smoothstep(-.16,-.02,s))+avg*.05*exp(-max(in_,0.)*3.),in_>0.?1.:0.);front=t;}}
   // the pads
-  if(!turned)for(int i=0;i<6;i++){vec4 L=LEAF[i];float h=i==0?GROUND0:GROUND0-.55-.1*float(i),t=(h-o.y)/d.y;if(t<0.)continue;vec3 p=o+d*t;vec2 q=p.xz-L.xy;float r=length(q),a=atan(q.y,q.x)-L.w;a=mod(a+3.14159,6.28318)-3.14159;float R=L.z*(1.+.012*sin(a*9.+float(i))+.008*sin(a*23.));
+  if(!turned)for(int i=0;i<6;i++){vec4 L=LEAF[i];float h=i==0?GROUND0:GROUND0-.55-.1*float(i),t=(h-o.y)/d.y;if(t<0.)continue;vec3 p=o+d*t;vec2 q=p.xz-L.xy;float r=length(q);if(t>=front||r>L.z*1.02+.35)continue;float a=atan(q.y,q.x)-L.w;a=mod(a+3.14159,6.28318)-3.14159;float R=L.z*(1.+.012*sin(a*9.+float(i))+.008*sin(a*23.));
     float side=smoothstep(R,R-.10,r),slit=abs(a)*r-(.02+.20*r);if(r<R+.35&&slit>-.3){bool rim=r>R-.08||slit<.0;
       float vein=0.;for(int k=0;k<1;k++){float n=13.,g=(abs(a)/3.14159)*n,f=abs(fract(g)-.5)*2.;vein=smoothstep(1.-.30/max(r*.42,.6),1.,f)*smoothstep(R*.96,R*.7,r);}
       vec3 g=mix(vec3(.018,.115,.075),vec3(.035,.19,.12),fbm(q*.35+float(i)*7.));g=mix(g,vec3(.10,.34,.22),vein*.75);if(rim)g=vec3(.012,.06,.045);g*=1.-.35*smoothstep(R*.82,R,r);
@@ -38,5 +38,14 @@ vec4 once(vec2 x,bool turned){
     if(i==0)c+=vec3(1.,.95,.82)*LEAK.y*smoothstep(.13,.05,abs(p.y-LEAK.x+.02))*1.3;
     c*=mix(.72,1.,smoothstep(0.,3.,p.y-GROUND0));all=vec4(c,1.);front=min(front,t);}
   return all;}
-vec4 standing(vec2 x,bool turned){float s=FIT.z*.25;if(turned)return once(x,true);vec4 a=once(x+vec2(-s,-s*.4),turned),b=once(x+vec2(s*.4,-s),turned),c=once(x+vec2(s,s*.4),turned),e=once(x+vec2(-s*.4,s),turned);vec4 m=vec4(a.rgb*a.a+b.rgb*b.a+c.rgb*c.a+e.rgb*e.a,a.a+b.a+c.a+e.a);return vec4(m.rgb/max(m.a,1e-4),m.a*.25);}
+// Four sub-samples are for 1x displays. At 2x those samples are already
+// separate output pixels. Do not shade the same glass sixteen times per CSS pixel.
+vec4 standing(vec2 x,bool turned){
+#if ${dense ? 1 : 0}
+  return once(x,turned);
+#else
+  if(turned)return once(x,true);
+  float s=FIT.z*.25;vec4 a=once(x+vec2(-s,-s*.4),turned),b=once(x+vec2(s*.4,-s),turned),c=once(x+vec2(s,s*.4),turned),e=once(x+vec2(-s*.4,s),turned);vec4 m=vec4(a.rgb*a.a+b.rgb*b.a+c.rgb*c.a+e.rgb*e.a,a.a+b.a+c.a+e.a);return vec4(m.rgb/max(m.a,1e-4),m.a*.25);
+#endif
+}
 `

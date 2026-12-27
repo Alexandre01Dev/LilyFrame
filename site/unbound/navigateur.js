@@ -170,7 +170,8 @@ export class Navigateur {
     if (!this.tenu) return;
     const page = this.cles === 'page' && this.actif && this.actif.montrable && !this.cartes;
     if (page) this.donneA = Date.now();
-    (page ? this.actif.cadre : this.fenetre).contentWindow.focus();
+    if (page && this.actif.web) this.actif.web.focus();
+    else (page ? this.actif.cadre : this.fenetre).contentWindow.focus();
   }
   champ(nom) {
     if (!this.tenu) return;

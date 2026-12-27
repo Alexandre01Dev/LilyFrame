@@ -23,7 +23,11 @@ const ONE = [1, 0, 0, 1, 0, 0, 1], ORDER = [6, -6, 5, -5, 4, -4, 3, -3, 2, -2, 1
 export const copies = n => ORDER.filter(q => there(q, n)).map(q => { const t = q / n * 2 * PI, c = cos(t), s = sin(t); return [c, s, -s, c, CX - c * CX + s * CY, CY - s * CX - c * CY, there(q, n)] })
 
 // the lotus, in profile or (o: 1) seen from above with n petals; the boat
-export const LOTUS = { lotus: ['#2f9e63', '#e2558e', '#f896bc'] }, BOAT = [['#FFC42B', 'M319 139V272H243Z'], ['#FFFFFF', 'M340 104L450 272H340Z'], ['#EF4A31', 'M201 287H471L425 348H247Z']].map(([ink, d]) => ({ ink, d }))
+export const LOTUS = { lotus: ['#2f9e63', '#e2558e', '#f896bc'] }, SUNSET = [
+  { ink: '#FFBD64', d: disc(380, 193, 81) },
+  { ink: '#449B81', d: 'M75 332Q161 145 330 274Q476 157 605 332Z' },
+  { ink: '#185E58', d: 'M125 332Q285 199 452 332ZM424 332L489 149L562 332Z' },
+]
 const FAN = [[0, 196, 48], [.36, 140, 38], [.7, 178, 46], [1.02, 124, 34], [1.36, 150, 40]], bloom = ([pad, dark, light], n, o) => {
   const y = mix(300, CY, o), Y = mix(334, CY, o), R = mix(172, 106, o), r = mix(38, 106, o), out = [{ ink: pad, d: `M${CX + .949 * R} ${Y + .315 * r}A${R} ${r} 0 1 1 ${CX + .998 * R} ${Y - .06 * r}L${CX + 6 - 6 * o} ${mix(336, CY, o)}Z` }]
   for (const [half, ink, l, w] of [[0, dark, 134, 41], [.5, light, 92, 30]]) for (const k of ORDER) { const q = k - sign(k) * half, [a, L, V] = FAN[2 * abs(q)] ?? [1.4, 0, 0], long = mix(L, l * there(q, n), o); if (long > 1 && (k || !half)) out.push({ ink, d: petal(CX, y, mix(sign(q) * a, q / n * 2 * PI, o), long, mix(V, w * min(1, 7 / n), o)) }) }

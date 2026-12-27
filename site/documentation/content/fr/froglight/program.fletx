@@ -1,0 +1,14 @@
+// from: 837f5777
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Faites vérifier <Xref page="froglight/tests">le carnet</Xref> par un programme qui vous dira s’il a pu aller au bout.</Lead>
+        <InFroglet><Run command="froglight --site out --hidden --test notes.test.flet --test-grep notes --test-reporter jsonl"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --hidden --test notes.test.flet --test-grep notes --test-reporter jsonl"/></InHtml>
+        <p>Donnez au programme le chemin de FrogLight et passez chaque argument séparément. Lisez les deux flux de sortie jusqu’à la fin du processus. Conservez le code de sortie.</p>
+        <p>Gardez les lignes qui commencent par PWTEST, ôtez le préfixe et lisez le JSON. Si l’événement end manque, signalez une exécution incomplète. Contrôlez aussi le total. Un filtre peut n’avoir retenu aucun test.</p>
+        <p><Xref page="ai/try">Demander à un assistant de refaire le contrôle</Xref></p>
+    </Page>;
+}

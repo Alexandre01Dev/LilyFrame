@@ -149,7 +149,7 @@ export function froglet(root, { lang = 'en' } = {}) {
   const hosts = HOSTS.map(({ name }, i) => `<button type="button" aria-expanded="false" data-host="${i}">${name}</button>`)
   root.classList.add('froglet-section')
   root.innerHTML = `<div class="stage"><svg class="beams" aria-hidden="true"></svg>
-<div class="head"><h2>${t.title[0]} <b>${t.title[1]}</b></h2><p class="lead">${matchMedia('(hover:none)').matches ? t.touch : t.lead}</p><a class="learn" href="${SITE}${lang}/index.html">${t.learn}</a></div>
+<div class="head"><h2>${t.title[0]} <b><a class="froglet-name" href="https://froglet.run/${lang}/" aria-label="Froglet.run">${t.title[1].slice(0, -1)}<span>.</span></a></b></h2><p class="lead">${matchMedia('(hover:none)').matches ? t.touch : t.lead}</p><a class="learn" href="${SITE}${lang}/index.html">${t.learn}</a></div>
 <div class="file"><div class="tabs"><div role="tablist" aria-label="${t.files}">${FILES.map(f => `<button type="button" role="tab"><span>${f}</span></button>`).join('')}</div>
 <button type="button" class="again" hidden>${t.back}</button><button type="button" class="large">${t.ribbit}</button></div>
 ${FILES.map(f => `<pre class="code" tabindex="0" role="group" aria-label="${f}: ${t.keys}"></pre>`).join('')}</div>

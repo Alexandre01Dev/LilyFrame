@@ -1,5 +1,8 @@
 /* What the scenes of the night share: the picture that waits under the canvas, and the two kinds of buttons. */
 .night-box{position:absolute;inset:0;overflow:hidden;background:#07161B}
+/* Let the film stand between its introduction and controls regardless
+   of which of the two lazy stylesheets finishes loading first. */
+@media(max-width:999px){.motion-scene.night-box{position:relative;inset:auto}}
 .night-box>img{position:absolute;left:0;top:0;max-width:none;transform-origin:0 0}
 /* (its edges go into the night of the page: two plain gradients over it, which cost less than a mask) */
 .night-box::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(#07161B,#07161B00) 0 0/100% var(--head,130px) no-repeat,linear-gradient(#07161B00,#07161B) 0 100%/100% var(--foot,120px) no-repeat}.night-box.ready::after{content:none}

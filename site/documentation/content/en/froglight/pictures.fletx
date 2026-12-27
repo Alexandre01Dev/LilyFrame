@@ -1,0 +1,15 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Keep a picture of the notes from <Xref page="learn/01-window">lesson 1</Xref> at each width.</Lead>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture wide.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture wide.bmp"/></InHtml>
+        <InFroglet><Run command="froglight --site out --size 390x480 --hidden --capture narrow.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 390x480 --hidden --capture narrow.bmp"/></InHtml>
+        <h2>Many pictures</h2>
+        <p>Run one command per size. Give each file a different name. Include the width, the language and what you just did, for example fr-390-open.bmp. Wait for one run to finish before starting the next.</p>
+        <p>To follow the same field across two pictures, keep the same window and use <Xref page="froglight/hands">--shot</Xref>.</p>
+    </Page>;
+}

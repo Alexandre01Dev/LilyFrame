@@ -76,8 +76,12 @@ c*=1.-.34*smoothstep(.014,-.016,d.y-bank)*smoothstep(-.012,.030,d.y);c*=1.+.22*(
 const MAIN_F = (head, set) => head + WATER + `
 in vec2 uv;out vec4 color;uniform sampler2D HALO;uniform vec4 FLY[4];uniform vec3 FLYC;uniform vec2 ENDS;uniform vec3 GROUND;uniform float BLOOM;
 void main(){vec2 at=vec2(uv.x,1.-uv.y)*SIZE,x=FIT.xy+at*FIT.z;vec3 d=ray(x),avg=mean();float t;vec4 p=shown(EYE,d,t);float tw=d.y<-1e-4?-EYE.y/d.y:1e6;
-  vec3 c=d.y<-1e-4?water(EYE+d*tw,avg):bank(d,avg);if(t<tw)c=mix(c,p.rgb*min(GLOW,1.)*.97,p.a);
-  vec4 s=${set};vec3 lit=film(s.rgb);c=mix(c,lit,s.a);
+  vec4 s=${set};vec3 lit=film(s.rgb),c=lit;
+  if(s.a<1.){
+    c=vec3(0);if(t>=tw||p.a<1.)c=d.y<-1e-4?water(EYE+d*tw,avg):bank(d,avg);
+    if(t<tw)c=mix(c,p.rgb*min(GLOW,1.)*.97,p.a);
+    c=mix(c,lit,s.a);
+  }
   c+=textureLod(HALO,uv,0.).rgb*BLOOM*(t<tw?1.-.86*p.a*(1.-s.a):1.);
   for(int i=0;i<4;i++)if(FLY[i].w>0.){float r=length(at-FLY[i].xy)/FLY[i].z;c+=FLYC*FLY[i].w*(1.4*exp(-r*r*5.)+.055*exp(-r*.75));}
   vec2 q=(uv-.5)*vec2(1.05,1.);c=enc(c)*(1.-.5*dot(q,q));

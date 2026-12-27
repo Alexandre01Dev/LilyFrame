@@ -3,8 +3,8 @@ export const strings = {
   en: {
     browser: {
       title: 'Unbound Browser', back: 'Back to the computer',
-      picture: 'The pond at night. Far away, on the other side of the water, the old computer of the top of this page stands on its planks, small and lit, and its light comes across the water.',
-      text: ['Unbound Browser is a whole browser, made with Unbound. LilyFrame draws the pages, V8 runs their scripts, and its window is written in Froglet. That window is on the computer’s screen, at the top of this page: try it.',
+      picture: 'The pond at night. Far away, on the other side of the water, the old computer from the Unbound home page stands on its planks, small and lit, and its light comes across the water.',
+      text: ['Unbound Browser is a whole browser, made with Unbound. LilyFrame draws the pages, V8 runs their scripts, and its window is written in Froglet. That window is on the computer’s screen, on the Unbound home page. Try it there.',
         'It is a development version, for macOS on Apple silicon.',
         'A page’s own Content-Security-Policy is not enforced. Page processes are not in a system sandbox. Do not use it for what must stay secret.'],
     },
@@ -17,8 +17,8 @@ export const strings = {
   fr: {
     browser: {
       title: 'Unbound Browser', back: 'Revenir à l’ordinateur',
-      picture: 'L’étang, la nuit. Au loin, de l’autre côté de l’eau, le vieil ordinateur du haut de la page est posé sur ses planches, petit et allumé, et sa lumière traverse l’eau.',
-      text: ['Unbound Browser est un navigateur entier, fait avec Unbound. LilyFrame dessine les pages, V8 exécute leurs scripts, et sa fenêtre est écrite en Froglet. Cette fenêtre est sur l’écran de l’ordinateur, en haut de la page\u00a0: essayez-la.',
+      picture: 'L’étang, la nuit. Au loin, de l’autre côté de l’eau, le vieil ordinateur de l’accueil d’Unbound est posé sur ses planches, petit et allumé, et sa lumière traverse l’eau.',
+      text: ['Unbound Browser est un navigateur entier, fait avec Unbound. LilyFrame dessine les pages, V8 exécute leurs scripts, et sa fenêtre est écrite en Froglet. Cette fenêtre est sur l’écran de l’ordinateur, sur la page d’accueil d’Unbound. Essayez-la.',
         'C’est une version de développement, pour macOS sur puce Apple.',
         'La Content-Security-Policy d’une page n’est pas appliquée. Les processus des pages ne sont pas dans un bac à sable du système. Ne vous en servez pas pour ce qui doit rester secret.'],
     },

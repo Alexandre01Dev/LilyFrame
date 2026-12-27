@@ -1,0 +1,14 @@
+// from: 8972e23b
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Quand <Xref page="froglight/tests">le test du carnet</Xref> échoue, lisez le premier échec avant de changer la page.</Lead>
+        <InFroglet><Run command="froglight --site out --hidden --test notes.test.flet --test-reporter jsonl"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --hidden --test notes.test.flet --test-reporter jsonl"/></InHtml>
+        <p>Lisez les lignes qui commencent par PWTEST. Après ce préfixe, chaque ligne contient un objet JSON. L’événement begin nomme le test. L’événement pass ou fail donne le résultat. L’événement end donne les totaux.</p>
+        <h2>Quel mot est faux ?</h2>
+        <p>Dans l’événement fail, line indique la cinquième ligne. Le message explique que le test attendait Mint et a reçu Lily. Ouvrez le fichier indiqué par screenshot. Le carnet affiche Lily parce que fill a écrit Lily. Rétablissez Lily dans la vérification et relancez le test.</p>
+    </Page>;
+}

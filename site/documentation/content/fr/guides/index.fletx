@@ -1,10 +1,11 @@
-// from: 6f55b746
+// from: 82b25583
 include std.dom;
 import site.{Page, Lead, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Un guide répond à une question. Ouvrez celui de la vôtre : il n’y a pas d’ordre.</Lead>
+        <p><Xref page="guides/compilation">Du HTML et du CSS à une fenêtre native</Xref>. Compilez un compteur et vérifiez le résultat avec un clic.</p>
         <ul>
             <li><Xref page="guides/open-save">Ouvrir et enregistrer des fichiers</Xref>. Ouvrir les fenêtres du système, lire ce qui a été choisi, le réécrire.</li>
             <li><Xref page="guides/title-bar">Dessiner la barre de titre</Xref>. Enlever la barre du système et mettre un champ de recherche à sa place.</li>

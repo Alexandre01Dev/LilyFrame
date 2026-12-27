@@ -17,7 +17,7 @@ export class Clock {
   tick(t) {
     const dt = min(120, max(0, t - this.last)); this.last = t; this.id = 0
     for (const j of [...this.jobs]) if (this.jobs.has(j)) { j.age += dt; j.step(min(1, j.age / j.ms)); if (j.age >= j.ms) { this.jobs.delete(j); j.done() } }
-    this.after(); if (this.jobs.size && this.awake) this.id = requestAnimationFrame(t => this.tick(t))
+    this.after(); if (!this.id && this.jobs.size && this.awake) this.id = requestAnimationFrame(t => this.tick(t))
   }
   finish() { this.hurry = true; for (const j of [...this.jobs]) { this.jobs.delete(j); j.step(1); j.done() } this.after() }
   drop() { this.jobs.clear() } // what was waiting is never told: the scripts stop where they are

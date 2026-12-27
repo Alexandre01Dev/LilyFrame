@@ -23,6 +23,7 @@ export function far(root, { lang = 'en', back = () => scrollTo({ top: 0 }) } = {
 <div class="far-words"><h2>${t.title}</h2><p class="far-first">${first}</p><button type="button" class="night-other">${t.back}</button>${rest.map(text => `<p>${text}</p>`).join('')}</div>`
   root.querySelector('button').addEventListener('click', () => back())
   const scene = stage(root.querySelector('.far-scene'), set, {
+    sharp: true,
     narrow: '(max-width: 899px)', focus: { wide: [.9, .3], tall: [.5, .2] }, options: () => ({ levels: [1280, 746] }), made(n) { n?.picture(picture()) },
     // the old tube is never quite still
     step: (past, time) => ({ glow: 1.5 + .03 * Math.sin(time * 9.1) * Math.sin(time * 2.7), key: 11, mist: .3, bloom: .7, round: 2.2, ends: scene.name === 'wide' ? [150, 130] : [30, 120] }),

@@ -187,7 +187,7 @@ export function script(root, { lang = 'en' } = {}) {
     if (isIntersecting && !page && !turn) run()
   }, { rootMargin: '400px' }).observe(root)
   // LilyFrame's drawing only where the machine has shown that it has the room; its memory goes when one is far.
-  const drawing = perf.scene(stage, { from: 'high', load() { near = true; if (page && !over) return cover() }, draw: () => false, free() { near = false; lifted(); engine.leave(stage) } })
+  const drawing = perf.scene(stage, { from: 'light', keepMotion: true, load() { near = true; if (page && !over) return cover() }, draw: () => false, free() { near = false; lifted(); engine.leave(stage) } })
   const parts = new Map(), seen = new IntersectionObserver((all) => { for (const { target, intersectionRatio } of all) parts.set(target, intersectionRatio); begin() }, { threshold: [.45, .75] })
   /** Once, a flower is asked for for the visitor: when the page and the lines that will answer are both in view. */
   async function begin() {

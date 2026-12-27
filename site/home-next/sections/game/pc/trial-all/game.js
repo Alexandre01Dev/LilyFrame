@@ -1,17 +1,6 @@
 // The section: a small game that plays in the page, and over it our own HUD, a page of its own (hud/hud.html). The button lifts
 // that page off the game: one points at a piece to read its lines, and changes its colours, its size and its side while it runs.
 import { strings } from './strings.js'
-import { build } from './world.js'
-import { Picture } from './picture.js'
-import { Play, KINDS } from './play.js'
-import { Visor } from './visor.js'
-import { Signs, things } from './signs.js'
-import { html, rule, css } from './lines.js'
-import { Phone } from './phone.js'
-import { LAPTOP, several, shining } from './laptop.js'
-import { site } from './marsh/site.js'
-import { Screen } from './screen.js'
-import { SCREEN, caps } from './computer.js'
 export { strings }
 
 const here = new URL('.', import.meta.url), { min, max, abs, hypot, round } = Math, clamp = (v, a, b) => max(a, min(b, v))
@@ -27,11 +16,33 @@ const LOOKS = {
 /** The pieces: what to look for in the page, which rule of hud.css says most about it, and which one puts it in space. */
 const LEFT = '.task, .health {\n', RIGHT = '.map, .news {\n', PIECES = { health: ['.health', '.health .level, .health img {\n', LEFT], task: ['.task', '.task .water {\n', '.glass {\n'], map: ['.map', '.map .ground {\n', RIGHT], bag: ['.bag', '.bag .on {\n', '.near {\n'], news: ['.news', '.glass {\n', RIGHT], aim: ['.aim', '.aim .part {\n', '.far {\n'] }
 
+// The map, solids and lights use the same generator on either path. A
+// browser without module workers can still build them in short intervals.
+function prepareWorld() {
+  if (typeof Worker === 'undefined' || location.protocol === 'file:') return null
+  let worker
+  try { worker = new Worker(new URL('./world-worker.js', import.meta.url), { type: 'module' }) }
+  catch { return null }
+  let initial, finish
+  const ready = new Promise(done => { initial = done })
+  const lit = new Promise(done => { finish = done })
+  const stop = () => { clearTimeout(timeout); worker.terminate() }
+  const fallback = () => { stop(); initial(null); finish(null) }
+  const timeout = setTimeout(fallback, 12000)
+  worker.onerror = e => { e.preventDefault(); fallback() }
+  worker.onmessageerror = fallback
+  worker.onmessage = ({ data }) => {
+    if (data instanceof ArrayBuffer) { finish(data); stop() }
+    else initial(data)
+  }
+  return { ready, lit, stop }
+}
+
 export function game(root, { lang = 'en' } = {}) {
   const t = strings[lang] ?? strings.en, calm = matchMedia('(prefers-reduced-motion: reduce)').matches, P = t.panel, narrow = matchMedia('(max-width:934px)').matches, first = { look: 'paper', size: narrow ? 1 : 0.8, clear: 12, bend: narrow ? 10 : 12, swing: 0.65 } // (as hud.css sets them; its page is narrower than this one by two margins, so its 860 pixels are 934 here)
   root.classList.add('game-section')
   root.innerHTML = `<header class="words"><h2>${t.title}</h2><p class="lead">${t.lead}</p></header>
-<div class="stage"><div class="deck"><canvas class="picture" tabindex="0" role="application" aria-label="${t.frame}"></canvas></div><canvas class="sheet" hidden></canvas><iframe title="HUD" tabindex="-1" aria-hidden="true" loading="lazy" src="${here}hud/hud.html"></iframe><div class="spots"></div><iframe class="signs" title="" tabindex="-1" aria-hidden="true" loading="lazy" src="${here}hud/signs.html"></iframe>
+<div class="stage"><div class="deck"><canvas class="picture" tabindex="0" role="application" aria-label="${t.frame}"></canvas></div><canvas class="sheet" hidden></canvas><iframe title="HUD" tabindex="-1" aria-hidden="true" data-src="${here}hud/hud.html"></iframe><div class="spots"></div><iframe class="signs" title="" tabindex="-1" aria-hidden="true" data-src="${here}hud/signs.html"></iframe>
   <button type="button" class="start">${t.play}</button><button type="button" class="act" aria-label="${t.use}"><img alt="" src="${here}hud/art/lantern.svg"></button><button type="button" class="pocket" aria-label="${t.pocket}"><img alt="" src="${here}hud/art/phone.svg"></button><button type="button" class="leave" aria-label="${t.leave}"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M3 3L15 15M15 3L3 15"/></svg></button><i class="thumb walk"></i>
   <div class="about"><div class="names" role="group">${Object.keys(PIECES).map((k) => `<button type="button" data-piece="${k}" aria-pressed="false">${t.pieces[k]}</button>`).join('')}</div><div class="lines" aria-live="off"></div>
     <div class="depths">${[['clear', 40, 1], ['bend', 32, 1], ['swing', 2.4, 0.05]].map(([k, most, step]) => `<label>${P[k]}<input type="range" min="0" max="${most}" step="${step}" value="${first[k]}" data-depth="${k}"></label>`).join('')}</div>
@@ -41,6 +52,7 @@ export function game(root, { lang = 'en' } = {}) {
 <div class="foot"><button type="button" class="go">${t.play}</button><button type="button" class="lift" aria-pressed="false">${t.lift}</button><span class="hands"></span></div>
 <p class="state">${t.state} ${t.yours}</p>`
   const $ = (s) => root.querySelector(s), stage = $('.stage'), canvas = $('.picture'), frame = $('iframe'), start = $('.start'), spots = $('.spots'), lines = $('.lines')
+  let KINDS, html, rule, css
   let phone, world, picture, play, page, desk, marsh, visor, signs, sheet = '', id = 0, last = 0, seen = false, stopped = false, lifted = false, piece = null, left = 0; const now = { ...first }
 
   // ---- who plays: 'alone' (the game by itself), 'yours', or 'away' (the pointer was given back: everything waits)
@@ -136,35 +148,163 @@ export function game(root, { lang = 'en' } = {}) {
     if (before && mean > before * 0.92) { picture.fine /= 0.8; settled = true; fit() } else if (mean > 24 && picture.fine > 0.5) { before = mean; picture.fine *= 0.8; fit() } else before = 0
   }
   // (With reduced motion the picture stays still until one plays.)
-  const running = () => play && picture && seen && !stopped && !document.hidden && (!calm || mode === 'yours')
-  const wake = () => { if (page) frame.hidden = false; if (!id && running()) { last = performance.now(); id = requestAnimationFrame(loop) } }, sleep = () => { cancelAnimationFrame(id); id = 0; if (page && !seen) frame.hidden = true }
+  const running = () => play && picture && !picture.lost && seen && !stopped && !document.hidden && (!calm || mode === 'yours')
+  const wake = () => { if (page) frame.hidden = !seen && !close; if (!id && running()) { last = performance.now(); id = requestAnimationFrame(loop) } }, sleep = () => { cancelAnimationFrame(id); id = 0; if (page && !seen && !close) frame.hidden = true }
   /** One picture of the game, with the glass under the pieces of the page, where they are at this moment. */
   const shoot = () => picture.draw(desk ? desk.view(play) : play, now.clear && !(phone?.out && stage.classList.contains('touch')) ? visor.panes() : [])
   /** One picture outside the loop; the first may have to wait for the graphics card. */
-  const paint = () => { if (!picture || !play?.eye || id) return; shoot(); if (!picture.set) setTimeout(paint, 60) }
-  const fit = () => { if (visor?.main) { visor.fit(); visor.pose(); visor.draw(play?.head.join()) } said = ''; if (!picture) return; { const w = stage.clientWidth, h = stage.clientHeight; picture.size(w, h, min(2, devicePixelRatio || 1, Math.sqrt(3.2e6 / (w * h)))) } if (play?.eye) shoot(); settle() }
+  const paint = () => { if (parked || !picture || !play?.eye || id) return; shoot(); if (!picture.set) setTimeout(paint, 60) }
+  const fit = () => { if (parked) return; if (visor?.main) { visor.fit(); visor.pose(); visor.draw(play?.head.join()) } said = ''; if (!picture) return; { const w = stage.clientWidth, h = stage.clientHeight; picture.size(w, h, min(2, devicePixelRatio || 1, Math.sqrt((document.documentElement.dataset.level === "high" ? 3.2e6 : 8e5) / (w * h)))) } if (play?.eye) shoot(); settle() }
   /** Long work, a few milliseconds at a time, so that the page never stops; at least sixteen steps each time, for a busy machine. */
   const slowly = (work) => new Promise((done) => { const some = () => { const end = performance.now() + 7; for (let n = 0; n < 16 || performance.now() < end; n++) { const r = work.next(); if (r.done) { done(r.value); return } } setTimeout(some, 1) }; some() })
-  let opened = false
+  let opened = false, onGameReady = null
+  {
+    stage.classList.add('waiting')
+    const prepare = e => {
+      if (play && !stage.classList.contains('waiting')) return
+      e.stopImmediatePropagation()
+      if (onGameReady) return
+      own = true
+      const liftPage = e.currentTarget.matches('.lift'), touch = e.pointerType === 'touch'
+      root.setAttribute('aria-busy', 'true')
+      onGameReady = () => {
+        root.removeAttribute('aria-busy')
+        if (liftPage) lift(true)
+        else if (seen) take(touch)
+      }
+      open()
+    }
+    canvas.addEventListener('pointerdown', e => { if (!play && e.pointerType !== 'touch') prepare(e) }, true)
+    for (const button of [start, $('.go'), $('.lift')]) button.addEventListener('click', prepare, true)
+    canvas.addEventListener('keydown', e => { if (!play && ['Enter','Space'].includes(e.code)) { e.preventDefault(); start.click() } })
+  }
+  canvas.addEventListener('webglcontextlost', () => { sleep(); stage.classList.add('still') })
+  // Picture rebuilds its buffers in its own restoration handler before we ask for a frame.
+  canvas.addEventListener('webglcontextrestored', () => requestAnimationFrame(() => { stage.classList.remove('still'); fit(); wake() }))
   const open = async () => {
-    if (opened) return; opened = true; world = await slowly(build({ things }))
-    try { picture = new Picture(canvas, world) } catch (e) { console.warn('game:', e.message); stage.classList.add('still'); say() }
+    if (opened) return
+    opened = true
+    const preparing = pending ?? prepareWorld()
+    pending = null
+    // Put the actual objective on the overlay as soon as its document is
+    // ready. This does not start the clock or wait for the renderer.
+    const labels = () => {
+      const hud = frame.contentWindow?.program
+      hud?.set('until', t.game.until); hud?.set('task', t.game.task)
+    }
+    frame.addEventListener('load', labels, { once: true })
+    for (const pane of [frame, $('.signs')]) pane.src = pane.dataset.src
+    // The poster needs neither the game engine nor three more device screens.
+    const modules = await Promise.all([
+        import('./world.js'),
+        import('./picture.js'),
+        import('./play.js'),
+        import('./visor.js'),
+        import('./signs.js'),
+        import('./lines.js'),
+        import('./phone.js'),
+        import('./laptop.js'),
+        import('./marsh/site.js'),
+        import('./screen.js'),
+        import('./computer.js')
+    ]).catch(error => {
+      preparing?.stop(); opened = false; onGameReady = null
+      root.removeAttribute('aria-busy')
+      $('.hands').textContent = lang === 'fr' ? 'Chargement interrompu. Réessayez.' : 'Loading interrupted. Try again.'
+      console.warn('game:', error)
+    })
+    if (!modules) return
+    const [{ build, heightOf }, { Picture }, { Play, KINDS: kinds }, { Visor }, { Signs, things }, lines, { Phone }, { LAPTOP, several, shining }, { site }, { Screen }, { SCREEN, caps }] = modules
+    KINDS = kinds
+    ;({ html, rule, css } = lines)
+    const prepared = await preparing?.ready
+    if (prepared) { world = prepared; world.high = heightOf(world.top) }
+    else world = await slowly(build({ things }))
+    try { picture = new Picture(canvas, world) } catch (e) { console.warn('game:', e.message); stage.classList.add('still'); $('.go').disabled = true; say() }
     while (!frame.contentWindow?.program || frame.contentDocument.readyState === 'loading') await new Promise((r) => { frame.addEventListener('load', r, { once: true }); setTimeout(r, 400) }) // (the whole HUD, not only its first script)
-    page = frame.contentWindow.program; visor = new Visor(stage, $('.deck'), frame, $('.sheet')); visor.open(); new MutationObserver(() => { if (!id) { still = performance.now() + 600; follow() } }).observe(frame.contentDocument.querySelector('.news'), { childList: true, subtree: true, attributeFilter: ['class'] }); page.set('until', t.game.until); page.set('task', t.game.task); page.define('answer', (what, n) => { if (what === 'phone') hold(true); else play.answer(what, n) }); page.define('leave', () => desk.leave()); page.define('again', () => { if (mode === 'yours') play.begin(); else take() })
-    if (picture) slowly(world.lighten()).then(() => { picture.relight(); paint() })
+    page = frame.contentWindow.program; visor = new Visor(stage, $('.deck'), frame, $('.sheet')); visor.open(); new MutationObserver(() => { if (!id) { still = performance.now() + 600; follow() } }).observe(frame.contentDocument.querySelector('.news'), { childList: true, subtree: true, attributeFilter: ['class'] }); labels(); page.define('answer', (what, n) => { if (what === 'phone') hold(true); else play.answer(what, n) }); page.define('leave', () => desk.leave()); page.define('again', () => { if (mode === 'yours') play.begin(); else take() })
+    if (picture) {
+      const illuminate = async () => {
+        if (prepared) {
+          const lit = await preparing.lit
+          if (lit) world.mesh.data = lit
+          else {
+            // A worker can also fail after the first message.
+            const copy = await slowly(build({ things }))
+            await slowly(copy.lighten())
+            world.mesh.data = copy.mesh.data
+          }
+        } else await slowly(world.lighten())
+        if (!picture.lost) { picture.relight(); paint() }
+      }
+      illuminate()
+    } else preparing?.stop()
     signs = new Signs($('.signs'), t.game.aim.lamp, calm); picture?.extras.push(signs); marsh = site(t.game); play = new Play(world, marsh.over(page), t.game); marsh.play = play
     if (picture) { desk = new Screen({ ...SCREEN, picture, canvas, src: `${here}marsh/marsh.html?lang=${lang}`, title: t.computer, letters: caps(lang), calm, turn: sat, again: () => paint(), over: under }); picture.extras.push(desk); play.wants.push((p) => desk.wants(p)); marsh.show(desk.frame)
       const lid = shining(new Screen({ ...LAPTOP, picture, canvas, src: `${here}marsh/marsh.html?lang=${lang}`, title: t.laptop, calm, turn: sat, again: () => paint(), over: under })); picture.extras.push(lid); marsh.show(lid.frame); desk = several(desk, lid)
     }
     play.calm = calm; if (picture) { phone = new Phone({ picture, stage, deck: $('.deck'), src: `${here}marsh/marsh.html?lang=${lang}`, title: t.phone, calm, turn: given }); picture.extras.push(phone); marsh.show(phone.frame) }
     play.step(1 / 60); if (calm || !picture) for (let i = 0; i < STILL; i++) play.step(1 / 30); fit(); paint(); wake()
-    signs.ready().then(() => { if (id) return; signs.step(1, play); signs.step(1, play); paint() }) // (where nothing runs, the words of the world come a little later, by themselves)
-    sheet = await (await fetch(`${here}hud/hud.css`)).text(); root.dispatchEvent(new CustomEvent('ready')); offer()
+    signs.ready().then(() => { $('.signs').contentDocument.querySelectorAll('.flag').forEach((flag,i) => { flag.textContent = t.game.names[world.lamps[i].who] }); signs.old = true; if (id) return; signs.step(1, play); signs.step(1, play); paint() }) // (where nothing runs, the words of the world come a little later, by themselves)
+    sheet = await (await fetch(`${here}hud/hud.css`)).text(); stage.classList.remove('waiting'); root.dispatchEvent(new CustomEvent('ready')); buffers(); onGameReady?.(); offer()
   }
   new ResizeObserver(fit).observe(stage); document.addEventListener('visibilitychange', () => { if (document.hidden) sleep(); else wake(); offer() })
   // (A busy browser may tell "out" and "in" in one call: the last one counts.)
-  new IntersectionObserver((all) => { seen = all.at(-1).isIntersecting; if (seen) wake(); else { if (mode === 'yours') into('away'); sleep() } }).observe(stage)
-  new IntersectionObserver((all) => { near = all.at(-1).intersectionRatio >= 0.6; offer() }, { threshold: [0, 0.6] }).observe(stage); new IntersectionObserver((all) => all.some((e) => e.isIntersecting) && open(), { rootMargin: '900px' }).observe(stage)
+  // The page starts at "still" while the GPU check is pending, even on a fast
+  // machine. Only an explicit still preview or a motion preference suppresses
+  // the introduction. Light mode already caps the size of the drawing buffer.
+  const fixed = new URLSearchParams(location.search).get('level') === 'still'
+  // Start the world and its HTML overlays before any part enters the
+  // viewport. Only the animation and the timed lift depend on visibility.
+  const preview = () => {
+    if (!opened && !document.hidden && close && !calm && !fixed && (seen || scrollY > 0)) open()
+  }
+  // A long way from the stage, retain the world, controls, shaders and
+  // HUD state. Only the resolution-dependent scratch buffers can go.
+  // The worker can prepare the landscape as the pond appears. Delay
+  // allocating the game canvas until a reader actually approaches it.
+  let pending = !calm && !fixed && !document.hidden && !navigator.connection?.saveData ? prepareWorld() : null
+  // The reader can stay on the hero indefinitely. A downwards scroll
+  // inside the preparation margin starts the graphics context immediately.
+  if (!calm && !fixed) {
+    const approach = () => {
+      if (scrollY <= 0) return
+      removeEventListener('scroll', approach)
+      preview()
+    }
+    addEventListener('scroll', approach, { passive: true })
+  }
+  let close = false, parked = false, release
+  function buffers() {
+    clearTimeout(release)
+    if (close || seen) {
+      if (parked) { parked = false; frame.hidden = false; fit(); paint() }
+      return
+    }
+    if (!play || !picture || parked) return
+    release = setTimeout(() => {
+      if (close || seen || id || picture.lost) return
+      parked = true
+      picture.size(1, 1, 1)
+      visor.sheet.width = visor.sheet.height = 1
+    }, 750)
+  }
+  const scout = new IntersectionObserver(entries => {
+    close = entries.at(-1).isIntersecting
+    if (page) frame.hidden = !close && !seen
+    buffers(); preview()
+  }, { rootMargin: '3040px 0px' })
+  scout.observe(stage)
+  new IntersectionObserver(events => {
+    const e = events.at(-1)
+    seen = e.isIntersecting
+    buffers()
+    near = seen && e.intersectionRect.height >= Math.min(e.boundingClientRect.height, innerHeight) * .6
+    if (seen) { wake(); preview() }
+    else { if (mode === 'yours') into('away'); sleep() }
+    offer()
+  }, { threshold: [0, .25, .4, .5, .6, .75] }).observe(stage)
+  document.addEventListener('visibilitychange', preview)
   let walk = ''; const say = () => { $('.hands').innerHTML = lifted ? '' : opened && world && !picture ? t.still : walk + t.hands }, names = (...all) => { walk = all.map((k) => `<kbd>${k}</kbd>`).join('') + ' '; say() }; names(...(lang === 'fr' ? 'ZQSD' : 'WASD')); navigator.keyboard?.getLayoutMap?.().then((m) => names(...['KeyW', 'KeyA', 'KeyS', 'KeyD'].map((k) => m.get(k).toUpperCase())), () => {})
   return { pause() { stopped = true; sleep() }, resume() { stopped = false; wake() }, get test() { return { play, picture, page, world, phone, desk, marsh, visor, signs, shoot, into, take, get mode() { return mode } } } }
 }
