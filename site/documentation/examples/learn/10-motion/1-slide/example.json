@@ -1,0 +1,18 @@
+{
+    "id": "learn/10-motion/1-slide",
+    "folder": "record",
+    "order": [
+        "record.css",
+        "record.fletx",
+        "index.html",
+        "record.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web record -o out\nfroglight --site out --size 380x480",
+        "html": "froglight --site record --size 380x480",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 460
+    }
+}

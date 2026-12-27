@@ -1,0 +1,20 @@
+{
+    "id": "learn/08-pictures/3-sky",
+    "folder": "pond",
+    "after": "learn/08-pictures/2-night",
+    "order": [
+        "pond.css",
+        "pond.fletx",
+        "index.html"
+    ],
+    "run": {
+        "froglet": "frog build --target web pond -o out\nfroglight --site out --size 380x540",
+        "html": "froglight --site pond --size 380x540",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 420,
+        "light": "light-dark(#23606f, #12133f)",
+        "scheme": true
+    }
+}

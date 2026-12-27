@@ -1,0 +1,25 @@
+include std.dom;
+include "record.css" as css;
+
+export fun App(): Node {
+    state out = false;
+    state playing = false;
+
+    fun press(): Void {
+        out = true;
+        playing = !playing;
+    }
+
+    return <main>
+        <div class={if (out) css.out else css.away}>
+            <div class={css.sleeve}></div>
+            <div class={if (playing) css.turning else css.record}>
+            </div>
+        </div>
+        <h1>Grasse matinée</h1>
+        <p>Moss et Dew</p>
+        <button onClick={press}>
+            {if (playing) "Pause" else "Écouter"}
+        </button>
+    </main>;
+}

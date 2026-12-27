@@ -1,0 +1,41 @@
+include std.dom;
+include "ticket.css" as css;
+
+export fun App(): Node {
+    state name = "";
+    state mail = "";
+    state rug = false;
+
+    return <main>
+        <section class={css.ticket} aria-label="Your ticket">
+            <h1>Cinema by the pond</h1>
+            <p class={css.who}>
+                {if (name == "") "Your name" else name}
+            </p>
+            <p class={css.stub}>
+                <span>Saturday at 9 pm</span>
+                <span>{if (rug) "1 blanket"}</span>
+            </p>
+        </section>
+        <form>
+            <label>
+                Your name
+                <input id="name" autocomplete="name"
+                    value={name}
+                    onInput={(e) -> { name = e.target.value; }}/>
+            </label>
+            <label>
+                Your e-mail
+                <input id="mail" type="email"
+                    autocomplete="email"
+                    value={mail}
+                    onInput={(e) -> { mail = e.target.value; }}/>
+            </label>
+            <label class={css.choice}>
+                Keep a blanket for me
+                <input type="checkbox" checked={rug}
+                    onChange={() -> { rug = !rug; }}/>
+            </label>
+        </form>
+    </main>;
+}

@@ -1,0 +1,18 @@
+include std.dom;
+include "record.css" as css;
+
+export fun App(): Node {
+    state out = false;
+
+    return <main>
+        <div class={if (out) css.out else css.away}>
+            <div class={css.sleeve}></div>
+            <div class={css.record}></div>
+        </div>
+        <h1>Slow Morning</h1>
+        <p>Moss and Dew</p>
+        <button onClick={() -> { out = !out; }}>
+            {if (out) "Put it back" else "Take it out"}
+        </button>
+    </main>;
+}

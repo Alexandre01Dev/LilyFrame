@@ -1,0 +1,156 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Term, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            A week that you read at a glance: the days side by side, the hours from top to bottom, and each thing in its
+            place.
+        </Lead>
+        <div style={{"max-width": "560px", "margin": "0 auto"}}><Window id="learn/06-place"/></div>
+        <p>
+            Click on <em>Lunch</em>: the line at the bottom says with whom. Then make the window narrower. The five days
+            shrink together. You are going to make this window in five pieces, in a folder called <code>week</code>.
+        </p>
+
+        <h2>Two ends of one line</h2>
+        <Example id="learn/06-place/1-line"/>
+        <p>
+            <strong>Your turn.</strong> Write <code>center</code> in the place of <code>baseline</code>. The small words go
+            up a little, and no longer stand on the same line as the title. Put <code>baseline</code> back.
+        </p>
+        <p>
+            <code>display: flex</code> puts what <code>header</code> holds side by side. This is
+            a <Term id="flexbox">flexible box</Term>. Three lines say how:
+        </p>
+        <ul>
+            <li><code>justify-content: space-between</code> puts the room that is left between the two. With <code>center</code>,
+                they would stand together in the middle.</li>
+            <li><code>align-items: baseline</code> stands them on the same line, as the words of a sentence.</li>
+            <li><code>gap: 16px</code> is the room that always stays between them, even in a narrow window.</li>
+        </ul>
+
+        <h2>Six columns</h2>
+        <Example id="learn/06-place/2-columns"/>
+        <p>
+            Rows and columns that have to agree are a <Term id="grid">grid</Term>. You draw it first, and fill it
+            afterwards. <code>auto</code> makes the first column as wide as its words. <code>repeat(5, 1fr)</code> makes five
+            others, and each takes one equal part of the room that is left.
+        </p>
+        <p>
+            The rows are said in the same way: one for the names of the days, then nine, one for each hour from 9 to 18. The
+            names have no place of their own. Each one takes the next free cell.
+        </p>
+        <p>
+            The lines between the cells have numbers. The first is 1, and the last can be written <code>-1</code>.
+            So <code>grid-column: 1 / -1</code> takes the line of 9 o’clock from one side to the other,
+            and <code>grid-row: 1 / -1</code> colours Wednesday from top to bottom.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Write <code>repeat(7, 1fr)</code>. Then, in <code>week.fletx</code>, add two lines
+            after Friday: <code>{"<b>Sat</b>"}</code> and <code>{"<b>Sun</b>"}</code>. Everybody moves up to make room.
+        </p>
+
+        <h2>Each thing in its place</h2>
+        <Example id="learn/06-place/3-cells"/>
+        <p>
+            Each block has one line in the style sheet. <code>.dance</code> is in the third column, Tuesday, from line 9 to
+            line 11. The day starts on line 2, at 9 o’clock, so line 9 is 16 and line 11 is 18: two hours of dance, and a block
+            twice as high as the dentist. <code>--is</code> gives its colour to the block.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Move the dance to Thursday: write <code>5</code> after its <code>grid-column</code>.
+        </p>
+        <p>
+            Now look at Thursday. It is wider than the other days. <em>Photography</em> is a long word, and a column
+            of <code>1fr</code> is never narrower than the longest word in it. The next piece repairs this.
+        </p>
+
+        <h2>Five equal days</h2>
+        <Example id="learn/06-place/4-equal"/>
+        <p>
+            <code>minmax(0, 1fr)</code> gives two sizes: the smallest that the column may have, then its part of the room. With 0,
+            a long word has nothing to say any more, and the five days are equal whatever you write in them.
+        </p>
+        <p>
+            The word is then too long for its block. In <code>week.fletx</code>, <code>{"<wbr/>"}</code> marks the place where
+            it may be cut, and nothing shows when there is room for all of it. The <code>{"<span>"}</code> keeps the two halves
+            together, because the button is a flexible box too, and would put them side by side.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Take <code>{"<wbr/>"}</code> away. The word runs over the edge of its block, and the days
+            do not move.
+        </p>
+
+        <h2>Fill the window</h2>
+        <Example id="learn/06-place/5-rest"/>
+        <p>
+            Click on a block: its button writes in <code>note</code>, as in <Xref page="learn/02-timer">lesson 2</Xref>, and the
+            line at the bottom follows.
+        </p>
+        <p>
+            <code>main</code> is now a grid of three rows. The title and the note take the height of their
+            words, <code>auto</code>. The week, between the two, takes all the rest, <code>1fr</code>. <code>100vh</code> is the
+            height of the window, and <code>border-box</code> counts the padding in it. In a taller window, the hours are taller,
+            and the note stays at the bottom.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Write <code>70vh</code> in the place of <code>100vh</code>. The week gives up its room,
+            and the title and the note keep theirs.
+        </p>
+
+        <h2>Which one to take</h2>
+        <p>
+            For things in one line, each as wide as it needs, take the flexible box: a title and its button, a row of tags. For
+            rows and columns that agree with each other, take the grid. One goes inside the other, as the button does
+            here.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>A week that fits its window. Put your own days in it.</p>
+        <Folder id="learn/06-place"/>
+
+        <Recap>
+            <ul>
+                <li><code>display: flex</code> makes a line, <code>justify-content</code> shares the room
+                    and <code>align-items</code> lines things up.</li>
+                <li><code>display: grid</code> makes rows and columns, and <code>1fr</code> is a part of the room that is
+                    left.</li>
+                <li><code>grid-column</code> and <code>grid-row</code> give a place, from one line to another.</li>
+                <li><code>minmax(0, 1fr)</code> keeps columns equal whatever they hold.</li>
+                <li><code>auto 1fr auto</code> keeps a title at the top and a note at the bottom. Every property is
+                    in <Xref page="reference/css/grid">Grids</Xref> and <Xref page="reference/css/flex">Flexible
+                    boxes</Xref>.</li>
+            </ul>
+            <Try>
+                Dew comes to help on Thursday and Friday, from 14 to 15. Make one block that covers the two days.
+            </Try>
+            <Answer>
+                <Change file="week/week.css" text={" .bike { grid-column: 6; grid-row: 8 / 11; --is: #b9dd74; }\n" +
+                    "+.help { grid-column: 5 / 7; grid-row: 7 / 8; --is: #8fe0d0; }"}/>
+                <Change file="week/week.fletx" text={"             }}>Bike</button>\n" +
+                    "+            <button class={css.help} onClick={() -> {\n" +
+                    "+                note = \"Dew helps with the shelves.\";\n" +
+                    "+            }}>Dew helps</button>\n" +
+                    "         </div>"}/>
+                <p>
+                    Thursday starts at the fifth line and Friday ends at the seventh. 14 o’clock is line 7, one hour before the bike.
+                    The gap between the two days is covered too.
+                </p>
+            </Answer>
+            <Try>Show the evening as well, until 21, with a line at 18.</Try>
+            <Answer>
+                <Change file="week/week.css" text={"-  grid-template-rows: auto repeat(9, 1fr);\n" +
+                    "+  grid-template-rows: auto repeat(12, 1fr);"}/>
+                <Change file="week/week.css" text={" .at15 { grid-row: 8; }\n" +
+                    "+.at18 { grid-row: 11; }"}/>
+                <Change file="week/week.fletx" text={"             <p class={css.at15}>15</p>\n" +
+                    "+            <p class={css.at18}>18</p>"}/>
+                <p>
+                    Three more hours are three more rows. The blocks keep their lines and become a little less high. The colour of
+                    Wednesday still goes to the bottom, because <code>-1</code> is the last line, wherever it is.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

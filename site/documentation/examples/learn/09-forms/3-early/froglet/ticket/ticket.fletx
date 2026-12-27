@@ -1,0 +1,66 @@
+include std.dom;
+include "ticket.css" as css;
+
+// What is wrong with a name, or nothing: "".
+fun wrongName(name: String): String {
+    if (name == "") { return "Whose ticket is it?"; }
+    return "";
+}
+
+fun wrongMail(mail: String): String {
+    if (mail == "") { return "Where do we send the ticket?"; }
+    if (!mail.contains("@")) {
+        return "There is no @ in this address.";
+    }
+    if (mail.endsWith("@")) {
+        return "Write what comes after the @.";
+    }
+    return "";
+}
+
+export fun App(): Node {
+    state name = "";
+    state mail = "";
+    state rug = false;
+    derived nameSays = wrongName(name);
+    derived mailSays = wrongMail(mail);
+
+    return <main>
+        <section class={css.ticket} aria-label="Your ticket">
+            <h1>Cinema by the pond</h1>
+            <p class={css.who}>
+                {if (name == "") "Your name" else name}
+            </p>
+            <p class={css.stub}>
+                <span>Saturday at 9 pm</span>
+                <span>{if (rug) "1 blanket"}</span>
+            </p>
+        </section>
+        <form>
+            <label>
+                Your name
+                <input id="name" autocomplete="name"
+                    value={name}
+                    aria-describedby="name-says"
+                    aria-invalid={nameSays != ""}
+                    onInput={(e) -> { name = e.target.value; }}/>
+            </label>
+            <p id="name-says" class={css.wrong}>{nameSays}</p>
+            <label>
+                Your e-mail
+                <input id="mail" type="email"
+                    autocomplete="email"
+                    value={mail}
+                    aria-describedby="mail-says"
+                    aria-invalid={mailSays != ""}
+                    onInput={(e) -> { mail = e.target.value; }}/>
+            </label>
+            <p id="mail-says" class={css.wrong}>{mailSays}</p>
+            <label class={css.choice}>
+                Keep a blanket for me
+                <input type="checkbox" checked={rug}
+                    onChange={() -> { rug = !rug; }}/>
+            </label>
+        </form>
+    </main>;
+}

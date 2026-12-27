@@ -1,0 +1,43 @@
+include std.dom;
+include "recipe.css" as css;
+
+export fun App(): Node {
+    state people = 4;
+
+    return <article>
+        <header>
+            <h1>Crumble aux mûres</h1>
+            <p class={css.taste}>
+                Le fruit bout, la croûte craque.
+            </p>
+        </header>
+        <main>
+            <div class={css.people}>
+                <button aria-label="Une personne de moins"
+                    disabled={people == 1}
+                    onClick={() -> { people = people - 1; }}>
+                    −
+                </button>
+                <p>Pour {people}</p>
+                <button aria-label="Une personne de plus"
+                    onClick={() -> { people = people + 1; }}>
+                    +
+                </button>
+            </div>
+            <div class={css.list}>
+                <b>{150 * people} g</b> <span>mûres</span>
+                <b>{30 * people} g</b> <span>sucre</span>
+                <b>{45 * people} g</b> <span>farine</span>
+                <b>{30 * people} g</b> <span>beurre</span>
+            </div>
+            <p>
+                Versez les mûres dans un plat, avec la moitié du
+                sucre. Du bout des doigts, mêlez le beurre à la
+                farine et au reste du sucre. On dirait du sable
+                mouillé. Parsemez-en les fruits sans appuyer.
+                Laissez cuire 35 minutes à 180 degrés, jusqu’à ce
+                que le jus remonte sur les bords.
+            </p>
+        </main>
+    </article>;
+}

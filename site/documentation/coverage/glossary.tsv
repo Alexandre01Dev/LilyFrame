@@ -51,3 +51,5 @@ timer	Timer	What the system calls back after a time that you give.	Minuterie	Ce 
 gradient	Gradient	A colour that turns into another along a line or around a point.	Dégradé	Une couleur qui en devient une autre le long d’une ligne ou autour d’un point.
 mask	Mask	A picture that says which parts of an element are seen.	Masque	Une image qui dit quelles parties d’un élément se voient.
 anchor	Anchor	An element that another one keeps beside it, wherever it goes.	Ancre	Un élément à côté duquel un autre reste, où qu’il aille.
+transition	Transition	A property that goes from one value to another over a short time, instead of all at once.	Transition	Une propriété qui passe d’une valeur à une autre en un court moment, au lieu d’un seul coup.
+animation	Animation	A movement written in steps, which can start alone and start again.	Animation	Un mouvement écrit en étapes, qui peut partir tout seul et recommencer.

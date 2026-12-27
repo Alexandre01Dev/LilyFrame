@@ -1,0 +1,24 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#1d2040, #eceefb);
+  --soft: light-dark(#666b8f, #9ea3c8);
+  font: 15px/1.4 system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  background: light-dark(#f4f5fc, #14162a);
+  color: var(--ink);
+}
+h1, p { margin: 0; }
+main {
+  padding: 18px;
+}
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+}
+h1 { font-size: 28px; font-weight: 650; }
+header p { color: var(--soft); }

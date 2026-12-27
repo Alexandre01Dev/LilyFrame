@@ -9,6 +9,8 @@ export fun App(): Node {
         <p>{"What a screen reader is told of the page: names, roles and states."}</p>
         <h3 id="anchor">{"Anchor"}</h3>
         <p>{"An element that another one keeps beside it, wherever it goes."}</p>
+        <h3 id="animation">{"Animation"}</h3>
+        <p>{"A movement written in steps, which can start alone and start again."}</p>
         <h3 id="attribute">{"Attribute"}</h3>
         <p>{"A value written in a tag, such as "}<code>{"href"}</code>{" in "}<code>{"<a href=\"…\">"}</code>{"."}</p>
         <h3 id="baseline">{"Baseline"}</h3>
@@ -24,6 +26,7 @@ export fun App(): Node {
         <p>{"The same on the box that holds an element, instead of the screen."}</p>
         <h3 id="css-pixel">{"CSS pixel"}</h3>
         <p>{"The unit of a page. On a dense screen it covers several dots."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/08-pictures">{"Colours, light and pictures"}</Xref>{"."}</p>
         <h3 id="derived">{"Derived value"}</h3>
         <p>{"A value counted from others, always up to date."}</p>
         <p class="run-note">{"Explained in "}<Xref page="learn/02-timer">{"A tea timer, from nothing"}</Xref>{"."}</p>
@@ -37,8 +40,10 @@ export fun App(): Node {
         <p>{"A Froglet file that holds markup: a screen or a component."}</p>
         <h3 id="flexbox">{"Flexible box"}</h3>
         <p>{"A row or a column whose elements share the room that is left."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/06-place">{"Put things in their place"}</Xref>{"."}</p>
         <h3 id="frame">{"Frame"}</h3>
         <p>{"One picture of the window. At 60 a second, each one has 16.7 milliseconds."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/10-motion">{"Make it move"}</Xref>{"."}</p>
         <h3 id="frog">{"frog"}</h3>
         <p>{"The command that checks, runs and builds Froglet programs."}</p>
         <h3 id="froglet">{"Froglet"}</h3>
@@ -49,10 +54,12 @@ export fun App(): Node {
         <p>{"The drawing of a letter in a font."}</p>
         <h3 id="gradient">{"Gradient"}</h3>
         <p>{"A colour that turns into another along a line or around a point."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/08-pictures">{"Colours, light and pictures"}</Xref>{"."}</p>
         <h3 id="grant">{"Grant"}</h3>
         <p>{"A permission given when the application starts, with "}<code>{"--grant"}</code>{"."}</p>
         <h3 id="grid">{"Grid"}</h3>
         <p>{"Rows and columns drawn in advance, in which elements take their cells."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/06-place">{"Put things in their place"}</Xref>{"."}</p>
         <h3 id="host">{"Host"}</h3>
         <p>{"The program that holds the window and shows the page in it."}</p>
         <h3 id="inspector">{"Inspector"}</h3>
@@ -67,6 +74,7 @@ export fun App(): Node {
         <p>{"The file that gives the application its name, its icon and its colours."}</p>
         <h3 id="mask">{"Mask"}</h3>
         <p>{"A picture that says which parts of an element are seen."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/08-pictures">{"Colours, light and pictures"}</Xref>{"."}</p>
         <h3 id="media-query">{"Media query"}</h3>
         <p>{"A condition of a style sheet on the screen, such as its width or its colours at night."}</p>
         <h3 id="module">{"Module"}</h3>
@@ -103,12 +111,15 @@ export fun App(): Node {
         <p class="run-note">{"Explained in "}<Xref page="learn/02-timer">{"A tea timer, from nothing"}</Xref>{"."}</p>
         <h3 id="store">{"Store"}</h3>
         <p>{"A state in a file of its own, which several screens read."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/13-share">{"What the screens share"}</Xref>{"."}</p>
         <h3 id="stylesheet">{"Style sheet"}</h3>
         <p>{"A file of CSS rules."}</p>
         <h3 id="texture">{"Texture"}</h3>
         <p>{"A picture held by the graphics card."}</p>
         <h3 id="timer">{"Timer"}</h3>
         <p>{"What the system calls back after a time that you give."}</p>
+        <h3 id="transition">{"Transition"}</h3>
+        <p>{"A property that goes from one value to another over a short time, instead of all at once."}</p>
         <h3 id="view">{"View"}</h3>
         <p>{"One page shown by another program, through the C library."}</p>
         <h3 id="viewport">{"Viewport"}</h3>

@@ -1,0 +1,18 @@
+{
+    "id": "learn/07-text/1-room",
+    "folder": "recipe",
+    "order": [
+        "recipe.css",
+        "recipe.fletx",
+        "index.html",
+        "recipe.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web recipe -o out\nfroglight --site out --size 380x640",
+        "html": "froglight --site recipe --size 380x640",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 440
+    }
+}
