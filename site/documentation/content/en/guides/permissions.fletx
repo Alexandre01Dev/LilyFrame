@@ -47,7 +47,7 @@ export fun App(): Node {
 
         <h2>What needs no permission</h2>
         <ul>
-            <li>A file that the person chooses in a dialog. Choosing is the permission (<Xref page="guides/open-save">Open and save files</Xref>).</li>
+            <li>A file that the person chooses in a dialog, even outside your folders. The application must have <code>fs</code> for one folder at least (<Xref page="guides/open-save">Open and save files</Xref>).</li>
             <li>Copy and paste with the usual keys, in a field.</li>
             <li>A link to a website, when it is clicked: it opens in the browser.</li>
             <li><code>localStorage</code>, which keeps its text apart for each application.</li>

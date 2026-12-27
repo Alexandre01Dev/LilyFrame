@@ -1,0 +1,47 @@
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.menu</code> puts your commands in the menu bar at the top of the screen, on macOS, with their keys.</Lead>
+        <Example id="reference/host/menu"/>
+        <Shot src="examples/reference/host/menu/output/chosen.png" alt="The page after a choice in the menu bar: the line under the button says Chosen: pinned">
+            The page after the person chose Pinned in the menu.
+        </Shot>
+
+        <h2>Test that it is there</h2>
+        <p>The menu exists on macOS, in an application started with <code>--app</code>. Test <code>lilyframe.menu</code> before you use it. On Windows and Linux, an application draws its menus in its window: keep a button for each action, as the example does. All names are on <Xref page="reference/host">the desktop host</Xref>.</p>
+        <p>Until the page sets a menu, the application has the usual one: App, File, Edit, View, Window and Help. No permission is needed.</p>
+
+        <h2>Set the menu</h2>
+        <p><code>menu.setApplicationMenu(items)</code> takes a list of items, shaped as Electron's templates. It replaces the whole bar and returns nothing.</p>
+        <table>
+            <thead><tr><th>Field</th><th>Value</th></tr></thead>
+            <tbody>
+                <tr><td><code>label</code></td><td>the words of the item</td></tr>
+                <tr><td><code>submenu</code></td><td>a list of items</td></tr>
+                <tr><td><code>click</code></td><td>your function, called with the item when the person chooses it</td></tr>
+                <tr><td><code>id</code></td><td>a name for an item without <code>click</code></td></tr>
+                <tr><td><code>accelerator</code></td><td>keys, such as <code>CmdOrCtrl+Shift+N</code> or <code>F5</code></td></tr>
+                <tr><td><code>type</code></td><td><code>normal</code>, <code>separator</code>, <code>checkbox</code>, <code>radio</code>, <code>submenu</code></td></tr>
+                <tr><td><code>enabled</code>, <code>checked</code>, <code>visible</code></td><td><code>true</code> or <code>false</code></td></tr>
+                <tr><td><code>registerAccelerator</code></td><td><code>false</code> shows the keys and leaves them to the page</td></tr>
+                <tr><td><code>role</code></td><td>an item that the system knows, without a <code>click</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Roles</h2>
+        <p>Whole menus: <code>appMenu</code>, <code>fileMenu</code>, <code>editMenu</code>, <code>viewMenu</code>, <code>windowMenu</code>, <code>help</code>.</p>
+        <p>Items: <code>about</code>, <code>services</code>, <code>hide</code>, <code>hideOthers</code>, <code>unhide</code>, <code>quit</code>, <code>minimize</code>, <code>zoom</code>, <code>front</code>, <code>togglefullscreen</code>, <code>close</code>, <code>undo</code>, <code>redo</code>, <code>cut</code>, <code>copy</code>, <code>paste</code>, <code>pasteAndMatchStyle</code>, <code>delete</code>, <code>selectAll</code>, <code>resetZoom</code>, <code>zoomIn</code>, <code>zoomOut</code>.</p>
+        <p>Keep <code>editMenu</code> in your menu: its keys are how copy and paste reach your fields.</p>
+
+        <h2>Hear the items without a function</h2>
+        <p><code>menu.onClick(fn)</code> gives one listener for every item that has an <code>id</code> and no <code>click</code>. It receives the <code>id</code>.</p>
+
+        <h2>When something is wrong</h2>
+        <p>A menu that cannot be read throws, and the previous menu stays:</p>
+        <Code text={"TypeError: lilyframe.menu: the menu has no item"}/>
+        <p>To check a menu without a hand, choose an item by its path of titles. FrogLight says <code>chosen</code>, or <code>no such item</code> for an item that is missing or disabled.</p>
+        <Run command={"froglight --site notes --app --menu \"Notes>New note\" --wait 300 --capture chosen.bmp"} on="macOS"/>
+    </Page>;
+}

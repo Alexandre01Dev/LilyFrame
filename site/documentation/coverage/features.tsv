@@ -1064,17 +1064,13 @@ c-type	lfe_source
 c-type	lfe_target
 c-type	lfe_view_options
 inspector-message	agent.context
-inspector-message	agent.json
 inspector-message	attr.set
 inspector-message	changes
 inspector-message	class.toggle
 inspector-message	close
 inspector-message	console.eval
 inspector-message	console.read
-inspector-message	device.css
 inspector-message	device.get
-inspector-message	device.html
-inspector-message	device.js
 inspector-message	device.set
 inspector-message	dock
 inspector-message	hello
@@ -1083,7 +1079,6 @@ inspector-message	idb.start
 inspector-message	inline.set
 inspector-message	network.body
 inspector-message	network.clear
-inspector-message	network.js
 inspector-message	network.list
 inspector-message	network.record
 inspector-message	node.describe
@@ -1096,10 +1091,7 @@ inspector-message	overlay.highlight
 inspector-message	overlay.pick
 inspector-message	paint.at
 inspector-message	paint.highlight
-inspector-message	prefs.get
-inspector-message	prefs.json
 inspector-message	prefs.set
-inspector-message	sources.js
 inspector-message	sources.list
 inspector-message	sources.read
 inspector-message	stats

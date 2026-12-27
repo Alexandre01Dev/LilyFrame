@@ -1,0 +1,10 @@
+{
+    "id": "reference/host/manifest",
+    "folder": "notes",
+    "order": ["manifest.json", "index.html", "notes.css"],
+    "run": {
+        "html": "froglight --site notes --app --size 640x200",
+        "on": "Windows, macOS"
+    },
+    "window": { "height": 200, "under": true, "bar": "page" }
+}

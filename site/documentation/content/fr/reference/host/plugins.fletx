@@ -1,0 +1,55 @@
+// from: 47cb9306
+include std.dom;
+import site.{Page, Lead, Run, Code, Care, Shot, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une extension est une bibliothèque à vous que la page peut appeler. La même page montre aussi un fichier dans le gestionnaire de fichiers du système.</Lead>
+        <Shot src="examples/reference/host/plugins/output/html.fr.png" alt="Une fenêtre intitulée Une extension en C, avec trois lignes : Hello Mint, hello, Évènement : 1">
+            Deux réponses de l’extension, puis un évènement qu’elle a envoyé.
+        </Shot>
+        <Excerpt id="reference/host/plugins" file="notes.js" lines="10-14"/>
+
+        <h2>Le compiler et le charger</h2>
+        <Run command={"clang -dynamiclib notes/hello.c -o hello.dylib\nfroglight --site notes --app --plugin hello=hello.dylib"} on="macOS"/>
+        <p><code>--plugin name=library</code> charge la bibliothèque et donne à la page la permission <code>plugin</code>. Seule cette option charge une extension : rien dans le dossier d’une page ne le peut.</p>
+        <Care>Une extension est du code natif : elle peut faire tout ce que vous pouvez faire. Chargez les vôtres.</Care>
+
+        <h2>L’appeler</h2>
+        <p>Chaque extension est rangée sous son nom, dans <code>lilyframe.plugins</code>, l’un des noms du <Xref page="reference/host">programme hôte</Xref>.</p>
+        <table>
+            <thead><tr><th>Vous écrivez</th><th>Vous recevez</th></tr></thead>
+            <tbody>
+                <tr><td><code>plugins.hello.call(op, arg)</code></td><td>le texte que l’extension a répondu</td></tr>
+                <tr><td><code>plugins.hello.json(op, arg)</code></td><td>la réponse lue comme du JSON ; une réponse <code>{"{"}"e":…{"}"}</code> est levée comme une erreur</td></tr>
+                <tr><td><code>plugins.hello.onEvent(fn)</code></td><td>entend ce que l’extension envoie ; rend une fonction qui arrête</td></tr>
+                <tr><td><code>plugins.hello.toBase64(bytes)</code></td><td>des octets en texte</td></tr>
+                <tr><td><code>plugins.hello.fromBase64(text)</code></td><td>un texte en octets</td></tr>
+            </tbody>
+        </table>
+        <p><code>op</code> et <code>arg</code> sont des textes. Une extension qui échoue sans rien dire répond <code>{"{"}"e":"EIO"{"}"}</code>.</p>
+
+        <h2>En écrire une</h2>
+        <p>Une extension exporte des fonctions C. Les trois premières sont obligatoires.</p>
+        <table>
+            <thead><tr><th>Fonction</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>lf_plugin_abi_version</code></td><td>rend 1</td></tr>
+                <tr><td><code>lf_plugin_call</code></td><td>reçoit <code>op</code> et <code>arg</code>, donne une réponse</td></tr>
+                <tr><td><code>lf_plugin_free</code></td><td>libère une réponse</td></tr>
+                <tr><td><code>lf_plugin_init</code></td><td>facultative : reçoit une fonction qui réveille l’application, puis les dossiers de la page</td></tr>
+                <tr><td><code>lf_plugin_poll</code></td><td>facultative : donne l’évènement qui attend, en JSON</td></tr>
+                <tr><td><code>lf_plugin_shutdown</code></td><td>facultative : appelée quand l’extension s’arrête</td></tr>
+            </tbody>
+        </table>
+        <Excerpt id="reference/host/plugins" file="hello.c" fold={14}/>
+
+        <h2>Montrer un fichier dans le gestionnaire de fichiers</h2>
+        <p><code>shell.showItemInFolder(path)</code> ouvre le gestionnaire de fichiers du système avec le fichier sélectionné. Il faut un dossier donné avec <code>fs</code> ou <code>fs-read</code>, un chemin à l’intérieur, et un clic.</p>
+        <Code file="notes.js" text={"button.onclick = () => {\n" +
+            "  lily.shell.showItemInFolder(folder + '/lily.txt');\n" +
+            "};"}/>
+        <p>Un chemin hors des dossiers est refusé avec <code>EACCES: shell.reveal /etc/hosts EACCES</code>, et un fichier absent avec <code>ENOENT</code>.</p>
+        <p><strong>Le message dit que <code>fs</code> n’est pas accordé, et vous l’avez donné.</strong> L’appel n’a pas eu lieu pendant un clic. Faites-le directement dans la fonction du clic, avant toute boîte de dialogue.</p>
+    </Page>;
+}

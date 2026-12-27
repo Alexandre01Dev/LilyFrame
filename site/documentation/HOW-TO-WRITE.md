@@ -259,8 +259,8 @@ The reader's own browser draws it. That is said once, on `learn/index`: do not s
 
 - Styles, scripts, modules (`import` between files of the folder), `new Worker("primes.js")`, `fetch` of a file of the folder,
   canvas, pictures and fonts of the folder.
-- `window.lilyframe`, for lessons 7 to 9, is a stand-in (`shell/parts/stand-in.js`): `fs` (`home`, `exists`, `readFile`,
-  `writeFile`, `unlink`) over two notes that live in the page, and `dialog` (`showOpenDialog`, `showSaveDialog`) drawn in the page. It has
+- `window.lilyframe`, for lessons 7 to 9, is a stand-in (`shell/parts/stand-in.js`): `fs` (`home`, `stat`, `readFile`,
+  `writeFile`, `delete`) over two notes that live in the page, and `dialog` (`showOpenDialog`, `showSaveDialog`) drawn in the page. It has
   no `menu`: your code must test it, `if (!lily.menu) return;`, as an application has to on Windows and Linux.
 - `localStorage` lasts as long as the page.
 - No Node, no `<iframe>`, no link from one page of the folder to another: for these, no window; show the picture that LilyFrame drew.

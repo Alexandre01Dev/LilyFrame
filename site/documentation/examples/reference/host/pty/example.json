@@ -1,0 +1,9 @@
+{
+    "id": "reference/host/pty",
+    "folder": "notes",
+    "order": ["notes.js", "index.html", "notes.css"],
+    "run": {
+        "html": "froglight --site notes --app --grant pty --wait 1500 --size 640x220",
+        "on": "macOS"
+    }
+}

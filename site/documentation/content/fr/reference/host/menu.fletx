@@ -1,0 +1,48 @@
+// from: f3492bc7
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.menu</code> place vos commandes dans la barre des menus, en haut de l’écran, sur macOS, avec leurs raccourcis.</Lead>
+        <Example id="reference/host/menu"/>
+        <Shot src="examples/reference/host/menu/output/chosen.fr.png" alt="La page après un choix dans la barre des menus : la ligne sous le bouton dit Choisi : pinned">
+            La page après le choix d’« Épinglée » dans le menu.
+        </Shot>
+
+        <h2>Vérifier qu’il est là</h2>
+        <p>Le menu existe sur macOS, dans une application démarrée avec <code>--app</code>. Testez <code>lilyframe.menu</code> avant de vous en servir. Sous Windows et Linux, une application dessine ses menus dans sa fenêtre : gardez un bouton pour chaque action, comme le fait l’exemple. Tous les noms sont sur <Xref page="reference/host">la page du programme hôte</Xref>.</p>
+        <p>Tant que la page n’a pas posé son menu, l’application a le menu habituel : application, fichier, édition, présentation, fenêtre et aide. Aucune permission n’est nécessaire.</p>
+
+        <h2>Poser le menu</h2>
+        <p><code>menu.setApplicationMenu(items)</code> prend une liste d’éléments, de la même forme que les modèles d’Electron. Il remplace toute la barre et ne rend rien.</p>
+        <table>
+            <thead><tr><th>Champ</th><th>Valeur</th></tr></thead>
+            <tbody>
+                <tr><td><code>label</code></td><td>les mots de l’élément</td></tr>
+                <tr><td><code>submenu</code></td><td>une liste d’éléments</td></tr>
+                <tr><td><code>click</code></td><td>votre fonction, appelée avec l’élément quand la personne le choisit</td></tr>
+                <tr><td><code>id</code></td><td>un nom pour un élément sans <code>click</code></td></tr>
+                <tr><td><code>accelerator</code></td><td>des touches, comme <code>CmdOrCtrl+Shift+N</code> ou <code>F5</code></td></tr>
+                <tr><td><code>type</code></td><td><code>normal</code>, <code>separator</code>, <code>checkbox</code>, <code>radio</code>, <code>submenu</code></td></tr>
+                <tr><td><code>enabled</code>, <code>checked</code>, <code>visible</code></td><td><code>true</code> ou <code>false</code></td></tr>
+                <tr><td><code>registerAccelerator</code></td><td><code>false</code> affiche les touches et les laisse à la page</td></tr>
+                <tr><td><code>role</code></td><td>un élément que le système connaît, sans <code>click</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les rôles</h2>
+        <p>Des menus entiers : <code>appMenu</code>, <code>fileMenu</code>, <code>editMenu</code>, <code>viewMenu</code>, <code>windowMenu</code>, <code>help</code>.</p>
+        <p>Des éléments : <code>about</code>, <code>services</code>, <code>hide</code>, <code>hideOthers</code>, <code>unhide</code>, <code>quit</code>, <code>minimize</code>, <code>zoom</code>, <code>front</code>, <code>togglefullscreen</code>, <code>close</code>, <code>undo</code>, <code>redo</code>, <code>cut</code>, <code>copy</code>, <code>paste</code>, <code>pasteAndMatchStyle</code>, <code>delete</code>, <code>selectAll</code>, <code>resetZoom</code>, <code>zoomIn</code>, <code>zoomOut</code>.</p>
+        <p>Gardez <code>editMenu</code> dans votre menu : ses raccourcis sont ce qui amène copier et coller jusqu’à vos champs.</p>
+
+        <h2>Entendre les éléments sans fonction</h2>
+        <p><code>menu.onClick(fn)</code> pose un écouteur unique pour tous les éléments qui ont un <code>id</code> et pas de <code>click</code>. Il reçoit l’<code>id</code>.</p>
+
+        <h2>Quand quelque chose ne va pas</h2>
+        <p>Un menu illisible lève une erreur, et le menu précédent reste :</p>
+        <Code text={"TypeError: lilyframe.menu: the menu has no item"}/>
+        <p>Pour vérifier un menu sans la main, choisissez un élément par la suite de ses titres. FrogLight répond <code>chosen</code>, ou <code>no such item</code> pour un élément absent ou désactivé.</p>
+        <Run command={"froglight --site notes --app --menu \"Carnet>Nouvelle note\" --wait 300 --capture chosen.bmp"} on="macOS"/>
+    </Page>;
+}

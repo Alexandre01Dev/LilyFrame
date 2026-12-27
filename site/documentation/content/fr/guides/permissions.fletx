@@ -1,4 +1,4 @@
-// from: b68e1fff
+// from: c097fbb8
 include std.dom;
 import site.{Page, Lead, Run, Code, Care, Yet, InFroglet, InHtml, Xref};
 
@@ -51,7 +51,7 @@ export fun App(): Node {
 
         <h2>Ce qui se passe de permission</h2>
         <ul>
-            <li>Un fichier que la personne choisit dans une fenêtre du système. Choisir, c’est permettre (<Xref page="guides/open-save">Ouvrir et enregistrer des fichiers</Xref>).</li>
+            <li>Un fichier que la personne choisit dans une fenêtre du système, même en dehors de vos dossiers. L’application doit avoir <code>fs</code> pour au moins un dossier (<Xref page="guides/open-save">Ouvrir et enregistrer des fichiers</Xref>).</li>
             <li>Copier et coller avec les touches habituelles, dans un champ.</li>
             <li>Un lien vers un site, quand on clique dessus : il s’ouvre dans le navigateur.</li>
             <li><code>localStorage</code>, qui garde le texte de chaque application à part.</li>

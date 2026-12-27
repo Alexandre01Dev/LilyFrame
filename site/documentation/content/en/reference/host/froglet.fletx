@@ -1,0 +1,32 @@
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Shot, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Your screen is in Froglet, and what asks the system is a small script beside it. They speak to each other in texts.</Lead>
+        <Example id="reference/host/froglet"/>
+        <Shot src="examples/reference/host/froglet/output/saved.png" alt="The window after a click on Save: the line under the button says Saved in PondNotes.">
+            FrogLight, after a click on Save.
+        </Shot>
+
+        <h2>Two files, one page</h2>
+        <p><code>index.html</code> names the screen, then the script: <code>keep.js</code> is a module of the page, and it reads <Xref page="reference/host">window.lilyframe</Xref> first.</p>
+        <Excerpt id="reference/host/froglet" file="index.html" lines="7-8"/>
+
+        <h2>From Froglet to the script</h2>
+        <p><code>send(channel, text)</code> in Froglet calls <code>globalThis.froglet.send(channel, text)</code> in the page. The script defines that object, and looks at the channel.</p>
+        <Excerpt id="reference/host/froglet" file="keep.js" lines="10-16"/>
+
+        <h2>From the script to Froglet</h2>
+        <p>The script sends an event to the <code>document</code>, and Froglet listens for it in <code>App</code>:</p>
+        <Excerpt id="reference/host/froglet" file="notes.fletx" lines="7-8"/>
+        <p>Both directions carry text. For more than a word or two, write JSON on one side and read it on the other.</p>
+
+        <h2>Build and start</h2>
+        <Run command={"mkdir -p \"$HOME/PondNotes\"\nfrog build --target web notes -o out\nfroglight --site out --app --grant \"fs=$HOME/PondNotes\""} on="macOS"/>
+
+        <h2>A program built for the machine</h2>
+        <p>With <code>frog build --lib</code>, Froglet runs as native code and asks the system itself, without a script. It needs <code>--grant froglet-native</code>. <Xref page="learn/19-files">Lesson 19</Xref> does it with files.</p>
+        <Care>If the screen says <code>Start with --grant fs.</code>, the permission is missing from the command, or the folder was not there.</Care>
+    </Page>;
+}

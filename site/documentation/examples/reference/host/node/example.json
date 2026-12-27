@@ -1,0 +1,9 @@
+{
+    "id": "reference/host/node",
+    "folder": "notes",
+    "order": ["notes.js", "backend.js", "index.html", "notes.css"],
+    "run": {
+        "html": "froglight --site notes --app --grant node --wait 1500 --size 640x240",
+        "on": "macOS"
+    }
+}

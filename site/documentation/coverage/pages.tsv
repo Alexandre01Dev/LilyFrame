@@ -72,9 +72,9 @@ platforms/index	all	One application, everywhere		Where does my application run?
 platforms/macos	all	On macOS		How do I make a Mac application?
 platforms/windows	all	On Windows		How do I make a Windows application?
 platforms/web	all	On the web		Can the same application be a website?
-platforms/linux	all	On Linux		When does it run on Linux?
-platforms/iphone	all	On iPhone and iPad		When does it run on an iPhone?
-platforms/android	all	On Android		When does it run on Android?
+platforms/linux	all	On Linux		How do I make a Linux application?
+platforms/iphone	all	On iPhone and iPad		How does my page run on an iPhone?
+platforms/android	all	On Android		How do I make an Android application?
 platforms/one-code	all	One code for all		What changes from one system to another?
 platforms/from-here	all	Build for another system		Can I build for Windows on a Mac?
 platforms/inside	all	Inside another program		Can I show a page in my game or my program?

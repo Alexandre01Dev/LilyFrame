@@ -61,7 +61,7 @@ put("c-type", [...header.matchAll(/typedef struct (lfe_\w+)/g)].map((m) => m[1])
 
 // The inspector
 const messages = ["native/lilyframe-host/src/inspect.rs", "native/froglight/src/inspector.rs", "native/lilyframe-host/src/inspect_panels.rs", "native/lilyframe-host/src/inspect_agent.rs", "native/lilyframe-host/src/inspect_device.rs"].filter((file) => existsSync(join(repo, file))).map((file) => read(file)).join("\n");
-put("inspector-message", [...messages.matchAll(/"((?:agent|attr|class|console|device|idb|inline|network|node|overlay|paint|prefs|sources|storage|style|tree)\.[a-zA-Z]+)"/g)].map((m) => m[1]).concat("hello", "stats", "changes", "undo", "dock", "open", "close"), 40);
+put("inspector-message", [...messages.matchAll(/"((?:agent|attr|class|console|device|idb|inline|network|node|overlay|paint|prefs|sources|storage|style|tree)\.[a-zA-Z]+)"/g)].map((m) => m[1]).filter((name) => !/\.(?:css|js|json|html|get)$/.test(name) || name === "device.get").concat("hello", "stats", "changes", "undo", "dock", "open", "close"), 40);
 
 // The packages: what each one exports
 for (const [name, folder] of [["lily.app"], ["lily.router"], ["lily.workspace"], ["lilyframe.webgl"], ["lilyframe.graphic"], ["lilyframe.willow"], ["graphic.angle"], ["graphic.willow"], ["engine.shader"]].map(([n]) => [n, join("packages", n)])) {
