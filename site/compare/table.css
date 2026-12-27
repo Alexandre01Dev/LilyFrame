@@ -1,0 +1,28 @@
+/* All the figures. Thin lines and nothing around them; the figures are set to the right, one under the other. */
+.view.table{padding-block:34px 60px}
+.table table{width:100%;border-collapse:collapse;font-size:17px;line-height:22px;text-align:left}
+.table caption{padding-bottom:4px;text-align:left}.table caption b{display:block;font-weight:500;font-size:19px;line-height:26px}.table caption small{display:block;margin-top:3px;font-size:15px;line-height:21px;color:var(--soft)}
+.table :is(th,td){padding:8px 0 8px 22px;border-top:1px solid #CFE9E424;font-weight:400;vertical-align:baseline}.table :is(th,td):first-child{padding-left:0}
+.table thead th{border-top:0;font-size:15.5px;color:var(--soft);white-space:nowrap}
+.table tbody th{color:var(--ink);white-space:nowrap}.table tbody th small{font-size:15.5px;color:var(--soft)}
+.table td,.table thead th+th{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.table td{color:var(--soft)}
+.table .table-least{font-weight:500;color:var(--ink)}.table-least u{text-decoration:underline 2px var(--paper);text-underline-offset:5px}
+/* no figure: the word, on a dotted line as long as the columns it stands for */
+.table-word{font-size:16px}.table-word[colspan]>span{display:flex;align-items:baseline;gap:12px}.table-word[colspan]>span::before,.table-word[colspan]>span::after{content:"";flex:1;translate:0 -4px;border-top:2px dotted var(--rim)}
+.table-scroll{margin-top:14px;overflow-x:auto}
+.table-chat :is(th,td):first-child{padding-left:14px}.table-chat :is(.table-by,thead th:last-child){width:1%;padding-left:44px;padding-right:14px;text-align:left}
+.table-chat tr{--row:var(--ground)}.table-chat tr[aria-current]{--row:#152529;background:var(--row)}
+.table-notes{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:12px 56px;margin-top:16px;padding-left:14px;font-size:15px;line-height:21px;color:var(--soft)}.table-notes li+li{margin-top:5px}
+.table-why{margin-bottom:8px;font-size:17px;line-height:24px;text-wrap:pretty;color:var(--text)}.table-why b{font-weight:500;color:var(--ink)}
+.table-more{display:grid;grid-template-columns:10fr 13fr 10fr;align-items:start;gap:40px 56px;margin-top:56px}
+@media(max-width:1160px){.table-more{grid-template-columns:minmax(0,1fr);max-width:640px}}
+/* a narrow screen: the large table slides in its own strip, the names stay */
+@media(max-width:860px){
+  .view.table{padding-block:54px 50px}
+  .table-notes{grid-template-columns:minmax(0,1fr);padding-left:0}
+  .table-scroll{margin-right:-18px;outline-offset:-3px}.table-chat caption b{position:sticky;left:0;width:fit-content}.table-chat{font-size:16px}
+  .table-chat tr>:first-child{position:sticky;left:0;z-index:1;padding:8px 12px 8px 10px;background:var(--row);box-shadow:1px 0 #CFE9E424}.table-chat tbody th small{display:block;line-height:18px}
+  /* the word stays beside the names while the figures slide */
+  .table-word[colspan]>span{position:sticky;left:172px;width:fit-content}.table-word[colspan]>span::before,.table-word[colspan]>span::after{content:none}
+  .table-more table{font-size:16px}.table-more :is(th,td){padding-left:12px}.table-more tbody th{white-space:normal}
+}

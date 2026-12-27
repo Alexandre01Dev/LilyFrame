@@ -1,6 +1,6 @@
 // The ropes: one for each thing measured, tied to a post on each side. The paper sign slides to the side of the one that takes less;
 // what is not measured hangs loose.
-import { CHAT, NAMES, known, megabytes } from './data.js'
+import { CHAT, NAMES, known, amount } from './data.js'
 const WORDS = {
   en: { title: 'Which one takes less?', lead: 'The same small chat on both sides. On each rope, the sign goes to the one that takes less. The farther from the middle, the smaller it is beside the other.', rows: { memory: 'Memory', graphics: 'Graphics', disk: 'Disk', opening: 'Opening', answer: 'Response time' }, soon: 'Being measured', less: 'less', even: 'almost the same', same: 'the same', wins: (n, l) => `${n} takes less: ${l.join(', ')}.`,
     note: '27\u00a0December\u00a02026, M1\u00a0Pro Mac, macOS\u00a027, window open, ten seconds at rest, five runs. Graphics are part of the memory.', by: { electron: 'Electron\u00a044, taken from an installed app.', tauri: 'Tauri is being weighed again.', cef: 'CEF is being weighed.' } },
@@ -21,9 +21,9 @@ const aim = () => {
   const a = CHAT[chosen.ours], b = CHAT[chosen.rival]
   for (const r of rows) {
     const u = a[r.k], v = b[r.k], both = known(u) && known(v), gap = both ? Math.round(Math.abs(u - v) * 10) / 10 : 0, even = both && gap < 1; r.even = even; r.from = { x: r.x, loose: r.loose }; r.to = both ? { x: even ? 0 : Math.log2(u / v) / FAR, loose: 0 } : { x: r.x * .4, loose: 1 }
-    r.ours.textContent = known(u) ? megabytes(u, lang) : ''; r.theirs.textContent = known(v) ? megabytes(v, lang) : ''; r.ours.classList.toggle('least', both && (even || u < v)); r.theirs.classList.toggle('least', both && (even || v < u))
+    r.ours.textContent = known(u) ? amount(r.k, u, lang) : ''; r.theirs.textContent = known(v) ? amount(r.k, v, lang) : ''; r.ours.classList.toggle('least', both && (even || u < v)); r.theirs.classList.toggle('least', both && (even || v < u))
     r.sign.hidden = !both; r.sign.classList.toggle('back', r.to.x > 0); r.sign.classList.toggle('even', even); r.word.textContent = both ? '' : t.soon
-    if (both) { r.gap.textContent = even ? t.even : megabytes(gap, lang, true); r.under.textContent = even ? '' : t.less }
+    if (both) { r.gap.textContent = even ? t.even : amount(r.k, gap, lang, true); r.under.textContent = even ? '' : t.less }
   }
   $('.measured').textContent = `${t.note} ${t.by[chosen.rival]}`
 }

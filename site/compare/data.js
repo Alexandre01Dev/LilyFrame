@@ -23,4 +23,6 @@ export const NAMES = { froglet: 'LilyFrame', unbound: 'LilyFrame Unbound', quick
 const HARD = '\u00a0', UNIT = { en: 'MB', fr: 'Mo' }
 /** 28.6 → "28.6 MB", "28,6 Mo"; whole numbers keep no decimal when `whole`. */
 export const megabytes = (v, lang, whole = false) => v.toLocaleString(lang, { minimumFractionDigits: whole ? 0 : 1, maximumFractionDigits: 1 }) + HARD + UNIT[lang]
+/** The size of a row of the page: a weight, or a time for `opening` and `answer`. */
+export const amount = (key, v, lang, whole = false) => key === 'opening' || key === 'answer' ? Math.round(v) + HARD + 'ms' : megabytes(v, lang, whole)
 export const known = v => typeof v === 'number'
