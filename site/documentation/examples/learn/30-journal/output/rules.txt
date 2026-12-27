@@ -1,0 +1,6 @@
+ok    journal/days_test.flet › testAFileGivesTheDayBack (203 ms)
+ok    journal/days_test.flet › testTheFirstLineIsTheTitle (33 ms)
+ok    journal/days_test.flet › testWordsAreCountedAcrossLines (43 ms)
+ok    journal/days_test.flet › testCapitalsDoNotMatter (78 ms)
+4 tests passed
+  1 file · 11.7 s

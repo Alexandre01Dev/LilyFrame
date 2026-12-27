@@ -1,0 +1,25 @@
+{
+    "id": "learn/17-orders/2-orders",
+    "folder": "book",
+    "after": "learn/17-orders/1-jar",
+    "order": [
+        "orders.fletx",
+        "row.fletx",
+        "jar.fletx",
+        "book.fletx",
+        "orders.js",
+        "row.js",
+        "jar.js",
+        "book.js",
+        "index.html",
+        "book.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web book -o out\nfroglight --site out --size 376x480",
+        "html": "froglight --site book --size 376x480",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 480
+    }
+}

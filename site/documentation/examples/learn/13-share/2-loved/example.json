@@ -1,0 +1,25 @@
+{
+    "id": "learn/13-share/2-loved",
+    "folder": "records",
+    "after": "learn/13-share/1-store",
+    "order": [
+        "music.fletx",
+        "bar.fletx",
+        "shelf.fletx",
+        "records.fletx",
+        "music.js",
+        "bar.js",
+        "shelf.js",
+        "records.js",
+        "index.html",
+        "records.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web records -o out\nfroglight --site out --size 360x480",
+        "html": "froglight --site records --size 360x480",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 480
+    }
+}

@@ -1,0 +1,135 @@
+include std.dom;
+include "journal.css" as css;
+import days.{Day, holds, title, words};
+include files as files;
+
+export fun App(): Node {
+    state days = files.all();
+    state page = days[days.length - 1];
+    state water = page.water;
+    var written = page;
+    state kept = true;
+    var timer = 0;
+    state search = "";
+    derived found = days.filter(
+        day -> holds(day, search)).toList();
+    state menu = false;
+
+    fun keep(): Void {
+        clearTimeout(timer);
+        files.write(written);
+        kept = true;
+    }
+    // Écrit une demi-seconde après la dernière lettre.
+    fun change(next: Day): Void {
+        written = next;
+        days = days.map(one -> if (one.number != next.number) one
+            else next).toList();
+        kept = false;
+        clearTimeout(timer);
+        timer = setTimeout(keep, 500);
+    }
+    fun typed(text: String): Void {
+        change(Day(number: written.number,
+            water: written.water, text: text));
+    }
+    fun choose(next: String): Void {
+        water = next;
+        change(Day(number: written.number,
+            water: next, text: written.text));
+    }
+    fun open(day: Day): Void {
+        if (!kept) { keep(); }
+        written = day;
+        water = day.water;
+        page = day;
+    }
+    fun fresh(): Void {
+        const day = Day(number: days.length + 1,
+            water: "calm", text: "");
+        const more = days[:];
+        more.add(day);
+        days = more;
+        search = "";
+        menu = false;
+        open(day);
+        files.write(day);
+    }
+    fun seek(): Void {
+        menu = false;
+        document.getElementById("search")?.focus();
+    }
+    window.addEventListener("keydown", fun(e: Event) {
+        if (!e.metaKey && !e.ctrlKey) { return; }
+        if (e.key == "n") { e.preventDefault(); fresh(); }
+        if (e.key == "f") { e.preventDefault(); seek(); }
+    });
+
+    return <div class={css.book}>
+        <header class={css.bar}>
+            <h1>Le journal de l’étang</h1>
+            <button class={css.open} aria-expanded={menu}
+                onClick={fun(e: Event) { menu = !menu; }}>Menu </button>
+            <div class={css.menu} hidden={!menu}>
+                <button onClick={fresh}>
+                    Nouvelle page <kbd>N</kbd></button>
+                <button onClick={seek}>Chercher <kbd>F</kbd></button>
+            </div>
+        </header>
+        <aside>
+            <input id="search" type="search" value={search}
+                aria-label="Chercher un mot" placeholder="Chercher un mot"
+                onInput={fun(e: Event) { search = e.target.value; }}/>
+            <button class={css.new} onClick={fresh}>
+                Nouvelle page</button>
+            <ul>
+                {for (day in newest(found)) key(day.number) <li>
+                    <button data-water={day.water}
+                        aria-current={day.number == page.number}
+                        onClick={fun(e: Event) { open(day); }}>
+                        <i></i><b>{day.number}</b>
+                        <span>{title(day)}</span>
+                    </button>
+                </li>}
+            </ul>
+            <p class={css.none} hidden={found.length > 0}>
+                Aucun jour ne contient ce mot.</p>
+        </aside>
+        <main data-water={water}>
+            <h2>Jour <b>{page.number}</b></h2>
+            <Waters water={() -> water} choose={choose}/>
+            {Paper(page.text, typed)}
+            <p class={css.foot}>
+                <span>{words(days[page.number - 1].text)} mots</span>
+                <span class={css.kept} role="status">
+                    {if (kept) "Gardé" else "J’écris"}</span>
+            </p>
+        </main>
+    </div>;
+}
+
+fun newest(days: List<Day>): List<Day> {
+    const turned = List<Day>();
+    for (i in 0..days.length) {
+        turned.add(days[days.length - 1 - i]);
+    }
+    return turned;
+}
+
+// Le texte sur la page. Il est refait pour un autre jour.
+fun Paper(text: String, typed: fun(String): Void): Node {
+    return <textarea aria-label="Que s’est-il passé ?"
+        placeholder="Que s’est-il passé ?"
+        onInput={fun(e: Event) { typed(e.target.value); }}>{text}</textarea>;
+}
+
+fun Waters(water: fun(): String, choose: fun(String): Void): Node {
+    const waters = {"sun": "Soleil", "calm": "Calme",
+        "rain": "Pluie", "storm": "Orage"};
+    return <div class={css.waters} role="group"
+        aria-label="Comment était la journée ?">
+        {for (one in waters) <button data-water={one}
+            aria-label={waters[one]} aria-pressed={water() == one}
+            onClick={fun(e: Event) { choose(one); }}></button>}
+    </div>;
+}

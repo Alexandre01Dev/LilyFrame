@@ -1,0 +1,41 @@
+include std.dom;
+include "journal.css" as css;
+
+export fun App(): Node {
+    state water = "sun";
+    state text = "";
+
+    return <div class={css.book}>
+        <main data-water={water}>
+            <h2>Day <b>1</b></h2>
+            <Waters water={() -> water}
+                choose={next -> { water = next; }}/>
+            <textarea aria-label="What happened today?"
+                placeholder="What happened today?"
+                onInput={fun(e: Event) { text = e.target.value; }}/>
+            <p class={css.foot}><span>{words(text)} words</span></p>
+        </main>
+    </div>;
+}
+
+fun Waters(water: fun(): String, choose: fun(String): Void): Node {
+    const waters = {"sun": "Sun", "calm": "Calm",
+        "rain": "Rain", "storm": "Storm"};
+    return <div class={css.waters} role="group"
+        aria-label="How was the day?">
+        {for (one in waters) <button data-water={one}
+            aria-label={waters[one]} aria-pressed={water() == one}
+            onClick={fun(e: Event) { choose(one); }}></button>}
+    </div>;
+}
+
+fun words(text: String): Int {
+    var count = 0;
+    var inside = false;
+    for (i in 0..text.length) {
+        const blank = " \n".contains(text.substring(i, 1));
+        if (!blank && !inside) { count += 1; }
+        inside = !blank;
+    }
+    return count;
+}

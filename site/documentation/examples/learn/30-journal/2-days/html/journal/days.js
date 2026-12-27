@@ -1,0 +1,22 @@
+// The first line, for the list.
+export const title = (day) =>
+  day.text.split("\n")[0] || "An empty page";
+
+export const words = (text) =>
+  text.split(/\s+/).filter(Boolean).length;
+
+// What the journal holds the first time.
+export const welcome = () => [
+  { number: 1, water: "sun",
+    text: "Welcome to your journal.\n\n" +
+    "Write what you have seen, heard or thought. " +
+    "It is kept by itself, a moment after you stop." },
+  { number: 2, water: "rain",
+    text: "The drops say how the day was.\n\n" +
+    "On this one it rained. " +
+    "Press another drop, and the page changes." },
+  { number: 3, water: "calm",
+    text: "Nothing is lost.\n\n" +
+    "Look for a word, such as rained. " +
+    "Only the days that hold it stay in the list." },
+];

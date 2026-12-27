@@ -1,0 +1,84 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.4 system-ui, sans-serif;
+  --ink: light-dark(#241513, #f6ebe0);
+  --red: light-dark(#cf2f24, #f0503f);
+}
+body {
+  margin: 0;
+  background: light-dark(#f7eee3, #191110);
+  color: var(--ink);
+}
+main {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 18px;
+  box-sizing: border-box;
+  min-height: 100vh;
+  padding:
+    max(20px, env(safe-area-inset-top)) 20px
+    max(20px, env(safe-area-inset-bottom));
+}
+p { margin: 0; }
+button {
+  border: 0;
+  outline: 3px solid transparent;
+  outline-offset: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.dial { width: 100%; max-width: 270px; padding: 0; }
+svg { display: block; width: 100%; stroke-linejoin: round; }
+.case {
+  fill: light-dark(#e6d3bd, #33211d);
+  stroke: light-dark(#e6d3bd, #33211d);
+  stroke-width: 12;
+}
+.marks { stroke: light-dark(#c9ae92, #56392f); stroke-width: 3; }
+.arm {
+  stroke: var(--ink);
+  stroke-width: 4;
+  stroke-linecap: round;
+  transform-origin: 100px 160px;
+  transform: rotate(17deg);
+  transition: transform 0.32s ease-in-out;
+}
+.arm.left { transform: rotate(-17deg); }
+.weight { fill: var(--red); stroke: var(--red); stroke-width: 5; }
+.foot { fill: var(--red); stroke: var(--red); stroke-width: 12; }
+.tempo b { font-size: 30px; font-variant-numeric: tabular-nums; }
+.keys {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1fr;
+  gap: 8px;
+  width: 100%;
+  max-width: 330px;
+}
+.keys button {
+  min-height: 38px;
+  border-radius: 10px;
+  background: light-dark(#eadbc8, #2c1d1a);
+}
+.keys .go { background: var(--ink); color: light-dark(#fff, #191110); }
+:focus-visible { outline-color: var(--red); }
+
+.hint { font-size: 13px; opacity: 0.75; text-align: center; }
+.hint :last-child { display: none; }
+
+/* A finger is wider than an arrow. */
+@media (pointer: coarse) {
+  .keys button { min-height: 56px; font-size: 18px; }
+  .hint :first-child { display: none; }
+  .hint :last-child { display: inline; }
+}
+/* On a tablet, it is read from further away. */
+@media (pointer: coarse) and (width > 600px) {
+  .dial { max-width: 400px; }
+  .tempo b { font-size: 64px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .arm { transition: none; }
+}

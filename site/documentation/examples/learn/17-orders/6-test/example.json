@@ -1,0 +1,14 @@
+{
+    "id": "learn/17-orders/6-test",
+    "folder": "book",
+    "after": "learn/17-orders/5-load",
+    "order": [
+        "book.test.flet",
+        "book.test.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web book -o out\nfroglight --site out --size 760x560",
+        "html": "froglight --site book --size 760x560",
+        "on": "Windows, macOS"
+    }
+}

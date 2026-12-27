@@ -1,0 +1,37 @@
+include std.dom;
+include "book.css" as css;
+import form.{NewOrder};
+import jar.{Jar};
+import orders.{orders};
+import row.{Row};
+
+export fun App(): Node {
+    state shown = -1;
+    derived some = orders().filter(
+        one -> shown < 0 || one.step == shown).toList();
+
+    return <main class={css.book}>
+        <section class={css.shelf}>
+            {for (kind in 0..4) <Jar kind={kind}/>}
+        </section>
+        <NewOrder/>
+        <section class={css.list}>
+            <nav>
+                <button aria-pressed={shown == -1}
+                    onClick={() -> { shown = -1; }}>
+                    All</button>
+                <button aria-pressed={shown == 0}
+                    onClick={() -> { shown = 0; }}>
+                    To make</button>
+                <button aria-pressed={shown == 1}
+                    onClick={() -> { shown = 1; }}>
+                    Ready</button>
+            </nav>
+            <ul>
+                {for (order in some) key(order.id)
+                    <Row order={order}/>}
+            </ul>
+            <p hidden={some.length > 0}>No order here.</p>
+        </section>
+    </main>;
+}

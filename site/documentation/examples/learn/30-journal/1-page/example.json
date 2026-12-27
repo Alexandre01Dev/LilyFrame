@@ -1,0 +1,20 @@
+{
+    "id": "learn/30-journal/1-page",
+    "folder": "journal",
+    "order": [
+        "journal.fletx",
+        "journal.js",
+        "index.html",
+        "journal.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web journal -o out\nfroglight --site out --size 760x420",
+        "html": "froglight --site journal --size 760x420",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 420,
+        "under": true,
+        "page": "index.html"
+    }
+}

@@ -1,0 +1,48 @@
+include std.dom;
+include "beat.css" as css;
+
+export fun App(): Node {
+    state tempo = 72;
+    state timer = 0;
+    state left = true;
+
+    fun beat(): Void { left = !left; }
+    fun start(): Void {
+        timer = setInterval(beat, 60000 / tempo);
+    }
+    fun stop(): Void {
+        clearInterval(timer);
+        timer = 0;
+    }
+    fun press(): Void {
+        if (timer != 0) { stop(); } else { start(); }
+    }
+    fun change(by: Int): Void {
+        tempo = clamp(tempo + by, 40, 208);
+        if (timer != 0) { stop(); start(); }
+    }
+
+    return <main>
+        <button class={css.dial} aria-label="Metronome"
+            onClick={press}>
+            <svg viewBox="0 0 200 190" aria-hidden="true">
+                <path class={css.case} d="M70 8h60l44 174H26z"/>
+                <path class={css.marks}
+                    d="M84 40h32M80 64h40M76 88h48"/>
+                <g class={if (left) "arm left" else "arm"}>
+                    <path d="M100 160V28"/>
+                    <path class={css.weight}
+                        d="M88 52h24l-5 26H93z"/>
+                </g>
+                <path class={css.foot} d="M40 128h120l14 54H26z"/>
+            </svg>
+        </button>
+        <p class={css.tempo}><b>{tempo}</b> beats a minute</p>
+        <div class={css.keys}>
+            <button onClick={() -> change(-4)}>Slower</button>
+            <button class={css.go} onClick={press}>
+                {if (timer != 0) "Stop" else "Start"}</button>
+            <button onClick={() -> change(4)}>Faster</button>
+        </div>
+    </main>;
+}

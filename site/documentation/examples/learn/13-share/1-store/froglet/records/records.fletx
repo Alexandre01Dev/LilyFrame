@@ -1,0 +1,15 @@
+include std.dom;
+include "records.css" as css;
+import bar.{Bar};
+import music.{discs};
+import shelf.{Shelf};
+
+export fun App(): Node {
+    return <div class={css.room}>
+        <header>
+            <h1>Records</h1>
+        </header>
+        <main><Shelf discs={discs()}/></main>
+        <Bar/>
+    </div>;
+}

@@ -1,0 +1,19 @@
+{
+    "id": "learn/29-draw/5-water",
+    "folder": "water",
+    "order": [
+        "card.flet",
+        "water.fletx",
+        "water.js",
+        "index.html",
+        "water.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web water -o out\nfroglight --site out --size 376x320",
+        "html": "froglight --site water --size 376x320",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 320
+    }
+}

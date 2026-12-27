@@ -1,0 +1,25 @@
+include std.dom;
+include "seats.css" as css;
+
+// What stands there while the answer is on its way.
+export fun Waiting(): Node {
+    return <div class={css.room} aria-label="The seats are coming">
+        <i class={css.soon}></i>
+        <i class={css.soon}></i>
+        <i class={css.soon}></i>
+    </div>;
+}
+
+export fun Failed(onRetry: fun(): Void): Node {
+    return <div class={css.alone}>
+        <p>The library did not answer.</p>
+        <button onClick={() -> onRetry()}>Try again</button>
+    </div>;
+}
+
+export fun Empty(): Node {
+    return <div class={css.alone}>
+        <p>The attic is closed.</p>
+        <p>Moss has the key.</p>
+    </div>;
+}

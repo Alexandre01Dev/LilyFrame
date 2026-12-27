@@ -53,3 +53,5 @@ mask	Mask	A picture that says which parts of an element are seen.	Masque	Une ima
 anchor	Anchor	An element that another one keeps beside it, wherever it goes.	Ancre	Un élément à côté duquel un autre reste, où qu’il aille.
 transition	Transition	A property that goes from one value to another over a short time, instead of all at once.	Transition	Une propriété qui passe d’une valeur à une autre en un court moment, au lieu d’un seul coup.
 animation	Animation	A movement written in steps, which can start alone and start again.	Animation	Un mouvement écrit en étapes, qui peut partir tout seul et recommencer.
+enum	Enum	A list of cases, each with its own name, of which a value is one.	Enum	Une liste de cas, chacun par son nom : une valeur est l’un d’eux.
+test	Test	A small program that uses the page and says what it expects to see.	Test	Un petit programme qui se sert de la page et dit ce qu’il s’attend à voir.

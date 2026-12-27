@@ -1,0 +1,27 @@
+{
+    "id": "learn/30-journal/3-keep",
+    "folder": "journal",
+    "after": "learn/30-journal/2-days",
+    "order": [
+        "files.flet",
+        "journal.fletx",
+        "project.pad",
+        "files.web.flet",
+        "files.js",
+        "journal.js",
+        "days.flet",
+        "days.js",
+        "index.html",
+        "journal.css"
+    ],
+    "run": {
+        "froglet": "frog build --lib journal/journal.fletx -o journal/.lily/froglet\nfroglight --site journal --page journal.html --app --grant froglet-native --size 760x520",
+        "html": "mkdir -p \"$HOME/PondJournal\"\nfroglight --site journal --app --grant \"fs=$HOME/PondJournal\" --size 760x520",
+        "on": "macOS"
+    },
+    "window": {
+        "height": 520,
+        "under": true,
+        "page": "index.html"
+    }
+}

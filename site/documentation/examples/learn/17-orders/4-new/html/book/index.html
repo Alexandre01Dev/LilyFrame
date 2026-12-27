@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lily’s order book</title>
+  <link rel="stylesheet" href="book.css">
+</head>
+<body>
+  <main class="book">
+    <section class="shelf"></section>
+    <form class="form">
+      <h2>A new order</h2>
+      <input id="who" aria-label="Who is it for?"
+        placeholder="Who is it for?">
+      <div class="pick"></div>
+      <p class="chosen">
+        <span class="dots"></span>
+        <button type="button" class="again">Start again</button>
+      </p>
+      <p class="wrong" role="alert"></p>
+      <button class="add">Add the order</button>
+    </form>
+    <section class="list">
+      <nav>
+        <button value="-1">All</button>
+        <button value="0">To make</button>
+        <button value="1">Ready</button>
+      </nav>
+      <ul></ul>
+    </section>
+  </main>
+  <script type="module" src="book.js"></script>
+</body>
+</html>

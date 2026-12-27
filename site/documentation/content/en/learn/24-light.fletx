@@ -1,0 +1,100 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Aside, Xref, InFroglet, Run, InHtml, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A catalogue of a thousand stars that holds in fifty-one elements, and that rests when nobody touches it. You are going to start from a heavy one, count what it does, and take the weight away in three steps.</Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/24-light"/></div>
+        <p>Scroll down, then choose a star. The two numbers at the bottom say what the page holds, and what your click has made again. Keep an eye on them: they are the subject of this lesson.</p>
+
+        <h2>Count first</h2>
+        <Example id="learn/24-light/1-heavy"/>
+        <p>This is the catalogue that anybody writes first: a loop over the thousand stars, a small light that twinkles, a frame around the one that is chosen. It works. Now read the numbers, and click on a star.</p>
+        <ul>
+            <li>5,001 elements are on the page, for the eight lines that you see.</li>
+            <li>One click makes 5,002 of them again, to move one frame.</li>
+        </ul>
+        <p>A third number does not show in the window: how many times it is drawn. FrogLight counts it, and says it each second:</p>
+        <InFroglet><Run command="froglight --site out --size 360x500 --stats" output="learn/24-light/output/heavy.txt" on="Windows, macOS"/></InFroglet>
+        <InHtml><Run command="froglight --site stars --size 360x500 --stats" output="learn/24-light/output/heavy.txt" on="Windows, macOS"/></InHtml>
+        <p>Nobody touches the mouse, and the whole window is drawn more than a hundred times a second. On a laptop, that is the battery.</p>
+        <p>These three numbers are counts, and not durations. A count is the same on your machine and on a slow one, on a busy day and on a quiet one. That is why one begins with them.</p>
+        <p><strong>Your turn.</strong> Scroll down to star 40 and choose it. The list jumps back to the top. The page has not moved the frame: it has thrown the list away and made another one. A weight often shows itself like this, as a small annoyance.</p>
+
+        <h2>Show only what one sees</h2>
+        <Example id="learn/24-light/2-view"/>
+        <p>5,001 elements have become 51. The list is as tall as before, so the scroll bar tells the truth, but it holds ten lines. When it scrolls, <code>scrolled</code> works out which star comes first, and the ten lines from there are shown. Each one is put at its height, with <code>top</code>.</p>
+        <p>This is the first thing to do for a long list, because everything else is multiplied by its length. Up to about a hundred lines, do not bother: the simple loop is easier to read.</p>
+        <p><strong>Your turn.</strong> Write <code>first + 3</code> in the place of <code>first + 10</code>, and scroll. You can see the trick.</p>
+
+        <h2>Let the page rest</h2>
+        <Example id="learn/24-light/3-still"/>
+        <p>Only the star that you choose twinkles, three times, then stops. In the style sheet, <code>infinite</code> has become <code>3</code>, on one light in the place of all of them.</p>
+        <p>With <code>--stats</code>, the lines come during these five seconds. Then the terminal is silent. LilyFrame draws a picture when something has changed, and here nothing changes any more. A page at rest is drawn zero times.</p>
+        <p>An endless animation is worth its price when it says something: a timer that has ended, a file on its way. Look for those that say nothing, and for the <code>setInterval</code> that somebody forgot to stop.</p>
+        <p><strong>Your turn.</strong> Put <code>infinite</code> back in the place of <code>3</code>. One light of eight pixels is enough to have the window drawn without end.</p>
+
+        <h2>Change only what changes</h2>
+        <Example id="learn/24-light/4-one"/>
+        <p>Click on a star: 0 elements made again. The frame moves, and that is all that happens. Scroll, then choose one: the list stays where it is.</p>
+        <InFroglet>
+            <p>It took very little. Before, the page gave the list a number, <code>{"chosen={chosen}"}</code>. When the number changed, the component was called again with the new one, and made everything again. Now it gives a question, <code>{"chosen={() -> chosen}"}</code>. The list keeps the question, and each line asks it in its own braces. When the answer changes, <code>aria-pressed</code> is written on two lines.</p>
+            <p>Beside it, <code>key(star.id)</code> says which line is which, as in <Xref page="learn/11-components">lesson 11</Xref>. When you scroll by one star, one line leaves and one line comes. The nine others are kept.</p>
+        </InFroglet>
+        <InHtml><p>Before, <code>pick</code> threw the list away and filled another one. Now it changes <code>aria-pressed</code> on two lines. <code>made</code> remembers the lines that are there, so that a scroll by one star makes one line and removes one.</p></InHtml>
+
+        <h2>What it was worth</h2>
+        <table>
+            <thead><tr><th></th><th>Elements</th><th>Made again by a click</th><th>Pictures drawn in 12 seconds</th></tr></thead>
+            <tbody>
+                <tr><td>Everything at once</td><td>5,001</td><td>5,002</td><td>1,183</td></tr>
+                <tr><td>Only what one sees</td><td>51</td><td>52</td><td>1,288</td></tr>
+                <tr><td>One star, three times</td><td>51</td><td>52</td><td>534, all in the first five seconds</td></tr>
+                <tr><td>Only what changes</td><td>51</td><td>0</td><td>544, all in the first five seconds</td></tr>
+            </tbody>
+        </table>
+        <Aside>Counted on 27 December 2026 with FrogLight, on macOS 27, on a Mac with an M1 Pro chip, whose screen takes up to 120 pictures a second.</Aside>
+        <p>Look at the second line: fewer elements, and more pictures. Each remedy cures one thing. That is why you count again after each change, and why you change one thing at a time.</p>
+
+        <h2>Other weights</h2>
+        <table>
+            <thead><tr><th>What you notice</th><th>What to look at</th></tr></thead>
+            <tbody>
+                <tr><td>the memory is high from the start</td><td>pictures much larger than their place on the screen: see <Xref page="guides/memory">Find what takes the memory</Xref></td></tr>
+                <tr><td>the memory grows during the day</td><td>a list that only gets longer, a timer that nobody stops</td></tr>
+                <tr><td>the window freezes at a click</td><td>a long calculation: see <Xref page="learn/14-modules">lesson 14</Xref></td></tr>
+                <tr><td>one part is drawn, and you do not know why</td><td><em>Paint</em>, in the inspector of <Xref page="learn/23-inside">lesson 23</Xref></td></tr>
+            </tbody>
+        </table>
+
+        <h2>What you have now</h2>
+        <p>A catalogue that could hold ten thousand stars with the same fifty-one elements.</p>
+        <Folder id="learn/24-light"/>
+
+        <Recap>
+            <ul>
+                <li>You count before you change anything: elements, elements made again, pictures drawn.</li>
+                <li>A long list shows its visible part.</li>
+                <li>What moves has a reason, and an end.</li>
+                <li>A component that receives a question, and not an answer, stays in place.</li>
+            </ul>
+            <Try>In the place of the title, show the name of the star that is chosen. The second number has to stay at 0.</Try>
+            <Answer>
+                <Change file="stars/stars.fletx" text={" export fun App(): Node {\n" +
+                    "+    const stars = catalogue();\n" +
+                    "     state chosen = 2;\n" +
+                    " \n" +
+                    "     return <main>\n" +
+                    "-        <h1>A thousand stars</h1>\n" +
+                    "+        <h1>{stars[chosen].name}</h1>"}/>
+                <p>Between two braces, only the text changes. The element <code>h1</code> stays the same one.</p>
+            </Answer>
+            <Try>Make the window taller: under the tenth line, it is empty. Repair it, and look at the first number.</Try>
+            <Answer>
+                <Change file="stars/stars.fletx" text={"-    derived seen = stars[first:min(first + 10, 1000)];\n" +
+                    "+    derived seen = stars[first:min(first + 40, 1000)];"}/>
+                <p>Forty lines are 1,920 pixels, which is more than most screens. The page holds 201 elements, still far from 5,001.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

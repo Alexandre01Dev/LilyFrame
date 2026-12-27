@@ -1,0 +1,25 @@
+// What each one pays, in cents.
+export fun share(cents: Int, friends: Int): List<Int> {
+    const parts = List<Int>();
+    for (i in 0..friends) {
+        parts.add(cents / friends);
+    }
+    return parts;
+}
+
+// In cents: 1050 is written 10.50.
+export fun money(cents: Int): String {
+    const rest = str(cents % 100).padStart(2, "0");
+    return "${cents / 100}.${rest}";
+}
+
+// The whole number that starts a text.
+export fun whole(text: String): Int {
+    var number = 0;
+    for (i in 0..text.length) {
+        const digit = "0123456789".indexOf(text.substring(i, 1));
+        if (digit < 0) { break; }
+        number = number * 10 + digit;
+    }
+    return number;
+}

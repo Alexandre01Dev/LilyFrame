@@ -1,0 +1,26 @@
+include std.dom;
+include "stars.css" as css;
+import sky.{catalogue};
+
+export fun App(): Node {
+    state chosen = 2;
+
+    return <main>
+        <h1>A thousand stars</h1>
+        <Sky chosen={chosen} pick={id -> { chosen = id; }}/>
+    </main>;
+}
+
+fun Sky(chosen: Int, pick: fun(Int): Void): Node {
+    const stars = catalogue();
+    return <div class={css.sky}><ul>
+        {for (star in stars) <li>
+            <button aria-pressed={star.id == chosen}
+                onClick={() -> pick(star.id)}>
+                <i data-size={str(star.size)}></i>
+                <b>{star.name}</b>
+                <span>{star.far} light-years</span>
+            </button>
+        </li>}
+    </ul></div>;
+}

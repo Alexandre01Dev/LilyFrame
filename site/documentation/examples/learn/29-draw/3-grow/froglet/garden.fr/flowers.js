@@ -1,0 +1,84 @@
+const canvas = document.querySelector("#garden");
+const ctx = canvas.getContext("2d");
+const flowers = [];
+let colour = "#f2674a";
+let asked = 0;
+
+// Un pétale, tourné autant de fois qu’il y a de pétales.
+function flower(x, y, size, colour, petals) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = colour;
+  for (let i = 0; i < petals; i++) {
+    ctx.rotate(2 * Math.PI / petals);
+    ctx.beginPath();
+    ctx.ellipse(0, -size * 0.6, size * 0.22, size * 0.42,
+      0, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  ctx.fillStyle = "#5b2c1f";
+  ctx.beginPath();
+  ctx.arc(0, 0, size * 0.26, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.restore();
+}
+
+// Du sol jusqu’au point, puis la fleur.
+function plant({ x, y, colour, petals, born }, now) {
+  const h = canvas.clientHeight;
+  // 0 quand on la plante, 1 une seconde après.
+  const age = Math.min(1, (now - born) / 1000);
+  const up = h + (y - h) * Math.min(1, age * 1.6);
+  ctx.strokeStyle = "#2f7a4b";
+  ctx.lineWidth = 5;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(x, h);
+  ctx.quadraticCurveTo(x - 26 * age, (h + up) / 2, x, up);
+  ctx.stroke();
+  const open = Math.max(0, age * 2 - 1);
+  flower(x, up, 46 * open, colour, petals);
+  return age < 1;
+}
+
+// Demande une autre image, tant que quelque chose pousse.
+function draw(now) {
+  asked = 0;
+  // Autant de points que l’écran en a à cet endroit.
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * devicePixelRatio;
+  canvas.height = h * devicePixelRatio;
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  let growing = false;
+  for (const one of flowers) {
+    if (plant(one, now)) growing = true;
+  }
+  if (growing) again();
+}
+function again() {
+  asked ||= requestAnimationFrame(draw);
+}
+
+canvas.addEventListener("click", (e) => {
+  const petals = 6 + flowers.length % 5 * 2;
+  const place = { x: e.offsetX, y: e.offsetY };
+  const born = performance.now();
+  flowers.push({ ...place, colour, petals, born });
+  again();
+});
+
+globalThis.froglet = {
+  send(channel, text) {
+    if (channel === "colour") colour = text;
+    if (channel === "clear") {
+      flowers.length = 0;
+      again();
+    }
+  },
+};
+
+flowers.push(
+  { x: 92, y: 210, colour: "#8d6bea", petals: 12, born: 0 },
+  { x: 262, y: 150, colour: "#f7c23c", petals: 8, born: 0 },
+);
+new ResizeObserver(again).observe(canvas);

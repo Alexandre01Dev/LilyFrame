@@ -1,0 +1,89 @@
+include std.dom;
+include "journal.css" as css;
+import days.{Day, title, welcome, words};
+
+export fun App(): Node {
+    state days = welcome();
+    state page = days[days.length - 1];
+    state water = page.water;
+    var written = page;
+
+    fun change(next: Day): Void {
+        written = next;
+        days = days.map(one -> if (one.number != next.number) one
+            else next).toList();
+    }
+    fun typed(text: String): Void {
+        change(Day(number: written.number,
+            water: written.water, text: text));
+    }
+    fun choose(next: String): Void {
+        water = next;
+        change(Day(number: written.number,
+            water: next, text: written.text));
+    }
+    fun open(day: Day): Void {
+        written = day;
+        water = day.water;
+        page = day;
+    }
+    fun fresh(): Void {
+        const day = Day(number: days.length + 1,
+            water: "calm", text: "");
+        const more = days[:];
+        more.add(day);
+        days = more;
+        open(day);
+    }
+
+    return <div class={css.book}>
+        <aside>
+            <button class={css.new} onClick={fresh}>
+                Nouvelle page</button>
+            <ul>
+                {for (day in newest(days)) key(day.number) <li>
+                    <button data-water={day.water}
+                        aria-current={day.number == page.number}
+                        onClick={fun(e: Event) { open(day); }}>
+                        <i></i><b>{day.number}</b>
+                        <span>{title(day)}</span>
+                    </button>
+                </li>}
+            </ul>
+        </aside>
+        <main data-water={water}>
+            <h2>Jour <b>{page.number}</b></h2>
+            <Waters water={() -> water} choose={choose}/>
+            {Paper(page.text, typed)}
+            <p class={css.foot}>
+                <span>{words(days[page.number - 1].text)} mots</span>
+            </p>
+        </main>
+    </div>;
+}
+
+fun newest(days: List<Day>): List<Day> {
+    const turned = List<Day>();
+    for (i in 0..days.length) {
+        turned.add(days[days.length - 1 - i]);
+    }
+    return turned;
+}
+
+// Le texte sur la page. Il est refait pour un autre jour.
+fun Paper(text: String, typed: fun(String): Void): Node {
+    return <textarea aria-label="Que s’est-il passé ?"
+        placeholder="Que s’est-il passé ?"
+        onInput={fun(e: Event) { typed(e.target.value); }}>{text}</textarea>;
+}
+
+fun Waters(water: fun(): String, choose: fun(String): Void): Node {
+    const waters = {"sun": "Soleil", "calm": "Calme",
+        "rain": "Pluie", "storm": "Orage"};
+    return <div class={css.waters} role="group"
+        aria-label="Comment était la journée ?">
+        {for (one in waters) <button data-water={one}
+            aria-label={waters[one]} aria-pressed={water() == one}
+            onClick={fun(e: Event) { choose(one); }}></button>}
+    </div>;
+}

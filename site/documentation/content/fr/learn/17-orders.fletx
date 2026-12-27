@@ -1,0 +1,105 @@
+// from: b72f33b2
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Xref, InFroglet, Run, InHtml, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Lily fait des confitures, et ses amis en commandent plus qu’elle ne peut en retenir. Vous allez construire son carnet de commandes, en entier, avec tout ce que les leçons ont montré jusqu’ici.</Lead>
+        <Window id="learn/17-orders"/>
+        <p>Écrivez un nom, appuyez sur quelques parfums, ajoutez la commande : les pots de l’étagère se remplissent. Appuyez sur <em>C’est prêt</em>, et ils baissent. L’étagère dit toujours ce qu’il reste à cuire.</p>
+
+        <h2>Dire ce qu’il fait, avant d’écrire</h2>
+        <p>On a posé trois questions à Lily, et voici ses réponses :</p>
+        <ul>
+            <li>Que regardez-vous en premier ? <em>Combien de pots de chaque il me reste à faire.</em></li>
+            <li>Que faites-vous le plus souvent ? <em>Je dis qu’une commande est prête.</em></li>
+            <li>Que ne doit-il jamais arriver ? <em>Une commande sans nom. Je l’ai fait une fois.</em></li>
+        </ul>
+        <p>La première réponse donne l’étagère, en haut. La deuxième donne un grand bouton sur chaque commande. La troisième donne une vérification, et un jour un test. Les six morceaux suivent, et chacun s’ouvre et se touche.</p>
+
+        <h2>1. Un pot qui se remplit</h2>
+        <Example id="learn/17-orders/1-jar"/>
+        <p>Cliquez sur un pot. Commencez par ce que l’on voit le mieux : quand c’est beau, on a envie de faire le reste.</p>
+        <p>La confiture est un trait très épais qui va du bas vers le haut. <code>stroke-dasharray</code> en dessine le début, comme pour le cercle du <Xref page="learn/02-timer">minuteur à thé</Xref>, et <code>transition</code>, dans la feuille de style, fait monter le niveau doucement.</p>
+        <p><code>Jar</code> est un composant, et chaque pot a son propre <code>count</code>. La couleur ne vient pas du programme. Le pot dit <code>data-kind="2"</code>, et la feuille de style sait que c’est la prune :</p>
+        <Excerpt id="learn/17-orders/1-jar" file="book.css" lines="27-30"/>
+        <p><strong>À vous.</strong> Lily fait aussi de la rhubarbe. Dans <code>book.css</code>, donnez à <code>--jam</code> du dernier pot la valeur <code>#e0809a</code>, et changez le nom de la poire dans <code>book.fletx</code>.</p>
+
+        <h2>2. Une commande, et une étagère qui compte</h2>
+        <Example id="learn/17-orders/2-orders"/>
+        <p>Une commande est un nom et quatre nombres, un par parfum. Mint veut deux pots de cerise et un de prune : <code>[2, 0, 1, 0]</code>. Les points de couleur disent la même chose, pour les yeux.</p>
+        <p>Les commandes vivent dans une réserve, comme à la <Xref page="learn/13-share">leçon 13</Xref>, parce que la liste les montre et que l’étagère les compte. Les pots ont perdu leur propre nombre. Ils demandent maintenant à <code>toMake</code>, qui parcourt les commandes et additionne. Personne ne garde ce total quelque part : personne ne peut donc oublier de le corriger.</p>
+        <InFroglet><p><code>Jar</code> appelle <code>toMake</code> lui-même, entre ses propres accolades. Le pot reste ainsi le même quand le nombre change, et le niveau a le temps de bouger. Si le nombre venait du dehors, <code>{"<Jar count={…}/>"}</code>, un pot neuf prendrait à chaque fois la place de l’ancien, déjà rempli.</p></InFroglet>
+        <p><strong>À vous.</strong> Dans <code>orders.fletx</code>, faites commander cinq pots de poire à Moss. L’étagère suit.</p>
+
+        <h2>3. C’est prêt</h2>
+        <Example id="learn/17-orders/3-ready"/>
+        <p>Appuyez sur <em>C’est prêt</em> dans la commande de Mint. La cerise et la prune baissent, la ligne devient verte, et le bouton dit maintenant la suite.</p>
+        <p>Une commande a une étape, <code>step</code> : 0 à faire, 1 prête, 2 donnée. <code>advance</code> la fait avancer d’un cran, et un bouton ne fait jamais rien d’autre ici. Les trois onglets au-dessus de la liste gardent les commandes d’une étape, ou toutes.</p>
+        <p>Une liste vide a sa phrase, elle aussi. Appuyez sur <em>Prêt</em> avant que rien ne le soit, et vous la verrez. La <Xref page="learn/15-data">leçon 15</Xref> a dit pourquoi.</p>
+        <p><strong>À vous.</strong> Appuyez sur <em>C’est prêt</em>, puis sur <em>Donner</em>, pour les trois commandes. L’étagère est vide, et Lily peut aller se promener.</p>
+
+        <h2>4. Une nouvelle commande</h2>
+        <Example id="learn/17-orders/4-new"/>
+        <p>Pour commander, on pourrait remplir quatre champs avec des nombres. Il est plus rapide d’appuyer sur un parfum autant de fois que l’on veut de pots, et les points montrent ce que l’on a choisi.</p>
+        <p>Ce qui se passe dans le formulaire reste dans le formulaire : le nom, les pots, la phrase qui dit ce qui manque. Seule une commande entière en sort, avec <code>add</code>. Le reste de l’application ne voit jamais une moitié de commande.</p>
+        <p>Les vérifications sont celles de la <Xref page="learn/09-forms">leçon 9</Xref>. La phrase dit quoi faire, et non ce qui était faux : <em>Dites pour qui</em>. Elle se trouve dans <code>role="alert"</code>, pour qu’un lecteur d’écran la dise aussitôt.</p>
+        <p>Regardez aussi la feuille de style. Au-delà de 640 pixels, l’étagère et le formulaire vont à gauche, et les commandes à droite. Sur un téléphone, tout est dans une seule colonne. C’est la requête de conteneur de la <Xref page="learn/04-layout">leçon 4</Xref>, et le programme n’en sait rien.</p>
+        <p><strong>À vous.</strong> Appuyez tout de suite sur <em>Ajouter</em>, puis avec un nom et sans pot. Quelle phrase vient en premier, et quelle ligne en décide ?</p>
+
+        <h2>5. Les commandes de ce matin</h2>
+        <Example id="learn/17-orders/5-load"/>
+        <p>Les commandes quittent le programme et vont dans un fichier, <code>orders.json</code>. Changez-y un nom, et la liste suit. Quelqu’un qui n’a jamais vu le code peut maintenant préparer les commandes du jour.</p>
+        <InFroglet><p><code>json.decode&lt;List&lt;Order&gt;&gt;</code> fait du texte des commandes. <code>load.js</code> fait la course, comme le script de la leçon 15, sans la fausse lenteur.</p></InFroglet>
+        <p>Les trois états sont là : les commandes arrivent, elles sont là, elles ne sont pas venues. Dans l’étagère et le formulaire, rien n’a changé. Ils lisent la réserve, et ne demandent pas d’où viennent ses valeurs.</p>
+        <p><strong>À vous.</strong> Demandez <code>order.json</code>, sans son <em>s</em>. La phrase et le bouton apparaissent, et l’étagère reste à 0.</p>
+
+        <h2>6. Trois tests qui veillent</h2>
+        <Example id="learn/17-orders/6-test"/>
+        <p>Souvenez-vous des trois réponses de Lily. Chacune est devenue un test : une commande s’ajoute, une commande sans nom est refusée, un pot prêt quitte l’étagère.</p>
+        <InFroglet><Run command="froglight --site out --size 760x560 --hidden --test book/book.test.flet" output="learn/17-orders/output/pass.fr.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site book --size 760x560 --hidden --test book/book.test.js" output="learn/17-orders/output/pass.html.fr.txt"/></InHtml>
+        <p>Vous pouvez maintenant changer ce que vous voulez. Si vous cassez une chose à laquelle Lily tient, l’une de ces trois lignes le dira, avec une image.</p>
+
+        <h2>Faites-en le vôtre</h2>
+        <p>Le carnet n’est pas obligé de parler de confiture. Gardez les fichiers, et changez les mots :</p>
+        <ul>
+            <li>quatre couleurs et quatre noms en font le carnet d’une fleuriste, d’un potier ou d’un relieur ;</li>
+            <li>les étapes peuvent dire <em>demandé</em>, <em>prêté</em>, <em>rendu</em> ;</li>
+            <li>les deux couleurs de <code>body</code> et celle de <code>--ink</code> changent toute l’ambiance.</li>
+        </ul>
+        <p>Pour l’instant, ce que vous ajoutez disparaît avec la fenêtre. La <Xref page="learn/20-keep">leçon 20</Xref> le garde dans un fichier, et la <Xref page="learn/18-identity">leçon 18</Xref> donne à l’application son nom et son icône.</p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Une application, où il n’y a rien que vous n’ayez fait.</p>
+        <Folder id="learn/17-orders"/>
+
+        <Recap>
+            <ul>
+                <li>On demande à quoi cela va servir, et les réponses deviennent l’écran, puis les tests.</li>
+                <li>Une seule réserve garde les commandes. Les totaux se comptent à partir d’elle, et ne se gardent jamais.</li>
+                <li>Un formulaire garde pour lui ce qui n’est pas fini.</li>
+                <li>Chaque morceau s’ouvrait avant que l’on commence le suivant. La <Xref page="learn/30-journal">leçon 30</Xref> recommence, pour un programme que l’on donne.</li>
+            </ul>
+            <Try>Sur l’onglet <em>À faire</em>, montrez combien de commandes il reste.</Try>
+            <Answer>
+                <Change file="book/book.fletx" text={"         one -> shown < 0 || one.step == shown).toList();\n" +
+                    "+    derived left = orders().filter(\n" +
+                    "+        one -> one.step == 0).toList().length;"}/>
+                <Change file="book/book.fletx" text={"                 <button aria-pressed={shown == 0}\n" +
+                    "                     onClick={() -> { shown = 0; }}>\n" +
+                    "-                    À faire</button>\n" +
+                    "+                    À faire {left}</button>"}/>
+                <p>Il se compte à partir des commandes, comme l’étagère. Il baisse tout seul quand l’une d’elles est prête.</p>
+            </Answer>
+            <Try>Une commande donnée n’intéresse plus Lily. Enlevez-la de <em>Tout</em>.</Try>
+            <Answer>
+                <Change file="book/book.fletx" text={"     derived some = orders().filter(\n" +
+                    "-        one -> shown < 0 || one.step == shown).toList();\n" +
+                    "+        one -> if (shown < 0) one.step < 2\n" +
+                    "+            else one.step == shown).toList();"}/>
+                <p>La commande est toujours dans la réserve. Elle est seulement hors de vue, et un onglet <em>Donné</em> pourrait la ramener.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

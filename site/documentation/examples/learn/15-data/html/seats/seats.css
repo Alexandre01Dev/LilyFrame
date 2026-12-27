@@ -1,0 +1,154 @@
+:root {
+  color-scheme: light dark;
+  font: 15px/1.4 system-ui, sans-serif;
+  --ink: light-dark(#2c3312, #f1f2d8);
+  --lamp: light-dark(#5d7a1e, #a9c23c);
+  --veil: light-dark(#c9cf9c80, #f1f2d81c);
+}
+body {
+  margin: 0;
+  background: light-dark(#eef0d9, #171a0e);
+  color: var(--ink);
+}
+p { margin: 0; }
+main {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 14px;
+  box-sizing: border-box;
+  height: 100vh;
+  padding: 18px;
+}
+nav { grid-row: 1; display: flex; gap: 6px; }
+nav button {
+  flex: 1;
+  padding: 9px 4px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+nav [aria-pressed="true"] {
+  background: var(--veil);
+  font-weight: 600;
+}
+button, input {
+  outline: 3px solid transparent;
+  outline-offset: 2px;
+}
+:focus-visible { outline-color: var(--lamp); }
+
+/* The lamp. It is lit when a room is there. */
+section {
+  grid-row: 2;
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+section::before {
+  content: "";
+  justify-self: center;
+  width: 128px;
+  height: 84px;
+  background:
+    radial-gradient(64px 42px at 50% 42px, #4f6b1c 98%, #0000)
+      0 0 / 100% 42px no-repeat,
+    linear-gradient(#b58a35, #b58a35)
+      50% 100% / 6px 44px no-repeat,
+    radial-gradient(30px 8px at 50% 100%, #b58a35 98%, #0000)
+      0 100% / 100% 8px no-repeat;
+}
+main:has(.free) {
+  background: radial-gradient(
+    200px 200px at 50% 115px, light-dark(#fff09a, #6f6a1c), #0000);
+}
+section:has(.free)::before {
+  background:
+    radial-gradient(64px 42px at 50% 42px, #8fb52a 98%, #0000)
+      0 0 / 100% 42px no-repeat,
+    linear-gradient(#e0b04a, #e0b04a)
+      50% 100% / 6px 44px no-repeat,
+    radial-gradient(30px 8px at 50% 100%, #e0b04a 98%, #0000)
+      0 100% / 100% 8px no-repeat;
+}
+
+.room { display: grid; align-content: end; justify-items: center; }
+.free { font-size: 68px; font-weight: 700; line-height: 1.15; }
+.free + p { font-size: 17px; font-weight: 600; }
+.curve { width: 100%; margin-top: 8px; }
+.line {
+  fill: none;
+  stroke: var(--lamp);
+  stroke-width: 4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.ground { fill: var(--lamp); opacity: 0.2; }
+text { fill: var(--ink); font-size: 12px; text-anchor: middle; }
+
+.soon {
+  width: 104px;
+  height: 64px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background: linear-gradient(
+    100deg, var(--veil) 40%, light-dark(#ffffffb0, #ffffff40) 50%,
+    var(--veil) 60%) 0 0 / 300% 100%;
+  animation: pass 1.4s linear infinite;
+}
+.soon + .soon { width: 150px; height: 40px; border-radius: 8px; }
+.soon + .soon + .soon { width: 100%; height: 112px; margin: 0; }
+@keyframes pass { from { background-position: 100% 0; } }
+
+.alone {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  font-size: 17px;
+}
+.alone p + p { font-size: 15px; opacity: 0.75; }
+.alone button {
+  padding: 11px 24px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ink);
+  color: light-dark(#ffffff, #171a0e);
+  font: inherit;
+  cursor: pointer;
+}
+
+label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 14px;
+  cursor: pointer;
+}
+input {
+  appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border-radius: 99px;
+  background: var(--veil);
+  cursor: pointer;
+}
+input::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: 16px;
+  border-radius: 50%;
+  background: var(--ink);
+  transition: translate 0.2s;
+}
+input:checked { background: #c4552d; }
+input:checked::before { translate: 16px 0; background: #ffffff; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

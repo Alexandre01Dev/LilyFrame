@@ -1,0 +1,64 @@
+import { title, words } from "./days.js";
+import * as files from "./files.js";
+
+const find = (name) => document.querySelector(name);
+const main = find("main");
+const paper = find("textarea");
+const waters = document.querySelectorAll(".waters button");
+let days = files.all();
+let day = days[days.length - 1];
+let timer = 0;
+
+function line(one) {
+  const li = document.createElement("li");
+  li.innerHTML = `<button data-water="${one.water}"
+    aria-current="${one === day}"><i></i><b>${one.number}</b>
+    <span></span></button>`;
+  li.querySelector("span").textContent = title(one);
+  li.firstChild.addEventListener("click", () => open(one));
+  return li;
+}
+
+function draw() {
+  main.dataset.water = day.water;
+  find("h2 b").textContent = day.number;
+  find(".count").textContent = `${words(day.text)} words`;
+  for (const one of waters) {
+    one.setAttribute("aria-pressed", one.dataset.water === day.water);
+  }
+  find("ul").replaceChildren(...days.toReversed().map(line));
+  find(".kept").textContent = timer ? "Writing" : "Kept";
+}
+
+// Writes half a second after the last letter.
+function change(values) {
+  Object.assign(day, values);
+  clearTimeout(timer);
+  timer = setTimeout(keep, 500);
+  draw();
+}
+function keep() {
+  clearTimeout(timer);
+  timer = 0;
+  files.write(day);
+  draw();
+}
+function open(next) {
+  if (timer) keep();
+  day = next;
+  paper.value = day.text;
+  draw();
+}
+function fresh() {
+  const next = { number: days.length + 1, water: "calm", text: "" };
+  days.push(next);
+  open(next);
+  files.write(next);
+}
+
+paper.addEventListener("input", () => change({ text: paper.value }));
+for (const one of waters) {
+  one.addEventListener("click", () => change({ water: one.dataset.water }));
+}
+find(".new").addEventListener("click", fresh);
+open(day);

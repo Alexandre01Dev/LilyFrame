@@ -1,0 +1,4 @@
+  ok  une nouvelle commande vient en dernier (41 ms)
+  ok  personne ne commande sans un nom (66 ms)
+  ok  un pot prêt quitte l’étagère (134 ms)
+froglight test: 3 passed, 0 failed, 3 in all, 241 ms

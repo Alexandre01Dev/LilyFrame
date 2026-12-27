@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport"
+    content="width=device-width, viewport-fit=cover">
+  <title>Métronome</title>
+  <link rel="stylesheet" href="beat.css">
+</head>
+<body>
+  <main>
+    <button class="dial" aria-label="Métronome">
+      <svg viewBox="0 0 200 190" aria-hidden="true">
+        <path class="case" d="M70 8h60l44 174H26z"/>
+        <path class="marks" d="M84 40h32M80 64h40M76 88h48"/>
+        <g class="arm left">
+          <path d="M100 160V28"/>
+          <path class="weight" d="M88 52h24l-5 26H93z"/>
+        </g>
+        <path class="foot" d="M40 128h120l14 54H26z"/>
+      </svg>
+    </button>
+    <p class="tempo"><b></b> battements par minute</p>
+    <div class="keys">
+      <button value="-4">Plus lent</button>
+      <button class="go">Démarrer</button>
+      <button value="4">Plus vite</button>
+    </div>
+    <p class="hint">
+      <span>Espace le lance. Les flèches changent le tempo.</span>
+      <span>Touchez le balancier pour le lancer.</span>
+    </p>
+  </main>
+  <script src="beat.js"></script>
+</body>
+</html>

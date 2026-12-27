@@ -17,7 +17,7 @@ export fun App(): Node {
         <p>{"The line that letters stand on."}</p>
         <h3 id="canvas">{"Canvas"}</h3>
         <p>{"An element that a script draws on, point by point or shape by shape."}</p>
-        <p class="run-note">{"Explained in "}<Xref page="reference/web/canvas">{"Canvas"}</Xref>{"."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/29-draw">{"Draw it yourself"}</Xref>{"."}{" Also in "}<Xref page="reference/web/canvas">{"Canvas"}</Xref>{"."}</p>
         <h3 id="cascade">{"Cascade"}</h3>
         <p>{"How LilyFrame chooses when several rules set the same property on the same element."}</p>
         <h3 id="component">{"Component"}</h3>
@@ -34,6 +34,8 @@ export fun App(): Node {
         <p>{"The whole page as a tree of elements, which a script can read and change."}</p>
         <h3 id="element">{"Element"}</h3>
         <p>{"One tag of a page with what it holds: a paragraph, a button, a picture."}</p>
+        <h3 id="enum">{"Enum"}</h3>
+        <p>{"A list of cases, each with its own name, of which a value is one."}</p>
         <h3 id="event">{"Event"}</h3>
         <p>{"Something that happens in the page: a click, a key, a file that has arrived."}</p>
         <h3 id="fletx">{".fletx"}</h3>
@@ -101,7 +103,7 @@ export fun App(): Node {
         <p>{"The part of a CSS rule that says which elements it is for."}</p>
         <h3 id="shader">{"Shader"}</h3>
         <p>{"A small program that the graphics card runs for each point."}</p>
-        <p class="run-note">{"Explained in "}<Xref page="reference/web/webgl">{"WebGL"}</Xref>{"."}</p>
+        <p class="run-note">{"Explained in "}<Xref page="learn/29-draw">{"Draw it yourself"}</Xref>{"."}{" Also in "}<Xref page="reference/web/webgl">{"WebGL"}</Xref>{"."}</p>
         <h3 id="signing">{"Signing"}</h3>
         <p>{"A mark on a program that says who made it, which systems check."}</p>
         <h3 id="stacking">{"Stacking order"}</h3>
@@ -114,6 +116,8 @@ export fun App(): Node {
         <p class="run-note">{"Explained in "}<Xref page="learn/13-share">{"What the screens share"}</Xref>{"."}</p>
         <h3 id="stylesheet">{"Style sheet"}</h3>
         <p>{"A file of CSS rules."}</p>
+        <h3 id="test">{"Test"}</h3>
+        <p>{"A small program that uses the page and says what it expects to see."}</p>
         <h3 id="texture">{"Texture"}</h3>
         <p>{"A picture held by the graphics card."}</p>
         <h3 id="timer">{"Timer"}</h3>

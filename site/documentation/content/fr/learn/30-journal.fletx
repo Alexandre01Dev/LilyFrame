@@ -1,0 +1,113 @@
+// from: b15c92bd
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Care, Xref, InFroglet, Run, InHtml, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un journal pour les soirs au bord de l’étang. Vous écrivez, il garde, il retrouve. Vous partez d’un dossier vide, et vous finissez avec un fichier que l’on peut donner à quelqu’un.</Lead>
+        <Window id="learn/30-journal"/>
+        <p>Appuyez sur <em>Nouvelle page</em> et écrivez une ligne. Choisissez la couleur du jour avec une goutte : la page entière la prend. Cherchez ensuite un mot, à gauche.</p>
+
+        <h2>Trois décisions, avant la première ligne</h2>
+        <p>Un programme que l’on garde des années vit plus longtemps que son code. Pensez donc d’abord à ce qui reste sur l’ordinateur de la personne.</p>
+        <ul>
+            <li><strong>Un fichier par jour.</strong> <code>1.txt</code>, <code>2.txt</code>. Si le programme se perd un jour, les mots ne se perdent pas : n’importe quel éditeur les ouvre.</li>
+            <li><strong>La couleur est sur la première ligne.</strong> <code>rain</code>, puis le texte. Aucun autre format à apprendre.</li>
+            <li><strong>Pas de bouton pour enregistrer.</strong> Personne ne devrait perdre une soirée pour avoir oublié d’appuyer quelque part.</li>
+        </ul>
+
+        <h2>1. Une page</h2>
+        <Example id="learn/30-journal/1-page"/>
+        <p>Commencez par l’endroit où l’on passe son temps. Un grand chiffre, une goutte pour le jour, des lignes, et rien d’autre qui réclame l’attention.</p>
+        <p>Les lignes du papier sont un dégradé, un trait tous les 32 pixels. Le texte a la même hauteur de ligne, <code>line-height</code> : chaque rangée de mots se pose donc sur son trait. La page et la goutte prennent leur couleur d’un seul attribut, <code>data-water</code> :</p>
+        <Excerpt id="learn/30-journal/1-page" file="journal.css" lines="9-16"/>
+        <p><strong>À vous.</strong> Appuyez sur les quatre gouttes. Ajoutez-en ensuite une cinquième, <em>fog</em>, pour le brouillard, avec un gris à vous. Il faut une règle dans la feuille de style, et une goutte de plus dans la liste.</p>
+
+        <h2>2. Les jours</h2>
+        <Example id="learn/30-journal/2-days"/>
+        <p><code>days.flet</code> dit ce qu’est un jour : un numéro, une eau, un texte. Les fonctions qui l’accompagnent ne savent rien d’un écran. <code>title</code> prend la première ligne pour la liste, <code>words</code> compte.</p>
+        <p>La première fois, le journal n’est pas vide. Trois courtes pages disent comment s’en servir, et chacune montre ce dont elle parle. C’est un bon endroit pour votre mode d’emploi : on lit ce que l’on a sous les yeux.</p>
+        <InFroglet><p>Trois noms suivent la page ici, et chacun a sa raison. <code>days</code> est la liste, que lit la colonne de gauche. <code>page</code> est le jour que l’on a ouvert : le champ se fait à partir de lui, une fois. <code>written</code> est ce que vous êtes en train d’écrire. Si le champ lisait <code>days</code>, il serait refait à chaque lettre, et le curseur vous sauterait des mains.</p></InFroglet>
+        <p><strong>À vous.</strong> Dans <code>welcome</code>, écrivez votre propre bienvenue, pour la personne à qui vous donnerez ce journal.</p>
+
+        <h2>3. Les garder</h2>
+        <Example id="learn/30-journal/3-keep"/>
+        <InFroglet>
+            <p>À partir d’ici, le programme est construit pour votre ordinateur, car une page du web n’a pas de fichiers. Vous connaissez les deux commandes depuis la <Xref page="learn/19-files">leçon 19</Xref>, et <code>project.pad</code> depuis la <Xref page="learn/25-one-file">leçon 25</Xref>.</p>
+            <p><code>files.flet</code> a deux fonctions. <code>write</code> écrit un jour. <code>all</code> lit <code>1.txt</code>, <code>2.txt</code>, jusqu’au premier qui manque. S’il n’y a pas de <code>1.txt</code>, c’est le premier soir, et les trois pages de bienvenue sont écrites. Dans la fenêtre de cette page, <code>files.web.flet</code> prend sa place, et le journal dure autant que la page.</p>
+        </InFroglet>
+        <InHtml>
+            <p>À partir d’ici, la page a besoin de la permission de toucher à un dossier. La première commande le crée, et <code>--grant</code> l’accorde, comme à la <Xref page="learn/19-files">leçon 19</Xref>.</p>
+            <p><code>files.js</code> a deux fonctions. <code>write</code> écrit un jour. <code>all</code> lit <code>1.txt</code>, <code>2.txt</code>, jusqu’au premier qui manque. S’il n’y a pas de <code>1.txt</code>, c’est le premier soir, et les trois pages de bienvenue sont écrites.</p>
+        </InHtml>
+        <p>Le texte s’écrit une demi-seconde après votre dernière lettre, comme à la <Xref page="learn/20-keep">leçon 20</Xref>, et tout de suite quand vous ouvrez un autre jour. Le mot du bas dit <em>J’écris</em>, puis <em>Gardé</em>. Personne n’a besoin de vous croire : cela se voit.</p>
+        <p>Voici maintenant l’essai qui compte. Écrivez une ligne, attendez <em>Gardé</em>, quittez, et rouvrez le journal. Regardez ensuite le dossier :</p>
+        <Run command={"ls \"$HOME/PondJournal\"\ncat \"$HOME/PondJournal/2.txt\""} output="learn/30-journal/output/folder.fr.txt" on="macOS"/>
+
+        <h2>4. Retrouver</h2>
+        <Example id="learn/30-journal/4-find"/>
+        <p>Après trois mois, un journal sans recherche est une boîte sans clé. Écrivez <em>plu</em> : deux jours le contiennent, et l’un des deux ne fait qu’en parler.</p>
+        <p><code>found</code> se calcule à partir des jours et de ce que l’on cherche. La liste montre <code>found</code> à la place de <code>days</code>, et c’est tout. <code>toLower</code>, des deux côtés, fait de <em>Pluie</em> et de <em>pluie</em> le même mot.</p>
+        <p>Un détail compte : une nouvelle page vide la recherche. Sans cela, vous appuieriez sur <em>Nouvelle page</em>, et elle ne serait pas dans la liste, puisqu’elle ne contient pas le mot.</p>
+        <p><strong>À vous.</strong> Cherchez un mot qui n’est nulle part. Il y a une phrase pour cela, et il a fallu l’écrire.</p>
+
+        <h2>5. Un nom, un menu, deux touches</h2>
+        <Example id="learn/30-journal/5-menu"/>
+        <p><code>manifest.json</code> donne le nom et l’icône. La page dessine sa propre barre de titre, avec le titre et un menu, comme à la <Xref page="learn/18-identity">leçon 18</Xref> et à la <Xref page="learn/21-menu">leçon 21</Xref>.</p>
+        <p>Un menu n’est pas là pour servir. Il est là pour être lu, une fois : on y apprend que <kbd>⌘ N</kbd> fait une page, ou <kbd>Ctrl N</kbd> sous Windows, et on ne le rouvre plus. Chaque touche appelle donc la même fonction que sa ligne dans le menu, <code>fresh</code> ou <code>seek</code>.</p>
+        <p><strong>À vous.</strong> Dans le journal de votre ordinateur, faites une page et cherchez un mot sans toucher à la souris.</p>
+
+        <h2>6. Ce qu’il promet</h2>
+        <Example id="learn/30-journal/6-test"/>
+        <InFroglet>
+            <p>Deux sortes de tests, parce qu’il y a deux sortes de fautes. <code>days_test.flet</code> interroge les règles, sans aucune fenêtre :</p>
+            <Run command="frog test journal" output="learn/30-journal/output/rules.txt"/>
+            <p>Le premier des quatre est le plus important de tout le projet : ce que l’on écrit dans un fichier revient tel quel. Le jour où vous changerez le format, il protégera les soirées de quelqu’un d’autre.</p>
+            <p><code>journal.test.flet</code> se sert de l’écran. Il joue sur une page construite pour le web, où les fichiers sont pour de faux. Un test ne touche jamais à votre vrai journal :</p>
+            <Run command={"frog build --target web journal/journal.fletx -o out\nfroglight --site out --page journal.html --size 760x520 --hidden --test journal/journal.test.flet"} output="learn/30-journal/output/pass.fr.txt"/>
+        </InFroglet>
+        <InHtml>
+            <p><code>journal.test.js</code> se sert de l’écran. Cette commande ne donne aucune permission : <code>files.js</code> ne trouve donc pas de fichiers, et le journal n’est que dans la page. Un test ne touche jamais au vôtre :</p>
+            <Run command="froglight --site journal --size 760x520 --hidden --test journal/journal.test.js" output="learn/30-journal/output/pass.html.fr.txt"/>
+        </InHtml>
+
+        <h2>7. Un fichier, à donner</h2>
+        <InFroglet><Run command={"froglight --site journal --page journal.html --app --size 760x520 --build journal.lfb\nfroglight journal.lfb --app --grant froglet-native"} on="macOS"/></InFroglet>
+        <InHtml><Run command={"froglight --site journal --app --size 760x520 --build journal.lfb\nfroglight journal.lfb --app --grant \"fs=$HOME/PondJournal\""} on="macOS"/></InHtml>
+        <p>La première commande met la page, le style, l’icône et le programme dans <code>journal.lfb</code>. La seconde l’ouvre. Déplacez d’abord le fichier dans un autre dossier, et rangez votre projet ailleurs : il doit marcher sans vous.</p>
+        <p>Vos propres soirées ne sont pas dans le fichier. Elles sont dans votre dossier, et celui qui ouvre le journal aura les siennes, avec les trois pages de bienvenue.</p>
+        <Care>Celui qui l’ouvre donne la permission, et doit pour cela vous faire confiance. Dites-lui ce que le programme écrit, et où. Un journal, plus que tout autre, devrait le dire.</Care>
+        <p>Pour qu’il s’ouvre d’un double-clic, mettez FrogLight à côté : <Xref page="guides/package">Donner votre application</Xref> en montre les étapes, et la <Xref page="learn/26-systems">leçon 26</Xref> dit ce que chaque système demande.</p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Un programme qui écrit, garde, retrouve, se teste et quitte la maison. Au départ, c’était un dossier vide.</p>
+        <Folder id="learn/30-journal"/>
+
+        <Recap>
+            <ul>
+                <li>On décide d’abord de ce qui reste sur l’ordinateur de la personne, et sous quelle forme.</li>
+                <li>Les règles, les fichiers et l’écran sont trois choses à trois endroits, et chacune se teste ou se remplace seule.</li>
+                <li>On garde sans qu’on vous le demande, et on dit que c’est gardé.</li>
+                <li>On donne un fichier, et on dit ce qu’il fait.</li>
+                <li>C’étaient les leçons. <Xref page="guides/index">Les guides</Xref> répondent chacun à une question, quand elle se pose.</li>
+            </ul>
+            <Try>Écrivez <em>sun</em> dans la recherche : les jours de soleil devraient sortir, même si ce mot n’est pas dans leur texte.</Try>
+            <Answer>
+                <Change file="journal/days.flet" text={" export fun holds(day: Day, search: String): Bool {\n" +
+                    "-    return day.text.toLower().contains(search.toLower());\n" +
+                    "+    return toFile(day).toLower().contains(search.toLower());\n" +
+                    " }"}/>
+                <p>L’eau est sur la première ligne du fichier. En cherchant dans le fichier entier, on la trouve aussi. Voilà une décision de la première minute qui sert à la dernière.</p>
+            </Answer>
+            <Try><kbd>⌘</kbd> ou <kbd>Ctrl</kbd> avec la flèche du haut devrait ouvrir le jour d’avant.</Try>
+            <Answer>
+                <Change file="journal/journal.fletx" text={"         if (e.key == \"f\") { e.preventDefault(); seek(); }\n" +
+                    "+        if (e.key == \"ArrowUp\" && page.number > 1) {\n" +
+                    "+            e.preventDefault();\n" +
+                    "+            open(days[page.number - 2]);\n" +
+                    "+        }"}/>
+                <p>La liste commence à 0 et les jours à 1 : le jour d’avant le numéro 3 est donc à la place 1. <code>open</code> garde la page que vous quittez, et il n’y a rien de plus à faire.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

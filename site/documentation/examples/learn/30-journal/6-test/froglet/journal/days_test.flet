@@ -1,0 +1,23 @@
+import days.{Day, fromFile, holds, title, toFile, words};
+
+const DAY = Day(number: 4, water: "rain",
+    text: "Lily read aloud.\nIt rained all day.");
+
+fun testAFileGivesTheDayBack() {
+    const again = fromFile(4, toFile(DAY));
+    assert(again.water == "rain");
+    assert(again.text == DAY.text);
+}
+
+fun testTheFirstLineIsTheTitle() {
+    assert(title(DAY) == "Lily read aloud.");
+}
+
+fun testWordsAreCountedAcrossLines() {
+    assert(words(DAY.text) == 7);
+}
+
+fun testCapitalsDoNotMatter() {
+    assert(holds(DAY, "lily"));
+    assert(!holds(DAY, "snow"));
+}

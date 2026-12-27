@@ -1,0 +1,24 @@
+include std.dom;
+include "book.css" as css;
+import orders.{flavours, toMake};
+
+export fun Jar(kind: Int): Node {
+    return <div class={css.jar} data-kind={str(kind)}>
+        <svg viewBox="0 0 60 70" aria-hidden="true">
+            <path d="M30 70V0" stroke-width="60"
+                stroke-dasharray={"${toMake(kind) * 7} 90"}/>
+        </svg>
+        <b>{toMake(kind)}</b>
+        <span>{flavours()[kind]}</span>
+    </div>;
+}
+
+export fun Dots(jars: List<Int>): Node {
+    const all = List<Int>();
+    for (kind in 0..4) {
+        for (i in 0..jars[kind]) { all.add(kind); }
+    }
+    return <span class={css.dots}>
+        {for (kind in all) <i data-kind={str(kind)}></i>}
+    </span>;
+}

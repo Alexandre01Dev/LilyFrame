@@ -1,0 +1,101 @@
+// from: ad738817
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Aside, Xref, InFroglet, Run, InHtml, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un catalogue de mille étoiles qui tient dans cinquante et un éléments, et qui se repose quand personne n’y touche. Vous allez partir d’un catalogue lourd, compter ce qu’il fait, et lui enlever son poids en trois étapes.</Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/24-light"/></div>
+        <p>Faites défiler, puis choisissez une étoile. Les deux nombres du bas disent ce que contient la page, et ce que votre clic a refait. Gardez-les à l’œil : ils sont le sujet de cette leçon.</p>
+
+        <h2>Compter d’abord</h2>
+        <Example id="learn/24-light/1-heavy"/>
+        <p>Voici le catalogue que tout le monde écrit en premier : une boucle sur les mille étoiles, une petite lumière qui scintille, un cadre autour de celle que l’on a choisie. Il marche. Lisez maintenant les nombres, et cliquez sur une étoile.</p>
+        <ul>
+            <li>5 001 éléments sont dans la page, pour les huit lignes que vous voyez.</li>
+            <li>Un clic en refait 5 002, pour déplacer un cadre.</li>
+        </ul>
+        <p>Un troisième nombre ne se voit pas dans la fenêtre : combien de fois elle est dessinée. FrogLight le compte, et le dit chaque seconde :</p>
+        <InFroglet><Run command="froglight --site out --size 360x500 --stats" output="learn/24-light/output/heavy.txt" on="Windows, macOS"/></InFroglet>
+        <InHtml><Run command="froglight --site stars --size 360x500 --stats" output="learn/24-light/output/heavy.txt" on="Windows, macOS"/></InHtml>
+        <p>Personne ne touche à la souris, et la fenêtre entière est dessinée plus de cent fois par seconde. Sur un portable, c’est la batterie qui paie.</p>
+        <p>Ces trois nombres sont des comptages, et non des durées. Un comptage est le même sur votre machine et sur une plus lente, un jour chargé et un jour calme. C’est pour cela que l’on commence par eux.</p>
+        <p><strong>À vous.</strong> Descendez jusqu’à l’étoile 40 et choisissez-la. La liste saute tout en haut. La page n’a pas déplacé le cadre : elle a jeté la liste et en a fait une autre. Un poids se montre souvent ainsi, par une petite gêne.</p>
+
+        <h2>Ne montrer que ce que l’on voit</h2>
+        <Example id="learn/24-light/2-view"/>
+        <p>Les 5 001 éléments sont devenus 51. La liste est aussi haute qu’avant, et la barre de défilement dit donc la vérité, mais elle contient dix lignes. Quand elle défile, <code>scrolled</code> calcule quelle étoile vient en premier, et l’on montre les dix lignes à partir de là. Chacune est posée à sa hauteur, avec <code>top</code>.</p>
+        <p>C’est la première chose à faire pour une longue liste, car tout le reste se multiplie par sa longueur. Jusqu’à une centaine de lignes, ne vous en souciez pas : la simple boucle se lit mieux.</p>
+        <p><strong>À vous.</strong> Écrivez <code>first + 3</code> à la place de <code>first + 10</code>, et faites défiler. Vous voyez le truc.</p>
+
+        <h2>Laisser la page se reposer</h2>
+        <Example id="learn/24-light/3-still"/>
+        <p>Seule l’étoile que vous choisissez scintille, trois fois, puis s’arrête. Dans la feuille de style, <code>infinite</code> est devenu <code>3</code>, sur une lumière au lieu de toutes.</p>
+        <p>Avec <code>--stats</code>, les lignes arrivent pendant ces cinq secondes. Puis le terminal se tait. LilyFrame dessine une image quand quelque chose a changé, et ici plus rien ne change. Une page au repos est dessinée zéro fois.</p>
+        <p>Une animation sans fin vaut son prix quand elle dit quelque chose : un minuteur qui a sonné, un fichier en route. Cherchez celles qui ne disent rien, et le <code>setInterval</code> que quelqu’un a oublié d’arrêter.</p>
+        <p><strong>À vous.</strong> Remettez <code>infinite</code> à la place de <code>3</code>. Une lumière de huit pixels suffit à faire dessiner la fenêtre sans fin.</p>
+
+        <h2>Ne changer que ce qui change</h2>
+        <Example id="learn/24-light/4-one"/>
+        <p>Cliquez sur une étoile : 0 élément refait. Le cadre se déplace, et il ne se passe rien d’autre. Faites défiler, puis choisissez-en une : la liste reste où elle est.</p>
+        <InFroglet>
+            <p>Il a suffi de peu. Avant, la page donnait à la liste un nombre, <code>{"chosen={chosen}"}</code>. Quand le nombre changeait, le composant était appelé de nouveau, et refaisait tout. Elle lui donne maintenant une question, <code>{"chosen={() -> chosen}"}</code>. La liste garde la question, et chaque ligne la pose entre ses propres accolades. Quand la réponse change, <code>aria-pressed</code> s’écrit sur deux lignes.</p>
+            <p>À côté, <code>key(star.id)</code> dit quelle ligne est laquelle, comme à la <Xref page="learn/11-components">leçon 11</Xref>. Quand vous défilez d’une étoile, une ligne part et une ligne arrive. Les neuf autres restent.</p>
+        </InFroglet>
+        <InHtml><p>Avant, <code>pick</code> jetait la liste et en remplissait une autre. Elle change maintenant <code>aria-pressed</code> sur deux lignes. <code>made</code> retient les lignes déjà là : défiler d’une étoile fait une ligne et en enlève une.</p></InHtml>
+
+        <h2>Ce que l’on y a gagné</h2>
+        <table>
+            <thead><tr><th></th><th>Éléments</th><th>Refaits par un clic</th><th>Images dessinées en 12 secondes</th></tr></thead>
+            <tbody>
+                <tr><td>Tout à la fois</td><td>5 001</td><td>5 002</td><td>1 183</td></tr>
+                <tr><td>Seulement ce que l’on voit</td><td>51</td><td>52</td><td>1 288</td></tr>
+                <tr><td>Une étoile, trois fois</td><td>51</td><td>52</td><td>534, toutes dans les cinq premières secondes</td></tr>
+                <tr><td>Seulement ce qui change</td><td>51</td><td>0</td><td>544, toutes dans les cinq premières secondes</td></tr>
+            </tbody>
+        </table>
+        <Aside>Compté le 27 décembre 2026 avec FrogLight, sous macOS 27, sur un Mac à puce M1 Pro, dont l’écran prend jusqu’à 120 images par seconde.</Aside>
+        <p>Regardez la deuxième ligne : moins d’éléments, et plus d’images. Chaque remède soigne une seule chose. C’est pourquoi on recompte après chaque changement, et l’on change une chose à la fois.</p>
+
+        <h2>D’autres poids</h2>
+        <table>
+            <thead><tr><th>Ce que vous remarquez</th><th>Où regarder</th></tr></thead>
+            <tbody>
+                <tr><td>la mémoire est haute dès le départ</td><td>des images bien plus grandes que leur place à l’écran : voyez <Xref page="guides/memory">Trouver ce qui prend la mémoire</Xref></td></tr>
+                <tr><td>la mémoire monte au fil de la journée</td><td>une liste qui ne fait que s’allonger, une minuterie que personne n’arrête</td></tr>
+                <tr><td>la fenêtre se fige à un clic</td><td>un long calcul : voyez la <Xref page="learn/14-modules">leçon 14</Xref></td></tr>
+                <tr><td>une partie est dessinée, et vous ne savez pas pourquoi</td><td><em>Paint</em>, dans l’inspecteur de la <Xref page="learn/23-inside">leçon 23</Xref></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Un catalogue qui pourrait contenir dix mille étoiles avec les mêmes cinquante et un éléments.</p>
+        <Folder id="learn/24-light"/>
+
+        <Recap>
+            <ul>
+                <li>On compte avant de changer quoi que ce soit : éléments, éléments refaits, images dessinées.</li>
+                <li>Une longue liste montre sa partie visible.</li>
+                <li>Ce qui bouge a une raison, et une fin.</li>
+                <li>Un composant qui reçoit une question, et non une réponse, reste en place.</li>
+            </ul>
+            <Try>À la place du titre, montrez le nom de l’étoile choisie. Le deuxième nombre doit rester à 0.</Try>
+            <Answer>
+                <Change file="stars/stars.fletx" text={" export fun App(): Node {\n" +
+                    "+    const stars = catalogue();\n" +
+                    "     state chosen = 2;\n" +
+                    " \n" +
+                    "     return <main>\n" +
+                    "-        <h1>Mille étoiles</h1>\n" +
+                    "+        <h1>{stars[chosen].name}</h1>"}/>
+                <p>Entre deux accolades, seul le texte change. L’élément <code>h1</code> reste le même.</p>
+            </Answer>
+            <Try>Agrandissez la fenêtre en hauteur : sous la dixième ligne, il n’y a rien. Réparez cela, et regardez le premier nombre.</Try>
+            <Answer>
+                <Change file="stars/stars.fletx" text={"-    derived seen = stars[first:min(first + 10, 1000)];\n" +
+                    "+    derived seen = stars[first:min(first + 40, 1000)];"}/>
+                <p>Quarante lignes font 1 920 pixels, plus que la plupart des écrans. La page contient 201 éléments, encore loin de 5 001.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

@@ -1,0 +1,46 @@
+include std.dom;
+import room.{Room, Seats, read};
+import states.{Failed, Waiting};
+
+enum Step { Waiting, Ready, Failed }
+
+export fun App(): Node {
+    state step = Step.Waiting;
+    state file = "hall.json";
+    state room = Room(free: 0, words: "", hours: List<Int>());
+    state cut = false;
+
+    fun ask(name: String): Void {
+        file = name;
+        step = Step.Waiting;
+        send("ask", if (cut) "nowhere.json" else name);
+    }
+    document.addEventListener("came", fun(e: Event) {
+        room = read(e.data ?? "");
+        step = Step.Ready;
+    });
+    document.addEventListener("failed", fun(e: Event) {
+        step = Step.Failed;
+    });
+    setTimeout(() -> ask(file), 0);
+
+    return <main>
+        <nav>
+            <button aria-pressed={file == "hall.json"}
+                onClick={() -> ask("hall.json")}>
+                La salle</button>
+            <button aria-pressed={file == "garden.json"}
+                onClick={() -> ask("garden.json")}>
+                Le jardin</button>
+        </nav>
+        <section role="status">{match (step) {
+            Step.Waiting => <Waiting/>,
+            Step.Ready => <Seats room={room}/>,
+            Step.Failed => <Failed onRetry={() -> ask(file)}/>,
+        }}</section>
+        <label>
+            <input type="checkbox" checked={cut}
+                onChange={() -> { cut = !cut; }}/> Couper la ligne
+        </label>
+    </main>;
+}

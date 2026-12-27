@@ -1,0 +1,31 @@
+include std.dom;
+include "crepes.css" as css;
+
+export fun App(): Node {
+    state people = 4;
+    derived eggs = (people * 3 + 3) / 4;
+
+    return <main>
+        <h1>Lily’s crêpes</h1>
+        <div class={css.stack} aria-hidden="true">
+            {for (i in 0..people * 2) <i></i>}
+        </div>
+        <p class={css.people}>
+            <button aria-label="Fewer" disabled={people == 1}
+                onClick={() -> { people -= 1; }}>−</button>
+            <b>{if (people == 1) "One person"
+                else "${people} people"}</b>
+            <button aria-label="More" disabled={people == 8}
+                onClick={() -> { people += 1; }}>+</button>
+        </p>
+        <ul>
+            <li>Flour <b>{people * 60} g</b></li>
+            <li>Eggs <b>{eggs}</b></li>
+            <li>Milk <b>{people * 12} cl</b></li>
+            <li>Butter <b>{people * 8} g</b></li>
+        </ul>
+        <p>Mix, let it rest an hour, and spread thin.</p>
+        <p class={css.web}>
+            Keep it at hand: Lily’s crêpes is an application too.</p>
+    </main>;
+}

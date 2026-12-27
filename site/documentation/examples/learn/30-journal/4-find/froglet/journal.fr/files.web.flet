@@ -1,0 +1,6 @@
+import days.{Day, welcome};
+
+// Dans une page du web, le journal dure autant que la page.
+export fun write(day: Day): Void {}
+
+export fun all(): List<Day> { return welcome(); }

@@ -1,0 +1,15 @@
+{
+    "id": "learn/30-journal/6-test",
+    "folder": "journal",
+    "after": "learn/30-journal/5-menu",
+    "order": [
+        "days_test.flet",
+        "journal.test.flet",
+        "journal.test.js"
+    ],
+    "run": {
+        "froglet": "frog build --lib journal/journal.fletx -o journal/.lily/froglet\nfroglight --site journal --page journal.html --app --grant froglet-native --size 760x520",
+        "html": "mkdir -p \"$HOME/PondJournal\"\nfroglight --site journal --app --grant \"fs=$HOME/PondJournal\" --size 760x520",
+        "on": "macOS"
+    }
+}
