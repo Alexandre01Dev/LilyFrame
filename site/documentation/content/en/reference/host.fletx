@@ -5,13 +5,13 @@ export fun App(): Node {
     return <Page>
         <Lead>The desktop host exposes services under window.lilyframe. A member can be absent on a particular system or without its permission.</Lead>
         <Code file="notes.js" text={"const host = window.lilyframe;\nconst canPick = typeof host?.dialog?.showOpenDialog === 'function';"}/>
-        <h2>fs</h2><p>Read or change files within the granted folders. Check the scope before writing.</p><p><code>stat</code> · <code>readdir</code> · <code>readFile</code> · <code>writeFile</code> · <code>mkdir</code> · <code>delete</code> · <code>rename</code> · <code>copy</code> · <code>home</code></p>
-        <h2>dialog</h2><p>Ask someone to choose a file during a gesture. Handle cancellation.</p><p><code>showOpenDialog</code> · <code>showSaveDialog</code></p>
+        <h2>fs</h2><p>Read or change files within the granted folders. Check the scope before writing.</p><p><code>stat</code>, <code>readdir</code>, <code>readFile</code>, <code>writeFile</code>, <code>mkdir</code>, <code>delete</code>, <code>rename</code>, <code>copy</code>, <code>home</code></p>
+        <h2>dialog</h2><p>Ask someone to choose a file during a gesture. Handle cancellation.</p><p><code>showOpenDialog</code>, <code>showSaveDialog</code></p>
         <h2>shell</h2><p>Show an allowed path in the file manager.</p><p><code>showItemInFolder</code></p>
-        <h2>menu</h2><p>Build the application menu and handle its choices.</p><p><code>setApplicationMenu</code> · <code>onClick</code></p>
-        <h2>node</h2><p>Start a program with start. Keep its id for messages and listen for its exit.</p><p><code>info</code> · <code>start</code> · <code>write</code> · <code>end</code> · <code>send</code> · <code>disconnect</code> · <code>kill</code> · <code>listen</code></p>
-        <h2>pty</h2><p>Open a terminal with spawn. Its listener receives text and an exit code.</p><p><code>info</code> · <code>environment</code> · <code>spawn</code> · <code>write</code> · <code>resize</code> · <code>kill</code> · <code>listen</code></p>
-        <h2>plugins</h2><p>Choose the plugin by name before calling a method.</p><p><code>call</code> · <code>json</code> · <code>onEvent</code> · <code>toBase64</code> · <code>fromBase64</code></p>
+        <h2>menu</h2><p>Build the application menu and handle its choices.</p><p><code>setApplicationMenu</code>, <code>onClick</code></p>
+        <h2>node</h2><p>Start a program with start. Keep its id for messages and listen for its exit.</p><p><code>info</code>, <code>start</code>, <code>write</code>, <code>end</code>, <code>send</code>, <code>disconnect</code>, <code>kill</code>, <code>listen</code></p>
+        <h2>pty</h2><p>Open a terminal with spawn. Its listener receives text and an exit code.</p><p><code>info</code>, <code>environment</code>, <code>spawn</code>, <code>write</code>, <code>resize</code>, <code>kill</code>, <code>listen</code></p>
+        <h2>plugins</h2><p>Choose the plugin by name before calling a method.</p><p><code>call</code>, <code>json</code>, <code>onEvent</code>, <code>toBase64</code>, <code>fromBase64</code></p>
         <p>See a complete exchange in <Xref page="learn/10-node">the Node lesson</Xref>.</p>
     </Page>;
 }
