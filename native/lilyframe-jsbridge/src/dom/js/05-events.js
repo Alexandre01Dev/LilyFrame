@@ -225,7 +225,31 @@
     getTargetRanges() { return [...(targetRanges.get(this) || [])]; },
   });
   eventInterface('CompositionEvent', UIEvent, { data: '' });
-  eventInterface('TouchEvent', UIEvent, { touches: [], targetTouches: [], changedTouches: [], ...modifiers });
+  const TouchEvent = eventInterface('TouchEvent', UIEvent, { touches: [], targetTouches: [], changedTouches: [], ...modifiers }, { getModifierState });
+  class Touch {
+    constructor(init) {
+      if (init?.identifier === undefined || !init.target) throw new TypeError('A touch needs an identifier and target.');
+      this.identifier = init.identifier | 0;
+      this.target = init.target;
+      for (const key of ['clientX', 'clientY', 'pageX', 'pageY', 'screenX', 'screenY', 'radiusX', 'radiusY', 'rotationAngle', 'force'])
+        this[key] = convertNumber(init[key] ?? 0, key);
+      Object.freeze(this);
+    }
+    get [Symbol.toStringTag]() { return 'Touch'; }
+  }
+  class TouchList {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    item(index) { return this[index >>> 0] ?? null; }
+    *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this[i]; }
+    get [Symbol.toStringTag]() { return 'TouchList'; }
+  }
+  function touchList(point) {
+    const list = Object.create(TouchList.prototype);
+    if (point) list[0] = point;
+    list.length = point ? 1 : 0;
+    return Object.freeze(list);
+  }
+  Object.assign(G, { Touch, TouchList });
   const ErrorEvent = eventInterface('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: undefined });
   const PromiseRejectionEvent = eventInterface('PromiseRejectionEvent', Event, { promise: undefined, reason: undefined });
   const MessageEvent = eventInterface('MessageEvent', Event, { data: null, origin: '', lastEventId: '', source: null, ports: [] }, {

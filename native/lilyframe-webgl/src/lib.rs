@@ -4,8 +4,8 @@
 //!
 //! - front.rs: everything a page reaches (objects, state, validation, memory, context loss), backend-independent;
 //! - graphic/: the executor trait a graphics API implements and the choice of one for the platform; graphic/angle.rs
-//!   is the only one so far (OpenGL ES over the system's ANGLE on Metal, macOS: a private system library, so when it
-//!   cannot be loaded no context is made and getContext gives null); elsewhere there is none (null as well);
+//!   implements OpenGL ES over ANGLE (including Android's system copy where accessible). Without a working
+//!   strict ANGLE context, getContext gives null;
 //! - glsl.rs: GLSL ES's checks and its parsed form; formats.rs: texture formats and pixel conversions.
 //!
 //! A world's contexts live in one `Pages`, freed with it. Arguments arrive as `Arg`s (numbers converted as Web IDL

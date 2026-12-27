@@ -536,6 +536,8 @@ struct Args {
     /// desktop width shown scaled down to it (the "desktop scaled" mode), over what the page's `<meta name="viewport">`
     /// and the app's manifest say. Some(None) is `device`.
     layout_width: Option<Option<f64>>,
+    /// The process's emoji face. Without an override, use the system fallback.
+    emoji_font: Option<String>,
     /// `--device mobile|tablet|desktop`: the form factor pages are told (`data-form-factor`, and a finger's pointer for
     /// mobile and tablet: `pointer: coarse`, `hover: none`), to try a site's phone layout on a desktop.
     device: Option<&'static str>,
@@ -1377,6 +1379,7 @@ fn parse() -> Result<Args, String> {
         memory_profile: true,
         images_displayed: false,
         layout_width: None,
+        emoji_font: None,
         device: None,
         platform: None,
         batch: None,
@@ -1445,6 +1448,7 @@ fn parse() -> Result<Args, String> {
             "--watch-capture" => {
                 a.watch_capture = Some(value(&mut i)?);
             }
+            "--emoji-font" => a.emoji_font = Some(value(&mut i)?),
             "--layout-width" => {
                 let v = value(&mut i)?;
                 a.layout_width = Some(if v.trim().eq_ignore_ascii_case("device") {
@@ -1958,6 +1962,12 @@ fn froglight_main() {
             std::process::exit(64);
         }
     };
+    if let Some(choice) = &args.emoji_font
+        && let Err(e) = lilyframe_host::clusters::set_emoji_font(choice)
+    {
+        eprintln!("froglight: --emoji-font {choice}: {e}");
+        std::process::exit(64);
+    }
     if args.launch.prepare {
         if let Err(e) = prepare_page(&args) {
             eprintln!("froglight: {e}");
@@ -3820,7 +3830,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // the page while its scripts build it.
     let snapshot_for = |w: i32, h: i32| -> Option<std::path::PathBuf> {
         let site = args.site.as_deref()?;
-        if application.is_some() || capture.is_some() || !snapshot::enabled() || args.inspector_window {
+        // Snapshots are shared across launches and do not key on a custom font or its glyph coverage.
+        if application.is_some() || capture.is_some() || !snapshot::enabled() || args.inspector_window || lilyframe_host::font_fallback::emoji_file().is_some() {
             return None;
         }
         snapshot::path(site, &args.page, w, h)

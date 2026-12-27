@@ -586,6 +586,8 @@ pub struct ImageStore {
     decoding: AddressMap<Decoding>,
     queued: AddressSet,
     refused: AddressSet,
+    /// Upload refused by the host: retry once, then wait for a smaller texture footprint.
+    upload_failures: AddressMap<Option<usize>>,
     /// The page's budgets (the audit of site-images, E1): the pixels its raster images' textures hold, and all those
     /// decoded for it so far.
     pub raster_texture_pixels: u64,
@@ -875,6 +877,7 @@ impl ImageStore {
             decoding: AddressMap::default(),
             queued: AddressSet::default(),
             refused: AddressSet::default(),
+            upload_failures: AddressMap::default(),
             raster_texture_pixels: 0,
             most_raster_pixels: PAGE_TEXTURE_PIXELS,
             ahead: false,
@@ -1359,6 +1362,7 @@ impl ImageStore {
         self.decoding.clear();
         self.queued.clear();
         self.refused.clear();
+        self.upload_failures.clear();
     }
 
     /// The file or data: URL a raster image's address may be read from, for a page compiled in the process only
@@ -1845,6 +1849,12 @@ impl ImageStore {
         if self.ahead && !self.decoding.contains_key(key) && !self.room_ahead(u64::from(tw) * u64::from(th)) {
             return None;
         }
+        if let Some(Some(bytes)) = self.upload_failures.get(&cache_key) {
+            if self.texture_bytes >= *bytes {
+                return None;
+            }
+            self.upload_failures.remove(&cache_key);
+        }
         // When this texture was first asked for: those of the image not drawn since are no longer shown.
         let asked = *self.asked.entry(cache_key.clone()).or_insert(self.clock);
         let Some((decoded, made)) = self.raster_pixels(key, wanted) else {
@@ -1928,18 +1938,28 @@ impl ImageStore {
         }
         let texture = upload(&upload_key, tw, th, &rgba);
         trace_image!("uploaded", cache_key, "{}: uploaded at {tw}x{th}, texture {texture}", traced(key));
+        if texture == 0 {
+            // A failed upload is not a cache hit. Give the host a frame to reclaim memory,
+            // without spending the decode budget every frame if it still has no space.
+            if self.upload_failures.contains_key(&cache_key) {
+                self.upload_failures.insert(cache_key, Some(self.texture_bytes));
+            } else {
+                self.upload_failures.insert(cache_key, None);
+                self.queued.insert(key.to_owned());
+            }
+            return None;
+        }
+        self.upload_failures.remove(&cache_key);
         if let Some(index) = shown_frame {
             self.showing.insert(cache_key.clone(), (index, (tw, th)));
         }
         let t = ImageTexture { texture, width, height };
-        if texture != 0 {
-            self.count_upload(texture, rgba.len());
-            self.raster_texture_pixels += pixels;
-            let drawn = self.drawn_now();
-            self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: drawn, texture });
-            let of = self.shared(key);
-            self.made.insert(texture, (self.uploads, Some(of)));
-        }
+        self.count_upload(texture, rgba.len());
+        self.raster_texture_pixels += pixels;
+        let drawn = self.drawn_now();
+        self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock, frame: drawn, texture });
+        let of = self.shared(key);
+        self.made.insert(texture, (self.uploads, Some(of)));
         self.uploaded.insert(cache_key, t);
         if made != wanted {
             // (As if asked for from now: what stands for it goes once it is there.)

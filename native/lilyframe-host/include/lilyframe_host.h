@@ -283,6 +283,14 @@ typedef struct lfh_info {
 uint32_t lfh_abi_version(void);
 /* ABI 3: installs the engine's text functions before the first view opens; the first call counts (LFH_ALREADY_SET). */
 uint32_t lfh_install_engine(uint32_t abi, const lfh_engine *engine);
+/* Opt in on the view's thread before opening a view. Idempotent. Only for a host
+ * whose glyph callback draws complete UTF-16 sequences with its selected face. */
+uint32_t lfh_enable_emoji_sequences(void);
+/* Called from glyph_variant with its file and code point. 0: ordinary glyph,
+ * -1: continuation (skip), positive: UTF-16 units required (at most 64).
+ * No terminator. Nothing written if out is NULL or capacity is too small.
+ * U+FE0E requests text. Set LFH_GLYPH_COLOR for actual colour textures. */
+int32_t lfh_emoji_sequence(const char *file, uint32_t codepoint, uint16_t *out, uint32_t capacity);
 /* ABI 3: prefers-color-scheme for every page the process compiles or restyles from now on: 0 the system's, 1 light,
  * 2 dark (FrogLight's --color-scheme). */
 uint32_t lfh_set_color_scheme(uint32_t scheme);

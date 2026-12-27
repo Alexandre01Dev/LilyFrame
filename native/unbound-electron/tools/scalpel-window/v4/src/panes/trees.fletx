@@ -93,17 +93,26 @@ fun pick(pane: Int, index: Int) {
     m.sendTo(pane, "{\"type\":\"pick\",\"index\":" + str(index) + "}");
 }
 
-fun unbound(pane: Int, index: Int) {
+fun unbound(pane: Int, index: Int, pid: Int) {
     m.focusPane(pane);
-    m.sendTo(pane, "{\"type\":\"unbound\",\"index\":" + str(index) + "}");
+    if (m.nativeOptions()) {
+        m.sendTo(pane, "{\"type\":\"unbound\",\"pid\":" + str(pid) + "}");
+    } else {
+        m.sendTo(pane, "{\"type\":\"unbound\",\"index\":" + str(index) + "}");
+    }
 }
 
 fun goNodes(pane: Int, it: mv.TreeItem): List<Node> {
     var out: List<Node> = [];
-    if (it.unbound ?? false) {
+    if (m.nativeOptions() && m.treesHeadOf(pane).forCompare == "") {
+        const index = it.index;
+        const pid = it.pid;
+        out.add(<button class={s.tool(mini: true)} data-unbound={str(index)} title={m.tr("Unbound options")}
+            onClick={fun(e: Event) { e.stopPropagation(); unbound(pane, index, pid); }}>{m.tr("Unbound")}…</button>);
+    } else if (it.unbound ?? false) {
         const index = it.index;
         out.add(<button class={s.tool(mini: true)} data-unbound={str(index)} title={m.tr("Start it again on unbound-electron, beside itself (experimental)")}
-            onClick={fun(e: Event) { e.stopPropagation(); unbound(pane, index); }}>{m.tr("Unbound")}<span class={s.tag(kind: TagKind.exp, hidden: m.placeOf(pane).tiny)}>{m.tr("exp")}</span></button>);
+            onClick={fun(e: Event) { e.stopPropagation(); unbound(pane, index, 0); }}>{m.tr("Unbound")}<span class={s.tag(kind: TagKind.exp, hidden: m.placeOf(pane).tiny)}>{m.tr("exp")}</span></button>);
     }
     return out;
 }
@@ -116,7 +125,7 @@ fun Item(pane: Int, it: mv.TreeItem): Node {
     // pane's own size class says.)
     const narrow = place.narrow || place.w < 1040;
     const self = it.self ?? false;
-    const hasGo = it.unbound ?? false;
+    const hasGo = (it.unbound ?? false) || (m.nativeOptions() && m.treesHeadOf(pane).forCompare == "");
     return <div class={s.item(selected: it.selected, narrow: narrow)} data-pick={str(index)} onClick={fun(e: Event) { pick(pane, index); }}>
         <span class={s.itemN}>{if (it.n <= 9) str(it.n) else ""}</span>
         <span class={s.kind(narrow: narrow)}>{kindNodes(pane, it)}</span>

@@ -238,14 +238,25 @@ class Server {
       });
       this.endpoint = `tcp:127.0.0.1:${this.server.address().port}`;
     } else {
-      this.folder = fs.mkdtempSync(path.join(os.tmpdir(), 'unbound-electron-'));
-      fs.chmodSync(this.folder, 0o700);
-      const socket = path.join(this.folder, 'main.sock');
-      await new Promise((resolve, reject) => {
-        this.server.once('error', reject);
-        this.server.listen(socket, resolve);
-      });
-      this.endpoint = `unix:${socket}`;
+      // Darwin's sun_path is 104 bytes including NUL. The same private directory holds
+      // main.sock and view-<window>-<generation>.sock. Measure encoded bytes, not JS characters.
+      let prefix = path.join(os.tmpdir(), 'unbound-electron-');
+      if (process.platform === 'darwin' && Buffer.byteLength(prefix + 'XXXXXX/view-9007199254740991-9007199254740991.sock') >= 104) {
+        prefix = '/tmp/unbound-electron-';
+      }
+      this.folder = fs.mkdtempSync(prefix);
+      try {
+        fs.chmodSync(this.folder, 0o700);
+        const socket = path.join(this.folder, 'main.sock');
+        await new Promise((resolve, reject) => {
+          this.server.once('error', reject);
+          this.server.listen(socket, resolve);
+        });
+        this.endpoint = `unix:${socket}`;
+      } catch (error) {
+        this.closeSync();
+        throw error;
+      }
     }
     this.server.unref();
     const cleanup = () => this.closeSync();

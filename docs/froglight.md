@@ -336,6 +336,28 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   captures and PNG screenshots over their common area: the share of identical pixels, the share within 8, the mean
   difference, and a picture of where they differ.
 
+### Choosing an emoji font
+
+FrogLight uses the system's font selection by default. Pass `--emoji-font system` to request it explicitly,
+or give the path to a local TrueType or OpenType face for this launch. For a collection, append `#` and
+the zero-based face number. The file stays local and FrogLight does not install it.
+
+```sh
+froglight --site ./app --page index.html --emoji-font system
+froglight --site ./app --page index.html --emoji-font "./fonts/Emoji.ttf"
+froglight app.lfb --emoji-font "./fonts/Faces.ttc#1"
+```
+
+For a live page FrogLight chooses the font before layout. A sequence stays together, including skin tones,
+flags and joined characters. If the file lacks a visible character, the entire sequence keeps its usual
+font selection. Text presentation (U+FE0E) also keeps the usual selection. The engine shapes the chosen
+face and draws colour when it supports the font's colour format. An unreadable file stops startup with
+an error. Restart with `--emoji-font system` to undo the choice.
+
+With a custom font FrogLight skips saved startup pictures and recomputes text runs from the application's
+page when available. In a legacy bundle containing only prebuilt text nodes, a node changes face only
+when all its text is covered emoji. Text and emoji baked into one mixed node keep their original face.
+
 ## Choosing what to compile at launch
 
 A site can put `lilyframe.launch.json` in the folder passed to `--site`. Each field is optional.

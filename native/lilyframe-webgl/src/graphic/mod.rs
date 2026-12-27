@@ -10,13 +10,13 @@
 //! - nothing it is given points into the page's memory past the call (bytes are copied before it returns);
 //! - errors it meets are kept and given by `error`, never thrown at the page.
 //!
-//! The only executor so far is angle.rs (OpenGL ES over ANGLE: on macOS the system's, on Metal; elsewhere an ANGLE
-//! shipped beside the executable, on the first of the system's graphics APIs that works: graphic_angle::backends).
+//! The only executor so far is angle.rs (OpenGL ES over ANGLE, using a system copy on macOS and Android
+//! or one shipped beside the executable elsewhere, on a backend from graphic_angle::backends).
 //! Another (metal.rs, frogengine.rs) goes beside it and is chosen in `executor`.
 
 #[cfg(any(unix, windows))]
 mod angle;
-#[cfg(all(test, any(unix, windows)))]
+#[cfg(all(test, feature = "ffi", target_os = "macos"))]
 pub(crate) use angle::PRESENT_BY_READING;
 
 /// The executor's turn for this thread (ANGLE is used by one thread at a time in a process: angle.rs), taken before any

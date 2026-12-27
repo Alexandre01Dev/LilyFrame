@@ -255,7 +255,7 @@ export fun splitOf(pane: Int): SplitView {
 export fun unboundOf(pane: Int): UnboundView {
     const noSteps: List<String> = [];
     const none = UnboundView(app: "", pid: 0, bundle: "", title: "", warning: "", steps: noSteps, limits: noSteps,
-        problem: null, command: "", ready: false, reading: false);
+        problem: null, command: "", ready: false, reading: false, mode: null, website: null);
     const key = at(pane);
     if (unbounds().containsKey(key)) { return unbounds()[key]; }
     return none;
@@ -395,7 +395,7 @@ fun toolsFrom(v: View): List<Tool> {
             const trees: Trees = found;
             forCompare = trees.forCompare != null;
             for (it in trees.items) {
-                if (it.selected) { selUnbound = it.unbound ?? false; }
+                if (it.selected) { selUnbound = nativeOptions() || (it.unbound ?? false); }
             }
         }
         tool(t, "r", tr("List again"), false, false);
@@ -404,7 +404,8 @@ fun toolsFrom(v: View): List<Tool> {
         } else {
             tool(t, "s", tr("Pick processes"), false, false);
         }
-        if (!forCompare) { toolWith(t, "x", tr("Run on unbound-electron"), false, !selUnbound, "", "x", "", tr("experimental")); }
+        if (!forCompare && nativeOptions()) { toolWith(t, "x", tr("Unbound options"), false, !selUnbound, "", "x", "", ""); }
+        else if (!forCompare) { toolWith(t, "x", tr("Run on unbound-electron"), false, !selUnbound, "", "x", "", tr("experimental")); }
         return t;
     }
     if (screen == "split") {
@@ -454,6 +455,20 @@ fun toolsFrom(v: View): List<Tool> {
         return t;
     }
     if (screen == "unbound") {
+        if (nativeOptions()) {
+            piece(t, "note", tr("Unbound options"), false);
+            piece(t, "gap", "", true);
+            // Keep the explicit confirmation reachable even when the plan needs scrolling.
+            const offerView = v.unbound;
+            if (offerView != null) {
+                const shown: UnboundView = offerView;
+                if (shown.mode == "electron" && shown.ready) {
+                    toolWith(t, "x", tr("Start on unbound-electron"), false, false, "primary", "x", "", "");
+                }
+            }
+            tool(t, "c", tr("Compare open processes"), false, false);
+            return t;
+        }
         piece(t, "note", tr("Starting an Electron app again on unbound-electron, beside itself"), false);
         piece(t, "gap", "", true);
         // (Off while the bundle is read, or when it cannot start: as v3's.)
@@ -495,7 +510,9 @@ fun toolsFrom(v: View): List<Tool> {
             tool(t, "h", tr("V8 heaps"), false, (tree.heaps ?? 0) == 0);
             if (tree.framesOffered ?? false) { tool(t, "f", tr("Frames"), false, false); }
             tool(t, "c", tr("Compare"), false, false);
-            if (tree.unbound ?? false) {
+            if (nativeOptions()) {
+                toolWith(t, "x", tr("Unbound"), false, st.gone, "", "x", tr("Unbound options"), "");
+            } else if (tree.unbound ?? false) {
                 toolWith(t, "x", tr("Unbound"), false, st.gone, "", "x", tr("Start it again on unbound-electron, beside itself (experimental)"), tr("exp"));
             }
             piece(t, "save", "", false);
@@ -546,6 +563,11 @@ export fun windowsOf(t: Tree): List<FrameWindow> {
 
 /// What a view's screen is made of (shapeOf).
 fun shapeFrom(v: View): String {
+    const offer = v.unbound;
+    if (v.screen == "unbound" && offer != null) {
+        const u: UnboundView = offer;
+        return "unbound " + (u.mode ?? "") + " " + str(u.pid) + " " + yes(u.reading) + yes(u.ready);
+    }
     if (v.screen == "report" || v.screen == "tracy") { return v.screen + " " + str(reportMade); }
     if (v.screen == "split") {
         const found = v.split;
@@ -1093,6 +1115,8 @@ export fun shownTheme(): String {
 /// answerLocally at start). Otherwise the main process does, through `send`.
 var local = false;
 var localSend: fun(String, String): Void = fun(channel: String, payload: String): Void {};
+
+export fun nativeOptions(): Bool { return local; }
 
 export fun answerLocally(handler: fun(String, String): Void) {
     local = true;
