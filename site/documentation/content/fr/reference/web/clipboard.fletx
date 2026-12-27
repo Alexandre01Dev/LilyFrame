@@ -1,0 +1,50 @@
+// from: 009a1aa9
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Yet, Xref, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page peut mettre du texte dans le presse-papiers et l’y prendre. Elle entend la personne copier et coller.</Lead>
+        <Example id="reference/web/clipboard"/>
+        <p>Choisissez l’adresse, copiez-la avec les touches habituelles, puis collez-la dans le second champ. Changez les mots que le script ajoute au moment de copier.</p>
+
+        <h2>Copier depuis un bouton</h2>
+        <p>Un bouton peut aussi copier, avec <code>navigator.clipboard.writeText(texte)</code>. Un script qui écrit a besoin de la <Term id="permission">permission</Term> <code>clipboard-write</code>, un script qui lit de <code>clipboard-read</code>. Les deux agissent pendant un clic ou une touche.</p>
+        <Run command="froglight --site notes --grant clipboard-write,clipboard-read"/>
+        <p>Le copier et le coller de la personne, avec les touches, ne demandent rien. Voyez <Xref page="reference/permissions">les permissions</Xref>.</p>
+
+        <h2>Écouter le copier et le coller</h2>
+        <p>Les événements <code>copy</code>, <code>cut</code> et <code>paste</code> portent un <code>clipboardData</code>. Arrêtez l’action habituelle avec <code>preventDefault</code> pour écrire autre chose.</p>
+        <Code type="js" text={"document.addEventListener(\"copy\", (event) => {\n" +
+            "  event.clipboardData.setData(\"text/plain\", \"Un nénuphar\");\n" +
+            "  event.preventDefault();\n" +
+            "});"}/>
+
+        <h2>Déplacer des choses à la souris</h2>
+        <p><Yet/> Faire glisser un élément et le déposer sur un autre, avec les événements <code>drag</code>. Pour déplacer des choses dès aujourd’hui, suivez <code>pointerdown</code>, <code>pointermove</code> et <code>pointerup</code>, dans <Xref page="reference/web/pointer-keys">la souris, le toucher et les touches</Xref>.</p>
+
+        <h2>Les interfaces</h2>
+
+        <h3><code>ClipboardItem</code></h3>
+        <p>Une chose dans le presse-papiers, pour <code>navigator.clipboard.write</code> et <code>read</code>. Le presse-papiers transporte du texte : donnez-lui une partie <code>text/plain</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>types</code>, <code>getType</code></td><td>Les genres qu’elle contient, et le <code>Blob</code> de l’un d’eux.</td></tr>
+                <tr><td><code>presentationStyle</code>, <code>ClipboardItem.supports</code></td><td>La façon dont elle demande à être montrée, et si un genre est accepté.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>DataTransfer</code></h3>
+        <p>Ce qui voyage avec <code>copy</code>, <code>cut</code> et <code>paste</code> : <code>event.clipboardData</code>. On peut aussi en créer un avec <code>new DataTransfer()</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>getData</code>, <code>setData</code>, <code>clearData</code></td><td>Lire, écrire et vider, par genre.</td></tr>
+                <tr><td><code>types</code>, <code>files</code>, <code>items</code></td><td>Ce qu’il contient.</td></tr>
+                <tr><td><code>dropEffect</code>, <code>effectAllowed</code></td><td>L’effet demandé pour un transfert.</td></tr>
+            </tbody>
+        </table>
+        <p><code>navigator.clipboard</code> a <code>writeText</code>, <code>readText</code>, <code>write</code> et <code>read</code>, qui donnent chacun une <Term id="promise">promesse</Term>.</p>
+    </Page>;
+}

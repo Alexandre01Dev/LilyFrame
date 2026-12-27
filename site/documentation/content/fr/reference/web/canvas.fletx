@@ -1,0 +1,119 @@
+// from: 9796b671
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un <Term id="canvas">canvas</Term> est une surface sur laquelle un script dessine : des formes, du texte et des images, les uns par-dessus les autres.</Lead>
+        <Example id="reference/web/canvas"/>
+        <p>Changez une couleur, ou ajoutez une feuille de nénuphar à la liste <code>pads</code>. Quand le système demande moins de mouvement, la mare est dessinée une fois et reste immobile.</p>
+
+        <h2>Dessiner</h2>
+        <p><code>canvas.getContext("2d")</code> donne le contexte qui dessine. Choisissez une couleur, puis remplissez. Un tracé se commence, se dessine, puis se remplit ou se borde.</p>
+        <Code type="js" text={"const ctx = canvas.getContext(\"2d\");\n" +
+            "ctx.fillStyle = \"#4f9d55\";\n" +
+            "ctx.beginPath();\n" +
+            "ctx.arc(60, 60, 40, 0, Math.PI * 2);\n" +
+            "ctx.fill();\n" +
+            "ctx.font = \"20px serif\";\n" +
+            "ctx.fillText(\"Lily\", 40, 130);"}/>
+
+        <h2>Rester net</h2>
+        <p><code>canvas.width</code> se compte en points, la largeur CSS en pixels de la page. Sur un écran à deux points par pixel, donnez au canvas deux fois plus de points et agrandissez le contexte de <code>devicePixelRatio</code>, comme le fait l’exemple.</p>
+
+        <h2>Garder l’image</h2>
+        <p><code>canvas.toDataURL()</code> donne l’image sous forme d’adresse, et <code>canvas.toBlob(done)</code> sous forme de <Xref page="reference/web/files">fichier</Xref>, en PNG ou en JPEG. <code>canvas.transferControlToOffscreen()</code> confie le dessin à un <Xref page="reference/web/workers">worker</Xref>.</p>
+
+        <h2>Les interfaces</h2>
+
+        <h3><code>CanvasRenderingContext2D</code></h3>
+        <p>Le contexte 2D. Aucune permission à demander.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>fillRect</code>, <code>strokeRect</code>, <code>clearRect</code></td><td>Les rectangles, d’un coup.</td></tr>
+                <tr><td><code>beginPath</code>, <code>moveTo</code>, <code>lineTo</code>, <code>arc</code>, <code>arcTo</code>, <code>ellipse</code>, <code>rect</code>, <code>roundRect</code>, <code>quadraticCurveTo</code>, <code>bezierCurveTo</code>, <code>closePath</code></td><td>Construire un tracé.</td></tr>
+                <tr><td><code>fill</code>, <code>stroke</code>, <code>clip</code>, <code>isPointInPath</code>, <code>isPointInStroke</code></td><td>S’en servir, ou demander si un point est dedans.</td></tr>
+                <tr><td><code>fillStyle</code>, <code>strokeStyle</code>, <code>lineWidth</code>, <code>lineCap</code>, <code>lineJoin</code>, <code>miterLimit</code>, <code>setLineDash</code>, <code>getLineDash</code>, <code>lineDashOffset</code></td><td>Les couleurs et les traits.</td></tr>
+                <tr><td><code>createLinearGradient</code>, <code>createRadialGradient</code>, <code>createConicGradient</code>, <code>createPattern</code></td><td>Les dégradés et les motifs répétés.</td></tr>
+                <tr><td><code>globalAlpha</code>, <code>globalCompositeOperation</code>, <code>filter</code>, <code>shadowColor</code>, <code>shadowBlur</code>, <code>shadowOffsetX</code>, <code>shadowOffsetY</code></td><td>La façon dont le dessin se pose sur ce qui est là.</td></tr>
+                <tr><td><code>fillText</code>, <code>strokeText</code>, <code>measureText</code>, <code>font</code>, <code>textAlign</code>, <code>textBaseline</code>, <code>direction</code>, <code>letterSpacing</code>, <code>fontKerning</code></td><td>Le texte.</td></tr>
+                <tr><td><code>drawImage</code>, <code>getImageData</code>, <code>putImageData</code>, <code>createImageData</code>, <code>imageSmoothingEnabled</code>, <code>imageSmoothingQuality</code></td><td>Les images et leurs points.</td></tr>
+                <tr><td><code>save</code>, <code>restore</code>, <code>translate</code>, <code>rotate</code>, <code>scale</code>, <code>transform</code>, <code>setTransform</code>, <code>resetTransform</code>, <code>getTransform</code></td><td>Déplacer la feuille, et revenir en arrière.</td></tr>
+                <tr><td><code>reset</code>, <code>canvas</code>, <code>getContextAttributes</code>, <code>isContextLost</code></td><td>Tout recommencer, et l’état du contexte.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>CanvasGradient</code></h3>
+        <p>Un passage entre des couleurs, créé par une méthode <code>create…Gradient</code> et mis dans <code>fillStyle</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>addColorStop</code></td><td>Une couleur à une position de 0 à 1.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>CanvasPattern</code></h3>
+        <p>Une image répétée, obtenue par <code>createPattern</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>setTransform</code></td><td>Déplacer ou tourner la répétition.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>Path2D</code></h3>
+        <p>Un tracé gardé pour plus tard : <code>new Path2D()</code>, la copie d’un autre, ou le texte d’un tracé SVG.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>moveTo</code>, <code>lineTo</code>, <code>arc</code>, <code>arcTo</code>, <code>ellipse</code>, <code>rect</code>, <code>roundRect</code>, <code>quadraticCurveTo</code>, <code>bezierCurveTo</code>, <code>closePath</code></td><td>Comme sur le contexte.</td></tr>
+                <tr><td><code>addPath</code></td><td>Ajouter un autre tracé.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextMetrics</code></h3>
+        <p>Ce que donne <code>measureText(texte)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>width</code></td><td>La largeur du texte.</td></tr>
+                <tr><td><code>actualBoundingBoxLeft</code>, <code>actualBoundingBoxRight</code>, <code>actualBoundingBoxAscent</code>, <code>actualBoundingBoxDescent</code></td><td>L’encre de ces lettres.</td></tr>
+                <tr><td><code>fontBoundingBoxAscent</code>, <code>fontBoundingBoxDescent</code>, <code>emHeightAscent</code>, <code>emHeightDescent</code>, <code>hangingBaseline</code>, <code>alphabeticBaseline</code>, <code>ideographicBaseline</code></td><td>Les lignes de la police.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ImageData</code></h3>
+        <p>Un bloc de points : <code>ctx.getImageData(x, y, w, h)</code>, ou <code>new ImageData(w, h)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>data</code></td><td>Quatre nombres par point : rouge, vert, bleu, opacité.</td></tr>
+                <tr><td><code>width</code>, <code>height</code>, <code>colorSpace</code>, <code>pixelFormat</code></td><td>Sa taille et le sens des nombres.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ImageBitmap</code></h3>
+        <p>Une image prête à dessiner : <code>await createImageBitmap(source)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>width</code>, <code>height</code>, <code>close</code></td><td>Sa taille, et la libération de sa mémoire.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>OffscreenCanvas</code></h3>
+        <p>Un canvas qui n’est pas dans la page, utilisable aussi dans un worker : <code>new OffscreenCanvas(w, h)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>getContext</code>, <code>width</code>, <code>height</code></td><td>Dessiner, et sa taille.</td></tr>
+                <tr><td><code>convertToBlob</code>, <code>transferToImageBitmap</code></td><td>En sortir l’image.</td></tr>
+                <tr><td><code>oncontextlost</code>, <code>oncontextrestored</code></td><td>Le contexte a été perdu, ou rendu.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>OffscreenCanvasRenderingContext2D</code></h3>
+        <p>Son contexte 2D. Il a les méthodes et les réglages de <code>CanvasRenderingContext2D</code>.</p>
+    </Page>;
+}

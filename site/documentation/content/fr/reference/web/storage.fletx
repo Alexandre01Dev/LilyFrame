@@ -1,0 +1,61 @@
+// from: cfa4c102
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page garde de petits textes sous un nom avec <code>localStorage</code>, et des réponses entières avec <code>caches</code>.</Lead>
+        <Example id="reference/web/storage"/>
+        <p>Écrivez dans le champ : la ligne du dessous suit. Changez le nom <code>"draft"</code>, et la page cherche un autre brouillon.</p>
+
+        <h2>Garder un texte</h2>
+        <Code type="js" text={"localStorage.setItem(\"theme\", \"nuit\");\n" +
+            "localStorage.getItem(\"theme\");    // \"nuit\"\n" +
+            "localStorage.removeItem(\"theme\");"}/>
+        <p>Toute valeur est un texte. Pour un objet, écrivez <code>JSON.stringify(objet)</code> et relisez-le avec <code>JSON.parse</code>. Environ cinq millions de caractères tiennent ; au-delà, <code>setItem</code> lance <code>QuotaExceededError</code>.</p>
+        <Care>Dans FrogLight, <code>localStorage</code> dure autant que la fenêtre. Pour retrouver quelque chose au prochain démarrage, écrivez un fichier avec <Xref page="reference/host/fs">lilyframe.fs</Xref>, ou prenez <Xref page="reference/web/database">une base de données</Xref> avec un projet.</Care>
+
+        <h2>Garder une réponse</h2>
+        <p>Un cache garde des réponses, chacune sous une requête. L’adresse est un nom qui commence par <code>https://</code> ou <code>http://</code> : quand vous déposez la réponse vous-même, aucun serveur n’est nécessaire. Un cache dure autant que la page.</p>
+        <Code type="js" text={"const cache = await caches.open(\"pond\");\n" +
+            "const name = \"https://pond.example/today\";\n" +
+            "await cache.put(name, new Response(\"12 nénuphars\"));\n" +
+            "const answer = await cache.match(name);\n" +
+            "console.log(await answer.text());"}/>
+
+        <h2>Les interfaces</h2>
+
+        <h3><code>Storage</code></h3>
+        <p>Ce que sont <code>localStorage</code> et <code>sessionStorage</code>. Aucun des deux ne demande de permission.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>setItem</code>, <code>getItem</code>, <code>removeItem</code></td><td>Écrivent, lisent (<code>null</code> si le nom manque), retirent.</td></tr>
+                <tr><td><code>length</code>, <code>key</code></td><td>Le nombre de noms, et le nom à une position.</td></tr>
+                <tr><td><code>clear</code></td><td>Retire tout.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>CacheStorage</code></h3>
+        <p><code>caches</code> : les caches de la page, par leur nom.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>open</code>, <code>has</code>, <code>delete</code>, <code>keys</code></td><td>Ouvrir ou créer un cache, le chercher, le retirer, lister les noms.</td></tr>
+                <tr><td><code>match</code></td><td>Cherche dans tous.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>Cache</code></h3>
+        <p>Un cache, donné par <code>caches.open(name)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>put</code>, <code>match</code>, <code>matchAll</code></td><td>Déposer une réponse sous une requête, et la retrouver.</td></tr>
+                <tr><td><code>add</code>, <code>addAll</code></td><td>Aller chercher une adresse, ou plusieurs, et garder les réponses. Pour une autre adresse, voyez la permission réseau de <Xref page="reference/web/fetch">fetch</Xref>.</td></tr>
+                <tr><td><code>delete</code>, <code>keys</code></td><td>En retirer une, ou lister les requêtes.</td></tr>
+            </tbody>
+        </table>
+        <p><code>navigator.storage.estimate()</code> dit ce qui est pris et ce qui tient.</p>
+    </Page>;
+}
