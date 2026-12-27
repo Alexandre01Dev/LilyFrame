@@ -1,0 +1,21 @@
+include std.dom;
+include "hotel.css" as css;
+
+export fun App(): Node {
+    state floor = 0;
+
+    return <main>
+        <h1>Hôtel du Nénuphar</h1>
+        <p role="status">Étage <b>{floor}</b></p>
+        <div class={css.house}>
+            <div class={css.cabin} data-floor={floor}>
+                <i class={css.frog}></i>
+            </div>
+            {for (n in 0..5) <button
+                aria-label={"Étage ${n}"}
+                aria-pressed={floor == n}
+                onClick={() -> { floor = n; }}>
+                {n}</button>}
+        </div>
+    </main>;
+}

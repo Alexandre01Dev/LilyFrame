@@ -1,0 +1,19 @@
+import sys, tkinter
+from lilyframe.tk import Page
+from lift import Lift
+
+root = tkinter.Tk()
+root.title("Lily Pad Hotel")
+page = Page(root, sys.argv[1], width=320, height=500)
+page.pack()
+
+lift = Lift()
+lift.go(3)
+
+def tick():
+    lift.step()
+    page.view.set("floor", lift.floor)
+    root.after(600, tick)
+
+tick()
+root.mainloop()
