@@ -1,0 +1,48 @@
+// Written by take.mjs: where each app on each of its screens stands in mirrors.webp, as parts of its width and of its height.
+
+/// x, y: its upper left corner; wide, high: its size.
+export record Cell { x: Float, y: Float, wide: Float, high: Float }
+
+export fun cellOf(app: String, kind: String): Cell? {
+    const key = app + " " + kind;
+    if (key == "drive car-tall") { return Cell(x: 0.000000, y: 0.000000, wide: 0.196875, high: 0.228953); }
+    if (key == "drive car") { return Cell(x: 0.199219, y: 0.000000, wide: 0.487500, high: 0.184805); }
+    if (key == "heat dial") { return Cell(x: 0.689063, y: 0.000000, wide: 0.140625, high: 0.184805); }
+    if (key == "run tablet") { return Cell(x: 0.832031, y: 0.000000, wide: 0.099219, high: 0.174538); }
+    if (key == "talk tablet") { return Cell(x: 0.000000, y: 0.232033, wide: 0.099219, high: 0.174538); }
+    if (key == "notebook tablet") { return Cell(x: 0.101563, y: 0.232033, wide: 0.099219, high: 0.174538); }
+    if (key == "heat tablet") { return Cell(x: 0.203125, y: 0.232033, wide: 0.099219, high: 0.174538); }
+    if (key == "charge tablet") { return Cell(x: 0.304688, y: 0.232033, wide: 0.099219, high: 0.174538); }
+    if (key == "run android") { return Cell(x: 0.406250, y: 0.232033, wide: 0.065625, high: 0.170431); }
+    if (key == "talk android") { return Cell(x: 0.474219, y: 0.232033, wide: 0.065625, high: 0.170431); }
+    if (key == "notebook android") { return Cell(x: 0.542188, y: 0.232033, wide: 0.065625, high: 0.170431); }
+    if (key == "heat android") { return Cell(x: 0.610156, y: 0.232033, wide: 0.065625, high: 0.170431); }
+    if (key == "drive android") { return Cell(x: 0.678125, y: 0.232033, wide: 0.065625, high: 0.170431); }
+    if (key == "charge android") { return Cell(x: 0.746094, y: 0.232033, wide: 0.065625, high: 0.170431); }
+    if (key == "run iphone") { return Cell(x: 0.814063, y: 0.232033, wide: 0.064844, high: 0.165298); }
+    if (key == "talk iphone") { return Cell(x: 0.881250, y: 0.232033, wide: 0.064844, high: 0.165298); }
+    if (key == "notebook iphone") { return Cell(x: 0.000000, y: 0.409651, wide: 0.064844, high: 0.165298); }
+    if (key == "heat iphone") { return Cell(x: 0.067187, y: 0.409651, wide: 0.064844, high: 0.165298); }
+    if (key == "drive iphone") { return Cell(x: 0.134375, y: 0.409651, wide: 0.064844, high: 0.165298); }
+    if (key == "charge iphone") { return Cell(x: 0.201563, y: 0.409651, wide: 0.064844, high: 0.165298); }
+    if (key == "run web") { return Cell(x: 0.268750, y: 0.409651, wide: 0.154688, high: 0.154004); }
+    if (key == "talk web") { return Cell(x: 0.425781, y: 0.409651, wide: 0.154688, high: 0.154004); }
+    if (key == "notebook web") { return Cell(x: 0.582812, y: 0.409651, wide: 0.154688, high: 0.154004); }
+    if (key == "heat web") { return Cell(x: 0.739844, y: 0.409651, wide: 0.154688, high: 0.154004); }
+    if (key == "charge web") { return Cell(x: 0.000000, y: 0.578029, wide: 0.154688, high: 0.154004); }
+    if (key == "run mac") { return Cell(x: 0.157031, y: 0.578029, wide: 0.179688, high: 0.151951); }
+    if (key == "talk windows") { return Cell(x: 0.339062, y: 0.578029, wide: 0.179688, high: 0.151951); }
+    if (key == "notebook mac") { return Cell(x: 0.521094, y: 0.578029, wide: 0.179688, high: 0.151951); }
+    if (key == "heat windows") { return Cell(x: 0.703125, y: 0.578029, wide: 0.179688, high: 0.151951); }
+    if (key == "charge windows") { return Cell(x: 0.000000, y: 0.735113, wide: 0.179688, high: 0.151951); }
+    if (key == "drive windows") { return Cell(x: 0.182031, y: 0.735113, wide: 0.153125, high: 0.139630); }
+    if (key == "drive mac") { return Cell(x: 0.337500, y: 0.735113, wide: 0.153125, high: 0.139630); }
+    if (key == "drive web") { return Cell(x: 0.492969, y: 0.735113, wide: 0.134375, high: 0.139630); }
+    if (key == "drive tablet") { return Cell(x: 0.629687, y: 0.735113, wide: 0.116406, high: 0.112936); }
+    if (key == "run watch") { return Cell(x: 0.748437, y: 0.735113, wide: 0.070313, high: 0.109856); }
+    if (key == "talk watch") { return Cell(x: 0.821094, y: 0.735113, wide: 0.070313, high: 0.109856); }
+    if (key == "notebook watch") { return Cell(x: 0.893750, y: 0.735113, wide: 0.070313, high: 0.109856); }
+    if (key == "heat watch") { return Cell(x: 0.000000, y: 0.890144, wide: 0.070313, high: 0.109856); }
+    if (key == "charge watch") { return Cell(x: 0.072656, y: 0.890144, wide: 0.070313, high: 0.109856); }
+    return null;
+}

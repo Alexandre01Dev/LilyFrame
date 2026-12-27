@@ -1,0 +1,63 @@
+include std.dom;
+import kit.{tr};
+
+// Written by draw.mjs, from site/nav/pages.js and pictures.js: change those, then run it again.
+
+/// A page of the site: its place in it, the group of the bar that holds it ("" for none), whether it stands beside the site.
+export record Page { id: String, url: String, group: String, beside: Bool }
+export fun allPages(): List<Page> { return PAGES; }
+const PAGES: List<Page> = [
+    Page(id: "home", url: "home/", group: "", beside: false),
+    Page(id: "web", url: "web/", group: "make", beside: false),
+    Page(id: "games", url: "games/", group: "place", beside: false),
+    Page(id: "nano", url: "nano/", group: "place", beside: false),
+    Page(id: "compare", url: "compare/", group: "", beside: false),
+    Page(id: "enterprise", url: "enterprise/", group: "", beside: false),
+    Page(id: "unbound", url: "computer/page/", group: "", beside: true),
+    Page(id: "scalpel", url: "scalpel/", group: "", beside: true)
+];
+/// The bar from left to right: a group opens its pages, a page is a link.
+export fun inBar(): List<String> { return BAR; }
+const BAR: List<String> = ["make", "place", "compare", "enterprise"];
+export fun groupName(id: String): String { return if (id == "make") tr(fr: "Créer", en: "Create") else if (id == "place") tr(fr: "Intégrer", en: "Embed") else ""; }
+export fun pageName(id: String): String {
+    if (id == "home") { return tr(fr: "Accueil", en: "Home"); }
+    if (id == "web") { return tr(fr: "LilyFrame Web", en: "LilyFrame Web"); }
+    if (id == "games") { return tr(fr: "Jeux et 3D", en: "Games and 3D"); }
+    if (id == "nano") { return tr(fr: "Nano", en: "Nano"); }
+    if (id == "compare") { return tr(fr: "Comparer", en: "Compare"); }
+    if (id == "enterprise") { return tr(fr: "Entreprises", en: "Enterprise"); }
+    if (id == "unbound") { return tr(fr: "Unbound", en: "Unbound"); }
+    if (id == "scalpel") { return tr(fr: "Scalpel", en: "Scalpel"); }
+    return "";
+}
+export fun pageLine(id: String): String {
+    if (id == "home") { return tr(fr: "Une app, tous vos écrans.", en: "One app, on all your screens."); }
+    if (id == "web") { return tr(fr: "Le même projet, en page web.", en: "The same project, as a web page."); }
+    if (id == "games") { return tr(fr: "La vie, le sac et la carte sont des pages.", en: "The life bar, the bag and the map are pages."); }
+    if (id == "nano") { return tr(fr: "Un prototype pour les tout petits écrans.", en: "A prototype for very small screens."); }
+    if (id == "compare") { return tr(fr: "Moins de mémoire, un seul moteur, la même app.", en: "Less memory, one engine, the same app."); }
+    if (id == "enterprise") { return tr(fr: "Gardez le logiciel, changez l’écran.", en: "Keep the software, change the screen."); }
+    if (id == "unbound") { return tr(fr: "Pour l’application que vous avez déjà.", en: "For the app you already have."); }
+    if (id == "scalpel") { return tr(fr: "Voyez où passe la mémoire.", en: "See where the memory goes."); }
+    return "";
+}
+
+fun DrawHome(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#0A2A36"/><path d="M0 118h320v62H0z" fill="#12505E"/><g><rect x="40" y="52" width="46" height="66" rx="8" fill="#FFF3DB"/><rect x="96" y="60" width="46" height="58" rx="8" fill="#FFD27A"/><rect x="152" y="48" width="46" height="70" rx="8" fill="#4FB36B"/><rect x="208" y="58" width="72" height="60" rx="8" fill="#FF8C6B"/></g></svg>; }
+fun DrawWeb(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#FF8C6B"/><path d="M52 56a10 10 0 0 1 10-10h98v110H62a10 10 0 0 1-10-10z" fill="#292623"/><circle cx="68" cy="60" r="3.6" fill="#7A736A"/><circle cx="80" cy="60" r="3.6" fill="#7A736A"/><circle cx="92" cy="60" r="3.6" fill="#7A736A"/><path d="M160 30h98a10 10 0 0 1 10 10v106a10 10 0 0 1-10 10h-98z" fill="#EEF6F3"/><path d="M160 30h98a10 10 0 0 1 10 10v6H160z" fill="#B9D3CD"/><rect x="172" y="51" width="84" height="12" rx="6" fill="#CFE0DA"/><rect x="66" y="84" width="66" height="20" rx="8" fill="#4FB36B"/><rect x="98" y="114" width="148" height="20" rx="8" fill="#3557D6"/><path d="M160 24v138" stroke="#F78BB6" stroke-width="4"/><circle cx="160" cy="148" r="12" fill="#F78BB6"/><path d="m156 144-4 4 4 4m8-8 4 4-4 4" fill="none" stroke="#3B0B22" stroke-width="2.2"/></svg>; }
+fun DrawGames(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#25346F"/><circle cx="246" cy="52" r="20" fill="#FFE9A8"/><path d="M0 128q60-44 120-12t110-10 90 4v70H0z" fill="#1C6B5A"/><path d="M0 150q80-30 170-8t150-10v48H0z" fill="#134A47"/><path d="M150 134l16-34 16 34z" fill="#0E3635"/><path d="M176 138l20-44 20 44z" fill="#0E3635"/><rect x="18" y="18" width="112" height="16" rx="8" fill="#0B1334"/><rect x="21" y="21" width="76" height="10" rx="5" fill="#FF5D5D"/><g fill="#0B1334"><rect x="106" y="146" width="26" height="24" rx="6"/><rect x="138" y="146" width="26" height="24" rx="6"/><rect x="170" y="146" width="26" height="24" rx="6"/></g><circle cx="119" cy="158" r="7" fill="#F78BB6"/><path d="M151 151l6 8-6 6-6-6z" fill="#FFD27A"/></svg>; }
+fun DrawNano(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#4FB36B"/><circle cx="160" cy="92" r="66" fill="#0F2A31"/><path d="M116.900 132.200A59 59 0 1 1 203.100 132.200" fill="none" stroke="#24505A" stroke-width="9" stroke-linecap="round"/><path d="M116.900 132.200A59 59 0 0 1 189.500 40.900" fill="none" stroke="#FF8C6B" stroke-width="9" stroke-linecap="round"/><text x="162" y="105" text-anchor="middle" font-family="Fira,sans-serif" font-weight="500" font-size="36" letter-spacing="-1" fill="#EFF7F2">21°</text></svg>; }
+fun DrawCompare(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#12333C"/><rect x="34" y="26" width="14" height="128" rx="6" fill="#4FB36B"/><rect x="272" y="26" width="14" height="128" rx="6" fill="#8FA7B0"/><path d="M34 58q100 8 252 0" fill="none" stroke="#D9C99F" stroke-width="7"/><path d="M34 118q126 36 252 0" fill="none" stroke="#D9C99F" stroke-width="7"/><path d="M78 88l16-26h68v52H94z" fill="#F3EAD0"/><rect x="104" y="76" width="44" height="9" rx="4" fill="#33270F"/><rect x="110" y="92" width="32" height="7" rx="3.500" fill="#8A7B55"/></svg>; }
+fun DrawEnterprise(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#C9D8D2"/><rect x="48" y="26" width="224" height="130" rx="12" fill="#10180F"/><path d="M160 26h100a12 12 0 0 1 12 12v106a12 12 0 0 1-12 12H160z" fill="#F4F1E6"/><g fill="#F2B44E"><rect x="66" y="46" width="60" height="6"/><rect x="66" y="74" width="80" height="6"/><rect x="66" y="96" width="70" height="6"/><rect x="62" y="114" width="98" height="16"/></g><g><rect x="176" y="68" width="82" height="16" rx="5" fill="#fff"/><rect x="176" y="90" width="82" height="16" rx="5" fill="#fff"/><rect x="176" y="112" width="82" height="16" rx="5" fill="#FFE0A6"/><rect x="182" y="73" width="34" height="6" rx="3" fill="#4FB36B"/><rect x="182" y="95" width="50" height="6" rx="3" fill="#4FB36B"/><rect x="182" y="117" width="14" height="6" rx="3" fill="#E08A1E"/></g><path d="M160 20v142" stroke="#F78BB6" stroke-width="4"/><circle cx="160" cy="142" r="11" fill="#F78BB6"/></svg>; }
+fun DrawUnbound(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#0B2B3A"/><path d="M0 140h320v40H0z" fill="#0F4150"/><path d="M92 28h136a10 10 0 0 1 10 10v84a10 10 0 0 1-10 10H92a10 10 0 0 1-10-10V38a10 10 0 0 1 10-10z" fill="#D8CDB4"/><rect x="98" y="42" width="124" height="74" rx="10" fill="#0A1A20"/><rect x="106" y="50" width="26" height="42" rx="4" fill="#FF8C6B"/><rect x="138" y="54" width="22" height="38" rx="4" fill="#FFD27A"/><rect x="166" y="48" width="22" height="44" rx="4" fill="#4FB36B"/><rect x="194" y="54" width="20" height="38" rx="4" fill="#3557D6"/><path d="M70 142h180l10 14H60z" fill="#C2B697"/></svg>; }
+fun DrawScalpel(): Node { return <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="#F78BB6"/><g><rect x="58" y="100" width="44" height="50" rx="5" fill="#3557D6"/><rect x="112" y="64" width="44" height="86" rx="5" fill="#7A3FB0"/><rect x="166" y="120" width="44" height="30" rx="5" fill="#2E8C97"/><rect x="220" y="44" width="44" height="106" rx="5" fill="#FF6B4A"/><rect x="220" y="44" width="44" height="26" rx="5" fill="#FFD27A"/></g><path d="M44 150h234" stroke="#3B0B22" stroke-width="5" stroke-linecap="round"/></svg>; }
+export fun Drawing(id: String): Node {
+    if (id == "web") { return <DrawWeb/>; }
+    if (id == "games") { return <DrawGames/>; }
+    if (id == "nano") { return <DrawNano/>; }
+    if (id == "compare") { return <DrawCompare/>; }
+    if (id == "enterprise") { return <DrawEnterprise/>; }
+    if (id == "unbound") { return <DrawUnbound/>; }
+    if (id == "scalpel") { return <DrawScalpel/>; }
+    return <DrawHome/>;
+}

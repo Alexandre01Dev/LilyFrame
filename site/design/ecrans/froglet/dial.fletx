@@ -20,8 +20,13 @@ fun wanted(): Float {
     const k = held((since() - at[i - 1]) / (at[i] - at[i - 1]), 0.0, 1.0);
     return mix(to[i - 1], to[i], k * k * (3.0 - 2.0 * k));
 }
+/// The colour of the warmth that is wanted, in figures from 0 to 255: the light it puts on the water.
+export fun dialLight(): List<Float> { return hue(); }
 fun hue(): List<Float> { return shade([16.0, 18.5, 20.5, 22.0, 24.0], [[76.0, 157.0, 255.0], [86.0, 197.0, 232.0], [255.0, 194.0, 77.0], [255.0, 154.0, 61.0], [255.0, 112.0, 56.0]], wanted()); }
 fun ember(k: Float): String { return painted(between([11.0, 11.0, 12.0], hue(), k)); }
+
+/// How far its ring is turned.
+export fun dialAngle(): Float { return angle(wanted()); }
 
 const SWEEP = 2.42;
 fun angle(v: Float): Float { return -SWEEP + (v - 14.0) / 14.0 * 2.0 * SWEEP; }
@@ -43,7 +48,7 @@ fun marks(lit: Bool): String {
     return d;
 }
 fun said(): String {
-    const n = (Float(Int(wanted() * 2.0 + 0.5)) / 2.0).toFixed(1).replace(".0", "") + "°";
+    const n = (Float(Int(wanted() * 2.0 + 0.5)) / 2.0).toFixed(1) + "°";
     return tr(fr: n.replace(".", ","), en: n);
 }
 

@@ -2,11 +2,11 @@ include std.dom;
 include "first.moss" as s;
 import kit.{tr, speaks};
 import button.{ButtonTo};
-import shapes.{opens, apps, shapesOf};
+import shapes.{opens, apps, shapesOf, score, sceneName};
 import screen.{Screen};
 import flora.{Flora};
-import way.{way};
-import scene.{Win, Face, join, awaken, settle, hush, shut, press, hover, isFree, isUp, isHushed, isThin, isStanding};
+import way.{way, atHome, picture};
+import scene.{Win, Face, join, foresee, awaken, settle, hush, shut, press, hover, isFree, isUp, isHushed, isThin, isStanding, sceneNow, dotsTop, to, step, learnt};
 
 // The first screen of the home page: one app on every screen, at night, standing in the water.
 
@@ -29,12 +29,42 @@ fun Window(i: Int): Node {
     return e;
 }
 
-export fun First(): Node {
-    const probe = <img class={s.firstProbe} alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"/>;
-    const root = <section class={s.firstPond(thin: isThin())}>
-        <picture><source media="(prefers-reduced-motion: reduce)" srcset="data:image/gif;base64,R0lGODlhAgABAIAAAAAAAP///yH5BAEAAAAALAAAAAACAAEAAAICBAoAOw=="/>{probe}</picture>
+/// Where one is among the scenes: a dot for each, and one step before or after.
+fun Step(by: Int, says: String, d: String): Node {
+    return <button type="button" class={s.firstStep(thin: isThin())} aria-label={says} onClick={fun(e: Event) { step(by); }}><svg viewBox="0 0 12 20" width="9" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={d}/></svg></button>;
+}
+fun Scenes(): Node {
+    const arrows = fun(e: Event) {
+        const by: Int = if (e.key == "ArrowRight" || e.key == "ArrowDown") 1 else if (e.key == "ArrowLeft" || e.key == "ArrowUp") -1 else 0;
+        const all = e.currentTarget;
+        if (by == 0 || all == null) { return; }
+        e.preventDefault();
+        step(by);
+        setTimeout(fun() { const one = all.querySelector("[aria-checked=true]"); if (one != null) { one.focus(); } }, 0);
+    };
+    const e = <div class={s.firstScenes(thin: isThin())} data-aside="" role="group" aria-label={tr(fr: "Les scènes", en: "The scenes")}>
+        <Step by={-1} says={tr(fr: "Scène précédente", en: "Previous scene")} d="M10 2L2 10l8 8"/>
+        <div class={s.firstDots} role="radiogroup" aria-label={tr(fr: "Choisir une scène", en: "Choose a scene")} onKeyDown={arrows}>
+            {for (k in score()) key(k) <button type="button" role="radio" class={s.firstDot(here: sceneNow() == k, thin: isThin())} aria-label={sceneName(k)} aria-checked={sceneNow() == k} tabindex={if (sceneNow() == k) "0" else "-1"} onClick={fun(e: Event) { to(k, true); }}><i class={s.firstMark(here: sceneNow() == k)}></i></button>}
+        </div>
+        <Step by={1} says={tr(fr: "Scène suivante", en: "Next scene")} d="M2 2l8 8-8 8"/>
+    </div>;
+    effect { e.style.setProperty("top", str(dotsTop()) + "px"); }
+    return e;
+}
+
+/// ready: once, when its first picture is there. Until then what was in its place can stay.
+export fun First(ready: fun(): Void): Node {
+    foresee();
+    const mirrors = <img class={s.firstMirrors} alt="" src={picture("mirrors.webp")}/>;
+    mirrors.addEventListener("load", fun(e: Event) { learnt(mirrors); });
+    const root = <div class={s.firstPond(thin: isThin())}>
+        <canvas class={s.firstWater} data-water="" aria-hidden="true"></canvas>
+        {mirrors}
         <button type="button" class={s.firstHush} data-aside="" onClick={fun(e: Event) { hush(); }}>{if (isHushed()) tr(fr: "Relancer l’animation", en: "Play the animation again") else tr(fr: "Arrêter l’animation", en: "Stop the animation")}</button>
         <div class={s.firstRow(stands: isStanding())} role="group" aria-label={tr(fr: "Six écrans, à ouvrir", en: "Six screens to open")}>{for (i in 0..6) <Window i={i}/>}</div>
+        <canvas class={s.firstFore} data-fore="" aria-hidden="true"></canvas>
+        <canvas class={s.firstSolid} data-solid="" aria-hidden="true"></canvas>
         <Flora/>
         <div class={s.firstWords(thin: isThin())} data-words="">
             <h1 class={s.firstTitle(thin: isThin())}>
@@ -44,21 +74,19 @@ export fun First(): Node {
             <div>
                 <p class={s.firstText(thin: isThin())}>
                     <span class={s.firstSaid(away: isFree())}>{tr(fr: "Gardez votre HTML et votre CSS. LilyFrame les dessine avec son propre moteur, sans embarquer Chromium. Windows, macOS, iOS, Android et le web : c’est la même app.", en: "Keep your HTML and your CSS. LilyFrame draws them with its own engine, with no Chromium inside. Windows, macOS, iOS, Android and the web: it is the same app.")}</span>
-                    <span class={s.firstThen(here: isFree())} aria-hidden="true">{tr(fr: "Un tableau de bord, un thermostat, une montre : c’est toujours votre HTML et votre CSS, dessinés par le même moteur.", en: "A dashboard, a thermostat, a watch: still your HTML and your CSS, drawn by the same engine.")}</span>
+                    <span class={s.firstThen(here: isFree())} aria-hidden="true">{tr(fr: "Un tableau de bord, un thermostat, une montre : ces exemples sont en HTML et en CSS, comme vos apps.", en: "A dashboard, a thermostat, a watch: these examples are HTML and CSS, like your apps.")}</span>
                 </p>
                 <p class={s.firstLinks(thin: isThin())}>
-                    <ButtonTo says={tr(fr: "Modifier une page", en: "Change a page")} href={way() + "home/?lang=" + speaks() + "#start"} main={true}/>
-                    <ButtonTo says={tr(fr: "Voir ce que ça pèse", en: "See what it weighs")} href={way() + "compare/?lang=" + speaks()}/>
+                    <ButtonTo says={tr(fr: "Modifier une page", en: "Change a page")} href={(if (atHome()) "" else way() + "home/?lang=" + speaks()) + "#start"} main={true}/>
+                    <ButtonTo says={tr(fr: "Voir ce que ça pèse", en: "See what it weighs")} href={(if (atHome()) "" else way() + "home/?lang=" + speaks()) + "#weights"}/>
                 </p>
             </div>
         </div>
+        <Scenes/>
         {if (isUp()) <button type="button" class={s.firstShut} data-aside="" onClick={fun(e: Event) { shut(false); }}>{tr(fr: "Fermer", en: "Close")}</button>}
-    </section>;
+    </div>;
     effect { if (speaks() != "") { settle(); } }
-    // the probe is known a moment after the page: one waits for it, a second at most
-    var tries = 0;
-    var look: fun(): Void = fun(): Void { };
-    look = fun(): Void { tries = tries + 1; if (probe.clientWidth > 0 || tries > 60) { awaken(root, probe); } else { setTimeout(look, 16); } };
-    setTimeout(look, 0);
+    // (once it is in the page)
+    setTimeout(fun() { awaken(root, ready); }, 0);
     return root;
 }

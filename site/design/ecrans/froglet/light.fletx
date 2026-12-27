@@ -1,0 +1,80 @@
+// Written by take.mjs: the light of the pond, word for word from site/home/pond. Do not change it here.
+
+/// The night, the shore and the water (water.js).
+export fun waterLight(): String {
+    return "#version 300 es\n" +
+    "precision highp float; out vec4 o;\n" +
+    "uniform sampler2D R;            // the reflections, seen as on a perfect mirror\n" +
+    "uniform vec2 D;                 // the size of the picture, in CSS pixels\n" +
+    "uniform float T, K, Y, S, F, M, N; // time, dots per pixel, the horizon, the scale of the scene, where the picture ends in the night, where the words begin, how far under the horizon the nearest row stands\n" +
+    "uniform vec4 U;                 // the open window: its left and right edges, how far its foot is under the horizon, how open\n" +
+    "uniform vec4 O[12];             // rings: place, birth, strength\n" +
+    "uniform vec4 win[6]; uniform vec4 glow[6];       // the windows: middle and half size; their light and how much they are lit\n" +
+    "uniform vec4 lamp[7];                            // the lamps of the far shore: x, height, warmth, strength\n" +
+    "\n" +
+    "float h(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+    "float b(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * f * (f * (f * 6. - 15.) + 10.); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }\n" +
+    "float swell(vec2 p) { return b(p * vec2(1., 1.7) + vec2(T * .07, T * .19)) + .55 * b(p * vec2(2.3, 4.3) + vec2(-T * .15, T * .27) + 7.) + .28 * b(p * vec2(4.9, 9.7) + vec2(T * .21, -T * .38) + 19.); }\n" +
+    "vec3 warm(float k) { return mix(vec3(.74, .90, 1.), vec3(1., .66, .30), k); }\n" +
+    "float shore(float x) { x /= S; return S * (7. + 13. * b(vec2(x / 310., 3.)) + 9. * b(vec2(x / 74., 8.)) * b(vec2(x / 420., 1.)) + 3.5 * b(vec2(x / 13., 5.))); }\n" +
+    "\n" +
+    "vec3 sky(vec2 p) {\n" +
+    "  float u = Y - p.y, t = u / Y; vec3 c = mix(mix(vec3(.071, .212, .247), vec3(.039, .137, .169), clamp(t / .38, 0., 1.)), vec3(.027, .090, .114), clamp((t - .38) / .62, 0., 1.));\n" +
+    "  float mist = b(vec2(p.x / 300. + T * .016, u / 80.)); c += vec3(.012, .026, .028) * exp(-u / 46.) * mist;\n" +
+    "  for (int i = 0; i < 6; i++) { if (glow[i].a < .01) continue; vec2 d = max(abs(p - win[i].xy) - win[i].zw, 0.); float l = length(d); c += glow[i].rgb * glow[i].a * .085 * exp(-l * l / 3400.); }\n" +
+    "  float top = shore(p.x), wood = smoothstep(top + 1.2, top - 1.2, u); c = mix(c, vec3(.020, .066, .078) + vec3(.022, .050, .056) * exp(-u / 9.) * (.4 + mist), wood * .8);\n" +
+    "  for (int i = 0; i < 7; i++) { float l = length(p - vec2(lamp[i].x, Y - lamp[i].y)) / S; c += warm(lamp[i].z) * lamp[i].w * (1.1 * exp(-l * l * .9) + .06 * exp(-l / 9.)); }\n" +
+    "  return c;\n" +
+    "}\n" +
+    "// The water of the first page, formula for formula: long still waves far away, larger near us, twelve looks along the wave for each point.\n" +
+    "// d: how far under the edge of the water; n: how far under the foot of the nearest window (the same, but for two rows or an open window).\n" +
+    "vec3 water(vec2 q) {\n" +
+    "  vec2 px = vec2(q.x, q.y - Y); float own = U.w * smoothstep(U.x - 14., U.x + 10., q.x) * (1. - smoothstep(U.y - 10., U.y + 14., q.x)) * step(N, U.z), low = mix(N, U.z, own), M_ = max(.2, M - (low - N) / 430.); float d = max(px.y, 0.) / 430., n = max(0., (px.y - low) / 430.), z = 1. / (d * .92 + .085); vec2 w = vec2((px.x - D.x * .5) * z / 390., z * 2.9);\n" +
+    "  float e = .07, s = swell(w); vec2 g = vec2(swell(w + vec2(e, 0.)) - s, swell(w + vec2(0., e)) - s) / e; g /= 1. + z * .16;\n" +
+    "  float cr = 0.; for (int i = 0; i < 12; i++) { float a = T - O[i].z; if (O[i].w <= 0. || a < 0. || a > 5.) continue; vec2 v = (q - O[i].xy) * z / 390.; v.y *= 2.6; float r = length(v) + 1e-4, l = r - a * .34, A = O[i].w * exp(-l * l * 190.) * exp(-a * .95) * smoothstep(0., .05, r); g += v / r * A * sin(l * 62.) * 5.2; cr += A; }\n" +
+    "  vec2 o = vec2(g.x * (4. + 38. * n), g.y * (3. + 58. * n)); float st = 2. + 64. * n, j = h(px + fract(T)) - .5; vec4 c = vec4(0.);\n" +
+    "  for (int i = 0; i < 12; i++) { float t = (float(i) + .5 + j) / 12. - .5; c += textureLod(R, (q + o * (1. + t * .9) + vec2(0., t * st)) / D, clamp(n * 1.6 - .2, 0., 2.)); } c /= 12.;\n" +
+    "  vec3 hal = textureLod(R, (q + o * 1.5) / D, 5.2).rgb; float f = .74 * (1. - smoothstep(.04, 1., n / M_));\n" +
+    "  vec3 eau = mix(vec3(.050, .158, .190), vec3(.027, .086, .106), smoothstep(0., 1., d)), k = eau * (1. - c.a * f * .72) + c.rgb * f + hal * (.24 * (1. - smoothstep(.1, 1.2, n / M_)));\n" +
+    "  k += (hal * 1.6 + vec3(.02, .05, .06)) * pow(max(g.y, 0.), 2.) * .05 * (1. - smoothstep(.4, 1.1, n / M_)) + vec3(.30, .50, .54) * cr * .30;\n" +
+    "  for (int i = 0; i < 7; i++) { float x = q.x - lamp[i].x + g.x * (6. + 26. * d) + (b(vec2(px.y / 2.6 + T * .9, lamp[i].x)) - .5) * (1.5 + px.y * .10), wide = 1.1 + px.y * .055; k += warm(lamp[i].z) * lamp[i].w * .34 * (1. - c.a) * exp(-x * x / (wide * wide)) * exp(-px.y / 74.) * (.35 + .9 * b(vec2(px.y / 1.7 - T * 1.3, lamp[i].x + 3.))); }\n" +
+    "  return mix(k, vec3(.027, .086, .106), smoothstep(F - .22 * D.y, F, q.y));\n" +
+    "}\n" +
+    "void main() { vec2 p = vec2(gl_FragCoord.x / K, D.y - gl_FragCoord.y / K); o = vec4((p.y < Y ? sky(p) : water(p)) + (h(p * 1.7 + fract(T)) - .5) / 170., 1.); }\n";
+}
+
+/// Where a point of a device stands (solid.js).
+export fun bodyPlace(): String {
+    return "#version 300 es\n" +
+    "in vec3 p, n; uniform mat4 A, M, V; uniform mat3 N; out vec3 at, nor, own; out float high;\n" +
+    "void main() { vec4 g = A * vec4(p, 1.), w = M * g; high = g.y; at = w.xyz; nor = N * n; own = p; gl_Position = V * w; }\n";
+}
+
+/// What the night puts on a device (solid.js).
+export fun bodyLight(): String {
+    return "#version 300 es\n" +
+    "precision highp float; in vec3 at, nor, own; in float high; out vec4 o;\n" +
+    "uniform vec3 base; uniform vec4 skin;   // how rough, how much metal, lacquer, light of its own\n" +
+    "uniform vec4 glass;                     // the screen: half width, half height, radius, 1 for the glass and 2 for the picture itself\n" +
+    "uniform vec2 part;                      // how much of the picture is seen\n" +
+    "uniform vec4 disc;                      // the only part of the screen that is under glass, if it is not the whole of it: middle, radius\n" +
+    "uniform sampler2D page; uniform vec3 glow; uniform vec3 lamp; uniform vec2 lampSize; uniform mat3 lampTurn; uniform float cut, lens, dim, eye, shine;\n" +
+    "float soft(vec3 r, vec3 d, float a, float b, float k) { return smoothstep(a - k, b + k, dot(r, normalize(d))); }\n" +
+    "vec3 room(vec3 r, float k) { // what the night reflects: a large pale cloth up on the left, a cold strip on the right, a little water below\n" +
+    "  float up = r.y * .5 + .5; vec3 c = mix(vec3(.010, .030, .036), vec3(.030, .075, .090), smoothstep(.15, .95, up));\n" +
+    "  c += vec3(1., .95, .88) * 1.75 * soft(r, vec3(-.62, .72, .52), .80, .93, k * .42) + vec3(.55, .82, .92) * .85 * soft(r, vec3(.95, .22, .16), .84, .95, k * .4) + vec3(.9, .96, 1.) * .22 * soft(r, vec3(.15, .35, 1.), .72, .99, k * .4);\n" +
+    "  return c;\n" +
+    "}\n" +
+    "void main() {\n" +
+    "  if (high < cut) discard; vec3 N = normalize(nor), V = normalize(vec3(-at.x, eye - at.y, lens - at.z)); if (dot(N, V) < 0. && glass.w < .5) N = -N;\n" +
+    "  if (glass.w > .5) { vec2 g = own.xy * glass.xy, q = abs(g) - glass.xy + glass.z; if (length(max(q, 0.)) + min(max(q.x, q.y), 0.) > glass.z) discard;\n" +
+    "    if (glass.w > 1.5) { o = vec4(texture(page, vec2(own.x * .5 + .5, .5 - own.y * .5) * part).rgb * dim, 1.); return; }\n" +
+    "    vec3 R = reflect(-V, N), c = room(R, .03); float f = (.035 + .6 * pow(1. - max(dot(N, V), 0.), 5.)) * shine; if (disc.z > 0. && length(g - disc.xy) > disc.z) f = 0.; o = vec4(c * f, f * .4); return; }\n" +
+    "  float rough = skin.x, metal = skin.y; vec3 R = reflect(-V, N), F0 = mix(vec3(.04), base, metal), L = normalize(vec3(-.52, .68, .60));\n" +
+    "  float key = max(0., (dot(N, L) + .22) / 1.22), rim = pow(max(0., dot(N, normalize(vec3(.9, .15, -.12)))), 1.6), sky = N.y * .5 + .5, fr = pow(1. - max(dot(N, V), 0.), 5.);\n" +
+    "  vec3 to = lamp - at; float far = length(to); vec3 dir = to / far, face = lampTurn[2]; float spread = lampSize.x * lampSize.y / (lampSize.x * lampSize.y + 3.2 * far * far), lit = max(dot(N, dir), 0.) * max(dot(-dir, face), 0.) * spread; // the light of the screen on what lies before it\n" +
+    "  vec3 d = base * (1. - metal) * (vec3(1., .96, .90) * key * .80 + mix(vec3(.030, .055, .062), vec3(.14, .20, .22), sky) + vec3(.35, .60, .68) * rim * .30 + glow * lit * 9.);\n" +
+    "  vec3 F = F0 + (max(vec3(1. - rough), F0) - F0) * fr, s = room(normalize(mix(R, N, rough * .55)), rough) * F * mix(1., .55, rough) + room(R, .05) * (.04 + .7 * fr) * skin.z + glow * lit * F * 2.4;\n" +
+    "  vec3 c = (d + s) * (1. - .34 * exp(-max(high, 0.) / 34.)) + base * skin.w; c = c * (1. + c * .18) / (1. + c * .62); o = vec4(pow(c * dim, vec3(1. / 2.2)), 1.);\n" +
+    "}\n";
+}

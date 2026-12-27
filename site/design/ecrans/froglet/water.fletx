@@ -1,0 +1,286 @@
+include std.dom;
+include std.webgl;
+include std.webgl.names as GL;
+import tool.{Tool, sheet, texture};
+import light.{waterLight};
+import mirrors.{Cell, cellOf};
+import solid.{Bench, Sight};
+import space.{Stood};
+import sums.{power};
+
+// The pond's water, drawn by the graphics card. Its light is the site's own, word for word (light.fletx). What is written here is what it needs: a picture of
+// what stands in the water, as a perfect mirror would give it back, painted anew each time; then the night over the whole page, and the shade at the foot of the windows.
+
+const WALL = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }";
+/// A piece laid on the picture: box is its place in pixels of the page, y goes down.
+const PIECE = "#version 300 es\nin vec2 p; uniform vec4 box; uniform vec2 D; uniform float way; out vec2 u; void main() { u = p * .5 + .5; vec2 at = (box.xy + u * box.zw) / D * 2. - 1.; gl_Position = vec4(at.x, at.y * way, 0., 1.); }";
+/// kind 0: a picture, upside down, up to where it stands out of the water; 1: one colour with round corners; 2: a soft round spot.
+const PAINT = "#version 300 es\n" +
+    "precision highp float; in vec2 u; out vec4 o; uniform int kind; uniform sampler2D page; uniform vec4 cell, ink, box, at, much; uniform float seen, round_, below, light;\n" +
+    "float ramp(float d) { return d < at.y ? mix(much.x, much.y, d / at.y) : d < at.z ? mix(much.y, much.z, (d - at.y) / (at.z - at.y)) : d < at.w ? mix(much.z, much.w, (d - at.z) / (at.w - at.z)) : much.w; }\n" +
+    "void main() {\n" +
+    "  if (kind == 0) { o = texture(page, cell.xy + cell.zw * vec2(u.x, seen * (1. - u.y))) * light; return; }\n" +
+    "  if (kind == 1) { vec2 g = abs(u - .5) * box.zw - box.zw * .5 + round_; float d = length(max(g, 0.)) + min(max(g.x, g.y), 0.) - round_; o = vec4(ink.rgb, 1.) * ink.a * clamp(.5 - d, 0., 1.); return; }\n" +
+    "  if (box.y + u.y * box.w < below) discard; o = vec4(ink.rgb, 1.) * ramp(length(u * 2. - 1.));\n" +
+    "}";
+
+/// What stands in the water. left, foot, wide, high: its place on the page; out: how much of it one sees; a light (red, green, blue, from 0 to 1) and how lit it is.
+export class Standing {
+    var app: String = ""
+    var kind: String = ""
+    var left: Float = 0.0
+    var foot: Float = 0.0
+    var wide: Float = 0.0
+    var high: Float = 0.0
+    var out: Float = 0.0
+    /// How large a pixel of the window is on the page, its corners, its edge and its bar.
+    var s: Float = 1.0
+    var corner: Float = 0.0
+    var edge: Float = 0.0
+    var top: Float = 0.0
+    var red: Float = 0.0
+    var green: Float = 0.0
+    var blue: Float = 0.0
+    /// The colour behind the app when it changes by itself: the thermostat's.
+    var ground: List<Float>? = null
+    /// The light that rises through the water before the window does; the film that leaves the glass; what makes one unlike the other.
+    var omen: Float = 0.0
+    var drip: Float = 0.0
+    var seed: Float = 0.0
+    /// It stands in front, as a device: the middle of it, half of what it takes, how high.
+    var open: Bool = false
+    var middleX: Float = 0.0
+    var middleY: Float = 0.0
+    var halfX: Float = 0.0
+    var halfY: Float = 0.0
+    init() { }
+}
+/// What the whole picture follows.
+export record Night { time: Float, horizon: Float, scale: Float, end: Float, words: Float, sway: Float, front: List<Float> }
+
+const DARK_R = 0.010;
+const DARK_G = 0.052;
+const DARK_B = 0.066;
+/// The lamps of the far shore: where from left to right, how high, how warm, how strong.
+const LAMPS: List<Float> = [0.045, 9.0, 0.9, 0.9, 0.118, 15.0, 0.75, 0.5, 0.332, 7.0, 1.0, 0.75, 0.655, 11.0, 0.2, 0.55, 0.742, 8.0, 0.95, 1.0, 0.872, 13.0, 0.85, 0.6, 0.958, 7.0, 0.1, 0.5];
+
+export class Water {
+    var gl: WebGL2RenderingContext
+    var canvas: Element
+    var night: Tool
+    var piece: Tool
+    var map: WebGLTexture? = null
+    var plate: WebGLFramebuffer? = null
+    var pages: WebGLTexture? = null
+    var deep: WebGLRenderbuffer? = null
+    var bench: Bench
+    var known: Bool = false
+    var rings: Float32Array
+    var ring: Int = 0
+    var win: Float32Array
+    var glow: Float32Array
+    var lamp: Float32Array
+    var w: Float = 1.0
+    var h: Float = 1.0
+    var k: Float = 1.0
+    var q: Float = 0.5
+    var mapW: Int = 1
+    var mapH: Int = 1
+
+    init(gl: WebGL2RenderingContext, canvas: Element) {
+        this.gl = gl;
+        this.canvas = canvas;
+        this.night = Tool(gl, WALL, waterLight());
+        this.piece = Tool(gl, PIECE, PAINT);
+        this.bench = Bench(gl, true);
+        this.rings = Float32Array(48);
+        this.win = Float32Array(24);
+        this.glow = Float32Array(24);
+        this.lamp = Float32Array(28);
+        sheet(gl);
+        gl.pixelStorei(GL.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        gl.blendFunc(GL.ONE, GL.ONE_MINUS_SRC_ALPHA);
+        this.map = texture(gl, GL.LINEAR_MIPMAP_LINEAR);
+        this.pages = texture(gl, GL.LINEAR);
+        this.deep = gl.createRenderbuffer();
+        this.plate = gl.createFramebuffer();
+    }
+    /// The small pictures of the apps have come.
+    fun learn(picture: Element) {
+        const gl = this.gl;
+        gl.bindTexture(GL.TEXTURE_2D, this.pages);
+        gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA, GL.RGBA, GL.UNSIGNED_BYTE, picture);
+        this.known = true;
+    }
+    fun size(w: Float, h: Float, dots: Float) {
+        const gl = this.gl;
+        this.w = w;
+        this.h = h;
+        this.k = dots;
+        this.q = max(0.4, min(1.0, 720.0 / w));
+        this.canvas.setAttribute("width", str(Int(w * dots + 0.5)));
+        this.canvas.setAttribute("height", str(Int(h * dots + 0.5)));
+        this.mapW = Int(w * this.q) + 1;
+        this.mapH = Int(h * this.q) + 1;
+        gl.bindTexture(GL.TEXTURE_2D, this.map);
+        gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA, this.mapW, this.mapH, 0, GL.RGBA, GL.UNSIGNED_BYTE, null);
+        gl.bindFramebuffer(GL.FRAMEBUFFER, this.plate);
+        gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, this.map, 0);
+        gl.bindRenderbuffer(GL.RENDERBUFFER, this.deep);
+        gl.renderbufferStorage(GL.RENDERBUFFER, GL.DEPTH_COMPONENT16, this.mapW, this.mapH);
+        gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, this.deep);
+        gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    }
+    /// A ring on the water, where something touches it. It keeps twelve of them.
+    fun touch(x: Float, y: Float, time: Float, strength: Float) {
+        const n = this.ring * 4;
+        this.rings.set(n, x);
+        this.rings.set(n + 1, y);
+        this.rings.set(n + 2, time);
+        this.rings.set(n + 3, strength);
+        this.ring = if (this.ring > 10) 0 else this.ring + 1;
+    }
+
+    fun lay(x: Float, y: Float, w: Float, h: Float) {
+        this.piece.four("box", x, y, w, h);
+        this.gl.drawArrays(GL.TRIANGLES, 0, 6);
+    }
+    /// How flat a circle on the water looks: flatter far away than near us.
+    fun flat(foot: Float, horizon: Float): Float { return 0.05 + (foot - horizon) / this.h * 0.44; }
+    fun spot(x: Float, y: Float, r: Float, flat: Float) { this.lay(x - r, y - r * flat, 2.0 * r, 2.0 * r * flat); }
+
+    /// The mirror: the light of what is under the surface, then what stands out of it. front: the open device, which one: its window.
+    fun mirror(all: List<Standing>, night: Night, front: Stood?, one: Standing?) {
+        const gl = this.gl;
+        const p = this.piece;
+        gl.bindFramebuffer(GL.FRAMEBUFFER, this.plate);
+        gl.viewport(0, 0, this.mapW, this.mapH);
+        gl.clearColor(0.0, 0.0, 0.0, 0.0);
+        gl.clear(GL.COLOR_BUFFER_BIT);
+        gl.enable(GL.BLEND);
+        p.begin();
+        p.two("D", Float(this.mapW) / this.q, Float(this.mapH) / this.q);
+        p.one("way", 1.0);
+        p.one("below", -1.0);
+        p.whole("page", 0);
+        p.whole("kind", 2);
+        p.four("at", 0.0, 0.45, 1.0, 1.0);
+        for (one in all) {
+            if (one.omen <= 0.01 || one.open) { continue; }
+            const deep: Float = 1.0 - one.omen;
+            p.four("ink", one.red, one.green, one.blue, 1.0);
+            p.four("much", 0.5 * one.omen, 0.27 * one.omen, 0.0, 0.0);
+            this.spot(one.left + one.wide / 2.0, one.foot + (7.0 + 22.0 * deep) * night.scale, one.wide * (0.62 + 0.1 * deep), this.flat(one.foot, night.horizon) * 2.1);
+        }
+        for (one in all) {
+            if (one.open || one.out <= 0.01 || !this.known) { continue; }
+            const cell: Cell? = cellOf(one.app, one.kind);
+            if (cell == null) { continue; }
+            const up: Float = one.high * one.out;
+            const ground = one.ground;
+            if (ground != null) {
+                // (its colour changes: it is laid under the picture, which has none)
+                const e: Float = one.edge * one.s;
+                const t: Float = one.top * one.s;
+                p.whole("kind", 1);
+                p.four("ink", 0.039, 0.102, 0.125, 1.0);
+                p.one("round_", one.corner * one.s);
+                this.lay(one.left, one.foot - one.corner * one.s, one.wide, up + one.corner * one.s);
+                p.four("ink", ground[0] / 255.0, ground[1] / 255.0, ground[2] / 255.0, 1.0);
+                p.one("round_", max(0.0, one.corner * one.s - e));
+                if (up > e + t) { this.lay(one.left + e, one.foot - one.corner * one.s, one.wide - 2.0 * e, up - e - t + one.corner * one.s); }
+            }
+            gl.bindTexture(GL.TEXTURE_2D, this.pages);
+            p.whole("kind", 0);
+            p.one("light", 1.0);
+            p.one("seen", one.out);
+            p.four("cell", cell.x, cell.y, cell.wide, cell.high);
+            this.lay(one.left, one.foot, one.wide, up);
+            // the edge of the water shines
+            p.whole("kind", 1);
+            p.one("round_", 0.0);
+            p.four("ink", 1.0, 1.0, 1.0, 0.4);
+            this.lay(one.left, one.foot - 0.5, one.wide, 1.6);
+        }
+        gl.disable(GL.BLEND);
+        if (front != null && one != null) {
+            const cell: Cell? = cellOf(one.app, one.kind);
+            const ground = one.ground;
+            const sight = front.sight(0.0, 0.0, Float(this.mapW) / this.q, Float(this.mapH) / this.q, true);
+            sight.dim = 0.84;
+            sight.glow = [power(one.red, 2.2), power(one.green, 2.2), power(one.blue, 2.2)];
+            sight.picture = if (cell != null && this.known) [cell.x, cell.y, cell.wide, cell.high] else [0.0, 0.0, 0.0, 0.0];
+            if (ground != null) { sight.ground = [ground[0] / 255.0, ground[1] / 255.0, ground[2] / 255.0]; }
+            gl.bindTexture(GL.TEXTURE_2D, this.pages);
+            gl.clear(GL.DEPTH_BUFFER_BIT);
+            this.bench.draw(front.things, sight);
+        }
+        gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    }
+    /// The whole picture, then a soft shade where a window meets the water: one reads from it how far away it stands.
+    fun draw(all: List<Standing>, here: List<Standing>, night: Night) {
+        const gl = this.gl;
+        const n = this.night;
+        for (i in 0..all.length) {
+            const one = all[i];
+            const at = i * 4;
+            this.win.set(at, if (one.open) one.middleX else one.left + one.wide / 2.0);
+            this.win.set(at + 1, if (one.open) one.middleY else one.foot - one.high * one.out / 2.0);
+            this.win.set(at + 2, if (one.open) one.halfX else one.wide / 2.0);
+            this.win.set(at + 3, if (one.open) one.halfY else one.high * one.out / 2.0);
+            this.glow.set(at, one.red);
+            this.glow.set(at + 1, one.green);
+            this.glow.set(at + 2, one.blue);
+            this.glow.set(at + 3, min(1.0, one.out * 1.5));
+        }
+        for (i in 0..7) {
+            this.lamp.set(i * 4, LAMPS[i * 4] * this.w + night.sway * 0.15);
+            this.lamp.set(i * 4 + 1, LAMPS[i * 4 + 1] * night.scale);
+            this.lamp.set(i * 4 + 2, LAMPS[i * 4 + 2]);
+            this.lamp.set(i * 4 + 3, LAMPS[i * 4 + 3]);
+        }
+        gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+        gl.bindTexture(GL.TEXTURE_2D, this.map);
+        gl.generateMipmap(GL.TEXTURE_2D);
+        n.begin();
+        n.whole("R", 0);
+        n.two("D", this.w, this.h);
+        n.one("T", night.time);
+        n.one("K", this.k);
+        n.one("Y", night.horizon);
+        n.one("S", night.scale);
+        n.one("F", night.end);
+        n.one("M", night.words);
+        n.one("N", 0.0);
+        n.four("U", night.front[0], night.front[1], night.front[2], night.front[3]);
+        gl.uniform4fv(n.at("O"), this.rings);
+        gl.uniform4fv(n.at("win"), this.win);
+        gl.uniform4fv(n.at("glow"), this.glow);
+        gl.uniform4fv(n.at("lamp"), this.lamp);
+        gl.drawArrays(GL.TRIANGLES, 0, 6);
+        const p = this.piece;
+        gl.enable(GL.BLEND);
+        p.begin();
+        p.two("D", this.w, this.h);
+        p.one("way", -1.0);
+        p.one("below", night.horizon + 1.0);
+        p.whole("kind", 2);
+        p.four("ink", DARK_R, DARK_G, DARK_B, 1.0);
+        p.four("at", 0.0, 0.66, 0.8, 1.0);
+        for (one in here) {
+            const t: Float = min(1.0, one.out * 3.0);
+            const seen: Float = t * t * (3.0 - 2.0 * t) * (if (one.open) 0.7 else 1.0);
+            if (seen < 0.01) { continue; }
+            p.four("much", 0.56 * seen, 0.44 * seen, 0.17 * seen, 0.0);
+            const f = this.flat(one.foot, night.horizon);
+            this.spot(one.left + one.wide / 2.0, one.foot + one.wide * f * 0.1, one.wide * 0.66, f * 1.5);
+        }
+        gl.disable(GL.BLEND);
+    }
+}
+/// The water of this canvas, or nothing where the browser has no WebGL 2.
+export fun waterOn(canvas: Element): Water? {
+    const gl = webgl2(canvas, {"alpha": false, "antialias": false, "powerPreference": "low-power"});
+    if (gl == null) { return null; }
+    return Water(gl, canvas);
+}

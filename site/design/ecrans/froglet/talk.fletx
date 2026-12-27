@@ -86,16 +86,21 @@ export fun Talk(): Node {
     </div>;
 }
 
-/// The whole conversation, 300 by 620, on a telephone.
-export fun TalkLarge(): Node {
+/// Lily is writing: which of her three dots is lit.
+store { beat: Int = 0 }
+export fun talkWrites() { setBeat(if (beat() == 3) 0 else beat() + 1); }
+
+/// The whole conversation, 300 by 620, on a telephone. island: where the camera of an iPhone is; corner: that of the glass.
+export fun TalkLarge(island: Bool, corner: Float): Node {
     return <div class={s.talkPhone}>
-        <i class={s.talkWash}></i>
+        <i class={s.talkWash} style={{"border-radius": "0 0 " + corner.toFixed(1) + "px " + corner.toFixed(1) + "px"}}></i>
         <div class={s.talkThread}>
             <p class={s.talkDate}>{tr(fr: "Aujourd’hui", en: "Today")}</p>
             <div class={s.talkRow}><div class={s.talkBubble} data-lift="50"><p class={s.talkText}>{tr(fr: "Nénuphar commandé.", en: "Lily pad ordered.")}</p></div></div>
             <div class={s.talkRow(mine: true)}><div class={s.talkBubble(mine: true)} data-lift="92"><p class={s.talkText}>{tr(fr: "En combien de parts ?", en: "How many slices?")}</p></div></div>
             <div class={s.talkRow}><div class={s.talkBubble(photo: true)} data-lift="50"><Photo large={true}/><p class={s.talkText(under: true)}>{arrived()}</p></div></div>
             <div class={s.talkRow(mine: true)}><div class={s.talkBubble(mine: true)} data-lift="92"><p class={s.talkText}>{missing()}</p></div></div>
+            <div class={s.talkRow}><div class={s.talkBubble} data-lift="50"><p class={s.talkWriting}><i class={s.talkDot(lit: beat() == 0)}></i><i class={s.talkDot(lit: beat() == 1)}></i><i class={s.talkDot(lit: beat() == 2)}></i></p></div></div>
         </div>
         <div class={s.talkHead}>
             <div class={s.talkAbout} data-lift="40">
@@ -109,7 +114,7 @@ export fun TalkLarge(): Node {
                 <span class={s.talkNews}>3</span>
             </div>
         </div>
-        <i class={s.talkCamera}></i>
+        <i class={s.talkCamera(island: island)}></i>
         <div class={s.talkFoot} data-lift="56">
             <span class={s.talkField}>{tr(fr: "Écrire à Lily", en: "Write to Lily")}</span>
             <i class={s.talkDraw}><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></i>

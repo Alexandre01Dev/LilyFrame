@@ -1,7 +1,7 @@
-// The car, 268 x 226.
+// The car.
 page { * { box-sizing: border-box } }
 
-style drive-app { position: relative; width: 268px; height: 226px; color: #ffffff; font-variant-numeric: tabular-nums }
-style drive-view { position: absolute; left: 0; top: 0; width: 268px; height: 226px }
+style drive-app { position: relative; color: #ffffff; font-variant-numeric: tabular-nums }
+style drive-view { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden }
 style drive-speed { position: absolute; left: 20px; top: 12px; width: 47.4px; font-weight: 500; font-size: 46px; line-height: 1.05; letter-spacing: -0.045em; text-align: center }
 style drive-unit { position: absolute; left: 21px; top: 59px; font-size: 15.5px; line-height: 1.3 }

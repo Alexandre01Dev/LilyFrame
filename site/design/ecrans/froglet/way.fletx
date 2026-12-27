@@ -1,4 +1,8 @@
 include std.dom;
 
-/// The way from this page to the folder of the site: this screen is tried three folders deeper (design/built/design/ecrans-page), shown one folder deep.
+/// The home page has a place for the first screen; anywhere else, the screen is alone on the page of the workshop.
+export fun atHome(): Bool { return document.getElementById("pond") != null; }
+/// The way from this page to the folder of the site: this screen is tried three folders deeper (design/built/ecrans-page), shown one folder deep.
 export fun way(): String { return if (location.pathname.contains("/built/design/")) "../../../../" else if (location.pathname.contains("/built/")) "../../../" else "../"; }
+/// Where a picture of the first screen is: beside the app on the home page, in the sources otherwise.
+export fun picture(name: String): String { return if (atHome()) "top/" + name else way() + "design/ecrans/froglet/" + name; }

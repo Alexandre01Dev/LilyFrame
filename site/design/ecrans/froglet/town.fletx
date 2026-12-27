@@ -1,0 +1,568 @@
+include std.dom;
+include std.webgl;
+include std.webgl.names as GL;
+include std.math as math;
+import tool.{Tool, sheet};
+import sums.{pi, mix, held, size, sine, cosine, root, power, below, left, grown};
+
+// The map of the car: a town at night, seen from behind the car, and the way one follows through it, after site/design/ecrans/cockpit.js. The road turns, the wheel turns with it,
+// the car slows down before a corner. The town is made of numbers only: a grid of streets, bent a little, so that no street is quite straight. Each block is given to the graphics
+// card once, when it comes into sight; from then on only the eye moves, and the card does the rest.
+
+/// What the screen says of the way: how fast, how far the next corner is, on which side, in which street, and what is left to go.
+store { fast: Int = 50; ahead: Int = 70; onLeft: Bool = false; street: Int = 0; still: Float = 3.4; beats: Int = 0 }
+export fun townFast(): Int { return fast(); }
+export fun townAhead(): Int { return ahead(); }
+export fun townOnLeft(): Bool { return onLeft(); }
+export fun townStreet(): Int { return street(); }
+export fun townStill(): Float { return still(); }
+export fun townBeat(): Int { return beats(); }
+
+const X = 92.0;
+const Y = 78.0;
+const R = 19.0;
+const FAR = 430.0;
+const ROUND = 496.0;
+record Spot { x: Float, y: Float }
+
+fun wave(v: Float): Float { return math.sin(v); }
+fun chance(i: Int, j: Int, k: Int): Float {
+    const v: Float = wave(Float(i) * 127.1 + Float(j) * 311.7 + Float(k) * 74.7) * 43758.5453;
+    return v - math.floor(v);
+}
+fun bent(x: Float, y: Float): Spot { return Spot(x: x + 13.0 * wave(y / 88.0) + 5.0 * wave(y / 37.0 + 1.0), y: y + 11.0 * wave(x / 104.0) + 4.0 * wave(x / 41.0 + 2.0)); }
+
+// ---- one block, as the card gets it: pieces of four points, each point with
+//   p  where it is on the ground, how much of the height of its house it stands at, and how many metres above that
+//   o  the middle of its house, how tall the house is, and which colour the point has
+//   r  for what always faces us (a tree): how far to the right and up; and how much the point is seen
+
+const WIDE = 11;
+/// The colours, in this order: a block, a garden, a pond, a leaf, a street, three sides of the houses, a tree and its crown, a window, the edge of a roof.
+const COLOURS: List<Int> = [19, 48, 60, 17, 56, 47, 18, 80, 104, 47, 140, 90, 52, 87, 102, 38, 80, 95, 28, 65, 80, 58, 108, 125, 31, 90, 69, 44, 118, 89, 255, 214, 138, 143, 233, 242];
+const LIT = 10;
+const EDGE = 11;
+
+var made: List<Float> = [];
+fun point(x: Float, y: Float, part: Float, up: Float, mid: Spot, tall: Float, colour: Int, aside: Float, above: Float, much: Float) {
+    made.add(x);
+    made.add(y);
+    made.add(part);
+    made.add(up);
+    made.add(mid.x);
+    made.add(mid.y);
+    made.add(tall);
+    made.add(Float(colour));
+    made.add(aside);
+    made.add(above);
+    made.add(much);
+}
+fun flat(p: Spot, colour: Int) { point(p.x, p.y, 0.0, 0.0, p, 0.0, colour, 0.0, 0.0, 1.0); }
+fun square(a: Spot, b: Spot, c: Spot, d: Spot, colour: Int) { flat(a, colour); flat(b, colour); flat(c, colour); flat(d, colour); }
+/// A round of an even number of points.
+fun pool(l: List<Spot>, mid: Spot, colour: Int) {
+    const n = l.length;
+    for (i in 0..n / 2) { square(mid, l[i * 2], l[i * 2 + 1], l[(i * 2 + 2) % n], colour); }
+}
+/// A street, from one corner to the next.
+fun street(x0: Float, y0: Float, x1: Float, y1: Float, wide: Float) {
+    var a: Spot = Spot(x: 0.0, y: 0.0);
+    var b: Spot = Spot(x: 0.0, y: 0.0);
+    for (i in 0..10) {
+        const t: Float = Float(i) / 9.0;
+        const p = bent(mix(x0, x1, t - 0.02), mix(y0, y1, t - 0.02));
+        const q = bent(mix(x0, x1, t + 0.02), mix(y0, y1, t + 0.02));
+        const o = bent(mix(x0, x1, t), mix(y0, y1, t));
+        const dx: Float = q.x - p.x;
+        const dy: Float = q.y - p.y;
+        const k: Float = wide / 2.0 / root(dx * dx + dy * dy);
+        const l = Spot(x: o.x - dy * k, y: o.y + dx * k);
+        const r = Spot(x: o.x + dy * k, y: o.y - dx * k);
+        if (i > 0) { square(b, r, l, a, 4); }
+        a = l;
+        b = r;
+    }
+}
+fun tree(p: Spot, r: Float, aside: Float, above: Float, colour: Int) {
+    const n = 12;
+    const turn = fun(i: Int): Float { return Float(i) / 12.0 * 2.0 * pi(); };
+    for (i in 0..n / 2) {
+        point(p.x, p.y, 0.0, r * 1.1, p, 0.0, colour, aside, above, 0.92);
+        for (q in 0..3) { const a = turn(i * 2 + q); point(p.x, p.y, 0.0, r * 1.1, p, 0.0, colour, aside + r * cosine(a), above + r * wave(a), 0.92); }
+    }
+}
+fun house(l: List<Spot>, tall: Float, seed: Float, mid: Spot) {
+    for (i in 0..4) {
+        const a = l[i];
+        const b = l[(i + 1) % 4];
+        const dx: Float = b.x - a.x;
+        const dy: Float = b.y - a.y;
+        const long: Float = root(dx * dx + dy * dy);
+        const ox: Float = dy / long * 0.1;
+        const oy: Float = -dx / long * 0.1;
+        point(a.x, a.y, 0.0, 0.0, mid, tall, 5 + i % 2, 0.0, 0.0, 1.0);
+        point(b.x, b.y, 0.0, 0.0, mid, tall, 5 + i % 2, 0.0, 0.0, 1.0);
+        point(b.x, b.y, 1.0, 0.0, mid, tall, 5 + i % 2, 0.0, 0.0, 1.0);
+        point(a.x, a.y, 1.0, 0.0, mid, tall, 5 + i % 2, 0.0, 0.0, 1.0);
+        const rows = min(4, below(tall / 3.4));
+        for (n in 1..rows + 1) {
+            for (q in 0..4) {
+                const z: Float = wave((seed * 91.0 + Float(i)) * 127.1 + Float(n * 5 + q) * 311.7) * 43758.5453;
+                const lit: Float = z - math.floor(z);
+                if (lit < 0.56) { continue; }
+                const f: Float = Float(n) / Float(rows + 1);
+                const g: Float = (Float(q) + 0.25) / 4.0;
+                const e: Float = g + 0.13;
+                const much: Float = 0.35 + 0.6 * lit;
+                point(a.x + dx * g + ox, a.y + dy * g + oy, f, -0.62, mid, tall, LIT, 0.0, 0.0, much);
+                point(a.x + dx * e + ox, a.y + dy * e + oy, f, -0.62, mid, tall, LIT, 0.0, 0.0, much);
+                point(a.x + dx * e + ox, a.y + dy * e + oy, f, 0.62, mid, tall, LIT, 0.0, 0.0, much);
+                point(a.x + dx * g + ox, a.y + dy * g + oy, f, 0.62, mid, tall, LIT, 0.0, 0.0, much);
+            }
+        }
+    }
+    for (i in 0..4) { point(l[i].x, l[i].y, 1.0, 0.0, mid, tall, 7, 0.0, 0.0, 1.0); }
+    for (i in 0..4) {
+        const a = l[i];
+        const b = l[(i + 1) % 4];
+        const inner = fun(p: Spot): Spot { const dx: Float = mid.x - p.x; const dy: Float = mid.y - p.y; const k: Float = 0.6 / root(dx * dx + dy * dy); return Spot(x: p.x + dx * k, y: p.y + dy * k); };
+        const c = inner(b);
+        const d = inner(a);
+        point(a.x, a.y, 1.0, 0.08, mid, tall, EDGE, 0.0, 0.0, 0.34);
+        point(b.x, b.y, 1.0, 0.08, mid, tall, EDGE, 0.0, 0.0, 0.34);
+        point(c.x, c.y, 1.0, 0.08, mid, tall, EDGE, 0.0, 0.0, 0.34);
+        point(d.x, d.y, 1.0, 0.08, mid, tall, EDGE, 0.0, 0.0, 0.34);
+    }
+}
+fun ring(x: Float, y: Float, a: Float, b: Float, n: Int, k: Float): List<Spot> {
+    var l: List<Spot> = [];
+    for (i in 0..n) { const t: Float = Float(i) / Float(n) * 2.0 * pi(); const r: Float = 1.0 + k * wave(t * 3.0 + x); l.add(bent(x + a * r * cosine(t), y + b * r * wave(t))); }
+    return l;
+}
+/// The ground of a block: its earth, a pond with its leaves, and the two streets that begin at its corner.
+fun ground(i: Int, j: Int) {
+    const x: Float = Float(i) * X;
+    const y: Float = Float(j) * Y;
+    const r = chance(i, j, 0);
+    square(bent(x + 9.0, y + 9.0), bent(x + X - 9.0, y + 9.0), bent(x + X - 9.0, y + Y - 9.0), bent(x + 9.0, y + Y - 9.0), if (r >= 0.13 && r < 0.29) 1 else 0);
+    if (r < 0.13) {
+        const mid = bent(x + X / 2.0, y + Y / 2.0);
+        pool(ring(x + X / 2.0, y + Y / 2.0, 31.0, 23.0, 22, 0.07), mid, 2);
+        for (n in 0..5) { const a: Float = Float(n) * 1.9 + Float(i); const u: Float = x + X / 2.0 + 19.0 * cosine(a); const v: Float = y + Y / 2.0 + 12.0 * wave(a); pool(ring(u, v, 4.6, 4.6, 10, 0.0), bent(u, v), 3); }
+    }
+    street(x, y, x, y + Y, if (i % 3 != 0) 7.5 else 11.0);
+    street(x, y, x + X, y, if (j % 3 != 0) 7.5 else 11.0);
+}
+/// What stands on it.
+fun rises(i: Int, j: Int) {
+    const x: Float = Float(i) * X;
+    const y: Float = Float(j) * Y;
+    const r = chance(i, j, 0);
+    if (r < 0.13) { return; }
+    if (r < 0.29) {
+        for (n in 0..9) {
+            const p = bent(x + 16.0 + chance(i, j, n) * (X - 32.0), y + 15.0 + chance(j, i, n) * (Y - 30.0));
+            const k: Float = 3.4 + 2.6 * chance(n, i, j);
+            tree(p, k, 0.0, 0.0, 8);
+            tree(p, k * 0.6, -k * 0.22, k * 0.25, 9);
+        }
+        return;
+    }
+    const cols: Int = if (r > 0.72) 2 else 3;
+    const w: Float = (X - 18.0) / Float(cols);
+    const h: Float = (Y - 18.0) / 2.0;
+    for (c in 0..cols) {
+        for (q in 0..2) {
+            const k = chance(i * 3 + c, j * 2 + q, 5);
+            if (k < 0.1) { continue; }
+            const g: Float = 2.0 + 2.4 * chance(c + i, q + j, 9);
+            const x0: Float = x + 9.0 + Float(c) * w + g;
+            const x1: Float = x + 9.0 + Float(c + 1) * w - g;
+            const y0: Float = y + 9.0 + Float(q) * h + g;
+            const y1: Float = y + 9.0 + Float(q + 1) * h - g;
+            const tall: Float = 6.0 + 17.0 * k * k + (if (r > 0.9) 12.0 * k else 0.0);
+            house([bent(x0, y0), bent(x1, y0), bent(x1, y1), bent(x0, y1)], tall, k, bent((x0 + x1) / 2.0, (y0 + y1) / 2.0));
+        }
+    }
+}
+class Block {
+    var j: Int
+    var array: WebGLVertexArrayObject?
+    var buffer: WebGLBuffer?
+    /// How many corners its ground has, and what stands on it.
+    var low: Int = 0
+    var high: Int = 0
+    init(gl: WebGL2RenderingContext, corners: WebGLBuffer?, i: Int, j: Int) {
+        this.j = j;
+        made = List<Float>();
+        ground(i, j);
+        this.low = made.length / WIDE / 4 * 6;
+        rises(i, j);
+        this.high = made.length / WIDE / 4 * 6 - this.low;
+        this.array = gl.createVertexArray();
+        this.buffer = gl.createBuffer();
+        gl.bindVertexArray(this.array);
+        gl.bindBuffer(GL.ARRAY_BUFFER, this.buffer);
+        gl.bufferData(GL.ARRAY_BUFFER, Float32Array(made), GL.STATIC_DRAW);
+        gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, corners);
+        for (k in 0..3) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, if (k < 2) 4 else 3, GL.FLOAT, false, WIDE * 4, k * 16); }
+        made = List<Float>();
+    }
+}
+
+// ---- the way: up two streets, right for one, up two, left for one, and again. Corners are rounded
+
+const LONG: List<Float> = [156.0, 92.0, 156.0, 92.0];
+const EAST: List<Float> = [0.0, 1.0, 0.0, -1.0];
+const NORTH: List<Float> = [1.0, 0.0, 1.0, 0.0];
+const CORNER: List<Float> = [156.0, 248.0, 404.0, 496.0];
+/// 1: to the right.
+const SIDE: List<Float> = [1.0, -1.0, -1.0, 1.0];
+fun straight(at: Float): Spot {
+    const n: Float = math.floor(at / ROUND);
+    var s: Float = at - n * ROUND;
+    var x: Float = 0.0;
+    var y: Float = n * 4.0 * Y;
+    for (i in 0..4) {
+        const l: Float = min(s, LONG[i]);
+        x = x + EAST[i] * l;
+        y = y + NORTH[i] * l;
+        s = s - l;
+        if (s <= 0.0) { break; }
+    }
+    return Spot(x: x, y: y);
+}
+fun wayAt(s: Float): Spot {
+    const n: Float = math.floor(s / ROUND);
+    const u: Float = s - n * ROUND;
+    for (i in 0..5) {
+        const a: Float = if (i == 0) 0.0 else CORNER[i - 1];
+        const d: Float = u - a;
+        if (size(d) < R) {
+            const t: Float = d / R / 2.0 + 0.5;
+            const A = straight(n * ROUND + a - R);
+            const B = straight(n * ROUND + a);
+            const C = straight(n * ROUND + a + R);
+            const f: Float = (1.0 - t) * (1.0 - t);
+            const g: Float = 2.0 * t * (1.0 - t);
+            return Spot(x: A.x * f + B.x * g + C.x * t * t, y: A.y * f + B.y * g + C.y * t * t);
+        }
+    }
+    return straight(s);
+}
+fun at(s: Float): Spot { const p = wayAt(s); return bent(p.x, p.y); }
+fun heads(s: Float, d: Float): Float { const a = at(s - d); const b = at(s + d); return math.atan2(b.x - a.x, b.y - a.y); }
+fun near(a: Float, b: Float): Float {
+    var v: Float = a;
+    while (v - b > pi()) { v = v - 2.0 * pi(); }
+    while (v - b < -pi()) { v = v + 2.0 * pi(); }
+    return v;
+}
+var turnD: Float = 0.0;
+var turnN: Int = 0;
+fun lookForTurn(s: Float) {
+    const n: Float = math.floor(s / ROUND);
+    for (i in 0..8) {
+        const d: Float = CORNER[i % 4] + Float(i / 4) * ROUND - (s - n * ROUND);
+        if (d > R * 0.35) { turnD = d; turnN = Int(n) * 4 + i; return; }
+    }
+}
+
+// ---- the picture
+
+/// Where a point of the ground is on the screen: the eye is behind the car and above it.
+const SEE = "uniform vec4 E, V, D; vec4 see(vec2 q, float h, out float d) { vec2 g = q - E.xy; float deep = dot(g, E.zw), side = g.x * E.w - g.y * E.z, k = h - V.w; d = deep * D.w - k * D.z; return vec4((V.y * d + side * V.x) / D.x * 2. - d, d - (V.z * d - (k * D.w + deep * D.z) * V.x) / D.y * 2., d * 1.0217 - 12.13, d); } float haze(float d) { return pow(clamp((d - 120.) / 310., 0., 1.), .8); } const vec3 NIGHT = vec3(.031, .094, .125);";
+const TOWN = "#version 300 es\nlayout(location = 0) in vec4 p; layout(location = 1) in vec4 o; layout(location = 2) in vec3 r; uniform vec3 P[12]; out vec4 c;\n" + SEE + "\nvoid main() {\n  vec2 g = o.xy - E.xy; float far = dot(g, E.zw), side = g.x * E.w - g.y * E.z, rise = o.z * (abs(side) < 46. ? clamp((far - 20.) / 150., .2, 1.) : 1.), d; int k = int(o.w);\n  gl_Position = see(p.xy, p.z * rise + p.w, d); gl_Position.xy += r.xy * V.x / D.xy * 2.;\n  float dim = haze(k < 5 ? d : far), a = o.z > 0. ? clamp((far - 30.) / 60., .3, 1.) * step(14., far) : 1.;\n  if (k > 9) { a *= 1. - dim; if (k == 10 && (far > 210. || rise < 5.)) a = 0.; }\n  c = vec4(k > 9 ? P[k] : mix(P[k], NIGHT, dim), a * r.z);\n}";
+const PAINT = "#version 300 es\nprecision mediump float; in vec4 c; out vec4 o; void main() { if (c.a < .01) discard; o = vec4(c.rgb * c.a, c.a); }";
+/// What moves: p is a point of the ground and the way across it, n how high it is, how much it is seen, and which of two colours it has.
+const MOVES = "#version 300 es\nin vec4 p; in vec3 n; uniform vec4 one, two; uniform float wide, fades; out vec4 c;\n" + SEE + "\nvoid main() { float d; gl_Position = see(p.xy + p.zw * wide, n.x, d); float dim = haze(d); vec4 k = n.z > .5 ? two : one; c = vec4(fades > .5 ? k.rgb : mix(k.rgb, NIGHT, dim), k.a * n.y * (fades > .5 ? 1. - dim : 1.)); }";
+/// Over all of it: the night at the far end (box: the top of the picture), and the light the car lies in.
+const OVER = "#version 300 es\nin vec2 p; uniform vec4 box; uniform vec2 S; out vec2 u; void main() { u = p; vec2 q = box.xy + p * box.zw; gl_Position = vec4(q.x / S.x * 2. - 1., 1. - q.y / S.y * 2., 0., 1.); }";
+const LIGHT = "#version 300 es\nprecision highp float; in vec2 u; uniform float R, pulse; uniform vec4 box; out vec4 o; void main() { if (R <= 0.) { float a = .5 - .5 * u.y; o = vec4(vec3(.031, .094, .125) * a, a); return; } float l = length(u * box.zw * vec2(1., 2.)) / R, a = .62 * max(0., 1. - l * .5), k = .5 * (1. - pulse) * clamp(1.6 - abs(l - .5 - pulse) * R, 0., 1.); a = a + k * (1. - a); o = vec4(vec3(.310, .878, .933) * a, a); }";
+
+fun rgb(t: Tool, name: String, r: Int, g: Int, b: Int, a: Float) { t.four(name, Float(r) / 255.0, Float(g) / 255.0, Float(b) / 255.0, a); }
+
+// ---- one drives
+
+var s: Float = 82.0;
+var v: Float = 13.9;
+var cam: Float = 0.0;
+var steer: Float = 0.0;
+var T: Float = 0.0;
+var ready: Bool = false;
+/// How far the wheel is turned.
+export fun townSteer(): Float { return steer; }
+
+fun drive(h: Float) {
+    T = T + h;
+    lookForTurn(s);
+    const want = mix(6.8, 13.9, power(held((turnD - 16.0) / 46.0, 0.0, 1.0), 0.7));
+    v = v + held(want - v, -7.0 * h, 4.2 * h);
+    s = s + v * h;
+    cam = cam + (near(heads(s + 7.0, 7.0), cam) - cam) * (1.0 - grown(-h * 2.3));
+    const a = heads(s, 4.0);
+    const k: Float = near(heads(s + 6.0, 4.0), a) - a;
+    steer = steer + (held(k * 1.5, -1.25, 1.25) - steer) * (1.0 - grown(-h * 5.0));
+}
+fun tell() {
+    lookForTurn(s);
+    const m: Int = below(v * 3.6 + 0.5);
+    if (m != fast()) { setFast(m); }
+    const d: Int = max(1, below(turnD / 10.0 + 0.5)) * 10;
+    if (d != ahead()) { setAhead(d); }
+    const l = SIDE[left(turnN, 4)] < 0.0;
+    if (l != onLeft()) { setOnLeft(l); }
+    const n = left(turnN, 4);
+    if (n != street()) { setStreet(n); }
+    const gone: Float = (s - 82.0) / 1000.0;
+    const rest: Float = Float(below(max(0.4, 3.4 - (gone - math.floor(gone / 3.0) * 3.0)) * 10.0 + 0.5)) / 10.0;
+    if (rest != still()) { setStill(rest); }
+    const b = below(T * 12.0);
+    if (b != beats()) { setBeats(b); }
+}
+
+/// A point of what moves.
+fun goes(x: Float, y: Float, nx: Float, ny: Float, high: Float, much: Float, tone: Float) { made.add(x); made.add(y); made.add(nx); made.add(ny); made.add(high); made.add(much); made.add(tone); }
+/// Half an arrow on the ground, turned by a: how far ahead and how far aside each of its four points is.
+fun arrow(p: Spot, a: Float, l: List<Float>, high: Float, much: Float, tone: Float) {
+    const sa = sine(a);
+    const ca = cosine(a);
+    for (i in 0..4) { const q = l[i * 2]; const o = l[i * 2 + 1]; goes(p.x + sa * q + ca * o, p.y + ca * q - sa * o, 0.0, 0.0, high, much, tone); }
+}
+
+/// Everything the map keeps on the card.
+class Sheet {
+    var gl: WebGL2RenderingContext
+    var town: Tool
+    var moves: Tool
+    var over: Tool
+    var corners: WebGLBuffer?
+    var moving: WebGLBuffer?
+    var movingArray: WebGLVertexArrayObject?
+    var whole: WebGLVertexArrayObject?
+    var blocks: Map<String, Block> = {}
+    init(gl: WebGL2RenderingContext) {
+        this.gl = gl;
+        this.town = Tool(gl, TOWN, PAINT);
+        this.moves = Tool(gl, MOVES, PAINT);
+        this.over = Tool(gl, OVER, LIGHT);
+        // four points make two triangles, always in the same order
+        var l: List<Int> = [];
+        for (i in 0..2048) { for (k in [0, 1, 2, 0, 2, 3]) { l.add(i * 4 + k); } }
+        this.corners = gl.createBuffer();
+        gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, this.corners);
+        gl.bufferData(GL.ELEMENT_ARRAY_BUFFER, Uint32Array(l), GL.STATIC_DRAW);
+        this.movingArray = gl.createVertexArray();
+        this.moving = gl.createBuffer();
+        gl.bindVertexArray(this.movingArray);
+        gl.bindBuffer(GL.ARRAY_BUFFER, this.moving);
+        gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, this.corners);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 4, GL.FLOAT, false, 28, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 3, GL.FLOAT, false, 28, 16);
+        this.whole = gl.createVertexArray();
+        gl.bindVertexArray(this.whole);
+        sheet(gl);
+        gl.enable(GL.BLEND);
+        gl.blendFunc(GL.ONE, GL.ONE_MINUS_SRC_ALPHA);
+        gl.enable(GL.CULL_FACE);
+        this.town.begin();
+        var c: List<Float> = [];
+        for (v in COLOURS) { c.add(Float(v) / 255.0); }
+        gl.uniform3fv(this.town.at("P"), Float32Array(c));
+    }
+    /// The blocks that are behind for good leave the card.
+    fun forget(j: Int) {
+        var gone: List<String> = [];
+        for (k, b in this.blocks) { if (b.j < j) { this.gl.deleteVertexArray(b.array); this.gl.deleteBuffer(b.buffer); gone.add(k); } }
+        for (k in gone) { this.blocks.remove(k); }
+    }
+}
+
+var canvas: Element? = null;
+var sheetNow: Sheet? = null;
+/// Its picture: one canvas for good, whatever the screen it is put on.
+export fun townPicture(): Element {
+    const had = canvas;
+    if (had != null) { return had; }
+    const e = document.createElement("canvas");
+    e.setAttribute("aria-hidden", "true");
+    e.style.setProperty("display", "block");
+    e.style.setProperty("width", "100%");
+    e.style.setProperty("height", "100%");
+    canvas = e;
+    const g = webgl2(e, {"alpha": false, "antialias": true, "powerPreference": "low-power", "preserveDrawingBuffer": lessMotion()});
+    if (g != null) { sheetNow = Sheet(g); }
+    return e;
+}
+/// There is a graphics card for it. Without one, a still picture takes its place.
+export fun townRuns(): Bool { townPicture(); return sheetNow != null; }
+var sizeNow: String = "";
+/// h: seconds since the last picture; tall: the screen of the phone; dots: how fine the picture is; atOnce: nothing will follow, so the whole town is wanted now.
+export fun townGoes(h: Float, tall: Bool, dots: Float, atOnce: Bool = false) {
+    const e = canvas;
+    const t = sheetNow;
+    if (e == null || t == null) { return; }
+    if (!ready) {
+        ready = true;
+        cam = heads(s, 5.0);
+        for (i in 0..40) { drive(0.03); }
+        s = 82.0;
+    }
+    drive(h);
+    tell();
+    const w: Float = if (tall) 420.0 else 1040.0;
+    const high: Float = if (tall) 372.0 else 300.0;
+    const now = str(tall) + str(dots);
+    if (now != sizeNow) { sizeNow = now; e.setAttribute("width", str(Int(w * dots))); e.setAttribute("height", str(Int(high * dots))); }
+    paint(t, w, high, tall, dots, atOnce);
+}
+
+class Seen {
+    var d: Float
+    var i: Int
+    var j: Int
+    init(d: Float, i: Int, j: Int) { this.d = d; this.i = i; this.j = j; }
+}
+
+fun paint(t: Sheet, w: Float, h: Float, tall: Bool, dots: Float, atOnce: Bool) {
+    const gl = t.gl;
+    const here = at(s);
+    const back: Float = if (tall) 58.0 else 60.0;
+    const F: Float = if (tall) h * 1.02 else h * 1.3;
+    const mid: Float = if (tall) w * 0.5 else w * 0.455;
+    const up: Float = if (tall) 50.0 else 41.0;
+    const tilt: Float = if (tall) 0.5 else 0.4;
+    const S = sine(cam);
+    const C = cosine(cam);
+    const ex: Float = here.x - S * back;
+    const ey: Float = here.y - C * back;
+    const eye = fun(k: Tool) { k.begin(); k.four("E", ex, ey, S, C); k.four("V", F, mid, h * 0.5, up); k.four("D", w, h, sine(tilt), cosine(tilt)); };
+    // which blocks are in sight, the far ones first
+    const I = below(here.x / X + 0.5);
+    const J = below(here.y / Y + 0.5);
+    var seen: List<Seen> = [];
+    for (i in I - 6..I + 6) {
+        for (j in J - 6..J + 7) {
+            const dx: Float = (Float(i) + 0.5) * X - ex;
+            const dy: Float = (Float(j) + 0.5) * Y - ey;
+            const deep: Float = dx * S + dy * C;
+            if (deep > -60.0 && deep < FAR && size(dx * C - dy * S) < deep * 1.35 * w / h / 2.2 + 130.0) { seen.add(Seen(deep, i, j)); }
+        }
+    }
+    seen.sort(fun(a: Seen, b: Seen): Int { return if (a.d > b.d) -1 else if (a.d < b.d) 1 else 0; });
+    // the card gets the blocks it does not have yet, the near ones first, a few for each picture
+    var more: Int = if (atOnce || t.blocks.length == 0) 999 else 2;
+    for (n in 0..seen.length) {
+        const q = seen[seen.length - 1 - n];
+        const key = str(q.i) + "," + str(q.j);
+        if (more > 0 && t.blocks.get(key) == null) { t.blocks.set(key, Block(gl, t.corners, q.i, q.j)); more = more - 1; }
+    }
+    if (t.blocks.length > 160) { t.forget(J - 7); }
+
+    // what moves, in one list: the way, the arrows that run along it, those who drive, the car
+    made = List<Float>();
+    var way: List<Spot> = [];
+    for (i in 0..56) { way.add(at(s - 26.0 + Float(i) * 6.0 + (if (i > 30) Float(i - 30) * 2.0 else 0.0))); }
+    for (i in 0..56) {
+        const p = way[if (i > 0) i - 1 else i];
+        const q = way[if (i < 55) i + 1 else i];
+        const dx: Float = q.x - p.x;
+        const dy: Float = q.y - p.y;
+        const k: Float = 0.5 / max(0.0001, root(dx * dx + dy * dy));
+        goes(way[i].x, way[i].y, -dy * k, dx * k, 0.0, 1.0, 0.0);
+        goes(way[i].x, way[i].y, dy * k, -dx * k, 0.0, 1.0, 0.0);
+    }
+    const flow: Float = T * 0.9 - math.floor(T * 0.9);
+    for (i in 0..9) {
+        const u: Float = s + 20.0 + (Float(i) + flow) * 17.0;
+        const p = at(u);
+        const a = heads(u, 3.0);
+        const much = 0.75 * held(1.15 - Float(i) / 8.0, 0.0, 1.0);
+        arrow(p, a, [2.6, 0.0, -0.6, 2.5, -2.6, 2.5, 0.6, 0.0], 0.0, much, 0.0);
+        arrow(p, a, [2.6, 0.0, 0.6, 0.0, -2.6, -2.5, -0.6, -2.5], 0.0, much, 0.0);
+    }
+    const mine = wayAt(s);
+    var cars: Int = 0;
+    for (i in I - 4..I + 5) {
+        for (n in 0..5) {
+            const north = chance(i, n, 3) > 0.5;
+            const pace: Float = 9.0 + 6.0 * chance(n, i, 1);
+            const raw: Float = chance(i, n, 0) * 520.0 + (if (north) 1.0 else -1.0) * pace * T - here.y;
+            const y: Float = raw + 780.0 - math.floor((raw + 780.0) / 520.0) * 520.0 - 150.0 + here.y;
+            if (size(mine.x - Float(i) * X) < 12.0 && size(y - here.y) < 260.0) { continue; }
+            const x: Float = Float(i) * X + (if (north) 2.1 else -2.1);
+            const a = bent(x, y - 2.4);
+            const b = bent(x, y + 2.4);
+            const tone = if (north == (C > 0.0)) 1.0 else 0.0;
+            goes(a.x - 1.1, a.y, 0.0, 0.0, 0.0, 1.0, tone);
+            goes(a.x + 1.1, a.y, 0.0, 0.0, 0.0, 1.0, tone);
+            goes(b.x + 1.1, b.y, 0.0, 0.0, 0.0, 1.0, tone);
+            goes(b.x - 1.1, b.y, 0.0, 0.0, 0.0, 1.0, tone);
+            cars = cars + 1;
+        }
+    }
+    const a = heads(s, 4.0);
+    arrow(here, a, [8.2, 0.0, -3.3, 0.0, -6.0, 5.8, 8.2, 0.0], 0.0, 0.55, 0.0);
+    arrow(here, a, [8.2, 0.0, -6.0, -5.8, -3.3, 0.0, 8.2, 0.0], 0.0, 0.55, 0.0);
+    arrow(here, a, [8.2, 0.0, -3.3, 0.0, -6.0, 5.8, 8.2, 0.0], 1.8, 1.0, 1.0);
+    arrow(here, a, [8.2, 0.0, -6.0, -5.8, -3.3, 0.0, 8.2, 0.0], 1.8, 1.0, 1.0);
+    gl.bindVertexArray(t.movingArray);
+    gl.bindBuffer(GL.ARRAY_BUFFER, t.moving);
+    gl.bufferData(GL.ARRAY_BUFFER, Float32Array(made), GL.DYNAMIC_DRAW);
+
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    gl.clearColor(0.055, 0.145, 0.188, 1.0);
+    gl.clear(GL.COLOR_BUFFER_BIT + GL.DEPTH_BUFFER_BIT);
+    // the ground
+    gl.disable(GL.DEPTH_TEST);
+    gl.disable(GL.CULL_FACE);
+    eye(t.town);
+    for (q in seen) { const b = t.blocks.get(str(q.i) + "," + str(q.j)); if (b != null) { gl.bindVertexArray(b.array); gl.drawElements(GL.TRIANGLES, b.low, GL.UNSIGNED_INT, 0); } }
+    // the way on it, and what drives there
+    gl.bindVertexArray(t.movingArray);
+    const m = t.moves;
+    eye(m);
+    const band = fun(from: Int, to: Int, wide: Float, a: Float, fades: Bool) { m.one("wide", wide); m.one("fades", if (fades) 1.0 else 0.0); rgb(m, "one", 79, 224, 238, a); gl.drawArrays(GL.TRIANGLE_STRIP, from * 2, (to - from) * 2); };
+    band(0, 56, 21.0, 0.1, true);
+    band(0, 56, 13.0, 0.2, true);
+    band(4, 56, 7.0, 1.0, false);
+    rgb(m, "one", 42, 127, 144, 1.0);
+    gl.drawArrays(GL.TRIANGLE_STRIP, 0, 10);
+    const four = fun(from: Int, much: Int) { gl.drawElements(GL.TRIANGLES, much * 6, GL.UNSIGNED_INT, from * 24); };
+    rgb(m, "one", 6, 55, 67, 1.0);
+    four(28, 18);
+    m.one("fades", 1.0);
+    rgb(m, "one", 255, 233, 184, 1.0);
+    rgb(m, "two", 255, 107, 94, 1.0);
+    four(46, cars);
+    // the houses and the trees: the near ones hide the far ones
+    gl.enable(GL.DEPTH_TEST);
+    gl.enable(GL.CULL_FACE);
+    gl.depthFunc(GL.LEQUAL);
+    t.town.begin();
+    for (q in seen) { const b = t.blocks.get(str(q.i) + "," + str(q.j)); if (b != null && b.high > 0) { gl.bindVertexArray(b.array); gl.drawElements(GL.TRIANGLES, b.high, GL.UNSIGNED_INT, b.low * 4); } }
+    gl.disable(GL.DEPTH_TEST);
+    gl.disable(GL.CULL_FACE);
+    // the night over the far end, the light of the car, then the car: a white arrow that lies on the road
+    gl.bindVertexArray(t.whole);
+    const o = t.over;
+    o.begin();
+    o.two("S", w, h);
+    o.one("R", 0.0);
+    o.four("box", w / 2.0, h * 0.21, w / 2.0, h * 0.21);
+    gl.drawArrays(GL.TRIANGLES, 0, 6);
+    const deep: Float = back * cosine(tilt) + up * sine(tilt);
+    const y: Float = h * 0.5 - (back * sine(tilt) - up * cosine(tilt)) * F / deep;
+    const r: Float = 15.0 * F / deep;
+    o.one("R", r);
+    o.one("pulse", T * 0.55 - math.floor(T * 0.55));
+    o.four("box", mid, y, r * 2.0, r);
+    gl.drawArrays(GL.TRIANGLES, 0, 6);
+    gl.bindVertexArray(t.movingArray);
+    m.begin();
+    rgb(m, "one", 4, 34, 43, 1.0);
+    rgb(m, "two", 255, 255, 255, 1.0);
+    four(46 + cars, 4);
+}

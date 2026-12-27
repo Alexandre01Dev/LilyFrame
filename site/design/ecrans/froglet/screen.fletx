@@ -30,8 +30,6 @@ fun small(app: String): List<Float> {
     if (app == "notebook") { return [200.0, 290.0]; }
     if (app == "heat") { return [160.0, 256.0]; }
     if (app == "talk") { return [252.0, 252.0]; }
-    if (app == "run") { return [212.0, 228.0]; }
-    if (app == "drive") { return [268.0, 226.0]; }
     return [262.0, 228.0];
 }
 /// How far apart two shapes are: 1 when they are the same.
@@ -40,10 +38,11 @@ fun apart(a: Float, b: Float): Float { return if (a > b) a / b else b / a; }
 fun fit(app: String, shape: Shape, notch: Float): Fit {
     const w: Float = shape.wide - 2.0 * shape.edge;
     const h: Float = shape.high - shape.edge - shape.top - notch;
-    if (shape.kind == "" || whole(shape.kind)) { return Fit(wide: shape.wide, high: shape.high, x: 0.0, y: 0.0, k: 1.0, large: false); }
-    if (app == "run") {
-        const k: Float = min(1.0, w / 165.0);
-        return Fit(wide: w / k, high: h / k, x: 0.0, y: 0.0, k: k, large: true);
+    if (whole(shape.kind)) { return Fit(wide: shape.wide, high: shape.high, x: 0.0, y: 0.0, k: 1.0, large: false); }
+    if (app == "run" || app == "drive") {
+        // (these two have any shape: this is how wide they are at least)
+        const k: Float = min(1.0, w / (if (app == "run") 165.0 else 200.0));
+        return Fit(wide: w / k, high: h / k, x: 0.0, y: notch, k: k, large: true);
     }
     const own = small(app);
     const big = if (app == "notebook") [760.0, 475.0] else [300.0, 620.0];
@@ -59,25 +58,25 @@ fun fit(app: String, shape: Shape, notch: Float): Fit {
 }
 
 fun Inside(app: String, shape: Shape, at: Fit): Node {
-    const own = shape.kind == "";
     if (shape.kind == "dial") { return Dial(); }
     if (shape.kind == "car") { return Cockpit(tall: false); }
     if (shape.kind == "car-tall") { return Cockpit(tall: true); }
     if (app == "notebook") { return if (at.large) NotebookLarge() else Notebook(); }
-    if (app == "heat") { return Heat(moving: !own); }
-    if (app == "talk") { return if (at.large) TalkLarge() else Talk(); }
-    if (app == "run") { return Run(wide: at.wide, high: at.high, small: own, tall: shape.kind == "iphone" || shape.kind == "android"); }
-    if (app == "drive") { return Drive(); }
+    if (app == "heat") { return Heat(); }
+    const round_: Float = max(0.0, shape.corner - shape.edge) / at.k;
+    if (app == "talk") { return if (at.large) TalkLarge(island: shape.kind == "iphone", corner: round_) else Talk(); }
+    if (app == "run") { return Run(wide: at.wide, high: at.high, tall: shape.kind == "iphone" || shape.kind == "android"); }
+    if (app == "drive") { return Drive(wide: at.wide, high: at.high, corner: round_); }
     return Charge();
 }
 
 /// The whole face of a window. Nothing in it answers the mouse: the app shows itself.
 export fun Screen(app: String, shape: Shape): Node {
     const phone = shape.kind == "iphone" || shape.kind == "android";
-    const at = fit(app, shape, if (phone && app == "notebook") 22.0 else 0.0);
+    const at = fit(app, shape, if (phone && (app == "notebook" || app == "drive")) 22.0 else 0.0);
     const edge = str(shape.edge) + "px";
     const inner = str(max(0.0, shape.corner - shape.edge)) + "px";
-    const live = app == "heat" && shape.kind != "" && !whole(shape.kind);
+    const live = app == "heat" && !whole(shape.kind);
     return <div class={s.screenFace} inert={true} data-screen={app}>
         {if (shape.top > 0.0) <Bar shape={shape} app={app}/>}
         <div class={s.screenHold} data-hold="" style={{"left": edge, "right": edge, "top": str(shape.edge + shape.top) + "px", "border-radius": if (shape.top > 0.0) "0" else inner + " " + inner + " 0 0"}}>

@@ -6,7 +6,7 @@ tokens {
 page { * { box-sizing: border-box } }
 
 style cockpit-face { position: relative; width: 1040px; height: 300px; color: #ffffff; font-size: 18px; line-height: 1.3; font-variant-numeric: tabular-nums; variant tall { width: 420px; height: 372px } }
-style cockpit-map { position: absolute; left: 0; top: 0; width: 1040px; height: 300px; radius: 29px; variant tall { width: 420px; height: 372px; radius: 26px } }
+style cockpit-map { position: absolute; left: 0; top: 0; width: 1040px; height: 300px; radius: 29px; overflow: hidden; background: #0E2530; variant tall { width: 420px; height: 372px; radius: 26px } }
 style cockpit-dusk { position: absolute; left: 0; right: 0; top: 0; bottom: 0; radius: 29px; background: linear-gradient(90deg, #07151CF5 0%, #07151CF5 13%, #07151C00 31%, #07151C00 58%, #07151CE6 74%, #07151CFA 84%); variant tall { radius: 26px; background: linear-gradient(180deg, #07151C00 52%, #07151CF7 84%) } }
 style cockpit-line { display: block; flex: none }
 
@@ -22,7 +22,7 @@ style cockpit-km { margin-right: 6px; font-weight: 500; font-size: 19px; letter-
 style cockpit-soft { color: pale; font-size: 16px }
 
 style cockpit-turn { position: absolute; left: 276px; top: 22px; display: flex; direction: row; align: center; gap: 14px; padding: 10px 22px 11px 14px; radius: 20px; background: #0B2530F2; variant tall { left: 16px; right: 16px; top: 16px; padding: 12px 18px 13px 13px; radius: 24px } }
-style cockpit-sign { display: flex; align: center; justify: center; flex: none; width: 54px; height: 54px; radius: 14px; background: cyan; color: #06222B; variant tall { width: 66px; height: 66px; radius: 17px } }
+style cockpit-sign { display: flex; align: center; justify: center; flex: none; width: 54px; height: 54px; radius: 14px; background: cyan; color: #06222B; variant tall { width: 66px; height: 66px; radius: 17px } variant flipped { transform: scale(-1, 1) } }
 style cockpit-next { display: block; font-weight: 500; font-size: 33px; line-height: 1.05; letter-spacing: -0.02em; variant tall { font-size: 40px } }
 style cockpit-street { display: block; white-space: nowrap; variant tall { font-size: 25px } }
 

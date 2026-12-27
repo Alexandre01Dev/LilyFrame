@@ -10,14 +10,18 @@ tokens {
 page { * { box-sizing: border-box } }
 
 style first-pond { position: relative; height: max(100vh, 660px); overflow: hidden; background: night; color: ink; font: 400 18px 1.55 Fira, sans-serif; user-select: none; variant thin { cursor: grab } }
-style first-probe { position: absolute; left: 0; top: 0; opacity: 0; pointer-events: none }
+style first-water { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block }
+style first-fore { position: absolute; z-index: 2; left: 0; top: 0; width: 100%; height: 100%; display: block; pointer-events: none }
+style first-solid { position: absolute; z-index: 3; left: 0; top: 0; display: none; pointer-events: none }
+// (the small pictures of the apps, for the water alone)
+style first-mirrors { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none }
 
 style first-row { position: absolute; left: 0; right: 0; top: 0; bottom: 0; opacity: 0; variant stands { opacity: 1 } }
 style first-win { position: absolute; z-index: 1; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: dark; cursor: pointer; :focus { outline: none } }
 style first-body { position: absolute; left: 0; top: 0 }
 style first-glass { position: absolute; left: 0; right: 0; top: 0; bottom: 0; radius: inherit; overflow: hidden; pointer-events: none; opacity: 0 }
 style first-sheen { position: absolute; left: 0; top: 0; width: 260%; height: 100%; background: linear-gradient(104deg, #ffffff00 34%, #ffffff2e 46%, #ffffff14 54%, #ffffff00 62%) }
-style first-open { position: absolute; left: 0; top: 0; width: 100%; height: 100%; radius: inherit; :focus { outline: 4px solid sun; outline-offset: -6px } }
+style first-open { position: absolute; left: 0; top: 0; width: 100%; height: 100%; radius: inherit; :focus { outline: 4px solid sun; outline-offset: -6px; shadow: inset 0 0 0 2px dark, inset 0 0 0 8px dark } }
 
 style first-words {
     position: absolute
@@ -39,6 +43,13 @@ style first-links { display: flex; direction: row; wrap: wrap; gap: 12px; margin
 // the words change with what one sees: the windows, then the whole objects
 style first-said { display: block; transition: opacity 500ms 280ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1) 280ms, filter 500ms 280ms; variant away { opacity: 0; transform: translate(0, -0.34em); filter: blur(7px); transition: opacity 500ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1), filter 500ms } }
 style first-then { position: absolute; left: 0; right: 0; top: 0; opacity: 0; transform: translate(0, 0.34em); filter: blur(7px); transition: opacity 500ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1), filter 500ms; variant here { opacity: 1; transform: none; filter: none; transition: opacity 500ms 280ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1) 280ms, filter 500ms 280ms } }
+
+// where one is among the scenes: small, on the water, under what it changes
+style first-scenes { position: absolute; z-index: 5; left: 50%; transform: translate(-50%, 0); display: flex; direction: row; align: center; gap: 2px; radius: 16px; background: #07161BB8; color: #CFE3DF; variant thin { background: #07161B8C } }
+style first-step { display: flex; align: center; justify: center; width: 38px; height: 32px; radius: 10px; opacity: 0.62; cursor: pointer; transition: opacity 200ms; :hover { opacity: 1 } :focus { opacity: 1; outline: 3px solid sun; outline-offset: 1px } variant thin { display: none } }
+style first-dots { display: flex; direction: row }
+style first-dot { display: flex; align: center; justify: center; width: 18px; height: 32px; radius: 10px; cursor: pointer; :focus { outline: 3px solid sun; outline-offset: 1px } variant thin { width: 26px; height: 40px } variant here { width: 33px } }
+style first-mark { display: block; width: 7px; height: 7px; radius: 4px; background: #CFE3DF; opacity: 0.42; transition: width 450ms cubic-bezier(0.3, 0.9, 0.3, 1), opacity 300ms; :hover { opacity: 0.85 } variant here { width: 22px; background: ink; opacity: 1 } }
 
 // for the keyboard: what moves can be stopped, what is open can be closed. Seen only when the keyboard is on them
 style first-hush { position: absolute; z-index: 9; left: 50%; top: 84px; transform: translate(-50%, 0); padding: 12px 18px; radius: 12px; background: ink; color: night; font-weight: 500; font-size: 16px; opacity: 0; pointer-events: none; :focus { opacity: 1; pointer-events: auto; outline: 3px solid sun; outline-offset: 2px } }

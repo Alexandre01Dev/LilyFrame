@@ -16,16 +16,6 @@ export fun nameOf(app: String): String {
     return tr(fr: "Recharge", en: "Charging");
 }
 
-/// The window that an app has when each has its own.
-fun restOf(app: String): Shape {
-    if (app == "notebook") { return Shape(wide: 200.0, high: 290.0, near: true, corner: 9.0, edge: 0.0, top: 0.0, kind: ""); }
-    if (app == "heat") { return Shape(wide: 160.0, high: 256.0, near: false, corner: 40.0, edge: 0.0, top: 0.0, kind: ""); }
-    if (app == "talk") { return Shape(wide: 252.0, high: 252.0, near: true, corner: 26.0, edge: 0.0, top: 0.0, kind: ""); }
-    if (app == "run") { return Shape(wide: 212.0, high: 228.0, near: false, corner: 26.0, edge: 0.0, top: 0.0, kind: ""); }
-    if (app == "drive") { return Shape(wide: 268.0, high: 226.0, near: true, corner: 26.0, edge: 0.0, top: 0.0, kind: ""); }
-    return Shape(wide: 262.0, high: 228.0, near: false, corner: 22.0, edge: 0.0, top: 0.0, kind: "");
-}
-
 /// Whether a shape is an object of its own, with a page made for it.
 export fun whole(kind: String): Bool { return kind == "dial" || kind == "car" || kind == "car-tall"; }
 
@@ -33,6 +23,8 @@ export fun shapeOf(kind: String): Shape {
     if (kind == "tablet") { return Shape(wide: 212.0, high: 284.0, near: true, corner: 20.0, edge: 7.0, top: 0.0, kind: kind); }
     if (kind == "android") { return Shape(wide: 140.0, high: 276.0, near: false, corner: 23.0, edge: 5.0, top: 0.0, kind: kind); }
     if (kind == "iphone") { return Shape(wide: 138.0, high: 268.0, near: false, corner: 28.0, edge: 6.0, top: 0.0, kind: kind); }
+    // (one that comes by whole: its screen goes to the edge of its glass)
+    if (kind == "watch-whole") { return Shape(wide: 150.0, high: 178.0, near: false, corner: 44.0, edge: 0.0, top: 0.0, kind: "watch"); }
     if (kind == "watch") { return Shape(wide: 150.0, high: 178.0, near: false, corner: 44.0, edge: 7.0, top: 0.0, kind: kind); }
     if (kind == "mac") { return Shape(wide: 384.0, high: 246.0, near: true, corner: 11.0, edge: 0.0, top: 26.0, kind: kind); }
     if (kind == "windows") { return Shape(wide: 384.0, high: 246.0, near: true, corner: 8.0, edge: 0.0, top: 26.0, kind: kind); }
@@ -43,23 +35,36 @@ export fun shapeOf(kind: String): Shape {
     return Shape(wide: 330.0, high: 250.0, near: true, corner: 11.0, edge: 0.0, top: 30.0, kind: "web");
 }
 
-/// The screens that one app takes, from left to right.
-export fun kindsOf(app: String): List<String> {
-    if (app == "heat") { return ["iphone", "web", "watch", "tablet", "android", "windows"]; }
-    if (app == "notebook") { return ["mac", "iphone", "tablet", "web", "watch", "android"]; }
-    if (app == "talk") { return ["web", "watch", "android", "windows", "iphone", "tablet"]; }
-    return ["tablet", "android", "mac", "watch", "web", "iphone"];
+fun window(kind: String, wide: Float, high: Float, near: Bool): Shape {
+    const v = shapeOf(kind);
+    return Shape(wide: wide, high: high, near: near, corner: if (kind == "tablet") 18.0 else v.corner, edge: v.edge, top: v.top, kind: kind);
+}
+/// The screens of a row, from left to right: "" is the six apps, each where one would really use it; an app has six screens of its own.
+export fun shapesOf(app: String): List<Shape> {
+    if (app == "") { return [window("mac", 352.0, 238.0, true), shapeOf("android"), shapeOf("iphone"), shapeOf("watch"), window("windows", 330.0, 226.0, true), window("web", 292.0, 240.0, false)]; }
+    if (app == "drive") { return [window("web", 286.0, 226.0, true), window("tablet", 248.0, 184.0, false), window("windows", 326.0, 226.0, true), shapeOf("iphone"), shapeOf("android"), window("mac", 326.0, 226.0, true)]; }
+    const kinds = if (app == "charge") ["iphone", "tablet", "web", "android", "windows", "watch"]
+        else if (app == "heat") ["iphone", "web", "watch", "tablet", "android", "windows"]
+        else if (app == "notebook") ["mac", "iphone", "tablet", "web", "watch", "android"]
+        else if (app == "talk") ["web", "watch", "android", "windows", "iphone", "tablet"]
+        else ["tablet", "android", "mac", "watch", "web", "iphone"];
+    var out: List<Shape> = [];
+    for (kind in kinds) { out.add(shapeOf(kind)); }
+    return out;
 }
 
-/// The six shapes of the row while this app plays; "" is each app in its own window.
-export fun shapesOf(app: String): List<Shape> {
-    var out: List<Shape> = [];
-    if (app == "") {
-        for (one in apps()) { out.add(restOf(one)); }
-    } else {
-        for (kind in kindsOf(app)) { out.add(shapeOf(kind)); }
-    }
-    return out;
+/// What plays, in order: "" is the six apps, a name is one app on its six screens, and "!" a whole object that stands alone.
+export fun score(): List<String> { return ["", "run", "talk", "!drive", "!heat", "!run", "notebook", "heat", "drive", "charge"]; }
+/// On a phone the apps go by in one line.
+export fun line(): List<String> { return ["run", "talk", "notebook", "heat", "drive", "charge"]; }
+export fun isThing(scene: String): Bool { return scene.startsWith("!"); }
+/// What the dot of a scene says.
+export fun sceneName(scene: String): String {
+    if (scene == "") { return tr(fr: "Six apps, six plateformes", en: "Six apps, six platforms"); }
+    if (scene == "!drive") { return tr(fr: "Le tableau de bord d’une voiture", en: "The dashboard of a car"); }
+    if (scene == "!heat") { return tr(fr: "Un thermostat", en: "A thermostat"); }
+    if (scene == "!run") { return tr(fr: "Une montre", en: "A watch"); }
+    return nameOf(scene) + tr(fr: ", sur six écrans", en: ", on six screens");
 }
 
 /// What the button over a window says.
@@ -83,4 +88,14 @@ export fun colourOf(app: String): String {
     if (app == "run") { return "#FF8C6B"; }
     if (app == "drive") { return "#16C1C6"; }
     return "#22154B";
+}
+/// The light that an app sheds around it, from 0 to 1.
+export fun glowOf(app: String, kind: String): List<Float> {
+    if (kind == "car" || kind == "car-tall") { return [0.220, 0.776, 0.839]; }
+    if (app == "notebook") { return [1.0, 0.867, 0.690]; }
+    if (app == "heat") { return [1.0, 0.710, 0.204]; }
+    if (app == "talk") { return [0.090, 0.698, 0.416]; }
+    if (app == "run") { return [1.0, 0.549, 0.420]; }
+    if (app == "drive") { return [0.086, 0.757, 0.776]; }
+    return [0.561, 0.420, 1.0];
 }
