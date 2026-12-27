@@ -3233,6 +3233,14 @@ impl Path {
     }
 }
 
+/// How far a path goes: left, top, right, bottom; None for one that draws nothing.
+pub fn path_reach(data: &str) -> Option<[f32; 4]> {
+    let parts = parse_path(data, 1.0);
+    let mut points = parts.iter().flat_map(|(points, _)| points).peekable();
+    points.peek()?;
+    Some(points.fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |[l, t, r, b], p| [l.min(p.x), t.min(p.y), r.max(p.x), b.max(p.y)]))
+}
+
 /// An SVG path's `d` flattened into polylines, and whether each subpath was closed (FrogUI's SvgPathParser: curves in 16
 /// segments, arcs in 6 a quarter turn, or more where a unit covers `scale` pixels and that would show).
 fn parse_path(data: &str, scale: f32) -> Vec<(Vec<V2>, bool)> {

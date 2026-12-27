@@ -204,6 +204,29 @@ fn a_page_at_rest_asks_for_none_of_its_boxes_pictures() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// A box is cut where it is drawn, by all of its shape: one a transform moved or scaled was cut where its layout put it (it
+/// showed in part, or not at all), and what overflows it in a shape that goes past it was left out (Edge 159; the windows
+/// of LilyFrame's own site).
+#[test]
+fn a_clip_is_where_its_box_is_drawn_and_as_large_as_its_shape() {
+    let page = r#"<!doctype html><style>body { margin: 0 } div { position: absolute; left: 0; top: 0; width: 100px; height: 90px; background: #e33; transform-origin: 0 0 }</style>
+        <div style="transform: translate(200px, 20px) scale(.5); clip-path: inset(-60px -40px 10px round 8px)"></div>
+        <div style="transform: translate(300px, 100px); clip-path: circle(80px at 50px 40px)"></div>
+        <div style="left: 10px; clip-path: polygon(-20px 0, 130px 0, 50px 200px)"></div>"#;
+    let (base, mut view, mut host) = opened_page("clips", true, page);
+    let mut list = DrawList::new();
+    host.images.begin_frame();
+    view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0).expect("a frame");
+    // (What begins each mask layer: its shape, white.)
+    let shapes: Vec<[f32; 4]> = (1..list.items.len())
+        .filter(|&i| list.items[i - 1].kind == ItemKind::LayerBegin && list.items[i].rgba == 0xFFFF_FFFF)
+        .map(|i| list.items[i].rect)
+        .map(|r| [r.x, r.y, r.w, r.h])
+        .collect();
+    assert_eq!(shapes, [[180.0, -10.0, 90.0, 70.0], [270.0, 60.0, 160.0, 160.0], [-10.0, 0.0, 150.0, 200.0]]);
+    let _ = std::fs::remove_dir_all(base);
+}
+
 /// What few nodes have is kept apart from the node (`Rare`), in a box made at the first write: a frame writes nothing to the
 /// nodes that have none of it. (Clearing a flag on all of them made each one's, on every page.)
 #[test]

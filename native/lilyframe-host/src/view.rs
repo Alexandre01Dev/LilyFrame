@@ -5747,16 +5747,22 @@ impl View {
                             n.filter.is_some(), n.clip_path.is_some(), n.blend, n.backdrop.is_some()
                         );
                     }
-                    if let (Some(shape), Some(clip_box)) = (shape, laid) {
+                    // Where the box is drawn: one moved or scaled by a transform (no matrix pushed: the core moves its commands)
+                    // is cut there, not where its layout put it.
+                    let drawn_box = laid.filter(|_| shape.is_some() || border_shape.is_some()).map(|laid| {
+                        let drawn = if matrices > 0 { None } else { self.drawn_offset(faded) };
+                        drawn.map_or(laid, |(x, y, w, h)| Rect::new(bounds.x + x, bounds.y + y + self.shift(Some(faded)), w, h))
+                    });
+                    if let (Some(shape), Some(clip_box), Some(laid)) = (shape, drawn_box, laid) {
                         // A clip-path: the box, and all it holds, one picture (an isolated layer) seen only through the
                         // shape's coverage in its border box (a mask layer around it; the C# host's 9f49e900).
                         list.push_mask_layer();
-                        self.paint_clip_shape(host, list, &shape, clip_box, scale);
+                        self.paint_clip_shape(host, list, &shape, clip_box, (laid.w, laid.h), scale);
                         list.begin_masked_content();
                         list.push_isolated_layer(alpha, filter.as_ref());
                         layers += 2;
                         layer_pushes.push(2);
-                    } else if let (Some(shape), Some(clip_box)) = (border_shape, laid) {
+                    } else if let (Some(shape), Some(clip_box)) = (border_shape, drawn_box) {
                         // A border-shape: its outer shadows cast by the shape, under it (CSS Borders 4 §7.5.2); then the
                         // box, and all it holds, seen only through the shape and its stroke (its background fills the
                         // shape, its content is cut by it; §7.5.3), as a clip-path.
@@ -6269,9 +6275,36 @@ impl View {
     /// A clip-path's coverage drawn in `b` (logical pixels) as white, its alpha the coverage: the shape as an SVG image on
     /// the box's pixels (from the pixel its left and top edges fall in), rasterized at twice its size under a million
     /// pixels and averaged (the SVG renderer samples five times down each row), kept as a texture (the last 48). The C#
-    /// host's LilyClipPainter (9f49e900).
-    fn paint_clip_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, shape: &lilyframe_compiler::clip_path::ClipPath, b: Rect, scale: f32) {
-        self.paint_shape(host, list, b, scale, 0xFFFF_FFFF, &|w, h, view| shape.svg(w, h, Some(view)));
+    /// host's LilyClipPainter (9f49e900). A rectangle, its corners round or not (`inset()`, which pages animate), is drawn
+    /// as one, without an image.
+    ///
+    /// The box is `size` large, and drawn in `b`; the shape may go past it, and shows what overflows there.
+    fn paint_clip_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, shape: &lilyframe_compiler::clip_path::ClipPath, b: Rect, size: (f32, f32), scale: f32) {
+        let (width, height) = (f64::from(size.0), f64::from(size.1));
+        let (kx, ky) = (b.w / size.0, b.h / size.1);
+        if !(kx > 0.0 && ky > 0.0 && kx.is_finite() && ky.is_finite()) {
+            return;
+        }
+        let on_page = |[x0, y0, x1, y1]: [f64; 4]| Rect::new(b.x + x0 as f32 * kx, b.y + y0 as f32 * ky, (x1 - x0) as f32 * kx, (y1 - y0) as f32 * ky);
+        if !list.has_matrix()
+            && let Some((edges, rx, ry)) = shape.rectangle(width, height)
+        {
+            let at = on_page(edges);
+            if at.w > 0.0 && at.h > 0.0 {
+                list.rect_corners_xy(at, 0xFFFF_FFFF, rx.map(|r| r as f32 * kx), ry.map(|r| r as f32 * ky), scale);
+            }
+            return;
+        }
+        let path = || shape.outline(width, height).and_then(|d| lilyframe_svg::path_reach(&d)).map(|r| r.map(f64::from));
+        let mut area = on_page(shape.reach(width, height).or_else(path).unwrap_or([0.0, 0.0, width, height]));
+        // One far larger than the window: what of it shows, and what a picture held to be scrolled shows past it.
+        let window = self.bounds;
+        if area.w * area.h > 4.0 * window.w * window.h {
+            let (above, below) = self.hold.as_ref().map_or((0.0, 0.0), |h| (h.above, h.below));
+            let around = if list.has_matrix() { window.w.max(window.h) } else { 64.0 };
+            area = area.intersect(&Rect::new(window.x - around, window.y - around - above, window.w + 2.0 * around, window.h + 2.0 * around + above + below));
+        }
+        self.paint_shape(host, list, b, area, size, scale, 0xFFFF_FFFF, &|w, h, view| shape.svg(w, h, Some(view)));
     }
 
     /// A border-shape (CSS Borders 4 §7) in its border box `b`: its coverage, the shape filled and stroked, as a
@@ -6281,7 +6314,7 @@ impl View {
             return;
         }
         let tint = if stroke { shape.rgba } else { 0xFFFF_FFFF };
-        self.paint_shape(host, list, b, scale, tint, &|w, h, view| shape.svg(w, h, Some(view), stroke));
+        self.paint_shape(host, list, b, b, (b.w, b.h), scale, tint, &|w, h, view| shape.svg(w, h, Some(view), stroke));
     }
 
     /// A border-shape's box-shadows (`inset` or outer ones) for its border box `b`: each one an SVG picture of the shape
@@ -6301,30 +6334,32 @@ impl View {
             let mf = m as f32;
             let grown = Rect::new(b.x - mf, b.y - mf, b.w + 2.0 * mf, b.h + 2.0 * mf);
             let (x, y, blur, spread) = (sh.x, sh.y, sh.blur, sh.spread);
-            self.paint_shape(host, list, grown, scale, rgba, &|w, h, view| {
+            self.paint_shape(host, list, grown, grown, (grown.w, grown.h), scale, rgba, &|w, h, view| {
                 shape.shadow_svg(w - 2.0 * m, h - 2.0 * m, m, Some(view), x, y, blur, spread, inset)
             });
         }
     }
 
-    /// An SVG image of `b`'s box (`svg`, given the box's size and its view on the window's pixels), white, drawn in `b`
-    /// tinted by `tint`: rasterized as `paint_clip_shape` tells.
-    fn paint_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, b: Rect, scale: f32, tint: u32, svg: &dyn Fn(f64, f64, (f64, f64, f64, f64)) -> String) {
+    /// An SVG image of a box `size` large drawn in `b` (`svg`, given the box's size and its view on the window's pixels),
+    /// white, tinted by `tint`, as much of it as `area` holds: rasterized as `paint_clip_shape` tells.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, b: Rect, area: Rect, size: (f32, f32), scale: f32, tint: u32, svg: &dyn Fn(f64, f64, (f64, f64, f64, f64)) -> String) {
         const KEPT: usize = 48;
         const LARGEST: i32 = 8192;
-        if b.w <= 0.0 || b.h <= 0.0 || scale <= 0.0 {
+        if b.w <= 0.0 || b.h <= 0.0 || area.w <= 0.0 || area.h <= 0.0 || scale <= 0.0 {
             return;
         }
-        let (x0, y0) = (f64::from(b.x * scale).floor(), f64::from(b.y * scale).floor());
-        let (x1, y1) = (f64::from(b.right() * scale).ceil(), f64::from(b.bottom() * scale).ceil());
+        let (x0, y0) = (f64::from(area.x * scale).floor(), f64::from(area.y * scale).floor());
+        let (x1, y1) = (f64::from(area.right() * scale).ceil(), f64::from(area.bottom() * scale).ceil());
         let (width, height) = ((x1 - x0) as i32, (y1 - y0) as i32);
         if width <= 0 || height <= 0 || width > LARGEST || height > LARGEST {
             return;
         }
         let s = f64::from(scale);
-        // In the box's own pixels: the raster starts a fraction of a pixel left of and above the box.
-        let (view_x, view_y) = ((x0 - f64::from(b.x * scale)) / s, (y0 - f64::from(b.y * scale)) / s);
-        let svg = svg(f64::from(b.w), f64::from(b.h), (view_x, view_y, f64::from(width) / s, f64::from(height) / s));
+        // In the box's own pixels: the raster starts a fraction of a pixel left of and above the area.
+        let (kx, ky) = (s * f64::from(b.w / size.0), s * f64::from(b.h / size.1));
+        let (view_x, view_y) = ((x0 - f64::from(b.x * scale)) / kx, (y0 - f64::from(b.y * scale)) / ky);
+        let svg = svg(f64::from(size.0), f64::from(size.1), (view_x, view_y, f64::from(width) / kx, f64::from(height) / ky));
         let key = format!("clip-path:{width}x{height}:{svg}");
         let (w, h) = (width as u32, height as u32);
         let texture = host.texture(&key, w, h, &mut || {

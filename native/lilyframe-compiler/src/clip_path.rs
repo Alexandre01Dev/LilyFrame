@@ -481,6 +481,48 @@ impl ClipPath {
         }
     }
 
+    /// The rectangle an inset() shape is in a `width` × `height` box (left, top, right, bottom), with its corners' radii
+    /// across, then down, from the top left clockwise: drawn as one, without an image of it. None for any other shape.
+    pub fn rectangle(&self, width: f64, height: f64) -> Option<([f64; 4], [f64; 4], [f64; 4])> {
+        let v = &self.values;
+        if self.kind != INSET || v.len() < 12 {
+            return None;
+        }
+        let (x0, y0) = (v[3].of(width), v[0].of(height));
+        let (x1, y1) = ((width - v[1].of(width)).max(x0), (height - v[2].of(height)).max(y0));
+        let r = inset_radii(v, x1 - x0, y1 - y0);
+        Some(([x0, y0, x1, y1], [r[0], r[2], r[4], r[6]], [r[1], r[3], r[5], r[7]]))
+    }
+
+    /// How far the shape goes in a `width` × `height` box, or past it (left, top, right, bottom); None for a path's, which
+    /// its outline tells.
+    pub fn reach(&self, width: f64, height: f64) -> Option<[f64; 4]> {
+        let v = &self.values;
+        let around = |points: &[ClipLength]| {
+            points.chunks_exact(2).fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |[l, t, r, b], p| {
+                let (x, y) = (p[0].of(width), p[1].of(height));
+                [l.min(x), t.min(y), r.max(x), b.max(y)]
+            })
+        };
+        let oval = |cx: f64, cy: f64, rx: f64, ry: f64| [cx - rx, cy - ry, cx + rx, cy + ry];
+        match self.kind {
+            INSET => self.rectangle(width, height).map(|(edges, _, _)| edges),
+            CIRCLE => {
+                let (cx, cy) = (v[1].of(width), v[2].of(height));
+                let r = side(v[0], cx, cy, width, height, (width * width + height * height).sqrt() / 2f64.sqrt(), false, true);
+                Some(oval(cx, cy, r, r))
+            }
+            ELLIPSE => {
+                let (cx, cy) = (v[2].of(width), v[3].of(height));
+                Some(oval(cx, cy, side(v[0], cx, cy, width, height, width, true, false), side(v[1], cx, cy, width, height, height, false, false)))
+            }
+            POLYGON if v.len() > 1 => Some(around(v)),
+            ROUND_POLYGON if v.len() > 2 => Some(around(&v[1..])),
+            PATH | SHAPE => None,
+            _ => Some([0.0, 0.0, width, height]),
+        }
+    }
+
     /// The shape as an SVG image of a `width` × `height` box (CSS pixels), filled in white: what the SVG renderer
     /// rasterizes into the coverage the element is drawn through. Its view is the box, or the rectangle given (in the
     /// box's pixels: the box on the window's pixel grid, a fraction of a pixel around it).
