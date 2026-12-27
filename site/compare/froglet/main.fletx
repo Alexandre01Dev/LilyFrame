@@ -4,7 +4,6 @@ import bar.{SiteBar, SiteFoot};
 import room.{measureRoom};
 import chosen.{Sides};
 import ropes.{Ropes};
-import ship.{Ship};
 import race.{Race};
 import systems.{Systems};
 import onweb.{OnWeb};
@@ -18,7 +17,6 @@ export fun App(): Node {
         <main>
             <Sides/>
             <Ropes/>
-            <Ship/>
             <Race/>
             <Systems/>
             <OnWeb/>

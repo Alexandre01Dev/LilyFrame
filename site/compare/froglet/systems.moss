@@ -1,208 +1,181 @@
-// Who draws the page. Posts, windows on top of them, and two planks laid across: green for LilyFrame, grey for the opponent.
-// On a narrow window it is the same picture, lying down: the posts go across, the planks come down.
+// One engine on every system: five plain windows, one band under all of them, and the opponent's engines below.
+// On a narrow window the same picture lies down: a window a row, its engine and theirs beside it.
 tokens {
+    ink: #EFF7F2
     text: #D5E6E2
     soft: #A9C6C3
     lily: #4FB36B
-    iron: #5E7580
+    night: #07161B
+    shell: #1E2B31
 }
 
 page { * { box-sizing: border-box } }
 
 style systems-view {
+    position: relative
     padding: 54px 18px 34px
     variant broad { min-height: min(calc(100vh - 146px), 760px); padding: 34px max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 24px }
-    variant short { padding-top: 28px; padding-bottom: 20px }
 }
 style systems-title { font-weight: 500; font-size: clamp(32px, 3.5vw, 50px); line-height: 1.05; letter-spacing: -0.034em }
-style systems-lead { margin-top: 12px; max-width: 44em; font-size: 18px; line-height: 1.5; color: text }
+style systems-lead { margin-top: 12px; max-width: 40em; font-size: 18px; line-height: 1.5; color: text }
 
-// narrow: 66 pixels for the two names, then 104 for each system. The systems are on the left, the two planks share the rest
-style systems-scene {
-    position: relative
-    margin-top: 16px
-    padding-top: 66px
-    variant broad { padding: 0 0 12px 150px }
-    variant short { margin-top: 12px }
-    variant near { padding-left: 124px }
-}
-style systems-posts {
-    position: absolute
-    left: 50px
-    right: 0
-    top: 66px
-    bottom: 0
-    variant broad { left: 150px; top: 80px; display: grid; grid: repeat(5, minmax(0, 1fr)) }
-    variant near { left: 124px }
-}
-style systems-hole { height: 104px; padding-top: 58px; variant broad { height: auto; padding: 0 } }
-style systems-post {
-    display: block
-    height: 10px
-    radius: 0 4px 4px 0
-    background: linear-gradient(180deg, #A08C58, #8A7748 45%, #6F5F38)
-    variant broad { width: 14px; height: 100%; margin: 0 auto; radius: 0 0 4px 4px; background: linear-gradient(90deg, #A08C58, #8A7748 45%, #6F5F38) }
-}
-style systems-apps { position: relative; width: 104px; variant broad { display: grid; grid: repeat(5, minmax(0, 1fr)); width: 100% } }
-style systems-app {
-    display: flex
-    direction: column
-    align: flex-start
-    justify: center
-    gap: 3px
-    height: 104px
-    variant broad { align: center; justify: flex-start; gap: 7px; height: auto }
-}
-style systems-name { font-weight: 500; font-size: 16px; line-height: 20px; variant broad { font-size: 18px; line-height: 24px } }
-
-// the browns of the window of the kit, without a name and in three sizes
-style systems-window {
-    position: relative
-    display: flex
-    direction: column
+style systems-scene { position: relative; margin-top: 22px }
+style systems-all {
+    display: grid
+    grid: minmax(0, 1fr)
+    gap: 14px
     width: 104px
-    height: 72px
-    overflow: hidden
-    radius: 8px
-    background: #292623
-    font: 500 10.5px 16px Inter, system-ui, sans-serif
-    letter-spacing: -0.005em
-    ::after { content: ""; position: absolute; left: 0; top: 0; right: 0; bottom: 0; radius: inherit; shadow: inset 0 0 0 0.5px #ffffff24; pointer-events: none }
-    variant broad { width: 168px; height: 112px; radius: 10px; font-size: 13px; line-height: 22px }
-    variant short { width: 150px; height: 94px; line-height: 20px }
-    variant near { width: 128px }
-    variant phone { width: 58px; height: 74px; radius: 10px }
-    when broad and phone { width: 78px; height: 112px; radius: 14px }
-    when short and phone { height: 94px }
+    variant broad { grid: repeat(5, minmax(0, 1fr)); gap: 0 clamp(14px, 1.6vw, 24px); align: end; width: 100% }
 }
-style systems-bar { flex: none; display: flex; direction: row; align: center; gap: 3px; height: 13px; padding: 0 7px; background: #1F1D1A; variant broad { gap: 5px; height: 20px; padding: 0 10px } }
-style systems-dot { width: 4px; height: 4px; radius: 50%; background: #55504A; variant broad { width: 6px; height: 6px } }
-style systems-notch {
-    flex: none
-    height: 10px
-    padding-top: 3.5px
-    ::before { content: ""; display: block; width: 16px; height: 3px; margin: 0 auto; radius: 2px; background: #55504A }
-    variant broad { height: 15px; padding-top: 5.5px; ::before { width: 22px; height: 4px } }
-}
-style systems-chat {
-    flex: 1
+style systems-frame {
     display: flex
     direction: column
-    justify: center
-    align: flex-start
-    gap: 2px
-    padding: 0 5px 2px
-    variant broad { gap: 4px; padding: 0 9px 2px }
-    variant short { gap: 3px }
-    variant phone { }
-    when broad and phone { padding: 0 6px 2px }
-}
-style systems-bubble {
-    padding: 0 6px
-    radius: 7px 7px 7px 2px
-    background: #FF8C6B
-    color: #33130A
-    white-space: nowrap
-    variant broad { padding: 0 9px; radius: 9px 9px 9px 3px }
-    variant phone { }
-    variant who: other | me | friend {
-        me { align-self: flex-end; background: #3557D6; color: #fff }
-        friend { background: #FFD27A; color: #33270F }
-    }
-    when broad and phone { padding: 0 7px }
-    when broad and who.me { radius: 9px 9px 3px 9px }
-}
-
-// a plank and its name
-style systems-row {
-    position: absolute
-    left: 116px
-    top: 66px
-    bottom: 0
-    width: calc((100% - 128px) / 2)
-    variant broad { position: relative; left: 0; top: 0; width: 100%; height: 60px; margin-top: 12px }
-    variant theirs { left: auto; right: 0 }
-    when broad and theirs { right: 0; height: 48px }
-}
-style systems-who {
-    position: absolute
-    left: 0
-    top: -66px
     width: 100%
-    font-weight: 500
-    font-size: 18px
-    line-height: 22px
-    variant broad { left: -150px; top: 50%; width: 150px; transform: translateY(-50%) }
-    variant near { left: -124px; width: 124px }
+    height: 74px
+    overflow: hidden
+    radius: 10px
+    background: shell
+    variant broad { height: clamp(164px, 25vh, 206px) }
+    variant phone { width: 58px; height: 92px; padding: 3px; radius: 12px }
+    variant square { radius: 6px }
+    when broad and phone { width: clamp(88px, 8vw, 112px); height: clamp(164px, 25vh, 206px); margin: 0 auto; padding: 4px; radius: 18px }
 }
-style systems-own { display: block; margin-top: 1px; font-weight: 400; font-size: 15px; line-height: 18px; color: soft; variant broad { padding-right: 14px } }
-style systems-plank {
+style systems-bar {
+    flex: none
+    display: flex
+    direction: row
+    align: center
+    gap: 4px
+    height: 13px
+    padding: 0 6px
+    variant broad { gap: 6px; height: 22px; padding: 0 9px }
+    variant ending { justify: flex-end }
+}
+style systems-dot {
+    width: 5px
+    height: 5px
+    radius: 50%
+    background: #5E7078
+    variant broad { width: 8px; height: 8px }
+    variant dash { width: 6px; height: 2px; radius: 0 }
+    when broad and dash { width: 9px; height: 2px }
+}
+// the page: what the visitor wrote, once
+style systems-page {
     position: relative
+    flex: 1
+    overflow: hidden
+    background: #FF8C6B
+    color: #fff
+    variant broad { }
+    variant phone { radius: 9px }
+    when broad and phone { radius: 14px }
+}
+style systems-hills { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 78%; overflow: visible }
+style systems-far {
+    position: absolute
+    left: 7%
+    top: 8%
+    font-weight: 500
+    font-size: 17px
+    line-height: 1
+    letter-spacing: -0.045em
+    white-space: nowrap
+    variant broad { font-size: clamp(24px, 2.7vw, 40px) }
+    variant phone { left: 10%; top: 12% }
+    when broad and phone { font-size: 22px }
+}
+style systems-pause {
+    display: none
+    position: absolute
+    right: 6%
+    bottom: 7%
+    padding: 5px 14px
+    radius: 99px
+    background: night
+    font-weight: 500
+    font-size: 13.5px
+    line-height: 1.55
+    variant broad { display: block }
+    variant phone { right: 50%; transform: translateX(50%) }
+}
+// its height is written: systems.fletx counts on it to lay the engines beside the windows
+style systems-named {
+    display: flex
+    direction: row
+    align: center
+    gap: 7px
+    height: 20px
+    margin-top: 3px
+    line-height: 20px
+    variant broad { gap: 9px; height: 24px; margin-top: 9px; line-height: 24px }
+    variant phone { }
+    when broad and phone { justify: center }
+    variant tall { direction: column; align: flex-start; gap: 0; height: 38px }
+}
+style systems-name { font-weight: 500; font-size: 16px; variant broad { font-size: 18px } }
+style systems-soon { font-size: 14px; line-height: 18px; white-space: nowrap; color: soft; variant broad { font-size: 15px; line-height: 24px } }
+
+// the engines
+style systems-ours {
+    position: absolute
+    left: 114px
+    top: 0
+    bottom: 0
+    width: calc((100% - 124px) / 2)
     display: flex
     align: center
     justify: center
-    width: 100%
-    height: 100%
-    padding: 0 8px
-    radius: 7px
-    background: iron
-    color: #fff
-    line-height: 20px
-    text-align: center
-    variant broad { padding: 0 }
-    variant ours { background: lily; color: #06210F }
-}
-style systems-engine { font-weight: 500; font-size: 17px; variant ours { font-size: 19px } }
-style systems-nails { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; direction: column; variant broad { direction: row } }
-// the two nails of a post: left and right of the words, or above and below
-style systems-nail {
-    position: relative
-    flex: 1
-    ::before { content: ""; position: absolute; left: 5px; top: calc(50% + 9px); width: 4px; height: 4px; radius: 50%; background: #0D1D2499 }
-    ::after { content: ""; position: absolute; right: 5px; top: calc(50% + 9px); width: 4px; height: 4px; radius: 50%; background: #0D1D2499 }
-    variant broad {
-        ::before { left: calc(50% - 2px); top: 4px }
-        ::after { left: calc(50% - 2px); right: auto; top: auto; bottom: 4px }
-    }
-    variant ours { ::before { background: #0B2B1C99 } ::after { background: #0B2B1C99 } }
-}
-
-style systems-set {
-    position: absolute
-    left: 0
-    top: 0
-    width: 100%
-    height: 100%
-    opacity: 0
-    variant there { opacity: 1 }
-    variant comes { animation: systems-come 540ms cubic-bezier(0.2, 0.8, 0.3, 1) }
-    variant goes { animation: systems-go 240ms ease-in }
-}
-@keyframes systems-come { from { opacity: 0; transform: translateY(-14px) } 22% { opacity: 0; transform: translateY(-14px) } to { opacity: 1; transform: translateY(0) } }
-@keyframes systems-go { from { opacity: 1; transform: translateY(0) } to { opacity: 0; transform: translateY(16px) } }
-style systems-place {
-    position: absolute
-    left: 0
-    top: calc(var(first) * 20%)
-    width: 100%
-    height: calc(var(posts) * 20%)
-    variant broad { left: calc(var(first) * 20%); top: 0; width: calc(var(posts) * 20%); height: 100% }
-    variant after { padding-top: 5px }
-    variant before { padding-bottom: 5px }
-    when broad and after { padding-top: 0; padding-left: 5px }
-    when broad and before { padding-bottom: 0; padding-right: 5px }
-}
-
-style systems-said { min-height: 72px; margin-top: 20px; font-size: 17px; line-height: 24px; color: text; variant broad { min-height: 0; margin: 10px 0 0 150px } variant near { margin-left: 124px } }
-style systems-tests {
-    display: grid
-    grid: minmax(0, 1fr)
-    gap: 20px
-    margin-top: 22px
+    padding: 0 10px
+    radius: 9px
+    background: lily
+    color: #06210F
+    font-weight: 500
     font-size: 17px
-    line-height: 23px
-    variant broad { grid: repeat(2, minmax(0, 1fr)); gap: 0 40px; margin-top: 16px }
-    variant short { margin-top: 14px; font-size: 16px }
+    line-height: 1.2
+    text-align: center
+    variant broad { position: relative; left: 0; width: 100%; height: 52px; margin-top: 18px; padding: 0; font-size: 19px }
 }
-style systems-source { display: block; margin-top: 3px; font-size: 15.5px; line-height: 21px; color: soft; variant short { margin-top: 2px; font-size: 15px } }
+style systems-theirs {
+    position: absolute
+    right: 0
+    top: 0
+    bottom: 0
+    width: calc((100% - 124px) / 2)
+    variant broad { position: relative; width: 100%; height: 52px; margin-top: 10px }
+}
+// the engines of the three opponents have their place already. A choice shows one set, engine after engine
+style systems-set { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none }
+style systems-engine {
+    position: absolute
+    left: 0
+    top: var(top)
+    width: 100%
+    height: var(high)
+    display: flex
+    align: center
+    justify: center
+    padding: 0 6px
+    radius: 9px
+    background: #33464F
+    color: #E3ECEB
+    font-weight: 500
+    font-size: 15.5px
+    line-height: 1.2
+    text-align: center
+    opacity: 0
+    // a fifth of the width with its gap, for each system
+    variant broad {
+        left: calc(var(first) * (100% + clamp(14px, 1.6vw, 24px)) / 5)
+        top: 0
+        width: calc(var(systems) * (100% + clamp(14px, 1.6vw, 24px)) / 5 - clamp(14px, 1.6vw, 24px))
+        height: 52px
+        padding: 0
+        font-size: 17px
+    }
+    variant there { opacity: 1; transition: opacity 260ms ease-out var(wait) }
+}
+
+style systems-said { margin-top: 18px; font-size: 19px; line-height: 1.45; color: ink }
+style systems-test { margin-top: 6px; font-size: 15px; line-height: 1.55; color: soft }
 style systems-aloud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0) }

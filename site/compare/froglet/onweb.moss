@@ -9,7 +9,7 @@ tokens {
 
 page { * { box-sizing: border-box } }
 
-style onweb-view { padding: 54px 18px 34px; variant broad { min-height: min(calc(100vh - 146px), 760px); padding: 44px max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 40px } }
+style onweb-view { position: relative; padding: 54px 18px 34px; variant broad { min-height: min(calc(100vh - 146px), 760px); padding: 44px max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 40px } }
 style onweb-title { font-weight: 500; font-size: clamp(32px, 3.5vw, 50px); line-height: 1.05; letter-spacing: -0.034em }
 style onweb-lead { margin-top: 12px; max-width: 40em; font-size: 18px; line-height: 1.5; color: text }
 

@@ -1,10 +1,6 @@
 // The two choices of the page Compare. On a wide window both stay in sight all the way down; on a narrow one, the opponent alone.
 tokens { ground: #07161B; ink: #EFF7F2 }
-page {
-    * { box-sizing: border-box }
-    // a link to a view stops under the bar and the choices
-    html { scroll-padding-top: 146px }
-}
+page { * { box-sizing: border-box } }
 style chosen-sides {
     display: contents
     variant broad {
@@ -31,10 +27,11 @@ style chosen-rival {
     display: flex
     direction: row
     align: center
-    gap: 12px
+    gap: 10px
     margin-top: 14px
     padding: 8px 18px
     transition: background-color 200ms
     variant stuck { background: ground; shadow: 0 1px 0 #ffffff14 }
 }
-style chosen-label { flex: none; font-weight: 500; font-size: 17px; line-height: 20px; color: ink }
+style chosen-label { flex: none; font-weight: 500; font-size: 16px; line-height: 20px; color: ink }
+style chosen-landing { position: absolute; left: 0; top: -130px; width: 1px; height: 1px; pointer-events: none; variant broad { top: -146px } }

@@ -47,7 +47,8 @@ style race-hud {
     position: absolute
     left: 50%
     top: 50%
-    transform: translate(-50%, -50%)
+    transform: translate(-50%, -50%) scale(1)
+    transition: opacity 160ms ease-out, transform 160ms ease-out
     width: 86%
     max-width: 292px
     padding: 16px
@@ -56,12 +57,8 @@ style race-hud {
     color: #F4F4F5
     font: 400 clamp(12.5px, 1.08vw, 15px) 1.35 Inter, system-ui, sans-serif
     variant small { width: calc(100% - 16px); padding: 10px; font-size: 11.5px; radius: 10px }
-    variant shut { opacity: 0 }
-    variant fresh { animation: race-there 160ms ease-out }
-}
-@keyframes race-there {
-    from { opacity: 0; transform: translate(-50%, -50%) scale(0.97) }
-    to { opacity: 1; transform: translate(-50%, -50%) scale(1) }
+    // it shuts at once and opens in a breath
+    variant shut { opacity: 0; transform: translate(-50%, -50%) scale(0.97); transition: none }
 }
 style race-life { display: flex; direction: row; justify: space-between; font-weight: 600 }
 style race-gauge { display: block; height: 8px; margin: 12px 0; radius: 4px; background: linear-gradient(90deg, #E5484D 72%, #FFFFFF1F 72%); variant small { margin: 8px 0 } }

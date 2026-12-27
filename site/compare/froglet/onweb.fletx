@@ -4,6 +4,7 @@ import kit.{tr, roomy};
 import button.{ButtonTo};
 import bar.{to};
 import room.{width};
+import chosen.{Landing};
 
 // On the web: the same small counter as a page, beside the same one with Vue, Svelte and React. Every file served, gzip level 9, headers
 // left out, 27 December 2026, Vue and React the day before: the figures of WEB, in ../data.js.
@@ -29,7 +30,8 @@ fun Row(page: Page): Node {
 export fun OnWeb(): Node {
     const pages = [Page(name: "lily", note: "", bytes: 12700, ours: true), Page(name: "Vue", note: "3.5.48", bytes: 23009, ours: false),
         Page(name: "Svelte", note: "5.63.0", bytes: 23765, ours: false), Page(name: "react", note: "19.3.1", bytes: 69419, ours: false)];
-    return <section class={s.onwebView(broad: roomy())} id="web">
+    return <section class={s.onwebView(broad: roomy())}>
+        <Landing id="web"/>
         <h2 class={s.onwebTitle} id="onweb-name">{tr(fr: "Et plus léger sur le web.", en: "And lighter on the web.")}</h2>
         <p class={s.onwebLead}>{tr(fr: "Le même petit compteur, avec chacun d’eux : voici ce que charge votre visiteur. Et le même projet donne aussi l’app de bureau.", en: "The same small counter, with each of them: this is what your visitor loads. And the same project gives you the desktop app too.")}</p>
         <ul class={s.onwebRows} role="list" aria-labelledby="onweb-name">{for (p in pages) <Row page={p}/>}</ul>

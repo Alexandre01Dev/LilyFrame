@@ -2,7 +2,7 @@ include std.dom;
 include "ship.moss" as s;
 import kit.{tr, roomy};
 import figures.{weighed, tenths};
-import chosen.{ours, rival};
+import chosen.{ours, rival, Landing};
 import room.{width, tall};
 
 // What you ship: each app is a parcel on the same floor, and the face of a parcel is as large as its weight on disk.
@@ -101,7 +101,8 @@ export fun Ship(): Node {
         <Said app={fun(): String { return rival(); }} apps={others} theirs={true}/>
         <Parcel app={fun(): String { return rival(); }} theirs={true}/>
     </div>;
-    const view = <section class={s.shipView(broad: roomy())} id="ship">
+    const view = <section class={s.shipView(broad: roomy())}>
+        <Landing id="ship"/>
         <div class={s.shipWords(broad: roomy())}>
             <h2 class={s.shipTitle(broad: roomy(), snug: snug())}>{heading()}</h2>
             <p class={s.shipLead(broad: roomy(), snug: snug())}>{lead()}</p>

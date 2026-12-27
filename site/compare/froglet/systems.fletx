@@ -1,98 +1,90 @@
 include std.dom;
 include "systems.moss" as s;
-import kit.{tr, roomy};
-import chosen.{rival};
-import room.{width, tall};
+import kit.{tr, roomy, speaks};
+import chosen.{rival, Landing};
 
-// Who draws the page. Five posts, one for each system; under the little windows, a plank for each engine: LilyFrame's in one piece,
-// the opponent's below it. The two tests have their own source: docs/browser-tests.md, native/froglight/android/MOBILE.md.
+// One engine on every system. The same page in five windows; under them one green band, LilyFrame's, and below it the engines the
+// opponent goes through.
 
-/// One plank: its engine, and the posts it covers, from the first (0 is Windows), so many of them.
-record Plank { engine: String, first: Int, posts: Int }
+/// One of their engines: the systems it draws on, from the first (0 is Windows), so many of them. On a narrow window, where it is and how tall.
+record Engine { says: String, first: Int, systems: Int, top: Int, high: Int }
 
 fun systems(): List<String> { return ["Windows", "macOS", "Linux", "Android", "iOS"]; }
-fun planks(app: String): List<Plank> {
-    if (app != "tauri") { return [Plank(engine: "Chromium", first: 0, posts: 3)]; }
-    // v2.tauri.app/reference/webview-versions, and wry's list of platforms
-    return [Plank(engine: "WebView2", first: 0, posts: 1), Plank(engine: "WebKit", first: 1, posts: 2), Plank(engine: "Android WebView", first: 3, posts: 1), Plank(engine: "WebKit", first: 4, posts: 1)];
-}
 fun called(app: String): String { return if (app == "electron") "Electron" else if (app == "tauri") "Tauri" else "CEF 127"; }
-fun drawn(app: String): String { return if (app == "tauri") tr(fr: "la vue web du système", en: "the web view of the system") else tr(fr: "son Chromium", en: "its own Chromium"); }
-fun said(app: String): String {
-    if (app == "tauri") { return tr(fr: "Tauri emprunte le moteur web de chaque système. Le nôtre est le même partout.", en: "Tauri borrows the web engine of each system. Ours is the same everywhere."); }
-    return tr(fr: "Avec ", en: "With ") + called(app) + tr(fr: ", la page est dessinée par Chromium sous Windows, macOS et Linux.", en: ", the page is drawn by Chromium on Windows, macOS and Linux.");
+
+/// On a narrow window each system is a row: a window is 97 pixels tall with its name, a phone 115. In English the word under Linux needs a line more.
+fun high(system: Int): Int { return if (system > 2) 115 else if (system == 2 && speaks() == "en") 115 else 97; }
+fun top(system: Int): Int {
+    var at: Int = 0;
+    for (i in 0..system) { at = at + high(i) + 14; }
+    return at;
 }
-fun own(): String { return tr(fr: "son propre moteur", en: "its own engine"); }
+fun engine(says: String, first: Int, systems: Int): Engine {
+    const last = first + systems - 1;
+    return Engine(says: says, first: first, systems: systems, top: top(first), high: top(last) + high(last) - top(first));
+}
+fun engines(app: String): List<Engine> {
+    if (app != "tauri") { return [engine("Chromium", 0, 3)]; }
+    // v2.tauri.app/reference/webview-versions, and wry's list of platforms
+    return [engine("WebView2", 0, 1), engine("WebKit", 1, 1), engine("WebKitGTK", 2, 1), engine("Android WebView", 3, 1), engine("WebKit", 4, 1)];
+}
+fun said(): String {
+    if (rival() == "tauri") { return tr(fr: "Tauri emprunte le moteur web de chaque système : une même page peut changer de l’un à l’autre.", en: "Tauri borrows the web engine of each system: the same page can change from one to the other."); }
+    return (if (rival() == "cef") "CEF" else "Electron") + tr(fr: " embarque Chromium en entier, pour les ordinateurs.", en: " ships the whole of Chromium, for desktop computers.");
+}
 
 /// What the picture says of one system, in words.
-fun told(system: Int, app: String): String {
+fun told(system: Int): String {
     var by = "";
-    for (p in planks(app)) { if (system >= p.first && system < p.first + p.posts) { by = " " + called(app) + ", " + p.engine + "."; } }
-    return systems()[system] + tr(fr: " : ", en: ": ") + "LilyFrame, " + own() + "." + by;
+    for (e in engines(rival())) { if (system >= e.first && system < e.first + e.systems) { by = " " + called(rival()) + ", " + e.says + "."; } }
+    return systems()[system] + tr(fr: " : LilyFrame", en: ": LilyFrame") + (if (system == 2) tr(fr: " (bientôt)", en: " (coming soon)") else "") + "." + by;
 }
 
-fun short(): Bool { return roomy() && tall() < 740; }
-fun near(): Bool { return roomy() && width() <= 1100; }
+/// The running app of the home page's layers.
+fun Hills(): Node {
+    return <svg class={s.systemsHills} viewBox="0 0 540 460" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+        <circle cx="392" cy="196" r="62" fill="#FFD27A"/>
+        <path fill="#4A6BE8" d="M0 332C70 268 128 250 196 286S330 372 396 330 498 250 540 262V460H0z"/>
+        <path fill="#2B4BC9" d="M0 392C88 338 170 330 250 366S420 414 540 336V460H0z"/>
+        <path fill="none" stroke="#FFE9C4" stroke-width="4" d="M0 392C88 338 170 330 250 366S420 414 540 336"/>
+        <circle cx="206" cy="348" r="9" fill="#fff"/>
+    </svg>;
+}
 
-/// A small chat, in the window of one system.
-fun Screen(name: String, phone: Bool): Node {
-    return <div class={s.systemsApp(broad: roomy())}>
-        <b class={s.systemsName(broad: roomy())}>{name}</b>
-        <div class={s.systemsWindow(broad: roomy(), short: short(), near: near(), phone: phone)}>
-            {if (phone) <div class={s.systemsNotch(broad: roomy())}></div> else <div class={s.systemsBar(broad: roomy())}><i class={s.systemsDot(broad: roomy())}></i><i class={s.systemsDot(broad: roomy())}></i><i class={s.systemsDot(broad: roomy())}></i></div>}
-            <p class={s.systemsChat(broad: roomy(), short: short(), phone: phone)}>
-                <span class={s.systemsBubble(broad: roomy(), phone: phone)}>{tr(fr: "Prêt ?", en: "Ready?")}</span>
-                <span class={s.systemsBubble(broad: roomy(), phone: phone, who: SystemsBubbleWho.me)}>{tr(fr: "Oui !", en: "Yes!")}</span>
-                <span class={s.systemsBubble(broad: roomy(), phone: phone, who: SystemsBubbleWho.friend)}>{tr(fr: "20 h", en: "8 pm")}</span>
-            </p>
+/// The same page, in the window of one system.
+fun Screen(name: String): Node {
+    const phone = name == "Android" || name == "iOS";
+    const dashes = name == "Windows";
+    return <div>
+        <div class={s.systemsFrame(broad: roomy(), phone: phone, square: dashes)}>
+            {if (!phone) <p class={s.systemsBar(broad: roomy(), ending: name != "macOS")}>{for (i in [1, 2, 3]) <i class={s.systemsDot(broad: roomy(), dash: dashes)}></i>}</p>}
+            <div class={s.systemsPage(broad: roomy(), phone: phone)}>
+                <Hills/>
+                <b class={s.systemsFar(broad: roomy(), phone: phone)}>{tr(fr: "5,2 km", en: "5.2 km")}</b>
+                <span class={s.systemsPause(broad: roomy(), phone: phone)}>Pause</span>
+            </div>
         </div>
+        <p class={s.systemsNamed(broad: roomy(), phone: phone, tall: !roomy() && name == "Linux" && speaks() == "en")}><b class={s.systemsName(broad: roomy())}>{name}</b>{if (name == "Linux") <small class={s.systemsSoon(broad: roomy())}>{tr(fr: "Bientôt", en: "Coming soon")}</small>}</p>
     </div>;
 }
 
-/// A nail above and below the words, on each post.
-fun Nails(posts: Int, ours: Bool): Node {
-    var places: List<Int> = [];
-    for (i in 0..posts) { places.add(i); }
-    return <span class={s.systemsNails(broad: roomy())}>{for (i in places) <i class={s.systemsNail(broad: roomy(), ours: ours)}></i>}</span>;
-}
-
 export fun Systems(): Node {
-    // the planks of the three opponents are there: the old one goes down and leaves, the new one comes down in its place
-    state gone = "";
-    state moved = false;
-    var last: String = rival();
-    effect {
-        const now = rival();
-        if (now != last) {
-            gone = last;
-            last = now;
-            moved = true;
-        }
-    }
-    return <section class={s.systemsView(broad: roomy(), short: short())} id="systems">
+    return <section class={s.systemsView(broad: roomy())}>
+        <Landing id="systems"/>
         <h2 class={s.systemsTitle}>{tr(fr: "Un seul moteur, sur chaque système.", en: "One engine, on every system.")}</h2>
-        <p class={s.systemsLead}>{tr(fr: "LilyFrame apporte le sien : c’est le même code qui place votre page sous Windows, macOS, Linux, Android et iOS.", en: "LilyFrame brings its own: the same code lays out your page on Windows, macOS, Linux, Android and iOS.")}</p>
-        <div class={s.systemsScene(broad: roomy(), short: short(), near: near())} aria-hidden="true">
-            <div class={s.systemsPosts(broad: roomy(), near: near())}>{for (n in systems()) <div class={s.systemsHole(broad: roomy())}><i class={s.systemsPost(broad: roomy())}></i></div>}</div>
-            <div class={s.systemsApps(broad: roomy())}>{for (n in systems()) <Screen name={n} phone={n == "Android" || n == "iOS"}/>}</div>
-            <div class={s.systemsRow(broad: roomy())}>
-                <p class={s.systemsWho(broad: roomy(), near: near())}>LilyFrame<small class={s.systemsOwn(broad: roomy())}>{own()}</small></p>
-                <div class={s.systemsPlank(broad: roomy(), ours: true)}><Nails posts={5} ours={true}/><b class={s.systemsEngine(ours: true)}>{tr(fr: "Le moteur de LilyFrame", en: "LilyFrame’s engine")}</b></div>
-            </div>
-            <div class={s.systemsRow(broad: roomy(), theirs: true)}>
-                <p class={s.systemsWho(broad: roomy(), near: near())}>{called(rival())}<small class={s.systemsOwn(broad: roomy())}>{drawn(rival())}</small></p>
-                {for (app in ["electron", "tauri", "cef"]) <div class={s.systemsSet(there: rival() == app, comes: moved && rival() == app, goes: gone == app && rival() != app)}>
-                    {for (p in planks(app)) <div class={s.systemsPlace(broad: roomy(), after: p.first > 0, before: app == "tauri" && p.first < 4)} style={{"--first": str(p.first), "--posts": str(p.posts)}}>
-                        <div class={s.systemsPlank(broad: roomy())}><Nails posts={p.posts} ours={false}/><b class={s.systemsEngine}>{p.engine}</b></div>
-                    </div>}
+        <p class={s.systemsLead}>{tr(fr: "Le même code place votre page partout. Vous la vérifiez une fois.", en: "The same code lays out your page everywhere. You check it once.")}</p>
+        <div class={s.systemsScene} aria-hidden="true">
+            <div class={s.systemsAll(broad: roomy())}>{for (n in systems()) <Screen name={n}/>}</div>
+            <p class={s.systemsOurs(broad: roomy())}>{tr(fr: "LilyFrame, le même moteur partout", en: "LilyFrame, the same engine everywhere")}</p>
+            <div class={s.systemsTheirs(broad: roomy())}>
+                {for (app in ["electron", "tauri", "cef"]) <div class={s.systemsSet}>
+                    {for (e in engines(app)) key(str(e.first)) <p class={s.systemsEngine(broad: roomy(), there: rival() == app)}
+                        style={{"--first": str(e.first), "--systems": str(e.systems), "--top": str(e.top) + "px", "--high": str(e.high) + "px", "--wait": str(e.first * 70) + "ms"}}>{if (e.first == 0) called(app) + ", " + e.says else e.says}</p>}
                 </div>}
             </div>
         </div>
-        <ul class={s.systemsAloud}>{for (i in [0, 1, 2, 3, 4]) <li>{told(i, rival())}</li>}</ul>
-        <p class={s.systemsSaid(broad: roomy(), near: near())}>{said(rival())}</p>
-        <div class={s.systemsTests(broad: roomy(), short: short())}>
-            <p>{tr(fr: "Une page simple a 97,8 % de pixels identiques sur Android et sous Windows.", en: "A simple page has 97.8% identical pixels on Android and on Windows.")} <small class={s.systemsSource(short: short())}>{tr(fr: "Émulateur Android, 1ᵉʳ décembre 2026.", en: "Android emulator, 1 December 2026.")}</small></p>
-            <p>{tr(fr: "Sur 30 822 pages de test CSS, 97,2 % sont placées comme dans Chromium 152.", en: "Out of 30,822 CSS test pages, 97.2% are laid out as in Chromium 152.")} <small class={s.systemsSource(short: short())}>{tr(fr: "Toutes les boîtes à moins d’un demi-pixel. Notre mesure des positions, macOS, 24 décembre 2026.", en: "Every box within half a pixel. Our own measure of positions, macOS, 24 December 2026.")}</small></p>
-        </div>
+        <ul class={s.systemsAloud}>{for (i in [0, 1, 2, 3, 4]) <li>{told(i)}</li>}</ul>
+        <p class={s.systemsSaid}>{said()}</p>
+        <p class={s.systemsTest}>{tr(fr: "Sur 30 822 pages de test CSS, 97,2 % sont placées comme dans Chromium 152, chaque boîte à moins d’un demi-pixel. Notre mesure des positions, macOS, 24 décembre 2026.", en: "On 30,822 CSS test pages, 97.2% are laid out as in Chromium 152, every box within half a pixel. Our own measure of positions, macOS, 24 December 2026.")}</p>
     </section>;
 }

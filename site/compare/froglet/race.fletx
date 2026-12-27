@@ -24,9 +24,9 @@ fun Thing(name: String, count: String, epic: Bool = false): Node {
 }
 
 /// The interface of the measure.
-fun Hud(open: fun(): Bool, running: fun(): Bool): Node {
+fun Hud(open: fun(): Bool): Node {
     return <div class={s.raceScreen(small: small())}>
-        <div class={s.raceHud(small: small(), shut: !open(), fresh: open() && running())}>
+        <div class={s.raceHud(small: small(), shut: !open())}>
             <p class={s.raceLife}><span>{tr(fr: "Vie", en: "Health")}</span><b>72</b></p>
             <i class={s.raceGauge(small: small())}></i>
             <ul class={s.raceBag}>
@@ -80,7 +80,7 @@ export fun Race(): Node {
     const side = fun(o: Opening, ours: Bool, name: fun(): String, line: Element): Node {
         return <div class={s.raceSide} aria-hidden="true">
             <p class={s.raceName(small: small())}>{name()}</p>
-            <Hud open={fun(): Bool { return opened(o); }} running={fun(): Bool { return phase == "run"; }}/>
+            <Hud open={fun(): Bool { return opened(o); }}/>
             <p class={s.raceClock(small: small())}><b class={s.raceTime(ours: ours, small: small())}>{said(o)}</b> ms</p>
             <div class={s.raceTrack}>{line}</div>
         </div>;
