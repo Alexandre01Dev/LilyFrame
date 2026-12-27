@@ -697,7 +697,8 @@ impl Renderer {
                     continue;
                 }
                 // An image's pixels cannot take a colour matrix through their tint.
-                if items[i].kind == ItemKind::Image {
+                let pictured = |item: &Item| (item.texture as usize).checked_sub(1).and_then(|s| list.shapes.get(s)).is_some_and(|s| s.image != 0);
+                if items[i].kind == ItemKind::Image || items[i].kind == ItemKind::Shape && pictured(&items[i]) {
                     textured = true;
                 }
                 match items[i].kind {

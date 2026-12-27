@@ -1609,10 +1609,54 @@ impl DrawList {
     }
 
     pub fn image(&mut self, texture: u32, rect: Rect, uv: Rect, tint: u32) {
+        if self.image_as_shape(texture, rect, uv, tint) {
+            return;
+        }
         if let Some(item) = self.push(ItemKind::Image, rect, tint) {
             item.texture = texture;
             item.uv = uv;
         }
+    }
+
+    /// A picture that fills the rounded box it is clipped to, where the renderer does not cut that clip itself (a matrix turns
+    /// the box): one shape of the box's corners that shows the picture (`cut_shape`), no mask. Whether it was drawn so.
+    /// (A ring of 90 turned bars, each a gradient in rounded corners, opened 90 masks a frame, two targets each: 5 of the 11%
+    /// of the graphics card a page took. Past the frame's masks, the corners were drawn square.)
+    fn image_as_shape(&mut self, texture: u32, rect: Rect, uv: Rect, tint: u32) -> bool {
+        const SLACK: f32 = 0.01;
+        if !self.cut_shapes || self.masking || self.current_matrix < 0 {
+            return false;
+        }
+        let covers = |a: &Rect, b: &Rect| a.x <= b.x + SLACK && a.y <= b.y + SLACK && a.right() >= b.right() - SLACK && a.bottom() >= b.bottom() - SLACK;
+        // (The plain clips of its own space around it, `slanted`: they cut nothing of it.)
+        let mut found = None;
+        for (level, l) in self.rounded.iter().enumerate().rev() {
+            if l.matrix != self.current_matrix {
+                break;
+            }
+            if l.radii.iter().any(|&r| r > 0.0) {
+                found = (covers(&rect, &l.rect) && !(l.shader && !self.is_turned())).then_some(level);
+                break;
+            }
+            if !covers(&l.rect, &rect) {
+                break;
+            }
+        }
+        let Some(level) = found else { return false };
+        let mut l = self.rounded.remove(level);
+        let (rx, ry) = match l.radii_y {
+            Some(ry) => (l.radii, ry),
+            None => {
+                let r = fit_corners(l.radii, l.rect.w, l.rect.h);
+                (r, r)
+            }
+        };
+        // (Its own mask, when what is before it needed one, is closed as a clip's that is no more: opened again for what
+        // needs it after.)
+        self.cut_shape_xy(l.rect, tint, rx, ry, [0.0; 4], Rect::default(), Some((texture, rect, uv)));
+        l.open = self.open.contains(&Some(l.id));
+        self.rounded.insert(level, l);
+        true
     }
 
     /// `image`, of a texture premultiplied by its alpha (another process's picture, `view_pages.rs`): laid over what is under
@@ -2454,6 +2498,37 @@ mod tests {
         // Kept when the list is cleared, as the renderer's switches are.
         list.clear();
         assert_eq!(list.pixel_scale, 2.0);
+    }
+
+    #[test]
+    fn a_picture_that_fills_a_turned_rounded_box_is_one_shape_without_a_mask() {
+        let (bar, uv) = (Rect::new(10.0, 10.0, 6.0, 26.0), Rect::new(0.0, 0.0, 1.0, 1.0));
+        let drawn = |turn: [f32; 6], picture: Rect, able: bool| {
+            let mut list = DrawList::new();
+            (list.round_shapes, list.cut_shapes, list.round_clips) = (able, able, able);
+            list.push_matrix(turn);
+            let rounded = list.push_rounded_clip(bar, [3.0; 4], 1.0);
+            list.push_clip(bar);
+            list.image(7, picture, uv, 0xFFFF_FF80);
+            list.pop_clip();
+            list.pop_rounded_clip(rounded);
+            list.pop_matrix();
+            list.close_masks();
+            let shape = list.shapes.last().copied();
+            (list.items.iter().map(|i| (i.kind, i.rgba)).collect::<Vec<_>>(), shape)
+        };
+        let turned = [0.8, 0.6, -0.6, 0.8, 100.0, 50.0];
+        let (items, shape) = drawn(turned, bar, true);
+        assert_eq!(items, [(ItemKind::Shape, 0xFFFF_FF80)]);
+        let shape = shape.unwrap();
+        assert_eq!((shape.image, shape.image_rect, shape.image_uv, shape.rx, shape.ry), (7, bar, uv, [3.0; 4], [3.0; 4]));
+        // A picture that leaves some of the box bare, or a renderer without those shapes: through the mask, as before.
+        for (picture, able) in [(Rect::new(10.0, 10.0, 6.0, 20.0), true), (bar, false)] {
+            let (items, _) = drawn(turned, picture, able);
+            assert!(items.iter().any(|i| i.0 == ItemKind::LayerMask) && items.iter().any(|i| i.0 == ItemKind::Image), "{items:?}");
+        }
+        // Not turned, the renderer cuts the clip: the picture alone.
+        assert_eq!(drawn([1.0, 0.0, 0.0, 1.0, 100.0, 50.0], bar, true).0, [(ItemKind::Image, 0xFFFF_FF80)]);
     }
 
     #[test]
