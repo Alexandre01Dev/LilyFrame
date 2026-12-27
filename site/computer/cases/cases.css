@@ -28,7 +28,8 @@
 .cases .bar{display:block;height:16px;margin-bottom:8px;border-radius:5px;width:calc(var(--long)*100%);background:#5F8089}.cases .s1 .bar{background:#4FB36B}.cases .many{display:flex;gap:5px;margin-bottom:8px}.cases .many i{width:16px;height:16px;border-radius:4px;background:#5F8089}.cases .s1 .many i{background:#4FB36B}
 
 /* what each family asks, what is missing */
-.cases .terms{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:clamp(28px,5vw,90px);margin-top:clamp(64px,10vh,110px);padding-top:clamp(34px,5vh,52px);border-top:1px solid #CFE9E424}
+.cases .terms dl{display:grid;grid-template-columns:repeat(2,auto minmax(0,1fr));gap:18px clamp(20px,3vw,48px);align-items:baseline}.cases .terms dd{margin:0}@media(max-width:900px){.cases .terms dl{grid-template-columns:auto minmax(0,1fr)}}
+.cases .terms{display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(28px,5vw,90px);margin-top:clamp(64px,10vh,110px);padding-top:clamp(34px,5vh,52px);border-top:1px solid #CFE9E424}
 .cases dl{margin-top:20px}.cases dt{font-weight:500;font-size:18.5px}.cases dd{margin:2px 0 18px;color:#BBD5D2;font-size:17px;line-height:1.5}
 .cases #limits{scroll-margin-top:96px}.cases ul{margin:20px 0 0;padding:0;list-style:none}.cases li{padding:0 0 14px;margin-bottom:14px;border-bottom:1px solid #CFE9E424;font-size:17px;line-height:1.5;color:#D5E6E2}.cases li:last-child{border:0;margin:0}
 .cases code{font:400 .88em/1 JB,monospace;color:#FFD27A}

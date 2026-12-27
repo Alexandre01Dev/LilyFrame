@@ -5,6 +5,7 @@ import { stage } from '../../night/stage.js'
 import { far as set } from '../../night/sets.js'
 const sheet = name => { const href = new URL(name, import.meta.url).href; if (![...document.styleSheets].some(s => s.href === href)) document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href })) }
 
+
 /** What is on its screen, as one sees it from there: the window of the browser, and in it the first page of LilyFrame. */
 function picture() {
   const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 746 }), c = canvas.getContext('2d', { alpha: false }), box = (x, y, w, h, r, fill) => { c.fillStyle = fill; c.beginPath(); c.roundRect(x, y, w, h, r); c.fill() }
