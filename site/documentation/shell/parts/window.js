@@ -136,7 +136,8 @@ export function whole(folder, page) {
         // A script that waits for the page is an address of its own here.
         if (asked && (module || /\b(defer|async)\b/i.test(words))) return `<script${module ? ' type="module"' : " defer"} src="${inline("text/javascript", code)}"></script>`;
         return `<script${module ? ' type="module"' : ""}>${close(code, "script")}</script>`;
-    }).replace(/(<(?:img|source|video|audio|image)\b[^>]*?\s(?:src|href|poster)=)(["'])([^"']+)\2/gi, (all, start, sign, name) => (folder.has(near(name, page)) ? `${start}${sign}${folder.address(near(name, page))}${sign}` : all));
+    }).replace(/(<(?:img|source|video|audio|image)\b[^>]*?\s(?:src|href|poster)=)(["'])([^"']+)\2/gi, (all, start, sign, name) => (folder.has(near(name, page)) ? `${start}${sign}${folder.address(near(name, page))}${sign}` : all))
+        .replace(/(\ssrcset=)(["'])([^"']+)\2/gi, (all, start, sign, list) => start + sign + list.split(",").map((one) => { const [name, ...size] = one.trim().split(/\s+/); return [folder.has(near(name, page)) ? folder.address(near(name, page)) : name, ...size].join(" "); }).join(", ") + sign);
     for (const [name, other] of folder.texts) if (/\.m?js$/.test(name)) scripts += other;
     const asks = /\bnew Worker\(|\bfetch\(/.test(scripts);
     const ahead = [KEEPER];

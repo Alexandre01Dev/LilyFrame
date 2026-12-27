@@ -23,7 +23,7 @@ learn/13-share	all	What the screens share	A screen that grows	Where do I keep wh
 learn/14-modules	all	Several files, a long calculation	A screen that grows	How do I compute without stopping the page?
 learn/15-data	all	Data from elsewhere	A screen that grows	What do I show while it loads, and when it fails?
 learn/16-tests	all	Test your page	A screen that grows	How do I know that it still works?
-learn/17-orders	all	To build: Lily’s order book	A screen that grows	Can I make a whole application alone?
+learn/17-orders	all	Lily’s order book	A screen that grows	Can I make a whole application alone?
 learn/18-identity	all	Its name, its icon, its title bar	The application	How does it become an application?
 learn/19-files	all	Open and save, with permission	The application	How do I open and save a file?
 learn/20-keep	all	Keep what was written	The application	Is my text there tomorrow?
@@ -36,7 +36,7 @@ learn/26-systems	all	One application for each system	Hand it over	What do I give
 learn/27-web	all	The same project, on the web	Go further	Can it be a website too?
 learn/28-embed	all	Inside your own program	Go further	Can my C, C# or Python program show it?
 learn/29-draw	all	Draw it yourself	Go further	What if no element does what I want?
-learn/30-journal	all	To build: the pond journal	Go further	What does a finished application hold?
+learn/30-journal	all	The pond journal	Go further	What does a finished application hold?
 guides/index	all	One task, one page
 guides/compilation	all	From HTML and CSS to a native window	Start from what you have
 guides/frameworks	all	With your framework	Start from what you have	Does my framework work here?

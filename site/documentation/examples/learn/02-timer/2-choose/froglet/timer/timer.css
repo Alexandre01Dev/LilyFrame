@@ -36,6 +36,8 @@ circle { fill: none; stroke: var(--ring); stroke-width: 6; }
 }
 
 button {
+  outline: 3px solid transparent;
+  outline-offset: 2px;
   padding: 8px 14px;
   border: 0;
   border-radius: 10px;
@@ -45,8 +47,7 @@ button {
   cursor: pointer;
 }
 button:focus-visible {
-  outline: 3px solid var(--ring);
-  outline-offset: 2px;
+  outline-color: var(--ring);
 }
 .teas {
   display: flex;
