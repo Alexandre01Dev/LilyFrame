@@ -1,0 +1,37 @@
+/* Compiled before it ships: under the water of the weights, a bench with three things on it and one thread through them. */
+.compile{position:relative;overflow:hidden;display:grid;grid-template-columns:minmax(0,.82fr) minmax(0,1.18fr);gap:44px clamp(30px,5vw,96px);align-items:center;padding:clamp(84px,12vh,140px) var(--marge) clamp(90px,13vh,150px);background:linear-gradient(#050F13,#07161B 38%,#0D2B34);color:#EFF7F2}
+.compile h2{font-weight:500;font-size:clamp(34px,4vw,60px);line-height:1.04;letter-spacing:-.036em;text-wrap:balance}
+.compile ol{margin:30px 0 0;padding:0;list-style:none;display:grid;gap:16px;max-width:33em}.compile li b{font-weight:500}.compile ol li{color:#BBD5D2;font-size:18.5px;line-height:1.5}.compile ol li b{color:#EFF7F2}
+.compile code{font:400 .86em/1 JB,monospace;color:#FFD27A}
+
+/* the bench */
+.compile .bench{position:relative;display:grid;grid-template-columns:1.22fr .8fr 1fr;align-items:end;gap:clamp(12px,2vw,30px);min-height:452px;padding-bottom:34px}
+.compile .bench::after{content:"";position:absolute;left:-4%;right:-4%;bottom:0;height:34px;border-radius:12px 12px 26px 26px;background:linear-gradient(#DDA061 0 9px,#B5743A 9px)}
+.compile .line{position:absolute;left:16%;right:14%;bottom:86px;height:4px;border-radius:2px;background:repeating-linear-gradient(90deg,#F3EAD0 0 8px,#BFAE86 8px 14px)}
+.compile .sheet{position:relative;transform:rotate(-3deg);transform-origin:50% 100%;border-radius:12px;background:#FBE7B5;color:#2B0918;padding:14px 16px 20px;box-shadow:0 18px 30px #0006}
+.compile .sheet span{display:block;margin-bottom:10px;font:500 13px/1 JB,monospace;color:#8A5A1E}.compile .sheet pre{margin:0;overflow:hidden;font:400 clamp(11px,.92vw,14px)/1.75 JB,monospace;white-space:pre}
+.compile pre{font-variant-ligatures:none}.compile pre i{font-style:normal}.compile pre .m{color:#A32D61}.compile pre .t{color:#2B0918}.compile pre .n{color:#1D5C66}.compile pre .c{color:#8A5A1E}
+.compile .press{position:relative;z-index:1}.compile .press svg{display:block;width:100%;max-width:190px;margin:0 auto -4px;overflow:visible}
+.compile .plate{transition:transform .5s cubic-bezier(.3,1.5,.5,1)}.compile .bench.open .plate{transform:translateY(40px)}
+
+/* the box one opens */
+.compile .box{position:relative;z-index:2}.compile .box button{position:relative;display:block;width:100%;aspect-ratio:1/.86;color:#07161B;cursor:pointer}
+.compile .front{position:absolute;inset:16% 0 0;border-radius:10px 10px 16px 16px;background:linear-gradient(#5CBBC4,#3E98A3)}.compile .lid{position:absolute;left:-3%;right:-3%;top:6%;height:22%;border-radius:12px;background:#8FD9DF;transform-origin:4% 100%;transition:transform .5s cubic-bezier(.3,1.4,.5,1)}
+.compile .name{position:absolute;left:0;right:0;bottom:15%;text-align:center;font:500 clamp(15px,1.5vw,21px)/1 JB,monospace}.compile .seal{position:absolute;left:50%;top:15%;width:34%;transform:translateX(-50%);transition:transform .4s,opacity .3s}.compile .seal svg{display:block;width:100%}
+.compile .say{position:absolute;left:50%;bottom:calc(100% + 6px);transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#CFE9E41F;color:#EFF7F2;font:500 16px/1.2 Fira,sans-serif;white-space:nowrap;transition:background-color .18s}.compile .box button:hover .say{background:#CFE9E433}
+.compile .box button:focus-visible{outline:3px solid #FFCF5C;outline-offset:6px;border-radius:14px}
+.compile .open .lid{transform:rotate(-13deg)}.compile .open .seal{opacity:0;transform:translateX(-50%) scale(.6)}
+.compile .inside{position:absolute;z-index:3;left:0;right:0;top:0;margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(14px,2vw,30px)}
+.compile .inside li{opacity:0;transform:translate(calc((3 - var(--i))*70%),230px) scale(.3);transition:transform .55s cubic-bezier(.3,1.2,.5,1) calc(var(--i)*55ms),opacity .25s calc(var(--i)*55ms)}
+.compile .inside svg{display:block;width:100%;max-width:132px;margin-bottom:10px}.compile .inside b{display:block;font-weight:500;font-size:18px;line-height:1.2}.compile .inside small{display:block;margin-top:2px;font-size:15px;line-height:1.35;color:#BBD5D2}
+.compile .open .inside li{opacity:1;transform:none}
+.compile .open .say{opacity:0}
+
+/* what it gives */
+.compile .proof{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,.82fr) minmax(0,1.18fr);gap:10px clamp(30px,5vw,96px);padding-top:34px;border-top:1px solid #CFE9E424}
+.compile h3{font-weight:500;font-size:clamp(20px,1.8vw,26px);line-height:1.2;letter-spacing:-.015em}.compile dl{margin:0;display:grid;gap:16px}.compile dt{font-size:17px;color:#BBD5D2}.compile dd{margin:6px 0 0;display:flex;align-items:center;gap:14px}
+.compile dd i{height:20px;border-radius:6px;width:calc(var(--long)*(100% - 170px));background:#4C6C74}.compile .ahead i{background:#4FB36B}.compile dd b{font-weight:500;font-size:19px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.compile .proof p{grid-column:1;grid-row:2;font-size:15.5px;line-height:1.5;color:#A9C6C3;max-width:36em}.compile dl{grid-column:2;grid-row:1/3}
+@media(max-width:860px){.compile,.compile .proof{grid-template-columns:minmax(0,1fr)}.compile .proof p,.compile dl{grid-column:1;grid-row:auto}.compile .bench{min-height:0;padding-top:0;grid-template-columns:1.15fr .72fr .95fr;gap:10px}.compile .sheet{padding:10px 10px 14px}.compile .sheet pre{font-size:9px}.compile .sheet span{font-size:11px}.compile .say{left:auto;right:0;transform:none;font-size:15px}
+.compile .inside{position:static;grid-column:1/-1;grid-row:1;grid-template-columns:1fr 1fr;margin-bottom:26px;display:none}.compile .open .inside{display:grid}.compile .line{bottom:70px}}
+@media(prefers-reduced-motion:reduce){.compile :is(.lid,.seal,.plate,.inside li){transition:none}}

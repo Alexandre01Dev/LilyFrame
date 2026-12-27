@@ -41,9 +41,12 @@ $('.site-foot').innerHTML = `<div class="rows"><div><div class="logo">${LOGO}Lil
 
 // ---- the sections. The pond begins alone. Each of the others comes when one is less than two windows away from it: one at a time, the nearest
 // first, between two movements of the page. Until then its place is kept (heights.js), so nothing jumps when it comes
-const WHERE = { weights: 'weights/weights', froglet: 'sections/froglet/froglet', game: 'sections/game/pc/trial-all/game', embed: 'sections/embed/live/embed', ai: 'sections/ai/ai', studio: 'sections/studio/studio', start: 'start' }
+const WHERE = { weights: 'weights/weights', compile: 'sections/compile/compile', froglet: 'sections/froglet/froglet', game: 'sections/game/pc/trial-all/game', embed: 'sections/embed/live/embed', ai: 'sections/ai/ai', studio: 'sections/studio/studio', start: 'start' }
 const page = window.page = {}, coming = {}, wanted = new Set(), wait = ms => new Promise(ok => setTimeout(ok, ms)), rest = () => new Promise(ok => window.requestIdleCallback ? requestIdleCallback(ok, { timeout: 400 }) : setTimeout(ok, 30))
-const sheet = href => new Promise((ok, no) => document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL(href, import.meta.url).href, onload: ok, onerror: no })))
+// A file can get lost on the way: it is asked for twice more before the section gives up. (An address that failed is remembered by the
+// browser as a failed module, so a second try of a script has an address of its own.)
+const again = async f => { for (let i = 0; ; i++) try { return await f(i) } catch (e) { if (i > 1) throw e; await wait(500 + i * 1500) } }
+const sheet = href => again(() => new Promise((ok, no) => { const l = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL(href, import.meta.url).href, onload: ok, onerror: () => { l.remove(); no(Error('no ' + href)) } }); document.head.append(l) })), script = href => again(i => import(href + (i ? '?' + i : '')))
 // ?draft keeps the links inside the work under way (all/draft.js)
 if (new URLSearchParams(location.search).has('draft')) { import('../all/draft.js').then(d => d.tag()); $('.site-bar nav a').href = '../all/docs.html'; for (const a of document.querySelectorAll('.site-foot ul a[href="#"]')) if (a.closest('div').querySelector('h3').textContent === t.foot.learn[0]) a.href = '../all/docs.html' }
 let moved = 0; addEventListener('scroll', () => { moved = performance.now() }, { passive: true })
@@ -56,7 +59,7 @@ const keep = () => { for (const id in WHERE) if (!page[id]) $('#' + id).style.mi
 const bring = id => coming[id] ??= (async () => {
   const root = $('#' + id), at = `./${WHERE[id]}`
   try {
-    const [m] = await Promise.all([import(at + '.js'), sheet(at + '.css')]); if (distance(id) > innerHeight && id !== 'game') await rest()
+    const [m] = await Promise.all([script(at + '.js'), sheet(at + '.css')]); if (distance(id) > innerHeight && id !== 'game') await rest()
     page[id] = await m[id](root, { lang }) ?? {}; root.style.minHeight = ''; turn()
   } catch (e) { root.hidden = true; console.warn(`${id}: not shown,`, e) }
 })()
@@ -109,8 +112,8 @@ const earlyGame = new IntersectionObserver(events => {
   earlyGame.disconnect(); bring('game')
 }, { rootMargin: '3600px 0px' })
 earlyGame.observe($('#game'))
-page.pond = await import('./pond/pond.js').then(m => m.pond($('#pond'), { lang, learn: '#start' })).catch(e => { $('#pond').hidden = true; console.warn('pond: not shown,', e) }); window.scene = page.pond; visibility()
-if (!aim) await page.pond?.ready; await rest()
+page.pond = await script('./pond/pond.js').then(m => m.pond($('#pond'), { lang, learn: '#start' })).catch(e => { $('#pond').hidden = true; console.warn('pond: not shown,', e) }); window.scene = page.pond; visibility()
+if (!aim) await page.pond?.ready?.catch(e => console.warn('pond: a window is missing,', e)); await rest()
 for (const id in WHERE) { const e = $('#' + id); away.observe(e); if (id !== 'game') perf.near(e, () => { wanted.add(id); next() }, '1100px 0px') }
 if (aim && WHERE[aim.id]) { await bring(aim.id); if (performance.now() - moved > 300 || Math.abs(aim.getBoundingClientRect().top) < innerHeight) aim.scrollIntoView() }
 page.ready = true

@@ -6,7 +6,7 @@
 /* the title: Froglet is its largest word */
 .froglet-section .head{grid-area:1/1;position:relative;z-index:1;margin-bottom:54px}
 .froglet-section h2{font-weight:500;font-size:clamp(34px,4vw,64px);line-height:1.04;letter-spacing:-.03em}
-.froglet-section h2 b{font-weight:500;font-size:1.96em;line-height:.9;letter-spacing:-.045em;color:#5CC582}
+.froglet-section h2 b{font-weight:500;font-size:1.96em;line-height:.9;letter-spacing:-.045em}
 .froglet-section .lead{max-width:31em;text-wrap:pretty;margin-top:26px;font-size:20px;line-height:1.5;color:#DCEBE8}
 .froglet-section .learn{display:inline-flex;align-items:center;min-height:48px;margin-top:26px;padding:0 20px;border-radius:12px;background:#CFE9E41F;font-weight:500;font-size:16.5px;transition:background-color .18s}.froglet-section .learn:hover{background:#CFE9E433}
 .froglet-section :is(a,button,pre):focus-visible{outline:3px solid #FFCF5C;outline-offset:3px}.froglet-section .code:focus-visible{outline-offset:11px}

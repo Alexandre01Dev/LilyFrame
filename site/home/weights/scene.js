@@ -2,6 +2,8 @@
 // can be run and checked outside a page. A load is a mass and an area: 400 is what the bottom of the pond stands for.
 import { Solid, World } from './physics.js'
 import { Surface } from './water.js'
+// What a window floats by: under the heaviest load it sinks by some eleven pixels, and one still reads all of it.
+const LIFT = 34
 const { abs, min, max, sqrt, sin, hypot, exp, sign } = Math
 export const RATE = 240, FULL = 400
 const EMPTY = 60, STAYS = 7 // what a window weighs with nothing under it; how long a weight stays where one put it, in seconds
@@ -20,11 +22,11 @@ export class Scene {
   weigh(far, scale) { this.far = far; this.scale = scale }
   size(load) { return sqrt(load * 60 / .84) * this.room }
   /** How deep a window sits under its load, and how much rope brings the ring of the weight to its place on the scale. */
-  draught(load) { return (EMPTY + load * .87) * this.room / 6 }
+  draught(load) { return (EMPTY + load * .87) * this.room / LIFT }
   rope(i) { return max(10, this.irons[i].load * this.unit - this.draught(this.irons[i].load)) }
   place({ W, H, y0, room, windows, homes, sides, margin }) {
     const again = this.W !== W; Object.assign(this, { W, H, y0, room }); this.unit = (H - y0 - margin - this.size(375) * 1.15) / 375; this.water.size(W, y0); [this.world.left, this.world.right] = sides; this.world.floor = H - 6
-    this.rafts.forEach((r, i) => { const [w, h] = windows[i]; r.w0 = w; r.h0 = h; r.home = W * homes[i]; r.floats = 6 / room / w; if (again) { r.x = r.home; r.y = y0 + this.draught(this.irons[i].load) - h / 2; r.a = r.vx = r.vy = r.w = 0 } r.form([[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]], EMPTY); r.under = null; this.ropes[i].pa = [0, h / 2 - 1] })
+    this.rafts.forEach((r, i) => { const [w, h] = windows[i]; r.w0 = w; r.h0 = h; r.home = W * homes[i]; r.floats = LIFT / room / w; if (again) { r.x = r.home; r.y = y0 + this.draught(this.irons[i].load) - h / 2; r.a = r.vx = r.vy = r.w = 0 } r.form([[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]], EMPTY); r.under = null; this.ropes[i].pa = [0, h / 2 - 1] })
     this.irons.forEach((w, i) => { this.cast(w, i); if (again) { this.ropes[i].long = this.rope(i); w.x = this.rafts[i].x; w.y = y0 + w.load * this.unit + w.size * .7; w.vx = w.vy = w.w = w.a = 0; w.place(); this.lines[i] = null } w.under = null })
   }
   cast(w, i) { w.size = this.size(w.load); w.form(iron(w.size), w.load); w.floats = .13 * w.m / w.area; this.ropes[i].pb = [0, -w.size * .2] }
