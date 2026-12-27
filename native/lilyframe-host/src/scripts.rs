@@ -1656,6 +1656,15 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             };
             Some(file.and_then(|f| crate::images::file_image_size(&f)).unwrap_or_else(|| "0".into()))
         }
+        // The site's folder as an address, when a path from the root (`/assets/a.js`, a page's address's) names a file of it:
+        // what a module of that name is.
+        "site.rooted" => {
+            let root = data.site_root.as_deref()?;
+            let path = lilyframe_compiler::site::unescape(arg);
+            let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
+            let rooted = crate::files::inside_site(root, path).is_none() && crate::files::from_site_root(root, path).is_some();
+            rooted.then(|| crate::live::file_href(root))
+        }
         // A file of the page's site, for a page script's std.webgl (a model, a picture): its path, or "".
         #[cfg(feature = "webgl")]
         "site.file" => {

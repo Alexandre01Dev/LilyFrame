@@ -1210,9 +1210,16 @@
     try {
       const u = new URL(url);
       const page = new URL(currentURL());
-      if (u.protocol === page.protocol && u.host === page.host && !u.hash) return u.pathname + u.search;
+      if (u.protocol === page.protocol && u.host === page.host && !u.hash) return (page.protocol === 'file:' ? fromSiteRoot(u.pathname, page.pathname) : u.pathname) + u.search;
     } catch { /* not a URL */ }
     return url;
+  }
+  // In a page of a folder, a path from the root (`/assets/index.js`, as Vite writes them) is from the site's folder, as it
+  // is for a style sheet or a classic script. The module has its file's name, whichever way it is named: one module.
+  function fromSiteRoot(path, page) {
+    if (path.startsWith(page.slice(0, page.lastIndexOf('/') + 1))) return path;
+    const root = hostCall('site.rooted', path);
+    return root ? new URL(root).pathname.replace(/\/$/, '') + path.replace(OWN_DRIVE, '/') : path;
   }
   // A file: path from the root takes the page's Windows drive letter, unless it has its own: only then does it differ
   // from a path on an http page.
