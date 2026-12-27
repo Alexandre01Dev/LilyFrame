@@ -1,0 +1,29 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Shot, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The call that opens your own page opens an address too. The site has nothing of your program's until you name it.</Lead>
+        <Shot src="examples/embed/web-pages/output/bound.png" alt="A small shop page with a purse of coins and two things to buy">
+            A site bound to a program, served on this computer.
+        </Shot>
+
+        <h2>Open an address</h2>
+        <Code file="main.c" text={"lfe_view_open(view, \"https://example.com\");"}/>
+        <p>The picture, the mouse, the keys, the size and the threads are as for any page. When a page of the web is in the picture, <code>LFE_EVENT_ADDRESS</code> tells its address: show it to the user. An empty text means that a page of your own took its place.</p>
+        <p>The page runs in a process of its own, LilyFrame's browser program, <code>froglight</code>. It has none of the user's files, and no network but through the library. Put the folder <code>web</code> beside the library.</p>
+        <Run command={"bash bindings/web.sh"} on="macOS with Apple silicon"/>
+        <p>Elsewhere, <code>lfe_machine_info</code> gives <code>web</code> 0 and the call says <code>LFE_UNSUPPORTED</code>: hide your button.</p>
+
+        <h2>Buttons</h2>
+        <p><code>lfe_view_go</code> with <code>LFE_GO_BACK</code>, <code>LFE_GO_FORWARD</code>, <code>LFE_GO_RELOAD</code> or <code>LFE_GO_STOP</code>. The value of <code>LFE_EVENT_ADDRESS</code> says whether there is a page behind or ahead.</p>
+
+        <h2>Bind a site</h2>
+        <p>Name the site, and what it gets. Do it before you open it, because its scripts look for <code>lilyframe</code> as they start.</p>
+        <Code file="main.c" text={"lfe_view_define(view, \"buy\", buy, &game);\nlfe_view_allow(view, \"https://shop.example.com\",\n               \"buy\", \"gold\");\nlfe_view_open(view, \"https://shop.example.com\");\nlfe_view_set_int(view, \"gold\", 100);"}/>
+        <p>In the site, the <code>lilyframe</code> object is that of your own pages, for the names you gave and no others. In a browser it does not exist, and these lines do nothing.</p>
+        <Code type="javascript" text={"button.onclick = () =>\n  globalThis.lilyframe?.app.buy('Potion');\nglobalThis.lilyframe?.watch('gold', show);\nglobalThis.lilyframe?.provide({ discount });"}/>
+        <Care>Any script that the site loads speaks for it. Give it small functions, one thing each, and check what they are given. A value it writes is as true as the site wants: keep prices and balances in your program.</Care>
+        <p>An origin is <code>https</code> with a name, or <code>http</code> for this computer only. <code>https://*.example.com</code> is every site under that one. <code>lfe_view_run</code> runs a script of yours in the page, and <code>lfe_view_allow</code> with <code>NULL</code> takes everything back.</p>
+    </Page>;
+}

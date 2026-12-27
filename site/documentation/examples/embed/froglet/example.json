@@ -1,0 +1,7 @@
+{
+    "id": "embed/froglet",
+    "folder": "hud",
+    "order": [
+        "bound.flet"
+    ]
+}

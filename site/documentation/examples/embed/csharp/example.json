@@ -1,0 +1,7 @@
+{
+    "id": "embed/csharp",
+    "folder": "hud",
+    "order": [
+        "Hud.cs"
+    ]
+}

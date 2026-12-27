@@ -1,0 +1,31 @@
+// from: d98f10a0
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une vue SwiftUI ou AppKit pour une application Mac, ou des images pour une application qui dessine elle-même.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
+
+        <h2>Installer</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Le paquet est <code>bindings/swift</code>, pour macOS 13 et plus. Ajoutez-le à votre <code>Package.swift</code> par son chemin, et prenez le produit <code>LilyFrameEmbed</code>.</p>
+        <p>Une application livrée contient <code>liblilyframe_embed.dylib</code> et <code>liblilyframe_jsbridge.dylib</code> dans <code>Contents/Frameworks</code>, signés avec elle.</p>
+
+        <h2>Montrer une page</h2>
+        <Code file="Game.swift" text={"import LilyFrameEmbed\nimport SwiftUI\n\nLilyFramePage(file: ui.appendingPathComponent(\n    \"hud.fletx\"), transparent: true)"}/>
+        <p>La vue transmet la souris, le pavé tactile, les touches, la méthode de saisie et la taille, et suit le mode sombre.</p>
+
+        <h2>Donner une valeur</h2>
+        <Code file="Game.swift" text={"LilyFramePage(file: page) { hud in\n    try hud.set(\"health\", player.health)\n} bind: { hud in\n    hud.onChange(of: \"health\") { player.health = $0 }\n}"}/>
+        <p>La première fermeture s’exécute chaque fois que les données qu’elle lit changent. Une valeur que la page a déjà ne coûte rien.</p>
+
+        <h2>Recevoir un clic</h2>
+        <Code file="Game.swift" text={"try hud.define(\"use\") { (item: String) in\n    await player.use(item)\n}"}/>
+        <p>Placez-le dans la fermeture <code>bind</code>. Avec <code>await</code> dedans, la page reçoit sa réponse plus tard.</p>
+
+        <h2>Tout l’exemple</h2>
+        <Excerpt id="embed/swift" file="Game.swift"/>
+        <Run command={"cd bindings/swift\nswift run Hud"} on="macOS"/>
+    </Page>;
+}

@@ -1,0 +1,44 @@
+include std.dom;
+import site.{Page, Lead, Shot, Xref, Install};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page of yours, inside a program of yours. One library draws it, and your program puts the picture where it likes.</Lead>
+        <p><code>lilyframe_embed</code> is a native library with a C interface. It takes a page written in Froglet and MOSS, or in HTML, CSS and JavaScript. It lays it out, runs it and draws it. Your program gets a finished picture, and passes on the mouse, the keys, the text and the size.</p>
+        <p>No window, toolkit or graphics interface is assumed. An application shows the picture in a widget, a game on an object of its scene, a script writes it to a file.</p>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+        <p>That health bar and bag are one Froglet page with its MOSS style, drawn by the library for a Python program.</p>
+
+        <h2>Start</h2>
+        <p><Xref page="embed/first">A first picture, in C</Xref> goes from an empty folder to a picture in about five minutes. Then read what you need:</p>
+        <ul>
+            <li><Xref page="embed/values">Values, both ways</Xref>: your program and the page share data.</li>
+            <li><Xref page="embed/calls">Functions, both ways</Xref>: a button calls your code, your code calls the page.</li>
+            <li><Xref page="embed/drawing">Pixels, a surface or a texture</Xref>: put the picture on your screen.</li>
+            <li><Xref page="embed/input">Mouse, keyboard and touch</Xref>, <Xref page="embed/web-pages">a page of the web</Xref>, <Xref page="embed/threads">threads and frames</Xref>, <Xref page="embed/small-devices">small devices</Xref>.</li>
+        </ul>
+
+        <h2>Your language</h2>
+        <table>
+            <thead><tr><th>Language</th><th>What you add</th></tr></thead>
+            <tbody>
+                <tr><td><Xref page="embed/cpp">C and C++</Xref></td><td>the header, and <code>lilyframe.hpp</code> for C++</td></tr>
+                <tr><td><Xref page="embed/csharp">C#</Xref></td><td>two source files, or one project reference</td></tr>
+                <tr><td><Xref page="embed/java">Java</Xref></td><td>the classes of the <code>lilyframe</code> package, Java 22 or later</td></tr>
+                <tr><td><Xref page="embed/node">Node</Xref></td><td>one module, for Node and Deno</td></tr>
+                <tr><td><Xref page="embed/python">Python</Xref></td><td>one folder, Python 3.9 or later</td></tr>
+                <tr><td><Xref page="embed/rust">Rust</Xref></td><td>the <code>lilyframe-embed</code> crate</td></tr>
+                <tr><td><Xref page="embed/swift">Swift</Xref></td><td>a Swift package, for Mac applications</td></tr>
+                <tr><td><Xref page="embed/froglet">Froglet</Xref></td><td>the package <code>lilyframe.embed</code></td></tr>
+            </tbody>
+        </table>
+        <p>With <Xref page="embed/typed">checked names</Xref>, your compiler knows the values and functions of a page.</p>
+
+        <h2>Your engine</h2>
+        <p><Xref page="embed/godot">Godot</Xref>, <Xref page="embed/unity">Unity</Xref>, <Xref page="embed/unreal">Unreal</Xref>, <Xref page="embed/avalonia">Avalonia</Xref>, and <Xref page="embed/own-engine">your own engine</Xref>.</p>
+
+        <h2>The full list</h2>
+        <p><Xref page="embed/functions">The C functions, one by one</Xref> and <Xref page="embed/types">structures and codes</Xref> name everything that the header declares.</p>
+        <Install/>
+    </Page>;
+}

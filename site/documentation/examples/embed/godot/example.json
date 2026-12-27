@@ -1,0 +1,7 @@
+{
+    "id": "embed/godot",
+    "folder": "hud",
+    "order": [
+        "World.cs"
+    ]
+}

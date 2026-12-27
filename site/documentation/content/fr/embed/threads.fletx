@@ -1,0 +1,29 @@
+// from: b1304c11
+include std.dom;
+import site.{Page, Lead, Code, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Soit votre programme fait tourner la page, au moment que vous choisissez, soit un fil de la bibliothèque s’en charge.</Lead>
+
+        <h2>Votre programme la fait tourner</h2>
+        <p>Une page ne vit que dans <code>lfe_view_update</code> (et <code>lfe_view_wait</code>). Appelez-la une fois par image, toujours depuis le même fil.</p>
+        <Code file="main.c" text={"while (running) {\n    double wake;\n    lfe_view_update(view, &wake);\n    /* les événements, l’image, puis la vôtre */\n}"}/>
+        <p><code>wake</code> dit dans combien de secondes la page veut son prochain tour : 0 tant que quelque chose bouge, moins de 0 quand seule une saisie la changera. L’appeler plus souvent ne coûte presque rien, moins souvent rend la page plus lente. <code>LFE_NOTHING</code> veut dire que l’image est la même.</p>
+        <p>Toutes les autres fonctions peuvent être appelées depuis n’importe quel fil, et rendent la main aussitôt. Un autre fil qui appelle <code>lfe_view_update</code> reçoit <code>LFE_WRONG_THREAD</code>.</p>
+
+        <h2>Un fil de la bibliothèque</h2>
+        <p>Avec <code>LFE_VIEW_THREADED</code>, la page avance à son rythme, et votre image ne l’attend jamais. Vous recevez la dernière image entière. <code>max_fps</code> limite le nombre d’images par seconde.</p>
+        <Code file="main.c" text={"static void wake(void *loop, lfe_view view) {\n    post_to(loop);  /* seulement prévenir votre boucle */\n}\n\nlfe_view_options options = { .size = sizeof options };\noptions.flags = LFE_VIEW_THREADED;\noptions.wake = wake;"}/>
+        <p><code>wake</code> est appelée depuis n’importe quel fil. Levez un drapeau ou envoyez un message à votre boucle, et rien de plus : une mise à jour, une attente ou une destruction depuis l’intérieur répond <code>LFE_BUSY</code>. Vous lisez toujours les événements avec <code>lfe_view_poll</code>. Vos fonctions sont alors appelées sur le fil de la bibliothèque.</p>
+
+        <h2>Laquelle choisir</h2>
+        <ul>
+            <li>Une application avec une boucle d’événements : faites-la tourner vous-même, et dormez jusqu’à <code>wake</code>.</li>
+            <li>Un jeu dont l’image ne doit jamais attendre : <code>LFE_VIEW_THREADED</code>.</li>
+            <li>Un script ou un test : <code>lfe_view_wait</code> avec <code>LFE_WAIT_IDLE</code>. Elle n’est pas pour une boucle.</li>
+        </ul>
+        <Care>Une de vos pages a besoin d’1 Mio de pile libre, une autre page avec des scripts de 2 Mio. Le fil principal de beaucoup de programmes Windows n’a qu’1 Mio en tout : prenez <code>LFE_VIEW_THREADED</code> quand <code>lfe_view_update</code> répond <code>LFE_UNSUPPORTED</code>.</Care>
+        <p><code>lfe_view_destroy</code> d’une page que vous faites tourner s’appelle depuis le fil qui la fait tourner. Une seule page tourne à la fois dans un programme, à tour de rôle : une mise à jour attend au plus 2 ms la page d’une autre vue.</p>
+    </Page>;
+}

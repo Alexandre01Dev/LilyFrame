@@ -1,0 +1,45 @@
+// from: 8348219d
+include std.dom;
+import site.{Page, Lead, Code, Aside};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page n’a besoin d’aucune carte graphique : le processeur la dessine. Une petite interface prend quelques mégaoctets, et trois choix décident combien.</Lead>
+
+        <h2>Les chiffres</h2>
+        <table>
+            <thead><tr><th>Au repos, 300 sur 260, échelle 1 (le processus seul : 2,2 Mo)</th><th>Avec scripts</th><th>Sans</th></tr></thead>
+            <tbody>
+                <tr><td>Une boîte colorée</td><td>27 Mo</td><td>6,3 Mo</td></tr>
+                <tr><td>Une ligne de texte</td><td>28 Mo</td><td>8 Mo</td></tr>
+                <tr><td>Une barre de santé et un sac, en HTML</td><td>29 Mo</td><td>8,1 Mo</td></tr>
+                <tr><td>La même en Froglet, compilée d’avance</td><td>9,5 Mo</td><td></td></tr>
+            </tbody>
+        </table>
+        <Aside>Mesuré le 23 décembre 2026, sur un Mac (puce Apple, 16 Go, macOS 27). La mémoire est celle que le système compte comme propre au processus.</Aside>
+
+        <h2>Trois choix</h2>
+        <ul>
+            <li><strong>Laissez les scripts de côté.</strong> JavaScript prend environ 20 Mo. Demandez <code>LFE_VIEW_NO_SCRIPTS</code> quand la page ne fait que montrer, et reliez-la avec <code>data-value</code> et <code>data-show</code>.</li>
+            <li><strong>Ou écrivez la logique en Froglet, compilée d’avance.</strong> <code>frog embed --release ui</code> compile les pages d’un dossier. Le programme livré ne contient aucun compilateur.</li>
+            <li><strong>Gardez l’image petite.</strong> Sa taille en pixels est la largeur fois la hauteur fois le carré de l’échelle. <code>lfe_view_visible</code> avec 0 arrête le dessin et les animations d’une page cachée.</li>
+        </ul>
+
+        <h2>Ce qu’on livre</h2>
+        <table>
+            <thead><tr><th>Fichier</th><th>Taille</th><th>Compressé</th></tr></thead>
+            <tbody>
+                <tr><td><code>lilyframe_embed</code>, sans symboles</td><td>14,0 Mo</td><td>6,5 Mo</td></tr>
+                <tr><td><code>lilyframe_jsbridge</code>, pour les pages avec JavaScript seulement</td><td>4,8 Mo</td><td>1,9 Mo</td></tr>
+                <tr><td>La page Froglet ci-dessus, compilée d’avance</td><td>0,65 Mo</td><td></td></tr>
+            </tbody>
+        </table>
+        <p>Seul ce qui a changé est redessiné, et <code>lfe_frame.dirty</code> dit où, pour que vous envoyiez le moins de pixels possible à votre écran.</p>
+
+        <h2>Sur un Mac</h2>
+        <p>Une application peut demander à macOS de serrer sa mémoire, avec deux entrées dans son <code>Info.plist</code>. Une bibliothèque ne peut pas le faire pour vous.</p>
+        <Code file="Info.plist" text={"<key>LSEnvironment</key>\n<dict>\n    <key>MallocMaxMagazines</key><string>1</string>\n    <key>MallocSpaceEfficient</key><string>1</string>\n</dict>"}/>
+        <p>Au repos, la barre de santé en HTML avec scripts est passée de 28,4 à 12,7 Mo, et en Froglet de 9,2 à 6,8 Mo. Apple ne documente pas ces entrées : mesurez votre propre application, et gardez-les si elles aident.</p>
+        <Aside>Mesuré le 23 décembre 2026, macOS 27.0, trois essais chacun.</Aside>
+    </Page>;
+}

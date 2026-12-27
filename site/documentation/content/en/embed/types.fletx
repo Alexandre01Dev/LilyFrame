@@ -1,0 +1,288 @@
+include std.dom;
+import site.{Page, Lead};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The structures, numbers and codes of <code>lilyframe_embed.h</code>: all 83 names.</Lead>
+        <p>A structure starts with its <code>size</code>, which you set: a later version adds fields at the end, never elsewhere. Texts are UTF-8. Neither side frees the other's memory.</p>
+        <p>A view is an <code>lfe_view</code>, a number; 0 is no view. <code>LFE_ABI_VERSION</code> is 1: give it to <code>lfe_view_create</code> and <code>lfe_init</code>, and compare it with <code>lfe_abi_version()</code>.</p>
+
+        <h2>Statuses</h2>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_OK</code></td><td>0</td><td>All went well.</td></tr>
+                <tr><td><code>LFE_INVALID_ARGUMENT</code></td><td>1</td><td>A null pointer, a size out of bounds, a number that is not one, text that is not UTF-8.</td></tr>
+                <tr><td><code>LFE_BUFFER_TOO_SMALL</code></td><td>2</td><td>Your buffer is too small. The length needed is written; nothing is taken.</td></tr>
+                <tr><td><code>LFE_NOTHING</code></td><td>3</td><td>No event to take, or no picture newer than the one named.</td></tr>
+                <tr><td><code>LFE_TIMEOUT</code></td><td>4</td><td>The time given to <code>lfe_view_wait</code> or <code>lfe_view_result</code> has passed.</td></tr>
+                <tr><td><code>LFE_INVALID_VIEW</code></td><td>5</td><td>No view has this number.</td></tr>
+                <tr><td><code>LFE_UNSUPPORTED</code></td><td>6</td><td>This machine or this build does not have it: see <code>lfe_machine_info</code>.</td></tr>
+                <tr><td><code>LFE_LOAD_FAILED</code></td><td>7</td><td>The page could not be read or compiled.</td></tr>
+                <tr><td><code>LFE_PANIC</code></td><td>8</td><td>A fault inside the library, stopped there: that view is dead, the others go on.</td></tr>
+                <tr><td><code>LFE_TOO_MANY</code></td><td>9</td><td>Too many views, pictures held, or too much input waiting.</td></tr>
+                <tr><td><code>LFE_ABI_MISMATCH</code></td><td>10</td><td>The library is of another ABI than the header.</td></tr>
+                <tr><td><code>LFE_ALREADY_SET</code></td><td>11</td><td><code>lfe_init</code> was called before, or a view exists already.</td></tr>
+                <tr><td><code>LFE_WRONG_THREAD</code></td><td>12</td><td>The page runs on the thread of its first update, and this is another.</td></tr>
+                <tr><td><code>LFE_BUSY</code></td><td>13</td><td>The page is running already, or this is called from inside a wake or one of your functions.</td></tr>
+                <tr><td><code>LFE_CALL_FAILED</code></td><td>14</td><td>The page's function failed: <code>lfe_last_error</code> says why, and where.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Events</h2>
+        <p>The <code>kind</code> of an <code>lfe_event</code>.</p>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_EVENT_FRAME</code></td><td>1</td><td>A picture is ready. <code>value</code> 1 while the page moves on its own.</td></tr>
+                <tr><td><code>LFE_EVENT_LOADED</code></td><td>2</td><td>The page is there. Text: its title. <code>value</code> 1 when it is there again, its files saved.</td></tr>
+                <tr><td><code>LFE_EVENT_LOAD_FAILED</code></td><td>3</td><td>The page does not come, and the one there stays. Text: why.</td></tr>
+                <tr><td><code>LFE_EVENT_TITLE</code></td><td>4</td><td>Text: a new title.</td></tr>
+                <tr><td><code>LFE_EVENT_CURSOR</code></td><td>5</td><td>Text: the pointer's look, as CSS names it.</td></tr>
+                <tr><td><code>LFE_EVENT_MESSAGE</code></td><td>6</td><td>Text: the JSON the page posted.</td></tr>
+                <tr><td><code>LFE_EVENT_NAVIGATE</code></td><td>7</td><td>Text: the address in its site that the page goes to. The view loads it itself.</td></tr>
+                <tr><td><code>LFE_EVENT_OPEN</code></td><td>8</td><td>Text: a web or mail address the user asked to open. Your program decides.</td></tr>
+                <tr><td><code>LFE_EVENT_CLIPBOARD</code></td><td>9</td><td>Text: what the user copied or cut, for the system's clipboard.</td></tr>
+                <tr><td><code>LFE_EVENT_CARET</code></td><td>10</td><td><code>value</code> 1: a field is being typed in; <code>x</code>, <code>y</code>, <code>width</code>, <code>height</code> are its caret. 0: none.</td></tr>
+                <tr><td><code>LFE_EVENT_CONSOLE</code></td><td>11</td><td>Text: a line of the page's console. <code>value</code> 0 log, 1 warning, 2 error.</td></tr>
+                <tr><td><code>LFE_EVENT_DEAD</code></td><td>12</td><td>A fault ended the page. Destroy the view.</td></tr>
+                <tr><td><code>LFE_EVENT_VALUE</code></td><td>13</td><td>The page changed a value. Text: <code>health=83</code>.</td></tr>
+                <tr><td><code>LFE_EVENT_CALL</code></td><td>14</td><td>The page calls a function that you have not defined. Text: <code>use=["Sword"]</code>. <code>value</code>: the number <code>lfe_view_answer</code> takes, 0 for none.</td></tr>
+                <tr><td><code>LFE_EVENT_RETURN</code></td><td>15</td><td><code>value</code>: the <code>lfe_view_call</code> whose answer is there.</td></tr>
+                <tr><td><code>LFE_EVENT_DIAGNOSTIC</code></td><td>16</td><td>What the build of a page says. <code>value</code> 1 warning, 2 error. Text: JSON with severity, code, message, file, line, column, help.</td></tr>
+                <tr><td><code>LFE_EVENT_ADDRESS</code></td><td>17</td><td>Text: the address of the page of the web in the picture. <code>value</code>, bits: 1 can go back, 2 forward.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Options of a view</h2>
+        <p>Bits of <code>lfe_view_options.flags</code>.</p>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_VIEW_TRANSPARENT</code></td><td>1</td><td>What the page does not paint stays transparent. Else white.</td></tr>
+                <tr><td><code>LFE_VIEW_NO_SCRIPTS</code></td><td>2</td><td>The page's scripts do not run.</td></tr>
+                <tr><td><code>LFE_VIEW_THREADED</code></td><td>4</td><td>A thread of the library's runs the page.</td></tr>
+                <tr><td><code>LFE_VIEW_WATCH</code></td><td>8</td><td>For development: the page is loaded again when its files are saved.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Formats</h2>
+        <p><code>lfe_view_options.format</code>. 8 bits a channel, sRGB, the top row first, premultiplied by alpha.</p>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_FORMAT_BGRA</code></td><td>0</td><td>Bytes B, G, R, A.</td></tr>
+                <tr><td><code>LFE_FORMAT_RGBA</code></td><td>1</td><td>Bytes R, G, B, A.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Permissions</h2>
+        <p>Bits of <code>lfe_view_options.grants</code>. Nothing by default.</p>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_GRANT_NETWORK</code></td><td>1</td><td>The web: pictures, fonts, styles, fetch, sockets.</td></tr>
+                <tr><td><code>LFE_GRANT_CLIPBOARD_WRITE</code></td><td>2</td><td>A script writes the clipboard during the user's gesture.</td></tr>
+                <tr><td><code>LFE_GRANT_STORAGE</code></td><td>4</td><td>IndexedDB is kept in <code>data_folder</code>; else it goes with the page.</td></tr>
+                <tr><td><code>LFE_GRANT_NATIVE_LOGIC</code></td><td>8</td><td>A page whose logic is Froglet runs it as native code, with the program's own powers. Only for pages that you ship.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Appearance</h2>
+        <p><code>lfe_view_options.color_scheme</code>.</p>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_SCHEME_LIGHT</code></td><td>0</td><td>Light.</td></tr>
+                <tr><td><code>LFE_SCHEME_DARK</code></td><td>1</td><td>Dark.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Surfaces and textures</h2>
+        <p><code>lfe_machine.surfaces</code> and <code>.targets</code> say which this machine has, one bit each.</p>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_SURFACE_PIXELS</code></td><td>0</td><td>Pixels in memory. Always there.</td></tr>
+                <tr><td><code>LFE_SURFACE_IOSURFACE</code></td><td>1</td><td>macOS: an IOSurfaceRef, BGRA.</td></tr>
+                <tr><td><code>LFE_SURFACE_METAL_TEXTURE</code></td><td>2</td><td>macOS: an <code>id&lt;MTLTexture&gt;</code> of your own device.</td></tr>
+                <tr><td><code>LFE_TARGET_OPENGL</code></td><td>1</td><td>A texture of yours, filled by OpenGL.</td></tr>
+                <tr><td><code>LFE_TARGET_METAL</code></td><td>2</td><td>A texture of yours, filled by Metal.</td></tr>
+                <tr><td><code>LFE_TARGET_D3D11</code></td><td>4</td><td>A texture of yours, filled by Direct3D 11.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Waiting</h2>
+        <p>What <code>lfe_view_wait</code> waits for.</p>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_WAIT_LOADED</code></td><td>1</td><td>The page asked for last is there and drawn once.</td></tr>
+                <tr><td><code>LFE_WAIT_IDLE</code></td><td>2</td><td>The same, and all input is answered and nothing more will change the picture.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Keys</h2>
+        <p>Modifiers are bits; the others are actions of <code>lfe_view_key</code>.</p>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_MOD_SHIFT</code></td><td>1</td><td>Shift.</td></tr>
+                <tr><td><code>LFE_MOD_CONTROL</code></td><td>2</td><td>Control.</td></tr>
+                <tr><td><code>LFE_MOD_ALT</code></td><td>4</td><td>Alt.</td></tr>
+                <tr><td><code>LFE_MOD_SUPER</code></td><td>8</td><td>Command, or the Windows key.</td></tr>
+                <tr><td><code>LFE_KEY_UP</code></td><td>0</td><td>The key goes up.</td></tr>
+                <tr><td><code>LFE_KEY_DOWN</code></td><td>1</td><td>The key goes down.</td></tr>
+                <tr><td><code>LFE_KEY_REPEAT</code></td><td>2</td><td>The key is held and repeats.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Pointer, buttons and wheel</h2>
+        <p>For <code>lfe_view_pointer</code> and <code>lfe_view_wheel</code>.</p>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_POINTER_MOVE</code></td><td>1</td><td>The pointer moves.</td></tr>
+                <tr><td><code>LFE_POINTER_DOWN</code></td><td>2</td><td>A button goes down.</td></tr>
+                <tr><td><code>LFE_POINTER_UP</code></td><td>3</td><td>A button goes up.</td></tr>
+                <tr><td><code>LFE_POINTER_LEAVE</code></td><td>4</td><td>The pointer leaves the view: nothing is hovered.</td></tr>
+                <tr><td><code>LFE_BUTTON_LEFT</code></td><td>0</td><td>The left button.</td></tr>
+                <tr><td><code>LFE_BUTTON_RIGHT</code></td><td>1</td><td>The right button.</td></tr>
+                <tr><td><code>LFE_BUTTON_MIDDLE</code></td><td>2</td><td>The middle button.</td></tr>
+                <tr><td><code>LFE_WHEEL_NOTCHES</code></td><td>0</td><td>A mouse wheel's notches.</td></tr>
+                <tr><td><code>LFE_WHEEL_PIXELS</code></td><td>1</td><td>A trackpad's CSS pixels.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Buttons of a web page</h2>
+        <p>For <code>lfe_view_go</code>.</p>
+        <table>
+            <thead><tr><th>Name</th><th>Value</th><th>Meaning</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_GO_BACK</code></td><td>1</td><td>Back.</td></tr>
+                <tr><td><code>LFE_GO_FORWARD</code></td><td>2</td><td>Forward.</td></tr>
+                <tr><td><code>LFE_GO_RELOAD</code></td><td>3</td><td>Load again, also after the process ended.</td></tr>
+                <tr><td><code>LFE_GO_STOP</code></td><td>4</td><td>Give up the page on its way.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Structures</h2>
+        <p>Sizes are those of a 64-bit system.</p>
+        <h3><code>lfe_library_options</code></h3>
+        <p>What <code>lfe_init</code> takes. 64 bytes.</p>
+        <table>
+            <thead><tr><th>Field</th><th>What it holds</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code> of the structure</td></tr>
+                <tr><td><code>flags</code></td><td>0</td></tr>
+                <tr><td><code>scripts_library</code></td><td>The JavaScript library, an absolute path. <code>NULL</code>: beside this one, then <code>$LILYFRAME_JSBRIDGE</code>.</td></tr>
+                <tr><td><code>data_folder</code></td><td>Where pages with <code>LFE_GRANT_STORAGE</code> keep it. <code>NULL</code>: in memory.</td></tr>
+                <tr><td><code>frog</code></td><td>Froglet's compiler. <code>NULL</code>: <code>$LILYFRAME_FROG</code>, else the <code>PATH</code>'s. <code>""</code>: none.</td></tr>
+                <tr><td><code>page_host</code></td><td>The folder of the program that shows web pages. <code>NULL</code>: <code>web</code>, beside this library.</td></tr>
+                <tr><td><code>reserved</code></td><td><code>NULL</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_machine</code></h3>
+        <p>What <code>lfe_machine_info</code> writes. 40 bytes.</p>
+        <table>
+            <thead><tr><th>Field</th><th>What it holds</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code> of the structure</td></tr>
+                <tr><td><code>abi</code></td><td>The ABI of the library.</td></tr>
+                <tr><td><code>surfaces</code></td><td><code>LFE_SURFACE_*</code> bits.</td></tr>
+                <tr><td><code>targets</code></td><td><code>LFE_TARGET_*</code> bits.</td></tr>
+                <tr><td><code>scripts</code></td><td>1 when pages can run their scripts.</td></tr>
+                <tr><td><code>max_side</code></td><td>The longest side of a picture, in its pixels.</td></tr>
+                <tr><td><code>max_pixels</code></td><td>The most pixels of a picture.</td></tr>
+                <tr><td><code>max_views</code></td><td>The most views.</td></tr>
+                <tr><td><code>web</code></td><td>1 when addresses can be opened.</td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_view_options</code></h3>
+        <p>What <code>lfe_view_create</code> takes. 88 bytes.</p>
+        <table>
+            <thead><tr><th>Field</th><th>What it holds</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code> of the structure</td></tr>
+                <tr><td><code>flags</code></td><td><code>LFE_VIEW_*</code></td></tr>
+                <tr><td><code>width, height</code></td><td>CSS pixels, at least 1.</td></tr>
+                <tr><td><code>scale</code></td><td>Pixels of the picture per CSS pixel, 0.25 to 8. 0 means 1.</td></tr>
+                <tr><td><code>format</code></td><td><code>LFE_FORMAT_*</code></td></tr>
+                <tr><td><code>grants</code></td><td><code>LFE_GRANT_*</code></td></tr>
+                <tr><td><code>color_scheme</code></td><td><code>LFE_SCHEME_*</code></td></tr>
+                <tr><td><code>max_fps</code></td><td>With <code>LFE_VIEW_THREADED</code>: pictures a second at most. 0 means 60.</td></tr>
+                <tr><td><code>draw_threads</code></td><td>Threads that may draw a picture together. 0: one, up to four when threaded.</td></tr>
+                <tr><td><code>wake</code></td><td>Called when something is there. May be <code>NULL</code>.</td></tr>
+                <tr><td><code>context</code></td><td>Given to <code>wake</code>.</td></tr>
+                <tr><td><code>reserved</code></td><td><code>NULL</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_source</code></h3>
+        <p>One file given as text, for <code>lfe_view_open_sources</code>. 24 bytes.</p>
+        <table>
+            <thead><tr><th>Field</th><th>What it holds</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code></td><td><code>"hud.fletx"</code>, <code>"icons/sword.svg"</code></td></tr>
+                <tr><td><code>text</code></td><td>Its text.</td></tr>
+                <tr><td><code>length</code></td><td>Bytes.</td></tr>
+                <tr><td><code>reserved</code></td><td>0</td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_event</code></h3>
+        <p>What <code>lfe_view_poll</code> writes. 32 bytes.</p>
+        <table>
+            <thead><tr><th>Field</th><th>What it holds</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code>, set by you.</td></tr>
+                <tr><td><code>kind</code></td><td><code>LFE_EVENT_*</code></td></tr>
+                <tr><td><code>value</code></td><td>Depends on the kind.</td></tr>
+                <tr><td><code>x, y, width, height</code></td><td>A rectangle, for the caret.</td></tr>
+                <tr><td><code>text_length</code></td><td>Bytes of the text, the NUL not counted.</td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_rect</code></h3>
+        <p>A rectangle of the picture: <code>x</code>, <code>y</code>, <code>width</code>, <code>height</code>. 16 bytes.</p>
+        <h3><code>lfe_frame</code></h3>
+        <p>A picture. <code>LFE_MAX_DIRTY</code> is 8: the most rectangles of what changed. 208 bytes.</p>
+        <table>
+            <thead><tr><th>Field</th><th>What it holds</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code>, set by you.</td></tr>
+                <tr><td><code>kind</code></td><td>For <code>acquire</code>: the <code>LFE_SURFACE_*</code> you want.</td></tr>
+                <tr><td><code>since</code></td><td>The number of the picture that you have. 0: none.</td></tr>
+                <tr><td><code>device</code></td><td>Your <code>id&lt;MTLDevice&gt;</code>, for Metal textures.</td></tr>
+                <tr><td><code>number</code></td><td>This picture's number.</td></tr>
+                <tr><td><code>width, height</code></td><td>Its pixels.</td></tr>
+                <tr><td><code>stride</code></td><td>Bytes from a row to the next.</td></tr>
+                <tr><td><code>format</code></td><td><code>LFE_FORMAT_*</code>. Surfaces are BGRA.</td></tr>
+                <tr><td><code>scale</code></td><td>Its pixels per CSS pixel.</td></tr>
+                <tr><td><code>dirty_count, dirty</code></td><td>The rectangles that changed since <code>since</code>.</td></tr>
+                <tr><td><code>pixels</code></td><td>For <code>acquire</code> with pixels: the rows.</td></tr>
+                <tr><td><code>surface</code></td><td>For another kind: the surface.</td></tr>
+                <tr><td><code>token</code></td><td>What <code>lfe_view_release</code> takes. 0: nothing to give back.</td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_target</code></h3>
+        <p>Your texture, for <code>lfe_view_fill</code>. 64 bytes.</p>
+        <table>
+            <thead><tr><th>Field</th><th>What it holds</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code></td></tr>
+                <tr><td><code>kind</code></td><td><code>LFE_TARGET_*</code></td></tr>
+                <tr><td><code>width, height</code></td><td>The texture's size, which must be the picture's.</td></tr>
+                <tr><td><code>texture</code></td><td>OpenGL: its name. Metal: <code>id&lt;MTLTexture&gt;</code>. D3D11: <code>ID3D11Texture2D*</code>.</td></tr>
+                <tr><td><code>context</code></td><td>D3D11: the immediate context. Else <code>NULL</code>.</td></tr>
+                <tr><td><code>gl</code></td><td>OpenGL: finds the functions. <code>NULL</code>: the system's on macOS.</td></tr>
+                <tr><td><code>reserved</code></td><td><code>NULL</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_reply</code> and the function types</h3>
+        <p><code>lfe_reply</code> is what your function answers into; you never make one. <code>lfe_function</code> is <code>(context, name, arguments, length, reply)</code>, <code>lfe_wake</code> is <code>(context, view)</code>, and <code>lfe_gl_function</code> gives an OpenGL function by its name, as <code>glfwGetProcAddress</code> does.</p>
+
+        <h2>Limits</h2>
+        <ul>
+            <li>A name, a path or why something failed: 32 KiB. Text typed at once: 1 MiB. A JSON: 8 MiB. A page or a file given as text: 64 MiB. Longer is <code>LFE_INVALID_ARGUMENT</code>.</li>
+            <li>4096 events wait at most, or 32 MiB of them. A page of yours has 4096 values at most, 64 MB together.</li>
+        </ul>
+    </Page>;
+}

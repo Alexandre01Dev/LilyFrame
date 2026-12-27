@@ -1,0 +1,30 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>One module for Node and Deno. No dependency and nothing to compile.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+
+        <h2>Install</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Copy <code>bindings/node/lilyframe.mjs</code> (its types are in <code>lilyframe.d.ts</code>) and the libraries of <code>bindings/lib</code>. Node 26 takes <code>--experimental-ffi</code>; Deno 2.9 takes <code>--allow-ffi --allow-env --allow-read --allow-write</code>.</p>
+
+        <h2>Show a page</h2>
+        <Code file="hud.mjs" text={"import { Page } from './lilyframe.mjs';\n\nusing hud = await Page.open('hud.fletx',\n  { width: 300, height: 260 });"}/>
+        <p>There is no window here: the module makes pictures, for tests, scripts and pages sent elsewhere. <code>picture()</code> gives the pixels.</p>
+
+        <h2>Give a value</h2>
+        <Code file="hud.mjs" text={"hud.set('health', 25);\nconsole.log(await hud.call('heal', 10));\nhud.on('change', ({ name, value }) => log(name));"}/>
+        <p><code>call</code> gives a promise, because the page's function may itself wait for one of yours.</p>
+
+        <h2>Hear a click</h2>
+        <Code file="hud.mjs" text={"hud.define('use', (item) => console.log(item));\nawait hud.wait();\nhud.click(40, 80);"}/>
+        <p><code>click</code>, <code>pointer</code>, <code>wheel</code> and <code>key</code> are named as in the web's events, so that the events of a browser can be passed on.</p>
+
+        <h2>The whole example</h2>
+        <p>It writes a picture before and after the click.</p>
+        <Excerpt id="embed/node" file="hud.mjs"/>
+        <Run command={"cd bindings/node\nnode --experimental-ffi examples/hud.mjs"} on="macOS"/>
+    </Page>;
+}

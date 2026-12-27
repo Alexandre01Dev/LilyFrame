@@ -1,0 +1,30 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A Swing component, or pixels in memory. Java 22 or later, with no JNI and no dependency.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+
+        <h2>Install</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>The classes are in <code>bindings/java/src</code>. Compile them with your own, and give Java <code>--enable-native-access=ALL-UNNAMED</code>. The libraries are those of <code>bindings/lib</code>.</p>
+
+        <h2>Show a page</h2>
+        <Code file="Game.java" text={"LilyFramePanel panel = new LilyFramePanel(\n    Path.of(\"ui/hud.fletx\"),\n    new View.Options(292, 260));\nPage hud = panel.page();"}/>
+        <p>Add the panel to a <code>JFrame</code>. It passes on the mouse, the keys, its size and the scale of the screen by itself. Without Swing, <code>Page.open</code> gives the same page.</p>
+
+        <h2>Give a value</h2>
+        <Code file="Game.java" text={"hud.set(\"health\", 73);\nhud.set(\"items\",\n    List.of(new Item(\"Sword\", 1, \"epic\")));\nint now = hud.call(\"heal\", Integer.class, 10);\nhud.onChange(\"health\", Integer.class,\n    System.out::println);"}/>
+        <p>Records, maps, lists, arrays and enums of Java become the page's values. A wrong name is an error at the call.</p>
+
+        <h2>Hear a click</h2>
+        <Code file="Game.java" text={"hud.define(\"use\",\n    (String item) -> System.out.println(item));"}/>
+        <p>A click on a slot calls <code>use</code>. In a panel your functions run on the event thread, so they may touch Swing.</p>
+
+        <h2>The whole example</h2>
+        <p>The example puts the page over a scene that Swing draws.</p>
+        <Excerpt id="embed/java" file="Hud.java"/>
+        <Run command={"bash bindings/java/run.sh Hud"} on="macOS"/>
+    </Page>;
+}

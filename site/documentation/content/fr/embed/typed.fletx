@@ -1,0 +1,43 @@
+// from: a5f5c094
+include std.dom;
+import site.{Page, Lead, Run, Code, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>page.set("health", 73)</code> nomme une valeur dans un texte : une faute est donc signalée pendant l’exécution. Un type écrit d’après la page laisse votre éditeur et votre compilateur la voir.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
+
+        <h2>Écrire les types</h2>
+        <p><code>frog embed --types</code> écrit, dans votre langage, ce qu’une page ou un script exporte.</p>
+        <Run command={"frog embed ui/hud.fletx --types python,csharp,cpp,rust --types-out src/"} on="macOS"/>
+        <table>
+            <thead><tr><th>Langage</th><th>Fichier</th><th>Une valeur</th><th>Une fonction de la page</th></tr></thead>
+            <tbody>
+                <tr><td>Python</td><td><code>hud.py</code></td><td><code>page.health = 73</code></td><td><code>page.heal(10)</code></td></tr>
+                <tr><td>C#</td><td><code>Hud.cs</code></td><td><code>page.Health = 73</code></td><td><code>page.Heal(10)</code></td></tr>
+                <tr><td>C++</td><td><code>hud.hpp</code></td><td><code>page.set_health(73)</code></td><td><code>page.heal(10)</code></td></tr>
+                <tr><td>Rust</td><td><code>hud.rs</code></td><td><code>page.set_health(73)?</code></td><td><code>page.heal(10)?</code></td></tr>
+            </tbody>
+        </table>
+        <p>Une fonction que la page demande, et un jeton de style :</p>
+        <table>
+            <thead><tr><th>Langage</th><th>La fonction <code>price</code></th><th>Le jeton <code>color.accent</code></th></tr></thead>
+            <tbody>
+                <tr><td>Python</td><td><code>page.price = of</code></td><td><code>page.style.color_accent</code></td></tr>
+                <tr><td>C#</td><td><code>page.Price = Of</code></td><td><code>page.Style.ColorAccent</code></td></tr>
+                <tr><td>C++</td><td><code>page.define_price(of)</code></td><td><code>page.style().color_accent()</code></td></tr>
+                <tr><td>Rust</td><td><code>page.define_price(of)?</code></td><td><code>page.style().color_accent()?</code></td></tr>
+            </tbody>
+        </table>
+        <p>Les enregistrements et énumérations de la page deviennent des classes ou des structures et des énumérations de votre langage, avec leurs commentaires.</p>
+
+        <h2>Un programme</h2>
+        <Code file="use.py" text={"from hud import Hud, Item, Rank\n\npage = Hud.open(\"hud.fletx\", 292, 170)\npage.health = 25\npage.items = [Item(\"Sword\", 1, Rank.EPIC)]\npage.use = lambda name: print(name)\nprint(page.heal(50))"}/>
+        <p>Le même programme est dans <code>bindings/typed</code> en C#, C++ et Rust.</p>
+        <Run command={"bash bindings/run.sh python typed"} on="macOS"/>
+
+        <h2>Les garder à jour</h2>
+        <p>Réécrivez ces fichiers quand la page change : ils font partie de votre construction. La liaison du langage reste là pour le reste, la saisie et les pixels : <code>page.Page</code> en C#, <code>page.page()</code> en C++ et en Rust, la page elle-même en Python.</p>
+        <p>Une page HTML ne déclare aucun type, elle n’a donc pas de tel fichier. Java, Node, Swift, Godot, Unity et Unreal utilisent les noms en textes.</p>
+    </Page>;
+}

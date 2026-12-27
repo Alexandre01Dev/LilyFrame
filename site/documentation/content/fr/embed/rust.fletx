@@ -1,0 +1,33 @@
+// from: 53ad7f26
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une bibliothèque sûre, sans dépendance ni script de compilation, pour winit, SDL, un moteur de jeu ou aucune fenêtre.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
+
+        <h2>Installer</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Nommez la bibliothèque par son chemin :</p>
+        <Code file="Cargo.toml" text={"[dependencies]\nlilyframe-embed = { path = \"…/bindings/rust\" }"}/>
+        <p>La bibliothèque native est trouvée à l’exécution : dans le fichier donné à <code>init</code>, dans <code>$LILYFRAME_EMBED</code>, ou à côté du programme.</p>
+
+        <h2>Montrer une page</h2>
+        <Code file="main.rs" text={"use lilyframe_embed::{Page, ViewOptions};\n\nlet hud = Page::open(\"ui/hud.fletx\",\n    ViewOptions { width: 300, height: 260,\n        scale: 2.0, ..ViewOptions::default() })?;"}/>
+        <p><code>refresh</code> garde une copie de l’image à jour : envoyez <code>picture.frame().dirty</code> à votre texture.</p>
+
+        <h2>Donner une valeur</h2>
+        <Code file="main.rs" text={"hud.set(\"health\", 73)?;\nlet now: i64 = hud.call(\"heal\", 10)?;\nhud.on_change(\"health\",\n    |health: i64| println!(\"{health}\"));"}/>
+        <p>Les valeurs sont des nombres, <code>bool</code>, <code>String</code>, <code>Vec</code>, <code>HashMap</code>, et les structures et énumérations écrites dans <code>record!</code>.</p>
+
+        <h2>Recevoir un clic</h2>
+        <Code file="main.rs" text={"hud.define(\"use\",\n    |item: String| println!(\"{item}\"))?;\nhud.pointer_down(40.0, 118.0,\n    Button::Left, Mods::NONE)?;\nhud.pointer_up(40.0, 118.0,\n    Button::Left, Mods::NONE)?;"}/>
+        <p>Le fil qui ouvre une page la fait tourner. <code>Page::threaded</code> en donne une qu’un fil de la bibliothèque fait tourner.</p>
+
+        <h2>Tout l’exemple</h2>
+        <p>L’exemple dessine la scène du jeu, puis la page par-dessus, dans un fichier.</p>
+        <Excerpt id="embed/rust" file="hud.rs"/>
+        <Run command={"cd bindings/rust\ncargo run --example hud -- hud.bmp"} on="macOS"/>
+    </Page>;
+}

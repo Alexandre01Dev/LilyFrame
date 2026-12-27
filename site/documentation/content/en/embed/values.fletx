@@ -1,0 +1,30 @@
+include std.dom;
+import site.{Page, Lead, Code, Shot, Xref, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The page declares what it shares. Your program sets it, reads it, and hears when the page changes it.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+
+        <h2>In the page</h2>
+        <p>A Froglet page shares its <code>store</code>. This is the start of the health bar above, <code>hud.fletx</code>:</p>
+        <Code file="hud.fletx" text={"export enum Rank { common, rare, epic }\n\nexport record Item {\n    name: String, count: Int, rank: Rank\n}\n\nstore {\n    /// The player's health, from 0 to 100.\n    health: Int = 100\n    /// What the player carries.\n    items: List<Item> = []\n}"}/>
+        <p>An HTML page shares <code>lilyframe.values</code> in its scripts, or <code>data-value="health"</code> without a script.</p>
+
+        <h2>In your program</h2>
+        <p>In C there is one function for each simple type, and JSON for the rest. A record is an object, an enum is its name.</p>
+        <Code file="main.c" text={"lfe_view_set_int(view, \"health\", 73);\n\nconst char *items = \"[{\\\"name\\\": \\\"Sword\\\", \"\n    \"\\\"count\\\": 1, \\\"rank\\\": \\\"epic\\\"}]\";\nlfe_view_set(view, \"items\", items,\n             (uint32_t)strlen(items));\n\nint64_t health;\nlfe_view_get_int(view, \"health\", &health);"}/>
+        <p>The <code>get</code> functions answer at once, from any thread, with the last value, yours or the page's. They say <code>LFE_NOTHING</code> while the page has not started.</p>
+        <p>When the page changes a value, <code>lfe_view_poll</code> gives <code>LFE_EVENT_VALUE</code>. Its text is <code>health=83</code>: the name, then the JSON.</p>
+
+        <h2>The same elsewhere</h2>
+        <Code type="python" text={"hud.set(\"health\", 73)\nhud.on_change(\"health\", print)"}/>
+        <Code type="javascript" text={"hud.set('health', 25);\nhud.on('change', ({ name, value }) => console.log(name));"}/>
+
+        <h2>Names are checked</h2>
+        <p>A Froglet page refuses a name or a type that it does not have, before anything runs: <em>the page has no value helth: health?</em></p>
+        <p>An HTML page declares no types, so nothing is checked there. With <Xref page="embed/typed">checked names</Xref>, your own compiler checks a Froglet page's.</p>
+        <Care>Values set right after opening a page are kept for it, and given in order. Opening another page drops what the one before was not given yet.</Care>
+        <p>Next: <Xref page="embed/calls">functions, both ways</Xref>.</p>
+    </Page>;
+}

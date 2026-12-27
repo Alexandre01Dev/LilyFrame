@@ -1,0 +1,28 @@
+include std.dom;
+import site.{Page, Lead, Code, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Either your program runs the page, at the moment you choose, or a thread of the library's runs it for you.</Lead>
+
+        <h2>Your program runs it</h2>
+        <p>A page lives only inside <code>lfe_view_update</code> (and <code>lfe_view_wait</code>). Call it once a frame, always from the same thread.</p>
+        <Code file="main.c" text={"while (running) {\n    double wake;\n    lfe_view_update(view, &wake);\n    /* events, then the picture, then your frame */\n}"}/>
+        <p><code>wake</code> says in how many seconds the page wants its next turn: 0 while something moves, below 0 when only input will change it. Calling it more often costs next to nothing, less often makes the page slower. <code>LFE_NOTHING</code> means that the picture is the same.</p>
+        <p>Every other function may be called from any thread, and returns at once. Another thread that calls <code>lfe_view_update</code> gets <code>LFE_WRONG_THREAD</code>.</p>
+
+        <h2>A thread of the library's</h2>
+        <p>With <code>LFE_VIEW_THREADED</code>, the page runs at its own pace, and your frame never waits for it. You get the last whole picture. <code>max_fps</code> caps the pictures a second.</p>
+        <Code file="main.c" text={"static void wake(void *loop, lfe_view view) {\n    post_to(loop);  /* only tell your loop */\n}\n\nlfe_view_options options = { .size = sizeof options };\noptions.flags = LFE_VIEW_THREADED;\noptions.wake = wake;"}/>
+        <p><code>wake</code> is called from any thread. Set a flag or post to your loop, and nothing more: an update, a wait or a destroy from inside it answers <code>LFE_BUSY</code>. You still read events with <code>lfe_view_poll</code>. Your functions are then called on the library's thread.</p>
+
+        <h2>Which one</h2>
+        <ul>
+            <li>An application with an event loop: run it yourself, and sleep until <code>wake</code>.</li>
+            <li>A game whose frame must never wait: <code>LFE_VIEW_THREADED</code>.</li>
+            <li>A script or a test: <code>lfe_view_wait</code> with <code>LFE_WAIT_IDLE</code>. It is not for a loop.</li>
+        </ul>
+        <Care>A page of your own needs 1 MiB of free stack, and another page with scripts 2 MiB. The main thread of many Windows programs has 1 MiB in all: use <code>LFE_VIEW_THREADED</code> when <code>lfe_view_update</code> answers <code>LFE_UNSUPPORTED</code>.</Care>
+        <p><code>lfe_view_destroy</code> of a page that you run is called from the thread that runs it. One page runs at a time in a program, in turn: an update waits 2 ms at most for another view's page.</p>
+    </Page>;
+}

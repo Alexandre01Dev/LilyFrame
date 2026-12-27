@@ -1,0 +1,7 @@
+{
+    "id": "embed/python",
+    "folder": "bag",
+    "order": [
+        "bag.py"
+    ]
+}

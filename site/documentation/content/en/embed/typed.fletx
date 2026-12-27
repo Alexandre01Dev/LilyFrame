@@ -1,0 +1,42 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>page.set("health", 73)</code> names a value in a text, so a mistake is told while the program runs. A written type of the page lets your editor and compiler tell it.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+
+        <h2>Write the types</h2>
+        <p><code>frog embed --types</code> writes what a page or a script exports, in your language.</p>
+        <Run command={"frog embed ui/hud.fletx --types python,csharp,cpp,rust --types-out src/"} on="macOS"/>
+        <table>
+            <thead><tr><th>Language</th><th>Written</th><th>A value</th><th>A function of the page</th></tr></thead>
+            <tbody>
+                <tr><td>Python</td><td><code>hud.py</code></td><td><code>page.health = 73</code></td><td><code>page.heal(10)</code></td></tr>
+                <tr><td>C#</td><td><code>Hud.cs</code></td><td><code>page.Health = 73</code></td><td><code>page.Heal(10)</code></td></tr>
+                <tr><td>C++</td><td><code>hud.hpp</code></td><td><code>page.set_health(73)</code></td><td><code>page.heal(10)</code></td></tr>
+                <tr><td>Rust</td><td><code>hud.rs</code></td><td><code>page.set_health(73)?</code></td><td><code>page.heal(10)?</code></td></tr>
+            </tbody>
+        </table>
+        <p>A function that the page asks for, and a style token:</p>
+        <table>
+            <thead><tr><th>Language</th><th>The function <code>price</code></th><th>The token <code>color.accent</code></th></tr></thead>
+            <tbody>
+                <tr><td>Python</td><td><code>page.price = of</code></td><td><code>page.style.color_accent</code></td></tr>
+                <tr><td>C#</td><td><code>page.Price = Of</code></td><td><code>page.Style.ColorAccent</code></td></tr>
+                <tr><td>C++</td><td><code>page.define_price(of)</code></td><td><code>page.style().color_accent()</code></td></tr>
+                <tr><td>Rust</td><td><code>page.define_price(of)?</code></td><td><code>page.style().color_accent()?</code></td></tr>
+            </tbody>
+        </table>
+        <p>Records and enums of the page become classes or structs and enums of your language, with their comments.</p>
+
+        <h2>One program</h2>
+        <Code file="use.py" text={"from hud import Hud, Item, Rank\n\npage = Hud.open(\"hud.fletx\", 292, 170)\npage.health = 25\npage.items = [Item(\"Sword\", 1, Rank.EPIC)]\npage.use = lambda name: print(name)\nprint(page.heal(50))"}/>
+        <p>The same program is in <code>bindings/typed</code> for C#, C++ and Rust.</p>
+        <Run command={"bash bindings/run.sh python typed"} on="macOS"/>
+
+        <h2>Keep them up to date</h2>
+        <p>Write the files again when the page changes: they belong in your build. The binding of the language stays there for the rest, input and pixels: <code>page.Page</code> in C#, <code>page.page()</code> in C++ and Rust, the page itself in Python.</p>
+        <p>An HTML page declares no types, so it has no such file. Java, Node, Swift, Godot, Unity and Unreal use the names in texts.</p>
+    </Page>;
+}

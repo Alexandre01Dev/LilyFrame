@@ -1,0 +1,32 @@
+// from: 3efb9bc4
+include std.dom;
+import site.{Page, Lead, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Votre programme transmet ce que fait l’utilisateur, et la page répond comme dans un navigateur. Les positions sont en pixels CSS depuis le coin haut gauche de la page.</Lead>
+
+        <h2>La souris</h2>
+        <Code file="main.c" text={"/* un clic en 40, 80, en pixels CSS */\nlfe_view_pointer(view, LFE_POINTER_MOVE, 40, 80,\n                 LFE_BUTTON_LEFT, 0);\nlfe_view_pointer(view, LFE_POINTER_DOWN, 40, 80,\n                 LFE_BUTTON_LEFT, 0);\nlfe_view_pointer(view, LFE_POINTER_UP, 40, 80,\n                 LFE_BUTTON_LEFT, 0);"}/>
+        <p>Un clic sur une case du sac appelle <code>use</code> de votre programme. Envoyez <code>LFE_POINTER_LEAVE</code> quand le pointeur quitte la vue, pour que rien ne reste survolé.</p>
+        <p>Un doigt est un pointeur : envoyez ses touchers avec les mêmes appels, comme le bouton gauche.</p>
+
+        <h2>Sur une scène</h2>
+        <p>Un jeu pose souvent une page transparente sur son monde. <code>lfe_view_alpha_at</code> dit si la page a quelque chose à un point : là où la réponse est 0, le clic est au jeu.</p>
+        <Code file="main.c" text={"uint32_t alpha = 0;\nlfe_view_alpha_at(view, x, y, &alpha);\nif (alpha == 0) {\n    /* le monde prend le clic */\n}"}/>
+
+        <h2>Touches, texte et molette</h2>
+        <Code file="main.c" text={"/* une touche, par son nom sur le web */\nuint32_t enter = lfe_key_from_name(\"Enter\");\nlfe_view_key(view, LFE_KEY_DOWN, enter, 0, NULL);\nlfe_view_key(view, LFE_KEY_UP, enter, 0, NULL);\n\n/* du texte tapé, sans touche */\nlfe_view_text(view, \"Lily\", 4);\n\n/* deux crans de molette, vers le bas */\nlfe_view_wheel(view, 100, 130, 0, 2,\n               LFE_WHEEL_NOTCHES, 0);"}/>
+        <p><code>lfe_view_key</code> prend aussi le texte que la touche écrit, en dernier argument. Si votre système donne le texte à part, passez-le avec <code>lfe_view_text</code> juste après. La saisie en cours d’une méthode d’entrée passe par <code>lfe_view_compose</code>.</p>
+
+        <h2>Ce que la page vous demande</h2>
+        <p>Lisez-le avec <code>lfe_view_poll</code> :</p>
+        <ul>
+            <li><code>LFE_EVENT_CURSOR</code> : l’aspect du pointeur, nommé comme en CSS.</li>
+            <li><code>LFE_EVENT_CARET</code> : un champ est en cours de saisie, et où est son curseur. Montrez-y votre clavier à l’écran, ou cachez-le.</li>
+            <li><code>LFE_EVENT_CLIPBOARD</code> : ce que l’utilisateur a copié, pour le presse-papiers du système.</li>
+        </ul>
+        <p>La bibliothèque ne lit jamais le presse-papiers du système. Quand l’utilisateur demande à coller, donnez le texte avec <code>lfe_view_clipboard</code>, puis transmettez la touche. <code>lfe_view_focus</code> donne le clavier à la page, ou le reprend.</p>
+        <p>Les autres langages ont les mêmes appels sous leurs propres noms : <code>pointer</code>, <code>key</code>, <code>text</code>, <code>wheel</code>. Les adaptateurs des boîtes à outils transmettent la saisie pour vous.</p>
+    </Page>;
+}
