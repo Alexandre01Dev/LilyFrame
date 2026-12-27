@@ -85,6 +85,14 @@ test('make-package: the runtime, the launchers outside bin/, a Node, a manifest 
     const r = make(['--out', out, '--froglight', files.froglight, '--engine', files.engine, '--bridge', files.bridge, '--node', files.node, '--add', `${OTHER}=${other}`, '--no-bundle']);
     assert.equal(r.status, 0, r.stderr);
     const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+    // The launcher and the LilyFrame runtime carry the same terms.
+    const notice = (name) => fs.readFileSync(path.join(out, name), 'utf8');
+    assert.match(notice('LICENSE'), /Unbound/);
+    assert.match(notice('froglet.fletproj'), /license +AGPL-3[.]0-only/);
+    assert.match(notice('LilyFrame/LICENSE'), /AGPL-3[.]0-only/);
+    for (const file of ['AGPL-3.0-only.txt', 'Community.md', 'Enterprise.md', 'EXCLUSIONS.md']) {
+      assert.equal(notice('LilyFrame/LICENSES/' + file), fs.readFileSync(path.join(ROOT, '../../LICENSES', file), 'utf8'));
+    }
     // The runtime, and the launcher in cli/: frog leaves every folder named bin out of a package.
     for (const f of ['cli/unbound-electron', 'cli/unbound-electron.cmd', 'cli/unbound-electron.js', 'lib/register.cjs', 'lib/electron/index.cjs', 'lib/froglight.cjs', 'README.md', 'package.json', 'unbound_electron.flet']) {
       assert.ok(fs.existsSync(path.join(out, f)), f);

@@ -5,9 +5,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsPackable>true</IsPackable>
+    <!-- Keep the licence selector and its referenced terms together. -->
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
   </PropertyGroup>
   <ItemGroup>
     <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
+    <None Include="..\..\LICENSES\AGPL-3.0-only.txt;..\..\LICENSES\Community.md;..\..\LICENSES\Enterprise.md;..\..\LICENSES\EXCLUSIONS.md" Pack="true" PackagePath="LICENSES/" />
   </ItemGroup>
 </Project>
