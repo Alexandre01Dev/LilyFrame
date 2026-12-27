@@ -1,4 +1,4 @@
-/*fvm 49391-686941712 n=std.str,~$Document.createTextNode,~$Document.getElementById,~$DocumentFragment.cloneNode,~$DocumentFragment.firstElementChild,~$DocumentFragment.querySelectorAll,~$Element.addEventListener,~$Element.append,~$Element.appendChild,~$Element.before,~$Element.content,~$Element.firstElementChild,~$Element.hasAttribute,~$Element.remove,~$Element.replaceWith,~$Element.setAttribute,~$Element.toggleAttribute,~$Location.search,~$Text.data=,~$Window.addEventListener,~$Window.innerWidth,~document,~location,~setTimeout,~window m=add,clear,contains,containsKey,get,indexOf,length,remove,removeAt,startsWith o=0,1,2,3,4,9,12,13,15,16,17,18,19,20,21,23,24,25,26,27,28,29,30,31,32,33,35,37,41,42,43,46,47,48,53,54,55,56,57,58,60,61,62,64,65*/
+/*fvm 49391-686941712 n=std.str,~$Document.createTextNode,~$Document.getElementById,~$DocumentFragment.cloneNode,~$DocumentFragment.firstElementChild,~$DocumentFragment.querySelectorAll,~$Element.addEventListener,~$Element.append,~$Element.appendChild,~$Element.content,~$Element.firstElementChild,~$Element.hasAttribute,~$Element.replaceWith,~$Element.setAttribute,~$Element.toggleAttribute,~$Location.search,~$Text.data=,~$Window.addEventListener,~$Window.innerWidth,~document,~location,~setInterval,~setTimeout,~window m=add,clear,contains,containsKey,get,indexOf,length,remove,removeAt,startsWith o=0,1,2,3,4,9,12,13,15,16,17,18,23,24,25,26,28,29,30,31,32,33,35,37,41,42,43,46,47,48,53,54,55,56,57,58,60,61,62,64,65*/
 
 const $E=(c,m)=>{const e=new Error(c+": "+m);e.code=c;throw e};
 class $F{constructor(f){this.f=f}}
@@ -154,7 +154,7 @@ const $kv=c=>c!==null&&typeof c=="object"?("F" in c?new $F(Number(c.F)):"I" in c
 const $tog=(e,n,f)=>{const r=$fl.toggleAttribute(e,n,f);if(n=="checked"&&"checked" in e&&e.checked!==r)e.checked=r;return r};
 const $sat=(e,n,v)=>{$fl.setAttribute(e,n,v);if(n=="value"&&"value" in e&&e.value!==v)e.value=v;return null};
 const D="std.dom.";
-const NATIVE={[D+"document"]:()=>document,[D+"window"]:()=>window,[D+"location"]:()=>location,[D+"setTimeout"]:(f,d)=>$fl.timer(f,d,false),[D+"$Document.getElementById"]:(d,i)=>$nn(d).getElementById(i),[D+"$Document.createTextNode"]:(d,t)=>$nn(d).createTextNode(t),[D+"$Element.setAttribute"]:(e,n,v)=>$sat($nn(e),n,v),[D+"$Element.hasAttribute"]:(e,n)=>$nn(e).hasAttribute(n),[D+"$Element.toggleAttribute"]:(e,n,f)=>$tog($nn(e),n,f),[D+"$Element.append"]:(e,n)=>$fl.append($nn(e),n),[D+"$Element.appendChild"]:(e,n)=>$fl.appendChild($nn(e),n),[D+"$Element.remove"]:e=>$nn(e).remove(),[D+"$Element.replaceWith"]:(e,n)=>$fl.replaceWith($nn(e),n),[D+"$Element.before"]:(e,n)=>$fl.before($nn(e),n),[D+"$Element.firstElementChild"]:e=>$nn(e).firstElementChild,[D+"$Element.content"]:e=>$fl.content($nn(e)),[D+"$Text.data="]:(t,v)=>$fl.tdata($nn(t),v),[D+"$DocumentFragment.querySelectorAll"]:(f,s)=>Array.from($nn(f).querySelectorAll(s)),[D+"$DocumentFragment.firstElementChild"]:f=>$nn(f).firstElementChild,[D+"$DocumentFragment.cloneNode"]:(f,d)=>$nn(f).cloneNode(d),[D+"$Window.innerWidth"]:w=>w.innerWidth,[D+"$Location.search"]:l=>l.search,"std.str":$S};
+const NATIVE={[D+"document"]:()=>document,[D+"window"]:()=>window,[D+"location"]:()=>location,[D+"setTimeout"]:(f,d)=>$fl.timer(f,d,false),[D+"setInterval"]:(f,d)=>$fl.timer(f,d,true),[D+"$Document.getElementById"]:(d,i)=>$nn(d).getElementById(i),[D+"$Document.createTextNode"]:(d,t)=>$nn(d).createTextNode(t),[D+"$Element.setAttribute"]:(e,n,v)=>$sat($nn(e),n,v),[D+"$Element.hasAttribute"]:(e,n)=>$nn(e).hasAttribute(n),[D+"$Element.toggleAttribute"]:(e,n,f)=>$tog($nn(e),n,f),[D+"$Element.append"]:(e,n)=>$fl.append($nn(e),n),[D+"$Element.appendChild"]:(e,n)=>$fl.appendChild($nn(e),n),[D+"$Element.replaceWith"]:(e,n)=>$fl.replaceWith($nn(e),n),[D+"$Element.firstElementChild"]:e=>$nn(e).firstElementChild,[D+"$Element.content"]:e=>$fl.content($nn(e)),[D+"$Text.data="]:(t,v)=>$fl.tdata($nn(t),v),[D+"$DocumentFragment.querySelectorAll"]:(f,s)=>Array.from($nn(f).querySelectorAll(s)),[D+"$DocumentFragment.firstElementChild"]:f=>$nn(f).firstElementChild,[D+"$DocumentFragment.cloneNode"]:(f,d)=>$nn(f).cloneNode(d),[D+"$Window.innerWidth"]:w=>w.innerWidth,[D+"$Location.search"]:l=>l.search,"std.str":$S};
 for(const t of["Document","Element","Window"]){NATIVE[D+"$"+t+".addEventListener"]=(o,y,f)=>$fl.on($nn(o),y,f);NATIVE[D+"$"+t+".removeEventListener"]=(o,y,f)=>$fl.off($nn(o),y,f)}
 
 const $cmp=(a,b)=>typeof a=="string"&&typeof b=="string"?(a<b?-1:a>b?1:0):$C("<",a,b)?-1:$C(">",a,b)?1:0;
@@ -218,14 +218,10 @@ case 15:S.push($sv(S.pop()));break;
 case 16:S.push(S[S.length-1]);break;
 case 17:{const y=S.pop(),x=S.pop();S.push($X("+",x,y));break}
 case 18:{const y=S.pop(),x=S.pop();S.push($X("-",x,y));break}
-case 19:{const y=S.pop(),x=S.pop();S.push($X("*",x,y));break}
-case 20:{const y=S.pop(),x=S.pop();S.push($X("/",x,y));break}
-case 21:{const y=S.pop(),x=S.pop();S.push($X("%",x,y));break}
 case 23:S.push(!$t(S.pop()));break;
 case 24:{const y=S.pop(),x=S.pop();S.push($q(x,y));break}
 case 25:{const y=S.pop(),x=S.pop();S.push(!$q(x,y));break}
 case 26:{const y=S.pop(),x=S.pop();S.push($cmp(x,y)<0);break}
-case 27:{const y=S.pop(),x=S.pop();S.push($cmp(x,y)<=0);break}
 case 28:{const y=S.pop(),x=S.pop();S.push($cmp(x,y)>0);break}
 case 29:{const y=S.pop(),x=S.pop();S.push($cmp(x,y)>=0);break}
 case 30:S.push($t(S.pop()));break;

@@ -6,7 +6,7 @@ main>section{padding-inline:var(--marge)}.site-bar nav [aria-current]{color:var(
 .web .ways{display:flex;flex-wrap:wrap;align-items:center;gap:14px 24px;margin-top:30px}
 /* two frames laid one on the other, the app under both: its page begins at the same height */
 .web-both{--grip:90%;--bars:78px;height:clamp(420px,58svh,500px);border-radius:14px}
-.web-both>iframe{position:absolute;left:0;top:var(--bars);width:100%;height:calc(100% - var(--bars));border:0;border-radius:0 0 12px 12px;background:#FF8C6B}
+.web-both>iframe{position:absolute;left:0;top:var(--bars);width:100%;height:calc(100% - var(--bars));border:0;border-radius:0 0 12px 12px;background:#3557D6}
 .web-window{position:absolute;inset:38px 0 0;border-radius:12px;background:#292623}.web-window>p{display:flex;align-items:center;gap:7px;height:40px;padding:0 15px;font:500 14px/1 Inter,sans-serif;color:#C9C2B7}.web-window i{width:11px;height:11px;border-radius:50%;background:#55504A}.web-window i:last-of-type{margin-right:8px}
 .web-browser{position:absolute;inset:0;border-radius:14px;background:#B9D3CD;color:#173036;font:500 14px/1 Inter,sans-serif}.web-browser>*{position:absolute;right:12px;display:flex;align-items:center}
 .web-browser .tab{right:auto;left:54%;top:7px;height:31px;padding:0 44px 0 14px;border-radius:9px 9px 0 0;background:#EEF6F3}.web-browser .field{left:0;right:0;top:38px;height:40px;padding:0 14px 0 54%;background:#EEF6F3}.web-browser .field span{flex:1;padding:8px 14px;border-radius:14px;background:#D9E7E2;font-weight:400;white-space:nowrap;overflow:hidden}
