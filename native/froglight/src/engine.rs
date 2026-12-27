@@ -230,6 +230,11 @@ pub struct Optional {
     /// fonts too, is to be made again after.
     pub engine_suspend_graphics: Option<unsafe extern "C" fn() -> i32>,
     pub engine_resume_graphics: Option<unsafe extern "C" fn() -> i32>,
+    /// The graphics device lent to another library of the process (the pages' WebGL): the device, then who has it.
+    pub engine_lend_graphics: Option<unsafe extern "C" fn() -> *mut c_void>,
+    pub engine_guest_enter: Option<unsafe extern "C" fn(i32)>,
+    pub engine_guest_leave: Option<unsafe extern "C" fn(i32)>,
+    pub engine_graphics_back: Option<unsafe extern "C" fn()>,
 }
 
 /// frog_cursor_from_rgba(rgba, width, height, hot x, hot y): the pixels top row first (copied), the hotspot from the top left.
@@ -390,6 +395,14 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                         engine_resume_graphics: find(b"engine_resume_graphics\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
+                        engine_lend_graphics: find(b"engine_lend_graphics\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(p)),
+                        engine_guest_enter: find(b"engine_guest_enter\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
+                        engine_guest_leave: find(b"engine_guest_leave\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
+                        engine_graphics_back: find(b"engine_graphics_back\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
                     };
                     // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
                     // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).

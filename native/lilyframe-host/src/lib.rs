@@ -104,6 +104,11 @@ pub mod trace;
 pub mod truetype;
 pub mod video;
 pub mod view;
+/// The graphics device a program's engine lends to its pages' WebGL (`graphic_angle::Lender`).
+#[cfg(all(windows, feature = "webgl"))]
+pub mod webgl_device {
+    pub use lilyframe_webgl::graphic::{Lender, is_lent, set_lender};
+}
 mod web_name;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.

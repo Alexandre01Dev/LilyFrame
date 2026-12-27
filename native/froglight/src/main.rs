@@ -3699,6 +3699,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
     host.reuses_textures = args.view_out.is_some() || cfg!(windows);
     host::share_canvases(e);
+    host::lend_graphics(e);
     // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
     host.images.set_site(opened.site.clone());
     let mut view = opened.view;
@@ -5382,7 +5383,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // (Out of sight for a while: no graphics device either, which the driver keeps some 40 MB for. The
             // window shows the page's last picture when it is chosen again, until its next frame: a tenth of a second.)
             #[cfg(windows)]
-            if unseen && trimmed && !graphics_away && !view.playing() && switches::on(switches::GRAPHICS) && unseen_for(graphics_rest) {
+            // (Not while a page's WebGL draws with it.)
+            if unseen && trimmed && !graphics_away && !view.playing() && switches::on(switches::GRAPHICS) && unseen_for(graphics_rest)
+                && !host::graphics_are_lent()
+            {
                 let (Some(suspend), Some(_)) = (e.optional.engine_suspend_graphics, e.optional.engine_resume_graphics) else {
                     graphics_rest = Duration::from_secs(u64::from(u32::MAX));
                     continue;

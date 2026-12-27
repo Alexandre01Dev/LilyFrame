@@ -61,6 +61,19 @@ pub fn owner() -> *const std::ffi::c_void {
     std::ptr::null()
 }
 
+/// The graphics device of the program's engine lent to WebGL's contexts (`graphic_angle::set_lender`), from the engine's
+/// thread, before the first of them.
+///
+/// # Safety
+/// As `graphic_angle::set_lender`.
+#[cfg(windows)]
+pub unsafe fn set_lender(lender: graphic_angle::Lender) -> bool {
+    // SAFETY: as the caller says.
+    unsafe { graphic_angle::set_lender(lender) }
+}
+#[cfg(windows)]
+pub use graphic_angle::{Lender, is_lent};
+
 /// Goes by the ANGLE another library of this process holds (its `owner()`), from before the first context; false when
 /// it cannot (graphic_angle::adopt).
 ///

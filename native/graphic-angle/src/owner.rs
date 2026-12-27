@@ -11,7 +11,7 @@ use super::{Backend, Display, Error, Handle, Place};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,8 @@ pub struct Owner {
     leave: unsafe extern "C" fn(),
     /// The display closed when no context is left: 1.
     rest: unsafe extern "C" fn() -> u32,
+    /// The display's handle now: another than at first when it was closed and opened again on another device.
+    screen: unsafe extern "C" fn() -> Handle,
 }
 
 /// How long the first tables were.
@@ -80,6 +82,7 @@ static OWN: Owner = Owner {
     enter: own_enter,
     leave: own_leave,
     rest: own_rest,
+    screen: own_screen,
 };
 
 /// The table this copy goes by: its own from its first use, unless it was handed another before.
@@ -141,6 +144,10 @@ pub(super) fn enter() -> Option<Handle> {
     let config = unsafe { (whole()?.enter)() };
     (!config.is_null()).then_some(config)
 }
+pub(super) fn screen() -> Option<Handle> {
+    let display = unsafe { (whole()?.screen)() };
+    (!display.is_null()).then_some(display)
+}
 pub(super) fn leave() {
     if let Some(table) = whole() {
         unsafe { (table.leave)() }
@@ -157,7 +164,18 @@ pub(super) fn shared(given: Option<&Path>) -> Result<&'static Display, &'static 
     SHARED
         .get_or_init(|| {
             let table = table();
-            if std::ptr::eq(table, &OWN) { Display::open(given) } else { adopted(table, given) }
+            if !std::ptr::eq(table, &OWN) {
+                return adopted(table, given);
+            }
+            let device = borrow();
+            if !device.is_null() {
+                match Display::open_lent(given, device) {
+                    Ok(display) => return Ok(display),
+                    Err(why) => eprintln!("graphic-angle: a device of its own, the one lent refused: {why}"),
+                }
+                give_back();
+            }
+            Display::open(given)
         })
         .as_ref()
 }
@@ -181,6 +199,78 @@ fn adopted(table: &Owner, given: Option<&Path>) -> Result<Display, Error> {
 
 // The owner's side.
 
+/// The graphics device of the program's own engine, lent to ANGLE, whose contexts are then made on it and not on one of
+/// ANGLE's (Windows: an ID3D11Device; the driver keeps some 80 MB of the process's memory for a second one).
+#[derive(Clone, Copy)]
+pub struct Lender {
+    /// The device; NULL when there is none to lend now.
+    pub lend: unsafe extern "C" fn() -> Handle,
+    /// Before ANGLE uses it: 0 on the thread that called `set_lender`, the engine's (which takes it back by itself), 1 on
+    /// another, the engine kept out until `leave(1)`.
+    pub enter: unsafe extern "C" fn(i32),
+    pub leave: unsafe extern "C" fn(i32),
+    /// ANGLE has nothing on it any more.
+    pub back: unsafe extern "C" fn(),
+}
+
+static LENDER: OnceLock<(Lender, std::thread::ThreadId)> = OnceLock::new();
+/// The device the display is open on, null for one of ANGLE's own: written with the turn at ANGLE.
+static LENT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// From the program that holds this table (`owner`), on its engine's thread, before the first context: ANGLE draws with
+/// the device `lender` lends. False when there was one.
+///
+/// # Safety
+/// The four functions are the engine's, never unloaded, and do what `Lender` says of them.
+pub unsafe fn set_lender(lender: Lender) -> bool {
+    LENDER.set((lender, std::thread::current().id())).is_ok()
+}
+
+/// Whether ANGLE's display is open on the device lent: its engine cannot let go of it.
+pub fn is_lent() -> bool {
+    !LENT.load(Ordering::Acquire).is_null()
+}
+
+/// With the turn: the device lent, in ANGLE's hands from now on; null when there is none.
+fn borrow() -> Handle {
+    let Some((lender, _)) = LENDER.get() else { return std::ptr::null_mut() };
+    // SAFETY: as `set_lender`'s caller says.
+    let device = unsafe { (lender.lend)() };
+    LENT.store(device, Ordering::Release);
+    to_guest();
+    device
+}
+
+/// With the turn: nothing of ANGLE's is on the device lent any more.
+fn give_back() {
+    let Some((lender, _)) = LENDER.get().filter(|_| is_lent()) else { return };
+    // SAFETY: as `set_lender`'s caller says.
+    unsafe {
+        (lender.leave)(i32::from(KEPT_OUT.replace(false)));
+        (lender.back)();
+    }
+    LENT.store(std::ptr::null_mut(), Ordering::Release);
+}
+
+/// With the turn, before any call into ANGLE: the device lent in ANGLE's hands. (Between two calls the engine may have
+/// drawn: asked each time, a call and a test when it did not.)
+fn to_guest() {
+    if !is_lent() {
+        return;
+    }
+    let Some((lender, home)) = LENDER.get() else { return };
+    // SAFETY: as `set_lender`'s caller says, on the thread it says.
+    if AT_HOME.get().unwrap_or_else(|| {
+        let at_home = std::thread::current().id() == *home;
+        AT_HOME.set(Some(at_home));
+        at_home
+    }) {
+        unsafe { (lender.enter)(0) };
+    } else if !KEPT_OUT.replace(true) {
+        unsafe { (lender.enter)(1) };
+    }
+}
+
 /// ANGLE is used by one thread at a time in this process: Apple's build takes no lock of its own across threads, and its
 /// Metal queue runs the command buffers of every context in the order they were begun, so a context's work left
 /// unflushed on one thread holds back another thread's readback (two worlds drawing at once on two threads read back
@@ -195,13 +285,24 @@ thread_local! {
     static CURRENT: Cell<Option<Target>> = const { Cell::new(None) };
     /// This thread's turn at ANGLE (`take_turn`).
     static HELD: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    /// Whether this thread is the lender's, once asked; and whether it keeps the engine out of the device lent.
+    static AT_HOME: Cell<Option<bool>> = const { Cell::new(None) };
+    static KEPT_OUT: Cell<bool> = const { Cell::new(false) };
 }
 
 unsafe extern "C" fn own_take_turn(microseconds: u64) -> u32 {
+    let taken = own_turn(microseconds);
+    if taken {
+        to_guest();
+    }
+    taken as u32
+}
+
+fn own_turn(microseconds: u64) -> bool {
     HELD.with(|h| {
         let mut h = h.borrow_mut();
         if h.is_some() {
-            return 1;
+            return true;
         }
         let first = match TURN.try_lock() {
             Ok(g) => Some(g),
@@ -210,7 +311,7 @@ unsafe extern "C" fn own_take_turn(microseconds: u64) -> u32 {
         };
         if first.is_some() {
             *h = first;
-            return 1;
+            return true;
         }
         WAITING.fetch_add(1, Ordering::SeqCst);
         let (start, patience) = (Instant::now(), Duration::from_micros(microseconds));
@@ -224,13 +325,13 @@ unsafe extern "C" fn own_take_turn(microseconds: u64) -> u32 {
         };
         WAITING.fetch_sub(1, Ordering::SeqCst);
         *h = got;
-        h.is_some() as u32
+        h.is_some()
     })
 }
 
-/// One relaxed load when no one waits.
+/// One relaxed load when no one waits. (A thread that keeps the engine out of its device does so for a call only.)
 unsafe extern "C" fn own_end_call() {
-    if WAITING.load(Ordering::Relaxed) > 0 {
+    if WAITING.load(Ordering::Relaxed) > 0 || KEPT_OUT.get() {
         // SAFETY: this copy's own.
         unsafe { own_release_turn() };
     }
@@ -240,7 +341,14 @@ unsafe extern "C" fn own_release_turn() {
     HELD.with(|h| {
         let mut h = h.borrow_mut();
         if h.is_some() {
+            to_guest();
             flush_current();
+            if KEPT_OUT.replace(false)
+                && let Some((lender, _)) = LENDER.get()
+            {
+                // SAFETY: as `set_lender`'s caller says; the thread that entered.
+                unsafe { (lender.leave)(1) };
+            }
             *h = None;
         }
     })
@@ -263,7 +371,9 @@ static OPENED: AtomicBool = AtomicBool::new(false);
 unsafe extern "C" fn own_enter() -> Handle {
     let Ok(display) = shared(None) else { return std::ptr::null_mut() };
     if CLOSED.load(Ordering::Acquire) {
-        if !display.reopen() {
+        let device = borrow();
+        if !display.reopen(device) {
+            give_back();
             return std::ptr::null_mut();
         }
         CLOSED.store(false, Ordering::Release);
@@ -284,8 +394,13 @@ unsafe extern "C" fn own_rest() -> u32 {
     }
     let Ok(display) = shared(None) else { return 0 };
     display.close();
+    give_back();
     CLOSED.store(true, Ordering::Release);
     1
+}
+
+unsafe extern "C" fn own_screen() -> Handle {
+    shared(None).map_or(std::ptr::null_mut(), |display| display.handles().0)
 }
 
 unsafe extern "C" fn own_current() -> Handle {

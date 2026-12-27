@@ -244,6 +244,29 @@ pub fn share_canvases(e: &Engine) {
     }
 }
 
+/// Has the pages' WebGL draw with the engine's graphics device, where it can be lent (Direct3D 11), and not with one of
+/// its own; on the engine's thread, before the first page. (FROGLIGHT_WEBGL_DEVICE=own: one of its own.)
+pub fn lend_graphics(e: &Engine) {
+    #[cfg(all(windows, feature = "webgl"))]
+    if let (Some(lend), Some(enter), Some(leave), Some(back)) =
+        (e.optional.engine_lend_graphics, e.optional.engine_guest_enter, e.optional.engine_guest_leave, e.optional.engine_graphics_back)
+        && std::env::var_os("FROGLIGHT_WEBGL_DEVICE").is_none_or(|v| v != "own")
+    {
+        // SAFETY: the engine's exports, which is never unloaded, on the thread it draws on.
+        unsafe { lilyframe_host::webgl_device::set_lender(lilyframe_host::webgl_device::Lender { lend, enter, leave, back }) };
+    }
+    #[cfg(not(all(windows, feature = "webgl")))]
+    let _ = e;
+}
+
+/// Whether the engine's graphics device is in the hands of a page's WebGL: it cannot be let go of.
+pub fn graphics_are_lent() -> bool {
+    #[cfg(all(windows, feature = "webgl"))]
+    return lilyframe_host::webgl_device::is_lent();
+    #[cfg(not(all(windows, feature = "webgl")))]
+    false
+}
+
 fn no_shared_canvases() {
     // SAFETY: as above.
     unsafe { std::env::remove_var(SHARES) };
