@@ -59,4 +59,5 @@ style choice-option {
 style choice-soon { font-weight: 400; font-size: 13px; white-space: nowrap }
 
 // ---- the workshop only
+style choice-row { margin: 0; variant roomy { margin-right: -40px } }
 style choice-apart { display: inline-block; vertical-align: top; max-width: 100%; margin: 0 40px 16px 0 }

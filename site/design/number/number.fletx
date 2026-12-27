@@ -1,0 +1,66 @@
+include std.dom;
+include "number.moss" as s;
+import kit.{tr, roomy, Piece, Shown};
+import button.{Link};
+
+// a space that does not break the line; Froglet has no escape for it
+const HARD = " ";
+
+/// A size in megabytes, as the reader's language writes it: 28,6 Mo or 28.6 MB.
+export fun megabytes(v: Float): String {
+    const n = str(v);
+    return tr(fr: n.replace(".", ",") + HARD + "Mo", en: n + HARD + "MB");
+}
+// a narrow window has no room for "of it"
+export fun graphics(v: Float): String { return tr(fr: (if (roomy()) "dont " else "") + megabytes(v) + " de graphismes", en: megabytes(v) + (if (roomy()) " of it" else "") + " for graphics"); }
+export fun onDisk(v: Float): String { return megabytes(v) + tr(fr: " sur le disque", en: " on disk"); }
+
+// how the numbers were measured, in the words of the page (home/weights/weights.js)
+export fun onMac(): String { return tr(fr: "Mesuré le 27 décembre 2026 sur un Mac M1 Pro, macOS 27, fenêtre ouverte, dix secondes au repos, cinq essais. Electron 44, repris d’une app installée.", en: "Measured on 27 December 2026 on an M1 Pro Mac, macOS 27, window open, ten seconds at rest, five runs. Electron 44, taken from an installed app."); }
+export fun onWindows(): String { return tr(fr: "Sous Windows, c’est une page « Hello World! » qui a été pesée, pas ce chat. 6 décembre 2026, Windows 11, fenêtres masquées, un essai de chaque côté.", en: "On Windows a “Hello World!” page was weighed, not this chat. 6 December 2026, Windows 11, windows hidden, one run on each side."); }
+
+/// For the pages: a measured number, whose it is, and one or two small lines.
+/// missing: there is no number, and `number` is the words that say so, "Not measured" or "Coming soon". Never a zero, never a dash.
+/// less: what the paper sign says, for a narrow window. narrow: the sizes of a narrow window, whatever the window is.
+export fun Measure(number: String, name: String, lines: List<String>, missing: Bool = false, less: String = "", narrow: Bool = false): Node {
+    const large = fun(): Bool { return roomy() && !narrow; };
+    return <p class={s.numberMeasure}>
+        <b class={s.numberFigure(roomy: large())}>{if (missing) <span class={s.numberWords(roomy: large())}>{number}</span> else <span>{number}</span>}</b>
+        <span class={s.numberName(roomy: large())}>{name}</span>
+        {for (l in lines) <small class={s.numberLine(roomy: large())}>{l}</small>}
+        {if (less != "") <small class={s.numberLess(roomy: large())}>{less}</small>}
+    </p>;
+}
+
+/// How the numbers beside it were measured, and the page that has the measurements. whole: as wide as its place. page: the address of the measurements.
+export fun Measured(note: String, whole: Bool = false, page: String = "#number"): Node {
+    return <p class={s.numberNote(whole: whole)}>{note} <span class={s.numberSource}><Link says={tr(fr: "Voir les mesures", en: "See the measurements")} href={page}/></span></p>;
+}
+
+export fun NumberSheet(): Node {
+    const missing = fun(): String { return tr(fr: "Pas mesuré", en: "Not measured"); };
+    const soon = fun(): String { return tr(fr: "Bientôt", en: "Coming soon"); };
+    const apart = fun(): String { return tr(fr: "graphismes pas mesurés", en: "graphics not measured"); };
+    return <Piece id="number" title={fun(): String { return tr(fr: "Un chiffre mesuré", en: "A measured number"); }}
+        about={fun(): String { return tr(fr: "Le chiffre, à qui il est, et comment il a été mesuré. Quand il n’y en a pas, des mots le disent à sa place.", en: "The number, whose it is, and how it was measured. When there is none, words say so in its place."); }}>
+        <div class={s.numberRow(roomy: roomy())}>
+            <Shown says={fun(): String { return tr(fr: "Mesuré", en: "Measured"); }}><Measure number={megabytes(28.6)} name="LilyFrame" lines={[graphics(7.5), onDisk(26.4)]}/></Shown>
+            <Shown says={missing}><Measure number={missing()} missing={true} name="LilyFrame" lines={[tr(fr: "graphismes, sous Windows", en: "graphics, on Windows")]}/></Shown>
+            <Shown says={soon}><Measure number={soon()} missing={true} name="Tauri" lines={[]}/></Shown>
+        </div>
+        <Shown says={fun(): String { return tr(fr: "Deux chiffres et leur note", en: "Two numbers and their note"); }}>
+            <div class={s.numberPair}>
+                <Measure number={megabytes(28.6)} name="LilyFrame" lines={[graphics(7.5), onDisk(26.4)]}/>
+                <Measure number={megabytes(92.6)} name="Electron" lines={[graphics(6.9), onDisk(300.6)]}/>
+            </div>
+            <div class={s.numberBeside}><Measured note={onMac()}/></div>
+        </Shown>
+        <Shown says={fun(): String { return tr(fr: "La même chose quand une petite ligne manque", en: "The same when a small line is missing"); }}>
+            <div class={s.numberPair}>
+                <Measure number={megabytes(41.5)} name="LilyFrame" lines={[apart(), onDisk(33.7)]}/>
+                <Measure number={megabytes(157.1)} name="Electron" lines={[apart(), onDisk(375.1)]}/>
+            </div>
+            <div class={s.numberBeside}><Measured note={onWindows()}/></div>
+        </Shown>
+    </Piece>;
+}

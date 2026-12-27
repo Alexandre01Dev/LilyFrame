@@ -73,7 +73,7 @@ export fun ChoiceSheet(): Node {
     return <Piece id="choice" title={fun(): String { return tr(fr: "Le choix", en: "The choice"); }}
         about={fun(): String { return tr(fr: "Une réponse parmi quelques mots courts, tous visibles. Il se pose au-dessus de ce qu’il change.", en: "One answer among a few short words, all in sight. It stands above what it changes."); }}>
         <Shown whole={true} says={fun(): String { return tr(fr: "Pour de vrai : à la souris, au doigt, ou avec les flèches.", en: "The real thing: use the mouse, a finger or the arrow keys."); }}>
-            <div>
+            <div class={s.choiceRow(roomy: roomy())}>
                 <Apart><Picker label="LilyFrame" value={fun(): String { return ours; }} onChoose={fun(v: String): Void { ours = v; }}
                     options={[option("froglet", tr(fr: "Sans JavaScript", en: "Without JavaScript")), option("unbound", tr(fr: "Avec JavaScript", en: "With JavaScript"))]}/></Apart>
                 <Apart><Picker label={tr(fr: "Comparé à", en: "Compared with")} value={fun(): String { return rival; }} onChoose={fun(v: String): Void { rival = v; }}

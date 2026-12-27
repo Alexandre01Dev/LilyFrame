@@ -1,0 +1,103 @@
+include std.dom;
+include "compare.moss" as s;
+import kit.{tr, roomy, Piece, Shown};
+import choice.{Picker, option};
+import number.{megabytes, Measured, onMac};
+
+/// One line of a comparison: a name, a small line under it, a number. ours: the bar is green.
+/// value: null when there is no number; `word` then says why, "Not measured" or "Coming soon". soon: there will be none, whatever is shown.
+export record Line { name: String, note: String, ours: Bool, value: Float?, word: String, soon: Bool }
+
+/// One line. Its elements stay when the value changes: the bar goes from one length to the other.
+fun Row(line: fun(): Line, max: fun(): Float, tight: Bool): Node {
+    const empty = fun(): Bool { return line().value == null; };
+    const bar = <i class={s.compareBar(ours: line().ours, roomy: roomy(), absent: empty())}></i>;
+    effect {
+        const v = line().value;
+        bar.style.setProperty("--max", str(max()));
+        bar.style.setProperty("--v", if (v != null) str(v) else "0");
+    }
+    return <li class={s.compareLine(roomy: roomy(), absent: empty(), soon: line().soon, tight: tight)}>
+        <span class={s.compareName}>{line().name}{if (line().note != "") <small class={s.compareNote}>{line().note}</small>}</span>
+        {bar}
+        <b class={s.compareNumber(roomy: roomy(), absent: empty())}>{said(line())}</b>
+    </li>;
+}
+
+fun said(l: Line): String { const v = l.value; return if (v != null) megabytes(v) else l.word; }
+
+/// The lines alone: they always are the same ones, in the same order; what they say follows the state that lines() reads.
+fun Lines(label: String, lines: fun(): List<Line>, max: fun(): Float, scale: Bool = true): Node {
+    var places: List<Int> = [];
+    for (i in 0..lines().length) { places.add(i); }
+    return <ul class={s.compareGroup} role="list" aria-label={label}>
+        {if (scale) <li class={s.compareScale(roomy: roomy())} aria-hidden="true">{if (roomy()) <span></span>}<span class={s.compareEnds}><span>0</span><span>{megabytes(max())}</span></span></li>}
+        {for (i in places) key(i) <Row line={fun(): Line { return lines()[i]; }} max={max} tight={!scale}/>}
+    </ul>;
+}
+
+/// For the pages: lines that share one scale, from zero to max(). what() names what is compared: when it changes, one sentence says the result aloud.
+export fun Compare(label: String, what: fun(): String, lines: fun(): List<Line>, max: fun(): Float): Node {
+    state asked = false;
+    const first = max();
+    effect { if (max() != first) { asked = true; } }
+    const sentence = fun(): String {
+        return what() + tr(fr: " : ", en: ": ") + lines().map(fun(l: Line): String { return l.name + " " + (if (l.value == null) said(l).toLower() else said(l)); }).join(", ") + ".";
+    };
+    return <div>
+        <Lines label={label} lines={lines} max={max}/>
+        <p class={s.compareAloud} aria-live="polite">{if (asked) sentence() else ""}</p>
+    </div>;
+}
+
+export fun CompareSheet(): Node {
+    return <Piece id="compare" title={fun(): String { return tr(fr: "Une ligne de comparaison", en: "A comparison line"); }}
+        about={fun(): String { return tr(fr: "Un nom, une barre, un chiffre. Dans un groupe, toutes les barres partent de zéro et ont la même échelle. Elle servira à la page Comparer, bientôt.", en: "A name, a bar, a number. In a group, every bar starts from zero and has the same scale. It is for the Compare page, coming soon."); }}>
+        <Live/>
+        <div class={s.compareCases(roomy: roomy())}>
+            <Case says={fun(): String { return tr(fr: "Mesuré, échelle de 100 Mo", en: "Measured, scale of 100 MB"); }} max={100.0}
+                lines={fun(): List<Line> { return [measured("LilyFrame", 28.6, true)]; }}/>
+            <Case says={fun(): String { return tr(fr: "Pas mesuré", en: "Not measured"); }} max={100.0}
+                lines={fun(): List<Line> { return [Line(name: "LilyFrame", note: tr(fr: "Graphismes, sous Windows", en: "Graphics, on Windows"), ours: true, value: null, word: tr(fr: "Pas mesuré", en: "Not measured"), soon: false)]; }}/>
+            <Case says={fun(): String { return tr(fr: "Bientôt", en: "Coming soon"); }} max={100.0}
+                lines={fun(): List<Line> { return [Line(name: "Tauri", note: "", ours: false, value: null, word: tr(fr: "Bientôt", en: "Coming soon"), soon: true)]; }}/>
+            <Case says={fun(): String { return tr(fr: "Une petite valeur à côté d’une grande, échelle de 350 Mo", en: "A small value beside a large one, scale of 350 MB"); }} max={350.0}
+                lines={fun(): List<Line> { return [measured("LilyFrame", 26.4, true), measured("Electron", 300.6, false)]; }}/>
+            <Case says={fun(): String { return tr(fr: "Un nom long", en: "A long name"); }} max={100.0}
+                lines={fun(): List<Line> { return [measured(tr(fr: "LilyFrame Unbound avec JavaScript", en: "LilyFrame Unbound with JavaScript"), 33.6, true)]; }}/>
+        </div>
+    </Piece>;
+}
+
+fun measured(name: String, value: Float, ours: Bool): Line { return Line(name: name, note: "", ours: ours, value: value, word: "", soon: false); }
+
+/// One state, and its name beside it.
+fun Case(says: fun(): String, lines: fun(): List<Line>, max: Float): Node {
+    return <figure class={s.compareCase(roomy: roomy())}>
+        <Lines label={says()} lines={lines} max={fun(): Float { return max; }} scale={false}/>
+        <figcaption class={s.compareSays(roomy: roomy())}>{says()}</figcaption>
+    </figure>;
+}
+
+fun Live(): Node {
+    state shown = "memory";
+    const without = fun(): String { return tr(fr: "Sans JavaScript", en: "Without JavaScript"); };
+    const js = fun(): String { return tr(fr: "Avec JavaScript", en: "With JavaScript"); };
+    const soon = fun(): String { return tr(fr: "Bientôt", en: "Coming soon"); };
+    // macOS, in MB: memory, the graphics in it, the folder to ship (WEIGHED, in home/weights/weights.js)
+    const pick = fun(memory: Float, graphics: Float, disk: Float): Float { return if (shown == "memory") memory else if (shown == "graphics") graphics else disk; };
+    const lines = fun(): List<Line> { return [
+        Line(name: "LilyFrame", note: without(), ours: true, value: pick(28.6, 7.5, 26.4), word: "", soon: false),
+        Line(name: "LilyFrame Unbound", note: js(), ours: true, value: pick(33.6, 7.4, 76.6), word: "", soon: false),
+        Line(name: "Electron", note: "", ours: false, value: pick(92.6, 6.9, 300.6), word: "", soon: false),
+        Line(name: "Tauri", note: "", ours: false, value: null, word: soon(), soon: true),
+        Line(name: "CEF", note: "", ours: false, value: null, word: soon(), soon: true)
+    ]; };
+    const names = fun(): String { return if (shown == "memory") tr(fr: "Mémoire", en: "Memory") else if (shown == "graphics") tr(fr: "Graphismes", en: "Graphics") else tr(fr: "Disque", en: "Disk"); };
+    return <div class={s.compareLive(roomy: roomy())}>
+        <Picker label={tr(fr: "Ce que prend le même petit chat", en: "What the same small chat takes")} value={fun(): String { return shown; }} onChoose={fun(v: String): Void { shown = v; }}
+            options={[option("memory", tr(fr: "Mémoire", en: "Memory")), option("graphics", tr(fr: "Graphismes", en: "Graphics")), option("disk", tr(fr: "Disque", en: "Disk"))]}/>
+        <div class={s.compareUnder}><Compare label="LilyFrame" what={names} lines={lines} max={fun(): Float { return pick(100.0, 8.0, 350.0); }}/></div>
+        <Measured note={onMac()} whole={true}/>
+    </div>;
+}

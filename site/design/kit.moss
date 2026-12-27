@@ -43,14 +43,14 @@ style title { font-weight: 500; font-size: 34px; line-height: 1.08; letter-spaci
 style about { margin-top: 12px; font-size: 17px; line-height: 1.5; color: text }
 
 // MOSS has neither flex-wrap nor grid-column: the states are pieces of a line (inline-block), and a whole one takes a line.
-style states { min-width: 0; variant wide { margin-right: -44px } }
+// Each state keeps its room on the right and under it; the box gives back the last ones (18px: up to the edge of a phone).
+style states { min-width: 0; margin: 0 -18px -28px 0; variant wide { margin: 0 -44px -34px 0 } }
 style shown {
     display: inline-block
     vertical-align: top
-    max-width: 100%
-    margin: 0 30px 28px 0
+    max-width: calc(100% - 18px)
+    margin: 0 18px 28px 0
     variant wide { max-width: calc(100% - 44px); margin: 0 44px 34px 0 }
-    variant whole { display: block; margin-right: 0 }
-    when wide and whole { margin-right: 44px }
-}
+    variant whole { display: block }
+    }
 style says { margin-top: 12px; font-size: 15px; line-height: 1.35; color: soft }
