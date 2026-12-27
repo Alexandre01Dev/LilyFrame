@@ -7074,8 +7074,8 @@ fn steps_finished(steps_done: usize, steps: usize, now: Instant, wait_until: Ins
     steps_done >= steps && now >= wait_until
 }
 
-/// How long a page nobody sees draws nothing before it lets go of its graphics device.
-#[cfg(windows)]
+/// How long a page stays out of sight before it gives back what its next frame makes again and, on Windows, how long it
+/// stays still there before it lets go of its graphics device.
 const GRAPHICS_REST: Duration = Duration::from_secs(8);
 
 /// A frame's scripts and view at least this long (ms) are work that puts the trim back (two seconds without such a
