@@ -1,0 +1,7 @@
+/* What the site adds to the built page (with the names of the pads, by froglet.js), and nothing else: the hand of a web page, a ring for the keyboard, a frog that crosses the water without the water being drawn again, and pads that go to their new place when a number changes. */
+html{-webkit-text-size-adjust:100%}main{position:relative;height:100vh;overflow:hidden}main>img:last-child{will-change:transform}
+button{cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}button:focus{outline:none}button:focus-visible{outline:3px solid #FFCF5C;outline-offset:3px;border-radius:50%}
+/* while the program starts again after a change of the code, its new page waits out of sight */
+.swap *{transition:none!important}.swap main~main{position:absolute;inset:0;visibility:hidden}
+.grow button{transition:left .5s cubic-bezier(.3,.9,.3,1),top .5s cubic-bezier(.3,.9,.3,1),width .5s cubic-bezier(.3,.9,.3,1),height .5s cubic-bezier(.3,.9,.3,1)}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}

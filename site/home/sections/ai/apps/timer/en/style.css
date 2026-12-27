@@ -10,7 +10,7 @@ body { margin: 0 }
 .sheet { transition: translate 1.1s cubic-bezier(.3, .7, .2, 1) }
 @media (prefers-reduced-motion: reduce) {
   .sheet { transition: none } }
-.sauce { display: grid; padding: 78px 13% }
+.picked { display: grid; padding: 78px 13% }
 .what, .next { position: absolute; top: 26px; margin: 0 }
 .what { left: clamp(18px, 5vw, 32px) }
 .next { right: clamp(18px, 5vw, 32px) }
@@ -20,7 +20,8 @@ body { margin: 0 }
 .deck { grid-template-columns: 14fr 8fr 6fr 58px auto }
 .leg { height: 84px; border: 0 }
 .leg { padding: 12px 0 28px min(2vw, 14px) }
-.start { align-self: center; margin: 0 20px; height: 48px }
+.start { align-self: center; height: 48px }
+.start { margin: 0 clamp(12px, 4vw, 20px) }
 
 /* Letters */
 .board { font: 600 clamp(15px, 4vw, 20px)/1.3 Inter, sans-serif }
@@ -30,18 +31,18 @@ body { margin: 0 }
 .board[data-step="ten"] .time { font-size: min(88vh, 118vw) }
 .leg { font: 500 clamp(14px, 4vw, 17px) Inter, sans-serif }
 .leg { text-align: left; color: #0A1D3A }
-.start { font: 600 17px Inter, sans-serif; padding: 0 26px }
+.start { font: 600 17px Inter, sans-serif }
+.start { padding: 0 clamp(12px, 5vw, 26px) }
 
-/* Colours: sauce, cheese, basil */
+/* Colours: the petals, the heart, the leaf */
 .board { background: #DFE8EA; color: #0A1D3A }
-.sauce { background: #D9341F }
-.sauce::before { content: ""; background: #fff }
-.cheese { background: #FFC81E }
-.basil { background: #5CC582 }
-.board[data-step="sauce"] p { color: #fff }
-.board[data-step="table"] { background: #D9341F; color: #fff }
+.picked { background: #F78BB6 }
+.picked::before { content: ""; background: #fff }
+.cut { background: #FFC81E }
+.sent { background: #5CC582 }
+.board[data-step="here"] { background: #F78BB6 }
 .deck { background: #fff }
-.leg { background: none; border-top: 10px solid #D9341F }
+.leg { background: none; border-top: 10px solid #F78BB6 }
 .leg.gold { border-color: #FFC81E }
 .leg.green { border-color: #5CC582 }
 .start { border: 0; border-radius: 6px; background: #E4EAEC }
@@ -51,9 +52,9 @@ body { margin: 0 }
 button { outline-offset: -7px }
 button:focus-visible { outline: 3px solid currentColor }
 
-/* What is on the pizza, one over the other */
-.board[data-step="sauce"] .sauce { translate: 0 0 }
-.board[data-step="cheese"] .sauce { translate: 0 0 }
-.board[data-step="cheese"] .cheese { translate: 0 0 }
-.board[data-step="basil"] .sheet { translate: 0 0 }
+/* What is done, one over the other */
+.board[data-step="picked"] .picked { translate: 0 0 }
+.board[data-step="cut"] .picked { translate: 0 0 }
+.board[data-step="cut"] .cut { translate: 0 0 }
+.board[data-step="sent"] .sheet { translate: 0 0 }
 .board[data-step="ten"] .sheet { translate: 0 0 }

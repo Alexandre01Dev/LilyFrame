@@ -1,0 +1,26 @@
+{
+    "about": "What no public page of LilyFrame says. pattern is looked for in every language, with any blank between two words. check.mjs finds them; tools/settings.json (phrases) says that a build refuses the page.",
+    "rules": [
+        {
+            "id": "not-tried",
+            "pattern": "\\b(?:not|never|haven't|hasn't|have not|has not|had not)(?: been)?(?: yet)?(?: been)? (?:tried|tested|verified|checked by us|run (?:it )?ourselves|run by us)\\b|\\buntested\\b|\\bnot tried\\b|\\bnobody has tried\\b|\\bfrom the (?:code|source), not\\b",
+            "fr": "\\b(?:pas|jamais)(?: encore)?(?: été)? (?:essayée?s?|testée?s?|vérifiée?s?)\\b|\\bnon testée?s?\\b|\\bpas encore essayé nous-mêmes\\b|\\bnous n[’']avons (?:pas|jamais)(?: encore)? (?:essayé|testé|vérifié)",
+            "why": "A public page never says that something is written and not tried.",
+            "instead": "<Yet/> (Coming soon, Bientôt) with one sentence on what it will bring; or the steps, when the repository proves that they work"
+        },
+        {
+            "id": "sandbox",
+            "pattern": "\\bsandbox(?:ed|es)?\\b",
+            "fr": "\\bbac à sable\\b",
+            "why": "The permissions are no sandbox.",
+            "instead": "permission, or it reaches nothing until …"
+        },
+        {
+            "id": "production-ready",
+            "pattern": "\\b(?:production[- ]ready|battle[- ]tested|blazing(?:ly)? fast)\\b",
+            "fr": "\\bprête?s? pour la production\\b",
+            "why": "Nothing proves it.",
+            "instead": "what it does, in plain words"
+        }
+    ]
+}

@@ -1,0 +1,14 @@
+include std.dom;
+import site.{Page, Lead, Run, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Ask for the same two views before and after the edit. Keep the original pictures in a separate folder.</Lead>
+        <InFroglet><Run command="froglight --site out --size 390x480 --hidden --capture small.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 390x480 --hidden --capture small.bmp"/></InHtml>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture wide.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture wide.bmp"/></InHtml>
+        <p><em>Read the whole title and the last sentence of the reminder in each picture. Point out any clipped word. Check that the right edge of the field is visible.</em></p>
+        <p>If a picture is missing, ask for the command and its output. A successful test of the field cannot tell you where a line wraps.</p>
+    </Page>;
+}

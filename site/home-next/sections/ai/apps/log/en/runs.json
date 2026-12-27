@@ -1,0 +1,42 @@
+{
+ "name": {
+  "right": "    if (n == 7) { return YardWork.done; }",
+  "wrong": "    if (n == 7) { return YardWork.finished; }",
+  "code": "FLET1345",
+  "says": "`YardWork` has no option `finished`: the choice [data-work] of the class .yard takes \"open\", \"done\".",
+  "at": "main.flet:26:35",
+  "from": 34,
+  "length": 8,
+  "line": "    if (n == 7) { return YardWork.finished; }",
+  "help": [
+   "help: the nearest options: `YardWork.done`, `YardWork.open`."
+  ],
+  "errors": 1,
+  "then": "OK main.flet (247 functions, 4330 instructions)"
+ },
+ "look": {
+  "by": "picture",
+  "size": "700x580",
+  "right": ".name { left: 9.6%; top: 20.5%; rotate: 10deg }",
+  "wrong": ".name { left: 9.6%; top: 11% }"
+ },
+ "tests": [
+  {
+   "name": "Five of seven are painted",
+   "ms": 5
+  },
+  {
+   "name": "A bare plank gets its primer first",
+   "ms": 816
+  },
+  {
+   "name": "A primed plank gets its paint",
+   "ms": 405
+  },
+  {
+   "name": "All painted, she is ready for Saturday",
+   "ms": 1406
+  }
+ ],
+ "end": "4 passed, 0 failed, 4 in all, 2657 ms"
+}

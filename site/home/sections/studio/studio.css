@@ -29,7 +29,7 @@
 .studio-section .frame{position:relative;grid-row:2;touch-action:pan-y}
 .studio-section .frame:focus-visible{outline-offset:6px}
 .studio-section .sheet{position:relative;overflow:hidden;border-radius:4px}
-.studio-section .frame::before{content:"";position:absolute;inset:0;background:linear-gradient(var(--paper) 7%,var(--band) 9% 38%,var(--paper) 42%);filter:blur(64px);opacity:.18;pointer-events:none;z-index:-1}
+:root:not([data-level=still],[data-level=light]) .studio-section .frame::before{content:"";position:absolute;inset:0;background:linear-gradient(var(--paper) 7%,var(--band) 9% 38%,var(--paper) 42%);filter:blur(64px);opacity:.18;pointer-events:none;z-index:-1}
 .studio-section .page{transform-origin:0 0;transform:translateY(calc(0px - var(--pan,0px))) scale(var(--s,1))}
 .studio-section .page.older{position:absolute;left:0;top:0}
 .studio-section:not(.compared) .older{display:none} /* the comparison is over: nothing of it may stay on the page */

@@ -1,0 +1,29 @@
+test("One seat is left") {
+    expect(page.locator("#left")).toHaveText("One seat left.");
+    expect(page.locator("#you")).toHaveText("free");
+}
+
+test("A name takes the seat") {
+    page.getByLabel("One seat left.").fill("You");
+    page.getByRole("button", { name: "I’m in" }).click();
+    expect(page.locator("#you")).toHaveText("You");
+}
+
+test("Then everyone has a seat") {
+    page.locator("#name").fill("You");
+    page.keyboard.press("Enter");
+    expect(page.locator("#left")).toHaveText("Everyone has a seat.");
+    expect(page.locator("#name")).toBeHidden();
+}
+
+test("Change frees the seat") {
+    page.locator("#name").fill("You");
+    page.locator("#go").click();
+    page.locator("#go").click();
+    expect(page.locator("#you")).toHaveText("free");
+}
+
+test("An empty name changes nothing") {
+    page.locator("#go").click();
+    expect(page.locator("#left")).toHaveText("One seat left.");
+}

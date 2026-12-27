@@ -1,0 +1,15 @@
+/* What the scenes of the night share: the picture that waits under the canvas, and the two kinds of buttons. */
+.night-box{position:absolute;inset:0;overflow:hidden;background:#07161B}
+/* Let the film stand between its introduction and controls regardless
+   of which of the two lazy stylesheets finishes loading first. */
+@media(max-width:999px){.motion-scene.night-box{position:relative;inset:auto}}
+.night-box>img{position:absolute;left:0;top:0;max-width:none;transform-origin:0 0}
+/* (its edges go into the night of the page: two plain gradients over it, which cost less than a mask) */
+.night-box::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(#07161B,#07161B00) 0 0/100% var(--head,130px) no-repeat,linear-gradient(#07161B00,#07161B) 0 100%/100% var(--foot,120px) no-repeat}.night-box.ready::after{content:none}
+.night-box>canvas{position:absolute;left:0;top:0;width:100%;height:100%;opacity:0;transition:opacity .6s}.night-box.ready>canvas{opacity:1}
+.night-first,.night-other{display:inline-grid;place-items:center;min-height:52px;padding:0 24px;border-radius:14px;font-weight:500;font-size:18px;line-height:1.2;text-align:center;cursor:pointer}
+.night-first{background:#F78BB6;color:#3B0B22}.night-first:hover{background:#FFA3C6}.night-first:disabled{background:#17414A;color:#BBD3D0;cursor:default}
+.night-other{background:#17414A;color:#EFF7F2}.night-other:hover{background:#1F525D}
+.night-first[hidden],.night-other[hidden]{display:none}
+:is(.night-first,.night-other):focus-visible{outline:3px solid #FFCF5C;outline-offset:3px}
+@media(prefers-reduced-motion:reduce){.night-box>canvas{transition:none}}

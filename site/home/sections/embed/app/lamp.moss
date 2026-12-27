@@ -1,0 +1,28 @@
+tokens { color.lamp: #FFC24D }
+tokens { color.night: #10262E }
+
+page { body { margin: 0 } }
+
+style room {
+    position: relative; height: 100vh; overflow: hidden; cursor: pointer; user-select: none
+    color: color.lamp; background: color.night
+}
+style lit {
+    position: absolute; left: 0; right: 0; bottom: 0; overflow: hidden
+    color: color.night; background: color.lamp
+}
+// Held from below, so that both copies fall on the same place.
+style figure {
+    position: absolute; left: 3.6vw; bottom: 26vh; margin: 0
+    font: 500 min(46vw, 92vh) .72 Fira; letter-spacing: -.05em
+}
+style name { position: absolute; left: 4.6vw; bottom: 7.5vh; margin: 0; font: 500 max(5vw, 21px) 1.1 Fira; letter-spacing: -.02em }
+style switch {
+    position: absolute; right: 4.6vw; bottom: 7.5vh; width: 66px; height: 38px; padding: 0; cursor: pointer
+    border: 2px solid color.lamp; radius: 19px; background: color.night
+    ::after {
+        content: ""; position: absolute; left: 4px; top: 4px; width: 26px; height: 26px; radius: 13px
+        background: color.lamp; transition: transform 160ms
+    }
+    variant up { ::after { transform: translateX(28px) } }
+}

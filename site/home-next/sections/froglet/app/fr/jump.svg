@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 823 972" class="froglet-saute" role="img" aria-label="Froglet : il saute">
+  <title>Froglet : il saute</title>
+  <!-- Le dessin est celui de froglet-identite/mascotte/06-saute.svg. Ici : le vert des fonds foncés, et pas d’ombre au sol. -->
+  <!-- La mascotte de Froglet : il saute. Chaque membre est un groupe qui tourne autour de son articulation (transform-origin). -->
+
+  <!-- LES COULEURS. On change un code ici, tout le dessin suit.
+       ombre        l'ombre au sol
+       loin         les membres du fond, un vert plus foncé
+       grenouille   la grenouille
+       iris         le jaune de l'œil
+       pupille      le carré de l'œil, les traits foncés
+       reflet       le petit point de lumière
+       L            le bleu-vert du L : nénuphar, couverture, petits signes
+       (Ne rien écrire entre les accolades en dehors des couleurs : macOS afficherait du noir.) -->
+  <style>
+    :root, .froglet-saute { --ombre: #0000; --loin: #6FAE33; --grenouille: #97D44E; --iris: #FFD25A; --pupille: #173D2B; --reflet: #FFFFFF; --L: #138A7A }
+    .ombre { fill: var(--ombre) }
+    .loin { fill: var(--loin) }
+    .grenouille { fill: var(--grenouille) }
+    .iris { fill: var(--iris) }
+    .pupille { fill: var(--pupille) }
+    .reflet { fill: var(--reflet) }
+    .trait-pupille { fill: none; stroke: var(--pupille); stroke-linecap: round; stroke-linejoin: round }
+    .trait-L { fill: none; stroke: var(--L); stroke-linecap: round; stroke-linejoin: round }
+  </style>
+
+  <!-- L'ANIMATION. Elle dort. Pour la lancer : ajouter le mot anime à la classe du dessin (class="froglet-saute anime"). -->
+  <style>
+    .froglet-saute.anime #personnage { animation: saute-saut 3.4s ease-in-out -1.5s infinite }
+    .froglet-saute.anime #ombre { animation: saute-sol 3.4s ease-in-out -1.5s infinite }
+    .froglet-saute.anime #elan { animation: saute-elan 3.4s ease-in-out -1.5s infinite }
+    @keyframes saute-saut { 0%, 22%, 82%, 100% { transform: translate(-46px, 88px) rotate(15deg) } 44%, 56% { transform: none } }
+    @keyframes saute-sol { 0%, 22%, 82%, 100% { transform: scaleX(1.25) } 44%, 56% { transform: none } }
+    @keyframes saute-elan { 0%, 24%, 74%, 100% { opacity: 0 } 40%, 56% { opacity: 1 } }
+    @media (prefers-reduced-motion: reduce) { .froglet-saute.anime * { animation: none !important } }
+  </style>
+
+  <path id="ombre" class="ombre" style="transform-origin: 435px 920px" d="
+    M565,920 C565,926.1 506.8,931 435,931 C363.2,931 305,926.1 305,920 C305,913.9 363.2,909 435,909
+    C506.8,909 565,913.9 565,920 Z
+  "/>
+
+  <g id="personnage" style="transform-origin: 315px 710px">
+    <!-- derrière, tourne autour de la hanche -->
+    <g id="patte-arriere" style="transform-origin: 353px 564px">
+      <path class="loin" d="
+        M323.9,553.4 C315.1,581.6 313.5,604.9 310.8,633.7 C308.8,654.7 305.8,671.3 293.6,689.1
+        C282.6,705.2 259.5,728.1 245.3,743.3 C228.2,761.5 211.8,780.4 196.6,800.4
+        C190.2,808.3 191.4,820 199.4,826.4 C207.3,832.8 219,831.6 225.4,823.6
+        C240.9,805.7 257.3,788.6 274.5,772.3 C291.7,755.9 316.2,734.4 330.4,716.9
+        C368.1,670.1 360,625.4 382.1,574.6 C388,558.5 379.7,540.7 363.6,534.9 C347.5,529 329.7,537.3 323.9,553.4 Z
+      "/>
+    </g>
+    <!-- derrière, tourne autour de l'épaule -->
+    <g id="bras-arriere" style="transform-origin: 419px 480px">
+      <path class="loin" d="
+        M417.5,449 C376.9,455.9 349,454 309.8,440.7 C275.5,429.1 243.4,410.3 216.5,385.9
+        C208.8,378.5 196.4,378.7 188.9,386.5 C181.5,394.2 181.7,406.6 189.5,414.1
+        C219,443.9 255.5,466.5 294.4,482.1 C329.1,496.1 383.3,509.2 420.5,511 C437.6,510.2 450.8,495.6 450,478.5
+        C449.2,461.4 434.6,448.2 417.5,449 Z
+      "/>
+    </g>
+    <!-- le bâton du corps -->
+    <path id="corps" class="grenouille" d="
+      M397.3,409.1 C401.6,424.5 399.8,438 393.1,452.4 C384.6,471 369.3,488.7 355.2,503.4
+      C337.3,522.1 318,539.5 299.6,557.8 C284,571.8 282.7,595.8 296.8,611.4 C310.8,627 334.8,628.3 350.4,614.2
+      C371.1,597.5 392.4,581.7 412.6,564.4 C435.7,544.6 457.5,522.7 473.2,496.5
+      C492.7,464 500.4,428.5 494.7,390.9 C489.6,364 463.7,346.3 436.9,351.3 C410,356.4 392.3,382.3 397.3,409.1 Z
+    "/>
+    <!-- tourne autour de la hanche -->
+    <g id="patte-avant" style="transform-origin: 325px 586px">
+      <path class="grenouille" d="
+        M298.6,558.6 C272.7,588.7 251.2,622.3 224,651.3 C198.5,678.6 168.7,702 133.3,714.8
+        C122.7,718 116.7,729.2 119.8,739.7 C123,750.3 134.2,756.3 144.7,753.2 C188.3,742.2 225,717.6 259.5,689.7
+        C290.4,664.6 319.9,637.8 351.4,613.4 C366.5,598.8 366.9,574.8 352.4,559.6
+        C337.8,544.5 313.8,544.1 298.6,558.6 Z
+      "/>
+    </g>
+    <!-- tourne autour du cou -->
+    <g id="tete" style="transform-origin: 446px 400px">
+      <path class="grenouille" d="
+        M400.1,418.5 C379.9,368.5 377.5,297.3 371.9,253.6 C368.5,227.2 383,201.7 407.5,191 L751.4,41.5
+        C759.9,37.8 769.9,39.9 776.2,46.7 C782.6,53.5 784,63.6 779.6,71.9 C735.8,153.5 594.6,287.5 501.4,369.2
+        C495,374.8 492.9,383.9 496.1,391.8 L495.5,401.7 C494.7,425.1 477.6,444.7 454.6,448.7
+        C431.6,452.8 408.9,440.2 400.1,418.5 Z
+      "/>
+      <g id="oeil">
+        <g id="oeil-ouvert">
+          <circle id="iris" class="iris" cx="497" cy="176.6" r="62"/>
+          <g id="regard">
+            <path id="pupille" class="pupille" d="
+              M488.2,146.7 L521.6,133.3 C526.2,131.4 531.4,133.6 533.3,138.2 L546.8,171.6
+              C548.6,176.2 546.4,181.5 541.8,183.3 L508.4,196.8 C503.8,198.7 498.6,196.5 496.7,191.8 L483.2,158.5
+              C481.4,153.9 483.6,148.6 488.2,146.7 Z
+            "/>
+            <circle id="reflet" class="reflet" cx="522.2" cy="148.1" r="8.8"/>
+          </g>
+        </g>
+        <g id="paupiere" opacity="0">
+          <circle class="grenouille" cx="497" cy="176.6" r="63.5"/>
+          <path id="cils" class="trait-pupille" stroke-width="11.5" d="M465.3,186.2 C488.8,206.9 524,192.7 527.4,161.1"/>
+        </g>
+      </g>
+    </g>
+    <!-- tourne autour de l'épaule -->
+    <g id="bras-avant" style="transform-origin: 431px 470px">
+      <path class="grenouille" d="
+        M418.9,507.1 C477.6,519.3 552.1,509.1 607.4,486.5 C662,464.1 711.1,428.6 751.3,385.5
+        C759.9,376.5 759.5,362.3 750.5,353.7 C741.5,345.1 727.3,345.5 718.7,354.5
+        C682.7,391.4 638.8,423.2 589.8,440.3 C536.7,458.8 493.5,458.6 443.1,432.9
+        C422.7,426.2 400.6,437.4 393.9,457.9 C387.2,478.3 398.4,500.4 418.9,507.1 Z
+      "/>
+    </g>
+  </g>
+
+  <path id="elan" class="trait-L" stroke-width="10" d="M119,794 C89,804 63,822 45,846 M179,860 C163,876 151,894 145,916"/>
+</svg>

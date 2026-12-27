@@ -1,0 +1,15 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Prepare a folder that can move with the application. Start with the file you made in <Xref page="learn/11-one-file">lesson 11</Xref>.</Lead>
+        <h2>What goes in the folder?</h2>
+        <ol><li>Take the Windows version of FrogLight and keep its companion files beside the executable.</li>
+        <li>Add notes.lfb. Open PowerShell in this folder.</li></ol>
+        <Run command="./froglight.exe notes.lfb"/>
+        <p>Check the title before trying to save anything. This command grants no access to your documents. If the application needs files, review <Xref page="guides/permissions">Permissions</Xref>.</p>
+        <h2>Test the copy</h2>
+        <p>Compress the whole folder. Extract it under another name and repeat the command there. If a library is missing, compare the extracted folder with the original FrogLight folder.</p>
+    </Page>;
+}

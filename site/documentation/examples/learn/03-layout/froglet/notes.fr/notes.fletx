@@ -1,0 +1,16 @@
+include std.dom;
+include "notes.css" as css;
+
+export fun App(): Node {
+    return <main class={css.notes}>
+        <h1>Carnet</h1>
+        <div class={css.sheet}>
+            <textarea class={css.text} aria-label="Votre note"
+                placeholder="Écrivez ici"></textarea>
+            <aside>
+                <h2>À retenir</h2>
+                <p>Lily a commandé cinq nénuphars. Un pour vous.</p>
+            </aside>
+        </div>
+    </main>;
+}

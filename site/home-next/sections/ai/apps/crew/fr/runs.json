@@ -1,0 +1,46 @@
+{
+ "name": {
+  "right": "    page.sheet.addStyle(css.sheet(crew: crew));",
+  "wrong": "    page.sheet.addStyle(css.sheet(full: !free));",
+  "code": "FLET1344",
+  "says": "`css.sheet` has no parameter `full`: the class .sheet of style.css has no variant or choice that gives it.",
+  "at": "main.flet:15:35",
+  "from": 34,
+  "length": 4,
+  "line": "    page.sheet.addStyle(css.sheet(full: !free));",
+  "help": [
+   "help: `css.sheet` takes `crew: SheetCrew` ([data-crew])."
+  ],
+  "errors": 1,
+  "then": "OK main.flet (246 functions, 4206 instructions)"
+ },
+ "look": {
+  "by": "inspector",
+  "size": "1160x640",
+  "right": ".when, .place { color: #6A6353 }",
+  "wrong": ".when, .place { color: #C9BCA0 }"
+ },
+ "tests": [
+  {
+   "name": "Il reste une place, la barre",
+   "ms": 3
+  },
+  {
+   "name": "Un nom prend la barre",
+   "ms": 961
+  },
+  {
+   "name": "L’équipage est au complet",
+   "ms": 723
+  },
+  {
+   "name": "Changer libère la place",
+   "ms": 736
+  },
+  {
+   "name": "Un nom vide ne change rien",
+   "ms": 748
+  }
+ ],
+ "end": "5 passed, 0 failed, 5 in all, 3187 ms"
+}

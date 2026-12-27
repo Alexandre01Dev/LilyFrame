@@ -1,0 +1,64 @@
+// from: 7468c37b
+include std.dom;
+import site.{Page, Lead, Run, Example, Folder, InFroglet, InHtml, Pair, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            La grille, les requêtes de conteneur et les couleurs de la nuit s’écrivent comme dans toute page. Voici une
+            seule feuille pour une fenêtre large, une étroite, le jour et la nuit.
+        </Lead>
+        <Example id="learn/03-layout"/>
+        <p>Changez la lumière de la fenêtre. Sur un grand écran, une réglette la rend aussi plus étroite.</p>
+
+        <h2>Deux colonnes quand il y a la place</h2>
+        <p>
+            Dans l’écran, un seul <code>div</code> est nouveau : il contient le champ et la note, et sa classe
+            est <code>css.sheet</code>. Tout le reste est dans la feuille.
+        </p>
+        <ul>
+            <li><code>display: grid</code> met les deux l’un sous l’autre, avec un écart.</li>
+            <li><code>container-type: inline-size</code> dit qu’on peut demander la largeur
+                de <code>.notes</code>.</li>
+            <li><code>@container (width &gt; 560px)</code> la demande. Au-delà de 560 pixels, la note passe à droite du
+                champ, dans une colonne de 200.</li>
+        </ul>
+        <p>
+            Une requête de conteneur regarde la boîte, là où une requête de média regarde la fenêtre. Si un jour vous
+            mettez le carnet dans la moitié d’un écran plus grand, il choisira encore bien. <code>@media</code> marche
+            aussi.
+        </p>
+
+        <h2>Une feuille pour le jour et la nuit</h2>
+        <p>
+            <code>color-scheme: light dark</code> dit que la page a les deux, et <code>light-dark()</code> contient les
+            deux couleurs, celle du jour d’abord. Les champs, les barres de défilement et les boutons suivent aussi. Il
+            n’y a rien à écrire en Froglet pour cela, et rien à faire quand le système change : la page le suit.
+        </p>
+
+        <h2>Voir les autres tailles sans rien bouger</h2>
+        <p>Deux options de la commande ouvrent la fenêtre comme quelqu’un d’autre l’aurait :</p>
+        <InFroglet><Run command={"froglight --site out --size 420x560 --color-scheme light\n" + "froglight --site out --size 720x480 --color-scheme dark"} on="Windows, macOS"/></InFroglet>
+        <InHtml><Run command={"froglight --site notes --size 420x560 --color-scheme light\n" + "froglight --site notes --size 720x480 --color-scheme dark"} on="Windows, macOS"/></InHtml>
+        <Pair>
+            <Shot src="examples/learn/03-layout/output/froglet.narrow.fr.png" alt="Le carnet, étroit : le mot à retenir est sous le champ"/>
+            <Shot src="examples/learn/03-layout/output/froglet.night.fr.png" alt="Le carnet la nuit : un fond vert sombre, et la note à droite du champ"/>
+        </Pair>
+        <p>Sans <code>--color-scheme</code>, la fenêtre a la lumière du système.</p>
+
+        <h2>Quand une règle ne fait rien</h2>
+        <p>
+            <strong>La classe est là, son style non.</strong> frog vérifie les noms dans l’écran : la classe existe
+            donc. Regardez la feuille. Une règle qui contient une faute est laissée de côté, comme dans un navigateur.
+        </p>
+        <p>
+            <strong>Les deux colonnes ne viennent jamais.</strong> Une requête de conteneur interroge le parent le plus
+            proche qui a <code>container-type</code>. Un élément ne peut pas s’interroger lui-même : c’est pourquoi la
+            grille est dans <code>.sheet</code> et le conteneur est <code>.notes</code>.
+        </p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Une page à la taille de sa fenêtre, le jour comme la nuit.</p>
+        <Folder id="learn/03-layout"/>
+    </Page>;
+}

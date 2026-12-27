@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The pond, alone</title>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="pond.css"><link rel="stylesheet" href="six.css">
+<style>
+@font-face{font-family:Inter;src:url(../../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+:root{--marge:max(clamp(18px,4vw,60px),calc(50% - 780px))}body{background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflow-x:hidden}
+</style>
+<section id="pond"></section>
+<script type="module">
+// The scene alone. ?lang=fr for French, ?lit to have the six windows lit at once.
+import { pond } from './pond.js'
+const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang; window.scene = await pond(document.querySelector('#pond'), { lang })
+</script>
+</html>

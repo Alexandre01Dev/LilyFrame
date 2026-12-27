@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A page in somebody else’s scene</title>
+<!-- A small WebGL scene that knows nothing of the engine: slabs lit from above. The page is a texture on the first one, and still
+     takes the pointer, the wheel and the keys.   ?page=<address> -->
+<style>
+html, body { margin: 0; height: 100%; background: #07161B; }
+canvas { display: block; width: 100%; height: 100%; outline: 0; }
+</style>
+</head>
+<body>
+<canvas aria-label="A page laid out and drawn by LilyFrame’s engine, on a slab"></canvas>
+<script type="module">
+import { Engine } from '../engine.js';
+import { Renderer } from '../renderer.js';
+import { Input } from '../input.js';
+import { view, at } from '../space.js';
+import { kept } from '../state.js';
+
+const canvas = document.querySelector('canvas'), gl = canvas.getContext('webgl2', { antialias: true }), W = 1000, H = 640, DEEP = 26;
+
+// ---- The scene ----
+const program = gl.createProgram();
+for (const [kind, text] of [[gl.VERTEX_SHADER, `#version 300 es
+  in vec3 place; in vec3 normal; uniform mat4 seen; uniform vec3 size; out vec2 uv; out vec3 n;
+  void main() { uv = vec2(place.x, 1.0 - place.y); n = normal; gl_Position = seen * vec4(place * size, 1.0); }`],
+[gl.FRAGMENT_SHADER, `#version 300 es
+  precision highp float; in vec2 uv; in vec3 n; uniform sampler2D paper; uniform vec3 light, plain; out vec4 color;
+  void main() { float lit = 0.45 + 0.55 * max(dot(n, light), 0.0); color = vec4(n.z > 0.5 ? texture(paper, uv).rgb * (0.8 + 0.2 * lit) : plain * lit, 1.0); }`]]) {
+  const shader = gl.createShader(kind);
+  gl.shaderSource(shader, text);
+  gl.compileShader(shader);
+  gl.attachShader(program, shader);
+}
+gl.linkProgram(program);
+const where = name => gl.getUniformLocation(program, name), corners = [];
+for (const [n, u, v] of [[[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [0, 1, 0], [1, 0, 0]], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]], [[0, 1, 0], [0, 0, 1], [1, 0, 0]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]]]) {
+  const start = n.map((c, i) => (c > 0 ? 1 : 0) - (i === 2 ? 1 : 0));
+  for (const [a, b] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) corners.push(...start.map((c, i) => c + a * u[i] + b * v[i]), ...n);
+}
+const box = gl.createVertexArray();
+gl.bindVertexArray(box);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(corners), gl.STATIC_DRAW);
+['place', 'normal'].forEach((name, i) => { const a = gl.getAttribLocation(program, name); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 3, gl.FLOAT, false, 24, 12 * i); });
+gl.enable(gl.DEPTH_TEST);
+gl.useProgram(program);
+
+// ---- The page on it ----
+const renderer = kept(gl, () => new Renderer(gl)), sheet = renderer.sheet(), scale = Math.min(2, devicePixelRatio), lean = { x: 0.5, y: 0.5, now: [0.3, -0.4] };
+const page = new Engine().open({ address: new URL(new URLSearchParams(location.search).get('page') || '/en/book/01-hello.html', location.href).href, width: W, height: H, scale });
+let texture = null, fresh = 0;
+page.on('frame', frame => kept(gl, () => {
+  sheet.take(frame.list, { width: Math.round(frame.width * scale), height: Math.round(frame.height * scale), scale });
+  ({ texture } = renderer.texture(sheet, { smaller: true }));
+  fresh++;
+}));
+const seen = () => view({ width: canvas.width, height: canvas.height, w: W, h: H, lean: lean.now[0], turn: lean.now[1], size: Math.min(canvas.width / W, canvas.height / H) * 0.82 });
+new Input(canvas, (x, y, held) => {
+  const place = at(seen(), x / innerWidth * 2 - 1, 1 - y / innerHeight * 2);
+  return place && (held || place[0] >= 0 && place[1] >= 0 && place[0] < W && place[1] < H) ? { page, x: place[0], y: place[1] } : null;
+}, () => [innerWidth / 2, innerHeight / 2]);
+addEventListener('pointermove', e => Object.assign(lean, { x: e.clientX / innerWidth, y: e.clientY / innerHeight }));
+
+function draw() {
+  const [width, height] = [canvas.clientWidth, canvas.clientHeight].map(v => Math.round(v * devicePixelRatio));
+  if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+  lean.now = lean.now.map((v, i) => v + ([0.35 - lean.y * 0.5, lean.x * 0.9 - 0.45][i] - v) * 0.1);
+  gl.viewport(0, 0, width, height);
+  gl.clearColor(0.03, 0.09, 0.11, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix4fv(where('seen'), false, seen());
+  gl.uniform3f(where('size'), W, H, DEEP);
+  gl.uniform3f(where('light'), 0.3, -0.8, 0.52);
+  gl.uniform3f(where('plain'), 0.72, 0.86, 0.84);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.drawArrays(gl.TRIANGLES, 0, corners.length / 6);
+  for (; fresh; fresh--) page.drawn();
+  requestAnimationFrame(draw);
+}
+draw();
+window.test = { page, gl, sheet, renderer };
+page.on('ready', () => { window.test.opened = Math.round(performance.now()); });
+</script>
+</body>
+</html>

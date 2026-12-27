@@ -1,0 +1,15 @@
+// from: e467f8c6
+include std.dom;
+import site.{Page, Lead, Run, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Demandez les deux mêmes vues avant et après la modification. Conservez les images de départ dans un dossier séparé.</Lead>
+        <InFroglet><Run command="froglight --site out --size 390x480 --hidden --capture small.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 390x480 --hidden --capture small.bmp"/></InHtml>
+        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture wide.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture wide.bmp"/></InHtml>
+        <p><em>Lis le titre entier et la dernière phrase du rappel sur chaque image. Indique chaque mot coupé. Vérifie que le bord droit du champ est visible.</em></p>
+        <p>Si une image manque, demandez la commande et sa sortie. Un test réussi sur le champ ne permet pas de savoir où une ligne se coupe.</p>
+    </Page>;
+}

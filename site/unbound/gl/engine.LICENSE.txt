@@ -1,0 +1,14 @@
+LilyFrame WebAssembly engine | Unbound
+
+For releases carrying the repository's current LICENSE, the available
+options for covered first-party code are AGPL-3.0-only, Community or
+Enterprise. See LICENSE and LICENSES/EXCLUSIONS.md at the repository root.
+Use the applicable terms for the exact build you received.
+
+This summary does not relicense older binaries. The original development
+notice for the archived build is recorded in engine.PROVENANCE.md in the
+source tree. Verify the build's provenance and the corresponding source
+before redistributing it.
+
+Rust and third-party notices are in engine.RUST.txt. Fonts keep the terms
+in fonts/OFL.txt.

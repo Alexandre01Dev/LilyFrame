@@ -1,0 +1,16 @@
+/// A page in a browser has no files: its notes last as long as it does.
+var kept = {"lily.txt": "Five lily pads.\nOne is yours."};
+
+export fun names(): List<String> {
+    var found: List<String> = [];
+    for (name in kept) { found.add(name); }
+    return found;
+}
+
+export fun read(name: String): String {
+    return kept[name];
+}
+
+export fun write(name: String, text: String): Void {
+    kept[name] = text;
+}

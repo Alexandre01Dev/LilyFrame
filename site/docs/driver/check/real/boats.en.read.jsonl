@@ -1,0 +1,106 @@
+{"event":"pass","name":"finds the boats built in oak"}
+{"event":"fail","name":"1 count","line":8,"message":"expect(locator(\"html\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"1 text","line":9,"message":"expect(locator(\"html\")).toHaveText(\"?\") : obtenu \"At the quay tonight3 boatsFindoakHeronyawl, oak11 mAvocetcutter, oak12 mPloversmack, oak10 m\""}
+{"event":"fail","name":"1 seen","line":10,"message":"expect(locator(\"html\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"2 count","line":11,"message":"expect(locator(\"body\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"2 text","line":12,"message":"expect(locator(\"body\")).toHaveText(\"?\") : obtenu \"At the quay tonight3 boatsFindoakHeronyawl, oak11 mAvocetcutter, oak12 mPloversmack, oak10 m\""}
+{"event":"fail","name":"2 seen","line":13,"message":"expect(locator(\"body\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"3 count","line":14,"message":"expect(locator(\"h1\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"3 text","line":15,"message":"expect(locator(\"h1\")).toHaveText(\"?\") : obtenu \"At the quay tonight\""}
+{"event":"fail","name":"3 seen","line":16,"message":"expect(locator(\"h1\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"4 count","line":17,"message":"expect(locator(\"header\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"4 text","line":18,"message":"expect(locator(\"header\")).toHaveText(\"?\") : obtenu \"At the quay tonight3 boats\""}
+{"event":"fail","name":"4 seen","line":19,"message":"expect(locator(\"header\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"5 count","line":20,"message":"expect(locator(\"form\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"5 text","line":21,"message":"expect(locator(\"form\")).toHaveText(\"?\") : obtenu \"Findoak\""}
+{"event":"fail","name":"5 seen","line":22,"message":"expect(locator(\"form\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"6 count","line":23,"message":"expect(locator(\"label\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"6 text","line":24,"message":"expect(locator(\"label\")).toHaveText(\"?\") : obtenu \"Find\""}
+{"event":"fail","name":"6 seen","line":25,"message":"expect(locator(\"label\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"7 count","line":26,"message":"expect(locator(\"input\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"7 text","line":27,"message":"expect(locator(\"input\")).toHaveText(\"?\") : obtenu \"oak\""}
+{"event":"fail","name":"7 seen","line":28,"message":"expect(locator(\"input\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"8 count","line":29,"message":"expect(locator(\"button\")).toHaveCount() : obtenu 0 elements"}
+{"event":"fail","name":"8 text","line":30,"message":"expect(locator(\"button\")).toHaveText(\"?\") : obtenu locator(\"button\"): no element"}
+{"event":"pass","name":"8 seen"}
+{"event":"fail","name":"9 count","line":32,"message":"expect(locator(\"p\")).toHaveCount() : obtenu 2 elements"}
+{"event":"fail","name":"9 text","line":33,"message":"expect(locator(\"p\")).toHaveText(\"?\") : obtenu locator(\"p\"): 2 elements (strict mode)"}
+{"event":"fail","name":"9 seen","line":34,"message":"expect(locator(\"p\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"10 count","line":35,"message":"expect(locator(\"li\")).toHaveCount() : obtenu 3 elements"}
+{"event":"fail","name":"10 text","line":36,"message":"expect(locator(\"li\")).toHaveText(\"?\") : obtenu locator(\"li\"): 3 elements (strict mode)"}
+{"event":"fail","name":"10 seen","line":37,"message":"expect(locator(\"li\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"11 count","line":38,"message":"expect(locator(\"ul\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"11 text","line":39,"message":"expect(locator(\"ul\")).toHaveText(\"?\") : obtenu \"Heronyawl, oak11 mAvocetcutter, oak12 mPloversmack, oak10 m\""}
+{"event":"fail","name":"11 seen","line":40,"message":"expect(locator(\"ul\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"12 count","line":41,"message":"expect(locator(\"ol\")).toHaveCount() : obtenu 0 elements"}
+{"event":"fail","name":"12 text","line":42,"message":"expect(locator(\"ol\")).toHaveText(\"?\") : obtenu locator(\"ol\"): no element"}
+{"event":"pass","name":"12 seen"}
+{"event":"fail","name":"13 count","line":44,"message":"expect(locator(\"li\").nth(0)).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"13 text","line":45,"message":"expect(locator(\"li\").nth(0)).toHaveText(\"?\") : obtenu \"Heronyawl, oak11 m\""}
+{"event":"fail","name":"13 seen","line":46,"message":"expect(locator(\"li\").nth(0)).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"14 count","line":47,"message":"expect(locator(\"li\").nth(-1)).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"14 text","line":48,"message":"expect(locator(\"li\").nth(-1)).toHaveText(\"?\") : obtenu \"Ploversmack, oak10 m\""}
+{"event":"fail","name":"14 seen","line":49,"message":"expect(locator(\"li\").nth(-1)).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"15 count","line":50,"message":"expect(locator(\"b\")).toHaveCount() : obtenu 3 elements"}
+{"event":"fail","name":"15 text","line":51,"message":"expect(locator(\"b\")).toHaveText(\"?\") : obtenu locator(\"b\"): 3 elements (strict mode)"}
+{"event":"fail","name":"15 seen","line":52,"message":"expect(locator(\"b\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"16 count","line":53,"message":"expect(locator(\"i\")).toHaveCount() : obtenu 3 elements"}
+{"event":"fail","name":"16 text","line":54,"message":"expect(locator(\"i\")).toHaveText(\"?\") : obtenu locator(\"i\"): 3 elements (strict mode)"}
+{"event":"fail","name":"16 seen","line":55,"message":"expect(locator(\"i\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"17 count","line":56,"message":"expect(locator(\"span\")).toHaveCount() : obtenu 6 elements"}
+{"event":"fail","name":"17 text","line":57,"message":"expect(locator(\"span\")).toHaveText(\"?\") : obtenu locator(\"span\"): 6 elements (strict mode)"}
+{"event":"fail","name":"17 seen","line":58,"message":"expect(locator(\"span\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"18 count","line":59,"message":"expect(locator(\"svg\")).toHaveCount() : obtenu 17 elements"}
+{"event":"fail","name":"18 text","line":60,"message":"expect(locator(\"svg\")).toHaveText(\"?\") : obtenu locator(\"svg\"): 17 elements (strict mode)"}
+{"event":"fail","name":"18 seen","line":61,"message":"expect(locator(\"svg\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"19 count","line":62,"message":"expect(locator(\"#count\")).toHaveCount() : obtenu 0 elements"}
+{"event":"fail","name":"19 text","line":63,"message":"expect(locator(\"#count\")).toHaveText(\"?\") : obtenu locator(\"#count\"): no element"}
+{"event":"pass","name":"19 seen"}
+{"event":"fail","name":"20 count","line":65,"message":"expect(locator(\"#total\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"20 text","line":66,"message":"expect(locator(\"#total\")).toHaveText(\"?\") : obtenu \"3 boats\""}
+{"event":"fail","name":"20 seen","line":67,"message":"expect(locator(\"#total\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"21 count","line":68,"message":"expect(locator(\"#none\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"21 text","line":69,"message":"expect(locator(\"#none\")).toHaveText(\"?\") : obtenu \"\""}
+{"event":"pass","name":"21 seen"}
+{"event":"fail","name":"22 count","line":71,"message":"expect(locator(\"#answer\")).toHaveCount() : obtenu 0 elements"}
+{"event":"fail","name":"22 text","line":72,"message":"expect(locator(\"#answer\")).toHaveText(\"?\") : obtenu locator(\"#answer\"): no element"}
+{"event":"pass","name":"22 seen"}
+{"event":"fail","name":"23 count","line":74,"message":"expect(locator(\"#hull\")).toHaveCount() : obtenu 0 elements"}
+{"event":"fail","name":"23 text","line":75,"message":"expect(locator(\"#hull\")).toHaveText(\"?\") : obtenu locator(\"#hull\"): no element"}
+{"event":"pass","name":"23 seen"}
+{"event":"fail","name":"24 count","line":77,"message":"expect(getByRole(\"heading\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"24 text","line":78,"message":"expect(getByRole(\"heading\")).toHaveText(\"?\") : obtenu \"At the quay tonight\""}
+{"event":"fail","name":"24 seen","line":79,"message":"expect(getByRole(\"heading\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"25 count","line":80,"message":"expect(getByRole(\"list\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"25 text","line":81,"message":"expect(getByRole(\"list\")).toHaveText(\"?\") : obtenu \"Heronyawl, oak11 mAvocetcutter, oak12 mPloversmack, oak10 m\""}
+{"event":"fail","name":"25 seen","line":82,"message":"expect(getByRole(\"list\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"26 count","line":83,"message":"expect(getByRole(\"listitem\")).toHaveCount() : obtenu 3 elements"}
+{"event":"fail","name":"26 text","line":84,"message":"expect(getByRole(\"listitem\")).toHaveText(\"?\") : obtenu getByRole(\"listitem\"): 3 elements (strict mode)"}
+{"event":"fail","name":"26 seen","line":85,"message":"expect(getByRole(\"listitem\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"27 count","line":86,"message":"expect(getByRole(\"textbox\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"27 text","line":87,"message":"expect(getByRole(\"textbox\")).toHaveText(\"?\") : obtenu \"oak\""}
+{"event":"fail","name":"27 seen","line":88,"message":"expect(getByRole(\"textbox\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"28 count","line":89,"message":"expect(getByRole(\"button\")).toHaveCount() : obtenu 0 elements"}
+{"event":"fail","name":"28 text","line":90,"message":"expect(getByRole(\"button\")).toHaveText(\"?\") : obtenu getByRole(\"button\"): no element"}
+{"event":"pass","name":"28 seen"}
+{"event":"fail","name":"29 count","line":92,"message":"expect(getByRole(\"banner\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"29 text","line":93,"message":"expect(getByRole(\"banner\")).toHaveText(\"?\") : obtenu \"At the quay tonight3 boats\""}
+{"event":"fail","name":"29 seen","line":94,"message":"expect(getByRole(\"banner\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"30 count","line":95,"message":"expect(getByText(\"Heron\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"30 text","line":96,"message":"expect(getByText(\"Heron\")).toHaveText(\"?\") : obtenu \"Heron\""}
+{"event":"fail","name":"30 seen","line":97,"message":"expect(getByText(\"Heron\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"31 count","line":98,"message":"expect(getByText(\"HERON\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"31 text","line":99,"message":"expect(getByText(\"HERON\")).toHaveText(\"?\") : obtenu \"Heron\""}
+{"event":"fail","name":"31 seen","line":100,"message":"expect(getByText(\"HERON\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"32 count","line":101,"message":"expect(getByText(\"oak\")).toHaveCount() : obtenu 4 elements"}
+{"event":"fail","name":"32 text","line":102,"message":"expect(getByText(\"oak\")).toHaveText(\"?\") : obtenu getByText(\"oak\"): 4 elements (strict mode)"}
+{"event":"fail","name":"32 seen","line":103,"message":"expect(getByText(\"oak\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"33 count","line":104,"message":"expect(getByText(\"12\")).toHaveCount() : obtenu 1 elements"}
+{"event":"fail","name":"33 text","line":105,"message":"expect(getByText(\"12\")).toHaveText(\"?\") : obtenu \"12 m\""}
+{"event":"fail","name":"33 seen","line":106,"message":"expect(getByText(\"12\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"34 count","line":107,"message":"expect(getByText(\"e\")).toHaveCount() : obtenu 5 elements"}
+{"event":"fail","name":"34 text","line":108,"message":"expect(getByText(\"e\")).toHaveText(\"?\") : obtenu getByText(\"e\"): 5 elements (strict mode)"}
+{"event":"fail","name":"34 seen","line":109,"message":"expect(getByText(\"e\")).toBeHidden() : obtenu visible"}
+{"event":"fail","name":"35 count","line":110,"message":"expect(getByText(\"3\")).toHaveCount() : obtenu 0 elements"}
+{"event":"fail","name":"35 text","line":111,"message":"expect(getByText(\"3\")).toHaveText(\"?\") : obtenu getByText(\"3\"): no element"}
+{"event":"pass","name":"35 seen"}

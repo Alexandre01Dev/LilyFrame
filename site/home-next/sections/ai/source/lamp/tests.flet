@@ -1,0 +1,25 @@
+test("[[Five letters, five lines|Cinq lettres, cinq lignes]]") {
+    expect(page.locator("#line li")).toHaveCount(5);
+}
+
+test("[[S is three short flashes|S, ce sont trois éclats courts]]") {
+    page.getByLabel("[[Your word|Votre mot]]").fill("S");
+    expect(page.locator("#line li")).toHaveText("S...");
+}
+
+test("[[Send starts with the first letter|Envoyer commence par la première lettre]]") {
+    page.getByRole("button", { name: "[[Send|Envoyer]]" }).click();
+    expect(page.locator("#said")).toHaveText("[[Sending H|Envoi de H]]");
+}
+
+test("[[Stop interrupts the word|Arrêter interrompt le mot]]") {
+    page.getByRole("button", { name: "[[Send|Envoyer]]" }).click();
+    page.getByRole("button", { name: "[[Stop|Arrêter]]" }).click();
+    expect(page.locator("#said")).toHaveText("[[Your word|Votre mot]]");
+}
+
+test("[[The word is sent to its end|Le mot est envoyé jusqu’au bout]]") {
+    page.locator("#word").fill("S");
+    page.locator("#go").click();
+    expect(page.locator("#said")).toHaveText("[[Sent|Envoyé]]");
+}

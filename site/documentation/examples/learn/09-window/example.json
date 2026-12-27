@@ -1,0 +1,6 @@
+{
+    "id": "learn/09-window",
+    "folder": "notes",
+    "order": ["notes.fletx", "about.fletx", "index.html", "about.html"],
+    "run": "frog build --target web notes -o out\nfroglight --site out --size 420x240"
+}

@@ -1,0 +1,14 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>See the notes from <Xref page="learn/01-window">lesson 1</Xref> in two windows. Look for the last line of the reminder.</Lead>
+        <InFroglet><Run command="froglight --site out --size 720x480 --color-scheme light --hidden --capture wide.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 720x480 --color-scheme light --hidden --capture wide.bmp"/></InHtml>
+        <InFroglet><Run command="froglight --site out --size 390x480 --device mobile --color-scheme dark --hidden --capture mobile.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --size 390x480 --device mobile --color-scheme dark --hidden --capture mobile.bmp"/></InHtml>
+        <p>The two numbers give the width and height in points. The mobile setting lets the page respond to the type of device. Try tapping the field on a phone too, with its keyboard open.</p>
+        <p>Did the paper stay white? The first lesson sets its colour explicitly. Give it a second colour with <Xref page="guides/dark">light-dark</Xref>.</p>
+    </Page>;
+}

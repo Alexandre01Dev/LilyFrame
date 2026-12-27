@@ -1,0 +1,51 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Pair, Shot, InFroglet, InHtml, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Give each colour its two values, one for the day and one for the night. The page then follows the computer, and one property lets the person decide.</Lead>
+        <Example id="guides/dark"/>
+        <Pair>
+            <Shot src="examples/guides/dark/output/froglet.png" alt="The page by day: pale green, dark text"/>
+            <Shot src="examples/guides/dark/output/froglet.dark.png" alt="The same page at night: dark green, pale text, and the list of choices is dark too"/>
+        </Pair>
+
+        <h2>Follow the system</h2>
+        <p>Two things in the style are enough:</p>
+        <ul>
+            <li><code>color-scheme: light dark</code> says that the page knows both. Fields, lists and scroll bars change with it.</li>
+            <li><code>light-dark(#ffffff, #172b23)</code> gives a colour twice: the day, then the night.</li>
+        </ul>
+        <p>When the computer changes in the evening, the window changes too, without starting again.</p>
+
+        <h2>Let the person choose</h2>
+        <p>
+            A choice does not need a second set of colours. It only has to say which half counts:
+        </p>
+        <Excerpt id="guides/dark" file="notes.css" lines="14-15"/>
+        <InFroglet><p>
+            In the screen, <code>state look</code> holds the word, and <code>{"data-look={look}"}</code> puts it on the page. To find it again tomorrow, keep it
+            as in <Xref page="learn/08-keep">lesson 8</Xref>.
+        </p></InFroglet>
+        <InHtml><p>
+            The script writes the word in <code>data-look</code>. To find it again tomorrow, keep it as in <Xref page="learn/08-keep">lesson 8</Xref>.
+        </p></InHtml>
+        <Care>
+            <code>@media (prefers-color-scheme: dark)</code> works too, but it listens to the system alone: the choice of the person changes nothing in it.
+            With <code>light-dark()</code>, both agree.
+        </Care>
+
+        <h2>In MOSS</h2>
+        <p>
+            MOSS, Froglet’s language for styles, names the colours once, with a second list for the night. The rest of the sheet only uses the names:
+        </p>
+        <Excerpt id="learn/13-froglet" file="tasks.moss" lines="1-2"/>
+
+        <h2>See both without changing your computer</h2>
+        <InFroglet><Run command={"froglight --site out --color-scheme light\nfroglight --site out --color-scheme dark"}/></InFroglet>
+        <InHtml><Run command={"froglight --site notes --color-scheme light\nfroglight --site notes --color-scheme dark"}/></InHtml>
+        <p>
+            Look for what stays: a black drawing on a dark ground, a shadow that nobody sees any more, a grey text that was readable by day only.
+        </p>
+    </Page>;
+}

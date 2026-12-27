@@ -1,11 +1,12 @@
 // The pond with its light: the net that a moving surface throws, shafts, the stems of the leaves, the lamps of the windows, the
 // silt of the bottom. One WebGL picture, drawn from the surface (water.js) at each frame.
 import { STEP } from './water.js'
+import { program, free } from '../gl.js'
 
 const VERT = `#version 300 es
 in vec2 p; void main(){ gl_Position = vec4(p, 0., 1.); }`
 const FRAG = `#version 300 es
-precision highp float; out vec4 o; uniform vec2 size; uniform float t, y0, n, dx, soil, k; uniform sampler2D H; uniform vec4 lamp[2]; uniform vec3 stem[9];
+precision highp float; out vec4 o; uniform vec2 size; uniform float t, y0, n, dx, soil, k; uniform sampler2D H; uniform vec4 lamp[2]; uniform vec3 stem[8];
 float h1(float x){ return fract(sin(x * 127.1) * 43758.5453); } float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n1(float x){ float i = floor(x), f = x - i; f = f * f * (3. - 2. * f); return mix(h1(i), h1(i + 1.), f); }
 float n2(vec2 p){ vec2 i = floor(p), f = p - i; f = f * f * (3. - 2. * f); return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), f.x), f.y); }
@@ -20,7 +21,7 @@ void main(){
   } else {
     float deep = d / (size.y - y0); c = mix(vec3(.085, .335, .385), vec3(.045, .185, .220), smoothstep(0., .32, deep)); c = mix(c, vec3(.018, .068, .086), smoothstep(.22, .95, deep));
     // plants far behind: stems that lean with the water, each one ends under a leaf
-    float veil = 0.; for (int i = 0; i < 9; i++) { float f = float(i), x0 = stem[i].x, x = x0 + (34. * (sin(p.y * .0042 + f * 2.1) - sin(y0 * .0042 + f * 2.1)) + 9. * sin(p.y * .011 + t * .35 + f)) * min(1., d / 160.), w = stem[i].z; veil = max(veil, (1. - smoothstep(w, w + 2.2, abs(p.x - x))) * (.45 + .1 * w)); } c = mix(c, c * vec3(.34, .55, .47) + vec3(.004, .020, .012), veil * exp(-deep * 1.1));
+    float veil = 0.; for (int i = 0; i < 8; i++) { float f = float(i), x0 = stem[i].x, x = x0 + (34. * (sin(p.y * .0042 + f * 2.1) - sin(y0 * .0042 + f * 2.1)) + 9. * sin(p.y * .011 + t * .35 + f)) * min(1., d / 160.), w = stem[i].z; veil = max(veil, (1. - smoothstep(w, w + 2.2, abs(p.x - x))) * (.45 + .1 * w)); } c = mix(c, c * vec3(.34, .55, .47) + vec3(.004, .020, .012), veil * exp(-deep * 1.1));
     // light that comes down in shafts, and light the windows give
     float lean = p.x + d * .44, ray = n1(lean / 74. + t * .06) * n1(lean / 31. - t * .09 + 40.) + .35 * n1(lean / 160. - t * .03); c += vec3(.16, .40, .40) * pow(ray, 2.2) * exp(-d / 250.) * .75;
     for (int i = 0; i < 2; i++) { vec2 q = (p - vec2(lamp[i].x, s)) / vec2(1.15, 1.); c += vec3(1., .58, .25) * lamp[i].z * exp(-length(q) / 92.) * (.30 + .16 * n2(p / 46. + vec2(t * .25, -t * .4))); }
@@ -33,18 +34,18 @@ void main(){
 }`
 
 /** The light in the water. Returns null when there is no WebGL 2. */
-export function light(canvas) {
+export async function light(canvas) {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' }); if (!gl) return null
-  const make = (type, text) => { const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s)); return s }
-  let at = {}, k = 1, W = 1, H = 1; const start = () => { const P = gl.createProgram(); gl.attachShader(P, make(gl.VERTEX_SHADER, VERT)); gl.attachShader(P, make(gl.FRAGMENT_SHADER, FRAG)); gl.linkProgram(P); gl.useProgram(P); at = new Proxy({}, { get: (o, name) => o[name] ??= gl.getUniformLocation(P, name) })
+  let at = {}, k = 1, W = 1, H = 1; const start = async () => { const P = await program(gl, VERT, FRAG); gl.useProgram(P); at = new Proxy({}, { get: (o, name) => o[name] ??= gl.getUniformLocation(P, name) })
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); const p = gl.getAttribLocation(P, 'p'); gl.enableVertexAttribArray(p); gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); for (const [a, b] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, b) }
-  try { start() } catch (e) { console.warn('weights: the water keeps its plain colours,', e.message); return null }
-  let lost = false, row = new Float32Array(0); canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true }); canvas.addEventListener('webglcontextrestored', () => { lost = false; start() })
+  try { await start() } catch (e) { console.warn('weights: the water keeps its plain colours,', e.message); return null }
+  let lost = false, row = new Float32Array(0); canvas.addEventListener('webglcontextlost', e => { if (!lost) e.preventDefault(); lost = true }); canvas.addEventListener('webglcontextrestored', () => start().then(() => { row = new Float32Array(0); lost = false }))
   return {
+    free() { lost = true; free(gl, canvas) },
     size(w, h, scale) { W = w; H = h; k = scale; canvas.width = Math.round(w * k); canvas.height = Math.round(h * k) },
     draw(water, lamps, soil, stems) {
-      if (lost) return; const n = water.u.length; if (row.length !== n) row = new Float32Array(n); for (let i = 0; i < n; i++) row[i] = water.at(i * STEP); gl.viewport(0, 0, canvas.width, canvas.height); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, n, 1, 0, gl.RED, gl.FLOAT, row)
-      gl.uniform2f(at.size, W, H); gl.uniform1f(at.t, water.t); gl.uniform1f(at.y0, water.y0); gl.uniform1f(at.n, n); gl.uniform1f(at.dx, STEP); gl.uniform1f(at.soil, soil); gl.uniform1f(at.k, k); gl.uniform4fv(at.lamp, new Float32Array(lamps.flat())); gl.uniform3fv(at.stem, new Float32Array(stems.flat())); gl.drawArrays(gl.TRIANGLES, 0, 3)
+      if (lost) return; const n = water.u.length; const resize = row.length !== n; if (resize) row = new Float32Array(n); for (let i = 0; i < n; i++) row[i] = water.at(i * STEP); gl.viewport(0, 0, canvas.width, canvas.height); if (resize) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, n, 1, 0, gl.RED, gl.FLOAT, row); else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, n, 1, gl.RED, gl.FLOAT, row)
+      gl.uniform2f(at.size, W, H); gl.uniform1f(at.t, water.t); gl.uniform1f(at.y0, water.y0); gl.uniform1f(at.n, n); gl.uniform1f(at.dx, STEP); gl.uniform1f(at.soil, soil); gl.uniform1f(at.k, k); gl.uniform4fv(at.lamp, lamps.flat()); gl.uniform3fv(at.stem, stems); gl.drawArrays(gl.TRIANGLES, 0, 3)
     },
   }
 }

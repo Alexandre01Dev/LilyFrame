@@ -1,0 +1,80 @@
+include std.dom;
+include "index.html" as page;
+include "style.css" as css;
+
+const MORSE = " A.- B-... C-.-. D-.. E. F..-. G--. H.... I.. " +
+    "J.--- K-.- L.-.. M-- N-. O--- P.--. Q--.- R.-. S... " +
+    "T- U..- V...- W.-- X-..- Y-.-- Z--.. " +
+    "À.--.- Ç-.-.. È.-..- É..-.. " +
+    "0----- 1.---- 2..--- 3...-- 4....- " +
+    "5..... 6-.... 7--... 8---.. 9----. ";
+const BEAT = 240;    // ms: a short flash. A long one lasts three
+
+var marks = List<Element>();    // the flashes of the word
+var timer = 0;                  // 0 when nothing is sent
+
+fun shine(light: LampLight): Void {
+    page.lamp.addStyle(css.lamp(light: light));
+}
+
+fun rest(said: String): Void {
+    clearTimeout(timer);
+    timer = 0;
+    shine(LampLight.dark);
+    page.said.setText(said);
+    page.go.setText("Send");
+}
+
+/* A letter, then its code: i is a short flash, u a long one. */
+fun row(letter: String): Element {
+    const line = document.createElement("li");
+    const name = document.createElement("b");
+    name.textContent = letter;
+    line.append(name);
+    var at = MORSE.indexOf(" " + letter) + 2;
+    while (at > 1 && MORSE.substring(at, 1) != " ") {
+        const sign = MORSE.substring(at, 1);
+        const mark = document.createElement(if (sign == "-") "u" else "i");
+        mark.textContent = sign;
+        line.append(mark);
+        marks.add(mark);
+        at += 1;
+    }
+    return line;
+}
+
+fun write(): Void {
+    rest("Your word");
+    marks = List<Element>();
+    page.line.element().replaceChildren();
+    const typed = page.word.value().trim().toUpper();
+    const word = if (typed == "") "HERON" else typed;
+    for (i in 0..word.length) {
+        page.line.element().append(row(word.substring(i, 1)));
+    }
+}
+
+fun flash(n: Int): Void {
+    if (n == marks.length) { rest("Sent"); return; }
+    const mark = marks[n];
+    const last = mark.nextElementSibling == null;
+    const letter = mark.parentElement.firstElementChild;
+    page.said.setText("Sending ${letter.textContent}");
+    mark.className = "sent";
+    shine(LampLight.lit);
+    timer = setTimeout(fun() {
+        shine(LampLight.dark);
+        const wait = if (last) 3 * BEAT else BEAT;
+        timer = setTimeout(fun() { flash(n + 1); }, wait);
+    }, if (mark.tagName == "U") 3 * BEAT else BEAT);
+}
+
+page.word.onInput(fun(e: Event) { write(); });
+page.ask.onSubmit(fun(e: Event) {
+    e.preventDefault();
+    const sending = timer != 0;
+    write();
+    if (sending) { return; }
+    page.go.setText("Stop");
+    flash(0);
+});

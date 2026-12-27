@@ -1,0 +1,13 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>When <Xref page="froglight/tests">the note test</Xref> fails, read the first failure before changing the page.</Lead>
+        <InFroglet><Run command="froglight --site out --hidden --test notes.test.flet --test-reporter jsonl"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --hidden --test notes.test.flet --test-reporter jsonl"/></InHtml>
+        <p>Read the lines starting with PWTEST. After the prefix, each line contains one JSON object. The begin event names the test. The pass or fail event gives the result. The end event gives the totals.</p>
+        <h2>Which word is wrong?</h2>
+        <p>In the fail event, line points to the fifth line. The message says the test wanted Mint and got Lily. Open the file named by screenshot. The note says Lily because fill wrote Lily. Restore the last line of the assertion and run the test again.</p>
+    </Page>;
+}

@@ -1,0 +1,96 @@
+@font-face { font-family: Fira; src: url(../../fonts/Fira.woff2) }
+@font-face { font-family: News; src: url(../../fonts/Newsreader.woff2) }
+@font-face { font-family: News; font-style: italic;
+  src: url(../../fonts/Newsreader-Italic.woff2) }
+
+/* Place: the table, and the words beside it */
+body, h1 { margin: 0 }
+.room { --wide: min(58vw, 112vh); box-sizing: border-box; height: 100vh }
+.room { display: flex; align-items: center; gap: 5vw }
+.room { padding: 0 5vw 0 3vw; overflow: hidden }
+.table { position: relative; isolation: isolate; flex: none }
+.table { width: var(--wide); aspect-ratio: 100/78 }
+.table { margin: 0; padding: 0; list-style: none }
+.table::before, .table::after { content: ""; position: absolute }
+.table::before { inset: 23% 2% 7.8%; border-radius: 50% }
+.table::after { z-index: 1; inset: 46.5% 43% 40% }
+
+/* Five seats behind it, side by side: the middle ones are further */
+li { --x: calc(50% + var(--n) * 18.6%); --y: 2.6% }
+li:nth-child(2n) { --y: 4.2% }
+li:nth-child(4n+1) { --y: 13% }
+.frog { position: absolute; z-index: -1; left: var(--x); top: var(--y) }
+.frog { width: 23.6%; aspect-ratio: 640/841; translate: -54% 0 }
+.frog { background: url(frogs.svg) calc((var(--n) + 2) * 25%)/500% }
+li:nth-child(n+4) .frog { translate: -46% 0; scale: -1 1 }
+.card { position: absolute; z-index: 2; translate: -50% -50% }
+.card { left: var(--x); top: calc(var(--y) * 1.6 + 26.5%) }
+.card { padding: .1em .4em .2em; white-space: nowrap }
+
+/* The pad: as many slices as there are frogs, and always round */
+.slice { position: absolute; left: 23%; top: 24.4%; width: 54% }
+.slice { aspect-ratio: 1; background: url(pad.svg) center/100% }
+.slice { --part: 72deg; --turn: calc(var(--n) * 72deg) }
+.room[data-seat="free"] .slice { --part: 90deg }
+.room[data-seat="free"] li:nth-child(-n+2) .slice {
+  --turn: calc(var(--n) * 90deg + 45deg) }
+.room[data-seat="free"] li:nth-child(n+4) .slice {
+  --turn: calc(var(--n) * 90deg - 45deg) }
+.slice { --half: calc(50% * tan(var(--part) / 2)) }
+.slice { clip-path: polygon(50% 50%,
+  calc(50% - var(--half)) 0, calc(50% + var(--half)) 0) }
+.slice { transform: scaleY(.56) rotate(var(--turn)) translateY(-2.4%) }
+
+/* The free seat, and what comes with a name */
+.seat::before { content: ""; position: absolute; z-index: -1 }
+.seat::before { inset: 9% 43% 70%; border-radius: 30% 30% 0 0 }
+.seat::before, .frog, .slice { transition: .8s cubic-bezier(.3, .8, .3, 1) }
+.room[data-seat="taken"] .seat::before { transform: translateY(100%) }
+.room[data-seat="free"] .seat .frog { transform: translateY(80%) }
+.room[data-seat="free"] .seat .slice {
+  transform: scaleY(.56) rotate(0deg) translateY(-2.4%) scale(0) }
+@media (prefers-reduced-motion: reduce) {
+  .seat::before, .frog, .slice { transition: none } }
+
+/* The words */
+.sign { flex: 1; min-width: 0; min-height: 230px }
+.sign { display: grid; gap: 14px; place-content: start stretch }
+.sign h1 { margin-bottom: 14px }
+.sign input { min-width: 0; margin-top: -14px; padding: 4px 0 }
+.sign input, .sign button { border: 0; border-radius: 0 }
+.sign button { justify-self: start; padding: 10px clamp(12px, 6vw, 24px) }
+
+/* Letters */
+.room { font: clamp(15px, 2.4vw, 18px)/1.35 Fira, sans-serif }
+h1 { font: clamp(28px, 5.5vw, 46px)/1.05 News, serif }
+.card { font: italic max(11px, calc(var(--wide) * .05))/1.2 News, serif }
+.sign input { font: italic 25px/1.3 News, serif }
+.sign button { font: 18px/1.3 Fira, sans-serif }
+
+/* Colours: a white cloth, pink for what is free */
+.room { color: #fff; background: #1C5D4B radial-gradient(
+  circle at 32% 42%, #328770, #1C5D4B 48%, #113F33) }
+.table::before { background: #FBF8F1 }
+.table::before { box-shadow: 0 calc(var(--wide) * .03) #D3DACB,
+  0 calc(var(--wide) * .1) calc(var(--wide) * .1) #0005 }
+.table::after { background: url(flower.svg) center/contain no-repeat }
+.seat::before { background: #F78BB6 }
+.card { background: #fff; border-radius: 3px }
+.card { box-shadow: 0 1px 1px #0002, 0 5px 12px #0002 }
+.card { color: #1B3A31 }
+.room[data-seat="free"] #you { color: #C2356F }
+.sign input { background: none; color: #fff }
+.sign input { border-bottom: 1.5px solid #fff }
+.sign input::placeholder { color: #A9CFC1; opacity: 1 }
+.sign button { background: #FFCB52; color: #17302B }
+
+/* A phone held upright: the words go below */
+@media (max-aspect-ratio: 5/4) {
+  .room { --wide: min(94vw, calc(125vh - 150px)); padding: 4vw 3vw }
+  .room { flex-direction: column; justify-content: space-between }
+  .sign { flex: none; width: 94%; min-height: 0; gap: 10px }
+  .sign { grid-template-columns: 1fr auto }
+  .sign > :nth-child(-n+2) { grid-column: 1/3 }
+  .sign h1, .sign input { margin: 0 } }
+@media (max-aspect-ratio: 5/4) and (max-height: 620px) {
+  h1 { display: none } }

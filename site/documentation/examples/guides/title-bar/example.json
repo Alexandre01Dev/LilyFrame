@@ -1,0 +1,20 @@
+{
+    "id": "guides/title-bar",
+    "folder": "notes",
+    "order": [
+        "notes.fletx",
+        "notes.css",
+        "manifest.json",
+        "index.html",
+        "notes.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --app --size 620x260",
+        "html": "froglight --site notes --app --size 620x260",
+        "on": "macOS, Windows"
+    },
+    "window": {
+        "height": 300,
+        "bar": "page"
+    }
+}

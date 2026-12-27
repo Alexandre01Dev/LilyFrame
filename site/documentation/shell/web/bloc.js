@@ -2,7 +2,7 @@
 // few readers ask for comes when they do: the reader's hand on the code of a lesson (parts/edit.js) once its window is seen,
 // the folder to take away (parts/take.js) at the click.
 {
-    const { parts, froglet } = Object.fromEntries(["parts", "froglet"].map((name) => [name, document.currentScript.dataset[name] && new URL(document.currentScript.dataset[name], document.baseURI).href]));
+    const { parts, froglet, ribbit } = Object.fromEntries(["parts", "froglet", "ribbit"].map((name) => [name, document.currentScript.dataset[name] && new URL(document.currentScript.dataset[name], document.baseURI).href]));
     const failed = (problem) => console.error("A part of the page could not be loaded.", problem);
 
     /** Puts a text in the clipboard. Where the browser does not lend it, on an address without https, the old way works. */
@@ -47,6 +47,7 @@
             one.tabIndex = one === tab ? 0 : -1;
             panes[at].hidden = one !== tab;
         });
+        tab.closest(".block").dispatchEvent(new Event("shown"));
     };
     /** The windows of the side that one sees are there; those of the other one wait (shell/blocks.mjs). */
     const wake = () => { for (const later of document.querySelectorAll(".window-page > template")) if (later.parentElement.getClientRects().length) later.replaceWith(later.content); };
@@ -66,7 +67,7 @@
     };
     // A lesson whose window follows its code. One that shows what a compiler made of it is only read.
     const CHANGES = ".with-window:not([data-fixed])";
-    const hand = (lesson) => import(`${parts}edit.js`).then((program) => program.hold(lesson, says, froglet));
+    const hand = (lesson) => import(`${parts}edit.js`).then((program) => program.hold(lesson, says, froglet, ribbit));
 
     const DO = {
         copy: (button) => copy(textOf(button)).then(() => answer(button, says.copied)).catch(failed),
@@ -80,6 +81,7 @@
         },
         show,
         written,
+        ribbit: (button) => hand(button.closest(".lesson")).then((held) => held.large()).catch(failed),
         reset: (button) => hand(button.closest(".lesson")).then((held) => held.reset()).catch(failed),
         take: (button) => import(`${parts}take.js`).then((program) => program.take(button.closest(".folder"))).catch(failed),
     };

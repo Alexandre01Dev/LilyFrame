@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A page with a program: tests</title>
+<!-- What the scripts of the two sites do, in one small page. The comparison (.work/engine-web/) plays the same gestures on it in a browser and
+     in the engine's document, and says what differs. -->
+<style>
+body { margin: 20px; width: 640px; font: 16px/24px Inter, sans-serif; color: #12302c; background: #f4f8f5; }
+#said { height: 48px; overflow: hidden; margin: 0; }
+#track { position: relative; height: 40px; background: #dcebe3; border-radius: 8px; }
+#knob { position: absolute; left: 0; top: 4px; width: 80px; height: 32px; }
+#end { position: absolute; left: 480px; top: 4px; width: 80px; height: 32px; }
+form { display: grid; grid-template-columns: 200px 200px; gap: 8px; margin: 12px 0; }
+form > * { height: 32px; box-sizing: border-box; font: inherit; }
+#moved { width: 60px; height: 24px; background: #4fb36b; opacity: .2; }
+#list { display: flex; gap: 8px; }
+dialog { width: 300px; }
+#deep { height: 60px; overflow: auto; } #deep p { height: 40px; margin: 0; }
+</style>
+</head>
+<body>
+<p id="said"></p>
+<div id="track"><button id="knob">Drag</button><span id="end">End</span></div>
+<form id="form">
+  <input name="name" required placeholder="Name"><input name="mark" type="range" min="0" max="10" value="4">
+  <label><input type="checkbox" name="on"> On</label><textarea name="text"></textarea>
+  <label><input type="radio" name="way" value="left" checked> Left</label><label><input type="radio" name="way" value="right"> Right</label>
+  <button id="send">Send</button><button id="insert" type="button">Insert</button>
+</form>
+<div id="list" role="toolbar"><button tabindex="0">One</button><button tabindex="-1">Two</button><button tabindex="-1">Three</button></div>
+<details id="more"><summary>More</summary><p>What was folded.</p></details>
+<p><button id="ask">Ask</button> <button id="go">Go</button> <span id="host"></span></p>
+<div id="moved"></div>
+<svg id="drawn" viewBox="0 0 100 40" width="200" height="80"><path id="way" d="M5 20C30 0 60 40 95 20" fill="none" stroke="#0b6f5c"/></svg>
+<div id="deep"><p>First</p><p>Second</p><p id="third">Third</p></div>
+<table><tbody id="rows"><tr><td>a</td><td>1</td></tr></tbody></table>
+<dialog id="box"><p>Sure?</p><form method="dialog"><button value="yes">Yes</button><button value="no">No</button></form></dialog>
+<template id="card"><article class="card"><b></b><i></i></article></template>
+<script type="module">
+const $ = at => document.querySelector(at), said = $('#said'), say = (...words) => { said.textContent = words.join(' '); };
+
+// A thing dragged, which keeps the pointer.
+const knob = $('#knob');
+let from = null;
+knob.addEventListener('pointerdown', e => { from = e.clientX - knob.offsetLeft; knob.setPointerCapture(e.pointerId); });
+knob.addEventListener('pointermove', e => { if (from !== null) knob.style.left = Math.max(0, e.clientX - from) + 'px'; });
+knob.addEventListener('lostpointercapture', () => { from = null; say('dropped at', knob.style.left); });
+
+// A form: what it holds, what it refuses, what it says of each change.
+const form = $('#form');
+form.addEventListener('submit', e => { e.preventDefault(); say('sent', JSON.stringify([...new FormData(form)])); });
+form.addEventListener('change', e => { e.target.dataset.changed = e.target.type === 'checkbox' ? e.target.checked : e.target.value; });
+form.name.addEventListener('invalid', () => { say('a name is needed'); });
+$('#insert').addEventListener('click', () => { const { text } = form; text.focus(); document.execCommand('insertText', false, 'put '); say(text.selectionStart, text.value.length); });
+
+// One place for Tab, the arrows inside it.
+const items = [...$('#list').children];
+$('#list').addEventListener('keydown', e => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!step) return;
+  const next = items[(items.indexOf(document.activeElement) + step + items.length) % items.length];
+  items.forEach(one => { one.tabIndex = one === next ? 0 : -1; });
+  next.focus();
+});
+
+// Over the page.
+const box = $('#box');
+$('#ask').addEventListener('click', () => box.showModal());
+box.addEventListener('close', () => say('answered', box.returnValue || 'nothing'));
+
+// A tree of its own.
+const inside = $('#host').attachShadow({ mode: 'open' });
+inside.innerHTML = '<style>button { color: #7a2b55; }</style><button id="deepest">Inside</button>';
+inside.querySelector('button').addEventListener('click', e => say('inside:', e.target.id, e.composedPath().length > 3));
+$('#host').addEventListener('click', e => { e.target.dataset.heard = e.target.id; });
+
+// Drawn, moved, measured.
+const way = $('#way'), middle = way.getPointAtLength(way.getTotalLength() / 2);
+$('#drawn').insertAdjacentHTML('beforeend', `<g id="dots"><circle cx="${middle.x.toFixed(1)}" cy="${middle.y.toFixed(1)}" r="4"/><circle cx="5" cy="20" r="3"/></g>`);
+$('#go').addEventListener('click', async () => {
+  const moving = $('#moved').animate([{ opacity: .2, transform: 'none' }, { opacity: 1, transform: 'translateX(300px)' }], { duration: 150, fill: 'forwards' });
+  await moving.finished;
+  say('moved', moving.playState, getComputedStyle($('#moved')).opacity, Math.round($('#moved').getBoundingClientRect().x));
+  $('#third').scrollIntoView({ block: 'nearest' });
+});
+$('#deep').addEventListener('scroll', e => { e.target.dataset.top = Math.round(e.target.scrollTop); });
+
+// Made from strings and from a template; told by those who watch.
+$('#rows').insertAdjacentHTML('beforeend', '<tr><td>b</td><td>2</td></tr>');
+$('#rows').dataset.sum = [...$('#rows').rows].reduce((sum, row) => sum + +row.cells[1].textContent, 0);
+for (const [name, about] of [['Pond', 'calm'], ['Reed', 'tall']]) {
+  const card = $('#card').content.cloneNode(true);
+  card.querySelector('b').textContent = name;
+  card.querySelector('i').textContent = about;
+  document.body.append(card);
+}
+new ResizeObserver(([{ contentRect }]) => { $('#more').dataset.height = Math.round(contentRect.height); }).observe($('#more'));
+new IntersectionObserver(seen => { for (const { target, isIntersecting } of seen) target.dataset.seen = isIntersecting; }).observe($('#moved'));
+new MutationObserver(changes => { document.body.dataset.changes = changes.length; }).observe($('#list'), { attributes: true, subtree: true, attributeFilter: ['tabindex'] });
+document.body.dataset.sizes = [form.offsetHeight, $('#track').clientWidth, getComputedStyle(said).lineHeight, matchMedia('(min-width: 700px)').matches].join(' ');
+</script>
+</body>
+</html>

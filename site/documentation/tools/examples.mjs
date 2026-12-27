@@ -103,7 +103,10 @@ function readSide(site, { id, meta, side, language, form, compile, alone = false
         if (!made) problems.push(`${where}, window: there is no folder ${meta.window.from}`);
         built = made ? { folder: meta.window.from, ...filesOf(made) } : null;
     } else if (meta.window && compile && names.some((name) => name.endsWith(".fletx") || name.endsWith(".flet"))) {
-        const made = compile({ id, side, language, name: meta.folder, files, others, command: commandsOf(meta, side).find((line) => line.startsWith("frog build ")) });
+        // Built for the machine (--lib), a program cannot run in a browser: its window is built for the web from the same files, without
+        // project.pad, which would make frog look for a main.flet. What a browser has not is in a file beside, files.web.flet.
+        const line = commandsOf(meta, side).find((line) => line.startsWith("frog build ")), machine = / --lib\b/.test(line ?? "");
+        const made = compile({ id, side, language, name: meta.folder, files: machine ? files.filter(({ name }) => name !== "project.pad") : files, others, command: machine ? undefined : line });
         if (made.why) problems.push(`${where}: ${made.why}`);
         else built = made;
     }

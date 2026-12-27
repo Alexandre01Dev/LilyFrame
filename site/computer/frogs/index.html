@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>The mascot and its pads</title>
+<style>body{margin:0;background:#F8FBF1;color:#173D2B;font:15px/1.4 system-ui}canvas{display:block}</style>
+<canvas id="c"></canvas>
+<script type="module">
+// Every pose, on the light ground and on the dark one, then what they wear, then the pads.
+import { frog, face, pad, flower, paint, svg, shadow, POSE_NAMES } from './frogs.js'
+const c = document.getElementById('c'), x = c.getContext('2d'), W = 1440, H = 1180, D = devicePixelRatio; c.width = W * D; c.height = H * D; c.style.width = W + 'px'; x.scale(D, D)
+const put = (px, py, k, shapes, flip = 1) => { x.save(); x.translate(px, py); x.scale(k * flip, k); paint(x, shapes); x.restore() }
+const holds = { sit: { holds: 'mug', lid: 1 }, carry: { holds: 'parcel' } }
+POSE_NAMES.forEach((pose, i) => { const X = 80 + i * 176; if (!['sit', 'jump'].includes(pose)) put(X, 262, 1.9, shadow(16, '#E3EDDD')); put(X, 262, 1.9, frog({ pose, ...holds[pose] }), pose === 'wave' ? -1 : 1) })
+x.fillStyle = '#173828'; x.fillRect(0, 300, W, 250)
+POSE_NAMES.forEach((pose, i) => put(80 + i * 176, 510, 1.7, frog({ pose, coat: 'night', ...holds[pose] }), pose === 'wave' ? -1 : 1))
+put(90, 780, 1.9, frog({ wears: ['cap'], pose: 'push' })); put(290, 780, 1.9, frog({ wears: ['napkin'] })); put(480, 780, 1.9, frog({ wears: ['flower'], mouth: .8, head: -10 })); put(680, 780, 1.9, frog({ pose: ['stand', 'cheer', .5] })); put(870, 780, 1.9, frog({ pose: ['stand', 'jump', .6], wears: ['cap'] })); put(1060, 780, 1.9, frog({ pose: 'sit', holds: 'mug', stool: false, wears: ['napkin'] })); put(1290, 700, 1.9, face({ look: [-1, .5] })); put(1290, 790, 1.9, face({ coat: 'night', mouth: .5, wears: ['cap'] }))
+put(160, 910, 1.4, pad({ dew: 9, flower: 1 })); put(470, 910, 1.4, pad({ many: 4, cut: .7 })); put(800, 910, 1.4, pad({ many: 4, away: [12, 20, 26, 14] })); put(1120, 950, 1.2, flower({ r: 90 })); put(1320, 930, 1, flower({ r: 80, tilt: 1 }))
+put(130, 1070, 1, pad({ tilt: 1, dew: 9, flower: 1 })); put(370, 1070, 1, pad({ tilt: 1, many: 5, away: 9 })); put(600, 1070, 1, pad({ tilt: 1, many: 4, only: 1 })); for (const [i, open] of [0, .35, .7].entries()) put(760 + i * 110, 1120, 1, flower({ r: 70, open }))
+window.done = true
+</script>

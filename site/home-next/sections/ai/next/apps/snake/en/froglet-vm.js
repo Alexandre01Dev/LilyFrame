@@ -1,0 +1,267 @@
+/*fvm 56786-599737604 n=std.str,~$DOMTokenList.add,~$DOMTokenList.contains,~$DOMTokenList.remove,~$Document.addEventListener,~$Document.getElementById,~$Element.addEventListener,~$Element.classList,~$Element.getAttribute,~$Element.hidden,~$Element.hidden=,~$Element.removeAttribute,~$Element.setAttribute,~$Element.textContent,~$Element.textContent=,~$Event.clientX,~$Event.clientY,~$Event.key,~$Event.preventDefault,~$Window.addEventListener,~clearInterval,~document,~setInterval,~setTimeout,~window m=add,addStyle,clear,element,get,indexOf,last,length,onClick,removeAt,setAttribute,setText,substring,trim,x,y o=0,1,2,3,4,7,12,13,15,17,18,19,20,21,22,24,25,26,28,30,31,32,33,34,35,36,37,38,41,42,43,46,47,48,49,53,54,55,56,57,58,60,67,70,72,80*/
+
+const $E=(c,m)=>{const e=new Error(c+": "+m);e.code=c;throw e};
+class $F{constructor(f){this.f=f}}
+const $tn=v=>v===null?"Null":typeof v=="boolean"?"Bool":typeof v=="string"?"String":typeof v=="number"||typeof v=="bigint"?"Int":typeof v=="function"?"Function":v instanceof $F?"Float":Array.isArray(v)?"List":v instanceof Map?"Map":v.c!==undefined&&v.c.a!==undefined?v.c.n:v.d?v.d.n:typeof Node!="undefined"&&v instanceof Node?"Element":v.j!==undefined?"Json":"Any";
+const $B=r=>r< -9223372036854775808n||r>9223372036854775807n?$E("FLET2003","Integer arithmetic overflow."):r>=-9007199254740991n&&r<=9007199254740991n?Number(r):r;
+const $a=(a,b)=>{if(typeof a=="number"&&typeof b=="number"){const r=a+b;if(r>=-9007199254740991&&r<=9007199254740991)return r}return $B(BigInt(a)+BigInt(b))};
+const $s=(a,b)=>{if(typeof a=="number"&&typeof b=="number"){const r=a-b;if(r>=-9007199254740991&&r<=9007199254740991)return r}return $B(BigInt(a)-BigInt(b))};
+const $m=(a,b)=>{if(typeof a=="number"&&typeof b=="number"){const r=a*b;if(r>=-9007199254740991&&r<=9007199254740991)return r+0}return $B(BigInt(a)*BigInt(b))};
+const $d=(a,b)=>{if(b==0)$E("FLET2002","Division by zero.");return typeof a=="number"&&typeof b=="number"?Math.trunc(a/b)+0:$B(BigInt(a)/BigInt(b))};
+const $r=(a,b)=>{if(b==0)$E("FLET2002","Division by zero.");if(typeof a=="number"&&typeof b=="number")return a%b+0;if(a==-9223372036854775808n&&b==-1)$E("FLET2003","Integer arithmetic overflow.");return $B(BigInt(a)%BigInt(b))};
+const $n=a=>typeof a=="number"?0-a:$B(-BigInt(a));
+const $I=v=>typeof v=="number"||typeof v=="bigint";
+const $fn=v=>v instanceof $F?v.f:typeof v=="number"?v:typeof v=="bigint"?Number(v):undefined;
+const $fd=(a,b)=>b==0?$E("FLET2002","Division by zero."):a/b;
+const $fr=(a,b)=>b==0?$E("FLET2002","Division by zero."):a%b;
+const $fq=(a,b)=>{const x=$fn(a),y=$fn(b);return x!==undefined&&y!==undefined&&(x==y||Number.isNaN(x)&&Number.isNaN(y))};
+const $fs=f=>{if(Number.isNaN(f))return"NaN";if(f===Infinity)return"Infinity";if(f===-Infinity)return"-Infinity";if(f===0)return 1/f<0?"-0":"0";const g=f<0?"-":"",a=Math.abs(f);
+const x=a.toExponential(),p=x.indexOf("e"),d=x.slice(0,p).replace(".",""),e=+x.slice(p+1),s=e+1;
+return g+(s>17||s<-3?d[0]+(d.length>1?"."+d.slice(1):"")+"E"+(e<0?"-":"+")+String(Math.abs(e)).padStart(2,"0"):s<=0?"0."+"0".repeat(-s)+d:s>=d.length?d+"0".repeat(s-d.length):d.slice(0,s)+"."+d.slice(s))};
+const $X=(o,a,b)=>{if(o=="+"&&typeof a=="string"&&typeof b=="string")return a+b;if(a instanceof $F||b instanceof $F){const x=$fn(a),y=$fn(b);if(x===undefined||y===undefined)$E("FLET2001",`Operator '${o}' requires numeric operands, found ${$tn(a)} and ${$tn(b)}.`);return new $F(o=="+"?x+y:o=="-"?x-y:o=="*"?x*y:o=="/"?$fd(x,y):$fr(x,y))}if(!$I(a)||!$I(b))$E("FLET2001",`Operator '${o}' requires numeric operands, found ${$tn(a)} and ${$tn(b)}.`);return o=="+"?$a(a,b):o=="-"?$s(a,b):o=="*"?$m(a,b):o=="/"?$d(a,b):$r(a,b)};
+const $C=(o,a,b)=>{if(a instanceof $F||b instanceof $F){const x=$fn(a),y=$fn(b);if(x!==undefined&&y!==undefined)return o=="<"?x<y:o=="<="?x<=y:o==">"?x>y:x>=y}if(!$I(a)||!$I(b))$E("FLET2001",`Operator '${o}' requires numeric operands, found ${$tn(a)} and ${$tn(b)}.`);return o=="<"?a<b:o=="<="?a<=b:o==">"?a>b:a>=b};
+const $N0=a=>$I(a)?$n(a):a instanceof $F?new $F(-a.f):$E("FLET2001",`Unary '-' requires a number, found ${$tn(a)}.`);
+const $t=v=>v!==null&&v!==false&&v!==0&&v!==""&&!(Array.isArray(v)?!v.length:v instanceof Map?!v.size:v instanceof $F&&v.f===0);
+const $q=(a,b)=>{if(a===b)return true;if(a instanceof $F||b instanceof $F)return $fq(a,b);if(a===null||b===null||typeof a!="object"||typeof b!="object"||!a.d||a.d!==b.d||a.k!==b.k)return false;for(let i=0;i<a.v.length;i++)if(!$q(a.v[i],b.v[i]))return false;return true};
+const $S=v=>v===null?"null":typeof v=="string"?v:typeof v!="object"?String(v):v instanceof $F?$fs(v.f):Array.isArray(v)?"["+v.map($S).join(", ")+"]":v instanceof Map?"{"+[...v].map(([k,x])=>$S(k)+": "+$S(x)).join(", ")+"}":v.e===1?"Error("+v.c+"): "+v.m:v.c!==undefined&&v.c.a!==undefined?v.c.n+"#"+v.i:v.k===undefined?v.d.n+"("+v.v.map($S).join(", ")+")":v.v.length?v.d.k[v.k]+"("+v.v.map($S).join(", ")+")":v.d.k[v.k];
+const $V=c=>{c.v=(c.v|0)+1};
+const $K=k=>k!==null&&typeof k=="object"?$E("FLETJS005","A Float, a record, an enum value or a collection as a Map key is not in the web build yet."):k;
+const $ix=(n,i)=>{if(typeof i=="number"){if(i<0)i+=n;if(i>=0&&i<n)return i}return -1};
+const $M=e=>{const m=new Map;for(const[k,x]of e)m.set($K(k),x);return m};
+const $gi=(c,i)=>{if(Array.isArray(c)){const j=$ix(c.length,i);return j<0?$E("FLET2501","List index must be an Int within bounds."):c[j]}if(c instanceof Map)return c.has($K(i))?c.get(i):$E("FLET2502",`Map key '${i}' was not found.`);$E("FLET2503",`Type '${$tn(c)}' does not support indexing.`)};
+const $la=(c,x)=>{c.push(x);$V(c);return null};
+const $lr=(c,i)=>{const j=$ix(c.length,i);if(j<0)$E("FLET3002","removeAt index must be within the List bounds.");$V(c);return c.splice(j,1)[0]};
+const $lx=(c,x)=>c.findIndex(y=>$q(y,x));
+const $lk=c=>{c.length=0;$V(c);return null};
+const $ll=c=>c.length?c[c.length-1]:$E("FLET2507","last requires a non-empty List.");
+const $mg=(c,k,f=null)=>c.has($K(k))?c.get(k):f;
+const $mk=c=>{c.clear();$V(c);return null};
+const $ss=(s,a,n)=>{if(typeof a!="number"||a<0||a>s.length)$E("FLET3002","substring start must be within the String bounds.");if(n===undefined)return s.slice(a);if(typeof n!="number"||n<0||n>s.length-a)$E("FLET3002","substring length must remain within the String bounds.");return s.substr(a,n)};
+const $st=s=>{const w=c=>c>8&&c<14||c==32||c==133||c==160||c==5760||c>8191&&c<8203||c==8232||c==8233||c==8239||c==8287||c==12288;let a=0,b=s.length;while(a<b&&w(s.charCodeAt(a)))a++;while(b>a&&w(s.charCodeAt(b-1)))b--;return s.slice(a,b)};
+const $iv=c=>Array.isArray(c)||c instanceof Map?c.v|0:$E("FLET2503",`Type '${$tn(c)}' is not iterable.`);
+const $ic=(c,v)=>(c.v|0)!==v?$E("FLET2504","A collection cannot be modified while it is being iterated."):Array.isArray(c)?c.length:c.size;
+const $ii=(c,i,v)=>{$ic(c,v);if(Array.isArray(c))return c[i];if(c.kv!==(c.v|0)||!c.ks){c.ks=[...c.keys()];c.kv=c.v|0}return c.ks[i]};
+const $rs=s=>s==0?$E("FLET2505","A range step cannot be zero."):s;
+class $R{constructor(d,v){this.d=d;this.v=v}}
+class $O{constructor(c){this.c=c;this.f=c.f();this.i=$O.n=($O.n||0)+1}}
+const $sv=x=>{if(!(x instanceof $O)||!x.c.s)return x;const o=Object.create($O.prototype);o.c=x.c;o.f=x.f.map($sv);o.i=$O.n=($O.n||0)+1;return o};
+const $ls=(l,a,b,s)=>{if(!Array.isArray(l))$E("FLET2503",`Type '${$tn(l)}' does not support slicing.`);for(const x of[a,b,s])if(x!==null&&typeof x!="number"&&typeof x!="bigint")$E("FLET2501","List slice bounds must be Int values.");s=s===null?1:Number(s);if(s===0)$E("FLET2506","A List slice step cannot be zero.");const n=l.length,f=s>0,N=(v,lo,hi,d)=>{if(v===null)return d;v=Number(v);if(v<0)v+=n;return Math.min(Math.max(v,lo),hi)},a0=f?N(a,0,n,0):N(a,-1,n-1,n-1),b0=f?N(b,0,n,n):N(b,-1,n-1,-1),r=[];if(f)for(let i=a0;i<b0;i+=s)r.push(l[i]);else for(let i=a0;i>b0;i+=s)r.push(l[i]);return r};
+const $or=(o,i)=>({g:()=>o.f[i],s:x=>o.f[i]=x});
+class $N{constructor(d,k,v){this.d=d;this.k=k;this.v=v}}
+const $ne=(d,k)=>(d.c||(d.c=[]))[k]||(d.c[k]=new $N(d,k,[]));
+const $er=(c,m)=>({c,m,e:1});
+const $pf=()=>typeof matchMedia=="function"&&matchMedia("(hover: none) and (pointer: coarse)").matches?Math.min(screen.width,screen.height)>=600?"tablet":"mobile":"desktop";
+const $nn=v=>v===null||v===undefined?$E("FLET3304","The receiver of a page call is null (an element that was not found?)."):v;
+const $fl=(()=>{
+const W=new WeakMap,T=new Set,MT=4096,F=[],K=new WeakMap;let KN=0;
+const BT=/^(script|iframe|frame|frameset|object|embed|applet|portal|fencedframe|base|meta|link|noscript|style|title|set|animate|animatemotion|animatetransform|discard|handler|listener)$/i,BS="script,iframe,frame,frameset,object,embed,applet,portal,fencedframe,base,meta,link,noscript,style,title,set,animate,animatemotion,animatetransform,discard,handler,listener";
+const BP=/^(script|style|iframe|frame|frameset|object|embed|applet|noscript|title)$/i;
+const NAME=/^[A-Za-z_:][-A-Za-z0-9_:.]{0,255}$/,URLA=/^(href|src|srcset|imagesrcset|action|formaction|poster|data|background|cite|ping|codebase|manifest|longdesc|lowsrc|dynsrc|archive|classid|icon|profile|usemap)$/i,CP=/^(--[-A-Za-z0-9_]+|-?[A-Za-z][-A-Za-z0-9]*)$/;
+const RAW=/^data:image\/(png|jpeg|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon)[;,]/;
+const refuse=m=>$E("FLET3305",m);
+const report=x=>console.error(x&&x.code?x.message:String(x));
+const run=(f,a)=>{try{f(...a.slice(0,f.length))}catch(x){report(x)}};
+const wrap=f=>{if(typeof f!="function")$E("FLET2028","A listener must be a function.");let w=W.get(f);if(!w){w=e=>run(f,[e]);W.set(f,w)}return w};
+const url=(n,v)=>{const u=v.replace(/[\0-\x20\x7f]+/g,"").toLowerCase();const each=/srcset$/i.test(n)?u.split(","):[u];for(const c of each){if(/^(javascript|vbscript):/.test(c)||/^data:/.test(c)&&!RAW.test(c))refuse(`The URL of ${n} is refused (script and non-raster data: URLs).`)}};
+const css=v=>{if(/(javascript|vbscript):|expression\s*\(|-moz-binding|behavior\s*:/i.test(v))refuse("A style with a script URL or a CSS expression is refused.")};
+const attr=(n,v)=>{if(typeof n!="string"||!NAME.test(n))refuse(`'${n}' is not an attribute name.`);if(/^on/i.test(n)||/^srcdoc$/i.test(n)||/^formaction$/i.test(n)&&/^\s*(javascript|vbscript):/i.test(v))refuse(`The attribute ${n} is refused (event handler attributes and srcdoc).`);if(URLA.test(n.replace(/^.*:/,"")))url(n,v);if(/^style$/i.test(n))css(v)};
+const node=n=>{if(!(n instanceof Node))$E("FLET2005","Expected a value of type 'Element'.");if(BT.test(n.nodeName)||n.querySelector&&n.querySelector(BS))refuse(`A ${n.nodeName.toLowerCase()} element cannot be put in the page.`);return n};
+const parent=p=>{if(p===null||p===undefined)$E("FLET3304","The element has no parent.");if(BP.test(p.nodeName))refuse(`A ${p.nodeName.toLowerCase()} element cannot take children.`);return p};
+const ms=v=>Math.max(0,Math.min(2147483647,Number(v)));
+const dn=n=>{if(typeof n!="string"||/-[a-z]/.test(n))refuse(`'${n}' is not a dataset name (a hyphen before a lower-case letter).`);return "data-"+n.replace(/[A-Z]/g,c=>"-"+c.toLowerCase())};
+const own=e=>{if(e.ownerDocument&&e===e.ownerDocument.documentElement)refuse("The document's own elements stay where they are.");return e};
+const fl={
+on(t,y,f){t.addEventListener(y,wrap(f));return null},
+off(t,y,f){const w=typeof f=="function"&&W.get(f);if(w)t.removeEventListener(y,w);return null},
+timer(f,d,r){if(typeof f!="function")$E("FLET2028","A timer's callback must be a function.");if(T.size>=MT)$E("FLET3306",`More than ${MT} timers at once.`);let id;const go=()=>{if(!r)T.delete(id);run(f,[])};id=r?setInterval(go,ms(d)):setTimeout(go,ms(d));T.add(id);return id},
+clear(id){if(T.delete(Number(id))){clearTimeout(Number(id));clearInterval(Number(id))}return null},
+send(c,p){const h=globalThis.froglet;if(h&&typeof h.send=="function")h.send(String(c),String(p));return null},
+onMessage(f){if(typeof f!="function")$E("FLET2028","A message listener must be a function.");F.push(f);return null},
+message(c,p){for(const f of F.slice())run(f,[c,p]);return null},
+create(d,t){if(typeof t!="string"||!/^[A-Za-z][A-Za-z0-9-]*$/.test(t))refuse(`'${t}' is not an element name.`);if(BT.test(t))refuse(`A ${t.toLowerCase()} element cannot be created.`);return d.createElement(t)},
+text(e,v){own(e);if(BP.test(e.nodeName))refuse(`The text of a ${e.nodeName.toLowerCase()} element cannot be set.`);const c=e.childNodes;if(!(c&&c.length===1&&c[0].nodeType===3&&c[0].data===v))e.textContent=v;return v},
+empty(e){own(e).replaceChildren();return null},
+setAttribute(e,n,v){attr(n,v);if(!e.getAttribute||e.getAttribute(n)!==v)e.setAttribute(n,v);return null},
+toggleAttribute(e,n,f){attr(n,"");return f===undefined?e.toggleAttribute(n):e.toggleAttribute(n,f)},
+append(p,n){parent(p).append(typeof n=="string"?n:node(n));return null},
+appendChild(p,n){parent(p).appendChild(node(n));return n},
+prepend(p,n){parent(p).prepend(typeof n=="string"?n:node(n));return null},
+tdata(t,v){const p=t.parentNode;if(p&&BP.test(p.nodeName))refuse(`The text of a ${p.nodeName.toLowerCase()} element cannot be set.`);t.data=v;return v},
+dget(e,n){return e.getAttribute(dn(n))},
+dset(e,n,v){const a=dn(n);attr(a,v);e.setAttribute(a,v);return null},
+ddel(e,n){e.removeAttribute(dn(n));return null},
+dhas(e,n){return e.hasAttribute(dn(n))},
+key(e){if(!(e instanceof Node))$E("FLET2005","Expected a value of type 'Element'.");let k=K.get(e);if(k===undefined){k=String(++KN);K.set(e,k)}return k},
+insertBefore(p,n,c){parent(p).insertBefore(node(n),c);return n},
+replaceWith(e,n){parent(e.parentNode);e.replaceWith(node(n));return null},
+before(e,n){parent(e.parentNode).insertBefore(node(n),e);return null},
+after(e,n){parent(e.parentNode).insertBefore(node(n),e.nextSibling);return null},
+content(e){return e instanceof HTMLTemplateElement?e.content:$E("FLET3304","content is a template element's.")},
+value(e){const v=e.value;return typeof v=="string"?v:e.getAttribute("value")??""},
+setValue(e,v){if("value" in e)e.value=v;else e.setAttribute("value",v);return v},
+flag(e,n,b){e.toggleAttribute(n,b===true);return b},
+focus(e){if(typeof e.focus=="function")e.focus();return null},
+blur(e){if(typeof e.blur=="function")e.blur();return null},
+element(t){return t instanceof Element?t:t instanceof Node&&t.parentElement?t.parentElement:null},
+active(d){const a=d.activeElement;return a&&a!==d.body?a:null},
+closest(e,s){return e.closest?e.closest(s):null},
+matches(e,s){return e.matches?e.matches(s):false},
+setStyle(s,p,v){if(typeof p!="string"||!CP.test(p)||p.length>256)refuse(`'${p}' is not a CSS property.`);css(String(v));if(!s.getPropertyValue||s.getPropertyValue(p)!==String(v)||s.getPropertyPriority(p)!=="")s.setProperty(p,v);return null},
+log(v){console.log(v instanceof Node||v instanceof Event?v:$S(v));return null},
+error(v){console.error(v instanceof Node||v instanceof Event?v:$S(v));return null}
+};
+return fl})();
+class $Thr{constructor(v){this.v=v}}
+
+const OPS=["LoadConstant","LoadGlobal","StoreGlobal","LoadLocal","StoreLocal","CreateLocalReference","CreateGlobalReference",
+"CreateObjectFieldReference","CreateNativePropertyReference","CreateIndexReference","LoadReference","StoreReference",
+"StoreReferenceDiscard","CheckType","TypeIs","CopyValue","Duplicate","Add","Subtract","Multiply","Divide","Remainder",
+"Negate","Not","Equal","NotEqual","Less","LessOrEqual","Greater","GreaterOrEqual","ToBoolean","Jump","JumpIfFalse",
+"CallFlet","CallObjectMethod","CallNative","CreateObject","CreateError","GetObjectField","SetObjectField",
+"InitializeObjectField","CreateList","CreateMap","GetIndex","SetIndex","SliceList","GetIterationVersion",
+"GetIterationCount","GetIterationItem","CheckRangeStep","EnterTry","LeaveTry","LeaveCatch","Throw","GetNativeProperty",
+"CallNativeMethod","Return","Pop","Halt","AppendChildren","MakeClosure","LoadUpvalue","StoreUpvalue",
+"CreateUpvalueReference","CallValue","FreshLocalCell","FreshGlobalCell","MakeEnum","IsEnumVariant","GetEnumPayload",
+"MakeRecord","CopyRecord","GetRecordField","UpdateRecordField","CallExtern","CreateCollection","CreateFuture",
+"CompleteFuture","CompletedFuture","FutureThen","CastType","GetIterationValue"];
+
+const $te=x=>x instanceof $Thr?x.v:x&&typeof x.code=="string"?$er(x.code,String(x.message).startsWith(x.code+": ")?String(x.message).slice(x.code.length+2):String(x.message)):$er("FLET3000",String(x&&x.message||x));
+const $msg=v=>v&&v.e===1?v.c+": "+v.m:v instanceof $O?$S(v):String(v);
+
+const DOMT={Element:()=>typeof Element!="undefined"?Element:null,Node:()=>typeof Node!="undefined"?Node:null,
+Text:()=>typeof Text!="undefined"?Text:null,DocumentFragment:()=>typeof DocumentFragment!="undefined"?DocumentFragment:null,
+Event:()=>typeof Event!="undefined"?Event:null,Document:()=>typeof Document!="undefined"?Document:null};
+
+const $is=(v,t)=>{
+if(t.endsWith("?"))return v===null||$is(v,t.slice(0,-1));
+if(t=="Any")return true;
+if(t=="Null"||t=="Void")return v===null;
+if(v===null)return t.startsWith("fun(")?false:!(t=="Int"||t=="Float"||t=="Number"||t=="String"||t=="Bool"||t.startsWith("List")||t.startsWith("Map")||t=="Element"||t=="Node"||t=="Text"||t=="Error");
+switch(t){case"Int":return $I(v);case"Float":case"Number":return $I(v)||v instanceof $F;case"String":case"Style":case"__ui.Style":return typeof v=="string";
+case"Bool":return typeof v=="boolean";case"Error":return v.e===1||v instanceof $O&&(v.c.n=="Error"||v.c.a.includes("Error"))}
+if(t.startsWith("List<")||t=="List")return Array.isArray(v);
+if(t.startsWith("Map<")||t=="Map")return v instanceof Map;
+if(t.startsWith("fun(")||t=="Function")return typeof v=="function";
+if(DOMT[t]){const k=DOMT[t]();return k?v instanceof k:true}
+if(v instanceof $R)return v.d.n==t||!R_NAMES.has(t)&&!E_NAMES.has(t)&&!C_NAMES.has(t);
+if(v instanceof $N)return v.d.n==t||!R_NAMES.has(t)&&!E_NAMES.has(t)&&!C_NAMES.has(t);
+if(v instanceof $O)return v.c.n==t||v.c.a.includes(t)||!R_NAMES.has(t)&&!E_NAMES.has(t)&&!C_NAMES.has(t);
+if(R_NAMES.has(t)||E_NAMES.has(t)||C_NAMES.has(t))return false;
+return true};
+let R_NAMES=new Set,E_NAMES=new Set,C_NAMES=new Set;
+const $fa=(v,t)=>(typeof v=="number"||typeof v=="bigint")&&(t=="Float"||t=="Float?")?new $F(Number(v)):v;
+const $kv=c=>c!==null&&typeof c=="object"?("F" in c?new $F(Number(c.F)):"I" in c?BigInt(c.I):null):c;
+
+const $sat=(e,n,v)=>{$fl.setAttribute(e,n,v);if(n=="value"&&"value" in e&&e.value!==v)e.value=v;return null};
+const D="std.dom.";
+const $gv=v=>v instanceof $F?v.f:typeof v=="bigint"?Number(v):Array.isArray(v)?v.map($gv):v instanceof Map?Object.fromEntries([...v].map(([k,x])=>[k,$gv(x)])):v;
+const $gr=v=>v===undefined?null:typeof v=="number"&&!Number.isInteger(v)?new $F(v):v;
+const $at=v=>v===undefined?v:Number(v);
+const NATIVE={[D+"document"]:()=>document,[D+"window"]:()=>window,[D+"setTimeout"]:(f,d)=>$fl.timer(f,d,false),[D+"setInterval"]:(f,d)=>$fl.timer(f,d,true),[D+"clearInterval"]:i=>$fl.clear(i),[D+"$Document.getElementById"]:(d,i)=>$nn(d).getElementById(i),[D+"$Element.textContent"]:e=>$nn(e).textContent,[D+"$Element.textContent="]:(e,v)=>$fl.text($nn(e),v),[D+"$Element.getAttribute"]:(e,n)=>$nn(e).getAttribute(n),[D+"$Element.setAttribute"]:(e,n,v)=>$sat($nn(e),n,v),[D+"$Element.removeAttribute"]:(e,n)=>$nn(e).removeAttribute(n),[D+"$Element.classList"]:e=>$nn(e).classList,[D+"$Element.hidden"]:e=>$nn(e).hasAttribute("hidden"),[D+"$Element.hidden="]:(e,v)=>$fl.flag($nn(e),"hidden",v),[D+"$DOMTokenList.add"]:(l,t)=>l.add(t),[D+"$DOMTokenList.remove"]:(l,t)=>l.remove(t),[D+"$DOMTokenList.contains"]:(l,t)=>l.contains(t),[D+"$Event.key"]:e=>e.key??"",[D+"$Event.clientX"]:e=>Math.round(e.clientX??0),[D+"$Event.clientY"]:e=>Math.round(e.clientY??0),[D+"$Event.preventDefault"]:e=>e.preventDefault(),"std.str":$S};
+for(const t of["Document","Element","Window"]){NATIVE[D+"$"+t+".addEventListener"]=(o,y,f)=>$fl.on($nn(o),y,f);NATIVE[D+"$"+t+".removeEventListener"]=(o,y,f)=>$fl.off($nn(o),y,f)}
+
+const $cmp=(a,b)=>typeof a=="string"&&typeof b=="string"?(a<b?-1:a>b?1:0):$C("<",a,b)?-1:$C(">",a,b)?1:0;
+const $mem=(o,n,a,prop)=>{
+if(typeof o=="string")switch(n){
+case"length":return o.length;case"indexOf":return o.indexOf(a[0]);case"substring":return $ss(o,a[0],a[1]);case"trim":return $st(o);
+case"toString":return o}
+else if(Array.isArray(o))switch(n){
+case"length":return o.length;case"last":return $ll(o);
+case"add":return $la(o,a[0]);case"removeAt":return $lr(o,a[0]);case"indexOf":return $lx(o,a[0]);case"clear":return $lk(o);case"slice":return $ls(o,a[0]??null,a[1]??null,null)}
+else if(o instanceof Map)switch(n){
+case"length":return o.size;case"get":return a.length>1?$mg(o,a[0],a[1]):$mg(o,a[0]);case"clear":return $mk(o);case"values":return[...o.values()]}
+else if(o instanceof $F||$I(o))switch(n){
+case"isNaN":return o instanceof $F&&Number.isNaN(o.f)}
+else if(o instanceof $R){const i=o.d.f.indexOf(n);if(i>=0&&prop)return o.v[i]}
+else if(o instanceof $O){const i=o.c.fn.indexOf(n);if(i>=0&&prop)return o.f[i];const m=o.c.m[n];if(m!==undefined)return m(o,...a)}
+else if(o===null||o===undefined)$E("FLET3304",`The receiver of '${n}' is null.`);
+else if(o.e===1&&prop&&(n=="code"||n=="message"))return n=="code"?o.c:o.m;
+else if(ArrayBuffer.isView(o))switch(n){
+case"length":return o.length;case"get":case"set":{const i=a[0];if(!(i>=0&&i<o.length))$E("FLET2501","The index is outside the array.");
+if(n=="set"){o[i]=$gv(a[1]);return null}return o instanceof Float32Array?new $F(o[i]):o[i]}
+case"fill":o.fill($gv(a[0]),$at(a[1]),$at(a[2]));return null}
+else if(typeof o=="object"||typeof o=="function"){const v=o[n];if(prop)return $gr(v);if(typeof v=="function")return $gr(v.apply(o,a.map($gv)))}
+$E("FLET2404",`A '${$tn(o)}' has no member '${n}' here.`)};
+
+export function run(M){
+{const r=document.documentElement;r.setAttribute("data-platform","web");r.setAttribute("data-form-factor",$pf())}
+const C=Int32Array.from(M.code);
+const map=M.ops.map(n=>{const i=OPS.indexOf(n);if(i<0)throw new Error("froglet: unknown operation "+n);return i});
+for(let i=0;i<C.length;i+=3)C[i]=map[C[i]];
+const K=M.consts.map($kv);
+const G=[];for(let i=0;i<M.globals;i++)G.push({v:null});
+const RD=M.records.map(r=>({n:r[0],f:r[1],fl:r[2]}));
+const ED=M.enums.map(e=>({n:e[0],k:e[1]}));
+R_NAMES=new Set(RD.map(r=>r.n));E_NAMES=new Set(ED.map(e=>e.n));
+const FN=M.funcs.map(f=>{const cell=new Uint8Array(Math.max(f[3],1));for(const s of f[4])cell[s]=1;
+return{n:f[0],e:f[1],p:f[2],l:f[3],cap:f[4],caps:f[5],fp:f[6],rf:f[7],cell}});
+const CD=M.classes.map(c=>({n:c[0],a:c[1],fn:c[2].map(x=>x[0]),fd:c[2],m:{},s:c[4]}));
+C_NAMES=new Set(CD.flatMap(c=>[c.n,...c.a]));
+CD.forEach((c,i)=>{const ms=M.classes[i][3];for(const k in ms){const id=ms[k];c.m[k]=(r,...a)=>exec(id,[r,...a],null)}
+c.f=()=>c.fd.map(d=>d[2]==1?[]:d[2]==2?new Map:$kv(d[1]))});
+const NT=[];for(const id in M.natives){const n=M.natives[id];NT[id]=NATIVE[n]||((...a)=>$E("FLET3301",`${n} is not in the page written by this frog yet.`))}
+const FV=[];
+const mk=(fid,cs)=>{const F=FN[fid];if(!cs.length&&FV[fid])return FV[fid];const f=(...a)=>exec(fid,a,cs);
+Object.defineProperty(f,"length",{value:F.p});if(!cs.length)FV[fid]=f;return f};
+const exec=(fid,args,cs)=>frame(FN[fid],args,cs);
+const frame=(F,args,cs)=>{
+const L=new Array(F.l);for(let i=0;i<F.l;i++)L[i]=i<args.length?args[i]===undefined?null:args[i]:null;
+for(const i of F.fp)L[i]=$fa(L[i],"Float");
+const cell=F.cell;for(const s of F.cap)L[s]={v:L[s]};
+const S=[];let ip=F.e,H=null,CE=null;
+for(;;){try{for(;;){const o=C[ip*3],a=C[ip*3+1],b=C[ip*3+2];ip++;
+switch(o){
+case 0:S.push(K[a]);break;
+case 1:S.push(G[a].v);break;
+case 2:G[a].v=S.pop();break;
+case 3:S.push(cell[a]?L[a].v:L[a]);break;
+case 4:if(cell[a])L[a].v=S.pop();else L[a]=S.pop();break;
+case 7:S.push($or(S.pop(),a));break;
+case 12:{const v=S.pop();S.pop().s(v);break}
+case 13:{const t=K[a],v=S[S.length-1];if(!$is(v,t))$E("FLET2005",`Expected a value of type '${t}', found '${$tn(v)}'.`);S[S.length-1]=$fa(v,t);break}
+case 15:S.push($sv(S.pop()));break;
+case 17:{const y=S.pop(),x=S.pop();S.push($X("+",x,y));break}
+case 18:{const y=S.pop(),x=S.pop();S.push($X("-",x,y));break}
+case 19:{const y=S.pop(),x=S.pop();S.push($X("*",x,y));break}
+case 20:{const y=S.pop(),x=S.pop();S.push($X("/",x,y));break}
+case 21:{const y=S.pop(),x=S.pop();S.push($X("%",x,y));break}
+case 22:S.push($N0(S.pop()));break;
+case 24:{const y=S.pop(),x=S.pop();S.push($q(x,y));break}
+case 25:{const y=S.pop(),x=S.pop();S.push(!$q(x,y));break}
+case 26:{const y=S.pop(),x=S.pop();S.push($cmp(x,y)<0);break}
+case 28:{const y=S.pop(),x=S.pop();S.push($cmp(x,y)>0);break}
+case 30:S.push($t(S.pop()));break;
+case 31:ip=a;break;
+case 32:if(!$t(S.pop()))ip=a;break;
+case 33:{const v=S.splice(S.length-b,b);S.push(exec(a,v,null));break}
+case 34:{const v=S.splice(S.length-b,b),r=S.pop();S.push($mem(r,K[a],v,false));break}
+case 35:{const v=S.splice(S.length-b,b),r=NT[a](...v);S.push(r===undefined?null:r);break}
+case 36:S.push(new $O(CD[a]));break;
+case 37:{const m=S.pop(),c=a==2?S.pop():"FLET4000";S.push($er(c,m));break}
+case 38:S.push(S.pop().f[a]);break;
+case 41:S.push(S.splice(S.length-a,a));break;
+case 42:{const v=S.splice(S.length-2*a,2*a),e=[];for(let i=0;i<v.length;i+=2)e.push([v[i],v[i+1]]);S.push($M(e));break}
+case 43:{const i=S.pop(),c=S.pop();S.push(typeof c=="string"?(()=>{const j=$ix(c.length,i);return j<0?$E("FLET2501","String index must be an Int within bounds."):c[j]})():$gi(c,i));break}
+case 46:S.push($iv(S.pop()));break;
+case 47:{const v=S.pop(),c=S.pop();S.push($ic(c,v));break}
+case 48:{const v=S.pop(),i=S.pop(),c=S.pop();S.push($ii(c,i,v));break}
+case 49:$rs(S[S.length-1]);break;
+case 53:{if(a==1)throw new $Thr(CE.pop());const v=S.pop();throw new $Thr(v&&(v.e===1||v instanceof $O)?v:$er("FLET4000",$S(v)))}
+case 54:S.push($mem(S.pop(),K[a],[],true));break;
+case 55:{const v=S.splice(S.length-b,b),r=S.pop();S.push($mem(r,K[a],v,false));break}
+case 56:{const v=S.pop();return F.rf?$fa(v,"Float"):v}
+case 57:S.pop();break;
+case 58:return null;
+case 60:{const T=FN[a],c=T.caps.map(([k,s])=>k==0?L[s]:k==1?cs[s]:G[s]);S.push(mk(a,c));break}
+case 67:{const d=ED[a],n=M.enums[a][2][b];S.push(n?new $N(d,b,S.splice(S.length-n,n)):$ne(d,b));break}
+case 70:{const d=RD[a],v=S.splice(S.length-b,b);for(const i of d.fl)v[i]=$fa(v[i],"Float");S.push(new $R(d,v));break}
+case 72:S.push($sv(S.pop().v[a]));break;
+case 80:{const t=K[a],v=S[S.length-1];if(!$is(v,t))$E("FLET2012",`Cannot cast a '${$tn(v)}' to '${t}'.`);break}
+default:$E("FLET3301",`The operation ${OPS[o]} is not in the page written by this frog yet.`)}}}
+catch(x){if(!H||!H.length)throw x;const v=$te(x);let h=null;
+while(H.length){const c=H.pop();if(c.t=="Any"||c.t=="Any?"||(c.t=="Error"?v.e===1||v instanceof $O&&$is(v,"Error"):$is(v,c.t))){h=c;break}}
+if(!h)throw x;S.length=h.sp;S.push(v);(CE||(CE=[])).push(v);ip=h.ip}}};
+const fail=x=>{console.error("froglet: "+$msg($te(x)));throw x};
+try{frame({e:M.top,l:M.topLocals,p:0,cap:[],caps:[],fp:[],rf:0,cell:new Uint8Array(Math.max(M.topLocals,1))},[],[])}catch(x){fail(x)}
+try{if(M.start>=0)exec(M.start,[],[]);else if(M.app>=0)$fl.append(document.body,exec(M.app,[],[]))}catch(x){fail(x)}
+return{call:(name,...a)=>{const i=FN.findIndex(f=>f.n==name);return i<0?undefined:exec(i,a,[])}}}

@@ -1,0 +1,14 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Start with <Xref page="learn/01-window">lesson 1</Xref>. Open the folder that contains notes.</Lead>
+        <InFroglet><Run command="frog build --target web notes -o out"/>
+        <p>Open out. The first page is index.html. Keep notes.js, notes.css, notes.html and froglet-vm.js beside it. If you send only the first page, its scripts and styles will be missing.</p></InFroglet>
+        <InHtml><p>Use notes as it is. Keep index.html and notes.css together.</p></InHtml>
+        <h2>Check the first page</h2>
+        <p>Serve that folder with your web server. Open its address in a browser. In the network panel, reload the page and check each request. If a sheet returns 404, compare its address and the spelling of its file name, including capital letters.</p>
+        <p>For an application with several addresses, see <Xref page="learn/14-screens">lesson 14</Xref>.</p>
+    </Page>;
+}

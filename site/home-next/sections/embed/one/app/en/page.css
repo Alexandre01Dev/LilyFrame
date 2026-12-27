@@ -1,0 +1,13 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;
+:root{--lf-color-night:#14275c;}
+@layer lf-elements{body{margin:0;color:#f3f6ff;font:16px/1.3 Fira;}}
+@layer lf-base{.moss-figure{position:absolute;left:5.4%;bottom:25%;margin:0;font:500 min(25vw, 46vh)/0.72 Fira;letter-spacing:-0.05em;}
+@media (max-width: 767.98px){.moss-figure{font-size:min(40vw, 46vh);}}
+.moss-glow{position:absolute;left:0;right:0;top:0;bottom:0;background:currentColor;}
+.moss-hand{position:absolute;right:0;top:0;width:100%;height:100%;cursor:ns-resize;}
+.moss-hand:focus-visible{outline:3px solid #f3f6ff;outline-offset:-6px;}
+@media (max-width: 767.98px){.moss-hand{width:104px;}}
+.moss-lamp{position:relative;flex:1;height:100vh;overflow:hidden;-webkit-user-select:none;user-select:none;background:#14275c;}
+.moss-name{position:absolute;left:6%;bottom:8%;margin:0;font:500 max(2.2vw, 24px)/1.1 Fira;letter-spacing:-0.02em;white-space:nowrap;}
+.moss-words{position:static;}}
+@layer lf-variants.v0{.moss-words-lit{color:#14275c;}}

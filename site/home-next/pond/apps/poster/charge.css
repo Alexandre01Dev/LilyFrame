@@ -1,0 +1,4 @@
+/* the poster of the charging post, 262 x 228 */
+.p-charge{background:#22154B;color:#fff;border-radius:22px 22px 8px 8px}.p-charge .sum{position:absolute;left:18px;top:14px;font-size:33px;line-height:1.1;letter-spacing:-.035em;font-variant-numeric:tabular-nums}.p-charge .told{position:absolute;left:19px;top:52px;font-size:14.5px;line-height:1.3;color:#C6B9F5;white-space:nowrap}
+.p-charge .plot{position:absolute;left:0;top:78px;width:100%;height:96px}.p-charge .plot svg{width:100%;height:100%}.p-charge .ridge{fill:none;stroke:#FFC24D;stroke-width:4;vector-effect:non-scaling-stroke;stroke-linejoin:round}.p-charge .spot{position:absolute;width:15px;height:15px;margin:-7.5px;border-radius:50%;background:#fff}
+.p-charge button{position:absolute;left:12px;right:12px;bottom:11px;height:36px;border-radius:11px;background:#FFC24D;color:#2A1600;font-size:15.5px;font-weight:500}

@@ -1,0 +1,20 @@
+:root { color-scheme: light dark; }
+body {
+  margin: 0;
+  background: light-dark(#dff3e4, #0f2019);
+  color: light-dark(#1b2130, #e3efe8);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+main { display: grid; gap: 12px; padding: 24px; }
+textarea {
+  height: 150px;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border: 1px solid light-dark(#b9d3c2, #2f4a3e);
+  border-radius: 8px;
+  background: light-dark(#ffffff, #172b23);
+  color: inherit;
+  font: inherit;
+}
+button { margin-right: 8px; padding: 6px 14px; font: inherit; }
+p { margin: 0; overflow-wrap: anywhere; }

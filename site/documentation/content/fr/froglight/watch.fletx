@@ -1,0 +1,15 @@
+// from: 10da9d4c
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Laissez la fenêtre ouverte pendant que vous changez le fond de <Xref page="learn/01-window">la leçon 1</Xref>.</Lead>
+        <InFroglet><Run command="froglight --site out --watch --watch-capture latest.bmp"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --watch --watch-capture latest.bmp"/></InHtml>
+        <InFroglet><p>Dans le dossier de sortie, ouvrez la copie de notes.css. Une nouvelle construction remplacera cette copie.</p></InFroglet><InHtml><p>Ouvrez notes.css dans le dossier notes.</p></InHtml>
+        <Code file="notes.css" text={"body { background: #ffdfaa; }"}/>
+        <p>Ajoutez cette règle à la fin et enregistrez. Cherchez HOTRELOAD et restyle dans le terminal. Ouvrez latest.bmp et regardez le papier autour du champ. Copiez l’image ailleurs avant d’enregistrer de nouveau.</p>
+        <p>Retirez la règle et enregistrez de nouveau. Si rien ne change, comparez le dossier indiqué dans le terminal avec celui que vous avez modifié.</p>
+    </Page>;
+}

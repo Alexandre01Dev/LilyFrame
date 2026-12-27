@@ -1,0 +1,95 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, InFroglet, InHtml, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A menu can be drawn by your own page, the same on every system. macOS also has its bar, at the top of the screen.</Lead>
+        <Example id="learn/09-menu"/>
+        <InFroglet><p>
+            Press <em>Note</em>, then <em>New</em>: an empty note with a new name. Type something and
+            press <kbd>⌘ S</kbd>, or <kbd>Ctrl S</kbd>.
+        </p></InFroglet>
+        <InHtml><p>
+            Start it on a Mac and look at the top of the screen: <em>Note</em> has <em>New</em>, <em>Save</em> and their keys. A
+            browser has no such bar, so the window of this page shows only the button.
+        </p></InHtml>
+
+        <h2>The bar that you already have</h2>
+        <p>
+            On macOS, FrogLight gives each application a menu bar with its name, <em>File</em>, <em>Edit</em>, <em>View</em>, <em>Window</em> and <em>Help</em>. Copy,
+            paste, zoom and full screen are in it, and you have written nothing for that. On Windows there is no bar:
+            the menu is in the window.
+        </p>
+        <InHtml>
+            <p>
+                <code>setApplicationMenu</code> puts yours in its place. A <code>role</code> is a menu or a command that the system
+                knows, with its words and its keys. <code>CmdOrCtrl+S</code> is <kbd>⌘ S</kbd>. Where there is no bar, <code>menu</code> does
+                not exist either: that is what the <code>?.</code> is for.
+            </p>
+            <p>
+                LilyFrame gives <code>window.lilyframe</code> once: read it one time, and keep what you need. Read again, it
+                is <code>undefined</code>.
+            </p>
+        </InHtml>
+
+        <h2>A menu is a list that opens</h2>
+        <InFroglet>
+            <p>
+                <code>state menu</code> says whether it is open. The button turns it over, and <code>{"{if (menu) …}"}</code> puts the
+                list on the page or takes it away.
+            </p>
+            <p>
+                The button is in the title bar, and pressing the title bar moves the
+                window. <code>app-region: no-drag</code> in the style sheet gives the button its click back.
+            </p>
+            <Shot src="examples/learn/09-menu/output/froglet.png" alt="The menu Note is open under the title bar, with New and Save and their keys"/>
+        </InFroglet>
+        <InHtml><p>
+            Without the bar, you draw it: a button, and a list that it shows or hides. The Froglet tab of this lesson does it.
+        </p></InHtml>
+
+        <InFroglet>
+            <h2>The keys</h2>
+            <p>
+                <code>window.addEventListener("keydown", …)</code> hears every key, wherever the cursor is. <code>metaKey</code> is ⌘
+                and <code>ctrlKey</code> is Ctrl: the program takes both. <code>preventDefault</code> says that the key has been used.
+            </p>
+            <p>
+                To write the right name beside the command, it asks FrogLight, which leaves the name of the system on the page,
+                in <code>data-platform</code>.
+            </p>
+
+            <h2>Why the note went up</h2>
+            <p>
+                In the last lesson, the fields kept the text to themselves. Now the menu and the keys want to save it too, so
+                the fields tell the screen, and <code>written</code> holds the note. The button <em>Save</em> is gone from the page.
+            </p>
+        </InFroglet>
+
+        <h2>A second window</h2>
+        <p>A link with <code>target="_blank"</code> opens another page of your application, in a window of its own:</p>
+        <Example id="learn/09-window"/>
+        <p>
+            <code>frog build --target web</code> builds the two pages, each with its screen. The new window is another FrogLight,
+            started with the same options. The two share no variable. What both must know goes into a file.
+        </p>
+        <InFroglet><p>
+            This works in a page built for the web. In a program built for the machine, as our notes are since lesson 7, links
+            open nothing yet, and Froglet cannot change the bar of macOS. The other tab of this lesson does both in JavaScript.
+        </p></InFroglet>
+
+        <h2>When something is wrong</h2>
+        <p>
+            <strong>Pressing the button moves the window.</strong> The button is in a region that drags the window, and
+            lacks <code>app-region: no-drag</code>.
+        </p>
+        <p>
+            <strong>No window opens.</strong> LilyFrame opens one only when somebody has just clicked in the page. A timer cannot do it.
+        </p>
+        <InHtml><p>Today, an item of the bar cannot open one either: put a link or a button on the page.</p></InHtml>
+
+        <h2>What you have now</h2>
+        <p>An application that is quick to use from the keyboard. Next, <Xref page="learn/10-node">your Node code, inside</Xref>.</p>
+        <Folder id="learn/09-menu"/>
+    </Page>;
+}

@@ -1,0 +1,60 @@
+// from: 98380474
+include std.dom;
+import site.{Page, Lead, Run, Example, Shot, InFroglet, InHtml, Care, Aside, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Mesurez d’abord, changez une chose, mesurez encore. Ici, une page de huit photos passe de 143 Mo à 25 Mo, et reste la même à l’œil.</Lead>
+        <Example id="guides/memory"/>
+        <Shot src="examples/guides/memory/output/froglet.fr.png" alt="Huit images d’un étang, petites, sur deux lignes"/>
+        <p>Les photos font 2400 pixels de large, comme à la sortie d’un appareil. La fenêtre les montre sur 148 pixels. Tout est là.</p>
+
+        <h2>1. Mesurer</h2>
+        <p>
+            Scalpel vient avec LilyFrame. Il dit de quoi est faite la mémoire d’une application qui tourne. Laissez votre fenêtre ouverte, et demandez
+            son numéro dans un autre terminal :
+        </p>
+        <Run command="scalpel list --filter froglight" output="guides/memory/output/list.txt" on="macOS"/>
+        <p>Puis ce qu’elle contient :</p>
+        <Run command="scalpel measure --pid 87493" output="guides/memory/output/big.txt" on="macOS"/>
+        <p>
+            Lisez la ligne de gauche à droite : 143 Mo en tout, dont 126 dans <em>graphics</em>. Cette colonne est ce que garde la carte graphique : les
+            images, et la fenêtre elle-même. Le code, le texte et vos données sont dans les autres, et ils sont petits.
+        </p>
+
+        <h2>2. Changer une chose</h2>
+        <p>
+            Une image prend sa place en mémoire selon ses pixels, pas selon le poids de son fichier. Huit photos de 2400 par 1600 sont lourdes, même
+            bien compressées. Deux moyens :
+        </p>
+        <ul>
+            <li>Faire des fichiers à la taille que vous montrez, multipliée par deux pour les écrans fins. C’est le meilleur : l’application est aussi plus légère à envoyer.</li>
+            <li>Demander à LilyFrame de le faire en les ouvrant : <code>--images displayed</code>.</li>
+        </ul>
+        <InFroglet><Run command="froglight --site out --size 640x240 --images displayed"/></InFroglet>
+        <InHtml><Run command="froglight --site pond --size 640x240 --images displayed"/></InHtml>
+
+        <h2>3. Mesurer encore</h2>
+        <Run command="scalpel measure --pid 88106" output="guides/memory/output/small.txt" on="macOS"/>
+        <p>Les deux moyens donnent les mêmes 25 Mo.</p>
+        <Aside>Mesuré sur un Mac à puce M2, avec un écran Retina. Le vôtre donnera d’autres nombres, et le même écart.</Aside>
+
+        <h2>Si elle grossit pendant qu’on s’en sert</h2>
+        <p>Une page peut être légère au départ et lourde une heure après. Surveillez-la, et servez-vous-en pendant cette minute :</p>
+        <Run command="scalpel watch --pid 87493 --for 60s" on="macOS"/>
+        <p>
+            La réponse dit d’un mot si chaque partie est stable, <em>flat</em>, ou grossit, <em>growing</em>. Ce qui grossit est souvent une liste qui ne fait que
+            s’allonger, un minuteur que personne n’arrête, ou des images faites à chaque clic.
+        </p>
+
+        <h2>Où regarder, selon la colonne</h2>
+        <table>
+            <thead><tr><th>Ce qui est grand</th><th>Cherchez</th></tr></thead>
+            <tbody>
+                <tr><td><em>graphics</em></td><td>de grandes images, une très grande fenêtre, du flou et des ombres sur de grandes surfaces</td></tr>
+                <tr><td><em>native heap</em></td><td>de très longues listes, un texte gardé deux fois</td></tr>
+                <tr><td>un deuxième processus</td><td>un <Xref page="learn/10-node">programme Node</Xref> ou une deuxième fenêtre : chacun a sa mémoire</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

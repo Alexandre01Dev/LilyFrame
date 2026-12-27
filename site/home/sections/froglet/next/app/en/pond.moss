@@ -1,0 +1,55 @@
+tokens {
+    water: #0F5560
+    leaf: #2F9566
+    petal: #F78BB6
+    jump: 2rem
+}
+page {
+    html { font-size: min(10vw, 10vh) }
+    body { margin: 0; background: #07161B }
+}
+style pond {
+    position: fixed; width: 100%; height: 100%
+    background: radial-gradient(farthest-side, water, #07161B)
+}
+style spot { // a place on the water, in hundredths of it
+    position: absolute; left: calc(1% * var(x)); top: calc(1% * var(y))
+}
+style pad extends spot {
+    width: calc(0.1rem * var(size)); height: calc(0.05rem * var(size))
+    border: 0; background: none; transform: translate(-50%, -50%)
+    transition: transform 0.9s cubic-bezier(0.3, 2.5, 0.5, 1) 0.56s
+    variant low { transform: translate(-50%, -42%) }
+}
+style disc {
+    position: absolute; left: 0; top: -50%; width: 100%; height: 200%
+    radius: 50%; transform: scaleY(0.5) rotate(calc(var(x) * 7deg))
+}
+style leaf extends disc { background: conic-gradient(#0000 9.5%, leaf 10%) }
+style edge extends leaf { top: -40%; filter: brightness(0.4) }
+style ring extends disc {
+    border: 2px solid #FFF9; transform: scale(0)
+    variant wide {
+        transform: scale(2, 1); opacity: 0; transition: all 2s ease-out 0.56s
+    }
+}
+style flower {
+    position: absolute; left: 10%; top: 12%; width: 0.6rem; height: 0.6rem
+}
+style petal {
+    position: absolute; width: 100%; height: 100%; radius: 100% 0
+    background: linear-gradient(45deg, #A02E62, petal 50%, #FFE3EE)
+    transform-origin: 0 100%; transform: rotate(calc(var(n) * 6deg - 45deg))
+    transition: transform 0.7s cubic-bezier(0.3, 1.6, 0.6, 1) 0.62s
+    variant open { transform: rotate(calc(var(n) * 28deg - 45deg)) }
+}
+style frog extends spot {
+    height: 3.6rem; pointer-events: none; transform-origin: 27% 94%
+    transform: translate(-27%, -94%)
+    transition: left 0.6s linear, top 0.6s linear, margin 0.22s ease-in
+    variant back { transform: translate(-27%, -94%) scaleX(-1) }
+    variant up {
+        margin: calc(-1 * jump) 0 0
+        transition: left 0.6s linear, top 0.6s linear, margin 0.38s ease-out
+    }
+}

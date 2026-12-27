@@ -1,0 +1,1 @@
+froglet: the page's logic (notes.fletx) is native code and does not run: it needs the user's grant (--grant froglet-native)

@@ -1,0 +1,6 @@
+error FLET1290: Function 's.row' has no parameter named 'dnoe'. Did you mean 'done'?
+  --> tasks/row.fletx:8:29
+  |
+8 |     return <li class={s.row(dnoe: task.done)}>
+  |                             ^^^^
+  = help: `s.row` takes `done: Bool`.

@@ -1,0 +1,71 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Care, Yet, InFroglet, InHtml, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>An application starts with nothing: no file, no network, no other program. Whoever starts it gives what it needs, by name.</Lead>
+        <InFroglet>
+            <h2>Two locks, two people</h2>
+            <p>
+                A Froglet program built for the machine has two locks. <strong>You</strong>, who write it, say in <code>project.pad</code> what it
+                touches. <code>frog</code> refuses to build it if it does anything else:
+            </p>
+            <Code file="project.pad" text={"project notes {\n    include std\n\n    capability fs \"saved\"\n}"}/>
+            <p>
+                <strong>The person who starts it</strong> says that it may run at all:
+            </p>
+            <Run command="froglight --site notes --page notes.html --app --grant froglet-native" answer="froglight: the page is granted froglet-native"/>
+            <Care>
+                For that person, <code>froglet-native</code> means “I trust this program as I trust any other”. It is not a cage: only give it to a
+                program whose origin you know.
+            </Care>
+            <p>Everything below is for a page whose logic runs in LilyFrame: one built with <code>frog build --target web</code>, and its scripts.</p>
+        </InFroglet>
+
+        <h2>What you can give</h2>
+        <InFroglet><Run command="froglight --site out --app --grant &quot;fs=$HOME/PondNotes,clipboard-write&quot;" answer="froglight: the page is granted fs, clipboard-write"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --grant &quot;fs=$HOME/PondNotes,clipboard-write&quot;" answer="froglight: the page is granted fs, clipboard-write"/></InHtml>
+        <p>Names are separated by commas. The terminal repeats what was given: read that line.</p>
+        <table>
+            <thead><tr><th>Name</th><th>What the page can do with it</th></tr></thead>
+            <tbody>
+                <tr><td><code>{"fs=<folder>"}</code></td><td>read, write and delete in this folder. Several folders: <code>;</code> between them</td></tr>
+                <tr><td><code>{"fs-read=<folder>"}</code></td><td>read in this folder, and change nothing</td></tr>
+                <tr><td><code>clipboard-write</code></td><td>put text in the clipboard, during a click or a key</td></tr>
+                <tr><td><code>clipboard-read</code></td><td>read the clipboard, during a click or a key</td></tr>
+                <tr><td><code>open-external</code></td><td>open a web or mail address in another application without a click</td></tr>
+                <tr><td><code>node</code></td><td>start its own Node program (<Xref page="learn/10-node">lesson 10</Xref>)</td></tr>
+                <tr><td><code>pty</code></td><td>open a terminal and run commands in it</td></tr>
+                <tr><td><code>froglet-native</code></td><td>run Froglet code built for this machine</td></tr>
+            </tbody>
+        </table>
+        <Care>
+            <code>node</code>, <code>pty</code> and <code>froglet-native</code> give everything that you can do yourself. With one of them, the others
+            protect nothing any more.
+        </Care>
+        <p>The network has its own option, <code>--net</code>: see <Xref page="guides/network">Use the network</Xref>.</p>
+
+        <h2>What needs no permission</h2>
+        <ul>
+            <li>A file that the person chooses in a dialog. Choosing is the permission (<Xref page="guides/open-save">Open and save files</Xref>).</li>
+            <li>Copy and paste with the usual keys, in a field.</li>
+            <li>A link to a website, when it is clicked: it opens in the browser.</li>
+            <li><code>localStorage</code>, which keeps its text apart for each application.</li>
+        </ul>
+
+        <h2>An application that asks</h2>
+        <p>
+            <Yet/> The application will say what it needs, the person will answer once, and the answer will be kept. Until then, <code>--grant</code> does it.
+        </p>
+
+        <h2>When it refuses</h2>
+        <p><strong>The name is wrong.</strong> Nothing starts, and the terminal gives the list:</p>
+        <Run command="froglight --site notes --app --grant files" answer="froglight: --grant: no capability 'files' (known: fs, fs-read, pty, node, clipboard-read, clipboard-write, trusted-bytecode, open-external, plugin, froglet-native, system, project, unbound)"/>
+        <p><strong>The folder is missing.</strong> It is never made for you:</p>
+        <Run command="froglight --site notes --app --grant &quot;fs=$HOME/Nowhere&quot;" answer="froglight: fs: /Users/you/Nowhere: No such file or directory (os error 2)"/>
+        <p>
+            <strong>It works in the page, and not in a frame of the page.</strong> That is wanted: an <code>iframe</code> and a worker get none of
+            these powers.
+        </p>
+    </Page>;
+}

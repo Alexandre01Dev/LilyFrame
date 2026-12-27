@@ -1,5 +1,5 @@
-/* Froglet, in large: a file on the night itself, the window it makes beside it, and the light that joins a line to its part. */
-.froglet-section{--side:var(--marge,max(clamp(18px,4vw,60px),calc(50% - 780px)));--night:#07161B;--size:min(18px,1.25vw);--row:26px;--wide:clamp(420px,calc(100vw - 950px),460px);--tall:min(700px,calc(100vh - var(--bar,0px) - 96px));--gap:64px;--vinyl:#1A1F4E;--play:#FFC24D;--paper:#F78BB6;
+/* Froglet, in large: a file on the night itself, the pond it makes beside it, and the light that joins a line to its part. */
+.froglet-section{--side:var(--marge,max(clamp(18px,4vw,60px),calc(50% - 780px)));--night:#07161B;--size:min(18px,1.25vw);--row:26px;--wide:clamp(420px,calc(100vw - 950px),460px);--tall:min(700px,calc(100vh - var(--bar,0px) - 96px));--gap:24px;--water:#0F5560;--leaf:#2F9566;--petal:#F78BB6;--light-leaf:color-mix(in srgb,var(--leaf) 70%,#D9FFE4);--light-petal:var(--petal);--light-frog:#97D44E;
   position:relative;padding:132px var(--side) 128px;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif}
 .froglet-section .stage{position:relative;display:grid;grid-template-columns:minmax(0,1fr) var(--wide);column-gap:var(--gap);align-items:start}
 
@@ -17,7 +17,11 @@
 .froglet-section .tabs button{height:44px;color:#8DB0AD;transition:color .18s,background-color .18s}.froglet-section .tabs [role=tab]{display:flex;align-items:center;height:38px;padding:0 14px;border-radius:10px;font-family:JB,monospace;font-size:16px}.froglet-section .tabs button:hover,.froglet-section .tabs [aria-selected=true]{color:#EFF7F2}
 .froglet-section .tabs [aria-selected=true]{background:#CFE9E41F}
 .froglet-section .tabs i{width:11px;height:11px;margin-left:5px;border-radius:3px}.froglet-section .tabs span+i{margin-left:12px}
-.froglet-section .tabs .again{margin-left:auto;white-space:nowrap;padding:0 2px;color:#DCEBE8;font-weight:500;text-decoration:underline;text-decoration-color:#CFE9E455;text-underline-offset:5px}.froglet-section .tabs .again[hidden]{display:none}
+.froglet-section .tabs{justify-content:flex-start}.froglet-section .tabs :is(.again,.large){white-space:nowrap;margin-left:14px;padding:0 2px;color:#DCEBE8;font-weight:500;text-decoration:underline;text-decoration-color:#CFE9E455;text-underline-offset:5px}.froglet-section .tabs .large{order:1}.froglet-section .tabs .again{order:2}.froglet-section .tabs .large:disabled{opacity:.6}.froglet-section .tabs .again[hidden]{display:none}
+
+/* Reserve the first file while its text is travelling. Both translations
+   have 44 source lines. A wrapped line can take more space when it arrives. */
+.froglet-section .code:empty{min-height:calc(44 * var(--row))}
 
 /* the code: every line is a row, dimmed when another one is lit; the values of now stay bright, for they change while one acts */
 .froglet-section .code{scroll-margin:calc(var(--bar,0px) + 20px) 0 20px;margin:0;font:400 var(--size)/var(--row) JB,monospace;font-variant-ligatures:none;white-space:pre;tab-size:4;border-radius:6px}.froglet-section .code[hidden]{display:none}
@@ -27,17 +31,16 @@
 /* what the editor says beside the code, in its own voice: the values of now, a hint, other colours */
 .froglet-section .aside{margin-left:2ch;font:400 .9em/1 Fira,sans-serif;white-space:nowrap;-webkit-user-select:none;user-select:none}
 .froglet-section .now{border-radius:2px;color:#FFD58A}.froglet-section .now:empty{display:none}.froglet-section .now::before{content:"";display:inline-block;width:6px;height:6px;margin-right:.55em;border-radius:50%;background:#FFC24D;vertical-align:.14em}.froglet-section .now.new{animation:froglet-now 1.3s ease-out}@keyframes froglet-now{from{color:#FFF6E0;background:#FFC24D59;box-shadow:0 0 0 5px #FFC24D59}to{background:#FFC24D00;box-shadow:0 0 0 5px #FFC24D00}}
-.froglet-section .hint{color:#8DB0AD;cursor:pointer}
+.froglet-section :is(.hint,.add){color:#8DB0AD;cursor:pointer;transition:color .16s}.froglet-section :is(.hint,.add):hover{color:#EFF7F2}.froglet-section .add{height:var(--row);padding:0 4px;color:#EFF7F2}.froglet-section .add::before{content:"";display:inline-block;width:.72em;height:.72em;margin-right:.5em;background:linear-gradient(#5CC582,#5CC582) 50%/100% 2px no-repeat,linear-gradient(#5CC582,#5CC582) 50%/2px 100% no-repeat}.froglet-section .add[hidden]{display:none}.froglet-section .line.new{animation:froglet-line .5s ease-out}@keyframes froglet-line{from{opacity:0;transform:translateX(-10px)}}.froglet-section button.edit{font:inherit;padding:0;text-underline-offset:5px}
 .froglet-section .pots{display:inline-flex;vertical-align:middle;margin-top:-3px}.froglet-section .pots button{width:30px;height:var(--row);display:grid;place-items:center}.froglet-section .pots i{width:16px;height:16px;border-radius:50%;box-shadow:0 0 0 1px #EFF7F22E;transition:transform .16s,box-shadow .16s}.froglet-section .pots button:focus-visible{outline:0}.froglet-section .pots button:focus-visible i{outline:3px solid #FFCF5C;outline-offset:4px}.froglet-section .pots button:hover i{transform:scale(1.2)}.froglet-section .pots [aria-checked=true] i{box-shadow:0 0 0 2px var(--night),0 0 0 3.5px #EFF7F2}
 
-/* the window, always beside the lines being read */
-.froglet-section .app{grid-area:1/2/3/3;position:sticky;z-index:1;top:calc((100vh + var(--bar,0px) - var(--tall))/2);height:var(--tall);border-radius:11px;overflow:hidden;background:radial-gradient(circle at 50% calc(var(--tall)*1.25),var(--paper) calc(var(--tall)*.42),var(--vinyl) calc(var(--tall)*.42 + 1px) calc(var(--tall)*1.15),#D5E0E2 calc(var(--tall)*1.15 + 1px))}
-.froglet-section .glow{grid-area:1/2/3/3;position:sticky;z-index:0;top:calc((100vh + var(--bar,0px) - var(--tall))/2);height:var(--tall);border-radius:11px;pointer-events:none;box-shadow:0 0 0 .5px #ffffff3d,0 -50px 110px -70px #D5E0E2,0 70px 120px -66px color-mix(in srgb,var(--paper) 80%,transparent)}
-.froglet-section .glow::after{content:"";position:absolute;inset:-4px;border:1.5px solid #EFF7F2D9;border-radius:14px;opacity:0;transition:opacity .16s}.froglet-section .stage.whole .glow::after{opacity:1}
+/* the pond, always beside the lines being read. It has no edge: its water ends in the night of the page, and it goes to the side of the screen */
+.froglet-section .app{grid-area:1/2/3/3;position:sticky;z-index:1;top:calc((100vh + var(--bar,0px) - var(--tall))/2);height:var(--tall);margin:0 calc(-1*min(var(--side),120px)) 0 -36px;overflow:hidden;background:radial-gradient(farthest-side,var(--water),var(--night))}
 .froglet-section iframe{display:block;width:100%;height:100%;border:0;opacity:0;transition:opacity .5s}.froglet-section .app.on iframe{opacity:1}
-.froglet-section .app>i{position:absolute;left:20px;top:15px;width:10px;height:10px;border-radius:50%;background:#1A1F4E33;box-shadow:17px 0 #1A1F4E33,34px 0 #1A1F4E33;pointer-events:none}
-.froglet-section .shade{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:0;transition:opacity .16s}.froglet-section .shade>rect{fill:#05121799}.froglet-section .stage.shaded .shade{opacity:1}
-.froglet-section .beams{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;mix-blend-mode:screen;opacity:0;transition:opacity .5s}.froglet-section .stage.on .beams{opacity:.72}.froglet-section .stage.on.pointed .beams{opacity:1;transition-duration:.16s}
+.froglet-section .app::after{content:"";position:absolute;inset:0 0 auto;height:44px;background:linear-gradient(var(--night),#07161B00);pointer-events:none}
+.froglet-section .shade{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;visibility:hidden;opacity:0;transition:opacity .16s,visibility 0s .16s}.froglet-section .shade>rect{fill:#07161BA6}.froglet-section .stage.shaded .shade{visibility:visible;opacity:1;transition:opacity .16s}
+.froglet-section .beams{position:absolute;inset:0;z-index:2;width:100%;height:100%;overflow:visible;pointer-events:none;opacity:0;transition:opacity .4s}.froglet-section .stage.on .beams{opacity:.62}.froglet-section .stage.on.pointed .beams{opacity:.9;transition-duration:.16s}.froglet-section .stage.moving .beams{opacity:0!important;transition-duration:.1s}
+@media(min-width:1180px){.froglet-section .stage>:is(.head,.file){z-index:3;pointer-events:none}.froglet-section .stage>:is(.head,.file) :is(a,button,.ink,h2,p,.edit){pointer-events:auto}}
 
 /* the others, quietly */
 .froglet-section .others{position:relative;z-index:1;margin-top:96px;color:#BBD5D2}
@@ -48,19 +51,28 @@
 .froglet-section .aloud{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
 /* the window gives way a little where the widest line of the sheet would touch it */
-@media(min-width:1560px){.froglet-section{--size:clamp(19px,1.2vw,20px);--row:29px;--wide:clamp(510px,calc(100vw - 1060px),560px);--tall:min(840px,calc(100vh - var(--bar,0px) - 110px));--gap:80px}}
-@media(max-width:1359px){.froglet-section{--size:clamp(15px,1.22vw,16px);--row:23px;--wide:clamp(340px,calc(100vw - 860px),400px);--tall:min(620px,calc(100vh - var(--bar,0px) - 80px));--gap:44px}}
+@media(min-width:1560px){.froglet-section{--size:clamp(19px,1.2vw,20px);--row:29px;--wide:clamp(510px,calc(100vw - 1060px),560px);--tall:min(840px,calc(100vh - var(--bar,0px) - 110px));--gap:30px}}
+@media(max-width:1359px){.froglet-section{--size:clamp(15px,1.22vw,16px);--row:23px;--wide:clamp(340px,calc(100vw - 860px),400px);--tall:min(620px,calc(100vh - var(--bar,0px) - 80px));--gap:16px}}
 /* one column: the window stays at the top with some night around it, and the file passes under it */
 @media(max-width:1179px){.froglet-section{--size:16px;--row:24px;--tall:clamp(340px,50vh,430px);padding-top:88px;padding-bottom:88px}
 .froglet-section .stage{display:flex;flex-direction:column;align-items:stretch}.froglet-section .head{margin-bottom:34px}.froglet-section .file{order:2;margin-top:28px}
-.froglet-section .app{order:1;flex:none;top:calc(var(--bar,0px) + 12px);z-index:3;box-shadow:0 0 0 10px var(--night),0 0 10px 12px var(--night)}.froglet-section :is(.glow,.beams,.app>i){display:none}
+.froglet-section .app{order:1;flex:none;top:calc(var(--bar,0px) + 12px);z-index:3;margin:0 calc(-1*var(--side))}.froglet-section .beams{display:none}
 .froglet-section :is(.code,.line,.line *){scroll-margin-top:calc(var(--bar,0px) + var(--tall) + 44px)}}
 /* a phone held sideways is too low to keep the window in view: it scrolls with the page */
-@media(max-width:1179px) and (max-height:480px){.froglet-section{--tall:400px}.froglet-section .app{position:relative;top:0;box-shadow:none}.froglet-section :is(.code,.line,.line *){scroll-margin-top:calc(var(--bar,0px) + 40px)}}
-@media(max-width:760px){.froglet-section{--size:13.5px;--row:21px}.froglet-section h2 b{display:block;margin-top:4px;font-size:2.35em}.froglet-section .lead{font-size:18.5px}.froglet-section .tabs,.froglet-section .tabs>div{gap:2px}.froglet-section .tabs{margin-left:-12px;font-size:15px}.froglet-section .tabs [role=tab]{padding:0 12px;font-size:clamp(13.5px,3.9vw,16px)}
-.froglet-section .tabs .again{white-space:normal;line-height:1.2;text-align:right}.froglet-section .tabs:has(.again:not([hidden])) i{display:none}
+@media(max-width:1179px) and (max-height:480px){.froglet-section{--tall:400px}.froglet-section .app{position:relative;top:0}.froglet-section :is(.code,.line,.line *){scroll-margin-top:calc(var(--bar,0px) + 40px)}}
+@media(max-width:800px){.froglet-section{--size:clamp(11.5px,3.28vw,13.5px);--row:21px}.froglet-section h2 b{display:block;margin-top:4px;font-size:2.35em}.froglet-section .lead{font-size:18.5px}.froglet-section .tabs,.froglet-section .tabs>div{gap:2px}.froglet-section .tabs{margin-left:-12px;font-size:15px}.froglet-section .tabs [role=tab]{padding:0 12px;font-size:clamp(13.5px,3.9vw,16px)}
+.froglet-section .tabs{height:auto;flex-wrap:wrap}.froglet-section .tabs :is(.again,.large){height:44px;margin-left:12px}
 .froglet-section .line{white-space:pre-wrap;overflow-wrap:anywhere;padding-left:calc((var(--in) / 2 + 2) * 1ch);text-indent:calc((var(--in) / 2 + 2) * -1ch)}.froglet-section .line .in{font-size:.5em;line-height:0}.froglet-section .aside{text-indent:0}.froglet-section .keep{white-space:nowrap}.froglet-section .now{white-space:normal}
 .froglet-section .fold pre{font-size:13px;line-height:20px}}
 /* a finger needs more room than a mouse */
 @media(pointer:coarse){.froglet-section .edit{position:relative}.froglet-section .edit::after{content:"";position:absolute;inset:-9px -14px}.froglet-section .pots button{width:38px;height:38px}.froglet-section .others>p button::after{content:"";position:absolute;inset:-6px -5px}}
 @media(prefers-reduced-motion:reduce){.froglet-section *{transition:none!important;animation:none!important}}
+.froglet-section .froglet-name{display:inline-block;color:inherit;text-decoration:none;transition:color .18s ease,transform .22s ease-out;transform-origin:50% 80%}
+.froglet-section .froglet-name span{display:inline-block;color:#f78bb6}
+.froglet-section .froglet-name:is(:hover,:focus-visible){color:#8ce5a9}
+@media(prefers-reduced-motion:no-preference){
+ .froglet-section .froglet-name:is(:hover,:focus-visible){transform:translateY(-.04em) rotate(-1deg)}
+ .froglet-section .froglet-name:is(:hover,:focus-visible) span{animation:froglet-hop .5s ease-in-out}
+}
+@keyframes froglet-hop{0%,100%{transform:translateY(0)}38%{transform:translateY(-.38em)}70%{transform:translateY(0)}85%{transform:translateY(-.09em)}}
+@media(prefers-reduced-motion:reduce){.froglet-section .froglet-name{transition:none}}

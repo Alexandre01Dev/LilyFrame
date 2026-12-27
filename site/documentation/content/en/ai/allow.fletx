@@ -1,0 +1,12 @@
+include std.dom;
+import site.{Page, Lead, Xref, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>To check a title, the assistant needs the page, its style sheet and a place to write pictures. The page itself needs no extra permission.</Lead>
+        <h2>Read the command before running it</h2>
+        <p>If you see --grant, ask which action needs each name. For copying text, clipboard-write and clipboard-read are separate. Grant only the direction the button needs.</p>
+        <Care>With pty or node the page can run programs as you. Keep both out of a simple picture test. Leave out open-external too if the page should stay in its window.</Care>
+        <p><Xref page="guides/permissions">Read what each permission allows</Xref>.</p>
+    </Page>;
+}

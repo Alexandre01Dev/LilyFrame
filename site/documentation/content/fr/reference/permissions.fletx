@@ -1,0 +1,14 @@
+// from: 25c42510
+include std.dom;
+import site.{Page, Lead, Xref, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Lisez ces noms quand un programme demande un accès. Pour autoriser un dossier, consultez <Xref page="guides/permissions">le guide des permissions</Xref>.</Lead>
+        <Care>Avant de laisser une application ouvrir un terminal, charger du code natif ou lancer Node, vérifiez que vous lui confieriez votre compte. Ces programmes peuvent agir avec vos droits.</Care>
+        <table><thead><tr><th>Nom</th><th>Rôle</th></tr></thead><tbody><tr><td><code>fs-read</code></td><td>Lire les fichiers des dossiers désignés.</td></tr><tr><td><code>fs</code></td><td>Lire, modifier et supprimer les fichiers de ces dossiers.</td></tr><tr><td><code>clipboard-read</code></td><td>Lire le presse-papiers pendant un geste de la personne.</td></tr><tr><td><code>clipboard-write</code></td><td>Écrire dans le presse-papiers pendant un geste de la personne.</td></tr><tr><td><code>open-external</code></td><td>Ouvrir des liens web et des adresses de courriel dans une autre application sans attendre un clic.</td></tr><tr><td><code>pty</code></td><td>Lancer des programmes dans un terminal et lire son environnement.</td></tr><tr><td><code>node</code></td><td>Démarrer un programme Node fourni par l’application.</td></tr><tr><td><code>trusted-bytecode</code></td><td>Exécuter le code précompilé livré avec l’application.</td></tr><tr><td><code>froglet-native</code></td><td>Exécuter du code natif Froglet.</td></tr><tr><td><code>plugin</code></td><td>Appeler une extension chargée par le programme hôte.</td></tr><tr><td><code>system</code></td><td>Lire la liste des processus et la mémoire de chacun.</td></tr><tr><td><code>project</code></td><td>Utiliser certaines commandes de frog pour lire, créer ou modifier des projets.</td></tr><tr><td><code>unbound</code></td><td>Lancer le code d’une application avec unbound-electron et Node.</td></tr></tbody></table>
+        <h2>Deux autres réglages</h2>
+        <p>Un manifeste peut employer net pour le réseau et scripts pour une limite de mémoire commune à la page, à ses scripts et à ses workers. Vérifiez séparément les adresses et la quantité de mémoire.</p>
+        <p><Xref page="ai/allow">Relire la commande proposée par un assistant</Xref></p>
+    </Page>;
+}

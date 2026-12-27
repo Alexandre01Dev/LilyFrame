@@ -1,0 +1,56 @@
+/* Godot 4.8's editor in its own theme (editor/themes/theme_modern.cpp, contrast .3, a corner of 4), as .work/embed/engines shows it, at 12/14 of its size.
+   Grounds: #292929 for a dock, #141414 behind them, #1B1B1B for a field, #393939 for a class, #424242 for a button; the text is white at 75, 55 and 35 %. */
+.embed-window:has(>.lights-godot-bar,>*>.lights-godot-bar){--window-radius:10px;--window-ground:#141414}
+.lights-godot,.lights-godot-bar{--back:#141414;--field:#1B1B1B;--dock:#292929;--button:#424242;--accent:#569EFF;--row:20px;--ink:#ffffffbf;--soft:#ffffff8c;--faint:#ffffff59;
+  color:var(--ink);font:400 12px/16px Inter,system-ui,sans-serif;letter-spacing:0;text-align:left;-webkit-font-smoothing:antialiased;cursor:default;user-select:none;-webkit-user-select:none}
+.lights-godot svg,.lights-godot-bar svg{flex:none;display:block;width:14px;height:14px;fill:currentColor}.lights-godot :is(p,b),.lights-godot-bar b{margin:0;font-weight:400}.lights-godot button{color:inherit;font:inherit;cursor:default}
+.lights-godot .two{color:#6695FF}.lights-godot .control{color:#6AFF7D}.lights-godot-bar .red{color:#DD4D4D}:is(.lights-godot,.lights-godot-bar) .dim{opacity:.45}:is(.lights-godot,.lights-godot-bar) .end{margin-left:auto}
+.lights-godot :focus-visible{outline:2px solid #569EFFcc;outline-offset:-1px;border-radius:4px}
+
+/* the title bar: macOS's three buttons, the scene, the workspaces in the middle, the buttons that run the game */
+.lights-godot-bar{position:relative;display:flex;align-items:center;height:34px;padding:0 10px 0 11px;background:var(--back)}
+.lights-godot-bar>i{flex:none;width:12px;height:12px;margin-right:8px;border-radius:50%;background:#FF5F57}.lights-godot-bar>i+i{background:#FEBC2E}.lights-godot-bar>i+i+i{background:#28C840}
+.lights-godot-bar>b{flex:1 1 0;min-width:0;margin:0 14px 0 6px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lights-godot-screens{display:flex;gap:16px;font-weight:700}.lights-godot-screens span{display:flex;align-items:center;gap:4px;white-space:nowrap}.lights-godot-screens span:nth-child(4){color:var(--accent)}
+.lights-godot-run{flex:1 1 0;display:flex;justify-content:flex-end;gap:13px}.lights-godot-run svg:first-child{color:var(--accent)}.lights-godot-run svg:nth-child(4){margin-left:4px}
+
+/* a dock begins with its tabs; so does the workspace, which hangs over the page */
+.lights-godot-tabs{display:flex;align-items:center;height:28px;background:var(--back);color:var(--soft)}.lights-godot-tabs>*{flex:none}
+.lights-godot-tabs>b,.lights-godot-tabs>span{padding:0 14px;line-height:28px}.lights-godot-tabs>b{display:flex;align-items:center;gap:5px;border-radius:4px 4px 0 0;background:var(--dock);color:var(--ink)}.lights-godot-tabs>.end{margin-right:7px}
+.embed-window:has(>.lights-godot-bar)>.embed-page{height:calc(100% - 64px);margin-top:64px}
+.lights-godot-game{position:absolute;z-index:1;top:100%;left:0;width:50%;white-space:nowrap}.lights-godot-game .lights-godot-tabs>b>span{color:var(--accent)}.lights-godot-game .lights-godot-tabs>b>svg:last-child{width:12px;height:12px;margin-left:9px;color:#fffffff2}.lights-godot-game .lights-godot-tabs>b+svg{margin-left:13px}.lights-godot-game .lights-godot-tabs>.end{margin-right:12px}.lights-godot-game .lights-godot-tabs>.end+svg{margin-right:9px;color:var(--ink)}
+.lights-godot-tools{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;height:36px;padding:0 4px 0 11px;overflow:hidden;background:var(--dock);box-shadow:inset 0 -1px var(--field)}.lights-godot-tools>*{height:36px;display:flex;align-items:center}
+.lights-godot-tools>i{width:2px;height:20px;margin:8px -2px;background:#191919}.lights-godot-tools svg{height:14px}.lights-godot-tools>svg{height:36px}
+.lights-godot-set{gap:3px;height:28px!important;padding:0 4px;border-radius:7px;background:var(--field)}.lights-godot-set>*{display:flex;align-items:center;gap:4px;height:21px;padding:0 7px;border-radius:4px}.lights-godot-set>b{background:var(--button);color:#ffffffe6}.lights-godot-size{margin-left:auto}
+
+/* the docks */
+.lights-godot{container-type:inline-size;height:100%;background:var(--back)}.lights-godot>div{display:grid;grid-template-columns:38% minmax(0,1fr);gap:0 3px;height:100%;padding-left:3px}
+.lights-godot>div>div{min-width:0;height:100%;overflow:hidden;background:var(--dock)}
+.lights-godot-head{display:flex;align-items:center;gap:11px;padding:4px 9px 0}.lights-godot-filter{flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;height:24px;padding:0 7px;border-radius:4px;background:var(--field);color:var(--faint);white-space:nowrap;overflow:hidden}.lights-godot-filter svg{color:var(--ink)}
+.lights-godot-scene .lights-godot-head .lights-godot-filter{margin:0 -3px}
+
+/* Scene: a line of the chosen node goes down from its parent */
+.lights-godot-tree{padding:10px 8px 8px 4px}.lights-godot-tree :is(p,[data-room]){display:flex;align-items:center;gap:4px;height:var(--row);padding-left:calc(18px + 10px*var(--level))}
+.lights-godot-tree p>svg:first-child{width:12px;height:12px;margin:0 -1px 0 -15px;color:var(--soft)}.lights-godot-tree p>span,.lights-godot-tree [data-room]>span{flex:1;min-width:0;display:flex;align-items:center;gap:5px;height:var(--row);padding-left:3px;border-radius:4px;white-space:nowrap;overflow:hidden}
+.lights-godot-tree [role=listbox]{position:relative}.lights-godot-tree [role=listbox]::before{content:"";position:absolute;left:19px;bottom:calc(100% - var(--row)/2 - 1px - var(--row)*var(--at));height:calc(var(--row)*1.5 - 6px + var(--row)*var(--at));width:14px;border:solid #555;border-width:0 0 2px 2px;pointer-events:none}
+.lights-godot-tree [data-room]{outline-offset:-2px!important}.lights-godot-tree [data-room]:hover>span{background:#383838}.lights-godot-tree [aria-selected=true]>span{background:var(--button);color:#fffffff2}.lights-godot-tree [aria-selected=true]:hover>span{background:#474747}
+.lights-godot-tree [data-room]>i{padding:3px 2px;margin:0 -2px}.lights-godot-tree [data-room]>i:hover{color:#fff}.lights-godot-tree [data-room]>i>svg+svg,.lights-godot-tree .off>i>svg{display:none}.lights-godot-tree .off>i>svg+svg{display:block}
+
+/* Inspector */
+.lights-godot-inspector .lights-godot-head{padding:0 9px 0 6px}.lights-godot-inspector .lights-godot-head b{font-weight:700;white-space:nowrap}.lights-godot-tabs+.lights-godot-head{height:32px}.lights-godot-scene .lights-godot-tabs+.lights-godot-head{padding:4px 9px 0}
+.lights-godot-class{display:flex;align-items:center;justify-content:center;gap:5px;height:26px;border-radius:4px;background:#393939;font-weight:700!important}.lights-godot-inspector>.lights-godot-class{margin:3px 5px}.lights-godot-inspector>.lights-godot-head+.lights-godot-class{margin-top:9px}
+.lights-godot-row{display:grid;grid-template-columns:1fr 1fr;align-items:center;height:24px;margin:0 5px 2px;padding-left:7px}.lights-godot-row .lights-godot-filter{color:var(--ink)}
+/* EditorSpinSlider: the value, its unit, and under them a track of 2 with a grabber of 4 */
+.lights-godot-spin{position:relative;height:24px;padding:3px 7px;border-radius:4px;background:var(--field);touch-action:pan-y;cursor:ew-resize}.lights-godot-spin>span{margin-left:2px;color:#ffffff4d}
+.lights-godot-spin::before{content:"";position:absolute;inset:20px 7px auto;height:2px;background:linear-gradient(90deg,#ffffff78 calc(var(--at)*1%),#ffffff33 0)}.lights-godot-spin>i{position:absolute;top:19px;left:calc(7px + (100% - 18px)*var(--at)/100);width:4px;height:4px;background:#ffffffd9}
+.lights-godot-spin:is(:hover,:active)>i{border-radius:50%;scale:2.4;background:#fff}
+.lights-godot-colour{height:24px;padding:4px 7px}.lights-godot-colour i{display:block;height:100%}.lights-godot-colour:hover i{box-shadow:0 0 0 1px #ffffff59}
+.lights-godot-check{display:flex;align-items:center;gap:7px;height:24px;padding:0 5px;border-radius:4px;background:var(--field)}.lights-godot-check i{width:13px;height:13px;border-radius:2.5px;background:var(--button)}.lights-godot-check:hover i{background:#4D4D4D}
+.lights-godot-check[aria-checked=true] i{background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'%3E%3Cpath fill='none' stroke='%23fff' stroke-width='1.8' d='M3 6.8l2.4 2.4L10 4.2'/%3E%3C/svg%3E") var(--accent)}
+.lights-godot-button{display:flex;align-items:center;justify-content:center;gap:7px;height:27px;margin:3px auto 6px;padding:0 9px;border-radius:4px;background:var(--button);box-shadow:inset 0 0 0 1px #484848}.lights-godot-button:hover{background:#4D4D4D;color:#ffffffd9}.lights-godot-button:active{background:#505050;color:#fff}
+
+/* one column: the page keeps its width, the workspaces their shapes; under 460 the two docks stand one above the other, with room for a finger */
+@media(max-width:760px){.lights-godot-game{width:100%}.embed-window:has(>.lights-godot-bar)>.embed-page{height:216px}.lights-godot-bar>b{display:none}.lights-godot-bar{gap:0 16px;justify-content:space-between}.lights-godot-bar>i{margin-right:-8px}.lights-godot-screens{margin-left:6px}.lights-godot-run{flex:none}
+  .lights-godot-screens span:not(:nth-child(4)){font-size:0}.lights-godot-run svg:nth-child(n+4){display:none}}
+@container(max-width:459px){.lights-godot>div{--row:26px;display:block;padding:0}.lights-godot>div>div{height:auto;padding-bottom:6px}.lights-godot>div>div+div{margin-top:3px}.lights-godot-scene .lights-godot-head{margin:0 3px}
+  .lights-godot-inspector>:is(.lights-godot-button+p,.lights-godot-button~.lights-godot-row){display:none}.lights-godot-row,.lights-godot-row>*+*,.lights-godot-button{height:30px}.lights-godot-row{margin-bottom:3px}.lights-godot-spin{padding-top:5px}.lights-godot-spin::before{top:25px}.lights-godot-spin>i{top:24px}.lights-godot-colour{padding:5px 7px}}

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Almanac, alone</title>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="week.css">
+<style>
+@font-face{font-family:Inter;src:url(../../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+body{min-height:100vh;display:flex;gap:28px;flex-wrap:wrap;align-items:center;justify-content:center;background:#07161B;overflow-x:hidden;padding:20px 0}
+.app{position:absolute;overflow:hidden}.place{position:relative;flex:none}
+</style>
+<body>
+<script type="module">
+import { app, strings } from './week.js'
+const q = new URLSearchParams(window.query ?? location.search), lang = q.get('lang') === 'fr' ? 'fr' : 'en', shape = q.get('shape') ?? 'full'; document.documentElement.lang = lang
+const SIZES = { full: [app.width, app.height], small: [app.small.width, app.small.height], narrow: [380, 620] }
+window.weeks = shape.split(',').map(name => {
+  const p = document.createElement('div'), e = document.createElement('section'), [w, h] = SIZES[name]; p.className = 'place'; e.className = `app ${app.id} ${name}`; p.style.cssText = e.style.cssText = `width:${w}px;height:${h}px`; e.innerHTML = app.html(strings[lang]); p.append(e); document.body.append(p)
+  const handle = app.mount(e, () => { window.changes = (window.changes ?? 0) + 1 }, strings[lang]); return handle
+}); window.week = window.weeks[0]
+</script>
+</body>
+</html>

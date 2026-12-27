@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Animate in code, export a video</title>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../../home/home.css">
+<section id="motion"></section>
+<script type="module">
+  import { motion } from './motion.js'
+  const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'
+  document.documentElement.lang = lang
+  const section = document.getElementById('motion'), scene = globalThis.scene = motion(section, { lang })
+  new IntersectionObserver(([e]) => e.isIntersecting ? scene.resume() : scene.pause()).observe(section)
+</script>
+</html>

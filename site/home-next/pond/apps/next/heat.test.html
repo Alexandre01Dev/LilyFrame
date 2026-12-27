@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The thermostat, flat</title>
+<link rel="stylesheet" href="../../../../commun.css"><link rel="stylesheet" href="../../six.css"><link rel="stylesheet" href="heat.css">
+<style>body{background:#0B2229;color:#EFF7F2;font:400 15px/1.4 Fira,sans-serif;padding:16px}.flat{position:relative;overflow:hidden;flex:none}.device.flat{border-radius:12px}#row{display:flex;flex-wrap:wrap;gap:16px}.steel{position:absolute;left:21px;top:36px;width:198px;height:198px;border-radius:50%;border:15px solid #E8E2D6;pointer-events:none}</style>
+<div id="row"></div>
+<script type="module">
+// The application without its device; the ring of steel is only drawn flat. ?lang=fr, ?as=small for the poster, ?k=1.35 for the size it has on
+// the screen, ?n=4 for several, ?hand to live by hand: run(o, 2) lives two seconds of the window `o` at once, ?calm for someone who asks for less movement
+const q = new URLSearchParams(location.search), PAGE = [240, 384]; if (q.has('calm')) window.matchMedia = () => ({ matches: true }); let wait = new Map(), id = 0, now = performance.now(), who = null
+if (q.has('hand')) {
+  performance.now = () => now; requestAnimationFrame = f => { wait.set(++id, [f, now, who]); return id }; cancelAnimationFrame = i => wait.delete(i)
+  window.setTimeout = (f, ms) => { wait.set(++id, [f, now + ms, who]); return id }; window.clearTimeout = i => wait.delete(i)
+}
+window.as = (o, f) => { who = o; const r = f(o.s); who = null; return r }
+window.run = (o, s, step = .016) => { for (let i = 0; i < s / step; i++) { now += step * 1000; for (const [k, [f, at, w]] of [...wait]) if (w === o && at <= now) { wait.delete(k); as(o, () => f(now)) } } }
+const { default: app } = await import('./heat.js')
+/** One more window on the page: { s: its element, handle, count: how many times it said that it changed }. */
+window.make = ({ mode = q.get('as') ?? 'device', lang = q.get('lang') === 'fr' ? 'fr' : 'en', k = q.get('k') ?? 1 } = {}) => {
+  const [w, h] = mode === 'small' ? app.small : PAGE, s = document.createElement('section'), o = { s, count: 0 }; document.documentElement.lang = lang
+  s.className = `app six ${app.id} ${mode} flat`; s.style.cssText = `width:${w}px;height:${h}px;zoom:${k}`; s.innerHTML = app.html(app.words[lang], app.name[lang]); document.querySelector('#row').append(s)
+  as(o, () => { o.handle = app.mount(s, () => { o.count++ }, app.words[lang], lang); o.handle.shape(mode); if (mode !== 'small') o.handle.grow(1, w, h); o.handle.resume() }); if (mode !== 'small') s.insertAdjacentHTML('beforeend', '<i class="steel"></i>'); return o
+}
+/** A finger on the window `o`: from the angle `a` of the ring to the angle `b`, both in hours of a clock of 24, in `n` moves; `up` to let go. */
+window.pull = (o, a, b, up = true, n = 12) => {
+  const d = o.s.querySelector('.dial'), k = d.getBoundingClientRect(), r = k.width * .405, say = (kind, h) => { const t = h / 12 * Math.PI, v = new PointerEvent(kind, { bubbles: true, cancelable: true, pointerId: 1, clientX: k.left + k.width / 2 + r * Math.sin(t), clientY: k.top + k.height / 2 - r * Math.cos(t) }); as(o, () => d.dispatchEvent(v)) }
+  d.setPointerCapture = () => {}; say('pointerdown', a); run(o, .1); for (let i = 1; i <= n; i++) { say('pointermove', a + (b - a) * i / n); run(o, .032) } if (up) say('pointerup', b)
+}
+window.all = Array.from({ length: +(q.get('n') ?? 1) }, () => make())
+</script>
+</html>

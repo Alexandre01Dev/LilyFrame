@@ -1,0 +1,7 @@
+// Ribbit's editor alone, in the block of a lesson. ../build.sh lays Ribbit's sources in src/frogengine/, where
+// `import frogengine.ribbit.…` finds them.
+project ribbit.lesson {
+    include std
+    sources = "src"
+    site = "dist"
+}

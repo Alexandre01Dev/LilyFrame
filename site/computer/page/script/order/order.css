@@ -1,0 +1,79 @@
+/* The page of the demonstration: an ordinary one. Its script only sets classes and a text; all that moves is said here. */
+@font-face { font-family: Fira; src: url(../../../../polices/FiraSans-Regular.woff2); font-weight: 400 }
+@font-face { font-family: Fira; src: url(../../../../polices/FiraSans-Medium.woff2); font-weight: 500 }
+
+* { box-sizing: border-box; margin: 0 }
+html { height: 100% }
+body {
+  height: 100%; overflow: hidden; padding: 26px 30px 24px;
+  display: grid; grid-template-rows: auto 1fr auto; justify-items: center; align-items: center; gap: 10px;
+  background: #B5E6D9 url(water.svg) center/cover; color: #173D2B; font: 500 15px/1.3 Fira, sans-serif;
+}
+button { font: inherit; color: inherit; border: 0; padding: 0; background: none; cursor: pointer }
+button:focus-visible { outline: 3px solid #173D2B; outline-offset: 3px }
+
+header { width: 100%; display: flex; align-items: baseline; justify-content: space-between; gap: 20px }
+h1 { font: 500 34px/1 Fira, sans-serif; letter-spacing: -.03em; white-space: nowrap }
+header p { color: #1E5A4B; font-size: 16px; white-space: nowrap }
+
+/* the pond: every picture has the same frame, so that they lie one over the other; .pad is the pad alone */
+.pond { position: relative; width: 100%; max-width: 100vh; aspect-ratio: 400/260 }
+.pad { position: absolute; left: 12.5%; top: 38.8%; width: 75%; height: 53.1%; border-radius: 50% }
+.pad i { position: absolute; left: -16.67%; top: -73.1%; width: 133.33%; height: 188.4%; background: center/100% 100% no-repeat; transform-origin: 50% 65.4%; transition: transform .45s cubic-bezier(.3, 1.4, .5, 1), opacity .3s }
+.pad i.leaf { background-image: url(leaf.svg) } .pad i.slice { background-image: url(slice.svg) }
+.pad i.cut { background-image: url(cut.svg); opacity: 0 } .pad i.cut.more { background-image: url(cut-four.svg) }
+.pad.large .leaf, .pad.large .slice, .pad.large .cut { transform: scale(1.2) }
+.pad.notch .slice { opacity: 0; transform: translate(5%, 24%) }
+.pad.delivered .cut { opacity: 1 } .pad.delivered:not(.four) .cut.more { opacity: 0 }
+
+.pad i.flower { background-image: url(flower.svg); opacity: 0; transform: translateY(-46%) scale(.4) }
+.pad.flower i.flower { opacity: 1; transform: none }
+.pad i.dew { left: var(--x); top: var(--y); width: 6.4%; height: 11%; background-image: url(dew.svg); opacity: 0; transform: translate(-50%, -900%) scaleY(1.8);
+  transition: transform .34s cubic-bezier(.5, 0, .8, .6) calc(var(--n) * 38ms), opacity .1s calc(var(--n) * 38ms) }
+.pad.dew i.dew { opacity: 1; transform: translate(-50%, -50%) }
+
+/* those who ordered it: they wait behind it, then they are on it */
+.waits.lily { background-image: url(lily-waits.svg) } .waits.mint { background-image: url(mint-waits.svg) } .waits.guest { background-image: url(guest-waits.svg) } .waits.courier { background-image: url(courier-waits.svg) }
+.sits.lily { background-image: url(lily-sits.svg) } .sits.mint { background-image: url(mint-sits.svg) } .sits.guest { background-image: url(guest-sits.svg) } .sits.courier { background-image: url(courier-sits.svg) }
+.swims.lily { background-image: url(lily-swims.svg) } .swims.mint { background-image: url(mint-swims.svg) } .swims.guest { background-image: url(guest-swims.svg) } .swims.courier { background-image: url(courier-swims.svg) }
+.pad i.waits.more { opacity: 0; transform: translateY(22%) }
+.pad.four i.waits.more { opacity: 1; transform: none }
+.pad i.sits { opacity: 0; transform: translateY(-34%) }
+.pad.delivered i.waits, .pad.four.delivered i.waits { opacity: 0; transform: translateY(-20%) }
+.pad.delivered i.sits { opacity: 1; transform: none }
+.pad i.mint { transition-delay: .09s } .pad i.guest { transition-delay: .16s } .pad i.courier { transition-delay: .23s }
+.pad:not(.four) i.sits.more, .pad:not(.four) i.swims.more { opacity: 0 }
+
+/* a pad that was sent too full */
+.pad i.swims { opacity: 0; transform: translateY(-12%) }
+.pad.sunk i.waits, .pad.four.sunk i.waits, .pad.sunk i.dew { opacity: 0 }
+.pad.sunk i.swims { opacity: 1; transform: none }
+.pad.sunk .leaf { background-image: url(leaf-sunk.svg) } .pad.sunk .slice { background-image: url(slice-sunk.svg) }
+.pad.sunk .leaf, .pad.sunk .slice { transform: translateY(11%) scale(.86); transition-duration: 1.4s; transition-timing-function: ease-in }
+.pad.sunk.notch .slice { opacity: 0 }
+
+/* the form */
+footer { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px }
+.pick { display: grid; justify-items: center; gap: 7px; font-size: 14.5px; white-space: nowrap }
+.pick b { width: 62px; height: 62px; border-radius: 50%; background: #F1FBF7 center/56px no-repeat; box-shadow: 0 4px 0 #8ACFBE; transition: transform .2s, box-shadow .2s, background-color .2s }
+b.large { background-image: url(pick-large.svg) !important } b.flower { background-image: url(pick-flower.svg) !important } b.dew { background-image: url(pick-dew.svg) !important } b.notch { background-image: url(pick-notch.svg) !important } b.four { background-image: url(pick-four.svg) !important }
+.pick:hover b { background-color: #FFFFFF }
+.pick.chosen b { background-color: #FFE08A; box-shadow: 0 0 0 3px #173D2B; transform: translateY(3px) }
+.order { height: 56px; min-width: 142px; padding: 0 18px; border-radius: 14px; background: #C93F2E; color: #FFFFFF; font-size: 17px }
+.order:hover { background: #D5493A }
+.order:active { transform: scale(.97) }
+
+/* a narrow window: the pond, the form in a row under it, the order */
+@media (max-width: 500px) {
+  body { padding: 16px; gap: 8px; grid-template-columns: minmax(0, 1fr) }
+  header { flex-wrap: wrap; gap: 3px 10px } h1 { font-size: 24px; letter-spacing: -.02em } header p { font-size: 14px }
+  footer { flex-wrap: wrap; gap: 14px 2px }
+  .pick { font-size: 13px; gap: 5px; min-width: 52px } .pick b { width: 48px; height: 48px; background-size: 42px }
+  .order { width: 100%; height: 46px; border-radius: 12px }
+}
+/* a low one, on a phone */
+@media (max-width: 500px) and (max-height: 400px) {
+  body { padding: 13px 14px 14px; gap: 5px } h1 { font-size: 21px } header p { font-size: 13px }
+  .pond { width: auto; height: 100%; max-width: 100% } footer { gap: 9px 2px } .pick { font-size: 12.5px; gap: 5px } .pick b { width: 42px; height: 42px; background-size: 38px } .order { height: 42px; font-size: 16px }
+}
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important } }

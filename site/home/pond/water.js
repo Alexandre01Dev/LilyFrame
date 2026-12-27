@@ -1,5 +1,6 @@
 // The pond at night, one WebGL picture: the sky, the far shore and its lamps, the still water. The water gives back the light of
 // the windows (a map of their reflections, drawn by print.js), and makes rings when it is touched.
+import { program, free } from '../gl.js'
 const VERT = `#version 300 es
 in vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }`
 const FRAG = `#version 300 es
@@ -43,23 +44,31 @@ vec3 water(vec2 q) {
 void main() { vec2 p = vec2(gl_FragCoord.x / K, D.y - gl_FragCoord.y / K); o = vec4((p.y < Y ? sky(p) : water(p)) + (h(p * 1.7 + fract(T)) - .5) / 170., 1.); }`
 
 /** The picture of the pond on `canvas`, or null without WebGL 2. `map` is the 2D context where the reflections are drawn. */
-export function pond(canvas) {
+export async function pond(canvas) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'low-power' }); if (!gl) return null
   const sheet = document.createElement('canvas'), map = sheet.getContext('2d'), rings = new Float32Array(48); let at = {}, n = 0, W = 1, H = 1, q = .5, k = 1, lost = false
-  const start = () => {
-    const P = gl.createProgram(); for (const [type, text] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, FRAG]]) { const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s)); gl.attachShader(P, s) }
-    gl.linkProgram(P); gl.useProgram(P); const known = {}; at = new Proxy(known, { get: (o, name) => o[name] ??= gl.getUniformLocation(P, name) })
+  let allocated = false
+  const start = async () => {
+    allocated = false
+    const P = await program(gl, VERT, FRAG); gl.useProgram(P); const known = {}; at = new Proxy(known, { get: (o, name) => o[name] ??= gl.getUniformLocation(P, name) })
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); const p = gl.getAttribLocation(P, 'p'); gl.enableVertexAttribArray(p); gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0)
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); for (const [a, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, v); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
   }
-  try { start() } catch (e) { console.warn('pond: the picture stays plain,', e.message); return null }
-  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true }); canvas.addEventListener('webglcontextrestored', () => { lost = false; start() })
+  await start()
+  canvas.addEventListener('webglcontextlost', e => { if (!lost) e.preventDefault(); lost = true }); canvas.addEventListener('webglcontextrestored', () => start().then(() => { lost = false }))
   return {
     map, get q() { return q }, get scale() { return k },
-    size(w, h, scale) { W = w; H = h; k = scale; canvas.width = Math.round(w * k); canvas.height = Math.round(h * k); q = Math.max(.4, Math.min(1, 720 / w)); sheet.width = Math.ceil(w * q); sheet.height = Math.ceil(h * q) },
+    size(w, h, scale) { W = w; H = h; k = scale; canvas.width = Math.round(w * k); canvas.height = Math.round(h * k); q = Math.max(.4, Math.min(1, 720 / w)); allocated = false; sheet.width = Math.ceil(w * q); sheet.height = Math.ceil(h * q) },
+    free() { lost = true; free(gl, canvas); sheet.width = sheet.height = 0 },
     ring(x, y, t, strength) { rings.set([x, y, t, strength], n * 4); n = (n + 1) % 12 },
     draw(v) {
-      if (lost) return; gl.viewport(0, 0, canvas.width, canvas.height); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sheet); gl.generateMipmap(gl.TEXTURE_2D)
+      if (lost) return; gl.viewport(0, 0, canvas.width, canvas.height)
+      if (!allocated) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sheet.width, sheet.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+        allocated = true
+      }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sheet)
+      gl.generateMipmap(gl.TEXTURE_2D)
       gl.uniform2f(at.D, W, H); for (const [name, x] of [['T', v.time], ['K', k], ['Y', v.horizon], ['S', v.scale], ['F', v.end], ['M', v.words], ['N', v.near]]) gl.uniform1f(at[name], x); gl.uniform4fv(at.O, rings); gl.uniform4fv(at.U, v.front); for (const name of ['win', 'glow', 'lamp']) gl.uniform4fv(at[name], v[name]); gl.drawArrays(gl.TRIANGLES, 0, 3)
     },
   }

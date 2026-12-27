@@ -1,0 +1,13 @@
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Look at what you plan to send. A website, a native library and the program that opens your page travel differently.</Lead>
+        <h2>A website</h2>
+        <p>Build the folder once as in <Xref page="platforms/web">On the web</Xref>. Open the same address on each device. Check the narrowest screen and use a finger on a real phone.</p>
+        <h2>A native application</h2>
+        <p>Choose FrogLight for the system where the application will run. For a library made with frog build --lib, match the processor as well. A Mac library cannot stand in for the Windows library.</p>
+        <p>Build native code on a matching machine. Check the final folder with <Xref page="guides/package">Hand over your application</Xref>.</p>
+    </Page>;
+}

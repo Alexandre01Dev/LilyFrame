@@ -1,0 +1,5 @@
+{
+  "name": {"right": "    if (n == 7) { return YardWork.done; }", "wrong": "    if (n == 7) { return YardWork.finished; }"},
+  "look": {"by": "picture", "size": "700x580", "crop": [24, 108, 260, 118], "right": ".name { left: 9.6%; top: 20.5%; rotate: 10deg }", "wrong": ".name { left: 9.6%; top: 11% }"},
+  "window": "700x580"
+}

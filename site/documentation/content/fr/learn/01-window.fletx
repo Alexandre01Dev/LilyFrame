@@ -1,4 +1,4 @@
-// from: 6f5a730d
+// from: f91b0664
 include std.dom;
 import site.{Page, Lead, Run, Example, Folder, InFroglet, InHtml, Shot, Xref};
 
@@ -7,14 +7,14 @@ export fun App(): Node {
         <Lead>Vous écrivez un écran avec les balises que vous connaissez. Deux commandes l’ouvrent dans sa propre fenêtre.</Lead>
         <Example id="learn/01-window"/>
         <p>
-            Écrivez un autre titre dans <code>main.fletx</code>, ou une autre couleur dans <code>notes.css</code> : la
+            Écrivez un autre titre dans <code>notes.fletx</code>, ou une autre couleur dans <code>notes.css</code> : la
             fenêtre suit.
         </p>
 
         <h2>Faire le dossier</h2>
         <p>Créez un dossier nommé <code>notes</code> et mettez-y les trois fichiers.</p>
         <ul>
-            <li><code>main.fletx</code> est l’écran, en Froglet. <code>App</code> donne ce qu’on voit, et les balises
+            <li><code>notes.fletx</code> est l’écran, en Froglet. <code>App</code> donne ce qu’on voit, et les balises
                 sont celles du HTML.</li>
             <li><code>notes.css</code> est une feuille de style ordinaire. L’écran l’inclut, et la
                 classe <code>.notes</code> devient <code>css.notes</code>.</li>
@@ -75,7 +75,7 @@ export fun App(): Node {
             dans <code>notes.bmp</code> et s’arrête. Voici cette image. Sur un écran qui a deux points pour un pixel,
             elle est deux fois plus large et deux fois plus haute.
         </p>
-        <Shot src="examples/learn/01-window/output/froglet.fr.png" alt="Carnet : un champ blanc où on lit « Écrivez ici », et dessous une note pour samedi"/>
+        <Shot src="examples/learn/01-window/output/froglet.fr.png" alt="Carnet : un champ blanc où on lit « Écrivez ici », et dessous un mot à retenir"/>
 
         <h2>Ce que vous avez maintenant</h2>
         <p>Un dossier, et sa page dans une fenêtre.</p>

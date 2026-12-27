@@ -3,7 +3,6 @@
 //   embed(root, { lang }) fills the empty section `root` and gives { pause, resume, turn }.
 import { WORDS } from './words.js'
 import { own } from './own.js'
-import { others } from './others.js'
 import { PROGRAMS } from './programs.js'
 
 export async function embed(root, { lang }) {
@@ -19,10 +18,29 @@ export async function embed(root, { lang }) {
   new ResizeObserver(place).observe(bar)
 
   // The side that comes is laid over the window of the one that leaves: the lamp, the same on both, does not move, and what is around it changes.
-  let sides, coming
-  function turn(name) {
+  // Only create the second iframe and its host after the reader asks for it.
+  let sides, coming, pending, selected
+  async function turn(name) {
     bar.querySelector(`[value=${name}]`).checked = true; place()
-    if (!sides || box.dataset.side === name) return // pressed before the sides are there: it is done when they come
+    if (!sides || sides[0].alone) return
+    if (name === 'others' && !sides[1]) {
+      bar.setAttribute('aria-busy', 'true')
+      try {
+        pending ??= import('./others.js').then(({others}) => others(panes[1], { lang, w, still, shade: shade(1) }))
+        sides[1] = await pending
+        if (bar.querySelector(':checked').value !== name) return
+      } catch (error) {
+        pending = null
+        bar.querySelector('[value=own]').checked = true; place()
+        console.warn('embed:', error)
+        return
+      } finally { bar.removeAttribute('aria-busy') }
+    }
+    if (name === 'others' && selected != null) {
+      const index = selected; selected = null
+      $(`[name=embed-name][value="${index}"]`)?.click()
+    }
+    if (box.dataset.side === name) return
     const to = names.indexOf(name), from = 1 - to
     coming?.finish(); box.dataset.side = name; sides[to].give(sides[from].take())
     panes[to].inert = false; panes[from].inert = true; panes[from].classList.add('leaves')
@@ -30,8 +48,12 @@ export async function embed(root, { lang }) {
   }
   bar.addEventListener('change', e => turn(e.target.value))
   // From the first side, a name goes to the second one with its program.
-  $('.embed-with').addEventListener('click', e => { if (e.target.dataset.program) $(`[name=embed-name][value="${e.target.dataset.program}"]`)?.click() })
-  sides = await Promise.all([own(panes[0], { lang, w, still, shade: shade(0) }), others(panes[1], { lang, w, still, shade: shade(1) })])
+  $('.embed-with').addEventListener('click', e => {
+    if (e.target.dataset.program == null) return
+    e.preventDefault(); selected = e.target.dataset.program
+    turn('others')
+  })
+  sides = [await own(panes[0], { lang, w, still, shade: shade(0) })]
   if (sides[0].alone) $('.embed-choice').hidden = true; else turn(bar.querySelector(':checked').value)
   return { pause: () => sides.forEach(side => side.pause()), resume() {}, turn }
 }

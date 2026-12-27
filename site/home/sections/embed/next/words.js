@@ -7,7 +7,7 @@ export const WORDS = {
     more: n => `${n} more lines`, fold: 'Show less', out: 'Remove this line', back: 'Put the line back',
     others: 'Your program already exists', same: 'The rest of your program stays as it is.',
     state: 'Runs on macOS. Windows and Linux are next.',
-    states: { Godot: 'Runs on macOS, in Godot 4.8. Windows and Linux are next.', Unity: 'Written, and not tried in Unity yet.', 'Unreal Engine': 'Written, and not tried in Unreal yet.' },
+    states: { Godot: 'Runs on macOS, in Godot 4.8. Windows and Linux are next.', Unity: 'Coming soon.', 'Unreal Engine': 'Coming soon.' },
     needs: { 'C# and Avalonia': 'Avalonia 11.2 and .NET 10', Swift: 'SwiftUI or AppKit, macOS 13 and later', Java: 'Java 22 and later, with Swing', Python: 'Python 3.9 and later, with tkinter', Rust: 'Rust 2024', Node: 'Node 26, or Deno 2.9', 'C++': 'C++17', C: 'C11', Godot: 'Godot 4, .NET edition', Unity: 'Unity 2021.3 LTS and later', 'Unreal Engine': 'Unreal Engine 5.3 and later' },
     game: ['Making a game? Godot, Unity, Unreal Engine\u00a05 and FrogEngine are ', 'just above', '.'], docs: 'Documentation',
     // said aloud only
@@ -22,7 +22,7 @@ export const WORDS = {
     more: n => `${n} lignes de plus`, fold: 'Replier', out: 'Retirer cette ligne', back: 'Remettre la ligne',
     others: 'Votre programme existe déjà', same: 'Le reste de votre programme ne change pas.',
     state: 'Fonctionne sur macOS. Windows et Linux viennent ensuite.',
-    states: { Godot: 'Fonctionne sur macOS, dans Godot 4.8. Windows et Linux viennent ensuite.', Unity: 'Écrit, pas encore essayé dans Unity.', 'Unreal Engine': 'Écrit, pas encore essayé dans Unreal.' },
+    states: { Godot: 'Fonctionne sur macOS, dans Godot 4.8. Windows et Linux viennent ensuite.', Unity: 'Bientôt.', 'Unreal Engine': 'Bientôt.' },
     needs: { 'C# and Avalonia': 'Avalonia 11.2 et .NET 10', Swift: 'SwiftUI ou AppKit, macOS 13 et suivants', Java: 'Java 22 et suivants, avec Swing', Python: 'Python 3.9 et suivants, avec tkinter', Rust: 'Rust 2024', Node: 'Node 26, ou Deno 2.9', 'C++': 'C++17', C: 'C11', Godot: 'Godot 4, édition .NET', Unity: 'Unity 2021.3 LTS et suivants', 'Unreal Engine': 'Unreal Engine 5.3 et suivants' },
     game: ['Vous faites un jeu\u00a0? Godot, Unity, Unreal Engine\u00a05 et FrogEngine sont ', 'juste au-dessus', '.'], docs: 'Documentation',
     names: 'Le langage ou le moteur de votre programme', file: 'Le fichier', page: 'La page\u00a0: la lampe', house: 'L’application, écrite en Froglet', light: 'Lumière', by: 'de combien', room: 'La pièce', colour: 'La couleur de la lampe',

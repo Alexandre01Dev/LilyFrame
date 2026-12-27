@@ -1,0 +1,15 @@
+// from: 3b354507
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Reprenez <Xref page="learn/01-window">la leçon 1</Xref>. Ouvrez le dossier qui contient notes.</Lead>
+        <InFroglet><Run command="frog build --target web notes -o out"/>
+        <p>Ouvrez out. La première page est index.html. Laissez notes.js, notes.css, notes.html et froglet-vm.js à côté. Si vous envoyez seulement la première page, il manquera les scripts et les styles.</p></InFroglet>
+        <InHtml><p>Prenez notes tel quel. Gardez index.html et notes.css ensemble.</p></InHtml>
+        <h2>Vérifiez la première page</h2>
+        <p>Indiquez ce dossier à votre serveur web. Ouvrez son adresse dans un navigateur. Dans le panneau Réseau, rechargez la page et vérifiez chaque requête. Si une feuille renvoie 404, comparez son adresse et le nom du fichier, majuscules comprises.</p>
+        <p>Pour une application avec plusieurs adresses, voyez <Xref page="learn/14-screens">la leçon 14</Xref>.</p>
+    </Page>;
+}

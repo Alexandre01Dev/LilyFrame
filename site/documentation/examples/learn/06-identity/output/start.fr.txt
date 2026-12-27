@@ -1,0 +1,1 @@
+froglight: app Carnet (dev.froglight.carnet); name taken; icon 1 image(s), the application's (the Dock)

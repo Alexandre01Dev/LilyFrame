@@ -1,0 +1,23 @@
+/* the notebook, 200 x 290; on the laptop, 760 x 475 */
+.notebook{--ground:#FFE6AE;--soft:#8A7546;--dark:#3A2E1C;--edge:#EBD9AE;--pink:#E2558E;background:var(--ground);color:var(--dark);font-family:News,serif;
+  &.small{border-radius:9px 9px 4px 4px;padding:0 12px}&.small :is(nav,.fan,.on,.tool,.drop,.over,.hint,.own,.sheet),[hidden]{display:none}
+  header,.ink,.panel button,.on{display:flex;align-items:center;justify-content:space-between}header{height:44px}header>b{font-size:23px;letter-spacing:-.02em}canvas{display:block;width:176px;height:190px;border-radius:4px;cursor:crosshair;touch-action:none}
+  .ink{height:56px;padding:0 5px}.ink button{width:26px;height:26px;border-radius:50%;background:var(--ink)}.ink [aria-checked=true]{box-shadow:0 0 0 3px var(--ground),0 0 0 6px var(--dark)}
+  &.device{--ground:#FFF3D3;font:400 14.5px/1.2 Fira,sans-serif}&.device header{position:relative;z-index:3;height:46px;padding:0 14px 0 18px;border-bottom:1px solid var(--edge)}&.device header>b{font:500 20px/1 News,serif}
+  :focus-visible{outline:2.5px solid #2F62E0;outline-offset:2px}svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+
+  /* the bar: its menus, the number of petals, the mirror */
+  nav button,.on{height:34px;padding:0 10px;border-radius:9px}:is(nav,.tool) button:hover,[aria-expanded=true]:not(.own){background:#FBE5B4}nav{display:flex;flex:1;margin-left:10px}nav>div{position:relative}button:disabled{opacity:.4;pointer-events:none}kbd{font:inherit;color:var(--soft)}
+  .panel,.tool,.drop,.over,.hint,.sheet,.field *,.fan *{position:absolute}.panel{z-index:4;background:#FFFDF6;border-radius:11px;box-shadow:0 0 0 1px var(--edge),0 9px 26px #7a5f2440}nav .panel{top:38px;width:222px;padding:5px}.panel button{width:100%}
+  .on{gap:7px;padding-right:13px;background:var(--pink);color:#fff}.on:hover{background:#CE4379}.on svg{width:20px;fill:currentColor;stroke:none}[aria-pressed=true]{background:var(--dark)!important}
+  .fan,.field{cursor:grab;touch-action:none}:is(.fan,.field)>*{pointer-events:none}.fan{position:relative;width:132px;height:34px;margin-right:12px}.fan u{left:4px;right:4px;top:15px;height:4px;border-radius:2px;background:var(--edge)}.fan b{left:calc(var(--fan)*102px);top:2px;width:30px;border-radius:50%;background:var(--pink);color:#fff;line-height:30px;text-align:center}
+
+  /* the tools; the drop and the colours, each with its field */
+  .tool{left:10px;top:58px;display:grid;gap:4px}.tool button,.drop{display:grid;place-items:center;width:42px;height:42px;border-radius:11px}.tool svg{width:23px}.tool [aria-checked=true]{background:var(--dark)!important;color:#FFF3D3}.drop{left:10px;bottom:12px}
+  .field{width:200px;height:128px}:is(.drop,.field)>*{aspect-ratio:1;border-radius:50%;background:var(--now)}.field>*{translate:-50% -50%}.field b{border:3px solid var(--dark);background:none}.drop u{width:var(--drop);opacity:var(--veil)}.chart{left:62px;bottom:12px}.pick{right:72px;top:152px}
+  &.device .ink{position:absolute;right:0;top:58px;width:72px;height:254px;padding:0;flex-direction:column}&.device .ink button{width:34px;height:34px}.own{--ink:var(--own)}.own svg{stroke:none}.own:not([data-ink=""]) svg{display:none}
+
+  /* the sheet, and what lies over it; the sheets in small */
+  &.device>canvas,.over{position:absolute;left:62px;top:58px;width:626px;height:405px;border-radius:7px}&.device>canvas{box-shadow:0 1px 5px #7a5f2433}.over,.hint{pointer-events:none}.over path{vector-effect:non-scaling-stroke;stroke:var(--pink)}.over .axes{stroke-width:1;opacity:.34}.ask{stroke-dasharray:5 6}.over .pens{fill:var(--now);stroke:var(--dark);opacity:.4}.hint{left:432px;top:104px;font:500 20px/1.3 News,serif;color:var(--soft)}
+  .sheet{right:3px;bottom:7px;width:66px;max-height:146px;padding:5px 6px;display:grid;gap:9px;overflow:auto;scrollbar-width:none}.sheet button{height:35px;border-radius:4px}.sheet canvas{width:54px;height:35px;cursor:pointer;box-shadow:0 1px 3px #7a5f2440}.sheet [aria-checked=true]{box-shadow:0 0 0 2px var(--ground),0 0 0 4px var(--dark)}
+}

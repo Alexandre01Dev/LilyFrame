@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>What the keys can reach: tests</title>
+<!-- Parts that are inert, behind a modal dialog, off or hidden while they have the keys. Played as tests/program.html is. -->
+<style>
+body { margin: 20px; width: 640px; font: 16px/24px Inter, sans-serif; color: #12302c; background: #f4f8f5; }
+#said { height: 24px; overflow: hidden; margin: 0; }
+.row { display: flex; gap: 8px; margin: 12px 0; }
+button, #text, #name { box-sizing: border-box; width: 120px; height: 40px; font: inherit; }
+p[contenteditable] { width: 120px; margin: 0; }
+dialog { width: 400px; }
+</style>
+</head>
+<body>
+<p id="said"></p>
+<div class="row"><button id="one">One</button><span inert><button>Never</button><a href="#never">Never</a></span><button id="two">Two</button><span id="host"></span><button id="three">Three</button></div>
+<div class="row"><button id="hides">Hides</button><button id="after">After</button><button id="off">Off</button><button id="next">Next</button></div>
+<div class="row"><span id="part"><button id="inert">Inert</button></span><button id="last">Last</button><button id="ask">Ask</button></div>
+<form class="row" id="ways"><button type="button" id="before">Before</button>
+  <label><input type="radio" name="way" value="a"> A</label><label><input type="radio" name="way" value="b" checked> B</label><label><input type="radio" name="way" value="c"> C</label>
+  <label><input type="radio" name="side" value="d"> D</label><label><input type="radio" name="side" value="e"> E</label><input id="text" value="some words"><p contenteditable>Written here</p></form>
+<dialog id="box"><button id="yes">Yes</button> <input id="name"> <button id="more">More</button></dialog>
+<dialog id="over"><button id="fine">Fine</button></dialog>
+<script type="module">
+const $ = at => document.querySelector(at), say = (...words) => { $('#said').textContent = words.join(' '); }, keys = () => document.activeElement.id || document.activeElement.localName;
+
+const inside = $('#host').attachShadow({ mode: 'open' });
+inside.innerHTML = '<button>Inside</button><span inert><button>Never</button></span>';
+
+// It leaves by itself while it has the keys: hidden, off, or in a part that becomes inert. Who has them once the page was drawn again?
+const later = () => requestAnimationFrame(() => requestAnimationFrame(() => say('the keys:', keys())));
+$('#hides').addEventListener('click', e => { e.currentTarget.style.display = 'none'; later(); });
+$('#off').addEventListener('click', e => { e.currentTarget.disabled = true; later(); });
+$('#inert').addEventListener('click', () => { $('#part').inert = true; later(); });
+
+// Behind a dialog nothing takes the keys, whatever a script asks; and behind a second one, neither does the first.
+$('#ask').addEventListener('click', () => { $('#box').showModal(); $('#one').focus(); say('behind:', keys()); });
+$('#more').addEventListener('click', () => { $('#over').showModal(); $('#name').focus(); say('behind:', keys()); });
+$('#fine').addEventListener('click', () => { $('#over').close(); say('back to:', keys()); });
+</script>
+</body>
+</html>

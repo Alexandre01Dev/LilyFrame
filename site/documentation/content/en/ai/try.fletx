@@ -1,0 +1,12 @@
+include std.dom;
+import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Give the assistant <Xref page="froglight/tests">the test file</Xref> along with the page.</Lead>
+        <p><em>Run the test before touching the page. Keep the test unchanged. Make the field easier to read on a narrow screen. Run the same test again and show me the change to notes.css.</em></p>
+        <InFroglet><Run command="froglight --site out --hidden --test notes.test.flet --test-reporter jsonl"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --hidden --test notes.test.flet --test-reporter jsonl"/></InHtml>
+        <p>The check tells you whether the field still accepts Lily. To judge readability, <Xref page="ai/see">compare the pictures</Xref>.</p>
+    </Page>;
+}

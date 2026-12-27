@@ -1,0 +1,75 @@
+include std.dom;
+import site.{Page, Lead, Run, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The inspector shows how your page is made while it runs: its elements, its styles, and what drew each pixel.</Lead>
+        <p>Take the notes of <Xref page="learn/09-menu">lesson 9</Xref> and open them with one more word:</p>
+        <Run command="froglight --site notes --page notes.html --app --grant froglet-native --size 1280x760 --inspect"/>
+        <p>
+            You can also open it in a window that is already there, with <kbd>F12</kbd>, or <kbd>⌘ ⌥ I</kbd> on a Mac
+            and <kbd>Ctrl Shift I</kbd> elsewhere. The inspector speaks English.
+        </p>
+
+        <h2>Find an element</h2>
+        <p>
+            Press <kbd>⌘ ⇧ C</kbd> (<kbd>Ctrl Shift C</kbd>), then click on something in your page. The inspector goes to it:
+        </p>
+        <Shot src="examples/learn/12-inside/output/pick.png" alt="The notes on the left with the button lily.txt framed in blue. On the right the inspector, with this button in the tree and its styles below"/>
+        <p>
+            At the top is the tree of the page. You recognise your <code>.fletx</code> file: <code>header</code>, <code>main</code>, <code>aside</code>,
+            and the button that the loop has made. At the bottom are the rules that this element follows, each with the file it
+            comes from.
+        </p>
+
+        <h2>Try a style</h2>
+        <p>
+            Click on a line of a rule, type another value and press <kbd>Enter</kbd>. The page follows at once. The box in front of
+            the line switches it off.
+        </p>
+        <Shot src="examples/learn/12-inside/output/changes.png" alt="The title Pond notes is larger. On the right, the list of changes holds one line and a button “Undo all”">
+            <em>Changes</em> keeps the list. Your files are not touched: copy what you like into <code>notes.css</code>.
+        </Shot>
+
+        <h2>See it on a phone</h2>
+        <p>
+            <kbd>⌘ ⇧ M</kbd> (<kbd>Ctrl Shift M</kbd>) gives the page the size of a phone, chosen from a list, upright or on its side:
+        </p>
+        <Shot src="examples/learn/12-inside/output/phone.png" alt="The notes in the size of an iPhone 14 Pro, 393 by 852: the list of saved notes has gone under the text"/>
+
+        <h2>Who drew this pixel?</h2>
+        <p>
+            A strange line, a colour that comes from nowhere: open <em>Paint</em>, press <em>Pick a pixel</em> and click on it. You get what
+            was drawn there, from the top down, with the element that asked for it.
+        </p>
+        <Shot src="examples/learn/12-inside/output/paint.png" alt="Three things drawn at one point: a letter of the button, the ground of the button, the ground of the page"/>
+
+        <h2>What the other panels hold</h2>
+        <table>
+            <thead><tr><th>Panel</th><th>What it shows</th></tr></thead>
+            <tbody>
+                <tr><td>Console</td><td>what the page writes with <code>console.log</code>, and its errors</td></tr>
+                <tr><td>Sources</td><td>the files of the folder, to read</td></tr>
+                <tr><td>Network</td><td>each file loaded, each request, and what came back</td></tr>
+                <tr><td>Performance</td><td>the time that a picture takes, the memory, over the last minute</td></tr>
+                <tr><td>Application</td><td>what a page in JavaScript keeps while it runs</td></tr>
+            </tbody>
+        </table>
+
+        <h2>When something is wrong</h2>
+        <p>
+            <strong>F12 does nothing.</strong> An application opened from a <code>.lfb</code> file keeps it closed. While you work,
+            open the folder with <code>--site</code>.
+        </p>
+        <p>
+            <strong>Requests are missing in Network.</strong> It listens from the moment it is open. Start
+            with <code>--inspect</code> to have the first ones.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>
+            Eyes on the inside. If the question is the memory, there is <Xref page="guides/memory">a guide</Xref> for it.
+            Next, a larger screen: <Xref page="learn/13-froglet">a list, a component, a style</Xref>.
+        </p>
+    </Page>;
+}

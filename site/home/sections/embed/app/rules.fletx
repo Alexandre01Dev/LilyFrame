@@ -1,0 +1,6 @@
+// What this site adds to run evening.flet in a browser: the web builds pages only, and a page can include a script.
+include std.dom
+include "evening.flet" as rules
+
+export fun level(room: String, hour: Int): Int { return rules.level(room, hour) }
+export fun App(): Node { return <p></p> }

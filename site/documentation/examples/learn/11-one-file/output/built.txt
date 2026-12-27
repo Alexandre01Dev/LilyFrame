@@ -1,0 +1,1 @@
+froglight: built notes.lfb (773042 bytes, 2 assets, 154 selectors, 3 sheets, 2 metric sets, 10 raster bytes)

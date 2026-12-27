@@ -1,0 +1,46 @@
+{
+ "name": {
+  "right": "    var seat = RoomSeat.free;",
+  "wrong": "    var seat = RoomSeat.empty;",
+  "code": "FLET1345",
+  "says": "`RoomSeat` has no option `empty`: the choice [data-seat] of the class .room takes \"free\", \"taken\".",
+  "at": "main.flet:8:25",
+  "from": 24,
+  "length": 5,
+  "line": "    var seat = RoomSeat.empty;",
+  "help": [
+   "help: the nearest options: `RoomSeat.free`, `RoomSeat.taken`."
+  ],
+  "errors": 1,
+  "then": "OK main.flet (243 functions, 4192 instructions)"
+ },
+ "look": {
+  "by": "inspector",
+  "size": "1160x640",
+  "right": ".card { color: #1B3A31 }",
+  "wrong": ".card { color: #CFC6B4 }"
+ },
+ "tests": [
+  {
+   "name": "One seat is left",
+   "ms": 19
+  },
+  {
+   "name": "A name takes the seat",
+   "ms": 98
+  },
+  {
+   "name": "Then everyone has a seat",
+   "ms": 127
+  },
+  {
+   "name": "Change frees the seat",
+   "ms": 89
+  },
+  {
+   "name": "An empty name changes nothing",
+   "ms": 74
+  }
+ ],
+ "end": "5 passed, 0 failed, 5 in all, 410 ms"
+}

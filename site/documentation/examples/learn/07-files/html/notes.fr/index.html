@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Carnet</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="notes.css">
+</head>
+<body>
+  <header class="bar"><h1>Carnet</h1></header>
+  <main class="notes">
+    <div class="sheet">
+      <section>
+        <input class="name" id="name" aria-label="Nom" value="note.txt">
+        <textarea class="text" id="text" aria-label="Votre note"></textarea>
+        <button id="save">Enregistrer</button>
+      </section>
+      <aside id="saved">
+        <h2>Vos notes</h2>
+      </aside>
+    </div>
+  </main>
+  <script src="notes.js"></script>
+</body>
+</html>

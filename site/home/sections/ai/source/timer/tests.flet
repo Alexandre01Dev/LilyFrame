@@ -1,25 +1,25 @@
 test("[[It waits at eight minutes|Il attend à huit minutes]]") {
     expect(page.locator("#time")).toHaveText("8:00");
-    expect(page.locator("#what")).toHaveText("[[The oven is hot|Le four est chaud]]");
+    expect(page.locator("#what")).toHaveText("[[One lily pad|Un nénuphar]]");
 }
 
-test("[[Start: dough and sauce|Lancer : la pâte et la sauce]]") {
-    page.getByRole("button", { name: "[[Start|Lancer]]" }).click();
-    expect(page.locator("#what")).toHaveText("[[Dough and sauce|La pâte et la sauce]]");
+test("[[Order: it is picked|Commander : on le cueille]]") {
+    page.getByRole("button", { name: "[[Order|Commander]]" }).click();
+    expect(page.locator("#what")).toHaveText("[[Picking it|On le cueille]]");
 }
 
-test("[[At three minutes, the cheese|À trois minutes, le fromage]]") {
+test("[[At three minutes, it is cut|À trois minutes, on le coupe]]") {
     page.getByRole("button", { name: "3:00" }).click();
-    expect(page.locator("#what")).toHaveText("[[The cheese|Le fromage]]");
+    expect(page.locator("#what")).toHaveText("[[Cutting it in five|On le coupe en cinq]]");
 }
 
-test("[[At one minute, the basil|À une minute, le basilic]]") {
+test("[[At one minute, it is on its way|À une minute, il est en route]]") {
     page.getByRole("button", { name: "1:00" }).click();
-    expect(page.locator("#what")).toHaveText("[[The basil|Le basilic]]");
+    expect(page.locator("#what")).toHaveText("[[On its way|Il est en route]]");
 }
 
-test("[[At zero, dinner|À zéro, à table]]") {
+test("[[At zero, it is here|À zéro, il est là]]") {
     page.getByRole("button", { name: "0:10" }).click();
     page.waitForTimeout(11000);
-    expect(page.locator("#what")).toHaveText("[[Dinner!|À table !]]");
+    expect(page.locator("#what")).toHaveText("[[It’s here!|Il est là !]]");
 }
