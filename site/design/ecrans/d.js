@@ -123,7 +123,7 @@ const shut = now => {
 }
 /** Back in the row. */
 const landed = w => { const { pane, shape, dev } = w; if (!dev) return; if (pane.own) { w.m.end(); dress(w, shape, 'small'); pane.handle.shape?.('small'); if (!['run', 'drive'].includes(pane.id)) pane.handle.pause?.() } else { const [, , , r] = shape; w.e.style.borderRadius = `${r}px ${r}px ${min(r, 8)}px ${min(r, 8)}px`; w.hold.style.bottom = ''; w.hold.style.borderRadius = shape[5] ? '0' : `${max(0, r - shape[4])}px ${max(0, r - shape[4])}px 0 0` } w.dev = w.p = w.m = null; turn.set(0); w.b.hidden = false; w.e.classList.remove('front', 'through'); w.e.style.visibility = ''; w.fresh = 2; w.pane.e.style.borderRadius = ''; if (w.had && !queued) w.b.focus({ preventScroll: true }); w.had = w.keyed = false; if (w.later) { w.next = w.later; w.later = null; w.clock = 0; w.wait = 0 } if (queued) { const q = queued; queued = null; choose(q) } }
-const arrived = w => { if (w.pane.own) { w.m.end(); w.pane.handle.grow?.(1, ...w.dev.page) } w.pane.s.inert = false; w.pane.handle.resume?.(); w.pop = layers(w.pane.s, w.pane.id, w.pane.s.offsetWidth, w.pane.s.offsetHeight); if (w.keyed) { w.pane.s.tabIndex = -1; w.pane.s.focus({ preventScroll: true }) } }
+const arrived = w => { if (w.pane.own) { w.m.end(); w.pane.handle.grow?.(1, ...w.dev.page) } w.pane.handle.resume?.(); /* (the app shows itself, it is not for use here: the whole device is what one holds) */ w.pop = layers(w.pane.s, w.pane.id, w.pane.s.offsetWidth, w.pane.s.offsetHeight); if (w.keyed) { w.e.tabIndex = -1; w.e.focus({ preventScroll: true }) } }
 /** Without movement: everything is at once where it goes. */
 const still = () => { for (const w of wins) { w.late = 0; w.hide.set(w.goal ?? 0); w.o.set(w.o.to) } if (open) { arrived(open); turn.set(.34) } draw(0) }
 
@@ -132,7 +132,7 @@ const at = e => { const r = root.getBoundingClientRect(); return [e.clientX - r.
 const onBody = e => { if (!open?.p || !tool || !area) return false; const [x, y] = at(e); solids(open); return x > area.x && y > area.y && x < area.x + area.w && y < area.y + area.h && tool.solid(round((x - area.x) * area.k), round((y - area.y) * area.k)) }
 let press = null, eye = null
 root.addEventListener('pointerdown', e => {
-  if (e.button || e.target.closest('a,.hush,.shut')) return; const [x, y] = at(e), w = winOf(e); press = { x, y, X: x, t: e.timeStamp, w, id: e.pointerId, moved: false, turns: !!open && (w === open ? !e.target.closest('canvas,input,textarea,.dial') : !w && onBody(e)) }
+  if (e.button || e.target.closest('a,.hush,.shut')) return; const [x, y] = at(e), w = winOf(e); press = { x, y, X: x, t: e.timeStamp, w, id: e.pointerId, moved: false, turns: !!open && (w === open || (!w && onBody(e))) }
   if (!open && narrow) hand = { x: e.clientX, at: e.timeStamp, d: 0, v: 0 }; if (!w && !press.turns && y > P.Y + 12) view?.ring(x, y, time, 1)
 })
 root.addEventListener('pointermove', e => {
@@ -150,7 +150,7 @@ const lift = e => { if (!press) return; const p = press; press = null; root.clas
 for (const n of ['pointerup', 'pointercancel']) root.addEventListener(n, lift); root.addEventListener('pointerleave', () => { eye = null; if (!press && !open) hover(null) })
 for (const w of wins) { w.b.addEventListener('click', e => { if (e.detail) return; w.keyed = true; open ? swap(w) : choose(w) }); w.b.addEventListener('focus', () => { if (!open && w.b.matches(':focus-visible')) hover(w) }); w.b.addEventListener('blur', () => { if (!open) hover(null) }) }
 const close = $('.shut'); close.addEventListener('click', () => shut())
-document.addEventListener('keydown', e => { if (!open || e.defaultPrevented) return; if (e.key === 'Escape') return shut(); const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d && open.e.contains(document.activeElement) && !e.target.closest?.('input,textarea')) { if (calm) { turn.set(clamp(turn.v + d * .3, -1, 1)); draw(0) } else turn.d = clamp(turn.d + d * 4.2, -6, 6); e.preventDefault() } })
+document.addEventListener('keydown', e => { if (!open || e.defaultPrevented) return; if (e.key === 'Escape') return shut(); const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d && open.e.contains(document.activeElement)) { if (calm) { turn.set(clamp(turn.v + d * .3, -1, 1)); draw(0) } else turn.d = clamp(turn.d + d * 4.2, -6, 6); e.preventDefault() } })
 // (For the keyboard: what moves by itself can be stopped.)
 let hushed = false; $('.hush').addEventListener('click', e => { hushed = !hushed; e.target.textContent = hushed ? 'Relancer l’animation' : 'Arrêter l’animation' })
 
