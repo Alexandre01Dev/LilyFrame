@@ -11,6 +11,7 @@ impl Site {
     fn new(name: &str, files: &[(&str, &str)]) -> Site {
         let folder = std::env::temp_dir().join(format!("froglight-first-day-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
         for (path, text) in files {
             let file = folder.join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -76,4 +77,33 @@ fn a_build_whose_addresses_start_at_the_root_starts() {
     );
     let Some(text) = page_says(&site, &[]) else { return };
     assert!(text.contains("PROBE chunk other chunk lazy chunk 1 7 404 rgb(1, 2, 3) true"), "{text}");
+}
+
+/// An application of one file reads its data: the `.lfb` made of a site holds what its page fetches, and the build names what it
+/// leaves out.
+#[test]
+fn a_bundle_holds_the_files_its_page_fetches() {
+    let site = Site::new(
+        "bundle",
+        &[
+            ("index.html", "<!doctype html><p>page</p><script>
+                const files = ['data.json', 'sub/words.txt', 'a.csv', 'late.css', 'part.html'];
+                Promise.all(files.map(async (f) => (await (await fetch(f)).text()).trim() || 'empty')).then((all) => console.log('PROBE', all.join('|')), (e) => console.log('PROBE failed', e));</script>"),
+            ("data.json", "{\"n\":7}"),
+            ("sub/words.txt", "words"),
+            ("a.csv", "1;2"),
+            ("late.css", "p{}"),
+            ("part.html", "<i>part</i>"),
+            ("drawing.psd", "x"),
+        ],
+    );
+    let folder = site.path().to_string_lossy();
+    let bundles = Site::new("bundle-made", &[]);
+    let bundle = bundles.path().join("app.lfb");
+    let bundle = bundle.to_string_lossy();
+    let Some(build) = froglight(&["--site", &folder, "--app", "--build", &bundle], &[]) else { return };
+    let built = said(build);
+    assert!(built.contains("not in the bundle: drawing.psd"), "{built}");
+    let text = said(froglight(&[&bundle, "--exit-after", "3", "--wait", "300"], &[]).unwrap());
+    assert!(text.contains("PROBE {\"n\":7}|words|1;2|p{}|<i>part</i>"), "{text}");
 }

@@ -425,9 +425,11 @@ layout and paint decisions. A changed stacking order invalidates the plan.
 The builder prepares bounded font metrics, glyph advances, kerning pairs and raster images,
 including static SVG sizes. Other sizes and dynamic images still use the original assets. System
 fonts and the GPU remain device-dependent. The distribution includes supported local scripts,
-media, fonts and web manifests. Hidden directories, test files, symlinks and unrelated native
-libraries are skipped. Keep private data outside the distribution. Multi-page navigation, files
-fetched at runtime and external services need separate provisioning. The format is limited to
+media, fonts and web manifests, and the files a page fetches or adds while it runs (`.json`, `.txt`,
+`.csv`, `.xml`, `.css`, `.html` and the like: `CARRIED` in `aot.rs`). Hidden directories, test files,
+symlinks, unrelated native libraries and the project's own `package.json` are skipped, and the build
+names what it leaves out. Keep private data outside the distribution. Multi-page navigation and
+external services need separate provisioning. The format is limited to
 256 MiB per application and 96 MiB per component. It does not conceal source code.
 
 With the corresponding QuickJS or V8 bridge, the build prepares the DOM bootstrap and eligible
