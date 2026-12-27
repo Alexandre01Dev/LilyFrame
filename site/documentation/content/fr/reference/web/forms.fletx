@@ -1,0 +1,82 @@
+// from: dd169184
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un formulaire rassemble ce qu'on a écrit. Un script le lit, le vérifie et dit ce qui ne va pas.</Lead>
+        <Example id="reference/web/forms"/>
+        <p>Appuyez sur <em>Commander</em> sans prénom, puis écrivez-en un. Changez la limite dans <code>check</code>.</p>
+
+        <h2>Lire un champ</h2>
+        <p><code>value</code> est le texte d'un champ, <code>checked</code> l'état d'une case. Écoutez <code>input</code> pour suivre la frappe.</p>
+        <Code type="js" text={"text.addEventListener(\"input\", () => {\n" +
+            "  console.log(text.value);\n" +
+            "});"}/>
+        <p>En Froglet, avec une page incluse : <code>page.text.value()</code> et <code>page.text.onInput(…)</code>, voyez <Xref page="learn/05-scripts">la leçon sur les scripts</Xref>.</p>
+
+        <h2>Prendre tout le formulaire</h2>
+        <p><code>new FormData(form)</code> lit tous les champs qui ont un <code>name</code>. Annulez l'envoi habituel, puis faites ce que vous voulez des données.</p>
+        <Code type="js" text={"form.addEventListener(\"submit\", (event) => {\n" +
+            "  event.preventDefault();\n" +
+            "  const data = new FormData(form);\n" +
+            "  const name = data.get(\"name\");\n" +
+            "});"}/>
+
+        <h2>Vérifier avant de garder</h2>
+        <p>Écrivez vos vérifications dans le script, comme le fait l'exemple, et affichez le message dans la page. Vous choisissez les mots, et ils sont les mêmes partout.</p>
+        <Care>Testez les valeurs dans le script. Les attributs <code>required</code> et <code>pattern</code> ne suffisent pas à retenir un formulaire.</Care>
+
+        <h2>Les interfaces</h2>
+        <h3><code>FormData</code></h3>
+        <p>Les paires nom et valeur d'un formulaire. <code>new FormData()</code> en commence une vide que vous remplissez, pour l'envoyer avec <code>fetch</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>get(n)</code>, <code>getAll(n)</code>, <code>has(n)</code></td><td>Lire</td></tr>
+                <tr><td><code>set(n, v)</code>, <code>append(n, v)</code>, <code>delete(n)</code></td><td>Écrire</td></tr>
+                <tr><td><code>entries</code>, <code>keys</code>, <code>values</code>, <code>forEach</code></td><td>Tout parcourir</td></tr>
+            </tbody>
+        </table>
+        <h3><code>HTMLFormControlsCollection</code></h3>
+        <p>Les champs d'un formulaire : <code>form.elements</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item(i)</code></td><td>Compter et lire</td></tr>
+                <tr><td><code>namedItem(n)</code>, <code>[n]</code></td><td>Par identifiant ou par nom</td></tr>
+            </tbody>
+        </table>
+        <h3><code>RadioNodeList</code></h3>
+        <p>Ce que donne <code>form.elements</code> quand plusieurs champs ont le même nom, comme des boutons radio.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>Celui qui est coché, ou en cocher un</td></tr>
+            </tbody>
+        </table>
+        <h3><code>HTMLOptionsCollection</code></h3>
+        <p>Les choix d'un <code>&lt;select></code> : <code>select.options</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item(i)</code>, <code>[i]</code></td><td>Compter et lire</td></tr>
+                <tr><td><code>add(option)</code>, <code>remove(i)</code></td><td>Changer les choix</td></tr>
+            </tbody>
+        </table>
+        <p>Pour lire ou changer le choix fait, utilisez <code>select.selectedIndex</code> et <code>select.value</code>.</p>
+
+        <h2>Les membres d'un champ</h2>
+        <table>
+            <thead><tr><th>Membre</th><th>À savoir</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code>, <code>checked</code>, <code>files</code></td><td>Ce que la personne a donné</td></tr>
+                <tr><td><code>form</code>, <code>labels</code></td><td>Son formulaire et ses étiquettes</td></tr>
+                <tr><td><code>setCustomValidity(text)</code>, <code>validationMessage</code></td><td>Garder votre message sur un champ</td></tr>
+                <tr><td><code>selectionStart</code>, <code>setSelectionRange</code></td><td>Le texte sélectionné d'un champ</td></tr>
+                <tr><td><code>form.requestSubmit()</code>, <code>form.reset()</code></td><td>Envoyer, ou vider</td></tr>
+                <tr><td><code>stepUp()</code>, <code>stepDown()</code></td><td>Compter dans un champ de nombre</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

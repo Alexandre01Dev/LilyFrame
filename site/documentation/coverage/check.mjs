@@ -97,7 +97,7 @@ for (const lang of ['en', 'fr']) {
   const said = new Map(Object.values(homes).map(home => [home, new Set()]))
   for (const id of lang === 'en' ? en : fr) {
     const home = Object.values(homes).find(h => id.startsWith(h))
-    if (!home) continue
+    if (!home || id.startsWith('reference/') && id.endsWith('/index')) continue   // a list from A to Z explains nothing
     for (const [, code] of read('content/' + lang + '/' + id + '.fletx').matchAll(/<code>([\s\S]*?)<\/code>/g))
       for (const name of code.replaceAll('&lt;', ' ').replaceAll('&gt;', ' ').replace(/\{"([^"]*)"\}/g, '$1').match(/(?:::?|@)?[A-Za-z_][\w.-]*/g) ?? []) {
         said.get(home).add(name.replace(/[.-]+$/, ''))

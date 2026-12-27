@@ -1,0 +1,87 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>window</code> is the page's view of its window: its size, its address, its history.</Lead>
+        <Example id="reference/web/window"/>
+        <p>Press <em>Next page</em>: the end of the address changes. Press <em>Ask me</em>: a box opens in the page.</p>
+
+        <h2>Know the size</h2>
+        <p><code>innerWidth</code> and <code>innerHeight</code> are the room of the page, <code>devicePixelRatio</code> the number of screen dots per unit.</p>
+        <Code type="js" text={"addEventListener(\"resize\", () => {\n" +
+            "  console.log(innerWidth, innerHeight);\n" +
+            "});"}/>
+        <p>In Froglet: <code>window.innerWidth</code> and <code>window.addEventListener("resize", …)</code>, see <Xref page="learn/05-scripts">the lesson on scripts</Xref>.</p>
+
+        <h2>Name each screen with an address</h2>
+        <p><code>pushState</code> changes the address and adds a step to the history, without loading anything. <code>popstate</code> tells when somebody goes back.</p>
+        <Code type="js" text={"history.pushState({ page: 2 }, \"\", \"#2\");\n" +
+            "addEventListener(\"popstate\", () => {\n" +
+            "  console.log(location.hash);\n" +
+            "});"}/>
+
+        <h2>Ask a question</h2>
+        <p>Use a <code>&lt;dialog></code>: it is part of the page, with your words and your style, as the example shows.</p>
+        <Care><code>alert</code>, <code>confirm</code> and <code>prompt</code> write their text in the log and open nothing: <code>confirm</code> answers <code>false</code>.</Care>
+
+        <h2>Open a link outside</h2>
+        <p><code>open(address)</code> passes an <code>http</code>, <code>https</code> or <code>mailto</code> address to the system, when a click or a key just happened. See <Xref page="reference/permissions">permissions</Xref>.</p>
+
+        <h2>The interfaces</h2>
+        <h3><code>Window</code></h3>
+        <p>The global object of the page: <code>window</code>, or nothing at all, since its members are global names.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>innerWidth</code>, <code>innerHeight</code>, <code>devicePixelRatio</code></td><td>Size</td></tr>
+                <tr><td><code>scrollX</code>, <code>scrollY</code>, <code>scrollTo(x, y)</code></td><td>Scroll</td></tr>
+                <tr><td><code>document</code>, <code>location</code>, <code>history</code>, <code>navigator</code></td><td>The parts</td></tr>
+                <tr><td><code>matchMedia</code>, <code>getComputedStyle</code>, <code>getSelection</code></td><td>See <Xref page="reference/web/styles">styles</Xref> and <Xref page="reference/web/selection">selection</Xref></td></tr>
+                <tr><td><code>setTimeout</code>, <code>requestAnimationFrame</code></td><td>See <Xref page="reference/web/time">time</Xref></td></tr>
+                <tr><td><code>open(url)</code></td><td>Outside the application</td></tr>
+                <tr><td><code>lilyframe</code></td><td>The system, see <Xref page="reference/host">host</Xref></td></tr>
+            </tbody>
+        </table>
+        <h3><code>Location</code></h3>
+        <p>The address of the page: <code>location</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>href</code>, <code>pathname</code>, <code>search</code>, <code>hash</code></td><td>Its parts</td></tr>
+                <tr><td><code>protocol</code>, <code>host</code>, <code>origin</code></td><td>Where it comes from</td></tr>
+                <tr><td><code>assign(url)</code>, <code>replace(url)</code>, <code>reload()</code></td><td>Go elsewhere</td></tr>
+            </tbody>
+        </table>
+        <h3><code>History</code></h3>
+        <p>The steps of this window: <code>history</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>pushState</code>, <code>replaceState</code></td><td>Add or replace a step</td></tr>
+                <tr><td><code>back()</code>, <code>forward()</code>, <code>go(n)</code></td><td>Move</td></tr>
+                <tr><td><code>state</code>, <code>length</code></td><td>What was kept, and how many</td></tr>
+                <tr><td><code>scrollRestoration</code></td><td><code>auto</code> or <code>manual</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>WindowControlsOverlay</code></h3>
+        <p><code>navigator.windowControlsOverlay</code>, for an application that draws its own title bar: see <Xref page="guides/title-bar">title bar</Xref>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>visible</code></td><td>Whether the page draws in the bar</td></tr>
+                <tr><td><code>getTitlebarAreaRect()</code></td><td>The room beside the window buttons</td></tr>
+                <tr><td><code>ongeometrychange</code></td><td>Told when it changes</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Notification</code></h3>
+        <p>A page finds it, with the answer <code>denied</code>: <code>Notification.permission</code> says it before you try. Show your message in the page, in a box or a <code>popover</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>permission</code></td><td><code>denied</code></td></tr>
+                <tr><td><code>requestPermission()</code></td><td>Answers <code>denied</code></td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

@@ -1,0 +1,99 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>When something happens, the page sends an event to an element, and your function is called with it.</Lead>
+        <Example id="reference/web/events"/>
+        <p>Press <em>Save</em>, then <em>Stop listening</em>, then <em>Save</em> again. One listener on the box hears both buttons.</p>
+
+        <h2>Listen</h2>
+        <p><code>addEventListener</code> takes the name of the event and a function. The function gets the event: <code>target</code> is the element where it happened.</p>
+        <Code type="js" text={"save.addEventListener(\"click\", (event) => {\n" +
+            "  console.log(event.target.id);\n" +
+            "});"}/>
+        <p>In Froglet: <code>save.addEventListener("click", fun(e: Event) {"{"} {"}"});</code>. An element of an included page has <code>page.save.onClick(…)</code>, see <Xref page="learn/05-scripts">the lesson on scripts</Xref>.</p>
+
+        <h2>One listener for many</h2>
+        <p>An event goes up from its element to the page. Listen on the parent, and find which child it was.</p>
+        <Code type="js" text={"list.addEventListener(\"click\", (event) => {\n" +
+            "  const item = event.target.closest(\"li\");\n" +
+            "  if (item) item.classList.toggle(\"done\");\n" +
+            "});"}/>
+
+        <h2>Stop the usual action</h2>
+        <p><code>preventDefault</code> keeps a link from opening or a form from leaving. <code>stopPropagation</code> stops the climb.</p>
+        <Code type="js" text={"form.addEventListener(\"submit\", (event) => {\n" +
+            "  event.preventDefault();\n" +
+            "});"}/>
+        <p>In Froglet: <code>e.preventDefault();</code>.</p>
+
+        <h2>Send your own</h2>
+        <p>Your parts of the page can talk with events of their own name.</p>
+        <Code type="js" text={"sheet.dispatchEvent(new CustomEvent(\"saved\", {\n" +
+            "  detail: \"Lily\", bubbles: true,\n" +
+            "}));"}/>
+
+        <h2>The interfaces</h2>
+        <h3><code>EventTarget</code></h3>
+        <p>What can receive events: elements, the document, the window, and objects such as a request. You can also make one with <code>new EventTarget()</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>addEventListener(type, fn, options)</code></td><td>Listen. <code>once</code>, <code>capture</code>, <code>passive</code> and <code>signal</code> are options</td></tr>
+                <tr><td><code>removeEventListener(type, fn)</code></td><td>Stop, with the same function</td></tr>
+                <tr><td><code>dispatchEvent(event)</code></td><td>Send one</td></tr>
+                <tr><td><code>when(type)</code></td><td>The events as an <code>Observable</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>Event</code></h3>
+        <p>What your function receives. You make one with <code>new Event(type)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>type</code>, <code>target</code>, <code>currentTarget</code></td><td>What, where, and who listens</td></tr>
+                <tr><td><code>preventDefault()</code>, <code>defaultPrevented</code></td><td>Cancel the usual action</td></tr>
+                <tr><td><code>stopPropagation()</code>, <code>stopImmediatePropagation()</code></td><td>Stop the climb</td></tr>
+                <tr><td><code>bubbles</code>, <code>cancelable</code>, <code>eventPhase</code></td><td>How it travels</td></tr>
+                <tr><td><code>composedPath()</code></td><td>The elements it goes through</td></tr>
+                <tr><td><code>timeStamp</code>, <code>isTrusted</code></td><td>When, and whether the person did it</td></tr>
+            </tbody>
+        </table>
+        <p>Each sort of event is a kind of <code>Event</code> with members of its own:</p>
+        <table>
+            <thead><tr><th>Kind</th><th>What to know</th></tr></thead>
+            <tbody>
+                <tr><td><code>MouseEvent</code>, <code>PointerEvent</code>, <code>WheelEvent</code></td><td>See <Xref page="reference/web/pointer-keys">mouse, touch and keys</Xref></td></tr>
+                <tr><td><code>KeyboardEvent</code>, <code>FocusEvent</code>, <code>TouchEvent</code></td><td>The same page</td></tr>
+                <tr><td><code>InputEvent</code>, <code>SubmitEvent</code>, <code>FormDataEvent</code></td><td>See <Xref page="reference/web/forms">fields and checks</Xref></td></tr>
+                <tr><td><code>CustomEvent</code></td><td><code>detail</code>, what you put in it</td></tr>
+                <tr><td><code>AnimationEvent</code>, <code>TransitionEvent</code></td><td>The name of the animation or property</td></tr>
+                <tr><td><code>MessageEvent</code>, <code>ProgressEvent</code>, <code>ErrorEvent</code></td><td><code>data</code>; <code>loaded</code> and <code>total</code>; <code>message</code></td></tr>
+                <tr><td><code>HashChangeEvent</code>, <code>PopStateEvent</code></td><td>See <Xref page="reference/web/window">window</Xref></td></tr>
+            </tbody>
+        </table>
+        <p><code>new AbortController()</code> gives a <code>signal</code>: pass it to <code>addEventListener</code>, as the example does, then call <code>abort()</code> to remove every listener that has it. Both objects are explained in <Xref page="reference/web/fetch#abortcontroller">AbortController</Xref>.</p>
+        <h3><code>Observable</code></h3>
+        <p>A flow of values that you can filter and change before you read it. <code>element.when("click")</code> gives one, <code>Observable.from</code> makes one from a list.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>subscribe(fn)</code></td><td>Start reading</td></tr>
+                <tr><td><code>map</code>, <code>filter</code>, <code>take</code>, <code>drop</code></td><td>Change the flow</td></tr>
+                <tr><td><code>takeUntil</code>, <code>flatMap</code>, <code>switchMap</code></td><td>Combine flows</td></tr>
+                <tr><td><code>toArray</code>, <code>first</code>, <code>last</code>, <code>reduce</code></td><td>One result, as a promise</td></tr>
+                <tr><td><code>catch</code>, <code>finally</code>, <code>inspect</code></td><td>Errors and end</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Subscriber</code></h3>
+        <p>What the function of <code>new Observable((subscriber) => …)</code> receives, to send values.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>next(v)</code>, <code>error(e)</code>, <code>complete()</code></td><td>Send, fail, end</td></tr>
+                <tr><td><code>addTeardown(fn)</code></td><td>Clean up at the end</td></tr>
+                <tr><td><code>active</code>, <code>signal</code></td><td>Whether someone still reads</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

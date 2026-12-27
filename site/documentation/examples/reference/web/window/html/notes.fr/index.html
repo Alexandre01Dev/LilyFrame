@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Carnet</title>
+  <link rel="stylesheet" href="notes.css">
+</head>
+<body>
+
+  <h1>La fenêtre</h1>
+  <p class="out" id="size"></p>
+  <div class="row">
+    <button id="next">Page suivante</button>
+    <button id="ask">Demandez-moi</button>
+  </div>
+  <p id="address"></p>
+  <dialog id="sure">
+    <form method="dialog">
+      <p>Garder cette note ?</p>
+      <button value="yes">Oui</button>
+      <button value="no">Non</button>
+    </form>
+  </dialog>
+  <script src="notes.js"></script>
+</body>
+</html>
