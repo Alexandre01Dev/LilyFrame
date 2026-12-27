@@ -1,6 +1,7 @@
 //! LilyFrame inside a web page, a trial: one page (HTML, CSS), laid out and drawn by the engine into pixels in memory.
 //!
 //! The painter, the glyphs and what the engine asks of its host are `lilyframe-embed`'s own files. `page` runs the page;
+//! `pieces` parts its picture by the planes seen in depth;
 //! `world` is its scripts' side, which is outside (the page around gives the changes of the DOM and hears the events);
 //! `parts` reads HTML for it; `abi` is what the web page calls.
 
@@ -30,4 +31,5 @@ mod surface;
 mod abi;
 pub mod page;
 pub mod parts;
+pub mod pieces;
 pub mod world;

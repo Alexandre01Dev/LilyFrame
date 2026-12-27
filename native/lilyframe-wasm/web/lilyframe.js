@@ -44,32 +44,34 @@ class Engine {
   /** Whether there is a reason to draw: something changed outside, or the page moves by itself. */
   wanted() { if (this.world?.changed()) return true; const wait = this.e.lf_wait(); return wait >= 0 && wait <= 1 }
 
-  /** A frame: laid out, drawn where it changed. The rectangles drawn. */
+  /**
+   * A frame: laid out, painted where it changed. The page's pictures, from the bottom, until the next call: { id (the same from
+   * a frame to the next), width, height, pixels (where they are: blue first, alpha last, multiplied by it), changed (the
+   * rectangles painted: x, y, width, height), map (from the picture, 0 to 1, to the page: x, y, w by rows), shows (the
+   * part of the page it shows in), alpha }. What the page tilts is a picture painted flat, which its map alone moves.
+   */
   frame() {
     const t0 = performance.now(); if (this.e.lf_lay_out()) throw Error(this.said())
-    const t1 = performance.now(), count = this.e.lf_draw(), t2 = performance.now()
-    this.last = { layout: t1 - t0, paint: t2 - t1 }; if (count) this.drawn++
-    return count ? new Uint32Array(this.e.memory.buffer.slice(this.e.lf_changed(), this.e.lf_changed() + count * 16)) : null
+    const t1 = performance.now(), count = this.e.lf_draw(), t2 = performance.now(), { buffer } = this.e.memory, at = this.e.lf_pictures()
+    this.pictures = Array.from({ length: count }, (_, i) => { const [id, width, height, pixels, changed, n] = new Uint32Array(buffer, at + i * 80, 6); return { id, width, height, pixels, changed: new Uint32Array(buffer, changed, n * 4).slice(), map: new Float32Array(buffer, at + i * 80 + 24, 9).slice(), shows: new Float32Array(buffer, at + i * 80 + 60, 4).slice(), alpha: new Float32Array(buffer, at + i * 80 + 76, 1)[0] } })
+    this.last = { layout: t1 - t0, paint: t2 - t1, upload: 0 }; if (this.pictures.some((p) => p.changed.length)) this.drawn++
+    return this.pictures
   }
+  /** Whether the page is painted in one picture, its tilted parts too, as they are seen (to compare). */
+  whole(yes) { this.e.lf_whole(yes ? 1 : 0) }
 
-  get width() { return this.e.lf_width() }
-  get height() { return this.e.lf_height() }
-  /** The picture's bytes, blue first, alpha last, multiplied by it: in place, until the next call. */
-  pixels() { return new Uint8Array(this.e.memory.buffer, this.e.lf_pixels(), this.width * this.height * 4) }
-
-  /** The rectangles drawn copied to a texture of `g`, a WebGL 2 context's. */
-  upload(g, texture, changed) {
-    const { width, height } = this, t = performance.now(); g.bindTexture(g.TEXTURE_2D, texture)
+  /** What was painted of a picture copied to its texture, in `g`, a WebGL 2 context. */
+  upload(g, texture, { width, height, pixels, changed }) {
+    const all = new Uint8Array(this.e.memory.buffer); g.bindTexture(g.TEXTURE_2D, texture)
     g.pixelStorei(g.UNPACK_ALIGNMENT, 4); g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, false); g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
     if (texture.w !== width || texture.h !== height) {
-      g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, width, height, 0, g.RGBA, g.UNSIGNED_BYTE, this.pixels()); texture.w = width; texture.h = height
+      g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, width, height, 0, g.RGBA, g.UNSIGNED_BYTE, all, pixels); texture.w = width; texture.h = height
       for (const [name, value] of [[g.TEXTURE_MIN_FILTER, g.LINEAR], [g.TEXTURE_MAG_FILTER, g.LINEAR], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, name, value)
     } else {
-      const all = new Uint8Array(this.e.memory.buffer), from = this.e.lf_pixels(); g.pixelStorei(g.UNPACK_ROW_LENGTH, width)
-      for (let i = 0; i < changed.length; i += 4) { const [x, y, w, h] = changed.subarray(i, i + 4); g.texSubImage2D(g.TEXTURE_2D, 0, x, y, w, h, g.RGBA, g.UNSIGNED_BYTE, all, from + (y * width + x) * 4) }
+      g.pixelStorei(g.UNPACK_ROW_LENGTH, width)
+      for (let i = 0; i < changed.length; i += 4) { const [x, y, w, h] = changed.subarray(i, i + 4); g.texSubImage2D(g.TEXTURE_2D, 0, x, y, w, h, g.RGBA, g.UNSIGNED_BYTE, all, pixels + (y * width + x) * 4) }
       g.pixelStorei(g.UNPACK_ROW_LENGTH, 0)
     }
-    this.last.upload = performance.now() - t
   }
 
   /** The pointer: 'move', 'down', 'up', 'leave' or 'wheel' at a point of the page. */
@@ -87,16 +89,26 @@ class Engine {
 /** The keys that type nothing, by GLFW's numbers. */
 const KEYS = { Escape: 256, Enter: 257, Tab: 258, Backspace: 259, Insert: 260, Delete: 261, ArrowRight: 262, ArrowLeft: 263, ArrowDown: 264, ArrowUp: 265, PageUp: 266, PageDown: 267, Home: 268, End: 269, Space: 32, ShiftLeft: 340, ControlLeft: 341, AltLeft: 342, MetaLeft: 343, ShiftRight: 344, ControlRight: 345, AltRight: 346, MetaRight: 347 }
 
-/** Draws a texture of the engine's over a whole WebGL 2 picture. */
-export function over(g) {
+/** The engine's page over a whole WebGL 2 picture: `take` its pictures after a frame, `show` them. The graphics card tilts them. */
+export function over(g, engine) {
   const shader = (kind, code) => { const s = g.createShader(kind); g.shaderSource(s, '#version 300 es\n' + code); g.compileShader(s); if (!g.getShaderParameter(s, g.COMPILE_STATUS)) throw Error(g.getShaderInfoLog(s)); return s }
-  const p = g.createProgram(); g.attachShader(p, shader(g.VERTEX_SHADER, 'out vec2 at; void main(){ vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1); at = vec2(c.x, 1. - c.y); gl_Position = vec4(c * 2. - 1., 0, 1); }'))
-  g.attachShader(p, shader(g.FRAGMENT_SHADER, 'precision mediump float; uniform sampler2D page; in vec2 at; out vec4 color; void main(){ color = texture(page, at).bgra; }')); g.linkProgram(p)
-  const texture = g.createTexture(), none = g.createVertexArray()
-  const show = () => {
-    g.bindFramebuffer(g.FRAMEBUFFER, null); g.viewport(0, 0, g.drawingBufferWidth, g.drawingBufferHeight); g.disable(g.DEPTH_TEST); g.disable(g.CULL_FACE); g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA)
-    g.useProgram(p); g.bindVertexArray(none); g.activeTexture(g.TEXTURE0); g.bindTexture(g.TEXTURE_2D, texture); g.drawArrays(g.TRIANGLE_STRIP, 0, 4)
-    g.disable(g.BLEND); g.enable(g.DEPTH_TEST); g.bindVertexArray(null)
+  const p = g.createProgram(); g.attachShader(p, shader(g.VERTEX_SHADER, 'uniform mat3 map; uniform vec2 size; out vec2 at; void main(){ at = vec2(gl_VertexID & 1, gl_VertexID >> 1); vec3 p = map * vec3(at, 1.); gl_Position = vec4(p.x * 2. / size.x - p.z, p.z - p.y * 2. / size.y, 0., p.z); }'))
+  g.attachShader(p, shader(g.FRAGMENT_SHADER, 'precision highp float; uniform sampler2D page; uniform float alpha; in vec2 at; out vec4 color; void main(){ color = texture(page, at).bgra * alpha; }')); g.linkProgram(p)
+  const textures = new Map(), none = g.createVertexArray(), map = g.getUniformLocation(p, 'map'), size = g.getUniformLocation(p, 'size'), alpha = g.getUniformLocation(p, 'alpha'); let pictures = []
+  const take = () => {
+    const t = performance.now(), gone = new Set(textures.keys()); pictures = engine.pictures
+    for (const one of pictures) { if (!textures.has(one.id)) textures.set(one.id, g.createTexture()); gone.delete(one.id); engine.upload(g, textures.get(one.id), one) }
+    for (const id of gone) { g.deleteTexture(textures.get(id)); textures.delete(id) }
+    engine.last.upload = performance.now() - t
   }
-  return { texture, show }
+  const show = () => {
+    g.bindFramebuffer(g.FRAMEBUFFER, null); const [w, h] = engine.size, x = g.drawingBufferWidth / w, y = g.drawingBufferHeight / h; g.viewport(0, 0, g.drawingBufferWidth, g.drawingBufferHeight); g.enable(g.SCISSOR_TEST); g.disable(g.DEPTH_TEST); g.disable(g.CULL_FACE); g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA)
+    g.useProgram(p); g.uniform2f(size, w, h); g.bindVertexArray(none); g.activeTexture(g.TEXTURE0)
+    for (const one of pictures) {
+      const [l, t, a, b] = one.shows, left = Math.floor(l * x), low = Math.floor((h - t - b) * y); g.scissor(left, low, Math.max(0, Math.ceil((l + a) * x) - left), Math.max(0, Math.ceil((h - t) * y) - low))
+      g.uniformMatrix3fv(map, true, one.map); g.uniform1f(alpha, one.alpha); g.bindTexture(g.TEXTURE_2D, textures.get(one.id)); g.drawArrays(g.TRIANGLE_STRIP, 0, 4)
+    }
+    g.disable(g.SCISSOR_TEST); g.disable(g.BLEND); g.enable(g.DEPTH_TEST); g.bindVertexArray(null)
+  }
+  return { take, show }
 }

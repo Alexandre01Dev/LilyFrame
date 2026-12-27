@@ -32,6 +32,7 @@ fn main() {
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
     let t = Instant::now();
     let mut page = Page::open(&args[0], &args[1], (number(2) as u32, number(3) as u32), number(4), 0xFFFF_FFFF, told).expect("the page");
+    page.whole = true;
     println!("opened {:.1} ms", ms(t));
     let end = Instant::now();
     for i in 0..400 {
@@ -39,9 +40,9 @@ fn main() {
         page.lay_out().expect("laid out");
         let laid = ms(t);
         let t = Instant::now();
-        let changed = page.draw();
+        let changed: usize = page.draw().iter().map(|p| p.changed.len()).sum();
         if i < 8 {
-            println!("frame {i}: {} parts, layout {laid:.2} ms, paint {:.2} ms", changed.len(), ms(t));
+            println!("frame {i}: {changed} parts, layout {laid:.2} ms, paint {:.2} ms", ms(t));
         }
         if i > 7 && page.wait().is_none_or(|w| w > 1000.0) || ms(end) > 8000.0 {
             break;
@@ -54,6 +55,6 @@ fn main() {
         page.lay_out().expect("laid out");
         page.draw();
     }
-    let bytes: Vec<u8> = page.pixels().iter().flat_map(|p| p.to_le_bytes()).collect();
+    let bytes: Vec<u8> = page.draw()[0].pixels().iter().flat_map(|p| p.to_le_bytes()).collect();
     std::fs::write(&args[5], bytes).expect("written");
 }

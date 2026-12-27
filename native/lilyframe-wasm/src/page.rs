@@ -14,7 +14,7 @@ use lilyframe_host::view::{View, ViewOptions};
 use lilyframe_host::{Pointer, PointerKind, keys};
 
 use crate::host::{Clip, Drawer};
-use crate::paint::Painter;
+use crate::pieces::{Piece, Pieces};
 use crate::world::{Outside, World};
 
 pub struct Page {
@@ -22,11 +22,13 @@ pub struct Page {
     live: LiveScripts,
     host: Drawer,
     list: DrawList,
-    painter: Painter,
+    pieces: Pieces,
     size: (u32, u32),
     scale: f32,
     /// Under the page: premultiplied 0xAARRGGBB, 0 for a transparent one.
     clear: u32,
+    /// Painted in one picture, as it is seen, whatever is tilted.
+    pub whole: bool,
     /// Frames still to draw whatever the page says: what shows one frame late is then shown.
     settle: u8,
 }
@@ -50,18 +52,12 @@ impl Page {
         let world = outside.map(|o| Box::new(World(o)) as _);
         let live = LiveScripts::new(world, opened.dom.take(), Vec::new(), opened.live.take(), Grants::default());
         let host = Drawer::new(images, scale, Rc::new(Clip::default()));
-        Ok(Page { view, live, host, list: DrawList::new(), painter: Painter::new(), size, scale, clear, settle: 3 })
+        Ok(Page { view, live, host, list: DrawList::new(), pieces: Pieces::default(), size, scale, clear, whole: false, settle: 3 })
     }
 
     pub fn resize(&mut self, size: (u32, u32), scale: f32) {
         (self.size, self.scale, self.settle) = (size, scale, 2);
         lilyframe_host::set_screen_scale(f64::from(scale));
-    }
-
-    /// The page laid out as it is now, then drawn where it changed: the rectangles drawn, none when nothing did.
-    pub fn frame(&mut self) -> Result<Vec<[u32; 4]>, String> {
-        self.lay_out()?;
-        Ok(self.draw())
     }
 
     /// Its changes taken, laid out, its list made.
@@ -75,20 +71,18 @@ impl Page {
         self.view.frame(&mut self.host, &mut self.list, bounds, self.scale).map_err(|e| e.0)
     }
 
-    pub fn draw(&mut self) -> Vec<[u32; 4]> {
-        let changed = self.painter.draw(&self.list, &self.host.textures, self.pixel_size(), self.scale, self.clear);
+    /// Its pictures, painted where they changed.
+    pub fn draw(&mut self) -> &[Piece] {
+        let size = (self.size.0 as f32, self.size.1 as f32);
+        let view = crate::pieces::View { size, pixels: self.pixel_size(), scale: self.scale, clear: self.clear, whole: self.whole };
+        self.pieces.draw(&self.list, &self.host.textures, &view);
         self.host.end_frame();
-        changed
+        self.pieces.all()
     }
 
     pub fn pixel_size(&self) -> (u32, u32) {
         let side = |v: u32| ((f64::from(v) * f64::from(self.scale)).round() as u32).max(1);
         (side(self.size.0), side(self.size.1))
-    }
-
-    /// The picture: premultiplied 0xAARRGGBB, a row after another from the top.
-    pub fn pixels(&self) -> &[u32] {
-        self.painter.pixels()
     }
 
     /// In how many milliseconds the page wants its next frame, None when it waits for nothing.

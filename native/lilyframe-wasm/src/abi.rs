@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use lilyframe_host::record::{Record, from_json_list};
 
 use crate::page::Page;
+use crate::pieces::Piece;
 use crate::world::Outside;
 
 #[link(wasm_import_module = "env")]
@@ -22,7 +23,22 @@ unsafe extern "C" {
 thread_local! {
     static PAGE: RefCell<Option<Page>> = const { RefCell::new(None) };
     static TEXT: RefCell<String> = const { RefCell::new(String::new()) };
-    static CHANGED: RefCell<Vec<[u32; 4]>> = const { RefCell::new(Vec::new()) };
+    static SHOWN: RefCell<Vec<Shown>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A picture of the page's (`pieces::Piece`): twenty numbers of four bytes.
+#[repr(C)]
+struct Shown {
+    id: u32,
+    width: u32,
+    height: u32,
+    pixels: *const u32,
+    /// The rectangles painted this time: x, y, width, height.
+    changed: *const [u32; 4],
+    count: usize,
+    map: [f32; 9],
+    shows: [f32; 4],
+    alpha: f32,
 }
 
 struct Browser;
@@ -157,32 +173,34 @@ pub extern "C" fn lf_lay_out() -> u32 {
     }
 }
 
-/// Draws what changed: how many rectangles, `lf_changed` has them (x, y, width, height), `lf_pixels` the picture.
+/// Paints what changed: how many pictures the page is in, from the bottom, which `lf_pictures` has until the next call.
 #[unsafe(no_mangle)]
 pub extern "C" fn lf_draw() -> usize {
-    let changed = on_page(Page::draw).unwrap_or_default();
-    CHANGED.with(|c| *c.borrow_mut() = changed);
-    CHANGED.with(|c| c.borrow().len())
+    let shown = |p: &Piece| Shown {
+        id: p.id,
+        width: p.size.0,
+        height: p.size.1,
+        pixels: p.pixels().as_ptr(),
+        changed: p.changed.as_ptr(),
+        count: p.changed.len(),
+        map: p.map,
+        shows: p.shows,
+        alpha: p.alpha,
+    };
+    let all: Vec<Shown> = on_page(|p| p.draw().iter().map(shown).collect()).unwrap_or_default();
+    SHOWN.with(|s| *s.borrow_mut() = all);
+    SHOWN.with(|s| s.borrow().len())
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lf_changed() -> *const [u32; 4] {
-    CHANGED.with(|c| c.borrow().as_ptr())
+pub extern "C" fn lf_pictures() -> *const u8 {
+    SHOWN.with(|s| s.borrow().as_ptr().cast())
 }
 
+/// Whether the page is painted in one picture, as it is seen, its tilted parts too (to compare).
 #[unsafe(no_mangle)]
-pub extern "C" fn lf_pixels() -> *const u32 {
-    on_page(|p| p.pixels().as_ptr()).unwrap_or(std::ptr::null())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn lf_width() -> u32 {
-    on_page(|p| p.pixel_size().0).unwrap_or(0)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn lf_height() -> u32 {
-    on_page(|p| p.pixel_size().1).unwrap_or(0)
+pub extern "C" fn lf_whole(whole: u32) {
+    on_page(|p| p.whole = whole != 0);
 }
 
 /// In how many milliseconds the page wants its next frame; -1 when it waits for nothing.

@@ -4,6 +4,7 @@
 #
 #   bash native/lilyframe-wasm/build.sh [release|small|quick]     the .wasm, in target/lilyframe_wasm.<profile>.wasm
 #   bash native/lilyframe-wasm/build.sh native                    the same page drawn without WebAssembly (examples/native.rs)
+#   bash native/lilyframe-wasm/build.sh test                      the tests of this folder's own code
 #
 # Needs the Rust target wasm32-unknown-unknown (rustup). Nothing is downloaded.
 set -euo pipefail
@@ -11,7 +12,7 @@ here=$(cd "$(dirname "$0")" && pwd); native=$(dirname "$here"); out="$here/targe
 crates=(graphic-angle vendor/taffy lilyframe-compiler lilyframe-css-color lilyframe-embed lilyframe-host lilyframe-html lilyframe-svg lilyframe-truetype lilyframe-ui lilyframe-webgl)
 free=$(df -Pk "$here" | awk 'NR == 2 { print int($4 / 1048576) }')
 [ "$free" -ge "${FREE_GB:-10}" ] || { echo "only $free GB free on the disk (FREE_GB=n to go lower)" >&2; exit 4; }
-case $what in release | small | quick | native) ;; *) sed -n '2,8p' "$0"; exit 2 ;; esac
+case $what in release | small | quick | native | test) ;; *) sed -n '2,9p' "$0"; exit 2 ;; esac
 
 # A fresh copy each time: the files as they are here, without what they built.
 mkdir -p "$copy"
@@ -23,6 +24,7 @@ patch -s -p1 -d "$copy" < "$here/engine.patch"
 export CARGO_TARGET_DIR="$out/cargo" CARGO_NET_OFFLINE=true
 if command -v rustup > /dev/null; then PATH="$(dirname "$(rustup which cargo)"):$PATH"; fi
 cd "$copy/lilyframe-wasm"
+if [ "$what" = test ]; then cargo test --offline --profile quick --lib -- pieces parts; exit; fi
 if [ "$what" = native ]; then cargo build --offline --release --example native; echo "$CARGO_TARGET_DIR/release/examples/native"; exit; fi
 cargo build --offline --lib --profile "$what" --target wasm32-unknown-unknown
 wasm="$out/lilyframe_wasm.$what.wasm"; cp "$CARGO_TARGET_DIR/wasm32-unknown-unknown/$what/lilyframe_wasm.wasm" "$wasm"

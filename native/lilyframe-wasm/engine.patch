@@ -244,6 +244,78 @@ index 36cedbb..711a744 100644
          return path.to_string();
      }
      let lower = path.replace('\\', "/").to_ascii_lowercase();
+diff --git a/lilyframe-host/src/draw.rs b/lilyframe-host/src/draw.rs
+index 6b8701e..c00759d 100644
+--- a/lilyframe-host/src/draw.rs
++++ b/lilyframe-host/src/draw.rs
+@@ -169,6 +169,14 @@ impl ClipRound {
+     }
+ }
+ 
++/// A clip as it was pushed (`DrawList::clip_spaces`).
++#[derive(Debug, Clone, Copy, PartialEq, Default)]
++pub struct ClipSpace {
++    pub rect: Rect,
++    pub matrix: u32,
++    pub around: i32,
++}
++
+ /// The draw list of one frame.
+ #[derive(Debug, Default, Clone)]
+ pub struct DrawList {
+@@ -177,6 +185,9 @@ pub struct DrawList {
+     /// Each clip's rounded corners (by the same index as `clips`), where the renderer cuts them (`round_clips`): those of
+     /// the rounded clip it is, or of the one it was pushed in. None (all zero) elsewhere.
+     pub clip_rounds: Vec<ClipRound>,
++    /// Where each clip was pushed (by the same index as `clips`): its rectangle there, that space's matrix (as an item names
++    /// it) and the clip it was pushed in. For who paints a plane flat.
++    pub clip_spaces: Vec<ClipSpace>,
+     stack: Vec<i32>,
+     current: i32,
+     /// While a picture is held to be scrolled (`held`): each clip as it was pushed (by the same index as `clips`, which
+@@ -370,6 +381,7 @@ impl DrawList {
+             items: Vec::new(),
+             clips: Vec::new(),
+             clip_rounds: Vec::new(),
++            clip_spaces: Vec::new(),
+             stack: Vec::new(),
+             raw_clips: None,
+             current: -1,
+@@ -412,6 +424,7 @@ impl DrawList {
+         self.items.clear();
+         self.clips.clear();
+         self.clip_rounds.clear();
++        self.clip_spaces.clear();
+         if let Some(raw) = self.raw_clips.as_mut() {
+             raw.clear();
+         }
+@@ -866,6 +879,7 @@ impl DrawList {
+ 
+     /// The scissor of a clip (`push_clip`): the box around `rect` on screen, within the clip already in force.
+     fn push_scissor(&mut self, rect: Rect) {
++        self.clip_spaces.push(ClipSpace { rect, matrix: self.matrix_now(), around: self.current });
+         let rect = self.on_screen(rect);
+         let resolved = if self.current >= 0 { rect.intersect(&self.clips[self.current as usize]) } else { rect };
+         // Within the rounded corners of the clip it is pushed in, which still cut what it holds.
+@@ -901,6 +915,7 @@ impl DrawList {
+         }
+         self.clips.push(rect);
+         self.clip_rounds.push(round);
++        self.clip_spaces.push(ClipSpace { rect, matrix: 0, around: -1 });
+         self.current = self.clips.len() as i32 - 1;
+         Some((still, self.current))
+     }
+@@ -937,7 +952,9 @@ impl DrawList {
+         for (clip, round) in page.clips.iter().zip(&page.clip_rounds) {
+             let round = if round.is_round() { ClipRound { rect: sized(round.rect), radii: round.radii.map(|r| r * s) } } else { *round };
+             let clip = sized(*clip);
+-            self.clips.push(around.map_or(clip, |(a, _)| clip.intersect(&a)));
++            let clip = around.map_or(clip, |(a, _)| clip.intersect(&a));
++            self.clips.push(clip);
++            self.clip_spaces.push(ClipSpace { rect: clip, matrix: 0, around: -1 });
+             self.clip_rounds.push(match around {
+                 Some((_, outer)) if !round.is_round() => outer,
+                 _ => round,
 diff --git a/lilyframe-host/src/ffi.rs b/lilyframe-host/src/ffi.rs
 index 371fd5c..d5ee6fa 100644
 --- a/lilyframe-host/src/ffi.rs
