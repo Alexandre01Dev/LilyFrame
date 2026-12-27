@@ -3,9 +3,9 @@
 import { CHAT, NAMES, known, amount, gap as less } from './data.js'
 const WORDS = {
   en: { title: 'Which one takes less?', lead: 'The same small chat on both sides. On each rope, the sign goes to the one that takes less. The farther from the middle, the smaller it is beside the other.', rows: { memory: 'Memory', graphics: 'Graphics', disk: 'Disk', opening: 'Opening', answer: 'Response time' }, soon: 'Being measured', less: 'less', even: 'almost the same', same: 'the same', wins: (n, l) => `${n} takes less: ${l.join(', ')}.`,
-    note: '27\u00a0December\u00a02026, M1\u00a0Pro Mac, macOS\u00a027, window open, ten seconds at rest, five runs. Graphics are part of the memory.', by: { electron: 'Electron\u00a044, taken from an installed app.', tauri: 'Tauri\u00a02.12, with the three WebKit processes that macOS starts for it.', cef: 'CEF\u00a0127, of 2024: a recent version may weigh something else.' } },
+    note: '27\u00a0December\u00a02026, M1\u00a0Pro Mac, macOS\u00a027, window open, ten seconds at rest, five runs. Graphics are part of the memory.', v8: 'On the left, LilyFrame Unbound, with V8 and without Node.', by: { electron: 'Electron\u00a044, taken from an installed app.', tauri: 'Tauri\u00a02.12, with the three WebKit processes that macOS starts for it.', cef: 'CEF\u00a0127, of 2024: a recent version may weigh something else.' } },
   fr: { title: 'Qui prend le moins\u00a0?', lead: 'Le même petit chat des deux côtés. Sur chaque corde, la pancarte va vers celui qui prend le moins. Plus elle est loin du milieu, plus il est petit à côté de l’autre.', rows: { memory: 'Mémoire', graphics: 'Graphismes', disk: 'Disque', opening: 'Ouverture', answer: 'Temps de réponse' }, soon: 'Mesure en cours', less: 'de moins', even: 'presque autant', same: 'autant', wins: (n, l) => `${n} prend le moins\u00a0: ${l.join(', ')}.`,
-    note: '27\u00a0décembre\u00a02026, Mac M1\u00a0Pro, macOS\u00a027, fenêtre ouverte, dix secondes au repos, cinq essais. Les graphismes font partie de la mémoire.', by: { electron: 'Electron\u00a044, repris d’une app installée.', tauri: 'Tauri\u00a02.12, avec les trois processus de WebKit que macOS lance pour lui.', cef: 'CEF\u00a0127, de 2024\u00a0: une version récente peut peser autrement.' } },
+    note: '27\u00a0décembre\u00a02026, Mac M1\u00a0Pro, macOS\u00a027, fenêtre ouverte, dix secondes au repos, cinq essais. Les graphismes font partie de la mémoire.', v8: 'À gauche, LilyFrame Unbound, avec V8 et sans Node.', by: { electron: 'Electron\u00a044, repris d’une app installée.', tauri: 'Tauri\u00a02.12, avec les trois processus de WebKit que macOS lance pour lui.', cef: 'CEF\u00a0127, de 2024\u00a0: une version récente peut peser autrement.' } },
 }
 const KEYS = Object.keys(WORDS.en.rows), FAR = Math.log2(26)
 
@@ -25,7 +25,7 @@ const aim = () => {
     r.sign.hidden = !both; r.sign.classList.toggle('back', r.to.x > 0); r.sign.classList.toggle('even', even); r.word.textContent = both ? '' : t.soon
     if (both) { r.gap.textContent = even ? gap === 0 ? t.same : t.even : less(r.k, u, v, lang); r.under.textContent = even ? '' : t.less }
   }
-  $('.measured').textContent = `${t.note} ${t.by[chosen.rival]}`
+  $('.measured').textContent = [t.note, chosen.ours === 'unbound' && t.v8, t.by[chosen.rival]].filter(Boolean).join(' ')
 }
 const tell = () => { const won = n => rows.filter(r => !r.to.loose && (n ? r.to.x > 0 : r.to.x < 0)).map(r => t.rows[r.k].toLowerCase()), l = [chosen.ours, chosen.rival].map((n, i) => won(i).length ? t.wins(NAMES[n], won(i)) : '').concat(rows.filter(r => r.even).map(r => `${t.rows[r.k]}${lang === 'fr' ? '\u00a0' : ''}: ${t.even}.`)).join(' '); $('.aloud').textContent = l.trim() || t.by[chosen.rival] }
 

@@ -1,7 +1,7 @@
 /* The bar of every page, the drawn panels it opens, the menu of a phone, the end of a page and the foot. */
 :root{--bar:62px;--marge:max(clamp(18px,4vw,60px),calc(50% - 780px))}
 .nav{position:fixed;z-index:20;inset:0 0 auto;height:76px;padding:0 var(--marge);display:flex;align-items:center;gap:clamp(18px,2.6vw,42px);font:400 17.5px/1.4 Fira,sans-serif;color:var(--ink,#EFF7F2);transition:height .2s,background-color .2s}
-.nav.follows,.nav.open{height:62px;background:#07161Bf7;box-shadow:0 1px 0 #ffffff14}.nav.open{background:#07161B}
+.nav.follows,.nav.open{height:62px;background:#07161B;box-shadow:0 1px 0 #ffffff14}.nav.open{background:#07161B}
 .nav :is(a,button):focus-visible,.nav-next a:focus-visible,.nav-foot a:focus-visible{outline:3px solid #FFCF5C;outline-offset:4px;border-radius:6px}
 .nav-logo{display:flex;align-items:center;gap:10px;font-weight:500;font-size:22px;letter-spacing:-.02em;white-space:nowrap}.nav-logo small{padding:6px 10px;border-radius:8px;background:#CFE9E424;color:#CFE3E0;font-size:14px;font-weight:400;line-height:1;letter-spacing:0}.nav-logo small b{margin-right:5px;font-weight:500;color:#EFF7F2}
 .nav-main,.nav-beside{display:flex;align-items:center;gap:clamp(16px,2vw,30px)}.nav-beside{margin-left:auto}

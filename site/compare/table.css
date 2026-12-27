@@ -18,6 +18,7 @@
 @media(max-width:1160px){.table-more{grid-template-columns:minmax(0,1fr);max-width:640px}}
 /* a narrow screen: the large table slides in its own strip, the names stay */
 @media(max-width:860px){
+  .table-more :is(td,thead th):last-child{padding-left:22px}
   .view.table{padding-block:54px 50px}
   .table-notes{grid-template-columns:minmax(0,1fr);padding-left:0}
   .table-scroll{margin-right:-18px;outline-offset:-3px}.table-chat caption b{position:sticky;left:0;width:fit-content}.table-chat{font-size:16px}

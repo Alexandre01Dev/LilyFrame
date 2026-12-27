@@ -6,17 +6,17 @@ const NAMES = ['Windows', 'macOS', 'Linux', 'Android', 'iOS']
 const WORDS = {
   en: {
     title: 'Who draws your page?', lead: 'LilyFrame brings its own engine: the same code lays out your page on every system. On the web, the browser draws the page.',
-    chat: ['Ready?', 'Yes!', '8\u00a0pm'], own: 'its own engine', states: [['Works', 'x64'], ['Works', 'Apple silicon'], ['First tries'], ['Tried in an emulator'], ['Soon']], none: 'Not compared', colon: ': ',
-    by: { electron: ['Electron', 'its own Chromium', 'With Electron, the page is drawn by Chromium on Windows, macOS and Linux.'], cef: ['CEF', 'its own Chromium', 'With CEF, the page is drawn by Chromium on Windows, macOS and Linux.'], tauri: ['Tauri', 'the system’s web view', 'With Tauri, the page is drawn by the system’s web view: WebView2 on Windows, WebKit on macOS and Linux.'] },
-    tests: [[`A simple page has ${part(SAME.all, 'en')} identical pixels on Android and on Windows.`, `Android ran in an emulator. The text makes the difference. The version fitted to the phone gives ${part(SAME.phone, 'en')}.`],
-      [`Out of ${count(BOXES.pages, 'en')} CSS test pages, ${part(BOXES.near, 'en')} are laid out as in Chromium\u00a0152.`, 'All their boxes are within half a pixel of Chromium’s. Positions only, not colours or scripts. macOS, 24\u00a0December\u00a02026.']],
+    chat: ['Ready?', 'Yes!', '8\u00a0pm'], own: 'its own engine', plank: 'LilyFrame’s engine', none: 'Not compared', colon: ': ',
+    by: { electron: ['Electron', 'its own Chromium', 'With Electron, the page is drawn by Chromium on Windows, macOS and Linux.'], cef: ['CEF\u00a0127', 'its own Chromium', 'With CEF\u00a0127, the page is drawn by Chromium on Windows, macOS and Linux.'], tauri: ['Tauri', 'the system’s web view', 'With Tauri, the page is drawn by the system’s web view: WebView2 on Windows, WebKit on macOS and Linux.'] },
+    tests: [[`A simple page has ${part(SAME.all, 'en')} identical pixels on Android and on Windows.`, `Android emulator, 1\u00a0December\u00a02026. The text makes the difference. The version fitted to the phone gives ${part(SAME.phone, 'en')}.`],
+      [`Out of ${count(BOXES.pages, 'en')} CSS test pages, ${part(BOXES.near, 'en')} are laid out as in Chromium\u00a0152.`, 'All their boxes are within half a pixel of Chromium’s. Positions only, not colours or scripts. Our own measure, not a wpt.fyi score. macOS, 24\u00a0December\u00a02026.']],
   },
   fr: {
     title: 'Qui dessine votre page\u00a0?', lead: 'LilyFrame apporte son propre moteur\u00a0: c’est le même code qui place votre page sur chaque système. Sur le web, la page est dessinée par le navigateur.',
-    chat: ['Prêt\u00a0?', 'Oui\u00a0!', '20\u00a0h'], own: 'son propre moteur', states: [['Fonctionne', 'x64'], ['Fonctionne', 'puce Apple'], ['Premiers essais'], ['Essayé dans un émulateur'], ['Bientôt']], none: 'Pas comparé', colon: '\u00a0: ',
-    by: { electron: ['Electron', 'son Chromium', 'Avec Electron, la page est dessinée par Chromium sous Windows, macOS et Linux.'], cef: ['CEF', 'son Chromium', 'Avec CEF, la page est dessinée par Chromium sous Windows, macOS et Linux.'], tauri: ['Tauri', 'la vue web du système', 'Avec Tauri, la page est dessinée par la vue web du système\u00a0: WebView2 sous Windows, WebKit sur macOS et Linux.'] },
-    tests: [[`Une page simple a ${part(SAME.all, 'fr')} de pixels identiques sur Android et sous Windows.`, `Android tournait dans un émulateur. C’est le texte qui fait la différence. La version adaptée au téléphone donne ${part(SAME.phone, 'fr')}.`],
-      [`Sur ${count(BOXES.pages, 'fr')} pages de test CSS, ${part(BOXES.near, 'fr')} sont placées comme dans Chromium\u00a0152.`, 'Toutes leurs boîtes sont à moins d’un demi-pixel des siennes. Positions seulement, pas les couleurs ni les scripts. macOS, 24\u00a0décembre\u00a02026.']],
+    chat: ['Prêt\u00a0?', 'Oui\u00a0!', '20\u00a0h'], own: 'son propre moteur', plank: 'Le moteur de LilyFrame', none: 'Pas comparé', colon: '\u00a0: ',
+    by: { electron: ['Electron', 'son Chromium', 'Avec Electron, la page est dessinée par Chromium sous Windows, macOS et Linux.'], cef: ['CEF\u00a0127', 'son Chromium', 'Avec CEF\u00a0127, la page est dessinée par Chromium sous Windows, macOS et Linux.'], tauri: ['Tauri', 'la vue web du système', 'Avec Tauri, la page est dessinée par la vue web du système\u00a0: WebView2 sous Windows, WebKit sur macOS et Linux.'] },
+    tests: [[`Une page simple a ${part(SAME.all, 'fr')} de pixels identiques sur Android et sous Windows.`, `Émulateur Android, 1ᵉʳ\u00a0décembre\u00a02026. C’est le texte qui fait la différence. La version adaptée au téléphone donne ${part(SAME.phone, 'fr')}.`],
+      [`Sur ${count(BOXES.pages, 'fr')} pages de test CSS, ${part(BOXES.near, 'fr')} sont placées comme dans Chromium\u00a0152.`, 'Toutes leurs boîtes sont à moins d’un demi-pixel. Positions seules, ni couleurs ni scripts. Notre mesure, pas un score wpt.fyi. macOS, 24\u00a0décembre\u00a02026.']],
   },
 }
 // an engine, then the posts its plank covers: from the first one to the one before the last
@@ -25,10 +25,9 @@ const CHROMIUM = [['Chromium', 1, 4]], PLANKS = { electron: CHROMIUM, cef: CHROM
 export function systems(root, { lang, calm }) {
 const t = WORDS[lang], $ = s => root.querySelector(s); let shown = ''
 const app = (name, i) => `<div class="systems-app" style="--at:${i + 2}"><b>${name}</b><div class="window${i > 2 ? ' systems-phone' : ''}"><div class="bar"><i></i><i></i><i></i></div><p class="systems-chat">${t.chat.map(w => `<span>${w}</span>`).join('')}</p></div></div>`
-const state = ([word, more], i) => `<p style="--at:${i + 1}"><b>${word}</b>${more ? `<small>${more}</small>` : ''}</p>`
 root.innerHTML = `<h2>${t.title}</h2><p class="lead">${t.lead}</p>
 <div class="systems-scene" aria-hidden="true">${NAMES.map((_, i) => `<i class="systems-post" style="--at:${i + 2}"></i>`).join('')}${NAMES.map(app).join('')}
-<p class="systems-who">LilyFrame<small>${t.own}</small></p><div class="systems-ours">${t.states.map(state).join('')}</div>
+<p class="systems-who">LilyFrame<small>${t.own}</small></p><div class="systems-ours"><p style="--n:5"><b>${t.plank}</b></p></div>
 <p class="systems-who systems-them"></p><div class="systems-theirs"></div>${[5, 6].map(at => `<p class="systems-none" style="--at:${at}">${t.none}</p>`).join('')}</div>
 <ul class="aloud"></ul><p class="systems-said"></p>
 <div class="systems-tests">${t.tests.map(([a, b]) => `<p>${a} <small>${b}</small></p>`).join('')}</div>`
@@ -48,6 +47,6 @@ return ({ rival }) => {
   const [name, own, said] = t.by[rival], planks = PLANKS[rival]
   swap(planks.map(([engine, a, b]) => `<p style="--a:${a};--b:${b};--n:${b - a}"><b>${engine}</b></p>`).join(''))
   $('.systems-them').innerHTML = `${name}<small>${own}</small>`; $('.systems-said').textContent = said
-  $('.aloud').innerHTML = NAMES.map((n, i) => `<li>${n}${t.colon}LilyFrame, ${[t.states[i][0].toLowerCase(), ...t.states[i].slice(1)].join(', ')}. ${name}, ${planks.find(([, a, b]) => i + 1 >= a && i + 1 < b)?.[0] ?? t.none.toLowerCase()}.</li>`).join('')
+  $('.aloud').innerHTML = NAMES.map((n, i) => `<li>${n}${t.colon}LilyFrame, ${t.own}. ${name}, ${planks.find(([, a, b]) => i + 1 >= a && i + 1 < b)?.[0] ?? t.none.toLowerCase()}.</li>`).join('')
 }
 }

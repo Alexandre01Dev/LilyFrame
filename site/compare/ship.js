@@ -3,21 +3,24 @@ import { CHAT, NAMES, known, megabytes } from './data.js'
 const WORDS = {
   en: { title: 'What you ship', lead: 'The same small chat, packed to one scale: twice the cardboard is twice the megabytes on disk.', inside: { froglet: 'In the LilyFrame parcel', unbound: 'In the LilyFrame parcel', electron: 'In the Electron parcel', tauri: 'In the Tauri parcel', cef: 'In the CEF\u00a0127 parcel' },
     app: 'your app', engine: 'its own engine', v8: 'V8, for JavaScript', soon: 'Being measured', colon: ': ',
-    why: { electron: 'Chromium is a whole browser. It leaves with every app.', cef: 'Chromium is a whole browser. It leaves with every app.', tauri: 'With Tauri, the page is drawn by the system’s web view: WebView2 on Windows, WebKit on macOS and Linux. That engine is already on the machine, so you don’t ship it.' }, small: { soon: 'The parcel will be small.', now: 'That is why the parcel is small.' },
-    note: 'The same small chat on macOS, 27\u00a0December\u00a02026: the folder you ship, on disk. One MB is a million bytes.' },
+    why: { electron: 'Chromium is a whole browser. It leaves with every app.', cef: 'Chromium is a whole browser. It leaves with every app.', tauri: 'Tauri uses the web engine of the system. It is already on the machine, so you don’t ship it.' }, small: { soon: 'The parcel will be small.', now: 'That is why the parcel is small.' },
+    note: 'The same small chat on macOS, 27\u00a0December\u00a02026: the folder you ship, on disk. One MB is a million bytes.', least: (name, size) => ` The smallest parcel is ${name}’s: ${size}.` },
   fr: { title: 'Ce que vous livrez', lead: 'Le même petit chat, emballé à la même échelle\u00a0: deux fois plus de carton, c’est deux fois plus de Mo sur le disque.', inside: { froglet: 'Dans le\u00a0colis de\u00a0LilyFrame', unbound: 'Dans le\u00a0colis de\u00a0LilyFrame', electron: 'Dans le\u00a0colis d’Electron', tauri: 'Dans le\u00a0colis de\u00a0Tauri', cef: 'Dans le\u00a0colis de\u00a0CEF\u00a0127' },
     app: 'votre app', engine: 'son propre moteur', v8: 'V8, pour le JavaScript', soon: 'Mesure en cours', colon: '\u00a0: ',
-    why: { electron: 'Chromium est un navigateur entier. Il part avec chaque app.', cef: 'Chromium est un navigateur entier. Il part avec chaque app.', tauri: 'Avec Tauri, la page est dessinée par la vue web du système\u00a0: WebView2 sous Windows, WebKit sur macOS et Linux. Ce moteur est déjà sur la machine, vous ne le livrez pas.' }, small: { soon: 'Le colis sera petit.', now: 'C’est pour cela que le colis est petit.' },
-    note: 'Le même petit chat sur macOS, le 27\u00a0décembre\u00a02026\u00a0: le dossier à livrer, sur le disque. Un Mo vaut un million d’octets.' },
+    why: { electron: 'Chromium est un navigateur entier. Il part avec chaque app.', cef: 'Chromium est un navigateur entier. Il part avec chaque app.', tauri: 'Tauri se sert du moteur web du système. Il est déjà sur la machine, vous ne le livrez pas.' }, small: { soon: 'Le colis sera petit.', now: 'C’est pour cela que le colis est petit.' },
+    note: 'Le même petit chat sur macOS, le 27\u00a0décembre\u00a02026\u00a0: le dossier à livrer, sur le disque. Un Mo vaut un million d’octets.', least: (name, size) => ` Le plus petit colis est celui de ${name}\u00a0: ${size}.` },
 }
 const SIDES = { ours: ['froglet', 'unbound'], rival: ['electron', 'tauri', 'cef'] }, LARGEST = 400, ROOMY = 240
+
+/** The lightest of all, said under the picture whichever two are shown, unless it is ours. */
+const smallest = (t, lang) => { const [name, app] = Object.entries(CHAT).filter(([, a]) => known(a.disk)).sort(([, a], [, b]) => a.disk - b.disk)[0]; return ['electron', 'tauri', 'cef'].includes(name) ? t.least(NAMES[name], megabytes(app.disk, lang)) : '' }
 
 export function ship(root, { lang }) {
 const t = WORDS[lang], $ = s => root.querySelector(s); let chosen = {}
 const inside = { froglet: [t.app, t.engine], unbound: [t.app, t.engine, t.v8], electron: [t.app, 'Chromium', 'Node'], tauri: [t.app], cef: [t.app, 'Chromium'] }
 root.innerHTML = `<h2>${t.title}</h2><p class="lead">${t.lead}</p><div class="ship-sides">${Object.entries(SIDES).map(([side, names]) => `<div class="ship-side ship-${side}">
   <div class="ship-said">${names.map(n => `<div class="ship-in" data-v="${n}"><h3>${t.inside[n]}</h3><ul>${inside[n].map(w => `<li>${w}</li>`).join('')}</ul>${t.why[n] ? `<p>${t.why[n]} <span></span></p>` : ''}</div>`).join('')}</div>
-  <div class="ship-spot"><div class="ship-box"><i class="ship-tape"></i><svg class="ship-up" viewBox="0 0 52 48" aria-hidden="true"><path d="M13 36V6M4 15l9-9 9 9M39 36V6M30 15l9-9 9 9M3 45H49"/></svg><b class="ship-paper"></b></div><p class="ship-soon">${t.soon}<svg viewBox="0 0 190 28" preserveAspectRatio="none" aria-hidden="true"><path d="M20 1H170L189 27H1Z"/></svg></p></div></div>`).join('')}</div><p class="measured">${t.note}</p><p class="aloud" aria-live="polite"></p>`
+  <div class="ship-spot"><div class="ship-box"><i class="ship-tape"></i><svg class="ship-up" viewBox="0 0 52 48" aria-hidden="true"><path d="M13 36V6M4 15l9-9 9 9M39 36V6M30 15l9-9 9 9M3 45H49"/></svg><b class="ship-paper"></b></div><p class="ship-soon">${t.soon}<svg viewBox="0 0 190 28" preserveAspectRatio="none" aria-hidden="true"><path d="M20 1H170L189 27H1Z"/></svg></p></div></div>`).join('')}</div><p class="measured">${t.note}${smallest(t, lang)}</p><p class="aloud" aria-live="polite"></p>`
 const sides = Object.keys(SIDES).map(k => { const e = $('.ship-' + k); return { k, e, box: e.querySelector('.ship-box'), paper: e.querySelector('.ship-paper'), soon: e.querySelector('.ship-soon'), said: [...e.querySelectorAll('.ship-in')] } })
 const weight = n => CHAT[n].disk, widest = names => Math.sqrt(Math.max(0, ...names.map(weight).filter(known)))
 
