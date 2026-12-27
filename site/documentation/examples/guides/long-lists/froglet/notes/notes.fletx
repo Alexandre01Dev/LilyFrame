@@ -1,0 +1,25 @@
+include std.dom;
+include "notes.css" as css;
+
+export fun App(): Node {
+    const total = 10000;
+    const height = 28;      // One line, in pixels.
+    state first: Int = 0;   // The first line that is seen.
+
+    derived last = if (first < total - 10) first + 10 else total;
+
+    return <main>
+        <h1>{total} notes</h1>
+        <div class={css.list} onScroll={fun(e: Event) {
+            const top: Int = e.target.scrollTop;
+            first = top / height;
+        }}>
+            <div class={css.all} style={{"height": "${total * height}px"}}>
+                {for (i in first..last) key(i)
+                    <p class={css.line} style={{"top": "${i * height}px"}}>
+                        Note {i + 1}
+                    </p>}
+            </div>
+        </div>
+    </main>;
+}

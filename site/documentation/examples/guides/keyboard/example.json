@@ -1,0 +1,18 @@
+{
+    "id": "guides/keyboard",
+    "folder": "notes",
+    "run": {
+        "on": "macOS, Windows",
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --size 520x270",
+        "html": "froglight --site notes --size 520x270"
+    },
+    "window": {
+        "height": 270
+    },
+    "order": [
+        "notes.fletx",
+        "notes.js",
+        "index.html",
+        "notes.css"
+    ]
+}

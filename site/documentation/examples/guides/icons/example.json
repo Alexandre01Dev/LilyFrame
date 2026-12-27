@@ -1,0 +1,19 @@
+{
+    "id": "guides/icons",
+    "folder": "notes",
+    "run": {
+        "on": "macOS, Windows",
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --size 520x200",
+        "html": "froglight --site notes --size 520x200"
+    },
+    "window": {
+        "height": 200
+    },
+    "order": [
+        "notes.fletx",
+        "notes.css",
+        "pad.svg",
+        "star.svg",
+        "index.html"
+    ]
+}

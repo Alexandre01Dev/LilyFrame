@@ -1,0 +1,45 @@
+// from: 0622aa5d
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot, Care, Margin, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un dossier de HTML, de CSS et de scripts s’ouvre tel quel. Ajoutez un manifeste, et il a un nom et une fenêtre à lui.</Lead>
+        <Run command={"froglight --site notes --app --size 520x220"}/>
+        <Shot src="examples/guides/from-website/output/html.fr.png" alt="Une fenêtre intitulée Carnet : deux liens, Notes et À propos, puis un titre et une ligne de texte">
+            La première page du site, dans sa fenêtre.
+        </Shot>
+        <Shot src="examples/guides/from-website/output/about.fr.png" alt="La seconde page, À propos de ce carnet, avec le lien À propos en gras">
+            Après un clic sur À propos.
+        </Shot>
+        <p>Votre dossier est tout le site : <code>index.html</code> est la page qui s’ouvre. Pour en ouvrir une autre d’abord, ajoutez <code>--page about.html</code>.</p>
+
+        <h2>Mettre le site dans un dossier</h2>
+        <p>Si votre site est compilé par un outil, donnez le dossier que l’outil a écrit, comme <code>dist</code>. <Xref page="guides/frameworks">Avec votre framework</Xref> dit ce qu’il faut regarder.</p>
+        <p>Les chemins qui commencent par <code>/</code> marchent pour les feuilles de style et les scripts classiques. Pour les scripts avec <code>type="module"</code>, rendez-les relatifs : avec Vite, mettez <code>base: './'</code>.</p>
+
+        <h2>Lui donner un nom</h2>
+        <p>Reliez un manifeste dans chaque page :</p>
+        <Code file="notes/index.html" text={"<link rel=\"manifest\" href=\"manifest.json\">"}/>
+        <Excerpt id="guides/from-website" file="manifest.json"/>
+        <p><code>--app</code> le lit. Le nom est le titre de l’application, et <code>icons</code> lui donne son image. Voir <Xref page="reference/host/manifest">le manifeste</Xref>.</p>
+
+        <h2>Les liens entre les pages</h2>
+        <p>Un lien vers une autre page du dossier l’ouvre dans la même fenêtre. Une adresse web ou de courrier s’ouvre dans le navigateur ou la messagerie de la personne.</p>
+        <Care>Les liens sont suivis par la partie de FrogLight qui exécute les scripts : donnez au moins un script à chaque page. Le site ci-dessus a <code>nav.js</code>, qui marque la page ouverte.</Care>
+
+        <h2>Ce qu’un site prend à un serveur</h2>
+        <p>Une application n’a pas votre serveur derrière elle. Trois choses à regarder :</p>
+        <ul>
+            <li>Des données prises à une adresse : donnez l’adresse avec <code>--net https://example.com</code>, et voyez <Xref page="guides/network">le réseau</Xref>.</li>
+            <li>Des pages composées par un serveur : fabriquez-les d’abord en fichiers.</li>
+            <li>Ce que le site gardait dans <code>localStorage</code> reste sur l’ordinateur de la personne, pas sur celui du site.</li>
+        </ul>
+
+        <h2>Ensuite</h2>
+        <p>Rangez-le : <Xref page="guides/release">Préparer une version</Xref> et <Xref page="guides/package">Donner votre application</Xref>. Le même dossier marche encore comme site web.</p>
+        <Margin kind="web">
+            <p>Rien ici n’est propre à LilyFrame : c’est le HTML que vous avez. Ce qui est nouveau, c’est ce que la fenêtre peut atteindre, avec une permission : <Xref page="guides/open-save">ouvrir et enregistrer des fichiers</Xref>.</p>
+        </Margin>
+    </Page>;
+}

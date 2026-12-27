@@ -1,0 +1,31 @@
+// from: 5c344047
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Mettez le fichier de la police dans le dossier de votre application, donnez-lui un nom avec <code>@font-face</code>, et chaque écran peut l’employer. Elle suit l’application partout.</Lead>
+        <Example id="guides/fonts"/>
+        <p>Changez les mots, ou enlevez la ligne <code>font:</code> de <code>.own</code> : la fenêtre suit. La troisième ligne garde la police du système, pour que vous puissiez comparer.</p>
+
+        <h2>Donner un nom au fichier</h2>
+        <p>La règle donne un nom à un fichier. Ce nom est ensuite une police comme les autres, dans <code>font</code> et dans <code>font-family</code>.</p>
+        <Code file="notes/notes.css" text={"@font-face {\n  font-family: \"Newsreader\";\n  src: url(\"newsreader.woff2\") format(\"woff2\");\n  font-weight: 500;\n}\n.own {\n  font: 500 30px \"Newsreader\", serif;\n}"}/>
+        <p>L’adresse dans <code>url(…)</code> se lit à partir du dossier de la feuille de style. Ajoutez un sous-dossier si vous rangez vos polices à part, comme <code>url("fonts/newsreader.woff2")</code>.</p>
+        <p><code>font-weight</code> dit quelle graisse contient le fichier. Écrivez une règle par fichier, avec le même nom et une autre graisse. Une police à graisse variable prend un intervalle, comme <code>100 900</code>.</p>
+
+        <h2>Ne livrer que ce qui sert</h2>
+        <p>Chaque graisse et chaque italique est un fichier à part, et chaque fichier alourdit votre application. La plupart des écrans en demandent deux : le texte et un gras. Prenez-les en WOFF2, qui est compressé. Pour vérifier ce que vous livrez, regardez le dossier : une police qu’aucune règle ne nomme pèse pour rien.</p>
+
+        <h2>Garder un second choix</h2>
+        <p>Terminez la liste par un nom général : <code>serif</code>, <code>sans-serif</code> ou <code>monospace</code>. Si le fichier manque ou si son nom est mal écrit, le texte est dessiné avec celui-là et la page reste lisible.</p>
+        <p>Quand vous n’avez pas besoin d’une police à vous, <code>system-ui</code> est celle du système de la personne.</p>
+        <Care>Une police appartient à quelqu’un. Avant de l’envoyer avec votre application, lisez sa licence, et gardez le fichier de licence à côté. Newsreader, ci-dessus, est sous Open Font License, dans <code>OFL.txt</code>.</Care>
+
+        <h2>Vérifier qu’elle est arrivée</h2>
+        <p>Une fenêtre qui prend la police de secours a presque l’air juste. Un script peut demander :</p>
+        <Code type="js" text={"document.fonts.ready.then(() => {\n  console.log(document.fonts.check('30px Newsreader'));\n});"}/>
+        <p>Fabriquez ensuite la version en un seul fichier et ouvrez-la après avoir déplacé le dossier du projet : la police voyage dedans. Voir <Xref page="guides/release">Préparer une version</Xref>.</p>
+        <p>Tous les descripteurs de la règle sont dans <Xref page="reference/css/rules">les règles de CSS</Xref>, et les propriétés des lettres dans <Xref page="reference/css/fonts">les polices</Xref>.</p>
+    </Page>;
+}

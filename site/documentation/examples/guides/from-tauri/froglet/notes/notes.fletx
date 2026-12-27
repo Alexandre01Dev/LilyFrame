@@ -1,0 +1,26 @@
+include std.dom;
+include "notes.css" as css;
+
+/// What was a command in Rust is a function of the screen.
+fun greet(name: String): String {
+    return "Hello, ${name}.";
+}
+
+export fun App(): Node {
+    state said = "";
+    var name = "Lily";
+
+    return <main>
+        <h1>Greetings</h1>
+        <div class={css.row}>
+            <input aria-label="Name" value="Lily"
+                onInput={fun(e: Event) {
+                    name = e.target.value;
+                }}/>
+            <button onClick={fun(e: Event) {
+                said = greet(name);
+            }}>Greet</button>
+        </div>
+        <p role="status">{said}</p>
+    </main>;
+}

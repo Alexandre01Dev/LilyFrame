@@ -1,0 +1,38 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Excerpt, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Long work goes into a worker, so that the page keeps answering. Work that needs files or your own secrets goes into a program beside the page.</Lead>
+        <Example id="guides/background"/>
+        <p>Press <code>Count the primes</code>, then tap the second button while it counts.</p>
+
+        <h2>Choose where</h2>
+        <table>
+            <thead><tr><th>The work</th><th>Where</th><th>What it needs</th></tr></thead>
+            <tbody>
+                <tr><td>a long calculation</td><td>a <code>Worker</code>, a second script of the page</td><td>nothing</td></tr>
+                <tr><td>files, other programs, packages from npm</td><td>your Node program</td><td><code>--grant node</code></td></tr>
+                <tr><td>a library that you wrote in C, Rust or another language</td><td>a plugin</td><td><code>--plugin name=library</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>A worker</h2>
+        <p>The page sends a value with <code>postMessage</code>, the worker answers the same way:</p>
+        <Excerpt id="guides/background" file="work.js"/>
+        <Code file="notes/notes.js" text={"const worker = new Worker('work.js');\nworker.onmessage = (event) => {\n  found.textContent = event.data;\n};\nworker.postMessage(3000000);"}/>
+        <p>The two sides receive copies. A worker has no page: it sends its result, and the page shows it. It has <code>fetch</code> for the files of the folder, timers and storage, and none of the permissions. Scripts of the page and of its workers share 64 MB.</p>
+        <p>From a Froglet screen, <code>send("count", "3000000")</code> reaches a short script that talks to the worker, as <code>page.js</code> does above.</p>
+        <p><code>terminate()</code> stops a worker that is no longer wanted. Tell the person that something is being computed, as the line <code>Counting…</code> does, and give them a way to stop when it lasts.</p>
+
+        <h2>A program beside</h2>
+        <p>A Node program can read files, start other programs and keep what the page must not see. The page starts it and listens:</p>
+        <Code file="notes/notes.js" text={"const lily = window.lilyframe;\nconst { id } = lily.node.start({ main: 'backend.js' });\nlily.node.listen(id, {\n  onMessage: (text) => { found.textContent = text; },\n});\nlily.node.send(id, 'lily.txt');"}/>
+        <p>In <code>backend.js</code>, <code>process.on('message', …)</code> receives and <code>process.send</code> answers. <Xref page="learn/22-node">Lesson 22</Xref> does it from a Froglet screen, and <Xref page="reference/host/node">Node in the reference</Xref> lists every function.</p>
+        <Care>A password or a paid key has no place in an application that you hand over: whoever has the files can read it, in the page or beside it. Keep it on a server of yours and ask the server.</Care>
+
+        <h2>Your own native code</h2>
+        <p>A <Xref page="reference/host/plugins">plugin</Xref> is a library that exports a few C functions. The page calls it by name. Use it when the work is already written in a native language.</p>
+        <p>The members of a worker are in <Xref page="reference/web/workers">workers</Xref>.</p>
+    </Page>;
+}

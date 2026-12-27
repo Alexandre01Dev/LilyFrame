@@ -1,0 +1,19 @@
+{
+    "id": "guides/clipboard",
+    "folder": "notes",
+    "run": {
+        "on": "macOS, Windows",
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --app --grant clipboard-write --size 520x200",
+        "html": "froglight --site notes --app --grant clipboard-write --size 520x200"
+    },
+    "window": {
+        "height": 200
+    },
+    "order": [
+        "notes.fletx",
+        "clip.js",
+        "notes.js",
+        "index.html",
+        "notes.css"
+    ]
+}

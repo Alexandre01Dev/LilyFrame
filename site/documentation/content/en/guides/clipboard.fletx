@@ -1,0 +1,32 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>What the person copies and pastes with their keys needs nothing. A button that copies, or a script that reads, uses <code>navigator.clipboard</code> and a permission by name.</Lead>
+        <Example id="guides/clipboard"/>
+        <p>Press the button, then paste in the field with your usual keys. The address is there.</p>
+
+        <h2>Copy from a button</h2>
+        <Code file="notes/notes.js" text={"button.onclick = () => {\n  navigator.clipboard.writeText('pond@example.com').then(\n    () => { said.textContent = 'Copied.'; },\n    () => { said.textContent = 'Not allowed.'; });\n};"}/>
+        <p>Give the right when you start the application:</p>
+        <Run command={"froglight --site notes --app --grant clipboard-write --size 520x200"}/>
+        <p>A Froglet screen asks a short script to do it: <code>send("copy", words)</code> on one side, <code>window.froglet.send</code> on the other, as <code>clip.js</code> does under the window above.</p>
+
+        <h2>Read what is there</h2>
+        <p><code>navigator.clipboard.readText()</code> gives the text of the clipboard, with <code>--grant clipboard-read</code>. Both calls work during a click or a key press only.</p>
+        <Code type="js" text={"button.onclick = async () => {\n  field.value = await navigator.clipboard.readText();\n};"}/>
+        <p>Ask for reading only when a button needs it. Somebody who wants to paste has their own keys, and they ask you for nothing.</p>
+
+        <h2>Change what the person copies</h2>
+        <p>The events <code>copy</code>, <code>cut</code> and <code>paste</code> carry the data. Stop the usual action to write your own:</p>
+        <Code type="js" text={"document.addEventListener('copy', (event) => {\n  event.clipboardData.setData('text/plain', 'A lily');\n  event.preventDefault();\n});"}/>
+
+        <h2>Say that it is done</h2>
+        <p>Copying shows nothing by itself. Write a short line beside the button, with <code>role="status"</code>, as the example does: the person sees it, and a screen reader says it in a browser. Copy the value alone, without the words around it, so that it can be pasted as it is. Leave the text on the screen selectable too: some people prefer to take it by hand.</p>
+        <Care>Without the permission, the promise is refused and nothing is shown. Handle the refusal, as the example does. The message of the error says which right is missing.</Care>
+        <Run command={"froglight --site notes --app --size 520x200"}/>
+        <p>Press the button in that window: the line says <code>Not allowed.</code>, and the error reads <code>Writing the clipboard: the host did not grant the 'clipboard-write' capability</code>.</p>
+        <p>On macOS, keep the <code>editMenu</code> in your <Xref page="reference/host/menu">menu</Xref>: its keys are how copy and paste reach your fields. All the names are in <Xref page="reference/web/clipboard">the clipboard</Xref>.</p>
+    </Page>;
+}

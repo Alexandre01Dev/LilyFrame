@@ -1,0 +1,19 @@
+{
+    "id": "guides/from-electron",
+    "folder": "notes",
+    "run": {
+        "on": "macOS, Windows",
+        "froglet": "mkdir -p \"$HOME/PondNotes\"\nfrog build --target web notes -o out\nfroglight --site out --app --grant \"fs=$HOME/PondNotes\" --size 520x260",
+        "html": "mkdir -p \"$HOME/PondNotes\"\nfroglight --site notes --app --grant \"fs=$HOME/PondNotes\" --size 520x260"
+    },
+    "window": {
+        "height": 260
+    },
+    "order": [
+        "notes.fletx",
+        "system.js",
+        "notes.js",
+        "index.html",
+        "notes.css"
+    ]
+}

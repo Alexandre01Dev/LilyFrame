@@ -1,0 +1,30 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Put the font file in the folder of your application, name it once with <code>@font-face</code>, and every screen can use it. It goes wherever the application goes.</Lead>
+        <Example id="guides/fonts"/>
+        <p>Change the words, or take the line <code>font:</code> out of <code>.own</code>: the window follows. The third line keeps the font of the system, so that you can compare.</p>
+
+        <h2>Name the file</h2>
+        <p>The rule gives a name to a file. That name is then a font like any other, in <code>font</code> and in <code>font-family</code>.</p>
+        <Code file="notes/notes.css" text={"@font-face {\n  font-family: \"Newsreader\";\n  src: url(\"newsreader.woff2\") format(\"woff2\");\n  font-weight: 500;\n}\n.own {\n  font: 500 30px \"Newsreader\", serif;\n}"}/>
+        <p>The address in <code>url(…)</code> is read from the folder of the style sheet. Put a subfolder in it if you keep your fonts apart, such as <code>url("fonts/newsreader.woff2")</code>.</p>
+        <p><code>font-weight</code> says which weight the file holds. Write one rule for each file, with the same name and another weight. A font with a variable weight takes a range, such as <code>100 900</code>.</p>
+
+        <h2>Ship what you use</h2>
+        <p>Each weight and each italic is a file of its own, and each file makes your application heavier. Most screens need two: the text and one bold. Take them in WOFF2, which is compressed. To check what you ship, look at the folder: a font that no rule names is dead weight.</p>
+
+        <h2>Keep a second choice</h2>
+        <p>End the list with a plain name: <code>serif</code>, <code>sans-serif</code> or <code>monospace</code>. If the file is missing or misspelled, the text is drawn with that one and the page stays readable.</p>
+        <p>When no font of your own is needed, <code>system-ui</code> is the font of the person's system.</p>
+        <Care>A font belongs to somebody. Before you send it with your application, read its licence, and keep the licence file beside the font. Newsreader, above, comes with the Open Font License, in <code>OFL.txt</code>.</Care>
+
+        <h2>Check that it arrived</h2>
+        <p>A window that falls back looks almost right. A script can ask:</p>
+        <Code type="js" text={"document.fonts.ready.then(() => {\n  console.log(document.fonts.check('30px Newsreader'));\n});"}/>
+        <p>Then build the one-file form and open it with your project folder moved away: the font travels inside it. See <Xref page="guides/release">Prepare a release</Xref>.</p>
+        <p>All the descriptors of the rule are in <Xref page="reference/css/rules">the rules of CSS</Xref>, and the properties of letters in <Xref page="reference/css/fonts">fonts</Xref>.</p>
+    </Page>;
+}

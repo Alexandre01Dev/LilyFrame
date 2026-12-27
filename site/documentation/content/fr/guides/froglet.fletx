@@ -1,0 +1,54 @@
+// from: 81c4947c
+include std.dom;
+import site.{Page, Lead, Example, Code, Excerpt, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un écran est une fonction qui rend des balises. Une douzaine de mots suffisent pour le lire et pour écrire le premier.</Lead>
+        <Example id="guides/froglet"/>
+        <p>Écrivez une tâche et appuyez sur Ajouter. Cliquez sur une ligne pour la barrer.</p>
+
+        <h2>La charpente d’un fichier</h2>
+        <p><code>include std.dom;</code> apporte les balises et la page. <code>include "notes.css" as css;</code> donne les noms des classes de votre feuille. Puis <code>export fun App(): Node</code> est l’écran qui s’ouvre.</p>
+        <p><code>return &lt;main>…&lt;/main>;</code> donne les balises. Entre accolades, à l’intérieur, on met une valeur : <code>{"{"}left(tasks){"}"}</code>.</p>
+
+        <h2>Les valeurs</h2>
+        <table>
+            <thead><tr><th>Mot</th><th>C’est</th></tr></thead>
+            <tbody>
+                <tr><td><code>const</code></td><td>une valeur qui ne change pas</td></tr>
+                <tr><td><code>var</code></td><td>une valeur qui change, mais que l’écran ne montre pas</td></tr>
+                <tr><td><code>state</code></td><td>une valeur que l’écran montre : changez-la, et les balises suivent</td></tr>
+                <tr><td><code>derived</code></td><td>une valeur calculée à partir d’un <code>state</code>, et qui le suit</td></tr>
+            </tbody>
+        </table>
+        <p>Un type peut s’écrire après le nom : <code>var total: Int = 0;</code>. Les types de tous les jours sont <code>String</code>, <code>Int</code>, <code>Float</code>, <code>Bool</code> et <code>List&lt;…></code>. Froglet le lit dans la valeur quand vous ne l’écrivez pas.</p>
+
+        <h2>Vos propres formes</h2>
+        <p><code>record Task {"{"} name: String, done: Bool {"}"}</code> donne un nom à des valeurs qui vont ensemble. <code>Task(name: "Arroser les nénuphars", done: false)</code> en fabrique une, et <code>t with {"{"} done: true {"}"}</code> en fait une copie avec une valeur changée.</p>
+
+        <h2>Les fonctions</h2>
+        <p><code>fun left(tasks: List&lt;Task>): Int</code> prend une liste et rend un nombre. Une fonction sans nom s’écrit là où elle sert :</p>
+        <Code type="flet" text={"tasks.filter(fun(t: Task): Bool { return !t.done; })"}/>
+        <p>Une réaction en est une : <code>onClick={"{"}fun(e: Event) {"{"} add(); {"}"}{"}"}</code>.</p>
+
+        <h2>Dans les balises</h2>
+        <ul>
+            <li><code>{"{"}for (t in tasks) key(t.name) &lt;li>…&lt;/li>{"}"}</code> répète une ligne. La clé dit quelle ligne est laquelle.</li>
+            <li><code>{"{"}if (count > 0) &lt;p>…&lt;/p>{"}"}</code> montre une partie seulement quand c’est vrai.</li>
+            <li><code>class={"{"}if (t.done) "done" else ""{"}"}</code> choisit entre deux valeurs : un <code>if</code> avec un <code>else</code> est une valeur.</li>
+        </ul>
+
+        <h2>Changer une liste</h2>
+        <p>Donnez au <code>state</code> une nouvelle liste : copiez-la, changez la copie, affectez-la, comme le fait <code>add</code>.</p>
+        <Excerpt id="guides/froglet" file="notes.fletx" lines="11-16"/>
+        <Care>Changer la liste sur place ne prévient pas l’écran. Affectez le <code>state</code>, et il suit.</Care>
+
+        <h2>Quand il manque quelque chose</h2>
+        <p>Un écran a le DOM. Pour ce que le langage n’atteint pas, comme le presse-papiers ou une autre fenêtre, un petit script s’en charge, et l’écran dit <code>send("copy", mots)</code> : voir la <Xref page="learn/05-scripts">leçon 5</Xref>.</p>
+        <p><code>frog check --no-fix notes/notes.fletx</code> dit ce qui ne va pas, avec la ligne. <code>frog explain</code> suivi d’un code dit pourquoi.</p>
+
+        <h2>Où apprendre le reste</h2>
+        <p>Cette page est ce qu’un écran demande. Le langage en a davantage : des classes, le filtrage par motif, les erreurs, le travail asynchrone. <a href="site:froglet">La documentation de Froglet</a> les prend un à un. La <Xref page="learn/11-components">leçon 11</Xref> construit plusieurs écrans à partir de petits.</p>
+    </Page>;
+}

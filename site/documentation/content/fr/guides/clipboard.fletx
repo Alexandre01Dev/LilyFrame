@@ -1,0 +1,33 @@
+// from: e10bf871
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Ce que la personne copie et colle avec ses touches ne demande rien. Un bouton qui copie, ou un script qui lit, emploie <code>navigator.clipboard</code> et une permission par son nom.</Lead>
+        <Example id="guides/clipboard"/>
+        <p>Appuyez sur le bouton, puis collez dans le champ avec vos touches habituelles. L’adresse est là.</p>
+
+        <h2>Copier avec un bouton</h2>
+        <Code file="notes/notes.js" text={"button.onclick = () => {\n  navigator.clipboard.writeText('pond@example.com').then(\n    () => { said.textContent = 'Copié.'; },\n    () => { said.textContent = 'Refusé.'; });\n};"}/>
+        <p>Donnez le droit au démarrage de l’application :</p>
+        <Run command={"froglight --site notes --app --grant clipboard-write --size 520x200"}/>
+        <p>Un écran Froglet le demande à un petit script : <code>send("copy", mots)</code> d’un côté, <code>window.froglet.send</code> de l’autre, comme le fait <code>clip.js</code> sous la fenêtre ci-dessus.</p>
+
+        <h2>Lire ce qui y est</h2>
+        <p><code>navigator.clipboard.readText()</code> donne le texte du presse-papiers, avec <code>--grant clipboard-read</code>. Les deux appels ne marchent que pendant un clic ou une touche.</p>
+        <Code type="js" text={"button.onclick = async () => {\n  field.value = await navigator.clipboard.readText();\n};"}/>
+        <p>Ne demandez la lecture que si un bouton en a besoin. Qui veut coller a ses propres touches, et elles ne vous demandent rien.</p>
+
+        <h2>Changer ce que la personne copie</h2>
+        <p>Les événements <code>copy</code>, <code>cut</code> et <code>paste</code> portent les données. Arrêtez l’action habituelle pour écrire les vôtres :</p>
+        <Code type="js" text={"document.addEventListener('copy', (event) => {\n  event.clipboardData.setData('text/plain', 'Un nénuphar');\n  event.preventDefault();\n});"}/>
+
+        <h2>Dire que c’est fait</h2>
+        <p>Copier ne montre rien tout seul. Écrivez une courte ligne à côté du bouton, avec <code>role="status"</code>, comme le fait l’exemple : la personne la voit, et un lecteur d’écran la dit dans un navigateur. Copiez la valeur seule, sans les mots autour, pour qu’elle se colle telle quelle. Laissez aussi le texte sélectionnable à l’écran : certains préfèrent le prendre à la main.</p>
+        <Care>Sans la permission, la promesse est refusée et rien ne se voit. Traitez le refus, comme le fait l’exemple. Le message de l’erreur dit quel droit manque.</Care>
+        <Run command={"froglight --site notes --app --size 520x200"}/>
+        <p>Appuyez sur le bouton dans cette fenêtre : la ligne dit <code>Refusé.</code>, et l’erreur dit <code>Writing the clipboard: the host did not grant the 'clipboard-write' capability</code>.</p>
+        <p>Sur macOS, gardez le menu <code>editMenu</code> dans votre <Xref page="reference/host/menu">menu</Xref> : c’est par ses touches que copier et coller atteignent vos champs. Tous les noms sont dans <Xref page="reference/web/clipboard">le presse-papiers</Xref>.</p>
+    </Page>;
+}

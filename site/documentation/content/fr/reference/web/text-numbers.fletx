@@ -6,10 +6,10 @@ export fun App(): Node {
     return <Page>
         <Lead>Démontez une adresse, écrivez un prix ou une date comme le fait un pays, et changez un texte en octets.</Lead>
         <Example id="reference/web/text-numbers"/>
-        <p>Changez l'adresse dans le champ. Puis mettez <code>de</code> à la place de <code>fr</code> dans <code>notes.js</code>.</p>
+        <p>Changez l’adresse dans le champ. Puis mettez <code>de</code> à la place de <code>fr</code> dans <code>notes.js</code>.</p>
 
         <h2>Lire une adresse</h2>
-        <p><code>URL.parse</code> rend <code>null</code> quand le texte n'est pas une adresse : aucune erreur à rattraper.</p>
+        <p><code>URL.parse</code> rend <code>null</code> quand le texte n’est pas une adresse : aucune erreur à rattraper.</p>
         <Code type="js" text={"const url = URL.parse(\"https://pond.example/?tag=lily\");\n" +
             "url.hostname;\n" +
             "url.searchParams.get(\"tag\");"}/>
@@ -41,7 +41,7 @@ export fun App(): Node {
         <h3><code>URL</code></h3>
         <p><code>new URL(texte, base)</code>, ou <code>URL.parse</code>.</p>
         <table>
-            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
             <tbody>
                 <tr><td><code>href</code>, <code>protocol</code>, <code>host</code>, <code>pathname</code>, <code>search</code>, <code>hash</code></td><td>Les morceaux, en lecture et en écriture</td></tr>
                 <tr><td><code>searchParams</code></td><td>La requête</td></tr>
@@ -52,7 +52,7 @@ export fun App(): Node {
         <h3><code>URLSearchParams</code></h3>
         <p>La partie après <code>?</code> : <code>url.searchParams</code>, ou <code>new URLSearchParams(texte)</code>.</p>
         <table>
-            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
             <tbody>
                 <tr><td><code>get</code>, <code>getAll</code>, <code>has</code></td><td>Lire</td></tr>
                 <tr><td><code>set</code>, <code>append</code>, <code>delete</code>, <code>sort</code></td><td>Écrire</td></tr>
@@ -60,9 +60,9 @@ export fun App(): Node {
             </tbody>
         </table>
         <h3><code>Intl</code></h3>
-        <p>L'objet qui réunit les outils des langues. On ne le crée pas, on se sert de ses parties.</p>
+        <p>L’objet qui réunit les outils des langues. On ne le crée pas, on se sert de ses parties.</p>
         <table>
-            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
             <tbody>
                 <tr><td><code>NumberFormat</code>, <code>DateTimeFormat</code></td><td>Nombres, dates</td></tr>
                 <tr><td><code>RelativeTimeFormat</code>, <code>DurationFormat</code></td><td>« hier », « 2 heures »</td></tr>
@@ -75,7 +75,7 @@ export fun App(): Node {
         <h3><code>TextEncoder</code></h3>
         <p>Du texte aux octets, en UTF-8 : <code>new TextEncoder()</code>.</p>
         <table>
-            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
             <tbody>
                 <tr><td><code>encode(s)</code></td><td>Un <code>Uint8Array</code></td></tr>
                 <tr><td><code>encodeInto(s, array)</code></td><td>Dans un tableau à vous</td></tr>
@@ -84,7 +84,7 @@ export fun App(): Node {
         <h3><code>TextDecoder</code></h3>
         <p>Des octets au texte : <code>new TextDecoder(encodage)</code>.</p>
         <table>
-            <thead><tr><th>Membre</th><th>Ce qu'il fait</th></tr></thead>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
             <tbody>
                 <tr><td><code>decode(bytes, {"{"} stream: true {"}"})</code></td><td>Le texte, morceau par morceau au besoin</td></tr>
                 <tr><td><code>encoding</code>, <code>fatal</code>, <code>ignoreBOM</code></td><td>Ses réglages</td></tr>

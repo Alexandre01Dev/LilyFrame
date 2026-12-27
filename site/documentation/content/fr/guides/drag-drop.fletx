@@ -1,0 +1,27 @@
+// from: ae14d688
+include std.dom;
+import site.{Page, Lead, Example, Code, Excerpt, Care, Yet, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Pour déplacer des choses à la souris ou au doigt, suivez trois événements : l’appui, le mouvement et le relâchement. Pour des fichiers venus d’ailleurs, donnez à la personne un bouton qui ouvre la fenêtre du système.</Lead>
+        <Example id="guides/drag-drop"/>
+        <p>Tirez <code>Acheter des nénuphars</code> au bas de la liste.</p>
+
+        <h2>Déplacer des choses dans la page</h2>
+        <p><code>pointerdown</code> dit quelle ligne est tenue et où l’appui a eu lieu. <code>pointerup</code> dit où est le pointeur maintenant : la distance divisée par la hauteur d’une ligne donne le nombre de places à parcourir. La liste est alors remise dans son nouvel ordre.</p>
+        <Excerpt id="guides/drag-drop" file="notes.js"/>
+        <p>Pour montrer la ligne qui suit le pointeur, écoutez aussi <code>pointermove</code> et changez son <code>transform</code>. Appelez <code>setPointerCapture</code> à l’appui, pour que les mouvements arrivent encore quand le pointeur quitte l’élément.</p>
+        <p>Sur un écran tactile, donnez aux lignes <code>touch-action: none</code> dans la feuille de style : sans cela, le doigt fait défiler la page. <code>user-select: none</code> évite qu’un glissement sélectionne des mots.</p>
+
+        <h2>Montrer ce qui est tenu</h2>
+        <p>Tant qu’une ligne est tenue, donnez-lui une autre couleur, comme le fait la classe <code>held</code> dans l’écran Froglet, et un <code>cursor: grab</code> au repos. Si le pointeur est relâché au-dessus ou au-dessous de la liste, gardez la ligne à la première ou à la dernière place : un geste qui va trop loin ne doit rien perdre. Rangez le nouvel ordre quelque part, comme dans <code>localStorage</code>, ou il disparaît quand la fenêtre se ferme.</p>
+
+        <h2>Recevoir des fichiers</h2>
+        <p><Yet/> L’événement <code>drop</code> du HTML, et un fichier tiré du bureau sur la fenêtre, n’arrivent pas à la page. Laissez la personne choisir les fichiers avec un bouton : la fenêtre du système donne leurs chemins.</p>
+        <Code file="notes/notes.js" text={"button.onclick = async () => {\n  const chosen = await lily.dialog.showOpenDialog({\n    properties: ['openFile', 'multiSelections'],\n  });\n  for (const path of chosen.filePaths) {\n    const bytes = lily.fs.readFile(path);\n    add(path, bytes);\n  }\n};"}/>
+        <p>La fenêtre ne s’ouvre que pendant un clic ou une touche, et l’application a besoin d’un dossier donné avec <code>--grant "fs=…"</code> pour lire ce qui est choisi. <Xref page="guides/open-save">Ouvrir et enregistrer des fichiers</Xref> a l’exemple complet, et <Xref page="reference/host/dialog">les fenêtres du système</Xref> leurs options.</p>
+        <Care>Qui ne peut pas faire glisser a besoin d’une autre façon de faire la même chose : deux boutons, Monter et Descendre, ou les flèches, comme à la <Xref page="guides/keyboard">page du clavier</Xref>.</Care>
+        <p>Les événements du pointeur sont dans <Xref page="reference/web/pointer-keys">la souris, le doigt et les touches</Xref>.</p>
+    </Page>;
+}

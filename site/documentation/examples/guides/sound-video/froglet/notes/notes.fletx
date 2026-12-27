@@ -1,0 +1,8 @@
+include std.dom;
+
+export fun App(): Node {
+    return <main>
+        <video src="pond.mp4" controls muted loop></video>
+        <audio src="note.mp3" controls></audio>
+    </main>;
+}

@@ -1,0 +1,24 @@
+include std.dom;
+
+export fun App(): Node {
+    state found = "";
+    state taps = 0;
+
+    // La réponse du script arrive comme un message du document.
+    document.addEventListener("found", fun(e: Event) {
+        found = e.data ?? "";
+    });
+
+    return <main>
+        <button onClick={fun(e: Event) {
+            found = "Calcul en cours…";
+            send("count", "3000000");
+        }}>
+            Compter les nombres premiers
+        </button>
+        <p role="status">{found}</p>
+        <button onClick={fun(e: Event) {
+            taps = taps + 1;
+        }}>Appuis : {taps}</button>
+    </main>;
+}

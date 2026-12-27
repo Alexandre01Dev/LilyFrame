@@ -4,19 +4,56 @@ import site.{Page, Lead, Xref};
 export fun App(): Node {
     return <Page>
         <Lead>A guide answers one question. Open the one that you have; no order is needed.</Lead>
-        <p><Xref page="guides/compilation">From HTML and CSS to a native window</Xref>. Compile a counter and check it with a click.</p>
+
+        <h2>Start from what you have</h2>
         <ul>
-            <li><Xref page="guides/open-save">Open and save files</Xref>. Open the system’s dialogs, read what was chosen, write it back.</li>
-            <li><Xref page="guides/title-bar">Draw the title bar</Xref>. Take the system’s bar away and put a search field in its place.</li>
-            <li><Xref page="guides/network">Use the network</Xref>. Reach an address, and read the message when it is refused.</li>
-            <li><Xref page="guides/permissions">Permissions</Xref>. What each name gives, and what needs none.</li>
+            <li><Xref page="guides/compilation">From HTML and CSS to a native window</Xref>. Compile a counter and check it with a click.</li>
             <li><Xref page="guides/frameworks">With your framework</Xref>. Bring a project in React or Vue as it is.</li>
+            <li><Xref page="guides/from-electron">From an Electron application</Xref>. What stays, what changes, and a first screen ported.</li>
+            <li><Xref page="guides/from-tauri">From a Tauri application</Xref>. Where your commands go.</li>
+            <li><Xref page="guides/from-website">From a website</Xref>. Open the folder of your site in a window of its own.</li>
+        </ul>
+
+        <h2>The page</h2>
+        <ul>
             <li><Xref page="guides/dark">Light and dark</Xref>. Two values for each colour, and a choice for the person.</li>
             <li><Xref page="guides/every-screen">Telephones and small screens</Xref>. The size of a phone, a finger instead of a mouse.</li>
+            <li><Xref page="guides/fonts">Fonts</Xref>. Ship your own font with the application.</li>
+            <li><Xref page="guides/icons">Icons and SVG</Xref>. Drawings that stay sharp at every size.</li>
+            <li><Xref page="guides/long-lists">A list of ten thousand lines</Xref>. Make only the lines that are seen.</li>
+            <li><Xref page="guides/keyboard">Keyboard and shortcuts</Xref>. Do everything without a mouse.</li>
+            <li><Xref page="guides/accessibility">A page for everybody</Xref>. Tags, contrast, larger text, less movement.</li>
+            <li><Xref page="guides/languages">Several languages</Xref>. One table of words, and numbers written for each language.</li>
+            <li><Xref page="guides/sound-video">Sound and video</Xref>. Play a file, with the system's controls or yours.</li>
+        </ul>
+
+        <h2>The application</h2>
+        <ul>
+            <li><Xref page="guides/open-save">Open and save files</Xref>. Open the system’s dialogs, read what was chosen, write it back.</li>
+            <li><Xref page="guides/drag-drop">Drag and drop</Xref>. Move things with the mouse or a finger, and receive files.</li>
+            <li><Xref page="guides/clipboard">Copy and paste</Xref>. A button that copies, and a script that reads.</li>
+            <li><Xref page="guides/title-bar">Draw the title bar</Xref>. Take the system’s bar away and put a search field in its place.</li>
+            <li><Xref page="guides/windows">Several windows</Xref>. Open a second page in a window of its own.</li>
+            <li><Xref page="guides/network">Use the network</Xref>. Reach an address, and read the message when it is refused.</li>
+            <li><Xref page="guides/permissions">Permissions</Xref>. What each name gives, and what needs none.</li>
+            <li><Xref page="guides/background">A program beside the page</Xref>. A worker for long work, a program for private work.</li>
+        </ul>
+
+        <h2>Finish it</h2>
+        <ul>
             <li><Xref page="guides/memory">Find what takes the memory</Xref>. Measure, change one thing, measure again.</li>
             <li><Xref page="guides/picture-of-a-page">Take a picture of a page</Xref>. Photograph a page, and compare two pictures.</li>
             <li><Xref page="guides/package">Hand over your application</Xref>. What to send, and what to check before.</li>
+            <li><Xref page="guides/release">Prepare a release</Xref>. One pass to make before you send it.</li>
         </ul>
-        <p>They suppose that you know how to open a page, as in <Xref page="learn/01-window">lesson 1</Xref>. The rest is said where it is needed.</p>
+
+        <h2>When you need it</h2>
+        <ul>
+            <li><Xref page="guides/commands">The commands, at a glance</Xref>. The commands of a working day.</li>
+            <li><Xref page="guides/trouble">When something does not work</Xref>. Find your message and what to do.</li>
+            <li><Xref page="guides/words">The words that you know already</Xref>. Electron, Tauri, React and the web, beside ours.</li>
+            <li><Xref page="guides/froglet">Froglet, what a screen needs</Xref>. Enough of the language to write a screen.</li>
+        </ul>
+        <p>The guides suppose that you know how to open a page, as in <Xref page="learn/01-window">lesson 1</Xref>. The rest is said where it is needed.</p>
     </Page>;
 }

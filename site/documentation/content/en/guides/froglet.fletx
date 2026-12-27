@@ -1,0 +1,53 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Excerpt, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A screen is a function that returns tags. A dozen words are enough to read it and to write your first one.</Lead>
+        <Example id="guides/froglet"/>
+        <p>Type a task and press Add. Click a line to strike it out.</p>
+
+        <h2>The frame of a file</h2>
+        <p><code>include std.dom;</code> brings the tags and the page. <code>include "notes.css" as css;</code> gives the names of the classes of your sheet. Then <code>export fun App(): Node</code> is the screen that opens.</p>
+        <p><code>return &lt;main>…&lt;/main>;</code> gives the tags. Between braces, inside them, goes a value: <code>{"{"}left(tasks){"}"}</code>.</p>
+
+        <h2>Values</h2>
+        <table>
+            <thead><tr><th>Word</th><th>It is</th></tr></thead>
+            <tbody>
+                <tr><td><code>const</code></td><td>a value that does not change</td></tr>
+                <tr><td><code>var</code></td><td>a value that changes, but that the screen does not show</td></tr>
+                <tr><td><code>state</code></td><td>a value that the screen shows: change it, and the tags follow</td></tr>
+                <tr><td><code>derived</code></td><td>a value computed from a <code>state</code>, that follows it</td></tr>
+            </tbody>
+        </table>
+        <p>A type can be written after the name: <code>var total: Int = 0;</code>. The types of every day are <code>String</code>, <code>Int</code>, <code>Float</code>, <code>Bool</code> and <code>List&lt;…></code>. Froglet reads the type from the value when you leave it out.</p>
+
+        <h2>Your own shapes</h2>
+        <p><code>record Task {"{"} name: String, done: Bool {"}"}</code> names some values that go together. <code>Task(name: "Water the lilies", done: false)</code> makes one, and <code>t with {"{"} done: true {"}"}</code> makes a copy with one value changed.</p>
+
+        <h2>Functions</h2>
+        <p><code>fun left(tasks: List&lt;Task>): Int</code> takes a list and returns a number. A function without a name is written where it is used:</p>
+        <Code type="flet" text={"tasks.filter(fun(t: Task): Bool { return !t.done; })"}/>
+        <p>A listener is one of them: <code>onClick={"{"}fun(e: Event) {"{"} add(); {"}"}{"}"}</code>.</p>
+
+        <h2>In the tags</h2>
+        <ul>
+            <li><code>{"{"}for (t in tasks) key(t.name) &lt;li>…&lt;/li>{"}"}</code> repeats a line. The key says which line is which.</li>
+            <li><code>{"{"}if (count > 0) &lt;p>…&lt;/p>{"}"}</code> shows a part only when it is true.</li>
+            <li><code>class={"{"}if (t.done) "done" else ""{"}"}</code> chooses between two values: an <code>if</code> with an <code>else</code> is a value.</li>
+        </ul>
+
+        <h2>Changing a list</h2>
+        <p>Give the <code>state</code> a new list: copy it, change the copy, assign it, as <code>add</code> does.</p>
+        <Excerpt id="guides/froglet" file="notes.fletx" lines="11-16"/>
+        <Care>Changing the list in place does not tell the screen. Assign the <code>state</code>, and it follows.</Care>
+
+        <h2>When something is missing</h2>
+        <p>A screen has the DOM. For what the language does not reach, such as the clipboard or another window, a short script does it, and the screen says <code>send("copy", words)</code>: see <Xref page="learn/05-scripts">lesson 5</Xref>.</p>
+        <p><code>frog check --no-fix notes/notes.fletx</code> says what is wrong, with the line. <code>frog explain</code> and a code say why.</p>
+
+        <h2>Where to learn the rest</h2>
+        <p>This page is what a screen needs. The language has more: classes, pattern matching, errors, async work. <a href="site:froglet">The documentation of Froglet</a> takes them one at a time. <Xref page="learn/11-components">Lesson 11</Xref> builds several screens from small ones.</p>
+    </Page>;
+}

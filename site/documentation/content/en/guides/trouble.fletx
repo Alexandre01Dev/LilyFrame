@@ -1,0 +1,50 @@
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Read the terminal first: FrogLight and <code>frog</code> say what they refused. Find your line below.</Lead>
+        <p><code>console.log</code> and the errors of your scripts are written there too. With the window open, <code>--inspect</code> shows the elements of the page and their styles.</p>
+
+        <h2>The window does not open</h2>
+        <h3><code>not a file of the site</code></h3>
+        <p>You see <code>froglight: …/index.html: not a file of the site</code>. The folder after <code>--site</code> has no page of that name. Go to the folder that holds yours, or give the name with <code>--page other.html</code>. With a Froglet screen, check that you built it first and that you open <code>out</code>.</p>
+        <h3><code>no capability 'cliboard-write'</code></h3>
+        <p>A name after <code>--grant</code> is misspelled. The line lists the names that exist: <Xref page="reference/permissions">permissions</Xref>.</p>
+        <h3><code>fs: … No such file or directory</code></h3>
+        <p>The folder that you give with <code>--grant "fs=…"</code> must exist before the application starts. Make it first.</p>
+
+        <h2>The window is empty, or nothing answers</h2>
+        <h3><code>Cannot set properties of null</code></h3>
+        <p>The full line is <code>console.error: Uncaught TypeError: Cannot set properties of null (setting 'textContent')</code>. The script looked for an element that is not there: a wrong name in <code>querySelector</code>, or a script in the <code>&lt;head></code> that runs before the page. Put the script at the end of <code>&lt;body></code>, or add <code>defer</code>.</p>
+        <h3>The HTML is there, the script never runs</h3>
+        <p>Modules whose address starts with <code>/</code> are not found, and nothing is said. Vite writes such addresses: set <code>base: './'</code> and build again.</p>
+        <h3><code>the page's logic is native code and does not run</code></h3>
+        <p>You built with <code>frog build --lib</code>. Start with <code>--grant froglet-native</code>, and open the page that was written: <code>--page notes.html</code>.</p>
+        <h3>A link does nothing</h3>
+        <p>The page has no script. Links between your pages are followed by the part of FrogLight that runs scripts: add one script.</p>
+        <h3>A screen has no style</h3>
+        <p>The page that opens does not link the sheet. Write your own <code>index.html</code>, with <code>&lt;link rel="stylesheet" href="notes.css"></code> and the screen.</p>
+
+        <h2>A value does not change</h2>
+        <h3>The screen keeps its first value</h3>
+        <p>A <code>var</code> or a <code>const</code> is read once, when the screen is made. Write <code>state</code> for a value that changes, and <code>derived</code> for one computed from it.</p>
+        <h3><code>The type of a child is not known here</code></h3>
+        <p><code>FLET1922</code>: often a <code>var</code> shown between tags. Make it a <code>state</code>.</p>
+
+        <h2>Something is refused</h2>
+        <h3><code>did not grant the 'net' capability</code></h3>
+        <p>The network needs <code>--net https://example.com</code>: see <Xref page="guides/network">the network</Xref>.</p>
+        <h3><code>EACCES: fs.read /etc/hosts</code></h3>
+        <p>The path is outside the folders that you gave. Give the folder, or choose another path.</p>
+        <h3><code>lilyframe.fs</code> is <code>undefined</code></h3>
+        <p>No folder was given. And <code>window.lilyframe</code> is handed over once: keep it in a constant in your first script, <code>const lily = window.lilyframe;</code>.</p>
+
+        <h2><code>frog</code> refuses the name</h2>
+        <h3><code>'main' cannot name a C library</code></h3>
+        <p><code>FLETC1516</code>: with <code>--lib</code>, a screen cannot be <code>main.fletx</code>. Call it <code>notes.fletx</code>.</p>
+
+        <h2>Still stuck</h2>
+        <p>Make the page smaller until it works, then put things back one by one. For a code such as <code>FLET1771</code>, <code>frog explain FLET1771</code> says more. The messages of the window are listed in <Xref page="froglight/messages">the messages</Xref>.</p>
+    </Page>;
+}

@@ -1,0 +1,40 @@
+include std.dom;
+include "notes.css" as css;
+
+/// Each sentence of the screen, in one language.
+record Words { title: String, add: String, one: String, many: String }
+
+fun words(language: String): Words {
+    if (language == "fr") {
+        return Words(title: "Carnet", add: "Ajouter une note",
+            one: "note", many: "notes");
+    }
+    return Words(title: "Pond notes", add: "Add a note",
+        one: "note", many: "notes");
+}
+
+export fun App(): Node {
+    state language = document.documentElement.getAttribute("lang") ?? "en";
+    state count = 1;
+
+    return <main lang={language}>
+        <div class={css.pick}>
+            <button aria-pressed={language == "en"}
+                onClick={fun(e: Event) {
+                    language = "en";
+                }}>English</button>
+            <button aria-pressed={language == "fr"}
+                onClick={fun(e: Event) {
+                    language = "fr";
+                }}>Français</button>
+        </div>
+        <h1>{words(language).title}</h1>
+        <p>{count} {if (count == 1) words(language).one
+            else words(language).many}</p>
+        <button onClick={fun(e: Event) {
+            count = count + 1;
+        }}>
+            {words(language).add}
+        </button>
+    </main>;
+}

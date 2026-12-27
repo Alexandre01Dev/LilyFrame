@@ -1,0 +1,50 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Margin, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Your HTML, your CSS and your page scripts stay. What the preload and the main process gave to the page is now under <code>window.lilyframe</code>, or a web name.</Lead>
+        <Example id="guides/from-electron"/>
+        <p>This is a first screen, ported: a button opens the system's dialog, and the text of the file comes into the field.</p>
+
+        <h2>The same screen, before</h2>
+        <p>In an application of Electron, three files share this work:</p>
+        <Code type="js" text={"// main.js\nipcMain.handle('open-note', async () => {\n  const chosen = await dialog.showOpenDialog({});\n  if (chosen.canceled) return '';\n  return fs.promises.readFile(chosen.filePaths[0], 'utf8');\n});\n// preload.js\ncontextBridge.exposeInMainWorld('notes', {\n  open: () => ipcRenderer.invoke('open-note'),\n});\n// renderer.js\nfield.value = await window.notes.open();"}/>
+        <p>Here the page asks the system itself, and the permission is given by whoever starts the application. The script under the window is the whole port.</p>
+
+        <h2>Theirs and ours</h2>
+        <table>
+            <thead><tr><th>In Electron</th><th>Here</th></tr></thead>
+            <tbody>
+                <tr><td><code>new BrowserWindow({"{"} width, height {"}"})</code></td><td><code>--size</code>, and the <Xref page="reference/host/manifest">manifest</Xref></td></tr>
+                <tr><td><code>ipcRenderer.invoke</code> to reach the system</td><td>a direct call in the page</td></tr>
+                <tr><td><code>dialog.showOpenDialog</code></td><td><Xref page="reference/host/dialog"><code>lilyframe.dialog.showOpenDialog</code></Xref></td></tr>
+                <tr><td><code>fs</code> in the main process</td><td><Xref page="reference/host/fs"><code>lilyframe.fs</code></Xref>, in the folders given</td></tr>
+                <tr><td><code>Menu.setApplicationMenu</code></td><td><Xref page="reference/host/menu"><code>lilyframe.menu.setApplicationMenu</code></Xref></td></tr>
+                <tr><td><code>shell.showItemInFolder</code></td><td><Xref page="reference/host/plugins"><code>lilyframe.shell.showItemInFolder</code></Xref></td></tr>
+                <tr><td><code>utilityProcess</code>, <code>child_process</code></td><td><Xref page="reference/host/node"><code>lilyframe.node</code></Xref>, with <code>--grant node</code></td></tr>
+                <tr><td><code>node-pty</code></td><td><Xref page="reference/host/pty"><code>lilyframe.pty</code></Xref></td></tr>
+                <tr><td><code>app.getPath('home')</code></td><td><code>lilyframe.fs.home()</code></td></tr>
+                <tr><td><code>titleBarOverlay</code></td><td><code>display_override</code> in the manifest: <Xref page="guides/title-bar">the title bar</Xref></td></tr>
+                <tr><td><code>win.loadFile</code>, a second window</td><td><Xref page="guides/windows"><code>window.open</code></Xref></td></tr>
+                <tr><td><code>clipboard</code></td><td><Xref page="guides/clipboard"><code>navigator.clipboard</code></Xref></td></tr>
+                <tr><td>DevTools</td><td><Xref page="froglight/inspector">the inspector</Xref></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Port in this order</h2>
+        <ol>
+            <li>Open your pages as they are, with <code>froglight --site</code> and the folder of your front, built. See <Xref page="guides/compilation">from HTML to a native window</Xref> and <Xref page="guides/frameworks">with your framework</Xref>.</li>
+            <li>Replace each call of the preload by its line in the table, one screen at a time.</li>
+            <li>Keep the Node code that does real work, and start it with <code>lilyframe.node</code>.</li>
+            <li>Give the permissions, the smallest that work.</li>
+        </ol>
+        <Care>The menu exists on macOS, and the dialogs open during a click or a key only. Test <code>lilyframe.menu</code> before you use it, and open the dialog from the handler of a button.</Care>
+
+        <h2>Keep your code instead</h2>
+        <p>If you would rather not change a line, <a href="site:unbound">Unbound</a> is the way: your main process runs in Node, and each of its windows is drawn by FrogLight.</p>
+        <Margin kind="electron">
+            <p>You know the names already. <Xref page="guides/words">The words that you know</Xref> puts them beside ours.</p>
+        </Margin>
+    </Page>;
+}
