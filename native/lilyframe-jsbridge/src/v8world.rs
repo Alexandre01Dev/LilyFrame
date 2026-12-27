@@ -2000,6 +2000,40 @@ fn image_decode_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgumen
     rv.set_bool(crate::image::decode_into(bytes, in_base64, out));
 }
 
+/// __dom.svgInfo(source), as dombind.c's: an SVG image's [width, height, ratio] as its root says them, -1 where it says none
+/// (src/image/svg.rs: `info`), or null for what is no SVG.
+fn svg_info_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Some(source) = ImageSource::of(scope, args.get(0)) else { return rv.set_null() };
+    let (bytes, in_base64) = source.bytes();
+    match crate::image::svg::info(bytes, in_base64) {
+        Some(found) => {
+            let items: Vec<v8::Local<v8::Value>> = found.iter().map(|&x| v8::Number::new(scope, x).into()).collect();
+            rv.set(v8::Array::new_with_elements(scope, &items).into());
+        }
+        None => rv.set_null(),
+    }
+}
+
+/// __dom.svgDraw(source, spec, out), as dombind.c's: an area of an SVG image into `out`, a Uint8ClampedArray of its pixels
+/// (src/image/svg.rs: `draw_into`); true, or false with `out` as it was.
+fn svg_draw_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let (Some(spec), Some(out)) = (canvas_view(scope, args.get(1), true), canvas_view(scope, args.get(2), false)) else { return rv.set_bool(false) };
+    let Some(source) = ImageSource::of(scope, args.get(0)) else { return rv.set_bool(false) };
+    let (bytes, in_base64) = source.bytes();
+    if canvas_overlap(out, spec) || canvas_overlap(out, (bytes.as_ptr() as *mut u8, bytes.len())) || spec.0 as usize % 8 != 0 {
+        return rv.set_bool(false);
+    }
+    // SAFETY: the views' own bytes, alive while they are (arguments of this call), the pixels apart from the others (checked
+    // above), the numbers aligned; nothing runs meanwhile.
+    let (spec, out) = unsafe {
+        (
+            if spec.1 == 0 { &[][..] } else { std::slice::from_raw_parts(spec.0 as *const f64, spec.1 / 8) },
+            if out.1 == 0 { &mut [][..] } else { std::slice::from_raw_parts_mut(out.0, out.1) },
+        )
+    };
+    rv.set_bool(crate::image::svg::draw_into(bytes, in_base64, spec, out));
+}
+
 /// A typed array's own bytes for a canvas's natives: the view's data and length, None when it is not a typed array of
 /// `bytes` per element, or is shared or detached.
 fn canvas_view(scope: &mut v8::PinScope, v: v8::Local<v8::Value>, f64s: bool) -> Option<(*mut u8, usize)> {
@@ -3384,6 +3418,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "getAttr" => get_attr, "getAttrNS" => get_attr_ns, "setAttr" => set_attr, "setAttrNS" => set_attr_ns,
         "removeAttr" => remove_attr, "removeAttrNS" => remove_attr_ns, "createElement" => create_element,
         "createText" => create_text, "createFragment" => create_fragment, "createDocument" => create_document,
+        "svgInfo" => svg_info_call, "svgDraw" => svg_draw_call,
         "createDoctype" => create_doctype, "insert" => insert, "remove" => remove, "clone" => clone, "adopt" => adopt,
         "parseFragment" => parse_fragment, "streamOpen" => stream_open, "streamWrite" => stream_write,
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,

@@ -37,6 +37,9 @@ webgl = ["dep:lilyframe_webgl"]
 lilyframe_css_color = { path = "../lilyframe-css-color" }
 # The HTML parser, shared with the page compiler: no dependency of its own.
 lilyframe_html = { path = "../lilyframe-html" }
+# The SVG engine of the hosts' pages, for the canvases that draw an SVG image (src/image/svg.rs): no outside dependency of
+# its own.
+lilyframe_svg = { path = "../lilyframe-svg" }
 v8 = { version = "152.2.0", optional = true }
 # Chromium's network through lfnet.h, loaded at run time (native/lilyframe-cronet): no dependency of its own.
 lilyframe_cronet = { path = "../lilyframe-cronet", optional = true }

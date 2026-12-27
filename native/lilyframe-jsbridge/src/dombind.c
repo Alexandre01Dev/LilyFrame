@@ -104,6 +104,11 @@ void lfimage_done(void);
  * its pixels as they show into out (1, else 0 and out untouched). */
 uint32_t lfimage_info(const uint8_t *source, size_t length, uint32_t base64, uint32_t *out);
 uint32_t lfimage_decode(const uint8_t *source, size_t length, uint32_t base64, uint8_t *out, size_t out_length);
+/* An SVG image's (src/image/svg.rs): 1 and its width, height and ratio in out (three numbers, -1 for none), else 0; 1 and
+ * the pixels of the area spec says in out, else 0. */
+uint32_t lfimage_svg_info(const uint8_t *source, size_t length, uint32_t base64, double *out);
+uint32_t lfimage_svg_draw(const uint8_t *source, size_t length, uint32_t base64, const double *spec, size_t spec_length, uint8_t *out,
+                          size_t out_length);
 int64_t lfcanvas_color(const uint8_t *text, size_t len);
 uint32_t lfcanvas_fill(uint8_t *px, size_t px_len, uint32_t w, const double *path, size_t path_len, const double *spec, size_t spec_len,
                        const uint8_t *clip, size_t clip_len);
@@ -1123,6 +1128,56 @@ FN(canvasImage)
 }
 
 /*
+ * __dom.svgInfo(source): an SVG image's [width, height, ratio] as its root says them, -1 where it says none (src/image/svg.rs:
+ * info), or null for what is no SVG. source: as imageInfo's.
+ */
+FN(svgInfo)
+{
+    (void)this_val;
+    image_source s;
+    if (argc < 1 || image_source_of(ctx, argv[0], &s) != 0)
+        return JS_NULL;
+    double found[3] = {0, 0, 0};
+    uint32_t ok = lfimage_svg_info(s.p, s.n, s.text != NULL, found);
+    if (s.text != NULL)
+        JS_FreeCString(ctx, s.text);
+    if (!ok)
+        return JS_NULL;
+    JSValue result = JS_NewArray(ctx);
+    if (JS_IsException(result))
+        return result;
+    for (uint32_t i = 0; i < 3; i++) {
+        if (JS_DefinePropertyValueUint32(ctx, result, i, JS_NewFloat64(ctx, found[i]), JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, result);
+            return JS_EXCEPTION;
+        }
+    }
+    return result;
+}
+
+/*
+ * __dom.svgDraw(source, spec, out): the area of an SVG image that spec (a Float64Array) says into out, a Uint8ClampedArray of
+ * its pixels (src/image/svg.rs: draw_into); true, or false with out as it was. source: as imageInfo's.
+ */
+FN(svgDraw)
+{
+    (void)this_val;
+    uint8_t *spec, *out;
+    size_t sn, on;
+    image_source s;
+    if (argc < 3 || canvas_view(ctx, argv[1], 1, &spec, &sn) || canvas_view(ctx, argv[2], 0, &out, &on) || canvas_overlap(out, on, spec, sn) ||
+        image_source_of(ctx, argv[0], &s) != 0)
+        return JS_FALSE;
+    uint32_t ok = 0;
+    uintptr_t s0 = (uintptr_t)s.p, o0 = (uintptr_t)out;
+    if (on == 0 || s.n == 0 || !(s0 < o0 + on && o0 < s0 + s.n))
+        ok = lfimage_svg_draw(s.p, s.n, s.text != NULL, (const double *)spec, sn / 8, out, on);
+    if (s.text != NULL)
+        JS_FreeCString(ctx, s.text);
+    return JS_NewBool(ctx, ok != 0);
+}
+
+/*
  * __dom.canvasText(spec, outline, out): a text's metrics, then its outline when `outline`, into the Float64Array `out`
  * (src/canvas_text.rs: lfcanvas_text); how many numbers, -(how many) when `out` is too short, 0 when none (`spec` not a
  * string, or longer than 4 MiB).
@@ -1451,6 +1506,8 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("image", 6, js_image),
     JS_CFUNC_DEF("imageInfo", 1, js_imageInfo),
     JS_CFUNC_DEF("imageDecode", 2, js_imageDecode),
+    JS_CFUNC_DEF("svgInfo", 1, js_svgInfo),
+    JS_CFUNC_DEF("svgDraw", 3, js_svgDraw),
     JS_CFUNC_DEF("imageRoom", 0, js_imageRoom),
     JS_CFUNC_DEF("canvasFill", 5, js_canvasFill),
     JS_CFUNC_DEF("canvasText", 3, js_canvasText),

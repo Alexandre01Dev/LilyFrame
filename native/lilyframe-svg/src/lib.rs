@@ -1007,6 +1007,80 @@ pub fn natural_size(svg: &str) -> Option<(f64, f64)> {
     })
 }
 
+/// What an SVG's root says of its size as an image's (CSS Images 3 §5.1), as Edge 159 reads it: its width and its height in
+/// CSS pixels where they are lengths (a percentage, `auto` and a word are none; a negative one is 0), and its view box's
+/// ratio (none with `preserveAspectRatio="none"`, which fits any box).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sides {
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub ratio: Option<f64>,
+}
+
+/// The sides of an SVG; None for what is no SVG.
+pub fn sides(svg: &str) -> Option<Sides> {
+    let root = load(svg)?;
+    // (Its own fonts': what its page's say is not known to it.)
+    let style = root.attr("style").map(declarations).unwrap_or_default();
+    let said = style.iter().find(|(name, _)| name == "font-size").map(|(_, value)| value.as_str());
+    let em = said.or(root.attr("font-size")).and_then(|size| absolute_length(size, 16.0)).unwrap_or(16.0);
+    let side = |name: &str| root.attr(name).and_then(|value| absolute_length(value, em)).map(|v| v.max(0.0));
+    let stretched = root.attr("preserveAspectRatio").is_some_and(|p| p.trim().starts_with("none"));
+    let ratio = view_box(&root).filter(|b| !stretched && b[2] > 0.0 && b[3] > 0.0).map(|b| b[2] / b[3]);
+    Some(Sides { width: side("width"), height: side("height"), ratio })
+}
+
+impl Sides {
+    /// The size of the image where nothing says another, `width` by `height` being the default object size (§5.3): a page's
+    /// img has 300 by 150, a canvas that draws it its own.
+    pub fn size_in(&self, width: f64, height: f64) -> (f64, f64) {
+        match (self.width, self.height, self.ratio) {
+            (Some(w), Some(h), _) => (w, h),
+            (Some(w), None, ratio) => (w, ratio.map_or(height, |r| w / r)),
+            (None, Some(h), ratio) => (ratio.map_or(width, |r| h * r), h),
+            (None, None, Some(r)) if width / height > r => (height * r, height),
+            (None, None, Some(r)) => (width, width / r),
+            (None, None, None) => (width, height),
+        }
+    }
+}
+
+/// A length of the root's in CSS pixels, `em` its font's size; None for a percentage and what is no length. (Those of the
+/// window are 0 in an image, which has none: Edge 159.)
+fn absolute_length(text: &str, em: f64) -> Option<f64> {
+    let text = text.trim();
+    // (Its number, up to its unit: the `e` of `4e1` is the number's, that of `4em` its unit's.)
+    let digits = |from: usize| text[from..].bytes().take_while(u8::is_ascii_digit).count();
+    let mut end = usize::from(text.starts_with(['+', '-']));
+    end += digits(end);
+    if text[end..].starts_with('.') {
+        end += 1 + digits(end + 1);
+    }
+    if text[end..].starts_with(['e', 'E']) {
+        let from = end + 1 + usize::from(text[end + 1..].starts_with(['+', '-']));
+        if digits(from) > 0 {
+            end = from + digits(from);
+        }
+    }
+    let number = parse_float(&text[..end])?;
+    let unit = match text[end..].to_ascii_lowercase().as_str() {
+        "" | "px" => 1.0,
+        "em" | "rem" => em,
+        // (The initial font's, Times New Roman.)
+        "ex" => em * 0.448,
+        "ch" => em * 0.5,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "q" => 96.0 / 101.6,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        "vw" | "vh" | "vmin" | "vmax" => 0.0,
+        _ => return None,
+    };
+    Some(number * unit)
+}
+
 /// The size an SVG with no width or no height of its own takes as a background or a mask in an area of `width` by
 /// `height` (CSS Images 3 §5.2 and §5.3, whose default object size is that area): with a view box, the largest of its
 /// ratio the area holds; with none, the area's, on each axis the image leaves open. None when it has both of its own
@@ -3631,6 +3705,55 @@ mod tests {
         assert_eq!(natural_size("<svg viewBox='0 0 40 10'></svg>"), Some((300.0, 75.0)));
         assert_eq!(natural_size("<svg viewBox='0 0 10 10' width='30px'></svg>"), Some((30.0, 30.0)));
         assert_eq!(natural_size("<html/>"), None);
+    }
+
+    /// Each root, and the size an img of it has in Edge 159 (`naturalWidth` and `naturalHeight`, whole pixels).
+    #[test]
+    fn an_images_sides_are_those_edge_reads() {
+        for (root, natural) in [
+            ("width='40' height='20'", (40, 20)),
+            ("width='40' height='20' viewBox='0 0 10 10'", (40, 20)),
+            ("viewBox='0 0 20 20'", (150, 150)),
+            ("viewBox='0 0 20 10'", (300, 150)),
+            ("viewBox='0 0 10 20'", (75, 150)),
+            ("viewBox='0,0,100,10'", (300, 30)),
+            ("width='40' viewBox='0 0 20 10'", (40, 20)),
+            ("height='40' viewBox='0 0 20 10'", (80, 40)),
+            ("", (300, 150)),
+            ("width='100%' height='100%' viewBox='0 0 20 10'", (300, 150)),
+            ("width='100%' height='50%'", (300, 150)),
+            ("width='40' height='100%'", (40, 150)),
+            ("width='40'", (40, 150)),
+            ("height='40'", (300, 40)),
+            ("width='40.4' height='20.5'", (40, 21)),
+            ("width='.4' height='.6'", (0, 1)),
+            ("width='0' height='20'", (0, 20)),
+            ("width='-4' height='20'", (0, 20)),
+            ("width='2em' height='1em'", (32, 16)),
+            ("width='2ex' height='1rem'", (14, 16)),
+            ("width='1in' height='1cm'", (96, 38)),
+            ("width='10mm' height='10pt'", (38, 13)),
+            ("width='2pc' height='20Q'", (32, 19)),
+            ("width='4e1' height='+20'", (40, 20)),
+            ("width=' 40 ' height='20px'", (40, 20)),
+            ("width='abc' height='20'", (300, 20)),
+            ("width='auto' height='20'", (300, 20)),
+            ("width='10vw' height='20'", (0, 20)),
+            ("viewBox='0 0 0 10'", (300, 150)),
+            ("viewBox='0 0 -4 10'", (300, 150)),
+            ("viewBox='1 2 3'", (300, 150)),
+            ("width='33.3' viewBox='0 0 20 10'", (33, 17)),
+            ("width='2em' height='2em' font-size='10'", (20, 20)),
+            ("width='2em' height='2em' style='fill:red;font-size:10px'", (20, 20)),
+            ("viewBox='0 0 10 10' preserveAspectRatio='none'", (300, 150)),
+        ] {
+            let (w, h) = sides(&format!("<svg xmlns='http://www.w3.org/2000/svg' {root}/>")).unwrap().size_in(300.0, 150.0);
+            assert_eq!((w.round() as u32, h.round() as u32), natural, "{root}");
+        }
+        assert_eq!(sides("<html/>"), None);
+        // In another default size: a canvas's.
+        let boxed = sides("<svg viewBox='0 0 20 10'/>").unwrap();
+        assert_eq!((boxed.size_in(100.0, 100.0), boxed.size_in(400.0, 50.0)), ((100.0, 50.0), (100.0, 50.0)));
     }
 
     #[test]

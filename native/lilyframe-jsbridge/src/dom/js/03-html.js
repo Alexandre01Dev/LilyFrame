@@ -1787,7 +1787,7 @@
   //   decodes (src/image: decode.rs, the host's own decoder), its bytes asked for when a canvas first draws it, `from`
   //   'bytes' (kept with the record: a Blob's, captured as the request started, or a download the host keeps no copy
   //   of), 'data' (its URL parsed again), 'fetch' (the host's file) or 'kept' (the host's copy of a download, `key`).
-  //   'svg': an SVG (the host shows it, a canvas gets no pixels of it). 'unknown': an image the bridge cannot read
+  //   'svg': an SVG (svgRecord), `from` as a raster's. 'unknown': an image the bridge cannot read
   //   (another origin without 'net', a host that tells nothing but that it has the file): it loads, sized 0 x 0, and a
   //   canvas draws nothing of it, tainted all the same. `shown`: the host was given its bytes (image.put).
   // The img's own state, by id and forgotten with its node (09-host.js) as its pending request and its naturals are:
@@ -1814,8 +1814,32 @@
   // The size as it shows, orientation and format of an image's bytes (a Uint8Array, or base64), natively; null for
   // what the bridge does not decode (an SVG, no image).
   const imageInfoOf = (source) => (typeof N.imageInfo === 'function' && source !== null && source !== undefined ? N.imageInfo(source) : null);
-  // Whether the page's own bytes (a Blob's, a data: URL's) are an SVG's text.
-  const looksLikeSvg = (bytes) => /<svg[\s>/]/i.test(String.fromCharCode.apply(null, bytes.subarray(0, 4096)));
+  // An SVG image's sides as its root says them, [width, height, ratio], -1 where it says none (src/image/svg.rs), of its bytes
+  // or their base64, natively; null for what is no SVG.
+  const svgSidesOf = (source) => (typeof N.svgInfo === 'function' && source !== null && source !== undefined ? N.svgInfo(source) : null);
+  // The size of an SVG image where nothing says another, `w` by `h` being the default object size (CSS Images 3 §5.3): an img's
+  // 300 by 150, or the canvas that draws it.
+  function svgSizeIn(width, height, ratio, w, h) {
+    if (width >= 0) return [width, height >= 0 ? height : ratio > 0 ? width / ratio : h];
+    if (height >= 0) return [ratio > 0 ? height * ratio : w, height];
+    return !(ratio > 0) ? [w, h] : w / h > ratio ? [h * ratio, h] : [w, w / ratio];
+  }
+  // The record of an SVG image: `sides`, svgSidesOf's, when its bytes were read (its size is then Edge 159's: whole pixels);
+  // null, the size the host told, until a canvas draws it. `n`: its number, by which its drawings are kept (0864-canvas.js).
+  let svgRecordCount = 0;
+  function svgRecord(rec, sides) {
+    rec.kind = 'svg';
+    rec.n = ++svgRecordCount;
+    rec.sides = sides;
+    if (sides) {
+      const size = svgSizeIn(sides[0], sides[1], sides[2], 300, 150);
+      rec.w = Math.round(size[0]);
+      rec.h = Math.round(size[1]);
+    }
+    return rec;
+  }
+  // Whether a Blob is typed as an SVG image: Blink takes one by its type alone, whatever its text.
+  const isSvgType = (type) => /^image\/svg\+xml\s*(?:;|$)/i.test(type);
   // How an img asks for its image, by its `crossorigin` attribute (null for none): `no-cors`, `cors`, or `cors+` with the
   // user's cookies. What CORS let the page read is not what it was only let show: each has its own request and record.
   const imageMode = (crossOrigin) => (crossOrigin === null ? 'no-cors' : String(crossOrigin).toLowerCase() === 'use-credentials' ? 'cors+' : 'cors');
@@ -1879,7 +1903,7 @@
   // host: what was shown of it stays shown (its FIFO lets it go). `record`: blobData's { bytes, type }.
   function putBlobImage(url, record) {
     if (!record || !record.length || record.length > MAX_REMOTE_IMAGE_BYTES) return;
-    if (record.type !== 'image/svg+xml' && !imageInfoOf(record.bytes)) return;
+    if (!isSvgType(record.type) && !imageInfoOf(record.bytes)) return;
     putHostImage(url, record.bytes);
   }
   function rememberRemoteImage(key, value) {
@@ -1925,15 +1949,16 @@
             })();
             chunks.length = 0;
             // (Its size as it shows from its bytes, natively: the bytes of another origin go through no built-in a
-            // page may replace; the host's answer for what the bridge does not decode, an SVG.)
-            const info = imageInfoOf(out);
+            // page may replace.)
+            const info = imageInfoOf(out), sides = info ? null : svgSidesOf(out);
             const sz = putHostImage(rawSrc, out);
             // (The host keeps a copy: a canvas asks it for its bytes; when it keeps none, the record does. `cors`: with
             // 'net' the realm reads another origin's answers as its fetch does (076-net.js), so an img with a
             // crossorigin attribute leaves a canvas clean.)
             const rec = info && sz ? { url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: rawSrc, held: 0, shown: true, cors: true }
               : info ? { url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes: out, held: out.length, shown: false, cors: true }
-              : sz ? { url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true } : null;
+              : sz ? svgRecord({ url: href, w: sz[0], h: sz[1], from: 'kept', key: rawSrc, held: 0, shown: true, cors: true }, sides)
+              : sides ? svgRecord({ url: href, from: 'bytes', bytes: out, held: out.length, shown: false, cors: true }, sides) : null;
             remoteImageCache.set(rawSrc, rec);
             resolve(rec);
           },
@@ -1954,18 +1979,18 @@
     return pending;
   }
   // The image at `href` (absolute; `raw`, the URL as written, names the host's own copy of a Blob's bytes), as a
-  // record, or null when there is none. `blob`: a blob: URL's bytes, captured as the request started. `crossOrigin`:
-  // the img's crossorigin attribute, null for none.
+  // record, or null when there is none. `blob`: a blob: URL's bytes and type, captured as the request started.
+  // `crossOrigin`: the img's crossorigin attribute, null for none.
   function imageRecordAt(href, raw, doc, blob, crossOrigin = null) {
     const known = imageResources.get(imageName(href, crossOrigin));
     if (known) return rememberImage(known);
     if (href.startsWith('blob:')) {
       if (!blob) return null;
-      const info = imageInfoOf(blob);
-      const sz = putHostImage(raw, blob);
-      if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes: blob, held: blob.length, shown: !!sz });
-      if (sz || looksLikeSvg(blob)) return rememberImage({ url: href, kind: 'svg', w: sz ? sz[0] : 0, h: sz ? sz[1] : 0, held: 0, shown: !!sz });
-      return null;
+      const { bytes } = blob, info = imageInfoOf(bytes), sides = info || !isSvgType(blob.type) ? null : svgSidesOf(bytes);
+      if (!info && !sides) return null;
+      const sz = putHostImage(raw, bytes);
+      if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: !!sz });
+      return rememberImage(svgRecord({ url: href, from: 'bytes', bytes, held: bytes.length, shown: !!sz }, sides));
     }
     if (href.startsWith('data:')) {
       // Its bytes sniffed whatever type it says (Blink's decoders know a format by its signature); an SVG only by its type.
@@ -1973,8 +1998,8 @@
       if (body === null) return null;
       const info = imageInfoOf(body);
       if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'data', held: 0 });
-      if (/^data:\s*image\/svg\+xml\s*[;,]/i.test(href)) return rememberImage({ url: href, kind: 'svg', w: 0, h: 0, held: 0 });
-      return null;
+      const sides = /^data:\s*image\/svg\+xml\s*[;,]/i.test(href) ? svgSidesOf(body) : null;
+      return sides ? rememberImage(svgRecord({ url: href, from: 'data', held: 0 }, sides)) : null;
     }
     // Another origin's, without 'net': the host's, when it fetches the web for the page (otherOriginImage).
     const origin = originOfAddress(href);
@@ -1994,8 +2019,8 @@
       if (fetched === null) return null;
       const info = imageInfoOf(fetched.source);
       if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'fetch', held: 0 });
-      if (/image\/svg\+xml/i.test(fetched.type)) return rememberImage({ url: href, kind: 'svg', w: 0, h: 0, held: 0 });
-      return null;
+      const sides = /image\/svg\+xml/i.test(fetched.type) ? svgSidesOf(fetched.source) : null;
+      return sides ? rememberImage(svgRecord({ url: href, from: 'fetch', held: 0 }, sides)) : null;
     }
     return { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
   }
@@ -2017,12 +2042,9 @@
     if (typeof answer === 'string' && answer !== '') try { size = JSON.parse(answer); } catch { size = null; }
     if (!Array.isArray(size) || size.length < 2) return undefined;
     const [w, h, svg, may, passing] = size, readable = may === undefined ? own : may === 1;
-    const rec = { url: href, name: imageName(href, crossOrigin), asked, kind: svg ? 'svg' : 'raster', w: w | 0, h: h | 0, held: 0, cors: !own && readable, tainted: !readable };
-    if (!svg) {
-      rec.from = own && readable ? 'fetch' : 'kept';
-      rec.key = href + '\n' + imageMode(crossOrigin);
-      rec.crossOrigin = crossOrigin;
-    }
+    const rec = { url: href, name: imageName(href, crossOrigin), asked, kind: 'raster', w: w | 0, h: h | 0, held: 0, cors: !own && readable, tainted: !readable,
+      from: own && readable ? 'fetch' : 'kept', key: href + '\n' + imageMode(crossOrigin), crossOrigin };
+    if (svg) svgRecord(rec, null);
     if (passing) rec.holders = new Set();
     return rememberImage(rec);
   }
@@ -2078,9 +2100,8 @@
     if (fetched === null) return null;
     const cors = crossOrigin !== null && fetched.response === 'cors', opaque = fetched.response === 'opaque';
     if (Array.isArray(kept) && kept.length >= 2) {
-      const w = kept[0], h = kept[1];
-      return remember(kept[2] ? { url: href, kind: 'svg', w, h, held: 0, shown: true, cors, tainted: !cors }
-        : { url: href, kind: 'raster', w, h, from: 'kept', key: href + (opaque ? '\nno-cors' : '\ncors'), held: 0, shown: true, cors, tainted: !cors });
+      const rec = { url: href, kind: 'raster', w: kept[0], h: kept[1], from: 'kept', key: href + (opaque ? '\nno-cors' : '\ncors'), held: 0, shown: true, cors, tainted: !cors };
+      return remember(kept[2] ? svgRecord(rec, null) : rec);
     }
     const bytes = fetched.source;
     if (!fetched.given && typeof bytes !== 'string' || !bytes.length) return unknown;
@@ -2088,7 +2109,7 @@
     const sz = putHostImage(raw, bytes);
     if (info && sz) return remember({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors });
     if (info) return remember({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors, tainted: !cors });
-    if (sz) return remember({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors, tainted: !cors });
+    if (sz) return remember(svgRecord({ url: href, w: sz[0], h: sz[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors }, svgSidesOf(bytes)));
     return null;
   }
   // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null.
@@ -2405,9 +2426,9 @@
   }
   function blobAt(href) {
     const record = href.startsWith('blob:') && blobURLs.has(href) ? blobData.get(blobURLs.get(href)) : null;
-    return record ? record.bytes : null;
+    return record ? { bytes: record.bytes, type: record.type } : null;
   }
-  // The request `n` of an img of `doc`, for the image at `href` (none for ''), `blob` its bytes when it is a blob's.
+  // The request `n` of an img of `doc`, for the image at `href` (none for ''), `blob` its bytes and type when it is a blob's.
   function askImage(id, n, doc, state, href, blob, pin = liveWrapper(id)) {
     const { raw } = state;
     // (The img's wrapper, held until the request ends: an image script made and let go of, `new Image()` given a src,

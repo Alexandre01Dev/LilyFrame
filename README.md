@@ -18,7 +18,7 @@ The flow of a page: `lilyframe-compiler` turns HTML and CSS into nodes; `lilyfra
 | `native/lilyframe-compiler` | HTML and CSS to the core's nodes (a port of the former C# compiler; see its [PORT.md](native/lilyframe-compiler/PORT.md)) | `lfc_*` ([`lilyframe_compiler.h`](native/lilyframe-compiler/include/lilyframe_compiler.h)) |
 | `native/lilyframe-host` | The package, scrolling, selection, fields, cursors, the draw list, the inspector | `lfh_*` ([`lilyframe_host.h`](native/lilyframe-host/include/lilyframe_host.h)) |
 | `native/lilyframe-jsbridge` | JavaScript: quickjs-ng by default, V8 as an option; the emulated DOM, Node, network, crypto, IndexedDB | `lfjs_*` ([`lilyframe_jsbridge.h`](native/lilyframe-jsbridge/include/lilyframe_jsbridge.h)) |
-| `native/lilyframe-svg` | SVG to RGBA | through `lilyframe-ui` |
+| `native/lilyframe-svg` | SVG to RGBA | through `lilyframe-ui`; linked by the hosts and the JS bridge |
 | `native/lilyframe-truetype` | The TrueType reader (advances, line metrics, kerning) the compiler, the host and the SVG engine share | none (a library) |
 | `native/lilyframe-html` | The HTML parser (tokenizer and tree construction, as Chromium's) the compiler and the scripts' DOM share, each making its own nodes | none (a library) |
 | `native/lilyframe-css-color` | The CSS colour reader (CSS Color 4 and 5, named and system colours) the compiler and the SVG engine share | none (a library) |

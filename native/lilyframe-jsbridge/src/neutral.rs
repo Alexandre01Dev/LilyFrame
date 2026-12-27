@@ -238,6 +238,8 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     ("image", Place::Dom, image_call),
     ("imageInfo", Place::Dom, image_info_call),
     ("imageDecode", Place::Dom, image_decode_call),
+    ("svgInfo", Place::Dom, svg_info_call),
+    ("svgDraw", Place::Dom, svg_draw_call),
 ];
 
 /// A world (returned to the host as its `Lfjs`).
@@ -710,6 +712,27 @@ fn image_decode_call(_: &mut World, a: &mut dyn Args) -> Ret {
     // SAFETY: the view's own bytes (the source was copied before); nothing runs meanwhile.
     let out: &mut [u8] = if n == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(p, n) } };
     Ret::Bool(crate::image::decode_into(&bytes, in_base64, out))
+}
+
+fn svg_info_call(_: &mut World, a: &mut dyn Args) -> Ret {
+    let Some((bytes, in_base64)) = image_source(a, 0) else { return Ret::Null };
+    match crate::image::svg::info(&bytes, in_base64) {
+        Some(found) => Ret::List(found.iter().map(|&x| Ret::Num(x)).collect()),
+        None => Ret::Null,
+    }
+}
+
+fn svg_draw_call(_: &mut World, a: &mut dyn Args) -> Ret {
+    let Some((bytes, in_base64)) = image_source(a, 0) else { return Ret::Bool(false) };
+    let Some(spec) = a.bytes(1) else { return Ret::Bool(false) };
+    let spec: Vec<f64> = spec.chunks_exact(8).map(|b| f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])).collect();
+    let Some((p, n, kind)) = a.view_mut(2) else { return Ret::Bool(false) };
+    if !matches!(kind, ViewKind::Uint8 | ViewKind::Uint8Clamped) {
+        return Ret::Bool(false);
+    }
+    // SAFETY: the view's own bytes (the source and the numbers were copied before); nothing runs meanwhile.
+    let out: &mut [u8] = if n == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(p, n) } };
+    Ret::Bool(crate::image::svg::draw_into(&bytes, in_base64, &spec, out))
 }
 
 // ---- Entries from the host. ----

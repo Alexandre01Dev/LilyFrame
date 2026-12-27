@@ -7022,6 +7022,9 @@ mod document_write;
 // The 2D canvas's strokes and text drawn (src/canvas2d.rs, src/canvas_text.rs, src/dom/js/0864-canvas.js).
 #[path = "tests_canvas_draw.rs"]
 mod canvas_draw;
+// SVG images on a canvas, beside Edge's (src/image/svg.rs, src/dom/js/0864-canvas.js).
+#[path = "tests_canvas_svg.rs"]
+mod canvas_svg;
 
 // Pointer Lock (src/dom/js/09-host.js).
 #[path = "tests_hidden_page.rs"]

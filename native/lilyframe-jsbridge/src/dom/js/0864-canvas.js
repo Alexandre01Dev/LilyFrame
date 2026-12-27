@@ -61,8 +61,9 @@
   // Whether something is being drawn (one for all the realms of the page: an iframe's functions draw on its canvases).
   const drawing = shared.drawing || (shared.drawing = { __proto__: null, now: false });
   // What an image gives a canvas (imageSource): its pixels, or null; whether they may be read back; whether they change
-  // after (`live`), or are the asker's own to keep (`own`).
-  const sourceOf = (px, w, h, clean, opaque, live, own) => ({ __proto__: null, px, w, h, clean, opaque, live, own });
+  // after (`live`), or are the asker's own to keep (`own`); an SVG image's drawing (`svg`: svgSource), which has none until it
+  // is known where it goes.
+  const sourceOf = (px, w, h, clean, opaque, live, own, svg) => ({ __proto__: null, px, w, h, clean, opaque, live, own, svg });
   // An iframe of the page's origin has a realm of its own, a DOM and canvas slots with it, and objects pass between the
   // two: a page draws its bitmap in an iframe's canvas, or calls its own canvas with the functions of an iframe it put in
   // for them (krunker.io's loader: 28 bitmaps refused as no image, and its canvases never shown). So what a realm's slots
@@ -538,7 +539,7 @@
     if (typeof setup === 'function') {
       try {
         webglApi = setup({
-          native: N.webgl, fail, changed, imageSource, sizeOf: canvasSizeOf, inPage: (e) => isConnected(idOf(e)), queueTask, fireEvent, Event, eventInterface,
+          native: N.webgl, fail, changed, imageSource, svgAtItsSize, sizeOf: canvasSizeOf, inPage: (e) => isConnected(idOf(e)), queueTask, fireEvent, Event, eventInterface,
           imageDataOf: (v) => { const d = imageDataSlots.get(v); return d ? { __proto__: null, px: d.data, w: d.width, h: d.height } : null; },
           isBitmap: (o) => bitmapSlots.has(o),
         });
@@ -969,7 +970,8 @@
   // entries are reached through Map methods taken as the DOM starts (a page replacing Map.prototype.get is not handed an
   // image's pixels, which may be another origin's).
   const cacheGet = Map.prototype.get, cacheSet = Map.prototype.set, cacheDelete = Map.prototype.delete, cacheClear = Map.prototype.clear;
-  const decodedImages = new Map(); // absolute URL -> { url, rec, px, w, h, foreign (imageBytesOf's), older, newer }
+  // (An SVG image's are those of a drawing of it, by its record's number, its size and what is drawn: svgPixels.)
+  const decodedImages = new Map(); // absolute URL -> { key (it), rec, px, w, h, foreign (imageBytesOf's), older, newer }
   const DECODED_IMAGES_MAX = 32 * 1024 * 1024;
   let decodedBytes = 0, decodedOldest = null, decodedNewest = null, decodedWarned = false;
   function unlinkDecoded(e) {
@@ -985,7 +987,7 @@
   }
   function dropDecoded(e) {
     unlinkDecoded(e);
-    slotApply(cacheDelete, decodedImages, [e.url]);
+    slotApply(cacheDelete, decodedImages, [e.key]);
     decodedBytes -= e.w * e.h * 4;
   }
   function clearDecoded() {
@@ -997,19 +999,25 @@
     const room = typeof N.imageRoom === 'function' ? N.imageRoom() : -1;
     return room < 0 ? DECODED_IMAGES_MAX : Math.min(DECODED_IMAGES_MAX, (decodedBytes + room) / 4);
   }
-  // The pixels of a record of a raster image ({ px, w, h, foreign }), or null (no bytes to be had, not decoded, no memory).
-  function imagePixelsOf(rec) {
-    if (!rec || rec.kind !== 'raster' || rec.undecodable || !rec.w || !rec.h) return null;
-    const known = slotApply(cacheGet, decodedImages, [rec.url]);
-    if (known && known.rec === rec) {
-      unlinkDecoded(known);
-      linkDecoded(known);
-      return known;
-    }
-    if (known) dropDecoded(known);
-    const { bytes, foreign } = imageBytesOf(rec);
-    if (bytes === null || bytes === undefined) return null;
-    const w = rec.w, h = rec.h, size = w * h * 4;
+  // What the cache has of a record's by its key, the last drawn from now on; null for none.
+  function knownDecoded(key, rec) {
+    const known = slotApply(cacheGet, decodedImages, [key]);
+    if (!known) return null;
+    if (known.rec !== rec) { dropDecoded(known); return null; }
+    unlinkDecoded(known);
+    linkDecoded(known);
+    return known;
+  }
+  function keepDecoded(e) {
+    const size = e.w * e.h * 4, budget = decodedBudget();
+    while (decodedOldest && decodedBytes + size > budget) dropDecoded(decodedOldest);
+    slotApply(cacheSet, decodedImages, [e.key, e]);
+    linkDecoded(e);
+    decodedBytes += size;
+    return e;
+  }
+  // Room for an image's pixels, or null.
+  function imageArray(w, h) {
     let px = null;
     try { px = pixelArray(w, h, 'decode'); } catch { clearDecoded(); }
     if (!px) try { px = pixelArray(w, h, 'decode'); } catch { px = null; }
@@ -1018,23 +1026,140 @@
         decodedWarned = true;
         hostCall('console', '[' + hostStringify('warn') + ',' + hostStringify(`An image of ${w} x ${h} pixels was not drawn into a canvas: the page's memory refused its pixels.`) + ']');
       }
-      return null;
     }
+    return px;
+  }
+  // The pixels of a record of a raster image ({ px, w, h, foreign }), or null (no bytes to be had, not decoded, no memory).
+  function imagePixelsOf(rec) {
+    if (!rec || rec.kind !== 'raster' || rec.undecodable || !rec.w || !rec.h) return null;
+    const known = knownDecoded(rec.url, rec);
+    if (known) return known;
+    const { bytes, foreign } = imageBytesOf(rec);
+    if (bytes === null || bytes === undefined) return null;
+    const w = rec.w, h = rec.h, px = imageArray(w, h);
+    if (!px) return null;
     if (!N.imageDecode(bytes, px)) {
       rec.undecodable = true;
       return null;
     }
-    const budget = decodedBudget();
-    while (decodedOldest && decodedBytes + size > budget) dropDecoded(decodedOldest);
-    const e = { __proto__: null, url: rec.url, rec, px, w, h, foreign, older: null, newer: null };
-    slotApply(cacheSet, decodedImages, [e.url, e]);
-    linkDecoded(e);
-    decodedBytes += size;
-    return e;
+    return keepDecoded({ __proto__: null, key: rec.url, rec, px, w, h, foreign, older: null, newer: null });
+  }
+
+  // ---- An SVG image drawn. Blink draws one as the shapes it is, at the pixels it covers, whatever its size and
+  // `imageSmoothingEnabled` (svg_image.cc, DrawForContainer): one made larger stays sharp, and one that does not say its size
+  // takes the canvas's. So it has no pixels of its own: some are made for each size and place it is drawn at (__dom.svgDraw,
+  // the engine the hosts draw their pages' SVG with), kept as the decoded images are, and put where they belong as an image's.
+  // Edge 159's, all of it (tests_canvas_svg.rs). ----
+  // An SVG image's source, by its record: its sides (-1: none), its record's number, and the drawings of the realm that has
+  // the record. (Read as numbers here, once: the page may have changed the record on its way through a Map of its own.)
+  function svgSource(rec) {
+    if (rec.undecodable) return null;
+    if (!rec.sides) {
+      const { bytes } = imageBytesOf(rec);
+      if (bytes === null || bytes === undefined) return null;
+      if (!(rec.sides = svgSidesOf(bytes))) { rec.undecodable = true; return null; }
+    }
+    const sides = rec.sides;
+    return { __proto__: null, rec, n: +rec.n, width: +sides[0], height: +sides[1], ratio: +sides[2], known: svgKnown, pixels: svgPixels };
+  }
+  // (By what svgPixels is asked: the drawing's name among the decoded images, and the one they have of it.)
+  const svgKey = (n, iw, ih, w, h, x0, y0, x1, y1) => `svg ${n} ${iw} ${ih} ${w} ${h} ${x0} ${y0} ${x1} ${y1}`;
+  const svgKnown = (svg, iw, ih, w, h, x0, y0, x1, y1) => knownDecoded(svgKey(svg.n, iw, ih, w, h, x0, y0, x1, y1), svg.rec);
+  // The pixels, `w` by `h`, of what is between x0, y0 and x1, y1 in an SVG image `iw` by `ih` CSS pixels large (nothing past its
+  // edges), as imagePixelsOf's; or null. `kept`: for the next time too.
+  function svgPixels(svg, iw, ih, w, h, x0, y0, x1, y1, kept) {
+    const known = kept ? svgKnown(svg, iw, ih, w, h, x0, y0, x1, y1) : null;
+    if (known) return known;
+    const { rec } = svg, { bytes, foreign } = imageBytesOf(rec);
+    if (bytes === null || bytes === undefined) return null;
+    const px = imageArray(w, h);
+    if (!px || !N.svgDraw(bytes, new Float64Array([w, iw, ih, x0, y0, x1, y1]), px)) return null;
+    const e = { __proto__: null, key: svgKey(svg.n, iw, ih, w, h, x0, y0, x1, y1), rec, px, w, h, foreign, older: null, newer: null };
+    return kept ? keepDecoded(e) : e;
+  }
+  // An SVG image's source at its own size, whole pixels, `w` by `h` being its default one (a pattern's, a texture's); null for
+  // one of no size.
+  function svgAtItsSize(src, w, h) {
+    const { svg } = src, size = svgSizeIn(svg.width, svg.height, svg.ratio, w, h), iw = size[0], ih = size[1];
+    w = Math.round(iw); h = Math.round(ih);
+    if (!(w > 0 && h > 0)) return null;
+    const e = svg.pixels(svg, iw, ih, w, h, 0, 0, iw, ih, true);
+    return sourceOf(e ? e.px : null, w, h, src.clean && !(e && e.foreign), false, false, false);
+  }
+  const SVG_WHOLE = 2 ** 22; // the pixels an SVG image may take to be drawn whole, for what else of it is drawn next
+  const SVG_PART = 2 ** 24, SVG_SIDE = 8192; // the most of a part of one, and of a side of either
+  const SVG_WAYS = 32; // how many sizes and places one is drawn anew at before it is taken to move
+  // An SVG image `iw` by `ih` large (what of it is at sx, sy, sw, sh) drawn at dx, dy, dw, dh through the transform `m`, on a
+  // canvas `cw` by `ch`: { e, svgPixels's; smooth, whether they are to be interpolated; at, the eight numbers that put them
+  // there }, or null for nothing.
+  function svgPlaced(svg, m, cw, ch, iw, ih, sx, sy, sw, sh, dx, dy, dw, dh) {
+    const [a, b, c, d, me, mf] = m, det = a * d - b * c, ux = dw / sw, uy = dh / sh;
+    const left = Math.max(sx, 0), right = Math.min(sx + sw, iw), top = Math.max(sy, 0), bottom = Math.min(sy + sh, ih);
+    if (!(right > left && bottom > top) || !det || !Number.isFinite(1 / det)) return null;
+    // Where the image's own corner is, and the whole units of the user space around what is drawn of it: what is next to it in
+    // the image shows up to them (but for the last digits of the numbers).
+    const ox = dx - sx * ux, oy = dy - sy * uy;
+    const nx = Math.min(1e-4, (right - left) * ux * 1e-3), ny = Math.min(1e-4, (bottom - top) * uy * 1e-3);
+    let x0 = Math.floor(ox + left * ux + nx), x1 = Math.ceil(ox + right * ux - nx), y0 = Math.floor(oy + top * uy + ny), y1 = Math.ceil(oy + bottom * uy - ny);
+    // Along the canvas's rows and columns, its pixels are the canvas's own: each is made where it goes, and copied.
+    const none = (v, of) => Math.abs(v) <= 1e-7 * Math.abs(of), upright = none(b, a) && none(c, d), turned = none(a, b) && none(d, c);
+    if (upright || turned) {
+      // (A pixel whose middle is on the edge is in on the right and at the bottom, not on the left nor at the top.)
+      const ex = 1e-5 / (upright ? a : b), ey = 1e-5 / (upright ? d : c);
+      x0 += ex; x1 += ex; y0 += ey; y1 += ey;
+    }
+    const part = (v) => { const f = v - Math.floor(v); return f < 0.002 || f > 0.998 ? 0 : Math.round(f * 256) / 256; };
+    const kx = Math.hypot(a, b) * ux, ky = Math.hypot(c, d) * uy;
+    const fx = upright ? part(Math.sign(a) * (a * ox + me)) : turned ? part(Math.sign(b) * (b * ox + mf)) : 0;
+    const fy = upright ? part(Math.sign(d) * (d * oy + mf)) : turned ? part(Math.sign(c) * (c * oy + me)) : 0;
+    // At `kx` by `ky` pixels a CSS pixel, the image's corner `fx`, `fy` in one, a clear pixel all around (its edge is smooth
+    // when it is turned).
+    const at = (kx, ky, fx, fy, smooth) => {
+      const w = Math.max(1, Math.ceil(iw * kx + fx - 1e-3)) + 2, h = Math.max(1, Math.ceil(ih * ky + fy - 1e-3)) + 2;
+      const across = (x) => (x - ox) / ux * kx + fx + 1, down = (y) => (y - oy) / uy * ky + fy + 1;
+      let l = 0, t = 0, r = w, u = h;
+      if (!(w * h <= SVG_WHOLE && w <= SVG_SIDE && h <= SVG_SIDE)) {
+        // Only what the canvas shows of it: where the canvas's corners are in it.
+        const xs = [], ys = [];
+        for (const [x, y] of [[0, 0], [cw, 0], [0, ch], [cw, ch]]) {
+          xs.push(across((d * (x - me) - c * (y - mf)) / det));
+          ys.push(down((a * (y - mf) - b * (x - me)) / det));
+        }
+        l = Math.max(0, Math.floor(Math.max(Math.min(...xs), across(x0))) - 1);
+        r = Math.min(w, Math.ceil(Math.min(Math.max(...xs), across(x1))) + 1);
+        t = Math.max(0, Math.floor(Math.max(Math.min(...ys), down(y0))) - 1);
+        u = Math.min(h, Math.ceil(Math.min(Math.max(...ys), down(y1))) + 1);
+        if (!(r > l && u > t)) return null;
+        const less = Math.min(1, SVG_SIDE / (r - l + 4), SVG_SIDE / (u - t + 4), Math.sqrt(SVG_PART / ((r - l + 4) * (u - t + 4))));
+        if (less < 1) return at(kx * less, ky * less, 0, 0, 1);
+      }
+      return { __proto__: null, kx, ky, fx, fy, smooth, across, down, l, t, w: r - l, h: u - t };
+    };
+    const drawn = (p, by) => by(svg, iw, ih, p.w, p.h, (p.l - p.fx - 1) / p.kx, (p.t - p.fy - 1) / p.ky, (p.l + p.w - p.fx - 1) / p.kx, (p.t + p.h - p.fy - 1) / p.ky, true);
+    let p = at(kx, ky, fx, fy, upright || turned ? 0 : 1);
+    if (!p) return null;
+    let e = drawn(p, svg.known);
+    // (One that moves or grows is drawn another way each time, at the price of all its shapes: past SVG_WAYS of them, each less
+    // than a second after the other, it is drawn at a few sizes only, the next larger one interpolated.)
+    if (!e) {
+      const { rec } = svg, now = realNow(), next = (k) => 2 ** (Math.ceil(Math.log2(k) * 4 - 1e-6) / 4);
+      rec.ways = now - rec.drawnAt < 1000 ? rec.ways + 1 : 1;
+      rec.drawnAt = now;
+      if (rec.ways > SVG_WAYS) p = at(next(kx), next(ky), 0, 0, 1);
+      if (!p || !(e = drawn(p, svg.pixels))) return null;
+    }
+    // (Interpolated, its edges are smooth with the clear pixels around it: they are in what is read, just.)
+    if (p.smooth) { const ex = 1e-4 / p.kx * ux, ey = 1e-4 / p.ky * uy; x0 -= ex; x1 += ex; y0 -= ey; y1 += ey; }
+    const user = (v, o, u, k, f) => o + (v - f - 1) / k * u;
+    x0 = Math.max(x0, user(p.l, ox, ux, p.kx, p.fx)); x1 = Math.min(x1, user(p.l + p.w, ox, ux, p.kx, p.fx));
+    y0 = Math.max(y0, user(p.t, oy, uy, p.ky, p.fy)); y1 = Math.min(y1, user(p.t + p.h, oy, uy, p.ky, p.fy));
+    if (!(x1 > x0 && y1 > y0)) return null;
+    return { __proto__: null, e, smooth: p.smooth,
+      at: [p.across(x0) - p.l, p.down(y0) - p.t, (x1 - x0) / ux * p.kx, (y1 - y0) / uy * p.ky, x0, y0, x1 - x0, y1 - y0] };
   }
   const canvasImageTypes = "'(HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'";
   // What a CanvasImageSource gives drawImage, createPattern and createImageBitmap: its pixels when the bridge has them
-  // ({ px, w, h }; a video, an SVG image has none here; `live` when they change after: a canvas's), whether what it
+  // ({ px, w, h }; an SVG image has its drawing, `svg`, in their place; `live` when they change after: a canvas's), whether what it
   // puts in a bitmap may be read back (clean), or null when it is not ready to be drawn (nothing happens). Throws as the
   // HTML Standard's usability check does.
   function imageSource(image, what) {
@@ -1069,12 +1194,12 @@
         }
         const urls = [getA(id, 'src'), ...srcsetURLs(getA(id, 'srcset'))].filter((u) => u !== null && u !== '');
         if (urls.length === 0) return null;
-        const pixels = imagePixelsOf(rec);
+        const pixels = imagePixelsOf(rec), svg = rec.kind === 'svg' ? svgSource(rec) : null;
         // (`tainted`: they are another origin's that CORS did not let through, whatever its src and the page's <base> say
         // by now. `foreign`: the same, said with the pixels themselves, which a page that changed the record on its way
         // through a Map of its own does not change.)
         const clean = !rec.tainted && ((rec.cors === true && getA(id, 'crossorigin') !== null) || (readableByPage(rec.url) && urls.every((u) => urlOriginClean(u, id))));
-        return pixels ? sourceOf(pixels.px, pixels.w, pixels.h, clean && !pixels.foreign, false, false, false) : sourceOf(null, rec.w, rec.h, clean, false, false, false);
+        return pixels ? sourceOf(pixels.px, pixels.w, pixels.h, clean && !pixels.foreign, false, false, false) : sourceOf(null, rec.w, rec.h, clean, false, false, false, svg);
       }
       if (isHtml(id, 'video')) {
         const shown = mediaApi ? mediaApi.picture(image) : null;
@@ -1310,7 +1435,7 @@
     // A pattern of the image's pixels as they are now (canvas_2d_recorder_context.cc; canvas_pattern.cc reads the
     // repetition: null and "" are "repeat"); null for an image not ready to be drawn.
     createPattern(image, repetition) {
-      ctxSlots(this);
+      const size = canvasSizeOf(ctxSlots(this));
       const what = "Failed to execute 'createPattern' on 'CanvasRenderingContext2D'";
       if (arguments.length < 2) throw new TypeError(`${what}: 2 arguments required, but only ${arguments.length} present.`);
       const mode = repetition === null ? '' : String(repetition);
@@ -1320,7 +1445,8 @@
       const pattern = new CanvasPattern();
       const across = mode === '' || mode === 'repeat' || mode === 'repeat-x', down = mode === '' || mode === 'repeat' || mode === 'repeat-y';
       // (Read last: nothing of the page's runs from here on.)
-      const src = imageSource(image, what);
+      let src = imageSource(image, what);
+      if (src && src.svg) src = svgAtItsSize(src, size[0], size[1]);
       if (!src) return null;
       // (Its own copy of pixels that may change, or that another realm made: they would keep an iframe's realm.)
       const spx = src.w && src.h ? src.px : null, copied = spx !== null && (src.live || PX.protoOf(spx) !== PX.U8C.prototype);
@@ -1393,7 +1519,7 @@
       }
     },
     // Another bitmap of the bridge's (a canvas, an OffscreenCanvas, an ImageBitmap) or an image's pixels (decoded here:
-    // imagePixelsOf) are drawn pixel by pixel; a video, an SVG image or an image the bridge cannot read draws nothing
+    // imagePixelsOf) are drawn pixel by pixel, an SVG image as svgPlaced says; an image the bridge cannot read draws nothing
     // here, but one of another origin taints all the same.
     drawImage(image, ...a) {
       const s = ctxSlots(this);
@@ -1413,11 +1539,24 @@
     if (!src) return;
     if (!src.clean) s.clean = false;
     if (!n.every(Number.isFinite)) return;
-    let [sx, sy, sw, sh, dx, dy, dw, dh] = n.length === 8 ? n : n.length === 4 ? [0, 0, src.w, src.h, ...n] : [0, 0, src.w, src.h, n[0], n[1], src.w, src.h];
-    if (!sw || !sh || !src.px) return;
+    const { svg } = src, canvas = svg ? canvasSizeOf(s) : null;
+    const [w, h] = svg ? svgSizeIn(svg.width, svg.height, svg.ratio, canvas[0], canvas[1]) : [src.w, src.h];
+    let [sx, sy, sw, sh, dx, dy, dw, dh] = n.length === 8 ? n : n.length === 4 ? [0, 0, w, h, ...n] : [0, 0, w, h, n[0], n[1], w, h];
+    if (!sw || !sh || !(src.px || svg)) return;
     [sx, sy, sw, sh] = normRect(sx, sy, sw, sh);
     [dx, dy, dw, dh] = normRect(dx, dy, dw, dh);
     if (!dw || !dh) return;
+    let smooth = s.state.imageSmoothingEnabled;
+    if (svg) {
+      // (One whose size is less than half a pixel draws nothing, however large it is asked for.)
+      const placed = Math.round(w) > 0 && Math.round(h) > 0 ? svgPlaced(svg, s.state.m, canvas[0], canvas[1], w, h, sx, sy, sw, sh, dx, dy, dw, dh) : null;
+      if (!placed) return;
+      const { e } = placed;
+      if (e.foreign) s.clean = false;
+      src = sourceOf(e.px, e.w, e.h, src.clean && !e.foreign, false, false, false);
+      [sx, sy, sw, sh, dx, dy, dw, dh] = placed.at;
+      smooth = placed.smooth === 1;
+    }
     const px = bitmapOf(s);
     if (!px) return;
     const spx = src.px, galpha = s.state.globalAlpha;
@@ -1425,9 +1564,9 @@
     // An image drawn at its size by a whole-pixel translation: here, as before.
     const [ma, mb, mc, md, me, mf] = s.state.m;
     const plain = ma === 1 && mb === 0 && mc === 0 && md === 1 && sw === dw && sh === dh && Number.isInteger(me + dx - sx) && Number.isInteger(mf + dy - sy);
-    if (nativeCanvas() && (s.state.clip || s.state.globalCompositeOperation !== 'source-over' || (s.state.imageSmoothingEnabled && !plain))) {
+    if (nativeCanvas() && (svg || s.state.clip || s.state.globalCompositeOperation !== 'source-over' || (smooth && !plain))) {
       const op = OPS[s.state.globalCompositeOperation] ?? 0;
-      const spec = new Float64Array([op, galpha, s.state.imageSmoothingEnabled && !plain ? 1 : 0, ...s.state.m, sx, sy, sw, sh, dx, dy, dw, dh]);
+      const spec = new Float64Array([op, galpha, smooth && !plain ? 1 : 0, ...s.state.m, sx, sy, sw, sh, dx, dy, dw, dh]);
       N.canvasImage(px, s.w, spx === px ? copyPixels(spx, src.w * src.h * 4) : spx, src.w, spec, s.state.clip);
       changed(ctx);
       return;
@@ -1737,6 +1876,20 @@
       resolve(bitmap);
     });
   }
+  // The size of a bitmap of a rectangle `w` by `h`, `width` by `height` asked for: one alone keeps the rectangle's ratio.
+  const bitmapSize = (w, h, width, height) => [width ?? (height === undefined ? w : Math.ceil(w * height / h)), height ?? (width === undefined ? h : Math.ceil(h * width / w))];
+  // An SVG image's source for a bitmap: the rectangle asked for, drawn at the size asked for. One that does not say its size has
+  // none but that.
+  function svgBitmap(src, crop, width, height, what) {
+    const { svg } = src, sized = svg.width >= 0 && svg.height >= 0;
+    if (!sized && (width === undefined || height === undefined)) throw fail('InvalidStateError', `${what}: The image element contains an SVG image without natural dimensions, and no resize options are specified.`);
+    const iw = sized ? svg.width : width, ih = sized ? svg.height : height, w = Math.round(iw), h = Math.round(ih);
+    if (!w || !h) throw fail('InvalidStateError', `${what}: The image source's ${w ? 'height' : 'width'} is 0.`);
+    const [x, y, cw, ch] = crop ? normRect(...crop) : [0, 0, w, h], [rw, rh] = bitmapSize(cw, ch, width, height);
+    if (!rw || !rh) throw fail('InvalidStateError', `${what}: The resize width or height is 0.`);
+    const e = svg.pixels(svg, iw, ih, rw, rh, x * iw / w, y * ih / h, (x + cw) * iw / w, (y + ch) * ih / h, false);
+    return sourceOf(e ? e.px : null, rw, rh, src.clean && !(e && e.foreign), false, false, e !== null);
+  }
   // createImageBitmap's: the image's pixels in the rectangle `crop` ([x, y, w, h], null for all of it) at `width` by
   // `height` (undefined, the rectangle's), each the nearest pixel's.
   function croppedBitmap(image, crop, width, height, flip, what) {
@@ -1749,13 +1902,18 @@
       src = blobImageSource(image, what);
     } else {
       src = imageSource(image, what);
+      if (src && src.svg) {
+        src = svgBitmap(src, crop, width, height, what);
+        crop = null;
+        width = height = undefined;
+      }
     }
     if (!src || (!src.px && !src.w)) throw fail('InvalidStateError', `${what}: The source image could not be decoded.`);
     const [cx, cy, cw, ch] = crop ? normRect(...crop) : [0, 0, src.w, src.h];
-    const rw = width === undefined ? cw : width, rh = height === undefined ? ch : height;
+    const [rw, rh] = bitmapSize(cw, ch, width, height);
     if (!rw || !rh) throw fail('InvalidStateError', `${what}: The resize width or height is 0.`);
-    // (A Blob's pixels, decoded for this bitmap alone, are its own when nothing is cropped, scaled or flipped.)
-    if (src.own && !crop && rw === src.w && rh === src.h && !flip) return makeImageBitmap(src.px, rw, rh, true);
+    // (A Blob's pixels, or an SVG image's, made for this bitmap alone, are its own when nothing is cropped, scaled or flipped.)
+    if (src.own && !crop && rw === src.w && rh === src.h && !flip) return makeImageBitmap(src.px, rw, rh, src.clean);
     const opx = pixelArray(rw, rh, what), spx = src.px;
     if (spx) {
       for (let y = 0; y < rh; y++) {

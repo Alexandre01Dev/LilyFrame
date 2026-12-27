@@ -7,7 +7,7 @@
 // as a 2D context's do (takeCanvases), at most once a call and only when drawn into. ----
 (function webglSetup(deps) {
   'use strict';
-  const { native, fail, changed, imageSource, imageDataOf, sizeOf, inPage, queueTask, fireEvent, Event } = deps;
+  const { native, fail, changed, imageSource, svgAtItsSize, imageDataOf, sizeOf, inPage, queueTask, fireEvent, Event } = deps;
   const OP = Object.create(null);
   native(0, 0).forEach((name, i) => { OP[name] = i; });
   const FOREIGN = 0xFFFFFFFF; // an object of another context: INVALID_OPERATION natively
@@ -403,6 +403,14 @@
       return null;
     }
     if (r === null) return { __proto__: null, px: new Uint8Array(0), w: 0, h: 0, kind: 3 };
+    if (r.svg) {
+      // An SVG image at its own size, whole pixels; one that does not say it is no texture (a browser's INVALID_VALUE).
+      r = r.svg.width >= 0 && r.svg.height >= 0 ? svgAtItsSize(r, 0, 0) : null;
+      if (r === null) {
+        jsError(st, 0x501);
+        return null;
+      }
+    }
     if (!r.clean) throw fail('SecurityError', `${what}: The image element contains cross-origin data, and may not be loaded.`);
     if (!r.w || !r.h) return { __proto__: null, px: new Uint8Array(0), w: 0, h: 0, kind: 3 };
     let px = r.px;

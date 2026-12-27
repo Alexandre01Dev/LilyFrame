@@ -94,6 +94,9 @@ fn answers(name: &str, asked: impl Fn(&str) -> Vec<(&'static str, String)>) -> (
     std::fs::write(base.join("img").join("upright.jpg"), jpeg_oriented(4, 2, 1)).unwrap();
     std::fs::write(base.join("img").join("wide.png"), png_head(30, 7)).unwrap();
     std::fs::write(base.join("img").join("logo.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'/>").unwrap();
+    for (name, root) in [("side.svg", "width='40'"), ("box.svg", "viewBox='0 0 1 1'"), ("em.svg", "width='1.5em' height='20.4'"), ("percent.svg", "width='100%' height='100%'")] {
+        std::fs::write(base.join("img").join(name), format!("<svg xmlns='http://www.w3.org/2000/svg' {root}/>")).unwrap();
+    }
     std::fs::write(base.join("img").join("notes.txt"), "not an image").unwrap();
     let site = Site(base.clone());
     let mut opened = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
@@ -123,22 +126,35 @@ fn an_images_size_is_answered_as_it_shows() {
     assert_eq!(got, ["[2,4]", "[4,2]", "[30,7]", "[40,20,1]", "0", "0", "0"]);
 }
 
+/// An SVG's, whose root says one side, its ratio, another unit or nothing: Edge 159's naturalWidth and naturalHeight.
+#[test]
+fn an_svgs_size_is_what_its_root_says() {
+    let (_site, got) = answers("svg-size", |root| ["side", "box", "em", "percent"].into_iter().map(|n| ("image.size", format!("{root}/img/{n}.svg"))).collect());
+    let got: Vec<&str> = got.iter().map(|a| a.as_deref().unwrap_or("(none)")).collect();
+    assert_eq!(got, ["[40,150,1]", "[150,150,1]", "[24,20,1]", "[300,150,1]"]);
+}
+
 /// `image.bytes` gives back what `image.put` keeps (a blob's or the network's image, for a canvas), nothing for an
 /// address it does not keep; `fetch` of a site's JPEG is typed image/jpeg (it was application/octet-stream).
 #[test]
 fn image_bytes_and_image_types() {
     let jpeg = jpeg_oriented(4, 2, 1);
     let b64 = lilyframe_host::files::base64_encode(&jpeg);
+    let svg = lilyframe_host::files::base64_encode(b"<svg xmlns='http://www.w3.org/2000/svg' width='7' height='5'/>");
     let (site, got) = answers("bytes", |_| {
         vec![
             ("image.put", format!("blob:file:///canvas-images-test\n{b64}")),
             ("image.bytes", "blob:file:///canvas-images-test".into()),
             ("image.bytes", "blob:file:///not-kept".into()),
+            ("image.put", format!("blob:file:///canvas-svg-test\n{svg}")),
+            ("image.bytes", "blob:file:///canvas-svg-test".into()),
         ]
     });
     assert_eq!(got[0].as_deref(), Some("[4,2]"));
     assert_eq!(got[1].as_deref(), Some(b64.as_str()));
     assert_eq!(got[2], None);
+    // (An SVG's text, for the bridge to draw it: nothing before, and a canvas drew nothing of it.)
+    assert_eq!((got[3].as_deref(), got[4].as_deref()), (Some("[7,5]"), Some(svg.as_str())));
     for (file, kind) in [("img/upright.jpg", "image/jpeg"), ("img/wide.png", "image/png"), ("img/logo.svg", "image/svg+xml"), ("img/notes.txt", "application/octet-stream")] {
         let fetched = lilyframe_host::files::fetch_path(&site.0.join(file).to_string_lossy());
         assert!(fetched.contains(&format!("\"content-type\":\"{kind}\"")), "{file}: {}", &fetched[..fetched.len().min(120)]);

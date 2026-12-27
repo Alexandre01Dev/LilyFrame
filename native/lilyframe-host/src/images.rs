@@ -187,6 +187,7 @@ pub fn keep_answered_image(name: Option<&str>, key: &str, bytes: Vec<u8>, opaque
     }
     let raster = crate::decode::format(&bytes).is_some();
     let (w, h) = store_web_image(key, bytes, no_store)?;
+    let (w, h) = web_image_svg(key).and_then(|(text, _)| svg_told_size(&text)).unwrap_or((w, h));
     if let Some(name) = drawn {
         let mut store = web_images().lock().unwrap_or_else(|e| e.into_inner());
         if store.names.len() >= 4096 {
@@ -307,9 +308,16 @@ fn svg_shown_size(text: &str) -> Option<(u32, u32)> {
     Some(((if w > 0.0 { w } else { 32.0 }).ceil() as u32, (if h > 0.0 { h } else { 32.0 }).ceil() as u32))
 }
 
+/// The size an SVG image has for a page's scripts, its img's naturalWidth and naturalHeight: what its root says of it in 300 by
+/// 150 (`Sides::size_in`), the nearest whole pixels (Edge 159; 0 for a side of less than half a one).
+fn svg_told_size(text: &str) -> Option<(u32, u32)> {
+    let (w, h) = crate::svg::sides(text).filter(|_| crate::svg::is_svg_text(text))?.size_in(300.0, 150.0);
+    Some((w.round() as u32, h.round() as u32))
+}
+
 /// An image file's size as it shows, for the bridge's `image.size` (its img's naturalWidth and naturalHeight before
 /// its canvases decode it): "[w,h]" for a raster, its head's size turned by its EXIF orientation (decode.rs, the rules
-/// a canvas draws it by); "[w,h,1]" for an SVG, sized as `put_web_image` sizes one; None for no file, or no image.
+/// a canvas draws it by); "[w,h,1]" for an SVG (`svg_told_size`); None for no file, or no image.
 pub fn file_image_size(path: &std::path::Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
     let path = path.to_str()?;
@@ -330,7 +338,7 @@ pub fn file_image_size(path: &std::path::Path) -> Option<String> {
     if length > lilyframe_compiler::site::MAX_IMAGE_BYTES {
         return None;
     }
-    let (w, h) = svg_shown_size(&lilyframe_compiler::site::decode_text(&lilyframe_compiler::held::read(path).ok()?))?;
+    let (w, h) = svg_told_size(&lilyframe_compiler::site::decode_text(&lilyframe_compiler::held::read(path).ok()?))?;
     Some(format!("[{w},{h},1]"))
 }
 
@@ -364,15 +372,25 @@ fn as_in_file(address: &str) -> (&str, bool) {
     address.strip_suffix(lilyframe_compiler::site::AS_IN_FILE).map_or((address, false), |a| (a, true))
 }
 
-/// The bytes `put_web_image` keeps for an address (a raster's), while it keeps them: the bridge's `image.bytes`.
+/// The bytes `put_web_image` keeps for an address (a raster's), while it keeps them.
 pub fn web_image_bytes(address: &str) -> Option<Arc<Cold>> {
     let store = web_images().lock().ok()?;
     store.get(address)?.bytes.clone()
 }
 
-/// Those a script gave for an address (`put_web_image`): its own to have back, unlike an answer drawn by that address.
-pub fn put_image_bytes(address: &str) -> Option<Arc<Cold>> {
-    web_images().lock().ok()?.entries.get(address)?.bytes.clone()
+/// The file of the image kept for an address, in base64, for a canvas of the page to draw it (the bridge's `image.bytes`): a
+/// raster's bytes, or an SVG's text, which the bridge draws at the pixels its canvas shows of it. `given`: that a script gave
+/// for it (`put_web_image`), its own to have back, unlike an answer drawn by that address.
+pub fn kept_image_file(address: &str, given: bool) -> Option<String> {
+    let (bytes, svg) = {
+        let store = web_images().lock().ok()?;
+        let entry = if given { store.entries.get(address) } else { store.get(address) }?;
+        (entry.bytes.clone(), entry.svg.clone())
+    };
+    match svg {
+        Some(text) => Some(crate::files::base64_encode(text.as_bytes())),
+        None => bytes.map(|bytes| crate::files::base64_encode(&bytes)),
+    }
 }
 
 /// Resolves a live-page image source beyond the site's own folder: a cached remote/blob image (`put_web_image`) or a
@@ -2602,17 +2620,22 @@ mod tests {
     /// more than the bridge gives of one, is given back whole.
     #[test]
     fn an_answered_image_is_kept_and_its_size_told() {
-        use super::{answered_image_key, file_image_size, has_web_image, keep_answered_image, web_image_bytes};
+        use super::{answered_image_key, file_image_size, has_web_image, keep_answered_image, kept_image_file, web_image_bytes};
         let key = |url: &str, opaque: bool| answered_image_key(url, !opaque, "https://page.test");
         // (A GIF's head says its size.)
         let gif = [&b"GIF89a"[..], &[5, 0, 7, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 5, 0, 7, 0]].concat();
-        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'></svg>".to_vec();
+        let svg = |root: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' {root}></svg>").into_bytes();
         let dir = std::env::temp_dir().join(format!("lfh-answered-image-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (name, bytes, size) in [("a.gif", gif.clone(), "[5,7]"), ("b.svg", svg, "[30,20,1]")] {
+        // (An SVG's as Edge 159 says an img's: the nearest whole pixels, a side it does not say 300 or 150, or its ratio's.)
+        let svgs = [("b.svg", "width='30' height='20'", "[30,20,1]"), ("c.svg", "width='30.4' height='1em'", "[30,16,1]"), ("d.svg", "width='40'", "[40,150,1]"), ("e.svg", "viewBox='0 0 1 1'", "[150,150,1]")];
+        for (name, bytes, size) in [("a.gif", gif.clone(), "[5,7]")].into_iter().chain(svgs.map(|(name, root, size)| (name, svg(root), size))) {
             let url = format!("https://answered.test/{name}");
             assert_eq!(keep_answered_image(Some(&url), &key(&url, false), bytes.clone(), false, false).as_deref(), Ok(size), "{name}");
             assert!(has_web_image(&url), "{name}");
+            // (A canvas has its file back, an SVG's as a raster's: by its own origin's key, and not as one a script gave.)
+            assert_eq!(kept_image_file(&key(&url, false), false), Some(crate::files::base64_encode(&bytes)), "{name}");
+            assert_eq!((kept_image_file(&key(&url, true), false), kept_image_file(&url, true)), (None, None), "{name}");
             std::fs::write(dir.join(name), &bytes).unwrap();
             assert_eq!(file_image_size(&dir.join(name)).as_deref(), Some(size), "{name}: as its file's");
         }

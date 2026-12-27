@@ -1564,14 +1564,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             view.wake_now();
             Some(format!("[{w},{h}]"))
         }
-        // The bytes `image.put` keeps for an address, in base64, for a canvas to draw them (its decoded pixels are the
-        // bridge's); nothing once they are gone (the bridge fetches them again). Those of an img's answer (`fetch.answers`)
-        // by its address, resolved, and on the next line `cors` or `no-cors`: what CORS let this page read, or what it did
-        // not, which taints the canvas; or the file the main process named, when the page was built with that one.
+        // The file `image.put` keeps for an address, in base64, for a canvas to draw it (a raster's bytes or an SVG's text:
+        // its pixels are the bridge's); nothing once it is gone (the bridge fetches it again). That of an img's answer
+        // (`fetch.answers`) by its address, resolved, and on the next line `cors` or `no-cors`: what CORS let this page read,
+        // or what it did not, which taints the canvas; or the file the main process named, when the page was built with that one.
         "image.bytes" => {
-            let bytes = match arg.split_once('\n') {
+            match arg.split_once('\n') {
                 Some((address, mode)) if page || CALLER.with(|c| c.get()) == REALM_FRAME => {
-                    let kept = crate::images::web_image_bytes(&crate::images::answered_image_key(address, mode == "cors", &view.origin));
+                    let kept = crate::images::kept_image_file(&crate::images::answered_image_key(address, mode == "cors", &view.origin), false);
                     if kept.is_none() && page {
                         let file = crate::electron::file_kept(&picture_asked(arg).1)?;
                         let bytes = lilyframe_compiler::held::read(&lilyframe_compiler::site::os_path(&file)).ok()?;
@@ -1579,10 +1579,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                     }
                     kept
                 }
-                None if page => crate::images::put_image_bytes(arg.trim()),
+                None if page => crate::images::kept_image_file(arg.trim(), true),
                 _ => None,
-            };
-            bytes.map(|bytes| crate::files::base64_encode(&bytes))
+            }
         }
         // Whether an image of the web is still to come ("1"), asked now if it was not (`electron::picture_file`): its img
         // waits for it, not its page. One that says how it is asked for (`picture_asked`) may be another origin's: nothing

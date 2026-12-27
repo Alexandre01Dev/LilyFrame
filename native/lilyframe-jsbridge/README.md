@@ -560,8 +560,18 @@ gradients keep their state and draw no pixels. What a script can read back is wh
   be decoded.", "The ImageBitmap could not be allocated."). Formats are decode.rs's (PNG, JPEG, GIF, BMP, WebP, ICO),
   on macOS (ImageIO, its colours converted to sRGB) and Windows (WIC); elsewhere an image has its size and draws
   nothing.
-- Not as in Chromium: an SVG image or a video gives no pixels (an SVG img loads, sized as the host says, and draws
-  nothing); `premultiplyAlpha: 'none'` and `colorSpaceConversion: 'none'` are not honoured (the pixels are always as
+- An SVG image (`src/image/svg.rs`, by the engine the hosts draw their pages' SVG with, `native/lilyframe-svg`, linked
+  in) is drawn as Edge 159 draws one (`src/tests_canvas_svg.txt`): the shapes themselves at the pixels they cover, sharp
+  at any size and whatever `imageSmoothingEnabled` says. Its `naturalWidth` and `naturalHeight` are what its root says in
+  300 by 150, whole pixels (a percentage says nothing); on a canvas one that says no size takes the canvas's. Its
+  drawings are kept with the decoded images, one for each size and place in a pixel; one that moves or grows is drawn at a
+  few sizes only after its 32nd, interpolated. `createImageBitmap` draws it at the size asked for; one that does not say
+  both its sides needs both of them asked for (`InvalidStateError`), and is no WebGL texture (`INVALID_VALUE`). A Blob is
+  one by its type, `image/svg+xml`, alone.
+- Not as in Chromium: a file that is not well-formed XML, or has no SVG namespace, may still be an SVG image; an `image`
+  of another file in one draws nothing (Chromium: a broken image's icon); one with animations is drawn without them
+  (Chromium: as they begin, or as they are when its img is in the page); `createImageBitmap` of one that says no size, both asked for, draws it (Edge 159: a blank bitmap).
+  `premultiplyAlpha: 'none'` and `colorSpaceConversion: 'none'` are not honoured (the pixels are always as
   Chromium shows the image); an animated image draws its first frame; images draw at the nearest pixel, whatever
   `imageSmoothingEnabled` says; a pattern's `setTransform` is ignored, and only `fillRect` fills with one; `sizes` is
   not parsed (100vw); the taint looks at every URL of `src` and `srcset` (Blink at the one chosen), so a `srcset`

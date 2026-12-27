@@ -4,11 +4,13 @@
 //! are the bridge's own bitmap (a canvas's pixels live in the bridge; the host only shows them).
 //!
 //! And the other way, an image file's pixels for a canvas to draw (drawImage, createPattern and createImageBitmap of an
-//! img or a Blob): `__dom.imageInfo(source)` and `__dom.imageDecode(source, out)`, by the host's own decoder (`decode`).
+//! img or a Blob): `__dom.imageInfo(source)` and `__dom.imageDecode(source, out)`, by the host's own decoder (`decode`);
+//! an SVG's, by the hosts' own SVG engine (svg.rs).
 
 pub mod deflate;
 pub mod jpeg;
 pub mod png;
+pub mod svg;
 
 /// The host's decoder (lilyframe-host/src/decode.rs), compiled here as well: one decoder and one statement of its rules
 /// (the formats known by their signature only, the bombs' bounds, the system's codecs, EXIF orientation, alpha rounded
