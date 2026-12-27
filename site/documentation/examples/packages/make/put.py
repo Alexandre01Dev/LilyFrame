@@ -1,5 +1,5 @@
 import os,shutil,subprocess,json
-site='/Users/alexandre/RiderProjects/lf-wt/site-public/site/documentation'
+site=os.path.abspath(os.path.join(os.path.dirname(__file__),'..','..','..'))
 skip=shutil.ignore_patterns('.frog','frog.lock','native','gen','notes','pond.bmp','card','*.bin','.DS_Store','gen_app.flet')
 def files(src,dst):
     if os.path.exists(dst): shutil.rmtree(dst)

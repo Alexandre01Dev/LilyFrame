@@ -1,4 +1,4 @@
-// from: 67411325
+// from: e158869b
 include std.dom;
 import site.{Page, Lead, Window, Xref};
 
@@ -7,7 +7,7 @@ export fun App(): Node {
         <Lead>Une petite page, suivie de son fichier jusqu’à l’écran. Chaque étape a sa page.</Lead>
         <Window id="inside/page"/>
         <p>Un titre, une note et un bouton. Appuyez sur le bouton : la note change. Voici ce qui se passe entre les deux, dans l’ordre où cela se passe.</p>
-        <svg viewBox="0 0 360 716" width="100%" style={{"max-width": "440px", "display": "block", "margin": "0 auto"}} role="group" aria-label="Le chemin du fichier à l’écran, en sept étapes">
+        <svg viewBox="0 0 360 716" width="100%" style={{"max-width": "440px", "display": "block", "margin": "36px auto 0"}} role="group" aria-label="Le chemin du fichier à l’écran, en sept étapes">
         <a href="reading.html">
         <rect x="20" y="8" width="320" height="56" rx="12" style={{"fill": "var(--lf-deep)", "stroke": "var(--lf-water)", "stroke-width": "1.5"}}></rect>
         <text x="180" y="32" text-anchor="middle" style={{"fill": "var(--lf-ink)", "font-size": "17px", "font-weight": "500"}}>Lire le HTML</text>
@@ -49,7 +49,8 @@ export fun App(): Node {
         <text x="180" y="512" text-anchor="middle" style={{"fill": "var(--lf-ink)", "font-size": "17px", "font-weight": "500"}}>Quand ça change</text>
         <text x="180" y="532" text-anchor="middle" style={{"fill": "var(--lf-soft)", "font-size": "13px"}}>seulement ce qu’il faut</text>
         </a>
-        <path d="M340 516 h12 v-400 h-12 m7 -6 l-7 6 l7 6" style={{"fill": "none", "stroke": "var(--lf-pink)", "stroke-width": "2", "stroke-dasharray": "5 4"}}></path>
+        <path d="M340 516 h12 v-400 h-10" style={{"fill": "none", "stroke": "var(--lf-pink)", "stroke-width": "2", "stroke-dasharray": "5 4"}}></path>
+        <path d="M347 110 l-7 6 l7 6" style={{"fill": "none", "stroke": "var(--lf-pink)", "stroke-width": "2"}}></path>
         <text x="180" y="576" text-anchor="middle" style={{"fill": "var(--lf-pink)", "font-size": "13px"}}>Le trait en tirets : un changement remonte aux styles.</text>
         </svg>
         <p>Chaque case du dessin est un lien. La touche Tab les atteint aussi.</p>
