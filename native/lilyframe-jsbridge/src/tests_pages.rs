@@ -397,3 +397,21 @@ fn a_frames_navigation_says_its_answers_status() {
     let status = "performance.getEntriesByType('navigation')[0].responseStatus";
     assert_eq!(top.task(&format!("return [f.contentWindow.{status}, {status}].join()")), "404,0");
 }
+
+/// Each page of a world may use as much memory as when it had a world of its own: two hold what one alone may not, and a
+/// page that goes takes its share with it.
+#[test]
+fn a_page_of_a_world_brings_its_own_share_of_memory() {
+    let top = Page::world("http://a.test/top.html", TOP);
+    let limit = || world::World::of(top.js).unwrap().memory.borrow().limit() >> 20;
+    assert_eq!(limit(), 64);
+    let f = top.host_id("f");
+    let child = top.within(f, "http://a.test/child.html", "<!doctype html>", "[0]", "[\"http://a.test\"]");
+    assert_eq!(limit(), 128);
+    let hold = "globalThis.held = new Uint8Array(40 << 20); return held.length >> 20";
+    assert_eq!((top.task(hold), child.task(hold)), ("40".into(), "40".into()));
+    let room = world::World::of(top.js).unwrap().memory.borrow().room().unwrap();
+    assert!(room < 48 << 20, "what the two hold counts against what the two have: {} MB left", room >> 20);
+    unsafe { lfjs_free_page(top.js, child.number) };
+    assert_eq!(limit(), 64);
+}

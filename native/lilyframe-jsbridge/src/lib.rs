@@ -766,9 +766,22 @@ pub unsafe extern "C" fn lfjs_new_page(js: *mut Lfjs, host: LfjsHost, user: *mut
         world::World::release(world);
     } else {
         first.pages.borrow_mut().push((page, world));
+        share_memory(js, first, true);
     }
     unsafe { lilyjs_enter_page(js, was) };
     page
+}
+
+/// A page comes in the world of page `first`, or goes from it: the memory its scripts may use comes and goes with it, as
+/// when each page was a world of its own. (All of a page's iframes had the 64 MB of the page alone: a dozen of them, and its
+/// workers did not start, its pictures did not come, a word of it nowhere.)
+fn share_memory(js: *mut Lfjs, first: &world::World, comes: bool) {
+    let family = first.memory.borrow().clone();
+    let limit = family.join(first.limits.get().0, comes);
+    if limit > 0 {
+        // SAFETY: a live world, on its thread.
+        unsafe { lilyjs_set_memory_limit(js, limit) };
+    }
 }
 
 /// The page of world `js` the next calls are for (`lfjs_new_page`'s number, 0 the world's own); the one they were for.
@@ -806,6 +819,7 @@ pub unsafe extern "C" fn lfjs_free_page(js: *mut Lfjs, page: c_int) {
         let_go(&*world);
         lilyjs_free_page(js, page);
         world::World::release(world);
+        share_memory(js, first, false);
     }));
 }
 

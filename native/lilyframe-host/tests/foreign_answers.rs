@@ -723,8 +723,8 @@ fn another_sites_answers_reach_no_built_in_of_the_page() {
     }
     let (own, other): (Vec<&String>, Vec<&String>) = lines.iter().partition(|l| l.starts_with("own ") || l.starts_with("cors "));
     for line in own {
-        // (An iframe within a srcdoc's page has no window here yet; a browser's page reads it.)
-        let missing = line.starts_with("own iframe in a srcdoc's page [") && line.contains("]: null TypeError TypeError;");
+        // (An iframe within a srcdoc's page is not to be read here yet, by the page around the two; a browser's page reads it.)
+        let missing = line.starts_with("own iframe in a srcdoc's page [") && line.contains("]: null SecurityError SecurityError;");
         assert!(missing || ["length 16", "read QZ7", "ran QZ7"].iter().any(|w| line.contains(w)), "the page reads its own: {line}");
         let watched = ["own fetch [", "cors fetch [", "own worker ["].iter().any(|w| line.starts_with(w));
         assert!(!watched || !line.ends_with("seen by nothing"), "the page's own is seen: {line}");
