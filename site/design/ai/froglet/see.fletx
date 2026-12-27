@@ -1,0 +1,159 @@
+include std.dom;
+include std.webgl;
+include "see.moss" as s;
+import kit.{tr, roomy};
+import board.{Board};
+import button.{ButtonTo, Link};
+
+// The first screen of the page about AI. One app, twice in the same place: as people see it, and as an assistant reads it in LilyFrame's inspector.
+// The pink line between the two goes by itself to what the assistant looks at. One can point at anything, or pull the line.
+
+/// One element of the app, where it stands in it, and what the inspector says of it.
+record Spot { id: String, tag: String, says: String, x: Float, y: Float, w: Float, h: Float }
+
+/// What the inspector answers for each kind of element: read in LilyFrame itself (check/), the same words in the two languages.
+record Look { ink: String, ground: String, face: String }
+fun lookOf(id: String): Look { return if (roomy()) wideLook(id) else phoneLook(id); }
+fun wideLook(id: String): Look {
+    const next = id.endsWith("-3");
+    if (id == "name") { return Look(ink: "#15120E", ground: "", face: "Inter 650, 22px"); }
+    if (id == "clock") { return Look(ink: "#15120E", ground: "", face: "Inter 500, 22px"); }
+    if (id.startsWith("follow")) { return Look(ink: "#FFFFFF", ground: "#15120E", face: "Inter 600, 18px"); }
+    if (id.startsWith("track")) { return Look(ink: "#F7F4EC", ground: "#15120E", face: if (next) "Inter 650, 44px" else "Inter 650, 28px"); }
+    if (id.startsWith("state")) { return Look(ink: if (next) "#15120E" else "#6F695D", ground: "", face: "Inter 500, 19px"); }
+    return Look(ink: "#15120E", ground: "", face: if (next) "Inter 600, 60px" else "Inter 600, 36px");
+}
+/// (in one narrow column, the same things in other sizes)
+fun phoneLook(id: String): Look {
+    const next = id.endsWith("-3");
+    if (id == "name") { return Look(ink: "#15120E", ground: "", face: "Inter 650, 22px"); }
+    if (id == "clock") { return Look(ink: "#15120E", ground: "", face: "Inter 500, 22px"); }
+    if (id.startsWith("follow")) { return Look(ink: "#FFFFFF", ground: "#15120E", face: "Inter 600, 16px"); }
+    if (id.startsWith("track")) { return Look(ink: "#15120E", ground: "", face: "Inter 650, 28px"); }
+    if (id.startsWith("state")) { return Look(ink: if (next) "#15120E" else "#6F695D", ground: "", face: "Inter 500, 16px"); }
+    return Look(ink: "#15120E", ground: "", face: "Inter 600, 24px");
+}
+/// Where there is no room for its name over it, a thing has it on its left or on its right; in a narrow column, some have no room at all.
+fun isNamed(id: String): Bool { return roomy() || id == "clock" || id.startsWith("town") || id.startsWith("track"); }
+fun isBefore(id: String): Bool { return id == "clock" || (id.startsWith("track") && (!roomy() || !id.endsWith("-3"))); }
+fun isAfter(id: String): Bool { return id == "name" || ((id.startsWith("hour") || id.startsWith("town")) && (!roomy() || !id.endsWith("-3"))); }
+fun whole(v: Float): String { return str(Int(v + 0.5)); }
+
+/// What the assistant looks at when nobody shows it anything, in this order.
+fun round(): List<String> { return ["town-3", "follow-3", "track-12", "town-7", "state-12", "hour-3", "track-4", "town-12"]; }
+
+export fun See(): Node {
+    state spots: List<Spot> = List<Spot>();
+    state eyes = "town-3";
+    state line = -1.0;
+    state held = false;
+    state keyed = false;
+    var wide: Float = 0.0;
+    var tall: Float = 0.0;
+    var step: Int = 0;
+    var quiet: Int = 0;
+    var hold: Float = 0.0;
+    const calm = lessMotion();
+
+    const here = fun(): Spot? { for (o in spots) { if (o.id == eyes) { return o; } }; return null; };
+    const field = fun(name: String, says: String): Node { return <div class={s.seeField}><dt class={s.seeWhat}>{name}</dt><dd class={s.seeValue}>{says}</dd></div>; };
+    const chip = fun(c: String): Node { return <i class={s.seeChip} style={{"background": c}}></i>; };
+
+    const real: Element = <div class={s.seeWhole}><Board phone={!roomy()}/></div>;
+    const lines: Element = <div class={s.seeWhole} aria-hidden="true" inert={true} style={{"-webkit-text-stroke": "2.2px #A9F0CF", "-webkit-text-fill-color": "#081C22", "paint-order": "stroke"}}><Board phone={!roomy()} ghost={true}/></div>;
+    const over: Element = <div class={s.seeOver(held: held)}>
+        <div class={s.seeInside(held: held)} data-inside="">{lines}
+            {for (o in spots) key(o.id) <span class={s.seeName(none: !isNamed(o.id), lit: o.id == eyes, before: isBefore(o.id), after: isAfter(o.id))} style={{"left": str(if (isAfter(o.id)) o.x + o.w else o.x) + "px", "top": str(if (isAfter(o.id) || isBefore(o.id)) o.y + o.h / 2.0 else o.y) + "px"}}>{o.tag}</span>}
+        </div>
+    </div>;
+    const ring: Element = <div class={s.seeRing} aria-hidden="true"><b class={s.seeTag}>{tr(fr: "IA", en: "AI")}</b></div>;
+    const slide: Element = <input class={s.seeSlide} type="range" min="0" max="100" step="5" value="50" aria-label={tr(fr: "La ligne entre ce que vous voyez et ce que l’assistant voit", en: "The line between what you see and what the assistant sees")}
+        onInput={fun(e: Event) { quiet = 4; for (n in 0..21) { if (str(n * 5) == (e.target as Element).value) { line = wide * Float(n * 5) / 100.0; } } }}
+        onFocus={fun(e: Event) { keyed = true; }} onBlur={fun(e: Event) { keyed = false; }}/>;
+    const pull: Element = <div class={s.seePull(held: held)} aria-hidden="true" onTouchStart={fun(e: Event) { e.preventDefault(); }}
+        onPointerDown={fun(e: Event) { if (e.button != 0) { return; }; e.preventDefault(); hold = Float(e.clientX) - line; held = true; }}><i class={s.seeHandle(keyed: keyed, held: held)}></i></div>;
+    const view: Element = <div class={s.seeView}>{real}{over}{ring}{pull}{slide}</div>;
+
+    // (small letters take a finer line)
+    for (e in lines.querySelectorAll("[data-seen]")) { const id = e.getAttribute("data-seen") ?? ""; if (id == "name" || id == "clock" || id.startsWith("state") || id.startsWith("follow") || !roomy()) { (e as Element).style.setProperty("-webkit-text-stroke-width", "1.3px"); } }
+
+    // ---- where things stand
+    const goTo = fun(id: String) { eyes = id; const o = here(); if (o != null) { line = o.x + o.w * (if (id == "town-3") 0.36 else 0.44); } };
+    const measure = fun() {
+        const box = view.getBoundingClientRect();
+        if (Float(box.width) < 2.0) { return; }
+        wide = Float(box.width);
+        tall = Float(box.height);
+        const found = List<Spot>();
+        for (e in real.querySelectorAll("[data-seen]")) {
+            const r = e.getBoundingClientRect();
+            const id = e.getAttribute("data-seen") ?? "";
+            if (!id.startsWith("train")) { found.add(Spot(id: id, tag: e.tagName.toLower(), says: e.textContent, x: Float(r.left) - Float(box.left), y: Float(r.top) - Float(box.top), w: Float(r.width), h: Float(r.height))); }
+        }
+        spots = found;
+        if (line < 0.0) { line = wide; }
+    };
+    // (the drawing goes the other way inside, by as much: it stays where it is while its window moves over it)
+    effect {
+        over.style.setProperty("transform", "translateX(" + str(max(0.0, line)) + "px)");
+        pull.style.setProperty("transform", "translateX(" + str(line) + "px)");
+        if (wide > 2.0) { (slide as Element).value = str(Int(line / wide * 20.0 + 0.5) * 5); }
+        for (e in over.querySelectorAll("[data-inside]")) { (e as Element).style.setProperty("transform", "translateX(" + str(-max(0.0, line)) + "px)"); }
+    }
+    effect {
+        const o = here();
+        ring.style.setProperty("opacity", if (o == null) "0" else "1");
+        if (o != null) { ring.style.setProperty("transform", "translate(" + str(o.x - 5.0) + "px, " + str(o.y - 5.0) + "px)"); ring.style.setProperty("width", str(o.w + 10.0) + "px"); ring.style.setProperty("height", str(o.h + 10.0) + "px"); }
+    }
+
+    // ---- by itself: from one thing to the next, while the screen is in view and nobody points at anything
+    const inView = fun(): Bool { const r = view.getBoundingClientRect(); return Float(r.bottom) > 120.0 && Float(r.top) < Float(window.innerHeight) - 80.0; };
+    const turn = fun() {
+        if (!inView() || held) { return; }
+        if (quiet > 0) { quiet = quiet - 1; return; }
+        step = (step + 1) % round().length;
+        measure();
+        goTo(round()[step]);
+    };
+    // (the app takes its other shape a frame after the width changes: it is measured again then)
+    const again = fun() { measure(); goTo(eyes); };
+    window.addEventListener("resize", fun(e: Event) { again(); setTimeout(again, 120); });
+    window.addEventListener("load", fun(e: Event) { measure(); goTo(eyes); });
+    window.addEventListener("pointermove", fun(e: Event) { if (held) { line = clamp(Float(e.clientX) - hold, 0.0, wide); quiet = 3; } });
+    const drop = fun(e: Event) { if (held) { held = false; quiet = 3; } };
+    window.addEventListener("pointerup", drop);
+    window.addEventListener("pointercancel", drop);
+    view.addEventListener("pointermove", fun(e: Event) {
+        if (held) { return; }
+        const box = view.getBoundingClientRect();
+        const x = Float(e.clientX) - Float(box.left);
+        const y = Float(e.clientY) - Float(box.top);
+        for (o in spots) { if (x > o.x - 4.0 && x < o.x + o.w + 4.0 && y > o.y - 4.0 && y < o.y + o.h + 4.0) { eyes = o.id; quiet = 2; } }
+    });
+    // (the button of the app says something else once it is pressed)
+    view.addEventListener("click", fun(e: Event) { setTimeout(measure, 30); });
+    setTimeout(fun() { measure(); if (calm) { goTo("town-3"); } }, 60);
+    if (!calm) { setTimeout(fun() { measure(); goTo("town-3"); setInterval(turn, 3400); }, 900); }
+
+    return <section class={s.see(thin: !roomy())}>
+        <div class={s.seeWords(thin: !roomy())}>
+            <h1 class={s.seeTitle} style={{"text-wrap": "balance"}}>{tr(fr: "Ce que vous voyez,", en: "What you see,")}<br/>{tr(fr: "votre assistant le voit aussi.", en: "your assistant sees too.")}</h1>
+            <div>
+                <p class={s.seeLead} style={{"text-wrap": "pretty"}}>{tr(fr: "LilyFrame ouvre votre app et dit à votre assistant ce qu’il y a dedans : chaque élément, sa place, ses couleurs. Il n’a rien à deviner.", en: "LilyFrame opens your app and tells your assistant what is in it: each element, its place, its colours. It does not have to guess.")}</p>
+                <p class={s.seeWays}><ButtonTo says={tr(fr: "Le voir écrire une app", en: "Watch it write an app")} href="#ai" main={true}/><Link says={tr(fr: "LilyFrame Studio, bientôt", en: "LilyFrame Studio, soon")} href="#studio"/></p>
+            </div>
+        </div>
+        <figure class={s.seeFigure}>
+            <div class={s.seeWindow(thin: !roomy())}><p class={s.seeBar}><i class={s.seeDot}></i><i class={s.seeDot}></i><i class={s.seeDot}></i><span>{tr(fr: "Départs", en: "Departures")}</span></p>{view}</div>
+            <dl class={s.seeSaid(thin: !roomy())}>
+                {field(tr(fr: "Élément", en: "Element"), here()?.tag ?? "")}
+                {field(tr(fr: "Texte", en: "Text"), here()?.says ?? "")}
+                {field(tr(fr: "Position", en: "Position"), whole(here()?.x ?? 0.0) + ", " + whole(here()?.y ?? 0.0))}
+                {field(tr(fr: "Taille", en: "Size"), whole(here()?.w ?? 0.0) + " × " + whole(here()?.h ?? 0.0))}
+                <div class={s.seeField}><dt class={s.seeWhat}>{if (lookOf(eyes).ground == "") tr(fr: "Couleur", en: "Colour") else tr(fr: "Couleur et fond", en: "Colour and background")}</dt><dd class={s.seeValue}>{chip(lookOf(eyes).ink)}{lookOf(eyes).ink}{if (lookOf(eyes).ground != "") <span class={s.seeAnd}>{chip(lookOf(eyes).ground)}{lookOf(eyes).ground}</span>}</dd></div>
+                {field(tr(fr: "Police", en: "Typeface"), lookOf(eyes).face)}
+            </dl>
+            <p class={s.seeFrom}>{tr(fr: "Couleur et police : relevées dans LilyFrame le 27 décembre 2026. Position et taille : mesurées ici, dans votre navigateur.", en: "Colour and typeface: read in LilyFrame on 27 December 2026. Position and size: measured here, in your browser.")}</p>
+        </figure>
+    </section>;
+}

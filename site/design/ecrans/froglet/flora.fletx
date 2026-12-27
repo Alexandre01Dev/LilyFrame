@@ -1,0 +1,184 @@
+include std.dom;
+include "flora.moss" as s;
+
+// The lilies of the pond: four leaves and a flower, the drawings that site/home/flora.js makes from their seed. Each stands on the point where it floats.
+
+fun LeafLarge(): Node {
+    return <svg class={s.floraDrawing} width="1" height="1" aria-hidden="true">
+        <defs>
+        <linearGradient id="p1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4FA36F"/><stop offset=".5" stop-color="#23664A"/><stop offset="1" stop-color="#123F36"/></linearGradient>
+        </defs>
+        <path d="M0 0L131.6 25.3L123.2 31.7L107.9 36.3L92.3 40.5L78.5 45.6L61.2 49.1L41.2 50.1L22.3 51.7L2.9 53.6L-16.9 52.9L-35.5 50.4L-54.8 49.0L-74.1 47.0L-89.1 42.4L-102.5 37.3L-118.3 33.0L-130.8 27.5L-136.3 20.7L-142.4 14.2L-150.5 7.7L-151.4 0.7L-146.5 -6.1L-144.6 -13.0L-141.7 -20.0L-130.8 -25.9L-117.8 -31.2L-107.5 -37.1L-94.0 -42.3L-75.5 -45.2L-57.6 -47.9L-40.4 -51.6L-20.9 -53.0L-1.0 -52.0L18.6 -52.0L38.7 -52.0L56.9 -49.1L73.1 -45.1L91.0 -42.1L107.6 -38.1L118.1 -32.1L127.6 -26.1L139.9 -20.5L146.8 -13.9L146.7 -6.8L148.5 -0.0Z" fill="#031013" opacity=".5" transform="translate(0 9) scale(1.03 1)"/>
+        <path d="M0 0L131.6 25.3L123.2 31.7L107.9 36.3L92.3 40.5L78.5 45.6L61.2 49.1L41.2 50.1L22.3 51.7L2.9 53.6L-16.9 52.9L-35.5 50.4L-54.8 49.0L-74.1 47.0L-89.1 42.4L-102.5 37.3L-118.3 33.0L-130.8 27.5L-136.3 20.7L-142.4 14.2L-150.5 7.7L-151.4 0.7L-146.5 -6.1L-144.6 -13.0L-141.7 -20.0L-130.8 -25.9L-117.8 -31.2L-107.5 -37.1L-94.0 -42.3L-75.5 -45.2L-57.6 -47.9L-40.4 -51.6L-20.9 -53.0L-1.0 -52.0L18.6 -52.0L38.7 -52.0L56.9 -49.1L73.1 -45.1L91.0 -42.1L107.6 -38.1L118.1 -32.1L127.6 -26.1L139.9 -20.5L146.8 -13.9L146.7 -6.8L148.5 -0.0Z" fill="#0E3A31" transform="translate(0 3)"/>
+        <path d="M0 0L131.6 25.3L123.2 31.7L107.9 36.3L92.3 40.5L78.5 45.6L61.2 49.1L41.2 50.1L22.3 51.7L2.9 53.6L-16.9 52.9L-35.5 50.4L-54.8 49.0L-74.1 47.0L-89.1 42.4L-102.5 37.3L-118.3 33.0L-130.8 27.5L-136.3 20.7L-142.4 14.2L-150.5 7.7L-151.4 0.7L-146.5 -6.1L-144.6 -13.0L-141.7 -20.0L-130.8 -25.9L-117.8 -31.2L-107.5 -37.1L-94.0 -42.3L-75.5 -45.2L-57.6 -47.9L-40.4 -51.6L-20.9 -53.0L-1.0 -52.0L18.6 -52.0L38.7 -52.0L56.9 -49.1L73.1 -45.1L91.0 -42.1L107.6 -38.1L118.1 -32.1L127.6 -26.1L139.9 -20.5L146.8 -13.9L146.7 -6.8L148.5 -0.0Z" fill="url(#p1)"/>
+        <path d="M0 0L87.9 33.3M0 0L13.8 45.2M0 0L-65.8 39.1M0 0L-119.2 17.4M0 0L-125.0 -11.2M0 0L-80.9 -35.4M0 0L-4.6 -45.4M0 0L73.6 -37.3M0 0L122.4 -14.4" stroke="#7FD09B" stroke-opacity=".22" stroke-width="1.4" fill="none"/>
+        </svg>;
+}
+
+fun LeafSmall(): Node {
+    return <svg class={s.floraDrawing} width="1" height="1" aria-hidden="true">
+        <defs>
+        <linearGradient id="p2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4FA36F"/><stop offset=".5" stop-color="#23664A"/><stop offset="1" stop-color="#123F36"/></linearGradient>
+        </defs>
+        <path d="M0 0L-56.5 27.3L-67.4 24.9L-74.4 21.1L-80.6 17.3L-88.6 13.8L-93.5 9.6L-93.7 5.1L-94.9 0.7L-96.9 -3.8L-93.9 -8.1L-87.9 -12.1L-83.8 -16.3L-78.6 -20.4L-69.0 -23.4L-58.7 -26.0L-49.7 -29.2L-38.8 -31.5L-26.1 -32.2L-13.8 -33.0L-1.5 -34.3L11.2 -33.9L23.2 -32.2L35.3 -31.2L47.8 -30.0L57.5 -27.1L65.9 -23.8L75.8 -21.0L84.0 -17.5L87.6 -13.2L91.1 -8.9L96.2 -4.8L97.1 -0.3L93.8 4.1L92.2 8.4L90.5 12.9L83.7 16.8L75.1 20.1L68.3 23.8L59.9 27.2L48.1 29.0L36.5 30.7L25.4 33.0L13.0 34.0L0.2 33.4L-12.2 33.2Z" fill="#031013" opacity=".5" transform="translate(0 9) scale(1.03 1)"/>
+        <path d="M0 0L-56.5 27.3L-67.4 24.9L-74.4 21.1L-80.6 17.3L-88.6 13.8L-93.5 9.6L-93.7 5.1L-94.9 0.7L-96.9 -3.8L-93.9 -8.1L-87.9 -12.1L-83.8 -16.3L-78.6 -20.4L-69.0 -23.4L-58.7 -26.0L-49.7 -29.2L-38.8 -31.5L-26.1 -32.2L-13.8 -33.0L-1.5 -34.3L11.2 -33.9L23.2 -32.2L35.3 -31.2L47.8 -30.0L57.5 -27.1L65.9 -23.8L75.8 -21.0L84.0 -17.5L87.6 -13.2L91.1 -8.9L96.2 -4.8L97.1 -0.3L93.8 4.1L92.2 8.4L90.5 12.9L83.7 16.8L75.1 20.1L68.3 23.8L59.9 27.2L48.1 29.0L36.5 30.7L25.4 33.0L13.0 34.0L0.2 33.4L-12.2 33.2Z" fill="#0E3A31" transform="translate(0 3)"/>
+        <path d="M0 0L-56.5 27.3L-67.4 24.9L-74.4 21.1L-80.6 17.3L-88.6 13.8L-93.5 9.6L-93.7 5.1L-94.9 0.7L-96.9 -3.8L-93.9 -8.1L-87.9 -12.1L-83.8 -16.3L-78.6 -20.4L-69.0 -23.4L-58.7 -26.0L-49.7 -29.2L-38.8 -31.5L-26.1 -32.2L-13.8 -33.0L-1.5 -34.3L11.2 -33.9L23.2 -32.2L35.3 -31.2L47.8 -30.0L57.5 -27.1L65.9 -23.8L75.8 -21.0L84.0 -17.5L87.6 -13.2L91.1 -8.9L96.2 -4.8L97.1 -0.3L93.8 4.1L92.2 8.4L90.5 12.9L83.7 16.8L75.1 20.1L68.3 23.8L59.9 27.2L48.1 29.0L36.5 30.7L25.4 33.0L13.0 34.0L0.2 33.4L-12.2 33.2Z" fill="url(#p2)"/>
+        <path d="M0 0L-67.2 16.9M0 0L-82.5 -0.6M0 0L-65.0 -17.9M0 0L-21.5 -28.1M0 0L30.6 -27.0M0 0L70.4 -15.2M0 0L82.2 2.7M0 0L61.2 19.5M0 0L15.8 28.5" stroke="#7FD09B" stroke-opacity=".22" stroke-width="1.4" fill="none"/>
+        </svg>;
+}
+
+fun LeafRight(): Node {
+    return <svg class={s.floraDrawing} width="1" height="1" aria-hidden="true">
+        <defs>
+        <linearGradient id="p3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4FA36F"/><stop offset=".5" stop-color="#23664A"/><stop offset="1" stop-color="#123F36"/></linearGradient>
+        </defs>
+        <path d="M0 0L-87.1 -29.1L-76.9 -33.4L-62.4 -35.9L-47.9 -38.0L-34.2 -40.9L-18.8 -42.4L-2.8 -41.7L12.8 -41.6L28.9 -41.7L43.8 -39.7L56.7 -36.4L70.8 -34.0L84.6 -31.0L93.5 -26.3L100.9 -21.5L110.7 -17.0L117.1 -11.9L117.4 -6.2L118.4 -0.7L120.9 4.9L117.5 10.4L109.7 15.3L104.3 20.5L98.0 25.7L86.1 29.5L73.0 32.6L61.6 36.5L48.1 39.5L32.2 40.4L16.8 41.2L1.3 42.8L-14.6 42.5L-29.5 40.3L-44.5 38.9L-60.1 37.4L-72.5 33.9L-82.7 29.6L-94.8 26.0L-105.4 21.8L-109.9 16.3L-113.9 11.0L-120.1 5.8L-121.6 0.2L-117.4 -5.3L-114.8 -10.7Z" fill="#031013" opacity=".5" transform="translate(0 9) scale(1.03 1)"/>
+        <path d="M0 0L-87.1 -29.1L-76.9 -33.4L-62.4 -35.9L-47.9 -38.0L-34.2 -40.9L-18.8 -42.4L-2.8 -41.7L12.8 -41.6L28.9 -41.7L43.8 -39.7L56.7 -36.4L70.8 -34.0L84.6 -31.0L93.5 -26.3L100.9 -21.5L110.7 -17.0L117.1 -11.9L117.4 -6.2L118.4 -0.7L120.9 4.9L117.5 10.4L109.7 15.3L104.3 20.5L98.0 25.7L86.1 29.5L73.0 32.6L61.6 36.5L48.1 39.5L32.2 40.4L16.8 41.2L1.3 42.8L-14.6 42.5L-29.5 40.3L-44.5 38.9L-60.1 37.4L-72.5 33.9L-82.7 29.6L-94.8 26.0L-105.4 21.8L-109.9 16.3L-113.9 11.0L-120.1 5.8L-121.6 0.2L-117.4 -5.3L-114.8 -10.7Z" fill="#0E3A31" transform="translate(0 3)"/>
+        <path d="M0 0L-87.1 -29.1L-76.9 -33.4L-62.4 -35.9L-47.9 -38.0L-34.2 -40.9L-18.8 -42.4L-2.8 -41.7L12.8 -41.6L28.9 -41.7L43.8 -39.7L56.7 -36.4L70.8 -34.0L84.6 -31.0L93.5 -26.3L100.9 -21.5L110.7 -17.0L117.1 -11.9L117.4 -6.2L118.4 -0.7L120.9 4.9L117.5 10.4L109.7 15.3L104.3 20.5L98.0 25.7L86.1 29.5L73.0 32.6L61.6 36.5L48.1 39.5L32.2 40.4L16.8 41.2L1.3 42.8L-14.6 42.5L-29.5 40.3L-44.5 38.9L-60.1 37.4L-72.5 33.9L-82.7 29.6L-94.8 26.0L-105.4 21.8L-109.9 16.3L-113.9 11.0L-120.1 5.8L-121.6 0.2L-117.4 -5.3L-114.8 -10.7Z" fill="url(#p3)"/>
+        <path d="M0 0L-48.7 -32.1M0 0L15.6 -35.9M0 0L73.6 -25.5M0 0L102.3 -4.9M0 0L90.1 17.7M0 0L42.1 33.2M0 0L-22.8 35.5M0 0L-78.6 23.6M0 0L-103.0 2.3" stroke="#7FD09B" stroke-opacity=".22" stroke-width="1.4" fill="none"/>
+        </svg>;
+}
+
+fun LeafBack(): Node {
+    return <svg class={s.floraDrawing} width="1" height="1" aria-hidden="true">
+        <defs>
+        <linearGradient id="p4" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4FA36F"/><stop offset=".5" stop-color="#23664A"/><stop offset="1" stop-color="#123F36"/></linearGradient>
+        </defs>
+        <path d="M0 0L57.4 -16.5L64.1 -13.9L67.2 -10.6L69.8 -7.3L73.7 -4.1L75.0 -0.7L72.7 2.7L71.1 6.0L70.1 9.5L65.4 12.6L58.7 15.1L53.4 18.0L47.2 20.7L38.3 22.2L29.2 23.4L20.8 25.2L11.3 26.2L1.4 25.8L-8.2 25.6L-18.1 25.7L-27.3 24.5L-35.3 22.4L-43.8 20.8L-52.4 19.1L-58.0 16.2L-62.4 13.1L-68.2 10.4L-72.4 7.2L-72.6 3.7L-72.9 0.3L-74.4 -3.1L-72.5 -6.5L-67.7 -9.6L-64.0 -12.7L-60.2 -15.9L-53.0 -18.3L-44.8 -20.2L-37.6 -22.5L-29.4 -24.4L-19.6 -25.0L-10.0 -25.4L-0.5 -26.3L9.3 -26.2L18.5 -24.9L27.7 -23.9Z" fill="#031013" opacity=".5" transform="translate(0 9) scale(1.03 1)"/>
+        <path d="M0 0L57.4 -16.5L64.1 -13.9L67.2 -10.6L69.8 -7.3L73.7 -4.1L75.0 -0.7L72.7 2.7L71.1 6.0L70.1 9.5L65.4 12.6L58.7 15.1L53.4 18.0L47.2 20.7L38.3 22.2L29.2 23.4L20.8 25.2L11.3 26.2L1.4 25.8L-8.2 25.6L-18.1 25.7L-27.3 24.5L-35.3 22.4L-43.8 20.8L-52.4 19.1L-58.0 16.2L-62.4 13.1L-68.2 10.4L-72.4 7.2L-72.6 3.7L-72.9 0.3L-74.4 -3.1L-72.5 -6.5L-67.7 -9.6L-64.0 -12.7L-60.2 -15.9L-53.0 -18.3L-44.8 -20.2L-37.6 -22.5L-29.4 -24.4L-19.6 -25.0L-10.0 -25.4L-0.5 -26.3L9.3 -26.2L18.5 -24.9L27.7 -23.9Z" fill="#0E3A31" transform="translate(0 3)"/>
+        <path d="M0 0L57.4 -16.5L64.1 -13.9L67.2 -10.6L69.8 -7.3L73.7 -4.1L75.0 -0.7L72.7 2.7L71.1 6.0L70.1 9.5L65.4 12.6L58.7 15.1L53.4 18.0L47.2 20.7L38.3 22.2L29.2 23.4L20.8 25.2L11.3 26.2L1.4 25.8L-8.2 25.6L-18.1 25.7L-27.3 24.5L-35.3 22.4L-43.8 20.8L-52.4 19.1L-58.0 16.2L-62.4 13.1L-68.2 10.4L-72.4 7.2L-72.6 3.7L-72.9 0.3L-74.4 -3.1L-72.5 -6.5L-67.7 -9.6L-64.0 -12.7L-60.2 -15.9L-53.0 -18.3L-44.8 -20.2L-37.6 -22.5L-29.4 -24.4L-19.6 -25.0L-10.0 -25.4L-0.5 -26.3L9.3 -26.2L18.5 -24.9L27.7 -23.9Z" fill="url(#p4)"/>
+        <path d="M0 0L59.5 -7.9M0 0L61.1 6.2M0 0L38.4 17.9M0 0L0.3 22.4M0 0L-37.9 18.0M0 0L-61.0 6.4M0 0L-59.7 -7.7M0 0L-34.7 -18.8M0 0L4.2 -22.4" stroke="#7FD09B" stroke-opacity=".22" stroke-width="1.4" fill="none"/>
+        </svg>;
+}
+
+fun Flower(): Node {
+    return <svg class={s.floraDrawing} width="1" height="1" aria-hidden="true">
+        <defs>
+        <linearGradient id="pf0" gradientUnits="userSpaceOnUse" x1="-0.9" y1="-2.2" x2="-13.4" y2="-58.3"><stop offset="0" stop-color="rgb(124,36,82)"/><stop offset="1" stop-color="rgb(219,127,168)"/></linearGradient>
+        <linearGradient id="pf1" gradientUnits="userSpaceOnUse" x1="2.7" y1="-2.1" x2="39.2" y2="-55.7"><stop offset="0" stop-color="rgb(124,36,82)"/><stop offset="1" stop-color="rgb(219,127,168)"/></linearGradient>
+        <linearGradient id="pf2" gradientUnits="userSpaceOnUse" x1="-4.2" y1="-1.7" x2="-61.8" y2="-50.6"><stop offset="0" stop-color="rgb(124,36,82)"/><stop offset="1" stop-color="rgb(219,127,168)"/></linearGradient>
+        <linearGradient id="pf3" gradientUnits="userSpaceOnUse" x1="-2.0" y1="-2.2" x2="-20.4" y2="-70.9"><stop offset="0" stop-color="rgb(143,48,96)"/><stop offset="1" stop-color="rgb(221,145,179)"/></linearGradient>
+        <linearGradient id="pf4" gradientUnits="userSpaceOnUse" x1="2.4" y1="-2.1" x2="24.7" y2="-70.4"><stop offset="0" stop-color="rgb(143,48,96)"/><stop offset="1" stop-color="rgb(221,145,179)"/></linearGradient>
+        <linearGradient id="pf5" gradientUnits="userSpaceOnUse" x1="5.4" y1="-1.2" x2="79.4" y2="-43.4"><stop offset="0" stop-color="rgb(124,36,82)"/><stop offset="1" stop-color="rgb(219,127,168)"/></linearGradient>
+        <linearGradient id="pf6" gradientUnits="userSpaceOnUse" x1="-5.5" y1="-1.2" x2="-55.9" y2="-61.1"><stop offset="0" stop-color="rgb(143,48,96)"/><stop offset="1" stop-color="rgb(221,145,179)"/></linearGradient>
+        <linearGradient id="pf7" gradientUnits="userSpaceOnUse" x1="-0.9" y1="-2.2" x2="-4.7" y2="-62.4"><stop offset="0" stop-color="rgb(163,60,109)"/><stop offset="1" stop-color="rgb(223,162,190)"/></linearGradient>
+        <linearGradient id="pf8" gradientUnits="userSpaceOnUse" x1="5.7" y1="-1.1" x2="58.2" y2="-59.7"><stop offset="0" stop-color="rgb(143,48,96)"/><stop offset="1" stop-color="rgb(221,145,179)"/></linearGradient>
+        <linearGradient id="pf9" gradientUnits="userSpaceOnUse" x1="-6.2" y1="-0.6" x2="-90.5" y2="-34.8"><stop offset="0" stop-color="rgb(124,36,82)"/><stop offset="1" stop-color="rgb(219,127,168)"/></linearGradient>
+        <linearGradient id="pf10" gradientUnits="userSpaceOnUse" x1="4.5" y1="-1.6" x2="24.2" y2="-59.0"><stop offset="0" stop-color="rgb(163,60,109)"/><stop offset="1" stop-color="rgb(223,162,190)"/></linearGradient>
+        <linearGradient id="pf11" gradientUnits="userSpaceOnUse" x1="-5.5" y1="-1.2" x2="-30.1" y2="-56.5"><stop offset="0" stop-color="rgb(163,60,109)"/><stop offset="1" stop-color="rgb(223,162,190)"/></linearGradient>
+        <linearGradient id="pf12" gradientUnits="userSpaceOnUse" x1="-2.0" y1="-2.2" x2="-5.0" y2="-40.4"><stop offset="0" stop-color="rgb(182,72,122)"/><stop offset="1" stop-color="rgb(225,180,201)"/></linearGradient>
+        <linearGradient id="pf13" gradientUnits="userSpaceOnUse" x1="5.2" y1="-1.3" x2="13.0" y2="-38.4"><stop offset="0" stop-color="rgb(182,72,122)"/><stop offset="1" stop-color="rgb(225,180,201)"/></linearGradient>
+        <linearGradient id="pf14" gradientUnits="userSpaceOnUse" x1="6.4" y1="0.0" x2="94.3" y2="-25.4"><stop offset="0" stop-color="rgb(124,36,82)"/><stop offset="1" stop-color="rgb(219,127,168)"/></linearGradient>
+        <linearGradient id="pf15" gradientUnits="userSpaceOnUse" x1="-6.4" y1="0.0" x2="-16.0" y2="-35.0"><stop offset="0" stop-color="rgb(217,88,143)"/><stop offset="1" stop-color="rgb(254,219,233)"/></linearGradient>
+        <linearGradient id="pf16" gradientUnits="userSpaceOnUse" x1="6.4" y1="0.2" x2="34.9" y2="-49.0"><stop offset="0" stop-color="rgb(192,73,126)"/><stop offset="1" stop-color="rgb(251,196,219)"/></linearGradient>
+        <linearGradient id="pf17" gradientUnits="userSpaceOnUse" x1="5.2" y1="1.3" x2="13.0" y2="-31.7"><stop offset="0" stop-color="rgb(217,88,143)"/><stop offset="1" stop-color="rgb(254,219,233)"/></linearGradient>
+        <linearGradient id="pf18" gradientUnits="userSpaceOnUse" x1="-6.4" y1="0.3" x2="-65.3" y2="-45.6"><stop offset="0" stop-color="rgb(167,57,109)"/><stop offset="1" stop-color="rgb(249,174,205)"/></linearGradient>
+        <linearGradient id="pf19" gradientUnits="userSpaceOnUse" x1="-2.0" y1="2.2" x2="-5.0" y2="-29.7"><stop offset="0" stop-color="rgb(217,88,143)"/><stop offset="1" stop-color="rgb(254,219,233)"/></linearGradient>
+        <linearGradient id="pf20" gradientUnits="userSpaceOnUse" x1="-6.0" y1="0.8" x2="-32.8" y2="-45.8"><stop offset="0" stop-color="rgb(192,73,126)"/><stop offset="1" stop-color="rgb(251,196,219)"/></linearGradient>
+        <linearGradient id="pf21" gradientUnits="userSpaceOnUse" x1="6.3" y1="0.5" x2="64.5" y2="-44.0"><stop offset="0" stop-color="rgb(167,57,109)"/><stop offset="1" stop-color="rgb(249,174,205)"/></linearGradient>
+        <linearGradient id="pf22" gradientUnits="userSpaceOnUse" x1="3.5" y1="1.9" x2="19.3" y2="-39.8"><stop offset="0" stop-color="rgb(192,73,126)"/><stop offset="1" stop-color="rgb(251,196,219)"/></linearGradient>
+        <linearGradient id="pf23" gradientUnits="userSpaceOnUse" x1="-6.2" y1="0.6" x2="-90.5" y2="-16.1"><stop offset="0" stop-color="rgb(142,42,92)"/><stop offset="1" stop-color="rgb(246,151,191)"/></linearGradient>
+        <linearGradient id="pf24" gradientUnits="userSpaceOnUse" x1="-2.0" y1="2.2" x2="-10.8" y2="-38.4"><stop offset="0" stop-color="rgb(192,73,126)"/><stop offset="1" stop-color="rgb(251,196,219)"/></linearGradient>
+        <linearGradient id="pf25" gradientUnits="userSpaceOnUse" x1="-4.3" y1="1.7" x2="-44.1" y2="-31.6"><stop offset="0" stop-color="rgb(167,57,109)"/><stop offset="1" stop-color="rgb(249,174,205)"/></linearGradient>
+        <linearGradient id="pf26" gradientUnits="userSpaceOnUse" x1="4.0" y1="1.8" x2="40.6" y2="-30.5"><stop offset="0" stop-color="rgb(167,57,109)"/><stop offset="1" stop-color="rgb(249,174,205)"/></linearGradient>
+        <linearGradient id="pf27" gradientUnits="userSpaceOnUse" x1="5.4" y1="1.2" x2="79.4" y2="-7.5"><stop offset="0" stop-color="rgb(142,42,92)"/><stop offset="1" stop-color="rgb(246,151,191)"/></linearGradient>
+        <linearGradient id="pf28" gradientUnits="userSpaceOnUse" x1="-0.2" y1="2.3" x2="-2.3" y2="-25.6"><stop offset="0" stop-color="rgb(167,57,109)"/><stop offset="1" stop-color="rgb(249,174,205)"/></linearGradient>
+        <linearGradient id="pf29" gradientUnits="userSpaceOnUse" x1="-4.2" y1="1.7" x2="-61.8" y2="-0.3"><stop offset="0" stop-color="rgb(142,42,92)"/><stop offset="1" stop-color="rgb(246,151,191)"/></linearGradient>
+        <linearGradient id="pf30" gradientUnits="userSpaceOnUse" x1="2.7" y1="2.1" x2="39.2" y2="4.8"><stop offset="0" stop-color="rgb(142,42,92)"/><stop offset="1" stop-color="rgb(246,151,191)"/></linearGradient>
+        <linearGradient id="pf31" gradientUnits="userSpaceOnUse" x1="-0.9" y1="2.2" x2="-13.4" y2="7.4"><stop offset="0" stop-color="rgb(142,42,92)"/><stop offset="1" stop-color="rgb(246,151,191)"/></linearGradient>
+        </defs>
+        <g transform="translate(0 9.2) scale(1 -.72)" opacity=".20">
+        <path d="M-0.9 -2.2C15.0 -26.6 -0.1 -52.7 -13.4 -58.3C-23.9 -51.5 -28.3 -24.4 -0.9 -2.2Z" fill="url(#pf0)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M2.7 -2.1C39.4 -21.0 46.1 -47.9 39.2 -55.7C24.2 -51.5 -0.4 -27.4 2.7 -2.1Z" fill="url(#pf1)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-4.2 -1.7C-14.2 -26.7 -46.4 -47.9 -61.8 -50.6C-64.5 -42.3 -47.2 -16.6 -4.2 -1.7Z" fill="url(#pf2)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-2.0 -2.2C8.6 -33.9 -7.9 -64.6 -20.4 -70.9C-28.8 -62.2 -29.5 -29.6 -2.0 -2.2Z" fill="url(#pf3)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M2.4 -2.1C31.2 -28.8 32.5 -61.4 24.7 -70.4C12.0 -64.3 -5.9 -34.1 2.4 -2.1Z" fill="url(#pf4)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M5.4 -1.2C51.2 -11.6 77.7 -35.1 79.4 -43.4C64.7 -42.3 27.6 -24.5 5.4 -1.2Z" fill="url(#pf5)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-5.5 -1.2C-18.0 -32.7 -44.5 -57.9 -55.9 -61.1C-56.2 -51.3 -39.3 -20.8 -5.5 -1.2Z" fill="url(#pf6)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-0.9 -2.2C14.2 -29.4 5.0 -56.4 -4.7 -62.4C-13.5 -55.5 -19.5 -27.8 -0.9 -2.2Z" fill="url(#pf7)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M5.7 -1.1C39.3 -19.8 57.6 -49.9 58.2 -59.7C47.3 -56.7 20.4 -32.3 5.7 -1.1Z" fill="url(#pf8)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-6.2 -0.6C-38.8 -21.2 -77.8 -35.0 -90.5 -34.8C-84.6 -26.9 -51.1 -6.4 -6.2 -0.6Z" fill="url(#pf9)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M4.5 -1.6C25.8 -22.6 28.8 -50.6 24.2 -59.0C15.3 -55.2 1.3 -30.9 4.5 -1.6Z" fill="url(#pf10)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-5.5 -1.2C-8.1 -30.4 -22.6 -53.4 -30.1 -56.5C-32.2 -47.7 -25.5 -20.2 -5.5 -1.2Z" fill="url(#pf11)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-2.0 -2.2C8.2 -20.5 1.7 -37.1 -5.0 -40.4C-11.0 -35.7 -14.9 -17.8 -2.0 -2.2Z" fill="url(#pf12)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M5.2 -1.3C15.9 -14.3 16.0 -32.6 13.0 -38.4C8.2 -36.4 1.6 -21.2 5.2 -1.3Z" fill="url(#pf13)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M6.4 0.0C46.9 -1.4 84.7 -18.3 94.3 -25.4C84.7 -26.8 46.9 -16.8 6.4 0.0Z" fill="url(#pf14)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-6.4 0.0C-10.9 -19.8 -15.0 -33.8 -16.0 -35.0C-15.0 -29.0 -10.9 -11.2 -6.4 0.0Z" fill="url(#pf15)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M6.4 0.2C18.0 -15.2 30.9 -40.5 34.9 -49.0C32.6 -47.1 21.0 -27.1 6.4 0.2Z" fill="url(#pf16)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M5.2 1.3C1.6 -9.8 8.2 -26.4 13.0 -31.7C16.0 -30.2 15.9 -16.7 5.2 1.3Z" fill="url(#pf17)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M9.2 -13.8L15.6 -34.4" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M7.0 -11.7L12.0 -30.9" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M1.6 -10.6L2.7 -29.0" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M-4.6 -11.0L-7.8 -29.7" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M-8.6 -12.7L-14.7 -32.6" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M-8.6 -14.9L-14.7 -36.3" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M-4.6 -16.6L-7.8 -39.2" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M1.6 -17.0L2.7 -39.9" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M7.0 -15.9L12.0 -38.0" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M-6.4 0.3C-36.3 -25.8 -60.3 -44.4 -65.3 -45.6C-57.3 -36.7 -30.7 -11.8 -6.4 0.3Z" fill="url(#pf18)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-2.0 2.2C-14.9 -13.2 -11.0 -27.1 -5.0 -29.7C1.7 -25.7 8.2 -10.5 -2.0 2.2Z" fill="url(#pf19)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-6.0 0.8C-24.3 -24.9 -33.2 -43.9 -32.8 -45.8C-26.6 -37.7 -12.4 -13.7 -6.0 0.8Z" fill="url(#pf20)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M6.3 0.5C28.9 -11.1 55.8 -35.4 64.5 -44.0C60.4 -42.9 37.2 -24.9 6.3 0.5Z" fill="url(#pf21)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M3.5 1.9C-3.4 -12.7 9.8 -33.6 19.3 -39.8C25.4 -37.2 25.0 -19.3 3.5 1.9Z" fill="url(#pf22)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-6.2 0.6C-51.1 -11.9 -84.6 -18.2 -90.5 -16.1C-77.8 -10.1 -38.8 2.9 -6.2 0.6Z" fill="url(#pf23)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-2.0 2.2C-22.2 -17.0 -18.8 -35.1 -10.8 -38.4C-1.0 -33.1 10.1 -13.3 -2.0 2.2Z" fill="url(#pf24)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-4.3 1.7C-37.5 -16.3 -47.9 -30.6 -44.1 -31.6C-31.5 -25.4 -7.7 -6.9 -4.3 1.7Z" fill="url(#pf25)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M4.0 1.8C5.0 -6.7 27.9 -24.6 40.6 -30.5C45.2 -29.4 36.6 -15.4 4.0 1.8Z" fill="url(#pf26)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M5.4 1.2C27.6 6.3 64.7 -2.9 79.4 -7.5C77.7 -10.0 51.2 -6.7 5.4 1.2Z" fill="url(#pf27)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-0.2 2.3C-21.2 -8.8 -13.1 -22.7 -2.3 -25.6C8.9 -22.5 18.8 -8.3 -0.2 2.3Z" fill="url(#pf28)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-4.2 1.7C-47.2 -1.7 -64.5 -2.8 -61.8 -0.3C-46.4 2.7 -14.2 8.4 -4.2 1.7Z" fill="url(#pf29)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M2.7 2.1C-0.4 9.1 24.2 6.3 39.2 4.8C46.1 2.8 39.4 2.7 2.7 2.1Z" fill="url(#pf30)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-0.9 2.2C-28.3 6.1 -23.9 6.3 -13.4 7.4C-0.1 7.6 15.0 8.3 -0.9 2.2Z" fill="url(#pf31)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/></g>
+        <path d="M-0.9 -2.2C15.0 -26.6 -0.1 -52.7 -13.4 -58.3C-23.9 -51.5 -28.3 -24.4 -0.9 -2.2Z" fill="url(#pf0)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M2.7 -2.1C39.4 -21.0 46.1 -47.9 39.2 -55.7C24.2 -51.5 -0.4 -27.4 2.7 -2.1Z" fill="url(#pf1)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-4.2 -1.7C-14.2 -26.7 -46.4 -47.9 -61.8 -50.6C-64.5 -42.3 -47.2 -16.6 -4.2 -1.7Z" fill="url(#pf2)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-2.0 -2.2C8.6 -33.9 -7.9 -64.6 -20.4 -70.9C-28.8 -62.2 -29.5 -29.6 -2.0 -2.2Z" fill="url(#pf3)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M2.4 -2.1C31.2 -28.8 32.5 -61.4 24.7 -70.4C12.0 -64.3 -5.9 -34.1 2.4 -2.1Z" fill="url(#pf4)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M5.4 -1.2C51.2 -11.6 77.7 -35.1 79.4 -43.4C64.7 -42.3 27.6 -24.5 5.4 -1.2Z" fill="url(#pf5)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-5.5 -1.2C-18.0 -32.7 -44.5 -57.9 -55.9 -61.1C-56.2 -51.3 -39.3 -20.8 -5.5 -1.2Z" fill="url(#pf6)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-0.9 -2.2C14.2 -29.4 5.0 -56.4 -4.7 -62.4C-13.5 -55.5 -19.5 -27.8 -0.9 -2.2Z" fill="url(#pf7)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M5.7 -1.1C39.3 -19.8 57.6 -49.9 58.2 -59.7C47.3 -56.7 20.4 -32.3 5.7 -1.1Z" fill="url(#pf8)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-6.2 -0.6C-38.8 -21.2 -77.8 -35.0 -90.5 -34.8C-84.6 -26.9 -51.1 -6.4 -6.2 -0.6Z" fill="url(#pf9)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M4.5 -1.6C25.8 -22.6 28.8 -50.6 24.2 -59.0C15.3 -55.2 1.3 -30.9 4.5 -1.6Z" fill="url(#pf10)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-5.5 -1.2C-8.1 -30.4 -22.6 -53.4 -30.1 -56.5C-32.2 -47.7 -25.5 -20.2 -5.5 -1.2Z" fill="url(#pf11)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-2.0 -2.2C8.2 -20.5 1.7 -37.1 -5.0 -40.4C-11.0 -35.7 -14.9 -17.8 -2.0 -2.2Z" fill="url(#pf12)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M5.2 -1.3C15.9 -14.3 16.0 -32.6 13.0 -38.4C8.2 -36.4 1.6 -21.2 5.2 -1.3Z" fill="url(#pf13)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M6.4 0.0C46.9 -1.4 84.7 -18.3 94.3 -25.4C84.7 -26.8 46.9 -16.8 6.4 0.0Z" fill="url(#pf14)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-6.4 0.0C-10.9 -19.8 -15.0 -33.8 -16.0 -35.0C-15.0 -29.0 -10.9 -11.2 -6.4 0.0Z" fill="url(#pf15)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M6.4 0.2C18.0 -15.2 30.9 -40.5 34.9 -49.0C32.6 -47.1 21.0 -27.1 6.4 0.2Z" fill="url(#pf16)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M5.2 1.3C1.6 -9.8 8.2 -26.4 13.0 -31.7C16.0 -30.2 15.9 -16.7 5.2 1.3Z" fill="url(#pf17)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M9.2 -13.8L15.6 -34.4" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M7.0 -11.7L12.0 -30.9" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M1.6 -10.6L2.7 -29.0" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M-4.6 -11.0L-7.8 -29.7" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M-8.6 -12.7L-14.7 -32.6" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M-8.6 -14.9L-14.7 -36.3" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M-4.6 -16.6L-7.8 -39.2" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M1.6 -17.0L2.7 -39.9" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M7.0 -15.9L12.0 -38.0" stroke="#FFC23D" stroke-width="3.4" stroke-linecap="round"/>
+        <path d="M-6.4 0.3C-36.3 -25.8 -60.3 -44.4 -65.3 -45.6C-57.3 -36.7 -30.7 -11.8 -6.4 0.3Z" fill="url(#pf18)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-2.0 2.2C-14.9 -13.2 -11.0 -27.1 -5.0 -29.7C1.7 -25.7 8.2 -10.5 -2.0 2.2Z" fill="url(#pf19)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-6.0 0.8C-24.3 -24.9 -33.2 -43.9 -32.8 -45.8C-26.6 -37.7 -12.4 -13.7 -6.0 0.8Z" fill="url(#pf20)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M6.3 0.5C28.9 -11.1 55.8 -35.4 64.5 -44.0C60.4 -42.9 37.2 -24.9 6.3 0.5Z" fill="url(#pf21)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M3.5 1.9C-3.4 -12.7 9.8 -33.6 19.3 -39.8C25.4 -37.2 25.0 -19.3 3.5 1.9Z" fill="url(#pf22)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-6.2 0.6C-51.1 -11.9 -84.6 -18.2 -90.5 -16.1C-77.8 -10.1 -38.8 2.9 -6.2 0.6Z" fill="url(#pf23)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-2.0 2.2C-22.2 -17.0 -18.8 -35.1 -10.8 -38.4C-1.0 -33.1 10.1 -13.3 -2.0 2.2Z" fill="url(#pf24)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-4.3 1.7C-37.5 -16.3 -47.9 -30.6 -44.1 -31.6C-31.5 -25.4 -7.7 -6.9 -4.3 1.7Z" fill="url(#pf25)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M4.0 1.8C5.0 -6.7 27.9 -24.6 40.6 -30.5C45.2 -29.4 36.6 -15.4 4.0 1.8Z" fill="url(#pf26)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M5.4 1.2C27.6 6.3 64.7 -2.9 79.4 -7.5C77.7 -10.0 51.2 -6.7 5.4 1.2Z" fill="url(#pf27)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-0.2 2.3C-21.2 -8.8 -13.1 -22.7 -2.3 -25.6C8.9 -22.5 18.8 -8.3 -0.2 2.3Z" fill="url(#pf28)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-4.2 1.7C-47.2 -1.7 -64.5 -2.8 -61.8 -0.3C-46.4 2.7 -14.2 8.4 -4.2 1.7Z" fill="url(#pf29)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M2.7 2.1C-0.4 9.1 24.2 6.3 39.2 4.8C46.1 2.8 39.4 2.7 2.7 2.1Z" fill="url(#pf30)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        <path d="M-0.9 2.2C-28.3 6.1 -23.9 6.3 -13.4 7.4C-0.1 7.6 15.0 8.3 -0.9 2.2Z" fill="url(#pf31)" stroke="#7A1F4C" stroke-opacity=".35" stroke-width=".7"/>
+        </svg>;
+}
+
+export fun Flora(): Node {
+    return <div class={s.floraAll} aria-hidden="true">
+        <div class={s.floraOne} data-plant="0"><LeafLarge/></div>
+        <div class={s.floraOne} data-plant="1"><LeafSmall/></div>
+        <div class={s.floraOne} data-plant="2"><LeafRight/></div>
+        <div class={s.floraOne} data-plant="3"><LeafBack/></div>
+        <div class={s.floraOne} data-plant="4"><Flower/></div>
+    </div>;
+}

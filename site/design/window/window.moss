@@ -1,0 +1,95 @@
+// An application's window, laid on the night. What it holds is free; the bar, the corners and these browns are the piece, and live only here.
+tokens {
+    shell: #292623
+    bar: #1F1D1A
+    dots: #55504A
+    crease: #38342F
+    field: #3A3631
+    words: #ECE8E1
+    said: #D8D2C8
+    dim: #B0A99F
+    hint: #A39B90
+    voice: #F0A04B
+}
+
+page { * { box-sizing: border-box } }
+
+style window-shell {
+    position: relative
+    display: flex
+    direction: column
+    width: 264px
+    max-width: 100%
+    height: 205px
+    overflow: hidden
+    radius: 10px
+    background: shell
+    color: words
+    font: 12.5px 17px Inter, system-ui, sans-serif
+    letter-spacing: -0.005em
+    text-align: left
+    ::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; radius: inherit; shadow: inset 0 0 0 0.5px #ffffff24; pointer-events: none }
+    variant wide { width: 100% }
+    variant low { height: 140px }
+}
+style window-bar { flex: none; display: flex; align: center; gap: 5px; height: 27px; padding: 0 10px; background: bar; color: dim; font-size: 11.5px }
+style window-dot { width: 8px; height: 8px; radius: 50%; background: dots }
+style window-name { margin-left: 5px; font-weight: 500 }
+style window-hello { flex: 1; display: grid; align: center; justify: center; padding-bottom: 18px; font-weight: 500; font-size: 20px; line-height: 1.2 }
+
+// a chat between friends, to put in it
+style window-chat { flex: 1; min-height: 0; display: flex; direction: column }
+style window-room { flex: none; display: flex; align: center; justify: space-between; gap: 8px; padding: 9px 11px 8px; border-bottom: 1px solid crease; font-weight: 600; font-size: 13px }
+style window-people { display: flex; gap: 6px }
+style window-frog {
+    display: block
+    width: 26px
+    height: 26px
+    radius: 50%
+    transition: shadow 200ms
+    variant speaks { shadow: 0 0 0 1.5px shell, 0 0 0 3.5px voice }
+}
+style window-said { flex: 1; display: flex; direction: column; justify: flex-end; gap: 3px; min-height: 0; padding: 6px 11px 8px; overflow: hidden; color: said }
+style window-line {
+    flex: none
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
+    variant fresh { animation: window-arrive 320ms ease-out }
+}
+// it fades in without moving: Froglet cannot know that the reader wants no motion
+@keyframes window-arrive { from { opacity: 0 } to { opacity: 1 } }
+style window-who { margin-right: 4px; font-weight: 600; color: words }
+style window-write { flex: none; position: relative; margin: 0 9px 10px }
+style window-field {
+    display: block
+    width: 100%
+    height: 28px
+    padding: 0 30px 0 10px
+    border: 0
+    radius: 7px
+    background: field
+    color: words
+    ::placeholder { color: hint; opacity: 1 }
+    :focus { outline: none; shadow: 0 0 0 1.5px voice }
+    [data-show=focus] { shadow: 0 0 0 1.5px voice }
+    variant touch { height: 44px; padding: 0 46px 0 10px; font-size: 16px }
+}
+// MOSS has no question on the pointer: a narrow window stands for a finger
+style window-send {
+    position: absolute
+    right: 2px
+    top: 2px
+    width: 26px
+    height: 24px
+    radius: 6px
+    color: hint
+    :hover { color: voice }
+    :focus { outline: 2px solid voice; outline-offset: 0 }
+    variant touch { right: 0; top: 0; width: 44px; height: 44px }
+}
+style window-plane { display: block; width: 14px; height: 14px; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.4px; variant touch { width: 18px; height: 18px } }
+
+// ---- the workshop only: three windows a row; the wide one takes the room left under the words
+style window-stand { variant roomy { display: grid; grid: repeat(3, minmax(0, 308px)); justify: space-between } }
+style window-larger { variant roomy { margin-left: calc(-300px - clamp(36px, 5vw, 90px)) } }

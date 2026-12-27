@@ -1,0 +1,55 @@
+// A measured number: the number and its unit, whose it is, one or two small lines. And the note that says how it was measured.
+tokens {
+    text: #D5E6E2
+    soft: #A9C6C3
+    paper: #F3EAD0
+}
+
+page { * { box-sizing: border-box } }
+
+style number-measure { white-space: nowrap }
+style number-figure {
+    display: block
+    font-weight: 500
+    font-size: 27px
+    line-height: 1
+    letter-spacing: -0.02em
+    font-variant-numeric: tabular-nums
+    variant roomy { font-size: 44px }
+}
+// no number: words, smaller, inside the line of the number. It keeps its height and its foot, so what stands beside stays level
+style number-words {
+    font-weight: 400
+    font-size: 0.7em
+    letter-spacing: -0.005em
+    color: soft
+    variant roomy { font-size: 0.55em }
+}
+style number-name {
+    display: block
+    margin-top: 3px
+    font-size: 15.5px
+    line-height: 1.2
+    color: text
+    variant roomy { margin-top: 7px; font-size: 19px }
+}
+style number-line {
+    display: block
+    font-size: 14px
+    line-height: 1.35
+    color: soft
+    variant roomy { font-size: 15.5px }
+}
+
+// what the paper sign says, where there is no room for the sign: a line under the number of the lighter one
+style number-less { display: block; font-weight: 500; font-size: 14px; line-height: 1.35; color: paper; variant roomy { font-size: 15.5px } }
+
+// how it was measured: the day, the machine, the way
+style number-note { max-width: 33em; font-size: 15.5px; line-height: 1.55; color: soft; variant whole { max-width: none } }
+
+style number-source { white-space: nowrap }
+
+// ---- the workshop only
+style number-row { display: grid; grid: minmax(0, 1fr); variant roomy { grid: repeat(3, minmax(0, 1fr)) } }
+style number-pair { display: grid; grid: repeat(2, max-content); gap: 20px clamp(20px, 20vw - 236px, 52px) }
+style number-beside { margin-top: 20px; width: 0; min-width: 100% }

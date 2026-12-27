@@ -1,0 +1,22 @@
+include std.dom;
+include std.webgl;
+import kit.{listen};
+import nav.{Nav};
+import cut.{Cut};
+
+// The page of Scalpel: the bar of the site, and its first screen. site/scalpel/ gives each its place.
+export fun App(): Node {
+    listen();
+    const bar = document.getElementById("bar");
+    const top = document.getElementById("cut");
+    if (bar == null || top == null) { return <main style={{"height": "100vh"}}><Cut/></main>; }
+    bar.replaceWith(Nav("scalpel", "../"));
+    // (the still words of the page stay until the screen is drawn in the same place: nothing jumps)
+    const was = top.querySelectorAll("[data-still]");
+    const place = document.createElement("div");
+    place.setAttribute("style", "position:absolute;left:0;right:0;top:0;opacity:0");
+    place.append(Cut());
+    top.append(place);
+    requestAnimationFrame(fun(t: Float) { requestAnimationFrame(fun(u: Float) { for (e in was) { (e as Element).remove(); }; place.removeAttribute("style"); }); });
+    return <span hidden={true}></span>;
+}

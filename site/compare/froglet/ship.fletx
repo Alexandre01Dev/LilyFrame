@@ -1,0 +1,148 @@
+include std.dom;
+include "ship.moss" as s;
+import kit.{tr, roomy};
+import figures.{weighed, tenths};
+import chosen.{ours, rival, Landing};
+import room.{width, tall};
+
+// What you ship: each app is a parcel on the same floor, and the face of a parcel is as large as its weight on disk.
+// pixels: the side of a parcel of one MB, the same for every parcel. Only the window changes it. largest: the side of the heaviest one.
+store { pixels: Float = 0.0; largest: Float = 0.0 }
+
+/// A middling window: the words are narrower.
+fun snug(): Bool { return roomy() && width() <= 1160; }
+
+/// The square root of a positive number, in a few steps of Newton: std.math does not work in a page yet (GAPS.md).
+fun root(v: Float): Float {
+    if (v <= 0.0) { return 0.0; }
+    var x: Float = if (v > 1.0) v else 1.0;
+    for (i in 0..14) { x = (x + v / x) / 2.0; }
+    return x;
+}
+fun side(app: String): Float { return root(weighed(app).disk) * pixels(); }
+fun widest(apps: List<String>): Float {
+    var most: Float = 0.0;
+    for (app in apps) { if (weighed(app).disk > most) { most = weighed(app).disk; } }
+    return root(most);
+}
+fun least(a: Float, b: Float): Float { return if (a < b) a else b; }
+
+fun heading(): String {
+    if (rival() == "tauri") { return tr(fr: "Chez nous, le moteur est compris.", en: "With us, the engine is included."); }
+    return tr(fr: "Ce que vous livrez", en: "What you ship");
+}
+fun lead(): String {
+    if (rival() == "tauri") { return tr(fr: "Tauri emprunte le moteur web de chaque système. Le nôtre est le même partout.", en: "Tauri borrows the web engine of each system. Ours is the same everywhere."); }
+    const them = if (rival() == "cef") "CEF" else "Electron";
+    return them + tr(fr: " embarque Chromium en entier. LilyFrame dessine avec son propre moteur.", en: " ships the whole of Chromium. LilyFrame draws with its own engine.");
+}
+fun inside(app: String): List<String> {
+    const own = tr(fr: "votre app", en: "your app");
+    const engine = tr(fr: "son propre moteur", en: "its own engine");
+    if (app == "froglet") { return [own, engine]; }
+    if (app == "unbound") { return [own, engine, tr(fr: "V8, pour le JavaScript", en: "V8, for JavaScript")]; }
+    if (app == "electron") { return [own, "Chromium", "Node"]; }
+    if (app == "cef") { return [own, "Chromium"]; }
+    return [own, tr(fr: "moteur non compris", en: "engine not included")];
+}
+fun title(app: String): String {
+    if (app == "electron") { return tr(fr: "Dans le colis d’Electron", en: "In the Electron parcel"); }
+    if (app == "tauri") { return tr(fr: "Dans le colis de Tauri", en: "In the Tauri parcel"); }
+    if (app == "cef") { return tr(fr: "Dans le colis de CEF 127", en: "In the CEF 127 parcel"); }
+    return tr(fr: "Dans le colis de LilyFrame", en: "In the LilyFrame parcel");
+}
+fun why(app: String): String {
+    if (app == "tauri") { return tr(fr: "WebView2 sous Windows, WebKit sur un Mac : une même page peut changer de l’un à l’autre.", en: "WebView2 on Windows, WebKit on a Mac: the same page can change from one to the other."); }
+    return tr(fr: "Chromium est un navigateur entier. Il part avec chaque app.", en: "Chromium is a whole browser. It leaves with every app.");
+}
+/// One decimal, always: 3.0 and not 3.
+fun weight(app: String): String {
+    const n = str(tenths(weighed(app).disk));
+    const said = if (n.contains(".")) n else n + ".0";
+    return tr(fr: said.replace(".", ",") + " Mo", en: said + " MB");
+}
+
+/// Has the label room on its parcel? Its digits all have one width, so the length of the text says how wide it is.
+fun fits(app: String, long: Float): Bool {
+    const n = Float(weight(app).length);
+    return long >= (if (roomy()) 12.0 * n + 24.0 else 9.2 * n + 22.0);
+}
+
+fun Parcel(app: fun(): String, theirs: Bool): Node {
+    const long = fun(): Float { return side(app()); };
+    const large = fun(): Bool { return long() > (if (roomy()) 240.0 else 168.0); };
+    return <div class={s.shipSpot(broad: roomy(), theirs: theirs, snug: snug())}>
+        <div class={s.shipBox}>
+            <i class={s.shipTape(theirs: theirs)}></i>
+            <svg class={s.shipUp(broad: roomy(), large: large())} viewBox="0 0 52 48" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 36V6M4 15l9-9 9 9M39 36V6M30 15l9-9 9 9M3 45H49"/></svg>
+            <b class={s.shipPaper(broad: roomy(), theirs: theirs, large: large(), out: !fits(app(), long()))}>{weight(app())}</b>
+        </div>
+    </div>;
+}
+
+/// What is inside. Every version has its place already, so a choice never moves the page.
+fun Said(app: fun(): String, apps: List<String>, theirs: Bool): Node {
+    return <div class={s.shipSaid(broad: roomy(), theirs: theirs, snug: snug())}>
+        {for (n in apps) <div class={s.shipIn(away: app() != n)} aria-hidden={app() != n}>
+            <h3 class={s.shipName(broad: roomy(), theirs: theirs)}>{title(n)}</h3>
+            <ul class={s.shipList(broad: roomy(), theirs: theirs)}>{for (w in inside(n)) <li>{w}</li>}</ul>
+            {if (theirs) <p class={s.shipWhy(broad: roomy())}>{why(n)}</p>}
+        </div>}
+    </div>;
+}
+
+export fun Ship(): Node {
+    const mine = ["froglet", "unbound"];
+    const others = ["electron", "cef", "tauri"];
+    state asked = false;
+    const sides = <div class={s.shipSides(broad: roomy())}>
+        <Said app={fun(): String { return ours(); }} apps={mine} theirs={false}/>
+        <Parcel app={fun(): String { return ours(); }} theirs={false}/>
+        <Said app={fun(): String { return rival(); }} apps={others} theirs={true}/>
+        <Parcel app={fun(): String { return rival(); }} theirs={true}/>
+    </div>;
+    const view = <section class={s.shipView(broad: roomy())}>
+        <Landing id="ship"/>
+        <div class={s.shipWords(broad: roomy())}>
+            <h2 class={s.shipTitle(broad: roomy(), snug: snug())}>{heading()}</h2>
+            <p class={s.shipLead(broad: roomy(), snug: snug())}>{lead()}</p>
+        </div>
+        {sides}
+        <p class={s.shipNote}>{tr(fr: "Le même petit chat sur macOS, le 27 décembre 2026 : le dossier à livrer, sur le disque. Deux fois plus de carton, c’est deux fois plus de Mo.", en: "The same small chat on macOS, 27 December 2026: the folder you ship, on disk. Twice the cardboard is twice the megabytes.")}</p>
+        <p class={s.shipAloud} aria-live="polite">{if (asked) told(ours()) + " " + told(rival()) else ""}</p>
+    </section>;
+    // only a choice makes a parcel slide: a window that changes size does not
+    const pace = fun(name: String, before: String, now: String): Void {
+        if (before == now) { return; }
+        view.style.setProperty(name, "360ms");
+        asked = true;
+    };
+    var left: String = ours();
+    var right: String = rival();
+    effect {
+        pace("--pace-ours", left, ours());
+        pace("--pace-theirs", right, rival());
+        left = ours();
+        right = rival();
+        view.style.setProperty("--ours", str(side(ours())) + "px");
+        view.style.setProperty("--theirs", str(side(rival())) + "px");
+        view.style.setProperty("--big", str(largest()) + "px");
+    }
+    const measure = fun() {
+        view.style.setProperty("--pace-ours", "0ms");
+        view.style.setProperty("--pace-theirs", "0ms");
+        const a = widest(mine);
+        const b = widest(others);
+        const top = if (a > b) a else b;
+        const taken = if (roomy()) (if (snug()) 466.0 else 492.0) else 24.0;
+        const free = Float(tall() - 320);
+        const high = if (free < 280.0) 280.0 else least(free, 400.0);
+        setPixels(least(high / top, (Float(sides.clientWidth) - taken) / (a + b)));
+        setLargest(top * pixels());
+    };
+    window.addEventListener("resize", fun(e: Event) { setTimeout(fun() { measure(); }, 0); });
+    setTimeout(fun() { measure(); }, 0);
+    return view;
+}
+
+fun told(app: String): String { return weighed(app).name + tr(fr: " : ", en: ": ") + weight(app) + "."; }

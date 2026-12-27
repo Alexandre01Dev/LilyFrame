@@ -1,0 +1,10 @@
+// The charging post, 262 x 228.
+page { * { box-sizing: border-box } }
+
+style charge-app { position: relative; width: 262px; height: 228px; color: #ffffff }
+style charge-sum { position: absolute; left: 18px; top: 14px; font-weight: 500; font-size: 33px; line-height: 1.1; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; white-space: nowrap }
+style charge-told { position: absolute; left: 19px; top: 52px; font-size: 14.5px; line-height: 1.3; color: #C6B9F5; white-space: nowrap }
+style charge-plot { position: absolute; left: 0; top: 78px; width: 100%; height: 96px }
+style charge-curve { display: block; width: 100%; height: 100% }
+style charge-spot { position: absolute; left: 90.1961%; top: 23.95%; width: 15px; height: 15px; margin: -7.5px; radius: 50%; background: #ffffff }
+style charge-stop { position: absolute; left: 12px; right: 12px; bottom: 11px; height: 36px; radius: 11px; background: #FFC24D; color: #2A1600; font-weight: 500; font-size: 15.5px; line-height: 36px; text-align: center }

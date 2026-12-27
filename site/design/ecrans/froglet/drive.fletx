@@ -1,0 +1,62 @@
+include std.dom;
+include "drive.moss" as s;
+import sums.{sine, below};
+
+// The car, on a screen of any size. The app paints it on a canvas; the same shapes are an SVG here.
+// way: how far the road has gone by, in dashes.
+store { way: Float = 0.0 }
+
+export fun drives(by: Float) { setWay(way() + by - Float(below(way() + by))); }
+
+/// The hills behind the road, on a screen of any size.
+fun hill(wide: Float, high: Float, y: Float, tall: Float, long: Float, from: Float): String {
+    var d = "M0 " + high.toFixed(1);
+    var x: Float = 0.0;
+    while (x < wide + 8.0) { d = d + "L" + x.toFixed(0) + " " + (y - tall * (1.0 + sine(x / long + from))).toFixed(1); x = x + 8.0; }
+    return d + "L" + wide.toFixed(1) + " " + high.toFixed(1) + "Z";
+}
+
+/// corner: that of the glass, at the foot of the screen, which the road must keep when the figures come off it.
+export fun Drive(wide: Float, high: Float, corner: Float): Node {
+    const sky: Float = high * 0.47;
+    const mid: Float = wide / 2.0;
+    const half: Float = min(wide * 0.46, high * 0.62);
+    const deep: Float = high - sky;
+    const far: Float = deep / 2.0;
+    // a point of the ground: z = 1 at our feet, far at the horizon; near and end: how far from the middle it is at both
+    const across = fun(z: Float, near: Float, end: Float): String { return (mid + end + (near - end) * (1.0 / z - 1.0 / far) / (1.0 - 1.0 / far)).toFixed(2) + " " + (sky + deep / z).toFixed(2); };
+    const strip = fun(a: Float, b: Float, p: Float, q: Float, from: Float, to: Float): String { return "M" + across(from, a, p) + "L" + across(to, a, p) + "L" + across(to, b, q) + "L" + across(from, b, q) + "Z"; };
+    const dashes = fun(): String {
+        var d = "";
+        const w: Float = half * 0.035;
+        // (they go under the car a little before its roof: a line that touched it would look like a part of it)
+        const end: Float = deep / (high * 0.93 - half * 0.36 - sky);
+        for (i in 0..12) {
+            const a: Float = 1.0 + (Float(11 - i) - way()) * 0.8;
+            if (a + 0.4 > end) { d = d + strip(-w, w, -w / far, w / far, max(end, a), a + 0.4); }
+        }
+        return d;
+    };
+    const w = wide.toFixed(1);
+    const h = high.toFixed(1);
+    return <div class={s.driveApp} style={{"width": w + "px", "height": h + "px"}}>
+        <svg class={s.driveView} style={{"border-radius": "0 0 " + corner.toFixed(1) + "px " + corner.toFixed(1) + "px"}} viewBox={"0 0 " + w + " " + h} aria-hidden="true">
+            <path d={hill(wide, high, sky + 6.0, high * 0.085, 46.0, 1.1)} fill="#0FA9B2"/>
+            <path d={hill(wide, high, sky + 8.0, high * 0.04, 31.0, 3.4)} fill="#0B8F9A"/>
+            <path d={"M0 " + (sky + 6.0).toFixed(1) + "H" + w + "V" + h + "H0Z"} fill="#0B8F9A"/>
+            <path d={strip(-half, half, -3.0, 3.0, 1.0, far)} fill="#173448"/>
+            <path d={dashes()} fill="#fff"/>
+            <path d={strip(-half * 0.93, -half * 0.87, -3.0, -2.4, 1.0, far) + strip(half * 0.87, half * 0.93, 2.4, 3.0, 1.0, far)} fill="#fff"/>
+            <g transform={"translate(" + mid.toFixed(1) + " " + (high * 0.93).toFixed(1) + ") scale(" + (half / 124.0).toFixed(3) + ")"}>
+                <rect x="-37" y="-7" width="15" height="14" rx="4" fill="#0A1A26"/>
+                <rect x="22" y="-7" width="15" height="14" rx="4" fill="#0A1A26"/>
+                <rect x="-42" y="-31" width="84" height="31" rx="9" fill="#fff"/>
+                <rect x="-38" y="-24" width="17" height="9" rx="3" fill="#FF3D3D"/>
+                <rect x="21" y="-24" width="17" height="9" rx="3" fill="#FF3D3D"/>
+                <rect x="-11" y="-15" width="22" height="8" rx="2" fill="#C9DADF"/>
+            </g>
+        </svg>
+        <b class={s.driveSpeed} data-lift="76">72</b>
+        <span class={s.driveUnit} data-lift="58">km/h</span>
+    </div>;
+}

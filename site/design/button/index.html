@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The buttons and the link</title>
+<link rel="icon" href="../../computer/page/pond.svg">
+<link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../sheet.css"><link rel="stylesheet" href="button.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<main class="sheet">
+  <section class="piece" id="button">
+    <div class="about">
+      <h2><span lang="fr">Les boutons et le lien</span><span lang="en">The buttons and the link</span></h2>
+      <p><span lang="fr">Le rose pour l’action principale de la page, une seule fois par écran. Le bleu-vert pour les autres. Le lien pour aller lire autre chose.</span><span lang="en">Pink for the main thing to do on the page, once per screen. Teal for the others. The link for something more to read.</span></p>
+    </div>
+    <div class="states">
+      <div class="moods">
+        <figure class="state mood">
+          <figcaption><span lang="fr">Au repos</span><span lang="en">At rest</span></figcaption>
+          <a class="button main" href="#button"><span lang="fr">Nous montrer un écran</span><span lang="en">Show us a screen</span></a>
+          <button type="button" class="button"><span lang="fr">Voir l’app</span><span lang="en">See the app</span></button>
+          <a class="link" href="#button"><span lang="fr">Essayer les exemples</span><span lang="en">Try the examples</span></a>
+        </figure>
+        <figure class="state mood" inert>
+          <figcaption><span lang="fr">Souris dessus</span><span lang="en">Mouse over</span></figcaption>
+          <a class="button main" href="#button" data-show="hover" tabindex="-1"><span lang="fr">Nous montrer un écran</span><span lang="en">Show us a screen</span></a>
+          <button type="button" class="button" data-show="hover" tabindex="-1"><span lang="fr">Voir l’app</span><span lang="en">See the app</span></button>
+          <a class="link" href="#button" data-show="hover" tabindex="-1"><span lang="fr">Essayer les exemples</span><span lang="en">Try the examples</span></a>
+        </figure>
+        <figure class="state mood" inert>
+          <figcaption><span lang="fr">Enfoncé</span><span lang="en">Pressed</span></figcaption>
+          <a class="button main" href="#button" data-show="pressed" tabindex="-1"><span lang="fr">Nous montrer un écran</span><span lang="en">Show us a screen</span></a>
+          <button type="button" class="button" data-show="pressed" tabindex="-1"><span lang="fr">Voir l’app</span><span lang="en">See the app</span></button>
+          <a class="link" href="#button" data-show="pressed" tabindex="-1"><span lang="fr">Essayer les exemples</span><span lang="en">Try the examples</span></a>
+        </figure>
+        <figure class="state mood" inert>
+          <figcaption><span lang="fr">Au clavier</span><span lang="en">Keyboard</span></figcaption>
+          <a class="button main" href="#button" data-show="focus" tabindex="-1"><span lang="fr">Nous montrer un écran</span><span lang="en">Show us a screen</span></a>
+          <button type="button" class="button" data-show="focus" tabindex="-1"><span lang="fr">Voir l’app</span><span lang="en">See the app</span></button>
+          <a class="link" href="#button" data-show="focus" tabindex="-1"><span lang="fr">Essayer les exemples</span><span lang="en">Try the examples</span></a>
+        </figure>
+        <figure class="state mood" inert>
+          <figcaption><span lang="fr">Bientôt</span><span lang="en">Coming soon</span></figcaption>
+          <button type="button" class="button main" disabled><span lang="fr">Nous montrer un écran</span><span lang="en">Show us a screen</span> <small><span lang="fr">bientôt</span><span lang="en">coming soon</span></small></button>
+          <button type="button" class="button" disabled><span lang="fr">Voir l’app</span><span lang="en">See the app</span> <small><span lang="fr">bientôt</span><span lang="en">coming soon</span></small></button>
+        </figure>
+      </div>
+      <div class="together">
+        <figure class="state">
+          <div class="ways"><a class="button main" href="#button"><span lang="fr">Nous montrer un écran</span><span lang="en">Show us a screen</span></a><a class="link" href="#button"><span lang="fr">Essayer les exemples</span><span lang="en">Try the examples</span></a></div>
+          <figcaption><span lang="fr">Le principal, puis un lien</span><span lang="en">The main one, then a link</span></figcaption>
+        </figure>
+        <figure class="state">
+          <p class="said"><span lang="fr">Mesuré le 27 décembre 2026 sur un Mac M1 Pro.</span><span lang="en">Measured on 27 December 2026 on an M1 Pro Mac.</span> <a class="link" href="#button"><span lang="fr">Voir les mesures</span><span lang="en">See the measurements</span></a>.</p>
+          <figcaption><span lang="fr">Le lien dans une phrase</span><span lang="en">The link in a sentence</span></figcaption>
+        </figure>
+        <figure class="state">
+          <div class="ways"><a class="button main" href="#button"><span lang="fr">Nous montrer un écran</span><span lang="en">Show us a screen</span></a><button type="button" class="button"><span lang="fr">Voir l’app</span><span lang="en">See the app</span></button></div>
+          <figcaption><span lang="fr">Le principal, puis le second</span><span lang="en">The main one, then the second</span></figcaption>
+        </figure>
+        <figure class="state">
+          <div class="panel ways"><button type="button" class="button"><span lang="fr">Voir l’app</span><span lang="en">See the app</span></button><a class="link" href="#button"><span lang="fr">Voir les mesures</span><span lang="en">See the measurements</span></a></div>
+          <figcaption><span lang="fr">Sur le panneau bleu-vert, avec un liseré</span><span lang="en">On the teal panel, with a thin rim</span></figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

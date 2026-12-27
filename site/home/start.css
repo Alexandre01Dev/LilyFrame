@@ -6,6 +6,9 @@
 .start .m{color:#F78BB6}.start .t{color:#FFD27A}.start .n{color:#7BD5D2}.start .c{color:#86A9A6}.start .f{color:#A7E3B8}
 .start .links{display:flex;flex-wrap:wrap;gap:12px;margin:24px 0 62px}.start .links a{display:grid;place-items:center;height:52px;padding:0 24px;border-radius:14px;background:#17414A;font-weight:500;font-size:18px}.start .links a:hover{background:#1F525D}.start .links .first{background:#F78BB6;color:#3B0B22}.start .links .first:hover{background:#FFA3C6}.start :is(a,button):focus-visible{outline:3px solid #FFCF5C;outline-offset:2px}
 .start .afloat{position:relative;padding-bottom:210px;display:flex;justify-content:center}.start :is(.page,.mirror){display:block;border:0;overflow:hidden;width:min(400px,100%);height:310px}.start .waits{position:absolute!important;visibility:hidden}.start .page{position:relative;z-index:1;border-radius:26px 26px 6px 6px;transform:translateY(10px)}.start .mirror{position:absolute;top:calc(100% - 218px);transform:scaleY(-1);border-radius:26px 26px 6px 6px;pointer-events:none}
+/* who draws it: the preview, or a picture made by FrogLight from the same file */
+.start .side{min-width:0}.start .who{margin:0 0 26px;text-align:center}.start .who p{margin-top:8px;font-size:15.5px;line-height:1.4;color:#BBD5D2}
+.start .shot{visibility:hidden;position:absolute;object-fit:cover}.start .page.shot{top:0}.start .drawn>:is(.page,.mirror){visibility:hidden}.start .drawn>.shot{visibility:visible}
 /* The reflection: the water closes over it. Where the machine has the room it is made soft as well */
 .start .afloat::after{content:"";position:absolute;left:0;right:0;bottom:0;height:218px;pointer-events:none;background:linear-gradient(#12363F80,#0C2831 64%,#07161B)}[data-level=high] .start .afloat::after{display:none}
 [data-level=high] .start .mirror{opacity:.5;filter:blur(3px);-webkit-mask:linear-gradient(transparent 34%,#000) no-repeat;mask:linear-gradient(transparent 34%,#000) no-repeat}

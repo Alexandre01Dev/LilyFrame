@@ -1,0 +1,17 @@
+@import url(tokens.css);
+/* What every piece of the kit stands on: the colours of the night, the type, and one ring for the keyboard.
+   The values come from the pages: home.css, weights.css, enterprise.css, compile.css. A piece reads them, it never repeats them. */
+@font-face{font-family:Fira;src:url(../home/fonts/FiraSans-Regular.woff2);font-weight:400;font-display:swap;unicode-range:U+0000-024F,U+0300-036F,U+1E00-1EFF,U+2000-206F,U+20A0-20CF,U+2100-214F,U+2190-21FF,U+2200-22FF,U+FEFF,U+FFFD}
+@font-face{font-family:Fira;src:url(../home/fonts/FiraSans-Medium.woff2);font-weight:500 700;font-display:swap;unicode-range:U+0000-024F,U+0300-036F,U+1E00-1EFF,U+2000-206F,U+20A0-20CF,U+2100-214F,U+2190-21FF,U+2200-22FF,U+FEFF,U+FFFD}
+@font-face{font-family:Inter;src:url(../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+@font-face{font-family:JB;src:url(../polices/JetBrainsMono-latin-Regular.woff2);font-display:swap}
+*{box-sizing:border-box}
+html{background:var(--ground);-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--ground);color:var(--ink);font:400 18px/1.55 Fira,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-x:clip}
+h1,h2,h3,p,ul,ol,figure{margin:0;padding:0}ul,ol{list-style:none}
+a{color:inherit;text-decoration:none}
+button,input{font:inherit;color:inherit}button{background:none;border:0;padding:0;cursor:pointer}
+:is(a,button,input,[tabindex]):focus-visible,[data-show=focus]{outline:3px solid var(--sun);outline-offset:3px}
+/* Both languages are in the markup, the page shows one: <span lang="fr">…</span><span lang="en">…</span> */
+:root[lang=fr] :is(span,a)[lang=en],:root:not([lang=fr]) :is(span,a)[lang=fr]{display:none}
+.aloud{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}

@@ -1,0 +1,18 @@
+import sums.{mix, held};
+
+// Colours that follow a number: a colour is three figures from 0 to 255.
+
+const NUMERALS = "0123456789abcdef";
+fun two(v: Float): String {
+    const n: Int = Int(held(v, 0.0, 255.0) + 0.5);
+    const a: Int = Int(Float(n) / 16.0);
+    return NUMERALS.substring(a, 1) + NUMERALS.substring(n - a * 16, 1);
+}
+export fun painted(c: List<Float>): String { return "#" + two(c[0]) + two(c[1]) + two(c[2]); }
+export fun between(a: List<Float>, b: List<Float>, k: Float): List<Float> { return [mix(a[0], b[0], k), mix(a[1], b[1], k), mix(a[2], b[2], k)]; }
+/// The colour at t, where colours[i] stands at at[i].
+export fun shade(at: List<Float>, colours: List<List<Float>>, t: Float): List<Float> {
+    var i = 1;
+    while (i < at.length - 1 && t > at[i]) { i = i + 1; }
+    return between(colours[i - 1], colours[i], held((t - at[i - 1]) / (at[i] - at[i - 1]), 0.0, 1.0));
+}

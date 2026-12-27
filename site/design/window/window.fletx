@@ -1,0 +1,101 @@
+include std.dom;
+include "window.moss" as s;
+import kit.{tr, roomy, Piece, Shown};
+
+/// An application's window, laid on the night: a bar, a name, and what one puts in it.
+export fun AppWindow(name: String, children: List<Node>, wide: Bool = false, low: Bool = false): Node {
+    return <div class={s.windowShell(wide: wide, low: low)}>
+        <div class={s.windowBar}><i class={s.windowDot}></i><i class={s.windowDot}></i><i class={s.windowDot}></i><b class={s.windowName}>{name}</b></div>
+        {children}
+    </div>;
+}
+
+/// The smallest page there is, to put in a window.
+export fun Hello(): Node { return <p class={s.windowHello}>Hello World!</p>; }
+
+fun Petal(turn: Int): Node { return <path transform={"rotate(" + str(turn) + ")"} d="M0 0Q15-10 0-22Q-15-10 0 0"/>; }
+fun Lily(): Node { return <g transform="translate(168 108) scale(3.6)"><g fill="#F78BB6">{for (t in [0, 60, 120, 180, 240, 300]) Petal(t)}</g><circle r="6" fill="#FFD25A"/></g>; }
+fun Tuft(): Node { return <path fill="#B9E37A" d="M112 206A33 33 0 0 1 106 146A35 35 0 0 1 138 88A36 36 0 0 1 206 64A30 30 0 0 1 214 116Q160 122 146 190A30 30 0 0 1 112 206Z"/>; }
+
+/// The mascot's head, told apart by one flat thing: a water lily, a tuft of moss, another green, and nothing for the reader.
+fun Frog(who: String, speaker: fun(): String): Node {
+    const skin = if (who == "lily") "#97D44E" else if (who == "moss") "#6FAE33" else if (who == "mint") "#35C2AE" else "#86C440";
+    return <svg class={s.windowFrog(speaks: speaker() == who)} viewBox="0 0 40 40" data-who={who}>
+        <circle cx="20" cy="20" r="20" fill={if (who == "you") "#F8FBF2" else "#173D2B"}/>
+        <g transform="translate(-4.4 6.8) scale(.07)">
+            <path fill={skin} d="M102.3 292C111.4 236.1 123.2 181.5 137.1 128.5C143.9 102.7 166.9 84.5 193.6 83.8L568.4 74C577.7 73.8 586.2 79.4 589.5 88.1C592.9 96.8 590.4 106.7 583.3 112.7C512 172 343.7 238.9 215.4 283.7C189.4 292.7 178 302 170 324C152 350 106.3 336 102.3 292Z"/>
+            <circle cx="282" cy="104" r="62" fill="#FFD25A"/><rect x="272" y="78" width="54" height="54" rx="9" fill="#173D2B"/><circle cx="312" cy="92" r="8.8" fill="#fff"/>
+            {if (who == "lily") <Lily/>}
+            {if (who == "moss") <Tuft/>}
+        </g>
+    </svg>;
+}
+
+/// One message. A message the reader writes is the same in both languages.
+export record Line { id: Int, who: String, fr: String, en: String }
+
+export fun talk(): List<Line> {
+    return [Line(id: 0, who: "lily", fr: "Nénuphar prêt.", en: "Lily pad ordered."), Line(id: 1, who: "moss", fr: "On coupe en 4 ?", en: "How many slices?"), Line(id: 2, who: "mint", fr: "Avec des mouches.", en: "With flies.")];
+}
+
+fun called(who: String): String { return if (who == "lily") "Lily" else if (who == "moss") "Moss" else if (who == "mint") "Mint" else tr(fr: "Vous", en: "You"); }
+
+/// A chat between friends. It never speaks first: one writes, the message arrives, a frog answers once, then all is quiet again.
+/// still: a picture of it, that nobody can write in; speaker and picked say what the picture shows.
+export fun Chat(first: List<Line>, still: Bool = false, speaker: String = "", picked: Bool = false): Node {
+    state lines = first;
+    state speaks = speaker;
+    state typed = "";
+    state newest = -1;
+    var next: Int = 100;
+    var clock: Int = 0;
+    const say = fun(who: String, fr: String, en: String) {
+        var all = lines[1:];
+        all.add(Line(id: next, who: who, fr: fr, en: en));
+        newest = next;
+        next += 1;
+        lines = all;
+    };
+    const answer = fun() {
+        speaks = "moss";
+        say("moss", "Bien reçu.", "Got it.");
+        clock = setTimeout(fun() { speaks = ""; }, 2600);
+    };
+    const send = fun(e: Event) {
+        e.preventDefault();
+        const text = typed.trim();
+        if (text == "") { return; }
+        typed = "";
+        speaks = "";
+        say("you", text, text);
+        clearTimeout(clock);
+        clock = setTimeout(answer, 1100);
+    };
+    return <div class={s.windowChat} inert={still}>
+        <div class={s.windowRoom}>{tr(fr: "Tout le monde", en: "Everyone")}<div class={s.windowPeople} aria-hidden="true">{for (w in ["lily", "moss", "mint", "you"]) <Frog who={w} speaker={fun(): String { return speaks; }}/>}</div></div>
+        <ol class={s.windowSaid} aria-live={if (still) null else "polite"}>{for (l in lines) key(str(l.id)) <li class={s.windowLine(fresh: l.id == newest)}><b class={s.windowWho}>{called(l.who)}</b> {tr(fr: l.fr, en: l.en)}</li>}</ol>
+        <form class={s.windowWrite} onSubmit={send}>
+            <input class={s.windowField(touch: !roomy())} type="text" maxlength="70" autocomplete="off" placeholder={tr(fr: "Écrire à tout le monde", en: "Write to everyone")} aria-label={tr(fr: "Écrire à tout le monde", en: "Write to everyone")}
+                value={typed} data-show={if (picked) "focus" else null} onInput={fun(e: Event) { typed = (e.target as Element).value; }}/>
+            <button class={s.windowSend(touch: !roomy())} type="submit" aria-label={tr(fr: "Envoyer", en: "Send")}><svg class={s.windowPlane(touch: !roomy())} viewBox="0 0 16 16" aria-hidden="true"><path stroke-linejoin="round" d="M2.2 7.6 13.6 2.4 9.4 13.6 7.4 8.8Z"/></svg></button>
+        </form>
+    </div>;
+}
+
+export fun WindowSheet(): Node {
+    state three = window.innerWidth > 1179;
+    window.addEventListener("resize", fun(e: Event) { three = window.innerWidth > 1179; });
+    const asked = talk()[1:];
+    asked.add(Line(id: 3, who: "you", fr: "Il est où ?", en: "Where is it?"));
+    return <Piece id="window" title={fun(): String { return tr(fr: "La fenêtre", en: "The window"); }}
+        about={fun(): String { return tr(fr: "Elle montre une app qui marche, en petit, posée sur la nuit. On y met ce qu’on veut : la barre, les coins et les bruns ne changent pas.", en: "It shows a running app, small, on the dark page. Put anything in it: the bar, the corners and the browns stay the same."); }}>
+        <div class={s.windowStand(roomy: three)}>
+            <Shown says={fun(): String { return tr(fr: "La fenêtre seule", en: "The window alone"); }}><AppWindow name="Hello World!"><Hello/></AppWindow></Shown>
+            <Shown says={fun(): String { return tr(fr: "Au repos. Écrivez, une grenouille répond.", en: "At rest. Write, and a frog answers."); }}><AppWindow name="Chat"><Chat first={talk()}/></AppWindow></Shown>
+            <Shown says={fun(): String { return tr(fr: "Quelqu’un parle", en: "Someone is talking"); }}><AppWindow name="Chat"><Chat first={talk()} still={true} speaker="mint"/></AppWindow></Shown>
+            <div class={s.windowLarger(roomy: three)}><Shown whole={true} says={fun(): String { return tr(fr: "Plus large : la barre et les coins ne changent pas", en: "Wider: the bar and the corners stay the same"); }}><AppWindow name="Chat" wide={true}><Chat first={talk()}/></AppWindow></Shown></div>
+            <Shown says={fun(): String { return tr(fr: "Le champ est choisi", en: "The field is selected"); }}><AppWindow name="Chat"><Chat first={talk()} still={true} picked={true}/></AppWindow></Shown>
+            <Shown says={fun(): String { return tr(fr: "Un message vient d’arriver", en: "A message has just arrived"); }}><AppWindow name="Chat"><Chat first={asked} still={true}/></AppWindow></Shown>
+        </div>
+    </Piece>;
+}

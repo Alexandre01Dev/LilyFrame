@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The panel</title>
+<link rel="icon" href="../../computer/page/pond.svg">
+<link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../sheet.css"><link rel="stylesheet" href="../window/window.css"><link rel="stylesheet" href="panel.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<main class="sheet">
+  <section class="piece" id="panel">
+    <div class="about">
+      <h2><span lang="fr">Le panneau</span><span lang="en">The panel</span></h2>
+      <p><span lang="fr">Un fond pour un objet que l’on explique&nbsp;: une app vue en couches, une fenêtre à côté de son code.</span><span lang="en">A ground for an object being explained: an app seen in layers, a window beside its code.</span></p>
+      <p><span lang="fr">Un objet qui vit dans la scène, comme le chat qui flotte, se pose directement sur la nuit.</span><span lang="en">An object that lives in the scene, like the floating chat, sits directly on the dark page.</span></p>
+    </div>
+    <div class="states">
+      <figure class="state wide">
+        <div class="panel"><div class="linked">
+          <div class="window"><div class="bar"><i></i><i></i><i></i><b>Hello World!</b></div><p class="hello">Hello World!</p></div>
+          <ul class="code">
+            <li style="--at:14px"><code>&lt;<i>title</i>&gt;Hello World!&lt;/<i>title</i>&gt;</code></li>
+            <li style="--at:107px"><code>&lt;<i>p</i>&gt;Hello World!&lt;/<i>p</i>&gt;</code><code><i>p</i> { font: <b>500 20px Inter</b> }</code></li>
+            <li style="--at:181px"><code>&lt;<i>body</i>&gt;</code><code><i>body</i> { background: <s style="background:#292623"></s><b>#292623</b> }</code></li>
+          </ul>
+        </div></div>
+        <figcaption><span lang="fr">Large&nbsp;: chaque ligne de code est reliée à ce qu’elle dessine. Sur un téléphone, le code passe dessous.</span><span lang="en">Wide: each line of code is tied to what it draws. On a phone, the code goes below.</span></figcaption>
+      </figure>
+      <figure class="state narrow">
+        <div class="panel"><div class="linked">
+          <div class="window"><div class="bar"><i></i><i></i><i></i><b>Hello World!</b></div><p class="hello">Hello World!</p></div>
+          <ul class="code">
+            <li style="--at:14px"><code>&lt;<i>title</i>&gt;Hello World!&lt;/<i>title</i>&gt;</code></li>
+            <li style="--at:107px"><code>&lt;<i>p</i>&gt;Hello World!&lt;/<i>p</i>&gt;</code><code><i>p</i> { font: <b>500 20px Inter</b> }</code></li>
+            <li style="--at:181px"><code>&lt;<i>body</i>&gt;</code><code><i>body</i> { background: <s style="background:#292623"></s><b>#292623</b> }</code></li>
+          </ul>
+        </div></div>
+        <figcaption><span lang="fr">Étroit, sur un téléphone&nbsp;: le code passe dessous</span><span lang="en">Narrow, on a phone: the code goes below</span></figcaption>
+      </figure>
+      <figure class="state">
+        <div class="panel"><p class="soon"><span lang="fr">Bientôt</span><span lang="en">Coming soon</span></p></div>
+        <figcaption><span lang="fr">Vide, quand la démonstration n’existe pas encore</span><span lang="en">Empty, when the demonstration does not exist yet</span></figcaption>
+      </figure>
+    </div>
+  </section>
+</main>
+</body>
+</html>

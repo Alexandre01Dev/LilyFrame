@@ -1,0 +1,27 @@
+include std.dom;
+include "counter.moss" as s;
+
+fun tr(fr: String, en: String): String { return if (location.search.contains("lang=fr")) fr else en; }
+
+/// Adds one, goes back to zero, and counts the seconds. wide: there is room for the number beside the buttons.
+export fun Counter(wide: fun(): Bool, alone: Bool = false): Node {
+    state count = 0;
+    state seconds = 0;
+    setInterval(fun() { seconds += 1; }, 1000);
+    return <main class={s.app(wide: wide(), alone: alone)}>
+        <output class={s.number(wide: wide())} aria-live="polite">{count}</output>
+        <div class={s.controls}>
+            <h1 class={s.heading}>{tr(fr: "Compteur", en: "Counter")}</h1>
+            <button type="button" class={s.action} onClick={fun(e: Event) { count += 1; }}>{tr(fr: "Ajouter un", en: "Add one")}</button>
+            <button type="button" class={s.action(quiet: true)} disabled={count == 0} onClick={fun(e: Event) { count = 0; }}>{tr(fr: "Remettre à zéro", en: "Reset")}</button>
+            <p class={s.clock}>{tr(fr: "Ouvert depuis ", en: "Open for ")}{seconds} s</p>
+        </div>
+    </main>;
+}
+
+/// The counter as an app of its own.
+export fun App(): Node {
+    state width = window.innerWidth;
+    window.addEventListener("resize", fun(e: Event) { width = window.innerWidth; });
+    return <Counter wide={fun(): Bool { return width > 480; }} alone={true}/>;
+}

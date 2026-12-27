@@ -1,0 +1,66 @@
+// The example of the page about AI: the departures of a station, on a wide screen and on a phone.
+// Each thing says its own colour and its own weight, and inherits neither: the inspector tells what a rule gives, and the page shows what it tells.
+// ghost: the same board, letter for letter, as thin lines. It stands exactly over the first one.
+tokens {
+    paper: #F7F4EC
+    ink: #15120E
+    flame: #FF5A2B
+    faint: #6F695D
+    crease: #DDD7C8
+    trace: #5FA58E
+}
+page { * { box-sizing: border-box } }
+
+style board {
+    display: flex; direction: column; height: 100%; background: paper; color: ink; font: 500 18px 1.2 Inter, system-ui, sans-serif; letter-spacing: -0.02em; text-align: left
+    variant ghost { background: #0000 }
+}
+style board-head {
+    display: flex; align: center; justify: space-between; padding: 0 28px; height: 58px; flex: none
+    variant phone { padding: 0 18px; height: 56px }
+}
+style board-name { margin: 0; color: ink; font-size: 22px; font-weight: 650; variant ghost { outline: 1px solid trace } }
+style board-clock { color: ink; font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; variant ghost { outline: 1px solid trace } }
+style board-list { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; direction: column }
+style board-train {
+    display: grid; grid: 168px minmax(0, 1fr) auto auto 76px; gap: 26px; align: center; padding: 0 28px; flex: 1; border-top: 1px solid crease
+    variant next { flex: 1.8; background: flame; border-top: 1px solid flame }
+    variant phone { display: flex; direction: column; align: stretch; justify: center; gap: 0; padding: 0 18px }
+    variant tall { flex: 1.9 }
+    variant ghost { background: #0000; border-color: #0000; outline: 1px solid #2F6157 }
+}
+// (on a phone: the hour, the town and its state one under the other, the platform)
+style board-line { display: flex; align: center; gap: 14px }
+style board-words { flex: 1; min-width: 0; display: flex; direction: column; align: start; gap: 3px }
+style board-hour {
+    color: ink; font-size: 36px; font-weight: 600; letter-spacing: -0.045em; font-variant-numeric: tabular-nums; width: fit-content
+    variant next { font-size: 60px }
+    variant phone { font-size: 24px }
+    variant ghost { outline: 1px solid trace }
+}
+style board-town {
+    color: ink; font-size: 36px; font-weight: 600; letter-spacing: -0.045em; white-space: nowrap; width: fit-content; max-width: 100%
+    variant next { font-size: 60px }
+    variant phone { font-size: 24px }
+    variant ghost { outline: 1px solid trace }
+}
+style board-state {
+    font-size: 19px; font-weight: 500; color: faint; white-space: nowrap
+    variant next { color: ink }
+    variant phone { font-size: 16px }
+    variant ghost { outline: 1px solid trace }
+}
+style board-track {
+    display: flex; align: center; justify: center; flex: none; width: 52px; height: 52px; margin-left: auto; radius: 10px; background: ink; color: paper; font-size: 28px; font-weight: 650; letter-spacing: -0.03em
+    variant next { width: 76px; height: 76px; radius: 14px; font-size: 44px }
+    variant phone { width: auto; height: auto; min-width: 24px; background: #0000; color: ink; radius: 8px }
+    variant ghost { background: #0000; outline: 1px solid trace }
+}
+style board-follow {
+    border: 0; margin: 0; height: 52px; padding: 0 22px; radius: 12px; background: ink; color: #FFFFFF; font: 600 18px 1.2 Inter, system-ui, sans-serif; letter-spacing: -0.015em; white-space: nowrap; cursor: pointer
+    transition: background-color 160ms ease
+    :hover { background: #3A332A }
+    :focus { outline: 3px solid #FFFFFF; outline-offset: 3px }
+    variant phone { height: 44px; margin-top: 10px; padding: 0 12px; radius: 10px; font-size: 16px }
+    variant ghost { background: #0000; outline: 1px solid trace; cursor: default }
+}

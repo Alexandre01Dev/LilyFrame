@@ -1,0 +1,68 @@
+include std.dom;
+include "button.moss" as s;
+import kit.{tr, roomy, Piece, Shown};
+
+/// A button that does something on the page. main: the pink one, once on a screen. rimmed: on the teal panel. soon: not there yet, and it says so.
+export fun Button(says: String, onPress: fun(): Void, main: Bool = false, rimmed: Bool = false, soon: Bool = false): Node {
+    return <button type="button" class={s.buttonFace(main: main, rimmed: rimmed, soon: soon)} disabled={soon} onClick={fun(e: Event) { onPress(); }}>{says}{if (soon) <small class={s.buttonSoon}>{" " + tr(fr: "bientôt", en: "coming soon")}</small>}</button>;
+}
+
+/// The same button, when it leads to another page.
+export fun ButtonTo(says: String, href: String, main: Bool = false, rimmed: Bool = false): Node {
+    return <a class={s.buttonFace(main: main, rimmed: rimmed)} href={href}>{says}</a>;
+}
+
+/// The link, beside a button or in a sentence.
+export fun Link(says: String, href: String): Node { return <a class={s.buttonLink} href={href}>{says}</a>; }
+
+// ---- the workshop only
+
+fun show(): String { return tr(fr: "Nous montrer un écran", en: "Show us a screen"); }
+fun app(): String { return tr(fr: "Voir l’app", en: "See the app"); }
+fun attempt(): String { return tr(fr: "Essayer les exemples", en: "Try the examples"); }
+fun measures(): String { return tr(fr: "Voir les mesures", en: "See the measurements"); }
+fun nothing(): Void { }
+
+/// The three pieces in one state that the mouse or the keyboard gives; state is empty for the real ones.
+fun Mood(says: fun(): String, state: String): Node {
+    const still = state != "";
+    return <div class={s.buttonMood(roomy: roomy())} inert={still}>
+        <span class={s.buttonSays}>{says()}</span>
+        <span class={s.buttonCell}><a class={s.buttonFace(main: true)} href="#button" data-show={if (still) state else null}>{show()}</a></span>
+        <span class={s.buttonCell}><button type="button" class={s.buttonFace} data-show={if (still) state else null}>{app()}</button></span>
+        <span class={s.buttonCell}><a class={s.buttonLink} href="#button" data-show={if (still) state else null}>{attempt()}</a></span>
+    </div>;
+}
+
+fun Beside(children: List<Node>): Node { return <span class={s.buttonBeside}>{children}</span>; }
+
+export fun ButtonSheet(): Node {
+    return <Piece id="button" title={fun(): String { return tr(fr: "Les boutons et le lien", en: "The buttons and the link"); }}
+        about={fun(): String { return tr(fr: "Le rose pour l’action principale de la page, une seule fois par écran. Le bleu-vert pour les autres. Le lien pour aller lire autre chose.", en: "Pink for the main thing to do on the page, once per screen. Teal for the others. The link for something more to read."); }}>
+        <Shown whole={true} says={fun(): String { return ""; }}>
+            <div class={s.buttonMoods}>
+                <Mood says={fun(): String { return tr(fr: "Au repos", en: "At rest"); }} state=""/>
+                <Mood says={fun(): String { return tr(fr: "Souris dessus", en: "Mouse over"); }} state="hover"/>
+                <Mood says={fun(): String { return tr(fr: "Enfoncé", en: "Pressed"); }} state="pressed"/>
+                <Mood says={fun(): String { return tr(fr: "Au clavier", en: "Keyboard"); }} state="focus"/>
+                <div class={s.buttonMood(roomy: roomy())}>
+                    <span class={s.buttonSays}>{tr(fr: "Bientôt", en: "Coming soon")}</span>
+                    <span class={s.buttonCell}><Button says={show()} main={true} soon={true} onPress={nothing}/></span>
+                    <span class={s.buttonCell}><Button says={app()} soon={true} onPress={nothing}/></span>
+                </div>
+            </div>
+        </Shown>
+        <Shown says={fun(): String { return tr(fr: "Le principal, puis un lien", en: "The main one, then a link"); }}>
+            <div><Beside><ButtonTo says={show()} href="#button" main={true}/></Beside><Link says={attempt()} href="#button"/></div>
+        </Shown>
+        <Shown says={fun(): String { return tr(fr: "Le lien dans une phrase", en: "The link in a sentence"); }}>
+            <p class={s.buttonSaid}>{tr(fr: "Mesuré le 27 décembre 2026 sur un Mac M1 Pro.", en: "Measured on 27 December 2026 on an M1 Pro Mac.")} <Link says={measures()} href="#button"/>.</p>
+        </Shown>
+        <Shown says={fun(): String { return tr(fr: "Le principal, puis le second", en: "The main one, then the second"); }}>
+            <div><Beside><ButtonTo says={show()} href="#button" main={true}/></Beside><Beside><Button says={app()} onPress={nothing}/></Beside></div>
+        </Shown>
+        <Shown says={fun(): String { return tr(fr: "Sur le panneau bleu-vert, avec un liseré", en: "On the teal panel, with a thin rim"); }}>
+            <div class={s.buttonLagoon}><Beside><Button says={app()} rimmed={true} onPress={nothing}/></Beside><Link says={measures()} href="#button"/></div>
+        </Shown>
+    </Piece>;
+}

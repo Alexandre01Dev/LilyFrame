@@ -1,5 +1,4 @@
 .aloud{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}#game{min-height:1300px}
-.site-bar nav [aria-current]{color:var(--ink);text-decoration:underline;text-decoration-color:var(--pink);text-decoration-thickness:2px;text-underline-offset:7px}
 .where{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:24px clamp(34px,6vw,110px);padding:clamp(60px,9vh,110px) var(--marge) clamp(90px,13vh,150px)}.where h2{font-weight:500;font-size:clamp(32px,3.6vw,54px);line-height:1.04;letter-spacing:-.036em;text-wrap:balance}
 .where dl{margin:0}.where dl div{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:4px 24px;padding:18px 0;border-top:1px solid #CFE9E424}.where dt{font-weight:500;font-size:19.5px}.where dd{margin:0;color:#D5E6E2}.where p{margin-top:26px;color:#BBD5D2}.where a{color:#FFADCB;text-decoration:underline;text-underline-offset:5px}.where a:focus-visible{outline:3px solid #FFCF5C;outline-offset:3px;border-radius:4px}
 @media(max-width:900px){.where,.where dl div{grid-template-columns:minmax(0,1fr)}}

@@ -1,0 +1,39 @@
+// On the web: four bars, on one scale. The bars of the kit, larger, and in bytes.
+tokens {
+    text: #D5E6E2
+    soft: #A9C6C3
+    rim: #CFE9E440
+    lily: #4FB36B
+    iron: #5E7580
+}
+
+page { * { box-sizing: border-box } }
+
+style onweb-view { position: relative; padding: 54px 18px 34px; variant broad { min-height: min(calc(100vh - 146px), 760px); padding: 44px max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 40px } }
+style onweb-title { font-weight: 500; font-size: clamp(32px, 3.5vw, 50px); line-height: 1.05; letter-spacing: -0.034em }
+style onweb-lead { margin-top: 12px; max-width: 40em; font-size: 18px; line-height: 1.5; color: text }
+
+style onweb-rows { margin-top: 34px }
+// a narrow window: the name and the number on a line, the bar under them
+style onweb-row {
+    position: relative
+    display: grid
+    grid: minmax(0, 1fr) auto
+    align: center
+    min-height: 88px
+    padding-bottom: 27px
+    variant wide {
+        grid: 210px minmax(0, 1fr) 150px
+        min-height: 76px
+        padding: 0
+        ::after { content: ""; position: absolute; left: 210px; top: 0; bottom: 0; width: 1px; background: rim }
+    }
+}
+style onweb-name { padding-right: 16px; font-size: 20px; line-height: 1.15 }
+style onweb-note { display: block; margin-top: 2px; font-size: 15px; line-height: 1.15; color: soft }
+style onweb-room { position: absolute; left: 0; right: 0; bottom: 7px; height: 20px; variant wide { position: static; height: 34px } }
+style onweb-bar { display: block; width: var(part); height: 100%; radius: 0 5px 5px 0; background: iron; variant ours { background: lily } }
+style onweb-number { text-align: right; font-weight: 500; font-size: 23px; line-height: 1.15; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; white-space: nowrap }
+
+style onweb-end { display: flex; direction: row; wrap: wrap; align: center; gap: 14px 28px; margin-top: 30px }
+style onweb-how { font-size: 15.5px; line-height: 1.55; color: soft }

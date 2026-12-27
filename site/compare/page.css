@@ -1,0 +1,15 @@
+/* Compare: what holds the five views together. The two choices stay in sight, one on each side, and change them all. */
+main{position:relative;overflow-x:clip}
+.against{position:sticky;z-index:9;top:62px;display:flex;justify-content:space-between;align-items:flex-end;height:84px;margin-top:84px;padding:0 var(--marge) 6px;pointer-events:none;transition:background-color .2s}.against .picker{pointer-events:auto}
+.against.stuck{background:#07161B;box-shadow:0 1px 0 #ffffff14}
+[hidden]{display:none!important}
+/* a view: under the bar and the choices, it has the rest of the window */
+.view{box-sizing:border-box;min-height:min(calc(100svh - 146px),760px);padding:44px var(--marge) 40px;scroll-margin-top:146px}#race{scroll-margin-top:146px}
+.view h2{font-weight:500;font-size:clamp(32px,3.5vw,50px);line-height:1.05;letter-spacing:-.034em;text-wrap:balance}.view .lead{margin-top:12px;max-width:40em;font-size:18px;line-height:1.5;color:var(--text);text-wrap:pretty}
+@media(max-width:860px){
+  /* the opponent alone stays in sight: our side goes with the page */
+  .against{display:contents}.against .picker{margin:0 18px}.against .picker:first-child{margin-top:92px}
+  .against .picker:last-child{position:sticky;z-index:9;top:62px;display:grid;grid-template-columns:auto 1fr;justify-items:start;align-items:center;gap:12px;margin:14px 0 0;padding:8px 18px;transition:background-color .2s}.against.stuck .picker:last-child{background:#07161B;box-shadow:0 1px 0 #ffffff14}
+  .view{min-height:0;padding:54px 18px 34px;scroll-margin-top:130px}
+}
+@media(max-width:430px){.against .choice button{padding-inline:10px;white-space:nowrap}}

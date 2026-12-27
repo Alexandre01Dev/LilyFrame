@@ -1,0 +1,55 @@
+include std.dom;
+include "cockpit.moss" as s;
+import kit.{tr};
+import way.{picture};
+import town.{townRuns, townPicture, townFast, townAhead, townOnLeft, townStreet, townStill, townBeat};
+import sums.{size, sine};
+
+// The screen of the car: the way one follows through a town at night. The map is town.fletx, what is written follows it, and the dashboard under it is a solid (devices.fletx).
+
+fun street(): String {
+    const n = townStreet();
+    if (n == 0) { return tr(fr: "Quai des Nénuphars", en: "Lily Quay"); }
+    if (n == 1) { return tr(fr: "Rue des Roseaux", en: "Reed Street"); }
+    if (n == 2) { return tr(fr: "Allée des Saules", en: "Willow Lane"); }
+    return tr(fr: "Pont du Moulin", en: "Mill Bridge");
+}
+fun left(): String { const n = townStill().toFixed(1); return tr(fr: n.replace(".", ","), en: n) + " km"; }
+/// What is heard: four bars that go up and down.
+fun beat(): String {
+    var d = "";
+    const t: Float = Float(townBeat()) / 12.0;
+    for (i in 0..4) { const k = Float(i); const l: Float = 3.0 + 8.0 * size(sine(t * (3.1 + k * 0.83) + k * 1.7)); d = d + "M" + (4.0 + k * 7.2).toFixed(1) + " " + (12.0 - l).toFixed(1) + "V" + (12.0 + l).toFixed(1); }
+    return d;
+}
+fun Line(d: String, size: String): Node { return <svg class={s.cockpitLine} viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={d}/></svg>; }
+
+export fun Cockpit(tall: Bool): Node {
+    return <div class={s.cockpitFace(tall: tall)}>
+        <div class={s.cockpitMap(tall: tall)}>{if (townRuns()) townPicture() else <img alt="" src={picture(if (tall) "map-tall.jpg" else "map-wide.jpg")}/>}</div>
+        <i class={s.cockpitDusk(tall: tall)}></i>
+        <div class={s.cockpitSpeed(tall: tall)} data-lift={if (tall) "26" else "56"}>
+            <b class={s.cockpitFast(tall: tall)}>{str(townFast())}</b><span class={s.cockpitUnit(tall: tall)}>km/h</span>
+            {if (!tall) <i class={s.cockpitLimit}>50</i>}
+        </div>
+        {if (!tall) <div class={s.cockpitRange} data-lift="40"><i class={s.cockpitBar}><i class={s.cockpitLeft}></i></i><b class={s.cockpitKm}>312 km</b><span class={s.cockpitSoft}>{tr(fr: "d’autonomie", en: "of range")}</span></div>}
+        <div class={s.cockpitTurn(tall: tall)} data-lift={if (tall) "30" else "48"}>
+            <i class={s.cockpitSign(tall: tall, flipped: !townOnLeft())}><Line size="40" d="M17 21V12.5A4 4 0 0 0 13 8.5H6M10.5 3.5L5.2 8.5L10.5 13.5"/></i>
+            <div><b class={s.cockpitNext(tall: tall)}>{str(townAhead())} m</b><span class={s.cockpitStreet(tall: tall)}>{street()}</span></div>
+        </div>
+        <div class={s.cockpitTimes(tall: tall)} data-lift={if (tall) "16" else "26"}>
+            <b class={s.cockpitHour(tall: tall)}>08:19</b>
+            {if (!tall) <span class={s.cockpitGoal}>{tr(fr: "Étang aux roseaux", en: "Reed Pond")}</span>}
+            <span class={s.cockpitRest(tall: tall)}>{left()}</span>
+        </div>
+        {if (!tall) <div class={s.cockpitSong} data-lift="20">
+            <svg class={s.cockpitCover} viewBox="0 0 64 64" aria-hidden="true"><path fill="#F78BB6" d="M0 0H64V64H0Z"/><circle cx="43" cy="24" r="12" fill="#FFF0D4"/><path fill="#7A4BC2" d="M0 40Q16 27 34 38T64 34V64H0Z"/><path fill="#2B2A78" d="M0 50Q20 40 38 49T64 46V64H0Z"/></svg>
+            <div class={s.cockpitTrack}><b class={s.cockpitTune}>Blue Hour</b><span class={s.cockpitSoft}>{tr(fr: "Soirée", en: "Evening")}</span></div>
+            <svg viewBox="0 0 30 24" width="30" height="24" fill="none" stroke="#F78BB6" stroke-width="3.4" stroke-linecap="round" aria-hidden="true"><path d={beat()}/></svg>
+        </div>}
+        {if (!tall) <div class={s.cockpitAir} data-lift="24">
+            <Line size="25" d="M7 4L9 14H17V20M9 14L6.5 14.5L7.5 20H17"/><b class={s.cockpitHeat}>{tr(fr: "20,5°", en: "20.5°")}</b>
+            <Line size="25" d="M12 12C9 8 10 4 13 4S15 9 12 12ZM12 12C16.5 10 20 12 19 15S14 15 12 12ZM12 12C11.5 17 8 20 5.5 18S8 13 12 12Z"/><b class={s.cockpitHeat}>21°</b>
+        </div>}
+    </div>;
+}

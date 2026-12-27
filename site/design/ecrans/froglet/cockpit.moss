@@ -1,0 +1,40 @@
+// The screen of the car, 1040 x 300: the map goes from one edge to the other, what is written lies on the dusk of its two ends. On a phone, 420 x 372.
+tokens {
+    pale: #A5CBD3
+    cyan: #4FE0EE
+}
+page { * { box-sizing: border-box } }
+
+style cockpit-face { position: relative; width: 1040px; height: 300px; color: #ffffff; font-size: 18px; line-height: 1.3; font-variant-numeric: tabular-nums; variant tall { width: 420px; height: 372px } }
+style cockpit-map { position: absolute; left: 0; top: 0; width: 1040px; height: 300px; radius: 29px; overflow: hidden; background: #0E2530; variant tall { width: 420px; height: 372px; radius: 26px } }
+style cockpit-dusk { position: absolute; left: 0; right: 0; top: 0; bottom: 0; radius: 29px; background: linear-gradient(90deg, #07151CF5 0%, #07151CF5 13%, #07151C00 31%, #07151C00 58%, #07151CE6 74%, #07151CFA 84%); variant tall { radius: 26px; background: linear-gradient(180deg, #07151C00 52%, #07151CF7 84%) } }
+style cockpit-line { display: block; flex: none }
+
+style cockpit-speed { position: absolute; left: 38px; top: 26px; variant tall { left: 24px; top: auto; bottom: 20px; display: flex; direction: row; align: baseline; gap: 9px } }
+style cockpit-fast { display: block; width: 128px; font-weight: 500; font-size: 104px; line-height: 0.92; letter-spacing: -0.055em; variant tall { width: auto; font-size: 84px } }
+style cockpit-unit { display: block; margin: 7px 0 0 4px; color: pale; variant tall { margin: 0; font-size: 25px } }
+style cockpit-limit { position: absolute; left: 134px; top: 10px; width: 44px; height: 44px; radius: 50%; border: 5px solid #F2503F; background: #ffffff; color: #101518; font-weight: 600; font-size: 19px; line-height: 33px; font-style: normal; text-align: center; letter-spacing: -0.03em }
+
+style cockpit-range { position: absolute; left: 42px; top: 172px; width: 170px; white-space: nowrap }
+style cockpit-bar { display: block; height: 6px; margin-bottom: 8px; radius: 3px; background: #1F3F4B; overflow: hidden }
+style cockpit-left { display: block; width: 74%; height: 100%; radius: 3px; background: cyan }
+style cockpit-km { margin-right: 6px; font-weight: 500; font-size: 19px; letter-spacing: -0.02em }
+style cockpit-soft { color: pale; font-size: 16px }
+
+style cockpit-turn { position: absolute; left: 276px; top: 22px; display: flex; direction: row; align: center; gap: 14px; padding: 10px 22px 11px 14px; radius: 20px; background: #0B2530F2; variant tall { left: 16px; right: 16px; top: 16px; padding: 12px 18px 13px 13px; radius: 24px } }
+style cockpit-sign { display: flex; align: center; justify: center; flex: none; width: 54px; height: 54px; radius: 14px; background: cyan; color: #06222B; variant tall { width: 66px; height: 66px; radius: 17px } variant flipped { transform: scale(-1, 1) } }
+style cockpit-next { display: block; font-weight: 500; font-size: 33px; line-height: 1.05; letter-spacing: -0.02em; variant tall { font-size: 40px } }
+style cockpit-street { display: block; white-space: nowrap; variant tall { font-size: 25px } }
+
+style cockpit-times { position: absolute; right: 38px; top: 26px; width: 232px; variant tall { right: 24px; top: auto; bottom: 26px; width: auto; text-align: right } }
+style cockpit-hour { display: block; font-weight: 500; font-size: 50px; line-height: 1; letter-spacing: -0.045em; variant tall { font-size: 42px } }
+style cockpit-goal { display: block; margin-top: 8px; white-space: nowrap }
+style cockpit-rest { display: block; color: pale; white-space: nowrap; variant tall { font-size: 25px } }
+
+style cockpit-song { position: absolute; right: 38px; top: 142px; width: 232px; display: flex; direction: row; align: center; gap: 13px }
+style cockpit-cover { display: block; flex: none; width: 58px; height: 58px; radius: 13px; overflow: hidden }
+style cockpit-track { flex: 1 }
+style cockpit-tune { display: block; font-weight: 500; font-size: 19px; line-height: 1.25; letter-spacing: -0.02em }
+
+style cockpit-air { position: absolute; right: 38px; bottom: 28px; width: 232px; display: flex; direction: row; align: center; gap: 8px; color: pale }
+style cockpit-heat { margin-right: auto; font-weight: 500; font-size: 22px; letter-spacing: -0.02em; color: #ffffff }

@@ -1,0 +1,38 @@
+include std.dom;
+include "panel.moss" as s;
+import kit.{tr, roomy, Piece, Shown};
+import window.{AppWindow, Hello};
+
+/// A ground for an object that is being explained. An object that lives in the scene lies directly on the night, without it.
+export fun Panel(children: List<Node>): Node { return <div class={s.panelGround}>{children}</div>; }
+
+/// What a panel says when its demonstration does not exist yet.
+export fun Soon(): Node { return <p class={s.panelSoon}>{tr(fr: "Bientôt", en: "Coming soon")}</p>; }
+
+/// The code that makes a one-line page, tied to the window that shows it.
+fun Linked(narrow: fun(): Bool, low: Bool = false): Node {
+    return <div class={s.panelLinked(narrow: narrow())}>
+        <AppWindow name="Hello World!" low={low}><Hello/></AppWindow>
+        <ul class={s.panelCode}>
+            <Pair at="14px" narrow={narrow}><Code narrow={narrow}>{"<"}<Tag name="title"/>{">Hello World!</"}<Tag name="title"/>{">"}</Code></Pair>
+            <Pair at="93px" narrow={narrow}><Code narrow={narrow}>{"<"}<Tag name="p"/>{">Hello World!</"}<Tag name="p"/>{">"}</Code><Code narrow={narrow}><Tag name="p"/>{" { font: "}<b class={s.panelValue}>500 20px Inter</b>{" }"}</Code></Pair>
+            <Pair at="74px" narrow={narrow}><Code narrow={narrow}>{"<"}<Tag name="body"/>{">"}</Code><Code narrow={narrow}><Tag name="body"/>{" { background: "}<i class={s.panelColour}></i><b class={s.panelValue}>#292623</b>{" }"}</Code></Pair>
+        </ul>
+    </div>;
+}
+fun Pair(at: String, narrow: fun(): Bool, children: List<Node>): Node { return <li class={s.panelPair(narrow: narrow())} style={{"--at": at}}>{children}</li>; }
+fun Code(narrow: fun(): Bool, children: List<Node>): Node { return <code class={s.panelLine(narrow: narrow())}>{children}</code>; }
+fun Tag(name: String): Node { return <i class={s.panelTag}>{name}</i>; }
+
+export fun PanelSheet(): Node {
+    const always = fun(): Bool { return true; };
+    const small = fun(): Bool { return !roomy(); };
+    return <Piece id="panel" title={fun(): String { return tr(fr: "Le panneau", en: "The panel"); }}
+        about={fun(): String { return tr(fr: "Un fond pour un objet que l’on explique : une app vue en couches, une fenêtre à côté de son code. Un objet qui vit dans la scène, comme le chat qui flotte, se pose directement sur la nuit.", en: "A ground for an object being explained: an app seen in layers, a window beside its code. An object that lives in the scene, like the floating chat, sits directly on the dark page."); }}>
+        <Shown whole={true} says={fun(): String { return tr(fr: "Large : chaque ligne de code est reliée à ce qu’elle dessine. Sur un téléphone, le code passe dessous.", en: "Wide: each line of code is tied to what it draws. On a phone, the code goes below."); }}><Panel><Linked narrow={small}/></Panel></Shown>
+        <div class={s.panelRow(roomy: roomy())}>
+            <Shown whole={true} says={fun(): String { return tr(fr: "Étroit, sur un téléphone : le code passe dessous", en: "Narrow, on a phone: the code goes below"); }}><Panel><Linked narrow={always} low={true}/></Panel></Shown>
+            <Shown whole={true} says={fun(): String { return tr(fr: "Vide, quand la démonstration n’existe pas encore", en: "Empty, when the demonstration does not exist yet"); }}><div class={s.panelEmpty(roomy: roomy())}><Panel><Soon/></Panel></div></Shown>
+        </div>
+    </Piece>;
+}

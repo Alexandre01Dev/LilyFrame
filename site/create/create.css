@@ -1,0 +1,71 @@
+/* Create an app. One memorable thing: a sun-yellow task list, first with its three files, then with the lines that work when one ticks. */
+.create>:is(.create-top,.create-code,.create-start){padding-inline:var(--marge)}
+.create{--yellow:#FFD27A}
+.create-top h1,.create-code h2,.create-start h2{font-weight:500;letter-spacing:-.036em;line-height:1.04;text-wrap:balance}.create-top h1{font-size:clamp(38px,4.4vw,64px)}.create-code h2,.create-start h2{font-size:clamp(32px,3.5vw,50px)}
+.create-top .lead,.create-code .lead{margin-top:22px;max-width:31em;font-size:clamp(18px,1.4vw,20.5px);line-height:1.5;color:var(--text);text-wrap:pretty}
+.create .ways{display:flex;flex-wrap:wrap;align-items:center;gap:14px 24px;margin-top:30px}
+.create figcaption{margin-top:12px;font-size:15px;line-height:1.45;color:var(--soft);text-wrap:pretty}
+/* the window of the kit, larger: it holds the app itself */
+.create-window{width:100%;height:424px;border-radius:14px}.create-window>.bar{gap:7px;height:40px;padding:0 15px;font-size:14px}.create-window>.bar i{width:11px;height:11px}.create-window>.bar b{margin-left:8px}
+.create-window>iframe{flex:1;display:block;width:100%;min-height:0;border:0;background:var(--yellow)}.create-window>img{display:block;width:100%;height:auto}
+
+/* three sheets of paper slipped under the window: the whole app */
+.create-top{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:clamp(34px,4vw,64px);align-items:center;min-height:min(100svh,820px);padding-top:92px;padding-bottom:30px}
+.create-app{display:grid;grid-template-columns:minmax(0,248px) minmax(0,472px);justify-content:end;align-items:center}
+.create-files{display:grid;gap:14px;margin-right:-26px}
+.create-files a{display:block;padding:15px 40px 16px 20px;border-radius:10px 0 0 10px;background:var(--paper);color:var(--on-paper);transition:transform .22s cubic-bezier(.2,.8,.3,1)}
+.create-files li:nth-child(2) a{margin-left:30px;background:#E9DDBC}.create-files li:nth-child(3) a{margin-left:12px}
+.create-files b{display:block;font:400 17px/1.3 JB,monospace;font-variant-ligatures:none}.create-files span{display:block;margin-top:2px;font-size:16.5px;line-height:1.3;color:#6A5733}
+.create-files a:hover b{text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:4px}
+.create-app>.window{z-index:1}.create-app>figcaption{grid-column:2}
+
+/* the list and its code. --at: where the code begins, the same for the choice above it */
+.create-code{--at:442px;--gap:70px;--row:20px;position:relative;display:grid;grid-template-columns:calc(var(--at) - var(--gap)) minmax(0,1fr);column-gap:var(--gap);min-height:min(100svh,750px);padding-block:80px 24px;align-content:center}
+.create-words{grid-column:1/-1}.create-code .lead{margin-top:10px;max-width:none}
+.create-tools{grid-column:2;display:flex;align-items:center;justify-content:space-between;gap:20px;margin:16px 0 14px}.create-tools .choice button{font-variant-ligatures:none}
+.create-code>.window{height:460px}
+.create-text{align-self:start;min-height:460px;margin:0;color:var(--ink);font:400 14px/var(--row) JB,monospace;font-variant-ligatures:none;white-space:normal}
+/* a long line goes on under itself, a little further in */
+.create-line{display:block;position:relative;padding-left:calc((var(--in) + 4)*1ch);text-indent:-4ch;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:4px}
+.create-line small{margin-left:1.6ch;font:500 15px/1 Fira,sans-serif;color:var(--yellow);white-space:nowrap;text-indent:0;opacity:0}
+.create-on::before{content:"";position:absolute;inset:0 0 0 -10px;border-left:3px solid var(--yellow);border-radius:0 5px 5px 0;background:#FFD27A24;opacity:0}
+.create-lit .create-on::before,.create-lit .create-on small{opacity:1}
+.create-text.create-whole{height:460px;overflow-y:auto;padding-left:10px;color-scheme:dark}
+/* round what was drawn again, and nothing else */
+.create-rings i{position:absolute;border:3px solid #33270F;border-radius:15px;pointer-events:none;opacity:0;transform:scale(1.03)}.create-lit .create-rings i{opacity:1;transform:none}
+.create-tie{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.create-tie path{fill:none;stroke:var(--yellow);stroke-width:2px;stroke-dasharray:1 1;stroke-dashoffset:1}.create-lit .create-tie path{stroke-dashoffset:0}
+@media(prefers-reduced-motion:no-preference){
+  .create-lit .create-tie path{transition:stroke-dashoffset .4s cubic-bezier(.4,.1,.3,1)}
+  .create-lit .create-on::before,.create-lit .create-on small{transition:opacity .25s ease-out calc(.3s + var(--n)*.26s)}
+  .create-lit .create-rings i{transition:opacity .25s ease-out calc(.3s + var(--last)*.26s),transform .4s cubic-bezier(.2,.8,.3,1) calc(.3s + var(--last)*.26s)}
+}
+
+/* the frog of the home page, and one sentence before it */
+.create-now{padding:clamp(60px,10vh,96px) var(--marge) 0;font-weight:500;font-size:clamp(22px,2vw,28px);line-height:1.3;letter-spacing:-.015em;text-wrap:balance}.create>#froglet{padding-top:64px;padding-bottom:64px}
+/* on its own page it is the first screen: under the bar, and the screen is kept for it until it comes, so nothing jumps */
+[data-page=froglet] main{min-height:100vh}.create>#froglet:first-child{min-height:100vh;padding-top:clamp(92px,13vh,120px)}
+
+/* HTML or Froglet: the picture is taller than either way, so the page never moves */
+.create-start{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,480px);gap:clamp(34px,5vw,80px);align-content:center;min-height:min(100svh,750px);padding-block:84px 40px;font-size:19px;line-height:1.48}
+.create-start .choice{margin-top:24px}.create-start>figure .window{height:auto}
+.create-ways{margin-top:22px}.create-ways p{max-width:34em;color:var(--text);text-wrap:pretty}.create-off{display:none}
+.create-terminal{position:relative;margin:16px 0 24px;padding:16px 20px;border-radius:12px;background:var(--deep-down);font:400 15px/26px JB,monospace;font-variant-ligatures:none;color:#FFE9C4}.create-terminal code{display:block;font:inherit;overflow-wrap:anywhere;padding-left:2ch;text-indent:-2ch}
+.create-terminal small{float:right;margin-left:16px;padding:6px 10px;border-radius:8px;background:var(--veil);color:var(--ink);font:500 15px/1 Fira,sans-serif}
+.create-wrong{margin:12px 0 0;font:400 14px/22px JB,monospace;font-variant-ligatures:none;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}.create-wrong i{font-style:normal;color:#FF9C80;text-decoration:underline wavy;text-underline-offset:3px}.create-wrong b{font-weight:400;color:#7FDB9A}
+
+@media(max-width:1300px){.create-start{grid-template-columns:minmax(0,1fr) minmax(0,440px)}.create-terminal{font-size:14px}.create-wrong{font-size:13px}.create-code{--at:396px;--gap:56px}.create-text{font-size:12.8px}.create-line small{font-size:14px}}
+/* less room: the sheets come out under the window, side by side */
+@media(max-width:1180px){
+  .create-app{grid-template-columns:minmax(0,1fr)}.create-app>*{grid-column:1!important}.create-app>.window{grid-row:1}
+  .create-files{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:-14px 14px 0}.create-files li a{margin:0!important;padding:26px 6px 12px;border-radius:0 0 10px 10px;text-align:center}
+  .create-files b{font-size:clamp(12.5px,3.4vw,15.5px)}.create-files span{font-size:15px}
+}
+@media(max-width:900px){
+  .create-top{grid-template-columns:minmax(0,1fr);min-height:0;padding-top:104px}.create-app{justify-self:center;width:100%;max-width:520px}
+  .create-code{grid-template-columns:minmax(0,1fr);min-height:0;padding-block:72px 20px}.create-code>*{grid-column:1!important}.create-code>.window{max-width:520px;height:448px;margin-top:20px}.create-code>:is(.create-tools,.create-text){order:1}
+  /* the code goes under the list, its long lines closer to the edge, and nothing ties them */
+  .create-tools{flex-wrap:wrap;gap:4px 20px}.create-tie{display:none}.create-text{min-height:0;padding-left:10px}.create-line{padding-left:calc((var(--in)/2 + 2)*1ch);text-indent:-2ch}.create-text.create-whole{height:60svh}
+  .create-start{grid-template-columns:minmax(0,1fr);min-height:0;padding-block:64px 20px}.create-start>figure{width:100%;max-width:520px}
+}
+@media(max-width:600px){.create-terminal small{float:none;display:block;width:fit-content;margin:0 0 10px}}
+@media(prefers-reduced-motion:reduce){.create-files a{transition:none}}

@@ -1,0 +1,94 @@
+// The lines of a comparison: a name, a bar, a number. The group gives the scale (max), the line its value (v).
+// Every bar starts from the same zero, and the number is always written.
+tokens {
+    ink: #EFF7F2
+    soft: #A9C6C3
+    faint: #8FAFB3
+    rim: #CFE9E440
+    lily: #4FB36B
+    iron: #5E7580
+}
+
+page { * { box-sizing: border-box } }
+
+style compare-group { margin: 0; padding: 0; list-style: none }
+
+// a narrow window: the name and the number on a line, the bar under them
+style compare-line {
+    position: relative
+    display: grid
+    grid: minmax(0, 1fr) auto
+    align: center
+    min-height: 78px
+    padding: 9px 0 30px
+    variant roomy {
+        grid: 190px minmax(0, 1fr) 92px
+        min-height: 42px
+        padding: 0
+        // the line of zero
+        ::after { content: ""; position: absolute; left: 190px; top: 0; bottom: 0; width: 1px; background: rim }
+    }
+    // no number: a word, where the bar and the number would be. No bar and no line of zero either: nothing that looks like 0
+    variant absent { padding: 0 }
+    when roomy and absent { grid: 190px minmax(0, 1fr); ::after { display: none } }
+    // still to come: this line never has a bar, it needs less height
+    variant soon { min-height: 46px }
+    when roomy and soon { min-height: 42px }
+    // the workshop shows many of them at once
+    variant tight { }
+    when roomy and tight { min-height: 32px }
+}
+style compare-name { padding-right: 16px; font-size: 18px; line-height: 1.15 }
+style compare-note { display: block; margin-top: 2px; font-size: 14px; line-height: 1.15; color: soft }
+style compare-number {
+    text-align: right
+    font-weight: 500
+    font-size: 20px
+    line-height: 1.15
+    letter-spacing: -0.01em
+    font-variant-numeric: tabular-nums
+    white-space: nowrap
+    variant roomy { }
+    variant absent { font-weight: 400; font-size: 17px; letter-spacing: 0; color: soft }
+    when roomy and absent { text-align: left }
+}
+// the bar slides out from behind the zero, so its round end keeps its shape at any length
+style compare-bar {
+    position: absolute
+    left: 0
+    right: 0
+    bottom: 9px
+    height: 14px
+    overflow: hidden
+    ::before {
+        content: ""
+        display: block
+        height: 100%
+        radius: 0 5px 5px 0
+        background: iron
+        transform: translateX(calc((var(v) / var(max) - 1) * 100%))
+        transition: transform 360ms cubic-bezier(0.25, 0.8, 0.35, 1)
+    }
+    variant ours { ::before { background: lily } }
+    variant roomy { position: static; height: 18px }
+    variant absent { display: none }
+}
+
+// the scale: a thin line as long as the largest bar could be
+style compare-scale {
+    display: grid
+    grid: minmax(0, 1fr)
+    font-size: 13.5px
+    line-height: 1.15
+    color: faint
+    variant roomy { grid: 190px minmax(0, 1fr) 92px }
+}
+style compare-ends { display: flex; direction: row; justify: space-between; align: center; min-height: 24px; border-bottom: 1px solid rim }
+style compare-aloud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0) }
+
+// ---- the workshop only
+style compare-live { margin-bottom: 34px; variant roomy { max-width: 900px } }
+style compare-under { margin: 14px 0 12px }
+style compare-cases { display: grid; grid: minmax(0, 1fr); gap: 26px; variant roomy { gap: 10px; max-width: 900px } }
+style compare-case { variant roomy { display: grid; grid: minmax(0, 1fr) 260px; gap: 0 36px; align: center } }
+style compare-says { margin-top: 6px; font-size: 15px; line-height: 1.35; color: soft; variant roomy { margin-top: 0 } }

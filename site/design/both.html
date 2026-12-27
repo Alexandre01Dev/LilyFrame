@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HTML and Froglet, side by side</title>
+<link rel="icon" href="../computer/page/pond.svg">
+<link rel="stylesheet" href="base.css"><link rel="stylesheet" href="choice/choice.css">
+<style>
+/* the two versions of the kit, each in a window 1440 wide: one beside the other, or one at a time at its own size */
+html,body{height:100%}body{display:grid;grid-template-rows:auto minmax(0,1fr)}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px;padding:12px 20px}
+.two{position:relative;display:grid;grid-template-columns:1fr 1fr;gap:3px;min-height:0;overflow:hidden}
+.side{position:relative;overflow:hidden;background:var(--ground)}.side+.side{box-shadow:-3px 0 0 var(--rim)}
+iframe{position:absolute;left:0;top:0;border:0;transform-origin:0 0}
+[data-look=html] .side:last-child,[data-look=froglet] .side:first-child{visibility:hidden}
+:is([data-look=html],[data-look=froglet]) .two{display:block}:is([data-look=html],[data-look=froglet]) .side{position:absolute;inset:0;box-shadow:none}
+</style>
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body data-look="both">
+<header>
+  <div class="choice" role="radiogroup" aria-labelledby="look" id="views">
+    <button type="button" role="radio" data-v="both" aria-checked="true"><span lang="fr">Côte à côte</span><span lang="en">Side by side</span></button>
+    <button type="button" role="radio" data-v="html" aria-checked="false">HTML</button>
+    <button type="button" role="radio" data-v="froglet" aria-checked="false">Froglet</button>
+  </div>
+  <p id="look"><span lang="fr">À gauche, HTML et CSS. À droite, Froglet et MOSS.</span><span lang="en">HTML and CSS on the left. Froglet and MOSS on the right.</span></p>
+</header>
+<div class="two"><div class="side"><iframe title="HTML"></iframe></div><div class="side"><iframe title="Froglet"></iframe></div></div>
+<script type="module">
+import { choice } from './choice/choice.js'
+const [a, b] = document.querySelectorAll('iframe'), q = `?lang=${document.documentElement.lang}`, sides = [a, b]; a.src = `./${q}`; b.src = `built/kit/${q}`
+const fit = () => { for (const f of sides) { const { clientWidth: w, clientHeight: h } = f.parentElement, k = document.body.dataset.look === 'both' ? w / 1440 : 1; f.style.cssText = `width:${w / k}px;height:${h / k}px;transform:scale(${k})` } }
+choice(document.querySelector('#views'), v => { document.body.dataset.look = v; fit() }); addEventListener('resize', fit); fit()
+// the same piece at the same height on both sides: the one that is scrolled leads
+let lead = null; for (const f of sides) f.parentElement.addEventListener('pointerenter', () => { lead = f })
+const tops = f => [...f.contentDocument.querySelectorAll('section[id]')].map(e => [e.id, e.getBoundingClientRect().top + f.contentWindow.scrollY])
+for (const f of sides) f.addEventListener('load', () => { f.contentWindow.addEventListener('focus', () => { lead = f }); f.contentWindow.addEventListener('scroll', () => {
+  if (lead && lead !== f) return; const o = f === a ? b : a, y = f.contentWindow.scrollY, mine = tops(f), others = new Map(tops(o)), i = mine.findLastIndex(([, t]) => t <= y + 60), here = mine[i], next = mine[i + 1]
+  if (!here) return o.contentWindow.scrollTo(0, y)
+  const to = others.get(here[0]), end = next && others.get(next[0]); if (to !== undefined) o.contentWindow.scrollTo(0, end ? to + (y - here[1]) / (next[1] - here[1]) * (end - to) : to + y - here[1])
+}, { passive: true }) })
+</script>
+</body>
+</html>

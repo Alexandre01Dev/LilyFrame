@@ -12,8 +12,9 @@ export function compile(root, { lang = 'en' } = {}) {
   root.classList.add('compile')
   root.innerHTML = `<div class="words"><h2>${t.title}</h2><p>${t.lead}</p><button type="button">${calm ? t.whole : t.apart}</button></div>
   <div class="panel${calm ? '' : ' whole'}"><div class="app" role="img" aria-label="${t.scene}"><div class="lay l0"></div><div class="lay l1">${HILLS}</div><div class="lay l2"><b>${t.km}</b></div><div class="lay l3"><span>${t.act}</span></div></div>
-    <ul>${ROWS(t).map(([n, e, more, what, v]) => `<li data-n="${n}" style="--n:${n}"><code>${tag(e, more)}</code><code><i>${e}</i> { ${what}: ${v[0] === '#' ? `<s style="background:${v}"></s>` : ''}<b>${v}</b> }</code></li>`).join('')}</ul></div>`
-  const panel = root.querySelector('.panel'), button = root.querySelector('button'), rows = [...root.querySelectorAll('li')]
+    <ul>${ROWS(t).map(([n, e, more, what, v]) => `<li data-n="${n}" style="--n:${n}"><code>${tag(e, more)}</code><code><i>${e}</i> { ${what}: ${v[0] === '#' ? `<s style="background:${v}"></s>` : ''}<b>${v}</b> }</code></li>`).join('')}</ul></div>
+  <ol class="steps">${t.steps.map(([a, b]) => `<li><b>${a}</b><span>${b}</span></li>`).join('')}</ol>`
+  const panel = root.querySelector('.panel'), button = root.querySelector('button'), rows = [...panel.querySelectorAll('li')]
   let mine = false, clocks = []
   const see = n => { if (n === undefined) delete panel.dataset.see; else panel.dataset.see = n }, quiet = () => { mine = true; clocks.forEach(clearTimeout); clocks = [] }
   const open = on => { panel.classList.toggle('whole', !on); button.textContent = on ? t.whole : t.apart; if (!on) see() }

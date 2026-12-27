@@ -1,0 +1,18 @@
+/* One choice among a few words: a dark track with a thin rim, the chosen word on a white pill, the title above. */
+.picker{display:inline-grid;justify-items:center;gap:6px;max-width:100%}
+.picker>p{font-weight:500;font-size:17px;line-height:20px;color:var(--ink)}
+.choice{display:inline-flex;gap:4px;max-width:100%;padding:4px;border-radius:12px;background:var(--well);box-shadow:inset 0 0 0 1.5px var(--rim)}
+.choice button{min-height:38px;padding:4px clamp(8px,3vw,14px);border-radius:9px;font-weight:500;font-size:15.5px;line-height:1.25;color:var(--ink);transition:background-color .16s ease-out,color .16s ease-out}
+.choice button:is(:hover,[data-show=hover]){background:var(--veil)}
+.choice button[aria-checked=true]{background:var(--ink);color:var(--ground)}
+.choice button:is(:focus-visible,[data-show=focus]){outline-offset:2px}
+/* what does not exist yet says so in the option. Short of room, the word goes under the name */
+.choice button:disabled{background:none;color:var(--faint);cursor:default}
+.choice small{display:inline-block;white-space:nowrap;font-weight:400;font-size:13px}
+@media(max-width:860px){.picker{justify-items:start}}
+@media(pointer:coarse){.choice button{min-height:44px}}
+@media(prefers-reduced-motion:reduce){.choice button{transition:none}}
+
+/* the workshop only */
+#choice .live{display:flex;flex-wrap:wrap;gap:24px 40px}
+#choice .live+figcaption{margin-top:16px}
