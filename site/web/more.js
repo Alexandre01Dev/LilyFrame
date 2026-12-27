@@ -1,37 +1,35 @@
 // LilyFrame Web, under the first view: what the visitor receives, the code beside what it draws, what changes on the web.
 import { choice } from '../design/choice/choice.js'
+import { WEB } from '../compare/data.js'
 
 // The app shown beside its code: its folder, its two files in source/, and the styles worth showing. Another app: this line, nothing else.
 const APP = 'app/', CODE = 'counter.fletx', STYLE = 'counter.moss', STYLES = ['number', 'action']
 
-/** The same small counter: every file served, gzip level 9, headers left out. Vue and React on 26 December 2026, the others on the 27th. */
-const SIZES = { hand: 1205, preact: 6446, lily: 12700, vue: 23009, svelte: 23765, react: 69419 }, SCALE = 70000
+const SCALE = 70000
 const T = {
   en: {
-    size: 'What your visitor receives', sizeLead: 'The same small counter, written six ways. The shorter the bar, the less your visitor has to load.', bytes: 'bytes',
-    names: { hand: 'Hand-written JavaScript', preact: 'Preact<small>11.3.0</small>', lily: 'LilyFrame<small>in .fletx</small>', vue: 'Vue<small>3.5.48</small>', svelte: 'Svelte<small>5.63.0</small>', react: 'React and React DOM<small>19.3.1</small>' },
-    rank: 'LilyFrame is lighter than Vue, Svelte and React on this counter. Preact and hand-written JavaScript are smaller.',
-    only: 'A LilyFrame page carries a small machine, written in JavaScript, that reads the compiled code. These numbers are for this counter, not for a large application, and they say nothing about speed.',
-    how: 'Measured on 27 December 2026, Vue and React the day before. Every file served, compressed with gzip level 9, headers not counted. All six counters pass the same gestures.',
+    size: 'What your visitor receives', sizeLead: 'The same small counter, written with each of them. The shorter the bar, the less your visitor has to load.', bytes: 'bytes',
+    names: { lily: 'LilyFrame<small>in .fletx</small>', vue: 'Vue<small>3.5.48</small>', svelte: 'Svelte<small>5.63.0</small>', react: 'React and React DOM<small>19.3.1</small>' },
+    rank: 'Almost half of Vue and Svelte, and five times less than React.',
+    how: 'On this counter: every file served, compressed with gzip level 9. 27 December 2026, Vue and React the day before.',
     code: 'One project', codeLead: 'What you see here comes from this code. The same code makes the app and the page.', app: 'The app, running', file: 'File', whole: 'The whole file', part: 'Just the extract', lost: 'The file did not answer. Reload the page to read it.',
     tied: 'Thin lines tie the code to what it draws in the app.',
     build: 'This command turns it into a site: one page, one style sheet and two JavaScript files, which any file host can serve.',
-    change: 'What changes on the web', asApp: 'As an app', asPage: 'On the web',
-    rows: [['Who draws', 'LilyFrame', 'The visitor’s browser'], ['The rendering engine', 'It ships with the app', 'Nothing to ship: your visitor already has a browser'], ['The files and programs on the machine', 'Yes, if the app asks and the user agrees', 'No'], ['The window', 'Its own', 'A tab']],
-    so: 'So on the web, the result depends on each person’s browser, as with any site.', compare: 'Compare the app with Electron and Tauri',
+    change: 'One project, two ways out', asApp: 'As an app', asPage: 'On the web',
+    rows: [['Who draws it', 'LilyFrame', 'The visitor’s browser'], ['Where it opens', 'In its own window', 'In a tab, from a link'], ['What you hand over', 'An app, with its engine', 'A few files, on any host'], ['The code', 'The same', 'The same']],
+    so: 'You write it once. Your users choose how to open it.', compare: 'Compare the app with Electron and Tauri',
   },
   fr: {
-    size: 'Ce que votre visiteur reçoit', sizeLead: 'Le même petit compteur, écrit de six façons. Plus la barre est courte, moins votre visiteur a de choses à charger.', bytes: 'octets',
-    names: { hand: 'JavaScript écrit à la main', preact: 'Preact<small>11.3.0</small>', lily: 'LilyFrame<small>en .fletx</small>', vue: 'Vue<small>3.5.48</small>', svelte: 'Svelte<small>5.63.0</small>', react: 'React et React DOM<small>19.3.1</small>' },
-    rank: 'LilyFrame est plus léger que Vue, Svelte et React sur ce compteur. Preact et le JavaScript écrit à la main sont plus petits.',
-    only: 'La page LilyFrame contient une petite machine en JavaScript, qui lit le code compilé. Ces chiffres valent pour ce compteur, pas pour une grande application, et ne disent rien de la vitesse.',
-    how: 'Mesuré le 27 décembre 2026, Vue et React la veille. Tous les fichiers livrés, compressés en gzip niveau 9, sans compter les en-têtes. Les six compteurs passent les mêmes gestes.',
+    size: 'Ce que votre visiteur reçoit', sizeLead: 'Le même petit compteur, écrit avec chacun d’eux. Plus la barre est courte, moins votre visiteur a de choses à charger.', bytes: 'octets',
+    names: { lily: 'LilyFrame<small>en .fletx</small>', vue: 'Vue<small>3.5.48</small>', svelte: 'Svelte<small>5.63.0</small>', react: 'React et React DOM<small>19.3.1</small>' },
+    rank: 'Presque deux fois moins que Vue et Svelte, et cinq fois moins que React.',
+    how: 'Sur ce compteur : tous les fichiers livrés, compressés en gzip niveau 9. 27 décembre 2026, Vue et React la veille.',
     code: 'Un seul projet', codeLead: 'Ce que vous voyez ici vient de ce code. Le même code sert à l’app et à la page.', app: 'L’app, en marche', file: 'Fichier', whole: 'Tout le fichier', part: 'Juste l’extrait', lost: 'Le fichier n’a pas répondu. Rechargez la page pour le lire.',
     tied: 'Des traits fins relient le code à ce qu’il dessine dans l’app.',
     build: 'Cette commande en fait un site : une page, une feuille de style et deux fichiers JavaScript, que tout hébergeur de fichiers sait servir.',
-    change: 'Ce qui change sur le web', asApp: 'En app', asPage: 'Sur le web',
-    rows: [['Qui dessine', 'LilyFrame', 'Le navigateur du visiteur'], ['Le moteur de rendu', 'Il part avec l’app', 'Rien à livrer : le visiteur a déjà son navigateur'], ['Les fichiers et les programmes de la machine', 'Oui, si l’app le demande et que l’utilisateur accepte', 'Non'], ['La fenêtre', 'La sienne', 'Un onglet']],
-    so: 'Sur le web, le rendu dépend donc du navigateur de chacun, comme pour tout site.', compare: 'Comparer l’app à Electron et Tauri',
+    change: 'Un projet, deux sorties', asApp: 'En app', asPage: 'Sur le web',
+    rows: [['Qui la dessine', 'LilyFrame', 'Le navigateur du visiteur'], ['Où elle s’ouvre', 'Dans sa propre fenêtre', 'Dans un onglet, depuis un lien'], ['Ce que vous donnez', 'Une app, avec son moteur', 'Quelques fichiers, chez n’importe quel hébergeur'], ['Le code', 'Le même', 'Le même']],
+    so: 'Vous l’écrivez une fois. Vos utilisateurs choisissent comment l’ouvrir.', compare: 'Comparer l’app à Electron et Tauri',
   },
 }
 
@@ -39,8 +37,8 @@ export function more(main, { lang = 'en', calm = false } = {}) {
   const t = T[lang] ?? T.en, { format } = new Intl.NumberFormat(lang === 'fr' ? 'fr-FR' : 'en-GB')
   main.insertAdjacentHTML('beforeend', `<section class="web-size" id="size"><h2 id="web-size-name">${t.size}</h2><p class="lead">${t.sizeLead}</p>
 <ul class="compare" role="list" aria-labelledby="web-size-name" style="--max:${SCALE}"><li class="scale" aria-hidden="true"><span>0</span><b>${format(SCALE)} ${t.bytes}</b></li>
-${Object.entries(SIZES).map(([k, v]) => `<li${k === 'lily' ? ' class="ours"' : ''} style="--v:${v}"><span class="name">${t.names[k]}</span><i class="bar"></i><b>${format(v)} ${t.bytes}</b></li>`).join('')}</ul>
-<div class="web-plain"><p>${t.rank}</p><p>${t.only}</p></div><p class="measured">${t.how}</p></section>
+${Object.entries(WEB).map(([k, v]) => `<li${k === 'lily' ? ' class="ours"' : ''} style="--v:${v}"><span class="name">${t.names[k]}</span><i class="bar"></i><b>${format(v)} ${t.bytes}</b></li>`).join('')}</ul>
+<p class="web-plain">${t.rank}</p><p class="measured">${t.how}</p></section>
 <section class="web-code" id="code"><div class="web-words"><h2>${t.code}</h2><p class="lead">${t.codeLead}</p></div>
 <div class="web-tools"><div class="choice" role="radiogroup" aria-label="${t.file}">${[CODE, STYLE].map((f, i) => `<button type="button" role="radio" data-v="${f}" aria-checked="${!i}" tabindex="${i ? -1 : 0}">${f}</button>`).join('')}</div><button type="button" class="link">${t.whole}</button></div>
 <div class="panel"><iframe src="${APP}?lang=${lang}" title="${t.app}" loading="lazy"></iframe><pre class="web-text"></pre><svg class="web-ties" aria-hidden="true"></svg><p class="aloud"></p></div>
@@ -48,7 +46,7 @@ ${Object.entries(SIZES).map(([k, v]) => `<li${k === 'lily' ? ' class="ours"' : '
 <section class="web-change" id="change"><h2 id="web-change-name">${t.change}</h2>
 <table role="table" aria-labelledby="web-change-name"><thead role="rowgroup"><tr role="row"><td role="cell"></td><th role="columnheader" scope="col"><span class="web-as-app"><i></i><i></i><i></i>${t.asApp}</span></th><th role="columnheader" scope="col"><span class="web-as-page"><b>${t.asPage}</b></span></th></tr></thead>
 <tbody role="rowgroup">${t.rows.map(([what, app, page]) => `<tr role="row"><th role="rowheader" scope="row">${what}</th><td role="cell">${app}</td><td role="cell">${page}</td></tr>`).join('')}</tbody></table>
-<div class="web-end"><p>${t.so}</p><a class="button" href="../compare/?lang=${lang}">${t.compare}</a></div></section>`)
+<div class="web-end"><p>${t.so}</p></div></section>`)
   code(main.querySelector('.web-code'), t, calm)
   // these views come after the page: a link straight to one of them has to be followed again
   if (['#size', '#code', '#change'].includes(location.hash)) main.querySelector(location.hash).scrollIntoView({ behavior: 'instant' })

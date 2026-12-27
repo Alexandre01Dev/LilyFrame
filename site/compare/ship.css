@@ -18,8 +18,6 @@
 .ship-out .ship-paper{left:0;bottom:calc(100% + 12px);translate:0;box-shadow:none}.ship-out .ship-paper::after{content:"";position:absolute;left:12px;top:100%;width:2px;height:13px;background:var(--twine)}
 
 /* not weighed yet: its place on the floor, always the same */
-.ship-soon{position:absolute;right:0;bottom:-10px;width:190px;text-align:center;font-size:18px;line-height:1.3;color:var(--text)}.ship-ours .ship-soon{right:auto;left:0}
-.ship-soon svg{display:block;width:100%;height:28px;margin-top:10px;overflow:visible;fill:none;stroke:var(--soft);stroke-width:2;stroke-dasharray:7 6;stroke-linejoin:round}
 
 /* what is inside. Every version has its place already, so a choice never moves the page */
 .ship-said{position:relative;display:grid;margin-bottom:calc(var(--foot) + 14px)}.ship-rival .ship-said{width:var(--said)}
@@ -31,7 +29,7 @@
 
 .ship-away{opacity:0;visibility:hidden}
 @media(prefers-reduced-motion:no-preference){
-  .ship-box,.ship-soon,.ship-in{transition:opacity .24s,visibility .24s}
+  .ship-box,.ship-in{transition:opacity .24s,visibility .24s}
   .ship-in.ship-away{transition-duration:.1s}
   .ship-go .ship-spot{transition:width .36s cubic-bezier(.25,.8,.35,1),height .36s cubic-bezier(.25,.8,.35,1)}
 }
@@ -50,5 +48,4 @@
   .ship-in h3{min-height:2.4em;font-size:19px}.ship-in ul{min-height:4.5em;font-size:17px}.ship-in p{margin-top:16px}
   .ship-paper{padding:5px 8px;font-size:17px;line-height:22px}.ship-rival.ship-out .ship-paper{left:auto;right:0}.ship-rival.ship-out .ship-paper::after{left:auto;right:8px}
   .ship-roomy .ship-paper{left:14px}.ship-up{right:14px;bottom:18px;width:38px}
-  .ship-soon{width:150px;font-size:17px}
 }
