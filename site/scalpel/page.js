@@ -12,7 +12,7 @@ await import('./app/main.js').catch(e => console.warn('the first screen: not sho
 const album = document.querySelector('[data-pictures]'); if (album) paint(album, () => {})()
 
 // under the first screen, the tool has words of its own
-Object.assign(strings.en, { title: 'Look for the leak yourself.', lead: 'This is Scalpel’s own window, beside the chat it measures. Mark a moment, open the photos, close them: it tells you what has not been given back, and where it is.' })
-Object.assign(strings.fr, { title: 'Cherchez la fuite vous-même.', lead: 'C’est la vraie fenêtre de Scalpel, à côté de la messagerie qu’il mesure. Posez un repère, ouvrez les photos, fermez-les : il vous dit ce qui n’a pas été rendu, et où.' })
+Object.assign(strings.en, { title: 'Find the leak.', lead: 'This is Scalpel’s own window, beside an invented chat. Mark a moment, open the photos, close them: it tells you what has stayed in memory, and where.' })
+Object.assign(strings.fr, { title: 'Trouvez la fuite.', lead: 'C’est la vraie fenêtre de Scalpel, à côté d’une messagerie inventée. Posez un repère, ouvrez les photos, fermez-les : il vous dit ce qui est resté en mémoire, et où.' })
 scalpel(document.getElementById('try'), { lang })
 if (location.hash === '#try') document.getElementById('try').scrollIntoView()

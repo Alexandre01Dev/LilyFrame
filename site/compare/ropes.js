@@ -15,7 +15,7 @@ root.innerHTML = `<div class="words"><h1>${t.title}</h1><p class="lead"></p></di
 const list = $('.ropes'); list.innerHTML = '<i aria-hidden="true"></i>' + KEYS.map(k => `<li data-k="${k}"><h2>${t.rows[k]}</h2><b></b><div class="span"><p class="sign tied"><b></b><span></span></p><svg class="rope" aria-hidden="true">${'<path/>'.repeat(7)}</svg></div><b></b></li>`).join('')
 const rows = KEYS.map(k => { const e = list.querySelector(`[data-k=${k}]`), [, ours, span, theirs] = e.children; return { k, e, ours, theirs, span, sign: span.children[0], gap: span.querySelector('.sign b'), under: span.querySelector('.sign span'), lines: [...span.querySelectorAll('path')], x: .5, loose: 1, to: { x: .5, loose: 1 }, from: { x: .5, loose: 1 } } })
 
-/** Where each knot goes: our part of what both take together, exactly. A rope is there when it is won. Where we answer a figure of theirs, it is one plain rope. */
+/** Where each knot goes: our part of what both take together, exactly. A rope is there when it is won. Where we answer a figure of theirs there is no rope: the sign says it. */
 const aim = () => {
   const a = CHAT[chosen.ours], b = CHAT[chosen.rival]
   for (const r of rows) {
@@ -44,7 +44,7 @@ const draw = r => {
   const [theirs, b] = side(W + 14, knot, W + 1), [ours, a] = side(-14, knot, -17)
   // (their side, ours over it, the strands, and the twine that ties the two)
   const twine = [-3.6, 3.6].map(o => `M${f(knot + o - 1.5)} ${f(at(knot) - T * .66)}L${f(knot + o + 1.5)} ${f(at(knot) + T * .66)}`).join('')
-  ;[theirs, theirs, ours, ours, b, a, twine].forEach((d, i) => r.lines[i].setAttribute('d', d)); r.sign.style.setProperty('--x', f(x) + 'px'); r.sign.style.setProperty('--y', f(at(x) + T / 2 - 1.5) + 'px')
+  ;[theirs, theirs, ours, ours, b, a, twine].forEach((d, i) => r.lines[i].setAttribute('d', d)); r.sign.style.setProperty('--x', f(x) + 'px'); r.sign.style.setProperty('--y', (r.e.classList.contains('plain') ? 9 : f(at(x) + T / 2 - 1.5)) + 'px')
 }
 let since = 0, raf = 0
 const ease = k => 1 - (1 - k) ** 3, step = now => { raf = 0; since ||= now; let going = false; rows.forEach((r, i) => { const k = calm ? 1 : Math.max(0, Math.min(1, (now - since - i * 45) / 620)), e = ease(k); r.x = r.from.x + (r.to.x - r.from.x) * e; r.loose = r.from.loose + (r.to.loose - r.from.loose) * e; if (k < 1) going = true; draw(r) }); if (going) raf = requestAnimationFrame(step) }

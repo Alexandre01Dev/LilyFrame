@@ -16,7 +16,7 @@ export function nav({ lang = 'en', here = '', root = '../' } = {}) {
   const groups = Object.keys(GROUPS).filter(g => inside(g).length), alone = BAR.filter(b => !GROUPS[b] && !PAGES[b].near && ready(b))
   const languages = () => `<div class="choice" role="radiogroup" aria-label="${t.language}">${Object.entries(LANGUAGES).map(([k, [short, full]]) => `<button type="button" role="radio" data-v="${k}" aria-checked="${k === lang}" aria-label="${full}">${short}</button>`).join('')}</div>`
   const bar = document.querySelector('.nav') ?? document.createElement('header'), logo = `<a class="nav-logo" href="${root}home/?lang=${lang}${keep}" aria-label="${t.home}">${LOGO}LilyFrame</a>`
-  bar.innerHTML = `${own.length ? logo : logo.replace('</a>', `<small><b>0.1.0</b>${t.stage}</small></a>`)}
+  bar.innerHTML = `${own.length && innerWidth > 1120 && innerWidth <= 1300 ? logo : logo.replace('</a>', `<small><b>0.1.0</b>${t.stage}</small></a>`)}
   <nav class="nav-main" aria-label="${t.site}">${BAR.map(b => GROUPS[b] ? groups.includes(b) ? `<button type="button" aria-expanded="false" aria-controls="nav-${b}" data-group="${b}"${b === group ? ' class="here"' : ''}>${GROUPS[b][lang]}${DOWN}</button>` : '' : ready(b) ? link(b) : '').join('')}</nav>
   <nav class="nav-beside" aria-label="${t.beside}">${[...BESIDE.filter(ready), ...own].map(link).join('')}${languages()}</nav>
   ${groups.map(g => `<div class="nav-panel" id="nav-${g}"><ul>${inside(g).map(page).join('')}</ul></div>`).join('')}

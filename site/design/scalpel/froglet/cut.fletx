@@ -11,7 +11,7 @@ import button.{ButtonTo};
 
 const OPENED = 0.56;
 const CLOSED = 0.80;
-/// The level that was marked: what the app holds at most before its photos are opened, in MB.
+/// A dashed line goes on at this level, what the app holds at most before its photos are opened, in MB: what stays afterwards stands over it.
 const MARK = 131.0;
 /// What a glance takes in, in MB: the photos open, and a little air.
 const HIGH = 236.0;
@@ -41,7 +41,7 @@ fun nameOf(k: Int): String {
     if (k == 0) { return tr(fr: "Fenêtre", en: "Window"); }
     if (k == 1) { return tr(fr: "Recherche", en: "Search"); }
     if (k == 2) { return tr(fr: "Programme", en: "Program"); }
-    if (k == 3) { return tr(fr: "Photos fermées, encore là", en: "Closed photos, still here"); }
+    if (k == 3) { return if (roomy()) tr(fr: "Photos fermées, encore là", en: "Closed photos, still here") else tr(fr: "Photos, encore là", en: "Photos, still here"); }
     return "Photos";
 }
 fun whole(v: Float): Int { return Int(v + 0.5); }
@@ -50,7 +50,7 @@ fun px(v: Float): String { return str(Float(Int(v * 10.0)) / 10.0) + "px"; }
 fun tenth(v: Float): String { return str(Int(v * 10.0)); }
 
 /// Where the cut goes when nobody holds it: before, the photos open, the photos closed.
-fun stops(): List<Float> { return [0.2, 0.71, 0.93]; }
+fun stops(): List<Float> { return [0.3, 0.71, 0.93]; }
 /// How many moments a curve is drawn from, and where they begin and end (the drawing goes past both edges of the screen).
 const MANY = 260;
 fun moment(i: Int): Float { return -0.35 + 1.7 * Float(i) / Float(MANY); }
@@ -62,7 +62,7 @@ export fun Cut(): Node {
     state seen = false;
     const calm = lessMotion();
     // the cut: where it is, where it goes, how fast; how far it is open
-    var at: Float = if (calm) 0.93 else 0.2;
+    var at: Float = if (calm) 0.93 else 0.3;
     var dest: Float = at;
     var speed: Float = 0.0;
     var stiff: Float = 3.2;
@@ -71,6 +71,7 @@ export fun Cut(): Node {
     var turning: Bool = false;
     var step: Int = 0;
     var quiet: Int = 0;
+    var pointed: Bool = false;
 
     // the height of every curve at every moment, once
     const tops: List<List<Float>> = List<List<Float>>();
@@ -80,7 +81,7 @@ export fun Cut(): Node {
     const said = fun(who: String, what: String): Node { return <p class={s.cutSaid}><b class={s.cutWho}>{who}</b>{what}</p>; };
     const bar = fun(says: String, dark: Bool): Node { return <p class={s.cutBar(dark: dark)}><i class={s.cutDot}></i><i class={s.cutDot}></i><i class={s.cutDot}></i><span class={s.cutName}>{says}</span></p>; };
 
-    const slide: Element = <input class={s.cutSlide} type="range" min="0" max="100" step="2" value="20" aria-label={tr(fr: "Le moment regardé", en: "The moment one looks at")}
+    const slide: Element = <input class={s.cutSlide} type="range" min="0" max="100" step="2" value="30" aria-label={tr(fr: "Le moment regardé", en: "The moment one looks at")}
         onInput={fun(e: Event) { quiet = 4; for (n in 0..51) { if (str(n * 2) == (e.target as Element).value) { stiff = 9.0; dest = Float(n * 2) / 100.0; } }; }}
         onFocus={fun(e: Event) { keyed = true; }} onBlur={fun(e: Event) { keyed = false; }}/>;
     const view: Element = <div class={s.cutView} style={{"touch-action": "pan-y"}}>
@@ -88,12 +89,12 @@ export fun Cut(): Node {
             <path data-layer="4" fill="#E3A52C"/><path data-layer="3" fill="#E4649F"/><path data-layer="2" fill="#2D8A4C"/><path data-layer="1" fill="#6A58B8"/><path data-layer="0" fill="#1D6A86"/>
             <path data-grain="" fill="none" stroke="#07161B" stroke-opacity="0.16" stroke-width="10"/><path data-skin="" fill="none" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="15"/>
         </svg>
-        <div class={s.cutMark(none: !roomy())} data-mark="" aria-hidden="true"><span class={s.cutMarked}>{tr(fr: "Repère", en: "Mark")}</span></div>
+        <div class={s.cutMark} data-mark="" aria-hidden="true"></div>
         <div class={s.cutOpen} data-open="">
             <div class={s.cutInside(keyed: keyed)} data-inside="">{for (k in [4, 3, 2, 1, 0]) slab(k)}</div>
             <div class={s.cutApp(thin: !roomy())} data-app="">
                 <p class={s.cutTotal}><b class={s.cutSum} data-sum=""></b><span class={s.cutWhen} data-when=""></span></p>
-                <div class={s.cutChat} aria-hidden="true">{bar("Team Chat", false)}{said("Mint", tr(fr: "Tu as les photos ?", en: "Do you have the photos?"))}{said("Moss", tr(fr: "Elles sont dans l’album !", en: "They are in the album!"))}{said("Lily", tr(fr: "Trop bien, merci.", en: "Lovely, thank you."))}</div>
+                <div class={s.cutChat} aria-hidden="true">{bar("Team Chat", false)}{said("Mint", tr(fr: "Tu as les photos ?", en: "Got the photos?"))}{said("Moss", tr(fr: "Dans l’album !", en: "In the album!"))}{said("Lily", tr(fr: "Trop bien, merci.", en: "Lovely, thank you."))}</div>
                 <div class={s.cutPhotos(thin: !roomy(), there: seen)} aria-hidden="true">{bar("Photos", true)}<canvas class={s.cutPictures} data-pictures="" width="600" height="440"></canvas></div>
             </div>
         </div>
@@ -118,8 +119,8 @@ export fun Cut(): Node {
     const when = one("[data-when]");
 
     // ---- where things are, in pixels
-    const air = fun(): Float { return if (roomy()) 60.0 else 16.0; };
-    const gap = fun(): Float { return if (roomy()) 340.0 else 256.0; };
+    const air = fun(): Float { return if (roomy()) 60.0 else 10.0; };
+    const gap = fun(): Float { return if (roomy()) 340.0 else 230.0; };
     /// How far a whole story goes, the cut left out.
     const run = fun(): Float { return max(20.0, wide - gap() - 2.0 * air()); };
     /// One MB, in pixels: under the app and its total, which stand on the memory.
@@ -181,9 +182,8 @@ export fun Cut(): Node {
         }
         inside.style.setProperty("height", px(under * mb));
         app.style.setProperty("transform", "translate(" + px((g * open - g) / 2.0) + "," + px(-under * mb) + ")");
-        if (sum.textContent != size(total)) { sum.textContent = size(total); }
-        const says = if (at < OPENED) tr(fr: "avant les photos", en: "before the photos") else if (at < CLOSED + 0.015) tr(fr: "photos ouvertes", en: "photos open") else tr(fr: "photos fermées", en: "photos closed");
-        if (when.textContent != says) { when.textContent = says; slide.setAttribute("aria-valuetext", size(total) + ", " + says); }
+                const says = if (at < OPENED) tr(fr: "avant les photos", en: "before the photos") else if (at < CLOSED + 0.015) tr(fr: "photos ouvertes", en: "photos open") else tr(fr: "photos fermées", en: "photos closed");
+        if (when.textContent != says || sum.textContent != size(total)) { when.textContent = says; sum.textContent = size(total); slide.setAttribute("aria-valuetext", size(total) + ", " + says); }
         const there = at >= OPENED + 0.004 && at < CLOSED + 0.015;
         if (seen != there) { seen = there; }
         mark.style.setProperty("transform", "translate(" + px(across(0.3)) + "," + px(-MARK * mb) + ")");
@@ -220,7 +220,7 @@ export fun Cut(): Node {
     // ---- by itself, from one moment to the next, while it is in view and nobody holds it
     const inView = fun(): Bool { const r = view.getBoundingClientRect(); return Float(r.bottom) > 160.0 && Float(r.top) < Float(window.innerHeight) - 160.0; };
     const next = fun() {
-        if (!inView()) { return; }
+        if (!inView() || keyed || pointed) { return; }
         if (quiet > 0) { quiet = quiet - 1; return; }
         step = (step + 1) % stops().length;
         stiff = 3.2;
@@ -229,13 +229,17 @@ export fun Cut(): Node {
     };
     const follow = fun(e: Event) {
         const box = view.getBoundingClientRect();
-        quiet = 2;
+        quiet = 1;
+        pointed = true;
         stiff = 9.0;
         dest = clamp((Float(e.clientX) - Float(box.left) - air() - gap() / 2.0) / run(), 0.0, 1.0);
         go();
     };
     view.addEventListener("pointermove", follow);
     view.addEventListener("pointerdown", follow);
+    // (it stays where it is shown to, for as long as the mouse is there)
+    view.addEventListener("pointerleave", fun(e: Event) { pointed = false; });
+    view.addEventListener("pointercancel", fun(e: Event) { pointed = false; });
     window.addEventListener("resize", fun(e: Event) { measure(); setTimeout(measure, 120); });
     window.addEventListener("load", fun(e: Event) { measure(); });
     setTimeout(fun() { measure(); if (calm) { draw(); } else { go(); setTimeout(fun() { next(); setInterval(next, 4200); }, 2600); } }, 60);
@@ -243,7 +247,7 @@ export fun Cut(): Node {
     return <section class={s.cut(thin: !roomy())}>
         <div class={s.cutWords(thin: !roomy())}>
             <h1 class={s.cutTitle(thin: !roomy())}>{tr(fr: "Où passe la mémoire ?", en: "Where does the memory go?")}</h1>
-            <p class={s.cutLead} style={{"text-wrap": "pretty"}}>{tr(fr: "Scalpel regarde dans une app pendant qu’elle tourne, sur votre Mac. Vous voyez de quoi sa mémoire est faite, et ce qui y reste quand tout est fermé.", en: "Scalpel looks inside an app while it runs, on your Mac. You see what its memory is made of, and what stays in it once everything is closed.")}</p>
+            <p class={s.cutLead} style={{"text-wrap": "pretty"}}>{tr(fr: "Scalpel regarde dans une app pendant qu’elle tourne, sur votre Mac. Vous voyez de quoi sa mémoire est faite, et ce qui y reste quand une fenêtre se ferme.", en: "Scalpel looks inside an app while it runs, on your Mac. You see what its memory is made of, and what stays in it when a window closes.")}</p>
             <p class={s.cutWays}><ButtonTo says={tr(fr: "Essayer Scalpel ici", en: "Try Scalpel here")} href="#try" main={true}/></p>
         </div>
         <figure class={s.cutFigure(thin: !roomy())}>{view}<figcaption class={s.cutFrom}>{tr(fr: "Une messagerie et des chiffres inventés, pour cette démonstration.", en: "A chat and figures made up for this demonstration.")}</figcaption></figure>

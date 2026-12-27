@@ -12,7 +12,7 @@
 .rope{position:absolute;z-index:2;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .rope path{stroke-width:var(--thick);transition:stroke .3s}.rope :nth-child(1){stroke:var(--theirs-edge)}.rope :nth-child(2){stroke:var(--theirs)}.rope :nth-child(3){stroke:var(--ours-edge)}.rope :nth-child(4){stroke:var(--ours)}
 .rope :is(:nth-child(2),:nth-child(4)){stroke-width:calc(var(--thick) - 3px)}.rope :is(:nth-child(5),:nth-child(6)){stroke-width:2px;stroke:var(--theirs-strand)}.rope :nth-child(6){stroke:var(--ours-strand)}.rope :nth-child(7){stroke:#F3EAD0;stroke-width:3.4px}
-.plain{--ours:#D9C99F;--theirs:#D9C99F;--ours-edge:#5F5236;--theirs-edge:#5F5236;--ours-strand:#9C8A5C;--theirs-strand:#9C8A5C}.plain .rope :nth-child(7){stroke:none}
+.plain .rope{display:none}
 .marks{height:24px;margin:0 calc(var(--numbers) + var(--post)) 0 calc(var(--names) + var(--numbers) + var(--post));font-size:15px;text-align:center;color:var(--soft)}
 .ropes i{position:absolute;top:0;bottom:-2px;left:calc(var(--names) + var(--numbers) + var(--post) + (100% - var(--names) - 2*var(--numbers) - 2*var(--post))/2);width:0;border-left:1.5px dashed var(--rim)}
 .ropes-view .measured{max-width:none;margin-top:14px;font-size:15px}
@@ -26,4 +26,4 @@
   .marks{margin:0 12px}
 }
 /* our answer to a figure of theirs: a plain strip of paper, in the middle, and under each number what it holds */
-.span .sign.even{padding:15px 16px 0;clip-path:none}.ropes>li>b small{display:block;margin-top:-2px;font-weight:400;font-size:16px;line-height:1.3;letter-spacing:0;white-space:normal;color:var(--text)}@media(max-width:860px){.ropes>li:has(small){grid-template-rows:74px 1fr;height:158px}.ropes>li>b small{font-size:15px;line-height:1.25}}
+.span .sign.even{padding:15px 16px 0;clip-path:none;box-shadow:0 0 0 9px var(--ground,#07161B)}.ropes>li>b small{display:block;margin-top:-2px;font-weight:400;font-size:16px;line-height:1.3;letter-spacing:0;white-space:normal;color:var(--text)}@media(max-width:860px){.ropes>li:has(small){grid-template-rows:74px 1fr;height:158px}.ropes>li>b small{font-size:15px;line-height:1.25}}

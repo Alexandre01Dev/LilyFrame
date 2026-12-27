@@ -21,13 +21,12 @@ style cut-title { margin: 0; font-weight: 500; font-size: clamp(36px, 4.3vw, 66p
 style cut-lead { margin: 16px 0 0; color: text; font-size: clamp(17px, 1.35vw, 20px); line-height: 1.5 }
 style cut-ways { display: flex; margin: 20px 0 0 }
 
-style cut-figure { position: absolute; left: 0; right: 0; top: 206px; bottom: 0; margin: 0; display: flex; direction: column; variant thin { position: relative; top: 0; height: 600px; margin: 10px -18px 0 } }
+style cut-figure { position: absolute; left: 0; right: 0; top: 186px; bottom: 0; margin: 0; display: flex; direction: column; variant thin { position: relative; top: 0; height: 530px; margin: 6px -18px 0 } }
 style cut-view { position: relative; flex: 1; overflow: hidden; cursor: ew-resize; user-select: none }
 style cut-drawing { position: absolute; left: 0; top: 0; width: 100%; height: 100% }
 style cut-from { flex: none; margin: 0; padding: 9px max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 11px; color: soft; background: night; font-size: 15px; line-height: 1.35 }
 
-style cut-mark { position: absolute; left: 0; top: 100%; height: 0; border-top: 2px dashed #EFF7F2; pointer-events: none; variant none { display: none } }
-style cut-marked { position: absolute; left: 0; bottom: 6px; color: ink; font: 500 16px 1 Fira, sans-serif }
+style cut-mark { position: absolute; left: 0; top: 100%; height: 0; border-top: 2px dashed #EFF7F2; pointer-events: none }
 
 // the cut: its slabs come from its foot, the app stands on them
 style cut-open { position: absolute; left: 0; top: 0; bottom: 0; pointer-events: none }
@@ -41,7 +40,7 @@ style cut-slab {
 }
 style cut-size { font-weight: 500; font-variant-numeric: tabular-nums }
 
-style cut-app { position: absolute; left: 0; bottom: 0; width: 340px; padding-bottom: 2px; variant thin { width: 256px } }
+style cut-app { position: absolute; left: 0; bottom: 0; width: 340px; padding-bottom: 2px; variant thin { width: 230px } }
 style cut-total { display: flex; align: baseline; gap: 10px; margin: 0 0 9px; white-space: nowrap }
 style cut-sum { font: 500 34px 1 Fira, sans-serif; letter-spacing: -0.03em; font-variant-numeric: tabular-nums }
 style cut-when { color: text; font-size: 18px; line-height: 1 }
@@ -54,7 +53,7 @@ style cut-who { margin-right: 8px; font-weight: 600 }
 style cut-photos {
     position: absolute; right: -14px; bottom: 2px; width: 172px; radius: 10px 10px 0 0; overflow: hidden; background: #1B2026; shadow: 0 0 0 1px #FFFFFF24, -8px 0 40px #0008
     opacity: 0; transform: translateY(46px); transition: transform 300ms cubic-bezier(0.5, 0, 0.9, 0.6), opacity 240ms ease-in
-    variant thin { width: 160px; right: -8px }
+    variant thin { width: 148px; right: -6px }
     variant there { opacity: 1; transform: translateY(0); transition: transform 420ms cubic-bezier(0.2, 0.8, 0.3, 1), opacity 200ms ease-out }
 }
 style cut-pictures { display: block; width: 100%; padding: 0 8px 8px }
