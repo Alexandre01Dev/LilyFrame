@@ -3,6 +3,7 @@ import kit.{listen};
 import bar.{SiteBar, SiteFoot};
 import chosen.{Sides};
 import ropes.{Ropes};
+import ship.{Ship};
 
 export fun App(): Node {
     listen();
@@ -11,6 +12,7 @@ export fun App(): Node {
         <main>
             <Sides/>
             <Ropes/>
+            <Ship/>
         </main>
         <SiteFoot/>
     </div>;

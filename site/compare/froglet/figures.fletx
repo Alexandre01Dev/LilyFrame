@@ -42,4 +42,4 @@ export fun sized(v: Float): String {
     const n = str(tenths(v));
     return if (n.endsWith(".0")) unit(n.substring(0, n.length - 2)) else unit(n);
 }
-fun unit(n: String): String { return tr(fr: n.replace(".", ",") + " Mo", en: n + " MB"); }
+fun unit(n: String): String { return tr(fr: n.replace(".", ",") + " Mo", en: n + " MB"); }
