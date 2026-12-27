@@ -36,7 +36,7 @@ export class Scene {
   step(h) {
     const { world, water, rafts } = this, q = FULL / this.scale, ease = 1 - exp(-h * 5); this.zoom += (q - this.zoom) * ease
     this.irons.forEach((w, i) => {
-      const down = this.came && !this.away[i], mb = down ? this.far[i] : 0, load = down ? mb * q : 3; w.mb += (mb - w.mb) * ease; if (abs(load - w.load) > .02) { w.load += (load - w.load) * ease; this.cast(w, i); this.bear(i) }
+      const down = this.came && !this.away[i], mb = down ? this.far[i] : 0, load = down ? mb * q : 3; if (down) w.mb = mb; if (abs(load - w.load) > .02) { w.load += (load - w.load) * ease; this.cast(w, i); this.bear(i) }
       const r = this.ropes[i], held = world.hand?.s === w; w.idle = held ? 0 : w.idle + h; if (w.on instanceof Solid) { w.last = w.on; w.since = 0 } else w.since = (w.since ?? 9) + h
       const on = w.since < .3 ? w.last : null, off = !!on?.deck && !held && w.idle > STAYS; w.rub = off ? .02 : .6 // it lies on something; in the end a window lets it slide
       if (held || on && (on.deck || w.idle < STAYS)) r.long = max(r.long, min(r.far ?? 0, 2400) + 14) // the reel gives rope to the hand, and to a weight that lies somewhere
@@ -45,7 +45,7 @@ export class Scene {
       if (held) w.fw += (-sin(w.a) * 34 - w.w * 5) / w.ii // the heavy end is the lower one
     })
     for (const r of rafts) { r.push((r.home - r.x) * r.m * 3.2 - r.vx * r.m * 1.2, 0); r.fw += -sin(r.a) * (95 / r.ii + 3.4e7) - r.w * 7 / r.ii } // a window wants to stay upright
-    if (this.flat && !world.hand) for (const s of world.solids) if (abs(s.vy) < 60) s.push(0, -s.vy * s.m * 2.4) // no waves to carry the swing away: the water that stands still wears it out
+    if (!world.hand) for (const s of world.solids) if (abs(s.vy) < 60) s.push(0, -s.vy * s.m * (this.flat ? 2.4 : 4)) // the water wears the swing out
     world.step(h); if (this.flat) return; for (const s of world.solids) { water.press(s); if (!this.calm) water.splash(s) } if (this.n++ % 2) water.step(2 * h)
   }
   /** The ropes as one sees them: a row of points that hang between the window and the ring. */
@@ -60,7 +60,7 @@ export class Scene {
       for (let k = 0; k < 24; k++) { P[0][0] = p[0]; P[0][1] = p[1]; P[n - 1][0] = q[0]; P[n - 1][1] = q[1]; for (let j = 1; j < n; j++) { const a = P[j - 1], b = P[j], dx = b[0] - a[0], dy = b[1] - a[1], d = hypot(dx, dy) || 1; if (d <= L) continue; const f = (d - L) / d / 2; a[0] += dx * f; a[1] += dy * f; b[0] -= dx * f; b[1] -= dy * f } } P[0][0] = p[0]; P[0][1] = p[1]; P[n - 1][0] = q[0]; P[n - 1][1] = q[1]; return P
   }
   /** Does the weight hang where it says what it weighs? Not while it goes up behind its window, nor while it comes down. */
-  told(i) { const r = this.ropes[i], far = this.far[i]; return this.came && !this.away[i] && abs(this.irons[i].mb - far) < far * .02 && r.long > this.rope(i) - 16 }
+  told(i) { const r = this.ropes[i], far = this.far[i]; return this.came && !this.away[i] && abs(this.irons[i].load - far * FULL / this.scale) < far * FULL / this.scale * .03 && r.long > this.rope(i) - 16 }
   /** Puts everything where it ends, at once: no need to live the seconds that lead there. */
   rest() { const q = FULL / this.scale; this.came = true; this.zoom = q; this.irons.forEach((w, i) => { w.mb = this.far[i]; w.load = w.mb * q; this.cast(w, i) }); this.W = 0 }
   /** Does nothing move any more? Told from where things are, `seconds` after the last time one asked. */
