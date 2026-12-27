@@ -41,7 +41,7 @@ fun inside(app: String): List<String> {
 fun title(app: String): String {
     if (app == "electron") { return tr(fr: "Dans le colis d’Electron", en: "In the Electron parcel"); }
     if (app == "tauri") { return tr(fr: "Dans le colis de Tauri", en: "In the Tauri parcel"); }
-    if (app == "cef") { return tr(fr: "Dans le colis de CEF", en: "In the CEF parcel"); }
+    if (app == "cef") { return tr(fr: "Dans le colis de CEF", en: "In the CEF 127 parcel"); }
     return tr(fr: "Dans le colis de LilyFrame", en: "In the LilyFrame parcel");
 }
 fun why(app: String): String {

@@ -18,7 +18,7 @@ bar($('.site-bar'), $('.site-foot'), { lang, here: 'compare' })
 
 const asked = new URLSearchParams(location.search), chosen = { ours: asked.get('ours') === 'unbound' ? 'unbound' : 'froglet', rival: ['tauri', 'cef'].find(k => k === asked.get('with')) ?? 'electron' }
 const picker = (side, title, options) => `<div class="picker" data-side="${side}"><p id="${side}">${title}</p><div class="choice" role="radiogroup" aria-labelledby="${side}">${options.map(([v, name]) => `<button type="button" role="radio" data-v="${v}" aria-checked="${chosen[side] === v}">${name}</button>`).join('')}</div></div>`
-const sides = $('.sides'); sides.innerHTML = picker('ours', 'LilyFrame', [['froglet', t.without], ['unbound', t.with]]) + picker('rival', t.against, [['electron', 'Electron'], ['tauri', 'Tauri'], ['cef', 'CEF']])
+const sides = $('.sides'); sides.innerHTML = picker('ours', 'LilyFrame', [['froglet', t.without], ['unbound', t.with]]) + picker('rival', t.against, [['electron', 'Electron'], ['tauri', 'Tauri'], ['cef', 'CEF 127']])
 const views = [[ropes, '#less'], [ship, '#ship'], [lacks, '#lacks'], [systems, '#systems'], [table, '#figures']].map(([view, at]) => view($(at), { lang, calm })), follow = () => views.forEach(v => v({ ...chosen }))
 for (const p of sides.querySelectorAll('.picker')) choice(p.querySelector('.choice'), v => {
   chosen[p.dataset.side] = v; follow()

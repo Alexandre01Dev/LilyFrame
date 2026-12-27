@@ -1,5 +1,5 @@
 // Where we lose: a washing line. Each sheet of paper says one thing that is lost with us; the last one follows the opponent.
-import { CHAT, VSCODE, known, megabytes } from './data.js'
+import { CHAT, NAMES, VSCODE, known, megabytes } from './data.js'
 const WORDS = {
   en: {
     title: 'Where we lose', lead: 'What LilyFrame does less well, or not yet. Worth knowing before you pick it.', unbound: 'with Unbound', electron: 'with Electron',
@@ -8,7 +8,7 @@ const WORDS = {
     reader: ['No screen reader receives the interface yet', 'These tools read the screen aloud to blind people. Here, they have nothing to read.'],
     pages: ['Pages are not isolated by the system', 'The Content-Security-Policy, which limits what a page may load, is not applied either.'],
     version: ['No installer', 'Version\u00a00.1.0, experimental.'],
-    rival: { electron: ['Some Electron features are accepted but do nothing', 'Notification area, notifications, global shortcuts, automatic updates.'], tauri: ['A Tauri app has to be compiled again', 'Only one example has worked.'], cef: ['Being measured', 'No CEF app has been compared yet.'], one: ['Only one CEF app compared', 'The small chat of this page, and nothing else.'] },
+    rival: { electron: ['Some Electron features are accepted but do nothing', 'Notification area, notifications, global shortcuts, automatic updates.'], tauri: ['A Tauri app has to be compiled again', 'Only one example has worked.'], cef: ['Being measured', 'No CEF app has been compared yet.'], one: ['Only one CEF app compared', 'The small chat of this page, with CEF\u00a0127, of 2024.'], small: (name, n) => `${name} is ${n} times smaller on disk` },
     soon: 'On the disk: being measured.', disk: (name, theirs, ours) => `On the disk, the small chat: ${theirs} with ${name}, ${ours} with us.`,
   },
   fr: {
@@ -18,7 +18,7 @@ const WORDS = {
     reader: ['Aucun lecteur d’écran ne reçoit encore l’interface', 'Ces outils lisent l’écran à voix haute aux personnes aveugles. Ici, ils n’ont rien à lire.'],
     pages: ['Les pages ne sont pas isolées par le système', 'La Content-Security-Policy, qui limite ce qu’une page peut charger, n’est pas appliquée non plus.'],
     version: ['Pas d’installeur', 'Version\u00a00.1.0, expérimentale.'],
-    rival: { electron: ['Des fonctions d’Electron sont acceptées mais ne font rien', 'Zone de notification, notifications, raccourcis globaux, mise à jour automatique.'], tauri: ['Une app Tauri doit être recompilée', 'Un seul exemple a fonctionné.'], cef: ['Mesure en cours', 'Aucune app CEF n’a encore été comparée.'], one: ['Une seule app CEF comparée', 'Le petit chat de cette page, et rien d’autre.'] },
+    rival: { electron: ['Des fonctions d’Electron sont acceptées mais ne font rien', 'Zone de notification, notifications, raccourcis globaux, mise à jour automatique.'], tauri: ['Une app Tauri doit être recompilée', 'Un seul exemple a fonctionné.'], cef: ['Mesure en cours', 'Aucune app CEF n’a encore été comparée.'], one: ['Une seule app CEF comparée', 'Le petit chat de cette page, avec CEF\u00a0127, de 2024.'], small: (name, n) => `${name} est ${n} fois plus petit sur le disque` },
     soon: 'Sur le disque\u00a0: mesure en cours.', disk: (name, theirs, ours) => `Sur le disque, le petit chat\u00a0: ${theirs} avec ${name}, ${ours} avec nous.`,
   },
 }
@@ -37,8 +37,10 @@ const sheets = [...list.querySelectorAll('li')].map((li, i) => ({ li, paper: li.
 
 /** The opponent's sheet. Its weight on the disk is there while it is being measured, then only if it is smaller than ours. */
 const rival = ({ ours, rival: name }) => {
-  const a = CHAT[ours].disk, b = CHAT[name].disk, disk = known(a) && known(b) && b < a ? t.disk(name === 'cef' ? 'CEF' : 'Tauri', megabytes(b, lang), megabytes(a, lang)) : ''
+  const a = CHAT[ours].disk, b = CHAT[name].disk, disk = known(a) && known(b) && b < a ? t.disk(NAMES[name], megabytes(b, lang), megabytes(a, lang)) : ''
   if (name === 'electron') return text(t.rival.electron)
+  // their best figure comes first
+  if (name === 'tauri' && disk) return text([t.rival.small('Tauri', Math.round(a / b)), disk]) + `<p>${t.rival.tauri.join('. ')}</p>`
   if (name === 'tauri') return text(t.rival.tauri) + (disk || !known(b) ? `<p>${disk || t.soon}</p>` : '')
   return Object.values(CHAT.cef).some(known) ? text(t.rival.one) + (disk && `<p>${disk}</p>`) : text(t.rival.cef)
 }

@@ -20,6 +20,6 @@ export fun Sides(): Node {
         <Picker label="LilyFrame" value={fun(): String { return left(); }} onChoose={fun(v: String): Void { setLeft(v); remember(); }}
             options={[option("froglet", tr(fr: "Sans JavaScript", en: "Without JavaScript")), option("unbound", tr(fr: "Avec JavaScript", en: "With JavaScript"))]}/>
         <Picker label={tr(fr: "Comparé à", en: "Compared with")} value={fun(): String { return right(); }} onChoose={fun(v: String): Void { setRight(v); remember(); }}
-            options={[option("electron", "Electron"), option("tauri", "Tauri"), option("cef", "CEF")]}/>
+            options={[option("electron", "Electron"), option("tauri", "Tauri"), option("cef", "CEF 127")]}/>
     </div>;
 }

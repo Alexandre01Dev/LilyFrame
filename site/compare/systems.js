@@ -6,14 +6,14 @@ const NAMES = ['Windows', 'macOS', 'Linux', 'Android', 'iOS']
 const WORDS = {
   en: {
     title: 'Who draws your page?', lead: 'LilyFrame brings its own engine: the same code lays out your page on every system. On the web, the browser draws the page.',
-    chat: ['Pizza?', 'Yes!', '8\u00a0pm'], own: 'its own engine', states: [['Works', 'x64'], ['Works', 'Apple silicon'], ['First tries'], ['Tried in an emulator'], ['Soon']], none: 'Not compared', colon: ': ',
+    chat: ['Ready?', 'Yes!', '8\u00a0pm'], own: 'its own engine', states: [['Works', 'x64'], ['Works', 'Apple silicon'], ['First tries'], ['Tried in an emulator'], ['Soon']], none: 'Not compared', colon: ': ',
     by: { electron: ['Electron', 'its own Chromium', 'With Electron, the page is drawn by Chromium on Windows, macOS and Linux.'], cef: ['CEF', 'its own Chromium', 'With CEF, the page is drawn by Chromium on Windows, macOS and Linux.'], tauri: ['Tauri', 'the system’s web view', 'With Tauri, the page is drawn by the system’s web view: WebView2 on Windows, WebKit on macOS and Linux.'] },
     tests: [[`A simple page has ${part(SAME.all, 'en')} identical pixels on Android and on Windows.`, `Android ran in an emulator. The text makes the difference. The version fitted to the phone gives ${part(SAME.phone, 'en')}.`],
       [`Out of ${count(BOXES.pages, 'en')} CSS test pages, ${part(BOXES.near, 'en')} are laid out as in Chromium\u00a0152.`, 'All their boxes are within half a pixel of Chromium’s. Positions only, not colours or scripts. macOS, 24\u00a0December\u00a02026.']],
   },
   fr: {
     title: 'Qui dessine votre page\u00a0?', lead: 'LilyFrame apporte son propre moteur\u00a0: c’est le même code qui place votre page sur chaque système. Sur le web, la page est dessinée par le navigateur.',
-    chat: ['Pizza\u00a0?', 'Oui\u00a0!', '20\u00a0h'], own: 'son propre moteur', states: [['Fonctionne', 'x64'], ['Fonctionne', 'puce Apple'], ['Premiers essais'], ['Essayé dans un émulateur'], ['Bientôt']], none: 'Pas comparé', colon: '\u00a0: ',
+    chat: ['Prêt\u00a0?', 'Oui\u00a0!', '20\u00a0h'], own: 'son propre moteur', states: [['Fonctionne', 'x64'], ['Fonctionne', 'puce Apple'], ['Premiers essais'], ['Essayé dans un émulateur'], ['Bientôt']], none: 'Pas comparé', colon: '\u00a0: ',
     by: { electron: ['Electron', 'son Chromium', 'Avec Electron, la page est dessinée par Chromium sous Windows, macOS et Linux.'], cef: ['CEF', 'son Chromium', 'Avec CEF, la page est dessinée par Chromium sous Windows, macOS et Linux.'], tauri: ['Tauri', 'la vue web du système', 'Avec Tauri, la page est dessinée par la vue web du système\u00a0: WebView2 sous Windows, WebKit sur macOS et Linux.'] },
     tests: [[`Une page simple a ${part(SAME.all, 'fr')} de pixels identiques sur Android et sous Windows.`, `Android tournait dans un émulateur. C’est le texte qui fait la différence. La version adaptée au téléphone donne ${part(SAME.phone, 'fr')}.`],
       [`Sur ${count(BOXES.pages, 'fr')} pages de test CSS, ${part(BOXES.near, 'fr')} sont placées comme dans Chromium\u00a0152.`, 'Toutes leurs boîtes sont à moins d’un demi-pixel des siennes. Positions seulement, pas les couleurs ni les scripts. macOS, 24\u00a0décembre\u00a02026.']],

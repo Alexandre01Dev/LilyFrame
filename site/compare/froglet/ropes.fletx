@@ -2,7 +2,7 @@ include std.dom;
 include "ropes.moss" as s;
 import kit.{tr, roomy};
 import sign.{Sign};
-import figures.{Weighed, weighed, log2, tenths, sized};
+import figures.{Weighed, weighed, log2, tenths, sized, gap};
 import chosen.{ours, rival};
 
 /// One rope as it is drawn: x from -1 (all the way to us) to 1 (to them), loose from 0 (tight) to 1 (hanging).
@@ -12,9 +12,9 @@ store { width: Int = 900 }
 
 fun between(a: Float?, b: Float?): Hang {
     if (a == null || b == null) { return Hang(x: 0.0, loose: 1.0); }
-    const gap = a - b;
+    const apart = a - b;
     // under 1 MB apart, five runs do not tell one from the other
-    if (gap < 1.0 && gap > -1.0) { return Hang(x: 0.0, loose: 0.0); }
+    if (apart < 1.0 && apart > -1.0) { return Hang(x: 0.0, loose: 0.0); }
     return Hang(x: log2(a / b) / 4.700439718141092, loose: 0.0);
 }
 
@@ -83,9 +83,10 @@ fun Rope(name: fun(): String, a: fun(): Float?, b: fun(): Float?): Node {
     }
     const w = fun(): Float { return Float(width()); };
     const tight = fun(): Bool { return a() != null && b() != null; };
-    const gap = fun(): Float { const u = a(); const v = b(); return if (u == null || v == null) 0.0 else if (u > v) u - v else v - u; };
-    const least = fun(first: Bool): Bool { const u = a(); const v = b(); return u != null && v != null && (gap() < 1.0 || (if (first) u < v else v < u)); };
-    const hung = <div class={s.ropesTied}>{if (gap() < 1.0) <p class={s.ropesEven}>{tr(fr: "presque autant", en: "almost the same")}</p> else <Sign number={sized(gap())} word={tr(fr: "de moins", en: "less")} back={now.x > 0.0}/>}</div>;
+    const apart = fun(): Float { const u = a(); const v = b(); return if (u == null || v == null) 0.0 else if (u > v) u - v else v - u; };
+    const told = fun(): String { const u = a(); const v = b(); return if (u == null || v == null) "" else gap(u, v); };
+    const least = fun(first: Bool): Bool { const u = a(); const v = b(); return u != null && v != null && (apart() < 1.0 || (if (first) u < v else v < u)); };
+    const hung = <div class={s.ropesTied}>{if (apart() < 1.0) <p class={s.ropesEven}>{(if (apart() == 0.0) tr(fr: "autant", en: "the same") else tr(fr: "presque autant", en: "almost the same"))}</p> else <Sign number={told()} word={tr(fr: "de moins", en: "less")} back={now.x > 0.0}/>}</div>;
     effect {
         const x = middle(now, w());
         hung.style.setProperty("--x", str(tenths(x)) + "px");
@@ -110,8 +111,8 @@ fun shown(v: Float?): String { return if (v == null) "" else sized(v); }
 
 fun note(): String {
     const by = if (rival() == "electron") tr(fr: "Electron 44, repris d’une app installée.", en: "Electron 44, taken from an installed app.")
-        else if (rival() == "tauri") tr(fr: "Tauri est en train d’être repesé.", en: "Tauri is being weighed again.")
-        else tr(fr: "CEF est en train d’être pesé.", en: "CEF is being weighed.");
+        else if (rival() == "tauri") tr(fr: "Tauri 2.12, avec les trois processus de WebKit que macOS lance pour lui.", en: "Tauri 2.12, with the three WebKit processes that macOS starts for it.")
+        else tr(fr: "CEF 127, de 2024 : une version récente peut peser autrement.", en: "CEF 127, of 2024: a recent version may weigh something else.");
     return tr(fr: "27 décembre 2026, Mac M1 Pro, macOS 27, fenêtre ouverte, dix secondes au repos, cinq essais. Les graphismes font partie de la mémoire. ", en: "27 December 2026, M1 Pro Mac, macOS 27, window open, ten seconds at rest, five runs. Graphics are part of the memory. ") + by;
 }
 

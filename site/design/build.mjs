@@ -16,7 +16,9 @@ for (const f of ['kit.fletx', 'kit.moss', 'fonts.css']) cpSync(join(here, f), jo
 // the pieces asked for, and those they import: frog reads every .fletx of the folder
 const needed = new Set(['choice']), take = n => { if (![...all, 'bar'].includes(n) || !existsSync(join(here, n, n + '.fletx'))) return; needed.add(n); for (const m of readFileSync(join(here, n, n + '.fletx'), 'utf8').matchAll(/^import (\w+)\./gm)) if (!needed.has(m[1])) take(m[1]) }
 for (const n of names) take(n)
-if (paged) for (const f of readdirSync(pages)) { cpSync(join(pages, f), join(stage, f)); if (f.endsWith('.fletx')) for (const m of readFileSync(join(pages, f), 'utf8').matchAll(/^import (\w+)\./gm)) take(m[1]) }
+// a page: main.fletx, and what it reaches. A view that is still being written, and that main.fletx does not name, stays out
+if (paged) { const seen = new Set, reach = n => { const at = join(pages, n + '.fletx'); if (seen.has(n)) return; if (!existsSync(at)) return take(n); seen.add(n)
+  for (const e of ['.fletx', '.moss']) if (existsSync(join(pages, n + e))) cpSync(join(pages, n + e), join(stage, n + e)); for (const m of readFileSync(at, 'utf8').matchAll(/^import (\w+)\./gm)) reach(m[1]) }; reach('main') }
 for (const n of needed) for (const e of ['.fletx', '.moss']) if (existsSync(join(here, n, n + e))) cpSync(join(here, n, n + e), join(stage, n + e))
 if (!paged) {
 const Name = n => n[0].toUpperCase() + n.slice(1) + 'Sheet'
