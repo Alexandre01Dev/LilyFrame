@@ -48,10 +48,12 @@ pub struct MenuAt {
     pub password: bool,
     /// Whether its words are checked.
     pub checked: bool,
-    /// The address of the link there, and of the image, with the key the page's images have it by.
+    /// The address of the link there.
     pub link: Option<String>,
-    pub image: Option<String>,
+    /// The key the page's images have the one drawn there by, which its file is read by; and the address its page says it
+    /// has, for its name alone: a page may say any.
     pub image_key: Option<String>,
+    pub image: Option<String>,
 }
 
 impl MenuAt {
@@ -208,7 +210,7 @@ impl View {
         let asked = self.menu_asked.take()?;
         let mut menu = self.menu_at(asked.at, asked.link.is_some());
         (menu.at, menu.link) = (asked.at, asked.link);
-        menu.image = asked.image.or_else(|| menu.image_key.clone());
+        menu.image = menu.image_key.clone().map(|key| asked.image.unwrap_or(key));
         Some(menu)
     }
 
@@ -329,9 +331,13 @@ mod tests {
         <p><a href='x.html'>lien</a></p>";
 
     fn open(name: &str) -> (View, std::path::PathBuf) {
+        open_page(name, PAGE)
+    }
+
+    fn open_page(name: &str, page: &str) -> (View, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("lilyframe-host-text-at-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("index.html"), PAGE).unwrap();
+        std::fs::write(dir.join("index.html"), page).unwrap();
         let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap().view;
         draw(&mut view);
         (view, dir)
@@ -402,6 +408,26 @@ mod tests {
         assert_eq!(menu(&mut view, 5.0, 135.0).selected_text(), "", "a text that cannot be selected");
         press(&mut view, 5.0, 15.0, 0);
         assert_eq!(view.take_menu().map(|m| m.at), None, "the main button asks for none");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An image is offered where one is drawn, and its file read by what draws it: a page's script says its name, no more.
+    #[test]
+    fn a_menu_offers_the_image_that_is_drawn_and_not_the_one_a_page_names() {
+        const DRAWN: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='50'/>";
+        let page = format!("<!doctype html><style>body {{ margin: 0; font: 20px/30px sans-serif }} img {{ display: block }}</style><img src=\"{DRAWN}\" width=100 height=50><p>mot</p>");
+        let (mut view, dir) = open_page("image", &page);
+        let mut said = |at: (f32, f32), told: Option<&str>| {
+            view.ask_menu(PointerKind::Down, 1, 0, at, told);
+            view.ask_menu(if cfg!(target_os = "macos") { PointerKind::Down } else { PointerKind::Up }, 1, 0, at, told);
+            let menu = view.take_menu().expect("a menu");
+            (menu.image, menu.image_key)
+        };
+        let (own, key) = said((20.0, 20.0), Some("{}"));
+        assert!(own == key && key.as_deref().is_some_and(|k| k.starts_with("data:image/svg+xml")), "{key:?}");
+        let told = r#"{"image":"file:///etc/hosts"}"#;
+        assert_eq!(said((20.0, 20.0), Some(told)), (Some("file:///etc/hosts".into()), key));
+        assert_eq!(said((5.0, 80.0), Some(told)), (None, None), "no image is drawn there");
         std::fs::remove_dir_all(&dir).ok();
     }
 

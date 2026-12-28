@@ -77,7 +77,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **What the page may do beyond the DOM (the trust model, "Trust" below)**: nothing by default, whatever path the page
   came by. `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,node,clipboard-read,clipboard-write,trusted-bytecode,open-external` grants
   what it names (`--allow-clipboard-read` is `--grant clipboard-read`); `--project <folder>` names an application's
-  project, whose `froglet.fletproj` may ask for capabilities, granted once the user approved them at its first start.
+  project, whose `froglet.fletproj` may ask for capabilities, granted once the user approved them at its first start. An
+  answer is kept; a box left without one (Escape) grants nothing and keeps nothing: the next start asks again.
   `--folder-access limited|user` chooses how far `fs` reaches, on every system: `limited` (the default) is the folders
   granted plus each one the user picks in the system's own open or save dialog (`lilyframe.dialog`, below), granted
   for the window's life, carried to the windows it opens and kept for the app's next starts; `user` adds the user's own folder (`$HOME`,
@@ -437,10 +438,14 @@ decisions. A changed stacking order invalidates the plan.
 The builder prepares bounded font metrics, glyph advances, kerning pairs and raster images,
 including static SVG sizes. Other sizes and dynamic images still use the original assets. System
 fonts and the GPU remain device-dependent. The distribution includes supported local scripts,
-media, fonts and web manifests, and the files a page fetches or adds while it runs (`.json`, `.txt`,
-`.csv`, `.xml`, `.css`, `.html` and the like: `CARRIED` in `aot.rs`). Hidden directories, test files,
-symlinks, unrelated native libraries and the project's own `package.json` are skipped, and the build
-names what it leaves out. Keep private data outside the distribution. A link opens another page of
+media, fonts and web manifests, and the files a page fetches or adds while it runs: every `.css`,
+`.html`, `.vtt`, `.pdf`, `.glb`, `.gltf` and `.hdr`, and the data files, `.json`, `.geojson`, `.txt`, `.csv`,
+`.tsv`, `.xml` and `.bin`, whether the page reads them or not. A `.yaml`, `.yml`, `.toml` or `.md` goes in only
+when a page or a script of the folder names it in quotes (`fetch('words.md')`), or with `--carry words.md`
+(its path in the folder, or `*.md`; the option may be repeated): these hold a project's settings and notes more
+often than a page's data. Hidden directories, test files, symlinks, unrelated native libraries and the
+project's own `package.json` are skipped. The build prints the data files it carries and what it leaves out:
+whoever has the bundle can read them. Keep private data outside the distribution. A link opens another page of
 the bundle; only the first page is prepared ahead, the others are compiled from their files when
 they open. External services need separate provisioning. The format is limited to
 256 MiB per application and 96 MiB per component. It does not conceal source code.
@@ -927,7 +932,8 @@ as 26 numbers (`[]` for an element without a box), the root standing for itself 
 `alert`, `confirm` and `prompt` show a box of the system's (AppKit's, Windows' own, zenity's or kdialog's), titled as the
 page, or as its site for a page of the web; the script waits for the answer, and that time is not counted in the time it
 may run. Where nobody can answer (`--capture`, `--hidden`, `--exit-after`, a test, Linux without zenity or kdialog) the
-question is said in the console, and answered as if closed. An iframe with a `sandbox`, or from another site, shows none.
+question is said in the console, and answered as if closed. An iframe with a `sandbox`, or from another site, shows none, nor
+does a page being left (`beforeunload`, `pagehide`, `unload`).
 
 A form is checked before it is sent, as HTML says (`required`, `type`, `pattern`, `min`, `max`, `step`, `minlength`,
 `maxlength`, `setCustomValidity`; `novalidate` and `formnovalidate` turn it off): the first wrong field gets the focus and

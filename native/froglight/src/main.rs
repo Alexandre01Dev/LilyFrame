@@ -487,6 +487,8 @@ struct Args {
     watch: bool,
     launch: launch::Options,
     build: Option<String>,
+    /// The configuration files `--build` takes in the bundle though its page names none.
+    carry: Vec<String>,
     package: Option<package::Mode>,
     lite: bool,
     auto_profile: bool,
@@ -1218,7 +1220,7 @@ fn manifest_approval(
             );
             let Some(allowed) = ask("FrogLight: an application asks for access", &text) else {
                 eprintln!(
-                    "froglight: the project's capabilities are not granted for this run: no box of the system's could ask you (--grant gives them by name): {}",
+                    "froglight: the project's capabilities are not granted for this run: you gave no answer, or no box of the system's could ask you (--grant gives them by name): {}",
                     lines.join("; ")
                 );
                 return (false, requested);
@@ -1361,6 +1363,7 @@ fn parse() -> Result<Args, String> {
         watch: false,
         launch: launch::Options::default(),
         build: None,
+        carry: Vec::new(),
         package: None,
         lite: false,
         auto_profile: false,
@@ -1499,6 +1502,7 @@ fn parse() -> Result<Args, String> {
                 a.build = Some(value(&mut i)?);
                 a.launch.prepare = true;
             }
+            "--carry" => a.carry.push(value(&mut i)?),
             "--fletvm" => a.fletvm = Some(value(&mut i)?),
             "--fletvm-only" => {
                 a.fletvm = Some(value(&mut i)?);
@@ -1845,6 +1849,9 @@ fn parse() -> Result<Args, String> {
     if a.package.is_some() && a.build.is_none() {
         return Err("select a destination with --build".into());
     }
+    if !a.carry.is_empty() && a.build.is_none() {
+        return Err("--carry <file> goes with --build".into());
+    }
     if a.min_runtime.is_some() && (a.package != Some(package::Mode::Shared)
         || !a.build.as_deref().is_some_and(|s| s.to_ascii_lowercase().ends_with(".exe"))) {
         return Err("--min-runtime X.Y.Z requires --shared --build MyApp.exe".into());
@@ -2074,7 +2081,7 @@ fn froglight_main() {
                 "       an app: froglight --site <folder> --page <page> --app --grant froglet-native[,system][,project][,unbound] [--project-frog <frog>] [--unbound-launcher <bin/unbound-electron.js> [--unbound-node <node>]]"
             );
             eprintln!("       --prepare | --live <html,styling,render|all> --compiled <parts> --runtime <parts>");
-            eprintln!("       --site dist [--shared | --modular | --standalone] [--auto | --lite] --build <app.lfb | directory | executable>");
+            eprintln!("       --site dist [--shared | --modular | --standalone] [--auto | --lite] [--carry <file>] --build <app.lfb | directory | executable>");
             eprintln!("       --check-shared app.lfb   |   froglight app.lfb");
             #[cfg(all(windows, target_arch = "x86_64"))]
             eprintln!("       --site dist --app --shared --auto [--min-runtime X.Y.Z] --build MyApp.exe");
@@ -2536,15 +2543,15 @@ impl AskedMenu {
 
 /// What the user chose in the system's menu, done as the page's own: its keys for the clipboard, which its scripts hear.
 #[cfg(target_os = "macos")]
-fn do_chosen(chosen: mac_text::Chosen, menu: &lilyframe_host::MenuAt) {
+fn do_chosen(chosen: mac_text::Chosen, menu: &lilyframe_host::MenuAt, images: &ImageStore) {
     use mac_text::Chosen;
     let press = |letter: char| {
         let key = lilyframe_host::keyboard::place(letter as i32, keys::MOD_SUPER);
         push(Event::Key(key, keys::PRESS, keys::MOD_SUPER));
         push(Event::Key(key, keys::RELEASE, keys::MOD_SUPER));
     };
-    let address = menu.image.as_deref().or(menu.image_key.as_deref()).unwrap_or("");
-    let file = || lilyframe_host::images::file_of(menu.image_key.as_deref().unwrap_or(address)).or_else(|| lilyframe_host::images::file_of(address));
+    let address = menu.image.as_deref().unwrap_or("");
+    let file = || images.file_of(menu.image_key.as_deref()?);
     match chosen {
         Chosen::Cut => press('X'),
         Chosen::Copy => press('C'),
@@ -2728,7 +2735,7 @@ fn prepare_page(args: &Args) -> Result<(), String> {
         return Err("--prepare needs a positive window size".into());
     }
     let lite = args.lite || args.auto_profile || args.package == Some(package::Mode::Standalone);
-    let build = args.build.as_ref().map(|_| aot::Build::new(lite));
+    let build = args.build.as_ref().map(|_| aot::Build::new(lite, args.carry.clone()));
     if build.is_some() && lite {
         // (FrogLight Lite draws each text in the font chosen here.)
         engine::install_font_fallback();
@@ -4424,7 +4431,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // The menu asked for at the last turn, now that the page is seen with its word selected.
         #[cfg(target_os = "macos")]
-        if let (Some(ns), Some(asked)) = (text_window, menu_asked.take()) {
+        if let (Some(ns), Some(mut asked)) = (text_window, menu_asked.take()) {
+            // (An image that has not come, or that nothing decodes, is not offered.)
+            if !asked.menu.image_key.as_deref().is_some_and(|key| host.images.has(key)) {
+                asked.menu.image = None;
+            }
             mac_text::open_menu(ns, &asked.menu, asked.word.as_ref(), asked.moved);
             asked.closed(&mut view);
             menu_open = Some(asked.menu);
@@ -4432,7 +4443,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(target_os = "macos")]
         if let Some(menu) = menu_open.as_ref() {
             for chosen in mac_text::take_chosen() {
-                do_chosen(chosen, menu);
+                do_chosen(chosen, menu, &host.images);
             }
         }
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {

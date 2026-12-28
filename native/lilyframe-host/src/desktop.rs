@@ -246,12 +246,39 @@ pub fn save_dialog(options: &SaveOptions) -> Option<Option<PathBuf>> {
     }
 }
 
+/// The buttons of a box on macOS, the first the default, and the one Escape presses: AppKit gives Escape by itself only to a
+/// button named Cancel.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq)]
+struct Buttons<'a> {
+    labels: Vec<&'a str>,
+    escape: Option<usize>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<'a> Buttons<'a> {
+    /// `ask_to_allow`'s. Escape answers nothing: an answer is kept, and leaving a box is none.
+    fn to_allow() -> Buttons<'static> {
+        Buttons { labels: vec!["Don\u{2019}t Allow", "Allow", "Not Now"], escape: Some(2) }
+    }
+
+    fn allowed(pressed: usize) -> Option<bool> {
+        [Some(false), Some(true)].get(pressed).copied().flatten()
+    }
+
+    /// A script's box's: Escape cancels.
+    fn of_message(m: &'a Message) -> Buttons<'a> {
+        Buttons { labels: std::iter::once("OK").chain(m.cancel.as_deref()).collect(), escape: m.cancel.is_some().then_some(1) }
+    }
+}
+
 /// Asks the user whether to allow something, in a box of the system's own, refused by default: what they answered. None when
-/// nobody was asked: no such box here (Linux without zenity or kdialog, or without a screen), or not the main thread on macOS.
+/// they left it without an answer, and when nobody was asked: no such box here (Linux without zenity or kdialog, or without a
+/// screen), or not the main thread on macOS.
 pub fn ask_to_allow(title: &str, text: &str) -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
-        mac::message(title, text, &["Don\u{2019}t Allow", "Allow"], None).map(|(pressed, _)| pressed == 1)
+        mac::message(title, text, &Buttons::to_allow(), None).and_then(|(pressed, _)| Buttons::allowed(pressed))
     }
     #[cfg(windows)]
     {
@@ -307,8 +334,7 @@ pub fn show_message(m: &Message) -> Option<Option<String>> {
     let m = &Message { title: shortened(&m.title, 1, 100), text: shortened(&m.text, 30, 2000), ..m.clone() };
     #[cfg(target_os = "macos")]
     {
-        let buttons: Vec<&str> = std::iter::once("OK").chain(m.cancel.as_deref()).collect();
-        mac::message(&m.title, &m.text, &buttons, m.value.as_deref()).map(|(pressed, typed)| (pressed == 0).then_some(typed))
+        mac::message(&m.title, &m.text, &Buttons::of_message(m), m.value.as_deref()).map(|(pressed, typed)| (pressed == 0).then_some(typed))
     }
     #[cfg(windows)]
     {
@@ -1135,20 +1161,24 @@ mod linux {
         ["zenity", "kdialog"].into_iter().find(|t| std::env::split_paths(&path).any(|d| d.join(t).is_file()))
     }
 
+    /// How a box closed without a button ends, for zenity told so (its own way is 1, as its cancel button's); kdialog's
+    /// third button, which Escape presses there, ends so by itself.
+    pub const LEFT: i32 = 2;
+
     /// The arguments of a yes-or-no box, No by default.
     pub fn allow_arguments(tool: &str, title: &str, text: &str) -> Vec<String> {
         let words: &[&str] = if tool == "zenity" {
             &["--question", "--no-markup", "--default-cancel", "--icon-name=dialog-warning", "--ok-label=Allow", "--cancel-label=Don\u{2019}t Allow"]
         } else {
-            &["--yes-label", "Allow", "--no-label", "Don\u{2019}t Allow"]
+            &["--yes-label", "Allow", "--no-label", "Don\u{2019}t Allow", "--cancel-label", "Not Now"]
         };
         let mut all: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-        all.extend(if tool == "zenity" { vec![format!("--title={title}"), format!("--text={text}")] } else { vec!["--title".into(), title.into(), "--warningyesno".into(), text.into()] });
+        all.extend(if tool == "zenity" { vec![format!("--title={title}"), format!("--text={text}")] } else { vec!["--title".into(), title.into(), "--warningyesnocancel".into(), text.into()] });
         all
     }
 
     /// What a box's end says: 0 is yes and 1 is no; but a tool that could not reach the screen ends with 1 too, and says so.
-    /// Any other end (killed, another failure) is nobody's answer.
+    /// Any other end (`LEFT`, killed, another failure) is nobody's answer.
     pub fn allowed(code: Option<i32>, complaint: &str) -> Option<bool> {
         match code {
             Some(0) => Some(true),
@@ -1157,8 +1187,14 @@ mod linux {
         }
     }
 
+    pub fn allow_command(tool: &str, title: &str, text: &str) -> Command {
+        let mut c = Command::new(tool);
+        c.args(allow_arguments(tool, title, text)).env("ZENITY_ESC", LEFT.to_string());
+        c
+    }
+
     pub fn ask_to_allow(title: &str, text: &str) -> Option<bool> {
-        let out = on_screen(tool()?, |tool| allow_arguments(tool, title, text))?;
+        let out = on_screen(allow_command(tool()?, title, text))?;
         allowed(out.status.code(), &String::from_utf8_lossy(&out.stderr))
     }
 
@@ -1191,18 +1227,21 @@ mod linux {
     }
 
     pub fn show_message(m: &Message) -> Option<Option<String>> {
-        let out = on_screen(tool()?, |tool| message_arguments(tool, m))?;
+        let tool = tool()?;
+        let mut c = Command::new(tool);
+        c.args(message_arguments(tool, m));
+        let out = on_screen(c)?;
         let agreed = allowed(out.status.code(), &String::from_utf8_lossy(&out.stderr))?;
         // (The line ends with a new line of the tool's.)
         Some(agreed.then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_owned()))
     }
 
-    /// The tool run with its arguments; None without a screen.
-    fn on_screen(tool: &str, arguments: impl Fn(&str) -> Vec<String>) -> Option<std::process::Output> {
+    /// The tool run; None without a screen.
+    fn on_screen(mut tool: Command) -> Option<std::process::Output> {
         if !["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())) {
             return None;
         }
-        Command::new(tool).args(arguments(tool)).output().ok()
+        tool.output().ok()
     }
 
     pub fn dialog(save: bool, o: &OpenOptions, extensions: &[String]) -> Option<Vec<PathBuf>> {
@@ -1262,7 +1301,7 @@ mod mac {
     //! AppKit through the Objective-C runtime. Every call here is on the main thread (`on_main_thread` checked by the
     //! callers), inside an autorelease pool.
 
-    use super::{Accelerator, ItemKind, MenuItem, OpenOptions, SaveOptions};
+    use super::{Accelerator, Buttons, ItemKind, MenuItem, OpenOptions, SaveOptions};
     use std::ffi::{CStr, c_char, c_void};
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -1377,10 +1416,10 @@ mod mac {
         msg![Id; class!("NSURL"), "fileURLWithPath:", ns_string(path) => Id]
     }
 
-    /// A box of the system's with these buttons, the first the default, and a field with this text in it if any: the index of
-    /// the one pressed, and what the field holds. (Shown before any window of the program's: it is an application with a place
+    /// A box of the system's with these buttons, and a field with this text in it if any: the index of the one pressed, and
+    /// what the field holds. (Shown before any window of the program's: it is an application with a place
     /// in the Dock from then on, in front.)
-    pub fn message(title: &str, text: &str, buttons: &[&str], field: Option<&str>) -> Option<(usize, String)> {
+    pub fn message(title: &str, text: &str, buttons: &Buttons, field: Option<&str>) -> Option<(usize, String)> {
         if !on_main_thread() {
             return None;
         }
@@ -1398,10 +1437,9 @@ mod mac {
         msg![Id; alert, "autorelease"];
         msg![(); alert, "setMessageText:", ns_string(title) => Id];
         msg![(); alert, "setInformativeText:", ns_string(text) => Id];
-        for (i, label) in buttons.iter().enumerate() {
+        for (i, label) in buttons.labels.iter().enumerate() {
             let button = msg![Id; alert, "addButtonWithTitle:", ns_string(label) => Id];
-            // (Escape: AppKit gives it to a button it finds named Cancel, in its own language.)
-            if i > 0 {
+            if buttons.escape == Some(i) {
                 msg![(); button, "setKeyEquivalent:", ns_string("\u{1b}") => Id];
             }
         }
@@ -1421,7 +1459,7 @@ mod mac {
             msg![(); window, "makeKeyAndOrderFront:", std::ptr::null_mut::<c_void>() => Id];
         }
         let typed = input.and_then(|input| rust_string(msg![Id; input, "stringValue"])).unwrap_or_default();
-        usize::try_from(answer).ok().filter(|&pressed| pressed < buttons.len()).map(|pressed| (pressed, typed))
+        usize::try_from(answer).ok().filter(|&pressed| pressed < buttons.labels.len()).map(|pressed| (pressed, typed))
     }
 
     /// The system's type for one of an `accept`'s kinds; null when it knows none.
@@ -2116,15 +2154,37 @@ mod tests {
     }
 
     #[test]
+    fn escape_allows_nothing_and_cancels_a_scripts_box() {
+        let ask = Buttons::to_allow();
+        let escape = ask.escape.unwrap();
+        assert_eq!((ask.labels[0], ask.labels[escape]), ("Don\u{2019}t Allow", "Not Now"));
+        assert_eq!(Buttons::allowed(escape), None, "no answer: nothing is kept");
+        let answers: Vec<Option<bool>> = (0..ask.labels.len()).map(Buttons::allowed).collect();
+        assert_eq!(answers, [Some(false), Some(true), None]);
+        let alert = Message { title: "Notes".into(), text: "Saved.".into(), ..Default::default() };
+        assert_eq!(Buttons::of_message(&alert), Buttons { labels: vec!["OK"], escape: None });
+        let confirm = Message { cancel: Some("Annuler".into()), ..alert };
+        assert_eq!(Buttons::of_message(&confirm), Buttons { labels: vec!["OK", "Annuler"], escape: Some(1) });
+        let prompt = Message { value: Some("me".into()), ..confirm };
+        assert_eq!(Buttons::of_message(&prompt).escape, Some(1));
+    }
+
+    #[test]
     fn a_box_nobody_saw_is_no_answer() {
         assert_eq!(linux::allowed(Some(0), ""), Some(true));
         assert_eq!(linux::allowed(Some(1), "Gtk-Message: a module is not there"), Some(false));
         assert_eq!(linux::allowed(Some(1), "Gtk-WARNING **: cannot open display: :9"), None);
         assert_eq!((linux::allowed(Some(255), ""), linux::allowed(None, "")), (None, None));
+        // (Closed without a button: zenity is told to say so, nothing is kept.)
+        assert_eq!(linux::allowed(Some(linux::LEFT), ""), None);
+        let asks = linux::allow_command("zenity", "T", "ask");
+        let told: Vec<_> = asks.get_envs().filter_map(|(name, value)| Some((name.to_str()?, value?.to_str()?))).collect();
+        assert_eq!(told, [("ZENITY_ESC", linux::LEFT.to_string().as_str())]);
         // The page's folder is no option of the tool's.
         let words = linux::allow_arguments("zenity", "T", "--ok-label=No");
         assert!(words.contains(&"--text=--ok-label=No".to_string()) && words.contains(&"--default-cancel".to_string()), "{words:?}");
-        assert_eq!(linux::allow_arguments("kdialog", "T", "ask").last().map(String::as_str), Some("ask"));
+        let words = linux::allow_arguments("kdialog", "T", "ask");
+        assert_eq!(words[words.len() - 2..], ["--warningyesnocancel", "ask"], "a third button, for Escape");
     }
 
     #[test]

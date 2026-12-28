@@ -134,6 +134,36 @@ fn a_bundles_svg_is_read_from_its_root_only() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The file of an image is given to copy or to save by the rule its pixels are read by: an address of the page's own choosing
+/// names no other file of the disk.
+#[test]
+fn an_images_file_is_read_as_it_is_drawn() {
+    let (base, site, outside) = folders("r3");
+    std::fs::write(site.join("in.png"), b"\x89PNG in").unwrap();
+    std::fs::write(outside.join("secret.png"), b"\x89PNG out").unwrap();
+    let address = |folder: &Path, name: &str| plain(&folder.join(name));
+    let of = |store: &ImageStore, address: &str| store.file_of(address).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    // (A bundle's page, whose pictures are its writer's.)
+    assert_eq!(of(&ImageStore::new(HashMap::new()), &address(&site, "in.png")), None);
+    let mut store = ImageStore::new(HashMap::new());
+    store.set_root(Some(&plain(&site)));
+    store.set_site(Some(plain(&site)));
+    assert_eq!(of(&store, &full_path(&address(&site, "in.png"))).as_deref(), Some("\u{FFFD}PNG in"));
+    assert_eq!(of(&store, &address(&site, "in.svg")).as_deref(), Some(SVG));
+    assert_eq!(of(&store, "data:image/png;base64,aGVsbG8=").as_deref(), Some("hello"));
+    for name in ["secret.png", "secret.svg"] {
+        let secret = address(&outside, name);
+        let climbs = format!("{}/../outside/{name}", plain(&site));
+        for address in [&secret, &full_path(&secret), &format!("file://{secret}"), &format!("file:///{secret}"), &climbs, &without_drive(&outside.join(name))] {
+            assert_eq!(of(&store, address), None, "{address}");
+        }
+    }
+    for address in ["", "/etc/hosts", "file:///etc/hosts", "//server/share/a.png", "https://a.test/a.png"] {
+        assert_eq!(of(&store, address), None, "{address}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// N1 of the check of 9de4820: `within_site`, `site_page`, `page_of_site` and the compiler's `site::resolve` still took
 /// `.`, an empty root or `\` for a site (the drive's root to their paths): a file anywhere on the drive was "of the
 /// site". They ask `site_root` first now, as `read_site_file` and the image store do.

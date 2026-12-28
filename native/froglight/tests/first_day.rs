@@ -87,13 +87,16 @@ fn a_bundle_holds_the_files_its_page_fetches() {
         "bundle",
         &[
             ("index.html", "<!doctype html><p>page</p><script>
-                const files = ['data.json', 'sub/words.txt', 'a.csv', 'late.css', 'part.html'];
+                const files = ['data.json', 'sub/words.txt', 'a.csv', 'late.css', 'part.html', 'told.yaml'];
                 Promise.all(files.map(async (f) => (await (await fetch(f)).text()).trim() || 'empty')).then((all) => console.log('PROBE', all.join('|')), (e) => console.log('PROBE failed', e));</script>"),
             ("data.json", "{\"n\":7}"),
             ("sub/words.txt", "words"),
             ("a.csv", "1;2"),
             ("late.css", "p{}"),
             ("part.html", "<i>part</i>"),
+            ("told.yaml", "n: 8"),
+            ("asked.md", "notes"),
+            ("deploy.yml", "key: secret"),
             ("drawing.psd", "x"),
         ],
     );
@@ -101,11 +104,15 @@ fn a_bundle_holds_the_files_its_page_fetches() {
     let bundles = Site::new("bundle-made", &[]);
     let bundle = bundles.path().join("app.lfb");
     let bundle = bundle.to_string_lossy();
-    let Some(build) = froglight(&["--site", &folder, "--app", "--build", &bundle], &[]) else { return };
+    let Some(build) = froglight(&["--site", &folder, "--app", "--carry", "asked.md", "--build", &bundle], &[]) else { return };
     let built = said(build);
     assert!(built.contains("not in the bundle: drawing.psd"), "{built}");
+    assert!(built.contains("(--carry <name> takes one): deploy.yml\n"), "{built}");
+    assert!(built.contains("can read: a.csv, asked.md, data.json, sub/words.txt, told.yaml\n"), "{built}");
+    let bytes = std::fs::read(&*bundle).unwrap();
+    assert!(!bytes.windows(11).any(|w| w == b"key: secret"), "a file its page does not name");
     let text = said(froglight(&[&bundle, "--exit-after", "3", "--wait", "300"], &[]).unwrap());
-    assert!(text.contains("PROBE {\"n\":7}|words|1;2|p{}|<i>part</i>"), "{text}");
+    assert!(text.contains("PROBE {\"n\":7}|words|1;2|p{}|<i>part</i>|n: 8"), "{text}");
 }
 
 /// How many pixels of a picture (a BMP) are of this colour, give or take what a screen's profile does to it.

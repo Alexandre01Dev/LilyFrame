@@ -458,12 +458,11 @@
   }
   // alert, confirm and prompt: a box of the system's, the script waiting for its answer ('message', lilyframe-host's): what
   // was typed, null when it was closed. Where nobody can answer (a capture, no such box here), a line in the console, and as
-  // one closed; an iframe from another site has none either, as in browsers.
+  // one closed. (The host names the page the box is from, and refuses an iframe from another site and a page that is left: a
+  // realm of an iframe's own knows neither.)
   const askUser = (kind, text, value) => {
-    const web = (o) => /^https?:/.test(o), origin = G.location.origin, words = wordsSaid();
-    const foreign = pageAncestors.some((o) => o !== origin && (web(o) || web(origin)));
-    const title = web(origin) ? G.location.host : documentObject.title || words.page;
-    const answer = foreign ? '' : hostCall('message', { kind, title, text: text.replace(/\r\n?/g, '\n'), value, cancel: words.cancel });
+    const words = wordsSaid();
+    const answer = hostCall('message', { kind, untitled: words.page, text: text.replace(/\r\n?/g, '\n'), value, cancel: words.cancel });
     if (typeof answer === 'string' && answer !== '') return answer[0] === '1' ? answer.slice(1) : null;
     hostCall('console', ['info', kind + ': ' + text]);
     return null;

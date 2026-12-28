@@ -2439,6 +2439,8 @@ fn a_script_waits_for_the_users_answer() {
     assert_eq!(w.eval("String([alert('a\\r\\nb'), alert(), alert(undefined), confirm('Sure?')])"), ",,,true");
     let asked: Vec<&str> = w.host.asked.iter().filter(|(op, _)| op == "message").map(|(_, arg)| arg.as_str()).collect();
     assert!(asked[0].contains(r#""kind":"alert""#) && asked[0].contains(r#""text":"a\nb""#) && !asked[0].contains("value"), "{}", asked[0]);
+    // (Its title is the host's to say: the words for a page without one alone.)
+    assert!(asked[0].contains(r#""untitled":""#) && !asked[0].contains(r#""title":"#), "{}", asked[0]);
     assert!(asked[1].contains(r#""text":"""#) && asked[2].contains(r#""text":"undefined""#), "{asked:?}");
     w.host.message = Some("1Ann, 3");
     assert_eq!(w.eval("prompt('Who?', 'me') + (document.querySelectorAll('*').length > 5)"), "Ann, 3true");
@@ -3377,6 +3379,9 @@ fn a_page_that_is_left_has_its_last_events_once() {
         "top beforeunload undefined visible true|inner beforeunload undefined visible true|the script|top beforeunload, then|inner beforeunload, then"
     );
     assert_eq!(asked(&w), 1);
+    // (The host, which shows no box meanwhile, is told of each document's while it lasts.)
+    let leaving: Vec<&str> = w.host.asked.iter().filter(|(op, _)| op == "page.leaving").map(|(_, arg)| arg.as_str()).collect();
+    assert_eq!(leaving, ["1", "0", "1", "0"]);
     // (Another part of the page: it stays.)
     w.eval("location.hash = '#part'; 0");
     assert_eq!(w.eval("log.length"), "0");
