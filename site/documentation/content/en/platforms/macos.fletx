@@ -32,6 +32,15 @@ export fun App(): Node {
             The application is for the kind of processor that built it, Apple or Intel. Build one on each kind that you serve.
         </Care>
 
+        <h2>What macOS does with your text</h2>
+        <p>The text of your page is a text of the system, without a line from you:</p>
+        <ul>
+            <li>a right click opens the menu of the system: look up, translate, copy, share, and the corrections in a field;</li>
+            <li>a harder press on a word opens its definition;</li>
+            <li>in a field, a misspelled word is underlined, with the dictionaries of the person. <code>spellcheck="false"</code> stops it.</li>
+        </ul>
+        <p>Your page can have a menu of its own: listen to <code>contextmenu</code> and call <code>preventDefault()</code>. The option <code>--no-context-menu</code> closes that of the system in the whole application.</p>
+
         <h2>Look at it without a window</h2>
         <p>The launcher passes on what you add, so the application can take a picture of itself:</p>
         <Run command={"\"Pond notes.app/Contents/MacOS/pond-notes\" --hidden --capture notes.bmp"}/>

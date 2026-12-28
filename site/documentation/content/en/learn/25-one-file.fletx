@@ -59,8 +59,8 @@ export fun App(): Node {
 
         <h2>What changes in the window</h2>
         <p>
-            Opened from the file, the application does not yet have its name and its icon in the Dock, and the bar of the system is
-            above yours. One page goes in the file: a link to a second one opens nothing.
+            Nothing: the name, the icon and the title bar come from the <Xref page="reference/host/manifest">manifest</Xref>, which is in the file. When
+            it asks for a window of its own, you can leave <code>--app</code> out. A link opens another page of your folder, as before.
         </p>
 
         <h2>When something is wrong</h2>

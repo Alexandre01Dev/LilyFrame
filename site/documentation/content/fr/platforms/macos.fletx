@@ -1,4 +1,4 @@
-// from: 617f8e10
+// from: ba7dc4ed
 include std.dom;
 import site.{Page, Lead, Run, Code, InFroglet, InHtml, Care, Xref};
 
@@ -32,6 +32,15 @@ export fun App(): Node {
         <Care>
             L’application est pour la sorte de processeur qui l’a construite, Apple ou Intel. Faites-en une sur chaque sorte que vous servez.
         </Care>
+
+        <h2>Ce que macOS fait de votre texte</h2>
+        <p>Le texte de votre page est un texte du système, sans une ligne de votre part :</p>
+        <ul>
+            <li>un clic droit ouvre le menu du système : rechercher, traduire, copier, partager, et les corrections dans un champ ;</li>
+            <li>un appui plus fort sur un mot ouvre sa définition ;</li>
+            <li>dans un champ, un mot mal écrit est souligné, avec les dictionnaires de la personne. <code>spellcheck="false"</code> l’arrête.</li>
+        </ul>
+        <p>Votre page peut avoir son propre menu : écoutez <code>contextmenu</code> et appelez <code>preventDefault()</code>. L’option <code>--no-context-menu</code> ferme celui du système dans toute l’application.</p>
 
         <h2>La regarder sans fenêtre</h2>
         <p>Le lanceur transmet ce que vous ajoutez, l’application peut donc se photographier elle-même :</p>

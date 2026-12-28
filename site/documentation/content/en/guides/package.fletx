@@ -53,8 +53,8 @@ export fun App(): Node {
         <Run command={"froglight --site leaflet --app --size 640x400 --standalone --build Leaflet.exe"} on="Windows"/>
         <p>
             One file for Windows and Linux, one application for macOS, with nothing beside it. It uses <strong>FrogLight Lite</strong>, a smaller version that
-            draws text, boxes, pictures and simple controls, and follows the size of the window. No script, no animation and no field to type in: it is
-            for a leaflet, a report, a help page. The command refuses a page that needs more, and the folder above takes it.
+            draws text, boxes, simple pictures and links inside the page, and follows the size of the window. It is for a leaflet, a report, a help page. Scripts,
+            animations, shadows, gradients, fields to type in, a font of your own: the command says which one it met, and the folder above takes the page.
         </p>
 
         <h2>Let FrogLight choose</h2>

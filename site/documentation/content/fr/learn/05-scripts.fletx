@@ -1,4 +1,4 @@
-// from: 25cddee6
+// from: 5eb17ccb
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Folder, Shot, Xref};
 
@@ -55,8 +55,8 @@ export fun App(): Node {
             trouve entre accolades.
         </p>
         <p>
-            <strong>Une boîte de message ne vient jamais.</strong> <code>alert()</code> écrit ses mots dans le terminal
-            et ne montre rien. Écrivez dans un élément de la page, ou servez-vous de <code>&lt;dialog&gt;</code>.
+            <strong>La page attend, et plus rien ne bouge.</strong> <code>alert()</code> ouvre une boîte du système, et votre script
+            s’arrête là jusqu’à ce qu’on la ferme. Pour dire quelque chose sans arrêter la page, écrivez dans un de ses éléments, ou servez-vous de <code>&lt;dialog&gt;</code>.
         </p>
 
         <h2>Ce que vous avez maintenant</h2>

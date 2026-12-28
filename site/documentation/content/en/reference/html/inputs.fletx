@@ -64,7 +64,7 @@ export fun App(): Node {
             </tbody>
         </table>
         <p>A window to pick a colour from <code>type="color"</code>: <Yet/> Today, offer a few swatches as <code>radio</code> buttons and give each one its colour as <code>value</code>.</p>
-        <p>The file window of <code>type="file"</code>: <Yet/> Today, ask for a file with <code>window.lilyframe.dialog.showOpenDialog()</code>, as in <Xref page="learn/19-files">the lesson on files</Xref>.</p>
+        <p><code>type="file"</code> opens the system’s window at a click, on the button or on its label. <code>accept</code>, <code>multiple</code> and <code>webkitdirectory</code> are respected. Your script gets the name, the size and the content of what was chosen, never the place on the disk. To write in the file again, ask for it with <Xref page="reference/host/dialog">lilyframe.dialog</Xref>.</p>
         <h2>Buttons</h2>
         <table>
             <thead><tr><th>Type</th><th>What it does</th></tr></thead>

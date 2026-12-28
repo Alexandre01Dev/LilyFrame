@@ -27,7 +27,7 @@ export fun App(): Node {
         <p>Move the folder of your project somewhere else, then open <code>notes.lfb</code>:</p>
         <Run command={"froglight notes.lfb --app --size 720x480"}/>
         <p>Pictures, fonts, sound, video and workers are inside. If something is missing now, it was still being read from your folder.</p>
-        <Care>A <code>.json</code> or a <code>.txt</code> file beside your page is not put in the <code>.lfb</code>. Write data that the application needs in a <code>.js</code> file, or in the script that reads it.</Care>
+        <Care>Read the list that FrogLight prints as it builds: it names what it leaves out. A private file that is in the folder of the page goes in the <code>.lfb</code> too.</Care>
 
         <h2>Last questions</h2>
         <ol>

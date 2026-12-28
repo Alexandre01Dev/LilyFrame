@@ -1,4 +1,4 @@
-// from: d329c04d
+// from: c2280dc2
 include std.dom;
 import site.{Page, Lead, Run, InFroglet, InHtml, Care, Xref};
 
@@ -54,8 +54,8 @@ export fun App(): Node {
         <Run command={"froglight --site leaflet --app --size 640x400 --standalone --build Leaflet.exe"} on="Windows"/>
         <p>
             Un fichier pour Windows et Linux, une application pour macOS, et rien à côté. Il utilise <strong>FrogLight Lite</strong>, une version plus petite qui
-            dessine le texte, les boîtes, les images et les contrôles simples, et suit la taille de la fenêtre. Pas de script, pas d’animation et pas de champ à remplir : c’est
-            pour un dépliant, un rapport, une page d’aide. La commande refuse une page qui demande davantage, et le dossier ci-dessus la prend.
+            dessine le texte, les boîtes, les images simples et les liens à l’intérieur de la page, et suit la taille de la fenêtre. C’est pour un dépliant, un rapport, une page d’aide. Scripts,
+            animations, ombres, dégradés, champs à remplir, police à vous : la commande dit ce qu’elle a rencontré, et le dossier ci-dessus prend la page.
         </p>
 
         <h2>Laisser FrogLight choisir</h2>

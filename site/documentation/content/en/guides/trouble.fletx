@@ -17,12 +17,8 @@ export fun App(): Node {
         <h2>The window is empty, or nothing answers</h2>
         <h3><code>Cannot set properties of null</code></h3>
         <p>The full line is <code>console.error: Uncaught TypeError: Cannot set properties of null (setting 'textContent')</code>. The script looked for an element that is not there: a wrong name in <code>querySelector</code>, or a script in the <code>&lt;head></code> that runs before the page. Put the script at the end of <code>&lt;body></code>, or add <code>defer</code>.</p>
-        <h3>The HTML is there, the script never runs</h3>
-        <p>Modules whose address starts with <code>/</code> are not found, and nothing is said. Vite writes such addresses: set <code>base: './'</code> and build again.</p>
         <h3><code>the page's logic is native code and does not run</code></h3>
         <p>You built with <code>frog build --lib</code>. Start with <code>--grant froglet-native</code>, and open the page that was written: <code>--page notes.html</code>.</p>
-        <h3>A link does nothing</h3>
-        <p>The page has no script. Links between your pages are followed by the part of FrogLight that runs scripts: add one script.</p>
         <h3>A screen has no style</h3>
         <p>The page that opens does not link the sheet. Write your own <code>index.html</code>, with <code>&lt;link rel="stylesheet" href="notes.css"></code> and the screen.</p>
 

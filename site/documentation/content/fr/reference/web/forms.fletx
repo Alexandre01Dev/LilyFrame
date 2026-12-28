@@ -1,4 +1,4 @@
-// from: dd169184
+// from: 37e11646
 include std.dom;
 import site.{Page, Lead, Example, Code, Care, Xref};
 
@@ -22,6 +22,13 @@ export fun App(): Node {
             "  const data = new FormData(form);\n" +
             "  const name = data.get(\"name\");\n" +
             "});"}/>
+
+        <h2>Laisser le HTML vérifier</h2>
+        <p>Écrivez la règle sur le champ : <code>required</code>, <code>type="email"</code>, <code>pattern</code>, <code>min</code>, <code>max</code>, <code>minlength</code>. À l’envoi, le premier champ faux reçoit le curseur et un message, dans la langue du système, et <code>submit</code> n’arrive pas. <code>:invalid</code> lui donne un style.</p>
+        <Code type="html" text={"<form>\n  <input name=\"mail\" type=\"email\" required>\n  <button>Envoyer</button>\n</form>"}/>
+        <p><code>setCustomValidity("…")</code> met vos propres mots dans le message, et <code>novalidate</code> sur le formulaire arrête la vérification.</p>
+        <h2>Ouvrir la page suivante</h2>
+        <p>Sans <code>preventDefault()</code>, le formulaire ouvre la page de votre dossier que nomme son <code>action</code>. Avec <code>method="get"</code>, ce qu’on a écrit est dans l’adresse : lisez-le avec <code>new URLSearchParams(location.search)</code>. Pour envoyer à un serveur, prenez <Xref page="reference/web/fetch">fetch</Xref>.</p>
 
         <h2>Vérifier avant de garder</h2>
         <p>Écrivez vos vérifications dans le script, comme le fait l’exemple, et affichez le message dans la page. Vous choisissez les mots, et ils sont les mêmes partout.</p>
