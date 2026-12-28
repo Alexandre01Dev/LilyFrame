@@ -44,7 +44,7 @@ const NOT_DONE: &[(&str, &[&str])] = &[
     ("align-content -webkit-align-content place-content", &["first"]),
     // Drawn as if they were not there: hints to the renderer.
     ("buffered-rendering color-rendering shape-rendering text-rendering dynamic-range-limit", &[]),
-    ("pointer-events touch-action speak text-indent scroll-snap-type font-palette font-variant-alternates", &[]),
+    ("touch-action speak text-indent scroll-snap-type font-palette font-variant-alternates", &[]),
     ("list-style-type list-style", &["symbols("]),
     // (An edge alone, or one that does not go with another: `text_box_of` judges, the grammar takes them.)
     ("text-box text-box-trim text-box-edge", &[]),
@@ -399,6 +399,7 @@ mod tests {
             ("text-overflow", "\"…\""),
             ("vector-effect", "non-scaling-stroke"),
             ("paint-order", "markers"),
+            ("pointer-events", "bounding-box"),
         ] {
             if !declaration(property, value) {
                 wrong.push(format!("{property}: {value}"));

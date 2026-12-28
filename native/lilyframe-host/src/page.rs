@@ -372,6 +372,8 @@ pub struct Node {
     pub click: bool,
     /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): the core's hit test passes through it.
     pub no_pointer: bool,
+    /// Of an inline svg: nor is anything it draws, whatever that says.
+    pub buried: bool,
     /// What few nodes have; none, as every member at its first value.
     pub rare: Apart<Rare>,
 }
@@ -858,6 +860,7 @@ impl Node {
                 self.click = flags & 8 != 0;
                 self.line_height_fixed = flags & 16 != 0;
                 self.no_pointer = flags & 32 != 0;
+                self.buried = flags & 512 != 0;
                 self.page_look = flags & 64 != 0;
                 self.app_region = if flags & 128 != 0 { APP_REGION_DRAG } else if flags & 256 != 0 { APP_REGION_NO_DRAG } else { 0 };
             }
@@ -1557,6 +1560,7 @@ impl Node {
                 self.click = from.click;
                 self.line_height_fixed = from.line_height_fixed;
                 self.no_pointer = from.no_pointer;
+                self.buried = from.buried;
                 self.page_look = from.page_look;
             }
             prop::CURSOR => self.cursor = from.cursor.clone(),
@@ -1643,8 +1647,8 @@ impl Node {
         check(prop::STRUT, self.strut == other.strut);
         check(
             prop::FLAGS,
-            (self.line_break, self.selectable, self.fixed, self.click, self.line_height_fixed, self.no_pointer, self.page_look)
-                == (other.line_break, other.selectable, other.fixed, other.click, other.line_height_fixed, other.no_pointer, other.page_look),
+            (self.line_break, self.selectable, self.fixed, self.click, self.line_height_fixed, (self.no_pointer, self.buried), self.page_look)
+                == (other.line_break, other.selectable, other.fixed, other.click, other.line_height_fixed, (other.no_pointer, other.buried), other.page_look),
         );
         check(prop::CURSOR, self.cursor == other.cursor);
         check(prop::FIELD, self.field == other.field);
@@ -1958,6 +1962,8 @@ pub struct StateKey {
     pub active: Option<usize>,
     pub focus: Option<(usize, bool)>,
     pub media: Option<usize>,
+    /// The elements an inline svg draws that are hovered and pressed (its own node is `hover`'s, `active`'s).
+    pub drawn: [Option<lilyframe_compiler::html::ElementId>; 2],
 }
 
 /// The page: its nodes as shown now, the same nodes at rest, and the deltas of its states.
@@ -2387,6 +2393,7 @@ impl Page {
             active: self.key.active.and_then(place),
             focus: self.key.focus.and_then(|(n, v)| place(n).map(|m| (m, v))),
             media: self.key.media,
+            drawn: self.key.drawn,
         };
         // A bundle's states by node (a live page has none): as many places as nodes.
         for map in [&mut self.hover, &mut self.active, &mut self.focus_visible, &mut self.focus_hidden] {
@@ -2534,6 +2541,15 @@ impl Page {
         self.media.iter().position(|(from, to, _)| width >= *from && width < *to)
     }
 
+    pub(crate) fn cursor_in_svg(&mut self, element: lilyframe_compiler::html::ElementId) -> u8 {
+        self.live.as_mut().map_or(0, |live| live.cursor_in_svg(element))
+    }
+
+    /// The elements the picture of the inline svg `node` draws; none for a page no compiler is behind.
+    pub(crate) fn drawn_in_svg(&mut self, node: usize) -> Vec<lilyframe_compiler::html::ElementId> {
+        self.live.as_mut().map_or_else(Vec::new, |live| live.drawn_in_svg(node))
+    }
+
     pub fn state(&self) -> StateKey {
         self.key
     }
@@ -2546,7 +2562,7 @@ impl Page {
         }
         if let Some(live) = self.live.as_mut() {
             self.key = key;
-            let restyled = live.apply(key.hover, key.active, key.focus);
+            let restyled = live.apply_drawn(key.hover, key.active, key.focus, key.drawn);
             return self.take_restyled(restyled);
         }
         let media = key.media.and_then(|m| self.media_slot(m));

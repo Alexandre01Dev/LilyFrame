@@ -1059,6 +1059,8 @@ pub struct Node {
     /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): hit-testing passes through it to
     /// what is under it (its children may still be targets).
     pub no_pointer: bool,
+    /// Of an inline svg: nor is anything it draws, whatever that says (`inert`, hidden, cut to nothing).
+    pub buried: bool,
     /// What few nodes have; none, as every member at its first value.
     rare: Apart<Rare>,
 }
@@ -1385,6 +1387,7 @@ impl Node {
             fixed: false,
             selectable: true,
             no_pointer: false,
+            buried: false,
             rare: Apart(None),
         }
     }

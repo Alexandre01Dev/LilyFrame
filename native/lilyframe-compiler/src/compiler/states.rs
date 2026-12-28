@@ -293,9 +293,12 @@ impl Compilation {
 
     /// Restyles the page for these states (nodes of the page; a text leaf or a generated box stands for its element);
     /// returns how many nodes changed, and adds them to `patched`.
-    fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool, patched: &mut HashSet<NodeId>) -> usize {
+    /// (`drawn`: the elements an inline svg draws that are hovered and pressed, which have no node, over those of the nodes.)
+    fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool, drawn: [Option<ElementId>; 2], patched: &mut HashSet<NodeId>) -> usize {
         let focus = self.element_of_node(focused);
-        let next: PageState = (self.element_of_node(hovered), self.element_of_node(active), focus, focus.is_some() && focus_visible);
+        let drawn = drawn.map(|e| e.filter(|&e| e < self.dom.nodes.len() && self.in_document(e)));
+        let next: PageState =
+            (drawn[0].or_else(|| self.element_of_node(hovered)), drawn[1].or_else(|| self.element_of_node(active)), focus, focus.is_some() && focus_visible);
         if next == self.page_state {
             return 0;
         }
@@ -325,9 +328,9 @@ impl Compilation {
         // The elements some rule naming a state applies to differently now.
         let mut restyled = HashSet::new();
         for &element in &region {
-            if !self.node_of.contains_key(&element) {
-                continue;
-            }
+            // (One an inline svg draws: its picture is drawn again.)
+            let shown = if self.node_of.contains_key(&element) { Some(element) } else { self.picture_of(element) };
+            let Some(shown) = shown.filter(|_| !self.dom[element].is_text()) else { continue };
             if !self.state_rules.contains_key(&element) {
                 let rules = self.cascade.state_rules_for(&self.dom, element);
                 self.state_rules.insert(element, rules);
@@ -337,7 +340,7 @@ impl Compilation {
                 let was = self.cascade.state_rule_matches(rule, &self.dom, element);
                 set_states(next);
                 if self.cascade.state_rule_matches(rule, &self.dom, element) != was {
-                    restyled.insert(element);
+                    restyled.insert(shown);
                     break;
                 }
             }
@@ -1099,10 +1102,12 @@ impl Compilation {
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
-            if o.outline != f.outline || o.border_sides != f.border_sides || o.border_image != f.border_image || o.fixed != f.fixed || o.z_index != f.z_index || o.no_pointer != f.no_pointer || o.page_look != f.page_look || o.app_region != f.app_region {
+            if o.outline != f.outline || o.border_sides != f.border_sides || o.border_image != f.border_image || o.fixed != f.fixed || o.z_index != f.z_index || (o.no_pointer, o.buried) != (f.no_pointer, f.buried) || o.page_look != f.page_look || o.app_region != f.app_region {
+                let buried = f.buried;
                 let (outline, sides, picture, fixed, z, no_pointer, page_look, app_region) = (f.outline.clone(), f.border_sides.clone(), f.border_image.clone(), f.fixed, f.z_index, f.no_pointer, f.page_look, f.app_region);
                 let o = &mut self.tree[old];
                 (o.outline, o.border_sides, o.border_image, o.fixed, o.z_index, o.no_pointer, o.page_look, o.app_region) = (outline, sides, picture, fixed, z, no_pointer, page_look, app_region);
+                o.buried = buried;
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
@@ -1617,9 +1622,33 @@ impl CompiledPage {
     /// on, `focused` the node with the focus, `focus_visible` when the keyboard gave it): how many nodes changed, and
     /// which.
     pub fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool) -> (usize, HashSet<NodeId>) {
+        self.apply_states_drawn(hovered, active, focused, focus_visible, [None; 2])
+    }
+
+    /// As `apply_states`, where what is hovered or pressed is an element an inline svg draws (`drawn_in_svg`).
+    pub fn apply_states_drawn(
+        &mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool, drawn: [Option<ElementId>; 2],
+    ) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
-        let count = self.with_compilation("states", |c| c.apply_states(hovered, active, focused, focus_visible, &mut patched)).unwrap_or(0);
+        let count = self.with_compilation("states", |c| c.apply_states(hovered, active, focused, focus_visible, drawn, &mut patched)).unwrap_or(0);
         self.viewport_restyled(count, patched)
+    }
+
+    /// The cursor over an element an inline svg draws: `Cursor::keyword`, 0 for `auto`.
+    pub fn cursor_in_svg(&mut self, element: ElementId) -> u8 {
+        let found = self.with_question(|c| {
+            let state = crate::selector::state();
+            set_states(c.page_state);
+            let found = c.with_resolved(element, None, |_, c, _| c.cursor.as_ref().map_or(0, |cursor| cursor.keyword as u8));
+            crate::selector::set_state(state);
+            found
+        });
+        found.flatten().flatten().unwrap_or(0)
+    }
+
+    /// The elements the picture of an inline svg draws, one an element of its markup, in their order there.
+    pub fn drawn_in_svg(&mut self, node: NodeId) -> Vec<ElementId> {
+        self.with_question(|c| c.element_of_node(Some(node)).map(|svg| c.drawn_in_svg(svg))).flatten().unwrap_or_default()
     }
 
     /// The page after its scripts changed attributes of its elements (by their ids in its DOM; the value, None when the

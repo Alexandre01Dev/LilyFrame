@@ -273,6 +273,9 @@ const FLAG_PAGE_LOOK: u32 = 64;
 const FLAG_APP_REGION_DRAG: u32 = 128;
 /// `app-region: no-drag`: a press on its box does not, inside a drag region.
 const FLAG_APP_REGION_NO_DRAG: u32 = 256;
+/// Of an inline svg the pointer does not reach, whatever what it draws says (`Node::buried`); a reader without it ignores the
+/// bit.
+const FLAG_BURIED: u32 = 512;
 
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
 pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8> {
@@ -683,6 +686,7 @@ fn flags_of(n: &crate::node::Node) -> u32 {
         | bit(n.page_look, FLAG_PAGE_LOOK)
         | bit(n.app_region == crate::node::APP_REGION_DRAG, FLAG_APP_REGION_DRAG)
         | bit(n.app_region == crate::node::APP_REGION_NO_DRAG, FLAG_APP_REGION_NO_DRAG)
+        | bit(n.buried, FLAG_BURIED)
 }
 
 /// TEXT_SHADOW's body: how many shadows, then each (offset, standard deviation, colour).

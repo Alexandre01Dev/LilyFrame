@@ -471,3 +471,27 @@ fn a_background_has_a_layer_for_each_of_the_places_a_transition_gives() {
     p.animate_declarations(vec![Moment { node, ..Default::default() }]);
     assert_eq!(p.resolved_style(element, None, None, Some("background-image")).unwrap()[0].1, "none");
 }
+
+/// The elements an inline svg's picture draws, named in the order its markup has them: what the pointer finds there is one of them.
+/// Hovered, it is styled so in the picture.
+#[test]
+fn a_shape_of_a_drawing_is_an_element_of_the_page() {
+    let mut p = page(
+        ".r { fill: gold } .r:hover { fill: red } g:hover .in { stroke: blue }",
+        "<svg width=100 height=100><title>t</title><script>1</script><g><rect class='r in' width=9 height=9 /></g><g style='display: none'><path d='M0 0'/></g><use href=#e /></svg><svg><defs><circle id=e r=4 /></defs></svg>",
+    );
+    let (svg, node) = found(&p, "svg");
+    let order = p.drawn_in_svg(node);
+    let tags: Vec<String> = order.iter().map(|&e| p.dom[e].tag.clone()).collect();
+    // (The `<defs>` of what it uses from another svg.)
+    assert_eq!(tags, ["svg", "svg", "circle", "title", "g", "rect", "use"]);
+    let picture = |p: &CompiledPage| p.tree[node].image.as_ref().map(|i| i.address.to_string()).unwrap_or_default();
+    let markup = |p: &CompiledPage| String::from_utf8(lilyframe_compiler::site::read_image(&picture(p)).unwrap()).unwrap();
+    assert_eq!(markup(&p).matches('<').count() - markup(&p).matches("</").count(), order.len());
+    let rect = order[5];
+    assert!(markup(&p).contains("fill:gold"));
+    p.apply_states_drawn(Some(node), None, None, false, [Some(rect), None]);
+    assert!(markup(&p).contains("fill:red") && markup(&p).contains("stroke:blue"), "{}", markup(&p));
+    p.apply_states_drawn(Some(node), None, None, false, [Some(svg), None]);
+    assert!(markup(&p).contains("fill:gold") && !markup(&p).contains("stroke:blue"));
+}

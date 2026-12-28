@@ -415,6 +415,77 @@ impl Compilation {
         self.elements_by_id.as_ref()?.get(id).copied()
     }
 
+    /// What an inline svg's elements point to: a use's href, and each `url(#id)` of their attributes and styles (a mask, a clip-path, a
+    /// gradient's fill, a filter, a marker), and what those point to in turn. A page often keeps them in another svg: Discord's
+    /// avatars mask their picture and their status dot with masks of one hidden svg of the page's, so the dot was drawn as an
+    /// unmasked square and the picture's mask was lost.
+    /// (A walk of its own, not a recursion: an svg may nest as deep as the parser lets it.)
+    fn svg_references(&mut self, svg: ElementId) -> Vec<(String, Option<ElementId>)> {
+        let mut referenced: Vec<(String, Option<ElementId>)> = Vec::new();
+        let mut walk: Vec<ElementId> = self.dom[svg].children.iter().rev().copied().collect();
+        let mut ids: Vec<String> = Vec::new();
+        while let Some(child) = walk.pop() {
+            let dom = &self.dom;
+            ids.clear();
+            // (A gradient, a pattern or a filter names its template so too, in another svg of the page's or not.)
+            if matches!(svg_name(&dom[child].tag), "use" | "linearGradient" | "radialGradient" | "pattern" | "filter") {
+                let href = dom[child].attr("href").or_else(|| dom[child].attr("xlink:href"));
+                if let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) {
+                    ids.push(href[1..].to_string());
+                }
+            }
+            for (_, value) in &dom[child].attributes {
+                url_ids(value, &mut ids);
+            }
+            // Its children first, then what it points to, itself and its children (as the recursion went).
+            let mut next: Vec<ElementId> = Vec::new();
+            for id in ids.drain(..) {
+                if !referenced.iter().any(|(known, _)| *known == id) {
+                    let target = self.element_by_id(&id);
+                    next.extend(target);
+                    referenced.push((id, target));
+                }
+            }
+            walk.extend(self.dom[child].children.iter().rev().copied());
+            walk.extend(next.into_iter().rev());
+        }
+        referenced
+    }
+
+    /// The elements an inline svg's picture is made of, in the order its markup has them (`inline_svg`: one an element of the
+    /// markup, the svg first).
+    pub(super) fn drawn_in_svg(&mut self, svg: ElementId) -> Vec<ElementId> {
+        let referenced = self.svg_references(svg);
+        let own = self.computed.get(&svg).cloned();
+        let mut order = vec![svg];
+        // (The `<defs>` that holds those of elsewhere.)
+        order.extend((!referenced.is_empty()).then_some(svg));
+        let outer = referenced.into_iter().filter_map(|(_, target)| target).filter(|&t| !is_inside(&self.dom, t, svg));
+        let mut walk: Vec<ElementId> = outer.chain(self.dom[svg].children.iter().copied()).collect();
+        walk.reverse();
+        while let Some(e) = walk.pop() {
+            if self.dom[e].is_text() || self.dom[e].tag == "script" {
+                continue;
+            }
+            if svg_name(&self.dom[e].tag) == "foreignObject" {
+                let held = self.foreign_picture(e).or_else(|| own.as_ref().and_then(|c| self.foreign_box(e, svg, c)));
+                let more = match held {
+                    None => continue,
+                    Some(Held::Picture(..)) => 0,
+                    Some(Held::Box(shape)) => shape.match_indices('<').filter(|(at, _)| shape.as_bytes().get(at + 1) != Some(&b'/')).count(),
+                };
+                order.extend(std::iter::repeat_n(e, 1 + more));
+                continue;
+            }
+            if self.is_undrawn(e) {
+                continue;
+            }
+            order.push(e);
+            walk.extend(self.dom[e].children.iter().rev().copied());
+        }
+        order
+    }
+
     /// An inline svg as an SVG image (a data: URL): its markup, what its uses point to, the page's fill on it.
     fn inline_svg(&mut self, svg: ElementId, c: &Computed) -> Option<Image> {
         if self.dom[svg].children.is_empty() {
@@ -422,41 +493,7 @@ impl Compilation {
         }
         // (Its transparency with it: apple.com's menu is drawn in rgba(0, 0, 0, 0.8).)
         let color = if c.color & 0xff == 0xff { format!("#{:06x}", c.color >> 8) } else { format!("#{:08x}", c.color) };
-        // What the svg's elements point to: a use's href, and each `url(#id)` of their attributes and styles (a mask, a
-        // clip-path, a gradient's fill, a filter, a marker), and what those point to in turn. A page often keeps them in
-        // another svg: Discord's avatars mask their picture and their status dot with masks of one hidden svg of the
-        // page's, so the dot was drawn as an unmasked square and the picture's mask was lost.
-        // (A walk of its own, not a recursion: an svg may nest as deep as the parser lets it.)
-        let mut referenced: Vec<(String, Option<ElementId>)> = Vec::new();
-        {
-            let mut walk: Vec<ElementId> = self.dom[svg].children.iter().rev().copied().collect();
-            let mut ids: Vec<String> = Vec::new();
-            while let Some(child) = walk.pop() {
-                let dom = &self.dom;
-                ids.clear();
-                // (A gradient, a pattern or a filter names its template so too, in another svg of the page's or not.)
-                if matches!(svg_name(&dom[child].tag), "use" | "linearGradient" | "radialGradient" | "pattern" | "filter") {
-                    let href = dom[child].attr("href").or_else(|| dom[child].attr("xlink:href"));
-                    if let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) {
-                        ids.push(href[1..].to_string());
-                    }
-                }
-                for (_, value) in &dom[child].attributes {
-                    url_ids(value, &mut ids);
-                }
-                // Its children first, then what it points to, itself and its children (as the recursion went).
-                let mut next: Vec<ElementId> = Vec::new();
-                for id in ids.drain(..) {
-                    if !referenced.iter().any(|(known, _)| *known == id) {
-                        let target = self.element_by_id(&id);
-                        next.extend(target);
-                        referenced.push((id, target));
-                    }
-                }
-                walk.extend(self.dom[child].children.iter().rev().copied());
-                walk.extend(next.into_iter().rev());
-            }
-        }
+        let referenced = self.svg_references(svg);
         // The page's SVG properties on the svg itself, from the cascade (presentation attributes lose to it): viewBox is
         // theirs as much as fill's, and an icon's `stroke: currentColor` on the svg's class is what colours its paths.
         let inline = self.dom[svg].attr("style").map(str::to_string);
@@ -640,6 +677,10 @@ impl Compilation {
                 // Inherited from a box around it (its own attribute, a rule of its own, wins over that).
                 root_style.push(format!("{property}:{}", replace_current_color(&resolved(value, custom), &color)));
             }
+        }
+        // (Inherited: what the svg holds takes the pointer where it says so itself.)
+        if c.pointer_none && !root_style.iter().any(|part| part.starts_with("pointer-events:")) {
+            root_style.push("pointer-events:none".into());
         }
         if has_text {
             root_style.push(format!("font-family:{}", c.font_family));

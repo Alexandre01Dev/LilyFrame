@@ -751,6 +751,12 @@ pub struct View {
     pub(crate) states_at: Option<(f32, f32)>,
     pub(crate) states_active: Option<usize>,
     states_hover: Option<usize>,
+    /// The elements an inline svg draws that are hovered and pressed (`svg_pointer`), what was found in one lately, and those
+    /// asked of first.
+    pub(crate) states_drawn: [Option<lilyframe_compiler::html::ElementId>; 2],
+    pub(crate) svg_lately: std::cell::RefCell<crate::svg_pointer::Lately>,
+    pub(crate) svg_loose: std::cell::RefCell<crate::svg_pointer::Loose>,
+    pub(crate) svg_cursor: crate::svg_pointer::Cursor,
     /// What the hover was found for: the pointer, the page's scroll, the document's revision, its boxes' scrolling
     /// (`Document::scroll_serial`).
     pub(crate) states_key: (Option<(f32, f32)>, f32, u64, u64),
@@ -874,7 +880,7 @@ pub struct View {
     /// The clip commands open while painting; kept from frame to frame.
     clip_commands: Vec<usize>,
     /// The boxes the last frame drew as planes seen in depth.
-    planes: crate::planes::Planes,
+    pub(crate) planes: crate::planes::Planes,
     /// The transformed boxes (`moved_boxes`), found once for the document's revision, its boxes' scrolling, the scene
     /// the number of nodes and the scale they were found at.
     turned: std::cell::RefCell<(PlacesKey, std::rc::Rc<TurnedBoxes>)>,
@@ -1109,7 +1115,7 @@ pub struct View {
     motion_epoch: Instant,
     /// When the page's first animations started (`motion_now`'s ms), which the inline svgs' animations count from
     /// (`Host::svg_motion_time`): kept by a page compiled again, as its animations carry on.
-    svg_motion_epoch: Option<f64>,
+    pub(crate) svg_motion_epoch: Option<f64>,
     /// What transitions and animations moved out of the window and the core does not have yet, by node: sent once it
     /// comes near the window (a spinner scrolled away does not lay the page out at every frame).
     motion_stale: HashMap<usize, u32>,
@@ -1593,7 +1599,7 @@ impl View {
             // Made anew (`View::new`): what is laid out and drawn of the page.
             inspect_id: _, doc: _, options: _, glyph_buf: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, fixed: _, clipped: _,
-            outlined: _, hovered: _, states_hover: _, states_key: _, states_looked: _,
+            outlined: _, hovered: _, states_hover: _, states_drawn: _, svg_lately: _, svg_loose: _, svg_cursor: _, states_key: _, states_looked: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
             least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
@@ -2160,6 +2166,10 @@ impl View {
             states_at: None,
             states_active: None,
             states_hover: None,
+            states_drawn: [None; 2],
+            svg_lately: Default::default(),
+            svg_loose: Default::default(),
+            svg_cursor: Default::default(),
             states_key: (None, -1.0, u64::MAX, u64::MAX),
             states_looked: None,
             scrolled_at: None,
@@ -2809,7 +2819,7 @@ impl View {
         let (lx, ly) = (x - self.bounds.x, y - self.bounds.y);
         let fixed = !self.fixed_nodes().is_empty();
         if fixed && let Some(n) = self.fixed_at(lx, ly) {
-            return self.over_fixed_behind(Some(n), lx, ly);
+            return self.over_drawings(self.over_fixed_behind(Some(n), lx, ly), lx, ly);
         }
         if ((self.scroll_x, self.scroll_y) == (0.0, 0.0) || !fixed)
             && let Some(n) = self.doc.hit_test((lx + self.scroll_x) as f64, (ly + self.scroll_y) as f64)
@@ -2817,7 +2827,7 @@ impl View {
             && !self.out_of_a_shape(n, lx, ly)
         {
             let n = self.over_by_z_index(n, lx, ly).unwrap_or(n);
-            return self.over_fixed_behind(Some(n), lx, ly);
+            return self.over_drawings(self.over_fixed_behind(Some(n), lx, ly), lx, ly);
         }
         self.deepest_at(lx, ly)
     }
@@ -4015,7 +4025,7 @@ impl View {
     /// Each node found is compared with the topmost so far from where their ancestries meet (`paints_over`), and only one
     /// painted over it is asked whether the point is open to it (`open`: no ancestor clips it out, a walk up the tree):
     /// siblings cost a look each, the 10,000 leaves of `many_nodes_in_the_box_cost_one_look_each` too.
-    fn topmost(&self, found: impl Iterator<Item = usize>, open: impl Fn(usize) -> bool) -> Option<usize> {
+    pub(crate) fn topmost(&self, found: impl Iterator<Item = usize>, open: impl Fn(usize) -> bool) -> Option<usize> {
         let mut top = Topmost::default();
         let mut below = Vec::new();
         for n in found {
@@ -4106,7 +4116,7 @@ impl View {
     }
 
     /// Whether an ancestor of `n` that clips leaves the point out: those around a box fixed in the window do not hold it.
-    fn clipped_at(&self, n: usize, x: f64, y: f64, moved: &Moved) -> bool {
+    pub(crate) fn clipped_at(&self, n: usize, x: f64, y: f64, moved: &Moved) -> bool {
         self.clipped_below(n, self.window_box(n), x, y, moved)
     }
 
@@ -4202,6 +4212,10 @@ impl View {
 
     /// The deepest node at a point of the view: a box fixed in the window where it is drawn, the rest scrolled.
     pub(crate) fn deepest_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.over_drawings(self.deepest_box_at(x, y), x, y)
+    }
+
+    fn deepest_box_at(&self, x: f32, y: f32) -> Option<usize> {
         if !self.fixed_nodes().is_empty()
             && let Some(still) = self.found_at(x, y, true)
         {
@@ -4295,6 +4309,7 @@ impl View {
             self.states_key = key;
             self.states_looked = Some(now);
             self.states_hover = self.states_at.and_then(|(x, y)| self.deepest_at(x, y));
+            self.states_drawn[0] = self.states_at.and_then(|(x, y)| self.drawn_element_at(self.states_hover, x, y));
         } else if !resting && key != self.states_key {
             let at = self.scrolled_at.unwrap() + HOVER_AFTER_SCROLL;
             self.wake = Some(self.wake.map_or(at, |w| w.min(at)));
@@ -4302,7 +4317,7 @@ impl View {
         let (focused, visible) = self.doc.focused();
         let media = self.page.state().media;
         let state =
-            StateKey { hover: self.states_hover, active: self.states_active, focus: focused.map(|f| (f, visible)), media };
+            StateKey { hover: self.states_hover, active: self.states_active, focus: focused.map(|f| (f, visible)), media, drawn: self.states_drawn };
         self.restyle(state)
     }
 
@@ -4444,6 +4459,7 @@ impl View {
         remap_in_place(&mut self.scrollports, &place);
         self.box_geometry.clear();
         self.states_hover = self.states_hover.and_then(place);
+        self.states_drawn[0] = self.states_drawn[0].filter(|_| self.states_hover.is_some());
         self.refocus = self.refocus.and_then(|(n, v)| place(n).map(|p| (p, v)));
         // A page compiled again that has not drawn a frame yet (`adopt`): what it still has to carry on from the page it
         // replaced (`adopted`, with its next frame) is by its nodes, which move here too. A node taken out carries
@@ -10605,7 +10621,7 @@ mod anchor_tests {
         let (b, t) = (named(view, "b"), named(view, "t"));
         let media = view.page.state().media;
         let restyle = |view: &mut super::View, hover: Option<usize>, rules: &[(u8, f64)]| {
-            let changes = view.page.set_state(crate::page::StateKey { hover, active: None, focus: None, media });
+            let changes = view.page.set_state(crate::page::StateKey { hover, active: None, focus: None, media, drawn: [None; 2] });
             assert!(!changes.is_empty());
             // (As the restyled record would have them.)
             view.page.nodes[t].anchor = (!rules.is_empty()).then(|| {

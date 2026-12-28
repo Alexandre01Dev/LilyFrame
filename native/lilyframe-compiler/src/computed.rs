@@ -1029,7 +1029,12 @@ impl Computed {
 
     /// Whether the pointer finds nothing of the element itself.
     pub fn out_of_reach(&self) -> bool {
-        self.pointer_none || self.inert || !self.visible || self.cut_away()
+        self.pointer_none || self.out_of_reach_whole()
+    }
+
+    /// Whether it finds nothing of what an svg draws either, whatever `pointer-events` that has.
+    pub fn out_of_reach_whole(&self) -> bool {
+        self.inert || !self.visible || self.cut_away()
     }
 
     /// Whether what it holds, its own text and its picture too, is skipped (`content-visibility: hidden`).

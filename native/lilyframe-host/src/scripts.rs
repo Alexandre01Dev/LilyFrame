@@ -2301,7 +2301,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let (x, y) = (p.array().first()?.num()?, p.array().get(1)?.num()?);
             view.ensure_viewport_layout();
             let node = view.node_at(x as f32 + view.bounds.x, y as f32 + view.bounds.y)?;
-            element_of(&view.page, &data.node_element, node).map(|e| e.to_string())
+            // (A shape of an inline svg has no node: by its element.)
+            let drawn = view.drawn_element_at(Some(node), x as f32, y as f32).and_then(|e| unsafe { &*scripts }.live.as_ref()?.js_id(e));
+            drawn.or_else(|| element_of(&view.page, &data.node_element, node)).map(|e| e.to_string())
         }
         "caret" => {
             // The text place at a point of the viewport (`caretPositionFromPoint`): [element id, offset in its text], the
@@ -3781,6 +3783,9 @@ impl Running {
             let data = self.data.borrow();
             node.and_then(|n| element_of(&view.page, &data.node_element, n))
         };
+        // (A shape of an inline svg, which has no node: by its element.)
+        let drawn = view.drawn_element_at(node, at.0, at.1).and_then(|e| self.live.as_ref()?.js_id(e));
+        let target = drawn.or(target);
         if kind != "move" && std::env::var_os("FROG_TRACE_POINTER").is_some() {
             let core = view.doc.hit_test((at.0 - view.bounds.x + view.scroll_x()) as f64, (at.1 - view.bounds.y + view.scroll_y()) as f64);
             eprintln!("pointer {kind} at {at:?}: node {node:?} -> element {target:?}; core hit {core:?}; bounds {:?}", (view.bounds.x, view.bounds.y));

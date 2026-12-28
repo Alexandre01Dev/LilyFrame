@@ -271,6 +271,11 @@ impl LiveStates {
     /// The page restyled for these states (nodes by their place: the one under the pointer, the pressed one, the
     /// focused one and whether the keyboard focused it); the records of the nodes that changed.
     pub fn apply(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>) -> Restyled {
+        self.apply_drawn(hover, active, focus, [None; 2])
+    }
+
+    /// As `apply`, where what is hovered or pressed is an element an inline svg draws (`drawn`).
+    pub fn apply_drawn(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>, drawn: [Option<ElementId>; 2]) -> Restyled {
         if self.deferred.is_some() && focus.is_none() {
             // No author state selectors or interactive elements. The UA
             // focus-visible rule still applies if the host requests focus.
@@ -282,8 +287,21 @@ impl LiveStates {
         let node = |i: Option<usize>| i.and_then(|i| self.at.nodes.get(i).copied());
         let (hovered, pressed, focused) = (node(hover), node(active), node(focus.map(|f| f.0)));
         let before = self.page.restructured();
-        let (_, patched) = self.page.apply_states(hovered, pressed, focused, focus.is_some_and(|f| f.1));
+        let (_, patched) = self.page.apply_states_drawn(hovered, pressed, focused, focus.is_some_and(|f| f.1), drawn);
         self.restyled(before, patched)
+    }
+
+    /// The elements the picture of the inline svg at a place draws (`CompiledPage::drawn_in_svg`).
+    pub fn drawn_in_svg(&mut self, node: usize) -> Vec<ElementId> {
+        if self.resume().is_err() {
+            return Vec::new();
+        }
+        self.at.nodes.get(node).copied().map_or_else(Vec::new, |id| self.page.drawn_in_svg(id))
+    }
+
+    /// The cursor over an element an inline svg draws (`CompiledPage::cursor_in_svg`).
+    pub fn cursor_in_svg(&mut self, element: ElementId) -> u8 {
+        if self.resume().is_err() { 0 } else { self.page.cursor_in_svg(element) }
     }
 
     /// Why the page is refused: a restyle, or a compilation of its scripts' changes, went past the selectors' matching

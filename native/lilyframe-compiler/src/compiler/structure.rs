@@ -735,7 +735,7 @@ impl Compilation {
     }
 
     /// The inline svg whose picture holds this element (one with no node: the svg's draws it); None for any other.
-    fn picture_of(&self, e: ElementId) -> Option<ElementId> {
+    pub(super) fn picture_of(&self, e: ElementId) -> Option<ElementId> {
         self.with_node(e).filter(|&svg| self.dom[svg].tag == "svg")
     }
 

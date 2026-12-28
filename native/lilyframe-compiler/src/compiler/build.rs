@@ -748,6 +748,7 @@ impl Compilation {
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.selectable = c.selectable && !c.inert;
             node.no_pointer = c.out_of_reach();
+            node.buried = tag == "svg" && c.out_of_reach_whole();
             node.visibility = self.visibility_of(element, &c);
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);

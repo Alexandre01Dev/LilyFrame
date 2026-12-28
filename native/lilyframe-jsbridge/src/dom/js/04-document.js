@@ -456,7 +456,9 @@
       forceLayout();
       const h = hostCall('hit', JSON.stringify([+x, +y]));
       const n = h ? pointerTarget(N.byHostId(+h)) : 0;
-      return n ? wrap(n) : null;
+      if (n) return wrap(n);
+      // (On nothing in its window: the page itself, Edge 159.)
+      return +x >= 0 && +y >= 0 && +x < G.innerWidth && +y < G.innerHeight && this[ID] === mainDocument ? this.documentElement : null;
     }
     elementsFromPoint(x, y) {
       const e = this.elementFromPoint(x, y);
