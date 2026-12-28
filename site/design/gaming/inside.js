@@ -14,7 +14,7 @@ const onto = (w, h, [[a, b], [c, d], [e, f], [g, i]]) => {
 }
 
 export function inside(world, t, lang, calm) {
-  const { picture } = world, desk = new Screen({ ...SCREEN, picture, canvas: picture.canvas, src: `sheet.html?lang=${lang}&title=${encodeURIComponent(t.inside.sheet)}&names=${encodeURIComponent(t.names.join())}`, title: t.inside.sheet, letters: caps(lang), calm }), { sheet, frame, shade, at, half } = desk
+  const { picture } = world, desk = new Screen({ ...SCREEN, picture, canvas: picture.canvas, src: `${new URL('sheet.html', import.meta.url).href}?lang=${lang}&title=${encodeURIComponent(t.inside.sheet)}&names=${encodeURIComponent(t.names.join())}`, title: t.inside.sheet, letters: caps(lang), calm }), { sheet, frame, shade, at, half } = desk
   picture.extras.push(desk); frame.tabIndex = -1; frame.setAttribute('aria-hidden', 'true'); frame.style.cssText += ';border:0;width:100%;height:100%;pointer-events:none'; sheet.style.borderRadius = '2.6%/4.4%'; sheet.style.overflow = 'hidden'; sheet.style.background = 'none'; frame.style.background = 'none'; shade.remove()
   const corner = (i, j) => at.o.map((v, n) => v + at.X[n] * half[0] * i + at.Y[n] * half[1] * j), lamps = [0, 0, 0, 0, 0]
   let clock = OUT - 3, round = 0, rest = 0, spots = null, from = [.5, .5], was = -1, k = 1, back = CORAL

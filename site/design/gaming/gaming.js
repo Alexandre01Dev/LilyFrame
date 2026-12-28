@@ -12,8 +12,11 @@ import { huds } from './huds.js'
 import { inside } from './inside.js'
 import { words } from './words.js'
 const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', t = words[lang], calm = matchMedia('(prefers-reduced-motion: reduce)').matches, main = document.querySelector('main'), { sin, min, max, PI, abs, exp } = Math
-const WRITE = `../../enterprise/?lang=${lang}#partner`, ART = '../../home/sections/game/pc/frogs/hud/art/', art = n => `<img src="${ART}${n}.svg" alt="">`, esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
-document.title = t.page; document.querySelector('meta[name=description]').content = t.about; nav({ lang, here: 'games', root: '../../' })
+// (whole and between quotes, for tools/publish.mjs, which follows the files that a page names)
+const PART = '../../home/sections/game/pc/frogs/hud/art/${n}.svg'
+// two addresses open this page: games/, and design/gaming/ in the workshop. The way to the root is the page's to say; its own files are found from here
+const { root: ROOT = '../../', play: PLAY = '../../games/play/' } = document.documentElement.dataset, WRITE = `${ROOT}enterprise/?lang=${lang}#partner`, art = n => `<img src="${PART.replace('../../', ROOT).replace('${n}', n)}" alt="">`, esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+document.title = t.page; document.querySelector('meta[name=description]').content = t.about; nav({ lang, here: 'games', root: ROOT })
 /** A line of code, and the places in it where a value stands. */
 const code = s => esc(s).replace(/"([^"]*)"/g, '<q>"$1"</q>').replace(/(&lt;\/?)(\w+)/g, '$1<b>$2</b>').replace(/\{(\w+)\}/g, '<var data-v="$1"></var>')
 
@@ -22,14 +25,14 @@ main.innerHTML = `<div class="show"><div class="stage" aria-hidden="true"><div c
   <div class="timer"><p>${t.timer}</p><b>04:12</b></div><dl class="stats"><dt>${t.stats}</dt>${t.rows.map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl></div>
   ${[0, 1, 2].map(i => `<i class="drop d${i}"></i>`).join('')}<svg class="arrow" viewBox="0 0 24 28"><path d="M3 2v20l5.200-4.600 3.500 8 3.900-1.700-3.500-7.800 7-.6z"/></svg>${t.layers.map((n, i) => `<b class="tag t${i}">${n}</b>`).join('')}</div></div>
 <div class="acts">
-<section class="top" data-view="top"><div><h1>${t.title.join('<br>')}</h1><p>${t.lead.map(w => typeof w === 'string' ? w : `<em data-flight="${w[0]}">${w[1]}</em>`).join('')}</p><p class="ways"><a class="button main" href="${WRITE}">${t.talk}</a><a class="button" href="../../games/?lang=${lang}">${t.play}</a></p></div></section>
+<section class="top" data-view="top"><div><h1>${t.title.join('<br>')}</h1><p>${t.lead.map(w => typeof w === 'string' ? w : `<em data-flight="${w[0]}">${w[1]}</em>`).join('')}</p><p class="ways"><a class="button main" href="${WRITE}">${t.talk}</a><a class="button" href="${PLAY}?lang=${lang}">${t.play}</a></p></div></section>
 <section class="inside" data-view="in"><div><h2>${t.inside.title}</h2><p>${t.inside.lead}</p><ol class="lines">${t.inside.ways.map(([name, says, c]) => `<li><h3>${name}</h3><p>${says}</p><code>${code(c)}</code></li>`).join('')}</ol></div></section>
 <section class="value" data-view="value"><div><h2>${t.value.title}</h2><p>${t.value.lead}</p><ol class="lines">${t.steps.map(([name, a, b]) => `<li><h3>${name}</h3><code>${code(a)}</code><code class="page">${code(b)}</code></li>`).join('')}</ol></div></section>
 <section class="overlay" data-view="over"><div><h2>${t.over.title}</h2><p class="soon">${t.over.soon}</p><p>${t.over.lead}</p><p class="today">${t.over.today}</p></div></section></div></div>
 <section class="same"><div><h2>${t.same.title}</h2><p>${t.same.lead}</p></div></section>
 <section class="engines"><div><h2>${t.engines.title}</h2><p>${t.engines.lead}</p></div><div class="five"><ol>${t.engines.rows.map(([n, k, c, s]) => `<li${s === t.over.soon ? ' class="later"' : ''}><h3>${n}<small>${k}</small></h3><code>${code(c)}</code>${s ? `<span>${s}</span>` : ''}</li>`).join('')}</ol><figure aria-hidden="true"><div class="life"><div>${art('lotus')}<b>73</b></div><span><i></i></span></div></figure></div><p class="where">${t.engines.where}</p></section>
 <section class="wait"><div><h2>${t.wait.title}</h2><p>${t.wait.lead}</p><p>${t.wait.less}</p></div><div class="clocks" aria-hidden="true"><canvas></canvas><b>${t.wait.game}</b><b>${t.wait.sheet}</b></div></section>
-<section class="end"><div><h2>${t.end.title}</h2><p>${t.end.lead}</p><p class="ways"><a class="button main" href="${WRITE}">${t.end.write}</a></p></div><img src="lamp.jpg" width="1280" height="800" alt="${t.end.alt}" loading="lazy"></section>`
+<section class="end"><div><h2>${t.end.title}</h2><p>${t.end.lead}</p><p class="ways"><a class="button main" href="${WRITE}">${t.end.write}</a></p></div><img src="${new URL('lamp.jpg', import.meta.url).href}" width="1280" height="800" alt="${t.end.alt}" loading="lazy"></section>`
 const $ = s => main.querySelector(s), all = s => [...main.querySelectorAll(s)], stage = $('.stage'), rig = $('.rig'), panes = all('.pane'), page = $('.pane.page'), view = { is: 'top' }
 
 // ---- the world and its camera
@@ -113,7 +116,7 @@ const VALUES = [73, 35, 100, 58], line5 = s => { if (!shownAt || calm) return; w
 set5(73)
 
 // ---- the two clocks: the pictures of the game come at an even pace; each shows the last page that was ready
-const clocks = $('.clocks'), ink = clocks.querySelector('canvas'), x2 = ink.getContext('2d'), photo = Object.assign(new Image, { src: 'race.jpg', onload: () => drawClocks() }); let ticking = false, flow = 0
+const clocks = $('.clocks'), ink = clocks.querySelector('canvas'), x2 = ink.getContext('2d'), photo = Object.assign(new Image, { src: new URL('race.jpg', import.meta.url).href, onload: () => drawClocks() }); let ticking = false, flow = 0
 const LONG = [1.3, 1.5, 3.6, 1.2, 1.7, 1.4, 2.7, 1.3, 1.6, 1.4], SUM = LONG.reduce((a, b) => a + b), LIFE = [100, 92, 85, 64, 58, 41, 35, 60, 72, 88]
 const drawClocks = () => {
   const w = clocks.clientWidth, h = clocks.clientHeight, dots = min(2, devicePixelRatio || 1), small = w < 700; if (ink.width !== Math.round(w * dots) || ink.height !== Math.round(h * dots)) { ink.width = Math.round(w * dots); ink.height = Math.round(h * dots) } x2.setTransform(dots, 0, 0, dots, 0, 0); x2.clearRect(0, 0, w, h)
