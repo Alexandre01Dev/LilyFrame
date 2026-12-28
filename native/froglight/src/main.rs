@@ -1217,7 +1217,7 @@ fn manifest_approval(
             );
             let Some(allowed) = ask("FrogLight: an application asks for access", &text) else {
                 eprintln!(
-                    "froglight: the project's capabilities are not granted for this run: no box of the system's could ask you (--grant gives them by name): {}",
+                    "froglight: the project's capabilities are not granted for this run: you gave no answer, or no box of the system's could ask you (--grant gives them by name): {}",
                     lines.join("; ")
                 );
                 return (false, requested);

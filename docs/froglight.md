@@ -77,7 +77,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **What the page may do beyond the DOM (the trust model, "Trust" below)**: nothing by default, whatever path the page
   came by. `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,node,clipboard-read,clipboard-write,trusted-bytecode,open-external` grants
   what it names (`--allow-clipboard-read` is `--grant clipboard-read`); `--project <folder>` names an application's
-  project, whose `froglet.fletproj` may ask for capabilities, granted once the user approved them at its first start.
+  project, whose `froglet.fletproj` may ask for capabilities, granted once the user approved them at its first start. An
+  answer is kept; a box left without one (Escape) grants nothing and keeps nothing: the next start asks again.
   `--folder-access limited|user` chooses how far `fs` reaches, on every system: `limited` (the default) is the folders
   granted plus each one the user picks in the system's own open or save dialog (`lilyframe.dialog`, below), granted
   for the window's life, carried to the windows it opens and kept for the app's next starts; `user` adds the user's own folder (`$HOME`,

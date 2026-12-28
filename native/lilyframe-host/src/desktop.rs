@@ -246,12 +246,39 @@ pub fn save_dialog(options: &SaveOptions) -> Option<Option<PathBuf>> {
     }
 }
 
+/// The buttons of a box on macOS, the first the default, and the one Escape presses: AppKit gives Escape by itself only to a
+/// button named Cancel.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq)]
+struct Buttons<'a> {
+    labels: Vec<&'a str>,
+    escape: Option<usize>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<'a> Buttons<'a> {
+    /// `ask_to_allow`'s. Escape answers nothing: an answer is kept, and leaving a box is none.
+    fn to_allow() -> Buttons<'static> {
+        Buttons { labels: vec!["Don\u{2019}t Allow", "Allow", "Not Now"], escape: Some(2) }
+    }
+
+    fn allowed(pressed: usize) -> Option<bool> {
+        [Some(false), Some(true)].get(pressed).copied().flatten()
+    }
+
+    /// A script's box's: Escape cancels.
+    fn of_message(m: &'a Message) -> Buttons<'a> {
+        Buttons { labels: std::iter::once("OK").chain(m.cancel.as_deref()).collect(), escape: m.cancel.is_some().then_some(1) }
+    }
+}
+
 /// Asks the user whether to allow something, in a box of the system's own, refused by default: what they answered. None when
-/// nobody was asked: no such box here (Linux without zenity or kdialog, or without a screen), or not the main thread on macOS.
+/// they left it without an answer, and when nobody was asked: no such box here (Linux without zenity or kdialog, or without a
+/// screen), or not the main thread on macOS.
 pub fn ask_to_allow(title: &str, text: &str) -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
-        mac::message(title, text, &["Don\u{2019}t Allow", "Allow"], None).map(|(pressed, _)| pressed == 1)
+        mac::message(title, text, &Buttons::to_allow(), None).and_then(|(pressed, _)| Buttons::allowed(pressed))
     }
     #[cfg(windows)]
     {
@@ -307,8 +334,7 @@ pub fn show_message(m: &Message) -> Option<Option<String>> {
     let m = &Message { title: shortened(&m.title, 1, 100), text: shortened(&m.text, 30, 2000), ..m.clone() };
     #[cfg(target_os = "macos")]
     {
-        let buttons: Vec<&str> = std::iter::once("OK").chain(m.cancel.as_deref()).collect();
-        mac::message(&m.title, &m.text, &buttons, m.value.as_deref()).map(|(pressed, typed)| (pressed == 0).then_some(typed))
+        mac::message(&m.title, &m.text, &Buttons::of_message(m), m.value.as_deref()).map(|(pressed, typed)| (pressed == 0).then_some(typed))
     }
     #[cfg(windows)]
     {
@@ -1262,7 +1288,7 @@ mod mac {
     //! AppKit through the Objective-C runtime. Every call here is on the main thread (`on_main_thread` checked by the
     //! callers), inside an autorelease pool.
 
-    use super::{Accelerator, ItemKind, MenuItem, OpenOptions, SaveOptions};
+    use super::{Accelerator, Buttons, ItemKind, MenuItem, OpenOptions, SaveOptions};
     use std::ffi::{CStr, c_char, c_void};
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -1377,10 +1403,10 @@ mod mac {
         msg![Id; class!("NSURL"), "fileURLWithPath:", ns_string(path) => Id]
     }
 
-    /// A box of the system's with these buttons, the first the default, and a field with this text in it if any: the index of
-    /// the one pressed, and what the field holds. (Shown before any window of the program's: it is an application with a place
+    /// A box of the system's with these buttons, and a field with this text in it if any: the index of the one pressed, and
+    /// what the field holds. (Shown before any window of the program's: it is an application with a place
     /// in the Dock from then on, in front.)
-    pub fn message(title: &str, text: &str, buttons: &[&str], field: Option<&str>) -> Option<(usize, String)> {
+    pub fn message(title: &str, text: &str, buttons: &Buttons, field: Option<&str>) -> Option<(usize, String)> {
         if !on_main_thread() {
             return None;
         }
@@ -1398,10 +1424,9 @@ mod mac {
         msg![Id; alert, "autorelease"];
         msg![(); alert, "setMessageText:", ns_string(title) => Id];
         msg![(); alert, "setInformativeText:", ns_string(text) => Id];
-        for (i, label) in buttons.iter().enumerate() {
+        for (i, label) in buttons.labels.iter().enumerate() {
             let button = msg![Id; alert, "addButtonWithTitle:", ns_string(label) => Id];
-            // (Escape: AppKit gives it to a button it finds named Cancel, in its own language.)
-            if i > 0 {
+            if buttons.escape == Some(i) {
                 msg![(); button, "setKeyEquivalent:", ns_string("\u{1b}") => Id];
             }
         }
@@ -1421,7 +1446,7 @@ mod mac {
             msg![(); window, "makeKeyAndOrderFront:", std::ptr::null_mut::<c_void>() => Id];
         }
         let typed = input.and_then(|input| rust_string(msg![Id; input, "stringValue"])).unwrap_or_default();
-        usize::try_from(answer).ok().filter(|&pressed| pressed < buttons.len()).map(|pressed| (pressed, typed))
+        usize::try_from(answer).ok().filter(|&pressed| pressed < buttons.labels.len()).map(|pressed| (pressed, typed))
     }
 
     /// The system's type for one of an `accept`'s kinds; null when it knows none.
@@ -2113,6 +2138,22 @@ mod tests {
         }
         let said: Vec<(u16, u16, &str)> = items.iter().map(|(id, class, text)| (*id, *class, text.as_str())).collect();
         assert_eq!(said, [(0xFFFF, 0x82, "Who?\nYou."), (100, 0x81, ""), (1, 0x80, "OK"), (2, 0x80, "Annuler")]);
+    }
+
+    #[test]
+    fn escape_allows_nothing_and_cancels_a_scripts_box() {
+        let ask = Buttons::to_allow();
+        let escape = ask.escape.unwrap();
+        assert_eq!((ask.labels[0], ask.labels[escape]), ("Don\u{2019}t Allow", "Not Now"));
+        assert_eq!(Buttons::allowed(escape), None, "no answer: nothing is kept");
+        let answers: Vec<Option<bool>> = (0..ask.labels.len()).map(Buttons::allowed).collect();
+        assert_eq!(answers, [Some(false), Some(true), None]);
+        let alert = Message { title: "Notes".into(), text: "Saved.".into(), ..Default::default() };
+        assert_eq!(Buttons::of_message(&alert), Buttons { labels: vec!["OK"], escape: None });
+        let confirm = Message { cancel: Some("Annuler".into()), ..alert };
+        assert_eq!(Buttons::of_message(&confirm), Buttons { labels: vec!["OK", "Annuler"], escape: Some(1) });
+        let prompt = Message { value: Some("me".into()), ..confirm };
+        assert_eq!(Buttons::of_message(&prompt).escape, Some(1));
     }
 
     #[test]
