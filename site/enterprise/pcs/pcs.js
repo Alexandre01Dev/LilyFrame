@@ -1,0 +1,65 @@
+// The top of the Enterprise page: the computers a company already has, an office PC and an old laptop. They wake up, and the software on them is new.
+// The day's orders get ready on the first, the round fills on the second. It plays by itself until someone touches it, then it waits for them.
+import { near, seen, stage as table } from '../../design/stage/stage.js'
+import { slab, lathe, join, move, turnX, mul, sweep, round } from '../../home/pond/solid.js'
+import { apps } from './apps.js'
+const { min, max, cos, sin, PI, round: whole } = Math, part = (mesh, look, at = [0, 0, 0], box) => ({ mesh, ...look, at, box }), LIE = turnX(-PI / 2)
+const BLACK = { colour: '#0B0E11', skin: [.16, 0, .9, 0] }, SHELL = { colour: '#B9BFC1', skin: [.42, .45, .15, 0] }, FRONT = { colour: '#30373B', skin: [.5, .2, .15, 0] }, DARK = { colour: '#1D2327', skin: [.6, .1, .1, 0] }, STEEL = { colour: '#D3D6D4', skin: [.25, 1, 0, 0] }
+const LAMP = '#6FE39A', TOP = 118, FACE = 66, BUTTON = [-246, 64] // the height of the case, where its front is, where its power button is
+const keys = (cols, w, h, gap) => { const l = []; for (let r = 0; r < 5; r++) for (let i = 0; i < cols; i++) { if (r === 4 && i > 2 && i < cols - 4) { if (i === 3) l.push([slab((cols - 7) * (w + gap) - gap, h, 5, 3, 1.2, 3), move(((3 + cols - 5) / 2 - (cols - 1) / 2) * (w + gap), (2 - r) * (h + gap), 0)]); continue } l.push([slab(w, h, 5, 3, 1.2, 3), move((i - (cols - 1) / 2) * (w + gap), (2 - r) * (h + gap), 0)]) } return join(l) }
+
+/** The office PC: a flat case, the screen standing on it, the keyboard and the mouse in front. */
+function desktop() {
+  const lamp = { colour: '#6FE39A', skin: [.4, 0, .4, 0] }, knob = { mesh: lathe([[0, 7], [15, 7], [18, 4], [18, 0]], 40), ...STEEL }, ring = { mesh: lathe([[19, 3], [23, 3], [24, 0]], 40), ...lamp }
+  const w = 512, h = 410, y = TOP + 62 + h / 2, on = (x, Y, z = 0) => move(x, Y, FACE + z)
+  const dev = { page: [800, 640], tall: y + h / 2 + 24, wide: 600, lens: 3000, eye: 400, screen: { w, h, r: 4, y, z: 20, lean: .02 },
+    body: [part(slab(w + 10, h + 10, 8, 7, 2), BLACK, [0, 0, -5]), part(slab(w + 44, h + 44, 30, 10, 6), FRONT, [0, -2, -18]), part(slab(w - 60, h - 70, 44, 30, 18), FRONT, [0, 0, -42]), part(slab(26, 5, 3, 2, 1), { ...lamp }, [w / 2 - 16, -h / 2 - 13, -2])],
+    around: [{ mesh: slab(596, 104, 440, 9, 6), ...SHELL, at: move(0, 64, FACE - 224) }, { mesh: slab(572, 82, 12, 6, 3), ...FRONT, at: on(0, 64, -2) }, { mesh: slab(214, 26, 5, 3, 1.5), ...SHELL, at: on(-92, 82, 4) }, { mesh: slab(28, 5, 5, 2, 1), ...DARK, at: on(-10, 75, 6) },
+      { mesh: join(Array.from({ length: 17 }, (_, i) => [slab(6, 50, 3, 3, 1, 3), move(i * 13, 0, 0)])), ...DARK, at: on(52, 64, 4) }, { mesh: join([[slab(26, 10, 3, 1.5, .5), move(-186, 0, 0)], [slab(26, 10, 3, 1.5, .5), move(-150, 0, 0)], [slab(110, 5, 3, 2, .5), move(-46, 0, 0)]]), ...DARK, at: on(0, 44, 4) },
+      { ...knob, at: on(...BUTTON, 4) }, { ...ring, at: on(...BUTTON, 4) }, { mesh: join([[slab(50, 12, 60, 5, 3), move(-230, 6, 0)], [slab(50, 12, 60, 5, 3), move(230, 6, 0)]]), ...DARK, at: move(0, 0, 10) },
+      { mesh: slab(250, 190, 16, 60, 6), ...SHELL, at: mul(move(0, TOP + 8, -60), LIE) }, { mesh: slab(110, 120, 54, 18, 10), ...SHELL, at: mul(move(0, TOP + 62, -70), turnX(-.05)) },
+      { mesh: slab(500, 162, 16, 12, 6), ...SHELL, at: mul(move(-34, 11, 214), turnX(-PI / 2 + .05)) }, { mesh: keys(15, 25, 22, 5), ...DARK, at: mul(move(-34, 22, 212), turnX(-PI / 2 + .05)) },
+      { mesh: slab(62, 104, 30, 30, 13), ...SHELL, at: mul(move(284, 14, 214), LIE) }, { mesh: slab(7, 20, 6, 3, 2), ...DARK, at: mul(move(284, 30, 186), LIE) }] }
+  return { dev, lamps: [dev.around.find(p => p.mesh === ring.mesh), dev.body[3]], knob: dev.around.find(p => p.mesh === knob.mesh), rest: on(...BUTTON, 4) }
+}
+/** The old laptop: thick, its screen with a wide edge. */
+function portable() {
+  const w = 480, h = 300, lean = .24, H = h / 2 + 30, back = H * sin(lean), top = 40, led = { colour: '#6FE39A', skin: [.4, 0, .4, 0] }, base = (x, z, up = 0) => mul(move(x, top + up, back + z), LIE)
+  const dev = { page: [640, 400], tall: 380, wide: 580, lens: 3000, eye: 400, screen: { w, h, r: 3, y: top + 4 + H * cos(lean), z: 0, lean },
+    body: [part(slab(w + 8, h + 8, 6, 5, 2), BLACK, [0, 0, -4]), part(slab(w + 54, h + 54, 18, 13, 5), DARK, [0, 0, -12])],
+    around: [{ mesh: slab(560, 390, 38, 15, 8), ...DARK, at: mul(move(0, 21, back + 195), LIE) }, { mesh: slab(546, 376, 3, 11, 1), ...FRONT, at: base(0, 195) }, { mesh: keys(15, 28, 25, 5), colour: '#14191C', skin: [.6, 0, .1, 0], at: base(0, 128, 4) }, { mesh: slab(150, 86, 2, 6, .6), ...DARK, at: base(-10, 300, 2) }, { mesh: join([[slab(66, 20, 3, 4, 1), move(-52, 0, 0)], [slab(66, 20, 3, 4, 1), move(32, 0, 0)]]), ...DARK, at: base(0, 358, 2) }, { mesh: slab(5, 12, 3, 2, 1), ...led, at: base(236, 372, 2) }, { mesh: sweep(round(9, 14), [[-190, top, back - 2], [-110, top, back - 2]]), ...DARK }, { mesh: sweep(round(9, 14), [[110, top, back - 2], [190, top, back - 2]]), ...DARK }] }
+  return { dev, lamps: [dev.around[5]] }
+}
+
+export function pcs(root, { lang, calm, note }) {
+  root.insertAdjacentHTML('beforeend', '<div class="pcs-room" aria-hidden="true"><i></i></div><div class="pcs-things"></div><p class="pcs-note"></p><p class="pcs-said" aria-live="polite"></p>')
+  const $ = q => root.querySelector(q), small = () => root.clientWidth < 760, under = () => root.clientWidth < 1200, stage = table($('.pcs-things'), { calm }); $('.pcs-note').textContent = note
+  let mine = false, clock = 1.4, begun = false
+  const say = text => { if (mine) $('.pcs-said').textContent = text }, shop = apps(lang, { tell: c => say(shop.w.said.ready(c)) }), { w } = shop
+  const pc = { ...desktop(), light: 0, on: false, late: .5 }, old = { ...portable(), light: 0, on: false, late: 1.5 }, both = [pc, old], power = document.createElement('button'); shop.reset(2)
+  power.type = 'button'; power.className = 'pcs-power'; power.setAttribute('aria-label', w.power)
+  /** How bright a machine is: its lamps first, its screen after, and a little more light in the room. */
+  const lit = () => { both.forEach((m, i) => { for (const l of m.lamps) { l.skin[3] = m.on ? .9 : 0; l.colour = m.on ? LAMP : '#3C4446' } shop.els[i].inert = !m.on; shop.els[i].style.setProperty('--dark', (1 - m.light).toFixed(3)) }); root.style.setProperty('--day', ((pc.light + old.light) / 2).toFixed(3)); power.setAttribute('aria-pressed', pc.on) }
+  const set = (m, on) => { m.on = on; if (calm) { m.light = +on; lit(); stage.draw() } }
+  power.addEventListener('click', () => { mine = true; pc.late = 0; pc.down = .16; set(pc, !pc.on); say(w.said[pc.on ? 'on' : 'off']); stage.wake(4) })
+  const moving = () => both.some(m => Math.abs(m.light - m.on) > .002) || pc.down > 0
+  const tick = h => {
+    for (const m of both) { if (!m.on && m.late > 0 && (m.late -= h) <= 0) m.on = true; if (Math.abs(m.light - m.on) > .002) m.light = near(m.light, +m.on, m.on ? 2.6 : 9, h); else m.light = +m.on }
+    if (pc.down > 0) pc.down -= h; pc.knob.at = pc.down > 0 ? mul(pc.rest, move(0, 0, -5)) : pc.rest; if (moving() || !begun) { begun = true; lit() }
+    if (mine || old.light < .9 || (clock -= h) > 0) return; const wait = shop.next(); if (wait) clock = wait; else if (shop.done) { shop.done = false; shop.reset(1); clock = 1.6 } else { shop.done = true; clock = 6 }
+  }
+  // the first real gesture stops the story: a key that arrives here, the mouse that presses, a finger that taps
+  const hand = e => { if (e.isTrusted) mine = true }; $('.pcs-things').addEventListener('click', hand); $('.pcs-things').addEventListener('focusin', hand); $('.pcs-things').addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') hand(e) })
+  // beside the words, under them, or one above the other
+  const edge = W => max(24, W * .035), k = (W, H) => min((W - (under() ? 0 : max(420, W * .3)) - 2 * edge(W)) / 872, (H - 150) / 596, 1.25), right = (W, H) => under() ? (W + 872 * k(W, H)) / 2 : W - edge(W)
+  const place = [
+    (W, H) => small() ? { x: W / 2, foot: H * .58, c: min((W - 20) / 690, H * .54 / 640) } : { x: right(W, H) - 584 * k(W, H), foot: H - 92, c: k(W, H) * .93 },
+    (W, H) => small() ? { x: W / 2, foot: H - 104, c: min((W - 20) / 672, .8) } : { x: right(W, H) - 180 * k(W, H), foot: H - 74, c: k(W, H) * .665 }]
+  const shade = (a, b, t) => '#' + [1, 3, 5].map(i => whole(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('')
+  // on a phone the PC shows one order at a time, larger
+  const narrow = matchMedia('(max-width:560px)'), lay = () => { pc.dev.page = narrow.matches ? [560, 448] : [800, 640]; shop.els[0].classList.toggle('alone', narrow.matches); stage.set(both.map((m, i) => ({ dev: m.dev, el: shop.els[i], yaw: small() ? [.05, -.05][i] : [.1, -.18][i], swing: [.55, .8][i], at: place[i], glow: () => shade('#0A1114', ['#BFD8CE', '#A9C9D2'][i], m.light), always: moving, tick: i ? undefined : tick,
+    placed: i ? undefined : (spot, c) => { const [x, y] = spot(BUTTON[0], BUTTON[1], FACE + 10); power.style.cssText = `left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;width:${max(44, 54 * c).toFixed(1)}px` } }))) }
+  lay(); for (const w of [760, 561]) matchMedia(`(min-width:${w}px)`).addEventListener('change', lay)
+  $('.pcs-things').append(power); if (calm) { for (const m of both) { m.on = true; m.light = 1 } } lit(); stage.draw()
+  seen(root, v => { if (v) stage.resume(); else stage.pause() })
+}
