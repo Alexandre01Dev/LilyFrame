@@ -7,6 +7,8 @@
 .nav-main,.nav-beside{display:flex;align-items:center;gap:clamp(16px,2vw,30px)}.nav-beside{margin-left:auto}
 .nav-main>*,.nav-beside>*{display:inline-flex;align-items:center;min-height:44px;color:#BBD5D2;white-space:nowrap}.nav-main>:hover,.nav-beside>:hover,.nav [aria-expanded=true]{color:#EFF7F2}
 .nav-main button svg{width:11px;height:11px;margin:2px 0 0 7px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;transition:rotate .18s}.nav-main [aria-expanded=true] svg{rotate:180deg}
+/* whoever goes back with the keyboard must not land under the bar */
+main :is(a,button,input,[tabindex]){scroll-margin-top:80px}
 /* where one is: the page's name, or the group it is in */
 .nav [aria-current],.nav-main .here{color:#EFF7F2;text-decoration:underline;text-decoration-color:var(--pink,#F78BB6);text-decoration-thickness:2px;text-underline-offset:8px}
 .nav .choice{flex:none}.nav .choice button{min-height:32px;padding:3px 11px;font-size:15px}

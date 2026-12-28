@@ -56,7 +56,7 @@ export function under(root, { lang = 'en', first = null, firstPlace = null } = {
   const go = async () => {
     stop()
     const id = location.hash.slice(1)
-    if (!Object.hasOwn(PIECES, id) && id !== 'script') return
+    if (!Object.hasOwn(PIECES, id) && !['script', 'cases'].includes(id)) return
     const target = $(id), listeners = new AbortController()
     const align = () => {
       if (!listeners.signal.aborted && location.hash.slice(1) === id && !target.hidden) target.scrollIntoView({ block: 'start', behavior: 'instant' })

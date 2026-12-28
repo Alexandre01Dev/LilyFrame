@@ -1,7 +1,7 @@
 // The words of the agent's window. The order of 48 sensors and the two requests are those of the Enterprise page; every figure is invented.
 export const strings = {
   en: {
-    window: 'Unbound Browser, a prototype', tabs: 'Open pages', agent: 'Agent', stage: 'Prototype', side: 'What the agent does', true: 'A simulation in your browser: rules stand in for the AI, nothing is sent.',
+    window: 'Unbound Browser, a simulation', tabs: 'Open pages', agent: 'Agent', stage: 'Simulation', side: 'What the agent does', true: 'A simulation in your browser: rules stand in for the AI, nothing is sent.',
     yours: 'Your turn: I am watching.', again: 'The page has changed. I am looking again.', stopped: 'Stopped. The page is yours.', dropped: 'Dropped. Nothing was sent.', stop: 'Stop', drop: 'Drop it', restart: 'Start again', run: 'Start the agent',
     shop: {
       tab: 'Water Garden', short: 'Shop', url: 'water-garden.example', name: 'Water Garden', find: 'Search', sign: 'Sign in', mail: 'Email', test: 'lily@example.com', enter: 'Enter', hello: 'Hello, Lily', out: 'Sign out', cart: 'Cart', items: n => `Cart, ${n} item${n > 1 ? 's' : ''}`, add: 'Add', less: 'One fewer', more: 'One more', total: 'Total', price: v => `€${v}`, none: 'No water lily by that name.', word: 'yellow',
@@ -29,7 +29,7 @@ export const strings = {
     },
   },
   fr: {
-    window: 'Unbound Browser, un prototype', tabs: 'Pages ouvertes', agent: 'Agent', stage: 'Prototype', side: 'Ce que fait l’agent', true: 'Une simulation dans votre navigateur\u00a0: des règles jouent le rôle de l’IA, rien n’est envoyé.',
+    window: 'Unbound Browser, une simulation', tabs: 'Pages ouvertes', agent: 'Agent', stage: 'Simulation', side: 'Ce que fait l’agent', true: 'Une simulation dans votre navigateur\u00a0: des règles jouent le rôle de l’IA, rien n’est envoyé.',
     yours: 'À vous\u00a0: je regarde.', again: 'La page a changé. Je regarde encore.', stopped: 'Arrêté. La page est à vous.', dropped: 'Écarté. Rien n’est parti.', stop: 'Arrêter', drop: 'Écarter', restart: 'Recommencer', run: 'Lancer l’agent',
     shop: {
       tab: 'Le Jardin d’eau', short: 'Boutique', url: 'jardin-deau.example', name: 'Le Jardin d’eau', find: 'Chercher', sign: 'Se connecter', mail: 'E-mail', test: 'lily@example.com', enter: 'Entrer', hello: 'Bonjour, Lily', out: 'Se déconnecter', cart: 'Panier', items: n => `Panier, ${n} article${n > 1 ? 's' : ''}`, add: 'Ajouter', less: 'Un de moins', more: 'Un de plus', total: 'Total', price: v => `${v}\u00a0€`, none: 'Aucun nénuphar de ce nom.', word: 'jaune',
