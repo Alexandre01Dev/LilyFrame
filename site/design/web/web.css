@@ -18,6 +18,8 @@
 .web-size{display:flex;flex-direction:column;justify-content:center;min-height:min(100svh,820px);padding-block:92px 40px}
 .race{--at:0;position:relative;margin-top:38px}.race li{display:grid;grid-template-columns:200px minmax(0,1fr) 176px;align-items:center;gap:24px;height:78px}.race .name{font-weight:500;font-size:20px;line-height:1.25}.race small{display:block;font-weight:400;font-size:15px;color:var(--soft)}
 .lane{position:relative;height:54px;border-radius:12px;background:#FFFFFF0A}.lane i{position:absolute;inset:0 auto 0 0;width:calc(min(var(--v)/var(--end),var(--at))*100%);border-radius:12px;background:#5E7681}.lily .lane i{background:var(--leaf,#4FB36B)}
+/* our bar is shorter than the counter: it stands after it, and not over the name */
+.lane:is(.lily *) b{margin-left:10px!important}
 /* the counter itself, there when its page is whole */
 .lane b{position:absolute;left:calc(var(--v)/var(--end)*100%);top:0;width:90px;height:54px;margin-left:-90px;display:flex;justify-content:center;align-items:center;gap:13px;border-radius:12px;background:#3557D6;color:#fff;font-weight:500;font-size:28px;font-variant-numeric:tabular-nums;opacity:0;scale:.5;transition:opacity .2s,scale .5s cubic-bezier(.2,1.5,.4,1)}.here .lane b{opacity:1;scale:1}.lane b small{width:27px;height:27px;border-radius:8px;background:#fff;color:#3557D6;font-size:23px;line-height:25px;text-align:center}
 .race strong{font-weight:500;font-size:21px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;opacity:0;transition:opacity .4s}.here strong{opacity:1}
