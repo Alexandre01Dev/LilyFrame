@@ -1,0 +1,29 @@
+include std.json as json;
+import lilyframe.{Action, Loader};
+
+export record NoteInput { text: String }
+export record Note { id: Int, text: String }
+
+/// A single definition for the two programs. Only validated input reaches the application.
+fun readInput(body: String): NoteInput {
+    const input = json.decode<NoteInput>(body);
+    const text = input.text.trim();
+    if (text == "" || text.length > 200) { throw Error("NOTE", "Expected 1 to 200 characters."); }
+    return NoteInput(text: text);
+}
+
+fun writeInput(value: NoteInput): String { return json.encode<NoteInput>(value); }
+fun writeNote(value: Note): String { return json.encode<Note>(value); }
+fun readNote(body: String): Note { return json.decode<Note>(body); }
+
+export fun saveNote(): Action<NoteInput, Note> {
+    return Action<NoteInput, Note>(path: "/actions/notes", encodeInput: writeInput, decodeInput: readInput, encodeOutput: writeNote, decodeOutput: readNote);
+}
+
+export record Summary { count: Int }
+fun writeSummary(value: Summary): String { return json.encode<Summary>(value); }
+fun readSummary(body: String): Summary { return json.decode<Summary>(body); }
+
+export fun summary(): Loader<Summary> {
+    return Loader<Summary>(path: "/data/summary", encodeOutput: writeSummary, decodeOutput: readSummary);
+}

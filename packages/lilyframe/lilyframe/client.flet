@@ -1,0 +1,21 @@
+role client
+import lilyframe.{Action, Loader, Answer, actionPath};
+
+fun checked(reply: Answer): String {
+    if (reply.status == 0) { throw Error("LILY_NETWORK", "No response from the server."); }
+    if (reply.status < 200 || reply.status >= 300) {
+        throw Error("LILY_HTTP_${reply.status}", "Request failed (HTTP ${reply.status}).");
+    }
+    return reply.body;
+}
+
+/// A transport is an ordinary function. A native app or a test can supply its own.
+export async fun invoke<I, O>(spec: Action<I, O>, input: I, post: fun(String, String): Future<Answer>): O {
+    const reply = await post(actionPath(spec.path), spec.encodeInput(input));
+    return spec.decodeOutput(checked(reply));
+}
+
+export async fun load<O>(spec: Loader<O>, get: fun(String): Future<Answer>): O {
+    const reply = await get(actionPath(spec.path));
+    return spec.decodeOutput(checked(reply));
+}

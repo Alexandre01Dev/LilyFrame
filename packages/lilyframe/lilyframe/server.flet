@@ -1,0 +1,214 @@
+role server
+include std.http;
+include std.json as json;
+import lilyframe.{Action, Loader, actionPath};
+
+/// New for each request. Middleware can attach the authenticated identity or other application data.
+export class Context {
+    var method: String;
+    var path: String;
+    var body: String;
+    var headers: Map<String, String>;
+    var params: Map<String, String>;
+    var query: Map<String, String>;
+    var state: Map<String, String> = {};
+
+    init(request: HttpRequest) {
+        this.method = request.method;
+        this.path = request.path;
+        this.body = request.body;
+        this.headers = request.headers as Map<String, String>;
+        this.params = request.params as Map<String, String>;
+        this.query = request.query as Map<String, String>;
+    }
+
+    fun header(name: String): String? { return this.headers.get(name.toLower()); }
+}
+
+/// The body is already encoded. The adapter writes it once, after all filters have returned.
+export class Reply {
+    var status: Int;
+    var type: String;
+    var body: String;
+    var headers: Map<String, String> = {};
+
+    init(status: Int, type: String, body: String) {
+        this.status = status;
+        this.type = type;
+        this.body = body;
+    }
+
+    fun header(name: String, value: String): Reply {
+        this.headers[name] = value;
+        return this;
+    }
+}
+
+export fun textReply(text: String, status: Int = 200): Reply {
+    return Reply(status, "text/plain; charset=utf-8", text);
+}
+
+export fun htmlReply(markup: String, status: Int = 200): Reply {
+    return Reply(status, "text/html; charset=utf-8", markup);
+}
+
+export fun jsonReply(encoded: String, status: Int = 200): Reply {
+    return Reply(status, "application/json; charset=utf-8", encoded);
+}
+
+/// Only application-chosen public codes go into responses. Runtime exceptions remain private.
+export fun problem(status: Int, code: String): Reply {
+    return jsonReply("{\"error\":" + json.quote(code) + "}", status);
+}
+
+/// Make public access an explicit decision at each registration.
+export fun publicAccess(ctx: Context): Reply? { return null; }
+
+fun write(response: HttpResponse, result: Reply) {
+    response.status(result.status).text(result.body);
+    response.header("Content-Type", result.type);
+    response.header("Cache-Control", "no-store");
+    for (name in result.headers) { response.header(name, result.headers[name]); }
+}
+
+fun jsonType(value: String): Bool {
+    const at = value.indexOf(";");
+    const media = if (at < 0) value else value.substring(0, at);
+    return media.trim().toLower() == "application/json";
+}
+
+// Two names for the same path parameter describe the same route.
+fun routeShape(path: String): String {
+    var shape = "";
+    var inside = false;
+    for (i in 0..path.length) {
+        const c = path.substring(i, 1);
+        if (c == "}") { inside = false; }
+        if (!inside) { shape += c; }
+        if (c == "{") { inside = true; }
+    }
+    return shape;
+}
+
+export class LilyServer {
+    var http: HttpServer;
+    var origin: String;
+    var bodyLimit: Int;
+    var filters: List<fun(Context): Reply?> = [];
+    var observers: List<fun(Context, Reply): Void> = [];
+    var registered: Set<String>;
+    var onFailure: fun(Context, Error): Void;
+    var missing: fun(Context): Reply;
+
+    init(origin: String = "", bodyLimit: Int = 65536) {
+        if (bodyLimit < 1) { throw Error("LILY_LIMIT", "Expected a positive body limit."); }
+        this.onFailure = fun(ctx: Context, fault: Error) {};
+        this.missing = fun(ctx: Context): Reply { return problem(404, "not_found"); };
+        this.registered = Set<String>();
+        this.http = HttpServer();
+        this.origin = origin;
+        this.bodyLimit = bodyLimit;
+    }
+
+    fun before(filter: fun(Context): Reply?) { this.filters.add(filter); }
+    fun after(observe: fun(Context, Reply): Void) { this.observers.add(observe); }
+
+    fun dispatch(ctx: Context, guard: fun(Context): Reply?, handle: fun(Context): Reply): Reply {
+        if (ctx.body.length > this.bodyLimit) { return problem(413, "body_too_large"); }
+        if (ctx.method != "GET" && ctx.method != "HEAD") {
+            const source = ctx.header("origin");
+            if (source != null && (this.origin == "" || source != this.origin)) { return problem(403, "origin_denied"); }
+        }
+        for (filter in this.filters) {
+            const early = filter(ctx);
+            if (early != null) { return early; }
+        }
+        const denied = guard(ctx);
+        if (denied != null) { return denied; }
+        return handle(ctx);
+    }
+
+    fun serve(request: HttpRequest, response: HttpResponse, guard: fun(Context): Reply?, handle: fun(Context): Reply) {
+        const ctx = Context(request);
+        try {
+            const result = this.dispatch(ctx, guard, handle);
+            for (observe in this.observers) { observe(ctx, result); }
+            write(response, result);
+        } catch (fault: Error) {
+            write(response, problem(500, "internal_error"));
+            this.onFailure(ctx, fault);
+        }
+    }
+
+    /// The route language and path parameter decoding belong to std.http.
+    fun route(method: String, path: String, guard: fun(Context): Reply?, handle: fun(Context): Reply) {
+        const verb = method.toUpper();
+        if (!["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"].contains(verb) || !path.startsWith("/") || path.contains("?")) {
+            throw Error("LILY_ROUTE", "Use an HTTP method and an absolute route.");
+        }
+        String key = verb + " " + routeShape(path);
+        if (this.registered.contains(key)) { throw Error("LILY_DUPLICATE", "Route already registered: ${verb} ${path}"); }
+        this.registered.add(key);
+        this.http.route(verb, path, fun(req: HttpRequest, res: HttpResponse) {
+            this.serve(req, res, guard, handle);
+        });
+    }
+
+    fun get(path: String, guard: fun(Context): Reply?, handle: fun(Context): Reply) {
+        this.route("GET", path, guard, handle);
+    }
+
+    fun post(path: String, guard: fun(Context): Reply?, handle: fun(Context): Reply) {
+        this.route("POST", path, guard, handle);
+    }
+
+    fun listen(port: Int, address: String = "127.0.0.1") {
+        this.http.notFound(fun(req: HttpRequest, res: HttpResponse) {
+            this.serve(req, res, publicAccess, this.missing);
+        });
+        this.http.listen(port, address);
+    }
+
+    fun stop() { this.http.stop(); }
+}
+
+/// Register an action only here. Decode errors are input errors. Exceptions from the application are server errors.
+export fun expose<I, O>(service: LilyServer, spec: Action<I, O>, guard: fun(Context): Reply?, handle: fun(Context, I): O) {
+    exposeChecked(service, spec, guard, fun(ctx: Context, input: I): Reply? { return null; }, handle);
+}
+
+/// The first guard runs before the body is decoded. The second can authorize the specific resource in the typed input.
+export fun exposeChecked<I, O>(service: LilyServer, spec: Action<I, O>, guard: fun(Context): Reply?, checkInput: fun(Context, I): Reply?, handle: fun(Context, I): O) {
+    service.post(actionPath(spec.path), guard, fun(ctx: Context): Reply {
+        if (!jsonType(ctx.header("content-type") ?? "")) { return problem(415, "expected_json"); }
+        var decoding = true;
+        try {
+            const input = spec.decodeInput(ctx.body);
+            decoding = false;
+            const denied = checkInput(ctx, input);
+            if (denied != null) { return denied; }
+            const output = handle(ctx, input);
+            return jsonReply(spec.encodeOutput(output));
+        } catch (fault: Error) {
+            if (decoding) { return problem(400, "invalid_input"); }
+            throw fault;
+        }
+    });
+}
+
+/// Serve one explicitly chosen text asset. No path supplied by a visitor ever reaches the filesystem.
+export fun asset(service: LilyServer, path: String, mediaType: String, content: String) {
+    service.get(path, publicAccess, fun(ctx: Context): Reply {
+        return Reply(200, mediaType, content);
+    });
+}
+
+/// Escape untrusted text before interpolating it into server-rendered HTML.
+export fun htmlText(value: String): String { return escapeHtml(value); }
+
+/// Read a typed snapshot. Like an action, a loader needs its own explicit access decision.
+export fun provide<O>(service: LilyServer, spec: Loader<O>, guard: fun(Context): Reply?, read: fun(Context): O) {
+    service.get(actionPath(spec.path), guard, fun(ctx: Context): Reply {
+        return jsonReply(spec.encodeOutput(read(ctx)));
+    });
+}

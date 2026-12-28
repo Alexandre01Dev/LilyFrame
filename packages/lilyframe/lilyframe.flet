@@ -1,0 +1,30 @@
+/// The wire contract lives beside the application's records. It contains no implementation or URL of a host.
+export record Action<Input, Output> {
+    path: String,
+    encodeInput: fun(Input): String,
+    decodeInput: fun(String): Input,
+    encodeOutput: fun(Output): String,
+    decodeOutput: fun(String): Output
+}
+
+/// An action has a literal, same-origin path. A request can never choose a function name.
+export fun actionPath(path: String): String {
+    if (!path.startsWith("/") || path.length < 2 || path.endsWith("/") || path.contains("//")) {
+        throw Error("LILY_PATH", "Give an action an absolute path such as /actions/save.");
+    }
+    const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_/";
+    for (i in 1..path.length) {
+        if (!letters.contains(path.substring(i, 1))) { throw Error("LILY_PATH", "Invalid action path."); }
+    }
+    return path;
+}
+
+/// The transport returns the HTTP status separately. Zero means no HTTP response arrived.
+export record Answer { status: Int, body: String }
+
+/// A read has no mutation body. Its path may include an ID chosen by the application.
+export record Loader<Output> {
+    path: String,
+    encodeOutput: fun(Output): String,
+    decodeOutput: fun(String): Output
+}

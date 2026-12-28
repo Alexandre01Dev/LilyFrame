@@ -1,0 +1,8 @@
+project {
+    role client { annotation = true }
+    role server { annotation = true }
+    library lilyframe {
+        server = [lilyframe.server]
+        client = [lilyframe.client]
+    }
+}

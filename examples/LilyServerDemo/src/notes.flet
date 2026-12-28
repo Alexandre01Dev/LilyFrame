@@ -1,0 +1,52 @@
+// Only the two client functions and their dependencies are compiled for a browser.
+include lilyframe;
+import contract.{NoteInput, Note, saveNote, Summary, summary};
+@client
+import lilyframe.browser.{browserGet, browserPost};
+
+@client
+export fun submitNote(text: String): Future<Note> {
+    return invoke(saveNote(), NoteInput(text: text), browserPost);
+}
+
+@client
+export fun readSummary(): Future<Summary> {
+    return load(summary(), browserGet);
+}
+
+@server
+class Notes {
+    var items: List<Note> = [];
+    fun add(input: NoteInput): Note {
+        const item = Note(id: this.items.length + 1, text: input.text);
+        this.items.add(item);
+        return item;
+    }
+}
+
+@server
+const notes = Notes();
+
+@server
+fun save(ctx: Context, input: NoteInput): Note {
+    return notes.add(input);
+}
+
+@server
+export fun mountNotes(service: LilyServer) {
+    service.get("/notes/{id}", publicAccess, fun(ctx: Context): Reply {
+        for (item in notes.items) {
+            if (str(item.id) == ctx.params["id"]) { return jsonReply(saveNote().encodeOutput(item)); }
+        }
+        return problem(404, "unknown_note");
+    });
+    provide(service, summary(), publicAccess, fun(ctx: Context): Summary { return Summary(count: notes.items.length); });
+    expose(service, saveNote(), publicAccess, save);
+
+    // A read-only view works without a browser runtime.
+    service.get("/recent", publicAccess, fun(ctx: Context): Reply {
+        var rows = "";
+        for (item in notes.items) { rows += "<li>" + htmlText(item.text) + "</li>"; }
+        return htmlReply("<!doctype html><meta charset=utf-8><title>Recent notes</title><h1>Recent notes</h1><ol>" + rows + "</ol>");
+    });
+}

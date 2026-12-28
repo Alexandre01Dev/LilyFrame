@@ -1,0 +1,53 @@
+role client
+include std.dom;
+include std.json as json;
+import lilyframe.{Answer, actionPath};
+
+Map<Int, fun(Result<Answer, Error>): Void> waiting = {};
+Map<Int, Int> timers = {};
+var serial = 0;
+
+fun receive(e: Event) {
+    const data = e.data ?? "";
+    const first = data.indexOf(" ");
+    if (first < 1) { return; }
+    const rest = data.substring(first + 1);
+    const second = rest.indexOf(" ");
+    if (second < 1) { return; }
+    const id = json.decode<Int>(data.substring(0, first));
+    const status = json.decode<Int>(rest.substring(0, second));
+    const complete = waiting.get(id);
+    if (complete == null) { return; }
+    clearTimeout(timers[id]);
+    timers.remove(id);
+    waiting.remove(id);
+    complete(Ok(Answer(status: status, body: rest.substring(second + 1))));
+}
+
+/// Each reply completes only the request with its ID, even when requests finish out of order.
+fun request(channel: String, path: String, body: String): Future<Answer> {
+    const route = actionPath(path);
+    if (serial == 0) { window.addEventListener("lily-answer", receive); }
+    serial += 1;
+    const id = serial;
+    return Future.from(fun(complete: fun(Result<Answer, Error>): Void) {
+        waiting[id] = complete;
+        // Release the callback even if the host did not install the transport.
+        timers[id] = setTimeout(fun() {
+            if (waiting.containsKey(id)) {
+                waiting.remove(id);
+                timers.remove(id);
+                complete(Ok(Answer(status: 0, body: "")));
+            }
+        }, 16000);
+        send(channel, "${id} ${route} ${body}");
+    });
+}
+
+export fun browserPost(path: String, body: String): Future<Answer> {
+    return request("lily-action", path, body);
+}
+
+export fun browserGet(path: String): Future<Answer> {
+    return request("lily-loader", path, "");
+}
