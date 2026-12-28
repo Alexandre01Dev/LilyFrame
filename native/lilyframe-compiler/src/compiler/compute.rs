@@ -3110,7 +3110,11 @@ fn svg_name(tag: &str) -> &str {
 
 /// Those an inline svg inherits from the boxes around it (SVG 2: fill, stroke and theirs are inherited properties, on an
 /// HTML element as on a shape).
-pub(super) const SVG_INHERITED: [&str; 14] = [
+pub(super) const SVG_INHERITED: [&str; 18] = [
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "paint-order",
     "fill",
     "fill-opacity",
     "fill-rule",
@@ -3128,7 +3132,21 @@ pub(super) const SVG_INHERITED: [&str; 14] = [
 ];
 
 /// The SVG properties an inline svg's elements take from the page's rules (`inline_svg`), in the order they are written.
-const SVG_PAGE_PROPERTIES: [&str; 24] = [
+const SVG_PAGE_PROPERTIES: [&str; 38] = [
+    "pointer-events",
+    "filter",
+    "clip-path",
+    "mask",
+    "flood-color",
+    "flood-opacity",
+    "marker",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "paint-order",
+    "vector-effect",
+    "mix-blend-mode",
+    "word-spacing",
     "fill",
     "fill-opacity",
     "fill-rule",

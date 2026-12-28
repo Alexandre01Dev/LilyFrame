@@ -42,8 +42,8 @@ const NOT_DONE: &[(&str, &[&str])] = &[
     // The core sizes no flex basis so; a line of flex boxes has no first baseline.
     ("flex-basis -webkit-flex-basis flex -webkit-flex", &["calc-size("]),
     ("align-content -webkit-align-content place-content", &["first"]),
-    // Drawn as if they were not there: an svg's order of painting and strokes that keep their width, hints to the renderer.
-    ("paint-order vector-effect buffered-rendering color-rendering shape-rendering text-rendering dynamic-range-limit", &[]),
+    // Drawn as if they were not there: hints to the renderer.
+    ("buffered-rendering color-rendering shape-rendering text-rendering dynamic-range-limit", &[]),
     ("pointer-events touch-action speak text-indent scroll-snap-type font-palette font-variant-alternates", &[]),
     ("list-style-type list-style", &["symbols("]),
     // (An edge alone, or one that does not go with another: `text_box_of` judges, the grammar takes them.)
@@ -397,6 +397,8 @@ mod tests {
             ("container", "hidden auto / inline-size"),
             ("appearance", "checkbox"),
             ("text-overflow", "\"…\""),
+            ("vector-effect", "non-scaling-stroke"),
+            ("paint-order", "markers"),
         ] {
             if !declaration(property, value) {
                 wrong.push(format!("{property}: {value}"));
@@ -446,8 +448,6 @@ mod tests {
             ("margin-top", "anchor(top)"),
             ("container-type", "scroll-state"),
             ("container", "a / scroll-state"),
-            ("vector-effect", "non-scaling-stroke"),
-            ("paint-order", "markers"),
             ("user-select", "contain"),
             ("border-shape", "border-box"),
             ("flex-basis", "calc-size(auto, size)"),
