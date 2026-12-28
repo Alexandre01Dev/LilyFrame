@@ -24,31 +24,46 @@ fn way(a: V2, b: V2) -> Option<V2> {
     (d.x.abs() > 1e-6 || d.y.abs() > 1e-6).then_some(d)
 }
 
+/// For each point of a subpath, the last one before it that is elsewhere, and the first one after it (one pass each way: a
+/// hundred thousand points may be at one place).
+fn elsewhere(points: &[V2]) -> (Vec<Option<V2>>, Vec<Option<V2>>) {
+    let (mut before, mut after) = (vec![None; points.len()], vec![None; points.len()]);
+    for k in 1..points.len() {
+        before[k] = way(points[k - 1], points[k]).map_or(before[k - 1], |_| Some(points[k - 1]));
+    }
+    for k in (1..points.len()).rev() {
+        after[k - 1] = way(points[k - 1], points[k]).map_or(after[k], |_| Some(points[k]));
+    }
+    (before, after)
+}
+
 /// The vertices of a path's or a polygon's subpaths: `ends` where its segments end (a subpath, a point of it; past them, back at
 /// its start).
 fn vertices(paths: &[(Vec<V2>, bool)], ends: &[(usize, usize)]) -> Vec<Vertex> {
     let mut out: Vec<Vertex> = Vec::with_capacity(ends.len());
+    // (Those of a subpath are together.)
+    let mut of = (usize::MAX, (Vec::new(), Vec::new()));
     for &(s, k) in ends {
-        let points = &paths[s].0;
+        let (points, closed) = &paths[s];
         let Some(&first) = points.first() else { continue };
-        let last = points[points.len() - 1];
-        if k >= points.len() {
+        if of.0 != s {
+            of = (s, elsewhere(points));
+        }
+        let (before, after) = &of.1;
+        let last = points.len() - 1;
+        // The way to the first point from the last one elsewhere: how a closed one comes back.
+        let back = way(points[last], first).or_else(|| before[last].and_then(|p| way(p, first)));
+        if k > last {
             // (Closed: the way back, then the first one again.)
-            let before = way(last, first).or_else(|| points.iter().rev().find_map(|&p| way(p, first)));
-            out.push(Vertex { at: first, before, after: points.iter().find_map(|&p| way(first, p)) });
+            out.push(Vertex { at: first, before: back, after: after[0].and_then(|p| way(first, p)) });
             continue;
         }
         let at = points[k];
-        let before = if k == 0 {
-            paths[s].1.then(|| points.iter().rev().find_map(|&p| way(p, first))).flatten()
-        } else {
-            points[..k].iter().rev().find_map(|&p| way(p, at))
-        };
-        let mut after = points[k + 1..].iter().find_map(|&p| way(at, p));
-        if after.is_none() && paths[s].1 {
-            after = way(at, first);
-        }
-        out.push(Vertex { at, before, after });
+        out.push(Vertex {
+            at,
+            before: if k == 0 { back.filter(|_| *closed) } else { before[k].and_then(|p| way(p, at)) },
+            after: after[k].and_then(|p| way(at, p)).or_else(|| way(at, first).filter(|_| *closed)),
+        });
     }
     out
 }
@@ -68,13 +83,20 @@ impl Vertex {
 }
 
 impl Context<'_> {
-    /// The vertices of `e`, the shapes that have markers.
-    fn vertices_of(&self, e: &Element, p: &[(String, String)], viewport: V2, scale: f32) -> Vec<Vertex> {
+    /// The vertices of `e`, the shapes that have markers: the first and the last where `ends_alone`, and no more than are drawn.
+    fn vertices_of(&self, e: &Element, p: &[(String, String)], viewport: V2, scale: f32, ends_alone: bool) -> Vec<Vertex> {
+        let few = |ends: &mut Vec<(usize, usize)>| {
+            let most = if ends_alone { 1 } else { MOST_MARKERS };
+            if ends.len() > most + 1 {
+                ends.drain(most..ends.len() - 1);
+            }
+        };
         if e.name == "path" {
             let mut ends = Vec::new();
             let Some(data) = path_data(e, p) else { return Vec::new() };
             // (Finer than it is drawn: a curve's first piece is its way there.)
             let paths = parse_path_marked(data, scale * 16.0, Some(&mut ends));
+            few(&mut ends);
             return vertices(&paths, &ends);
         }
         let Some(shape) = shape(e, p, viewport, scale) else { return Vec::new() };
@@ -82,6 +104,7 @@ impl Context<'_> {
         if shape[0].1 {
             ends.push((0, usize::MAX));
         }
+        few(&mut ends);
         vertices(&shape, &ends)
     }
 
@@ -92,7 +115,7 @@ impl Context<'_> {
         if each.iter().all(Option::is_none) || !matches!(e.name.as_str(), "path" | "line" | "polyline" | "polygon") {
             return Vec::new();
         }
-        let vertices = self.vertices_of(e, p, viewport, local.stretch());
+        let vertices = self.vertices_of(e, p, viewport, local.stretch(), each[Place::Mid as usize].is_none());
         let mut out = Vec::new();
         for (i, v) in vertices.iter().enumerate() {
             // (A path of one place has both.)
@@ -243,6 +266,22 @@ mod tests {
     }
     const RED: [u8; 4] = [255, 0, 0, 255];
     const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    /// A path of a hundred thousand points, most at one place, is read in one pass each way.
+    #[test]
+    fn many_vertices_at_one_place_are_read_once() {
+        use super::vertices;
+        use crate::{v2, V2};
+        let mut points: Vec<V2> = vec![v2(0.0, 0.0), v2(10.0, 0.0)];
+        points.extend(vec![v2(20.0, 0.0); 100_000]);
+        points.push(v2(20.0, 10.0));
+        let ends: Vec<(usize, usize)> = (0..points.len()).map(|k| (0, k)).collect();
+        let all = vertices(&[(points.clone(), false)], &ends);
+        assert_eq!([0, 1, 2, 50_000, 100_001, 100_002].map(|k: usize| all[k].angle()), [0.0, 0.0, 45.0, 45.0, 45.0, 90.0]);
+        let closed = vertices(&[(points, true)], &[(0, 0), (0, usize::MAX)]);
+        assert_eq!(closed[0].before.map(|d| (d.x, d.y)), Some((-20.0, -10.0)));
+        assert_eq!(closed[1].after.map(|d| (d.x, d.y)), Some((10.0, 0.0)));
+    }
 
     #[test]
     fn a_marker_is_drawn_at_the_vertices_it_is_for() {
