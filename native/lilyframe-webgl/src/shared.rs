@@ -10,6 +10,10 @@
 pub const WANTED: &str = "LILYFRAME_WEBGL_SHARES";
 /// The secret, the handle, then on macOS its serial number and what to wait for.
 pub const MARK: usize = if cfg!(target_os = "macos") { 64 } else { 40 };
+/// The room a page's script gives for a mark alone (`Context::present_marked`; webgl.js says the same number): enough on
+/// every system.
+pub const ROOM: usize = 64;
+const _: () = assert!(MARK <= ROOM);
 
 /// A picture on the graphics card.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -22,6 +22,14 @@ fn has_webgl(w: &World) -> bool {
     w.eval("String(!!document.createElement('canvas').getContext('webgl'))") == "true"
 }
 
+/// The script gives a mark the room the crate looks for: another number, and no canvas shows anything, without an error.
+#[test]
+fn the_script_and_the_crate_give_a_mark_the_same_room() {
+    let room = lilyframe_webgl::shared::ROOM;
+    let script = include_str!("webgl.js");
+    assert!(script.contains(&format!("st.mark = new Uint8ClampedArray({room})")) && script.contains(&format!("st.w * st.h * 4 === {room})")));
+}
+
 #[test]
 #[cfg(target_os = "macos")]
 fn a_webgl_canvas_draws_and_its_pixels_reach_the_host() {

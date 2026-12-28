@@ -1425,6 +1425,12 @@
     }
     return st.px;
   }
+  // Room for the mark of a texture that stands for the pixels (shared.rs: ROOM bytes); null for an empty canvas.
+  function markOf(st) {
+    if (!st.w || !st.h) return null;
+    if (st.w * st.h * 4 === 64) return pixelsOf(st);
+    return st.mark || (st.mark = new Uint8ClampedArray(64)); // (pixels: WebGL's own)
+  }
   // The drawing buffer at the canvas's size (smaller when memory bounded it: nearest pixel).
   function canvasPixels(st, px) {
     const [cw, ch] = sizeOf(st.slot);
@@ -1478,7 +1484,7 @@
     }
     const gl = Object.create((version === 2 ? WebGL2RenderingContext : WebGLRenderingContext).prototype);
     const st = { __proto__: null, id: r[0], version, ref: new WeakRef(gl), slot, canvas, attrs, lost: false, destroyed: false, lostTold: false, simulated: false,
-      restoreAllowed: false, restoring: false, gen: 0, objs: new Map(), unnamed: new Set(), frames: 0, exts: new Map(), errors: [], w: 0, h: 0, px: null, marked: false,
+      restoreAllowed: false, restoring: false, gen: 0, objs: new Map(), unnamed: new Set(), frames: 0, exts: new Map(), errors: [], w: 0, h: 0, px: null, mark: null, marked: false,
       colorSpace: 'srgb', unpackColorSpace: 'srgb', fs: new Float32Array(4), is: new Int32Array(4), us: new Uint32Array(4) };
     new Slot(gl, st);
     const d = native(st.id, OP.drawingSize);
@@ -1545,10 +1551,17 @@
       slot.px = null;
       if (st.lost || st.destroyed) continue;
       if (frameEnded && st.unnamed.size !== 0 && (st.frames = (st.frames + 1) % 120) === 0) letGo(st);
-      const px = pixelsOf(st);
+      // (An element's own: the host may be given a texture in place of its pixels, whose room is then never made. An
+      // OffscreenCanvas's go to a script.)
+      const box = slot.offscreen ? 0 : inPage(slot.element) ? 2 : 1;
+      let px = box && !st.px ? markOf(st) : pixelsOf(st);
       if (!px) continue;
-      // (An element's own: the host may be given a texture in place of its pixels. An OffscreenCanvas's go to a script.)
-      const r = native(st.id, OP.present, px, frameEnded ? 2 : 1, slot.offscreen ? 0 : inPage(slot.element) ? 2 : 1);
+      let r = native(st.id, OP.present, px, frameEnded ? 2 : 1, box);
+      if (typeof r === 'number') {
+        px = pixelsOf(st);
+        if (!px) continue;
+        r = native(st.id, OP.present, px, frameEnded ? 2 : 1, box);
+      }
       if (r === null) { lose(st, false); continue; }
       if (r) {
         slot.px = px;
@@ -1562,8 +1575,9 @@
     if (!frameEnded) return;
     for (const st of shownStates) {
       if (st.lost || st.destroyed) continue;
-      const px = pixelsOf(st);
-      if (px && native(st.id, OP.present, px, 2) === null) lose(st, false);
+      // (Not drawn into since: nothing to read, cleared only.)
+      const px = st.px ? pixelsOf(st) : markOf(st);
+      if (px && native(st.id, OP.present, px, 2, st.px ? 0 : 1) === null) lose(st, false);
     }
     shownStates.clear();
   }

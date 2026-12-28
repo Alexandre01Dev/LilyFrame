@@ -236,6 +236,10 @@ fn call(p: &mut Pages, args: &[Arg]) -> Ret {
                         // page.)
                         let shown = num(rest.get(2)) >= 1.0;
                         c.seen |= num(rest.get(2)) >= 2.0;
+                        if shown && c.marks_only(out) {
+                            // (A number: ask again with room for the pixels.)
+                            return c.present_marked(out, num(rest.get(1)).clamp(1.0, 2.0) as u8).map_or(Ret::Num(1.0), Ret::Bool);
+                        }
                         Ret::Bool(if shown { c.present_shown(out, num(rest.get(1)).clamp(1.0, 2.0) as u8) } else { c.present(out, num(rest.get(1)).clamp(0.0, 2.0) as u8) })
                     }
                     _ => Ret::Null,

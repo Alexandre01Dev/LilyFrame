@@ -1525,14 +1525,16 @@ impl FrogletWorld {
     /// The drawing buffer's pixels put after `head` in the card's own bytes: whether they were read (None: it was lost).
     /// `end`: the crate's present, 0 a copy, 1 shown, 2 shown at a frame's end (cleared after, unless it is preserved).
     fn present(&mut self, context: u32, head: &[u8], end: f64) -> Option<bool> {
-        let card = self.web().cards.get_mut(&context)?;
-        let mut pixels = std::mem::take(&mut card.pixels);
-        pixels.resize(head.len() + card.size.0 as usize * card.size.1 as usize * 4, 0);
-        pixels[..head.len()].copy_from_slice(head);
-        let into = &mut pixels[head.len()..];
-        let into = Arg::Bytes { ptr: into.as_mut_ptr(), len: into.len(), kind: 2 };
-        let r = self.gpu(context, Op::present, &mut vec![into, Arg::Num(end)]);
-        self.web().cards.get_mut(&context)?.pixels = pixels;
+        let (w, h) = self.web().cards.get(&context)?.size;
+        let whole = w as usize * h as usize * 4;
+        // (Shown: the texture that stands for the pixels first, whose mark needs no room for them.)
+        let mut r = Ret::Num(1.0);
+        if end > 0.0 && whole != lilyframe_webgl::shared::ROOM {
+            r = self.present_into(context, head, lilyframe_webgl::shared::ROOM, vec![Arg::Num(end), Arg::Num(1.0)])?;
+        }
+        if matches!(r, Ret::Num(_)) {
+            r = self.present_into(context, head, whole, vec![Arg::Num(end)])?;
+        }
         match r {
             Ret::Null => {
                 self.web_lost(context, false);
@@ -1540,6 +1542,19 @@ impl FrogletWorld {
             }
             r => Some(r == Ret::Bool(true)),
         }
+    }
+
+    /// The crate's answer to a present of `asked` into `room` bytes after `head`.
+    fn present_into(&mut self, context: u32, head: &[u8], room: usize, asked: Vec<Arg>) -> Option<Ret> {
+        let mut pixels = std::mem::take(&mut self.web().cards.get_mut(&context)?.pixels);
+        pixels.resize(head.len() + room, 0);
+        pixels[..head.len()].copy_from_slice(head);
+        let into = &mut pixels[head.len()..];
+        let mut args = vec![Arg::Bytes { ptr: into.as_mut_ptr(), len: into.len(), kind: 2 }];
+        args.extend(asked);
+        let r = self.gpu(context, Op::present, &mut args);
+        self.web().cards.get_mut(&context)?.pixels = pixels;
+        Some(r)
     }
 
     fn snapshot(&mut self, context: u32) -> Option<(u32, u32, Vec<u8>)> {

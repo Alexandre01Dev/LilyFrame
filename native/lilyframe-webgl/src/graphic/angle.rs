@@ -281,7 +281,12 @@ impl AngleExec {
             self.color = t;
             (gl.BindTexture)(0x0DE1, t);
             let format = if s.alpha { 0x1908 } else { 0x1907 };
-            (gl.TexImage2D)(0x0DE1, 0, format as i32, w, h, 0, format, 0x1401, std::ptr::null());
+            if cfg!(windows) && self.es3 {
+                // (RGBA8, else RGB8, in one level: ANGLE made all of them on Direct3D 11, a third more.)
+                (gl.TexStorage2D)(0x0DE1, 1, if s.alpha { 0x8058 } else { 0x8051 }, w, h);
+            } else {
+                (gl.TexImage2D)(0x0DE1, 0, format as i32, w, h, 0, format, 0x1401, std::ptr::null());
+            }
             for (p, v) in [(0x2801, 0x2601), (0x2800, 0x2601), (0x2802, 0x812F), (0x2803, 0x812F)] {
                 (gl.TexParameteri)(0x0DE1, p, v);
             }

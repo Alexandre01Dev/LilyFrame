@@ -519,6 +519,38 @@ fn frames_present_only_what_was_drawn_and_clear_after() {
     }
 }
 
+/// A canvas shown is given as a mark, for which no room of the picture's size is asked; the pixels are when no texture may
+/// stand for them, and nothing was done before they are.
+#[test]
+fn a_canvas_shown_by_its_texture_asks_no_room_for_its_pixels() {
+    use lilyframe_webgl::shared;
+    let mut p = page();
+    let (id, _) = create(&mut p, 5.0, 4.0, 1.0, false).unwrap();
+    let mut g = G { p: &mut p, id };
+    let mut mark = vec![0u8; shared::ROOM];
+    let show = |g: &mut G, out: &mut Vec<u8>, mode: f64| g.c("present", vec![A::B(out, 1), A::N(mode), A::N(1.0)]);
+    assert_eq!(show(&mut g, &mut mark, 1.0), Ret::Bool(false), "nothing drawn yet");
+    g.n("clear", &[16384.0]);
+    let cleared = logged("clear_drawing_buffer");
+    assert_eq!(show(&mut g, &mut mark, 2.0), Ret::Num(1.0), "nobody opens such textures: the pixels are asked for");
+    assert_eq!(logged("clear_drawing_buffer"), cleared, "and are still there");
+    assert_eq!(show(&mut g, &mut vec![0u8; 80], 2.0), Ret::Bool(true));
+    #[cfg(windows)]
+    {
+        // SAFETY: Windows's environment may be written while other threads read it; no other test asks for it.
+        unsafe { std::env::set_var(shared::WANTED, "0123456789abcdef0123456789abcdef") };
+        g.n("clear", &[16384.0]);
+        // (The log is looked through by the beginnings of its lines.)
+        let read = || logged("present") - logged("present_shared");
+        let (pixels, cleared) = (read(), logged("clear_drawing_buffer"));
+        assert_eq!(show(&mut g, &mut mark, 1.0), Ret::Bool(true));
+        assert_eq!(shared::marked(&mark).map(|t| t.handle), Some(77));
+        assert_eq!(show(&mut g, &mut mark, 1.0), Ret::Bool(false), "not drawn since");
+        assert_eq!(show(&mut g, &mut mark, 2.0), Ret::Bool(false), "the frame's end");
+        assert_eq!((read(), logged("clear_drawing_buffer")), (pixels, cleared + 1), "never read, cleared once shown");
+    }
+}
+
 #[test]
 fn a_shader_deleted_while_attached_stays_for_the_next_link() {
     // The executor attaches a program's shaders for its link only: a shader the page deleted while a program has it

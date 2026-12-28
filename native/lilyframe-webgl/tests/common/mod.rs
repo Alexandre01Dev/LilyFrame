@@ -87,6 +87,10 @@ impl Executor for Fake {
         log("present".into());
         true
     }
+    fn present_shared(&mut self, _unpremultiply: bool) -> Option<lilyframe_webgl::shared::Texture> {
+        log("present_shared".into());
+        Some(lilyframe_webgl::shared::Texture { handle: 77, ..Default::default() })
+    }
     fn clear_drawing_buffer(&mut self) {
         log("clear_drawing_buffer".into());
     }

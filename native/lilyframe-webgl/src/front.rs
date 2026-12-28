@@ -3932,8 +3932,34 @@ impl Context {
         self.presented(out, mode, true)
     }
 
+    /// Whether `out` is room for a mark alone, not for this drawing buffer's pixels.
+    pub fn marks_only(&self, out: &[u8]) -> bool {
+        out.len() == crate::shared::ROOM && !self.holds(out)
+    }
+
+    fn holds(&self, out: &[u8]) -> bool {
+        out.len() as i64 == self.width as i64 * self.height as i64 * 4
+    }
+
+    /// `present_shown` where `out` is room for a mark alone (`marks_only`): a canvas shown by its texture has no need of a
+    /// picture's bytes, 33 MB for a screen's at 4K. None: the pixels themselves are needed, and nothing was done.
+    pub fn present_marked(&mut self, out: &mut [u8], mode: u8) -> Option<bool> {
+        if self.lost {
+            return Some(false);
+        }
+        let read = self.dirty;
+        if read {
+            let unpremultiply = self.attrs.premultiplied && self.attrs.alpha;
+            if !crate::shared::wanted() || !crate::shared::mark(out, self.exec.as_mut()?.present_shared(unpremultiply)?) {
+                return None;
+            }
+        }
+        self.gave(read, mode);
+        Some(read)
+    }
+
     fn presented(&mut self, out: &mut [u8], mode: u8, shown: bool) -> bool {
-        if self.lost || out.len() as i64 != self.width as i64 * self.height as i64 * 4 {
+        if self.lost || !self.holds(out) {
             return false;
         }
         let read = mode == 0 || self.dirty;
@@ -3942,16 +3968,23 @@ impl Context {
         // (By the GPU alone, where the program that shows it says it can.)
         let shared = read && shown && crate::shared::wanted() && e.present_shared(unpremultiply).is_some_and(|texture| crate::shared::mark(out, texture));
         let ok = shared || read && e.present(out, unpremultiply);
+        self.gave(read, mode);
+        ok
+    }
+
+    /// After a present of `mode`, which `read` the drawing buffer or not.
+    fn gave(&mut self, read: bool, mode: u8) {
         if mode != 0 && read {
             self.dirty = false;
             self.shown = true;
         }
         if mode == 2 && self.shown {
             self.shown = false;
-            if !self.attrs.preserve {
+            if !self.attrs.preserve
+                && let Some(e) = self.exec.as_mut()
+            {
                 e.clear_drawing_buffer();
             }
         }
-        ok
     }
 }
