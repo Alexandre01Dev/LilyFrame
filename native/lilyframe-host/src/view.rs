@@ -4306,6 +4306,14 @@ impl View {
         self.restyle(state)
     }
 
+    /// The focus a script just gave or took, in the page's styles before it asks what one of them is (its other states follow
+    /// at the next frame).
+    pub(crate) fn follow_focus(&mut self) -> bool {
+        let (focused, visible) = self.doc.focused();
+        let (focus, was) = (self.refocus.or(focused.map(|f| (f, visible))), self.page.state());
+        focus != was.focus && self.page.is_live() && self.restyle(StateKey { focus, ..was })
+    }
+
     fn restyle(&mut self, state: StateKey) -> bool {
         let _stage = crate::failed::stage("restyle");
         let started = Instant::now();
@@ -4957,7 +4965,17 @@ impl View {
                 let y = get(1).or_else(|| get(3).map(|b| ch - b - h));
                 x.is_none_or(|x| x >= -0.5 && x + w <= cw + 0.5) && y.is_none_or(|y| y >= -0.5 && y + h <= ch + 0.5)
             };
-            let mut chosen = options.iter().find(|o| fits(o)).or(options.first()).cloned().unwrap_or_default();
+            // (`position-try-order`: of the ones that fit, the one with the most room between its insets, the first of those.)
+            let room = |values: &[(u8, f64)]| {
+                let across = spec.order == 1;
+                let of = if across { cw } else { ch };
+                let inset = |p: u8| values.iter().find(|v| v.0 == p).map_or_else(|| given[usize::from(p)].resolve(of), |v| v.1);
+                let (start, end) = if across { (0, 2) } else { (1, 3) };
+                of - inset(start) - inset(end)
+            };
+            let fitting = options.iter().filter(|o| fits(o));
+            let best = if spec.order == 0 { fitting.into_iter().next() } else { fitting.rev().max_by(|a, b| room(a).total_cmp(&room(b))) };
+            let mut chosen = best.or(options.first()).cloned().unwrap_or_default();
             // Insets a rule sets in some option but not in the chosen one go back to auto.
             let mut touched: Vec<u8> = options.iter().flatten().map(|v| v.0).collect();
             // `anchor-center` (rules 6 in x, 7 in y): the margin box, as laid out, centered on the anchor's center as
@@ -10672,6 +10690,47 @@ mod anchor_tests {
         assert_eq!(of(view, "t"), (90.0, 55.0, 20.0, 25.0));
         assert_eq!(of(view, "u"), (70.0, 255.0, 40.0, 25.0));
         assert!(!view.resolve_anchors(400.0, 300.0), "resolved once");
+    }
+
+    /// `anchor-scope` and `position-try-order`, each box where Edge 159 has it: a scope's anchors are its own boxes' alone, and theirs
+    /// are its own; of the places that fit, the roomiest, the box's own among them.
+    #[test]
+    fn a_scope_keeps_its_anchors_and_the_roomiest_place_is_taken() {
+        let boxes = |css: &str, body: &str| {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} * {{ box-sizing: border-box }} .w {{ position: absolute; left: 0; top: 0; width: 800px; height: 600px }}\
+                 .a {{ position: absolute; width: 40px; height: 20px; anchor-name: --n }} .t {{ position: absolute; width: 60px; height: 30px; left: anchor(--n right, 700px); top: anchor(--n bottom, 500px) }}\
+                 @position-try --r {{ inset: 0 0 0 anchor(right) }} @position-try --d {{ inset: anchor(bottom) 0 0 0 }} {css}</style></head><body><div class=w>{body}</div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-anchor-scope-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap();
+            std::fs::remove_dir_all(&dir).ok();
+            let view = &mut opened.view;
+            view.lay_out_as_shown(800.0, 600.0).unwrap();
+            let nodes: Vec<usize> = (0..view.page.nodes.len()).filter(|&n| view.page.nodes[n].name.as_deref() == Some("t")).collect();
+            nodes.into_iter().map(|n| view.doc.read_box(n).unwrap().0).map(|b| [b.x, b.y, b.width, b.height]).collect::<Vec<_>>()
+        };
+        let anchor = |x: u32, y: u32| format!("<div class=a style='left: {x}px; top: {y}px'></div>");
+        let (first, second, target) = (anchor(100, 100), anchor(300, 300), "<div class=t id=t></div>");
+        let in_a_scope = |scope: &str, inside: &str| format!("<div style='anchor-scope: {scope}'>{inside}</div>");
+        let (found, other, lost) = ([140.0, 120.0, 60.0, 30.0], [340.0, 320.0, 60.0, 30.0], [700.0, 500.0, 60.0, 30.0]);
+        let of = |body: String| boxes("", &body)[0];
+        assert_eq!(of(in_a_scope("all", &format!("{first}{target}")) + &second), found);
+        assert_eq!(of(in_a_scope("--x, --n", &format!("{first}{target}")) + &second), found);
+        assert_eq!(of(second.clone() + &in_a_scope("none", &(first.clone() + target))), found);
+        assert_eq!(of(second.clone() + &in_a_scope("--n", &(second.clone() + target))), other);
+        assert_eq!(of(in_a_scope("all", &first) + target), lost, "an anchor in a scope");
+        assert_eq!(of(first.clone() + &in_a_scope("all", target)), lost, "a box in one");
+        assert_eq!(of(first.clone() + "<div class=t id=t style='anchor-scope: all'></div>"), lost, "its own");
+        let placed = |css: &str| boxes(&format!(".t {{ width: auto; height: auto; position-anchor: --n; inset: 0 anchor(left) 0 0; {css} }}"), &(anchor(300, 200) + target))[0];
+        let (own, below) = ([0.0, 0.0, 300.0, 600.0], [0.0, 220.0, 800.0, 380.0]);
+        assert_eq!(placed("position-try: --r, --d"), own);
+        assert_eq!(placed("position-try: most-width --r, --d"), below);
+        assert_eq!(placed("position-try-fallbacks: --r, --d; position-try-order: most-inline-size"), below);
+        assert_eq!(placed("position-try: most-height --r, --d"), own);
+        assert_eq!(placed("position-try: most-width --d; width: 900px; height: 20px"), [0.0, 0.0, 900.0, 20.0], "none fits");
     }
 
     /// Rows that each scroll and hold an anchor by the same name: each row's box reads its own row's, laid out in all the

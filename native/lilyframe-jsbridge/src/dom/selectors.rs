@@ -60,6 +60,8 @@ enum Pseudo {
     Empty,
     State(u16),
     NotState(u16),
+    /// A word of the states scripts say it is in (`Dom::stated`).
+    Stated(String),
     Disabled(bool),
     Link,
     Required(bool),
@@ -562,7 +564,11 @@ impl<'a> Parser<'a> {
                 self.ident()?;
                 Pseudo::Never
             }
-            "host" | "host-context" | "state" => {
+            "state" => {
+                let own = self.ident()?;
+                Pseudo::Stated(format!("state({})", own.replace([' ', '\t', '\n', '\r', '\u{c}'], "\u{1}")))
+            }
+            "host" | "host-context" => {
                 self.skip_parens_inside()?;
                 Pseudo::Never
             }
@@ -685,6 +691,8 @@ fn simple_pseudo(name: &str) -> R<Pseudo> {
         "hover" => Pseudo::State(HOVER),
         "active" => Pseudo::State(ACTIVE),
         "target" => Pseudo::State(TARGET),
+        // (Said of each field as such a selector is asked: 03-html.js's `tellFields`.)
+        "user-valid" | "user-invalid" | "valid" | "invalid" | "in-range" | "out-of-range" => Pseudo::Stated(name.into()),
         "indeterminate" => Pseudo::State(INDETERMINATE),
         "popover-open" => Pseudo::State(POPOVER_OPEN),
         "modal" => Pseudo::State(MODAL),
@@ -696,14 +704,14 @@ fn simple_pseudo(name: &str) -> R<Pseudo> {
         "enabled" => Pseudo::Disabled(false),
         "link" | "any-link" | "-webkit-any-link" => Pseudo::Link,
         "visited" | "target-within" | "current" | "past" | "future" | "playing" | "paused"
-        | "user-invalid" | "user-valid" | "autofill" | "-webkit-autofill" | "picture-in-picture"
+        | "autofill" | "-webkit-autofill" | "picture-in-picture"
         | "closed" | "host" | "blank" | "local-link" => Pseudo::Never,
         "required" => Pseudo::Required(true),
         "optional" => Pseudo::Required(false),
         "read-write" => Pseudo::ReadWrite(true),
         "read-only" => Pseudo::ReadWrite(false),
         "placeholder-shown" => Pseudo::PlaceholderShown,
-        "default" | "valid" | "invalid" | "in-range" | "out-of-range" => Pseudo::NotState(0),
+        "default" => Pseudo::NotState(0),
         _ => return Err(()),
     })
 }
@@ -1069,6 +1077,7 @@ fn matches_pseudo(dom: &Dom, p: &Pseudo, id: Id, scope: Id) -> bool {
             }
             false
         }
+        Pseudo::Stated(word) => dom.stated.get(&id).is_some_and(|all| all.split(' ').any(|one| one == word)),
         Pseudo::Never => false,
     }
 }

@@ -222,7 +222,7 @@ impl Row {
     }
 }
 
-pub(crate) const COLOUR_FUNCTIONS: &[&str] = &["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark", "contrast-color"];
+pub(crate) const COLOUR_FUNCTIONS: &[&str] = &["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark", "contrast-color", "alpha"];
 pub(crate) const MATH_FUNCTIONS: &[&str] = &[
     "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
     "hypot", "log", "exp", "abs", "sign", "progress", "env",

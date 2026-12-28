@@ -2173,7 +2173,10 @@ uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
  *     itself not visible (visibility), for the nodes anchored to it. Without this entry, the initial anchors-visible: a node
  *     an edge or the center of its default anchor places does not show while that anchor is not visible, is in a node that does
  *     not show, or is scrolled out of a scroll container inside the containing block (LF_UI_SCENE_UNSEEN).
- * Names, the default anchor, the area, the window's scroll and what shows the node at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
+ *  10 the order its options are tried in (uint8, position-try-order): 1, of those that fit the one its insets leave the widest
+ *     room; 2, the tallest; the first of them, its own rules before its fallbacks, where two leave as much. Without this entry,
+ *     the first option that fits.
+ * Names, the default anchor, the area, the window's scroll, what shows the node and that order at most once; at most LF_UI_MAX_ANCHOR_RULES rules and LF_UI_MAX_ANCHOR_FALLBACKS
  * fallbacks. The record is read whole before anything is kept: one cut short, with an unknown tag or a value out
  * of range is LF_UI_MALFORMED_OPERATION, one past the bounds (or longer than LF_UI_MAX_ANCHOR_RECORD bytes)
  * LF_UI_INVALID_COUNT, and the node keeps the record it had; LF_UI_WRONG_DOCUMENT or LF_UI_STALE_ID for an

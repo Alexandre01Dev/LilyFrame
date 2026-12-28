@@ -99,7 +99,7 @@ fn function(name: &str, inner: &str, way: &Way) -> String {
             let sum = sum.strip_prefix("calc(").and_then(|s| s.strip_suffix(')')).unwrap_or(&sum).to_string();
             format!("{name}({}, {sum})", tidy(basis, &length))
         }
-        "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" => {
+        "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "alpha" => {
             let whole = format!("{name}({})", inner.to_ascii_lowercase());
             let relative = inner.trim_start().to_ascii_lowercase().starts_with("from ");
             if !relative && let Some(Some(color)) = super::paint::try_color(&whole) {

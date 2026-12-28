@@ -490,5 +490,6 @@ color-mix() = [in <.mix-space> ,]? [<color> && <percentage>?]#
 light-dark() = <color>, <color>
 light-dark-image() = [none | <image>], [none | <image>]
 contrast-color() = <color>
+alpha() = from <color> / <any>
 image-set() = [[<image> | <string>] [<resolution> || type(<string>)]?]#
 -webkit-cross-fade() = [none | <image>], [none | <image>], [<number> | <percentage>]

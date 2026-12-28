@@ -924,6 +924,17 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         view.reflow();
         unsafe { &*scripts }.sync_view_rebase(view);
     }
+    if op == "computed" {
+        // (The focus given to an element that had no box yet: it has one now.)
+        let due = data.borrow().focus_due.and_then(|(id, visible)| Some((*data.borrow().element_node.get(&id)?, visible)));
+        if let Some((node, visible)) = due {
+            data.borrow_mut().focus_due = None;
+            view.focus_for_script(node, visible);
+        }
+        if view.follow_focus() {
+            unsafe { &*scripts }.sync_view_rebase(view);
+        }
+    }
     let mut data = data.borrow_mut();
     // What the host granted is the page's: an iframe's realm or a worker asks with none of it (`with_calling_realm`).
     let page = asked_by_page();

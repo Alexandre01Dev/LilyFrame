@@ -437,6 +437,15 @@ impl Compilation {
         }
         let mut cased = value;
         value = lower_value(&property, &cased);
+        // (One the cascade did not resolve. A variable's: what the rules under its own gave, applied before it, stays. A
+        // keyframe's: as `revert-layer` is there.)
+        if value == "revert-rule" {
+            if substituted {
+                return;
+            }
+            value = "revert-layer".into();
+            cased.clone_from(&value);
+        }
         // (What a variable put there may be none of the property's values: it is then unset.)
         if substituted && super::facts::refused(&property, &value) {
             value = "unset".into();
@@ -481,6 +490,26 @@ impl Compilation {
                 return;
             }
         }
+        // The scopes it is in, and its own.
+        if property == "anchor-scope" {
+            let given = |c: &Computed, of: crate::html::ElementId| c.anchor_scopes.as_ref().and_then(|all| all.last()).filter(|own| own.of == of).map(|own| own.names.clone());
+            let own = match value.as_str() {
+                "inherit" => Some(self.current_element.and_then(|e| self.dom[e].parent).and_then(|above| given(parent, above))),
+                wide if WIDE_KEYWORDS.contains(&wide) => Some(None),
+                value => crate::anchor::scope(value),
+            };
+            if let (Some(own), Some(of)) = (own, self.current_element) {
+                c.anchor_scopes = match own {
+                    None => parent.anchor_scopes.clone(),
+                    Some(names) => {
+                        let mut scopes = parent.anchor_scopes.as_deref().cloned().unwrap_or_default();
+                        scopes.push(crate::anchor::AnchorScope { names, of });
+                        Some(Rc::new(scopes))
+                    }
+                };
+            }
+            return;
+        }
         // (Its own properties' CSS-wide keywords: none of them is inherited. `revert`: no browser style sets one.)
         if crate::anchor::names_one(&property) && WIDE_KEYWORDS.contains(&value.as_str()) {
             let from = if value == "inherit" { parent.anchor.clone() } else { None };
@@ -506,8 +535,13 @@ impl Compilation {
                 Rc::make_mut(c.anchor.get_or_insert_default()).target = target;
                 return;
             }
-            Some(crate::anchor::Anchored::Fallbacks(flips)) => {
-                Rc::make_mut(c.anchor.get_or_insert_default()).declared = flips;
+            Some(crate::anchor::Anchored::Order(order)) => {
+                Rc::make_mut(c.anchor.get_or_insert_default()).order = order;
+                return;
+            }
+            Some(crate::anchor::Anchored::Fallbacks(flips, order)) => {
+                let spec = Rc::make_mut(c.anchor.get_or_insert_default());
+                (spec.declared, spec.order) = (flips, order.unwrap_or(spec.order));
                 return;
             }
             Some(crate::anchor::Anchored::Visibility(visibility)) => {
@@ -3639,7 +3673,7 @@ fn with_current_color(value: &str, color: u32) -> Option<String> {
         } else if matches!(b, b'"' | b'\'') {
             quote = Some(b);
         } else if b == b'(' {
-            let colors = matches!(&lower[word..i], "color-mix" | "color" | "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch");
+            let colors = matches!(&lower[word..i], "color-mix" | "color" | "alpha" | "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch");
             open.push(colors || open.last() == Some(&true));
         } else if b == b')' {
             open.pop();

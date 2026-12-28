@@ -106,6 +106,8 @@ border border-block border-block-end border-block-start border-bottom border-inl
 accent-color caret-color|1|k||auto||
 alignment-baseline|1|||alphabetic auto baseline central hanging ideographic mathematical middle||
 anchor-name|1|v||none||
+anchor-scope|1,|v||all none||
+position-try-order|1|||most-block-size most-height most-inline-size most-width normal||
 animation-composition|1,|||accumulate add replace||
 aspect-ratio|3/|hiuz||auto||
 background|11,/|CPckpz||border-area border-box bottom center content-box fixed left local no-repeat none padding-box repeat repeat-x repeat-y right round scroll space text top|auto|-webkit-cross-fade -webkit-gradient -webkit-image-set -webkit-linear-gradient -webkit-radial-gradient -webkit-repeating-linear-gradient -webkit-repeating-radial-gradient conic-gradient cross-fade image-set linear-gradient radial-gradient repeating-conic-gradient repeating-linear-gradient repeating-radial-gradient url

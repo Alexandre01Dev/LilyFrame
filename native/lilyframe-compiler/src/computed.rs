@@ -612,6 +612,8 @@ pub struct Computed {
     pub math_depth: i32,
     pub math_compact: bool,
     pub math_shift_compact: bool,
+    /// The `anchor-scope`s it is in, its own last (`AnchorSpec::in_scopes`).
+    pub anchor_scopes: Option<Rc<Vec<crate::anchor::AnchorScope>>>,
     /// The display of the element whose box this one's is laid out in: its parent's, past display: contents.
     pub parent_display: Option<Atom>,
     pub line_height: f64,
@@ -1110,6 +1112,7 @@ impl Computed {
             math_depth: 0,
             math_compact: false,
             math_shift_compact: false,
+            anchor_scopes: None,
             parent_display: None,
             line_height: 0.0,
             line_height_kind: LineHeightKind::Normal,
@@ -1212,6 +1215,7 @@ impl Computed {
         c.font_size = parent.font_size;
         c.font_size_keyword = parent.font_size_keyword;
         c.font_size_absolute = parent.font_size_absolute;
+        c.anchor_scopes.clone_from(&parent.anchor_scopes);
         (c.math_depth, c.math_compact, c.math_shift_compact) = (parent.math_depth, parent.math_compact, parent.math_shift_compact);
         c.parent_display = Some(if parent.display == "contents" {
             parent.parent_display.clone().unwrap_or_else(|| "block".into())

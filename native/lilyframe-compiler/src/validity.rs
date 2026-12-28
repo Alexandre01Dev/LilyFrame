@@ -193,7 +193,7 @@ const SIZE_PROPERTIES: &[&str] = &[
     "min-inline-size", "min-block-size", "max-inline-size", "max-block-size",
 ];
 
-pub const WIDE_KEYWORDS: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer"];
+pub const WIDE_KEYWORDS: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer", "revert-rule"];
 
 pub(crate) const LENGTH_UNITS: &[&str] = &[
     "px", "em", "rem", "%", "vw", "vh", "vmin", "vmax", "ch", "ex", "cm", "mm", "in", "pt", "pc", "q", "fr", "lh",

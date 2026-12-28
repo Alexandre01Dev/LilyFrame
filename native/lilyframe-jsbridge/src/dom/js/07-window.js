@@ -2453,7 +2453,7 @@
   // written, then percent-decoded. `#` and `#top` lead to the top of the page, when nothing has that name.
   let targetElement = 0, targetIsTop = false;
   function updateTarget() {
-    if (targetElement) N.setState(targetElement, STATE_TARGET, false);
+    if (targetElement) { N.setState(targetElement, STATE_TARGET, false); setStated(targetElement, 'target', false); }
     targetElement = 0;
     const url = currentURL(), at = url.indexOf('#');
     targetIsTop = at >= 0 && at === url.length - 1;
@@ -2469,6 +2469,7 @@
     if (e) {
       targetElement = e;
       N.setState(e, STATE_TARGET, true);
+      setStated(e, 'target', true);
       revealAncestors(e);
     }
   }

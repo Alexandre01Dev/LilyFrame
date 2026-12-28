@@ -50,7 +50,7 @@ pub mod motion_preference;
 pub mod node;
 pub mod number;
 pub mod old_names;
-mod pattern;
+pub mod pattern;
 pub mod picker;
 pub mod prepared;
 pub mod quirks;

@@ -112,6 +112,12 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             "checked" if element.tag == "input" => {
                 features.extend(["checked", "valid", "invalid", "indeterminate", "default"].map(|p| (4, p.to_string())));
             }
+            // What its scripts say of it (`:target`, `:state()`), a field's judgement among them.
+            crate::selector::STATES => {
+                if matches!(element.tag.as_str(), "input" | "textarea" | "select" | "button") {
+                    features.extend(["valid", "invalid"].map(|p| (4, p.to_string())));
+                }
+            }
             "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
             // An image's picture, its size and its text: its own, and a rule sees them by an attribute selector only.
             "src" | "srcset" | "sizes" | "width" | "height" | "alt" | "loading" | "decoding" | "fetchpriority" | "crossorigin" if element.tag == "img" => {}

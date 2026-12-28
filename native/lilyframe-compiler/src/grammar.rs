@@ -736,7 +736,11 @@ fn color(token: &Token) -> bool {
         Token::Hash(digits) => matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|b| b.is_ascii_hexdigit()),
         Token::Word(name) => crate::accepted::is_color_name(name),
         Token::Function(name, inside, _) => match *name {
-            "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix" | "light-dark" | "contrast-color" => {
+            "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix" | "light-dark" | "contrast-color" | "alpha" => {
+                // (Its alpha is one value, and names no channel but its own.)
+                if *name == "alpha" && !(inside.len() == 4 && !matches!(&inside[3], Token::Word(word) if !matches!(*word, "alpha" | "none"))) {
+                    return false;
+                }
                 let name = match *name {
                     "rgba" => "rgb",
                     "hsla" => "hsl",

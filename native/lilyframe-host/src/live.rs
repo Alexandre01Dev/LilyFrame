@@ -3028,6 +3028,19 @@ impl LiveSite {
                     self.changes.note_previous(e, VIEW_TRANSITION, before.as_deref());
                     return true;
                 }
+                // (The states its scripts say it is in: `:target`, `:state()`.)
+                if name == "states" {
+                    use lilyframe_compiler::selector::STATES;
+                    let before = self.dom[e].attr(STATES).map(str::to_string);
+                    if let crate::record::PropValue::Text(states) = value {
+                        self.dom.el(e).set_attr(STATES, states.clone());
+                    } else {
+                        self.dom.el(e).remove_attr(STATES);
+                    }
+                    self.changes.attributes.insert(e);
+                    self.changes.note_previous(e, STATES, before.as_deref());
+                    return true;
+                }
                 self.changes.attributes.insert(e);
                 // Noted as the attribute the compiler reads it from, with its value before (a textarea's value, its
                 // text): what a rule naming it can reach is restyled, no more (`[value]`, `:checked`, `:empty`). Monaco
@@ -4408,6 +4421,26 @@ mod tests {
             assert!(!live.dom()[element].has_attr("indeterminate"));
             assert!(live.dom()[element].has_attr("checked"));
         }
+    }
+
+    /// The states scripts say an element is in are no attribute of its page, and restyle what a rule asks of them alone.
+    #[test]
+    fn a_state_scripts_tell_restyles_what_names_it() {
+        let html = "<!doctype html><style>i{color:red} i:hover{margin:1px} #a:target ~ i{color:blue} p:state(on){margin:5px}</style><p id=a>x</p><i id=b>y</i>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let of = |live: &LiveSite, id: &str| live.dom().find_by_id(DOCUMENT, id).unwrap();
+        let (a, b) = (of(&live, "a"), of(&live, "b"));
+        let id = live.js_id(a).unwrap();
+        let mut states = live.compile().unwrap().live.expect("a page with :hover has states");
+        let colour = |states: &mut LiveStates| states.resolved_style(b, None, None, Some("color")).unwrap().remove(0).1;
+        assert_eq!(colour(&mut states), "rgb(255, 0, 0)");
+        for (told, seen) in [(r#""target""#, "rgb(0, 0, 255)"), (r#""user""#, "rgb(255, 0, 0)"), (r#""user target""#, "rgb(0, 0, 255)"), ("null", "rgb(255, 0, 0)")] {
+            live.apply(&record_of(&format!(r#"{{"o":"prop","i":{id},"n":"states","v":{told}}}"#)));
+            let (touched, changes) = (live.take_touched(), live.take_changes());
+            assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
+            assert_eq!(colour(&mut states), seen, "{told}");
+        }
+        assert!(!live.dom()[a].has_attr(lilyframe_compiler::selector::STATES));
     }
 
     /// The records that change an element's children note whether it was empty before the batch's first of them

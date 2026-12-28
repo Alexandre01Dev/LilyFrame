@@ -653,3 +653,40 @@ fn a_page_says_whether_its_navigations_have_a_view_transition() {
     assert_eq!(kept("@view-transition { navigation: auto } @media (min-width: 9000px) { @view-transition { navigation: none } }").as_deref(), Some(""));
     assert_eq!(kept("@view-transition { navigation: auto } @view-transition { navigation: none }"), None);
 }
+
+/// `revert-rule` where a variable is none leaves what the rules under its own gave (Edge 159).
+#[test]
+fn a_rule_rolled_back_by_a_variable_leaves_the_others() {
+    let p = page("#a { width: 30px } div { height: 20px } #a { width: var(--none, revert-rule); height: var(--none, revert-rule) }", "<div id=a></div>");
+    let style = &node(&p, "a").style;
+    assert_eq!((style.width, style.height), (px(30.0), px(20.0)));
+}
+
+/// Two scopes of the same declarations are two scopes: the second's box does not find the first's anchor.
+#[test]
+fn alike_sisters_have_each_their_own_scope_of_anchors() {
+    let p = page(".s { anchor-scope: --n } .a { anchor-name: --n } .t { position: absolute; left: anchor(--n right, 1px) }", "<div class=s><i class=t id=t>x</i><i class=a id=a>x</i></div><div class=s><i class=t id=u>x</i><i class=a id=b>x</i></div>");
+    let names = |id: &str| node(&p, id).anchor.as_ref().map(|spec| spec.names.clone()).unwrap_or_default();
+    assert!(names("a").len() == 1 && names("a") != names("b"), "{:?} {:?}", names("a"), names("b"));
+}
+
+/// `alpha()`: read back as Edge 159 writes it, and drawn; the element's own colour in it too.
+#[test]
+fn a_colour_takes_another_alpha() {
+    use lilyframe_compiler::cascade::supports;
+    let html = |css: &str, body: &str| format!("<!doctype html><style>{css}</style>{body}");
+    let options = CompileOptions { viewport_width: 800.0, viewport_height: 600.0, states: true, keep_compilation: true, ..CompileOptions::default() };
+    let html = html("#a { color: rgb(10, 20, 30); background-color: alpha(from currentcolor / .5) } #b { background-color: alpha(from oklch(.7 .1 200) / .3); fill: rgb(from currentcolor r g b / .5) }", "<div id=a>x</div><div id=b>y</div>");
+    let mut p = compile(&html, options);
+    let mut read = |id: &str, property: &str| {
+        let element = p.dom.find_by_id(lilyframe_compiler::html::DOCUMENT, id).unwrap();
+        p.resolved_style(element, None, None, Some(property)).unwrap()[0].1.clone()
+    };
+    assert_eq!(read("a", "background-color"), "color(srgb 0.0392157 0.0784314 0.117647 / 0.5)");
+    assert_eq!(read("b", "background-color"), "oklch(0.7 0.1 200 / 0.3)");
+    assert_eq!(read("b", "fill"), "color(srgb 0 0 0 / 0.5)");
+    assert!(supports("(color: alpha(from red / 50%))") && supports("(color: alpha(from red / calc(alpha / 2)))"));
+    for wrong in ["alpha(from red)", "alpha(red)", "alpha(from red / r)", "alpha(from red .5)"] {
+        assert!(!supports(&format!("(color: {wrong})")), "{wrong}");
+    }
+}

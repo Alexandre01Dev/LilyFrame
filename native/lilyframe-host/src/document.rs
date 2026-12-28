@@ -1805,6 +1805,9 @@ impl Document {
         if !places {
             return bytes;
         }
+        if spec.order != 0 {
+            bytes.extend([10, spec.order]);
+        }
         if let Some(target) = spec.target.as_deref() {
             bytes.push(2);
             bytes.extend(intern(target).to_le_bytes());

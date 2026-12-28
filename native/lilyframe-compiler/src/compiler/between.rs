@@ -642,7 +642,7 @@ fn wide_of(part: &Part) -> Option<[f64; 4]> {
         Part::Wide(c) => Some(*c),
         Part::Color(c) => {
             let channel = |shift: u32| f64::from(c >> shift & 0xFF) / 255.0;
-            let (l, a, b) = crate::css_color::oklab(crate::css_color::Rgb { r: channel(24), g: channel(16), b: channel(8), a: channel(0) });
+            let (l, a, b) = crate::css_color::oklab(crate::css_color::Rgb { r: channel(24), g: channel(16), b: channel(8), a: channel(0), ..Default::default() });
             Some([l, a, b, channel(0)])
         }
         _ => None,

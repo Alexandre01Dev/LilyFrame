@@ -333,6 +333,9 @@ pub struct Dom {
     sheet_texts: HashMap<u32, String>,
     /// Other namespaces' URIs, by node (NS_OTHER).
     pub ns_uris: HashMap<Id, u32>,
+    /// The states an element is in that nothing else says, in words (`:state()`, a field its user has changed), as scripts say
+    /// them (03-html.js's `setStated`, which forgets those of a node freed).
+    pub stated: HashMap<Id, String>,
     pub doctype_ids: HashMap<Id, (String, String)>,
     /// Parsed selectors, by their text.
     pub selectors: HashMap<String, std::rc::Rc<selectors::Selector>>,
@@ -429,6 +432,8 @@ impl Default for Dom {
 /// The prefix by which the scripts' side writes an attribute as it is read back, the host having it as it was written
 /// (a `style`: 03-html.js, `settleStyle`).
 const AS_READ: &str = "\u{1}";
+/// The prefix that says the states an element is in instead of an attribute (`Dom::stated`).
+const AS_STATES: &str = "\u{2}";
 
 impl Dom {
     pub fn new() -> Dom {
@@ -439,6 +444,7 @@ impl Dom {
             texts: Vec::new(),
             free_texts: Vec::new(),
             attrs: Vec::new(),
+            stated: HashMap::new(),
             free_attrs: Vec::new(),
             templates: HashMap::new(),
             shadows: HashMap::new(),
@@ -880,6 +886,14 @@ impl Dom {
             let place = self.attrs(id).iter().position(|a| a.ns == ns && self.atoms.get(a.local) == local);
             if let Some(i) = place {
                 self.attrs_mut(id)[i].value = value.into();
+            }
+            return;
+        }
+        if prefix == AS_STATES {
+            if value.is_empty() {
+                self.stated.remove(&id);
+            } else {
+                self.stated.insert(id, value.into());
             }
             return;
         }
@@ -1525,6 +1539,7 @@ impl Dom {
         }
         self.outer.remove(&id);
         self.ns_uris.remove(&id);
+        self.stated.remove(&id);
         if n.kind == DOCTYPE {
             self.doctype_ids.remove(&id);
         }

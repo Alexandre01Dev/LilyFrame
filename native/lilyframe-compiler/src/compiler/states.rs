@@ -1422,6 +1422,7 @@ fn inherits_but_custom(a: &Computed, b: &Computed) -> bool {
         && a.list_style_image == b.list_style_image
         && a.font_size_keyword == b.font_size_keyword
         && a.font_size_absolute == b.font_size_absolute
+        && a.anchor_scopes == b.anchor_scopes
         && (a.math_depth, a.math_compact, a.math_shift_compact) == (b.math_depth, b.math_compact, b.math_shift_compact)
         && a.lang == b.lang
         && a.color_canvas_text == b.color_canvas_text

@@ -632,7 +632,7 @@ impl Compilation {
             return if c.wide & wide::TEXT != 0 { self.wide_text(element, pseudo, c) } else { None };
         }
         let shadows = matches!(name, "box-shadow" | "text-shadow");
-        if !shadows && !name.contains("color") && !matches!(name, "fill" | "stroke") || crate::css_color::is_wide(value) || matches!(name, "color-scheme" | "color-interpolation" | "color-rendering") {
+        if !shadows && !name.contains("color") && !matches!(name, "fill" | "stroke") || crate::css_color::is_wide(value) && !value.contains("(from ") || matches!(name, "color-scheme" | "color-interpolation" | "color-rendering") {
             return None;
         }
         let list = self.declared_list(element, pseudo);
@@ -651,7 +651,11 @@ impl Compilation {
             "box-shadow" => &["box-shadow", "-webkit-box-shadow"],
             _ => &longhand,
         };
-        let is_colour = |word: &&str| super::paint::try_color(&lower_invariant(word)).is_some();
+        let is_colour = |word: &&str| {
+            let word = lower_invariant(word);
+            // (One made of the text's own, `rgb(from currentcolor …)`, is a colour whatever that one is.)
+            super::paint::try_color(&word).is_some() || word.contains('(') && word.contains("currentcolor") && super::paint::try_color(&word.replace("currentcolor", "black")).is_some()
+        };
         let Some((which, declared)) = self.declared(&list, names, c) else {
             // (Nothing said: `currentcolor` where the text's colour is what is told.)
             return (c.wide & wide::TEXT != 0 && !shadows && value == css_color(c.color)).then(|| self.wide_text(element, pseudo, c)).flatten();

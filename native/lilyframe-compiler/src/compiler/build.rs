@@ -730,6 +730,12 @@ impl Compilation {
             node.clip_path = if none { None } else { c.clip_path.as_deref().or_else(|| c.positioned_clip()).cloned().map(Box::new) };
             node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };
             node.anchor = anchor.as_deref().filter(|a| !none && !a.is_empty()).map(|a| Box::new(a.clone()));
+            if let Some(spec) = node.anchor.as_mut().filter(|spec| spec.order > 2) {
+                spec.order = if (spec.order == 3) == around.vertical { 2 } else { 1 };
+            }
+            if let (Some(spec), Some(scopes)) = (&mut node.anchor, &c.anchor_scopes) {
+                spec.in_scopes(scopes);
+            }
             node.blend = if none { 0 } else { c.mix_blend };
             node.transitions = !none && c.context_reasons & crate::computed::context::VIEW_TRANSITION != 0;
             node.fit = (self.dom[element].tree == crate::html::VIEW_TRANSITION_TREE).then(|| Box::new(super::compute::object_fit(&c)));

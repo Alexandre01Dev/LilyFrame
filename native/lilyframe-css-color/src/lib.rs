@@ -75,10 +75,32 @@ pub struct Rgb {
     pub g: f64,
     pub b: f64,
     pub a: f64,
+    pub hue: Hue,
+}
+
+/// The hue of a colour written, or mixed, in a space of lightness, chroma and hue: `No` for `none`. (Read from another space it
+/// is `Read`: whether it has one is then for its chroma to say, `hueless`.)
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Hue {
+    #[default]
+    Read,
+    Lch,
+    Oklch,
+    No,
 }
 
 fn rgb(r: f64, g: f64, b: f64, a: f64) -> Rgb {
-    Rgb { r, g, b, a }
+    Rgb { r, g, b, a, hue: Hue::Read }
+}
+
+/// The hue of a colour of `space`, which has one or not.
+fn hue_of(space: &str, has: bool) -> Hue {
+    match space {
+        "lch" | "oklch" if !has => Hue::No,
+        "lch" => Hue::Lch,
+        "oklch" => Hue::Oklch,
+        _ => Hue::Read,
+    }
 }
 
 pub type Named<'a> = &'a dyn Fn(&str) -> Option<u32>;
@@ -226,16 +248,41 @@ pub fn try_parse(value: &str, named: Named, limits: Limits) -> Option<Rgb> {
         let black = (light + 0.05) / 0.05 >= 1.05 / (light + 0.05);
         return Some(unpack(if black { 0x0000_00FF } else { 0xFFFF_FFFF }));
     }
+    if function == "alpha" {
+        let (_, origin, alpha) = with_alpha(inner, named, limits)?;
+        return Some(Rgb { a: alpha.unwrap_or(0.0), ..origin });
+    }
     let mut args = tokens(inner);
     // The relative syntax: from <origin>, then the channels, in which the origin's channels are keywords.
     let mut bound: Option<Bound> = None;
+    let mut hueless_origin = false;
     if args.len() > 1 && args[0] == "from" {
         let origin = try_parse(&args[1], named, limits)?;
         args.drain(0..2);
         let space = if function == "color" && !args.is_empty() { args[0].clone() } else { function.to_string() };
         bound = Some(channels(origin, &space)?);
+        hueless_origin = has_no_hue(origin, function);
     }
-    from_function(function, args, bound.as_ref(), limits.math)
+    let has_hue = args.get(2).is_none_or(|hue| hue != "none" && !(hueless_origin && hue == "h"));
+    let color = from_function(function, args, bound.as_ref(), limits.math)?;
+    Some(Rgb { hue: hue_of(function, has_hue), ..color })
+}
+
+/// `alpha(from <colour> / <alpha>)`'s arguments (CSS Color 5 §4.3): the colour as written, as it is, and the alpha it is given (None
+/// for `none`), in which `alpha` is its own. (Without one it is no colour in Chromium 159.)
+fn with_alpha(inner: &str, named: Named, limits: Limits) -> Option<(String, Rgb, Option<f64>)> {
+    let args: [String; 4] = tokens(inner).try_into().ok()?;
+    let [from, origin, slash, alpha] = args;
+    if from != "from" || slash != "/" {
+        return None;
+    }
+    let color = try_parse(&origin, named, limits)?;
+    if alpha == "none" {
+        return Some((origin, color, None));
+    }
+    let bound = Bound::from([("alpha", color.a)]);
+    let given = number(&alpha, Some(&bound), 1.0, false, limits.math)?;
+    Some((origin, color, Some(clamp(given, 0.0, 1.0))))
 }
 
 /// A colour as a computed value writes it where it is not of the old notations: its space, its three channels in it and
@@ -257,17 +304,39 @@ pub fn spelled(value: &str, named: Named, limits: Limits) -> Option<Spelled> {
     let of = |space: &str, c: [f64; 3], alpha: f64| Some(Spelled { space: space.into(), channels: c.map(Some), alpha: Some(alpha) });
     let in_srgb = || of("srgb", [color.r, color.g, color.b], color.a);
     if function == "color-mix" {
-        let (space, c, alpha) = mixed(inner, named, limits)?;
-        return if matches!(space.as_str(), "srgb" | "hsl" | "hwb") { in_srgb() } else { of(if space == "xyz" { "xyz-d65" } else { &space }, c, alpha) };
+        let (space, c, alpha, has_hue) = mixed(inner, named, limits)?;
+        // (Two greys have no hue to give, and are then written in their space.)
+        return match space.as_str() {
+            "hsl" | "hwb" if !has_hue => Some(Spelled { space, channels: [None, Some(c[1] * 100.0), Some(c[2] * 100.0)], alpha: Some(alpha) }),
+            "srgb" | "hsl" | "hwb" => in_srgb(),
+            "lch" | "oklch" if !has_hue => Some(Spelled { space, channels: [Some(c[0]), Some(c[1]), None], alpha: Some(alpha) }),
+            space => of(if space == "xyz" { "xyz-d65" } else { space }, c, alpha),
+        };
+    }
+    // (In its colour's own space.)
+    if function == "alpha" {
+        let (origin, _, alpha) = with_alpha(inner, named, limits)?;
+        let own = spelled(&origin, named, limits).or_else(in_srgb)?;
+        return Some(Spelled { alpha, ..own });
     }
     let mut args = tokens(inner);
     let mut bound = None;
+    // (The hue of a grey is `none` where it is asked for as it is.)
+    let mut hueless_origin = false;
     if args.len() > 1 && args[0] == "from" {
-        if matches!(function, "rgb" | "rgba" | "hsl" | "hsla" | "hwb") {
+        if matches!(function, "rgb" | "rgba") {
             return in_srgb();
         }
         let origin = try_parse(&args[1], named, limits)?;
         args.drain(0..2);
+        hueless_origin = has_no_hue(origin, function);
+        if matches!(function, "hsl" | "hsla" | "hwb") {
+            if !hueless_origin || args[0] != "h" {
+                return in_srgb();
+            }
+            let (c, alpha) = components(&args, channels(origin, function).as_ref(), [0.0, 100.0, 100.0], 0, limits.math)?;
+            return Some(Spelled { space: function[..3].into(), channels: [None, Some(c[1]), Some(c[2])], alpha: Some(alpha) });
+        }
         bound = Some(channels(origin, args.first().filter(|_| function == "color").map_or(function, |space| space.as_str()))?);
     }
     let (space, scale, hue) = match function {
@@ -286,7 +355,7 @@ pub fn spelled(value: &str, named: Named, limits: Limits) -> Option<Spelled> {
         }
     }
     let given: Vec<&String> = args.iter().filter(|a| *a != "/").collect();
-    let kept = |i: usize, v: f64| (given.get(i).is_none_or(|text| *text != "none")).then_some(v);
+    let kept = |i: usize, v: f64| (given.get(i).is_none_or(|text| *text != "none" && !(hueless_origin && *text == "h"))).then_some(v);
     Some(Spelled {
         space: if space == "xyz" { "xyz-d65".into() } else { space },
         channels: [kept(0, c[0]), kept(1, c[1]), kept(2, c[2])],
@@ -622,6 +691,7 @@ fn number_term(s: &[char], at: &mut usize, start: usize) -> Option<Term> {
 /// The origin's channels as the relative syntax names them in a space (CSS Color 5 §4): numbers, alpha 0..1.
 fn channels(c: Rgb, space: &str) -> Option<Bound> {
     let mut d: Bound = HashMap::new();
+    let hue = |a: f64, b: f64| if has_no_hue(c, space) { 0.0 } else { hue(a, b) };
     d.insert("alpha", c.a);
     match space {
         "rgb" | "rgba" => {
@@ -864,18 +934,19 @@ fn hwb(hue: f64, white: f64, black: f64, alpha: f64) -> Rgb {
 
 /// color-mix(in <space> [<hue> hue], <color> [p], <color> [p]) (CSS Color 5 §2).
 fn mix(inner: &str, named: Named, limits: Limits) -> Option<Rgb> {
-    let (space, c, alpha) = mixed(inner, named, limits)?;
+    let (space, c, alpha, has_hue) = mixed(inner, named, limits)?;
     let color = match space.as_str() {
         "srgb" => rgb(c[0], c[1], c[2], alpha),
         "hsl" => hsl(c[0], c[1], c[2], alpha),
         "hwb" => hwb(c[0], c[1], c[2], alpha),
         _ => from_space(&space, c[0], c[1], c[2], alpha).unwrap_or_default(),
     };
-    matches!(space.as_str(), "srgb" | "hsl" | "hwb" | "srgb-linear" | "lab" | "lch" | "oklab" | "oklch" | "xyz" | "xyz-d65" | "xyz-d50" | "display-p3").then_some(color)
+    let known = matches!(space.as_str(), "srgb" | "hsl" | "hwb" | "srgb-linear" | "lab" | "lch" | "oklab" | "oklch" | "xyz" | "xyz-d65" | "xyz-d50" | "display-p3");
+    known.then_some(Rgb { hue: hue_of(&space, has_hue), ..color })
 }
 
-/// A mix's space, its channels there and its alpha.
-fn mixed(inner: &str, named: Named, limits: Limits) -> Option<(String, [f64; 3], f64)> {
+/// A mix's space, its channels there, its alpha, and whether one of its colours has a hue.
+fn mixed(inner: &str, named: Named, limits: Limits) -> Option<(String, [f64; 3], f64, bool)> {
     let parts = split_top_level(inner, ',');
     if parts.len() != 3 {
         return None;
@@ -908,10 +979,12 @@ fn mixed(inner: &str, named: Named, limits: Limits) -> Option<(String, [f64; 3],
     let hue_index = if matches!(space, "hsl" | "hwb") { 0 } else { 2 };
     // A grey, white, black or transparent has no hue of its own: the mix keeps the other's (CSS Color 4 §4.4.1 and
     // §12.2; Bootstrap 6's tints, `color-mix(in oklch, var(--bs-white) 60%, oklch(...))`, were violet for blue).
+    let lacks = (has_no_hue(first, space), has_no_hue(second, space));
     if polar {
-        match (hueless(a1, space), hueless(a2, space)) {
+        match lacks {
             (true, false) => a1[hue_index] = a2[hue_index],
             (false, true) => a2[hue_index] = a1[hue_index],
+            (true, true) => (a1[hue_index], a2[hue_index]) = (0.0, 0.0),
             _ => {}
         }
     }
@@ -923,17 +996,29 @@ fn mixed(inner: &str, named: Named, limits: Limits) -> Option<(String, [f64; 3],
         }
     }
     alpha *= alpha_scale;
-    Some((space.to_string(), mixed, alpha))
+    Some((space.to_string(), mixed, alpha, lacks != (true, true)))
 }
 
-/// Whether a colour's hue says nothing in a polar space (`coordinates`): no saturation, no chroma but what converting an
-/// sRGB grey leaves, or white and black that fill it.
+/// Whether a colour has no hue in a polar space: `none` where it was written there, else by its chroma (`hueless`).
+fn has_no_hue(color: Rgb, space: &str) -> bool {
+    match (space, color.hue) {
+        ("lch", Hue::Lch) | ("oklch", Hue::Oklch) => false,
+        ("lch" | "oklch", Hue::No) => true,
+        ("hsl" | "hsla" | "hwb" | "lch" | "oklch", _) => {
+            let space = if space == "hsla" { "hsl" } else { space };
+            coordinates(color, space).is_some_and(|c| hueless(c, space))
+        }
+        _ => false,
+    }
+}
+
+/// Whether a colour's hue says nothing in a polar space it is read in (`coordinates`): no saturation, too little chroma for
+/// one (Edge 159: under 0.02, in Oklch as in LCH), or white and black that fill it.
 fn hueless(c: [f64; 3], space: &str) -> bool {
     match space {
         "hsl" => c[1] <= 1e-6,
         "hwb" => c[1] + c[2] >= 1.0 - 1e-6,
-        "lch" => c[1] <= 0.02,
-        _ => c[1] <= 1e-4,
+        _ => c[1] < 0.02,
     }
 }
 
@@ -1192,6 +1277,46 @@ mod tests {
     }
 
     /// A mix's digits are Chromium's, whose conversions go through rounded matrices (Edge 159's own answers).
+    /// `alpha()`, as Edge 159 computes and writes it.
+    #[test]
+    fn a_colour_with_another_alpha_is_in_its_own_space() {
+        let said = |v: &str| spelled(v, &simple, LIMITS).map(|s| (s.space, s.channels.map(|c| (c.unwrap() * 1e3).round() / 1e3), s.alpha.map(|a| (a * 1e3).round() / 1e3)));
+        let is = |space: &str, channels: [f64; 3], alpha: Option<f64>| Some((space.to_string(), channels, alpha));
+        assert_eq!(said("alpha(from red / 50%)"), is("srgb", [1.0, 0.0, 0.0], Some(0.5)));
+        assert_eq!(said("alpha(from rgb(0 51 0 / .4) / calc(alpha / 2))"), is("srgb", [0.0, 0.2, 0.0], Some(0.2)));
+        assert_eq!(said("alpha(from oklch(.7 .1 200) / .3)"), is("oklch", [0.7, 0.1, 200.0], Some(0.3)));
+        assert_eq!(said("alpha(from color(display-p3 1 0 0) / 2)"), is("display-p3", [1.0, 0.0, 0.0], Some(1.0)));
+        assert_eq!(said("alpha(from red / none)"), is("srgb", [1.0, 0.0, 0.0], None));
+        assert_eq!(said("alpha(from alpha(from red / .5) / calc(alpha * .5))"), is("srgb", [1.0, 0.0, 0.0], Some(0.25)));
+        assert_eq!(try_color("alpha(from #00f / -1)", LIMITS), Some(Some(0x0000_FF00)));
+        for wrong in ["alpha(from red)", "alpha(red)", "alpha(from red .5)", "alpha(from red / r)", "alpha(from red / .5 .5)", "alpha(from red, .5)"] {
+            assert_eq!(try_color(wrong, LIMITS), None, "{wrong}");
+        }
+    }
+
+    /// The hue of a colour nearly grey, as Edge 159 has it: none once read in another space, its own where it was written in it.
+    #[test]
+    fn a_colour_nearly_grey_has_no_hue_to_give() {
+        let said = |v: &str| {
+            let s = spelled(v, &simple, LIMITS).unwrap_or_else(|| panic!("{v}"));
+            // (A hue to the degree: at so little chroma, the way to sRGB and back moves it by a tenth of one.)
+            let digits = |i: usize| if i == 2 && s.space.ends_with("lch") { 0 } else { 2 };
+            let said: Vec<String> = s.channels.iter().enumerate().map(|(i, c)| c.map_or("none".into(), |c| format!("{c:.*}", digits(i)))).collect();
+            format!("{} {}", s.space, said.join(" "))
+        };
+        for (value, wanted) in [
+            ("oklch(from rgb(1 2 3) l c h)", "oklch 0.08 0.01 none"), ("oklch(from rgb(10 20 30) l c h)", "oklch 0.19 0.03 249"), ("oklch(from rgb(1 2 3) l .1 calc(h + 30))", "oklch 0.08 0.10 30"),
+            ("oklch(from oklch(.5 .01 100) l c h)", "oklch 0.50 0.01 100"), ("oklch(from oklch(.5 0 none) l c h)", "oklch 0.50 0.00 none"), ("oklch(from lch(50 1 100) l c h)", "oklch 0.57 0.00 none"),
+            ("lch(from rgb(60 60 61) l c h)", "lch 25.34 0.64 286"), ("lch(from gray l c h)", "lch 53.58 0.01 none"), ("oklch(from gray l h c)", "oklch 0.60 none 0"),
+            ("hsl(from gray h s l)", "hsl none 0.00 50.20"), ("hsl(from gray calc(h + 30) s l)", "srgb 0.50 0.50 0.50"), ("hwb(from gray h w b)", "hwb none 50.20 49.80"),
+            ("color-mix(in oklch, rgb(60 60 61), red)", "oklch 0.49 0.13 29"), ("color-mix(in oklch, oklch(.5 .01 100), red)", "oklch 0.56 0.13 65"), ("color-mix(in oklch, gray, white)", "oklch 0.80 0.00 none"),
+            ("color-mix(in hsl, gray, gray)", "hsl none 0.00 50.20"), ("color-mix(in hsl, gray, red)", "srgb 0.75 0.25 0.25"), ("color-mix(in oklch, oklch(.5 .01 100), oklch(.5 .01 200))", "oklch 0.50 0.01 150"),
+            ("oklch(from color-mix(in oklch, gray, white) l c h)", "oklch 0.80 0.00 none"),
+        ] {
+            assert_eq!(said(value), wanted, "{value}");
+        }
+    }
+
     #[test]
     fn a_mix_is_written_with_chromiums_digits() {
         let named = &|s: &str| Some(match s { "red" => 0xFF0000FF, "blue" => 0x0000FFFF, "lime" => 0x00FF00FF, "white" => 0xFFFFFFFF, "#808080" => 0x808080FF, "transparent" => 0, _ => return None });

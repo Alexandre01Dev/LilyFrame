@@ -1586,7 +1586,8 @@ fn precedence(a: &Found, b: &Found) -> Ordering {
 ///
 /// A property's `revert-layer` rolls its cascade back to the layers under its own: it is dropped, and with it each
 /// declaration of that property it outranks in the same origin, importance and layer. `revert` rolls back to the
-/// origin under its own: each it outranks in the same origin goes. Both of the `all` shorthand do so for every property
+/// origin under its own: each it outranks in the same origin goes. `revert-rule` (Cascade 6 §6.3) rolls back its own rule, or its
+/// style attribute: each of that one's it outranks goes. All of the `all` shorthand do so for every property
 /// but `direction`, `unicode-bidi` and the custom ones; its other values (`initial`, `inherit`, `unset`) stand for
 /// each property declared for the element and the inherited ones, at its place. What is left falls to the lower
 /// declarations, which come first (Kassina's `all: revert-layer` under `[data-kx]` in its `lf-page` layer: a div a
@@ -1602,14 +1603,16 @@ fn resolved(found: Vec<Found>) -> (Vec<Cascaded>, Vec<String>) {
     let mut keep = vec![true; n];
     for i in (0..n).rev() {
         let kind = wide(&found[i].value.declaration);
-        if !keep[i] || !matches!(kind, Some("revert" | "revert-layer")) {
+        if !keep[i] || !matches!(kind, Some("revert" | "revert-layer" | "revert-rule")) {
             continue;
         }
         keep[i] = false;
         let property = found[i].value.declaration.property.to_ascii_lowercase();
         let user_agent = |f: &Found| f.rank == 0 || f.rank == 5;
         for j in 0..i {
-            let same = if kind == Some("revert-layer") {
+            let same = if kind == Some("revert-rule") {
+                found[j].order == found[i].order && user_agent(&found[j]) == user_agent(&found[i])
+            } else if kind == Some("revert-layer") {
                 found[j].rank == found[i].rank && compare_layers(&found[j].layer, &found[i].layer) == Ordering::Equal
             } else {
                 user_agent(&found[j]) == user_agent(&found[i])
@@ -1676,13 +1679,13 @@ fn wide(d: &Declaration) -> Option<&'static str> {
     WIDE.iter().find(|w| v.eq_ignore_ascii_case(w)).copied()
 }
 
-/// Whether a declaration takes others' place (`resolved`): `revert`, `revert-layer`, the `all` shorthand.
+/// Whether a declaration takes others' place (`resolved`): `revert`, `revert-layer`, `revert-rule`, the `all` shorthand.
 fn resets(d: &Declaration) -> bool {
-    matches!(wide(d), Some("revert" | "revert-layer")) || d.property.eq_ignore_ascii_case("all")
+    matches!(wide(d), Some("revert" | "revert-layer" | "revert-rule")) || d.property.eq_ignore_ascii_case("all")
 }
 
 /// The CSS-wide keywords as `resolved` reads them.
-const WIDE: &[&str] = &["revert-layer", "revert", "initial", "inherit", "unset"];
+const WIDE: &[&str] = &["revert-layer", "revert-rule", "revert", "initial", "inherit", "unset"];
 
 /// Inherited properties the compiler's list leaves to their own code: `all: initial` sets them too.
 const ALSO_INHERITED: &[&str] = &["color", "visibility", "cursor", "font-variant", "text-shadow", "list-style-type", "list-style-position", "quotes"];
@@ -5510,12 +5513,12 @@ mod tests {
         let text = c.entries[5].source().to_string();
         assert_eq!(text, format!("{long}: .r5"));
         // A rule the compiler cannot evaluate names its sheet and its selectors.
-        let dom = parse("<input type=file required id=p>", false);
+        let dom = parse("<input id=p>", false);
         let mut c = Cascade::new(media, None);
-        c.add("input:valid { color: red }", Origin::Author, "b.css", None, None);
+        c.add("input:blank { color: red }", Origin::Author, "b.css", None, None);
         let mut pseudo = Vec::new();
         c.cascade(&dom, dom.find_by_id(DOCUMENT, "p").unwrap(), None, &mut pseudo);
-        assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: input:valid)")), "{:?}", c.unsupported);
+        assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: input:blank)")), "{:?}", c.unsupported);
     }
 
     /// The cache of matched rules keeps a rule's place and a declaration's index (`matched_rules`). Should it name a
@@ -5702,6 +5705,29 @@ mod tests {
         assert!(!v.contains_key("margin") && !v.contains_key("margin-top"), "{v:?}");
         let v = last_values("@layer a { div { display: grid } } div { display: revert }", "<!doctype html><div>x</div>", None);
         assert_eq!(v.get("display").map(String::as_str), Some("block"), "{v:?}");
+    }
+
+    /// `revert-rule` rolls back to the rule under its own, through any origin of the page's, with what its own rule says of the
+    /// property whether important or not (Edge 159's answers).
+    #[test]
+    fn revert_rule_rolls_back_its_own_rule() {
+        let color = |css: &str, inline: Option<&str>| last_values(css, "<!doctype html><div>x</div>", inline).get("color").cloned();
+        for (css, inline, value) in [
+            ("div { color: red } div { color: blue; color: revert-rule }", None, Some("red")),
+            ("div { color: red } div { color: revert-rule } div { color: revert-rule }", None, Some("red")),
+            ("div { color: revert-rule }", None, None),
+            ("div { color: red }", Some("color: blue; color: revert-rule"), Some("red")),
+            ("@layer a { div { color: red } } @layer b { div { color: revert-rule } }", None, Some("red")),
+            ("div { color: red } div { color: blue !important; color: revert-rule !important }", None, Some("red")),
+            ("div { color: red } div { color: blue; color: revert-rule !important }", None, Some("red")),
+            ("div { color: red } div { color: blue !important; color: revert-rule }", None, Some("blue")),
+            ("div { color: red } div { color: blue; all: revert-rule }", None, Some("red")),
+            ("div, p { color: red } div, p { color: blue; color: revert-rule }", None, Some("red")),
+        ] {
+            assert_eq!(color(css, inline).as_deref(), value, "{css} {inline:?}");
+        }
+        let v = last_values("div { --a: 1 } div { --a: 2; --a: revert-rule; display: revert-rule }", "<!doctype html><div>x</div>", None);
+        assert_eq!((v.get("--a").map(String::as_str), v.get("display").map(String::as_str)), (Some("1"), Some("block")), "{v:?}");
     }
 
     /// A reset of one pseudo-element's declarations (`.reset :after { all: revert }`) leaves the other's, and none of

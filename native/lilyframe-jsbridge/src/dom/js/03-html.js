@@ -148,7 +148,7 @@
     'scroll-padding-block-start scroll-padding-inline-end scroll-padding-inline-start text-autospace text-justify text-spacing-trim ' +
     'text-wrap-mode text-wrap-style ' +
     // (And those it came to draw since: `'animationTimeline' in style` is how a page asks.)
-    'anchor-name animation-range animation-range-end animation-range-start animation-timeline border-shape column-height column-wrap ' +
+    'anchor-name anchor-scope position-try-order animation-range animation-range-end animation-range-start animation-timeline border-shape column-height column-wrap ' +
     'corner-block-end-shape corner-block-start-shape corner-bottom-left-shape corner-bottom-right-shape corner-bottom-shape ' +
     'corner-end-end-shape corner-end-start-shape corner-inline-end-shape corner-inline-start-shape corner-left-shape ' +
     'corner-right-shape corner-shape corner-start-end-shape corner-start-start-shape corner-top-left-shape corner-top-right-shape ' +
@@ -167,8 +167,8 @@
   // Those a browser has and this engine draws nothing of: kept and read back as any other, but not said to be there
   // (`in`, `CSS.supports`: the compiler's supported.txt), so that a page keeps what it has for a browser without them.
   const CSS_KEPT = (
-    'anchor-scope animation-trigger caret-animation caret-shape font-language-override frame-sizing interactivity ' +
-    'interest-delay interest-delay-end interest-delay-start margin-trim page-margin-safety position-try-order reading-flow ' +
+    'animation-trigger caret-animation caret-shape font-language-override frame-sizing interactivity ' +
+    'interest-delay interest-delay-end interest-delay-start margin-trim page-margin-safety reading-flow ' +
     'reading-order scroll-axis-lock scroll-initial-target scroll-target-group text-decoration-inset timeline-trigger ' +
     'timeline-trigger-activation-range timeline-trigger-activation-range-end timeline-trigger-activation-range-start ' +
     'timeline-trigger-active-range timeline-trigger-active-range-end timeline-trigger-active-range-start ' +
@@ -237,7 +237,7 @@
   const taken = (list) => list.map((d) => (isRenamed(d[0]) ? renamed(d[0], d[1], renamedValue(d[0], d[1]) ?? d[1], d[2]) : d));
   function renamedValue(old, value) {
     const rule = RENAMED.get(old)?.rule;
-    if (!rule || /^(?:inherit|initial|unset|revert|revert-layer)$/i.test(value) || /(?:^|[\s,(])(?:var|env|attr|if|--[\w-]+)\(/i.test(value)) return value;
+    if (!rule || /^(?:inherit|initial|unset|revert|revert-layer|revert-rule)$/i.test(value) || /(?:^|[\s,(])(?:var|env|attr|if|--[\w-]+)\(/i.test(value)) return value;
     const each = (change) => splitValue(value, ',').map((part) => change(part.trim())).join(', ');
     const parts = (text) => splitValue(text, ' ').map((part) => part.trim()).filter(Boolean);
     const word = value.toLowerCase();
@@ -1078,18 +1078,64 @@
     set(v) { setA(this[ID], 'spellcheck', v ? 'true' : 'false'); },
     enumerable: true, configurable: true,
   });
+  // The states an element is in that no attribute tells, in words, for `:state()` and `:user-valid`: kept by the tree for the
+  // selectors scripts ask, told to the host for the style sheets'. By element: a set of them.
+  const statedOf = new Map();
+  function setStated(id, word, on) {
+    const words = statedOf.get(id);
+    if ((words?.has(word) ?? false) === on) return;
+    if (!words) statedOf.set(id, new Set([word]));
+    else if (on) words.add(word);
+    else if (words.delete(word) && !words.size) statedOf.delete(id);
+    N.setAttrNS(id, '', '\u0002:states', [...(statedOf.get(id) ?? [])].join(' '));
+    tellStated(id);
+  }
+  const tellStated = (id) => { hostProperty(id, 'states', statedOf.has(id) ? [...statedOf.get(id)].join(' ') : null); };
+  // A field its user has changed, or whose form was to be sent (`:user-valid`, `:user-invalid`): so until its form is reset.
+  const isField = (id) => isHtml(id, 'input') || isHtml(id, 'select') || isHtml(id, 'textarea');
+  function changedByUser(id) { if (isField(id)) setStated(id, 'user', true); }
+  // The states a custom element says it is in (`ElementInternals.states`), each a word (its spaces are written U+0001).
+  const customStates = new WeakMap(); // CustomStateSet -> [its element, its names]
+  let makingStates = false;
+  class CustomStateSet {
+    constructor() { if (!makingStates) throw new TypeError('Illegal constructor'); }
+    get size() { return customStates.get(this)[1].size; }
+    has(name) { return customStates.get(this)[1].has(String(name)); }
+    add(name) {
+      const [id, names] = customStates.get(this);
+      name = String(name);
+      names.add(name);
+      setStated(id, stateWord(name), true);
+    }
+    delete(name) {
+      const [id, names] = customStates.get(this);
+      name = String(name);
+      if (!names.delete(name)) return false;
+      setStated(id, stateWord(name), false);
+      return true;
+    }
+    clear() { for (const name of [...customStates.get(this)[1]]) this.delete(name); }
+    forEach(callback, thisArg) { for (const name of customStates.get(this)[1]) callback.call(thisArg, name, name, this); }
+    entries() { return customStates.get(this)[1].entries(); }
+    keys() { return this.values(); }
+    values() { return customStates.get(this)[1].values(); }
+    [Symbol.iterator]() { return this.values(); }
+  }
+  const stateWord = (name) => `state(${name.replace(/[\t\n\f\r ]/g, '\u0001')})`;
+  function statesFor(id) {
+    makingStates = true;
+    try { const states = new CustomStateSet(); customStates.set(states, [id, new Set()]); return states; } finally { makingStates = false; }
+  }
   const internals = new WeakMap(); // element's wrapper -> its ElementInternals
   function attachInternals(id) {
     if (internals.has(wrap(id))) throw fail('NotSupportedError', 'ElementInternals were already attached.');
-    const states = new Set();
     const i = {
       get shadowRoot() { const sr = shadowOf.get(id); return sr ? wrap(sr) : null; },
       get form() { return wrap(formOwner(id)); },
       setFormValue() {}, setValidity() {}, checkValidity: () => true, reportValidity: () => true,
       get validity() { return validityOf(id); }, validationMessage: '', willValidate: false,
       get labels() { return staticList([]); },
-      states: { add: (s) => states.add(s), delete: (s) => states.delete(s), has: (s) => states.has(s), clear: () => states.clear(),
-        get size() { return states.size; }, [Symbol.iterator]: () => states.values() },
+      states: statesFor(id),
     };
     perNode(internals, id, () => i);
     return i;
@@ -1246,7 +1292,7 @@
       if (!numberIsNaN(h)) hostCall('focus', (edited ? by === 'tab' : ring) ? `${h} visible` : String(h));
       // (Tab selects what an input holds; the caret of a text area, or of what a script or a press focuses, is where it was.)
       if (isTextField(id)) {
-        if (by === 'tab' && isHtml(id, 'input')) selectInField(id, 0, inputValue(id).length, 'none', SELECT);
+        if (by === 'tab' && isHtml(id, 'input')) selectInField(id, 0, fieldText(id).length, 'none', SELECT);
         else showSelection(id);
         // (Told each time, moved or not.)
         tellSelection(id, MOVED);
@@ -1290,6 +1336,8 @@
   // The caret of the field the user types in, or moves it in with a key (`moved`), is brought in view by the host once the
   // page is laid out with it: no layout is made for it at each letter.
   function showTyped(id, moved = false) {
+    // (A length is asked of what the user wrote alone, not of what a command did.)
+    if (id && !moved && !commanded && (getA(id, 'minlength') !== null || getA(id, 'maxlength') !== null)) setStated(id, 'typed', true);
     if (id && id === focused && !commanded && inDocument(id) === N.main()) hostCall('field.show', moved ? 'moved' : 'typed');
   }
   // What has the focus once it is given to `id`: itself, or what its shadow tree leaves it to; 0 where nothing takes it.
@@ -1382,6 +1430,7 @@
   function commitSlid() {
     const { id, from } = slid;
     slid = null;
+    changedByUser(id);
     if (inputValue(id) !== from) fireSimple(id, 'change', { bubbles: true });
   }
   function commitTyped(id) {
@@ -1389,6 +1438,8 @@
     if (!typing || typing.id !== id) return;
     const { from } = typing;
     typing = null;
+    // (Whatever it says now, the same as before too.)
+    changedByUser(id);
     if (wrap(id).value !== from) fireSimple(id, 'change', { bubbles: true });
   }
   function fireFocus(id, type, related) {
@@ -1479,7 +1530,7 @@
       case 'text': case 'search': case 'tel': case 'password': return v.replace(/[\r\n]/g, '');
       case 'url': return v.replace(/[\r\n]/g, '').trim();
       case 'email': return v.replace(/[\r\n]/g, '').split(',').map((s) => s.trim()).join(',');
-      case 'number': return /^-?(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
+      case 'number': return /^-?(\d+(?:\.\d+)?|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
       case 'range': return sliderText(id, v);
       case 'color': return /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : '#000000';
       case 'date': return /^\d{4,}-\d\d-\d\d$/.test(v) ? v : '';
@@ -1508,13 +1559,36 @@
     if (mode === 'value') {
       const c = control(id);
       const old = inputValue(id);
+      forgetShown(id);
       c.value = sanitize(type, v, id);
       c.dirty = true;
+      if (statedOf.size) setStated(id, 'typed', false);
       if (old !== c.value) caretToEnd(id, c.value.length);
       if (!fromUser) hostProperty(id, 'value', c.value);
     } else if (mode === 'default' || mode === 'default/on') setA(id, 'value', v);
-    else if (v === '') control(id).files = [];
+    else if (v === '') setFiles(id, []);
     else throw fail('InvalidStateError', 'A file input may only be cleared.');
+  }
+  // What the user writes in a text control. A number field shows what is no number yet (`-`, `1e`) for its user to go on from,
+  // its value none meanwhile (`validity.badInput`).
+  function writeValue(id, text) {
+    if (!isHtml(id, 'input') || inputType(id) !== 'number') { wrap(id).value = text; return; }
+    const kept = text.replace(/^\+(?=[\d.])/, '');
+    setInputValue(id, kept);
+    if (kept === '' || control(id).value !== '') return;
+    control(id).shown = kept;
+    setStated(id, 'bad', true);
+    hostProperty(id, 'value', kept);
+  }
+  function forgetShown(id) {
+    const c = controls.get(id);
+    if (c?.shown === undefined) return;
+    c.shown = undefined;
+    setStated(id, 'bad', false);
+  }
+  function setFiles(id, files) {
+    control(id).files = files;
+    setStated(id, 'chosen', files?.length > 0);
   }
   function checkedness(id) {
     const c = controls.get(id);
@@ -1613,19 +1687,96 @@
   let hostImageReady = () => {};
   // Something the window's `load` may wait for came, or is awaited no more (09-host.js).
   let loadMayCome = () => {};
+  // ---- What is wrong with a field (HTML §4.10.21): judged by the function the style sheets ask (`N.judge`, src/fields.rs). ----
+  const VALIDITY = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort', 'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError'];
+  const NOT_JUDGED = 1 << 15, HAS_RANGE = 1 << 14, OUT_OF_RANGE = 1 << 5 | 1 << 6, WRONG = (1 << VALIDITY.length) - 1;
+  const customMessages = new Map(); // field -> the message a script gave it (setCustomValidity)
+  // The flags of a field, and what its user is told in `language`.
+  function judged(id, language = '') {
+    const tag = N.ns(id) === 1 ? localNameOf(id) : '', at = (name) => getA(id, name) ?? '\u0002', has = (name) => getA(id, name) !== null;
+    const kind = tag === 'input' ? inputType(id) : tag === 'button' ? (activatesForm(id) ? 'submit' : 'button') : '', states = statedOf.get(id);
+    let value = tag === 'textarea' ? textareaValue(id) : tag === 'input' && kind !== 'file' ? inputValue(id) : '', least = at('min');
+    let marks = (has('required') ? 'r' : '') + (has('multiple') ? 'm' : '') + (has('readonly') ? 'o' : '') + (isDisabledControl(id) ? 'd' : '') + (states?.has('typed') ? 't' : '') + (states?.has('bad') ? 'b' : '') + (customMessages.has(id) ? 'u' : '');
+    if (kind === 'file' ? control(id).files?.length : (kind === 'checkbox' || kind === 'radio') && checkedness(id)) marks += 'c';
+    if (kind === 'radio' && getA(id, 'name')) {
+      const group = radioGroup(id);
+      marks += 'n' + (group.some((e) => getA(e, 'required') !== null) ? 'g' : '') + (group.some(checkedness) ? 'k' : '');
+    }
+    if (tag === 'select') {
+      const options = optionsOf(id), chosen = options.filter(optionSelected);
+      if (chosen.length) marks += 'c' + (chosen.length === 1 && chosen[0] === options[0] ? 'f' : '') + (N.parent(chosen[0]) === id ? 'w' : '');
+      value = chosen.length ? wrap(chosen[0]).value : '';
+      least = getA(id, 'size') ?? '';
+    }
+    for (let e = N.parent(id); e; e = N.parent(e)) if (isHtml(e, 'datalist')) { marks += 'l'; break; }
+    const parts = [tag, kind, marks, value, at('value'), least, at('max'), at('step'), at('pattern'), at('minlength'), at('maxlength'), language];
+    const [flags, told] = N.judge(parts.map((part) => (part.includes('\u0001') ? part.replaceAll('\u0001', ' ') : part)).join('\u0001')).split('\u0001');
+    return [+flags, told];
+  }
+  // (A button of a type that is none sends its form.)
+  const activatesForm = (id) => !['reset', 'button'].includes(asciiLower(getA(id, 'type') ?? (commands(id) ? 'button' : 'submit')));
+  const isRight = ([flags]) => (flags & NOT_JUDGED) !== 0 || (flags & WRONG) === 0;
+  const validityOwners = new WeakMap(), validities = new WeakMap(); // ValidityState -> its field; a field's wrapper -> its own
+  let makingValidity = false;
+  class ValidityState { constructor() { if (!makingValidity) throw new TypeError('Illegal constructor'); } }
+  VALIDITY.concat('valid').forEach((name, bit) => Object.defineProperty(ValidityState.prototype, name, {
+    get() { const [flags] = judged(validityOwners.get(this)); return name === 'valid' ? (flags & WRONG) === 0 : (flags & 1 << bit) !== 0; }, enumerable: true, configurable: true,
+  }));
   function validityOf(id) {
-    void id;
-    return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
-      rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
+    const known = validities.get(wrap(id));
+    if (known) return known;
+    makingValidity = true;
+    try { const state = new ValidityState(); validityOwners.set(state, id); return perNode(validities, id, () => state); } finally { makingValidity = false; }
+  }
+  // Whether a field is right; else it hears `invalid`, and goes with the `unheard` where nothing refused that.
+  function checkField(id, unheard) {
+    if (isRight(judged(id))) return true;
+    if (fireEvent(wrap(id), new Event('invalid', { cancelable: true }))) unheard?.push(id);
+    return false;
+  }
+  // All of a form's (one that a page takes out of it meanwhile hears nothing).
+  function checkForm(form, unheard) {
+    let right = true;
+    for (const e of [...formElements(form)]) if (formOwner(e) === form && !checkField(e, unheard)) right = false;
+    return right;
+  }
+  // The first of those wrong that can take the focus does. (Chromium shows what is wrong in a bubble under it.)
+  function reportFields(unheard) {
+    const at = unheard.find((e) => isFocusable(e) && isRendered(e));
+    if (at) focusElement(at);
+  }
+  // `:valid`, `:in-range` and their like in a selector scripts ask: what each field and each form is now, in words (`Dom::stated`).
+  // (Not of a class or an attribute that has the word: `.is-invalid`, `[aria-invalid]`.)
+  const ASKS_FIELDS = /:(?:user-)?(?:in)?valid(?![\w-])|:(?:in|out-of)-range(?![\w-])/i;
+  function tellFields(root, selector) {
+    if (!ASKS_FIELDS.test(selector)) return selector;
+    const top = N.root(root), all = (tag) => (isHtml(top, tag) ? [top, ...N.elements(top, 1, tag)] : N.elements(top, 1, tag));
+    const right = new Map(), say = (id, words) => N.setAttrNS(id, '', '\u0002:states', [...(statedOf.get(id) ?? []), ...words].join(' '));
+    for (const tag of ['input', 'select', 'textarea', 'button']) {
+      for (const id of all(tag)) {
+        const [flags] = judged(id), words = [];
+        if (!(flags & NOT_JUDGED)) {
+          const is = flags & WRONG ? 'invalid' : 'valid';
+          right.set(id, is === 'valid');
+          words.push(is, ...(statedOf.get(id)?.has('user') ? [`user-${is}`] : []), ...(flags & HAS_RANGE ? [flags & OUT_OF_RANGE ? 'out-of-range' : 'in-range'] : []));
+        }
+        say(id, words);
+      }
+    }
+    for (const id of all('form')) say(id, [formElements(id).some((e) => right.get(e) === false) ? 'invalid' : 'valid']);
+    for (const id of all('fieldset')) say(id, [[...right].some(([e, is]) => !is && N.contains(id, e)) ? 'invalid' : 'valid']);
+    return selector;
   }
   // Form controls' resets (form.reset()) and clones (cloning steps).
   function resetControl(id) {
     controls.delete(id);
+    if (statedOf.size) for (const word of ['user', 'typed', 'chosen', 'bad']) setStated(id, word, false);
     N.setState(id, STATE_CHECKED_DIRTY | STATE_CHECKED, false);
     choices++;
   }
-  cloningHooked = () => controls.size > 0 || alreadyStarted.size > 0;
+  cloningHooked = () => controls.size > 0 || alreadyStarted.size > 0 || statedOf.size > 0;
   cloningSteps = (from, to) => {
+    if (statedOf.get(from)?.has('user')) setStated(to, 'user', true);
     const c = controls.get(from);
     if (c) {
       const { selection, ...copied } = c;
@@ -1689,7 +1840,8 @@
             } else if (beforeGroup) setCheckedness(beforeGroup, true, false);
             else if (!before) setCheckedness(id, false, false);
           },
-          run() {
+          run(event) {
+            if (event && eventTrusted.has(event)) changedByUser(id);
             if (!isConnected(id)) return;
             if (type === 'radio' && before) return;
             fireSimple(id, 'input', { bubbles: true, composed: true });
@@ -1766,7 +1918,12 @@
   function submitForm(form, submitter) {
     if (!form || submitting.has(form) || !isConnected(form)) return;
     submitting.add(form);
+    for (const e of formElements(form)) changedByUser(e);
     try {
+      if (getA(form, 'novalidate') === null && (!submitter || getA(submitter, 'formnovalidate') === null)) {
+        const unheard = [];
+        if (!checkForm(form, unheard)) return void reportFields(unheard);
+      }
       const event = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: submitter ? wrap(submitter) : null });
       if (!fireEvent(wrap(form), event)) return;
       const method = asciiLower(getA(submitter, 'formmethod') ?? getA(form, 'method') ?? 'get');
@@ -2783,6 +2940,7 @@
   });
   iface('HTMLEmbedElement', 'embed', (c) => reflect(c, 'src:u type width height align name'));
   iface('HTMLObjectElement', 'object', (c) => {
+    validated(c);
     reflect(c, 'data:u type name useMap:s:usemap width height align archive code declare:b hspace:n standby vspace:n codeBase:u:codebase codeType:s:codetype border');
     Object.defineProperties(c.prototype, {
       form: { get() { return wrap(formOwner(this[ID])); }, configurable: true },
@@ -3456,8 +3614,8 @@
         } else submitForm(this[ID], 0);
       },
       reset() { resetForm(this[ID]); },
-      checkValidity() { return true; },
-      reportValidity() { return true; },
+      checkValidity() { return checkForm(this[ID]); },
+      reportValidity() { const unheard = [], right = checkForm(this[ID], unheard); reportFields(unheard); return right; },
     });
   });
   iface('HTMLLabelElement', 'label', (c) => {
@@ -3472,16 +3630,27 @@
     Object.defineProperties(c.prototype, {
       form: { get() { return wrap(formOwner(this[ID])); }, configurable: true },
       labels: { get() { return labelsOf(this[ID]); }, configurable: true },
+    });
+    validated(c);
+  };
+  function validated(c) {
+    Object.defineProperties(c.prototype, {
       validity: { get() { return validityOf(this[ID]); }, configurable: true },
-      validationMessage: { get() { return control(this[ID]).customValidity || ''; }, configurable: true },
-      willValidate: { get() { return !isDisabledControl(this[ID]); }, configurable: true },
+      validationMessage: { get() { const [flags, told] = judged(this[ID], pageLanguages[0]); return flags & NOT_JUDGED ? '' : customMessages.get(this[ID]) ?? told; }, configurable: true },
+      willValidate: { get() { return (judged(this[ID])[0] & NOT_JUDGED) === 0; }, configurable: true },
     });
     Object.assign(c.prototype, {
-      checkValidity() { return true; },
-      reportValidity() { return true; },
-      setCustomValidity(m) { control(this[ID]).customValidity = String(m); },
+      checkValidity() { return checkField(this[ID]); },
+      reportValidity() { const unheard = [], right = checkField(this[ID], unheard); reportFields(unheard); return right; },
+      setCustomValidity(message) {
+        if (arguments.length === 0) throw new TypeError(`Failed to execute 'setCustomValidity' on '${this.constructor.name}': 1 argument required, but only 0 present.`);
+        message = String(message);
+        if (message) customMessages.set(this[ID], message);
+        else customMessages.delete(this[ID]);
+        setStated(this[ID], 'custom', message !== '');
+      },
     });
-  };
+  }
   iface('HTMLInputElement', 'input', (c) => {
     reflect(c, 'accept alt autocomplete defaultChecked:b:checked dirName:s:dirname disabled:b formAction:u:formaction formNoValidate:b:formnovalidate ' +
       'formTarget:s:formtarget height:n max maxLength:l:maxlength min minLength:l:minlength multiple:b name pattern placeholder readOnly:b:readonly ' +
@@ -3510,7 +3679,7 @@
         enumerable: true, configurable: true,
       },
       valueAsDate: { get() { const n = this.valueAsNumber; return ['date', 'month', 'week', 'time'].includes(this.type) && !Number.isNaN(n) ? new Date(n) : null; }, set(d) { this.value = d ? d.toISOString().slice(0, 10) : ''; }, configurable: true },
-      files: { get() { return inputType(this[ID]) === 'file' ? control(this[ID]).files || [] : null; }, set(v) { if (inputType(this[ID]) === 'file') control(this[ID]).files = v; }, configurable: true },
+      files: { get() { return inputType(this[ID]) === 'file' ? control(this[ID]).files || [] : null; }, set(v) { if (inputType(this[ID]) === 'file') setFiles(this[ID], v); }, configurable: true },
       list: { get() { const l = getA(this[ID], 'list'); if (!l) return null; const e = N.elements(N.root(this[ID]), 3, l)[0]; return e && isHtml(e, 'datalist') ? wrap(e) : null; }, configurable: true },
       ...Object.fromEntries(['selectionStart', 'selectionEnd', 'selectionDirection'].map((name, i) => [name, {
         // (None in an address or a number, though the user selects in one.)
@@ -3526,7 +3695,7 @@
       }])),
     });
     Object.assign(c.prototype, {
-      select() { if (isTextField(this[ID])) selectInField(this[ID], 0, inputValue(this[ID]).length, 'none', SELECT); },
+      select() { if (isTextField(this[ID])) selectInField(this[ID], 0, fieldText(this[ID]).length, 'none', SELECT); },
       setSelectionRange(start, end, direction = 'none') {
         if (!SELECTABLE_INPUTS.has(inputType(this[ID]))) throw noSelection(this[ID], "Failed to execute 'setSelectionRange' on");
         selectByScript(this[ID], start, end, direction);
@@ -3555,7 +3724,7 @@
   const isTextField = (id) => isElementId(id) && (isHtml(id, 'textarea') || (isHtml(id, 'input') && TEXT_INPUTS.has(inputType(id))));
   const SELECTABLE_INPUTS = new Set(['text', 'search', 'tel', 'url', 'password']);
   const noSelection = (id, what) => fail('InvalidStateError', `${what} 'HTMLInputElement': The input element's type ('${inputType(id)}') does not support selection.`);
-  const fieldText = (id) => (isHtml(id, 'textarea') ? textareaValue(id) : inputValue(id));
+  const fieldText = (id) => (isHtml(id, 'textarea') ? textareaValue(id) : controls.get(id)?.shown ?? inputValue(id));
   // A text control's selection: [start, end, direction]. At its start until something moves it: only a value a script
   // sets, or what is typed, takes the caret to its end.
   function selectionOf(id) {
@@ -3744,7 +3913,7 @@
       defaultValue: { get() { return N.string(this[ID], 4); }, set(v) { this.textContent = v; }, enumerable: true, configurable: true },
       value: {
         get() { return textareaValue(this[ID]); },
-        set(v) { const s = control(this[ID]), old = textareaValue(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; hostProperty(this[ID], 'value', s.value); if (old !== s.value) caretToEnd(this[ID], s.value.length); },
+        set(v) { const s = control(this[ID]), old = textareaValue(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; if (statedOf.size) setStated(this[ID], 'typed', false); hostProperty(this[ID], 'value', s.value); if (old !== s.value) caretToEnd(this[ID], s.value.length); },
         enumerable: true, configurable: true,
       },
       textLength: { get() { return textareaValue(this[ID]).length; }, configurable: true },

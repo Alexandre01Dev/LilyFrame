@@ -2477,7 +2477,9 @@ impl Compilation {
             self.viewport_elements.insert(element);
         }
         let keep = key.filter(|_| {
-            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_viewport && !self.reads_attributes
+            // (A scope of anchors is its element's own: one as it would have the same.)
+            let scope = c.anchor_scopes.as_ref().and_then(|all| all.last()).is_some_and(|own| own.of == element);
+            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_viewport && !self.reads_attributes && !scope
         });
         outer_sink.extend(own_sink);
         outer_not_drawn.extend(own_not_drawn);
