@@ -9,7 +9,7 @@ const SITE = '/', RIBBIT = '/ribbit-kit/', FILES = ['pond.fletx', 'pond.moss'], 
 const WALK = [2, 4, 1] // the pads the frog goes to by itself when one arrives; after that it waits for the visitor
 export const strings = {
   en: {
-    title: ['Written in', 'Froglet.'], learn: 'Learn Froglet', back: 'Back to the start', hint: 'Change this {}', add: 'One more pad', ribbit: 'Open in Ribbit',
+    title: ['Write in', 'Froglet.'], learn: 'Learn Froglet', back: 'Back to the start', hint: 'Change this {}', add: 'One more pad', ribbit: 'Open in Ribbit',
     lead: 'This file is this pond. Click a lily pad, or change what is underlined in green.',
     touch: 'This file is this pond. Touch a lily pad, or change what is underlined in green.',
     others: 'Your program is in {}? It can open a Froglet page too.', or: ' or ', from: '{} opens hud.fletx, a health bar and a bag written in Froglet.',
@@ -19,7 +19,7 @@ export const strings = {
     window: 'The application, running: a pond, its lily pads and a frog', pad: 'Lily pad', jump: 'height of the jump',
   },
   fr: {
-    title: ['Écrit en', 'Froglet.'], learn: 'Apprendre Froglet', back: 'Revenir au début', hint: 'Changez ce {}', add: 'Un nénuphar de plus', ribbit: 'Ouvrir dans Ribbit',
+    title: ['Écrire en', 'Froglet.'], learn: 'Apprendre Froglet', back: 'Revenir au début', hint: 'Changez ce {}', add: 'Un nénuphar de plus', ribbit: 'Ouvrir dans Ribbit',
     lead: 'Ce fichier est cet étang. Cliquez sur un nénuphar, ou changez ce qui est souligné en vert.',
     touch: 'Ce fichier est cet étang. Touchez un nénuphar, ou changez ce qui est souligné en vert.',
     others: 'Votre programme est en {}\u00a0? Il peut aussi ouvrir une page Froglet.', or: ' ou ', from: '{} ouvre hud.fletx, une barre de vie et un sac écrits en Froglet.',
