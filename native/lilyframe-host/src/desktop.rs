@@ -1161,20 +1161,24 @@ mod linux {
         ["zenity", "kdialog"].into_iter().find(|t| std::env::split_paths(&path).any(|d| d.join(t).is_file()))
     }
 
+    /// How a box closed without a button ends, for zenity told so (its own way is 1, as its cancel button's); kdialog's
+    /// third button, which Escape presses there, ends so by itself.
+    pub const LEFT: i32 = 2;
+
     /// The arguments of a yes-or-no box, No by default.
     pub fn allow_arguments(tool: &str, title: &str, text: &str) -> Vec<String> {
         let words: &[&str] = if tool == "zenity" {
             &["--question", "--no-markup", "--default-cancel", "--icon-name=dialog-warning", "--ok-label=Allow", "--cancel-label=Don\u{2019}t Allow"]
         } else {
-            &["--yes-label", "Allow", "--no-label", "Don\u{2019}t Allow"]
+            &["--yes-label", "Allow", "--no-label", "Don\u{2019}t Allow", "--cancel-label", "Not Now"]
         };
         let mut all: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-        all.extend(if tool == "zenity" { vec![format!("--title={title}"), format!("--text={text}")] } else { vec!["--title".into(), title.into(), "--warningyesno".into(), text.into()] });
+        all.extend(if tool == "zenity" { vec![format!("--title={title}"), format!("--text={text}")] } else { vec!["--title".into(), title.into(), "--warningyesnocancel".into(), text.into()] });
         all
     }
 
     /// What a box's end says: 0 is yes and 1 is no; but a tool that could not reach the screen ends with 1 too, and says so.
-    /// Any other end (killed, another failure) is nobody's answer.
+    /// Any other end (`LEFT`, killed, another failure) is nobody's answer.
     pub fn allowed(code: Option<i32>, complaint: &str) -> Option<bool> {
         match code {
             Some(0) => Some(true),
@@ -1183,8 +1187,14 @@ mod linux {
         }
     }
 
+    pub fn allow_command(tool: &str, title: &str, text: &str) -> Command {
+        let mut c = Command::new(tool);
+        c.args(allow_arguments(tool, title, text)).env("ZENITY_ESC", LEFT.to_string());
+        c
+    }
+
     pub fn ask_to_allow(title: &str, text: &str) -> Option<bool> {
-        let out = on_screen(tool()?, |tool| allow_arguments(tool, title, text))?;
+        let out = on_screen(allow_command(tool()?, title, text))?;
         allowed(out.status.code(), &String::from_utf8_lossy(&out.stderr))
     }
 
@@ -1217,18 +1227,21 @@ mod linux {
     }
 
     pub fn show_message(m: &Message) -> Option<Option<String>> {
-        let out = on_screen(tool()?, |tool| message_arguments(tool, m))?;
+        let tool = tool()?;
+        let mut c = Command::new(tool);
+        c.args(message_arguments(tool, m));
+        let out = on_screen(c)?;
         let agreed = allowed(out.status.code(), &String::from_utf8_lossy(&out.stderr))?;
         // (The line ends with a new line of the tool's.)
         Some(agreed.then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_owned()))
     }
 
-    /// The tool run with its arguments; None without a screen.
-    fn on_screen(tool: &str, arguments: impl Fn(&str) -> Vec<String>) -> Option<std::process::Output> {
+    /// The tool run; None without a screen.
+    fn on_screen(mut tool: Command) -> Option<std::process::Output> {
         if !["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())) {
             return None;
         }
-        Command::new(tool).args(arguments(tool)).output().ok()
+        tool.output().ok()
     }
 
     pub fn dialog(save: bool, o: &OpenOptions, extensions: &[String]) -> Option<Vec<PathBuf>> {
@@ -2162,10 +2175,16 @@ mod tests {
         assert_eq!(linux::allowed(Some(1), "Gtk-Message: a module is not there"), Some(false));
         assert_eq!(linux::allowed(Some(1), "Gtk-WARNING **: cannot open display: :9"), None);
         assert_eq!((linux::allowed(Some(255), ""), linux::allowed(None, "")), (None, None));
+        // (Closed without a button: zenity is told to say so, nothing is kept.)
+        assert_eq!(linux::allowed(Some(linux::LEFT), ""), None);
+        let asks = linux::allow_command("zenity", "T", "ask");
+        let told: Vec<_> = asks.get_envs().filter_map(|(name, value)| Some((name.to_str()?, value?.to_str()?))).collect();
+        assert_eq!(told, [("ZENITY_ESC", linux::LEFT.to_string().as_str())]);
         // The page's folder is no option of the tool's.
         let words = linux::allow_arguments("zenity", "T", "--ok-label=No");
         assert!(words.contains(&"--text=--ok-label=No".to_string()) && words.contains(&"--default-cancel".to_string()), "{words:?}");
-        assert_eq!(linux::allow_arguments("kdialog", "T", "ask").last().map(String::as_str), Some("ask"));
+        let words = linux::allow_arguments("kdialog", "T", "ask");
+        assert_eq!(words[words.len() - 2..], ["--warningyesnocancel", "ask"], "a third button, for Escape");
     }
 
     #[test]
