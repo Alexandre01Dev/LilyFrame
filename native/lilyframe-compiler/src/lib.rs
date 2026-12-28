@@ -54,6 +54,7 @@ pub mod pattern;
 pub mod picker;
 pub mod prepared;
 pub mod quirks;
+pub mod random;
 pub mod record;
 pub mod registered;
 pub mod anchor;

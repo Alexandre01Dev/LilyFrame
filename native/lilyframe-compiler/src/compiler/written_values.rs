@@ -19,6 +19,8 @@ pub(super) fn own(property: &str, value: &str) -> String {
     if is_wide(value) {
         return value.to_ascii_lowercase();
     }
+    let said = if value.contains('(') && crate::random::has_random(value) { crate::random::as_declared(value, property) } else { None };
+    let value = said.as_deref().unwrap_or(value);
     let geometry = matches!(property, "cx" | "cy" | "r" | "rx" | "ry" | "x" | "y" | "size") || property.starts_with("-webkit-") && property.contains("-origin-");
     let zero = geometry || takes(property, "0px") == Some(true) && takes(property, "7") != Some(true);
     let names = takes(property, "zz-any") == Some(true);

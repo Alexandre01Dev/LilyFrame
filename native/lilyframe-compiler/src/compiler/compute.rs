@@ -1668,10 +1668,12 @@ impl Compilation {
             return face;
         }
         // (The alternates first: font-feature-settings wins over them. The last rule that names one is the one read.)
-        let alternates = if alternates.is_empty() {
+        let family = if alternates.is_empty() { String::new() } else { self.family_of(c) };
+        // (Of a font the page brings alone: Edge 159 draws an installed one's as if none was asked.)
+        let own = || self.cascade.font_faces.iter().any(|r| r.family == family && !r.face.is_empty()) || crate::site::site_family(&face).is_some();
+        let alternates = if alternates.is_empty() || !own() {
             String::new()
         } else {
-            let family = self.family_of(c);
             crate::var_instance::alternate_settings(alternates, |kind, name| {
                 let rules = self.cascade.font_faces.iter().rev().filter(|r| r.family == family);
                 rules.flat_map(|r| r.alternates.iter().rev()).find(|a| a.0 == kind && a.1 == name).map(|a| a.2.clone())

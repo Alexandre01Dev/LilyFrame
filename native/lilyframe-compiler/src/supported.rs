@@ -37,15 +37,12 @@ const NOT_DONE: &[(&str, &[&str])] = &[
     // Containers of a scroll's state contain nothing.
     ("container-type", &[]),
     ("container", &["scroll-state", "anchored"]),
-    // The core sizes no flex basis so; a line of flex boxes has no first baseline.
+    // The core sizes no flex basis so.
     ("flex-basis -webkit-flex-basis flex -webkit-flex", &["calc-size("]),
-    ("align-content -webkit-align-content place-content", &["first"]),
     // Drawn as if they were not there: hints to the renderer.
     ("buffered-rendering color-rendering shape-rendering text-rendering dynamic-range-limit", &[]),
-    ("touch-action speak scroll-snap-type font-palette font-variant-alternates", &[]),
+    ("touch-action speak scroll-snap-type font-palette", &[]),
     ("list-style-type list-style", &["symbols("]),
-    // (An edge alone, or one that does not go with another: `text_box_of` judges, the grammar takes them.)
-    ("text-box text-box-trim text-box-edge", &[]),
     ("-webkit-rtl-ordering -webkit-text-decorations-in-effect -webkit-user-drag -webkit-user-modify", &[]),
 ];
 
@@ -223,7 +220,7 @@ impl Row {
 pub(crate) const COLOUR_FUNCTIONS: &[&str] = &["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark", "contrast-color", "alpha"];
 pub(crate) const MATH_FUNCTIONS: &[&str] = &[
     "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
-    "hypot", "log", "exp", "abs", "sign", "progress", "env",
+    "hypot", "log", "exp", "abs", "sign", "progress", "random", "env",
 ];
 
 /// Whether a colour is one the paint path draws, `currentcolor` and light-dark()'s two in it.
@@ -401,7 +398,11 @@ mod tests {
             ("text-indent", "each-line 10% hanging"),
             ("position-try-fallbacks", "top, span-left bottom, flip-x flip-start, --a flip-y"),
             ("position-visibility", "anchor-valid no-overflow"),
+            ("align-content", "first baseline"),
+            ("text-box", "auto"),
+            ("font-variant-alternates", "swash(a) annotation(b)"),
             ("text-decoration-inset", "calc(1px + 1em) -3px"),
+            ("width", "random(--a, 10px, 50px, 5px)"),
             ("-webkit-text-stroke", "2px red"),
         ] {
             if !declaration(property, value) {

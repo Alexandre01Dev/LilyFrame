@@ -660,6 +660,12 @@ fn calculated(name: &str, inside: &[Token]) -> Option<Kind> {
         ("atan2", all @ [_, _]) => same(all).map(|_| Kind::ANGLE),
         ("pow", [_, _]) | ("sqrt" | "exp", [_]) | ("log", [_] | [_, _]) => same(&arguments).filter(|k| k.is_number()),
         ("progress", all @ [_, _, _]) => same(all).map(|_| Kind::NUMBER),
+        ("random", all) => {
+            // (Ends and a step, after what shares its draw: words that are no calculation.)
+            let named = all.first().is_some_and(|first| sum(first).is_none());
+            let ends = &all[usize::from(named)..];
+            if (2..=3).contains(&ends.len()) { same(ends) } else { None }
+        }
         ("sibling-index" | "sibling-count", [[]]) => Some(Kind::NUMBER),
         ("anchor" | "anchor-size", _) => Some(Kind::LENGTH.mixed()),
         _ => None,

@@ -184,8 +184,8 @@ const OWN_NAMES: [&str; 3] = ["-webkit-box-decoration-break", "-webkit-text-orie
 
 /// Whether a value is known only once something is put in it.
 fn is_open(value: &str) -> bool {
-    // (An element's place among others is kept as it is written: nothing is put in its place.)
-    super::apply::has_substitution(value) && super::apply::has_substitution(&value.replace("sibling-index()", "1").replace("sibling-count()", "1"))
+    // (An element's place among others, and what it draws at random, are kept as they are written: nothing is put in their place.)
+    super::apply::has_substitution(value) && super::apply::siblings_counted(&value.to_ascii_lowercase()).is_none()
 }
 
 /// The longhands of a shorthand in the order of one that says the same of all of them (`inherit`, a `var()`).

@@ -495,3 +495,15 @@ fn a_shape_of_a_drawing_is_an_element_of_the_page() {
     p.apply_states_drawn(Some(node), None, None, false, [Some(svg), None]);
     assert!(markup(&p).contains("fill:gold") && !markup(&p).contains("stroke:blue"));
 }
+
+/// A `random()` is drawn once for an element and a place of its style: styled again, it is the same.
+#[test]
+fn a_random_width_stays_what_it_was() {
+    let mut p = page("#c { width: random(10px, 5000px); height: random(fixed .5, 10px, 50px) } .x { color: red }", "x");
+    let (element, node) = found(&p, "");
+    let width = p.tree[node].style.width;
+    assert!((10.0..=5000.0).contains(&width.value), "{width:?}");
+    assert_eq!(p.tree[node].style.height.value, 30.0);
+    p.restyle_attributes(&[(element, "class".into(), Some("x".into()))]).expect("in place");
+    assert_eq!(p.tree[node].style.width, width);
+}

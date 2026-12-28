@@ -411,6 +411,10 @@ impl Compilation {
                 }
             }
         }
+        if substituted && crate::random::has_random(&value) {
+            value = crate::random::settled(&value, &property, self.current_element).unwrap_or_else(|| "unset".into());
+            self.reads_attributes = true;
+        }
         // light-dark(<light>, <dark>): the one the element's used colour scheme picks.
         let functions = value.contains('(').then(|| value.to_ascii_lowercase());
         if functions.as_ref().is_some_and(|v| v.contains("light-dark(")) {
@@ -777,16 +781,21 @@ impl Compilation {
             // (Of font-variant's other words, those of its ligatures are read too: `build::unligated`.)
             let name = if property == "font-variant" { "font-variant-numeric" } else { property };
             if property == "font-variant" {
-                let caps = match lower_invariant(&value).as_str() {
-                    "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get("font-variant-caps").cloned(),
-                    v => v.split_ascii_whitespace().find(|w| w.ends_with("-caps") || *w == "unicase").map(str::to_string),
-                };
-                if c.text_other.get("font-variant-caps") != caps.as_ref() {
-                    let map = Rc::make_mut(&mut c.text_other);
-                    match caps {
-                        Some(caps) => map.insert("font-variant-caps".into(), caps),
-                        None => map.remove("font-variant-caps"),
+                let lower = lower_invariant(&value);
+                let caps = |w: &str| w.ends_with("-caps") || w == "unicase";
+                let alternates = |w: &str| w.ends_with(')') || w == "historical-forms";
+                for (name, takes) in [("font-variant-caps", &caps as &dyn Fn(&str) -> bool), ("font-variant-alternates", &alternates)] {
+                    let own = match lower.as_str() {
+                        "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get(name).cloned(),
+                        v => Some(crate::values::words(v).into_iter().filter(|w| takes(w)).collect::<Vec<_>>().join(" ")).filter(|own| !own.is_empty()),
                     };
+                    if c.text_other.get(name) != own.as_ref() {
+                        let map = Rc::make_mut(&mut c.text_other);
+                        match own {
+                            Some(own) => map.insert(name.to_string(), own),
+                            None => map.remove(name),
+                        };
+                    }
                 }
             }
             let kept = match lower_invariant(&value).as_str() {
@@ -2447,14 +2456,14 @@ pub fn first_family(families: &str) -> String {
     lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
 }
 
-/// Whether a value has a `var()`, an `env()`, an `attr()`, an `if()`, a `sibling-index()`, a `sibling-count()` or one of the
-/// page's own functions to substitute.
+/// Whether a value has a `var()`, an `env()`, an `attr()`, an `if()`, a `sibling-index()`, a `sibling-count()`, a `random()` or one
+/// of the page's own functions to substitute.
 pub fn has_substitution(value: &str) -> bool {
     if !value.contains('(') {
         return false;
     }
     let lower = value.to_ascii_lowercase();
-    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") || SIBLINGS.iter().any(|name| lower.contains(name)) || chooses_or_calls(&lower)
+    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") || SIBLINGS.iter().any(|name| lower.contains(name)) || lower.contains("random(") || chooses_or_calls(&lower)
 }
 
 /// Whether a value, in lower case, has an `if()` or a function of the page's own.
@@ -2470,10 +2479,11 @@ fn as_written(sibling: usize) -> Option<(String, Taint)> {
     Some((format!("{})", SIBLINGS[sibling]), Taint::Clean))
 }
 
-/// `value`, a number in place of each of the `SIBLINGS`: what it is valid as. None without one, or with another function
-/// to substitute.
+/// `value`, a number in place of each of the `SIBLINGS` and its calculation in that of each `random()`: what it is valid as. None
+/// without one, or with another function to substitute.
 pub(crate) fn siblings_counted(value: &str) -> Option<String> {
-    if !SIBLINGS.iter().any(|name| value.contains(name)) || ["var(", "env(", "attr("].iter().any(|name| value.contains(name)) || chooses_or_calls(value) {
+    let random = value.contains("random(") && crate::random::has_random(value);
+    if !random && !SIBLINGS.iter().any(|name| value.contains(name)) || ["var(", "env(", "attr("].iter().any(|name| value.contains(name)) || chooses_or_calls(value) {
         return None;
     }
     let mut rest = value;
@@ -2495,6 +2505,9 @@ pub(crate) fn siblings_counted(value: &str) -> Option<String> {
         rest = after;
     }
     out.push_str(rest);
+    if random {
+        out = crate::random::settled(&out, "", None).unwrap_or_default();
+    }
     Some(out)
 }
 

@@ -1833,9 +1833,10 @@ fn featured_cache() -> &'static std::sync::Mutex<std::collections::HashMap<Featu
     CACHE.get_or_init(Default::default)
 }
 
-/// The face a text in the site's face `face` is drawn in under `font-variant-numeric` and `font-feature-settings`: a
+/// The face a text in the face `face` is drawn in under `font-variant-numeric` and `font-feature-settings`: a
 /// font of the same outlines whose characters are drawn with the glyphs those features ask for (`featured`), written
-/// once to the font cache, its unicode-range subsets' too. None when they change nothing of it, or it is not a site's.
+/// once to the font cache, its unicode-range subsets' too. None when they change nothing of it, or it is an installed one of
+/// a file of several.
 pub fn featured_face(face: &str, numeric: &str, settings: &str) -> Option<String> {
     let features = font_features(numeric, settings);
     let suffix: Vec<String> = features.iter().filter(|(_, v)| **v > 0).map(|(t, v)| format!("{}{v}", String::from_utf8_lossy(t))).collect();
@@ -1859,7 +1860,7 @@ pub fn featured_face(face: &str, numeric: &str, settings: &str) -> Option<String
     };
     let marked = suffix.replace(' ', "_");
     let file_of = move |face: &str| -> Option<String> {
-        let file = crate::site::site_face_file(face)?;
+        let file = crate::site::face_file(face)?;
         let sfnt = std::fs::read(&file).ok()?;
         let path = instance_path(&file, crate::woff::fnv1a(&sfnt), &format!("features-{marked}"))?;
         if cached(&path) { Some(path) } else { write_made(path, &featured(&sfnt, &features)?) }
