@@ -1,0 +1,52 @@
+// from: bf32b1dc
+include std.dom;
+import site.{Page, Lead, Run, Shot, Pair, Change, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Votre page saccade, ou le ventilateur se met en route. Le panneau Performance dit avec des mots ce qui prend le temps, et quel nombre surveiller.</Lead>
+        <p>Ouvrez la page avec l’inspecteur, ou appuyez sur <kbd>F12</kbd> dans sa fenêtre, puis choisissez <em>Performance</em> :</p>
+        <Run command="froglight --site notes --inspect"/>
+        <Shot src="examples/froglight/performance/output/panel.fr.png" alt="Le panneau Performance : 128 Mo de mémoire réservée, 116 images par seconde, le processeur à 91 % d’un cœur. En dessous, À regarder : 7 images lentes, surtout le JavaScript de la page"/>
+
+        <h2>Trouver la cause</h2>
+        <p>
+            Cette page fait bouger 120 pots. <em>À regarder</em> donne la réponse : les images lentes viennent du JavaScript de la page. En dessous, la
+            barre le dit en nombres. Une image demandait 7,9 ms, dont 7,2 pour les scripts.
+        </p>
+        <p>
+            Le script changeait une marge, puis demandait la hauteur de l’étagère, pour chaque pot. À chaque question, le moteur devait refaire la mise en
+            page entière. Et la réponse ne servait à rien :
+        </p>
+        <Change file="jars.js" text={" for (const [i, jar] of jars.entries()) {\n-  jar.style.marginTop = Math.round(6 + 6 * Math.sin(time / 300 + i)) + \"px\";\n-  shelf.offsetHeight;\n+  jar.style.transform = \"translateY(\" + 6 * Math.sin(time / 300 + i) + \"px)\";\n }"}/>
+        <Pair>
+            <Shot src="examples/froglight/performance/output/before.fr.png" alt="Avant : 7,9 ms de travail pour une image, dont 7,2 ms dans les scripts">Avant.</Shot>
+            <Shot src="examples/froglight/performance/output/after.fr.png" alt="Après : 3,7 ms de travail pour une image, dont 2,6 ms dans les scripts">Après : moins de la moitié du travail.</Shot>
+        </Pair>
+        <p>
+            <code>transform</code> et <code>opacity</code> déplacent ou estompent une boîte sans refaire la mise en page des autres. C’est la première chose à essayer.
+        </p>
+
+        <h2>Ce que dit chaque partie</h2>
+        <table>
+            <thead><tr><th>Partie</th><th>Ce qu’on y lit</th></tr></thead>
+            <tbody>
+                <tr><td>Mémoire réservée</td><td>ce que le processus de la page a demandé au système. Si elle ne fait que monter, quelque chose est gardé : voyez <Xref page="guides/memory">ce qui prend la mémoire</Xref></td></tr>
+                <tr><td>Mémoire graphique</td><td>ce que les images et les calques prennent sur la carte graphique. Le total est donné sous Windows</td></tr>
+                <tr><td>Images par seconde</td><td>et combien sont arrivées en retard</td></tr>
+                <tr><td>Processeur</td><td>100 %, c’est un cœur entièrement occupé</td></tr>
+                <tr><td>Où passe le temps d’une image</td><td>scripts, styles et mise en page, dessin, attente de l’écran, souris et clavier. À 60 images par seconde, chacune a 17 ms</td></tr>
+                <tr><td>Images lentes</td><td>les dernières, avec ce qui a pris leur temps</td></tr>
+                <tr><td>Ce que contient la page</td><td>objets, images, éléments, calques, requêtes. Appuyez sur l’un d’eux pour le suivre sur la minute</td></tr>
+            </tbody>
+        </table>
+        <Care>
+            L’inspecteur prend lui-même un peu de temps, et une fenêtre cachée va aussi vite qu’elle peut : comparez deux versions dans les mêmes
+            conditions, et regardez les millisecondes plutôt que les images par seconde.
+        </Care>
+        <p>
+            Mesurez sur le plus vieil ordinateur que vous voulez servir. Pour surveiller sans regarder,
+            voyez <Xref page="froglight/tests">les tests de votre page</Xref>.
+        </p>
+    </Page>;
+}

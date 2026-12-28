@@ -12,6 +12,14 @@ export fun App(): Node {
         <h2>What it measures</h2>
         <p>The pages are the CSS part of the <strong>web platform tests</strong>, the tests that browser makers share, at commit <code>c2d2f02c</code>. Each page is compiled and laid out in a window of 1000 by 1000, and every element’s box is compared with the box that Chromium 152 gives for the same file. A page passes when <strong>every</strong> box is within half a pixel.</p>
 
+        <h2>Value by value, against Edge</h2>
+        <p>
+            Another page asks the engine and Edge 159 the same questions: what each property accepts, what it gives back, how it moves from one value to
+            another, and what is drawn. On 28 December 2026, on Windows, 116,567 of its 116,574 cases gave the same answer. The seven others are listed, each with its reason,
+            in <code>docs/css-control/reste.md</code>.
+        </p>
+        <p>To know what the engine accepts beside Chrome, Safari and Firefox, see <Xref page="reference/css/browsers">CSS beside the browsers</Xref>.</p>
+
         <h2>What it does not say</h2>
         <p>It is not the tests’ own verdict. It does not run their scripts, and compares neither colours nor the shapes of letters. It must not be put beside the percentages of <code>wpt.fyi</code>, which count other things.</p>
         <p>The list of pages is never shortened: the share is always over 30,822. A page whose box should be hidden and is not can still pass, since what is painted is not compared here.</p>

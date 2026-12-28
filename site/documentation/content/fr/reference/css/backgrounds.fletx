@@ -1,4 +1,4 @@
-// from: 0a0188bc
+// from: 9b37c21e
 include std.dom;
 import site.{Page, Lead, Example, Xref};
 
@@ -62,6 +62,7 @@ export fun App(): Node {
             <tr><td><code>padding-box</code></td><td>À l’intérieur de la bordure.</td></tr>
             <tr><td><code>content-box</code></td><td>À l’intérieur de la marge intérieure.</td></tr>
             <tr><td><code>text</code></td><td>Pour <code>background-clip</code> : la peinture se voit à travers les lettres. Donnez au texte <code>color: transparent</code>.</td></tr>
+            <tr><td><code>border-area</code></td><td>Pour <code>background-clip</code> : la peinture ne se voit que dans la bordure. Avec <code>border-color: transparent</code>, c’est une bordure en dégradé, coins arrondis compris.</td></tr>
         </tbody></table>
         <p>Une bordure faite d’un dégradé vient de <code>border-image</code>, sur <Xref page="reference/css/borders">la page des bordures</Xref>.</p>
         <p>Valeur de départ : <code>padding-box</code> pour <code>background-origin</code>, <code>border-box</code> pour <code>background-clip</code>. Les enfants n’en héritent pas.</p>

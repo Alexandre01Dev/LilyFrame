@@ -1,4 +1,4 @@
-// from: e8296dc4
+// from: d2e87a75
 include std.dom;
 import site.{Page, Lead, Run, Code, Care, Xref};
 
@@ -28,7 +28,7 @@ export fun App(): Node {
         <p>Déplacez le dossier de votre projet ailleurs, puis ouvrez <code>notes.lfb</code> :</p>
         <Run command={"froglight notes.lfb --app --size 720x480"}/>
         <p>Les images, les polices, le son, la vidéo et les workers sont dedans. S’il manque quelque chose maintenant, c’était encore lu dans votre dossier.</p>
-        <Care>Un fichier <code>.json</code> ou <code>.txt</code> posé à côté de votre page n’est pas mis dans le <code>.lfb</code>. Écrivez les données dont l’application a besoin dans un fichier <code>.js</code>, ou dans le script qui les lit.</Care>
+        <Care>Lisez la liste que FrogLight écrit en construisant : elle nomme ce qu’il laisse dehors. Un fichier privé qui est dans le dossier de la page entre aussi dans le <code>.lfb</code>.</Care>
 
         <h2>Les dernières questions</h2>
         <ol>

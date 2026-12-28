@@ -29,6 +29,7 @@ export fun App(): Node {
             <thead><tr><th>Function</th><th>What it gives</th></tr></thead>
             <tbody>
                 <tr><td><code>color-mix(in oklab, red 30%, blue)</code></td><td>a mix of two colours</td></tr>
+                <tr><td><code>alpha(from var(--leaf) / 40%)</code></td><td>the same colour, seen through</td></tr>
                 <tr><td><code>rgb(from var(--leaf) r g b / 40%)</code></td><td>the channels of a colour, to change one at a time; the same with <code>hsl()</code>, <code>oklch()</code> and the others</td></tr>
                 <tr><td><code>light-dark(#1d3326, #e8f0ea)</code></td><td>the first by day, the second by night</td></tr>
                 <tr><td><code>contrast-color(var(--leaf))</code></td><td>black or white, the one that reads on that colour</td></tr>

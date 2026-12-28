@@ -1,16 +1,43 @@
-// from: 71c16361
+// from: 8148bf4a
 include std.dom;
-import site.{Page, Lead, Run, Xref};
+import site.{Page, Lead, Run, InFroglet, InHtml, Care, Xref};
 
 export fun App(): Node {
     return <Page>
-        <Lead>Préparez un dossier qui peut voyager avec l’application. Reprenez le fichier créé dans <Xref page="learn/25-one-file">la leçon 25</Xref>.</Lead>
-        <h2>Que mettre dans le dossier ?</h2>
-        <ol><li>Prenez la version Windows de FrogLight et laissez ses fichiers à côté de l’exécutable.</li>
-        <li>Ajoutez notes.lfb. Ouvrez PowerShell dans ce dossier.</li></ol>
-        <Run command="./froglight.exe notes.lfb"/>
-        <p>Vérifiez le titre avant de tenter un enregistrement. Cette commande ne donne aucun accès à vos documents. Si l’application a besoin de fichiers, relisez <Xref page="guides/permissions">Les permissions</Xref>.</p>
+        <Lead>Sur Windows, une application est un dossier que vous compressez, ou un petit lanceur à côté de votre fichier. Partez des notes de <Xref page="learn/25-one-file">la leçon 25</Xref>.</Lead>
+
+        <h2>Un dossier qui n’a besoin de rien</h2>
+        <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --modular --build ready" on="Windows"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --size 720x480 --modular --build ready" on="Windows"/></InHtml>
+        <p>
+            Le dossier contient <code>FrogLightApp.exe</code>, ses bibliothèques et <code>app.lfb</code>. Compressez-le en entier et envoyez-le : la personne l’extrait, et double-clique
+            sur <code>FrogLightApp.exe</code>. Il ouvre le <code>app.lfb</code> qui est à côté de lui.
+        </p>
+        <p>
+            Un double-clic ne donne aucune permission. Si l’application a besoin de fichiers, mettez dans le dossier un <code>Notes.cmd</code>, qui les donne :
+        </p>
+        <InFroglet><Run command={"start \"\" \"%~dp0FrogLightApp.exe\" \"%~dp0app.lfb\" --app --grant froglet-native"} on="Windows"/></InFroglet>
+        <InHtml><Run command={"start \"\" \"%~dp0FrogLightApp.exe\" \"%~dp0app.lfb\" --app --grant fs=\"%USERPROFILE%\\PondNotes\""} on="Windows"/></InHtml>
+        <p><code>%~dp0</code> est le dossier où se trouve le fichier : cela marche où que la personne le mette. Voyez <Xref page="guides/permissions">Les permissions</Xref>.</p>
+
+        <h2>Un lanceur, pour plusieurs applications</h2>
+        <p>Quand les mêmes personnes ont plusieurs de vos applications, installez FrogLight une fois et envoyez deux petits fichiers pour chacune. Donnez à <code>--build</code> un nom qui finit par <code>.exe</code> :</p>
+        <Run command="froglight --site notes --app --shared --build Notes.exe" on="Windows"/>
+        <p>
+            Vous obtenez <code>Notes.exe</code>, le lanceur, et <code>Notes.lfb</code>, l’application. Gardez-les ensemble, avec le même nom. Le lanceur
+            cherche FrogLight dans le dossier que nomme <code>FROGLIGHT_RUNTIME_HOME</code>, puis
+            dans <code>FrogLight\runtimes</code> sous <code>%LOCALAPPDATA%</code> et <code>%ProgramFiles%</code>. Il vérifie chaque fichier de FrogLight avant de le lancer.
+        </p>
+        <p>Le lanceur est pour Windows 10 et 11, sur les processeurs Intel et AMD à 64 bits.</p>
+
+        <h2>Signez ce que vous envoyez</h2>
+        <p>
+            Windows prévient la personne avant d’ouvrir un programme que personne n’a signé. Signez votre <code>.exe</code> avec votre certificat, une fois que FrogLight l’a écrit. La signature
+            ne couvre pas le <code>.lfb</code> à côté : envoyez les deux par une voie sûre.
+        </p>
+        <Care>Ne signez pas un programme fait avec <code>--standalone</code> : la page est à la fin du fichier, et une signature ajoutée après elle la cacherait. Envoyez plutôt un dossier.</Care>
+
         <h2>Essayez la copie</h2>
-        <p>Compressez le dossier entier. Décompressez-le sous un autre nom et répétez la commande à cet endroit. Si une bibliothèque manque, comparez le dossier extrait au dossier de FrogLight de départ.</p>
+        <p>Compressez le dossier, extrayez-le sous un autre nom, et ouvrez-le là. S’il manque une bibliothèque, comparez les deux dossiers. Les autres formes sont dans <Xref page="guides/package">Donner votre application</Xref>.</p>
     </Page>;
 }

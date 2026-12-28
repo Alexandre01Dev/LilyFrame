@@ -1,4 +1,4 @@
-// from: d936763d
+// from: cfa6f57f
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Folder, Care, InFroglet, InHtml, Shot, Xref};
 
@@ -61,8 +61,8 @@ export fun App(): Node {
 
         <h2>Ce qui change dans la fenêtre</h2>
         <p>
-            Ouverte depuis le fichier, l’application n’a pas encore son nom ni son icône dans le Dock, et la barre du système est
-            au-dessus de la vôtre. Le fichier contient une page : un lien vers une deuxième n’ouvre rien.
+            Rien : le nom, l’icône et la barre de titre viennent du <Xref page="reference/host/manifest">manifeste</Xref>, qui est dans le fichier. Quand
+            il demande une fenêtre à lui, vous pouvez omettre <code>--app</code>. Un lien ouvre une autre page de votre dossier, comme avant.
         </p>
 
         <h2>Quand quelque chose ne va pas</h2>

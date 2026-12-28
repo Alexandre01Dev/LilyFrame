@@ -12,7 +12,7 @@ export const strings = {
     title: ['Written in', 'Froglet.'], learn: 'Learn Froglet', back: 'Back to the start', hint: 'Change this {}', add: 'One more pad', ribbit: 'Open in Ribbit',
     lead: 'This file is this pond. Click a lily pad, or change what is underlined in green.',
     touch: 'This file is this pond. Touch a lily pad, or change what is underlined in green.',
-    others: 'Your program is in {}? It can open a Froglet page too, on macOS for now.', or: ' or ', from: '{} opens hud.fletx, a health bar and a bag written in Froglet.',
+    others: 'Your program is in {}? It can open a Froglet page too.', or: ' or ', from: '{} opens hud.fletx, a health bar and a bag written in Froglet.',
     soon: ['C#, Rust, Swift, Avalonia and Godot\u00a0.NET\u00a0too.', 'Unity and Unreal Engine\u00a05: coming soon.'],
     // said aloud only
     files: 'The two files of the application', keys: 'the up and down arrows light the part of the pond each line makes',
@@ -22,7 +22,7 @@ export const strings = {
     title: ['Écrit en', 'Froglet.'], learn: 'Apprendre Froglet', back: 'Revenir au début', hint: 'Changez ce {}', add: 'Un nénuphar de plus', ribbit: 'Ouvrir dans Ribbit',
     lead: 'Ce fichier est cet étang. Cliquez sur un nénuphar, ou changez ce qui est souligné en vert.',
     touch: 'Ce fichier est cet étang. Touchez un nénuphar, ou changez ce qui est souligné en vert.',
-    others: 'Votre programme est en {}\u00a0? Il peut aussi ouvrir une page Froglet, sur macOS pour l’instant.', or: ' ou ', from: '{} ouvre hud.fletx, une barre de vie et un sac écrits en Froglet.',
+    others: 'Votre programme est en {}\u00a0? Il peut aussi ouvrir une page Froglet.', or: ' ou ', from: '{} ouvre hud.fletx, une barre de vie et un sac écrits en Froglet.',
     soon: ['C#, Rust, Swift, Avalonia et Godot\u00a0.NET\u00a0aussi.', 'Unity et Unreal Engine\u00a05\u00a0: bientôt.'],
     files: 'Les deux fichiers de l’application', keys: 'les flèches haut et bas éclairent la partie de l’étang que dessine chaque ligne',
     window: 'L’application en marche\u00a0: un étang, ses nénuphars et une grenouille', pad: 'Nénuphar', jump: 'hauteur du saut',

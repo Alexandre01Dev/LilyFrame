@@ -1,4 +1,4 @@
-// from: a6728d68
+// from: 381c82e2
 include std.dom;
 import site.{Page, Lead, Example, Run, Code, Care, Xref};
 
@@ -34,6 +34,8 @@ export fun App(): Node {
                 <tr><td><code>LFJS_CODE_CACHE_MB</code></td><td>la place qu’ils peuvent prendre, 256 si rien n’est dit</td></tr>
                 <tr><td><code>FROGLIGHT_STARTUP_SNAPSHOT</code></td><td><code>0</code> ne garde pas d’image du premier écran</td></tr>
                 <tr><td><code>FROGLIGHT_BUILD_BASE</code></td><td>un <code>.lfb</code> précédent dont <code>--build</code> peut reprendre des morceaux</td></tr>
+                <tr><td><code>FROGLIGHT_RUNTIME_HOME</code></td><td>le dossier de FrogLight que démarre un lanceur Windows</td></tr>
+                <tr><td><code>FROGLIGHT_PACKAGE_HOME</code></td><td>un dossier local avec les parties de FrogLight qu’un lanceur Windows peut installer</td></tr>
             </tbody>
         </table>
 

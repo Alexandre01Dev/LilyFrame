@@ -1,4 +1,4 @@
-// from: cb922827
+// from: 299fa303
 include std.dom;
 import site.{Page, Lead, Window, Xref};
 
@@ -12,6 +12,14 @@ export fun App(): Node {
 
         <h2>Ce qu’il mesure</h2>
         <p>Les pages sont la partie CSS des <strong>web platform tests</strong>, les essais que partagent les auteurs de navigateurs, au commit <code>c2d2f02c</code>. Chaque page est compilée et mise en page dans une fenêtre de 1000 sur 1000, et la boîte de chaque élément est comparée à celle que donne Chromium 152 pour le même fichier. Une page réussit quand <strong>toutes</strong> les boîtes sont à un demi-pixel près.</p>
+
+        <h2>Valeur par valeur, face à Edge</h2>
+        <p>
+            Une autre page pose les mêmes questions au moteur et à Edge 159 : ce qu’accepte chaque propriété, ce qu’elle rend, comment elle passe d’une valeur à
+            l’autre, et ce qui est dessiné. Le 28 décembre 2026, sous Windows, 116 567 de ses 116 574 cas ont donné la même réponse. Les sept autres sont listés, chacun avec sa
+            raison, dans <code>docs/css-control/reste.md</code>.
+        </p>
+        <p>Pour savoir ce que le moteur accepte à côté de Chrome, Safari et Firefox, voyez <Xref page="reference/css/browsers">le CSS face aux navigateurs</Xref>.</p>
 
         <h2>Ce qu’il ne dit pas</h2>
         <p>Ce n’est pas le verdict propre de ces essais. Leurs scripts ne sont pas joués, et ni les couleurs ni la forme des lettres ne sont comparées. Il ne faut pas le mettre à côté des pourcentages de <code>wpt.fyi</code>, qui comptent autre chose.</p>

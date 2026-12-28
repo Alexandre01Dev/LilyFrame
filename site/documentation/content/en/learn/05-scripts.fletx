@@ -52,8 +52,8 @@ export fun App(): Node {
             there is text. Only a <code>.fletx</code> file reads what stands between braces.
         </p>
         <p>
-            <strong>A message box never comes.</strong> <code>alert()</code> writes its words in the terminal and shows
-            nothing. Write in an element of the page, or use <code>&lt;dialog&gt;</code>.
+            <strong>The page waits, and nothing moves.</strong> <code>alert()</code> opens a box of the system, and your script
+            stops there until it is closed. To say something without stopping the page, write in an element of it, or use <code>&lt;dialog&gt;</code>.
         </p>
 
         <h2>What you have now</h2>

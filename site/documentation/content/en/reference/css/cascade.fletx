@@ -45,6 +45,7 @@ export fun App(): Node {
                 <tr><td><code>unset</code></td><td><code>inherit</code> for what passes to children, <code>initial</code> for the rest</td></tr>
                 <tr><td><code>revert</code></td><td>goes back to what the browser’s style says</td></tr>
                 <tr><td><code>revert-layer</code></td><td>goes back to what the layer below says</td></tr>
+                <tr><td><code>revert-rule</code></td><td>goes back to what the other rules say, as if this one were not there</td></tr>
             </tbody>
         </table>
 

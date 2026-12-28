@@ -33,6 +33,8 @@ export fun App(): Node {
                 <tr><td><code>LFJS_CODE_CACHE_MB</code></td><td>how much they may take, 256 when nothing is said</td></tr>
                 <tr><td><code>FROGLIGHT_STARTUP_SNAPSHOT</code></td><td><code>0</code> keeps no picture of the first screen</td></tr>
                 <tr><td><code>FROGLIGHT_BUILD_BASE</code></td><td>an earlier <code>.lfb</code> whose parts <code>--build</code> may use again</td></tr>
+                <tr><td><code>FROGLIGHT_RUNTIME_HOME</code></td><td>the folder of FrogLight that a Windows launcher starts</td></tr>
+                <tr><td><code>FROGLIGHT_PACKAGE_HOME</code></td><td>a local folder with the parts of FrogLight that a Windows launcher may install</td></tr>
             </tbody>
         </table>
 

@@ -1,62 +1,99 @@
-// from: 08628c67
+// from: c2280dc2
 include std.dom;
 import site.{Page, Lead, Run, InFroglet, InHtml, Care, Xref};
 
 export fun App(): Node {
     return <Page>
-        <Lead>Deux choses font une application : la vôtre, dans un fichier, et FrogLight, qui l’ouvre. Donnez les deux dans un dossier, et personne n’a rien à installer.</Lead>
-
-        <h2>Votre part : un fichier</h2>
-        <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --build notes.lfb"/></InFroglet>
-        <InHtml><Run command="froglight --site notes --app --size 720x480 --build notes.lfb"/></InHtml>
-        <p>
-            La <Xref page="learn/25-one-file">leçon 25</Xref> fait ce fichier pas à pas, et dit ce qu’il contient. Ce qu’il ne contient pas : FrogLight, et
-            les permissions.
-        </p>
-
-        <h2>L’autre part : FrogLight, et une porte d’entrée</h2>
-        <p>
-            Personne ne tapera de commande. Ce que vous donnez doit s’ouvrir d’un double-clic, et passer les options à la place de la personne : quel fichier,
-            et quelles permissions. Chaque système a sa forme pour cela :
-        </p>
+        <Lead>Qu’envoyer, et à qui ? Prenez la ligne qui ressemble à votre cas : chacune, c’est une commande, et ce que la personne aura à faire.</Lead>
         <table>
-            <thead><tr><th>Système</th><th>Ce que vous envoyez</th></tr></thead>
+            <thead><tr><th>Votre cas</th><th>Ce que vous faites</th><th>Ce que fait la personne</th></tr></thead>
             <tbody>
-                <tr><td><Xref page="platforms/macos">macOS</Xref></td><td>une application, <code>Pond notes.app</code>, avec tout dedans</td></tr>
-                <tr><td><Xref page="platforms/windows">Windows</Xref></td><td>un dossier compressé, avec tout à côté</td></tr>
-                <tr><td><Xref page="platforms/web">Le web</Xref></td><td>une adresse : pas de FrogLight, c’est le navigateur qui s’en charge</td></tr>
+                <tr><td>une application, pour des gens qui n’installent rien</td><td><a href="#folder">un dossier avec tout</a>, et à partir de lui une application Mac</td><td>un double-clic</td></tr>
+                <tr><td>plusieurs applications pour les mêmes gens, dans une entreprise ou une école</td><td><a href="#shared">un petit fichier pour chacune</a>, et un seul FrogLight pour toutes</td><td>installe FrogLight une fois</td></tr>
+                <tr><td>une page à lire, sans script</td><td><a href="#alone">un seul programme</a></td><td>un double-clic</td></tr>
+                <tr><td>n’importe qui, sur n’importe quel appareil</td><td><Xref page="platforms/web">un site web</Xref></td><td>ouvre une adresse</td></tr>
+                <tr><td>une page dans un programme ou un jeu que vous avez déjà</td><td><Xref page="embed/index">LilyFrame dans votre programme</Xref></td><td>ouvre votre programme, comme avant</td></tr>
+                <tr><td>une page avec des comptes, partagée entre plusieurs personnes</td><td><Xref page="server/07-online">un serveur</Xref>, et <Xref page="server/06-desktop">une fenêtre</Xref> si vous en voulez une</td><td>ouvre une adresse, ou votre application</td></tr>
+                <tr><td>un téléphone</td><td>une application pour <Xref page="platforms/iphone">iPhone</Xref> ou <Xref page="platforms/android">Android</Xref></td><td>l’installe</td></tr>
             </tbody>
         </table>
 
-        <h2>Avant de l’envoyer</h2>
+        <h2 id="folder">Un dossier avec tout</h2>
+        <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --modular --build ready"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --size 720x480 --modular --build ready"/></InHtml>
+        <p>Le dossier <code>ready</code> est nouveau, et contient :</p>
+        <table>
+            <thead><tr><th>Fichier</th><th>Ce que c’est</th></tr></thead>
+            <tbody>
+                <tr><td><code>app.lfb</code></td><td>votre application</td></tr>
+                <tr><td><code>FrogLightApp</code></td><td>le programme qui l’ouvre, celui du double-clic</td></tr>
+                <tr><td><code>Engine</code></td><td>le dessin, sous forme de bibliothèque</td></tr>
+                <tr><td><code>lilyframe_jsbridge</code></td><td>JavaScript, seulement quand une page en a</td></tr>
+            </tbody>
+        </table>
+        <p>
+            Déplacez le dossier en entier : il ne dépend de rien d’autre. Ajoutez <code>--with-angle</code> quand une page se sert
+            de <Xref page="reference/web/webgl">WebGL</Xref>.
+        </p>
+        <p>
+            Sur un Mac, on attend une application et pas un dossier : <Xref page="platforms/macos">Sur macOS</Xref> fait l’une à partir de l’autre, en un script.
+            Sous Windows, compressez le dossier : <Xref page="platforms/windows">Sur Windows</Xref>.
+        </p>
+
+        <h2 id="shared">Un petit fichier pour chaque application</h2>
+        <InFroglet><Run command={"froglight --site notes --page notes.html --app --size 720x480 --shared --build notes.lfb\nfroglight --check-shared notes.lfb\nfroglight notes.lfb"}/></InFroglet>
+        <InHtml><Run command={"froglight --site notes --app --size 720x480 --shared --build notes.lfb\nfroglight --check-shared notes.lfb\nfroglight notes.lfb"}/></InHtml>
+        <p>
+            FrogLight est installé une fois sur chaque ordinateur, et chaque application est un fichier : les notes des leçons prennent environ 140 Ko.
+            L’option <code>--check-shared</code> dit si le FrogLight qui est là sait ouvrir le fichier. Demandez-le avant chaque mise à jour : une application va avec la version
+            de FrogLight qui l’a construite, gardez donc l’ancienne jusqu’à ce que tout ait suivi.
+        </p>
+
+        <h2 id="alone">Un seul programme</h2>
+        <Run command={"froglight --site leaflet --app --size 640x400 --standalone --build Leaflet.app"} on="macOS"/>
+        <Run command={"froglight --site leaflet --app --size 640x400 --standalone --build Leaflet.exe"} on="Windows"/>
+        <p>
+            Un fichier pour Windows et Linux, une application pour macOS, et rien à côté. Il utilise <strong>FrogLight Lite</strong>, une version plus petite qui
+            dessine le texte, les boîtes, les images simples et les liens à l’intérieur de la page, et suit la taille de la fenêtre. C’est pour un dépliant, un rapport, une page d’aide. Scripts,
+            animations, ombres, dégradés, champs à remplir, police à vous : la commande dit ce qu’elle a rencontré, et le dossier ci-dessus prend la page.
+        </p>
+
+        <h2>Laisser FrogLight choisir</h2>
+        <Run command={"froglight --site leaflet --app --modular --auto --build ready"}/>
+        <p>
+            Avec <code>--auto</code>, FrogLight prend Lite quand il est sûr que la page n’a besoin de rien d’autre, et la version complète au moindre doute.
+            Il dit laquelle. <code>--auto</code> va avec <code>--modular</code> et avec <code>--shared</code>.
+        </p>
+
+        <h2>Avant d’envoyer</h2>
         <ol>
             <li>
-                <strong>Rangez votre projet.</strong> Déplacez son dossier ailleurs, puis ouvrez ce que vous allez envoyer. S’il manque une image ou un fichier,
-                c’est qu’il lisait encore chez vous.
+                <strong>Rangez votre projet ailleurs.</strong> Déplacez son dossier, puis ouvrez ce que vous allez envoyer. S’il manque une image ou si un fichier
+                est introuvable, c’est qu’il lisait encore votre dossier.
             </li>
             <li>
-                <strong>Ouvrez-le depuis un autre endroit</strong>, le bureau ou une clé USB. Une adresse qui part de votre dossier personnel n’existe pas chez
-                quelqu’un d’autre.
+                <strong>Ouvrez-le depuis un autre endroit</strong>, le bureau ou une clé USB. Une adresse qui commence dans votre dossier personnel n’existe pas chez quelqu’un d’autre.
             </li>
             <li>
-                <strong>Relisez les permissions.</strong> Elles sont maintenant dans le lanceur, et la personne ne les verra pas. Donnez la plus petite qui
-                suffit, comme dans <Xref page="guides/permissions">Les permissions</Xref>.
+                <strong>Relisez les permissions.</strong> Le fichier ne s’en donne jamais une : elles sont tapées, ou écrites dans le lanceur comme
+                sur <Xref page="platforms/macos">macOS</Xref>. Donnez la plus petite qui suffit : voyez <Xref page="guides/permissions">Les permissions</Xref>.
             </li>
             <li>
-                <strong>Donnez un numéro de version.</strong> Le jour où quelqu’un vous écrira pour un défaut, la première question sera de savoir laquelle il a.
+                <strong>Dites une version.</strong> Le jour où quelqu’un vous écrit pour un défaut, la première question sera de savoir laquelle il a.
             </li>
         </ol>
         <InFroglet><Care>
-            Un programme compilé avec <code>--lib</code> est fait pour un système et une sorte de processeur. Compilez-le sur une machine de la même sorte que
-            celle qui l’ouvrira : voyez <Xref page="platforms/from-here">Construire pour un autre système</Xref>.
+            Un programme fait avec <code>--lib</code> est pour un système et une sorte de processeur. Construisez-le sur une machine de la même sorte que celle qui
+            l’ouvrira : voyez <Xref page="platforms/from-here">Construire pour un autre système</Xref>.
         </Care></InFroglet>
         <InHtml><Care>
-            Vos scripts sont dans le fichier tels que vous les avez écrits. N’y mettez ni mot de passe ni clé : qui a le fichier peut le lire.
+            Vos scripts sont dans le fichier tels que vous les avez écrits. N’y mettez ni mot de passe ni clé : celui qui a le fichier peut les lire.
         </Care></InHtml>
 
-        <h2>Pour le changer plus tard</h2>
+        <h2>Pour changer plus tard</h2>
         <p>
-            Seul <code>notes.lfb</code> change. Envoyez le nouveau fichier seul : il prend la place de l’ancien, et le reste ne bouge pas.
+            Seul le <code>.lfb</code> change. Envoyez le nouveau tout seul : il prend la place de l’ancien, et le reste ne bouge pas. Pour
+            la liste de ce qu’il faut vérifier à chaque fois, voyez <Xref page="guides/release">Préparer une version</Xref>.
         </p>
     </Page>;
 }

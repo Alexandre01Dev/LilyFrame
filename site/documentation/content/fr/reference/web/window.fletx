@@ -1,4 +1,4 @@
-// from: 48a93fde
+// from: aea506b7
 include std.dom;
 import site.{Page, Lead, Example, Code, Care, Xref};
 
@@ -24,7 +24,7 @@ export fun App(): Node {
 
         <h2>Poser une question</h2>
         <p>Utilisez un <code>&lt;dialog></code> : il fait partie de la page, avec vos mots et votre style, comme dans l’exemple.</p>
-        <Care><code>alert</code>, <code>confirm</code> et <code>prompt</code> écrivent leur texte dans le journal et n’ouvrent rien : <code>confirm</code> répond <code>false</code>.</Care>
+        <Care><code>alert</code>, <code>confirm</code> et <code>prompt</code> ouvrent une boîte du système, et le script attend la réponse. Là où personne ne peut répondre, avec <code>--hidden</code>, <code>--capture</code> ou dans un test, la question va dans le journal et reçoit la réponse d’une boîte fermée. Un cadre venu d’un autre site n’en ouvre aucune.</Care>
 
         <h2>Ouvrir un lien ailleurs</h2>
         <p><code>open(adresse)</code> confie une adresse <code>http</code>, <code>https</code> ou <code>mailto</code> au système, juste après un clic ou une touche. Voyez <Xref page="reference/permissions">les autorisations</Xref>.</p>

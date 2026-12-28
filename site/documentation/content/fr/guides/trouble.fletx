@@ -1,4 +1,4 @@
-// from: 11cd532c
+// from: 17170b07
 include std.dom;
 import site.{Page, Lead, Xref};
 
@@ -18,12 +18,8 @@ export fun App(): Node {
         <h2>La fenêtre est vide, ou rien ne répond</h2>
         <h3><code>Cannot set properties of null</code></h3>
         <p>La ligne complète est <code>console.error: Uncaught TypeError: Cannot set properties of null (setting 'textContent')</code>. Le script a cherché un élément qui n’est pas là : un nom faux dans <code>querySelector</code>, ou un script dans le <code>&lt;head></code> qui tourne avant la page. Mettez le script à la fin de <code>&lt;body></code>, ou ajoutez <code>defer</code>.</p>
-        <h3>Le HTML est là, le script ne tourne jamais</h3>
-        <p>Les modules dont l’adresse commence par <code>/</code> ne sont pas trouvés, et rien n’est dit. Vite écrit de telles adresses : mettez <code>base: './'</code> et compilez à nouveau.</p>
         <h3><code>the page's logic is native code and does not run</code></h3>
         <p>Vous avez compilé avec <code>frog build --lib</code>. Démarrez avec <code>--grant froglet-native</code>, et ouvrez la page qui a été écrite : <code>--page notes.html</code>.</p>
-        <h3>Un lien ne fait rien</h3>
-        <p>La page n’a aucun script. Les liens entre vos pages sont suivis par la partie de FrogLight qui exécute les scripts : ajoutez un script.</p>
         <h3>Un écran n’a aucun style</h3>
         <p>La page qui s’ouvre ne relie pas la feuille. Écrivez votre <code>index.html</code>, avec <code>&lt;link rel="stylesheet" href="notes.css"></code> et l’écran.</p>
 

@@ -93,6 +93,7 @@ export fun App(): Node {
         </table>
         <p>At first: a box with a 2 px border.</p>
         <p>Watch out. Write <code>border: 0</code> to lose the frame.</p>
+        <p>When both pages come from your folder, they can talk to each other: <code>contentWindow</code> and <code>contentDocument</code> from outside, <code>parent</code> from inside. Wait for the <code>load</code> event first.</p>
         <h3 id="el-embed"><code>&lt;embed&gt;</code></h3>
         <p>A file shown in the page, a picture for example.</p>
         <table>

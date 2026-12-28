@@ -1,4 +1,4 @@
-// from: c6c81c23
+// from: 0785f4f2
 include std.dom;
 import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
 
@@ -8,6 +8,7 @@ export fun App(): Node {
         <InFroglet><Run command="froglight --site out --inspect"/></InFroglet>
         <InHtml><Run command="froglight --site notes --inspect"/></InHtml>
         <p>Sélectionnez le champ et cherchez width parmi les règles. Suivez le sélecteur jusqu’à notes.css. Pour voir les gestes en images, ouvrez <Xref page="learn/23-inside">la leçon 23</Xref>.</p>
+        <p>La page est lente ? Le panneau Performance dit pourquoi : <Xref page="froglight/performance">trouver ce qui ralentit une page</Xref>.</p>
         <h2>Relier un outil local</h2>
         <InFroglet><Run command="froglight --site out --inspect-port 0"/></InFroglet>
         <InHtml><Run command="froglight --site notes --inspect-port 0"/></InHtml>
