@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>pointer</title>
+<!-- What finding the element under the pointer costs: over boxes, over an icon, and over drawings of 1,000 and 6,000 shapes. -->
+<style>
+body { margin: 0 }
+svg, .boxes { display: block; width: 300px; height: 150px }
+.boxes i { float: left; width: 30px; height: 15px }
+</style>
+<div class="boxes"></div>
+<svg class="icon" viewBox="0 0 20 10"><path d="M2 2h16v6h-16z"/><circle cx="10" cy="5" r="2" fill="red"/></svg>
+<svg class="many" viewBox="0 0 300 150"></svg>
+<svg class="more" viewBox="0 0 300 150"></svg>
+<script src="times.js"></script>
+<script>
+const one = (s) => document.querySelector(s);
+one('.boxes').innerHTML = '<i></i>'.repeat(100);
+const shapes = (n) => { let all = ''; for (let k = 0; k < n; k++) all += `<path fill="#${(k % 4096).toString(16).padStart(3, '0')}" d="M${k * 7 % 290} ${k * 13 % 140}l9 1l-2 8l-6 -1z"/>`; return all; };
+one('.many').innerHTML = shapes(1000);
+one('.more').innerHTML = shapes(6000);
+// (Never the same place twice in a row: a pointer that moves.)
+const over = (s) => { const b = one(s).getBoundingClientRect(); return (k) => document.elementFromPoint(b.x + 10 + k * 37 % 280, b.y + 10 + k * 23 % 130); };
+measure([
+  ['over boxes', 50, over('.boxes')],
+  ['over an icon', 50, over('.icon')],
+  ['over 1,000 shapes', 4, over('.many')],
+  ['over 6,000 shapes', 2, over('.more')],
+], 45);
+</script>

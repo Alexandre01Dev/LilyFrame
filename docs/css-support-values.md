@@ -18,7 +18,7 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `align-content`: context grid | not tested | 57 | 10.1 | 52 |
 | `align-content`: context multicol | not tested | 123 | 17.4 | – |
 | `align-content`: `end` | **yes** | 93 | 15.6 | 45 |
-| `align-content`: first baseline | read, no effect | 59 | 11 | 52 |
+| `align-content`: first baseline | **yes** | 59 | 11 | 52 |
 | `align-content`: `flex-end` | **yes** | 21 | 9 | 28 |
 | `align-content`: `flex-start` | **yes** | 21 | 9 | 28 |
 | `align-content`: `flow-end` | **yes** | 155 | – | – |
@@ -1349,14 +1349,14 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `font-variant`: turkic is † | not tested | 31 | 8 | 14 |
 | `font-variant`: `unicase` | **yes** | 52 | 9.1 | 34 |
 | `font-variant`: `unicode` | **yes** | 131 | – | 141 |
-| `font-variant-alternates`: `annotation` | read, no effect | 111 | 16.2 | 34 |
+| `font-variant-alternates`: `annotation` | **yes** | 111 | 16.2 | 34 |
 | `font-variant-alternates`: character variant | **yes** | 111 | 16.2 | 34 |
 | `font-variant-alternates`: `historical-forms` | **yes** | 111 | 9.1 | 34 |
 | `font-variant-alternates`: `normal` | **yes** | 111 | 9.1 | 34 |
-| `font-variant-alternates`: `ornaments` | read, no effect | 111 | 16.2 | 34 |
+| `font-variant-alternates`: `ornaments` | **yes** | 111 | 16.2 | 34 |
 | `font-variant-alternates`: `styleset` | **yes** | 111 | 16.2 | 34 |
-| `font-variant-alternates`: `stylistic` | read, no effect | 111 | 16.2 | 34 |
-| `font-variant-alternates`: `swash` | read, no effect | 111 | 16.2 | 34 |
+| `font-variant-alternates`: `stylistic` | **yes** | 111 | 16.2 | 34 |
+| `font-variant-alternates`: `swash` | **yes** | 111 | 16.2 | 34 |
 | `font-variant-caps`: `all-petite-caps` | **yes** | 52 | 9.1 | 34 |
 | `font-variant-caps`: `all-small-caps` | **yes** | 52 | 9.1 | 34 |
 | `font-variant-caps`: `normal` | **yes** | 52 | 9.1 | 34 |
@@ -1567,8 +1567,8 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `inset`: `anchor` | **yes** | 125 | 26 | 147 |
 | `inset`: `anchor-size` | **yes** | 132 | 26 | 147 |
 | `inset`: `auto` | **yes** | 87 | 14.1 | 66 |
-| `inset-block`: `anchor` | read, no effect | 125 | 26 | 147 |
-| `inset-block`: `anchor-size` | read, no effect | 132 | 26 | 147 |
+| `inset-block`: `anchor` | **yes** | 125 | 26 | 147 |
+| `inset-block`: `anchor-size` | **yes** | 132 | 26 | 147 |
 | `inset-block`: `auto` | **yes** | 87 | 14.1 | 41 |
 | `inset-block-end`: `anchor` | **yes** | 125 | 26 | 147 |
 | `inset-block-end`: `anchor-size` | **yes** | 132 | 26 | 147 |
@@ -1576,8 +1576,8 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `inset-block-start`: `anchor` | **yes** | 125 | 26 | 147 |
 | `inset-block-start`: `anchor-size` | **yes** | 132 | 26 | 147 |
 | `inset-block-start`: `auto` | **yes** | 87 | 14.1 | 41 |
-| `inset-inline`: `anchor` | read, no effect | 125 | 26 | 147 |
-| `inset-inline`: `anchor-size` | read, no effect | 132 | 26 | 147 |
+| `inset-inline`: `anchor` | **yes** | 125 | 26 | 147 |
+| `inset-inline`: `anchor-size` | **yes** | 132 | 26 | 147 |
 | `inset-inline`: `auto` | **yes** | 87 | 14.1 | 41 |
 | `inset-inline-end`: `anchor` | **yes** | 125 | 26 | 147 |
 | `inset-inline-end`: `anchor-size` | **yes** | 132 | 26 | 147 |
@@ -1778,7 +1778,7 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `list-style-type`: `urdu` † | **yes** | 6 | 5 | 33 (`-moz-`) |
 | `margin`: `anchor-size` | **yes** | 132 | 26 | 147 |
 | `margin`: `auto` | **yes** | 1 | 1 | 1 |
-| `margin-block`: `anchor-size` | read, no effect | 132 | 26 | 147 |
+| `margin-block`: `anchor-size` | **yes** | 132 | 26 | 147 |
 | `margin-block`: `auto` | **yes** | 87 | 14.1 | 66 |
 | `margin-block-end`: `anchor-size` | **yes** | 132 | 26 | 147 |
 | `margin-block-end`: `auto` | **yes** | 69 | 12.1 | 41 |
@@ -1786,7 +1786,7 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `margin-block-start`: `auto` | **yes** | 69 | 12.1 | 41 |
 | `margin-bottom`: `anchor-size` | **yes** | 132 | 26 | 147 |
 | `margin-bottom`: `auto` | **yes** | 1 | 1 | 1 |
-| `margin-inline`: `anchor-size` | read, no effect | 132 | 26 | 147 |
+| `margin-inline`: `anchor-size` | **yes** | 132 | 26 | 147 |
 | `margin-inline`: `auto` | **yes** | 87 | 14.1 | 66 |
 | `margin-inline-end`: `anchor-size` | **yes** | 132 | 26 | 147 |
 | `margin-inline-end`: `auto` | **yes** | 69 | 12.1 | 41 |
@@ -2175,7 +2175,7 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `page-break-inside`: `auto` † | **yes** | 1 | 1.3 | 19 |
 | `page-break-inside`: `avoid` † | **yes** | 1 | 1.3 | 19 |
 | `paint-order`: `fill` | **yes** | 35 | 8 | 60 |
-| `paint-order`: `markers` | read, no effect | 35 | 8 | 60 |
+| `paint-order`: `markers` | **yes** | 35 | 8 | 60 |
 | `paint-order`: `normal` | **yes** | 35 | 8 | 60 |
 | `paint-order`: `stroke` | **yes** | 35 | 8 | 60 |
 | `path-length`: `none` | no | flag | – | – |
@@ -2238,16 +2238,16 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `place-self`: `stretch` | **yes** | 59 | 11 | 52 |
 | `pointer-events`: `all` | **yes** | 1 | 4 | 1.5 |
 | `pointer-events`: `auto` | **yes** | 1 | 4 | 1.5 |
-| `pointer-events`: `bounding-box` | read, no effect | 33 | 13 | – |
+| `pointer-events`: `bounding-box` | **yes** | 33 | 13 | – |
 | `pointer-events`: `fill` | **yes** | 1 | 4 | 1.5 |
 | `pointer-events`: html elements | not tested | 2 | 4 | 3.6 |
 | `pointer-events`: `none` | **yes** | 1 | 4 | 1.5 |
-| `pointer-events`: `painted` | read, no effect | 1 | 4 | 1.5 |
+| `pointer-events`: `painted` | **yes** | 1 | 4 | 1.5 |
 | `pointer-events`: `stroke` | **yes** | 1 | 4 | 1.5 |
 | `pointer-events`: `visible` | **yes** | 1 | 4 | 1.5 |
-| `pointer-events`: `visibleFill` | read, no effect | 28 | 4 | 22 |
-| `pointer-events`: `visiblePainted` | read, no effect | 28 | 4 | 22 |
-| `pointer-events`: `visibleStroke` | read, no effect | 28 | 4 | 22 |
+| `pointer-events`: `visibleFill` | **yes** | 28 | 4 | 22 |
+| `pointer-events`: `visiblePainted` | **yes** | 28 | 4 | 22 |
+| `pointer-events`: `visibleStroke` | **yes** | 28 | 4 | 22 |
 | `position`: `absolute` | **yes** | 1 | 1 | 1 |
 | `position`: absolutely positioned flex children | not tested | 52 | 11 | 52 |
 | `position`: `fixed` | **yes** | 1 | 1 | 1 |
@@ -2310,128 +2310,128 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `position-area`: `x-start` | **yes** | 144 | 26 | 148 |
 | `position-area`: `y-end` | **yes** | 144 | 26 | 148 |
 | `position-area`: `y-start` | **yes** | 144 | 26 | 148 |
-| `position-try`: `block-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `block-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `bottom` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `center` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `end` | read, no effect | 129 | 26 | 147 |
+| `position-try`: `block-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `block-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `bottom` | **yes** | 129 | 26 | 147 |
+| `position-try`: `center` | **yes** | 129 | 26 | 147 |
+| `position-try`: `end` | **yes** | 129 | 26 | 147 |
 | `position-try`: `flip-block` | **yes** | 125 | 26 | 147 |
 | `position-try`: `flip-inline` | **yes** | 125 | 26 | 147 |
 | `position-try`: `flip-start` | **yes** | 125 | 26 | 147 |
-| `position-try`: `flip-x` | read, no effect | 144 | 26.2 | 147 |
-| `position-try`: `flip-y` | read, no effect | 144 | 26.2 | 147 |
-| `position-try`: `inline-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `inline-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `left` | read, no effect | 129 | 26 | 147 |
+| `position-try`: `flip-x` | **yes** | 144 | 26.2 | 147 |
+| `position-try`: `flip-y` | **yes** | 144 | 26.2 | 147 |
+| `position-try`: `inline-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `inline-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `left` | **yes** | 129 | 26 | 147 |
 | `position-try`: `none` | **yes** | 125 | 26 | 147 |
-| `position-try`: `right` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `self-block-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `self-block-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `self-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `self-inline-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `self-inline-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `self-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `self-x-end` | read, no effect | 144 | 26.2 | 148 |
-| `position-try`: `self-x-start` | read, no effect | 144 | 26.2 | 148 |
-| `position-try`: `self-y-end` | read, no effect | 144 | 26.2 | 148 |
-| `position-try`: `self-y-start` | read, no effect | 144 | 26.2 | 148 |
-| `position-try`: `span-all` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-block-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-block-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-bottom` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-inline-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-inline-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-left` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-right` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-self-block-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-self-block-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-self-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-self-inline-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-self-inline-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-self-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-self-x-end` | read, no effect | 143 | 26.2 | 147 |
-| `position-try`: `span-self-x-start` | read, no effect | 143 | 26.2 | 147 |
-| `position-try`: `span-self-y-end` | read, no effect | 143 | 26.2 | 147 |
-| `position-try`: `span-self-y-start` | read, no effect | 143 | 26.2 | 147 |
-| `position-try`: `span-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-top` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-x-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-x-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-y-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `span-y-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `top` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `x-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `x-start` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `y-end` | read, no effect | 129 | 26 | 147 |
-| `position-try`: `y-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `block-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `block-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `bottom` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `center` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `end` | read, no effect | 129 | 26 | 147 |
+| `position-try`: `right` | **yes** | 129 | 26 | 147 |
+| `position-try`: `self-block-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `self-block-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `self-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `self-inline-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `self-inline-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `self-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `self-x-end` | **yes** | 144 | 26.2 | 148 |
+| `position-try`: `self-x-start` | **yes** | 144 | 26.2 | 148 |
+| `position-try`: `self-y-end` | **yes** | 144 | 26.2 | 148 |
+| `position-try`: `self-y-start` | **yes** | 144 | 26.2 | 148 |
+| `position-try`: `span-all` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-block-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-block-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-bottom` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-inline-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-inline-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-left` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-right` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-self-block-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-self-block-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-self-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-self-inline-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-self-inline-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-self-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-self-x-end` | **yes** | 143 | 26.2 | 147 |
+| `position-try`: `span-self-x-start` | **yes** | 143 | 26.2 | 147 |
+| `position-try`: `span-self-y-end` | **yes** | 143 | 26.2 | 147 |
+| `position-try`: `span-self-y-start` | **yes** | 143 | 26.2 | 147 |
+| `position-try`: `span-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-top` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-x-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-x-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-y-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `span-y-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `top` | **yes** | 129 | 26 | 147 |
+| `position-try`: `x-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `x-start` | **yes** | 129 | 26 | 147 |
+| `position-try`: `y-end` | **yes** | 129 | 26 | 147 |
+| `position-try`: `y-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `block-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `block-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `bottom` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `center` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `end` | **yes** | 129 | 26 | 147 |
 | `position-try-fallbacks`: `flip-block` | **yes** | 128 | 26 | 147 |
 | `position-try-fallbacks`: `flip-inline` | **yes** | 128 | 26 | 147 |
 | `position-try-fallbacks`: `flip-start` | **yes** | 128 | 26 | 147 |
-| `position-try-fallbacks`: `flip-x` | read, no effect | 144 | 26.2 | 147 |
-| `position-try-fallbacks`: `flip-y` | read, no effect | 144 | 26.2 | 147 |
-| `position-try-fallbacks`: `inline-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `inline-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `left` | read, no effect | 129 | 26 | 147 |
+| `position-try-fallbacks`: `flip-x` | **yes** | 144 | 26.2 | 147 |
+| `position-try-fallbacks`: `flip-y` | **yes** | 144 | 26.2 | 147 |
+| `position-try-fallbacks`: `inline-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `inline-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `left` | **yes** | 129 | 26 | 147 |
 | `position-try-fallbacks`: `none` | **yes** | 128 | 26 | 147 |
-| `position-try-fallbacks`: `position-area` | read, no effect | 128 | 26 | 147 |
-| `position-try-fallbacks`: `right` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `self-block-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `self-block-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `self-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `self-inline-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `self-inline-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `self-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `self-x-end` | read, no effect | 144 | 26.2 | 148 |
-| `position-try-fallbacks`: `self-x-start` | read, no effect | 144 | 26.2 | 148 |
-| `position-try-fallbacks`: `self-y-end` | read, no effect | 144 | 26.2 | 148 |
-| `position-try-fallbacks`: `self-y-start` | read, no effect | 144 | 26.2 | 148 |
-| `position-try-fallbacks`: `span-all` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-block-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-block-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-bottom` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-inline-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-inline-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-left` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-right` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-self-block-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-self-block-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-self-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-self-inline-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-self-inline-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-self-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-self-x-end` | read, no effect | 143 | 26.2 | 147 |
-| `position-try-fallbacks`: `span-self-x-start` | read, no effect | 143 | 26.2 | 147 |
-| `position-try-fallbacks`: `span-self-y-end` | read, no effect | 143 | 26.2 | 147 |
-| `position-try-fallbacks`: `span-self-y-start` | read, no effect | 143 | 26.2 | 147 |
-| `position-try-fallbacks`: `span-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-top` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-x-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-x-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-y-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `span-y-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `top` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `x-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `x-start` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `y-end` | read, no effect | 129 | 26 | 147 |
-| `position-try-fallbacks`: `y-start` | read, no effect | 129 | 26 | 147 |
+| `position-try-fallbacks`: `position-area` | **yes** | 128 | 26 | 147 |
+| `position-try-fallbacks`: `right` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `self-block-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `self-block-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `self-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `self-inline-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `self-inline-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `self-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `self-x-end` | **yes** | 144 | 26.2 | 148 |
+| `position-try-fallbacks`: `self-x-start` | **yes** | 144 | 26.2 | 148 |
+| `position-try-fallbacks`: `self-y-end` | **yes** | 144 | 26.2 | 148 |
+| `position-try-fallbacks`: `self-y-start` | **yes** | 144 | 26.2 | 148 |
+| `position-try-fallbacks`: `span-all` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-block-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-block-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-bottom` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-inline-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-inline-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-left` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-right` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-self-block-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-self-block-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-self-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-self-inline-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-self-inline-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-self-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-self-x-end` | **yes** | 143 | 26.2 | 147 |
+| `position-try-fallbacks`: `span-self-x-start` | **yes** | 143 | 26.2 | 147 |
+| `position-try-fallbacks`: `span-self-y-end` | **yes** | 143 | 26.2 | 147 |
+| `position-try-fallbacks`: `span-self-y-start` | **yes** | 143 | 26.2 | 147 |
+| `position-try-fallbacks`: `span-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-top` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-x-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-x-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-y-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `span-y-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `top` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `x-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `x-start` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `y-end` | **yes** | 129 | 26 | 147 |
+| `position-try-fallbacks`: `y-start` | **yes** | 129 | 26 | 147 |
 | `position-try-order`: `most-block-size` | **yes** | 125 | 26 | 148 |
 | `position-try-order`: `most-height` | **yes** | 125 | 26 | 148 |
 | `position-try-order`: `most-inline-size` | **yes** | 125 | 26 | 148 |
 | `position-try-order`: `most-width` | **yes** | 125 | 26 | 148 |
 | `position-try-order`: `normal` | **yes** | 125 | 26 | 148 |
 | `position-visibility`: `always` | **yes** | 125 | 26.2 | 147 |
-| `position-visibility`: `anchor-valid` | no | 157 | 27 | 162 |
-| `position-visibility`: `anchor-visible` | no | 157 | 27 | 162 |
-| `position-visibility`: `anchors-valid` † | read, no effect | – | 26.2 | 147 |
+| `position-visibility`: `anchor-valid` | **yes** | 157 | 27 | 162 |
+| `position-visibility`: `anchor-visible` | **yes** | 157 | 27 | 162 |
+| `position-visibility`: `anchors-valid` † | no | – | 26.2 | 147 |
 | `position-visibility`: `anchors-visible` † | **yes** | 125 | 26.2 | 147 |
 | `position-visibility`: `no-overflow` | **yes** | 125 | 26.2 | 147 |
 | `print-color-adjust`: `economy` | **yes** | 136 | 6 | 97 |
@@ -2684,7 +2684,7 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `text-autospace`: `no-autospace` | **yes** | 140 | 18.4 | 145 |
 | `text-autospace`: `normal` | **yes** | 140 | 18.4 | 145 |
 | `text-box`: `alphabetic` | **yes** | 133 | 18.2 | 154 |
-| `text-box`: `auto` | read, no effect | 133 | 18.2 | 154 |
+| `text-box`: `auto` | **yes** | 133 | 18.2 | 154 |
 | `text-box`: `cap` | **yes** | 133 | 18.2 | 154 |
 | `text-box`: context block | not tested | 133 | 18.2 | 154 |
 | `text-box`: context inline | not tested | – | 26.5 (part) | 154 |
@@ -2731,7 +2731,7 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `text-decoration`: `wavy` | **yes** | 57 | 26.2 | ≤50 |
 | `text-decoration-color`: `currentColor` | **yes** | 57 | 8 | 6 |
 | `text-decoration-color`: `transparent` | **yes** | 57 | 8 | 6 |
-| `text-decoration-inset`: `auto` | read, no effect | 157 | 27.3 | 146 |
+| `text-decoration-inset`: `auto` | **yes** | 157 | 27.3 | 146 |
 | `text-decoration-line`: `blink` † | **yes** | 57 | 8 | 26 |
 | `text-decoration-line`: `grammar-error` | **yes** | 121 | 26.2 | 137 |
 | `text-decoration-line`: `line-through` | **yes** | 57 | 8 | 6 |
@@ -2788,8 +2788,8 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `text-fit`: `per-line-all` | **yes** | 150 | – | – |
 | `text-fit`: `percentage` | **yes** | 150 | – | – |
 | `text-fit`: `shrink` | **yes** | 150 | – | – |
-| `text-indent`: `each-line` | no | 146 | 15 | 121 |
-| `text-indent`: `hanging` | no | 146 | 15 | 121 |
+| `text-indent`: `each-line` | **yes** | 146 | 15 | 121 |
+| `text-indent`: `hanging` | **yes** | 146 | 15 | 121 |
 | `text-justify`: `auto` | **yes** | 145 | – | 55 |
 | `text-justify`: `inter-character` | **yes** | 145 | – | 55 |
 | `text-justify`: `inter-word` | **yes** | 145 | – | 55 |
@@ -2931,7 +2931,7 @@ Made with [css-support.md](css-support.md), which says what the words mean.
 | `user-select`: `auto` | **yes** | 1 | 2 | 1 |
 | `user-select`: `none` | **yes** | 1 | 2 | 21 |
 | `user-select`: `text` | **yes** | 1 | 2 | 1 |
-| `vector-effect`: `non-scaling-stroke` | read, no effect | 6 | 5.1 | 15 |
+| `vector-effect`: `non-scaling-stroke` | **yes** | 6 | 5.1 | 15 |
 | `vector-effect`: `none` | **yes** | 6 | 5.1 | 15 |
 | `vertical-align`: `alphabetic` | no | – | – | 153 |
 | `vertical-align`: `baseline` | **yes** | 1 | 1 | 1 |

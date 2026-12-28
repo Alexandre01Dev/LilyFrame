@@ -65,9 +65,14 @@ def check(build):
         process = start(address.replace('index.html', 'forms.html'), 'forms', 'window.forms || null', 60, build); wait(process, 120); said = os.path.join(OUT, 'forms', 'result.json')
         if os.path.exists(said): forms = json.load(open(said, encoding='utf-8')); print('forms', forms['right'], 'right of', forms['asked'], flush=True)
         # What is drawn: photographed as it is scrolled, then compared with Edge's picture.
-        import drawn; folder = os.path.join(OUT, 'drawn'); process = start(address.replace('index.html', 'drawn.html'), 'drawn', "document.readyState === 'complete' ? JSON.stringify(window.cellules) : null", 60, build, {'CONTROL_PHOTOS': ','.join(str(y) for y in range(0, 4080, 480))}); wait(process, 150)
-        if not glob.glob(os.path.join(folder, 'photo-*.png')): raise SystemExit(f'drawn: no photograph came (see {folder})')
-        result = drawn.compare(folder, json.load(open(os.path.join(folder, 'result.json'), encoding='utf-8'))); files.append(os.path.join(folder, 'compared.json')); json.dump(result, open(files[-1], 'w', encoding='utf-8')); print('drawn', result['bilan'], flush=True)
+        import drawn; result = {'bilan': {'bon': 0, 'trou': 0}, 'faux': []}
+        for part, tall in enumerate([4080, 960, 4440]):
+            name = f'drawn{f"-{part}" if part else ""}'; folder = os.path.join(OUT, name)
+            process = start(address.replace('index.html', f'drawn.html#{part}'), name, "document.readyState === 'complete' ? JSON.stringify(window.cellules) : null", 60, build, {'CONTROL_PHOTOS': ','.join(str(y) for y in range(0, tall, 480))}); wait(process, 200)
+            if not glob.glob(os.path.join(folder, 'photo-*.png')): raise SystemExit(f'drawn: no photograph came (see {folder})')
+            one = drawn.compare(folder, json.load(open(os.path.join(folder, 'result.json'), encoding='utf-8')), f'edge-{name}.png'); result['faux'] += one['faux']
+            for k in one['bilan']: result['bilan'][k] += one['bilan'][k]
+        files.append(os.path.join(OUT, 'drawn', 'compared.json')); json.dump(result, open(files[-1], 'w', encoding='utf-8')); print('drawn', result['bilan'], flush=True)
     finally: end()
     subprocess.run([sys.executable, os.path.join(HERE, 'remaining.py'), *files], env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, check=True)
 if __name__ == '__main__':

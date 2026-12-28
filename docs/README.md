@@ -16,6 +16,7 @@ The map of the repository is in the [README](../README.md). This page lists the 
   - [fidelity against Edge](fidelity.md);
   - [the CSS control page](css-control.md): every property and value against Edge, what each costs in time and memory.
   - [what we take of CSS](css-support.md), beside Chrome, Safari and Firefox: every entry of MDN's table.
+  - [a build against another, and against Edge, on Windows](bench.md): opening, animations, scripts, memory, pictures.
 
 ## Hosts and applications
 

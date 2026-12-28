@@ -38,6 +38,10 @@ for c in left: w(f'- `{c[1]}`: {cell(c[2])} here, {cell(c[3])} in Edge')
 REASONS = {
     ('Transitions that flip', 'margin-block: 12px to 10px auto'): "Edge gives the margin of its last layout there: the same change reads `12px`, `auto` or `0px` by what is beside the box, and `0px` once the style is still. Here it is what the box has.",
     ('Transitions that flip', 'margin-inline: 12px to 10px auto'): "The same.",
+    ('SVG', 'a text on a path'): "The letters are where Edge has them, turned as they are there; the edges of turned letters are smoothed a little otherwise.",
+    ('Letters stroked', 'small'): "The strokes are the same; those of small letters are smoothed in colors in Edge (ClearType), in grays here.",
+    ('Alternates of a font', 'chosen by the letters beside'): "Gabriola chooses these letters by those beside them (its contextual substitutions). Here a feature changes a letter for another whatever is beside it, and several letters for one (ligatures); the rest would take a step of shaping of its own.",
+    ('Alternates of a font', 'chosen by the letters beside, by the feature'): "The same.",
     ('Corners', 'transformed'): "The corners are alike; the stripes of the gradient in them are not: Edge works out a turned gradient at each pixel of the screen (jagged edges), here it is a picture that is turned (smooth ones). It would take gradients drawn by the graphics card.",
 }
 for name, part in MORE:
@@ -55,7 +59,10 @@ KEPT = kept_only()
 if KEPT: w(f'\n## Read, no effect: {len(KEPT)} properties\n\nThe page counts what is read back of them, which is right. They are not supported: nothing is laid out, drawn or done by them.\n\n' + ', '.join(f'`{p}`' for p in KEPT) + '\n')
 KNOWN = [
     "These states are read in a style sheet and no element is ever in them; the page asks none of them of an element that is in one: `:playing`, `:paused`, `:muted`, `:seeking`, `:buffering`, `:stalled`, `:volume-locked`, `:picture-in-picture`, `:autofill`, `:current`, `:past`, `:future`, `:window-inactive`.",
-    "Edge knows these names and our engine does not: `:-webkit-any()`, `:interest-source`, `:interest-target`, `:target-after`, `:target-before`, `:target-current`, `:xr-overlay`, `::search-text`, and the function `random()`.",
+    "Edge knows these names and our engine does not: `:-webkit-any()`, `:interest-source`, `:interest-target`, `:target-after`, `:target-before`, `:target-current`, `:xr-overlay`, `::search-text`.",
+    "The pointer on the shapes of an inline svg: one that is in a plane seen in depth (`perspective`) takes the pointer as a whole; one an `<img>` or a background shows has no shape for it, as in Edge.",
+    "`systemLanguage` in an svg's `switch`: English and French are taken for the user's languages, whatever the browser's are (`navigator.language` has them; the svg engine is not told).",
+    "Letters that stand on a vertical line are smoothed in colors down the screen here, across it in Edge.",
     "`revert-rule` of a longhand whose shorthand is in the same rule: the shorthand's value stays (Edge rolls it back too).",
     "Forms: what a custom element says of its validity (`ElementInternals.setValidity()`) is taken and not judged; the bubble Edge shows under a wrong field is not drawn; a comma typed as a number's point (French) is refused.",
 ]

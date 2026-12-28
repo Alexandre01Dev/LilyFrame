@@ -33,8 +33,10 @@ def known():
     ecrit('edge-known.js', k['agent'], 'EDGE_KNOWN', k); print('known :', len(k['cas']), 'cas, dont', sum(v.startswith('error') for v in k['valeurs']), 'erreurs')
 def written():
     k = dit('index.html#texte-written', 'ECRITS'); ecrit('edge-written.js', k['agent'], 'EDGE_WRITTEN', k); print('written :', len(k['props']), 'proprietes,', k['cas'], 'cas')
+DRAWN = [4080, 960, 4440] # How high each part of drawn.html is: six cells of 120 pixels in a row.
 def drawn():
-    p = os.path.join(ici, 'edge-drawn.png'); edge('drawn.html', '--window-size=960,4080', '--screenshot=' + p, temps='3000'); print('drawn :', os.path.getsize(p) // 1024, 'Ko')
+    for part, tall in enumerate(DRAWN):
+        p = os.path.join(ici, f'edge-drawn{f"-{part}" if part else ""}.png'); edge(f'drawn.html#{part}', f'--window-size=960,{tall}', '--screenshot=' + p, temps='3000'); print('drawn :', os.path.getsize(p) // 1024, 'Ko')
 def names():
     k = dit_tout_seul('names.html?say'); ecrit('edge-names.js', k['agent'], 'EDGE_NAMES', k); print('names :', sum(k['known'].values()), 'connus sur', len(k['known']))
 def forms():

@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>masks</title>
+<!-- 200 lines each under a mask of its own, a border made of a gradient by a mask, and a glass over them. -->
+<style>
+body { margin: 0; background: #264; color: #fff; font: 14px monospace }
+header { position: absolute; inset: 0 0 auto; height: 72px; z-index: 2; border-bottom: 1px solid #fff; backdrop-filter: blur(5px) }
+header a { position: absolute; right: 20px; top: 20px; width: 112px; height: 32px }
+header a::before { content: ""; position: absolute; inset: 0; border-radius: 6px; padding: 2px; background: linear-gradient(90deg, red, yellow, lime, cyan, blue); mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); mask-composite: exclude }
+.lines { position: absolute; left: 20px; top: 40px; width: 1200px }
+.lines div { display: inline-block; width: 190px; margin: 3px; mask-image: linear-gradient(90deg, #0008 0 .9em, #0005 .9em 1.7em, #000d 1.7em) }
+.lines div:nth-child(3n) { border-radius: 4px; overflow: hidden }
+i { font-style: normal; background: #a40 }
+</style>
+<header>head <a>button</a></header>
+<div class="lines"></div>
+<script>document.querySelector('.lines').innerHTML = Array.from({ length: 200 }, (_, k) => `<div>line ${k} <i>filled</i></div>`).join('');</script>

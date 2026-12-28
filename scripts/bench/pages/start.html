@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>start</title>
+<!-- A site's first screen. bench.py looks on the screen for the band in the middle: #13c7a5, at 45 % of the window. -->
+<style>
+body { margin: 0; font: 16px "Segoe UI", system-ui, sans-serif; background: linear-gradient(#0b1c3a, #2b6cb0); color: #fff; height: 100vh; overflow: hidden }
+.band { position: fixed; left: 0; right: 0; top: 45%; height: 80px; background: #13c7a5; z-index: 1 }
+nav { display: flex; gap: 24px; padding: 20px 40px }
+h1 { font-size: 44px; margin: 40px 40px 12px }
+.buttons a { display: inline-block; margin: 0 0 0 40px; padding: 12px 22px; border-radius: 8px; background: #fff2; color: #fff; text-decoration: none }
+.cards { position: absolute; left: 40px; right: 40px; bottom: 30px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px }
+.cards div { background: #fff; color: #234; border-radius: 12px; padding: 18px; box-shadow: 0 8px 20px #0004 }
+</style>
+<div class="band"></div>
+<nav><b>Site</b><span>Products</span><span>Prices</span><span>Help</span></nav>
+<h1>The first screen of a site</h1>
+<div class="buttons"><a href="#more">More information</a><a href="#us">About us</a></div>
+<div class="cards"><div>One card, with a few words in it.</div><div>Another card, with a few more words in it.</div><div>A third card.</div><div>The last card.</div></div>

@@ -1193,6 +1193,47 @@ add('View transitions', 'without a transition', GROUPS, '<div><div class="p"></d
     ['of a vertical text', `&& .t { writing-mode: vertical-rl; position-try: ${order} --k-l, --k-r, --k-u, --k-d }`, 150], ['a size of its own', `&& .t { width: 250px; height: 50px; position-try: ${order} --k-l, --k-r, --k-u, --k-d }`, 150],
   ]) place('Order of placements', `${order}, ${name}`, F + css, A(x, 100) + T);
 }
+// ---- What the pointer is on in a drawing: the shape, its stroke, its words, or what is under them. (The box is put in the window's corner for the question: nothing is asked of a point out of it.) ----
+{
+  const D = 'Shapes under the pointer';
+  const at = (x, y) => async (root) => {
+    const zone = document.getElementById('k-banc'), was = zone.style.cssText; zone.style.cssText = `position:fixed;left:0;top:${-root.offsetTop}px;z-index:2147483647;overflow:visible`;
+    const e = document.elementFromPoint(x, y); zone.style.cssText = was; return e ? e.getAttribute('class') || e.tagName : 'nothing';
+  };
+  const S = '<svg class="s" width="200" height="200" viewBox="0 0 100 100">', on = (name, html, x, y, css = '') => add(D, name, '&& svg { position: absolute; left: 0; top: 0 } && .u { position: absolute; left: 0; top: 0; width: 200px; height: 200px }' + css, html, at(x, y));
+  for (const [name, shape, x, y] of [
+    ['a rect', '<rect class="a" width="40" height="40"/>', 10, 10], ['beside it', '<rect class="a" width="40" height="40"/>', 100, 100], ['the stroke of a circle', '<circle class="a" cx="50" cy="50" r="30" fill="none" stroke="navy" stroke-width="6"/>', 40, 100],
+    ['within a circle not filled', '<circle class="a" cx="50" cy="50" r="30" fill="none" stroke="navy" stroke-width="6"/>', 100, 100], ['a hole', '<path class="a" fill-rule="evenodd" d="M0 0H90V90H0zM20 20H70V70H20z"/>', 90, 90], ['a hole, nonzero', '<path class="a" d="M0 0H90V90H0zM20 20H70V70H20z"/>', 90, 90],
+    ['words', '<text class="a" x="5" y="50" font-size="20">abcd</text>', 20, 90], ['words of a tspan', '<text class="a" x="5" y="50" font-size="20">ab<tspan class="b">cd</tspan></text>', 80, 90], ['a use', '<defs><rect class="d" width="20" height="20"/></defs><use class="a" href="#k-none" x="50" y="50"/>', 110, 110],
+    ['the last of two', '<rect class="a" width="60" height="60"/><rect class="b" x="20" y="20" width="60" height="60"/>', 60, 60], ['in a group moved', '<g transform="translate(50)"><rect class="a" width="20" height="20"/></g>', 110, 10], ['hidden', '<rect class="a" width="60" height="60" visibility="hidden"/>', 60, 60],
+    ['clipped', '<clipPath id="k-cp"><rect width="20" height="100"/></clipPath><rect class="a" width="100" height="100" clip-path="url(#k-cp)"/>', 100, 60], ['in its clip', '<clipPath id="k-cq"><rect width="20" height="100"/></clipPath><rect class="a" width="100" height="100" clip-path="url(#k-cq)"/>', 20, 60],
+    ['a stroke that keeps its width', '<path class="a" d="M0 50H100" stroke="red" stroke-width="20" vector-effect="non-scaling-stroke"/>', 50, 108], ['past a stroke that keeps its width', '<path class="a" d="M0 50H100" stroke="red" stroke-width="20" vector-effect="non-scaling-stroke"/>', 50, 116],
+    ['transparent', '<rect class="a" width="60" height="60" fill="transparent"/>', 60, 60], ['of no opacity', '<rect class="a" width="60" height="60" opacity="0"/>', 60, 60], ['a line', '<line class="a" x1="0" y1="0" x2="100" y2="100" stroke="red" stroke-width="4"/>', 101, 100]
+  ]) on(name, S + shape + '</svg>', x, y);
+  for (const word of ['auto', 'none', 'visiblePainted', 'visibleFill', 'visibleStroke', 'visible', 'painted', 'fill', 'stroke', 'all', 'bounding-box']) for (const [what, x, y] of [['the fill', 60, 60], ['the stroke', 20, 60]]) for (const [how, more] of [['painted', 'fill="gold" stroke="navy"'], ['not painted', 'fill="none" stroke="none"'], ['hidden', 'fill="gold" stroke="navy" visibility="hidden"']])
+    on(`pointer-events: ${word}, ${what}, ${how}`, `${S}<rect class="a" x="10" y="10" width="40" height="40" stroke-width="8" ${more} style="pointer-events: ${word}"/></svg>`, x, y);
+  on('through the svg to what is under', `<div class="u"></div>${S}<path class="a" d="M0 50H100" stroke="red" stroke-width="8"/></svg>`, 60, 20, '&& svg { pointer-events: none }'); on('a wire over a box', `<div class="u"></div>${S}<path class="a" d="M0 50H100" stroke="red" stroke-width="8"/></svg>`, 60, 100, '&& svg { pointer-events: none } && path { pointer-events: stroke }');
+  on('out of its svg', '<svg width="1" height="1" class="s"><path class="a" d="M10 0H60V40H10z"/></svg>', 30, 20, '&& svg { overflow: visible }'); on('cut by its svg', '<div class="u"></div><svg width="1" height="1" class="s"><path class="a" d="M10 0H60V40H10z"/></svg>', 30, 20); on('in an inert box', `<div class="u"></div><div inert>${S}<rect class="a" width="100" height="100" pointer-events="all"/></svg></div>`, 30, 20);
+}
+
+// ---- Numbers drawn at random: what can be said of them is where they are, and which are the same. ----
+{
+  const N = 'random()', box = (name, css, html, say) => add(N, name, `&& i { display: block; height: 10px } ${css}`, html, (root) => say([...root.querySelectorAll('i')].map((e) => e.offsetWidth)));
+  const three = '<i></i><i></i><i></i>', within = (from, to) => (w) => String(w.every((x) => x >= from && x <= to)), same = (w) => String(w.every((x) => x === w[0]));
+  box('between two lengths', '&& i { width: random(20px, 60px) }', three, within(20, 60)); box('by steps', '&& i { width: random(20px, 60px, 10px) }', three, (w) => String(w.every((x) => x >= 20 && x <= 60 && x % 10 === 0))); box('of nothing between', '&& i { width: random(30px, 30px) }', three, (w) => w.join());
+  box('the end before the start', '&& i { width: random(50px, 20px) }', three, (w) => w.join()); box('fixed at its start', '&& i { width: random(fixed 0, 20px, 60px) }', three, (w) => w.join()); box('fixed halfway', '&& i { width: random(fixed 0.5, 20px, 60px) }', three, (w) => w.join());
+  box('shared by its elements', '&& i { width: random(element-shared, 20px, 380px) }', three, same); box('a name shared by its elements', '&& i { width: random(--k-r element-shared, 20px, 380px) }', three, same); box('in a sum', '&& i { width: calc(random(fixed 0.25, 0px, 40px) + 10px) }', three, (w) => w.join());
+  add(N, 'one name, two properties', '&& i { display: block; width: random(--k-s, 20px, 380px); height: random(--k-s, 20px, 380px) }', three, (root) => String([...root.querySelectorAll('i')].every((e) => e.offsetWidth === e.offsetHeight)));
+}
+
+// ---- Values a page may ask about: taken, or refused. ----
+for (const [property, values] of [
+  ['text-indent', ['hanging 10px', '10% each-line', '1em each-line hanging', 'hanging', 'each-line 2px 3px', 'calc(1em + 2%) hanging']], ['position-try-fallbacks', ['top', 'span-left bottom', 'self-start end', 'flip-x', 'flip-x flip-start', '--a flip-y', 'top bottom', 'top flip-x', 'flip-x flip-x', 'top, --a, flip-block']],
+  ['position-visibility', ['anchor-valid', 'anchors-valid', 'anchor-visible', 'anchors-visible', 'anchor-valid no-overflow', 'always no-overflow']], ['align-content', ['first baseline', 'last baseline', 'baseline first', 'first']], ['text-box', ['auto', 'trim-both cap alphabetic', 'none', 'cap']],
+  ['font-variant-alternates', ['swash(a)', 'annotation(a) ornaments(b)', 'historical-forms stylistic(a)', 'swash(a, b)', 'swash(a) swash(b)']], ['text-decoration-inset', ['auto', '2px', '-1px 10%', '1px 2px 3px', 'none']], ['width', ['random(1px, 2px)', 'random(--a, 1px, 2px, 1px)', 'random(1px)', 'random(1px, 2)', 'random(fixed 2, 1px, 2px)']],
+  ['pointer-events', ['bounding-box', 'visibleFill', 'painted stroke']], ['paint-order', ['markers', 'stroke fill', 'fill fill']], ['vector-effect', ['non-scaling-stroke', 'non-scaling-size', 'fixed-position']], ['-webkit-text-stroke', ['2px red', 'thin', 'red', '-1px red', '1px 2px']], ['marker-mid', ['none', 'url(#a)', 'auto']]
+]) for (const value of values) add('Taken or refused', `${property}: ${value}`, '', '', () => String(CSS.supports(property, value)));
+
 window.lireConnus = async (only) => {
   const zone = document.createElement('div'); zone.id = 'k-banc'; const style = document.createElement('style');
   const css = ['#k-banc{position:absolute;left:-9000px;top:0;width:400px;height:300px;overflow:hidden;font:20px/30px "Segoe UI";color:rgb(10,20,30);text-align:left}#k-banc>div{position:relative;width:400px;height:300px}'];

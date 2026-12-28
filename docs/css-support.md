@@ -14,13 +14,13 @@ Of the entries our engine was asked, those each browser has without a prefix or 
 
 | | asked | here | Chrome | Safari | Firefox | here, read with no effect | not tested |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Properties | 675 | 565 (84%) | 609 (90%) | 533 (79%) | 471 (70%) | 45 | 0 |
-| Values of properties | 2714 | 2315 (85%) | 2513 (93%) | 2337 (86%) | 2159 (80%) | 216 | 316 |
+| Properties | 675 | 566 (84%) | 609 (90%) | 533 (79%) | 471 (70%) | 44 | 0 |
+| Values of properties | 2714 | 2444 (90%) | 2513 (93%) | 2337 (86%) | 2159 (80%) | 90 | 316 |
 | Selectors | 176 | 133 (76%) | 154 (88%) | 132 (75%) | 118 (67%) | 12 | 48 |
 | Rules, descriptors, media features | 153 | 152 (99%) | 136 (89%) | 114 (75%) | 113 (74%) | 0 | 34 |
-| Functions, units, types | 294 | 276 (94%) | 283 (96%) | 278 (95%) | 260 (88%) | 1 | 66 |
-| **All** | 4012 | 3441 (86%) | 3695 (92%) | 3394 (85%) | 3121 (78%) | 274 | 464 |
-| All, but † left out | 3798 | 3296 (87%) | 3555 (94%) | 3237 (85%) | 3052 (80%) | 244 | 366 |
+| Functions, units, types | 294 | 281 (96%) | 283 (96%) | 278 (95%) | 260 (88%) | 2 | 66 |
+| **All** | 4012 | 3576 (89%) | 3695 (92%) | 3394 (85%) | 3121 (78%) | 148 | 464 |
+| All, but † left out | 3798 | 3431 (90%) | 3555 (94%) | 3237 (85%) | 3052 (80%) | 119 | 366 |
 
 ## Here, and in neither Safari nor Firefox
 
@@ -34,20 +34,19 @@ Our engine and Chrome have these (a property stands for its values too): 258 ent
 
 ## In all three, and not here
 
-What sites may count on, and that we refuse or do nothing with: 148 entries.
+What sites may count on, and that we refuse or do nothing with: 14 entries.
 
-- **Values of properties** (130): `align-content`: first baseline, `container`: `scroll-state`, `font-variant-alternates`: `annotation`, `font-variant-alternates`: `ornaments`, `font-variant-alternates`: `stylistic`, `font-variant-alternates`: `swash`, `inset-block`: `anchor`, `inset-block`: `anchor-size`, `inset-inline`: `anchor`, `inset-inline`: `anchor-size`, `margin-block`: `anchor-size`, `margin-inline`: `anchor-size`, `paint-order`: `markers`, `pointer-events`: `painted`, `pointer-events`: `visibleFill`, `pointer-events`: `visiblePainted`, `pointer-events`: `visibleStroke`, `position-try`: `block-end`, `position-try`: `block-start`, `position-try`: `bottom`, `position-try`: `center`, `position-try`: `end`, `position-try`: `flip-x`, `position-try`: `flip-y`, `position-try`: `inline-end`, `position-try`: `inline-start`, `position-try`: `left`, `position-try`: `right`, `position-try`: `self-block-end`, `position-try`: `self-block-start`, `position-try`: `self-end`, `position-try`: `self-inline-end`, `position-try`: `self-inline-start`, `position-try`: `self-start`, `position-try`: `self-x-end`, `position-try`: `self-x-start`, `position-try`: `self-y-end`, `position-try`: `self-y-start`, `position-try`: `span-all`, `position-try`: `span-block-end`, `position-try`: `span-block-start`, `position-try`: `span-bottom`, `position-try`: `span-end`, `position-try`: `span-inline-end`, `position-try`: `span-inline-start`, `position-try`: `span-left`, `position-try`: `span-right`, `position-try`: `span-self-block-end`, `position-try`: `span-self-block-start`, `position-try`: `span-self-end`, `position-try`: `span-self-inline-end`, `position-try`: `span-self-inline-start`, `position-try`: `span-self-start`, `position-try`: `span-self-x-end`, `position-try`: `span-self-x-start`, `position-try`: `span-self-y-end`, `position-try`: `span-self-y-start`, `position-try`: `span-start`, `position-try`: `span-top`, `position-try`: `span-x-end`, `position-try`: `span-x-start`, `position-try`: `span-y-end`, `position-try`: `span-y-start`, `position-try`: `start`, `position-try`: `top`, `position-try`: `x-end`, `position-try`: `x-start`, `position-try`: `y-end`, `position-try`: `y-start`, `position-try-fallbacks`: `block-end`, `position-try-fallbacks`: `block-start`, `position-try-fallbacks`: `bottom`, `position-try-fallbacks`: `center`, `position-try-fallbacks`: `end`, `position-try-fallbacks`: `flip-x`, `position-try-fallbacks`: `flip-y`, `position-try-fallbacks`: `inline-end`, `position-try-fallbacks`: `inline-start`, `position-try-fallbacks`: `left`, `position-try-fallbacks`: `position-area`, `position-try-fallbacks`: `right`, `position-try-fallbacks`: `self-block-end`, `position-try-fallbacks`: `self-block-start`, `position-try-fallbacks`: `self-end`, `position-try-fallbacks`: `self-inline-end`, `position-try-fallbacks`: `self-inline-start`, `position-try-fallbacks`: `self-start`, `position-try-fallbacks`: `self-x-end`, `position-try-fallbacks`: `self-x-start`, `position-try-fallbacks`: `self-y-end`, `position-try-fallbacks`: `self-y-start`, `position-try-fallbacks`: `span-all`, `position-try-fallbacks`: `span-block-end`, `position-try-fallbacks`: `span-block-start`, `position-try-fallbacks`: `span-bottom`, `position-try-fallbacks`: `span-end`, `position-try-fallbacks`: `span-inline-end`, `position-try-fallbacks`: `span-inline-start`, `position-try-fallbacks`: `span-left`, `position-try-fallbacks`: `span-right`, `position-try-fallbacks`: `span-self-block-end`, `position-try-fallbacks`: `span-self-block-start`, `position-try-fallbacks`: `span-self-end`, `position-try-fallbacks`: `span-self-inline-end`, `position-try-fallbacks`: `span-self-inline-start`, `position-try-fallbacks`: `span-self-start`, `position-try-fallbacks`: `span-self-x-end`, `position-try-fallbacks`: `span-self-x-start`, `position-try-fallbacks`: `span-self-y-end`, `position-try-fallbacks`: `span-self-y-start`, `position-try-fallbacks`: `span-start`, `position-try-fallbacks`: `span-top`, `position-try-fallbacks`: `span-x-end`, `position-try-fallbacks`: `span-x-start`, `position-try-fallbacks`: `span-y-end`, `position-try-fallbacks`: `span-y-start`, `position-try-fallbacks`: `start`, `position-try-fallbacks`: `top`, `position-try-fallbacks`: `x-end`, `position-try-fallbacks`: `x-start`, `position-try-fallbacks`: `y-end`, `position-try-fallbacks`: `y-start`, `position-visibility`: `anchor-valid`, `position-visibility`: `anchor-visible`, `shape-rendering`: `geometricPrecision`, `text-box`: `auto`, `text-indent`: `each-line`, `text-indent`: `hanging`, `text-rendering`: `geometricPrecision`, `vector-effect`: `non-scaling-stroke`
-- **Properties** (1): `text-decoration-inset`
+- **Values of properties** (3): `container`: `scroll-state`, `shape-rendering`: `geometricPrecision`, `text-rendering`: `geometricPrecision`
 - **Selectors** (10): `:autofill`, `:buffering`, `:muted`, `:paused`, `:picture-in-picture`, `:playing`, `:seeking`, `:stalled`, `:visited`, `:volume-locked`
-- **Functions, units, types** (1): `random`
+- **Functions, units, types** (1): `random` `auto`
 
 ## In Chrome alone, and not here
 
-Newer, rarely used yet: 129 entries.
+Newer, rarely used yet: 128 entries.
 
 - **Rules, descriptors, media features** (1): `@supports` `named-feature`
 - **Properties** (44): `animation-trigger`, `caret-animation`, `caret-shape`, `corner`, `corner-block-end`, `corner-block-start`, `corner-bottom`, `corner-bottom-left`, `corner-bottom-right`, `corner-end-end`, `corner-end-start`, `corner-inline-end`, `corner-inline-start`, `corner-left`, `corner-right`, `corner-start-end`, `corner-start-start`, `corner-top`, `corner-top-left`, `corner-top-right`, `font-language-override`, `frame-sizing`, `interactivity`, `interest-delay`, `interest-delay-end`, `interest-delay-start`, `margin-trim`, `reading-flow`, `reading-order`, `scroll-axis-lock`, `scroll-initial-target`, `scroll-target-group`, `timeline-trigger`, `timeline-trigger-activation-range`, `timeline-trigger-activation-range-end`, `timeline-trigger-activation-range-start`, `timeline-trigger-active-range`, `timeline-trigger-active-range-end`, `timeline-trigger-active-range-start`, `timeline-trigger-name`, `timeline-trigger-source`, `trigger-scope`, `view-transition-scope`, `window-drag`
-- **Values of properties** (13): `container-type`: `anchored`, `container-type`: `scroll-state`, `dynamic-range-limit`: `constrained`, `dynamic-range-limit`: dynamic-range-limit-mix values, `dynamic-range-limit`: `standard`, `font-palette`: palette-mix function, `list-style-type`: `symbols`, `pointer-events`: `bounding-box`, `scroll-snap-type`: `pair`, `touch-action`: `pan-down`, `touch-action`: `pan-left`, `touch-action`: `pan-right`, `touch-action`: `pan-up`
+- **Values of properties** (12): `container-type`: `anchored`, `container-type`: `scroll-state`, `dynamic-range-limit`: `constrained`, `dynamic-range-limit`: dynamic-range-limit-mix values, `dynamic-range-limit`: `standard`, `font-palette`: palette-mix function, `list-style-type`: `symbols`, `scroll-snap-type`: `pair`, `touch-action`: `pan-down`, `touch-action`: `pan-left`, `touch-action`: `pan-right`, `touch-action`: `pan-up`
 - **Selectors** (12): `::column` nested scroll-marker, `:future`, `::interest-button`, `:interest-source`, `:interest-target`, `:navigation-source`, `:past`, `::search-text`, `:target-after`, `:target-before`, `:target-current`, `:xr-overlay`
 - **Functions, units, types** (3): `dynamic-range-limit-mix`, `env` `preferred-text-scale`, `image` `paint`
 
@@ -653,7 +652,7 @@ Their values are in [css-support-values.md](css-support-values.md).
 | `text-combine-upright` | **yes** | 48 | 15.4 | 48 |
 | `text-decoration` | **yes** | 1 | 1 | 1 |
 | `text-decoration-color` | **yes** | 57 | 12.1 | 36 |
-| `text-decoration-inset` | read, no effect | 157 | 27.3 | 146 |
+| `text-decoration-inset` | **yes** | 157 | 27.3 | 146 |
 | `text-decoration-line` | **yes** | 57 | 12.1 | 36 |
 | `text-decoration-skip` † | no | – | 12.1 | – |
 | `text-decoration-skip-ink` | **yes** | 64 | 15.4 | 70 |
@@ -1443,14 +1442,14 @@ Their values are in [css-support-values.md](css-support-values.md).
 | `pow` | **yes** | 120 | 15.4 | 118 |
 | `progress` | **yes** | 138 | 26 | 155 |
 | `progress` `no-clamp` | no | – | – | 155 |
-| `random` | no | 156 | 26.2 | 161 |
-| `random` `auto` | no | 156 | 26.2 | 161 |
-| `random` `dashed-ident` | no | 156 | 26.2 | 161 |
-| `random` `element-scoped` | no | 156 | 26.2 | 161 |
-| `random` `fixed` | no | 156 | 26.2 | 161 |
+| `random` | **yes** | 156 | 26.2 | 161 |
+| `random` `auto` | read, no effect | 156 | 26.2 | 161 |
+| `random` `dashed-ident` | **yes** | 156 | 26.2 | 161 |
+| `random` `element-scoped` | **yes** | 156 | 26.2 | 161 |
+| `random` `fixed` | **yes** | 156 | 26.2 | 161 |
 | `random` `property-index-scoped` | not tested | 156 | 27.3 | 161 |
 | `random` `property-scoped` | not tested | 156 | 27.3 | 161 |
-| `random` `step` | no | 156 | 26.2 | 161 |
+| `random` `step` | **yes** | 156 | 26.2 | 161 |
 | `random-item` | no | – | 27.3 | – |
 | `ratio` | **yes** | 3 | 5 | 3.5 |
 | `ratio` number value | not tested | – | – | 78 |
