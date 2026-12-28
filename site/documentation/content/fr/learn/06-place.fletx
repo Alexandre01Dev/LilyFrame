@@ -1,0 +1,162 @@
+// from: adb60918
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Term, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Une semaine qui se lit d’un coup d’œil : les jours côte à côte, les heures de haut en bas, et chaque chose à sa
+            place.
+        </Lead>
+        <div style={{"max-width": "560px", "margin": "0 auto"}}><Window id="learn/06-place"/></div>
+        <p>
+            Cliquez sur <em>Repas</em> : la ligne du bas dit avec qui. Puis rendez la fenêtre plus étroite. Les cinq jours
+            rétrécissent ensemble. Vous allez faire cette fenêtre en cinq morceaux, dans un dossier
+            nommé <code>week</code>.
+        </p>
+
+        <h2>Les deux bouts d’une ligne</h2>
+        <Example id="learn/06-place/1-line"/>
+        <p>
+            <strong>À vous.</strong> Écrivez <code>center</code> à la place de <code>baseline</code>. Les petits mots montent un
+            peu, et ne sont plus posés sur la même ligne que le titre. Remettez <code>baseline</code>.
+        </p>
+        <p>
+            <code>display: flex</code> met côte à côte ce que contient <code>header</code>. C’est
+            une <Term id="flexbox">boîte flexible</Term>. Trois lignes disent comment :
+        </p>
+        <ul>
+            <li><code>justify-content: space-between</code> met entre les deux la place qui reste. Avec <code>center</code>, ils
+                seraient ensemble au milieu.</li>
+            <li><code>align-items: baseline</code> les pose sur la même ligne, comme les mots d’une phrase.</li>
+            <li><code>gap: 16px</code> est la place qui reste toujours entre eux, même dans une fenêtre étroite.</li>
+        </ul>
+
+        <h2>Six colonnes</h2>
+        <Example id="learn/06-place/2-columns"/>
+        <p>
+            Des lignes et des colonnes qui doivent s’accorder, c’est une <Term id="grid">grille</Term>. On la trace d’abord, on
+            la remplit ensuite. <code>auto</code> donne à la première colonne la largeur de ses
+            mots. <code>repeat(5, 1fr)</code> en fait cinq autres, et chacune prend une part égale de la place qui reste.
+        </p>
+        <p>
+            Les rangées se disent de la même façon : une pour les noms des jours, puis neuf, une par heure de 9 à 18. Les noms
+            n’ont pas de place à eux. Chacun prend la case libre suivante.
+        </p>
+        <p>
+            Les lignes entre les cases ont des numéros. La première est 1, et la dernière peut
+            s’écrire <code>-1</code>. <code>grid-column: 1 / -1</code> mène donc le trait de 9 heures d’un bord à
+            l’autre, et <code>grid-row: 1 / -1</code> colore le mercredi de haut en bas.
+        </p>
+        <p>
+            <strong>À vous.</strong> Écrivez <code>repeat(7, 1fr)</code>. Puis, dans <code>week.fletx</code>, ajoutez deux lignes
+            après le vendredi : <code>{"<b>Sam</b>"}</code> et <code>{"<b>Dim</b>"}</code>. Tout le monde se serre pour leur
+            faire de la place.
+        </p>
+
+        <h2>Chaque chose à sa place</h2>
+        <Example id="learn/06-place/3-cells"/>
+        <p>
+            Chaque bloc a une ligne dans la feuille de style. <code>.dance</code> est dans la troisième colonne, le mardi, de la
+            ligne 9 à la ligne 11. La journée commence à la ligne 2, à 9 heures. La ligne 9 est donc 16 heures, et la ligne 11,
+            18 heures : deux heures de danse, et un bloc deux fois plus haut que le dentiste. <code>--is</code> donne sa
+            couleur au bloc.
+        </p>
+        <p>
+            <strong>À vous.</strong> Mettez la danse au jeudi : écrivez <code>5</code> après son <code>grid-column</code>.
+        </p>
+        <p>
+            Regardez maintenant le jeudi. Il est plus large que les autres jours. <em>Photographie</em> est un mot long, et une
+            colonne de <code>1fr</code> n’est jamais plus étroite que le mot le plus long qu’elle contient. Le morceau suivant
+            répare cela.
+        </p>
+
+        <h2>Cinq jours égaux</h2>
+        <Example id="learn/06-place/4-equal"/>
+        <p>
+            <code>minmax(0, 1fr)</code> donne deux tailles : la plus petite que la colonne peut avoir, puis sa part de la place.
+            Avec 0, un mot long n’a plus son mot à dire, et les cinq jours sont égaux, quoi que vous y écriviez.
+        </p>
+        <p>
+            Le mot est alors trop long pour son bloc. Dans <code>week.fletx</code>, <code>{"<wbr/>"}</code> marque l’endroit où
+            on peut le couper, et rien ne se voit quand il tient en entier. Le <code>{"<span>"}</code> garde les deux moitiés
+            ensemble : le bouton est lui aussi une boîte flexible, et les mettrait côte à côte.
+        </p>
+        <p>
+            <strong>À vous.</strong> Enlevez <code>{"<wbr/>"}</code>. Le mot dépasse du bord de son bloc, et les jours ne bougent
+            pas.
+        </p>
+
+        <h2>Remplir la fenêtre</h2>
+        <Example id="learn/06-place/5-rest"/>
+        <p>
+            Cliquez sur un bloc : son bouton écrit dans <code>note</code>, comme à la <Xref page="learn/02-timer">leçon 2</Xref>,
+            et la ligne du bas suit.
+        </p>
+        <p>
+            <code>main</code> est maintenant une grille de trois rangées. Le titre et la note prennent la hauteur de leurs
+            mots, <code>auto</code>. La semaine, entre les deux, prend tout le reste, <code>1fr</code>. <code>100vh</code> est la
+            hauteur de la fenêtre, et <code>border-box</code> y compte la marge intérieure. Dans une fenêtre plus haute, les
+            heures sont plus hautes, et la note reste en bas.
+        </p>
+        <p>
+            <strong>À vous.</strong> Écrivez <code>70vh</code> à la place de <code>100vh</code>. La semaine cède de la place, le
+            titre et la note gardent la leur.
+        </p>
+
+        <h2>Laquelle prendre</h2>
+        <p>
+            Pour des choses sur une seule ligne, chacune avec sa largeur, prenez la boîte flexible : un titre et son bouton, une
+            rangée d’étiquettes. Pour des rangées et des colonnes qui s’accordent, prenez la grille. L’une va dans l’autre, comme
+            le bouton ici.
+        </p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Une semaine à la taille de sa fenêtre. Mettez-y vos propres journées.</p>
+        <Folder id="learn/06-place"/>
+
+        <Recap>
+            <ul>
+                <li><code>display: flex</code> fait une ligne, <code>justify-content</code> partage la place
+                    et <code>align-items</code> aligne les choses.</li>
+                <li><code>display: grid</code> fait des rangées et des colonnes, et <code>1fr</code> est une part de la place qui
+                    reste.</li>
+                <li><code>grid-column</code> et <code>grid-row</code> donnent une place, d’une ligne à une autre.</li>
+                <li><code>minmax(0, 1fr)</code> garde les colonnes égales, quoi qu’elles contiennent.</li>
+                <li><code>auto 1fr auto</code> garde un titre en haut et une note en bas. Toutes les propriétés sont
+                    dans <Xref page="reference/css/grid">Les grilles</Xref> et <Xref page="reference/css/flex">Les boîtes
+                    flexibles</Xref>.</li>
+            </ul>
+            <Try>
+                Dew vient aider le jeudi et le vendredi, de 14 à 15 heures. Faites un seul bloc qui couvre les deux jours.
+            </Try>
+            <Answer>
+                <Change file="week/week.css" text={" .bike { grid-column: 6; grid-row: 8 / 11; --is: #b9dd74; }\n" +
+                    "+.help { grid-column: 5 / 7; grid-row: 7 / 8; --is: #8fe0d0; }"}/>
+                <Change file="week/week.fletx" text={"             }}>Vélo</button>\n" +
+                    "+            <button class={css.help} onClick={() -> {\n" +
+                    "+                note = \"Dew aide à poser les étagères.\";\n" +
+                    "+            }}>Aide de Dew</button>\n" +
+                    "         </div>"}/>
+                <p>
+                    Le jeudi commence à la cinquième ligne, et le vendredi finit à la septième. 14 heures, c’est la ligne 7, une
+                    heure avant le vélo. L’espace entre les deux jours est couvert aussi.
+                </p>
+            </Answer>
+            <Try>Montrez aussi la soirée, jusqu’à 21 heures, avec un trait à 18.</Try>
+            <Answer>
+                <Change file="week/week.css" text={"-  grid-template-rows: auto repeat(9, 1fr);\n" +
+                    "+  grid-template-rows: auto repeat(12, 1fr);"}/>
+                <Change file="week/week.css" text={" .at15 { grid-row: 8; }\n" +
+                    "+.at18 { grid-row: 11; }"}/>
+                <Change file="week/week.fletx" text={"             <p class={css.at15}>15</p>\n" +
+                    "+            <p class={css.at18}>18</p>"}/>
+                <p>
+                    Trois heures de plus, ce sont trois rangées de plus. Les blocs gardent leurs lignes et deviennent un peu moins
+                    hauts. La couleur du mercredi va toujours jusqu’en bas, car <code>-1</code> est la dernière ligne, où qu’elle
+                    soit.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

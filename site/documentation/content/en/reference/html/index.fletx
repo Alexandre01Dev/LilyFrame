@@ -1,0 +1,197 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Every element of HTML that LilyFrame reads, from A to Z. Each name leads to the place where it is explained.</Lead>
+        <Example id="reference/html/index"/>
+        <p>The window above is an ordinary page: a title, a paragraph, a list and a button. Change a word of it and see.</p>
+        <h2>By family</h2>
+        <ul>
+            <li><Xref page="reference/html/document">The document</Xref>: the head of a page, styles and scripts</li>
+            <li><Xref page="reference/html/text">Text</Xref>: titles, paragraphs, words that matter</li>
+            <li><Xref page="reference/html/structure">Structure</Xref>: the parts of a page</li>
+            <li><Xref page="reference/html/lists-tables">Lists and tables</Xref></li>
+            <li><Xref page="reference/html/links">Links</Xref> and <Xref page="reference/html/media">pictures, sound and frames</Xref></li>
+            <li><Xref page="reference/html/forms">Forms</Xref> and <Xref page="reference/html/inputs">fields, type by type</Xref></li>
+            <li><Xref page="reference/html/panels">Dialogs and panels</Xref>, <Xref page="reference/html/components">your own tags</Xref></li>
+            <li><Xref page="reference/html/attributes">Attributes for every element</Xref>, <Xref page="reference/html/aria">roles and names</Xref></li>
+        </ul>
+        <h2>From A to Z</h2>
+        <h3 id="az-a">A</h3>
+        <ul>
+            <li><Xref page="reference/html/links#el-a"><code>&lt;a&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-abbr"><code>&lt;abbr&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-address"><code>&lt;address&gt;</code></Xref></li>
+            <li><Xref page="reference/html/links#el-area"><code>&lt;area&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-article"><code>&lt;article&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-aside"><code>&lt;aside&gt;</code></Xref></li>
+            <li><Xref page="reference/html/media#el-audio"><code>&lt;audio&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-b">B</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-b"><code>&lt;b&gt;</code></Xref></li>
+            <li><Xref page="reference/html/document#el-base"><code>&lt;base&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-bdi"><code>&lt;bdi&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-bdo"><code>&lt;bdo&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-blockquote"><code>&lt;blockquote&gt;</code></Xref></li>
+            <li><Xref page="reference/html/document#el-body"><code>&lt;body&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-br"><code>&lt;br&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-button"><code>&lt;button&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-c">C</h3>
+        <ul>
+            <li><Xref page="reference/html/lists-tables#el-caption"><code>&lt;caption&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-cite"><code>&lt;cite&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-code"><code>&lt;code&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-col"><code>&lt;col&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-colgroup"><code>&lt;colgroup&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-d">D</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-data"><code>&lt;data&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-datalist"><code>&lt;datalist&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-dd"><code>&lt;dd&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-del"><code>&lt;del&gt;</code></Xref></li>
+            <li><Xref page="reference/html/panels#el-details"><code>&lt;details&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-dfn"><code>&lt;dfn&gt;</code></Xref></li>
+            <li><Xref page="reference/html/panels#el-dialog"><code>&lt;dialog&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-div"><code>&lt;div&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-dl"><code>&lt;dl&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-dt"><code>&lt;dt&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-e">E</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-em"><code>&lt;em&gt;</code></Xref></li>
+            <li><Xref page="reference/html/media#el-embed"><code>&lt;embed&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-f">F</h3>
+        <ul>
+            <li><Xref page="reference/html/forms#el-fieldset"><code>&lt;fieldset&gt;</code></Xref></li>
+            <li><Xref page="reference/html/media#el-figcaption"><code>&lt;figcaption&gt;</code></Xref></li>
+            <li><Xref page="reference/html/media#el-figure"><code>&lt;figure&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-footer"><code>&lt;footer&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-form"><code>&lt;form&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-h">H</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-h1"><code>&lt;h1&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-h1"><code>&lt;h2&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-h1"><code>&lt;h3&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-h1"><code>&lt;h4&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-h1"><code>&lt;h5&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-h1"><code>&lt;h6&gt;</code></Xref></li>
+            <li><Xref page="reference/html/document#el-head"><code>&lt;head&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-header"><code>&lt;header&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-hgroup"><code>&lt;hgroup&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-hr"><code>&lt;hr&gt;</code></Xref></li>
+            <li><Xref page="reference/html/document#el-html"><code>&lt;html&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-i">I</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-i"><code>&lt;i&gt;</code></Xref></li>
+            <li><Xref page="reference/html/media#el-iframe"><code>&lt;iframe&gt;</code></Xref></li>
+            <li><Xref page="reference/html/media#el-img"><code>&lt;img&gt;</code></Xref></li>
+            <li><Xref page="reference/html/inputs#el-input"><code>&lt;input&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-ins"><code>&lt;ins&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-k">K</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-kbd"><code>&lt;kbd&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-l">L</h3>
+        <ul>
+            <li><Xref page="reference/html/forms#el-label"><code>&lt;label&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-legend"><code>&lt;legend&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-li"><code>&lt;li&gt;</code></Xref></li>
+            <li><Xref page="reference/html/document#el-link"><code>&lt;link&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-m">M</h3>
+        <ul>
+            <li><Xref page="reference/html/structure#el-main"><code>&lt;main&gt;</code></Xref></li>
+            <li><Xref page="reference/html/links#el-map"><code>&lt;map&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-mark"><code>&lt;mark&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-menu"><code>&lt;menu&gt;</code></Xref></li>
+            <li><Xref page="reference/html/document#el-meta"><code>&lt;meta&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-meter"><code>&lt;meter&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-n">N</h3>
+        <ul>
+            <li><Xref page="reference/html/structure#el-nav"><code>&lt;nav&gt;</code></Xref></li>
+            <li><Xref page="reference/html/document#el-noscript"><code>&lt;noscript&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-o">O</h3>
+        <ul>
+            <li><Xref page="reference/html/media#el-object"><code>&lt;object&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-ol"><code>&lt;ol&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-optgroup"><code>&lt;optgroup&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-option"><code>&lt;option&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-output"><code>&lt;output&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-p">P</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-p"><code>&lt;p&gt;</code></Xref></li>
+            <li><Xref page="reference/html/media#el-picture"><code>&lt;picture&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-pre"><code>&lt;pre&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-progress"><code>&lt;progress&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-q">Q</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-q"><code>&lt;q&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-r">R</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-rp"><code>&lt;rp&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-rt"><code>&lt;rt&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-ruby"><code>&lt;ruby&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-s">S</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-s"><code>&lt;s&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-samp"><code>&lt;samp&gt;</code></Xref></li>
+            <li><Xref page="reference/html/document#el-script"><code>&lt;script&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-search"><code>&lt;search&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-section"><code>&lt;section&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-select"><code>&lt;select&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-selectedcontent"><code>&lt;selectedcontent&gt;</code></Xref></li>
+            <li><Xref page="reference/html/components#el-slot"><code>&lt;slot&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-small"><code>&lt;small&gt;</code></Xref></li>
+            <li><Xref page="reference/html/media#el-source"><code>&lt;source&gt;</code></Xref></li>
+            <li><Xref page="reference/html/structure#el-span"><code>&lt;span&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-strong"><code>&lt;strong&gt;</code></Xref></li>
+            <li><Xref page="reference/html/document#el-style"><code>&lt;style&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-sub"><code>&lt;sub&gt;</code></Xref></li>
+            <li><Xref page="reference/html/panels#el-summary"><code>&lt;summary&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-sup"><code>&lt;sup&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-t">T</h3>
+        <ul>
+            <li><Xref page="reference/html/lists-tables#el-table"><code>&lt;table&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-tbody"><code>&lt;tbody&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-td"><code>&lt;td&gt;</code></Xref></li>
+            <li><Xref page="reference/html/components#el-template"><code>&lt;template&gt;</code></Xref></li>
+            <li><Xref page="reference/html/forms#el-textarea"><code>&lt;textarea&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-tfoot"><code>&lt;tfoot&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-th"><code>&lt;th&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-thead"><code>&lt;thead&gt;</code></Xref></li>
+            <li><Xref page="reference/html/text#el-time"><code>&lt;time&gt;</code></Xref></li>
+            <li><Xref page="reference/html/document#el-title"><code>&lt;title&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-tr"><code>&lt;tr&gt;</code></Xref></li>
+            <li><Xref page="reference/html/media#el-track"><code>&lt;track&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-u">U</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-u"><code>&lt;u&gt;</code></Xref></li>
+            <li><Xref page="reference/html/lists-tables#el-ul"><code>&lt;ul&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-v">V</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-var"><code>&lt;var&gt;</code></Xref></li>
+            <li><Xref page="reference/html/media#el-video"><code>&lt;video&gt;</code></Xref></li>
+        </ul>
+        <h3 id="az-w">W</h3>
+        <ul>
+            <li><Xref page="reference/html/text#el-wbr"><code>&lt;wbr&gt;</code></Xref></li>
+        </ul>
+    </Page>;
+}

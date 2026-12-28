@@ -1,0 +1,83 @@
+include std.dom;
+include "notebook.moss" as s;
+import kit.{tr};
+
+// The notebook. The app paints its sheet on a canvas and also writes it as an SVG file: that SVG is what is shown here (gaps.md).
+
+fun inks(): List<String> { return ["#E2558E", "#2F9E63", "#2F62E0", "#F2872E", "#2B2838"]; }
+
+/// The lotus of the first sheet. box: the part of the sheet that is seen, 680 by 440 in whole.
+fun Lotus(box: String): Node {
+    return <svg class={s.notebookLotus} viewBox={box} preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <path fill="#2f9e63" d="M503.2 345.97A172 38 0 1 1 511.66 331.72L346 336Z"/>
+        <path fill="#e2558e" d="M340,300C392.4,329.7,454,316.5,486.7,268.6,437.2,238.3,375.6,251.5,340,300ZM340,300C304.4,251.5,242.8,238.3,193.3,268.6,226,316.5,287.6,329.7,340,300ZM340,300C409.6,288.8,457.7,231.6,454.7,163.9,387.4,172.3,339.2,229.5,340,300ZM340,300C340.8,229.5,292.6,172.3,225.3,163.9,222.3,231.6,270.4,288.8,340,300ZM340,300C388,241.2,388,158.9,340,104,292,158.9,292,241.2,340,300Z"/>
+        <path fill="#f896bc" d="M340,300C389.5,309.5,433.9,282.2,445.7,235.1,398.3,224.3,353.9,251.6,340,300ZM340,300C326.1,251.6,281.7,224.3,234.3,235.1,246.1,282.2,290.5,309.5,340,300ZM340,300C390.4,274.1,411.1,219,389.3,169,339.9,192.3,319.2,247.3,340,300ZM340,300C360.8,247.3,340.1,192.3,290.7,169,268.9,219,289.6,274.1,340,300Z"/>
+    </svg>;
+}
+
+fun Sunset(): Node {
+    return <svg class={s.notebookLotus} viewBox="0 0 680 440" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <path fill="#CBECF8" d="M0 0H680V440H0Z"/>
+        <path fill="#2e6be6" d="M0 334H680V440H0Z"/>
+        <g opacity=".5" transform="matrix(1,0,0,-0.5,0,501)">
+            <circle fill="#FFBD64" cx="380" cy="193" r="81"/>
+            <path fill="#449B81" d="M75 332Q161 145 330 274Q476 157 605 332Z"/>
+            <path fill="#185E58" d="M125 332Q285 199 452 332ZM424 332L489 149L562 332Z"/>
+        </g>
+        <circle fill="#FFBD64" cx="380" cy="193" r="81"/>
+        <path fill="#449B81" d="M75 332Q161 145 330 274Q476 157 605 332Z"/>
+        <path fill="#185E58" d="M125 332Q285 199 452 332ZM424 332L489 149L562 332Z"/>
+    </svg>;
+}
+
+fun Ink(colour: String, first: Bool, large: Bool): Node { return <i class={s.notebookInk(chosen: first, large: large)} style={{"background": colour}}></i>; }
+
+fun Tool(d: String, chosen: Bool): Node {
+    return <i class={s.notebookTool(chosen: chosen)}><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d={d}/></svg></i>;
+}
+
+/// The poster, 200 by 290: the sheet and the inks.
+export fun Notebook(): Node {
+    return <div class={s.notebookApp}>
+        <p class={s.notebookName} data-lift="14">{tr(fr: "Carnet", en: "Notebook")}</p>
+        <div class={s.notebookSheet} data-lift="40"><Lotus box="136.2 0 407.6 440"/></div>
+        <div class={s.notebookInks} data-lift="84">{for (one in inks()) <Ink colour={one} first={one == "#E2558E"} large={false}/>}</div>
+    </div>;
+}
+
+/// The whole app, 760 by 475, on a computer and in a browser.
+export fun NotebookLarge(): Node {
+    return <div class={s.notebookLarge}>
+        <div class={s.notebookHead} data-lift="14">
+            <b class={s.notebookTitle}>{tr(fr: "Carnet", en: "Notebook")}</b>
+            <span class={s.notebookMenu}>{tr(fr: "Fichier", en: "File")}</span>
+            <span class={s.notebookMenu}>{tr(fr: "Édition", en: "Edit")}</span>
+            <span class={s.notebookMirror}><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12,12C17,8.4,17,3.4,12,0,7,3.4,7,8.4,12,12ZM12,12C17.6,14.5,22,12,22.4,6,17,3.3,12.6,5.9,12,12ZM12,12C12.6,18.1,17,20.7,22.4,18,22,12,17.6,9.5,12,12ZM12,12C7,15.6,7,20.6,12,24,17,20.6,17,15.6,12,12ZM12,12C6.4,9.5,2,12,1.6,18,7,20.7,11.4,18.1,12,12ZM12,12C11.4,5.9,7,3.3,1.6,6,2,12,6.4,14.5,12,12Z"/></svg>{tr(fr: "Miroir", en: "Mirror")}</span>
+        </div>
+        <div class={s.notebookPaper} data-lift="40"><Lotus box="0 0 680 440"/></div>
+        <div class={s.notebookTools} data-lift="78">
+            <Tool chosen={true} d="M20 4L11.5 12.5M11 13c-1.6-1.6-4-1.3-5.2.4-1.1 1.6-.6 3.7-2.8 5.4 2.9 1.1 6.9 1 8.6-1.1 1.3-1.6.9-3.3-.6-4.7Z"/>
+            <Tool chosen={false} d="M4 20l1.2-4.8L16.4 4a1.9 1.9 0 0 1 2.7 0l.9.9a1.9 1.9 0 0 1 0 2.7L8.8 18.8ZM14 6.4l3.6 3.6"/>
+            <Tool chosen={false} d="M12,21.5C19,15.8,19,7.8,12,2.5,5,7.8,5,15.8,12,21.5Z"/>
+            <Tool chosen={false} d="M10.5 3.5l8 8-7.1 7.1a2 2 0 0 1-2.8 0L3.4 13.4a2 2 0 0 1 0-2.8ZM3.2 12H18M20.6 15.5c1 1.5 1.4 2.3 1.4 3a1.5 1.5 0 0 1-3 0c0-.7.6-1.6 1.6-3Z"/>
+            <Tool chosen={false} d="M8.5 19.5L3.8 14.8a1.5 1.5 0 0 1 0-2.1L12.7 3.8a1.5 1.5 0 0 1 2.1 0L20.2 9.2a1.5 1.5 0 0 1 0 2.1L12 19.5H8.5ZM8.2 8.3L15.7 15.8M12 19.5H20"/>
+        </div>
+        <i class={s.notebookDrop} data-lift="78"></i>
+        <div class={s.notebookSide} data-lift="84">
+            {for (one in inks()) <Ink colour={one} first={one == "#E2558E"} large={true}/>}
+            <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true">
+                <path fill="#f45340" d="M12,12C17,8.4,17,3.4,12,0,7,3.4,7,8.4,12,12Z"/>
+                <path fill="#f6ba00" d="M12,12C17.6,14.5,22,12,22.4,6,17,3.3,12.6,5.9,12,12Z"/>
+                <path fill="#2F9E63" d="M12,12C12.6,18.1,17,20.7,22.4,18,22,12,17.6,9.5,12,12Z"/>
+                <path fill="#05a5b3" d="M12,12C7,15.6,7,20.6,12,24,17,20.6,17,15.6,12,12Z"/>
+                <path fill="#2F62E0" d="M12,12C6.4,9.5,2,12,1.6,18,7,20.7,11.4,18.1,12,12Z"/>
+                <path fill="#864ad2" d="M12,12C11.4,5.9,7,3.3,1.6,6,2,12,6.4,14.5,12,12Z"/>
+            </svg>
+        </div>
+        <div class={s.notebookSheets} data-lift="60">
+            <i class={s.notebookSmall(chosen: true)}><Lotus box="0 0 680 440"/></i>
+            <i class={s.notebookSmall}><Sunset/></i>
+            <i class={s.notebookSmall}></i>
+        </div>
+    </div>;
+}

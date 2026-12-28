@@ -188,7 +188,7 @@ fn a_border_keeps_its_width_around_each_corner_shape() {
     // from the corner, and where the inner one meets the inside of the border's side.
     let length = |px: f64| ClipLength::new(px, 0.0);
     for (k, outer, inner, side) in [
-        (4.0, 2.5, 21.7, 60.0), (2.0, 9.5, 26.4, 60.0), (1.0, 17.6, 31.7, 60.0), (0.5, 23.3, 37.4, 64.9), (0.0, 30.0, 44.1, 68.3), (-0.5, 36.8, 50.9, 75.0),
+        (4.0, 2.5, 21.7, 60.0), (2.0, 9.5, 26.4, 60.0), (1.0, 17.6, 31.7, 60.0), (0.5, 23.3, 37.4, 62.0), (0.0, 30.0, 44.1, 68.3), (-0.5, 36.8, 50.9, 73.4),
         (-1.0, 42.4, 56.6, 77.5), (-2.0, 50.5, 67.3, 79.9), (-3.0, 55.0, 73.4, 80.0), (f64::NEG_INFINITY, 60.0, 80.0, 80.0),
     ] {
         let shape = corner_shape_path([length(60.0); 4], [length(60.0); 4], [k; 4]);
@@ -210,6 +210,22 @@ fn a_border_keeps_its_width_around_each_corner_shape() {
     }
 }
 
+/// Between borders of other widths: where the inside of a corner leaves each of them, in pixels from the box's corner, as Edge 159
+/// draws it (a radius of 200, a border of 40 above and of 120 beside; the ends of a full curve are under the borders).
+#[test]
+fn the_inside_of_a_corner_between_uneven_borders_is_as_edge_draws_it() {
+    let length = |px: f64| ClipLength::new(px, 0.0);
+    for (k, above, beside) in [(0.0, 224.5, 230.5), (0.5, 210.0, 207.0), (-0.5, 232.5, 255.0), (-1.0, 238.0, 277.0), (f64::NEG_INFINITY, 240.0, 320.0), (2.0, 200.0, 200.0)] {
+        let inside = corner_shape_inside([length(200.0); 4], [length(200.0); 4], [k; 4], [120.0; 4], [40.0; 4]);
+        let d = corners_path(&inside.values, 1000.0, 1000.0);
+        let points: Vec<(f64, f64)> = d.split(' ').filter_map(|w| w.trim_start_matches(['M', 'L']).split_once(',')).filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).collect();
+        let first: Vec<(f64, f64)> = points.into_iter().take_while(|p| p.0 < 500.0 && p.1 < 500.0).collect();
+        let (side, top) = (first[0], *first.last().unwrap());
+        assert!((side.0 - 120.0).abs() < 0.1 && (side.1 - beside).abs() < 3.0, "{k}: beside at {side:?}, not {beside}");
+        assert!((top.1 - 40.0).abs() < 0.1 && (top.0 - above).abs() < 3.0, "{k}: above at {top:?}, not {above}");
+    }
+}
+
 #[test]
 fn corner_shape_keywords_are_superellipse_parameters() {
     assert_eq!(corner_shapes("round"), Some([1.0; 4]));
@@ -228,7 +244,8 @@ fn a_rounded_corner_that_is_not_round_is_drawn_as_a_border_shape() {
     );
     let bevel = node(&p, "bevel").border_shape.as_deref().expect("bevel draws through a shape");
     assert_eq!(bevel.shape.kind, CORNERS);
-    assert_eq!(bevel.boxes, [shape_box::BORDER, shape_box::BORDER]);
+    // (Of the corners alone: what passes the box is not cut by them, but where its `overflow` cuts it.)
+    assert_eq!(bevel.boxes, [shape_box::CORNERS, shape_box::BORDER]);
     assert_eq!(bevel.width, 4.0);
     // Its own radii are drawn by the shape: the core's are gone.
     assert_eq!(node(&p, "bevel").style.radii.top_left, 0.0);
@@ -559,4 +576,117 @@ fn a_resize_restyles_what_a_container_holds_and_leaves_what_no_container_holds()
     assert!(!patched.contains(&out), "the element under no container was restyled by the resize");
     p.resize(800.0, 600.0);
     assert_eq!(node(&p, "in").style.height, px(2.0));
+}
+
+/// `@container` inside `@function` (CSS Mixins 1 §2.1): the container of the element that calls it, or of its pseudo-element's
+/// element; without one, its rules are left out.
+#[test]
+fn a_function_asks_the_container_of_what_calls_it() {
+    let p = page(
+        "@function --w() { result: 1px; @container (width > 300px) { result: 2px } @container named (width > 100px) { result: 3px } }\
+         .big { container-type: inline-size; width: 400px } .small { container: named / inline-size; width: 200px }\
+         i, .p::before { display: block; margin-left: --w() } .p::before { content: '' }",
+        "<i id=out></i><div class=big><i id=in></i><div class=small><i id=deep></i></div></div><div class='big p' id=p></div>",
+    );
+    let left = |name: &str| node(&p, name).style.margin.left.value;
+    assert_eq!((left("out"), left("in"), left("deep")), (1.0, 2.0, 3.0));
+    let before = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("::before")).expect("a pseudo-element");
+    assert_eq!(before.style.margin.left.value, 2.0);
+}
+
+/// `mask-mode: luminance`: a gradient's colours become as opaque as they are light, a picture's layer says so to the host.
+#[test]
+fn a_mask_may_be_by_its_light() {
+    use lilyframe_compiler::node::MASK_LUMINANCE;
+    let p = page(
+        "div { width: 9px; height: 9px } #g { mask-image: linear-gradient(#000, #0f0, rgba(255, 255, 255, .5)); mask-mode: luminance }\
+         #s { mask: linear-gradient(red, blue) luminance, url(a.png) } #p { mask-image: url(a.png); mask-mode: luminance } #a { mask-image: linear-gradient(red, blue); mask-mode: alpha }",
+        "<div id=g></div><div id=s></div><div id=p></div><div id=a></div>",
+    );
+    let mask = |name: &str| node(&p, name).mask.as_deref().cloned();
+    let light = mask("g").expect("a mask").address;
+    assert!(light.contains("#ffffff00") && light.contains("#ffffffb6") && light.contains("#ffffff80"), "{light}");
+    let two = mask("s").expect("a mask");
+    assert!(two.address.contains("#ffffff36") || two.under.as_deref().is_some_and(|under| under.address.contains("#ffffff36")), "{two:?}");
+    assert!(mask("p").is_none_or(|picture| picture.composite & MASK_LUMINANCE != 0));
+    assert!(mask("a").expect("a mask").address.contains("#ff0000ff"));
+}
+
+/// A gradient as a list's marker: a square of half the font's ascent.
+#[test]
+fn a_gradient_marks_a_list() {
+    let p = page("li { font: 20px serif; list-style-image: linear-gradient(red, blue) }", "<ul><li id=a>x</li></ul>");
+    let marker = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("::marker") && n.background.is_some()).expect("a marker with a picture");
+    assert!(lilyframe_compiler::gradient::is_gradient(&marker.background.as_deref().unwrap().address));
+    let (w, h) = (marker.style.width.value, marker.style.height.value);
+    assert!(w == h && w > 5.0 && w < 12.0, "{w} by {h}");
+}
+
+/// The rules in the gaps of a grid, of a flex box and of columns: read for the host where the core has none of its own.
+#[test]
+fn a_box_with_rules_in_its_gaps_has_them_for_the_host() {
+    let p = page(
+        "#grid { display: grid; gap: 10px; rule: 2px solid red } #flex { display: flex; column-rule: 3px dotted } #none { display: grid; column-rule-color: red }\
+         #plain { columns: 3; column-rule: 1px solid red } #list { columns: 3; column-gap: 8px; column-rule: 1px solid red, 2px solid blue } #block { rule: 2px solid red }",
+        "<p id=grid></p><p id=flex></p><p id=none></p><p id=plain></p><p id=list></p><p id=block></p>",
+    );
+    let rules = |name: &str| node(&p, name).gap_rules.is_some();
+    assert_eq!(["grid", "flex", "none", "plain", "list", "block"].map(rules), [true, true, false, false, true, false]);
+    assert_eq!(node(&p, "list").gap_rules.as_deref().unwrap().gap, Some(8.0));
+    assert_eq!(node(&p, "plain").multicol.as_deref().unwrap().rule_width, 1.0);
+    assert_ne!(node(&p, "grid").style.rgba & 0xFF, 0, "a fill command, where the host draws them");
+}
+
+/// `@view-transition { navigation: auto }` (CSS View Transitions 2 §2.2): the last rule that holds, and its types.
+#[test]
+fn a_page_says_whether_its_navigations_have_a_view_transition() {
+    let says = |css: &str| page(css, "").navigation_transition();
+    let kept = |css: &str| {
+        let html = format!("<!doctype html><style>{css}</style><p>x");
+        let p = compile(&html, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, keep_compilation: true, ..CompileOptions::default() });
+        p.navigation_transition()
+    };
+    let _ = says;
+    assert_eq!(kept("p { color: red }"), None);
+    assert_eq!(kept("@view-transition { navigation: auto }").as_deref(), Some(""));
+    assert_eq!(kept("@view-transition { navigation: auto; types: slide deep }").as_deref(), Some("slide deep"));
+    assert_eq!(kept("@view-transition { navigation: auto } @media (min-width: 9000px) { @view-transition { navigation: none } }").as_deref(), Some(""));
+    assert_eq!(kept("@view-transition { navigation: auto } @view-transition { navigation: none }"), None);
+}
+
+/// `revert-rule` where a variable is none leaves what the rules under its own gave (Edge 159).
+#[test]
+fn a_rule_rolled_back_by_a_variable_leaves_the_others() {
+    let p = page("#a { width: 30px } div { height: 20px } #a { width: var(--none, revert-rule); height: var(--none, revert-rule) }", "<div id=a></div>");
+    let style = &node(&p, "a").style;
+    assert_eq!((style.width, style.height), (px(30.0), px(20.0)));
+}
+
+/// Two scopes of the same declarations are two scopes: the second's box does not find the first's anchor.
+#[test]
+fn alike_sisters_have_each_their_own_scope_of_anchors() {
+    let p = page(".s { anchor-scope: --n } .a { anchor-name: --n } .t { position: absolute; left: anchor(--n right, 1px) }", "<div class=s><i class=t id=t>x</i><i class=a id=a>x</i></div><div class=s><i class=t id=u>x</i><i class=a id=b>x</i></div>");
+    let names = |id: &str| node(&p, id).anchor.as_ref().map(|spec| spec.names.clone()).unwrap_or_default();
+    assert!(names("a").len() == 1 && names("a") != names("b"), "{:?} {:?}", names("a"), names("b"));
+}
+
+/// `alpha()`: read back as Edge 159 writes it, and drawn; the element's own colour in it too.
+#[test]
+fn a_colour_takes_another_alpha() {
+    use lilyframe_compiler::cascade::supports;
+    let html = |css: &str, body: &str| format!("<!doctype html><style>{css}</style>{body}");
+    let options = CompileOptions { viewport_width: 800.0, viewport_height: 600.0, states: true, keep_compilation: true, ..CompileOptions::default() };
+    let html = html("#a { color: rgb(10, 20, 30); background-color: alpha(from currentcolor / .5) } #b { background-color: alpha(from oklch(.7 .1 200) / .3); fill: rgb(from currentcolor r g b / .5) }", "<div id=a>x</div><div id=b>y</div>");
+    let mut p = compile(&html, options);
+    let mut read = |id: &str, property: &str| {
+        let element = p.dom.find_by_id(lilyframe_compiler::html::DOCUMENT, id).unwrap();
+        p.resolved_style(element, None, None, Some(property)).unwrap()[0].1.clone()
+    };
+    assert_eq!(read("a", "background-color"), "color(srgb 0.0392157 0.0784314 0.117647 / 0.5)");
+    assert_eq!(read("b", "background-color"), "oklch(0.7 0.1 200 / 0.3)");
+    assert_eq!(read("b", "fill"), "color(srgb 0 0 0 / 0.5)");
+    assert!(supports("(color: alpha(from red / 50%))") && supports("(color: alpha(from red / calc(alpha / 2)))"));
+    for wrong in ["alpha(from red)", "alpha(red)", "alpha(from red / r)", "alpha(from red .5)"] {
+        assert!(!supports(&format!("(color: {wrong})")), "{wrong}");
+    }
 }

@@ -1,0 +1,37 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.webgl</code> draws with WebGL in a native program, without a window or a page. You read the pixels back and keep them.</Lead>
+        <Shot src="examples/packages/webgl/output/pond.png" alt="A dark pond seen from above, with two water lily leaves and rings around them">
+            This picture was written by the program below, at 480 by 320 pixels.
+        </Shot>
+        <p>Use it to make pictures on a server or in a tool, or to test what a page draws. To draw in a page, use <Xref page="packages/graphic">lilyframe.graphic</Xref>.</p>
+
+        <h2>Add it</h2>
+        <p>Built and tested on macOS with Apple silicon. Build the two small libraries into your project, from the folder of your project:</p>
+        <Run command={"sh ../LilyFrame/packages/graphic.angle/build-native.sh \"$PWD\"\nsh ../LilyFrame/packages/lilyframe.webgl/build-native.sh \"$PWD\""} on="macOS"/>
+        <Excerpt id="packages/webgl" file="project.pad"/>
+        <p>They load ANGLE, the library that browsers draw with, from the copy that macOS keeps.</p>
+
+        <h2>Draw</h2>
+        <Example id="packages/webgl"/>
+        <p>Each call is a line: its name, then its arguments. <code>0x8892</code> and the other numbers are those of WebGL. <code>callWith</code> gives a list of numbers, named by <code>@f32</code> in the line.</p>
+        <p>The answer of a call is a line of JSON: <code>{"{"}"ret":…{"}"}</code> or <code>{"{"}"error":…{"}"}</code>. A wrong call gives an error and draws nothing. It goes through the same checks as a page's in LilyFrame.</p>
+
+        <h2>Every name</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>What it gives</th></tr></thead>
+            <tbody>
+                <tr><td><code>openContext(width: Int, height: Int, version: Int, depth: Bool = false): Gl?</code></td><td>a context of WebGL 1 or 2, or null when there is no ANGLE</td></tr>
+                <tr><td><code>call(gl: Gl, request: String): String</code></td><td>one call</td></tr>
+                <tr><td><code>callWith(gl: Gl, request: String, data: List&lt;Float&gt;): String</code></td><td>the same, with numbers</td></tr>
+                <tr><td><code>readPixels(gl: Gl, x: Int, y: Int, width: Int, height: Int): List&lt;Int&gt;</code></td><td>four numbers a pixel, the bottom row first; <code>[]</code> when refused</td></tr>
+                <tr><td><code>close(gl: Gl)</code></td><td>gives the memory back; a later call answers that the context is closed</td></tr>
+                <tr><td><code>Gl</code></td><td>the context</td></tr>
+            </tbody>
+        </table>
+        <p>One context holds 256 MB at most. A shader in the <code>.dew</code> language can be turned into the text that WebGL reads with <code>frog dew file.dew Name -o folder</code>.</p>
+    </Page>;
+}

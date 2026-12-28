@@ -1,0 +1,30 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Two source files, no package, and no toolkit assumed.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+
+        <h2>Install</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Reference the project <code>bindings/csharp/LilyFrame.Embed.csproj</code>, or copy <code>LilyFrameEmbed.cs</code> and <code>LilyFrameBound.cs</code> into yours. They are for .NET Standard 2.0 and later. Put the libraries of <code>bindings/lib</code> beside your program.</p>
+
+        <h2>Show a page</h2>
+        <Code file="Program.cs" text={"using LilyFrame.Embed;\n\nusing Page hud = Page.Open(\"ui/hud.fletx\",\n    new ViewOptions { Width = 300, Height = 260, Scale = 2 });"}/>
+        <p>The <code>.moss</code> styles come with the page. <code>"menu.html"</code> and a folder open too.</p>
+
+        <h2>Give a value</h2>
+        <Code file="Program.cs" text={"hud.Set(\"health\", 73);\nhud.Set(\"items\", bag.Items);\nint now = hud.Call<int>(\"heal\", 10);\nhud.OnChange<int>(\"health\", Console.WriteLine);"}/>
+        <p>A wrong name or type is an <code>EmbedException</code> at the call. Records, classes and enums of yours become the page's: <code>Count</code> is <code>count</code> there.</p>
+
+        <h2>Hear a click</h2>
+        <Code file="Program.cs" text={"hud.Define(\"use\", bag.Use);\n\nhud.PointerDown(40, 118);\nhud.PointerUp(40, 118);\nhud.Update(out _);"}/>
+        <p>Give your function to the page by its name, then pass the pointer on from your toolkit.</p>
+
+        <h2>The whole example</h2>
+        <p>The example writes <code>hud.png</code>. It is run from LilyFrame's root:</p>
+        <Excerpt id="embed/csharp" file="Hud.cs"/>
+        <Run command={"dotnet run --project bindings/csharp/Example hud"} on="macOS"/>
+    </Page>;
+}

@@ -8,6 +8,29 @@
 /// The address prefix of a gradient image.
 pub const PREFIX: &str = "lily-gradient:";
 
+/// A gradient's address, its colours white and as opaque as they are light: what masks by its light, for one that masks by its
+/// alpha (CSS Masking 1 §7.10; between two of its stops, both change alike). Its text has its colours as `#rrggbbaa`.
+pub fn luminance(address: &str) -> String {
+    let mut out = String::with_capacity(address.len());
+    let mut rest = address;
+    while let Some(at) = rest.find('#') {
+        let (before, colour) = rest.split_at(at);
+        out.push_str(before);
+        let hex = colour.get(1..9).and_then(|hex| u32::from_str_radix(hex, 16).ok());
+        let Some(rgba) = hex else {
+            out.push('#');
+            rest = &colour[1..];
+            continue;
+        };
+        let part = |shift: u32| f64::from(rgba >> shift & 255);
+        let light = (0.2126 * part(24) + 0.7152 * part(16) + 0.0722 * part(8)) * part(0) / 255.0;
+        out.push_str(&format!("#ffffff{:02x}", light.round() as u32));
+        rest = &colour[9..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whether an image's address is a gradient's.
 pub fn is_gradient(address: &str) -> bool {
     address.starts_with(PREFIX)

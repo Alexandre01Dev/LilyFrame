@@ -1,0 +1,12 @@
+import lilyframe.webgl.{openContext, call, readPixels, close};
+
+fun redPixel(): Bool {
+    const context = openContext(4, 4, 2);
+    if (context == null) { return false; }
+    call(context, "clearColor 1 0 0 1");
+    call(context, "clear 0x4000");
+    const rgba = readPixels(context, 0, 0, 1, 1);
+    close(context);
+    if (rgba.length != 4) { return false; }
+    return rgba[0] == 255 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255;
+}

@@ -38,7 +38,7 @@ export fun App(): Node {
         <InHtml><Run command="froglight --site notes --net-local 8770"/></InHtml>
         <InFroglet>
             <p>
-                A program built for the machine, as in <Xref page="learn/07-files">lesson 7</Xref>, can do it without a script. One word in the page
+                A program built for the machine, as in <Xref page="learn/19-files">lesson 19</Xref>, can do it without a script. One word in the page
                 gives the address where every <code>send</code> goes:
             </p>
             <Code file="notes.html" text={"<script type=\"application/froglet\" src=\"notes.fletx\"\n        data-channel=\"fetch:http://127.0.0.1:8770/pond\"></script>"}/>
@@ -60,7 +60,7 @@ export fun App(): Node {
             </tbody>
         </table>
         <p>
-            To see the requests one by one, with what came back, open the inspector and its Network tab, as in <Xref page="learn/12-inside">lesson 12</Xref>.
+            To see the requests one by one, with what came back, open the inspector and its Network tab, as in <Xref page="learn/23-inside">lesson 23</Xref>.
         </p>
     </Page>;
 }

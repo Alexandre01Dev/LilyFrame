@@ -1,0 +1,22 @@
+{
+    "id": "learn/24-light/4-one",
+    "folder": "stars",
+    "after": "learn/24-light/3-still",
+    "order": [
+        "stars.fletx",
+        "sky.flet",
+        "stars.js",
+        "sky.js",
+        "meter.js",
+        "index.html",
+        "stars.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web stars -o out\nfroglight --site out --size 360x500",
+        "html": "froglight --site stars --size 360x500",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 500
+    }
+}

@@ -1,0 +1,47 @@
+// from: e3c7fd0d
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Votre dossier entre dans un <code>.apk</code> avec FrogLight. Vous l’installez sur un émulateur Android ou un téléphone, et il s’ouvre comme n’importe quelle application.</Lead>
+        <Example id="platforms/android"/>
+
+        <h2>Ce qu’il vous faut</h2>
+        <ul>
+            <li>les sources de LilyFrame, Rust, et Git Bash sous Windows ;</li>
+            <li>le SDK Android avec ses outils de compilation, le NDK (29.0.14206865 a servi) et Java ;</li>
+            <li>les sources de FrogEngine, et CMake avec Ninja, pour compiler le moteur graphique.</li>
+        </ul>
+        <p>Le téléphone ou l’émulateur demande Android 11 ou plus récent.</p>
+
+        <h2>Préparer les outils</h2>
+        <p>Ces lignes sont pour un émulateur sur PC, qui utilise <code>x86_64-linux-android</code> et <code>x86_64</code>. Pour un téléphone, écrivez <code>aarch64-linux-android</code> et <code>arm64-v8a</code> à leur place.</p>
+        <Code text={"rustup target add x86_64-linux-android\n" +
+            "NDK=$(cygpath -m \"$LOCALAPPDATA/Android/Sdk/ndk/29.0.14206865\")\n" +
+            "TC=\"$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin\"\n" +
+            "CC=\"$TC/x86_64-linux-android30-clang.cmd\"\n" +
+            "export CARGO_TARGET_DIR=\"$HOME/lily-android\"\n" +
+            "export ANDROID_NDK_HOME=\"$NDK\"\n" +
+            "export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=\"$CC\"\n" +
+            "export CC_x86_64_linux_android=\"$CC\"\n" +
+            "export AR_x86_64_linux_android=\"$TC/llvm-ar.exe\""}/>
+
+        <h2>Compiler les trois bibliothèques</h2>
+        <p>Depuis le haut des sources de LilyFrame, les deux qui font tourner la page et ses scripts :</p>
+        <Run command={"(cd native/lilyframe-jsbridge && cargo build --release --target x86_64-linux-android --no-default-features)\n(cd native/froglight/android && cargo build --release --target x86_64-linux-android)"} on="Windows"/>
+        <p>Puis le moteur graphique, à partir des sources de FrogEngine :</p>
+        <Run command={"cmake -S \"$FROGENGINE\" -B \"$HOME/engine-x86_64\" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=\"$NDK/build/cmake/android.toolchain.cmake\" -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-26\ncmake --build \"$HOME/engine-x86_64\" --target Engine"} on="Windows"/>
+
+        <h2>Fabriquer l’apk et l’installer</h2>
+        <Run command={"FROG_ENGINE_SRC=\"$FROGENGINE\" bash native/froglight/android/build_apk.sh notes.apk notes x86_64=\"$HOME/engine-x86_64\"\nadb install -r notes.apk\nadb shell am start -n dev.lilyframe.froglight/android.app.NativeActivity"} on="Windows"/>
+        <p><code>notes</code> est le dossier de votre application, et <code>index.html</code> la page qui s’ouvre ; <code>PAGE=other.html</code> en choisit une autre. Le fichier est signé avec la clé de développement de votre machine, pour vos essais.</p>
+        <p>Le nom sous l’icône est <code>FrogLight</code>. Changez <code>android:label</code> et <code>package</code> dans <code>native/froglight/android/AndroidManifest.xml</code> pour les vôtres.</p>
+
+        <h2>Penser au téléphone</h2>
+        <p>La page reçoit <code>data-platform="android"</code>, et prend les polices du téléphone. La touche <em>Retour</em> revient en arrière dans les pages. La mise en page et les bords sûrs sont comme sur <Xref page="platforms/iphone">iPhone et iPad</Xref>.</p>
+        <p>Pour masquer les barres du système, mettez une ligne dans votre page : <code>navigation</code> masque la barre du bas, <code>all</code> masque les deux.</p>
+        <Code file="index.html" text={"<meta name=\"system-bars\" content=\"navigation\">"}/>
+        <Care>Mettez dans le dossier tout ce qu’un script lit : il prend les fichiers de l’application dans l’<code>.apk</code>.</Care>
+    </Page>;
+}

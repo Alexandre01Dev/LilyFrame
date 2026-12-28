@@ -9,11 +9,11 @@
   <main data-look="system">
     <h1>The pond, day and night</h1>
     <p class="card">Lily ordered five lily pads. One is yours.</p>
-    <select aria-label="Look">
-      <option value="system">Like the system</option>
-      <option value="light">Light</option>
-      <option value="dark">Dark</option>
-    </select>
+    <div class="pick" role="group" aria-label="Look">
+      <button value="system" aria-pressed="true">Like the system</button>
+      <button value="light" aria-pressed="false">Light</button>
+      <button value="dark" aria-pressed="false">Dark</button>
+    </div>
   </main>
   <script src="notes.js"></script>
 </body>

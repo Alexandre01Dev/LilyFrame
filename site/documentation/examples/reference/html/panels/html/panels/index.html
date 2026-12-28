@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Panels</title>
+<link rel="stylesheet" href="style.css">
+
+<details name="faq">
+  <summary>Where do pads grow?</summary>
+  <p>In still water.</p>
+</details>
+<details name="faq">
+  <summary>Who counts them?</summary>
+  <p>Lily does.</p>
+</details>
+<p>
+  <button popovertarget="tip">A tip</button>
+  <button commandfor="ask" command="show-modal">
+    Give away a pad</button>
+</p>
+<div id="tip" popover>Click outside to close me.</div>
+<dialog id="ask" closedby="any">
+  <p>Give a pad to Mint?</p>
+  <form method="dialog">
+    <button value="no">Keep it</button>
+    <button value="yes">Give it</button>
+  </form>
+</dialog>
+<p><output id="out"></output></p>
+<script src="ask.js"></script>

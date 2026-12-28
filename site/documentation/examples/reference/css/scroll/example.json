@@ -1,0 +1,15 @@
+{
+    "id": "reference/css/scroll",
+    "folder": "scroll",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": {
+        "html": "froglight --site scroll --size 720x340",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 330
+    }
+}

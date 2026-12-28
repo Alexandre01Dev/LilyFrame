@@ -1,0 +1,175 @@
+// from: b6ad73e4
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Term, Xref, Pair, Shot, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Le temps qu’il fait à l’étang, sous un ciel qui suit votre système : l’aube quand il est clair, une nuit et sa lune
+            quand il est sombre.
+        </Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/08-pictures"/></div>
+        <p>
+            Passez de <em>Jour</em> à <em>Nuit</em> au-dessus de la fenêtre. Vous allez la faire en cinq morceaux, dans un dossier
+            nommé <code>pond</code>, « étang ».
+        </p>
+
+        <h2>Des couleurs qui ont un nom</h2>
+        <Example id="learn/08-pictures/1-names"/>
+        <p>
+            <strong>À vous.</strong> Écrivez <code>#ffb3c7</code> à la place de <code>#5aa7f7</code>. Tout le ciel devient rose.
+        </p>
+        <p>
+            Un nom qui commence par deux tirets garde une valeur que vous choisissez, et <code>var(--high)</code> la lit. Les trois
+            noms d’ici disent à quoi sert la couleur : l’encre des mots, <code>ink</code>, le haut du ciel, <code>high</code>, et
+            l’eau, <code>water</code>. Un nom comme <code>--blue</code> serait déjà faux, maintenant que votre ciel est rose.
+        </p>
+
+        <h2>Le jour et la nuit</h2>
+        <Example id="learn/08-pictures/2-night"/>
+        <p>
+            Changez aussi la lumière au-dessus de cette fenêtre. Seuls les noms ont changé : <code>light-dark()</code> donne à
+            chacun une couleur pour le jour, puis une pour la nuit. Les règles qui s’en servent restent comme elles sont. Comme à
+            la <Xref page="learn/04-layout">leçon 4</Xref>, <code>color-scheme</code> dit que la page a les deux.
+        </p>
+        <p>
+            Une nuit n’est pas un jour à l’envers. Le fond est un bleu très sombre plutôt que noir, et l’encre un bleu pâle plutôt
+            que blanche : les mots se lisent, et rien n’éblouit dans une pièce obscure.
+        </p>
+        <p>
+            <strong>À vous.</strong> Choisissez une autre nuit : écrivez <code>#33101f</code> à la place
+            de <code>#0a0f33</code>, et regardez-la avec <em>Nuit</em>.
+        </p>
+
+        <h2>Un ciel</h2>
+        <Example id="learn/08-pictures/3-sky"/>
+        <p>
+            Un <Term id="gradient">dégradé</Term> va d’une couleur à une autre. Celui-ci part du haut avec <code>--high</code>, et
+            arrive à <code>--low</code> aux trois quarts de la hauteur. La nuit, c’est très beau. Le jour, regardez le milieu : il
+            est gris. Le bleu et l’orange sont des couleurs opposées, et la moitié de l’une mélangée à la moitié de l’autre donne
+            quelque chose de terne.
+        </p>
+        <p>
+            <strong>À vous.</strong> Écrivez <code>in oklch,</code> après la parenthèse ouvrante
+            de <code>linear-gradient</code>. Le dégradé ne mélange plus les deux couleurs. Il fait le tour, par le violet et le
+            rose, et le gris disparaît. Voilà une aube.
+        </p>
+
+        <h2>Des formes qui suivent</h2>
+        <Example id="learn/08-pictures/4-shapes"/>
+        <p>
+            Les collines et le soleil sont en SVG : des formes écrites dans la page, entre deux balises. <code>viewBox</code> donne
+            la feuille sur laquelle on dessine, ici 380 sur 240. Dans un <code>path</code>, <code>M</code> pose le
+            crayon, <code>Q</code> trace une courbe qu’un point tire à lui, <code>V</code> et <code>H</code> vont tout droit,
+            et <code>Z</code> ferme la forme. Un tel dessin n’a pas de points : il est net à toutes les tailles.
+        </p>
+        <p>
+            Dans la feuille de style, <code>fill</code> colore une forme comme <code>color</code> colore des mots. Les collines
+            lisent vos noms, et la nuit tombe donc aussi sur elles.
+        </p>
+        <p>
+            Puis le soleil devient la lune. Un <Term id="mask">masque</Term> laisse passer ce qui est blanc en lui, et cache ce qui
+            est noir. Le cercle <code>.bite</code>, « morsure », est blanc le jour et n’enlève rien. La nuit, il est noir, et mord
+            dans le soleil.
+        </p>
+        <p>
+            <strong>À vous.</strong> Dans <code>pond.fletx</code>, écrivez <code>70</code> à la place de <code>58</code>, et regardez la
+            nuit. La lune a grossi.
+        </p>
+
+        <h2>Une image, nette sur tous les écrans</h2>
+        <Example id="learn/08-pictures/5-frog"/>
+        <p>
+            Cette grenouille a trop de nuances pour s’écrire en formes. C’est une image, faite de points. <code>alt</code> dit ce
+            que l’on y voit, pour quelqu’un qui ne la voit pas. <code>width</code> et <code>height</code> gardent sa place jusqu’à
+            ce qu’elle arrive.
+        </p>
+        <p>
+            <code>frog@2x.png</code> a 480 points de large, et elle est montrée
+            sur 240 <Term id="css-pixel">pixels CSS</Term>. Un écran dense met deux points dans la largeur de chaque pixel : il
+            lui faut donc tous ceux-là. Le dossier contient aussi <code>frog.png</code>, la même image avec 240 points, qu’un tel
+            écran doit étirer.
+        </p>
+        <p>
+            <strong>À vous.</strong> Écrivez <code>frog.png</code> à la place de <code>frog@2x.png</code>, et regardez les yeux.
+            Sur un écran dense, ils deviennent flous :
+        </p>
+        <Pair>
+            <Shot src="examples/learn/08-pictures/output/small.png" alt="Les yeux de la grenouille, de près : leurs bords sont flous">240 points sur 240 pixels, sur un écran dense, quatre fois plus grand.</Shot>
+            <Shot src="examples/learn/08-pictures/output/large.png" alt="Les yeux de la grenouille, de près : leurs bords sont nets">480 points sur 240 pixels, sur le même écran.</Shot>
+        </Pair>
+        <p>
+            Sur un écran qui n’est pas dense, la grande image est seulement plus lourde. Pour donner à chaque écran la sienne,
+            écrivez <code>srcset="frog.png, frog@2x.png 2x"</code> à côté de <code>src</code> : LilyFrame prend celle qui
+            convient.
+        </p>
+
+        <h2>Des formes ou des points</h2>
+        <p>
+            Pour une icône, un logo, un graphique, un dessin simple, prenez le SVG : un fichier pour toutes les tailles, et des
+            couleurs qui suivent la page. Pour une photographie ou une image pleine de nuances, prenez des points, en PNG ou en
+            WebP, au double de la taille où on les montre. La grenouille a été dessinée avec LilyFrame elle aussi, avec des
+            boules vertes : <Xref page="packages/willow">Dessiner en 3D</Xref> montre comment.
+        </p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Une fenêtre qui a un jour et une nuit. Mettez-y votre ville.</p>
+        <Folder id="learn/08-pictures"/>
+
+        <Recap>
+            <ul>
+                <li>Une couleur a un nom, donné une fois dans <code>:root</code>, et <code>var()</code> le lit.</li>
+                <li><code>light-dark()</code> donne à ce nom sa couleur du jour et sa couleur de la nuit. Le
+                    guide <Xref page="guides/dark">Clair et sombre</Xref> laisse la personne choisir.</li>
+                <li><code>linear-gradient(in oklch, …)</code> va d’une couleur à une autre sans passer par le gris.</li>
+                <li>Les formes SVG prennent leurs couleurs dans la feuille de style, et sont nettes à toutes les tailles.</li>
+                <li>Pour être nette sur un écran dense, une image a deux fois plus de points que les pixels qu’elle couvre.</li>
+            </ul>
+            <Try>Mettez dans le ciel trois étoiles, que l’on ne voit que la nuit.</Try>
+            <Answer>
+                <Change file="pond/pond.fletx" text={"     return <main>\n" +
+                    "+        <svg class={css.stars} viewBox=\"0 0 380 200\"\n" +
+                    "+            aria-hidden=\"true\">\n" +
+                    "+            <circle cx=\"196\" cy=\"46\" r=\"2\"/>\n" +
+                    "+            <circle cx=\"236\" cy=\"168\" r=\"1.5\"/>\n" +
+                    "+            <circle cx=\"338\" cy=\"186\" r=\"2\"/>\n" +
+                    "+        </svg>"}/>
+                <Change file="pond/pond.css" text={" .bite { fill: light-dark(white, black); }\n" +
+                    "+.stars {\n" +
+                    "+  width: 100%;\n" +
+                    "+  fill: light-dark(transparent, white);\n" +
+                    "+}"}/>
+                <p>Le jour, les étoiles sont là, et transparentes. Dans le vrai ciel aussi.</p>
+            </Answer>
+            <Try>Ajoutez un bouton qui fait venir la nuit, quoi que dise le système.</Try>
+            <Answer>
+                <Change file="pond/pond.fletx" text={" export fun App(): Node {\n" +
+                    "-    return <main>\n" +
+                    "+    state night = false;\n" +
+                    "+\n" +
+                    "+    return <main class={if (night) css.night else css.day}>"}/>
+                <Change file="pond/pond.fletx" text={"             <p>Vent léger, pas de pluie.</p>\n" +
+                    "+            <button onClick={() -> { night = !night; }}>\n" +
+                    "+                {if (night) \"Matin\" else \"Nuit\"}\n" +
+                    "+            </button>"}/>
+                <Change file="pond/pond.css" text={" main > * { grid-area: 1 / 1; }\n" +
+                    "+.day { color-scheme: light; }\n" +
+                    "+.night { color-scheme: dark; }"}/>
+                <Change file="pond/pond.css" text={" .words { padding: 28px; }\n" +
+                    "+button {\n" +
+                    "+  margin-top: 16px;\n" +
+                    "+  padding: 8px 18px;\n" +
+                    "+  border: 1px solid;\n" +
+                    "+  border-radius: 99px;\n" +
+                    "+  background: none;\n" +
+                    "+  color: inherit;\n" +
+                    "+  font: inherit;\n" +
+                    "+}"}/>
+                <p>
+                    On peut donner <code>color-scheme</code> à un seul élément, pour tout ce qu’il contient. Tous
+                    les <code>light-dark()</code> du dedans changent alors ensemble : les mots, le ciel, les collines et la lune.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

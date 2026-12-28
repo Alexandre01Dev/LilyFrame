@@ -1,6 +1,6 @@
   // ---- MutationObserver (the DOM Standard's queue and notify), slot change signals, layout observers. ----
   // Declared by an earlier file of this one scope (lib.rs concatenates the files), assigned here:
-  /* global observing:writable, queueChildList:writable, queueCharacterData:writable, queueAttribute:writable */
+  /* global observing:writable, observesOldValues:writable, queueChildList:writable, queueCharacterData:writable, queueAttribute:writable */
   /* global beforeRemove:writable, slotsChanged:writable, attributeSteps:writable */
 
   // (One for the world's pages, as the DOM Standard has them for an agent: a page observes a document of its iframe, whose
@@ -13,9 +13,11 @@
     signalSlots: new Set(),
     queued: false,
     made: 0,
+    oldValues: false, // whether an observer ever asked for what an attribute said before
   });
   const { registered, observerState, pending: pendingObservers, signalSlots } = mutation;
   observing = () => registered.size > 0;
+  observesOldValues = () => mutation.oldValues;
 
   class MutationRecord {
     constructor() { throw new TypeError('Illegal constructor'); }
@@ -135,6 +137,7 @@
       o.attributes = !!o.attributes;
       o.characterData = !!o.characterData;
       o.attributeOldValue = !!o.attributeOldValue;
+      if (o.attributeOldValue) mutation.oldValues = true;
       o.characterDataOldValue = !!o.characterDataOldValue;
       if (!o.childList && !o.attributes && !o.characterData) throw new TypeError("The options must include 'childList', 'attributes' or 'characterData'.");
       if (o.attributeOldValue && !o.attributes) throw new TypeError("'attributeOldValue' needs 'attributes'.");

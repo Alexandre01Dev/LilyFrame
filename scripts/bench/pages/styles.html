@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>styles</title>
+<!-- What a style written by a script costs, and what is asked of a form. -->
+<style>
+.box { width: 20px; height: 4px; margin: 1px; opacity: .9 }
+.flips { transition: all .2s allow-discrete }
+input:invalid { color: red }
+</style>
+<form><input class="asked" required></form>
+<div class="boxes"></div>
+<div class="flips"></div>
+<script src="times.js"></script>
+<script>
+const one = (s) => document.querySelector(s), field = one('.asked'), flips = one('.flips'), boxes = [];
+for (let k = 0; k < 200; k++) { const e = document.createElement('div'); e.className = 'box'; one('.boxes').append(e); boxes.push(e); }
+for (let k = 0; k < 40; k++) { const e = document.createElement('input'); e.required = true; if (k % 2) e.value = 'x'; one('form').append(e); }
+const style = (k) => boxes[k % 200].style;
+measure([
+  ['width written', 500, (k) => { style(k).width = k % 90 + 'px'; }],
+  ['transform written', 500, (k) => { style(k).transform = `translateX(${k % 90}px)`; }],
+  ['opacity written', 500, (k) => { style(k).opacity = k % 90 / 100; }],
+  ['cssText written', 500, (k) => { style(k).cssText = `width:${k % 90}px;opacity:.5`; }],
+  ['width written, then read', 300, (k) => { style(k).width = k % 90 + 'px'; return style(k).width; }],
+  [':invalid asked of a field', 20, (k) => { field.value = k % 2 ? '' : 'a'; field.matches(':invalid'); }],
+  ['a transition of everything', 10, (k) => { flips.style.width = k % 90 + 'px'; getComputedStyle(flips).width; }],
+  ['an element made and removed', 100, (k) => { const e = document.createElement('div'); e.style.width = k + 'px'; one('.boxes').append(e); e.remove(); }],
+]);
+</script>

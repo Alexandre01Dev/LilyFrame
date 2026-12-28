@@ -1,7 +1,7 @@
 {
     "name": "LilyFrame",
     "version": "0.1.0",
-    "address": "https://lilyframe.dev",
+    "address": "https://lilyframe.dev/docs",
     "languages": ["en", "fr"],
     "icon": "shell/icon.svg",
     "preview": "",
@@ -12,8 +12,8 @@
         "studio": "../home/?lang={language}#studio",
         "unbound": "../computer/page/?lang={language}",
         "enterprise": "{language}/enterprise.html",
-        "froglet": "/{language}/index.html",
-        "froglet-ai": "/{language}/ai.html"
+        "froglet": "../froglet/?lang={language}",
+        "froglet-ai": "../ai/?lang={language}"
     },
     "compiler": ["froglet-page.js", "froglet-compiler.js", "compiler.js", "froglet-run.js", "frog-cli.js", "frog-disk.js", "frog-home.json", "frog-worker.js", "frog.js"],
     "release": { "address": "", "date": "", "commands": [] },

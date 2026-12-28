@@ -1,0 +1,7 @@
+{
+  "name": "Les crêpes de Lily",
+  "display": "standalone",
+  "icons": [
+    { "src": "icon.png", "type": "image/png", "sizes": "256x256" }
+  ]
+}

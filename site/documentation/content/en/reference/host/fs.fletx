@@ -1,0 +1,66 @@
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.fs</code> reads and writes files, in the folders that you give when you start the application. The page asks, and it has the answer at once.</Lead>
+        <Example id="reference/host/fs"/>
+        <p>Every name of <code>window.lilyframe</code> is listed on <Xref page="reference/host">the desktop host</Xref>.</p>
+
+        <h2>Start with a folder</h2>
+        <p>The folder must be there before the application starts. <code>--grant fs=</code> gives it, and <code>;</code> separates several folders. With <code>fs-read=</code> in the place of <code>fs=</code>, the page reads and changes nothing.</p>
+        <Run command={"mkdir -p \"$HOME/PondNotes\"\nfroglight --site notes --app --grant \"fs=$HOME/PondNotes\""} on="macOS"/>
+        <Care>Take <code>window.lilyframe</code> in your first script and keep it, as <code>const lily = window.lilyframe;</code> does. It is handed over once: a second read gives <code>undefined</code>.</Care>
+
+        <h2>Find and read</h2>
+        <table>
+            <thead><tr><th>What you write</th><th>What you get</th></tr></thead>
+            <tbody>
+                <tr><td><code>fs.home()</code></td><td>the folder of the person, as a path</td></tr>
+                <tr><td><code>fs.stat(path)</code></td><td><code>{"{"} type, size, mtime, ctime {"}"}</code>: type 1 for a file, 2 for a folder, 64 more for a link; times in milliseconds since 1970</td></tr>
+                <tr><td><code>fs.readdir(folder)</code></td><td>a list of <code>[name, type]</code>, with the same types</td></tr>
+                <tr><td><code>fs.readFile(path)</code></td><td>the bytes of the file, a <code>Uint8Array</code></td></tr>
+            </tbody>
+        </table>
+        <p>Reading needs <code>fs-read</code> or <code>fs</code>. A path is whole, such as <code>fs.home() + '/PondNotes/lily.txt'</code>, or a <code>file:</code> address. A text comes out of the bytes with <code>new TextDecoder().decode(bytes)</code>.</p>
+
+        <h2>Write and change</h2>
+        <p>These need <code>fs</code>. They give nothing back, and throw when they cannot do the work.</p>
+        <table>
+            <thead><tr><th>What you write</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>fs.writeFile(path, bytes, {"{"} create, overwrite {"}"})</code></td><td>writes the file; both options are <code>true</code> until you say otherwise</td></tr>
+                <tr><td><code>fs.mkdir(folder)</code></td><td>makes one folder, in a folder that is there</td></tr>
+                <tr><td><code>fs.delete(path, {"{"} recursive {"}"})</code></td><td>removes a file or an empty folder; with <code>recursive: true</code>, a folder and what it holds</td></tr>
+                <tr><td><code>fs.rename(from, to, {"{"} overwrite {"}"})</code></td><td>moves or renames; an existing target stays unless <code>overwrite: true</code></td></tr>
+                <tr><td><code>fs.copy(from, to, {"{"} overwrite {"}"})</code></td><td>copies one file; an existing target stays unless <code>overwrite: true</code></td></tr>
+            </tbody>
+        </table>
+        <Code file="notes.js" text={"const folder = lily.fs.home() + '/PondNotes';\n" +
+            "lily.fs.mkdir(folder + '/drafts');\n" +
+            "lily.fs.copy(folder + '/lily.txt', folder + '/drafts/a.txt');\n" +
+            "lily.fs.rename(folder + '/drafts/a.txt',\n" +
+            "  folder + '/drafts/old.txt');\n" +
+            "lily.fs.delete(folder + '/drafts', { recursive: true });"}/>
+        <p><code>writeFile</code> takes bytes: pass a text through <code>new TextEncoder().encode(text)</code> first.</p>
+
+        <h2>When it refuses</h2>
+        <p>The error has a <code>code</code>, as Node gives it, and a message that names the operation and the path:</p>
+        <Code text={"EACCES: fs.read /etc/hosts EACCES"}/>
+        <table>
+            <thead><tr><th>Code</th><th>What happened</th></tr></thead>
+            <tbody>
+                <tr><td><code>EACCES</code></td><td>the path is outside the folders given, or is not a whole path, or may not be changed</td></tr>
+                <tr><td><code>ENOENT</code></td><td>there is nothing at this path</td></tr>
+                <tr><td><code>EEXIST</code></td><td>the target is already there</td></tr>
+                <tr><td><code>ENOTEMPTY</code></td><td>the folder still holds something: use <code>recursive: true</code></td></tr>
+                <tr><td><code>ENOTDIR</code></td><td>a folder was expected</td></tr>
+                <tr><td><code>EISDIR</code></td><td>a file was expected</td></tr>
+                <tr><td><code>EIO</code></td><td>the system could not do it for another reason</td></tr>
+            </tbody>
+        </table>
+        <p>A few places never change, whatever you give: a folder that you named with <code>--grant</code> itself, the folder of the application, FrogLight and its libraries, and native libraries. <code>--folder-access user</code> gives the whole folder of the person, when an application needs it.</p>
+        <p><strong>The folder given is missing.</strong> FrogLight does not start, and says so:</p>
+        <Run command={"froglight --site notes --app --grant \"fs=$HOME/Nowhere\""} answer="froglight: fs: /Users/you/Nowhere: No such file or directory (os error 2)"/>
+    </Page>;
+}

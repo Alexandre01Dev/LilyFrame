@@ -1,0 +1,15 @@
+{
+    "id": "guides/from-website",
+    "folder": "notes",
+    "run": {
+        "on": "macOS, Windows",
+        "html": "froglight --site notes --app --size 520x220"
+    },
+    "order": [
+        "index.html",
+        "about.html",
+        "nav.js",
+        "manifest.json",
+        "notes.css"
+    ]
+}

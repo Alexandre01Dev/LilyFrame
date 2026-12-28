@@ -1,0 +1,5 @@
+  ok  three friends share 30 (8 ms)
+  ok  one more friend comes (74 ms)
+  ÉCHEC  10 for three
+        bill/bill.test.js:16: expect(locator("#together")).toHaveText("10.00") : obtenu "9.99"
+froglight test: 2 passed, 1 failed, 3 in all, 1293 ms

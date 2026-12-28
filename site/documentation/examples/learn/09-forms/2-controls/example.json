@@ -1,0 +1,19 @@
+{
+    "id": "learn/09-forms/2-controls",
+    "folder": "ticket",
+    "after": "learn/09-forms/1-field",
+    "order": [
+        "ticket.fletx",
+        "ticket.js",
+        "index.html",
+        "ticket.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web ticket -o out\nfroglight --site out --size 380x560",
+        "html": "froglight --site ticket --size 380x560",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 470
+    }
+}

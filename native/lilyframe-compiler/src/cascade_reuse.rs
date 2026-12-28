@@ -18,6 +18,8 @@ pub(super) enum Other {
     PositionTry(String, Rc<Vec<Declaration>>),
     /// An @function rule.
     Function(String, Rc<crate::compiler::Function>),
+    /// An @view-transition rule: the queries of the rules around it, and its types when a navigation has a transition.
+    Navigates(Rc<[String]>, Option<String>),
     /// The sheet has @container rules.
     Container,
 }
@@ -143,6 +145,7 @@ impl Cascade {
                 let at = all.partition_point(|f| compare_layers(&f.layer, &function.layer) != Ordering::Greater);
                 all.insert(at, function.clone());
             }
+            Other::Navigates(conditions, types) => self.navigates.push((conditions.clone(), types.clone())),
             Other::Container => self.container_rules = true,
         }
         self.other_journal.push(other);

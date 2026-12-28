@@ -36,11 +36,14 @@ const TAG_ZONE: u8 = 6;
 const TAG_SCROLL: u8 = 7;
 const TAG_FORMULA: u8 = 8;
 const TAG_VISIBILITY: u8 = 9;
+const TAG_ORDER: u8 = 10;
 
 /// [`Anchoring::visibility`]: the box shows wherever its default anchor is (`position-visibility` without `anchors-visible`).
 pub const ANCHOR_UNSEEN_SHOWS: u8 = 1;
 /// It does not where it overflows its inset-modified containing block (`no-overflow`).
 pub const OVERFLOW_HIDES: u8 = 2;
+/// It does not where its default anchor, which it reads, is not found (`anchor-valid`).
+pub const ANCHOR_NEEDED: u8 = 8;
 /// The node is not visible itself, for the boxes anchored to it.
 pub const INVISIBLE: u8 = 4;
 /// The lengths a try or a formula gives: the insets, the sizes, the margins, the minimums and the maximums.
@@ -239,6 +242,8 @@ pub struct Anchoring {
     /// Its `position-visibility` ([`ANCHOR_UNSEEN_SHOWS`], [`OVERFLOW_HIDES`]) and whether it is [`INVISIBLE`]; 0 for the
     /// initial `anchors-visible`, on a visible node.
     visibility: u8,
+    /// Its `position-try-order`: 0 for the first option that fits, 1 the one that leaves the widest room, 2 the tallest.
+    order: u8,
 }
 
 /// Where the frame's edges, sizes and lengths are among a record's, which are physical (`Anchoring::framed`).
@@ -336,6 +341,9 @@ impl Anchoring {
         framed.formulas.as_mut().map(std::sync::Arc::make_mut).into_iter().flatten().for_each(|formula| to.formula(formula));
         framed.zone = to.zone(self.zone);
         framed.scroll = turned(self.scroll, frame);
+        if to.vertical && self.order != 0 {
+            framed.order = 3 - self.order;
+        }
         for tried in framed.tries.as_mut().map(std::sync::Arc::make_mut).into_iter().flatten() {
             tried.rules = tried.rules.map(|rule| to.rule(rule));
             tried.formulas.iter_mut().for_each(|formula| to.formula(formula));
@@ -371,7 +379,7 @@ impl Anchoring {
     /// Whether anchors place its box: it has a rule, a try that may, or a default anchor, which gives it another
     /// containing block in a scroll container (`Pass::scrollable_block`).
     pub fn places(&self) -> bool {
-        self.rule_count > 0 || self.formulas.is_some() || self.target != 0 || self.tries.is_some() || self.visibility & OVERFLOW_HIDES != 0
+        self.rule_count > 0 || self.formulas.is_some() || self.target != 0 || self.tries.is_some() || self.visibility & (OVERFLOW_HIDES | ANCHOR_NEEDED) != 0
     }
 
     /// Its option `at`, 0 its own rules, then its fallbacks: the flips, and the try when it is one.
@@ -612,10 +620,17 @@ impl Anchoring {
                 }
                 TAG_VISIBILITY => {
                     let visibility = reader.byte()?;
-                    if anchoring.visibility != 0 || !(1..=7).contains(&visibility) {
+                    if anchoring.visibility != 0 || !(1..=15).contains(&visibility) {
                         return Err(Malformed);
                     }
                     anchoring.visibility = visibility;
+                }
+                TAG_ORDER => {
+                    let order = reader.byte()?;
+                    if anchoring.order != 0 || !(1..=2).contains(&order) {
+                        return Err(Malformed);
+                    }
+                    anchoring.order = order;
                 }
                 _ => return Err(Malformed),
             }
@@ -682,6 +697,9 @@ impl Anchoring {
         }
         if self.visibility != 0 {
             bytes.extend([TAG_VISIBILITY, self.visibility]);
+        }
+        if self.order != 0 {
+            bytes.extend([TAG_ORDER, self.order]);
         }
         for at in 1..=self.fallback_count as usize {
             let (flips, tried) = self.option(at);
@@ -1420,13 +1438,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// its anchor's scroll took it left and up: the edges its insets set went with it, those of its `auto` insets stay the
     /// containing block's (Chromium 152, probed on a page scrolled once shown).
     fn anchor_option_fits(&self, child: u32, values: &AnchorValues, (record, x, y, margins): (u32, f64, f64, Edges), cb: (f64, f64), moved: [f64; 2]) -> bool {
+        let laid = self.ws.records[record as usize];
+        let (left, right, top, bottom) = self.anchor_option_insets(child, values, cb, moved);
+        let slack = crate::text::unit();
+        x - margins.left >= left - slack
+            && x + laid.width + margins.right <= cb.0 - right + slack
+            && y - margins.top >= top - slack
+            && y + laid.height + margins.bottom <= cb.1 - bottom + slack
+    }
+
+    /// What an option's insets (its own or its style's, 0 for an `auto` one) leave out of the containing block `cb`: at the left, the
+    /// right, the top and the bottom.
+    fn anchor_option_insets(&self, child: u32, values: &AnchorValues, cb: (f64, f64), moved: [f64; 2]) -> (f64, f64, f64, f64) {
         let style = self.style(child);
         let inset = |property: usize, own: Length, reference: f64| values.values[property].unwrap_or_else(|| own.resolve(Some(reference)));
-        let laid = self.ws.records[record as usize];
         let edge = |property: usize, own: Length, reference: f64, moved: f64| inset(property, own, reference).map_or(0.0, |inset| inset + moved);
         let (left, right) = (edge(0, style.inset.left, cb.0, -moved[0]), edge(2, style.inset.right, cb.0, moved[0]));
         let (top, bottom) = (edge(1, style.inset.top, cb.1, -moved[1]), edge(3, style.inset.bottom, cb.1, moved[1]));
-        let slack = crate::text::unit();
         // Both insets of an axis at their anchor's center (`position-area` over the three tracks of that axis, a box of a
         // definite size centered on its anchor: `compiler::finish::position_area`) leave it its whole containing block
         // there, the area's (WPT css-anchor-position `container-queries/anchored-fallback-color-change`: `position-area:
@@ -1436,10 +1464,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if values.centered & both == both { (0.0, 0.0) } else { (start, end) }
         };
         let ((left, right), (top, bottom)) = (meet((left, right), (0, 2)), meet((top, bottom), (1, 3)));
-        x - margins.left >= left - slack
-            && x + laid.width + margins.right <= cb.0 - right + slack
-            && y - margins.top >= top - slack
-            && y + laid.height + margins.bottom <= cb.1 - bottom + slack
+        (left, right, top, bottom)
     }
 
     /// An absolute box laid out at `x`, `y` (its border box `record`, its `margins`) in an option `values`, moved in
@@ -1645,6 +1670,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut first = None;
         let mut tried = 0u8;
         let mut laid_out = Ok(None);
+        // (`position-try-order`: of those that fit, the one with the most room, the first of them.)
+        let mut roomiest: Option<(f64, _)> = None;
         for option in 0..=if tries { anchoring.fallbacks().len() } else { 0 } {
             if let (flips, None) = anchoring.option(option) {
                 if tried & 1 << flips != 0 {
@@ -1678,7 +1705,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let scroll = found.map_or([0.0; 2], |(_, scroll, _)| [if follows[0] { scroll[0] } else { 0.0 }, if follows[1] { scroll[1] } else { 0.0 }]);
             // Not shown where its default anchor, which places it, is out of sight (CSS Anchor Positioning 1 §6; Chromium 152,
             // probed: a box that reads that anchor's size alone, or no more than names it, shows).
-            let lost = anchoring.visibility & ANCHOR_UNSEEN_SHOWS == 0 && (follows[0] || follows[1]) && found.is_some_and(|(.., seen)| !seen);
+            let lost = anchoring.visibility & ANCHOR_UNSEEN_SHOWS == 0 && (follows[0] || follows[1]) && found.is_some_and(|(.., seen)| !seen)
+                || anchoring.visibility & ANCHOR_NEEDED != 0 && found.is_none();
             let mut from = (block.0 - scroll[0], block.1 - scroll[1]);
             // Where an option must keep it: that block as it is seen, the anchor scrolled.
             let mut seen = (block, cb);
@@ -1757,6 +1785,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let fits = !(tries || hides) || self.anchor_option_fits(child, &values, in_seen, seen.1, moved);
             // (Nor, with `no-overflow`, where it overflows.)
             let unseen = lost || hides && !fits;
+            if tries && fits && anchoring.order != 0 {
+                let (left, right, top, bottom) = self.anchor_option_insets(child, &values, seen.1, moved);
+                let room = if anchoring.order == 1 { seen.1.0 - left - right } else { seen.1.1 - top - bottom };
+                if roomiest.is_none_or(|(most, _)| room > most) {
+                    roomiest = Some((room, (laid, scroll, statics, unseen)));
+                }
+                continue;
+            }
             if !tries || fits {
                 laid_out = Ok(Some((laid, scroll, statics, unseen)));
                 break;
@@ -1765,7 +1801,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         self.ws.anchor_trying -= tries as usize;
         // (Else its first layout's record: a record never changes once made.)
-        let (laid, scroll, statics, unseen) = laid_out?.or(first).unwrap_or_default();
+        let (laid, scroll, statics, unseen) = laid_out?.or(roomiest.map(|(_, laid)| laid)).or(first).unwrap_or_default();
         if scroll != [0.0; 2] {
             // (In the containing block's terms as the pass has them.)
             let scroll = if self.page.is_some() { turned_back(scroll, self.frame) } else { scroll };
@@ -1789,6 +1825,17 @@ mod tests {
         anchoring
     }
 
+    /// The order its options are tried in is of the page's axes, turned with the frame.
+    #[test]
+    fn the_order_of_an_anchored_box_s_options_is_in_its_record() {
+        let mut anchoring = record();
+        anchoring.order = 1;
+        assert_eq!(Anchoring::from_record(&anchoring.to_record()), Ok(anchoring.clone()));
+        assert_eq!(anchoring.framed(frame::Frame::HORIZONTAL).order, 1);
+        assert_eq!(Anchoring::from_record(&[TAG_ORDER, 3]), Err(AnchorRecordError::Malformed));
+        assert_eq!(Anchoring::from_record(&[TAG_ORDER, 1, TAG_ORDER, 1]), Err(AnchorRecordError::Malformed));
+    }
+
     /// A record is read whole or refused: each entry checked before the next, any field cut short refuses it.
     #[test]
     fn an_anchor_record_is_read_whole_or_refused() {
@@ -1807,10 +1854,10 @@ mod tests {
             }
         }
         let refused = |bytes: &[u8]| Anchoring::from_record(bytes).unwrap_err();
-        // What shows it: once, of its three bits.
-        let hidden = [9u8, 6];
+        // What shows it: once, of its four bits.
+        let hidden = [9u8, 14];
         assert!(Anchoring::from_record(&hidden).is_ok_and(|read| read.places() && read.to_record() == hidden));
-        for bytes in [&[9u8][..], &[9, 0], &[9, 8], &[9, 1, 9, 1]] {
+        for bytes in [&[9u8][..], &[9, 0], &[9, 16], &[9, 1, 9, 1]] {
             assert_eq!(refused(bytes), AnchorRecordError::Malformed, "{bytes:?}");
         }
         // An unknown tag, a name 0, names or a default anchor twice, a property past 7, two rules of one property, a

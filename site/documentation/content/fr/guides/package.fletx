@@ -1,4 +1,4 @@
-// from: 33f75662
+// from: 08628c67
 include std.dom;
 import site.{Page, Lead, Run, InFroglet, InHtml, Care, Xref};
 
@@ -10,7 +10,7 @@ export fun App(): Node {
         <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --build notes.lfb"/></InFroglet>
         <InHtml><Run command="froglight --site notes --app --size 720x480 --build notes.lfb"/></InHtml>
         <p>
-            La <Xref page="learn/11-one-file">leçon 11</Xref> fait ce fichier pas à pas, et dit ce qu’il contient. Ce qu’il ne contient pas : FrogLight, et
+            La <Xref page="learn/25-one-file">leçon 25</Xref> fait ce fichier pas à pas, et dit ce qu’il contient. Ce qu’il ne contient pas : FrogLight, et
             les permissions.
         </p>
 

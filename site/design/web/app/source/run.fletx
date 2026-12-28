@@ -1,0 +1,13 @@
+include std.dom;
+include "look.moss" as s;
+import words.{km};
+
+export fun Run(name: String, far: Float, minutes: Int, open: fun(): Void): Node {
+    return <li>
+        <button type="button" class={s.run} onClick={open}>
+            <b class={s.name}>{name}</b>
+            <span>{km(far)}</span>
+            <span class={s.time}>{minutes} min</span>
+        </button>
+    </li>;
+}

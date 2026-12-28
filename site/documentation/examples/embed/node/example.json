@@ -1,0 +1,7 @@
+{
+    "id": "embed/node",
+    "folder": "hud",
+    "order": [
+        "hud.mjs"
+    ]
+}

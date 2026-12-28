@@ -1,0 +1,24 @@
+include std.dom;
+include "timer.css" as css;
+
+// 90 seconds are read as 1:30.
+fun clock(seconds: Int): String {
+    const rest = seconds % 60;
+    const zero = if (rest < 10) "0" else "";
+    return "${seconds / 60}:${zero}${rest}";
+}
+
+export fun App(): Node {
+    state left = 240;
+
+    return <main class={css.steeping}>
+        <div class={css.dial}>
+            <svg viewBox="-64 -64 128 128" aria-hidden="true">
+                <circle class={css.track} r="57.3"/>
+                <circle class={css.ring} r="57.3"
+                    stroke-dasharray={"${left} 360"}/>
+            </svg>
+            <p class={css.time} role="timer">{clock(left)}</p>
+        </div>
+    </main>;
+}

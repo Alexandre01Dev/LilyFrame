@@ -1,0 +1,91 @@
+// from: 6dd9bd8c
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Term, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une étagère de disques, et une barre en bas qui dit lequel on écoute. La barre vous suit d’un écran à l’autre, parce que tous lisent au même endroit.</Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/13-share"/></div>
+        <p>Cliquez sur une pochette, appuyez sur le cœur, puis ouvrez <em>Aimés</em>. Trois parties de la fenêtre changent ensemble, et aucune ne connaît les autres. Vous allez la faire en trois morceaux.</p>
+
+        <h2>Un seul endroit pour ce que l’on écoute</h2>
+        <Example id="learn/13-share/1-store"/>
+        <p>Cliquez sur une pochette : le cadre l’entoure, et la barre donne son nom. L’étagère est dans <code>shelf.fletx</code>, la barre dans <code>bar.fletx</code>. Ce qu’elles partagent est dans un troisième fichier, <code>music.fletx</code>.</p>
+        <p>À la <Xref page="learn/12-screens">leçon 12</Xref>, une <Term id="store">réserve</Term> gardait une liste de nénuphars. Celle-ci garde une liste et un numéro, et vous donne deux fonctions pour chaque nom :</p>
+        <ul>
+            <li><code>playing()</code> lit le numéro. La barre s’en sert pour trouver son disque, et l’étagère pour placer le cadre.</li>
+            <li><code>setPlaying(4)</code> met un autre numéro. Tout ce qui l’a lu est redessiné.</li>
+        </ul>
+        <p>L’étagère ne parle jamais à la barre. Si vous enlevez la barre demain, l’étagère ne change pas d’une lettre.</p>
+        <p><strong>À vous.</strong> Dans <code>music.fletx</code>, écrivez <code>playing: Int = 4</code>. La fenêtre s’ouvre maintenant sur <em>La pierre</em>, dans l’étagère et dans la barre.</p>
+
+        <h2>Une seule règle, partout</h2>
+        <Example id="learn/13-share/2-loved"/>
+        <p>Appuyez sur le cœur de la barre. Un petit cœur apparaît dans l’étagère, sous la pochette.</p>
+        <p>La réserve a une deuxième valeur, <code>loved</code>, les numéros des disques que vous aimez. Deux fonctions l’accompagnent. <code>isLoved</code> répond à une question, et <code>love</code> change la liste. La règle est écrite une fois, à côté des valeurs, et chaque écran l’appelle.</p>
+        <p>Comme à la <Xref page="learn/11-components">leçon 11</Xref>, on ne change pas la liste de l’intérieur. <code>filter</code> en fait une nouvelle, sans ce disque. S’il n’était pas aimé, <code>add</code> l’y met. Puis <code>setLoved(now)</code> remet la nouvelle liste à la réserve.</p>
+        <p><strong>À vous.</strong> Enlevez la ligne <code>setLoved(now);</code> et appuyez sur le cœur. Rien ne bouge : la nouvelle liste existe, mais personne n’a été prévenu. Remettez la ligne.</p>
+
+        <h2>Deux écrans, une barre</h2>
+        <Example id="learn/13-share/3-screens"/>
+        <p>Ouvrez <em>Aimés</em>, puis appuyez sur le cœur de la barre. Le disque rejoint les autres, ou les quitte, sous vos yeux.</p>
+        <p>L’adresse choisit l’écran, comme à la leçon 12. Regardez où se trouve <code>&lt;Bar/&gt;</code> : à côté de <code>main</code>, hors des accolades qui choisissent. La barre reste donc en place quand l’écran change, et ne recommence pas.</p>
+        <p>Le nombre de l’onglet lit la réserve lui aussi, avec <code>loved().length</code>. Quatre endroits suivent ainsi une même liste.</p>
+        <p><strong>À vous.</strong> Écrivez <code>derived all = address == "#/";</code>. La fenêtre s’ouvre sur <em>Aimés</em>, car au départ il n’y a encore rien après l’adresse. C’est pourquoi la leçon pose l’autre question : est-on sur <em>Aimés</em> ?</p>
+
+        <h2>Où ranger une valeur ?</h2>
+        <table>
+            <thead><tr><th>Qui en a besoin</th><th>Où la ranger</th></tr></thead>
+            <tbody>
+                <tr><td>un seul composant</td><td><code>state</code>, dans ce composant</td></tr>
+                <tr><td>plusieurs écrans</td><td>un <code>store</code>, dans un fichier à lui</td></tr>
+                <tr><td>n’importe qui, et elle se calcule à partir des autres</td><td><code>derived</code> : on ne la garde jamais</td></tr>
+            </tbody>
+        </table>
+        <p>Commencez par <code>state</code>. Passez à une réserve le jour où un deuxième écran demande la valeur.</p>
+
+        <h2>Quand les adresses se multiplient</h2>
+        <p>Pour deux écrans, un <code>if</code> suffit. Avec une page par disque, les adresses contiennent un numéro, et il faut bien que quelqu’un le lise. <code>lily.router</code>, un paquet de LilyFrame, fait ce travail :</p>
+        <Example id="learn/13-share/4-router"/>
+        <p>Cliquez sur une pochette : elle s’ouvre à l’adresse <code>/records/2</code>. Le bouton <em>Retour</em> ramène à l’étagère, et la barre n’a pas bougé.</p>
+        <ul>
+            <li><code>route</code> associe une adresse à ce qu’elle montre. Dans <code>/records/{"{"}id:int{"}"}</code>, la dernière partie est un nombre entier, que <code>intParam</code> vous donne.</li>
+            <li><code>RouteLink</code> est un lien vers une adresse. Il dit de lui-même laquelle est ouverte.</li>
+            <li><code>RouterView</code> est l’endroit où l’écran se place. Pour une adresse qui n’est pas dans la liste, il montre <code>Lost</code>.</li>
+        </ul>
+        <p>Le projet nomme le paquet, et le chemin qui y mène : ici, une copie de LilyFrame à côté de votre dossier.</p>
+        <Excerpt id="learn/13-share/4-router" file="project.pad"/>
+        <p>Une fenêtre placée dans une page comme celle-ci n’a pas d’adresse à elle : <code>routerMode(Mode.Memory)</code> la garde donc dans le routeur. Dans votre application, enlevez cette ligne : l’adresse s’écrit alors après <code>#</code>. La page de <Xref page="packages/router">lily.router</Xref> donne le reste, par exemple un écran qui demande d’abord un nom.</p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>L’étagère, ses deux écrans et sa barre, dans de petits fichiers qui ne se connaissent pas.</p>
+        <Folder id="learn/13-share"/>
+
+        <Recap>
+            <ul>
+                <li>Un <code>store</code> garde ce que plusieurs écrans lisent. <code>playing()</code> le lit, <code>setPlaying(…)</code> le change, et tous suivent.</li>
+                <li>Les règles vivent à côté des valeurs. La <Xref page="learn/16-tests">leçon 16</Xref> les teste à cet endroit.</li>
+                <li>Ce qui ne doit pas recommencer se place hors des accolades qui choisissent l’écran.</li>
+                <li><code>lily.router</code> prend le relais quand les adresses contiennent des numéros et des noms.</li>
+            </ul>
+            <Try>À côté du cœur, ajoutez un bouton qui passe au disque suivant. Après le dernier vient le premier.</Try>
+            <Answer>
+                <Change file="records/bar.fletx" text={"-import music.{discs, isLoved, love, playing};\n" +
+                    "+import music.{discs, isLoved, love, playing, setPlaying};"}/>
+                <Change file="records/bar.fletx" text={"         <p><b>{disc.name}</b><span>{disc.by}</span></p>\n" +
+                    "+        <button class={css.heart} aria-label=\"Suivant\"\n" +
+                    "+            onClick={() -> setPlaying(\n" +
+                    "+                playing() % discs().length + 1)}>›</button>"}/>
+                <p><code>%</code> donne ce qui reste après une division. Pour le disque 6 sur 6, il ne reste rien, et 1 est le premier.</p>
+            </Answer>
+            <Try>Quand aucun disque n’est aimé, l’onglet doit dire <em>Aimés</em> tout court, sans 0.</Try>
+            <Answer>
+                <Change file="records/records.fletx" text={"                 <a href=\"#/loved\" aria-current={!all}>Aimés <b>\n" +
+                    "-                    {loved().length}</b></a>\n" +
+                    "+                    {if (loved().length > 0)\n" +
+                    "+                        loved().length}</b></a>"}/>
+                <p>Un <code>if</code> entre accolades ne montre rien quand la réponse est non.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

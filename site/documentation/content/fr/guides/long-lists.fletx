@@ -1,0 +1,37 @@
+// from: 7123eff2
+include std.dom;
+import site.{Page, Lead, Run, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Ne fabriquez que les lignes que l’on voit. La liste garde la hauteur de dix mille lignes, donc la barre de défilement est juste, et une dizaine d’éléments font le travail.</Lead>
+        <Example id="guides/long-lists"/>
+        <p>Faites défiler avec la molette. Changez ensuite <code>10000</code> en <code>1000000</code> : il y a toujours dix lignes dans la page.</p>
+
+        <h2>L’idée</h2>
+        <p>Trois boîtes, l’une dans l’autre.</p>
+        <ol>
+            <li>Celle du dehors a une hauteur et <code>overflow: auto</code>. C’est elle qui défile.</li>
+            <li>Celle du milieu est aussi haute que toutes les lignes réunies. C’est du vide, et il donne sa taille à la barre de défilement.</li>
+            <li>Les lignes y sont posées avec <code>position: absolute</code>, chacune à <code>i * height</code>.</li>
+        </ol>
+        <p>Quand la boîte défile, l’écran divise <code>scrollTop</code> par la hauteur d’une ligne. Cela donne la première ligne visible, et l’écran la dessine avec les suivantes.</p>
+        <p>En Froglet, c’est <code>state first</code> qui change, et <code>derived last</code> le suit. <code>key(i)</code> garde la ligne encore visible : seules les nouvelles sont fabriquées.</p>
+
+        <h2>Choisir les nombres</h2>
+        <p>Toutes les lignes ont la même hauteur, écrite une fois dans le script et une fois en <code>line-height</code> dans la feuille. Dessinez au moins autant de lignes que la boîte peut en montrer, plus deux : ici la boîte en montre sept.</p>
+        <Care>Un <code>const</code> calculé à partir d’un <code>state</code> est calculé une fois, quand l’écran est fabriqué. Écrivez <code>derived</code>, et la valeur suit. Sans lui, la liste reste vide après le premier défilement.</Care>
+
+        <h2>Avant de le faire</h2>
+        <p>Quelques centaines de lignes n’en ont pas besoin : écrivez-les toutes, le code reste court. Faites-le quand la liste a des milliers de lignes, ou quand chaque ligne est lourde.</p>
+        <p>Si vos lignes ont des hauteurs différentes, groupez-les : chargez-en cinquante de plus quand la fin approche, au lieu de placer chacune.</p>
+
+        <h2>Chercher dedans</h2>
+        <p>Les lignes qui ne sont pas fabriquées ne sont pas dans la page. Donnez à votre liste son propre champ de recherche : filtrez les données, puis réglez la hauteur et redessinez depuis le haut. Il en va de même pour « tout sélectionner » : travaillez sur les données, pas sur les lignes de l’écran.</p>
+
+        <h2>Voir ce que cela coûte</h2>
+        <p>Mesurez avec toutes les lignes, puis avec dix :</p>
+        <Run command={"froglight --site notes --size 520x300 --memory --capture list.bmp"}/>
+        <p>Le terminal dit ce que la fenêtre garde. <Xref page="guides/memory">Trouver ce qui prend la mémoire</Xref> explique ces lignes, et <Xref page="reference/css/scroll">le défilement</Xref> les propriétés de la boîte.</p>
+    </Page>;
+}

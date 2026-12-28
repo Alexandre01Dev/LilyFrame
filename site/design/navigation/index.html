@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The navigation, on the page Nano</title>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../choice/choice.css"><link rel="stylesheet" href="../../nav/nav.css">
+<style>.stand{height:560px;padding:170px var(--marge) 0}.stand h1{font-weight:500;font-size:60px;line-height:1.04;letter-spacing:-.036em}.stand p{margin-top:18px;max-width:34em;color:var(--text)}</style>
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<header class="nav"></header>
+<main class="stand"><h1><span lang="fr">Une page du site</span><span lang="en">A page of the site</span></h1><p><span lang="fr">La barre dit où l’on est, ses panneaux montrent les pages, et la page suivante attend en bas.</span><span lang="en">The bar says where one is, its panels show the pages, and the next one waits at the bottom.</span></p></main>
+<div class="nav-next"></div>
+<footer class="nav-foot"></footer>
+<script type="module">import { nav } from '../../nav/nav.js'
+nav({ lang: document.documentElement.lang, here: new URLSearchParams(location.search).get('here') ?? 'nano', root: '../../' })</script>
+</body>
+</html>

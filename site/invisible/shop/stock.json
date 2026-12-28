@@ -1,0 +1,10 @@
+{
+  "name": { "en": "Green Shed", "fr": "La Remise verte" },
+  "stock": { "en": ["In stock", "Sold out"], "fr": ["En stock", "Épuisé"] },
+  "items": [
+    { "draw": "can", "en": "Watering can, 5 l", "fr": "Arrosoir, 5 l", "price": { "en": "€18.90", "fr": "18,90 €" }, "left": 12 },
+    { "draw": "shears", "en": "Garden shears", "fr": "Sécateur", "price": { "en": "€24.50", "fr": "24,50 €" }, "left": 4 },
+    { "draw": "pot", "en": "Clay pot, 20 cm", "fr": "Pot en terre, 20 cm", "price": { "en": "€7.20", "fr": "7,20 €" }, "left": 31 },
+    { "draw": "gloves", "en": "Gloves", "fr": "Gants", "price": { "en": "€9.80", "fr": "9,80 €" }, "left": 0 }
+  ]
+}

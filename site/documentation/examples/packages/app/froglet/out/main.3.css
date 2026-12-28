@@ -1,0 +1,11 @@
+/* The windows take the surface of the theme, at night too. */
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --lily-window-background: #121b15;
+        --lily-palette-background: #121b15;
+    }
+}
+:root[data-theme="dark"] {
+    --lily-window-background: #121b15;
+    --lily-palette-background: #121b15;
+}

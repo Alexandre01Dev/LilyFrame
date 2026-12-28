@@ -411,6 +411,10 @@ impl Compilation {
                 }
             }
         }
+        if substituted && crate::random::has_random(&value) {
+            value = crate::random::settled(&value, &property, self.current_element).unwrap_or_else(|| "unset".into());
+            self.reads_attributes = true;
+        }
         // light-dark(<light>, <dark>): the one the element's used colour scheme picks.
         let functions = value.contains('(').then(|| value.to_ascii_lowercase());
         if functions.as_ref().is_some_and(|v| v.contains("light-dark(")) {
@@ -437,6 +441,15 @@ impl Compilation {
         }
         let mut cased = value;
         value = lower_value(&property, &cased);
+        // (One the cascade did not resolve. A variable's: what the rules under its own gave, applied before it, stays. A
+        // keyframe's: as `revert-layer` is there.)
+        if value == "revert-rule" {
+            if substituted {
+                return;
+            }
+            value = "revert-layer".into();
+            cased.clone_from(&value);
+        }
         // (What a variable put there may be none of the property's values: it is then unset.)
         if substituted && super::facts::refused(&property, &value) {
             value = "unset".into();
@@ -462,6 +475,10 @@ impl Compilation {
             self.apply_emphasis(c, parent, &property, &value, &cased);
             return;
         }
+        if property.starts_with("-webkit-text-stroke") {
+            self.apply_text_stroke(c, parent, &property, &value);
+            return;
+        }
         if property.starts_with("offset") {
             self.apply_offset(c, parent, &property, &value, &cased);
             return;
@@ -480,6 +497,37 @@ impl Compilation {
                 }
                 return;
             }
+        }
+        // The same of the two of an axis.
+        if value.contains("anchor") && matches!(property.as_str(), "inset-block" | "inset-inline" | "margin-block" | "margin-inline") {
+            let sides = crate::values::words(&value);
+            if (1..=2).contains(&sides.len()) {
+                for (at, end) in ["start", "end"].into_iter().enumerate() {
+                    let one = Declaration { property: format!("{property}-{end}"), value: sides.get(at).unwrap_or(&sides[0]).to_string(), important: d.important };
+                    self.apply_unsure(c, parent, &one, None, sink, not_drawn, is_root_element);
+                }
+                return;
+            }
+        }
+        // The scopes it is in, and its own.
+        if property == "anchor-scope" {
+            let given = |c: &Computed, of: crate::html::ElementId| c.anchor_scopes.as_ref().and_then(|all| all.last()).filter(|own| own.of == of).map(|own| own.names.clone());
+            let own = match value.as_str() {
+                "inherit" => Some(self.current_element.and_then(|e| self.dom[e].parent).and_then(|above| given(parent, above))),
+                wide if WIDE_KEYWORDS.contains(&wide) => Some(None),
+                value => crate::anchor::scope(value),
+            };
+            if let (Some(own), Some(of)) = (own, self.current_element) {
+                c.anchor_scopes = match own {
+                    None => parent.anchor_scopes.clone(),
+                    Some(names) => {
+                        let mut scopes = parent.anchor_scopes.as_deref().cloned().unwrap_or_default();
+                        scopes.push(crate::anchor::AnchorScope { names, of });
+                        Some(Rc::new(scopes))
+                    }
+                };
+            }
+            return;
         }
         // (Its own properties' CSS-wide keywords: none of them is inherited. `revert`: no browser style sets one.)
         if crate::anchor::names_one(&property) && WIDE_KEYWORDS.contains(&value.as_str()) {
@@ -506,8 +554,13 @@ impl Compilation {
                 Rc::make_mut(c.anchor.get_or_insert_default()).target = target;
                 return;
             }
-            Some(crate::anchor::Anchored::Fallbacks(flips)) => {
-                Rc::make_mut(c.anchor.get_or_insert_default()).declared = flips;
+            Some(crate::anchor::Anchored::Order(order)) => {
+                Rc::make_mut(c.anchor.get_or_insert_default()).order = order;
+                return;
+            }
+            Some(crate::anchor::Anchored::Fallbacks(flips, order)) => {
+                let spec = Rc::make_mut(c.anchor.get_or_insert_default());
+                (spec.declared, spec.order) = (flips, order.unwrap_or(spec.order));
                 return;
             }
             Some(crate::anchor::Anchored::Visibility(visibility)) => {
@@ -728,16 +781,21 @@ impl Compilation {
             // (Of font-variant's other words, those of its ligatures are read too: `build::unligated`.)
             let name = if property == "font-variant" { "font-variant-numeric" } else { property };
             if property == "font-variant" {
-                let caps = match lower_invariant(&value).as_str() {
-                    "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get("font-variant-caps").cloned(),
-                    v => v.split_ascii_whitespace().find(|w| w.ends_with("-caps") || *w == "unicase").map(str::to_string),
-                };
-                if c.text_other.get("font-variant-caps") != caps.as_ref() {
-                    let map = Rc::make_mut(&mut c.text_other);
-                    match caps {
-                        Some(caps) => map.insert("font-variant-caps".into(), caps),
-                        None => map.remove("font-variant-caps"),
+                let lower = lower_invariant(&value);
+                let caps = |w: &str| w.ends_with("-caps") || w == "unicase";
+                let alternates = |w: &str| w.ends_with(')') || w == "historical-forms";
+                for (name, takes) in [("font-variant-caps", &caps as &dyn Fn(&str) -> bool), ("font-variant-alternates", &alternates)] {
+                    let own = match lower.as_str() {
+                        "inherit" | "unset" | "revert" | "revert-layer" => parent.text_other.get(name).cloned(),
+                        v => Some(crate::values::words(v).into_iter().filter(|w| takes(w)).collect::<Vec<_>>().join(" ")).filter(|own| !own.is_empty()),
                     };
+                    if c.text_other.get(name) != own.as_ref() {
+                        let map = Rc::make_mut(&mut c.text_other);
+                        match own {
+                            Some(own) => map.insert(name.to_string(), own),
+                            None => map.remove(name),
+                        };
+                    }
                 }
             }
             let kept = match lower_invariant(&value).as_str() {
@@ -870,7 +928,7 @@ impl Compilation {
     /// `substitute`, with what the value holds of the attributes.
     fn substitute_any(&mut self, value: &str, custom: &CustomProperties, depth: i32, x: &mut Expansion) -> Option<(String, Taint)> {
         let (area, width) = (self.options.titlebar_area, self.viewport_width);
-        let (mut sized, mut attributes, mut siblings, mut follows_scheme) = (false, false, false, false);
+        let (mut sized, mut attributes, mut siblings, mut follows_scheme, mut contained) = (false, false, false, false, false);
         let (dom, element, xhtml) = (&self.dom, self.current_element, self.options.xhtml);
         x.functions = self.cascade.functions.clone();
         let result = substitute_in(value, custom, depth, x, &mut |from| match from {
@@ -892,6 +950,7 @@ impl Compilation {
                     sized = true;
                     follows_scheme |= query.contains("scheme");
                 }
+                contained |= matches!(other, Outside::Container(_));
                 self.of_the_page(other)
             }
         });
@@ -906,6 +965,11 @@ impl Compilation {
         // both: the element is restyled with the viewport.
         if sized {
             self.uses_viewport = true;
+        }
+        // (With its container too, as what is sized in its units.)
+        if contained {
+            self.uses_viewport = true;
+            self.container_units.extend(self.current_element);
         }
         result
     }
@@ -936,6 +1000,10 @@ impl Compilation {
         };
         let told = match from {
             Outside::Media(query) => (self.cascade.evaluate(query) == Some(true)).then(String::new),
+            Outside::Container(query) => {
+                let element = self.current_element?;
+                self.cascade.container_holds(&self.dom, element, self.of_pseudo, std::slice::from_ref(query)).then(String::new)
+            }
             Outside::Length(number, unit) => pixels(number, unit).map(|px| format!("{}px", crate::values::format(px))),
             Outside::Typed(name, value) => self.cascade.registered.get(name).and_then(|r| {
                 let lengths = crate::values::replace_unit_numbers(value, &mut |n, unit| Some(format!("{}px", crate::values::format(pixels(number(n)?, unit)?))));
@@ -1896,7 +1964,7 @@ impl Compilation {
             "ruby-overhang" if matches!(value, "auto" | "none" | "spaces") => text(c, property, value, &["auto"]),
             // Inherited: how far under the baseline an underline is drawn (`build::underline_offset_of`), auto not recorded.
             "text-underline-offset" => text(c, property, value, &["auto"]),
-            // Its lines' thickness (`build::decoration_thickness_of`), auto and from-font not recorded: kept beside the
+            // Its lines' thickness (`build::decoration_thickness_of`), auto not recorded: kept beside the
             // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads: a percentage is
             // of that box's font size).
             "text-decoration-thickness" => {
@@ -1909,8 +1977,19 @@ impl Compilation {
                 };
                 match super::build::font_length(value, c).filter(|_| value.contains('%')) {
                     Some(px) => text(c, property, &format!("{px}px"), &[]),
-                    None => text(c, property, value, &["auto", "from-font"]),
+                    None => text(c, property, value, &["auto"]),
                 }
+            }
+            // What the lines it draws lose at their ends (`text_stroke::inset_lines`), 0 not recorded.
+            "text-decoration-inset" => {
+                let value = if value.contains('(') { resolve_math(&self.resolve_units(value, c.font_size, self.root_font_size, c)) } else { value.to_string() };
+                c.decoration_inset = match value.as_str() {
+                    "inherit" => parent.decoration_inset.clone(),
+                    "0" | "0px" => None,
+                    wide if WIDE_KEYWORDS.contains(&wide) => None,
+                    said => Some(said.into()),
+                };
+                true
             }
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break"
             | "text-wrap-style" => {
@@ -2377,14 +2456,14 @@ pub fn first_family(families: &str) -> String {
     lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
 }
 
-/// Whether a value has a `var()`, an `env()`, an `attr()`, an `if()`, a `sibling-index()`, a `sibling-count()` or one of the
-/// page's own functions to substitute.
+/// Whether a value has a `var()`, an `env()`, an `attr()`, an `if()`, a `sibling-index()`, a `sibling-count()`, a `random()` or one
+/// of the page's own functions to substitute.
 pub fn has_substitution(value: &str) -> bool {
     if !value.contains('(') {
         return false;
     }
     let lower = value.to_ascii_lowercase();
-    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") || SIBLINGS.iter().any(|name| lower.contains(name)) || chooses_or_calls(&lower)
+    lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") || SIBLINGS.iter().any(|name| lower.contains(name)) || lower.contains("random(") || chooses_or_calls(&lower)
 }
 
 /// Whether a value, in lower case, has an `if()` or a function of the page's own.
@@ -2400,10 +2479,11 @@ fn as_written(sibling: usize) -> Option<(String, Taint)> {
     Some((format!("{})", SIBLINGS[sibling]), Taint::Clean))
 }
 
-/// `value`, a number in place of each of the `SIBLINGS`: what it is valid as. None without one, or with another function
-/// to substitute.
+/// `value`, a number in place of each of the `SIBLINGS` and its calculation in that of each `random()`: what it is valid as. None
+/// without one, or with another function to substitute.
 pub(crate) fn siblings_counted(value: &str) -> Option<String> {
-    if !SIBLINGS.iter().any(|name| value.contains(name)) || ["var(", "env(", "attr("].iter().any(|name| value.contains(name)) || chooses_or_calls(value) {
+    let random = value.contains("random(") && crate::random::has_random(value);
+    if !random && !SIBLINGS.iter().any(|name| value.contains(name)) || ["var(", "env(", "attr("].iter().any(|name| value.contains(name)) || chooses_or_calls(value) {
         return None;
     }
     let mut rest = value;
@@ -2425,6 +2505,9 @@ pub(crate) fn siblings_counted(value: &str) -> Option<String> {
         rest = after;
     }
     out.push_str(rest);
+    if random {
+        out = crate::random::settled(&out, "", None).unwrap_or_default();
+    }
     Some(out)
 }
 
@@ -2444,6 +2527,8 @@ pub(super) enum Outside<'a> {
     Siblings(usize),
     /// A media query: something where it holds.
     Media(&'a str),
+    /// What an @container rule asks (`cascade::container_condition`): something where it holds for the element.
+    Container(&'a String),
     /// A length in one of its units: in pixels, where its size is known.
     Length(f64, &'a str),
     /// A value of the registered custom property of this name, computed; None for another, or a value of another type.
@@ -3627,7 +3712,7 @@ fn with_current_color(value: &str, color: u32) -> Option<String> {
         } else if matches!(b, b'"' | b'\'') {
             quote = Some(b);
         } else if b == b'(' {
-            let colors = matches!(&lower[word..i], "color-mix" | "color" | "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch");
+            let colors = matches!(&lower[word..i], "color-mix" | "color" | "alpha" | "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch");
             open.push(colors || open.last() == Some(&true));
         } else if b == b')' {
             open.pop();

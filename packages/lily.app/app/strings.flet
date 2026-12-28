@@ -13,21 +13,48 @@ import lily.app.plural.{categories};
 
 /// 0 text, 1 an argument, 2 a plural, 3 a select, 4 the number of the plural around (#).
 export class Part {
+    /// Kind of message fragment.
     var kind: Int = 0;
+    /// Literal content of this part.
     var text: String = "";
+    /// Name of the interpolated argument.
     var name: String = "";
+    /// Branches for a selection or plural.
     var cases: List<Case> = [];
 
+    /// Initialize `Part`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use the parser's fragment kind. A mismatched kind changes how this part is rendered.
+    ///
+    /// @example
+    /// ```froglet
+    /// Part(partKind, "Hello");
+    /// ```
     init(kind: Int, text: String) {
         this.kind = kind;
         this.text = text;
     }
 }
 
+/// A selector and the nested message to render for it.
 export class Case {
+    /// Value or category that matches this branch.
     var selector: String = "";
+    /// Ordered message fragments inside this branch.
     var parts: List<Part> = [];
 
+    /// Initialize `Case`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An empty branch renders no fragments. Add a fallback for unmatched values.
+    ///
+    /// @example
+    /// ```froglet
+    /// Case("other");
+    /// ```
     init(selector: String) {
         this.selector = selector;
     }
@@ -35,16 +62,40 @@ export class Case {
 
 /// A locale's file, as read: its keys and messages in order, and where it is.
 export class LocaleFile {
+    /// Locale identifier.
     var locale: String = "";
+    /// Source path for translations.
     var file: String = "";
+    /// Message names in file order.
     var keys: List<String> = [];
+    /// Translations aligned with the key list.
     var messages: List<String> = [];
 
+    /// Initialize `LocaleFile`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Construction stores metadata. Report file and parse errors when loading translations.
+    ///
+    /// @example
+    /// ```froglet
+    /// LocaleFile("en", "en.toml");
+    /// ```
     init(locale: String, file: String) {
         this.locale = locale;
         this.file = file;
     }
 
+    /// Read the localized message associated with a key.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing key returns null.
+    ///
+    /// @example
+    /// ```froglet
+    /// locale.message("notes.title");
+    /// ```
     fun message(key: String): String? {
         Int at = this.keys.indexOf(key);
         if (at < 0) {
@@ -56,9 +107,21 @@ export class LocaleFile {
 
 /// An argument of a key: its name and its type in Froglet (String or Int).
 export class Arg {
+    /// Placeholder name.
     var name: String = "";
+    /// Expected argument type.
     var type: String = "String";
 
+    /// Initialize `Arg`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Check type and spelling across locales before generating calls.
+    ///
+    /// @example
+    /// ```froglet
+    /// Arg("count", "Int");
+    /// ```
     init(name: String, type: String) {
         this.name = name;
         this.type = type;
@@ -214,10 +277,22 @@ class Reader {
 
 /// Reads a message; `error` is "" when it could be read.
 export class Message {
+    /// Parsed message fragments.
     var parts: List<Part> = [];
+    /// Parse problem, empty on success.
     var error: String = "";
 }
 
+/// Parse literals, argument references and branching message clauses.
+///
+/// **Failure behavior**
+///
+/// Check the returned message's error field before using its parsed parts.
+///
+/// @example
+/// ```froglet
+/// parseMessage("Hello {name}");
+/// ```
 export fun parseMessage(text: String): Message {
     var reader = Reader(text);
     var message = Message();
@@ -227,6 +302,15 @@ export fun parseMessage(text: String): Message {
 }
 
 /// The arguments of a message, in order of first use; a plural's argument is an Int.
+///
+/// **Failure behavior**
+///
+/// Supply an output list for accumulation. Inspect the message error before walking its parts.
+///
+/// @example
+/// ```froglet
+/// argsOf(message.parts, arguments);
+/// ```
 export fun argsOf(parts: List<Part>, out: List<Arg>) {
     for (part in parts) {
         if (part.kind == 1 || part.kind == 2 || part.kind == 3) {
@@ -251,6 +335,15 @@ export fun argsOf(parts: List<Part>, out: List<Arg>) {
 }
 
 /// "Settings.Billing" -> "settingsBilling"; "lily.close" -> "lilyClose".
+///
+/// **Failure behavior**
+///
+/// Check generated names for collisions when several keys normalize similarly.
+///
+/// @example
+/// ```froglet
+/// functionName("notes.title");
+/// ```
 export fun functionName(key: String): String {
     List<UInt8> bytes = toUtf8(key);
     List<UInt8> out = [];
@@ -281,6 +374,15 @@ export fun functionName(key: String): String {
 }
 
 /// A Froglet string literal of `text`.
+///
+/// **Failure behavior**
+///
+/// The result is a Froglet source literal. Use a separate encoder for other output formats.
+///
+/// @example
+/// ```froglet
+/// literal("Tea & toast");
+/// ```
 export fun literal(text: String): String {
     return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("\n", "\\n") + "\"";
 }
@@ -293,14 +395,26 @@ fun diag(code: String, message: String, why: String, help: String, file: String)
 
 /// The texts of an app, checked: what `emit` writes, and the diagnostics.
 export class Strings {
+    /// Translations grouped by locale.
     var locales: List<LocaleFile> = [];
+    /// Common message identifiers.
     var keys: List<String> = [];
+    /// Per-key lists of interpolation arguments.
     var args: List<List<Arg>> = [];
     /// [locale][key]
     var parsed: List<List<Message>> = [];
 }
 
 /// Checks the locales against each other and against the keys the app needs.
+///
+/// **Failure behavior**
+///
+/// Missing translations and inconsistent message arguments are reported through diagnostics.
+///
+/// @example
+/// ```froglet
+/// checkStrings(locales, ["notes.title"], diagnostics);
+/// ```
 export fun checkStrings(files: List<LocaleFile>, required: List<String>, diags: List<Diag>): Strings {
     var strings = Strings();
     strings.locales = files;
@@ -503,6 +617,15 @@ fun typeOf(args: List<Arg>, name: String): String {
 }
 
 /// strings.fletx: the current locale as shared state, one function per key, and `text(key)` for the host.
+///
+/// **Failure behavior**
+///
+/// Resolve errors from checkStrings first. This emitter does not run the generated functions.
+///
+/// @example
+/// ```froglet
+/// emitStrings(strings, "locales");
+/// ```
 export fun emitStrings(strings: Strings, generatedFrom: String): String {
     String out = "// Generated by lily from ${generatedFrom} and its locales: edit those, not this file.\n";
     out = out + "include std.dom;\nimport lily.app.plural.{category};\n\n";

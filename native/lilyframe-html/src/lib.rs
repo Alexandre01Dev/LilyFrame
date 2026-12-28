@@ -10,8 +10,10 @@
 mod builder;
 mod doctype;
 pub mod entities;
+pub mod fields;
 pub mod foreign;
 mod names;
+pub mod pattern;
 mod references;
 mod stack;
 mod tokenizer;

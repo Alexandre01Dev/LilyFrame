@@ -25,11 +25,13 @@ html{background:#07161B}body{background:#07161B;color:#EFF7F2;font:400 18px/1.55
 
 /* Keep the section's own box. Skip painting distant water, without losing find-in-page or keyboard access. */
 :root:not([data-level=high]) #pond {content-visibility:auto}
-:root:not([data-level=high]) #weights.weights {content-visibility:auto;contain-intrinsic-block-size:auto 920px}
-#game.far-away .stage.waiting .picture {background-image:none}
+:root:not([data-level=high]) #weights.weights {content-visibility:auto;contain-intrinsic-block-size:auto clamp(640px,calc(100svh - 62px),900px)}
 #ai.far-away .roll {will-change:auto}
 @media print {#pond,#weights.weights {content-visibility:visible!important}}
 
 /* Keep the menu within the viewport when the experimental badge doesn't fit. */
 @media(max-width:450px){.site-bar .version-badge b{display:none}}
 @media(max-width:394px){.site-bar .version-badge{display:none}}
+
+/* Until the documentation is built (home.js, DOCS), no link leads to it. */
+.no-docs a[href*="../site/"]{display:none!important}

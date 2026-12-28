@@ -1,0 +1,21 @@
+include std.dom;
+
+export fun App(): Node {
+    state said = "";
+
+    // La réponse du script arrive comme un message du document.
+    document.addEventListener("copied", fun(e: Event) {
+        said = e.data ?? "";
+    });
+
+    return <main>
+        <p>pond@example.com</p>
+        <button onClick={fun(e: Event) {
+            send("copy", "pond@example.com");
+        }}>
+            Copier l’adresse
+        </button>
+        <span role="status">{said}</span>
+        <input aria-label="Collez ici" placeholder="Collez ici"/>
+    </main>;
+}

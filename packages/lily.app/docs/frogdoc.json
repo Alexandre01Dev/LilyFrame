@@ -1,0 +1,40 @@
+{
+  "format": "frogdoc/0",
+  "package": {
+    "name": "lily.app",
+    "version": "0.1.0"
+  },
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Check a role in a view"
+    },
+    {
+      "path": "setup.md",
+      "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Compose ownership and role rules"
+    }
+  ],
+  "api": "api.json",
+  "examples": [
+    {
+      "path": "examples/main.flet",
+      "title": "Check a role in a view"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Compose ownership and role rules"
+    },
+    {
+      "path": "examples/project.pad",
+      "title": "Local project manifest"
+    }
+  ]
+}

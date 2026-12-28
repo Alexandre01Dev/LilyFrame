@@ -1,0 +1,11 @@
+project lilyframe.storage {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Streaming file attachments"
+    include std
+    dependencies {
+        lilyframe.backend { path = "../lilyframe.backend" }
+        lilyframe.auth { path = "../lilyframe.auth" }
+        lilyframe.deploy { path = "../lilyframe.deploy" }
+    }
+}

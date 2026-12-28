@@ -1,0 +1,22 @@
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page keeps some things so that it need not make them again. When memory is short, it gives them back.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
+
+        <h2>A budget</h2>
+        <p>FrogLight gives an application a budget of memory. On a computer it is an eighth of the machine’s memory, between 256 MB and 1 GB; on a phone a sixteenth, between 96 and 256 MB. You choose your own with <code>--memory-budget</code> and a number of MB.</p>
+        <p>Past 80 % of the budget, the memory of the scripts is cleaned. Past the budget itself, or when the system is short of memory, what can be made again is given back too: letters not on screen, pictures, shadows, and the card’s spare targets.</p>
+
+        <h2>At rest</h2>
+        <p>A window that has not moved for a moment gives more back. A long page can also put to sleep what is far from the screen, with <code>FROG_DORMANT=1</code>: it wakes before you reach it.</p>
+
+        <h2>Scripts</h2>
+        <p>A page’s scripts and their workers share one limit, 64 MB at the start. An application that needs more asks for it in its manifest with <code>capability scripts memory=384M</code>, and can have up to 512 MB once the person agrees.</p>
+
+        <h2>Where to read</h2>
+        <p>The files <code>memory.rs</code> of <code>native/lilyframe-host</code> and <code>native/lilyframe-jsbridge</code>. The guide <Xref page="guides/memory">use less memory</Xref> says what to do in your own pages.</p>
+    </Page>;
+}

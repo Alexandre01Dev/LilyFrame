@@ -1,0 +1,34 @@
+// from: 53698b8d
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>La fenêtre d’une application prend son titre à la page, et la page peut dessiner elle-même la barre du haut. Ce sont les noms habituels du web.</Lead>
+        <Example id="reference/host/window"/>
+
+        <h2>Le titre</h2>
+        <p><code>document.title</code> est le titre de la fenêtre : celui de l’élément <code>title</code> de la page, puis celui que pose votre script. La taille vient de <code>--size</code>, et la personne la change.</p>
+
+        <h2>Dessiner la barre soi-même</h2>
+        <p>Demandez-le dans le <Xref page="reference/host/manifest">manifeste</Xref>, avec <code>"display_override": ["window-controls-overlay"]</code>, et démarrez avec <code>--app</code>. Les boutons du système restent, par-dessus votre page.</p>
+        <p>Dans votre CSS, <code>app-region: drag</code> fait qu’un élément déplace la fenêtre, et <code>app-region: no-drag</code> rend le clic à un bouton qui s’y trouve. Quatre valeurs disent où votre barre a de la place : <code>env(titlebar-area-x)</code>, <code>env(titlebar-area-y)</code>, <code>env(titlebar-area-width)</code> et <code>env(titlebar-area-height)</code>. Donnez à chacune une seconde valeur, pour une page qui n’a pas cette barre.</p>
+        <p>Sur macOS, les boutons sont à gauche, et la place libre commence à 72 pixels du bord. Sous Windows, ils sont à droite. Pour les étapes, voyez <Xref page="guides/title-bar">Dessiner la barre de titre</Xref>.</p>
+
+        <h2>Demander depuis un script</h2>
+        <table>
+            <thead><tr><th>Vous écrivez</th><th>Vous recevez</th></tr></thead>
+            <tbody>
+                <tr><td><code>navigator.windowControlsOverlay.visible</code></td><td><code>true</code> quand la page dessine la barre</td></tr>
+                <tr><td><code>windowControlsOverlay.getTitlebarAreaRect()</code></td><td>le rectangle qui est libre pour vous</td></tr>
+                <tr><td><code>windowControlsOverlay</code>, évènement <code>geometrychange</code></td><td>le rectangle a changé</td></tr>
+                <tr><td><code>matchMedia('(display-mode: window-controls-overlay)')</code></td><td>la même réponse, en CSS comme en script</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Une autre fenêtre</h2>
+        <p><code>window.open('second.html')</code>, pendant un clic, ouvre une page de votre dossier dans sa propre fenêtre. Une adresse web ou une adresse électronique s’ouvre dans le navigateur ou le logiciel de courrier de la personne. L’appel rend <code>null</code> : la première page n’a pas de prise sur la seconde.</p>
+        <Care>Faites cet appel pendant un clic ou une frappe. Une page qui doit ouvrir une adresse sans cela a besoin de <code>--grant open-external</code>.</Care>
+        <p>Voyez <Xref page="guides/windows">Plusieurs fenêtres</Xref>. Ce que le bureau ajoute à <code>window</code> est sur <Xref page="reference/host">la page du programme hôte</Xref>.</p>
+    </Page>;
+}

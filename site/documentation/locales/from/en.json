@@ -140,6 +140,9 @@
     "code.reset": [
         "b06ce4c1"
     ],
+    "code.ribbit": [
+        "587ad511"
+    ],
     "code.take": [
         "29ee3bdb"
     ],
@@ -171,7 +174,8 @@
         "ebaf6fdd"
     ],
     "yet.label": [
-        "330f588c"
+        "330f588c",
+        "11a9d681"
     ],
     "install.notYet": [
         "9638f9b3",
@@ -198,6 +202,33 @@
     "theme.turn": [
         "dd98b398"
     ],
+    "margin.electron": [
+        "b3c23227"
+    ],
+    "margin.tauri": [
+        "692802e7"
+    ],
+    "margin.web": [
+        "34cff8e2"
+    ],
+    "margin.react": [
+        "50143907"
+    ],
+    "margin.hood": [
+        "27bb3d8c"
+    ],
+    "margin.froglet": [
+        "fa915f1e"
+    ],
+    "recap.title": [
+        "b0359c31"
+    ],
+    "recap.try": [
+        "dfb8830c"
+    ],
+    "recap.answer": [
+        "b7cefc80"
+    ],
     "foot.say": [
         "eb237b25"
     ],
@@ -220,7 +251,8 @@
         "bc173f9c"
     ],
     "foot.licence": [
-        "29bc3b8b"
+        "29bc3b8b",
+        "45aaa266"
     ],
     "foot.made": [
         "a778b5b8"
@@ -234,36 +266,149 @@
     "part/guides": [
         "4b7dc524"
     ],
+    "part/platforms": [
+        "7c24b7c8"
+    ],
+    "part/froglight": [
+        "66e9810d"
+    ],
+    "part/embed": [
+        "22f88901"
+    ],
+    "part/packages": [
+        "024725d5"
+    ],
     "part/ai": [
         "06aec811"
+    ],
+    "part/reference": [
+        "6b13f83f"
+    ],
+    "part/inside": [
+        "c66a3019"
+    ],
+    "group/learn/First steps": [
+        "70f41fc7"
     ],
     "group/learn/The page": [
         "84286dc6"
     ],
+    "group/learn/A screen that grows": [
+        "7004780a"
+    ],
     "group/learn/The application": [
         "a8d17f93"
+    ],
+    "group/learn/Look inside": [
+        "95f5756d"
     ],
     "group/learn/Hand it over": [
         "c5896e95"
     ],
-    "group/learn/A larger application": [
-        "9e9193d6"
+    "group/learn/Go further": [
+        "16477171"
+    ],
+    "group/guides/Start from what you have": [
+        "4b62b801"
+    ],
+    "group/guides/The page": [
+        "84286dc6"
+    ],
+    "group/guides/The application": [
+        "a8d17f93"
+    ],
+    "group/guides/Finish it": [
+        "67ac68eb"
+    ],
+    "group/guides/When you need it": [
+        "37c59642"
+    ],
+    "group/froglight/Every day": [
+        "c5085fcd"
+    ],
+    "group/froglight/By command": [
+        "6569268c"
+    ],
+    "group/froglight/Look inside": [
+        "95f5756d"
+    ],
+    "group/embed/The idea": [
+        "f80023a3"
+    ],
+    "group/embed/Your language": [
+        "9fd294ef"
+    ],
+    "group/embed/Your engine": [
+        "796e47ba"
+    ],
+    "group/embed/Every function": [
+        "e04a5d3d"
+    ],
+    "group/packages/A large application": [
+        "aa2c685b"
+    ],
+    "group/packages/Draw in 3D": [
+        "4975e626"
+    ],
+    "group/reference/CSS": [
+        "9f11a6be"
+    ],
+    "group/reference/HTML": [
+        "482847b7"
+    ],
+    "group/reference/JavaScript in the page": [
+        "ccc8b6c6"
+    ],
+    "group/reference/The application": [
+        "a8d17f93"
+    ],
+    "group/inside/From the file to the screen": [
+        "00071dcb"
+    ],
+    "group/inside/Around the page": [
+        "e2ab14a3"
     ],
     "chapters/I": [
-        "fe01e0b4"
+        "fe01e0b4",
+        "ad901f91",
+        "66eba758"
     ],
     "chapters/II": [
-        "8729d5de"
+        "8729d5de",
+        "7b29bceb"
     ],
     "chapters/III": [
-        "89c9be18"
+        "89c9be18",
+        "9a4b5df7"
     ],
     "chapters/IV": [
         "998f0b2e",
-        "691a286d"
+        "691a286d",
+        "8729d5de"
+    ],
+    "chapters/V": [
+        "2d1245ae"
+    ],
+    "chapters/VI": [
+        "1a4cd5c4"
+    ],
+    "chapters/VII": [
+        "80b04a0d"
     ],
     "page/search": [
         "596d001d"
+    ],
+    "page/enterprise": [
+        "5d5cb32d"
+    ],
+    "page/licence": [
+        "c631b62b"
+    ],
+    "page/measures": [
+        "67597bc2"
+    ],
+    "page/glossary": [
+        "2367879e"
     ],
     "page/learn/index": [
         "6313ace5"
@@ -271,55 +416,159 @@
     "page/learn/01-window": [
         "232980cd"
     ],
-    "page/learn/02-change": [
+    "page/learn/02-timer": [
+        "cebf9d6d"
+    ],
+    "page/learn/03-change": [
         "af3c2be5"
     ],
-    "page/learn/03-layout": [
+    "page/learn/04-layout": [
         "bfd69169"
     ],
-    "page/learn/04-scripts": [
+    "page/learn/05-scripts": [
         "79b311ec",
         "4365d93a"
     ],
-    "page/learn/05-modules": [
-        "c69cda15"
+    "page/learn/06-place": [
+        "20881bac"
     ],
-    "page/learn/06-identity": [
-        "1312cfa7"
+    "page/learn/07-text": [
+        "7e1c0d1f"
     ],
-    "page/learn/07-files": [
-        "b68f0b45"
+    "page/learn/08-pictures": [
+        "c6ed5e28"
     ],
-    "page/learn/08-keep": [
-        "6df02075"
+    "page/learn/09-forms": [
+        "a81405b3"
     ],
-    "page/learn/09-menu": [
-        "e4a0d92b"
+    "page/learn/10-motion": [
+        "0ec321cd"
     ],
-    "page/learn/10-node": [
-        "a197d082"
-    ],
-    "page/learn/11-one-file": [
-        "0708c409"
-    ],
-    "page/learn/12-inside": [
-        "95f5756d"
-    ],
-    "page/learn/13-froglet": [
+    "page/learn/11-components": [
         "6dac1969",
         "b453effb"
     ],
-    "page/learn/14-screens": [
+    "page/learn/12-screens": [
         "06f06619"
+    ],
+    "page/learn/13-share": [
+        "c00490a1"
+    ],
+    "page/learn/14-modules": [
+        "c69cda15",
+        "425d2fc1"
+    ],
+    "page/learn/15-data": [
+        "72bd8f11"
+    ],
+    "page/learn/16-tests": [
+        "0f74054e"
+    ],
+    "page/learn/17-orders": [
+        "4674ff3f",
+        "a24b6557",
+        "0c71f4f5"
+    ],
+    "page/learn/18-identity": [
+        "1312cfa7"
+    ],
+    "page/learn/19-files": [
+        "b68f0b45"
+    ],
+    "page/learn/20-keep": [
+        "6df02075"
+    ],
+    "page/learn/21-menu": [
+        "e4a0d92b"
+    ],
+    "page/learn/22-node": [
+        "a197d082"
+    ],
+    "page/learn/23-inside": [
+        "95f5756d"
+    ],
+    "page/learn/24-light": [
+        "abe48958"
+    ],
+    "page/learn/25-one-file": [
+        "0708c409"
+    ],
+    "page/learn/26-systems": [
+        "d63012d6"
+    ],
+    "page/learn/27-web": [
+        "b8e10181"
+    ],
+    "page/learn/28-embed": [
+        "817d8d2d"
+    ],
+    "page/learn/29-draw": [
+        "510a4b3b"
+    ],
+    "page/learn/30-journal": [
+        "d2ade8c6",
+        "46eb1158",
+        "a3e85a5e"
     ],
     "page/guides/index": [
         "933c4704"
     ],
+    "page/guides/compilation": [
+        "e72334d8"
+    ],
+    "page/guides/frameworks": [
+        "5052fd90"
+    ],
+    "page/guides/from-electron": [
+        "4943b7dc"
+    ],
+    "page/guides/from-tauri": [
+        "ecc21b41"
+    ],
+    "page/guides/from-website": [
+        "1b388f29"
+    ],
+    "page/guides/dark": [
+        "66767077"
+    ],
+    "page/guides/every-screen": [
+        "64276c67"
+    ],
+    "page/guides/fonts": [
+        "8c4fafae"
+    ],
+    "page/guides/icons": [
+        "e440ed06"
+    ],
+    "page/guides/long-lists": [
+        "efd976e9"
+    ],
+    "page/guides/keyboard": [
+        "c7e56e84"
+    ],
+    "page/guides/accessibility": [
+        "77271f4c"
+    ],
+    "page/guides/languages": [
+        "0940dd0c"
+    ],
+    "page/guides/sound-video": [
+        "1f8fe49a"
+    ],
     "page/guides/open-save": [
         "7195682e"
     ],
+    "page/guides/drag-drop": [
+        "4b27a49e"
+    ],
+    "page/guides/clipboard": [
+        "3fbe3594"
+    ],
     "page/guides/title-bar": [
         "8b322499"
+    ],
+    "page/guides/windows": [
+        "b83d4ce2"
     ],
     "page/guides/network": [
         "95bf6bc8"
@@ -327,14 +576,8 @@
     "page/guides/permissions": [
         "a79d33f8"
     ],
-    "page/guides/frameworks": [
-        "5052fd90"
-    ],
-    "page/guides/dark": [
-        "66767077"
-    ],
-    "page/guides/every-screen": [
-        "64276c67"
+    "page/guides/background": [
+        "c66271f3"
     ],
     "page/guides/memory": [
         "abe41e31"
@@ -343,7 +586,206 @@
         "e55e13dc"
     ],
     "page/guides/package": [
-        "e1e4346a"
+        "e1e4346a",
+        "601b8672"
+    ],
+    "page/guides/release": [
+        "45fa09b1"
+    ],
+    "page/guides/commands": [
+        "973033f7"
+    ],
+    "page/guides/trouble": [
+        "06745422"
+    ],
+    "page/guides/words": [
+        "3244558f"
+    ],
+    "page/guides/froglet": [
+        "c674fbc6"
+    ],
+    "page/platforms/index": [
+        "b58d142d"
+    ],
+    "page/platforms/macos": [
+        "d6f328bd"
+    ],
+    "page/platforms/windows": [
+        "06b0b284"
+    ],
+    "page/platforms/web": [
+        "d48a7b52"
+    ],
+    "page/platforms/linux": [
+        "6213cc0e"
+    ],
+    "page/platforms/iphone": [
+        "a1d6b40d"
+    ],
+    "page/platforms/android": [
+        "ba64ae1b"
+    ],
+    "page/platforms/one-code": [
+        "fbd9c003"
+    ],
+    "page/platforms/from-here": [
+        "ef687f49"
+    ],
+    "page/platforms/inside": [
+        "f64abd6d"
+    ],
+    "page/froglight/index": [
+        "8124a953"
+    ],
+    "page/froglight/look": [
+        "7ab792a0"
+    ],
+    "page/froglight/watch": [
+        "636288ae"
+    ],
+    "page/froglight/pictures": [
+        "9cf778c4"
+    ],
+    "page/froglight/hands": [
+        "bd9a27df"
+    ],
+    "page/froglight/tests": [
+        "8591fd95"
+    ],
+    "page/froglight/results": [
+        "aa79a908"
+    ],
+    "page/froglight/ci": [
+        "354b25e0"
+    ],
+    "page/froglight/inspector": [
+        "475c3f81"
+    ],
+    "page/froglight/program": [
+        "478a462b"
+    ],
+    "page/froglight/options": [
+        "01612e40"
+    ],
+    "page/froglight/messages": [
+        "b405065b"
+    ],
+    "page/froglight/environment": [
+        "6beb41e7"
+    ],
+    "page/froglight/bundle": [
+        "81ec1395"
+    ],
+    "page/embed/index": [
+        "60df8d91"
+    ],
+    "page/embed/first": [
+        "27e91537"
+    ],
+    "page/embed/values": [
+        "baf98175"
+    ],
+    "page/embed/calls": [
+        "4ad27a42"
+    ],
+    "page/embed/drawing": [
+        "70fb4977"
+    ],
+    "page/embed/input": [
+        "c8893e39"
+    ],
+    "page/embed/web-pages": [
+        "219fee89"
+    ],
+    "page/embed/threads": [
+        "1e84e694"
+    ],
+    "page/embed/small-devices": [
+        "cb1083b4"
+    ],
+    "page/embed/cpp": [
+        "a72c90a6"
+    ],
+    "page/embed/csharp": [
+        "9b95dc4f"
+    ],
+    "page/embed/java": [
+        "916deaa4"
+    ],
+    "page/embed/node": [
+        "9870a136"
+    ],
+    "page/embed/python": [
+        "97858c4e"
+    ],
+    "page/embed/rust": [
+        "f701ed15"
+    ],
+    "page/embed/swift": [
+        "89849cbb"
+    ],
+    "page/embed/froglet": [
+        "99df5216"
+    ],
+    "page/embed/typed": [
+        "27dad93e"
+    ],
+    "page/embed/godot": [
+        "af523b9f"
+    ],
+    "page/embed/unity": [
+        "13412d51"
+    ],
+    "page/embed/unreal": [
+        "df1cdc95"
+    ],
+    "page/embed/avalonia": [
+        "65ebecea"
+    ],
+    "page/embed/own-engine": [
+        "9011dc1f"
+    ],
+    "page/embed/functions": [
+        "0dabceee"
+    ],
+    "page/embed/types": [
+        "b5273c3d"
+    ],
+    "page/packages/index": [
+        "024725d5"
+    ],
+    "page/packages/router": [
+        "937b9b35"
+    ],
+    "page/packages/app": [
+        "7cc1ad2f"
+    ],
+    "page/packages/app-commands": [
+        "bb1e089d"
+    ],
+    "page/packages/app-overlays": [
+        "678cbfa3"
+    ],
+    "page/packages/app-theme": [
+        "3d8c6045"
+    ],
+    "page/packages/app-plugins": [
+        "cdd20c84"
+    ],
+    "page/packages/workspace": [
+        "41563dfa"
+    ],
+    "page/packages/webgl": [
+        "5abd34b6"
+    ],
+    "page/packages/graphic": [
+        "0ed4ce1f"
+    ],
+    "page/packages/willow": [
+        "8618b12e"
+    ],
+    "page/packages/shader": [
+        "24a2cf08"
     ],
     "page/ai/index": [
         "26e1a624"
@@ -363,55 +805,437 @@
     "page/ai/studio": [
         "9de310b0"
     ],
+    "page/reference/index": [
+        "6b13f83f"
+    ],
+    "page/reference/css/index": [
+        "ffdb255f"
+    ],
+    "page/reference/css/selectors": [
+        "81814c2a"
+    ],
+    "page/reference/css/cascade": [
+        "420252ef"
+    ],
+    "page/reference/css/rules": [
+        "fc0467c3"
+    ],
+    "page/reference/css/units": [
+        "6080834a"
+    ],
+    "page/reference/css/colours": [
+        "791b80cc"
+    ],
+    "page/reference/css/box": [
+        "3a523c84"
+    ],
+    "page/reference/css/position": [
+        "9be930bb"
+    ],
+    "page/reference/css/flex": [
+        "2d27f8c3"
+    ],
+    "page/reference/css/grid": [
+        "ea375f7c"
+    ],
+    "page/reference/css/flow": [
+        "6a4cebf9"
+    ],
+    "page/reference/css/text": [
+        "7f39d57f"
+    ],
+    "page/reference/css/fonts": [
+        "8c4fafae"
+    ],
+    "page/reference/css/writing": [
+        "d5204383"
+    ],
+    "page/reference/css/lists": [
+        "84e2aa50"
+    ],
+    "page/reference/css/backgrounds": [
+        "b1d87898"
+    ],
+    "page/reference/css/borders": [
+        "90fafc1e"
+    ],
+    "page/reference/css/images": [
+        "3278f9e3"
+    ],
+    "page/reference/css/effects": [
+        "f1153a09"
+    ],
+    "page/reference/css/transforms": [
+        "9a2fd68b"
+    ],
+    "page/reference/css/transitions": [
+        "e76c9314"
+    ],
+    "page/reference/css/animations": [
+        "42dcefd9"
+    ],
+    "page/reference/css/scroll": [
+        "6a6d9e9e"
+    ],
+    "page/reference/css/pointer": [
+        "3c5fb3d7"
+    ],
+    "page/reference/css/anchors": [
+        "6e88d1ba"
+    ],
+    "page/reference/css/svg": [
+        "6189e993"
+    ],
+    "page/reference/css/adapt": [
+        "668062c6"
+    ],
+    "page/reference/html/index": [
+        "8b6f389b"
+    ],
+    "page/reference/html/document": [
+        "7ffa4c37"
+    ],
+    "page/reference/html/text": [
+        "7f39d57f"
+    ],
+    "page/reference/html/structure": [
+        "a0331ad0"
+    ],
+    "page/reference/html/lists-tables": [
+        "29c3c414"
+    ],
+    "page/reference/html/links": [
+        "1055b71c"
+    ],
+    "page/reference/html/media": [
+        "45e40300"
+    ],
+    "page/reference/html/forms": [
+        "1ee2852a"
+    ],
+    "page/reference/html/inputs": [
+        "32270e6c"
+    ],
+    "page/reference/html/panels": [
+        "6c1478c0"
+    ],
+    "page/reference/html/components": [
+        "5068de31"
+    ],
+    "page/reference/html/attributes": [
+        "f7636260"
+    ],
+    "page/reference/html/aria": [
+        "3ddf55fd"
+    ],
+    "page/reference/web/index": [
+        "939c294e"
+    ],
+    "page/reference/web/dom": [
+        "a5c79655"
+    ],
+    "page/reference/web/changes": [
+        "07757ef3"
+    ],
+    "page/reference/web/events": [
+        "de406028"
+    ],
+    "page/reference/web/pointer-keys": [
+        "e206cc75"
+    ],
+    "page/reference/web/forms": [
+        "d59112c0"
+    ],
+    "page/reference/web/observers": [
+        "72d141be"
+    ],
+    "page/reference/web/time": [
+        "223c3b5a"
+    ],
+    "page/reference/web/fetch": [
+        "c2633e1d"
+    ],
+    "page/reference/web/sockets": [
+        "0fb3303a"
+    ],
+    "page/reference/web/streams": [
+        "4de4da85"
+    ],
+    "page/reference/web/storage": [
+        "aa04c491"
+    ],
+    "page/reference/web/database": [
+        "94d004e2"
+    ],
+    "page/reference/web/workers": [
+        "e7c03f60"
+    ],
+    "page/reference/web/files": [
+        "e92a854e"
+    ],
+    "page/reference/web/clipboard": [
+        "4e71505b"
+    ],
+    "page/reference/web/canvas": [
+        "606d296f"
+    ],
+    "page/reference/web/webgl": [
+        "48be9665"
+    ],
+    "page/reference/web/media": [
+        "1f8fe49a"
+    ],
+    "page/reference/web/animations": [
+        "5b10559b"
+    ],
+    "page/reference/web/selection": [
+        "0c5e70c4"
+    ],
+    "page/reference/web/styles": [
+        "e4ad55bd"
+    ],
+    "page/reference/web/geometry": [
+        "833a5d84"
+    ],
+    "page/reference/web/window": [
+        "53ffdd64"
+    ],
+    "page/reference/web/text-numbers": [
+        "14fd03e7"
+    ],
+    "page/reference/web/crypto": [
+        "420b6d39"
+    ],
+    "page/reference/web/wasm": [
+        "e74019e4"
+    ],
+    "page/reference/host": [
+        "a4145c23"
+    ],
+    "page/reference/host/fs": [
+        "684202bc"
+    ],
+    "page/reference/host/dialog": [
+        "a641ca6e"
+    ],
+    "page/reference/host/menu": [
+        "dac14461"
+    ],
+    "page/reference/host/node": [
+        "dc87de10"
+    ],
+    "page/reference/host/pty": [
+        "493e64f2"
+    ],
+    "page/reference/host/plugins": [
+        "e8c29330"
+    ],
+    "page/reference/host/window": [
+        "8d9fd648"
+    ],
+    "page/reference/host/manifest": [
+        "3d0640d9"
+    ],
+    "page/reference/host/froglet": [
+        "484d26c0"
+    ],
+    "page/reference/permissions": [
+        "21bb2478"
+    ],
+    "page/reference/native": [
+        "eaeeb8e4"
+    ],
+    "page/reference/tests": [
+        "962615a1"
+    ],
+    "page/reference/examples": [
+        "d7a75458"
+    ],
+    "page/inside/index": [
+        "816944c8"
+    ],
+    "page/inside/reading": [
+        "70280125"
+    ],
+    "page/inside/styles": [
+        "45a2fb37"
+    ],
+    "page/inside/layout": [
+        "58a3e9f4"
+    ],
+    "page/inside/text": [
+        "f7238e45"
+    ],
+    "page/inside/painting": [
+        "c90b64ad"
+    ],
+    "page/inside/screen": [
+        "54143f8f"
+    ],
+    "page/inside/changes": [
+        "71e55e0a"
+    ],
+    "page/inside/scripts": [
+        "0e021148"
+    ],
+    "page/inside/ahead": [
+        "5893beee"
+    ],
+    "page/inside/memory": [
+        "49fcd542"
+    ],
+    "page/inside/safety": [
+        "01c73d29"
+    ],
+    "page/inside/fidelity": [
+        "7d4d10bf"
+    ],
     "question/learn/01-window": [
         "8897bd2d"
     ],
-    "question/learn/02-change": [
+    "question/learn/02-timer": [
+        "542531cb"
+    ],
+    "question/learn/03-change": [
         "e94f7df8"
     ],
-    "question/learn/03-layout": [
+    "question/learn/04-layout": [
         "507e872c"
     ],
-    "question/learn/04-scripts": [
+    "question/learn/05-scripts": [
         "f91fc2eb",
         "1380b9cd"
     ],
-    "question/learn/05-modules": [
-        "e8a3a78d"
+    "question/learn/06-place": [
+        "70652ef0"
     ],
-    "question/learn/06-identity": [
-        "360c3566"
+    "question/learn/07-text": [
+        "59900164"
     ],
-    "question/learn/07-files": [
-        "b7f183fa"
+    "question/learn/08-pictures": [
+        "6b062795"
     ],
-    "question/learn/08-keep": [
-        "b348fda8"
+    "question/learn/09-forms": [
+        "f4c203cd"
     ],
-    "question/learn/09-menu": [
-        "414f1a80"
+    "question/learn/10-motion": [
+        "6809f3ab"
     ],
-    "question/learn/10-node": [
-        "b47f4111"
-    ],
-    "question/learn/11-one-file": [
-        "5c52c0e8"
-    ],
-    "question/learn/12-inside": [
-        "ed2a323c"
-    ],
-    "question/learn/13-froglet": [
+    "question/learn/11-components": [
         "02aed01a",
         "9be07a7c"
     ],
-    "question/learn/14-screens": [
+    "question/learn/12-screens": [
         "54b20b6f"
+    ],
+    "question/learn/13-share": [
+        "6892cb89"
+    ],
+    "question/learn/14-modules": [
+        "e8a3a78d"
+    ],
+    "question/learn/15-data": [
+        "08865eeb"
+    ],
+    "question/learn/16-tests": [
+        "02ed6ba5"
+    ],
+    "question/learn/17-orders": [
+        "37dac173",
+        "357f9614"
+    ],
+    "question/learn/18-identity": [
+        "360c3566"
+    ],
+    "question/learn/19-files": [
+        "b7f183fa"
+    ],
+    "question/learn/20-keep": [
+        "b348fda8"
+    ],
+    "question/learn/21-menu": [
+        "414f1a80"
+    ],
+    "question/learn/22-node": [
+        "b47f4111"
+    ],
+    "question/learn/23-inside": [
+        "ed2a323c"
+    ],
+    "question/learn/24-light": [
+        "45a39604"
+    ],
+    "question/learn/25-one-file": [
+        "5c52c0e8"
+    ],
+    "question/learn/26-systems": [
+        "88629244"
+    ],
+    "question/learn/27-web": [
+        "7e756696"
+    ],
+    "question/learn/28-embed": [
+        "bde793ed"
+    ],
+    "question/learn/29-draw": [
+        "cf86d83d"
+    ],
+    "question/learn/30-journal": [
+        "b24826ce"
+    ],
+    "question/guides/frameworks": [
+        "b630e2ad"
+    ],
+    "question/guides/from-electron": [
+        "05342a3b"
+    ],
+    "question/guides/from-tauri": [
+        "78edd96e"
+    ],
+    "question/guides/from-website": [
+        "bf084d83"
+    ],
+    "question/guides/dark": [
+        "fffa544e"
+    ],
+    "question/guides/every-screen": [
+        "c700328a"
+    ],
+    "question/guides/fonts": [
+        "aa349167"
+    ],
+    "question/guides/icons": [
+        "9378f821"
+    ],
+    "question/guides/long-lists": [
+        "0537cb87"
+    ],
+    "question/guides/keyboard": [
+        "8057edf2"
+    ],
+    "question/guides/accessibility": [
+        "3f28ff00"
+    ],
+    "question/guides/languages": [
+        "dad2be68"
+    ],
+    "question/guides/sound-video": [
+        "71ef334c"
     ],
     "question/guides/open-save": [
         "aaf06007"
     ],
+    "question/guides/drag-drop": [
+        "9235d0d0"
+    ],
+    "question/guides/clipboard": [
+        "5fe918aa"
+    ],
     "question/guides/title-bar": [
         "764cd443"
+    ],
+    "question/guides/windows": [
+        "b0c6f717"
     ],
     "question/guides/network": [
         "a85ed50a"
@@ -419,14 +1243,8 @@
     "question/guides/permissions": [
         "cd2e56f0"
     ],
-    "question/guides/frameworks": [
-        "b630e2ad"
-    ],
-    "question/guides/dark": [
-        "fffa544e"
-    ],
-    "question/guides/every-screen": [
-        "c700328a"
+    "question/guides/background": [
+        "45fc7bce"
     ],
     "question/guides/memory": [
         "dc82f286"
@@ -436,5 +1254,122 @@
     ],
     "question/guides/package": [
         "8cc9c271"
+    ],
+    "question/guides/release": [
+        "c85a4275"
+    ],
+    "question/guides/commands": [
+        "65030f58"
+    ],
+    "question/guides/trouble": [
+        "c2fe84f3"
+    ],
+    "question/guides/words": [
+        "eb36440e"
+    ],
+    "question/guides/froglet": [
+        "8b874066"
+    ],
+    "question/platforms/index": [
+        "73685ff6"
+    ],
+    "question/platforms/macos": [
+        "28cb9772"
+    ],
+    "question/platforms/windows": [
+        "0ed469e6"
+    ],
+    "question/platforms/web": [
+        "48809a69"
+    ],
+    "question/platforms/linux": [
+        "d4db234b",
+        "c8424993"
+    ],
+    "question/platforms/iphone": [
+        "e77f917c",
+        "1ed27175"
+    ],
+    "question/platforms/android": [
+        "e10cc0ee",
+        "4ed4dc66"
+    ],
+    "question/platforms/one-code": [
+        "d7c21b3e"
+    ],
+    "question/platforms/from-here": [
+        "8418fdba"
+    ],
+    "question/platforms/inside": [
+        "159efb8b"
+    ],
+    "question/froglight/index": [
+        "f10c91d3"
+    ],
+    "question/froglight/look": [
+        "3608d59d"
+    ],
+    "question/froglight/watch": [
+        "31762dd8"
+    ],
+    "question/froglight/pictures": [
+        "0bc0cfb2"
+    ],
+    "question/froglight/hands": [
+        "a400d4ff"
+    ],
+    "question/froglight/tests": [
+        "02ed6ba5"
+    ],
+    "question/froglight/results": [
+        "0927e9ec"
+    ],
+    "question/froglight/ci": [
+        "e1859a5c"
+    ],
+    "question/froglight/inspector": [
+        "e781bc24"
+    ],
+    "question/froglight/program": [
+        "686dbd92"
+    ],
+    "question/froglight/options": [
+        "90f5c3f9"
+    ],
+    "question/froglight/messages": [
+        "703a5d17"
+    ],
+    "question/froglight/environment": [
+        "b70beaae"
+    ],
+    "question/froglight/bundle": [
+        "7610c68b"
+    ],
+    "question/embed/first": [
+        "47954784"
+    ],
+    "question/embed/values": [
+        "7d136ffd"
+    ],
+    "question/embed/calls": [
+        "084a32c4"
+    ],
+    "question/embed/drawing": [
+        "b553829e"
+    ],
+    "question/embed/input": [
+        "f4369ead"
+    ],
+    "question/embed/web-pages": [
+        "1bef201b"
+    ],
+    "question/embed/threads": [
+        "e14bcba3"
+    ],
+    "question/embed/small-devices": [
+        "b84bf189"
+    ],
+    "question/inside/index": [
+        "17eff48b"
     ]
 }

@@ -1,0 +1,11 @@
+import lily.app.access.{Access, access, about, check, role, allOf, anyOf, allows};
+
+fun owner(person: Access): Bool {
+    return person.user != "" && person.user == person.subject;
+}
+const editOwn = allOf(role("editor"), check(owner, "owner"));
+const edit = anyOf(editOwn, role("moderator"));
+const viewer = access("ada", ["editor"], "ada");
+print(allows(edit, viewer));
+print(allows(edit, about(viewer, "bea")));
+print(allows(edit, access("cy", ["moderator"], "bea")));

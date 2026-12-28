@@ -1,0 +1,11 @@
+import graphic.angle.{open, renderer};
+
+match (open()) {
+    Ok(what) => {
+        print("found:", what);
+        print("draws with:", renderer(3));
+    },
+    Err(why) => {
+        print("this machine cannot draw without a window:", why);
+    }
+}

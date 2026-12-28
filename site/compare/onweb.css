@@ -1,0 +1,4 @@
+/* On the web: four bars, on one scale. */
+.onweb .compare{--names:210px;--numbers:150px;margin-top:34px;max-width:none}.onweb .compare>li{min-height:76px}.onweb .compare .bar{height:34px}.onweb .compare .name{font-size:20px}.onweb .compare b{font-size:23px}.onweb .compare small{font-size:15px}
+.onweb-end{display:flex;flex-wrap:wrap;align-items:center;gap:14px 28px;margin-top:30px}.onweb-end .measured{max-width:none}
+@media(max-width:600px){.onweb .compare>li{min-height:88px}.onweb .compare .bar{height:20px}}

@@ -21,23 +21,59 @@ extern "graphic_angle" fun ga_owner(): Pointer
 extern "graphic_angle" fun ga_renderer(major: Int): String? free "ga_string_free"
 
 /// ANGLE from the usual places: Ok(what it is) or Err(why there is none).
+///
+/// **Failure behavior**
+///
+/// Returns Err with the loader description on failure. Native loading requires the graphic_angle mapping.
+///
+/// @example
+/// ```froglet
+/// open();
+/// ```
 export fun open(): Result<String, String> {
     return answer(ga_open("", 0));
 }
 
 /// ANGLE from `path` first (an absolute folder or library file), then the usual places.
+///
+/// **Failure behavior**
+///
+/// An unusable provider returns Err. Use a configured local provider path and check the returned description.
+///
+/// @example
+/// ```froglet
+/// openAt("/opt/graphics/libEGL.dylib");
+/// ```
 export fun openAt(path: String): Result<String, String> {
     return answer(ga_open(path, path.utf8Length));
 }
 
 /// The program's ANGLE, to hand to another library that draws with it (lilyframe.webgl does it by itself): one display
 /// and one thread at a time for both, and neither draws into the other's context.
+///
+/// **Failure behavior**
+///
+/// Call only after a successful open. The returned pointer belongs to the provider.
+///
+/// @example
+/// ```froglet
+/// owner();
+/// ```
 export fun owner(): Pointer {
     return ga_owner();
 }
 
 /// The GPU renderer a context of OpenGL ES `major` (2 or 3) reports ("ANGLE (Apple, ANGLE Metal Renderer: Apple M1
 /// Pro, ...)"); "" when ANGLE is missing or no context could be made.
+///
+/// **Failure behavior**
+///
+/// The fallback for an unavailable renderer description is an empty string.
+///
+/// @example
+/// ```froglet
+/// renderer(3);
+/// ```
 export fun renderer(major: Int): String {
     return ga_renderer(major) ?? "";
 }

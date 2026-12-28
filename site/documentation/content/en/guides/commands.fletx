@@ -1,0 +1,61 @@
+include std.dom;
+import site.{Page, Lead, Run, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The commands of a working day, in the order in which they come. <code>frog</code> builds and checks; <code>froglight</code> opens the window.</Lead>
+        <p>In the lines below, <code>notes</code> is the folder of your application and <code>out</code> what <code>frog</code> builds from it.</p>
+
+        <h2>Start</h2>
+        <Run command={"frog new pond --ui"}/>
+        <Run command={"frog build --target web pond/ui -o out"}/>
+        <Run command={"froglight --site out --page app.html"}/>
+        <p><code>frog new</code> writes a project with a first screen. For a page of your own in HTML, there is nothing to create: <code>froglight --site notes</code> opens the folder.</p>
+
+        <h2>While you write</h2>
+        <Run command={"frog check --no-fix notes/notes.fletx"} answer={"OK notes.fletx (132 functions, 3277 instructions)"}/>
+        <Run command={"frog build --target web notes -o out"}/>
+        <Run command={"froglight --site notes --watch"}/>
+        <p><code>--watch</code> follows the folder: save a file and the window follows.</p>
+        <Care><code>frog check</code> without <code>--no-fix</code> repairs what it is sure of, and writes it in your files. With <code>--no-fix</code> it only reads. To see the repairs first, use <code>frog check --dry-run</code>.</Care>
+
+        <h2>When something is refused</h2>
+        <table>
+            <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>frog explain FLET1771</code></td><td>says what an error code means, with an example</td></tr>
+                <tr><td><code>frog fix --dry-run notes/notes.fletx</code></td><td>shows the repairs that are certain, writes nothing</td></tr>
+                <tr><td><code>frog doctor</code></td><td>checks that the tools of your computer are there</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Look without a hand</h2>
+        <table>
+            <thead><tr><th>Option of <code>froglight</code></th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>--size 720x480</code></td><td>the size of the window</td></tr>
+                <tr><td><code>--capture shot.bmp</code></td><td>draws the window into a picture, then stops</td></tr>
+                <tr><td><code>--click 100,40</code></td><td>clicks there</td></tr>
+                <tr><td><code>--type-text "Lily"</code></td><td>types in the field that has the focus</td></tr>
+                <tr><td><code>--key enter</code></td><td>presses a key, or keys such as <code>cmd+s</code></td></tr>
+                <tr><td><code>--wait 500</code></td><td>waits, in milliseconds</td></tr>
+                <tr><td><code>--color-scheme dark</code></td><td>as if the system were dark</td></tr>
+                <tr><td><code>--zoom 150</code></td><td>the page at one and a half times its size</td></tr>
+                <tr><td><code>--reduced-motion on</code></td><td>as if less movement were asked</td></tr>
+            </tbody>
+        </table>
+        <p>They are done in the order in which you write them. See <Xref page="froglight/hands">by command</Xref>.</p>
+
+        <h2>Try and measure</h2>
+        <Run command={"froglight --site notes --test notes.test.flet"}/>
+        <Run command={"frog test"}/>
+        <Run command={"froglight --site notes --memory"}/>
+        <Run command={"froglight --site notes --inspect"} on="macOS, Windows"/>
+        <p>The first runs a test that clicks in the window, the second the <code>test…</code> functions of your <code>_test.flet</code> files, the third says what the window holds, the last opens <Xref page="froglight/inspector">the inspector</Xref>.</p>
+
+        <h2>Hand over</h2>
+        <Run command={"froglight --site notes --app --build notes.lfb"}/>
+        <Run command={"froglight notes.lfb --app"}/>
+        <p>The steps around these two are in <Xref page="guides/release">Prepare a release</Xref>. Every option of the window is in <Xref page="froglight/options">the options</Xref>, and the permissions in <Xref page="reference/permissions">their list</Xref>.</p>
+    </Page>;
+}

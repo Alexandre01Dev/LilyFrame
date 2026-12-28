@@ -1807,10 +1807,13 @@ impl Document {
             }
         }
         if spec.visibility != 0 {
-            bytes.extend([9, spec.visibility & 7]);
+            bytes.extend([9, spec.visibility & 15]);
         }
         if !places {
             return bytes;
+        }
+        if spec.order != 0 {
+            bytes.extend([10, spec.order]);
         }
         if let Some(target) = spec.target.as_deref() {
             bytes.push(2);
@@ -2412,6 +2415,21 @@ impl Document {
         }
         let parent = if b.offset_parent.is_none() { None } else { self.node_of(b.offset_parent) };
         Some((b, parent))
+    }
+
+    /// Asks the core the tracks of a node, a grid or a flex box (`told_tracks`), or no more: it lays it out again for them.
+    pub fn tell_tracks(&mut self, n: usize, asked: bool) {
+        let Some(&id) = self.ids.get(n) else { return };
+        // SAFETY: this is our own live handle, held exclusively, outside apply or measure.
+        let core = unsafe { &mut *self.doc.cast::<lilyframe_ui::UiDocumentHandle>() };
+        self.layout_owed |= core.tell_tracks((id.document, id.slot, id.generation), asked);
+    }
+
+    /// The tracks of a node asked for them, as it was last laid out.
+    pub fn told_tracks(&mut self, n: usize) -> Option<lilyframe_ui::flex::Told> {
+        let id = *self.ids.get(n)?;
+        // SAFETY: as in `tell_tracks`.
+        unsafe { &mut *self.doc.cast::<lilyframe_ui::UiDocumentHandle>() }.told_tracks((id.document, id.slot, id.generation))
     }
 
     /// The containing block an inline box is for the absolute boxes in it, from its first line's start to its last one's

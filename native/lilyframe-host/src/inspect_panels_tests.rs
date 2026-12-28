@@ -306,6 +306,13 @@ fn the_panels_kit_writes_sizes_and_colours_code_under_node() {
     node_test("panels-kit.test.js", "panels-kit.js: all passed");
 }
 
+/// The Performance panel under Node, on made-up figures (inspector/performance.test.js): the memory and the frames as it says
+/// them, what it finds to look at, the browser's pages, a host that measures little.
+#[test]
+fn the_performance_panel_says_what_slows_a_page_under_node() {
+    node_test("performance.test.js", "performance.js: all passed");
+}
+
 /// The inspector's UI under Node, its requests answered as a page, a bundle and an application's document answer them
 /// (inspector/inspector.test.js): a document keeps no style sheets though its nodes carry a tag (its role), and the
 /// Paint pane asks for a pixel of the document, not of the page.

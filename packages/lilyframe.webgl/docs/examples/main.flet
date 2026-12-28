@@ -1,0 +1,6 @@
+import lilyframe.webgl.{openContext, close};
+
+const context = openContext(256, 256, 2);
+if (context != null) {
+    close(context);
+}

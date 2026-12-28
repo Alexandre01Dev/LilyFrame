@@ -660,6 +660,12 @@ fn calculated(name: &str, inside: &[Token]) -> Option<Kind> {
         ("atan2", all @ [_, _]) => same(all).map(|_| Kind::ANGLE),
         ("pow", [_, _]) | ("sqrt" | "exp", [_]) | ("log", [_] | [_, _]) => same(&arguments).filter(|k| k.is_number()),
         ("progress", all @ [_, _, _]) => same(all).map(|_| Kind::NUMBER),
+        ("random", all) => {
+            // (Ends and a step, after what shares its draw: words that are no calculation.)
+            let named = all.first().is_some_and(|first| sum(first).is_none());
+            let ends = &all[usize::from(named)..];
+            if (2..=3).contains(&ends.len()) { same(ends) } else { None }
+        }
         ("sibling-index" | "sibling-count", [[]]) => Some(Kind::NUMBER),
         ("anchor" | "anchor-size", _) => Some(Kind::LENGTH.mixed()),
         _ => None,
@@ -736,7 +742,11 @@ fn color(token: &Token) -> bool {
         Token::Hash(digits) => matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|b| b.is_ascii_hexdigit()),
         Token::Word(name) => crate::accepted::is_color_name(name),
         Token::Function(name, inside, _) => match *name {
-            "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix" | "light-dark" | "contrast-color" => {
+            "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix" | "light-dark" | "contrast-color" | "alpha" => {
+                // (Its alpha is one value, and names no channel but its own.)
+                if *name == "alpha" && !(inside.len() == 4 && !matches!(&inside[3], Token::Word(word) if !matches!(*word, "alpha" | "none"))) {
+                    return false;
+                }
                 let name = match *name {
                     "rgba" => "rgb",
                     "hsla" => "hsl",

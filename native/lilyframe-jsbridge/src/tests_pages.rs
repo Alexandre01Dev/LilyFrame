@@ -296,6 +296,66 @@ fn a_page_without_scripts_opens_when_reached_for_and_another_origins_never() {
     assert_eq!(top.eval(far), "SecurityError,SecurityError,null,function");
 }
 
+/// An iframe in a srcdoc's page: of the page's origin, though `about:srcdoc` names none, on the web and among a site's files;
+/// one of another site, and any within an opaque srcdoc, is never the page's to reach.
+#[test]
+fn an_iframe_in_a_srcdocs_page_is_of_the_pages_origin() {
+    const INNER: &str = "<!doctype html><title>cadre</title><body><script>for (const [id, src] of [['own', 'child.html'], ['far', 'http://b.test/x.html']]) { const e = document.createElement('iframe'); e.id = id; e.src = src; document.body.append(e); }</script></body>";
+    let tried = "const t = (g) => { try { return String(g()); } catch (e) { return e.name; } }; const read = (e) => [t(() => e.contentDocument && e.contentDocument.title), t(() => e.contentWindow.location.href), t(() => typeof e.contentWindow.Array)].join();";
+    // (Among files the host tells no base: the page around the srcdoc's does.)
+    for (base, origin, told) in [("http://a.test", "http://a.test", "\"base\":\"http://a.test/top.html\","), ("file:///C:/site", "null", "")] {
+        let top = Page::world(&format!("{base}/top.html"), TOP);
+        let f = top.host_id("f");
+        let page = top.made(0);
+        *page.host.here.borrow_mut() = format!("{base}/child.html");
+        page.load("about:srcdoc", INNER, &format!("\"goes\":true,\"family\":true,\"frame\":true,{told}\"crossOrigin\":false,\"pages\":[0],\"element\":{f},\"ancestors\":[\"{origin}\"]"));
+        let own = page.host_id("own");
+        let refused = "null,SecurityError,SecurityError";
+        let has = |id: &str| page.eval(&format!("(() => {{ {tried} return read(document.getElementById('{id}')); }})()"));
+        assert_eq!(has("far"), refused, "{base}");
+        // Not come yet: the empty page a browser has there, of the page's origin.
+        assert_eq!(has("own"), ",about:blank,function", "{base}");
+        // Come, without a script: it waits for a page to reach for it, the one around the two among them.
+        let (js, ops) = (page.js, Rc::new(PageHost::default()));
+        let (_kept, address, ancestors, around) = (ops.clone(), format!("{base}/child.html"), format!("[\"{origin}\",\"{origin}\"]"), page.number);
+        *page.host.open.borrow_mut() = Some(Box::new(move || {
+            let number = unsafe { lfjs_new_page(js, Some(page_host), Rc::as_ptr(&ops) as *mut c_void, 0) };
+            let child = Page { js, number, host: ops.clone() };
+            child.load(&address, "<!doctype html><title>calme</title><p>q", &format!("\"goes\":true,\"family\":true,\"frame\":true,\"crossOrigin\":false,\"pages\":[{around},0],\"element\":{own},\"ancestors\":{ancestors}"));
+        }));
+        page.host.loads.set(1);
+        for _ in 0..3 {
+            page.pump();
+        }
+        assert!(page.asked("frame.open").is_empty(), "opened though nobody reached for it");
+        let here = format!("(() => {{ {tried} const d = f.contentDocument; return read(d.getElementById('own')) + ' ' + d.getElementById('own').contentWindow.parent.parent.a.n; }})()");
+        assert_eq!(top.eval(&here), format!("calme,{base}/child.html,function 1"));
+        assert_eq!(page.asked("frame.open").len(), 1);
+        assert_eq!(has("far"), refused, "{base}");
+    }
+}
+
+/// The same in a srcdoc's page of an opaque origin (a `sandbox` without allow-same-origin), which is in a world of its own:
+/// nothing there is its to reach, its page's files neither.
+#[test]
+fn an_iframe_in_an_opaque_srcdocs_page_is_nobodys() {
+    // (The last as a site's files have it, their page's address not told.)
+    for (src, told) in [("http://a.test/child.html", "\"base\":\"http://a.test/top.html\","), ("file:///C:/site/child.html", ""), ("child.html", "")] {
+        let host = Rc::new(PageHost::default());
+        let js = unsafe { lfjs_new(Some(page_host), Rc::as_ptr(&host) as *mut c_void, 64 << 20, 1 << 20, LFJS_DOM) };
+        let opaque = Page { js, number: 0, host };
+        *opaque.host.here.borrow_mut() = String::new();
+        opaque.host.loads.set(1);
+        opaque.load("about:srcdoc", &format!("<!doctype html><iframe id=own src='{src}'></iframe>"), &format!("\"goes\":true,\"frame\":true,\"opaque\":true,{told}\"crossOrigin\":true,\"ancestors\":[]"));
+        for _ in 0..3 {
+            opaque.pump();
+        }
+        let read = "(() => { const e = document.getElementById('own'), t = (g) => { try { return String(g()); } catch (x) { return x.name; } }; return [e.contentDocument, t(() => e.contentWindow.document), t(() => e.contentWindow.location.href)].join(); })()";
+        assert_eq!(opaque.eval(read), ",SecurityError,SecurityError", "{src}");
+        assert!(opaque.asked("script.load").is_empty() && opaque.asked("frame.document").is_empty(), "its text was asked for");
+    }
+}
+
 /// An observer of one page hears of the other's document, and the pages of a world are let go with it.
 #[test]
 fn an_observer_hears_of_the_other_pages_changes() {

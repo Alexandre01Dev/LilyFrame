@@ -1,0 +1,31 @@
+include std.dom;
+import site.{Page, Lead, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Your program passes on what the user does, and the page answers as in a browser. Positions are CSS pixels from the top left of the page.</Lead>
+
+        <h2>The mouse</h2>
+        <Code file="main.c" text={"/* a click at 40, 80, in CSS pixels */\nlfe_view_pointer(view, LFE_POINTER_MOVE, 40, 80,\n                 LFE_BUTTON_LEFT, 0);\nlfe_view_pointer(view, LFE_POINTER_DOWN, 40, 80,\n                 LFE_BUTTON_LEFT, 0);\nlfe_view_pointer(view, LFE_POINTER_UP, 40, 80,\n                 LFE_BUTTON_LEFT, 0);"}/>
+        <p>A click on a slot of the bag calls the program's <code>use</code>. Send <code>LFE_POINTER_LEAVE</code> when the pointer leaves the view, so that nothing stays hovered.</p>
+        <p>A finger is a pointer: send its touches with the same calls, as the left button.</p>
+
+        <h2>Over a scene</h2>
+        <p>A game often lays a transparent page over its world. <code>lfe_view_alpha_at</code> says whether the page has something at a point: where the answer is 0, the click belongs to the game.</p>
+        <Code file="main.c" text={"uint32_t alpha = 0;\nlfe_view_alpha_at(view, x, y, &alpha);\nif (alpha == 0) {\n    /* the world takes the click */\n}"}/>
+
+        <h2>Keys, text and wheel</h2>
+        <Code file="main.c" text={"/* a key, by the name it has on the web */\nuint32_t enter = lfe_key_from_name(\"Enter\");\nlfe_view_key(view, LFE_KEY_DOWN, enter, 0, NULL);\nlfe_view_key(view, LFE_KEY_UP, enter, 0, NULL);\n\n/* text typed, without a key */\nlfe_view_text(view, \"Lily\", 4);\n\n/* two notches of the wheel, down the page */\nlfe_view_wheel(view, 100, 130, 0, 2,\n               LFE_WHEEL_NOTCHES, 0);"}/>
+        <p><code>lfe_view_key</code> also takes the text that the key types, as its last argument. If your system gives the text apart, pass it with <code>lfe_view_text</code> right after. An input method composing text goes through <code>lfe_view_compose</code>.</p>
+
+        <h2>What the page asks back</h2>
+        <p>Read these with <code>lfe_view_poll</code>:</p>
+        <ul>
+            <li><code>LFE_EVENT_CURSOR</code>: the pointer's look, named as in CSS.</li>
+            <li><code>LFE_EVENT_CARET</code>: a field is being typed in, and where its caret is. Show your screen keyboard there, or hide it.</li>
+            <li><code>LFE_EVENT_CLIPBOARD</code>: what the user copied, for the system's clipboard.</li>
+        </ul>
+        <p>The library never reads the system's clipboard. When the user asks to paste, give the text with <code>lfe_view_clipboard</code>, then pass the key on. <code>lfe_view_focus</code> gives the keyboard to the page, or takes it away.</p>
+        <p>The other languages have the same calls under their own names: <code>pointer</code>, <code>key</code>, <code>text</code>, <code>wheel</code>. The toolkit adapters pass the input on for you.</p>
+    </Page>;
+}

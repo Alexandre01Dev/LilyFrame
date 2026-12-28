@@ -1,0 +1,37 @@
+// from: ced03b6d
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Écrivez une seconde page dans votre dossier, et appelez <code>window.open</code> avec son nom pendant un clic. Elle s’ouvre dans sa propre fenêtre.</Lead>
+        <Excerpt id="guides/windows" file="notes.js"/>
+        <Shot src="examples/guides/windows/output/html.fr.png" alt="Une fenêtre intitulée Carnet, avec un bouton : Ouvrir lily.txt dans sa fenêtre">
+            La première fenêtre.
+        </Shot>
+        <Shot src="examples/guides/windows/output/second.fr.png" alt="La seconde fenêtre, intitulée Une note, montre le mot lily.txt">
+            La seconde, avec le nom qu’on lui a donné.
+        </Shot>
+        <Run command={"froglight --site notes --app --size 520x200"}/>
+
+        <h2>Depuis un écran Froglet</h2>
+        <p>L’écran dit <code>send("open", adresse)</code>, et un petit script l’ouvre :</p>
+        <Code file="notes/open.js" text={"window.froglet = {\n  send(channel, address) { window.open(address); },\n};"}/>
+        <Code file="notes/notes.fletx" text={"<button onClick={fun(e: Event) {\n    send(\"open\", \"one.html?name=lily.txt\");\n}}>Ouvrir</button>"}/>
+
+        <h2>Transmettre quelque chose</h2>
+        <p>La seconde fenêtre est un nouveau démarrage de FrogLight sur votre dossier, avec la même taille et les mêmes permissions. Elle a ses scripts et sa mémoire à elle : <code>window.open</code> rend <code>null</code>, et les deux ne s’appellent pas.</p>
+        <p>Dites-lui donc dans son adresse ce qu’il lui faut. Ici, <code>?name=lily.txt</code>, lu de l’autre côté :</p>
+        <Excerpt id="guides/windows" file="one.js"/>
+        <p>Pour plus que quelques mots, écrivez un fichier dans un dossier que vous avez donné, et mettez son nom dans l’adresse. Voir <Xref page="reference/host/fs">les fichiers</Xref>.</p>
+        <Care>Appelez <code>window.open</code> pendant un clic ou l’appui sur une touche. En dehors, rien ne s’ouvre.</Care>
+
+        <h2>Fermer</h2>
+        <p>La personne ferme chaque fenêtre avec les boutons du système, et chacune se ferme seule. Ne comptez pas que la seconde sera encore là plus tard, ni la première : gardez ce qui compte dans un fichier ou dans l’adresse.</p>
+
+        <h2>Quand une fenêtre est de trop</h2>
+        <p>Une question, un réglage ou le détail d’une ligne sont souvent mieux dans la même fenêtre : <code>dialog.showModal()</code> pose une boîte devant la page, sans seconde fenêtre à retrouver et à fermer. Voir <Xref page="reference/html/panels">les panneaux et les boîtes</Xref>.</p>
+        <p>Une adresse web ou de courrier donnée à <code>window.open</code> part dans le navigateur ou la messagerie de la personne. Sur un téléphone il n’y a qu’une fenêtre : votre seconde page s’ouvre à sa place.</p>
+        <p>Ce que <code>window</code> gagne sur un ordinateur est listé dans <Xref page="reference/host/window">la fenêtre</Xref>.</p>
+    </Page>;
+}

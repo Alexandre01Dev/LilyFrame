@@ -1,0 +1,10 @@
+// The thermostat, 160 x 256.
+page { * { box-sizing: border-box } }
+
+style heat-app { width: 160px; height: 256px; padding-top: 17px; color: #1E1205; text-align: center }
+style heat-dial { position: relative; width: 132px; height: 132px; margin: 0 auto }
+style heat-ring { display: block; width: 100%; height: 100%; overflow: visible }
+style heat-now { position: absolute; left: 0; right: 0; top: 0; width: fit-content; height: 132px; margin: 0 auto; font-weight: 500; font-size: 38px; line-height: 132px; letter-spacing: -0.045em }
+style heat-told { margin-top: 12px; font-size: 18px; line-height: 1.55 }
+style heat-room { display: block; width: fit-content; margin: 0 auto; font-weight: 500; font-size: 18.5px; line-height: 1.25 }
+style heat-does { display: inline-block; font-size: 14px; line-height: 1.3 }

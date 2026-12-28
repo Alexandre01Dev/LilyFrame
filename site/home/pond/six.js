@@ -5,7 +5,9 @@ const posters = new Set(['notebook', 'heat', 'drive', 'charge'])
 const params = new URLSearchParams(location.search)
 const trial = params.has('draft') ? ids : (params.get('next') ?? '').split(',')
 const from = id => new URL('./apps/' + id, import.meta.url).href
-async function load(path) {
+// A file lost on the way is asked for once more.
+const load = path => once(path).catch(() => new Promise(ok => setTimeout(ok, 600)).then(() => once(path, '?1')))
+async function once(path, again = '') {
   const sheet = new Promise((ok, no) => {
     const link = document.createElement('link')
     link.rel = 'stylesheet'
@@ -14,7 +16,7 @@ async function load(path) {
     link.onerror = () => { link.remove(); no(Error('Missing sheet: ' + link.href)) }
     document.head.append(link)
   })
-  const [module] = await Promise.all([import(path + '.js'), sheet])
+  const [module] = await Promise.all([import(path + '.js' + again), sheet])
   return module.default
 }
 export const SIX = await Promise.all(ids.map(async id => {

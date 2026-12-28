@@ -1,0 +1,41 @@
+// from: f0f93fa7
+include std.dom;
+import site.{Page, Lead, Example, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>WebAssembly exécute dans la page du code compilé à partir d’un autre langage, C, Rust ou Zig.</Lead>
+        <Example id="reference/web/wasm"/>
+        <p>Changez les deux nombres. La somme est calculée par le module, dont les octets sont écrits dans le script.</p>
+
+        <h2>Charger un fichier</h2>
+        <p>Mettez le fichier <code>.wasm</code> dans le dossier de la page et chargez-le à mesure qu’il arrive. Aucune permission n’est nécessaire.</p>
+        <Code type="js" text={"const { instance } = await WebAssembly.instantiateStreaming(\n" +
+            "  fetch(\"add.wasm\"), {});\n" +
+            "console.log(instance.exports.add(2, 3));"}/>
+
+        <h2>Lui donner des fonctions</h2>
+        <p>Le second argument donne au module ce qu’il importe de la page, sous les noms qu’il demande.</p>
+        <Code type="js" text={"const imports = { env: { log: (n) => console.log(n) } };\n" +
+            "WebAssembly.instantiate(bytes, imports);"}/>
+
+        <h2>La mémoire</h2>
+        <p>La mémoire d’un module compte dans celle des scripts de la page, 64 Mo tant que le projet n’en demande pas plus. Ce qui ne tient pas donne un <code>RangeError</code>.</p>
+
+        <h2>L’interface</h2>
+
+        <h3><code>WebAssembly</code></h3>
+        <p>Ce n’est pas une classe mais une boîte à outils.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>instantiate</code>, <code>instantiateStreaming</code></td><td>Compiler et démarrer un module.</td></tr>
+                <tr><td><code>compile</code>, <code>compileStreaming</code>, <code>validate</code></td><td>Compiler seulement, ou vérifier les octets.</td></tr>
+                <tr><td><code>Module</code>, <code>Instance</code></td><td>Un module compilé, et un module qui tourne, avec ses <code>exports</code>.</td></tr>
+                <tr><td><code>Memory</code>, <code>Table</code>, <code>Global</code></td><td>Des octets partagés, une liste de fonctions, une valeur.</td></tr>
+                <tr><td><code>Tag</code>, <code>JSTag</code>, <code>Exception</code></td><td>Les exceptions qui traversent la frontière.</td></tr>
+                <tr><td><code>CompileError</code>, <code>LinkError</code>, <code>RuntimeError</code></td><td>Ce qui peut mal tourner.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

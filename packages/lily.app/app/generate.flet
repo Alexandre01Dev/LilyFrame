@@ -26,6 +26,15 @@ fun header(from: String): String {
 }
 
 /// "admin" -> "Admin".
+///
+/// **Failure behavior**
+///
+/// An empty name stays empty. This helper does not validate identifiers.
+///
+/// @example
+/// ```froglet
+/// capitalized("editor");
+/// ```
 export fun capitalized(name: String): String {
     if (name == "") {
         return name;
@@ -34,6 +43,15 @@ export fun capitalized(name: String): String {
 }
 
 /// "Settings" -> "settings".
+///
+/// **Failure behavior**
+///
+/// An empty name stays empty. Handle name collisions separately.
+///
+/// @example
+/// ```froglet
+/// lowered("Settings");
+/// ```
 export fun lowered(name: String): String {
     if (name == "") {
         return name;
@@ -55,6 +73,15 @@ fun kindCase(kind: String): String {
 }
 
 /// The names an import line brings: `import a.b.{X, Y};` -> [X, Y].
+///
+/// **Failure behavior**
+///
+/// Only recognized import syntax contributes names. Check unresolved references after generation.
+///
+/// @example
+/// ```froglet
+/// importedNames("import access.{owns, edits};");
+/// ```
 export fun importedNames(line: String): List<String> {
     List<String> out = [];
     Int open = line.indexOf("{");
@@ -124,6 +151,15 @@ fun fieldsOf(overlay: OverlayDecl): String {
 }
 
 /// model.fletx.
+///
+/// **Failure behavior**
+///
+/// Check declaration and plugin diagnostics first. Invalid references can fail in the generated program.
+///
+/// @example
+/// ```froglet
+/// emitModel(app, imports, "app.flet", "gen", plugins);
+/// ```
 export fun emitModel(app: AppDecl, predicateImports: List<String>, from: String, module: String, plugins: List<PluginDecl>): String {
     String out = header(from);
     // Under its name: the model's send(module, message) is not std.dom's send(channel, payload).
@@ -309,6 +345,15 @@ fun component(overlay: OverlayDecl, section: SectionDecl): String {
 }
 
 /// view.fletx.
+///
+/// **Failure behavior**
+///
+/// Missing component imports can surface when compiling the generated view. The emitter does not load the components.
+///
+/// @example
+/// ```froglet
+/// emitView(app, imports, "app.flet", "gen", plugins);
+/// ```
 export fun emitView(app: AppDecl, viewImports: List<String>, from: String, module: String, plugins: List<PluginDecl>): String {
     String out = header(from);
     out = out + "include std.dom;\ninclude std.ui;\ninclude \"theme.moss\" as ui;\n";
@@ -426,6 +471,16 @@ fun frameTokens(frame: List<ThemeToken>): String {
     return out;
 }
 
+/// Render the generated theme stylesheet from palettes, base color and frame overrides.
+///
+/// **Failure behavior**
+///
+/// Supply validated theme values. The emitter returns text and does not check the resulting stylesheet.
+///
+/// @example
+/// ```froglet
+/// emitTheme(palettes, "#206747", "app.flet", frame);
+/// ```
 export fun emitTheme(palettes: List<Palette>, base: String, from: String, frame: List<ThemeToken>): String {
     String out = header(from).replace("// Generated", "// Generated") + "// The palette is derived from ${base} in OKLCH (lily.app.color); every text pair reaches WCAG AA.\n\n";
     for (palette in palettes) {

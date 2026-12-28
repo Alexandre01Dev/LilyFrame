@@ -1,0 +1,6 @@
+project notes {
+    include std
+    dependencies {
+        lily.router { path = "../LilyFrame/packages/lily.router" }
+    }
+}

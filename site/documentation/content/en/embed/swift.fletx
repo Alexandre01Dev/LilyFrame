@@ -1,0 +1,30 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A SwiftUI or AppKit view for a Mac application, or pictures for one that draws by itself.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+
+        <h2>Install</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>The package is <code>bindings/swift</code>, for macOS 13 and later. Add it to your <code>Package.swift</code> by its path, and use the product <code>LilyFrameEmbed</code>.</p>
+        <p>A shipped application holds <code>liblilyframe_embed.dylib</code> and <code>liblilyframe_jsbridge.dylib</code> in <code>Contents/Frameworks</code>, signed with it.</p>
+
+        <h2>Show a page</h2>
+        <Code file="Game.swift" text={"import LilyFrameEmbed\nimport SwiftUI\n\nLilyFramePage(file: ui.appendingPathComponent(\n    \"hud.fletx\"), transparent: true)"}/>
+        <p>The view passes on the mouse, the trackpad, the keys, the input method and the size, and follows the dark appearance.</p>
+
+        <h2>Give a value</h2>
+        <Code file="Game.swift" text={"LilyFramePage(file: page) { hud in\n    try hud.set(\"health\", player.health)\n} bind: { hud in\n    hud.onChange(of: \"health\") { player.health = $0 }\n}"}/>
+        <p>The first closure runs each time the data that it reads changes. A value that the page has already costs nothing.</p>
+
+        <h2>Hear a click</h2>
+        <Code file="Game.swift" text={"try hud.define(\"use\") { (item: String) in\n    await player.use(item)\n}"}/>
+        <p>Put it in the <code>bind</code> closure. With <code>await</code> in it, the page gets its answer later.</p>
+
+        <h2>The whole example</h2>
+        <Excerpt id="embed/swift" file="Game.swift"/>
+        <Run command={"cd bindings/swift\nswift run Hud"} on="macOS"/>
+    </Page>;
+}

@@ -1,0 +1,54 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#10284c, #eef0ff);
+  --high: light-dark(#5aa7f7, #0a0f33);
+  --low: light-dark(#ffc391, #7a4a9c);
+  --water: light-dark(#23606f, #12133f);
+  --glow: light-dark(#fff7dc, #fbf1cf);
+  --far: light-dark(#7d9fc4, #3a2f73);
+  --near: light-dark(#3f7f86, #221f54);
+  font: 16px/1.4 system-ui, sans-serif;
+}
+body { margin: 0; }
+h1, p { margin: 0; }
+main {
+  display: grid;
+  height: 100vh;
+  overflow: hidden;
+  color: var(--ink);
+  background: linear-gradient(
+    in oklch, var(--high), var(--low) 75%);
+}
+main > * { grid-area: 1 / 1; }
+.words { padding: 28px; }
+h1 { font-size: 18px; font-weight: 600; }
+.warm {
+  margin-left: -6px;
+  font-size: 104px;
+  font-weight: 200;
+  line-height: 1.15;
+  letter-spacing: -0.04em;
+}
+
+.sun {
+  justify-self: end;
+  width: 84px;
+  margin: 28px;
+  fill: var(--glow);
+}
+.bite { fill: light-dark(white, black); }
+.hills {
+  align-self: end;
+  width: 100%;
+  height: 240px;
+}
+.far { fill: var(--far); }
+.near { fill: var(--near); }
+.water { fill: var(--water); }
+
+.frog {
+  place-self: end center;
+  width: 240px;
+  height: auto;
+  margin-bottom: 32px;
+}

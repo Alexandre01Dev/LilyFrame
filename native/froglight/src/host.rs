@@ -8,7 +8,7 @@ use lilyframe_host::draw::Rect;
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::number_map::IdMap;
 use lilyframe_host::scrollbar::Textures;
-use lilyframe_host::view::{Glyph, Host, ImageTexture, LateSvg};
+use lilyframe_host::view::{Glyph, Host, ImageTexture, LateSvg, SharedTexture};
 
 use crate::engine::{Engine, c};
 
@@ -52,7 +52,11 @@ pub struct EngineHost<'a> {
     unsmoothed: bool,
     pub textures: HashMap<String, u32>,
     /// Those of `textures` that are another device's, by their key: the handle each was opened by (`shared_texture`).
+    #[cfg(not(target_os = "macos"))]
     shared: HashMap<String, u64>,
+    /// The canvases' pictures that ANGLE drew (`shared_texture`): in none of `textures`.
+    #[cfg(target_os = "macos")]
+    surfaces: crate::canvas_surfaces::Surfaces,
     pub images: ImageStore,
     pub texture_bytes: usize,
     /// The web view module, when the project turned it on: the iframes it shows.
@@ -235,11 +239,18 @@ fn write_over(e: &Engine, texture: u32, (width, height): (u32, u32), rgba: &[u8]
 const SHARES: &str = "LILYFRAME_WEBGL_SHARES";
 
 /// Has this process's canvases give their WebGL pictures as textures, where the engine opens another device's.
-pub fn share_canvases(e: &Engine) {
-    if cfg!(windows) && e.optional.engine_open_shared_texture.is_some() && std::env::var_os("FROGLIGHT_WEBGL_COPIES").is_none() {
+pub fn share_canvases(e: &Engine, window: i32) {
+    if std::env::var_os("FROGLIGHT_WEBGL_COPIES").is_some() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let opens = crate::canvas_surfaces::opens(e, window);
+    #[cfg(not(target_os = "macos"))]
+    let (opens, _) = (cfg!(windows) && e.optional.engine_open_shared_texture.is_some(), window);
+    if opens {
         // (Numbers from the system's generator, as each `RandomState` is made of.)
         let random = || std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8);
-        // SAFETY: Windows's variables are read and written under a lock of its own, from any thread.
+        // SAFETY: Windows's variables, and macOS's, are read and written under a lock of the system's, from any thread.
         unsafe { std::env::set_var(SHARES, format!("{:016x}{:016x}", random(), random())) };
     }
 }
@@ -333,7 +344,10 @@ impl<'a> EngineHost<'a> {
             grayscale_surface: crate::win_polish::glass_requested() || crate::app::window_effect().is_some(),
             unsmoothed: false,
             textures: HashMap::new(),
+            #[cfg(not(target_os = "macos"))]
             shared: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            surfaces: Default::default(),
             images,
             texture_bytes: 0,
             webviews: None,
@@ -361,7 +375,10 @@ impl<'a> EngineHost<'a> {
         drop(self.images.take_textures());
         drop(self.images.take_dropped());
         self.textures.clear();
+        #[cfg(not(target_os = "macos"))]
         self.shared.clear();
+        #[cfg(target_os = "macos")]
+        self.surfaces.forget();
         self.texture_bytes = 0;
         self.sizes.clear();
         self.spares.clear();
@@ -391,6 +408,15 @@ impl<'a> EngineHost<'a> {
     /// The page at rest: no picture comes to take the spare textures.
     pub fn trim_spares(&mut self) {
         self.drop_spares(None);
+    }
+
+    /// A frame was given to the graphics card (`render_swap_buffers`).
+    pub fn frame_sent(&mut self) {
+        #[cfg(target_os = "macos")]
+        for texture in self.surfaces.frame_sent() {
+            // SAFETY: a texture this host made, that no frame draws.
+            unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
     }
 
     /// Deletes the spare textures kept for longer than `kept` (all of them without it).
@@ -490,10 +516,11 @@ impl<'a> EngineHost<'a> {
         }
         if handle >= 0 && self.font_reporter != FontReporter::Snapshot && physical <= PRECACHE_ASCII_UP_TO
             && !self.fonts_by_file.contains_key(file)
-            && (!cfg!(target_os = "macos") || std::env::var_os("FROGLIGHT_PRECACHE_ASCII").is_some_and(|v| v == "1"))
+            && (!cfg!(any(target_os = "macos", windows)) || std::env::var_os("FROGLIGHT_PRECACHE_ASCII").is_some_and(|v| v == "1"))
         {
-            // On macOS every new face (including symbol fonts) otherwise rasterizes
-            // 95 characters before presenting. Populate the atlas on actual draws.
+            // On macOS and Windows every new face (including symbol fonts) otherwise rasterizes
+            // 95 characters before presenting (8 ms of a page's first picture on Windows, most of them at a pen's whole
+            // pixel, where a text rarely has them). Populate the atlas on actual draws.
             // A launch preview only needs its visible glyphs. It may include whole icon fonts.
             // Warm the first size only. During zoom rasterize additional sizes on demand.
             // FrogUI's CacheCommonCharacters: ASCII rasterized up front, only at a text size (UIFontCache.Get): a
@@ -834,6 +861,8 @@ impl Textures for EngineHost<'_> {
         if let Some((texture, _)) = self.films.remove(key) {
             crate::media::gl::delete(texture);
         }
+        #[cfg(target_os = "macos")]
+        self.surfaces.leave(key, true);
         if let Some(old) = self.textures.remove(key)
             && old != 0
         {
@@ -843,6 +872,9 @@ impl Textures for EngineHost<'_> {
     }
 
     fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        #[cfg(target_os = "macos")]
+        let foreign = self.surfaces.leave(key, true);
+        #[cfg(not(target_os = "macos"))]
         let foreign = self.shared.remove(key).is_some();
         // (Direct3D: over the ones it shows, where a texture made and one deleted a frame cost 1.5 ms of a canvas of 610 px.)
         #[cfg(windows)]
@@ -975,7 +1007,34 @@ impl EngineHost<'_> {
 }
 
 impl Host for EngineHost<'_> {
-    fn shared_texture(&mut self, key: &str, width: u32, height: u32, handle: u64, changed: bool) -> u32 {
+    #[cfg(target_os = "macos")]
+    fn shared_texture(&mut self, key: &str, width: u32, height: u32, given: &SharedTexture, changed: bool) -> u32 {
+        // (Its pixels, when it was shown by them before.)
+        if let Some(old) = self.textures.remove(key) {
+            // SAFETY: a texture this host made; the draw list being made no longer uses it.
+            unsafe { (self.e.texture_delete)(old, self.window) };
+        }
+        let (e, size) = (self.e, (width, height));
+        let Some(texture) = self.surfaces.show(key, size, given, || crate::canvas_surfaces::open(e, given.handle, size)) else {
+            // (Its pixels from the next one on.)
+            no_shared_canvases();
+            return 0;
+        };
+        if changed {
+            // (The same texture, another picture: the frame is drawn, as `upload` says.)
+            self.rewrites += 1;
+            if let Some(wait) = self.e.optional.engine_wait_shared_event {
+                // SAFETY: the engine's export on its thread; an event that lives as long as the process, and that reaches
+                // the value whatever happens (graphic-angle's `event.rs`).
+                unsafe { wait(given.ready.0 as *mut std::ffi::c_void, given.ready.1) };
+            }
+        }
+        texture
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn shared_texture(&mut self, key: &str, width: u32, height: u32, given: &SharedTexture, changed: bool) -> u32 {
+        let handle = given.handle;
         if changed {
             // (The same texture, another picture: the frame is drawn, as `upload` says.)
             self.rewrites += 1;

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cinema by the pond</title>
+  <link rel="stylesheet" href="ticket.css">
+</head>
+<body>
+  <main>
+    <section class="ticket" aria-label="Your ticket">
+      <h1>Cinema by the pond</h1>
+      <p class="who">Your name</p>
+      <p class="stub">
+        <span>Saturday at 9 pm</span>
+        <span id="extra"></span>
+      </p>
+    </section>
+    <form>
+      <label>
+        Your name
+        <input id="name" autocomplete="name"
+          aria-describedby="name-says">
+      </label>
+      <p id="name-says" class="wrong"></p>
+      <label>
+        Your e-mail
+        <input id="mail" type="email" autocomplete="email"
+          aria-describedby="mail-says">
+      </label>
+      <p id="mail-says" class="wrong"></p>
+      <label class="choice">
+        Keep a blanket for me
+        <input id="rug" type="checkbox">
+      </label>
+    </form>
+  </main>
+  <script src="ticket.js"></script>
+</body>
+</html>

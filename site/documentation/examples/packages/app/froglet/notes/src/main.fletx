@@ -1,0 +1,9 @@
+include std.dom;
+include "gen/theme.moss" as ui;
+include "app.css" as css;
+import gen.view.{Shell, startApp};
+
+export fun App(): Node {
+    startApp();
+    return <Shell/>;
+}

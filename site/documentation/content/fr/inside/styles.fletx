@@ -1,0 +1,24 @@
+// from: a7ca7edb
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>L’arbre dit ce qu’il y a sur la page. Les feuilles de style disent à quoi chaque chose ressemble. Cette étape donne ses valeurs à chaque élément.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
+
+        <h2>La feuille de notre page</h2>
+        <Excerpt id="inside/page" file="notes.css"/>
+
+        <h2>Qui l’emporte</h2>
+        <p>Plusieurs règles peuvent parler du même élément. Le moteur les classe comme le dit CSS : d’où vient la règle et si elle dit <code>!important</code>, l’attribut <code>style</code>, la couche, la précision du sélecteur, et enfin l’ordre d’écriture.</p>
+        <p>Avant votre feuille vient celle du navigateur : le titre est grand et gras grâce à elle. <code>@media</code> se compare à la taille de la fenêtre, <code>@supports</code> à ce que lit le moteur, et <code>@import</code> fait entrer son fichier.</p>
+        <p>Chaque élément a alors ses valeurs calculées. Pour la note : 190 pixels de large au plus, 12 pixels avant les mots, un trait vert de 4 à gauche.</p>
+
+        <h2>La souris et le clavier</h2>
+        <p>Quand la souris passe sur le bouton, seuls les éléments pour lesquels une règle sur <code>:hover</code> change quelque chose sont stylés de nouveau, avec ceux qui en héritent. De même pour <code>:focus</code> et <code>:active</code>.</p>
+
+        <h2>Où lire la suite</h2>
+        <p>Le dossier <code>native/lilyframe-compiler</code>. Il lit le HTML, applique les feuilles et prépare les boîtes. Ensuite : <Xref page="inside/layout">donner sa place à chaque boîte</Xref>.</p>
+    </Page>;
+}

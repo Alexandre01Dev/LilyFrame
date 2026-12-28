@@ -112,6 +112,12 @@ fn changed_features(element: &crate::html::Element, previous: &[(String, Option<
             "checked" if element.tag == "input" => {
                 features.extend(["checked", "valid", "invalid", "indeterminate", "default"].map(|p| (4, p.to_string())));
             }
+            // What its scripts say of it (`:target`, `:state()`), a field's judgement among them.
+            crate::selector::STATES => {
+                if matches!(element.tag.as_str(), "input" | "textarea" | "select" | "button") {
+                    features.extend(["valid", "invalid"].map(|p| (4, p.to_string())));
+                }
+            }
             "selected" if element.tag == "option" => features.push((4, "checked".to_string())),
             // An image's picture, its size and its text: its own, and a rule sees them by an attribute selector only.
             "src" | "srcset" | "sizes" | "width" | "height" | "alt" | "loading" | "decoding" | "fetchpriority" | "crossorigin" if element.tag == "img" => {}
@@ -271,11 +277,12 @@ impl Compilation {
         self.set_aside.retain(|(_, c)| c.media() == media && c.ratio_styled() == ratio);
         let again = self.set_aside.iter().position(|(s, _)| s.is_of(&inputs));
         // (Of those that changed: a megabyte of style sheets read again at each rule a script adds would be felt.)
-        if !(self.sizes_page && self.wide_page) {
+        if !(self.sizes_page && self.wide_page && self.flips_page) {
             let known = seed.as_ref().map(|seed| seed.borrow());
             for css in inputs.iter().map(|i| &i.css).filter(|css| known.as_ref().is_none_or(|seed| !seed.holds_text(css))) {
                 self.sizes_page |= super::compute::moves_sizes(css);
                 self.wide_page |= crate::css_color::is_wide(css);
+                self.flips_page |= super::changes::brings_flips(css);
             }
         }
         let reused = again.is_some();
@@ -584,6 +591,7 @@ impl Compilation {
         let mut r = if restyled.is_empty() {
             Restructured { in_place: true, ..Restructured::default() }
         } else {
+            self.note_styles_before(changes);
             self.rebuild_reconciling(restyled.clone())?
         };
         r.restyled = restyled.len();
@@ -727,7 +735,7 @@ impl Compilation {
     }
 
     /// The inline svg whose picture holds this element (one with no node: the svg's draws it); None for any other.
-    fn picture_of(&self, e: ElementId) -> Option<ElementId> {
+    pub(super) fn picture_of(&self, e: ElementId) -> Option<ElementId> {
         self.with_node(e).filter(|&svg| self.dom[svg].tag == "svg")
     }
 

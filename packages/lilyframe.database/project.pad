@@ -1,0 +1,9 @@
+project lilyframe.database {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "SQL connections and migrations with bound parameters"
+    include std
+    dependencies {
+        lilyframe.backend { path = "../lilyframe.backend" }
+    }
+}

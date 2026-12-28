@@ -1,0 +1,11 @@
+include std.dom;
+include "seats.css" as css;
+
+// Ce qui est là pendant que la réponse est en route.
+export fun Waiting(): Node {
+    return <div class={css.room} aria-label="Les places arrivent">
+        <i class={css.soon}></i>
+        <i class={css.soon}></i>
+        <i class={css.soon}></i>
+    </div>;
+}

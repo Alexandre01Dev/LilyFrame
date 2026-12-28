@@ -1,0 +1,158 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Care, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            A seat for the open-air cinema. The ticket fills in while you write, and when something is missing, the form says
+            what, where, and at the right moment.
+        </Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/09-forms"/></div>
+        <p>
+            Press <em>Book my seat</em> without writing anything, then answer what you are asked. You are going to make this
+            window in five pieces, in a folder called <code>ticket</code>.
+        </p>
+
+        <h2>A field and its name</h2>
+        <Example id="learn/09-forms/1-field"/>
+        <p>Write in the field: the ticket takes your name, letter after letter.</p>
+        <p>
+            At each letter, the field calls what stands in <code>onInput</code> and gives it the event, <code>e</code>. The field
+            is <code>e.target</code>, and what it holds is <code>e.target.value</code>. This text goes into the
+            state <code>name</code>, and the ticket reads it. <code>value={"{name}"}</code> goes the other way: the field always
+            shows the state.
+        </p>
+        <p>
+            The words <em>Your name</em> are in the same <code>label</code> as the field, and this ties them together. A click on the
+            words puts the cursor in the field, and a screen reader says them aloud. <code>autocomplete</code> says what is
+            asked, for the tools that fill in forms.
+        </p>
+        <p>
+            <strong>Your turn.</strong> In the ticket, after <code>name == ""</code>, write <code>"Somebody"</code> in the place
+            of <code>"Your name"</code>.
+        </p>
+
+        <h2>Controls of your own</h2>
+        <Example id="learn/09-forms/2-controls"/>
+        <p>
+            The switch is a checkbox. In <code>ticket.css</code>, <code>appearance: none</code> takes away the drawing that the
+            system gives it, and nothing else. It is still a box that <kbd>Tab</kbd> reaches and that the space bar ticks.
+        </p>
+        <Excerpt id="learn/09-forms/2-controls" file="ticket.css" lines="66-86" mark="67,85-86"/>
+        <p>
+            Then you draw it again. The box is the track, <code>::before</code> is the white
+            button, and <code>:checked</code> moves it to the right. <code>:focus-visible</code> colours a line around the
+            control where you are. Without that line, somebody who has no mouse is lost.
+        </p>
+        <p>
+            <strong>Your turn.</strong> In the rule that ends with <code>::before</code>, write <code>6px</code> in the place
+            of <code>50%</code>. The switch keeps working. It is only another drawing.
+        </p>
+
+        <h2>Too early</h2>
+        <Example id="learn/09-forms/3-early"/>
+        <p>
+            You have not written anything, and the form already has two things against you. Write <em>mint</em> in the second
+            field: it complains about an @ that you were about to type.
+        </p>
+        <p>
+            The check itself is good. <code>wrongName</code> and <code>wrongMail</code> receive a text, and give back what is
+            wrong with it, or <code>""</code> when all is well. They know nothing of the screen, so they are easy to read, and
+            to <Xref page="learn/16-tests">test</Xref>. Only the moment is wrong.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Write your own sentence in the place
+            of <code>"There is no @ in this address."</code> A good message says what is missing, in the words of the person who
+            reads it. <em>Invalid field</em> says neither.
+        </p>
+
+        <h2>The right moment</h2>
+        <Example id="learn/09-forms/4-moment"/>
+        <p>
+            Write <em>mint</em> again, then press <kbd>Tab</kbd>. The message comes now, when you have finished with the field. Go
+            back and add <em>@pond.example</em>. The message goes away as soon as the address is right.
+        </p>
+        <p>
+            <code>onBlur</code> is called when one leaves the field, and <code>mailLeft</code> remembers it. The message waits
+            for that. So the form is slow to complain, and quick to forgive.
+        </p>
+        <p>
+            In the style sheet, the line of the message is 20 pixels high even when it is empty. When the words come, nothing
+            jumps. <code>aria-describedby</code> names this line, so that a screen reader says it with the field.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Take away the line <code>min-height: 20px;</code> and make a mistake: the rest of the form
+            moves down under your hand.
+        </p>
+
+        <h2>Send it</h2>
+        <Example id="learn/09-forms/5-book"/>
+        <p>
+            <code>onSubmit</code> is on the form, not on the button. It hears the click, and the <kbd>Enter</kbd> key in a field
+            as well. <code>e.preventDefault()</code> keeps the page where it is, since your program does the
+            work. <code>novalidate</code> says that the checks are yours.
+        </p>
+        <p>
+            <code>book</code> does as if you had left both fields, so that every message shows, then <code>focus()</code> puts the
+            cursor in the first field that is wrong. When both answers are right, the ticket has its
+            stamp. <code>right</code> is a derived value: spoil the address, and the stamp goes away.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Take away the line <code>nameLeft = true;</code>, write only an address, and press the
+            button. Nothing happens, and nobody says why. There is no worse form. Put the line back.
+        </p>
+        <Care>
+            These checks help the person who writes. A program that receives the answers, on a server for example, has to check
+            them again: they may come from somewhere else than your page.
+        </Care>
+
+        <h2>Without the mouse</h2>
+        <p>
+            Put the mouse away and book a seat. <kbd>Tab</kbd> goes to the next field, <kbd>Shift</kbd> and <kbd>Tab</kbd> to the
+            one before, the space bar works the switch, and <kbd>Enter</kbd> sends the form. You have nothing to write for that,
+            as long as you start from the real elements, <code>form</code>, <code>label</code>, <code>input</code> and <code>button</code>, and draw them
+            afterwards.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>A form that one fills in without a sigh.</p>
+        <Folder id="learn/09-forms"/>
+
+        <Recap>
+            <ul>
+                <li><code>onInput</code> gives what is written, and <code>value</code> shows the state in the field.</li>
+                <li>A <code>label</code> ties words to their field.</li>
+                <li><code>appearance: none</code> lets you draw a control again, without losing the keyboard.</li>
+                <li>A function says what is wrong, and <code>onBlur</code> chooses when to say it.</li>
+                <li><code>onSubmit</code> answers the button and the <kbd>Enter</kbd> key. All the fields are
+                    in <Xref page="reference/html/inputs">Fields, type by type</Xref>.</li>
+            </ul>
+            <Try>The address <em>@pond.example</em> gets its stamp. Say what is missing.</Try>
+            <Answer>
+                <Change file="ticket/ticket.fletx" text={"     if (mail.endsWith(\"@\")) {\n" +
+                    "         return \"Write what comes after the @.\";\n" +
+                    "     }\n" +
+                    "+    if (mail.startsWith(\"@\")) {\n" +
+                    "+        return \"Write what comes before the @.\";\n" +
+                    "+    }"}/>
+                <p>One place to change. The message, the red border, the cursor and the stamp all read this function.</p>
+            </Answer>
+            <Try>Add a second switch, <em>I bring a friend</em>. The ticket then says <em>2 seats</em>.</Try>
+            <Answer>
+                <Change file="ticket/ticket.fletx" text={"     state rug = false;\n" +
+                    "+    state friend = false;"}/>
+                <Change file="ticket/ticket.fletx" text={"                 <span>Saturday at 9 pm</span>\n" +
+                    "+                <span>{if (friend) \"2 seats\"}</span>"}/>
+                <Change file="ticket/ticket.fletx" text={"+            <label class={css.choice}>\n" +
+                    "+                I bring a friend\n" +
+                    "+                <input type=\"checkbox\" checked={friend}\n" +
+                    "+                    onChange={() -> { friend = !friend; }}/>\n" +
+                    "+            </label>\n" +
+                    "             <button>Book my seat</button>"}/>
+                <p>
+                    The style sheet is ready: every checkbox of the page is drawn as a switch.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

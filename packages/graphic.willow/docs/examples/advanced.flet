@@ -1,0 +1,11 @@
+import graphic.willow.{Scene, Mesh, Thing};
+import graphic.willow.form.{box};
+
+const scene = Scene();
+const block = Mesh(box(1.0, 1.0, 1.0));
+scene.root.add(block);
+scene.frame(800, 600);
+print(scene.under(400.0, 300.0) != null);
+block.leave();
+scene.frame(800, 600);
+print(scene.under(400.0, 300.0) != null);

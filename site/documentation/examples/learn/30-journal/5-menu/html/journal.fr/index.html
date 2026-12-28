@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Le journal de l’étang</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="journal.css">
+</head>
+<body>
+  <div class="book">
+    <header class="bar">
+      <h1>Le journal de l’étang</h1>
+      <button class="open" aria-expanded="false">Menu </button>
+      <div class="menu" hidden>
+        <button class="fresh">Nouvelle page <kbd>N</kbd></button>
+        <button class="seek">Chercher <kbd>F</kbd></button>
+      </div>
+    </header>
+    <aside>
+      <input id="search" type="search"
+        aria-label="Chercher un mot" placeholder="Chercher un mot">
+      <button class="new">Nouvelle page</button>
+      <ul></ul>
+      <p class="none" hidden>Aucun jour ne contient ce mot.</p>
+    </aside>
+    <main>
+      <h2>Jour <b></b></h2>
+      <div class="waters" role="group"
+        aria-label="Comment était la journée ?">
+        <button data-water="sun" aria-label="Soleil"></button>
+        <button data-water="calm" aria-label="Calme"></button>
+        <button data-water="rain" aria-label="Pluie"></button>
+        <button data-water="storm" aria-label="Orage"></button>
+      </div>
+      <textarea aria-label="Que s’est-il passé ?"
+        placeholder="Que s’est-il passé ?"></textarea>
+      <p class="foot">
+        <span class="count"></span>
+        <span class="kept" role="status"></span>
+      </p>
+    </main>
+  </div>
+  <script type="module" src="journal.js"></script>
+</body>
+</html>

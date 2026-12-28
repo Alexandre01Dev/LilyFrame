@@ -1,0 +1,22 @@
+{
+    "id": "learn/13-share/4-router",
+    "folder": "records",
+    "after": "learn/13-share/3-screens",
+    "order": [
+        "records.fletx",
+        "project.pad",
+        "shelf.fletx",
+        "music.fletx",
+        "bar.fletx",
+        "records.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web records/records.fletx -o out\nfroglight --site out --page records.html --size 360x480",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 480,
+        "from": "out",
+        "page": "records.html"
+    }
+}

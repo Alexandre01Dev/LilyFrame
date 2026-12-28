@@ -1,0 +1,40 @@
+{
+  "format": "frogdoc/0",
+  "package": {
+    "name": "lilyframe.backend",
+    "version": "0.1.0"
+  },
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Read the adapter version"
+    },
+    {
+      "path": "setup.md",
+      "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Check the native contract before startup"
+    }
+  ],
+  "api": "api.json",
+  "examples": [
+    {
+      "path": "examples/main.flet",
+      "title": "Read the adapter version"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Check the native contract before startup"
+    },
+    {
+      "path": "examples/project.pad",
+      "title": "Local project manifest"
+    }
+  ]
+}

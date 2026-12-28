@@ -1,0 +1,31 @@
+// from: 9d31e65b
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un dossier, seulement <code>ctypes</code>, Python 3.9 ou plus récent. Rien à compiler.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
+
+        <h2>Installer</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Copiez le dossier <code>bindings/python/lilyframe</code> à côté de votre programme, avec les deux bibliothèques de <code>bindings/lib</code> dedans, ou nommez <code>bindings/python</code> dans <code>PYTHONPATH</code>.</p>
+
+        <h2>Montrer une page</h2>
+        <Code file="hud.py" text={"import lilyframe\n\nhud = lilyframe.Page.open(\n    \"ui/hud.fletx\", 300, 260, scale=2)"}/>
+        <p>Avec tkinter, <code>lilyframe.tk.Page(root, "ui/hud.fletx", width=300, height=260)</code> est un composant : appelez <code>pack()</code> dessus. Il demande Tk 8.6.11 ou plus, qui vient avec le Python de python.org.</p>
+
+        <h2>Donner une valeur</h2>
+        <Code file="hud.py" text={"hud.set(\"health\", 73)\nnow = hud.call(\"heal\", 10)\nhud.on_change(\"health\", print)"}/>
+        <p>Les valeurs sont des dictionnaires, des listes et des dataclasses. Un mauvais nom lève <code>lilyframe.Error</code> : <em>the page has no value helth: health?</em></p>
+
+        <h2>Recevoir un clic</h2>
+        <Code file="hud.py" text={"hud.define(\"use\", bag.use)\n\nhud.pointer(lilyframe.Pointer.DOWN, 40, 80)\nhud.pointer(lilyframe.Pointer.UP, 40, 80)"}/>
+        <p>Les clics viennent de votre fenêtre. Avec tkinter, le composant les transmet pour vous.</p>
+
+        <h2>Tout l’exemple</h2>
+        <p>Ce programme n’a pas de fenêtre. Il garde l’image ci-dessus dans <code>bag.png</code>.</p>
+        <Excerpt id="embed/python" file="bag.py"/>
+        <Run command={"cd bindings/python\npython3 examples/bag.py"} on="macOS"/>
+    </Page>;
+}

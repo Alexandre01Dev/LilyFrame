@@ -1,0 +1,23 @@
+// from: 1338350e
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page garde certaines choses pour ne pas les refaire. Quand la mémoire manque, elle les rend.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
+
+        <h2>Un budget</h2>
+        <p>FrogLight donne à une application un budget de mémoire. Sur un ordinateur, un huitième de la mémoire de la machine, entre 256 Mo et 1 Go ; sur un téléphone un seizième, entre 96 et 256 Mo. Vous fixez le vôtre avec <code>--memory-budget</code> et un nombre de Mo.</p>
+        <p>Au-delà de 80 % du budget, la mémoire des scripts est nettoyée. Au-delà du budget lui-même, ou quand le système manque de mémoire, ce qui peut être refait est rendu aussi : les lettres absentes de l’écran, les images, les ombres, et les cibles de dessin libres de la carte.</p>
+
+        <h2>Au repos</h2>
+        <p>Une fenêtre qui n’a pas bougé depuis un moment rend davantage. Une longue page peut aussi endormir ce qui est loin de l’écran, avec <code>FROG_DORMANT=1</code> : il se réveille avant que vous n’y arriviez.</p>
+
+        <h2>Les scripts</h2>
+        <p>Les scripts d’une page et leurs workers partagent une limite, 64 Mo au départ. Une application qui en veut plus le demande dans son manifeste avec <code>capability scripts memory=384M</code>, et peut aller jusqu’à 512 Mo quand la personne accepte.</p>
+
+        <h2>Où lire la suite</h2>
+        <p>Les fichiers <code>memory.rs</code> de <code>native/lilyframe-host</code> et de <code>native/lilyframe-jsbridge</code>. Le guide <Xref page="guides/memory">utiliser moins de mémoire</Xref> dit quoi faire dans vos pages.</p>
+    </Page>;
+}

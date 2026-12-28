@@ -1,0 +1,23 @@
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The engine is compared with Chromium, box by box, on 30,822 pages of the web’s shared tests.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
+
+        <h2>The figure</h2>
+        <p>With revision <code>a42cd2cf</code>, on 24 December 2026, 29,958 of the 30,822 pages passed: 97.2 %.</p>
+
+        <h2>What it measures</h2>
+        <p>The pages are the CSS part of the <strong>web platform tests</strong>, the tests that browser makers share, at commit <code>c2d2f02c</code>. Each page is compiled and laid out in a window of 1000 by 1000, and every element’s box is compared with the box that Chromium 152 gives for the same file. A page passes when <strong>every</strong> box is within half a pixel.</p>
+
+        <h2>What it does not say</h2>
+        <p>It is not the tests’ own verdict. It does not run their scripts, and compares neither colours nor the shapes of letters. It must not be put beside the percentages of <code>wpt.fyi</code>, which count other things.</p>
+        <p>The list of pages is never shortened: the share is always over 30,822. A page whose box should be hidden and is not can still pass, since what is painted is not compared here.</p>
+
+        <h2>Doing it again</h2>
+        <p>The program is in <code>native/lilyframe-wpt</code>, and the history of the figure, run by run, in <code>docs/browser-tests.md</code>.</p>
+        <p>To compare one page of yours, open it in your browser and in FrogLight, side by side: <Xref page="learn/01-window">lesson 1</Xref> shows how to open a window.</p>
+    </Page>;
+}

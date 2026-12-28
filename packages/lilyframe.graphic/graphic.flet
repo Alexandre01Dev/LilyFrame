@@ -25,11 +25,39 @@ import std.math.{round};
 import graphic.shader.{Attribute, Color, Mat4, Program, Shader, Target, Texture, TextureSlot, Uniform, UniformWriter, Vec3, Vec4};
 
 /// What a draw does to the picture under it.
-export enum Blend { None, Over, Add, Multiply }
+export enum Blend {
+    /// Replace destination pixels.
+    None,
+    /// Composite using source alpha.
+    Over,
+    /// Accumulate color contributions.
+    Add,
+    /// Combine colors by multiplication.
+    Multiply
+}
 
-export enum Shape { Triangles, Strip, Lines, Points }
+/// Primitive topology for a geometry draw.
+export enum Shape {
+    /// Draw independent triangles.
+    Triangles,
+    /// Reuse adjacent vertices as a triangle strip.
+    Strip,
+    /// Draw line segments.
+    Lines,
+    /// Draw a point for each vertex.
+    Points
+}
 
 /// The WebGL2 of a canvas, or null when the browser has none.
+///
+/// **Failure behavior**
+///
+/// Returns null when the canvas or a WebGL2 context is unavailable. Render a fallback view.
+///
+/// @example
+/// ```froglet
+/// openGl(document.getElementById("screen"));
+/// ```
 export fun openGl(canvas: Element?, own: Bool = false, antialias: Bool = true): Graphic? {
     if (canvas == null) {
         return null;
@@ -529,16 +557,33 @@ class Values extends UniformWriter {
 /// Points and what each has. `position`, `normal` and `uv` are what every .dew shader knows; any other name is one a
 /// shader declares.
 export class Geometry extends Kept {
+    /// Rendering device that owns the buffers.
     var card: Card;
+    /// Vertex attribute buffers.
     var parts: List<Part> = [];
+    /// Element indices in drawing order.
     var order: Any? = null;
+    /// GPU buffer for indexed draws.
     var orderBuffer: WebGLBuffer? = null;
+    /// Index representation expected by the GPU.
     var orderType: Int = 0;
+    /// Cached vertex arrays by layout.
     var arrays: Map<String, WebGLVertexArrayObject> = {};
     /// How many points, or how many of `indices`, a draw takes.
     var count: Int = 0;
+    /// Primitive topology.
     var shape: Shape;
 
+    /// Initialize `Geometry`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Build only with a live device. Fill attributes before drawing.
+    ///
+    /// @example
+    /// ```froglet
+    /// Geometry(card);
+    /// ```
     init(card: Card) {
         super();
         this.shape = Shape.Triangles;
@@ -547,6 +592,15 @@ export class Geometry extends Kept {
     }
 
     /// `size` numbers for each point, or for each instance with `each: 1`. `data` is a List or a Float32Array.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use a component count matching the shader. Replacing a channel invalidates cached vertex layouts.
+    ///
+    /// @example
+    /// ```froglet
+    /// geometry.floats("position", positions, 3);
+    /// ```
     fun floats(name: String, data: Any, size: Int = 3, each: Int = 0) {
         const numbers = Float32Array(data);
         for (part in this.parts) {
@@ -567,6 +621,15 @@ export class Geometry extends Kept {
     }
 
     /// New numbers in place of some of those of `name`, from the number `start`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing attribute raises Graphic. Keep the changed range within the allocated data.
+    ///
+    /// @example
+    /// ```froglet
+    /// geometry.update("position", positions, 0);
+    /// ```
     fun update(name: String, data: Any, start: Int = 0) {
         for (part in this.parts) {
             if (part.name == name) {
@@ -578,6 +641,15 @@ export class Geometry extends Kept {
     }
 
     /// The points to draw, by their numbers. `data` is a List, a Uint16Array or a Uint32Array.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use indices that refer to existing vertices and a supported index representation.
+    ///
+    /// @example
+    /// ```froglet
+    /// geometry.indices(triangles);
+    /// ```
     fun indices(data: Any) {
         const wide = Uint32Array(data);
         this.count = wide.length;
@@ -587,6 +659,16 @@ export class Geometry extends Kept {
         this.arrays.clear();
     }
 
+    /// Create the element buffer for the geometry's current index order.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Prepare the order data before requesting an index upload and ensure the context is active.
+    ///
+    /// @example
+    /// ```froglet
+    /// geometry.makeOrder();
+    /// ```
     fun makeOrder() {
         const order = this.order;
         if (order == null) {
@@ -599,6 +681,16 @@ export class Geometry extends Kept {
         gl.bufferData(GL.ELEMENT_ARRAY_BUFFER, order, GL.STATIC_DRAW);
     }
 
+    /// Recalculate the available draw count from the geometry buffers.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Inconsistent channel lengths can limit the usable vertex range. Match vertex counts before drawing.
+    ///
+    /// @example
+    /// ```froglet
+    /// geometry.measure();
+    /// ```
     fun measure() {
         if (this.order != null) {
             return;
@@ -611,6 +703,16 @@ export class Geometry extends Kept {
         }
     }
 
+    /// Recreate GPU buffers from the retained geometry after a context change.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Recreation needs a valid card and retained data. Release unused geometry instead of repeatedly rebuilding it.
+    ///
+    /// @example
+    /// ```froglet
+    /// geometry.make();
+    /// ```
     override fun make() {
         this.arrays.clear();
         for (part in this.parts) {
@@ -620,6 +722,15 @@ export class Geometry extends Kept {
     }
 
     /// Gives its memory on the card back. It is not drawn again after that.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Stop issuing draws that reference the released buffers.
+    ///
+    /// @example
+    /// ```froglet
+    /// geometry.free();
+    /// ```
     fun free() {
         const gl = this.card.web;
         this.card.forget(this);
@@ -636,6 +747,16 @@ export class Geometry extends Kept {
         this.count = 0;
     }
 
+    /// Bind a cached vertex layout or assemble one for the compiled program.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An attribute missing from the geometry can raise Graphic during binding.
+    ///
+    /// @example
+    /// ```froglet
+    /// geometry.give(built);
+    /// ```
     fun give(built: Built) {
         const gl = this.card.web;
         const known = this.arrays.get(built.attributes);
@@ -654,6 +775,16 @@ export class Geometry extends Kept {
         }
     }
 
+    /// Connect a shader attribute to the corresponding vertex buffer.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Raises Graphic if the shader reads an unavailable attribute.
+    ///
+    /// @example
+    /// ```froglet
+    /// geometry.connect(attribute, "surface");
+    /// ```
     fun connect(attribute: Attribute, reader: String) {
         const gl = this.card.web;
         if (attribute.location < 0) {
@@ -720,19 +851,39 @@ class Part {
 
 /// A picture on the card, that a shader takes as a Texture.
 export class Picture extends Texture {
+    /// Rendering device that owns the texture.
     var card: Card;
+    /// WebGL texture handle.
     var web: WebGLTexture? = null;
+    /// Source asset location.
     var path: String;
+    /// Source retained for texture upload.
     var source: Any? = null;
+    /// Numeric texture storage.
     var numbers: Uint8Array? = null;
+    /// Width in pixels.
     var width: Int = 1;
+    /// Height in pixels.
     var height: Int = 1;
     /// Its image has come. Until then it is clear.
     var isReady: Bool = false;
+    /// Whether sampling wraps at the edges.
     var repeats: Bool = false;
+    /// Whether sampling interpolates texels.
     var smooth: Bool = true;
+    /// Object tracking this texture across device lifecycle changes.
     var keeper: Kept? = null;
 
+    /// Initialize `Picture`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The asset can fail to load later. Keep the device alive while preparing textures.
+    ///
+    /// @example
+    /// ```froglet
+    /// Picture(card, "/assets/grid.png");
+    /// ```
     init(card: Card, path: String) {
         super();
         this.card = card;
@@ -745,6 +896,16 @@ export class Picture extends Texture {
         }
     }
 
+    /// Recreate the texture and restore its current source.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A live context is required. Image-backed content can still be loading when the texture is created.
+    ///
+    /// @example
+    /// ```froglet
+    /// picture.make();
+    /// ```
     fun make() {
         const gl = this.card.web;
         this.web = gl.createTexture();
@@ -762,11 +923,29 @@ export class Picture extends Texture {
     }
 
     /// This picture with its top row first.
+    ///
+    /// **Failure behavior**
+    ///
+    /// This returns the same image object. It does not duplicate its storage.
+    ///
+    /// @example
+    /// ```froglet
+    /// picture.asImage();
+    /// ```
     fun asImage(): Picture {
         return this;
     }
 
     /// Gives its memory on the card back. It is not read again after that.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Do not use the released GPU texture in later passes.
+    ///
+    /// @example
+    /// ```froglet
+    /// picture.free();
+    /// ```
     fun free() {
         const keeper: Kept? = this.keeper;
         if (keeper != null) {
@@ -776,6 +955,16 @@ export class Picture extends Texture {
         this.web = null;
     }
 
+    /// Start loading the configured image path for this texture.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Image loading is asynchronous. A missing asset cannot supply a ready texture.
+    ///
+    /// @example
+    /// ```froglet
+    /// picture.load();
+    /// ```
     fun load() {
         const image = document.createElement("img");
         image.setAttribute("crossorigin", "anonymous");
@@ -790,6 +979,15 @@ export class Picture extends Texture {
     }
 
     /// The image, canvas or video `source` is now: call it again when what it shows has changed.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The source must be a supported image with access allowed by the browser.
+    ///
+    /// @example
+    /// ```froglet
+    /// picture.show(image);
+    /// ```
     fun show(source: Any) {
         const gl = this.card.web;
         this.card.fill(this.web);
@@ -803,6 +1001,15 @@ export class Picture extends Texture {
     }
 
     /// `width` x `height` pixels of four numbers from 0 to 255 each, the top row first.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Match the dimensions to the byte buffer and use a live WebGL context.
+    ///
+    /// @example
+    /// ```froglet
+    /// picture.pixels(1, 1, rgba);
+    /// ```
     fun pixels(width: Int, height: Int, data: Uint8Array) {
         const gl = this.card.web;
         this.width = width;
@@ -814,6 +1021,16 @@ export class Picture extends Texture {
         this.isReady = true;
     }
 
+    /// Apply the configured wrap and filtering parameters to the bound texture.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use filtering and wrapping options supported by the active texture format.
+    ///
+    /// @example
+    /// ```froglet
+    /// picture.setUp(false);
+    /// ```
     fun setUp(small: Bool) {
         const gl = this.card.web;
         if (small && this.smooth) {
@@ -844,15 +1061,31 @@ class PictureKept extends Kept {
 /// picture as it is; a shader that takes it as a Texture reads a copy turned over, because WebGL draws the bottom row
 /// first and an image has the top one first. The copy is made when it is read, once for each time it is drawn into.
 export class DrawTarget extends Picture {
+    /// Resolution factor relative to the target size.
     var scale: Float;
+    /// Whether the pass needs a depth attachment.
     var hasDepth: Bool;
+    /// Framebuffer for this render pass.
     var frame: WebGLFramebuffer? = null;
+    /// Depth storage for this target.
     var depth: WebGLRenderbuffer? = null;
+    /// Auxiliary target for a flipped copy.
     var turned: DrawTarget? = null;
+    /// Whether the flipped copy is current.
     var isTurned: Bool = false;
     /// Not 0: a square of that many pixels, for numbers and not for the eye.
     var side: Int;
 
+    /// Initialize `DrawTarget`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use a positive scale and dimensions supported by the device. Check framebuffer availability before drawing.
+    ///
+    /// @example
+    /// ```froglet
+    /// DrawTarget(card, 0.5, true);
+    /// ```
     init(card: Card, scale: Float, hasDepth: Bool, side: Int = 0) {
         super(card, "");
         this.scale = scale;
@@ -861,6 +1094,16 @@ export class DrawTarget extends Picture {
         this.smooth = side == 0;
     }
 
+    /// Allocate the target framebuffer and its optional depth attachment.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Creating attachments requires a live graphics context and valid dimensions.
+    ///
+    /// @example
+    /// ```froglet
+    /// target.make();
+    /// ```
     override fun make() {
         super.make();
         this.frame = null;
@@ -869,6 +1112,16 @@ export class DrawTarget extends Picture {
         this.width = 0;
     }
 
+    /// Release framebuffer resources owned by this render target.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Detach the target from active drawing before releasing its buffers.
+    ///
+    /// @example
+    /// ```froglet
+    /// target.free();
+    /// ```
     override fun free() {
         const gl = this.card.web;
         super.free();
@@ -883,6 +1136,16 @@ export class DrawTarget extends Picture {
         }
     }
 
+    /// Get the color image for subsequent shader passes.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Finish rendering into the target before sampling it in another pass.
+    ///
+    /// @example
+    /// ```froglet
+    /// target.asImage();
+    /// ```
     override fun asImage(): Picture {
         if (this.side > 0) {
             return this;
@@ -903,6 +1166,16 @@ export class DrawTarget extends Picture {
         return copy;
     }
 
+    /// Size this target from the view dimensions and target settings.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use valid surface dimensions. A resize may replace previous texture contents.
+    ///
+    /// @example
+    /// ```froglet
+    /// target.fit(1280, 720);
+    /// ```
     fun fit(width: Int, height: Int) {
         const wide = if (this.side > 0) this.side else Int(max(1.0, round(Float(width) * this.scale)));
         const high = if (this.side > 0) this.side else Int(max(1.0, round(Float(height) * this.scale)));
@@ -935,29 +1208,60 @@ export class DrawTarget extends Picture {
 export class Graphic {
     /// The raw context, shared with the other canvases of the page unless this one is `own`.
     var web: WebGL2RenderingContext;
+    /// Rendering device for this surface.
     var card: Card;
+    /// DOM canvas backing the surface.
     var canvas: Element;
+    /// Whether this instance owns its device.
     var own: Bool;
     /// The size of the picture, in pixels of the screen.
     var width: Int = 0;
+    /// Render height in pixels.
     var height: Int = 0;
     /// What the shaders are given with each draw: 16 numbers each, column after column, and the place of the eye.
     var camera: Float32Array;
+    /// Current model transform.
     var model: Float32Array;
+    /// Camera state for drawing.
     var eye: Float32Array;
     /// Where the draws go: null for the canvas.
     var goal: DrawTarget? = null;
+    /// Invoke the current frame callback with a time delta.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A user callback can throw. The normal frame loop invokes it on your behalf.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.step(0.016);
+    /// ```
     var step: fun(Float): Void;
+    /// Whether a frame callback is installed.
     var hasStep: Bool = false;
+    /// Whether continuous updates are enabled.
     var runs: Bool = false;
+    /// Whether the surface is visible.
     var isSeen: Bool = false;
+    /// Whether a frame has been requested.
     var isAsked: Bool = false;
+    /// Whether the surface has been released.
     var isClosed: Bool = false;
     /// The picture misses something the browser still compiles.
     var isWaiting: Bool = false;
     /// The time of the last picture, negative when there is none.
     var last: Float;
 
+    /// Initialize `Graphic`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing canvas or unusable WebGL context prevents drawing. Keep the shared card alive.
+    ///
+    /// @example
+    /// ```froglet
+    /// Graphic(card, canvas, false);
+    /// ```
     init(card: Card, canvas: Element, own: Bool) {
         const one = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
         this.web = card.web;
@@ -999,16 +1303,44 @@ export class Graphic {
 
     // ==== what is kept on the card ====
 
+    /// Create geometry associated with this graphics card.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Create geometry on its owning context. Release it before disposing of the context.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.geometry();
+    /// ```
     fun geometry(): Geometry {
         return Geometry(this.card);
     }
 
     /// The image at `path`, clear until it has come.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The picture can be returned before image loading completes. Provide an accessible asset URL.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.texture("/images/atlas.png");
+    /// ```
     fun texture(path: String): Picture {
         return Picture(this.card, path);
     }
 
     /// What `source` shows now: an image, a canvas or a video of the page, or what `imageOf` gives.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A foreign or incompatible image source can be rejected by the browser.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.image(canvas);
+    /// ```
     fun image(source: Any): Picture {
         const picture = Picture(this.card, "");
         picture.source = source;
@@ -1017,6 +1349,15 @@ export class Graphic {
     }
 
     /// `width` x `height` pixels of four numbers from 0 to 255 each, the top row first.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Match the supplied dimensions and RGBA byte count.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.pixels(1, 1, rgba);
+    /// ```
     fun pixels(width: Int, height: Int, data: Uint8Array): Picture {
         const picture = Picture(this.card, "");
         picture.pixels(width, height, data);
@@ -1025,11 +1366,29 @@ export class Graphic {
 
     /// A picture to draw into, whose size follows the canvas. With `side`, a square of that many pixels instead, that a
     /// shader reads as it was drawn: the bottom row first, and no pixel mixed with its neighbour.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use positive target sizes within the device's framebuffer limits.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.target(0.5, true);
+    /// ```
     fun target(scale: Float = 1.0, depth: Bool = true, side: Int = 0): DrawTarget {
         return DrawTarget(this.card, scale, depth, side);
     }
 
     /// Compiles the shader ahead, and says whether it can draw already.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A false result indicates that a program is not ready. Shader setup can also raise Graphic.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.prepare(shader);
+    /// ```
     fun prepare(shader: Shader): Bool {
         var all = true;
         for (program in shader.passes()) {
@@ -1042,6 +1401,15 @@ export class Graphic {
 
     /// Calls `draws`, in which nothing talks to the card but this class: what is set already is then not set again, and
     /// many draws cost less. No call of `web` may stand in it.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An error raised by the callback is rethrown after the grouped draw.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.together(drawScene);
+    /// ```
     fun together(draws: fun(): Void) {
         this.card.know(true);
         try {
@@ -1054,6 +1422,15 @@ export class Graphic {
     }
 
     /// The next draws go into `target`, or into the canvas for null.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use a target from this context. Passing null returns drawing to the canvas.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.into(null);
+    /// ```
     fun into(target: DrawTarget?) {
         const gl = this.web;
         this.goal = target;
@@ -1068,6 +1445,16 @@ export class Graphic {
         gl.viewport(0, 0, target.width, target.height);
     }
 
+    /// Clear the selected drawing surface with an RGBA color.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The current target determines what gets cleared. Bind it before the clear.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.clear(0.1, 0.2, 0.3, 1.0);
+    /// ```
     fun clear(red: Float, green: Float, blue: Float, alpha: Float = 1.0) {
         const gl = this.web;
         gl.depthMask(true);
@@ -1077,6 +1464,15 @@ export class Graphic {
 
     /// Draws the geometry with the shader, `instances` times in one call. False while the shader is compiled aside.
     /// `depth`: what is behind what is already drawn stays hidden. `cull`: the backs are not drawn.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A lost context or pending program can return false. A multipass effect or missing attribute can raise Graphic.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.draw(geometry, shader);
+    /// ```
     fun draw(geometry: Geometry, shader: Shader, instances: Int = 1, blend: Blend? = null, depth: Bool = true, cull: Bool = false): Bool {
         const passes = shader.passes();
         if (passes.length > 1) {
@@ -1086,6 +1482,15 @@ export class Graphic {
     }
 
     /// Draws an effect over the whole of where the draws go. `picture` is what it reads as the picture drawn before it.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A pass reading a prior image requires a picture. Missing input can raise Graphic. A program still compiling can return false.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.pass(effect, target);
+    /// ```
     fun pass(effect: Shader, picture: Picture? = null, blend: Blend? = null): Bool {
         const passes = effect.passes();
         const end = this.goal;
@@ -1114,6 +1519,16 @@ export class Graphic {
         return drawn;
     }
 
+    /// Execute a particular shader pass with explicit state and input.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Returns false for a lost context or unfinished program. Missing required input or geometry attributes can raise Graphic.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.drawPass(geometry, shader, program, 0, null, 1, Blend.None, true, false);
+    /// ```
     fun drawPass(geometry: Geometry, shader: Shader, program: Program, pass: Int, picture: Picture?, instances: Int, blend: Blend, depth: Bool, cull: Bool): Bool {
         const built = this.card.built(program);
         if (this.card.isLost) {
@@ -1160,6 +1575,15 @@ export class Graphic {
     }
 
     /// The values every shader may read.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Requires a program compiled for this context. Configure view and model state first.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.system(built);
+    /// ```
     fun system(built: Built) {
         const numbers = built.numbers;
         if (built.cameraAt >= 0) {
@@ -1180,6 +1604,15 @@ export class Graphic {
 
     /// The pixels of where the draws go, four numbers from 0 to 255 each. As WebGL has them: `y` counts from the bottom,
     /// and so do the rows.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use a valid rectangle in the current framebuffer. Readback can synchronize CPU and GPU.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.readPixels(0, 0, 1, 1);
+    /// ```
     fun readPixels(x: Int, y: Int, width: Int, height: Int): Uint8Array {
         const pixels = Uint8Array(width * height * 4);
         this.web.readPixels(x, y, width, height, GL.RGBA, GL.UNSIGNED_BYTE, pixels);
@@ -1190,6 +1623,15 @@ export class Graphic {
 
     /// Calls `step` before each picture, with the seconds since the last one. It rests while the canvas is out of sight,
     /// and draws one picture, not a movement, for who asks their system for less motion.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Callback errors propagate from frame execution. Stop the loop before releasing assets.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.loop(renderFrame);
+    /// ```
     fun loop(step: fun(Float): Void) {
         this.step = step;
         this.hasStep = true;
@@ -1200,6 +1642,15 @@ export class Graphic {
 
     /// Calls `step` once, and again each time the picture has to be drawn anew: another size, an image that has come, a
     /// shader the browser has compiled.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The frame needs a live context. A closed view cannot resume drawing.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.still(renderFrame);
+    /// ```
     fun still(step: fun(Float): Void) {
         this.step = step;
         this.hasStep = true;
@@ -1207,17 +1658,46 @@ export class Graphic {
         this.wake();
     }
 
+    /// Stop continuous frame scheduling.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Stopping does not release textures or buffers. Call close at final teardown.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.stop();
+    /// ```
     fun stop() {
         this.runs = false;
     }
 
     /// Draws nothing any more. What it kept on the card stays there for the other canvases.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Stop using this view's GPU resources after close.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.close();
+    /// ```
     fun close() {
         this.isClosed = true;
         this.hasStep = false;
         this.leave();
     }
 
+    /// Handle a view leaving the active page and release its drawing state when appropriate.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Visibility and closure can delay cleanup. Do not rely on it to present another frame.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.leave();
+    /// ```
     fun leave() {
         const views = this.card.views;
         for (i in 0..views.length) {
@@ -1228,6 +1708,16 @@ export class Graphic {
         }
     }
 
+    /// Schedule a frame when the renderer is active.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A closed or already scheduled view does not need another pending frame.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.wake();
+    /// ```
     fun wake() {
         if (this.isAsked || this.isClosed || !this.isSeen || !this.hasStep) {
             return;
@@ -1236,6 +1726,16 @@ export class Graphic {
         requestAnimationFrame(fun(time: Float) { this.frame(time); });
     }
 
+    /// Advance the renderer from a browser animation timestamp.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use the animation timestamp supplied by the page. Errors from the registered step can propagate.
+    ///
+    /// @example
+    /// ```froglet
+    /// gl.frame(time);
+    /// ```
     fun frame(time: Float) {
         this.isAsked = false;
         if (!this.hasStep || !this.isSeen || this.card.isLost || this.width == 0 || this.height == 0) {

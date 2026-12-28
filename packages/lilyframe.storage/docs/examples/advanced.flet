@@ -1,0 +1,13 @@
+role server
+include lilyframe;
+import lilyframe.auth.{accounts, authenticated};
+import lilyframe.storage.{attachments};
+
+fun mount(app: LilyServer, directory: String) {
+    const limit = 2097152;
+    accounts(app);
+    attachments(directory, limit);
+    app.get("/upload-policy", authenticated, fun(ctx: Context): Reply {
+        return jsonReply("{\"maxBytes\":" + str(limit) + "}");
+    });
+}

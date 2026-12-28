@@ -1,0 +1,24 @@
+body {
+  margin: 20px;
+  font: 16px/1.4 system-ui, sans-serif;
+  color: #1d3326;
+  background: #f4f7f5;
+}
+.page {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  grid-template-areas:
+    "head head"
+    "side main"
+    "side foot";
+  gap: 8px;
+}
+header, nav, main, footer {
+  padding: 16px;
+  border-radius: 8px;
+  background: white;
+}
+header { grid-area: head; background: #cfe6d6; }
+nav    { grid-area: side; }
+main   { grid-area: main; min-height: 100px; }
+footer { grid-area: foot; }

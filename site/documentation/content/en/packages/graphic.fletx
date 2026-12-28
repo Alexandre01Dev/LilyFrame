@@ -1,0 +1,52 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.graphic</code> draws on the graphics card from a page, with a shader that you write in a small file of its own.</Lead>
+        <Example id="packages/graphic"/>
+        <p>Two leaves on a pond, and their rings. Everything in that picture is worked out, pixel by pixel, by <code>pond.dew</code>.</p>
+        <p>It stops when nobody looks at it, and for who asks their system for less motion it draws one still picture.</p>
+
+        <h2>Add it</h2>
+        <Excerpt id="packages/graphic" file="project.pad"/>
+        <p>There is nothing else to build and nothing to allow.</p>
+
+        <h2>Draw a picture</h2>
+        <p>A canvas in the page, one square that covers it, and your shader:</p>
+        <Excerpt id="packages/graphic" file="main.flet" mark="8,19-24"/>
+        <p><code>openGl</code> answers null without WebGL2: what stands inside the <code>canvas</code> is then what people see. Give the canvas its size in CSS.</p>
+        <p>In the shader, <code>uv</code> goes from 0 to 1 and (0, 0) is the top left. A value given to the shader, such as <code>time</code>, is a field that you change.</p>
+
+        <h2>Every name</h2>
+        <table>
+            <thead><tr><th>Name</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>openGl(canvas: Element?, own: Bool = false, antialias: Bool = true): Graphic?</code></td><td>the drawing of a canvas. The canvases of a page share one context; <code>own: true</code> gives this one its own</td></tr>
+                <tr><td><code>Graphic</code></td><td>what draws: the methods below, and <code>web</code>, the raw WebGL2 context</td></tr>
+                <tr><td><code>Geometry</code></td><td><code>floats(name, data, size = 3, each = 0)</code>, <code>update</code>, <code>indices</code>, <code>free</code>, made by <code>gl.geometry()</code></td></tr>
+                <tr><td><code>Picture</code></td><td>a texture: <code>gl.texture(address)</code>, <code>gl.image(element)</code>, <code>gl.pixels(width, height, data)</code>; with <code>smooth</code>, <code>repeats</code>, <code>free</code></td></tr>
+                <tr><td><code>DrawTarget</code></td><td>a picture to draw into: <code>gl.target(scale = 1.0, depth = true, side = 0)</code>, then <code>gl.into(target)</code></td></tr>
+                <tr><td><code>Shape</code></td><td><code>Triangles</code>, <code>Strip</code>, <code>Lines</code>, <code>Points</code></td></tr>
+                <tr><td><code>Blend</code></td><td><code>None</code>, <code>Over</code>, <code>Add</code>, <code>Multiply</code></td></tr>
+            </tbody>
+        </table>
+        <h2>The methods of Graphic</h2>
+        <table>
+            <thead><tr><th>Call</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>gl.loop(step)</code></td><td>calls <code>step</code> before each picture with the seconds since the last one</td></tr>
+                <tr><td><code>gl.still(step)</code></td><td>draws once, and again when the size or a picture changes</td></tr>
+                <tr><td><code>gl.wake()</code></td><td>asks for one more picture</td></tr>
+                <tr><td><code>gl.stop()</code>, <code>gl.close()</code></td><td>rest, or draw nothing any more</td></tr>
+                <tr><td><code>gl.clear(red, green, blue, alpha = 1.0)</code></td><td>empties the picture</td></tr>
+                <tr><td><code>gl.draw(geometry, shader, instances, blend, depth, cull)</code></td><td>one draw; false while the shader is still compiled</td></tr>
+                <tr><td><code>gl.pass(effect, picture, blend)</code></td><td>an <code>effect</code> of a <code>.dew</code> file over the whole picture</td></tr>
+                <tr><td><code>gl.together(draws)</code></td><td>many draws, cheaper; no call of <code>web</code> inside</td></tr>
+                <tr><td><code>gl.prepare(shader)</code></td><td>compiles ahead</td></tr>
+                <tr><td><code>gl.readPixels(x, y, width, height)</code></td><td>the pixels, as bytes</td></tr>
+            </tbody>
+        </table>
+        <p>A larger example, <code>examples/particles</code> in the package, moves 20,000 lights in one call and softens them with an effect.</p>
+    </Page>;
+}

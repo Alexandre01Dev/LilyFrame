@@ -1,0 +1,59 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>In a page, a file is a <code>Blob</code>: bytes with a type. You make one from text or from bytes, read it, and give it an address that the page can show.</Lead>
+        <Example id="reference/web/files"/>
+        <p>Choose a colour: a new SVG file is written and shown. Change the numbers in the list to turn the petals.</p>
+
+        <h2>Read one</h2>
+        <Code type="js" text={"const file = new File([\"Water the lilies\"], \"note.txt\",\n" +
+            "  { type: \"text/plain\" });\n" +
+            "await file.text();         // \"Water the lilies\"\n" +
+            "await file.arrayBuffer();  // its bytes\n" +
+            "file.slice(0, 5);          // a part"}/>
+
+        <h2>Show one</h2>
+        <p><code>URL.createObjectURL(blob)</code> gives an address for an <code>&lt;img></code>, a sound or a worker. Give it back with <code>URL.revokeObjectURL</code> when you are done.</p>
+
+        <h2>Reach the files of the person</h2>
+        <p>A page sees the files of its own folder. To let the person choose one of theirs, use the <Xref page="reference/host/dialog">system dialogs</Xref> and <Xref page="reference/host/fs">lilyframe.fs</Xref>: a file chosen there needs no permission. For a whole folder, start the application with <code>--grant "fs=&lt;folder>"</code>, as told in <Xref page="reference/permissions">permissions by name</Xref>.</p>
+
+        <h2>The interfaces</h2>
+
+        <h3><code>Blob</code></h3>
+        <p>Bytes that do not change: <code>new Blob(parts, {"{"} type {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code>, <code>type</code></td><td>Its length in bytes and its kind.</td></tr>
+                <tr><td><code>text</code>, <code>arrayBuffer</code>, <code>bytes</code>, <code>stream</code></td><td>Read it, whole or as a <Xref page="reference/web/streams">stream</Xref>.</td></tr>
+                <tr><td><code>slice</code></td><td>A part, as another <code>Blob</code>.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>File</code></h3>
+        <p>A <code>Blob</code> with a name: <code>new File(parts, name, options)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code>, <code>lastModified</code></td><td>The name, and the date of the last change.</td></tr>
+                <tr><td><code>webkitRelativePath</code></td><td>The path inside a chosen folder.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>FileReader</code></h3>
+        <p>The older way to read, with events: <code>new FileReader()</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>readAsText</code>, <code>readAsArrayBuffer</code>, <code>readAsDataURL</code>, <code>readAsBinaryString</code></td><td>Start reading in the form you want.</td></tr>
+                <tr><td><code>result</code>, <code>error</code>, <code>readyState</code></td><td>The outcome and where it stands.</td></tr>
+                <tr><td><code>onload</code>, <code>onerror</code>, <code>onloadend</code>, <code>abort</code></td><td>Be told, or stop.</td></tr>
+                <tr><td><code>EMPTY</code>, <code>LOADING</code>, <code>DONE</code></td><td>The values of <code>readyState</code>.</td></tr>
+            </tbody>
+        </table>
+        <p>Text to bytes and back is done with <code>TextEncoder</code> and <code>TextDecoder</code>, in <Xref page="reference/web/text-numbers">addresses, text, languages</Xref>.</p>
+    </Page>;
+}

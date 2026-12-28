@@ -1,0 +1,93 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Xref, InFroglet, Run, InHtml, Shot, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>One folder holds a metronome. Mint has Windows, Moss has a Mac, Dew has a phone. Here is what each of them receives, and how one page suits a mouse, a keyboard and a finger.</Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/26-systems"/></div>
+        <p>Press <em>Start</em>, or click on the pendulum. Then press <kbd>Space</kbd> and the arrows. On a phone, this page shows you larger buttons and another sentence under them. The files are the same.</p>
+
+        <h2>Nothing in it names a system</h2>
+        <Example id="learn/26-systems/1-one"/>
+        <p>At each beat, <code>left</code> changes, and the arm goes to the other side. <code>setInterval</code> gives the beat: at 72, there is one every 833 milliseconds. When the tempo changes, the old timer is stopped and another one begins.</p>
+        <p>This page already goes everywhere, thanks to three habits that you have had since the first lessons:</p>
+        <ul>
+            <li><code>system-ui</code> is the font of the system where the page is open. Your page looks at home in each.</li>
+            <li><code>light-dark()</code> follows the light that the person has chosen.</li>
+            <li>The sizes come from the window. The drawing takes the width that there is, up to 270 pixels.</li>
+        </ul>
+        <p><strong>Your turn.</strong> Write <code>120</code> in the place of <code>72</code>, and start it. That is a march.</p>
+
+        <h2>A finger, or a keyboard</h2>
+        <Example id="learn/26-systems/2-fit"/>
+        <p>One does not ask which system it is. One asks what the person has in hand, because a computer can have a touch screen, and a tablet a keyboard. The style sheet asks two questions:</p>
+        <ul>
+            <li><code>pointer: coarse</code>: is it a finger? The buttons then grow to 56 pixels, and the sentence speaks of touching.</li>
+            <li><code>width &gt; 600px</code> as well: is there room? It is then a tablet, read from further away, and the number doubles in size.</li>
+        </ul>
+        <p>The keys are in the program, for everybody. Nobody loses anything when there is no keyboard: each key does what a button does too.</p>
+        <p>On a phone, the system draws its clock at the top of the screen and a bar at the bottom. With <code>viewport-fit=cover</code> the page goes under them, and <code>env(safe-area-inset-top)</code> says how much room to leave. On a computer, this value is 0.</p>
+        <p>You can see the phone and the tablet from your computer:</p>
+        <InFroglet><Run command={"froglight --site out --device mobile --size 390x700\nfroglight --site out --device tablet --size 820x700"} on="Windows, macOS"/></InFroglet>
+        <InHtml><Run command={"froglight --site beat --device mobile --size 390x700\nfroglight --site beat --device tablet --size 820x700"} on="Windows, macOS"/></InHtml>
+        <Shot src="examples/learn/26-systems/output/tablet.png" alt="The metronome on a tablet: a large pendulum, the number 72 twice as large, and wide buttons">
+            The same folder, as a tablet shows it.
+        </Shot>
+        <p><strong>Your turn.</strong> In <code>beat.css</code>, write <code>fine</code> in the place of the first <code>coarse</code>. A mouse is fine: on a computer, the window takes the form of the phone.</p>
+
+        <h2>What you give to each one</h2>
+        <table>
+            <thead><tr><th>Who</th><th>What they receive</th></tr></thead>
+            <tbody>
+                <tr><td>Mint, on <Xref page="platforms/windows">Windows</Xref></td><td>a compressed folder: FrogLight for Windows with the files that go with it, and your application beside</td></tr>
+                <tr><td>Moss, on <Xref page="platforms/macos">macOS</Xref></td><td>one application, with FrogLight and yours inside</td></tr>
+                <tr><td>Dew, on <Xref page="platforms/iphone">an iPhone or an iPad</Xref></td><td>the same page, fitted to the screen</td></tr>
+                <tr><td>on <Xref page="platforms/android">Android</Xref></td><td>an <code>.apk</code> that holds the page</td></tr>
+                <tr><td>on <Xref page="platforms/linux">Linux</Xref></td><td>the page inside your program, with its fonts</td></tr>
+                <tr><td>anybody, <Xref page="platforms/web">in a browser</Xref></td><td>an address</td></tr>
+            </tbody>
+        </table>
+        <p>Each name leads to a page with its steps. Begin with the system that you have in front of you: you can open what you have made, and see.</p>
+
+        <h2>What stays, and what changes</h2>
+        <p>These stay the same for the six: the screen, the style, the words, the pictures, and the tests of <Xref page="learn/16-tests">lesson 16</Xref>. You repair a fault once.</p>
+        <p>These change:</p>
+        <ul>
+            <li><strong>What opens the page.</strong> FrogLight is a program for one system. You take the one of the person, not yours.</li>
+            <li><strong>The menu.</strong> A Mac has a bar at the top of the screen. Elsewhere it is in the window, as in <Xref page="learn/21-menu">lesson 21</Xref>.</li>
+            <li><strong>A program built for the machine.</strong> A page built with <code>--target web</code>, like this one, is the same file for all. With <code>--lib</code>, as in <Xref page="learn/19-files">lesson 19</Xref>, frog compiles for one system and one kind of processor. You then build it on a machine of the same kind.</li>
+        </ul>
+
+        <h2>One file to begin with</h2>
+        <p>For Windows and macOS, everything starts with the file of <Xref page="learn/25-one-file">lesson 25</Xref>:</p>
+        <InFroglet><Run command="froglight --site out --size 360x480 --build beat.lfb" on="Windows, macOS"/></InFroglet>
+        <InHtml><Run command="froglight --site beat --size 360x480 --build beat.lfb" on="Windows, macOS"/></InHtml>
+        <p>Move it to another folder, and open it with <code>froglight beat.lfb</code>. It no longer needs your project. The guide <Xref page="guides/package">Hand over your application</Xref> puts FrogLight beside it, so that a double-click is enough.</p>
+        <p>Then lend it to somebody. A picture of a phone is not a thumb: one minute with a real one in the hand teaches you more than an hour of settings.</p>
+
+        <h2>What you have now</h2>
+        <p>A metronome that is at home on a desk, on a music stand and in a pocket.</p>
+        <Folder id="learn/26-systems"/>
+
+        <Recap>
+            <ul>
+                <li>You ask what the person has in hand, and how much room there is. You do not ask for the name of the system.</li>
+                <li>You can look at your page as a phone and a tablet show it, without leaving your computer.</li>
+                <li>You know what to send to each one, and which page has the steps.</li>
+                <li>One folder serves for all. <Xref page="learn/27-web">Lesson 27</Xref> puts the same one behind an address.</li>
+            </ul>
+            <Try>Lay the phone on its side, with <code>--device mobile --size 700x390</code>: the buttons are out of sight. Bring them back.</Try>
+            <Answer>
+                <Change file="beat/beat.css" text={"+@media (height < 460px) {\n" +
+                    "+  main { grid-template-columns: 220px 330px; }\n" +
+                    "+  .dial { grid-row: 1 / 4; }\n" +
+                    "+}"}/>
+                <p>The question is about the height, and not about a phone. A low window on a computer is repaired too.</p>
+            </Answer>
+            <Try>You have repaired a word in <code>index.html</code>. What do you send again to Mint, who has Windows?</Try>
+            <Answer>
+                <p>Only <code>beat.lfb</code>, built again. It takes the place of the old one in the folder, and FrogLight does not change.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

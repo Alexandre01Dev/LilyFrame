@@ -1,0 +1,94 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Take an address apart, write a price or a date as a country writes it, and turn text into bytes.</Lead>
+        <Example id="reference/web/text-numbers"/>
+        <p>Change the address in the field. Then put <code>de</code> in place of <code>en</code> in <code>notes.js</code>.</p>
+
+        <h2>Read an address</h2>
+        <p><code>URL.parse</code> gives <code>null</code> when the text is not an address, so no error to catch.</p>
+        <Code type="js" text={"const url = URL.parse(\"https://pond.example/?tag=lily\");\n" +
+            "url.hostname;\n" +
+            "url.searchParams.get(\"tag\");"}/>
+
+        <h2>Write numbers and dates</h2>
+        <p><code>Intl</code> knows the habits of each language. Give the language first.</p>
+        <Code type="js" text={"new Intl.NumberFormat(\"en\", {\n" +
+            "  style: \"currency\", currency: \"EUR\",\n" +
+            "}).format(1234.5);\n" +
+            "new Intl.DateTimeFormat(\"en\",\n" +
+            "  { dateStyle: \"long\" }).format(new Date());"}/>
+
+        <h2>Turn text into bytes</h2>
+        <Code type="js" text={"const bytes = new TextEncoder().encode(\"é\");\n" +
+            "new TextDecoder().decode(bytes);"}/>
+
+        <h2>Small tools</h2>
+        <table>
+            <thead><tr><th>Call</th><th>What to know</th></tr></thead>
+            <tbody>
+                <tr><td><code>encodeURIComponent(s)</code></td><td>Make text safe in an address</td></tr>
+                <tr><td><code>btoa(s)</code>, <code>atob(s)</code></td><td>To and from base 64</td></tr>
+                <tr><td><code>structuredClone(value)</code></td><td>A deep copy of data</td></tr>
+                <tr><td><code>navigator.language</code></td><td>The language of the person</td></tr>
+            </tbody>
+        </table>
+
+        <h2>The interfaces</h2>
+        <h3><code>URL</code></h3>
+        <p><code>new URL(text, base)</code>, or <code>URL.parse</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>href</code>, <code>protocol</code>, <code>host</code>, <code>pathname</code>, <code>search</code>, <code>hash</code></td><td>The parts, readable and writable</td></tr>
+                <tr><td><code>searchParams</code></td><td>The query</td></tr>
+                <tr><td><code>URL.canParse(text)</code></td><td>Test without making</td></tr>
+                <tr><td><code>URL.createObjectURL(blob)</code></td><td>An address for <Xref page="reference/web/files">a file in memory</Xref></td></tr>
+            </tbody>
+        </table>
+        <h3><code>URLSearchParams</code></h3>
+        <p>The part after <code>?</code>: <code>url.searchParams</code>, or <code>new URLSearchParams(text)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>get</code>, <code>getAll</code>, <code>has</code></td><td>Read</td></tr>
+                <tr><td><code>set</code>, <code>append</code>, <code>delete</code>, <code>sort</code></td><td>Write</td></tr>
+                <tr><td><code>toString()</code>, <code>forEach</code>, <code>size</code></td><td>The result</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Intl</code></h3>
+        <p>The object that holds the formatters of languages. You do not make it, you use its parts.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>NumberFormat</code>, <code>DateTimeFormat</code></td><td>Numbers, dates</td></tr>
+                <tr><td><code>RelativeTimeFormat</code>, <code>DurationFormat</code></td><td>"yesterday", "2 hours"</td></tr>
+                <tr><td><code>ListFormat</code>, <code>PluralRules</code></td><td>Lists and plurals</td></tr>
+                <tr><td><code>Collator</code>, <code>Segmenter</code></td><td>Sort words, cut text</td></tr>
+                <tr><td><code>Locale</code>, <code>DisplayNames</code></td><td>Languages and their names</td></tr>
+                <tr><td><code>getCanonicalLocales</code>, <code>supportedValuesOf</code></td><td>Ask what exists</td></tr>
+            </tbody>
+        </table>
+        <h3><code>TextEncoder</code></h3>
+        <p>Text to bytes, in UTF-8: <code>new TextEncoder()</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>encode(s)</code></td><td>A <code>Uint8Array</code></td></tr>
+                <tr><td><code>encodeInto(s, array)</code></td><td>Into a buffer you have</td></tr>
+            </tbody>
+        </table>
+        <h3><code>TextDecoder</code></h3>
+        <p>Bytes to text: <code>new TextDecoder(encoding)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>decode(bytes, {"{"} stream: true {"}"})</code></td><td>Text, piece by piece if asked</td></tr>
+                <tr><td><code>encoding</code>, <code>fatal</code>, <code>ignoreBOM</code></td><td>Its settings</td></tr>
+            </tbody>
+        </table>
+        <p>To do the same on a stream, piece by piece, use <Xref page="reference/web/streams#textencoderstream">TextEncoderStream and TextDecoderStream</Xref>.</p>
+    </Page>;
+}

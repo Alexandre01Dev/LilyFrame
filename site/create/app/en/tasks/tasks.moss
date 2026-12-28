@@ -1,0 +1,70 @@
+tokens { sun: #FFD27A; ink: #33270F; paper: #FFFFFF; leaf: #2F8F4E }
+
+page {
+    * { box-sizing: border-box }
+    body { margin: 0; background: sun; color: ink; font: 18px 1.4 system-ui, sans-serif }
+}
+
+style page { max-width: 520px; margin: 0 auto; padding: 20px 26px 0 }
+
+style name { margin: 0 0 10px; font-size: 28px; line-height: 1.15; font-weight: 700; letter-spacing: -0.02em }
+
+style form { display: flex; gap: 8px }
+
+style field {
+    flex: 1
+    min-width: 0
+    height: 48px
+    padding: 0 14px
+    background: paper
+    color: ink
+    border: 0
+    radius: 12px
+    font: inherit
+    :focus { outline: 3px solid ink }
+}
+
+style add {
+    height: 48px
+    padding: 0 18px
+    background: ink
+    color: sun
+    border: 0
+    radius: 12px
+    font: inherit
+    font-weight: 600
+    cursor: pointer
+    :hover { opacity: 0.88 }
+    :focus { outline: 3px solid ink; outline-offset: 3px }
+}
+
+style list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none }
+
+style row {
+    position: relative; display: block
+    background: paper; radius: 12px
+    ::before {
+        content: ""; position: absolute; left: 16px; top: 13px
+        width: 24px; height: 24px; box-sizing: border-box; pointer-events: none
+        border: 2px solid #C9B88F; radius: 7px; background: paper
+    }
+    variant done {
+        background: #FFE7B5
+        color: #7A5B22
+        text-decoration: line-through
+        ::before { border-color: leaf; background: leaf }
+        ::after {
+            content: ""; position: absolute; left: 24px; top: 17px
+            width: 7px; height: 12px; transform: rotate(42deg); pointer-events: none
+            border-right: 3px solid paper; border-bottom: 3px solid paper
+        }
+    }
+}
+
+style label { display: flex; align: center; gap: 14px; min-height: 50px; padding: 8px 16px; box-sizing: border-box; cursor: pointer }
+
+style box { flex: none; width: 20px; height: 20px; margin: 2px; cursor: pointer; :focus { outline: 3px solid ink; outline-offset: 4px } }
+
+style left { position: sticky; bottom: 0; margin: 0; padding: 4px 0 10px; background: sun }
+
+style number { margin-right: 6px; font-weight: 700; font-size: 52px; line-height: 1.1; letter-spacing: -0.03em }

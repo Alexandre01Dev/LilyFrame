@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Pond journal</title>
+  <link rel="stylesheet" href="journal.css">
+</head>
+<body>
+  <div class="book">
+    <aside>
+      <input id="search" type="search"
+        aria-label="Find a word" placeholder="Find a word">
+      <button class="new">New page</button>
+      <ul></ul>
+      <p class="none" hidden>No day holds this word.</p>
+    </aside>
+    <main>
+      <h2>Day <b></b></h2>
+      <div class="waters" role="group"
+        aria-label="How was the day?">
+        <button data-water="sun" aria-label="Sun"></button>
+        <button data-water="calm" aria-label="Calm"></button>
+        <button data-water="rain" aria-label="Rain"></button>
+        <button data-water="storm" aria-label="Storm"></button>
+      </div>
+      <textarea aria-label="What happened today?"
+        placeholder="What happened today?"></textarea>
+      <p class="foot">
+        <span class="count"></span>
+        <span class="kept" role="status"></span>
+      </p>
+    </main>
+  </div>
+  <script type="module" src="journal.js"></script>
+</body>
+</html>

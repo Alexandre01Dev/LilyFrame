@@ -1,0 +1,70 @@
+// from: 41162492
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>La souris, un doigt et un stylet envoient les mêmes événements de pointeur, et les touches envoient les leurs.</Lead>
+        <Example id="reference/web/pointer-keys"/>
+        <p>Cliquez dans le cadre, puis appuyez sur une touche. Le point va là où vous avez pointé.</p>
+
+        <h2>Suivre le pointeur</h2>
+        <p><code>pointerdown</code>, <code>pointermove</code> et <code>pointerup</code> valent pour tous les appareils. <code>clientX</code> et <code>clientY</code> partent du coin de la fenêtre.</p>
+        <Code type="js" text={"pad.addEventListener(\"pointermove\", (event) => {\n" +
+            "  console.log(event.clientX, event.clientY);\n" +
+            "});"}/>
+        <p>En Froglet : <code>e.clientX</code> dans <code>addEventListener("pointermove", …)</code>, voyez <Xref page="learn/05-scripts">la leçon sur les scripts</Xref>.</p>
+
+        <h2>Faire glisser quelque chose</h2>
+        <p>Capturez le pointeur à l’appui : les mouvements continuent d’arriver à votre élément, même hors de lui.</p>
+        <Code type="js" text={"pad.addEventListener(\"pointerdown\", (event) => {\n" +
+            "  pad.setPointerCapture(event.pointerId);\n" +
+            "});"}/>
+        <p>Sur un écran tactile, donnez à l’élément <code>touch-action: none</code> dans la feuille de style : le doigt le déplace au lieu de faire défiler la page.</p>
+
+        <h2>Lire une touche</h2>
+        <p><code>key</code> est ce qui a été tapé, <code>code</code> la position de la touche sur le clavier. Un élément entend les touches quand il a le focus ; <code>tabindex="0"</code> permet à tout élément de le prendre.</p>
+        <Code type="js" text={"document.addEventListener(\"keydown\", (event) => {\n" +
+            "  if ((event.ctrlKey || event.metaKey)\n" +
+            "      && event.key === \"s\") {\n" +
+            "    event.preventDefault();\n" +
+            "  }\n" +
+            "});"}/>
+        <p><code>metaKey</code> est la touche Commande d’un Mac.</p>
+
+        <h2>Ce que porte chaque événement</h2>
+        <table>
+            <thead><tr><th>Sorte</th><th>À savoir</th></tr></thead>
+            <tbody>
+                <tr><td><code>MouseEvent</code></td><td><code>clientX</code>, <code>pageX</code>, <code>offsetX</code>, <code>button</code>, <code>buttons</code>, <code>movementX</code>, <code>shiftKey</code>, <code>ctrlKey</code>, <code>altKey</code>, <code>metaKey</code></td></tr>
+                <tr><td><code>PointerEvent</code></td><td><code>pointerId</code>, <code>pointerType</code>, <code>pressure</code>, <code>width</code>, <code>height</code>, <code>tiltX</code>, <code>isPrimary</code>, <code>getCoalescedEvents()</code></td></tr>
+                <tr><td><code>WheelEvent</code></td><td><code>deltaX</code>, <code>deltaY</code>, <code>deltaMode</code></td></tr>
+                <tr><td><code>KeyboardEvent</code></td><td><code>key</code>, <code>code</code>, <code>repeat</code>, <code>location</code>, <code>isComposing</code>, <code>getModifierState(name)</code></td></tr>
+                <tr><td><code>FocusEvent</code></td><td><code>relatedTarget</code>, l’autre élément</td></tr>
+                <tr><td><code>TouchEvent</code></td><td><code>touches</code>, <code>targetTouches</code>, <code>changedTouches</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les interfaces</h2>
+        <p>Sur un écran tactile, le doigt envoie aussi <code>touchstart</code>, <code>touchmove</code> et <code>touchend</code>, avec les deux interfaces qui suivent. Pour du code neuf, les événements de pointeur suffisent.</p>
+        <h3><code>Touch</code></h3>
+        <p>Un doigt posé sur l’écran, lu dans <code>event.touches[0]</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>identifier</code></td><td>Le même du début à la fin</td></tr>
+                <tr><td><code>target</code></td><td>Là où il a commencé</td></tr>
+                <tr><td><code>clientX</code>, <code>clientY</code>, <code>pageX</code>, <code>screenX</code></td><td>Sa position</td></tr>
+                <tr><td><code>radiusX</code>, <code>radiusY</code>, <code>rotationAngle</code>, <code>force</code></td><td>Sa forme et sa pression</td></tr>
+            </tbody>
+        </table>
+        <h3><code>TouchList</code></h3>
+        <p>Les doigts d’un événement tactile : <code>touches</code>, <code>targetTouches</code>, <code>changedTouches</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item(i)</code>, <code>[i]</code></td><td>Compter et lire</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

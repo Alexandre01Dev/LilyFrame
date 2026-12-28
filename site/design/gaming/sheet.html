@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>Les lampes</title>
+<!-- The page that is laid over the game, then put in its scene, on the computer's glass. One page, for both. -->
+<style>
+@font-face{font-family:Fira;src:url(../../polices/FiraSans-Medium.woff2);font-weight:500}
+*{box-sizing:border-box;margin:0;padding:0}html{font:500 2.7vw/1.2 Fira,"Fira Sans",sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden}
+body{height:100vh;padding:5vw 5.4vw;background:var(--back,#FF8E72);color:var(--ink,#2A1420);position:relative;overflow:hidden}
+h1{font-weight:500;font-size:6.6vw;letter-spacing:-.035em;line-height:1}.count{position:absolute;right:5.4vw;top:4.6vw;font-size:7.4vw;letter-spacing:-.03em;line-height:1}
+ul{position:absolute;left:5.4vw;right:5.4vw;bottom:5vw;height:34vw;display:grid;grid-template-columns:repeat(5,1fr);gap:1.6vw;list-style:none}
+li{position:relative;border-radius:2.6vw;background:#2A1420;color:#FFF3D6;padding:2vw}li p{position:absolute;left:0;right:0;top:19.6vw;text-align:center;font-size:3.1vw}
+li img{position:absolute;left:50%;top:3.6vw;width:11vw;height:13vw;margin-left:-5.5vw;opacity:.34}
+li i{position:absolute;left:50%;bottom:2.5vw;width:9.6vw;height:5.4vw;margin-left:-4.8vw;border-radius:2.7vw;background:#5B4250}li i::before{content:""}li u{position:absolute;left:.6vw;top:.6vw;width:4.2vw;height:4.2vw;border-radius:50%;background:#FFF3D6}
+li.lit{background:#FFF3D6;color:#2A1420}li.lit img{opacity:1}li.lit i{background:#1F8A55}li.lit u{left:4.8vw}
+.arrow{position:absolute;left:0;top:0;width:4.6vw;height:5.4vw;fill:#fff;stroke:#10222A;stroke-width:1.4}
+li.held i{outline:.7vw solid #FFCF5C}
+li,li i,li u,li img{transition:transform .22s cubic-bezier(.2,.8,.3,1.3),background-color .2s,left .22s,opacity .2s}
+.by-hand .arrow{visibility:hidden}.by-hand li{cursor:pointer}.by-hand li:hover{transform:translateY(-1.2vw)}.by-hand li:hover img{opacity:1;transform:rotate(-9deg) scale(1.08)}.by-hand li:active{transform:scale(.96)}
+@media(prefers-reduced-motion:reduce){li,li i,li u,li img{transition:none}}</style></head>
+<body><h1></h1><p class="count"></p><ul></ul><svg class="arrow" viewBox="0 0 24 28"><path d="M3 2v20l5.200-4.600 3.500 8 3.900-1.700-3.500-7.800 7-.6z"/></svg>
+<script>
+const NAMES = new URLSearchParams(location.search).get('names').split(','), row = document.querySelector('ul'), arrow = document.querySelector('.arrow'), count = document.querySelector('.count')
+document.documentElement.lang = new URLSearchParams(location.search).get('lang'); document.querySelector('h1').textContent = new URLSearchParams(location.search).get('title')
+row.innerHTML = NAMES.map(n => `<li><img src="../../home/sections/game/pc/frogs/hud/art/lantern.svg" alt=""><p>${n}</p><i><u></u></i></li>`).join('')
+const tiles = [...row.children]; let said = ''
+/** What the page shows: which lamps burn, its ground and its ink, and where its pointer is (from 0 to 1). */
+window.show = (lamps, back, ink, x, y) => {
+  const key = lamps.join() + back; if (key !== said) { said = key; tiles.forEach((t, i) => t.classList.toggle('lit', !!lamps[i])); count.textContent = lamps.filter(Boolean).length + ' / 5'; document.body.style.setProperty('--back', back); document.body.style.setProperty('--ink', ink) }
+  const at = `${(x * 100).toFixed(1)}%`, up = `${(y * 100).toFixed(1)}%`; if (arrow.style.left !== at) arrow.style.left = at; if (arrow.style.top !== up) arrow.style.top = up
+}
+/** Where a lamp's switch is, from 0 to 1. */
+window.spot = i => { const r = tiles[i].querySelector('i').getBoundingClientRect(); return [(r.left + r.width * .55) / innerWidth, (r.top + r.height * .5) / innerHeight] }
+// the pointer of who looks: while it is here, the one that is drawn leaves, and the five tiles are theirs
+const by = on => { window.hand = on; document.documentElement.classList.toggle('by-hand', on) }
+document.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' && !window.hand) by(true) }); document.documentElement.addEventListener('pointerleave', () => by(false)); tiles.forEach((t, i) => t.addEventListener('click', () => window.press?.(i)))
+show([0, 0, 0, 0, 0], '#FF8E72', '#2A1420', .5, .5)
+</script></body></html>

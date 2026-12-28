@@ -1,4 +1,4 @@
-// from: 201efb0d
+// from: 7a593ae3
 include std.dom;
 import site.{Page, Lead, Run, Code, Xref};
 
@@ -45,7 +45,7 @@ export fun App(): Node {
         <h2>À savoir avant de commencer</h2>
         <ul>
             <li>La page peut lire les fichiers de son propre dossier. Pour une adresse au-dehors, voyez <Xref page="guides/network">Utiliser le réseau</Xref>.</li>
-            <li>Les outils du navigateur, comme l’extension de React, ne suivent pas. LilyFrame a son propre <Xref page="learn/12-inside">inspecteur</Xref>.</li>
+            <li>Les outils du navigateur, comme l’extension de React, ne suivent pas. LilyFrame a son propre <Xref page="learn/23-inside">inspecteur</Xref>.</li>
             <li>Pendant le travail, <code>npm run build -- --watch</code> écrit le dossier à chaque changement, et <code>froglight --site dist --watch</code> le montre.</li>
         </ul>
     </Page>;

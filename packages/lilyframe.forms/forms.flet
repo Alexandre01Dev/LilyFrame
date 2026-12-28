@@ -1,0 +1,99 @@
+/// Collect errors per field so a multi-field form can present them all at once.
+export class Fields {
+    /// Current field validation messages.
+    var errors: Map<String, String> = {};
+    /// Set or clear a validation error for one field.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A false condition records the message. A successful recheck removes it. No validation exception is thrown.
+    ///
+    /// @example
+    /// ```froglet
+    /// fields.check("title", title.trim() != "", "Enter a title.");
+    /// ```
+    fun check(key: String, valid: Bool, message: String) {
+        if (!valid) { this.errors[key] = message; }
+        else { this.errors.remove(key); }
+    }
+    /// Read a field's current validation message.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Returns an empty string when the key has no error.
+    ///
+    /// @example
+    /// ```froglet
+    /// fields.message("title");
+    /// ```
+    fun message(key: String): String { return this.errors.get(key) ?? ""; }
+    /// Test whether the error map is empty.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Returns false while any key has an error. Fields that have never been checked do not affect the result.
+    ///
+    /// @example
+    /// ```froglet
+    /// fields.valid();
+    /// ```
+    fun valid(): Bool { return this.errors.length == 0; }
+}
+
+/// Cursor history for navigating a paginated collection.
+export class Pages {
+    /// Visited cursors starting with zero.
+    var cursors: List<Int>;
+    /// Continuation cursor returned by the current page.
+    var next = 0;
+    /// Requested number of items per page.
+    var limit: Int;
+    /// Initialize `Pages`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Choose a positive size within the server limit. The cursor tracker does not enforce that limit.
+    ///
+    /// @example
+    /// ```froglet
+    /// Pages(20);
+    /// ```
+    init(limit: Int) { this.limit = limit; this.cursors = [0]; }
+    /// Read the cursor for the selected page.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Starts at zero. Keep the initial cursor in the stack when maintaining custom navigation state.
+    ///
+    /// @example
+    /// ```froglet
+    /// pages.current();
+    /// ```
+    fun current(): Int { return this.cursors[this.cursors.length - 1]; }
+    /// Push the next server cursor and reset next until a response arrives.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A zero or non-increasing next cursor leaves the current page unchanged.
+    ///
+    /// @example
+    /// ```froglet
+    /// pages.forward();
+    /// ```
+    fun forward() {
+        if (this.next > this.current()) { this.cursors.add(this.next); this.next = 0; }
+    }
+    /// Pop the current cursor and reset next for the previous page.
+    ///
+    /// **Failure behavior**
+    ///
+    /// At the first page this does nothing.
+    ///
+    /// @example
+    /// ```froglet
+    /// pages.back();
+    /// ```
+    fun back() {
+        if (this.cursors.length > 1) { this.cursors.removeAt(this.cursors.length - 1); this.next = 0; }
+    }
+}

@@ -1,0 +1,36 @@
+// from: f9e98494
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lily.workspace</code> garde les règles des panneaux qui bougent : dans quel ordre, avec quelle largeur, où tombe ce qu’on dépose, et qui peut voir chacun.</Lead>
+        <Example id="packages/workspace"/>
+        <p>Tirez le bord vert, passez le curseur sur le cadre, puis cochez <em>Ce carnet est à moi</em>.</p>
+        <p>Le paquet ne dessine rien et ne garde rien : l’allure, le stockage et les permissions sont à vous.</p>
+
+        <h2>L’ajouter</h2>
+        <Excerpt id="packages/workspace" file="project.pad"/>
+
+        <h2>Inscrire des panneaux</h2>
+        <Excerpt id="packages/workspace" file="main.fletx" lines="6-16"/>
+        <p><code>register(owner, panel)</code> répond <code>false</code> pour un emplacement inconnu, un deuxième panneau du même id, un titre vide, ou un id avec d’autres signes que des lettres, des chiffres, <code>_ - .</code>. L’id d’un panneau est <code>owner:id</code> : deux parties ne peuvent pas se prendre leurs noms.</p>
+        <p><code>visible(slot, grants, preference)</code> donne les panneaux d’un emplacement : ceux sans permission, et ceux dont la permission est dans <code>grants</code>. Redemandez quand les rôles changent. <code>remove(owner)</code> retire les panneaux d’une partie.</p>
+        <Care>Une commande est un nom que votre propre liste transforme en action. Vérifiez de nouveau la permission quand la commande s’exécute.</Care>
+
+        <h2>Redimensionner et déposer</h2>
+        <p><code>splitPosition(extent, requested, minimum)</code> garde les deux côtés utilisables : jamais moins que <code>minimum</code>, et la moitié chacun quand la place manque. <code>dropZone(x, y, w, h)</code> répond <code>left</code>, <code>right</code>, <code>top</code>, <code>bottom</code> ou <code>center</code> : le bord le plus proche dans le quart extérieur.</p>
+
+        <h2>Chaque nom</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>Panel(id, slot, title, command, permission)</code></td><td>cinq textes ; <code>permission</code> peut être <code>""</code></td></tr>
+                <tr><td><code>Registry(slots: List&lt;String&gt;)</code></td><td>avec <code>register</code>, <code>remove</code>, <code>visible</code></td></tr>
+                <tr><td><code>ordered(raw: String, available: List&lt;String&gt;): List&lt;String&gt;</code></td><td>les ids d’un ordre enregistré, séparés par des virgules : les inconnus et les doublons partent, les nouveaux viennent à la fin</td></tr>
+                <tr><td><code>splitPosition(extent: Int, requested: Int, minimum: Int): Int</code></td><td>où va le séparateur</td></tr>
+                <tr><td><code>dropZone(x: Float, y: Float, w: Float, h: Float): String</code></td><td>où tombe ce qu’on dépose</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

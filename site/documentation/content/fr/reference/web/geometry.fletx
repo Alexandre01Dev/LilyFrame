@@ -1,0 +1,165 @@
+// from: d915c270
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un script demande où est un élément et quelle taille il a, et calcule avec des points, des rectangles et des transformations.</Lead>
+        <Example id="reference/web/geometry"/>
+        <p>Appuyez sur <em>Tourner</em> : la boîte qui contient la feuille tournée grandit. Changez le <code>15</code> de l’angle.</p>
+
+        <h2>Où est cet élément</h2>
+        <p><code>getBoundingClientRect</code> donne le rectangle que couvre l’élément, compté depuis le coin de la fenêtre, transformations comprises.</p>
+        <Code type="js" text={"const box = pad.getBoundingClientRect();\n" +
+            "console.log(box.left, box.top,\n" +
+            "  box.width, box.height);"}/>
+        <p>En Froglet : <code>pad.getBoundingClientRect()</code> et <code>pad.offsetWidth</code>, voyez <Xref page="learn/05-scripts">la leçon sur les scripts</Xref>.</p>
+
+        <h2>Taille et défilement</h2>
+        <table>
+            <thead><tr><th>Membre</th><th>À savoir</th></tr></thead>
+            <tbody>
+                <tr><td><code>offsetWidth</code>, <code>offsetHeight</code></td><td>Taille avec bordure et marge intérieure</td></tr>
+                <tr><td><code>clientWidth</code>, <code>clientHeight</code></td><td>Taille sans la bordure</td></tr>
+                <tr><td><code>scrollWidth</code>, <code>scrollHeight</code></td><td>Taille de tout le contenu</td></tr>
+                <tr><td><code>scrollTop</code>, <code>scrollTo(x, y)</code>, <code>scrollBy</code></td><td>Lire et régler le défilement</td></tr>
+                <tr><td><code>scrollIntoView()</code></td><td>L’amener dans la vue</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Ce qui est sous un point</h2>
+        <Code type="js" text={"const what = document.elementFromPoint(100, 60);"}/>
+
+        <h2>Calculer une transformation</h2>
+        <p>Une matrice réunit un déplacement, une rotation et une échelle dans un seul objet. Sa forme texte va droit dans <code>style.transform</code>.</p>
+        <Code type="js" text={"const m = new DOMMatrix().translate(10, 0).rotate(15);\n" +
+            "pad.style.transform = m.toString();"}/>
+
+        <h2>Les interfaces</h2>
+        <h3><code>DOMRectReadOnly</code></h3>
+        <p>Un rectangle que l’on lit, comme le <code>contentRect</code> d’un observateur de taille.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>x</code>, <code>y</code>, <code>width</code>, <code>height</code></td><td>Le rectangle</td></tr>
+                <tr><td><code>top</code>, <code>right</code>, <code>bottom</code>, <code>left</code></td><td>Ses côtés</td></tr>
+                <tr><td><code>toJSON()</code></td><td>En objet simple</td></tr>
+                <tr><td><code>DOMRectReadOnly.fromRect(r)</code></td><td>Une copie</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DOMRect</code></h3>
+        <p>Le même, et vous pouvez écrire <code>x</code>, <code>y</code>, <code>width</code>, <code>height</code> : <code>new DOMRect()</code> ou <code>getBoundingClientRect()</code>.</p>
+        <h3><code>DOMPointReadOnly</code></h3>
+        <p>Un point que l’on lit.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>x</code>, <code>y</code>, <code>z</code>, <code>w</code></td><td>Ses coordonnées</td></tr>
+                <tr><td><code>matrixTransform(m)</code></td><td>Le point, déplacé par une matrice</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DOMPoint</code></h3>
+        <p>Un point que l’on peut écrire : <code>new DOMPoint(x, y)</code>.</p>
+        <h3><code>DOMQuad</code></h3>
+        <p>Quatre coins, pas forcément d’aplomb avec l’écran : <code>DOMQuad.fromRect(r)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>p1</code>, <code>p2</code>, <code>p3</code>, <code>p4</code></td><td>Les coins</td></tr>
+                <tr><td><code>getBounds()</code></td><td>Le rectangle qui les entoure</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DOMMatrixReadOnly</code></h3>
+        <p>Une transformation que l’on lit. Ses méthodes rendent une nouvelle matrice.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>translate</code>, <code>scale</code>, <code>rotate</code>, <code>skewX</code></td><td>Une nouvelle matrice</td></tr>
+                <tr><td><code>multiply(m)</code>, <code>inverse()</code></td><td>Combiner, défaire</td></tr>
+                <tr><td><code>transformPoint(p)</code></td><td>Déplacer un point</td></tr>
+                <tr><td><code>a b c d e f</code>, <code>m11 … m44</code></td><td>Les nombres</td></tr>
+                <tr><td><code>is2D</code>, <code>isIdentity</code></td><td>Ce qu’elle est</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DOMMatrix</code></h3>
+        <p>Une matrice qui se modifie sur place : <code>new DOMMatrix()</code>, ou à partir d’un texte CSS.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>translateSelf</code>, <code>scaleSelf</code>, <code>rotateSelf</code></td><td>Modifier celle-ci</td></tr>
+                <tr><td><code>multiplySelf(m)</code>, <code>invertSelf()</code></td><td>Combiner, défaire</td></tr>
+                <tr><td><code>setMatrixValue(text)</code></td><td>Lire une transformation CSS</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Dans un dessin SVG</h2>
+        <p>Les formes de <code>&lt;svg></code> ont leurs propres mesures, dans les unités du dessin.</p>
+        <h3><code>SVGGraphicsElement</code></h3>
+        <p>Une forme, un groupe ou un texte d’un dessin.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>getBBox()</code></td><td>Sa boîte dans le dessin</td></tr>
+                <tr><td><code>getCTM()</code>, <code>getScreenCTM()</code></td><td>La matrice vers le dessin, ou vers l’écran</td></tr>
+                <tr><td><code>transform</code></td><td>Son attribut <code>transform</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>SVGGeometryElement</code></h3>
+        <p>Une forme qui a un contour : chemin, cercle, rectangle, ligne et semblables.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>getTotalLength()</code></td><td>La longueur du contour</td></tr>
+                <tr><td><code>getPointAtLength(d)</code></td><td>Le point à cette distance</td></tr>
+                <tr><td><code>isPointInFill(p)</code>, <code>isPointInStroke(p)</code></td><td>Si un point est dedans, ou sur le trait</td></tr>
+            </tbody>
+        </table>
+        <h3><code>SVGLength</code></h3>
+        <p>Une longueur d’attribut : <code>rect.width.baseVal</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>Dans les unités du dessin</td></tr>
+                <tr><td><code>valueAsString</code>, <code>unitType</code></td><td>Telle qu’écrite</td></tr>
+                <tr><td><code>newValueSpecifiedUnits(t, v)</code></td><td>L’écrire</td></tr>
+            </tbody>
+        </table>
+        <h3><code>SVGAnimatedString</code></h3>
+        <p>La classe d’un élément de dessin : <code>shape.className.baseVal</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>baseVal</code></td><td>Le texte, en lecture et en écriture</td></tr>
+                <tr><td><code>animVal</code></td><td>Le texte en vigueur</td></tr>
+            </tbody>
+        </table>
+        <h3><code>SVGPointList</code></h3>
+        <p>Les sommets d’un polygone ou d’une ligne brisée : <code>shape.points</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>numberOfItems</code>, <code>getItem(i)</code></td><td>Lire</td></tr>
+                <tr><td><code>appendItem</code>, <code>insertItemBefore</code>, <code>removeItem</code>, <code>clear</code></td><td>Changer</td></tr>
+            </tbody>
+        </table>
+        <h3><code>SVGTransformList</code></h3>
+        <p>Les transformations d’une forme : <code>shape.transform.baseVal</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>numberOfItems</code>, <code>getItem(i)</code></td><td>Lire</td></tr>
+                <tr><td><code>appendItem</code>, <code>removeItem</code>, <code>clear</code></td><td>Changer</td></tr>
+                <tr><td><code>consolidate()</code></td><td>Les réunir en une seule</td></tr>
+            </tbody>
+        </table>
+        <h3><code>SVGTransform</code></h3>
+        <p>Une transformation de cette liste.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>type</code>, <code>angle</code>, <code>matrix</code></td><td>Ce qu’elle fait</td></tr>
+                <tr><td><code>setTranslate</code>, <code>setScale</code>, <code>setRotate</code>, <code>setSkewX</code></td><td>La changer</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

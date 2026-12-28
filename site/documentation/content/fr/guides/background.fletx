@@ -1,0 +1,39 @@
+// from: 429e8ddc
+include std.dom;
+import site.{Page, Lead, Example, Code, Excerpt, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un long travail va dans un worker, pour que la page continue de répondre. Un travail qui demande des fichiers ou vos propres secrets va dans un programme à côté de la page.</Lead>
+        <Example id="guides/background"/>
+        <p>Appuyez sur <code>Compter les nombres premiers</code>, puis touchez le second bouton pendant le calcul.</p>
+
+        <h2>Choisir l’endroit</h2>
+        <table>
+            <thead><tr><th>Le travail</th><th>Où</th><th>Ce qu’il demande</th></tr></thead>
+            <tbody>
+                <tr><td>un long calcul</td><td>un <code>Worker</code>, un second script de la page</td><td>rien</td></tr>
+                <tr><td>des fichiers, d’autres programmes, des paquets de npm</td><td>votre programme Node</td><td><code>--grant node</code></td></tr>
+                <tr><td>une bibliothèque écrite en C, en Rust ou dans un autre langage</td><td>un greffon</td><td><code>--plugin nom=bibliothèque</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Un worker</h2>
+        <p>La page envoie une valeur avec <code>postMessage</code>, le worker répond de la même façon :</p>
+        <Excerpt id="guides/background" file="work.js"/>
+        <Code file="notes/notes.js" text={"const worker = new Worker('work.js');\nworker.onmessage = (event) => {\n  found.textContent = event.data;\n};\nworker.postMessage(3000000);"}/>
+        <p>Les deux côtés reçoivent des copies. Un worker n’a pas de page : il envoie son résultat, et la page le montre. Il a <code>fetch</code> pour les fichiers du dossier, des minuteries et un stockage, et aucune des permissions. Les scripts de la page et de ses workers se partagent 64 Mo.</p>
+        <p>Depuis un écran Froglet, <code>send("count", "3000000")</code> atteint un petit script qui parle au worker, comme le fait <code>page.js</code> ci-dessus.</p>
+        <p><code>terminate()</code> arrête un worker dont on ne veut plus. Dites à la personne qu’un calcul est en cours, comme le fait la ligne <code>Calcul en cours…</code>, et donnez-lui un moyen d’arrêter quand il dure.</p>
+
+        <h2>Un programme à côté</h2>
+        <p>Un programme Node peut lire des fichiers, lancer d’autres programmes et garder ce que la page ne doit pas voir. La page le démarre et l’écoute :</p>
+        <Code file="notes/notes.js" text={"const lily = window.lilyframe;\nconst { id } = lily.node.start({ main: 'backend.js' });\nlily.node.listen(id, {\n  onMessage: (text) => { found.textContent = text; },\n});\nlily.node.send(id, 'lily.txt');"}/>
+        <p>Dans <code>backend.js</code>, <code>process.on('message', …)</code> reçoit et <code>process.send</code> répond. La <Xref page="learn/22-node">leçon 22</Xref> le fait depuis un écran Froglet, et <Xref page="reference/host/node">Node dans la référence</Xref> liste chaque fonction.</p>
+        <Care>Un mot de passe ou une clé payante n’a rien à faire dans une application que vous donnez : qui a les fichiers peut le lire, dans la page ou à côté. Gardez-le sur un serveur à vous et interrogez ce serveur.</Care>
+
+        <h2>Votre code natif</h2>
+        <p>Un <Xref page="reference/host/plugins">greffon</Xref> est une bibliothèque qui exporte quelques fonctions C. La page l’appelle par son nom. Prenez-le quand le travail est déjà écrit dans un langage natif.</p>
+        <p>Les membres d’un worker sont dans <Xref page="reference/web/workers">les workers</Xref>.</p>
+    </Page>;
+}

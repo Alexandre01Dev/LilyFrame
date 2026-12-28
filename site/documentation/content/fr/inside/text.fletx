@@ -1,0 +1,21 @@
+// from: a1bb4b48
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une phrase est une suite de lettres. Cette étape la coupe en lignes qui tiennent, et place chaque lettre.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
+        <p>La note est étroite : <em>Neuf nénuphars, partagés</em> se tient sur une première ligne, la fin sur une seconde.</p>
+
+        <h2>Où une ligne peut finir</h2>
+        <p>Des espaces qui se suivent n’en font plus qu’une. Une ligne finit à une espace, ou après un trait d’union dans un mot comme <code>peut-être</code>. Le moteur remplit une ligne mot après mot tant qu’ils tiennent, puis commence la suivante. <code>white-space</code> change ces règles, pour du code par exemple.</p>
+
+        <h2>Où va chaque lettre</h2>
+        <p>Chaque lettre prend la largeur que lui donne sa police. Certaines paires se dessinent plus serrées, comme <em>A</em> et <em>V</em>, quand la police le dit. Un texte écrit de droite à gauche est mis en ordre selon les règles d’Unicode, et <code>text-align: justify</code> partage la place vide entre les mots.</p>
+        <p>Les polices sont dessinées par la bibliothèque graphique de FrogEngine, qui donne au moteur la largeur et la hauteur de chaque lettre.</p>
+
+        <h2>Où lire la suite</h2>
+        <p>Le dossier <code>native/lilyframe-ui</code>, pour les lignes et les mots. Ensuite : <Xref page="inside/painting">des boîtes à l’image</Xref>.</p>
+    </Page>;
+}

@@ -1,0 +1,41 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Before you send your application, run one pass: it checks, it looks, it tries, it packs, and it opens the result without your project.</Lead>
+
+        <h2>The pass, in order</h2>
+        <Run command={"frog check --no-fix notes/notes.fletx"} answer={"OK notes.fletx (132 functions, 3277 instructions)"}/>
+        <Run command={"frog build --target web notes -o out"}/>
+        <Run command={"froglight --site out --app --size 720x480 --capture light.bmp"}/>
+        <Run command={"froglight --site out --app --color-scheme dark --size 720x480 --capture dark.bmp"}/>
+        <Run command={"froglight --site out --app --zoom 200 --size 720x480 --capture large.bmp"}/>
+        <Run command={"froglight --site out --app --test notes.test.flet"}/>
+        <Run command={"froglight --site out --app --build notes.lfb"}/>
+        <p>In a page in JavaScript, there is nothing to build first: write <code>--site notes</code> in place of <code>--site out</code>. Give each command the permissions of your application, with <code>--grant</code>.</p>
+
+        <h2>Look at the pictures</h2>
+        <p>Open the three images. Is every word readable at night? At 200 percent, is every button still there? <Xref page="guides/picture-of-a-page">Take a picture of a page</Xref> compares two of them.</p>
+
+        <h2>Keep one test</h2>
+        <p>A test clicks and reads, so that you do not have to do it by hand for each version:</p>
+        <Code file="notes.test.flet" text={"test(\"saving says so\") {\n    page.locator(\"button\").click();\n    expect(page.locator(\"#said\")).toHaveText(\"Saved.\");\n}"}/>
+        <p>The terminal ends with <code>1 passed, 0 failed</code>. See <Xref page="reference/tests">the tests</Xref>.</p>
+
+        <h2>Open the file without your folder</h2>
+        <p>Move the folder of your project somewhere else, then open <code>notes.lfb</code>:</p>
+        <Run command={"froglight notes.lfb --app --size 720x480"}/>
+        <p>Pictures, fonts, sound, video and workers are inside. If something is missing now, it was still being read from your folder.</p>
+        <Care>A <code>.json</code> or a <code>.txt</code> file beside your page is not put in the <code>.lfb</code>. Write data that the application needs in a <code>.js</code> file, or in the script that reads it.</Care>
+
+        <h2>Last questions</h2>
+        <ol>
+            <li>Which permissions does the application ask? Give the smallest that works: see <Xref page="guides/permissions">permissions</Xref>.</li>
+            <li>Is there a password or a key in the files? Take it out: whoever has the file can read it.</li>
+            <li>Which version is this? Write it where the person can read it, on the screen or in the name of what you send.</li>
+            <li>Does it have its name and its icon? They come from the <Xref page="reference/host/manifest">manifest</Xref>.</li>
+        </ol>
+        <p>Then make what the person will open: <Xref page="guides/package">Hand over your application</Xref>.</p>
+    </Page>;
+}

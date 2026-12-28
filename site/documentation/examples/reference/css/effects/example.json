@@ -1,0 +1,15 @@
+{
+    "id": "reference/css/effects",
+    "folder": "effects",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": {
+        "html": "froglight --site effects --size 720x440",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 360
+    }
+}

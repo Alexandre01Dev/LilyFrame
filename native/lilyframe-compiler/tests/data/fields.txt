@@ -1,0 +1,279 @@
+# Fields and what Edge 159 says of each, in French (controle-css/forms.js, edge-forms.js): the element (the one of class e, else the first), the flags of its
+# validity, whether it is judged, which of :valid and :invalid it matches, its validationMessage; a tab between, an end of line as \n.
+<input type="text" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="text">	valid	judged	valid	
+<input type="text" required disabled>	valid	barred	neither	
+<input type="text" required readonly>	valid	barred	neither	
+<input type="text" required value="x">	valid	judged	valid	
+<input type="search" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="search">	valid	judged	valid	
+<input type="search" required disabled>	valid	barred	neither	
+<input type="search" required readonly>	valid	barred	neither	
+<input type="search" required value="x">	valid	judged	valid	
+<input type="tel" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="tel">	valid	judged	valid	
+<input type="tel" required disabled>	valid	barred	neither	
+<input type="tel" required readonly>	valid	barred	neither	
+<input type="tel" required value="x">	valid	judged	valid	
+<input type="url" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="url">	valid	judged	valid	
+<input type="url" required disabled>	valid	barred	neither	
+<input type="url" required readonly>	valid	barred	neither	
+<input type="url" required value="x">	typeMismatch	judged	invalid	Veuillez entrer un code URL.
+<input type="email" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="email">	valid	judged	valid	
+<input type="email" required disabled>	valid	barred	neither	
+<input type="email" required readonly>	valid	barred	neither	
+<input type="email" required value="x">	typeMismatch	judged	invalid	Insérez un symbole « @ » dans l'adresse e-mail. « x » ne contient pas de « @ ».
+<input type="password" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="password">	valid	judged	valid	
+<input type="password" required disabled>	valid	barred	neither	
+<input type="password" required readonly>	valid	barred	neither	
+<input type="password" required value="x">	valid	judged	valid	
+<input type="number" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="number">	valid	judged	valid	
+<input type="number" required disabled>	valid	barred	neither	
+<input type="number" required readonly>	valid	barred	neither	
+<input type="number" required value="x">	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="date" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="date">	valid	judged	valid	
+<input type="date" required disabled>	valid	barred	neither	
+<input type="date" required readonly>	valid	barred	neither	
+<input type="date" required value="x">	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="month" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="month">	valid	judged	valid	
+<input type="month" required disabled>	valid	barred	neither	
+<input type="month" required readonly>	valid	barred	neither	
+<input type="month" required value="x">	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="week" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="week">	valid	judged	valid	
+<input type="week" required disabled>	valid	barred	neither	
+<input type="week" required readonly>	valid	barred	neither	
+<input type="week" required value="x">	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="time" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="time">	valid	judged	valid	
+<input type="time" required disabled>	valid	barred	neither	
+<input type="time" required readonly>	valid	barred	neither	
+<input type="time" required value="x">	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="datetime-local" required>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="datetime-local">	valid	judged	valid	
+<input type="datetime-local" required disabled>	valid	barred	neither	
+<input type="datetime-local" required readonly>	valid	barred	neither	
+<input type="datetime-local" required value="x">	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<input type="range" required>	valid	judged	valid	
+<input type="range">	valid	judged	valid	
+<input type="range" required disabled>	valid	barred	neither	
+<input type="range" required readonly>	valid	barred	neither	
+<input type="range" required value="x">	valid	judged	valid	
+<input type="color" required>	valid	judged	valid	
+<input type="color">	valid	judged	valid	
+<input type="color" required disabled>	valid	barred	neither	
+<input type="color" required readonly>	valid	barred	neither	
+<input type="color" required value="x">	valid	judged	valid	
+<input type="checkbox" required>	valueMissing	judged	invalid	Veuillez cocher cette case si vous souhaitez continuer.
+<input type="checkbox">	valid	judged	valid	
+<input type="checkbox" required disabled>	valueMissing	barred	neither	
+<input type="checkbox" required readonly>	valueMissing	barred	neither	
+<input type="checkbox" required value="x">	valueMissing	judged	invalid	Veuillez cocher cette case si vous souhaitez continuer.
+<input type="radio" required>	valid	judged	valid	
+<input type="radio">	valid	judged	valid	
+<input type="radio" required disabled>	valid	barred	neither	
+<input type="radio" required readonly>	valid	barred	neither	
+<input type="radio" required value="x">	valid	judged	valid	
+<input type="file" required>	valueMissing	judged	invalid	Veuillez sélectionner un fichier.
+<input type="file">	valid	judged	valid	
+<input type="file" required disabled>	valueMissing	barred	neither	
+<input type="file" required readonly>	valueMissing	barred	neither	
+<input type="file" required value="x">	valueMissing	judged	invalid	Veuillez sélectionner un fichier.
+<input type="hidden" required>	valid	barred	neither	
+<input type="hidden">	valid	barred	neither	
+<input type="hidden" required disabled>	valid	barred	neither	
+<input type="hidden" required readonly>	valid	barred	neither	
+<input type="hidden" required value="x">	valid	barred	neither	
+<input type="submit" required>	valid	judged	valid	
+<input type="submit">	valid	judged	valid	
+<input type="submit" required disabled>	valid	barred	neither	
+<input type="submit" required readonly>	valid	barred	neither	
+<input type="submit" required value="x">	valid	judged	valid	
+<input type="image" required>	valid	barred	neither	
+<input type="image">	valid	barred	neither	
+<input type="image" required disabled>	valid	barred	neither	
+<input type="image" required readonly>	valid	barred	neither	
+<input type="image" required value="x">	valid	barred	neither	
+<input type="reset" required>	valid	barred	neither	
+<input type="reset">	valid	barred	neither	
+<input type="reset" required disabled>	valid	barred	neither	
+<input type="reset" required readonly>	valid	barred	neither	
+<input type="reset" required value="x">	valid	barred	neither	
+<input type="button" required>	valid	barred	neither	
+<input type="button">	valid	barred	neither	
+<input type="button" required disabled>	valid	barred	neither	
+<input type="button" required readonly>	valid	barred	neither	
+<input type="button" required value="x">	valid	barred	neither	
+<input type="email" value='a@b'>	valid	judged	valid	
+<input type="email" multiple value='a@b'>	valid	judged	valid	
+<input type="email" value='a@b.c'>	valid	judged	valid	
+<input type="email" multiple value='a@b.c'>	valid	judged	valid	
+<input type="email" value='a'>	typeMismatch	judged	invalid	Insérez un symbole « @ » dans l'adresse e-mail. « a » ne contient pas de « @ ».
+<input type="email" multiple value='a'>	typeMismatch	judged	invalid	Insérez un symbole « @ » dans l'adresse e-mail. « a » ne contient pas de « @ ».
+<input type="email" value='a@'>	typeMismatch	judged	invalid	Entrer une partie après « @ ». « a@ » est incomplet.
+<input type="email" multiple value='a@'>	typeMismatch	judged	invalid	Entrer une partie après « @ ». « a@ » est incomplet.
+<input type="email" value='@b'>	typeMismatch	judged	invalid	Entrer une partie suivie de « @ ». « @b » est incomplet.
+<input type="email" multiple value='@b'>	typeMismatch	judged	invalid	Entrer une partie suivie de « @ ». « @b » est incomplet.
+<input type="email" value='a b@c'>	typeMismatch	judged	invalid	Une partie suivie de « @ » ne doit pas contenir le symbole «   ».
+<input type="email" multiple value='a b@c'>	typeMismatch	judged	invalid	Une partie suivie de « @ » ne doit pas contenir le symbole «   ».
+<input type="email" value='a@b c'>	typeMismatch	judged	invalid	Une partie suivant « @ » ne doit pas contenir le symbole «   ».
+<input type="email" multiple value='a@b c'>	typeMismatch	judged	invalid	Une partie suivant « @ » ne doit pas contenir le symbole «   ».
+<input type="email" value=' a@b '>	valid	judged	valid	
+<input type="email" multiple value=' a@b '>	valid	judged	valid	
+<input type="email" value='a@b,c@d'>	typeMismatch	judged	invalid	Une partie suivant « @ » ne doit pas contenir le symbole « , ».
+<input type="email" multiple value='a@b,c@d'>	valid	judged	valid	
+<input type="email" value='a@-b'>	typeMismatch	judged	invalid	Veuillez entrer une adresse e-mail.
+<input type="email" multiple value='a@-b'>	typeMismatch	judged	invalid	Veuillez entrer une liste d’adresses e-mail séparées par des virgules.
+<input type="email" value='a@b-'>	typeMismatch	judged	invalid	Veuillez entrer une adresse e-mail.
+<input type="email" multiple value='a@b-'>	typeMismatch	judged	invalid	Veuillez entrer une liste d’adresses e-mail séparées par des virgules.
+<input type="email" value='a@b..c'>	typeMismatch	judged	invalid	« . » est utilisé à une position incorrecte dans « b..c ».
+<input type="email" multiple value='a@b..c'>	typeMismatch	judged	invalid	« . » est utilisé à une position incorrecte dans « b..c ».
+<input type="email" value='"a"@b'>	typeMismatch	judged	invalid	Une partie suivie de « @ » ne doit pas contenir le symbole « " ».
+<input type="email" multiple value='"a"@b'>	typeMismatch	judged	invalid	Une partie suivie de « @ » ne doit pas contenir le symbole « " ».
+<input type="email" value='a@[1.2.3.4]'>	typeMismatch	judged	invalid	Une partie suivant « @ » ne doit pas contenir le symbole « [ ».
+<input type="email" multiple value='a@[1.2.3.4]'>	typeMismatch	judged	invalid	Une partie suivant « @ » ne doit pas contenir le symbole « [ ».
+<input type="email" value='é@b'>	typeMismatch	judged	invalid	Une partie suivie de « @ » ne doit pas contenir le symbole « é ».
+<input type="email" multiple value='é@b'>	typeMismatch	judged	invalid	Une partie suivie de « @ » ne doit pas contenir le symbole « é ».
+<input type="email" value='a@é'>	valid	judged	valid	
+<input type="email" multiple value='a@é'>	valid	judged	valid	
+<input type="email" value='a!#$%&&#39;*+/=?^_`{|}~-@b'>	valid	judged	valid	
+<input type="email" multiple value='a!#$%&&#39;*+/=?^_`{|}~-@b'>	valid	judged	valid	
+<input type="email" multiple value="a@b,">	typeMismatch	judged	invalid	Veuillez entrer une adresse e-mail non vide.
+<input type="email" multiple value=",a@b">	typeMismatch	judged	invalid	Veuillez entrer une adresse e-mail non vide.
+<input type="email" multiple value="a@b, c@d">	valid	judged	valid	
+<input type="email" multiple value="a@b,,c@d">	typeMismatch	judged	invalid	Veuillez entrer une adresse e-mail non vide.
+<input type="email" multiple value=",">	typeMismatch	judged	invalid	Veuillez entrer une adresse e-mail non vide.
+<input type="url" value="http://a">	valid	judged	valid	
+<input type="url" value="http:">	typeMismatch	judged	invalid	Veuillez entrer un code URL.
+<input type="url" value="http://">	typeMismatch	judged	invalid	Veuillez entrer un code URL.
+<input type="url" value="a:b">	valid	judged	valid	
+<input type="url" value="a">	typeMismatch	judged	invalid	Veuillez entrer un code URL.
+<input type="url" value="//a">	typeMismatch	judged	invalid	Veuillez entrer un code URL.
+<input type="url" value="mailto:x">	valid	judged	valid	
+<input type="url" value=" http://a ">	valid	judged	valid	
+<input type="url" value="http://a b">	valid	judged	valid	
+<input type="url" value="http://a/ b">	valid	judged	valid	
+<input type="url" value="javascript:">	valid	judged	valid	
+<input type="url" value="data:,">	valid	judged	valid	
+<input type="url" value="1a:b">	typeMismatch	judged	invalid	Veuillez entrer un code URL.
+<input type="url" value="https://a:99999">	typeMismatch	judged	invalid	Veuillez entrer un code URL.
+<input type="url" value="https://é.fr">	valid	judged	valid	
+<input type="url" value="http://[::1]">	valid	judged	valid	
+<input type="url" value="http://[::1">	typeMismatch	judged	invalid	Veuillez entrer un code URL.
+<input type="url" value="file:///a">	valid	judged	valid	
+<input type="url" value="a+b.c-d:x">	valid	judged	valid	
+<input type="url" value="http:a">	valid	judged	valid	
+<input pattern="[a-z]+" value="abc">	valid	judged	valid	
+<input pattern="[a-z]+" value="aBc">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input pattern="[a-z]+" value="abc1">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input pattern="a|b" value="ab">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input pattern="" value="x">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input pattern="(" value="x">	valid	judged	valid	
+<input pattern="\d{3}" value="12">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input pattern="\d{3}" value="123">	valid	judged	valid	
+<input pattern="\p{Lu}" value="É">	valid	judged	valid	
+<input pattern="[^@]+@x" value="a@x">	valid	judged	valid	
+<input pattern="." value="😀">	valid	judged	valid	
+<input pattern="[\w--[a]]+" value="b">	valid	judged	valid	
+<input pattern="[\w--[a]]+" value="a">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input pattern="a" value="">	valid	judged	valid	
+<input pattern="^a$" value="a">	valid	judged	valid	
+<input pattern="(?=a)a" value="a">	valid	judged	valid	
+<input pattern="(a)\1" value="aa">	valid	judged	valid	
+<input pattern="(?<n>a)\k<n>" value="aa">	valid	judged	valid	
+<input pattern="a{2,}" value="aaaa">	valid	judged	valid	
+<input pattern="\u{61}" value="a">	valid	judged	valid	
+<input pattern="[a-" value="a">	valid	judged	valid	
+<input pattern="A" value="a">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input type="email" pattern="z" value="a@b">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input type="url" pattern="z" value="http://a">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input type="search" pattern="z" value="a">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input type="tel" pattern="z" value="a">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input type="password" pattern="z" value="a">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input type="number" pattern="z" value="3">	valid	judged	valid	
+<input type="checkbox" pattern="z" value="a">	valid	judged	valid	
+<input type="range" pattern="z" value="3">	valid	judged	valid	
+<input pattern="z" title="Only z" value="a">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input type="email" multiple pattern="a@b" value="a@b,a@c">	patternMismatch	judged	invalid	Veuillez respecter le format demandé.
+<input type="email" multiple pattern="a@." value="a@b,a@c">	valid	judged	valid	
+<input maxlength="2" value="abc">	valid	judged	valid	
+<input minlength="5" value="abc">	valid	judged	valid	
+<input type="number" min="2" max="8" step="" value="1">	rangeUnderflow	judged	invalid	La valeur doit être supérieure ou égale à 2.
+<input type="number" min="2" max="8" step="" value="2">	valid	judged	valid	
+<input type="number" min="2" max="8" step="" value="9">	rangeOverflow	judged	invalid	La valeur doit être inférieure ou égale à 8.
+<input type="number" min="2" max="8" step="" value="8">	valid	judged	valid	
+<input type="number" min="" max="" step="3" value="4">	valid	judged	valid	
+<input type="number" min="" max="" step="3" value="6">	valid	judged	valid	
+<input type="number" min="1" max="" step="3" value="4">	valid	judged	valid	
+<input type="number" min="1" max="" step="3" value="5">	stepMismatch	judged	invalid	Entrez une valeur valide. Les deux valeurs valides les plus proches sont 4 et 7.
+<input type="number" min="" max="" step="any" value="1.5">	valid	judged	valid	
+<input type="number" min="" max="" step="" value="1.5">	valid	judged	valid	
+<input type="number" min="" max="" step=".1" value="0.3">	valid	judged	valid	
+<input type="number" min="" max="" step=".1" value="0.35">	valid	judged	valid	
+<input type="number" min="" max="" step="0" value="1.5">	valid	judged	valid	
+<input type="number" min="" max="" step="-1" value="1.5">	valid	judged	valid	
+<input type="number" min="8" max="2" step="" value="5">	rangeUnderflow rangeOverflow	judged	invalid	La valeur minimale (8) doit être inférieure à la valeur maximale (2).
+<input type="number" min="x" max="y" step="z" value="5">	valid	judged	valid	
+<input type="number" min="" max="" step="" value="1e3">	valid	judged	valid	
+<input type="number" min="" max="" step="" value="+1">	valid	judged	valid	
+<input type="number" min="" max="" step="" value="1.">	valid	judged	valid	
+<input type="number" min="" max="" step="" value=".5">	valid	judged	valid	
+<input type="number" min="0.1" max="" step="0.1" value="0.7">	valid	judged	valid	
+<input type="number" min="100000000000000000000" max="" step="" value="1">	rangeUnderflow	judged	invalid	La valeur doit être supérieure ou égale à 1e+20.
+<input type="number" step="3" value="1">	valid	judged	valid	
+<input type="date" min="2020-01-02" max="2020-02-01" step="" value="2020-01-01">	rangeUnderflow	judged	invalid	La valeur doit être 02/01/2020 ou ultérieure.
+<input type="date" min="2020-01-02" max="2020-02-01" step="" value="2020-02-02">	rangeOverflow	judged	invalid	La valeur doit être 01/02/2020 ou antérieure.
+<input type="date" min="2020-01-02" max="2020-02-01" step="" value="2020-01-15">	valid	judged	valid	
+<input type="date" min="2020-01-02" max="" step="2" value="2020-01-03">	stepMismatch	judged	invalid	Entrez une valeur valide. Les deux valeurs valides les plus proches sont 02/01/2020 et 04/01/2020.
+<input type="date" min="2020-01-02" max="" step="2" value="2020-01-04">	valid	judged	valid	
+<input type="date" min="" max="" step="2" value="1970-01-02">	valid	judged	valid	
+<input type="month" min="2020-02" max="2020-05" step="" value="2020-01">	rangeUnderflow	judged	invalid	La valeur doit être février 2020 ou ultérieure.
+<input type="month" min="2020-02" max="2020-05" step="" value="2020-06">	rangeOverflow	judged	invalid	La valeur doit être mai 2020 ou antérieure.
+<input type="month" min="2020-02" max="" step="2" value="2020-03">	stepMismatch	judged	invalid	Entrez une valeur valide. Les deux valeurs valides les plus proches sont février 2020 et avril 2020.
+<input type="week" min="2020-W02" max="2020-W05" step="" value="2020-W01">	rangeUnderflow	judged	invalid	La valeur doit être Semaine 02, 2020 ou ultérieure.
+<input type="week" min="2020-W02" max="2020-W05" step="" value="2020-W06">	rangeOverflow	judged	invalid	La valeur doit être Semaine 05, 2020 ou antérieure.
+<input type="week" min="2020-W02" max="" step="2" value="2020-W03">	stepMismatch	judged	invalid	Entrez une valeur valide. Les deux valeurs valides les plus proches sont Semaine 02, 2020 et Semaine 04, 2020.
+<input type="time" min="10:00" max="12:00" step="" value="09:59">	rangeUnderflow	judged	invalid	La valeur doit être 10:00 ou ultérieure.
+<input type="time" min="10:00" max="12:00" step="" value="12:01">	rangeOverflow	judged	invalid	La valeur doit être 12:00 ou antérieure.
+<input type="time" min="22:00" max="02:00" step="" value="23:00">	valid	judged	valid	La valeur doit être 02:00 ou antérieure.
+<input type="time" min="22:00" max="02:00" step="" value="12:00">	rangeUnderflow rangeOverflow	judged	invalid	La valeur doit être comprise entre 22:00 et 02:00.
+<input type="time" min="" max="" step="" value="10:00:30">	valid	judged	valid	
+<input type="time" min="" max="" step="1" value="10:00:30">	valid	judged	valid	
+<input type="time" min="10:00" max="" step="7200" value="11:00">	stepMismatch	judged	invalid	Entrez une valeur valide. Les deux valeurs valides les plus proches sont 10:00 et 12:00.
+<input type="datetime-local" min="2020-01-01T10:00" max="2020-01-02T10:00" step="" value="2020-01-01T09:00">	rangeUnderflow	judged	invalid	La valeur doit être 01/01/2020 10:00 ou ultérieure.
+<input type="datetime-local" min="2020-01-01T10:00" max="2020-01-02T10:00" step="" value="2020-01-03T09:00">	rangeOverflow	judged	invalid	La valeur doit être 02/01/2020 10:00 ou antérieure.
+<input type="datetime-local" min="" max="" step="" value="2020-01-01T10:00:30">	valid	judged	valid	
+<input type="range" min="0" max="10" step="3" value="4">	valid	judged	valid	
+<input type="range" min="0" max="10" step="3" value="50">	valid	judged	valid	
+<input type="date" min="" max="" step="" value="2020-13-01">	valid	judged	valid	
+<input type="date" min="x" max="y" step="" value="2020-01-01">	valid	judged	valid	
+<textarea required></textarea>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<textarea required>\n\nx</textarea>	valid	judged	valid	
+<textarea required>  </textarea>	valid	judged	valid	
+<textarea required readonly></textarea>	valid	barred	neither	
+<textarea required disabled></textarea>	valid	barred	neither	
+<select required><option value="">-</option><option>1</option></select>	valueMissing	judged	invalid	Veuillez sélectionner un élément dans la liste.
+<select required><option>-</option><option value="">1</option></select>	valid	judged	valid	
+<select required><option>-</option><option value="" selected>1</option></select>	valid	judged	valid	
+<select required></select>	valueMissing	judged	invalid	Veuillez sélectionner un élément dans la liste.
+<select required multiple><option>1</option></select>	valueMissing	judged	invalid	Veuillez sélectionner un élément dans la liste.
+<select required multiple><option value="" selected>1</option></select>	valid	judged	valid	
+<select required size="4"><option value="">1</option></select>	valueMissing	judged	invalid	Veuillez sélectionner un élément dans la liste.
+<select required><optgroup label="g"><option value="">1</option></optgroup></select>	valid	judged	valid	
+<select required><option value="" disabled selected>1</option><option>2</option></select>	valueMissing	judged	invalid	Veuillez sélectionner un élément dans la liste.
+<fieldset disabled><input class="e" required></fieldset>	valid	barred	neither	
+<fieldset disabled><legend><input class="e" required></legend></fieldset>	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<datalist><input class="e" required></datalist>	valueMissing	barred	neither	
+<input required style="display: none">	valueMissing	judged	invalid	Veuillez remplir ce champ.
+<form><input type="radio" name="r" class="e"><input type="radio" name="r" required></form>	valueMissing	judged	invalid	Veuillez sélectionner l’une de ces options.
+<form><input type="radio" name="r" class="e" required><input type="radio" name="r" checked></form>	valid	judged	valid	
+<input type="radio" class="e" required><input type="radio" checked>	valid	judged	valid	
+<form><input type="radio" name="r" class="e" required></form><form><input type="radio" name="r" checked></form>	valueMissing	judged	invalid	Veuillez sélectionner l’une de ces options.
+<input type="checkbox" required checked>	valid	judged	valid	
+<input type="url" required pattern="z" minlength="9" value="a">	typeMismatch patternMismatch	judged	invalid	Veuillez entrer un code URL.

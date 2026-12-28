@@ -1,0 +1,42 @@
+// from: 3785da55
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Shot, Care, Yet, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page pour tous, ce sont des balises justes, un clavier qui atteint tout, des couleurs lisibles, un texte qui peut grandir et un mouvement qui peut s’arrêter.</Lead>
+        <Example id="guides/accessibility"/>
+        <p>L’étiquette nomme le champ, les boutons sont des boutons, et la ligne qui dit <code>Enregistré.</code> est annoncée comme un état.</p>
+
+        <h2>Les lecteurs d’écran</h2>
+        <p><Yet/> Un lecteur d’écran ne lit pas encore une fenêtre de FrogLight. Vérifiez la même page dans un navigateur, avec le lecteur d’écran de votre système : le HTML est le même.</p>
+
+        <h2>Les cinq choses à vérifier</h2>
+        <table>
+            <thead><tr><th>À vérifier</th><th>Ce qu’il faut écrire</th></tr></thead>
+            <tbody>
+                <tr><td>des balises justes</td><td><code>&lt;h1></code>, <code>&lt;button></code>, <code>&lt;label for="…"></code>, <code>&lt;main></code>, <code>alt</code> sur les images</td></tr>
+                <tr><td>le clavier</td><td>Tab atteint chaque commande, <code>:focus-visible</code> la montre : voir <Xref page="guides/keyboard">le clavier</Xref></td></tr>
+                <tr><td>le contraste</td><td>des lettres foncées sur fond pâle, ou l’inverse, et jamais un sens porté par la seule couleur</td></tr>
+                <tr><td>un texte plus grand</td><td>des tailles en <code>rem</code>, des boîtes sans hauteur fixe</td></tr>
+                <tr><td>moins de mouvement</td><td>les animations dans <code>prefers-reduced-motion: no-preference</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Un texte qui grandit</h2>
+        <p>Ouvrez la fenêtre à une fois et demie sa taille :</p>
+        <Run command={"froglight --site notes --zoom 150 --size 520x420"}/>
+        <Shot src="examples/guides/accessibility/output/larger.fr.png" alt="Le même écran à 150 pour cent : le titre, le champ et le bouton sont plus grands et restent à leur place">
+            À 150 pour cent, tout est encore là.
+        </Shot>
+        <p>Dans une vraie fenêtre, la personne agrandit avec les touches de son système. Votre page doit seulement laisser la place : pas de hauteur fixe sur une boîte qui contient du texte.</p>
+        <p>Essayez aussi avec une phrase longue : un bouton assez large pour un mot court ne l’est peut-être pas pour sa traduction.</p>
+
+        <h2>Couleurs et mouvement</h2>
+        <p>La feuille demande ce que la personne a choisi :</p>
+        <Code file="notes/notes.css" text={"@media (prefers-reduced-motion: no-preference) {\n  button { transition: transform .2s; }\n}\n@media (prefers-contrast: more) {\n  body { background: #fff; color: #000; }\n}"}/>
+        <p>Écrivez le mouvement dans la première règle : qui en a demandé moins n’en voit alors aucun. Pour essayer sans toucher à vos réglages, ajoutez <code>--reduced-motion on</code> ou <code>--color-scheme dark</code>. Pour le jour et la nuit, voir <Xref page="guides/dark">clair et sombre</Xref>.</p>
+        <Care>Une indication grise dans un champ n’est pas une étiquette : elle disparaît à la première lettre. Gardez un <code>&lt;label></code>, ou un <code>aria-label</code> quand il n’y a pas de place pour des mots.</Care>
+        <p>Les attributs qui ajoutent du sens sont dans <Xref page="reference/html/aria">ARIA</Xref>, les requêtes dans <Xref page="reference/css/adapt">s’adapter</Xref>. Ne prenez ARIA que si aucune balise ne dit ce que vous voulez.</p>
+    </Page>;
+}

@@ -1,0 +1,59 @@
+// from: 825f7394
+include std.dom;
+import site.{Page, Lead, Window, Excerpt};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Les fenêtres s’ouvrent au-dessus de l’espace de travail et s’empilent : une feuille avec des sections, un dialogue qui rend une valeur, un tiroir, la palette.</Lead>
+        <Window id="packages/app"/>
+        <p>Entrez comme Lily, ouvrez <em>Réglages</em>, puis appuyez sur <em>Supprimer la note</em> : le dialogue demande, et la page dit la réponse.</p>
+
+        <h2>Les déclarer</h2>
+        <Excerpt id="packages/app" file="app.flet" lines="18-24"/>
+        <p>Une <code>sheet</code> a des sections, un menu et une recherche. Un <code>dialog</code> prend des valeurs et rend un <code>Bool</code> ou un <code>String</code>. Un <code>drawer</code> et une <code>palette</code> se ferment, sans réponse. Seule une fenêtre qui a une adresse, comme <code>"/settings"</code>, en a une dans la page : un dialogue et une palette n’en ont pas.</p>
+
+        <h2>Ouvrir et répondre</h2>
+        <Excerpt id="packages/app" file="src/screens.fletx" lines="77-81"/>
+        <p>Dans le dialogue, <code>confirm()</code> donne ce avec quoi il a été ouvert, et <code>answerConfirm(true)</code> le ferme avec sa réponse. Un clic à l’extérieur ou Échap répond <code>false</code>.</p>
+        <p><code>lily gen</code> écrit <code>open(…)</code>, <code>close()</code>, <code>follow(path)</code> et <code>address()</code>. Une fenêtre déjà ouverte revient au-dessus au lieu de s’ouvrir deux fois.</p>
+
+        <h2>La pile</h2>
+        <p>Les règles vivent dans <code>lily.app.overlays</code>, à part de toute page : un essai peut donc les utiliser sans écran.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>Stack</code>, <code>newStack(who: Access)</code></td><td>les fenêtres, la plus récente au-dessus</td></tr>
+                <tr><td><code>declare(stack, def: OverlayDef)</code></td><td>ajoute une fenêtre de l’application</td></tr>
+                <tr><td><code>overlay(name, kind, address, titleKey, rule)</code></td><td>fabrique un <code>OverlayDef</code></td></tr>
+                <tr><td><code>section(name, slug, titleKey, rule)</code></td><td>fabrique un <code>SectionDef</code></td></tr>
+                <tr><td><code>openWindow(stack, name, section, returnFocus): AppError</code></td><td>ouvre, ou dit pourquoi non</td></tr>
+                <tr><td><code>askWindow(stack, name, payload, returnFocus, onClose)</code></td><td>ouvre un dialogue qui répond à <code>onClose</code></td></tr>
+                <tr><td><code>selectSection(stack, section)</code></td><td>une autre section de la fenêtre du dessus</td></tr>
+                <tr><td><code>closeTop(stack, result)</code>, <code>closeAll(stack)</code></td><td>ferment, et donnent l’élément à reprendre</td></tr>
+                <tr><td><code>address(stack)</code>, <code>restore(stack, path)</code></td><td>l’adresse des fenêtres, et les fenêtres d’une adresse</td></tr>
+                <tr><td><code>top(stack)</code>, <code>depth(stack)</code>, <code>isEmpty(stack)</code>, <code>version(stack)</code></td><td>ce qui est ouvert ; <code>version</code> monte à chaque changement</td></tr>
+                <tr><td><code>find(stack, name)</code>, <code>sectionIndex(def, name)</code></td><td>la place d’une fenêtre ou d’une section, -1 sinon</td></tr>
+                <tr><td><code>visibleSections(stack, def)</code>, <code>mayOpen(stack, def)</code></td><td>ce que la personne peut voir</td></tr>
+                <tr><td><code>signIn(stack, access)</code>, <code>who(stack)</code></td><td>la personne ; se connecter ferme toutes les fenêtres</td></tr>
+                <tr><td><code>describeStack(stack)</code></td><td><code>"Settings/Look &gt; Confirm"</code></td></tr>
+                <tr><td><code>Entry</code>, <code>OverlayKind</code>, <code>kindName(kind)</code></td><td>une fenêtre ouverte, et son espèce</td></tr>
+                <tr><td><code>AppError</code>, <code>isFine(error)</code>, <code>describeError(error)</code></td><td><code>Fine</code>, ou pourquoi une fenêtre ne s’est pas ouverte</td></tr>
+            </tbody>
+        </table>
+
+        <h2>La partie qui dessine</h2>
+        <p><code>lily.app.host</code> dessine la pile. Le <code>view.fletx</code> généré lui présente votre application par un enregistrement <code>Views</code>.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>Layer(stack, views)</code></td><td>la couche des fenêtres, à la fin de la racine</td></tr>
+                <tr><td><code>Views</code></td><td>vos styles, sections, contenus, textes et commandes</td></tr>
+                <tr><td><code>opened(stack, result)</code></td><td>après une ouverture : dessine et donne le curseur ; faux, avec une ligne dans la console, si c’est refusé</td></tr>
+                <tr><td><code>close(stack, result)</code>, <code>select(stack, section)</code>, <code>follow(stack, path)</code></td><td>les mêmes gestes que plus haut, puis l’écran suit</td></tr>
+                <tr><td><code>refresh(stack)</code></td><td>prévient les vues que la pile a changé</td></tr>
+                <tr><td><code>windowId(name)</code></td><td>l’id d’une fenêtre dans la page</td></tr>
+            </tbody>
+        </table>
+        <p>Une feuille porte <code>role="dialog"</code> avec <code>aria-modal</code>, une confirmation <code>role="alertdialog"</code>, et la palette est une liste déroulante avec ses options.</p>
+    </Page>;
+}

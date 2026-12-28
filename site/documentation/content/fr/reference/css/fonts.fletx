@@ -1,0 +1,298 @@
+// from: 2d643d1b
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Ces propriétés choisissent les lettres : leur famille, leur taille, leur graisse, et les formes fines que contient une police.</Lead>
+        <Example id="reference/css/fonts"/>
+        <p>Changez <code>font-family</code>, <code>font-weight</code> ou <code>font-variant-numeric</code> dans <code>style.css</code>.</p>
+        <p>Pour livrer votre police avec la page, voyez <Xref page="guides/fonts">Les polices</Xref> et <Xref page="reference/css/rules"><code>@font-face</code></Xref>.</p>
+
+        <h2>La famille et la taille</h2>
+
+        <h3 id="font-family"><code>font-family</code></h3>
+        <p>Les noms des polices, dans l’ordre où elles sont essayées.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>system-ui</code></td><td>la police du système</td></tr>
+                <tr><td><code>sans-serif</code></td><td>une police sans empattement</td></tr>
+                <tr><td><code>serif</code></td><td>une police à empattements</td></tr>
+                <tr><td><code>monospace</code></td><td>des lettres de même largeur, pour du code</td></tr>
+                <tr><td><code>"Inter", sans-serif</code></td><td>votre police, et le recours sans elle</td></tr>
+            </tbody>
+        </table>
+        <p>Passe aux enfants : oui.</p>
+
+        <h3 id="font-size"><code>font-size</code></h3>
+        <p>La hauteur des lettres.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>medium</code></td><td>16px</td></tr>
+                <tr><td><code>14px</code></td><td>une taille fixe</td></tr>
+                <tr><td><code>1.2em</code></td><td>1,2 fois la taille du parent</td></tr>
+                <tr><td><code>1.125rem</code></td><td>fois la taille de <code>html</code> : suit les réglages de la personne</td></tr>
+                <tr><td><code>small</code></td><td>aussi <code>xx-small</code>, <code>x-small</code>, <code>large</code>, <code>x-large</code>, <code>xx-large</code>, <code>xxx-large</code></td></tr>
+                <tr><td><code>larger</code></td><td>un cran au-dessus du parent ; <code>smaller</code> un cran en dessous</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>medium</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="line-height"><code>line-height</code></h3>
+        <p>La hauteur d’une ligne.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>ce que demande la police</td></tr>
+                <tr><td><code>1.5</code></td><td>une fois et demie la taille : confortable pour du texte</td></tr>
+                <tr><td><code>24px</code></td><td>une hauteur fixe</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-weight"><code>font-weight</code></h3>
+        <p>L’épaisseur des traits, de 1 à 1000.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>400</td></tr>
+                <tr><td><code>bold</code></td><td>700</td></tr>
+                <tr><td><code>250</code></td><td>n’importe quel nombre, si la police est variable</td></tr>
+                <tr><td><code>lighter</code></td><td>plus fin que le parent ; <code>bolder</code> plus épais</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-style"><code>font-style</code></h3>
+        <p>Droit ou penché.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>droit</td></tr>
+                <tr><td><code>italic</code></td><td>l’italique de la police</td></tr>
+                <tr><td><code>oblique</code></td><td>des lettres penchées</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-stretch"><code>font-stretch</code></h3>
+        <p>Les formes étroites ou larges de la police.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>condensed</code></td><td>plus étroites</td></tr>
+                <tr><td><code>expanded</code></td><td>plus larges</td></tr>
+                <tr><td><code>80%</code></td><td>une part de la largeur normale</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font"><code>font</code></h3>
+        <p>Style, graisse, taille, hauteur de ligne et famille en un. La taille et la famille sont obligatoires.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>italic bold 18px/1.4 serif</code></td><td>toute l’allure d’un coup</td></tr>
+            </tbody>
+        </table>
+        <p>Passe aux enfants : oui.</p>
+
+        <h2>Les formes que contient la police</h2>
+        <p>Chacune demande à la police une variante. Une police qui ne l’a pas montre ses lettres ordinaires.</p>
+
+        <h3 id="font-variant-numeric"><code>font-variant-numeric</code></h3>
+        <p>La forme des chiffres.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>tabular-nums</code></td><td>tous de même largeur, pour que les colonnes de nombres s’alignent</td></tr>
+                <tr><td><code>oldstyle-nums</code></td><td>des chiffres qui montent et descendent comme des minuscules</td></tr>
+                <tr><td><code>diagonal-fractions</code></td><td>1/2 dessiné en fraction</td></tr>
+                <tr><td><code>slashed-zero</code></td><td>un zéro barré</td></tr>
+                <tr><td><code>ordinal</code></td><td>des lettres relevées après un nombre</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-variant-caps"><code>font-variant-caps</code></h3>
+        <p>Les petites capitales et leurs cousines.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>small-caps</code></td><td>les minuscules dessinées en petites capitales</td></tr>
+                <tr><td><code>all-small-caps</code></td><td>les majuscules aussi</td></tr>
+                <tr><td><code>unicase</code></td><td>un seul alphabet mêlé</td></tr>
+                <tr><td><code>titling-caps</code></td><td>des capitales faites pour les titres</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-variant-ligatures"><code>font-variant-ligatures</code></h3>
+        <p>Dit si des lettres sont liées, comme <code>fi</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>les liaisons habituelles</td></tr>
+                <tr><td><code>none</code></td><td>aucune</td></tr>
+                <tr><td><code>discretionary-ligatures</code></td><td>les rares aussi</td></tr>
+                <tr><td><code>no-common-ligatures</code></td><td>les habituelles coupées</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-variant-position"><code>font-variant-position</code></h3>
+        <p>Les lettres d’indice et d’exposant dessinées par la police. Pour abaisser ou relever du texte avec n’importe quelle police, utilisez les éléments <code>&lt;sub&gt;</code> et <code>&lt;sup&gt;</code>, ou <code>vertical-align</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>sub</code></td><td>indice</td></tr>
+                <tr><td><code>super</code></td><td>exposant</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-variant-east-asian"><code>font-variant-east-asian</code></h3>
+        <p>Les formes des caractères japonais et chinois.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>jis04</code></td><td>les formes de la norme japonaise de 2004</td></tr>
+                <tr><td><code>simplified</code></td><td>les formes simplifiées</td></tr>
+                <tr><td><code>full-width</code></td><td>des lettres aussi larges que les caractères</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-variant-alternates"><code>font-variant-alternates</code></h3>
+        <p>Les autres dessins d’une lettre qu’offre une police, nommés dans <code>@font-feature-values</code>. Pour en activer un par son code, utilisez <code>font-feature-settings</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>historical-forms</code></td><td>les formes anciennes</td></tr>
+                <tr><td><code>styleset(name)</code></td><td>un jeu de la police</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-variant-emoji"><code>font-variant-emoji</code></h3>
+        <p>Dit si un caractère qui peut être les deux se dessine comme un texte ou comme une image. Pour choisir pour un caractère, écrivez après lui le sélecteur U+FE0E (texte) ou U+FE0F (image).</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>text</code></td><td>comme un texte</td></tr>
+                <tr><td><code>emoji</code></td><td>comme une image</td></tr>
+                <tr><td><code>unicode</code></td><td>comme le dit Unicode</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-variant"><code>font-variant</code></h3>
+        <p>Les variantes des propriétés ci-dessus, en un.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>small-caps</code></td><td>petites capitales</td></tr>
+                <tr><td><code>tabular-nums slashed-zero</code></td><td>les deux à la fois</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-kerning"><code>font-kerning</code></h3>
+        <p>Dit si l’écart entre deux lettres suit leur forme.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>le moteur choisit</td></tr>
+                <tr><td><code>normal</code></td><td>activé</td></tr>
+                <tr><td><code>none</code></td><td>coupé</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-feature-settings"><code>font-feature-settings</code></h3>
+        <p>Active une fonction de la police par son code de quatre lettres, quand aucune propriété ci-dessus ne la couvre.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>"ss01"</code></td><td>le premier jeu de style</td></tr>
+                <tr><td><code>"tnum" 1, "zero" 1</code></td><td>deux fonctions</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-variation-settings"><code>font-variation-settings</code></h3>
+        <p>Les axes d’une police variable, par leurs codes.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>"wght" 650</code></td><td>une graisse</td></tr>
+                <tr><td><code>"wdth" 90, "slnt" -8</code></td><td>plus étroit et penché</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-optical-sizing"><code>font-optical-sizing</code></h3>
+        <p>Permet à une police variable de se redessiner pour les petites et les grandes tailles.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>suit la taille</td></tr>
+                <tr><td><code>none</code></td><td>un seul dessin</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-palette"><code>font-palette</code></h3>
+        <p>Les couleurs d’une police qui en a plusieurs. Pour un signe dont vous choisissez les couleurs, dessinez-le en SVG.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>light</code></td><td>la palette faite pour les fonds clairs</td></tr>
+                <tr><td><code>dark</code></td><td>celle des fonds sombres</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="font-size-adjust"><code>font-size-adjust</code></h3>
+        <p>Garde la hauteur des minuscules quand une autre police prend le relais.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>la taille telle quelle</td></tr>
+                <tr><td><code>0.5</code></td><td>des minuscules à la moitié de la taille</td></tr>
+                <tr><td><code>from-font</code></td><td>prise à la première police</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : oui.</p>
+
+        <h2>Les lettres que le moteur fabriquerait</h2>
+
+        <h3 id="font-synthesis"><code>font-synthesis</code>, <code>font-synthesis-weight</code>, <code>font-synthesis-style</code>, <code>font-synthesis-small-caps</code></h3>
+        <p>Quand une police n’a pas de gras, d’italique ou de petites capitales, le moteur les dessine à partir des lettres ordinaires. Ceci dit s’il en a le droit.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>il n’en a pas le droit</td></tr>
+                <tr><td><code>weight style</code></td><td>le gras et l’italique seulement</td></tr>
+                <tr><td><code>auto</code></td><td>pour les trois noms longs : permis</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>weight style small-caps</code>. Passe aux enfants : oui.</p>
+
+        <h2>Les formules</h2>
+
+        <h3 id="math-style"><code>math-style</code>, <code>math-depth</code>, <code>math-shift</code></h3>
+        <p>Dans une formule <code>&lt;math&gt;</code> : si elle est dessinée en forme compacte, à quel point les lettres d’indices rapetissent, et à quelle hauteur montent les exposants.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>compact</code></td><td>la forme réduite, comme dans une ligne de texte</td></tr>
+                <tr><td><code>auto-add</code></td><td><code>math-depth</code> : un niveau de plus quand le parent est compact</td></tr>
+                <tr><td><code>add(1)</code></td><td><code>math-depth</code> : un niveau plus bas</td></tr>
+            </tbody>
+        </table>
+        <p>Passe aux enfants : oui.</p>
+    </Page>;
+}

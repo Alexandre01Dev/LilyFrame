@@ -3,12 +3,14 @@
 //!
 //! - solid: the band, leaving a gap where a glyph's ink crosses it (text-decoration-skip-ink: auto); the other styles
 //!   skip the ink the same way but for line-through;
-//! - double: a second band the size's tenth and a pixel further (rounded), below an underline or a line-through, above
+//! - double: a second band the thickness and a pixel further (rounded), below an underline or a line-through, above
 //!   an overline;
-//! - dotted: squares a unit long (the size's tenth, rounded), a unit apart, from the line's start; dashed: dashes 3 units
-//!   long and 2 apart (2 and 1 from 3 units), their gap fitted to the line as an open line; too short for two: solid;
-//! - wavy: Chromium's cubic waves (control points 3 × max(2, thickness) off the axis), the period 3.75 thickness + 3,
-//!   whole waves from the line's start, rasterized (8 by 8 samples a pixel) and cached.
+//! - dotted: squares a unit long (the thickness, rounded), a unit apart, from the line's start, discs above 3 pixels; dashed:
+//!   dashes 3 units long and 2 apart (2 and 1 from 3 units), their gap fitted to the line as an open line; too short for two:
+//!   solid; both as high as the thickness is, parts of pixels too, about the middle of a row or the edge of two (Edge 159, 18
+//!   sizes);
+//! - wavy: Chromium's cubic waves from the line's start, cut at its end, their control points and their steps so many times
+//!   the thickness to half a pixel (Edge 159, 24 sizes and thicknesses), rasterized (8 by 8 samples a pixel) and cached.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,10 +25,12 @@ pub const DOTTED: u8 = 2;
 pub const DASHED: u8 = 3;
 pub const WAVY: u8 = 4;
 
-/// A line of a text: where it starts, how long, its band's thickness (whole pixels), the size's tenth, its style, colour.
+/// A line of a text: where it starts, how long, its band's thickness (whole pixels), the same not rounded, its style, colour;
+/// and where its text's line starts, which its waves are counted from (`text-decoration-inset` cuts them).
 #[derive(Clone, Copy)]
 pub struct Line {
     pub x: f32,
+    pub origin: f32,
     pub width: f32,
     pub thickness: f32,
     pub exact: f32,
@@ -40,7 +44,7 @@ pub fn paint(list: &mut DrawList, line: &Line, y: f32, outward: i32, inks: Optio
     match line.style {
         DOUBLE => {
             pieces(list, line, y, &open(line, y, y + line.thickness, inks));
-            let second = y + (line.exact + 1.0).round_ties_even() * if outward < 0 { -1.0 } else { 1.0 };
+            let second = y + half_up(line.exact + 1.0) * if outward < 0 { -1.0 } else { 1.0 };
             pieces(list, line, second, &open(line, second, second + line.thickness, inks));
         }
         DOTTED | DASHED => dashes(list, line, y, &open(line, y, y + line.thickness, inks)),
@@ -79,18 +83,54 @@ fn pieces(list: &mut DrawList, line: &Line, y: f32, parts: &[(f32, f32)]) {
     }
 }
 
+/// Rounded as C's `roundf` rounds what is above 0.
+fn half_up(v: f32) -> f32 {
+    (v + 0.5).floor()
+}
+
+/// The parts of whole pixels from `from` to `to`: the one it starts in, those it fills, the one it ends in, each from where, how
+/// many, and how full.
+fn filled(from: f32, to: f32) -> [(f32, f32, f32); 3] {
+    let (first, last) = (from.floor(), to.floor());
+    if first == last {
+        return [(first, 1.0, to - from), (first, 0.0, 0.0), (first, 0.0, 0.0)];
+    }
+    let whole = from.ceil();
+    [(first, whole - first, whole - from), (whole, last - whole, 1.0), (last, 1.0, to - last)]
+}
+
+/// A rectangle, the pixels at its edges as full as it fills them; down, by quarters where `quarters`.
+fn block(list: &mut DrawList, (left, right): (f32, f32), (top, bottom): (f32, f32), quarters: bool, rgba: u32) {
+    for (y, h, down) in filled(top, bottom) {
+        let down = if quarters { half_up(down * 4.0) / 4.0 } else { down };
+        for (x, w, across) in filled(left, right) {
+            let alpha = half_up((rgba & 0xFF) as f32 * down * across) as u32;
+            if w > 0.0 && h > 0.0 && alpha > 0 {
+                list.rect(Rect::new(x, y, w, h), rgba & 0xFFFF_FF00 | alpha, 0.0, None);
+            }
+        }
+    }
+}
+
 fn dashes(list: &mut DrawList, line: &Line, y: f32, parts: &[(f32, f32)]) {
-    let unit = line.exact.round_ties_even().max(1.0);
+    let unit = half_up(line.exact).max(1.0);
+    let high = line.exact.max(1.0);
+    let middle = (y + high / 2.0).floor() + if unit % 2.0 == 1.0 { 0.5 } else { 0.0 };
+    let rows = (middle - high / 2.0, middle + high / 2.0);
+    let round = line.style == DOTTED && unit > 3.0;
+    // (In whole pixels, the rest left out.)
+    let length = line.width.floor();
     let (mut dash, mut period) = (unit, 2.0 * unit);
     if line.style == DASHED {
         dash = unit * if unit >= 3.0 { 2.0 } else { 3.0 };
         let gap = unit * if unit >= 3.0 { 1.0 } else { 2.0 };
-        let length = line.width.round_ties_even();
         if length <= dash * 2.0 {
             pieces(list, line, y, parts);
             return;
         }
         period = dash + open_gap(length, dash, gap);
+    } else if round && length > 2.0 * unit {
+        period = unit + open_gap(length, unit, unit);
     }
     for &(from, to) in parts {
         let first = ((from - line.x) / period).floor() as i32;
@@ -102,8 +142,10 @@ fn dashes(list: &mut DrawList, line: &Line, y: f32, parts: &[(f32, f32)]) {
                 break;
             }
             let (left, right) = (a.max(from), b.min(to));
-            if right > left {
-                list.rect(Rect::new(left, y, right - left, line.thickness), line.rgba, 0.0, None);
+            if round && left == a && right == a + dash {
+                list.rect(Rect::new(a + (unit - high) / 2.0, rows.0, high, high), line.rgba, high / 2.0, None);
+            } else if right > left {
+                block(list, (left, right), rows, line.style == DASHED, line.rgba);
             }
             k += 1;
         }
@@ -142,16 +184,19 @@ const PER_WAVE: usize = 32;
 
 fn wavy(list: &mut DrawList, line: &Line, y: f32, outward: i32, inks: Option<&[Rect]>) {
     let thickness = line.exact.max(1.0);
-    let control = 3.0 * thickness.max(2.0);
+    let control = 0.5 + half_up(3.0 * thickness + 0.5);
     let amplitude = 0.2887 * control;
-    let period = 3.75 * thickness + 3.0;
-    let waves = (line.width / period).floor() as i32;
+    let period = 2.0 * (0.5 + half_up(2.0 * thickness + 0.5));
+    let x0 = line.origin.round_ties_even();
+    // (Those before where it starts are drawn from a whole wave earlier.)
+    let x0 = x0 + ((line.x - x0) / period).floor() * period;
+    let waves = ((line.x + line.width - x0) / period).ceil() as i32;
     if waves < 1 {
         return;
     }
-    let axis = y + line.thickness / 2.0 + amplitude * outward as f32;
+    // (In the middle of a row of pixels, its thickness and a pixel past the band's top, or over it.)
+    let axis = y + half_up((thickness + 1.0) * outward as f32) + 0.5;
     let top = axis - amplitude - thickness;
-    let x0 = line.x.round_ties_even();
     let origin_y = top.floor() as i32;
     let frac_y = ((axis - origin_y as f32) * 8.0).round_ties_even() / 8.0;
     let key = WaveKey { waves, bits: [period.to_bits(), control.to_bits(), thickness.to_bits(), frac_y.to_bits()] };
@@ -174,9 +219,13 @@ fn wavy(list: &mut DrawList, line: &Line, y: f32, outward: i32, inks: Option<&[R
         let alpha = (line.rgba & 0xFF) * run.alpha as u32 / 255;
         let rgba = (line.rgba & 0xFFFF_FF00) | alpha;
         for &(from, to) in &parts {
-            let (left, right) = (a.max(from.ceil()), b.min(to.floor()));
+            // (Its own ends are in the middle of a pixel; those the ink leaves are of whole ones.)
+            let from = if from == line.x { from } else { from.ceil() };
+            let to = if to == line.x + line.width { to } else { to.floor() };
+            let (left, right) = (a.max(from), b.min(to));
             if right > left {
-                list.rect(Rect::new(left, (origin_y + run.y) as f32, right - left, 1.0), rgba, 0.0, None);
+                let top = (origin_y + run.y) as f32;
+                block(list, (left, right), (top, top + 1.0), false, rgba);
             }
         }
     }
@@ -255,6 +304,33 @@ mod tests {
     fn dashes_fit_an_open_line_and_dots_do_not() {
         // A 100 px line of 2 px dashes (6 long, 4 apart wanted): 10 dashes, 9 gaps of 40/9.
         assert!((open_gap(100.0, 6.0, 4.0) - 40.0 / 9.0).abs() < 1e-5);
+    }
+
+    /// What a line of dashes, dots or waves 40 px long fills, in black: each rectangle.
+    fn drawn(style: u8, exact: f32, x: f32, origin: f32) -> Vec<(Rect, u32)> {
+        let mut list = DrawList::new();
+        paint(&mut list, &Line { x, origin, width: 40.0, thickness: exact.floor().max(1.0), exact, style, rgba: 0xFF }, 10.0, 1, None);
+        list.items.iter().map(|item| (item.rect, item.rgba & 0xFF)).collect()
+    }
+
+    #[test]
+    fn dashes_and_dots_are_as_high_as_the_text_s_tenth() {
+        // 1.6 px: on the edge of two rows, three quarters of each for dashes and as much as it is for dots.
+        assert_eq!(drawn(DASHED, 1.6, 0.0, 0.0)[..2], [(Rect::new(0.0, 9.0, 6.0, 1.0), 191), (Rect::new(0.0, 10.0, 6.0, 1.0), 191)]);
+        assert_eq!(drawn(DOTTED, 1.6, 0.0, 0.0)[..2], [(Rect::new(0.0, 9.0, 2.0, 1.0), 204), (Rect::new(0.0, 10.0, 2.0, 1.0), 204)]);
+        assert_eq!(drawn(DOTTED, 3.0, 0.0, 0.0)[0], (Rect::new(0.0, 10.0, 3.0, 3.0), 255));
+        // Above 3 px, discs.
+        assert_eq!(drawn(DOTTED, 3.5, 0.0, 0.0)[0], (Rect::new(0.25, 9.25, 3.5, 3.5), 255));
+    }
+
+    #[test]
+    fn a_shortened_wave_is_cut_where_it_was() {
+        let whole = drawn(WAVY, 2.0, 0.0, 0.0);
+        let cut = drawn(WAVY, 2.0, 5.0, 0.0);
+        let at = |all: &[(Rect, u32)], x: f32| all.iter().filter(|(r, _)| r.x <= x && r.x + r.w > x).map(|(r, a)| (r.y as i32, *a)).collect::<std::collections::BTreeSet<_>>();
+        assert!(cut.iter().all(|(r, _)| r.x >= 5.0 && r.x + r.w <= 45.0));
+        assert_eq!(at(&whole, 12.5), at(&cut, 12.5));
+        assert_ne!(at(&whole, 5.5), at(&drawn(WAVY, 2.0, 5.0, 5.0), 5.5));
     }
 
     #[test]

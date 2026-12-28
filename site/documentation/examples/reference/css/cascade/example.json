@@ -1,0 +1,12 @@
+{
+    "id": "reference/css/cascade",
+    "folder": "demo",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": "froglight --site demo --size 640x230",
+    "window": {
+        "height": 204
+    }
+}

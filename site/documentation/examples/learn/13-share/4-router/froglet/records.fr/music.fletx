@@ -1,0 +1,37 @@
+include std.dom;
+
+// Ce que toute l’application partage.
+export record Disc {
+    id: Int, name: String, by: String, art: String
+}
+
+store {
+    playing: Int = 1
+    loved: List<Int> = [2, 3]
+    discs: List<Disc> = [
+        Disc(id: 1, name: "L’heure bleue", by: "Lily", art: "hour"),
+        Disc(id: 2, name: "Neuf lampes", by: "Dew", art: "lamps"),
+        Disc(id: 3, name: "Collines", by: "Moss", art: "hills"),
+        Disc(id: 4, name: "La pierre", by: "Moss", art: "stone"),
+        Disc(id: 5, name: "Pluie lente", by: "Mint", art: "rain"),
+        Disc(id: 6, name: "Encore", by: "Dew", art: "turn"),
+    ]
+}
+
+export fun isLoved(id: Int): Bool {
+    return loved().contains(id);
+}
+
+// Aime un disque, ou ne l’aime plus.
+export fun love(id: Int): Void {
+    const now = loved().filter(one -> one != id).toList();
+    if (!isLoved(id)) { now.add(id); }
+    setLoved(now);
+}
+
+export fun find(id: Int): Disc? {
+    for (disc in discs()) {
+        if (disc.id == id) { return disc; }
+    }
+    return null;
+}

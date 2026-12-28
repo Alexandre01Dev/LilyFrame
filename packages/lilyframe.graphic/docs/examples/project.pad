@@ -1,0 +1,6 @@
+project guide {
+    include std
+    dependencies {
+        lilyframe.graphic { path = "../../packages/lilyframe.graphic" }
+    }
+}

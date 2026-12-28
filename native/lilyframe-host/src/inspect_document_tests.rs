@@ -214,6 +214,7 @@ fn info() -> HostInfo {
         frame_ms: 4.0,
         fps: 60.0,
         memory_mb: 12.0,
+        performance: None,
     }
 }
 

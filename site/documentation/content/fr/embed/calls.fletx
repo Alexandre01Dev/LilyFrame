@@ -1,0 +1,30 @@
+// from: ce396ed9
+include std.dom;
+import site.{Page, Lead, Code, Shot, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>La page appelle votre programme par un nom, et votre programme appelle les fonctions que la page exporte.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
+
+        <h2>La page vous appelle</h2>
+        <p>La page déclare les fonctions dont elle a besoin, et appelle <code>use</code> quand on clique sur une case :</p>
+        <Code file="hud.fletx" text={"extern \"app\" fun use(item: String);\nextern \"app\" fun price(item: String): Int;\n\n// sur la case :\nonClick={fun(e: Event): Void { use(item.name); }}"}/>
+        <p>Une page HTML fait de même avec <code>data-call="use"</code>, ou <code>await lilyframe.app.price("Sword")</code> dans un script.</p>
+        <p>Votre programme donne une fonction à chaque nom. En C, elle reçoit les arguments en tableau JSON, et répond par <code>reply</code>.</p>
+        <Code file="main.c" text={"static void price(void *context, const char *name,\n    const char *arguments, uint32_t length,\n    lfe_reply *reply) {\n    lfe_reply_json(reply, \"250\", 3);\n}\n\nlfe_view_define(view, \"price\", price, NULL);"}/>
+        <p>Une fonction qui ne répond rien répond <code>null</code>. Pour refuser, appelez <code>lfe_reply_error(reply, "sold out")</code> : l’erreur est levée là où la page a appelé. Pour répondre plus tard, prenez un numéro avec <code>lfe_reply_later</code>, puis appelez <code>lfe_view_answer</code> depuis n’importe quel fil. Une page Froglet attend le résultat, donnez-le-lui tout de suite.</p>
+
+        <h2>Vous appelez la page</h2>
+        <p>Une fonction que la page exporte s’appelle par son nom, avec un tableau JSON.</p>
+        <Code file="main.c" text={"uint32_t call;\nchar answer[32];\n\nlfe_view_call(view, \"heal\", \"[50]\", 4, &call);\nlfe_view_result(view, call, 10000, answer,\n                sizeof answer, NULL);"}/>
+        <p>L’appel a lieu au tour suivant de la page. <code>lfe_view_result</code> attend au plus les millisecondes que vous donnez. Avec <code>0</code>, elle regarde seulement, et <code>LFE_EVENT_RETURN</code> dit quand la réponse est là.</p>
+        <p>Une page HTML offre ses fonctions avec <code>lilyframe.provide({"{"} heal {"}"})</code>.</p>
+
+        <h2>La même chose ailleurs</h2>
+        <Code type="python" text={"hud.define(\"use\", bag.use)\nnow = hud.call(\"heal\", 10)"}/>
+        <Code type="javascript" text={"hud.define('use', (name) => take(name));\nconsole.log(await hud.call('heal', 10));"}/>
+        <Care>Votre fonction s’exécute pendant le tour de la page, sur son fil. Elle peut régler des valeurs et appeler des fonctions de la vue. Elle ne doit pas attendre un autre fil qui est dans la bibliothèque. De l’intérieur, <code>lfe_view_update</code>, <code>lfe_view_wait</code> et <code>lfe_view_destroy</code> répondent <code>LFE_BUSY</code>.</Care>
+        <p>Un nom sans fonction envoie <code>LFE_EVENT_CALL</code> à la place : son texte est <code>use=["Sword"]</code>, et sa valeur est le numéro que prend <code>lfe_view_answer</code>.</p>
+    </Page>;
+}

@@ -1,0 +1,18 @@
+// from: 0f83143a
+include std.dom;
+import site.{Page, Lead, Shot, Xref, Yet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une barre de santé, un menu ou un écran dans le monde écrits comme une page, dans un jeu Unreal Engine 5.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion">
+            Une page telle que la bibliothèque la dessine.
+        </Shot>
+
+        <h2>Unreal</h2>
+        <p>L’extension Unreal : <Yet/>. Elle posera une page sur la fenêtre de jeu, dans UMG ou sur un écran dans le monde, avec ses valeurs et ses fonctions en C++ et en Blueprints.</p>
+
+        <h2>Aujourd’hui</h2>
+        <p>Un jeu qui gère ses textures peut dès maintenant utiliser l’interface C : voyez <Xref page="embed/own-engine">votre propre moteur</Xref>. La page s’écrit de la même façon pour tous les moteurs, ce que vous écrivez maintenant restera : <Xref page="embed/values">des valeurs</Xref>, <Xref page="embed/calls">des fonctions</Xref>.</p>
+    </Page>;
+}

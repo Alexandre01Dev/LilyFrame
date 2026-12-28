@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Tea timer</title>
+  <link rel="stylesheet" href="timer.css">
+</head>
+<body>
+  <main class="steeping">
+    <div class="dial">
+      <svg viewBox="-64 -64 128 128" aria-hidden="true">
+        <circle class="track" r="57.3"/>
+        <circle class="ring" r="57.3"/>
+      </svg>
+      <p class="time" role="timer"></p>
+    </div>
+    <div class="teas" role="group" aria-label="Tea">
+      <button value="120">Green tea</button>
+      <button value="240">Black tea</button>
+      <button value="360">Herbal tea</button>
+    </div>
+    <button class="go">Start</button>
+  </main>
+  <script src="timer.js"></script>
+</body>
+</html>

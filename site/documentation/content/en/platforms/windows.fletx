@@ -3,7 +3,7 @@ import site.{Page, Lead, Run, Xref};
 
 export fun App(): Node {
     return <Page>
-        <Lead>Prepare a folder that can move with the application. Start with the file you made in <Xref page="learn/11-one-file">lesson 11</Xref>.</Lead>
+        <Lead>Prepare a folder that can move with the application. Start with the file you made in <Xref page="learn/25-one-file">lesson 25</Xref>.</Lead>
         <h2>What goes in the folder?</h2>
         <ol><li>Take the Windows version of FrogLight and keep its companion files beside the executable.</li>
         <li>Add notes.lfb. Open PowerShell in this folder.</li></ol>

@@ -143,6 +143,28 @@ fn around(corners: [(f64, f64); 4]) -> crate::flex::Rect {
 }
 
 impl UiDocument {
+    /// Asks a node its tracks (`flex::pass::told`), or no more, from the next batch's layout on: `told_tracks` then answers.
+    /// Whether that batch is to lay it out again for it.
+    pub fn tell_tracks(&mut self, node: NodeId, asked: bool) -> bool {
+        self.discard_staged();
+        if node.epoch != self.epoch || committed_node(&self.slots, self.epoch, node).is_none() || self.anchor_dirty.try_reserve(1).is_err() {
+            return false;
+        }
+        let new = self.engine.tell(node.slot, node.generation, asked);
+        if new && asked {
+            self.anchor_dirty.push(node.slot);
+        }
+        new && asked
+    }
+
+    /// The tracks of a node asked for them (`tell_tracks`), as its box is laid out.
+    pub fn told_tracks(&self, node: NodeId) -> Option<&crate::flex::Told> {
+        let rect = committed_node(&self.slots, self.epoch, node)?.rect?;
+        self.engine.told(node.slot, node.generation, rect.width, rect.height)
+    }
+}
+
+impl UiDocument {
     /// Where a live node's box is, as `node_boxes` gives it; `None` for an identifier naming no live node of this
     /// document. `ways`: what the nodes read before it, the document unchanged since, walked.
     pub fn node_place(&self, node: NodeId, ways: &mut WaysUp) -> Option<NodePlace> {

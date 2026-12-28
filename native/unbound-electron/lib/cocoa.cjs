@@ -62,7 +62,9 @@ function compileArguments({ source, out, include = SOURCE_DIR, frameworks = FRAM
     '-undefined',
     'dynamic_lookup',
     '-fobjc-arc',
-    '-O2',
+    '-Oz',
+    '-Wl,-dead_strip',
+    '-Wl,-x',
     '-Wall',
     '-mmacosx-version-min=11.0',
     '-arch',
@@ -87,7 +89,7 @@ function buildPlan({ source = SOURCE, include = SOURCE_DIR, frameworks = FRAMEWO
     hash.update(header);
     hash.update(fs.readFileSync(path.join(include, header)));
   }
-  hash.update(`${frameworks.join(',')}|${arch}`);
+  hash.update(JSON.stringify(compileArguments({ source: '', include: '', frameworks, arch, out: '' })));
   const dir = path.join(folder, `${path.basename(source, '.m')}-${hash.digest('hex').slice(0, 16)}`);
   return { source, include, frameworks, arch, dir, out: path.join(dir, `${path.basename(source, '.m')}.node`) };
 }

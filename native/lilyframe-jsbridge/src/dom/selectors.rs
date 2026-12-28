@@ -23,11 +23,6 @@ pub const POPOVER_OPEN: u16 = 1 << 13;
 pub const MODAL: u16 = 1 << 14;
 /// An element in full screen (dom/js/0898-fullscreen.js).
 pub const FULLSCREEN: u16 = 1 << 15;
-/// What a control's value is, above the bits of `Node::flags`: marked for one question alone (`Dom::validity`).
-pub const VALID: u8 = 1;
-pub const INVALID: u8 = 1 << 1;
-pub const IN_RANGE: u8 = 1 << 2;
-pub const OUT_OF_RANGE: u8 = 1 << 3;
 pub const STATES: u16 = FULLSCREEN | POPOVER_OPEN | MODAL | CHECKED | FOCUS | HOVER | ACTIVE | CUSTOM_DEFINED | TARGET | INDETERMINATE | FOCUS_VISIBLE | CHECKED_DIRTY;
 
 #[derive(Clone, Debug)]
@@ -65,8 +60,8 @@ enum Pseudo {
     Empty,
     State(u16),
     NotState(u16),
-    /// What a control's value is, or its form's.
-    Validity(u8),
+    /// A word of the states scripts say it is in (`Dom::stated`).
+    Stated(String),
     Disabled(bool),
     Link,
     Required(bool),
@@ -105,7 +100,6 @@ struct Complex {
 
 pub struct Selector {
     list: Vec<Complex>,
-    asks_validity: bool,
 }
 
 /// How deep selector lists nest in :is(), :where(), :not(), :has() and An+B of S, the outermost list counted: the Rust
@@ -570,7 +564,11 @@ impl<'a> Parser<'a> {
                 self.ident()?;
                 Pseudo::Never
             }
-            "host" | "host-context" | "state" => {
+            "state" => {
+                let own = self.ident()?;
+                Pseudo::Stated(format!("state({})", own.replace([' ', '\t', '\n', '\r', '\u{c}'], "\u{1}")))
+            }
+            "host" | "host-context" => {
                 self.skip_parens_inside()?;
                 Pseudo::Never
             }
@@ -693,6 +691,8 @@ fn simple_pseudo(name: &str) -> R<Pseudo> {
         "hover" => Pseudo::State(HOVER),
         "active" => Pseudo::State(ACTIVE),
         "target" => Pseudo::State(TARGET),
+        // (Said of each field as such a selector is asked: 03-html.js's `tellFields`.)
+        "user-valid" | "user-invalid" | "valid" | "invalid" | "in-range" | "out-of-range" => Pseudo::Stated(name.into()),
         "indeterminate" => Pseudo::State(INDETERMINATE),
         "popover-open" => Pseudo::State(POPOVER_OPEN),
         "modal" => Pseudo::State(MODAL),
@@ -704,17 +704,13 @@ fn simple_pseudo(name: &str) -> R<Pseudo> {
         "enabled" => Pseudo::Disabled(false),
         "link" | "any-link" | "-webkit-any-link" => Pseudo::Link,
         "visited" | "target-within" | "current" | "past" | "future" | "playing" | "paused"
-        | "user-invalid" | "user-valid" | "autofill" | "-webkit-autofill" | "picture-in-picture"
+        | "autofill" | "-webkit-autofill" | "picture-in-picture"
         | "closed" | "host" | "blank" | "local-link" => Pseudo::Never,
         "required" => Pseudo::Required(true),
         "optional" => Pseudo::Required(false),
         "read-write" => Pseudo::ReadWrite(true),
         "read-only" => Pseudo::ReadWrite(false),
         "placeholder-shown" => Pseudo::PlaceholderShown,
-        "valid" => Pseudo::Validity(VALID),
-        "invalid" => Pseudo::Validity(INVALID),
-        "in-range" => Pseudo::Validity(IN_RANGE),
-        "out-of-range" => Pseudo::Validity(OUT_OF_RANGE),
         "default" => Pseudo::NotState(0),
         _ => return Err(()),
     })
@@ -759,10 +755,7 @@ impl Selector {
         if p.i != chars.len() {
             return None;
         }
-        // (By its text: one that only quotes such a name is matched as well, a little later.)
-        let lower = text.to_ascii_lowercase();
-        let asks_validity = [":valid", ":invalid", "-range"].iter().any(|name| lower.contains(name));
-        Some(Selector { list, asks_validity })
+        Some(Selector { list })
     }
 
     pub fn matches(&self, dom: &Dom, id: Id, scope: Id) -> bool {
@@ -1033,7 +1026,6 @@ fn matches_pseudo(dom: &Dom, p: &Pseudo, id: Id, scope: Id) -> bool {
             }
         }
         Pseudo::NotState(_) => false,
-        Pseudo::Validity(state) => dom.validity.as_ref().and_then(|marked| marked.get(&id)).is_some_and(|marks| marks & state != 0),
         Pseudo::Disabled(want) => {
             let form_control = dom.node(id).ns == NS_HTML
                 && matches!(dom.local_name(id), "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset");
@@ -1085,6 +1077,7 @@ fn matches_pseudo(dom: &Dom, p: &Pseudo, id: Id, scope: Id) -> bool {
             }
             false
         }
+        Pseudo::Stated(word) => dom.stated.get(&id).is_some_and(|all| all.split(' ').any(|one| one == word)),
         Pseudo::Never => false,
     }
 }
@@ -1185,18 +1178,16 @@ impl Dom {
         Some(NONE)
     }
 
-    /// None too for one that asks what a control's value is while no control is marked: the JavaScript surface marks them
-    /// and asks again (dom/js/0894-validity.js).
     fn parsed_selector(&mut self, selector: &str) -> Option<std::rc::Rc<Selector>> {
         if let Some(s) = self.selectors.get(selector) {
-            return (!s.asks_validity || self.validity.is_some()).then(|| s.clone());
+            return Some(s.clone());
         }
         let parsed = std::rc::Rc::new(Selector::parse(selector)?);
         if self.selectors.len() > 512 {
             self.selectors.clear();
         }
         self.selectors.insert(selector.to_string(), parsed.clone());
-        (!parsed.asks_validity || self.validity.is_some()).then_some(parsed)
+        Some(parsed)
     }
 
     pub fn set_state(&mut self, id: Id, bits: u16, on: bool) {

@@ -1,0 +1,33 @@
+// from: 9f4069a1
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un paquet est un dossier de Froglet que votre projet ajoute par son nom : des écrans qui ont une adresse, la charpente d’une application entière, des panneaux ou de la 3D.</Lead>
+        <Example id="packages/router"/>
+        <p>Cette fenêtre est une application à cinq écrans. Elle vient d’un seul paquet, <code>lily.router</code>, et d’une centaine de lignes à vous.</p>
+
+        <h2>En ajouter un à un projet</h2>
+        <p>Placez une copie de LilyFrame à côté de votre dossier, puis nommez le paquet et sa place dans <code>project.pad</code> :</p>
+        <Code file="notes/project.pad" text={"project notes {\n    include std\n    dependencies {\n        lily.router { path = \"../LilyFrame/packages/lily.router\" }\n    }\n}"}/>
+        <p>Dans votre programme, <code>import lily.router.{"{"}route, startRouter{"}"};</code> prend les noms qu’il vous faut.</p>
+        <p>Un paquet qui appelle du code natif, ou qui lit et écrit des fichiers, doit être autorisé une fois. <code>frog</code> ne le fait jamais de lui-même :</p>
+        <Run command="frog install --allow-capability ffi"/>
+
+        <h2>Choisir celui qu’il vous faut</h2>
+        <table>
+            <thead><tr><th>Vous voulez</th><th>Paquet</th></tr></thead>
+            <tbody>
+                <tr><td>Plusieurs écrans, chacun à son adresse</td><td><Xref page="packages/router">lily.router</Xref></td></tr>
+                <tr><td>Un espace de travail avec fenêtres, rôles, langues et couleurs</td><td><Xref page="packages/app">lily.app</Xref></td></tr>
+                <tr><td>Des panneaux que l’on range et redimensionne</td><td><Xref page="packages/workspace">lily.workspace</Xref></td></tr>
+                <tr><td>WebGL dans un programme natif, sans fenêtre</td><td><Xref page="packages/webgl">lilyframe.webgl</Xref></td></tr>
+                <tr><td>Votre propre dessin sur la carte graphique d’une page</td><td><Xref page="packages/graphic">lilyframe.graphic</Xref></td></tr>
+                <tr><td>Une scène en 3D écrite avec des balises</td><td><Xref page="packages/willow">lilyframe.willow</Xref></td></tr>
+                <tr><td>Des shaders dans une page ou dans un jeu</td><td><Xref page="packages/shader">engine.shader et graphic.angle</Xref></td></tr>
+            </tbody>
+        </table>
+        <p>Les paquets sont à part du moteur : une page sans paquet est une page en HTML, CSS et scripts, comme dans la <Xref page="learn/01-window">leçon 1</Xref>.</p>
+    </Page>;
+}

@@ -1,0 +1,12 @@
+include std.dom;
+
+export fun App(): Node {
+    return <main>
+        <h1>Carnet</h1>
+        <button onClick={fun(e: Event) {
+            send("open", "one.html?name=lily.txt");
+        }}>
+            Ouvrir lily.txt dans sa fenêtre
+        </button>
+    </main>;
+}

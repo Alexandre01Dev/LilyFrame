@@ -1,0 +1,34 @@
+include std.dom;
+include "bill.css" as css;
+import share.{money, share, whole};
+
+export fun App(): Node {
+    state typed = "30";
+    state friends = 3;
+    const names = ["Lily", "Mint", "Moss", "Dew"];
+    derived parts = share(whole(typed) * 100, friends);
+
+    return <main class={css.paper}>
+        <h1>The bill</h1>
+        <label for="total">Everything</label>
+        <input id="total" inputmode="numeric" value={typed}
+            onInput={e -> { typed = e.target.value; }}/>
+        <span>Friends</span>
+        <p class={css.count}>
+            <button id="less" disabled={friends == 1}
+                onClick={() -> { friends -= 1; }}>−</button>
+            <b>{friends}</b>
+            <button id="more" disabled={friends == 4}
+                onClick={() -> { friends += 1; }}>+</button>
+        </p>
+        <ul>
+            {for (i in 0..friends) <li>
+                {names[i]} <b>{money(parts[i])}</b>
+            </li>}
+        </ul>
+        <span>Together</span>
+        <b id="together">{money(parts.sum())}</b>
+        <button id="new" onClick={() -> { typed = ""; }}>
+            New bill</button>
+    </main>;
+}

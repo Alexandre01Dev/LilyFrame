@@ -1,0 +1,161 @@
+// from: 2e1c5a4a
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Care, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Une place pour le cinéma en plein air. Le billet se remplit pendant que vous écrivez, et s’il manque quelque chose, le
+            formulaire dit quoi, où, et au bon moment.
+        </Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/09-forms"/></div>
+        <p>
+            Appuyez sur <em>Réserver ma place</em> sans rien écrire, puis répondez à ce que l’on vous demande. Vous allez faire
+            cette fenêtre en cinq morceaux, dans un dossier nommé <code>ticket</code>, « billet ».
+        </p>
+
+        <h2>Un champ et son nom</h2>
+        <Example id="learn/09-forms/1-field"/>
+        <p>Écrivez dans le champ : le billet prend votre nom, lettre après lettre.</p>
+        <p>
+            À chaque lettre, le champ appelle ce qui est dans <code>onInput</code> et lui donne
+            l’événement, <code>e</code>. Le champ, c’est <code>e.target</code>, et ce qu’il
+            contient, <code>e.target.value</code>. Ce texte va dans l’état <code>name</code>, et le billet le
+            lit. <code>value={"{name}"}</code> va dans l’autre sens : le champ montre toujours l’état.
+        </p>
+        <p>
+            Les mots <em>Votre nom</em> sont dans le même <code>label</code> que le champ, et cela les attache l’un à l’autre. Un
+            clic sur les mots met le curseur dans le champ, et un lecteur d’écran les dit à voix
+            haute. <code>autocomplete</code> dit ce qui est demandé, pour les outils qui remplissent les formulaires.
+        </p>
+        <p>
+            <strong>À vous.</strong> Dans le billet, après <code>name == ""</code>, écrivez <code>"Quelqu’un"</code> à la place
+            de <code>"Votre nom"</code>.
+        </p>
+
+        <h2>Des contrôles à vous</h2>
+        <Example id="learn/09-forms/2-controls"/>
+        <p>
+            L’interrupteur est une case à cocher. Dans <code>ticket.css</code>, <code>appearance: none</code> lui enlève le dessin
+            du système, et rien d’autre. C’est toujours une case que <kbd>Tab</kbd> atteint et que la barre d’espace coche.
+        </p>
+        <Excerpt id="learn/09-forms/2-controls" file="ticket.css" lines="66-86" mark="67,85-86"/>
+        <p>
+            Puis vous la redessinez. La case est la glissière, <code>::before</code> est le bouton
+            blanc, et <code>:checked</code> le pousse à droite. <code>:focus-visible</code> colore une ligne autour du contrôle où
+            l’on se trouve. Sans cette ligne, une personne qui n’a pas de souris est perdue.
+        </p>
+        <p>
+            <strong>À vous.</strong> Dans la règle qui finit par <code>::before</code>, écrivez <code>6px</code> à la place
+            de <code>50%</code>. L’interrupteur marche toujours. Seul le dessin a changé.
+        </p>
+
+        <h2>Trop tôt</h2>
+        <Example id="learn/09-forms/3-early"/>
+        <p>
+            Vous n’avez rien écrit, et le formulaire a déjà deux reproches à vous faire. Écrivez <em>mint</em> dans le deuxième
+            champ : il se plaint d’un @ que vous alliez taper.
+        </p>
+        <p>
+            La vérification elle-même est bonne. <code>wrongName</code> et <code>wrongMail</code> reçoivent un texte, et rendent ce
+            qui ne va pas, ou <code>""</code> quand tout va bien. Elles ne savent rien de l’écran. Elles sont donc faciles à lire,
+            et à <Xref page="learn/16-tests">tester</Xref>. Seul le moment est mauvais.
+        </p>
+        <p>
+            <strong>À vous.</strong> Écrivez votre propre phrase à la place
+            de <code>"Il n’y a pas de @ dans cette adresse."</code> Un bon message dit ce qui manque, avec les mots de la personne
+            qui le lit. <em>Champ invalide</em> ne fait ni l’un ni l’autre.
+        </p>
+
+        <h2>Le bon moment</h2>
+        <Example id="learn/09-forms/4-moment"/>
+        <p>
+            Écrivez encore <em>mint</em>, puis appuyez sur <kbd>Tab</kbd>. Le message vient maintenant, quand vous en avez fini
+            avec le champ. Revenez et ajoutez <em>@pond.example</em>. Le message s’en va dès que l’adresse est juste.
+        </p>
+        <p>
+            <code>onBlur</code> est appelé quand on quitte le champ, et <code>mailLeft</code> s’en souvient. Le message attend ce
+            moment. Le formulaire est donc lent à se plaindre, et prompt à pardonner.
+        </p>
+        <p>
+            Dans la feuille de style, la ligne du message a 20 pixels de haut même quand elle est vide. Quand les mots arrivent,
+            rien ne saute. <code>aria-describedby</code> nomme cette ligne, pour qu’un lecteur d’écran la dise avec le champ.
+        </p>
+        <p>
+            <strong>À vous.</strong> Enlevez la ligne <code>min-height: 20px;</code> et faites une erreur : le reste du formulaire
+            descend sous votre main.
+        </p>
+
+        <h2>L’envoyer</h2>
+        <Example id="learn/09-forms/5-book"/>
+        <p>
+            <code>onSubmit</code> est sur le formulaire, et non sur le bouton. Il entend le clic, et aussi la
+            touche <kbd>Entrée</kbd> dans un champ. <code>e.preventDefault()</code> garde la page où elle est, puisque c’est votre
+            programme qui fait le travail. <code>novalidate</code> dit que les vérifications sont les vôtres.
+        </p>
+        <p>
+            <code>book</code>, « réserver », fait comme si vous aviez quitté les deux champs, pour que chaque message se montre,
+            puis <code>focus()</code> met le curseur dans le premier champ qui ne va pas. Quand les deux réponses sont justes, le
+            billet reçoit son tampon. <code>right</code>, « juste », est une valeur dérivée : abîmez l’adresse, et le tampon s’en
+            va.
+        </p>
+        <p>
+            <strong>À vous.</strong> Enlevez la ligne <code>nameLeft = true;</code>, n’écrivez qu’une adresse, et appuyez sur le
+            bouton. Il ne se passe rien, et personne ne dit pourquoi. Il n’y a pas de pire formulaire. Remettez la ligne.
+        </p>
+        <Care>
+            Ces vérifications aident la personne qui écrit. Un programme qui reçoit les réponses, sur un serveur par exemple, doit
+            vérifier à nouveau : elles peuvent venir d’ailleurs que de votre page.
+        </Care>
+
+        <h2>Sans la souris</h2>
+        <p>
+            Posez la souris et réservez une place. <kbd>Tab</kbd> va au champ suivant, <kbd>Maj</kbd> et <kbd>Tab</kbd> au
+            précédent, la barre d’espace actionne l’interrupteur, et <kbd>Entrée</kbd> envoie le formulaire. Vous n’avez rien à
+            écrire pour cela, tant que vous partez des vrais
+            éléments, <code>form</code>, <code>label</code>, <code>input</code> et <code>button</code>, pour les dessiner
+            ensuite.
+        </p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Un formulaire que l’on remplit sans soupirer.</p>
+        <Folder id="learn/09-forms"/>
+
+        <Recap>
+            <ul>
+                <li><code>onInput</code> donne ce qui est écrit, et <code>value</code> montre l’état dans le champ.</li>
+                <li>Un <code>label</code> attache des mots à leur champ.</li>
+                <li><code>appearance: none</code> vous laisse redessiner un contrôle, sans perdre le clavier.</li>
+                <li>Une fonction dit ce qui ne va pas, et <code>onBlur</code> choisit quand le dire.</li>
+                <li><code>onSubmit</code> répond au bouton et à la touche <kbd>Entrée</kbd>. Tous les champs sont
+                    dans <Xref page="reference/html/inputs">Les champs, type par type</Xref>.</li>
+            </ul>
+            <Try>L’adresse <em>@pond.example</em> reçoit son tampon. Dites ce qui manque.</Try>
+            <Answer>
+                <Change file="ticket/ticket.fletx" text={"     if (mail.endsWith(\"@\")) {\n" +
+                    "         return \"Écrivez ce qui vient après le @.\";\n" +
+                    "     }\n" +
+                    "+    if (mail.startsWith(\"@\")) {\n" +
+                    "+        return \"Écrivez ce qui vient avant le @.\";\n" +
+                    "+    }"}/>
+                <p>Un seul endroit à changer. Le message, le bord rouge, le curseur et le tampon lisent tous cette fonction.</p>
+            </Answer>
+            <Try>Ajoutez un deuxième interrupteur, <em>Je viens avec quelqu’un</em>. Le billet dit alors <em>2 places</em>.</Try>
+            <Answer>
+                <Change file="ticket/ticket.fletx" text={"     state rug = false;\n" +
+                    "+    state friend = false;"}/>
+                <Change file="ticket/ticket.fletx" text={"                 <span>Samedi à 21 h</span>\n" +
+                    "+                <span>{if (friend) \"2 places\"}</span>"}/>
+                <Change file="ticket/ticket.fletx" text={"+            <label class={css.choice}>\n" +
+                    "+                Je viens avec quelqu’un\n" +
+                    "+                <input type=\"checkbox\" checked={friend}\n" +
+                    "+                    onChange={() -> { friend = !friend; }}/>\n" +
+                    "+            </label>\n" +
+                    "             <button>Réserver ma place</button>"}/>
+                <p>
+                    La feuille de style est prête : chaque case à cocher de la page est dessinée comme un interrupteur.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

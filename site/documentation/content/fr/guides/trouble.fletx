@@ -1,0 +1,51 @@
+// from: 11cd532c
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Lisez d’abord le terminal : FrogLight et <code>frog</code> disent ce qu’ils ont refusé. Trouvez votre ligne ci-dessous.</Lead>
+        <p><code>console.log</code> et les erreurs de vos scripts y sont écrits aussi. Avec la fenêtre ouverte, <code>--inspect</code> montre les éléments de la page et leurs styles.</p>
+
+        <h2>La fenêtre ne s’ouvre pas</h2>
+        <h3><code>not a file of the site</code></h3>
+        <p>Vous voyez <code>froglight: …/index.html: not a file of the site</code>. Le dossier après <code>--site</code> n’a pas de page de ce nom. Allez dans le dossier qui contient le vôtre, ou donnez le nom avec <code>--page autre.html</code>. Avec un écran Froglet, vérifiez que vous l’avez compilé d’abord et que vous ouvrez <code>out</code>.</p>
+        <h3><code>no capability 'cliboard-write'</code></h3>
+        <p>Un nom après <code>--grant</code> est mal écrit. La ligne liste les noms qui existent : <Xref page="reference/permissions">les permissions</Xref>.</p>
+        <h3><code>fs: … No such file or directory</code></h3>
+        <p>Le dossier donné avec <code>--grant "fs=…"</code> doit exister avant le démarrage de l’application. Créez-le d’abord.</p>
+
+        <h2>La fenêtre est vide, ou rien ne répond</h2>
+        <h3><code>Cannot set properties of null</code></h3>
+        <p>La ligne complète est <code>console.error: Uncaught TypeError: Cannot set properties of null (setting 'textContent')</code>. Le script a cherché un élément qui n’est pas là : un nom faux dans <code>querySelector</code>, ou un script dans le <code>&lt;head></code> qui tourne avant la page. Mettez le script à la fin de <code>&lt;body></code>, ou ajoutez <code>defer</code>.</p>
+        <h3>Le HTML est là, le script ne tourne jamais</h3>
+        <p>Les modules dont l’adresse commence par <code>/</code> ne sont pas trouvés, et rien n’est dit. Vite écrit de telles adresses : mettez <code>base: './'</code> et compilez à nouveau.</p>
+        <h3><code>the page's logic is native code and does not run</code></h3>
+        <p>Vous avez compilé avec <code>frog build --lib</code>. Démarrez avec <code>--grant froglet-native</code>, et ouvrez la page qui a été écrite : <code>--page notes.html</code>.</p>
+        <h3>Un lien ne fait rien</h3>
+        <p>La page n’a aucun script. Les liens entre vos pages sont suivis par la partie de FrogLight qui exécute les scripts : ajoutez un script.</p>
+        <h3>Un écran n’a aucun style</h3>
+        <p>La page qui s’ouvre ne relie pas la feuille. Écrivez votre <code>index.html</code>, avec <code>&lt;link rel="stylesheet" href="notes.css"></code> et l’écran.</p>
+
+        <h2>Une valeur ne change pas</h2>
+        <h3>L’écran garde sa première valeur</h3>
+        <p>Un <code>var</code> ou un <code>const</code> est lu une fois, quand l’écran est fabriqué. Écrivez <code>state</code> pour une valeur qui change, et <code>derived</code> pour une valeur calculée à partir d’elle.</p>
+        <h3><code>The type of a child is not known here</code></h3>
+        <p><code>FLET1922</code> : souvent un <code>var</code> montré entre des balises. Faites-en un <code>state</code>.</p>
+
+        <h2>Quelque chose est refusé</h2>
+        <h3><code>did not grant the 'net' capability</code></h3>
+        <p>Le réseau demande <code>--net https://example.com</code> : voir <Xref page="guides/network">le réseau</Xref>.</p>
+        <h3><code>EACCES: fs.read /etc/hosts</code></h3>
+        <p>Le chemin est hors des dossiers que vous avez donnés. Donnez le dossier, ou choisissez un autre chemin.</p>
+        <h3><code>lilyframe.fs</code> vaut <code>undefined</code></h3>
+        <p>Aucun dossier n’a été donné. Et <code>window.lilyframe</code> n’est donné qu’une fois : gardez-le dans une constante dans votre premier script, <code>const lily = window.lilyframe;</code>.</p>
+
+        <h2><code>frog</code> refuse le nom</h2>
+        <h3><code>'main' cannot name a C library</code></h3>
+        <p><code>FLETC1516</code> : avec <code>--lib</code>, un écran ne peut pas s’appeler <code>main.fletx</code>. Appelez-le <code>notes.fletx</code>.</p>
+
+        <h2>Toujours bloqué</h2>
+        <p>Rendez la page plus petite jusqu’à ce qu’elle marche, puis remettez les choses une à une. Pour un code comme <code>FLET1771</code>, <code>frog explain FLET1771</code> en dit plus. Les messages de la fenêtre sont listés dans <Xref page="froglight/messages">les messages</Xref>.</p>
+    </Page>;
+}

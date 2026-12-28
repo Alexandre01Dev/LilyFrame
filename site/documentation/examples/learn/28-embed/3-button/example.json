@@ -1,0 +1,22 @@
+{
+    "id": "learn/28-embed/3-button",
+    "folder": "hotel",
+    "after": "learn/28-embed/2-value",
+    "order": [
+        "hotel.fletx",
+        "hotel.js",
+        "link.js",
+        "pretend.js",
+        "index.html",
+        "hotel.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web hotel -o out\nfroglight --site out --size 320x500",
+        "html": "froglight --site hotel --size 320x500",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 500,
+        "scheme": true
+    }
+}

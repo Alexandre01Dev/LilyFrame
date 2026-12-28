@@ -1,0 +1,103 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A script reads the style that an element has, changes it, and follows the choices of the system.</Lead>
+        <Example id="reference/web/styles"/>
+        <p>Press the two buttons. Then give <code>--edge</code> another colour in <code>notes.js</code>.</p>
+
+        <h2>Set a style</h2>
+        <p><code>element.style</code> is the style written on the element itself. A variable of CSS is set with <code>setProperty</code>.</p>
+        <Code type="js" text={"note.style.fontSize = \"20px\";\n" +
+            "note.style.setProperty(\"--edge\", \"#d9822b\");"}/>
+        <p>In Froglet: <code>note.style.setProperty("--edge", "#d9822b");</code>, see <Xref page="learn/05-scripts">the lesson on scripts</Xref>.</p>
+
+        <h2>Read the style in use</h2>
+        <p><code>getComputedStyle</code> gives what the sheets and the element together decide.</p>
+        <Code type="js" text={"const style = getComputedStyle(note);\n" +
+            "console.log(style.fontSize);"}/>
+
+        <h2>Follow the system</h2>
+        <p><code>matchMedia</code> asks a media query and tells you when the answer changes.</p>
+        <Code type="js" text={"const dark =\n" +
+            "  matchMedia(\"(prefers-color-scheme: dark)\");\n" +
+            "dark.addEventListener(\"change\", () => {\n" +
+            "  console.log(dark.matches);\n" +
+            "});"}/>
+        <p>In a style sheet alone, <code>light-dark()</code> and <code>@media</code> do it without a script: see <Xref page="guides/dark">dark mode</Xref>.</p>
+
+        <h2>Add a whole sheet</h2>
+        <Code type="js" text={"const sheet = new CSSStyleSheet();\n" +
+            "sheet.replaceSync(\".done { opacity: .5 }\");\n" +
+            "document.adoptedStyleSheets = [sheet];"}/>
+
+        <h2>The interfaces</h2>
+        <h3><code>CSSStyleDeclaration</code></h3>
+        <p>A set of declarations: <code>element.style</code>, <code>getComputedStyle(element)</code>, or the body of a rule.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>style.color</code>, <code>style.fontSize</code></td><td>One property, in its JavaScript name</td></tr>
+                <tr><td><code>getPropertyValue(n)</code>, <code>setProperty(n, v)</code></td><td>By its CSS name, variables included</td></tr>
+                <tr><td><code>removeProperty(n)</code></td><td>Take it off</td></tr>
+                <tr><td><code>cssText</code></td><td>All of it as text</td></tr>
+            </tbody>
+        </table>
+        <h3><code>StyleSheet</code></h3>
+        <p>The common part of sheets. The one you meet is its kind <code>CSSStyleSheet</code>.</p>
+        <h3><code>CSSStyleSheet</code></h3>
+        <p>A sheet of the page, in <code>document.styleSheets</code>, or one you make with <code>new CSSStyleSheet()</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>cssRules</code></td><td>Its rules</td></tr>
+                <tr><td><code>insertRule(text, i)</code>, <code>deleteRule(i)</code></td><td>Change them</td></tr>
+                <tr><td><code>replace(text)</code>, <code>replaceSync(text)</code></td><td>Write the whole content</td></tr>
+                <tr><td><code>disabled</code></td><td>Turn it off</td></tr>
+                <tr><td><code>ownerNode</code>, <code>href</code></td><td>Where it comes from</td></tr>
+            </tbody>
+        </table>
+        <h3><code>CSSRule</code></h3>
+        <p>One rule of a sheet, from <code>cssRules</code>. Each sort, such as a style rule or <code>@media</code>, adds its own members.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>cssText</code></td><td>The rule as text</td></tr>
+                <tr><td><code>selectorText</code>, <code>style</code></td><td>For a style rule</td></tr>
+                <tr><td><code>cssRules</code></td><td>The rules inside, for <code>@media</code> and the like</td></tr>
+                <tr><td><code>type</code>, <code>parentRule</code>, <code>parentStyleSheet</code></td><td>What and where</td></tr>
+            </tbody>
+        </table>
+        <h3><code>MediaQueryList</code></h3>
+        <p>What <code>matchMedia</code> returns.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>matches</code>, <code>media</code></td><td>The answer, and the question</td></tr>
+                <tr><td><code>addEventListener("change", fn)</code></td><td>Be told of a change</td></tr>
+            </tbody>
+        </table>
+        <h3><code>FontFace</code></h3>
+        <p>A font given from a script: <code>new FontFace(name, "url(…)")</code>, then <code>document.fonts.add(it)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>load()</code></td><td>Read the file, as a promise</td></tr>
+                <tr><td><code>status</code>, <code>loaded</code></td><td>Where it stands</td></tr>
+                <tr><td><code>family</code>, <code>style</code>, <code>weight</code></td><td>Its description</td></tr>
+            </tbody>
+        </table>
+        <h3><code>FontFaceSet</code></h3>
+        <p>The fonts of the page: <code>document.fonts</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>ready</code></td><td>A promise kept when fonts are read</td></tr>
+                <tr><td><code>add</code>, <code>delete</code>, <code>has</code>, <code>size</code></td><td>The list</td></tr>
+                <tr><td><code>load(font)</code>, <code>check(font)</code></td><td>Read, or test, a font such as <code>"16px Pond"</code></td></tr>
+                <tr><td><code>status</code></td><td><code>loading</code> or <code>loaded</code></td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

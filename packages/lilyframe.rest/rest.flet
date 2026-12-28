@@ -1,0 +1,45 @@
+import lily.router.paths.{percentEncode};
+
+/// Make a relative request path. Query values are encoded once at the transport boundary.
+export class RequestPath {
+    /// Base path before query parameters.
+    var path: String;
+    /// Encoded query components in insertion order.
+    var pairs: List<String> = [];
+    /// Initialize `RequestPath`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Start with a trusted base path. Query encoding does not validate the destination.
+    ///
+    /// @example
+    /// ```froglet
+    /// RequestPath("/notes");
+    /// ```
+    init(path: String) { this.path = path; }
+    /// Append one raw query name and value after percent encoding.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Repeated keys are retained in order. Passing a pre-encoded value encodes its percent signs again.
+    ///
+    /// @example
+    /// ```froglet
+    /// target.query("q", "green tea");
+    /// ```
+    fun query(key: String, value: String) { this.pairs.add(percentEncode(key) + "=" + percentEncode(value)); }
+    /// Join the base path and accumulated query pairs.
+    ///
+    /// **Failure behavior**
+    ///
+    /// No parameters returns the original path. This builder does not check the origin or authorize the request.
+    ///
+    /// @example
+    /// ```froglet
+    /// target.url();
+    /// ```
+    fun url(): String {
+        if (this.pairs.length == 0) { return this.path; }
+        return this.path + "?" + this.pairs.join("&");
+    }
+}

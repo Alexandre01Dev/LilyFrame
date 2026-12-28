@@ -1,0 +1,71 @@
+// from: 8c686bd8
+include std.dom;
+import site.{Page, Lead, Example, Code, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>crypto</code> tire des nombres au hasard, prend l’empreinte de données, les chiffre et les signe.</Lead>
+        <Example id="reference/web/crypto"/>
+        <p>Tapez un autre message : son empreinte change entièrement. Appuyez ensuite sur le bouton pour le chiffrer puis le rouvrir.</p>
+
+        <h2>Tirer une valeur au hasard</h2>
+        <Code type="js" text={"crypto.randomUUID();\n" +
+            "const bytes = crypto.getRandomValues(new Uint8Array(16));"}/>
+
+        <h2>Choisir un algorithme</h2>
+        <p>Toutes les méthodes de <code>crypto.subtle</code> donnent une <Term id="promise">promesse</Term>. Aucune permission n’est nécessaire.</p>
+        <table>
+            <thead><tr><th>Pour</th><th>Employez</th></tr></thead>
+            <tbody>
+                <tr><td>Prendre une empreinte</td><td><code>SHA-256</code>, <code>SHA-384</code>, <code>SHA-512</code>, <code>SHA-1</code></td></tr>
+                <tr><td>Chiffrer avec un seul secret</td><td><code>AES-GCM</code>, <code>AES-CBC</code>, <code>AES-CTR</code></td></tr>
+                <tr><td>Chiffrer pour une clé publique</td><td><code>RSA-OAEP</code></td></tr>
+                <tr><td>Signer</td><td><code>ECDSA</code> (P-256, P-384, P-521), <code>RSA-PSS</code>, <code>RSASSA-PKCS1-v1_5</code>, <code>HMAC</code></td></tr>
+                <tr><td>Convenir d’une clé, ou en tirer d’une autre</td><td><code>ECDH</code>, <code>PBKDF2</code>, <code>HKDF</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Tirer une clé d’un mot de passe</h2>
+        <Code type="js" text={"const enc = new TextEncoder();\n" +
+            "const base = await crypto.subtle.importKey(\"raw\",\n" +
+            "  enc.encode(password), \"PBKDF2\", false, [\"deriveKey\"]);\n" +
+            "const key = await crypto.subtle.deriveKey(\n" +
+            "  { name: \"PBKDF2\", hash: \"SHA-256\",\n" +
+            "    salt, iterations: 600000 },\n" +
+            "  base, { name: \"AES-GCM\", length: 256 },\n" +
+            "  false, [\"encrypt\", \"decrypt\"]);"}/>
+
+        <h2>Les interfaces</h2>
+
+        <h3><code>Crypto</code></h3>
+        <p><code>crypto</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>getRandomValues</code>, <code>randomUUID</code></td><td>Des octets au hasard, et un identifiant unique.</td></tr>
+                <tr><td><code>subtle</code></td><td>La porte vers les méthodes ci-dessous.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>SubtleCrypto</code></h3>
+        <p><code>crypto.subtle</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>digest</code></td><td>L’empreinte.</td></tr>
+                <tr><td><code>generateKey</code>, <code>importKey</code>, <code>exportKey</code></td><td>Créer une clé, ou la faire entrer et sortir, en <code>raw</code>, <code>jwk</code>, <code>spki</code> ou <code>pkcs8</code>.</td></tr>
+                <tr><td><code>encrypt</code>, <code>decrypt</code>, <code>sign</code>, <code>verify</code></td><td>S’en servir.</td></tr>
+                <tr><td><code>deriveKey</code>, <code>deriveBits</code>, <code>wrapKey</code>, <code>unwrapKey</code></td><td>Tirer une clé d’une autre, ou en emballer une dans une autre.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>CryptoKey</code></h3>
+        <p>Une clé. Ses octets restent cachés tant que <code>extractable</code> n’est pas <code>true</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>type</code>, <code>extractable</code>, <code>algorithm</code>, <code>usages</code></td><td>Publique, privée ou secrète, et ce qu’elle a le droit de faire.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

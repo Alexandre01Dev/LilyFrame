@@ -1,0 +1,18 @@
+include std.dom;
+include "notes.css" as css;
+
+export fun App(): Node {
+    return <main>
+        <button>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 4v16M4 12h16" stroke="currentColor"
+                    stroke-width="3" fill="none"/>
+            </svg> New note
+        </button>
+        <p class={css.row}>
+            <img src="pad.svg" alt="A lily pad" width="64" height="64"/>
+            <span class={css.star} aria-hidden="true"></span>
+            A favourite pad
+        </p>
+    </main>;
+}

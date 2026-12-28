@@ -1,0 +1,37 @@
+include std.dom;
+include "pond.moss" as s;
+import pads.{find, pads, take};
+
+/// The address says which screen: #/pads/2 is the second lily pad.
+export fun App(): Node {
+    state address = location.hash;
+    window.addEventListener("hashchange", fun(e: Event) { address = location.hash; });
+
+    return <main class={s.page}>
+        {if (address.startsWith("#/pads/")) OnePad(address.substring(7)) else Pond()}
+    </main>;
+}
+
+fun Pond(): Node {
+    return <section>
+        <h1>The pond</h1>
+        <ul class={s.list}>{for (pad in pads()) key(pad.id)
+            <li><a class={s.pad(taken: pad.frog != "")} href={"#/pads/" + pad.id}>
+                {pad.name} <span>{if (pad.frog == "") "free" else pad.frog}</span>
+            </a></li>}</ul>
+    </section>;
+}
+
+fun OnePad(id: String): Node {
+    derived name = find(id)?.name ?? "";
+    derived frog = find(id)?.frog ?? "";
+    if (name == "") { return <p>There is no such lily pad. <a href="#/">Back to the pond</a></p>; }
+    return <section>
+        <p><a href="#/">Back to the pond</a></p>
+        <h1>{name}</h1>
+        {if (frog != "") <p>{frog} is on it.</p> else <div>
+            <p>Nobody is on it.</p>
+            <button class={s.take} onClick={fun(e: Event) { take(id, "Mint"); }}>Take it</button>
+        </div>}
+    </section>;
+}

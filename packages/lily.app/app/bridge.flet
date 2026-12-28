@@ -38,17 +38,25 @@ export enum ModuleMessage {
 
 /// What a lily.plugin.toml declared, for the host: the keys lily checked, and the others as written.
 export record PluginInfo {
+    /// Stable plugin identifier.
     id: String,
+    /// Version declared by the plugin.
     version: String,
     /// "plugin" or "module".
     kind: String,
     /// froglet, wasm, data or process.
     runtime: String,
+    /// Supported application modes.
     modes: List<String>,
+    /// Panels exposed to the workspace.
     panels: List<String>,
+    /// Command declarations for the palette.
     commands: List<String>,
+    /// Requested network destinations.
     net: List<String>,
+    /// Requested secret names.
     secrets: List<String>,
+    /// Declared process access.
     process: List<String>,
     /// Files it may touch: "read:<glob>" or "write:<glob>".
     fs: List<String>,
@@ -57,25 +65,73 @@ export record PluginInfo {
 }
 
 /// A module listening to the host: its id and what it does with a message.
-export record Listener { module: String, receive: fun(HostMessage): Void }
+export record Listener {
+    /// Module registered to receive messages.
+    module: String,
+    /// Deliver one host event to this listener.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Callback errors propagate to the sender.
+    ///
+    /// @example
+    /// ```froglet
+    /// listener.receive(HostMessage.Theme("dark"));
+    /// ```
+    receive: fun(HostMessage): Void
+}
 
 /// What the host has said to its modules: who listens, how many deliveries, and the last message as the host's log
 /// writes it. A record (the web build has no classes yet), each value a cell of a list so that it can change.
-export record Hub { listeners: List<Listener>, delivered: List<Int>, last: List<String> }
+export record Hub {
+    /// Registered message recipients.
+    listeners: List<Listener>,
+    /// Single counter tracking message deliveries.
+    delivered: List<Int>,
+    /// Description of the last message and its recipients.
+    last: List<String>
+}
 
 /// A hub nobody listens to yet.
+///
+/// **Failure behavior**
+///
+/// A fresh hub has no listeners and no deliveries.
+///
+/// @example
+/// ```froglet
+/// newHub();
+/// ```
 export fun newHub(): Hub {
     List<Listener> none = [];
     return Hub(listeners: none, delivered: [0], last: [""]);
 }
 
 /// The module `module` hears what the host sends it, and what it broadcasts.
+///
+/// **Failure behavior**
+///
+/// Registration appends a listener. Repeated registration may deliver more than once.
+///
+/// @example
+/// ```froglet
+/// listen(hub, "outline", receive);
+/// ```
 export fun listen(hub: Hub, module: String, receive: fun(HostMessage): Void) {
     hub.listeners.add(Listener(module: module, receive: receive));
 }
 
 /// A message to one module (`to`), or to every one the app carries (`to` empty): how many modules it was for. A
 /// module the app does not carry receives nothing, so a message never reaches code the app did not declare.
+///
+/// **Failure behavior**
+///
+/// An undeclared target gets zero deliveries. Exceptions from listeners propagate. The count measures matching modules.
+///
+/// @example
+/// ```froglet
+/// deliver(hub, plugins, "outline", HostMessage.Focus("title"));
+/// ```
 export fun deliver(hub: Hub, plugins: List<PluginInfo>, to: String, message: HostMessage): Int {
     Int count = 0;
     String names = "";
@@ -97,6 +153,15 @@ export fun deliver(hub: Hub, plugins: List<PluginInfo>, to: String, message: Hos
 }
 
 /// A module's `RequestOverlay`, through the stack: the window's rule decides. Fine, or why it was not opened.
+///
+/// **Failure behavior**
+///
+/// Returns an AppError for a rejected overlay. Messages other than RequestOverlay return Fine without a stack change.
+///
+/// @example
+/// ```froglet
+/// request(stack, plugin, message, "sidebar");
+/// ```
 export fun request(stack: Stack, from: PluginInfo, message: ModuleMessage, focus: String): AppError {
     return match (message) {
         ModuleMessage.RequestOverlay(name, section) => openWindow(stack, name, section, focus),
@@ -105,6 +170,15 @@ export fun request(stack: Stack, from: PluginInfo, message: ModuleMessage, focus
 }
 
 /// The message's name, as the host's log or a module over a wire (wasm, process) writes it.
+///
+/// **Failure behavior**
+///
+/// The typed variant determines the name. The payload is not validated here.
+///
+/// @example
+/// ```froglet
+/// moduleMessageName(ModuleMessage.OpenFile("notes.flet"));
+/// ```
 export fun moduleMessageName(message: ModuleMessage): String {
     return match (message) {
         ModuleMessage.SelectionChanged(_) => "selection-changed",
@@ -115,6 +189,16 @@ export fun moduleMessageName(message: ModuleMessage): String {
     };
 }
 
+/// Return the protocol name for a host message.
+///
+/// **Failure behavior**
+///
+/// Each declared variant has a wire name. No transport operation occurs.
+///
+/// @example
+/// ```froglet
+/// hostMessageName(HostMessage.Locale("en"));
+/// ```
 export fun hostMessageName(message: HostMessage): String {
     return match (message) {
         HostMessage.Theme(_) => "theme",
@@ -126,6 +210,15 @@ export fun hostMessageName(message: HostMessage): String {
 }
 
 /// A module's message read from the wire: its name and its arguments; null when the name is unknown.
+///
+/// **Failure behavior**
+///
+/// An unknown message name returns null. Check the target when handling the message.
+///
+/// @example
+/// ```froglet
+/// moduleMessage("request-overlay", "Settings", "Theme");
+/// ```
 export fun moduleMessage(name: String, first: String, second: String): ModuleMessage? {
     if (name == "selection-changed") {
         return ModuleMessage.SelectionChanged(first);
@@ -148,6 +241,15 @@ export fun moduleMessage(name: String, first: String, second: String): ModuleMes
 /// A host message as it travels to a module that is a page of its own, in an iframe of the host's page (a Froglet
 /// page: the host routes the module's channel `frame:<the iframe's id>`, the module answers by `post`), the same text
 /// on the web and natively (LilyFrame's FrogLight): `{"lily":1,"type":"theme","value":"dark"}`.
+///
+/// **Failure behavior**
+///
+/// Encoding supplies a versioned JSON envelope. The receiver must still recognize that version.
+///
+/// @example
+/// ```froglet
+/// hostWire(HostMessage.Select("node-7"));
+/// ```
 export fun hostWire(message: HostMessage): String {
     String value = match (message) {
         HostMessage.Theme(v) => v,
@@ -161,6 +263,15 @@ export fun hostWire(message: HostMessage): String {
 
 /// A module's message from the wire, `{"lily":1,"type":"selection-changed","value":"n3"}` (a `request-overlay` with
 /// its `"section"` too), as `moduleMessage` reads it; null when it is not JSON, not of this wire, or of no known type.
+///
+/// **Failure behavior**
+///
+/// Returns null on invalid JSON, an incompatible envelope or an unknown message type.
+///
+/// @example
+/// ```froglet
+/// moduleWire("{\"lily\":1,\"type\":\"open-file\",\"value\":\"notes.flet\"}");
+/// ```
 export fun moduleWire(payload: String): ModuleMessage? {
     Json? read = json.tryParse(payload);
     if (read == null) {

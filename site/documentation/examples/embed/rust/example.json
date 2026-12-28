@@ -1,0 +1,7 @@
+{
+    "id": "embed/rust",
+    "folder": "hud",
+    "order": [
+        "hud.rs"
+    ]
+}

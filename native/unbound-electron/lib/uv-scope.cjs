@@ -34,7 +34,7 @@ function compileArguments({ source = SOURCE, out }) {
   return [
     '--target=x86_64-pc-windows-msvc',
     '-shared',
-    '-O2',
+    '-Oz',
     '-nostdlib',
     '-ffreestanding',
     '-fno-builtin',
@@ -50,7 +50,8 @@ function compileArguments({ source = SOURCE, out }) {
 
 /** Where a build of this source is kept (`folder` the builds' folder), named by a hash of the source. */
 function buildPath(folder = path.join(os.tmpdir(), 'unbound-electron', 'uv-scope'), source = SOURCE) {
-  const hash = crypto.createHash('sha256').update(fs.readFileSync(source)).digest('hex').slice(0, 16);
+  const flags = JSON.stringify(compileArguments({ source: '', out: '' }));
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(source)).update(flags).digest('hex').slice(0, 16);
   return path.join(folder, hash, NAME);
 }
 

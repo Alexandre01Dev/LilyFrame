@@ -1,0 +1,70 @@
+include std.dom;
+include "ticket.css" as css;
+
+// Ce qui ne va pas dans un nom, ou rien : "".
+fun wrongName(name: String): String {
+    if (name == "") { return "À qui est ce billet ?"; }
+    return "";
+}
+
+fun wrongMail(mail: String): String {
+    if (mail == "") { return "Où envoyer le billet ?"; }
+    if (!mail.contains("@")) {
+        return "Il n’y a pas de @ dans cette adresse.";
+    }
+    if (mail.endsWith("@")) {
+        return "Écrivez ce qui vient après le @.";
+    }
+    return "";
+}
+
+export fun App(): Node {
+    state name = "";
+    state mail = "";
+    state rug = false;
+    state nameLeft = false;
+    state mailLeft = false;
+    derived nameSays = if (nameLeft) wrongName(name) else "";
+    derived mailSays = if (mailLeft) wrongMail(mail) else "";
+
+    return <main>
+        <section class={css.ticket} aria-label="Votre billet">
+            <h1>Cinéma au bord de l’étang</h1>
+            <p class={css.who}>
+                {if (name == "") "Votre nom" else name}
+            </p>
+            <p class={css.stub}>
+                <span>Samedi à 21 h</span>
+                <span>{if (rug) "1 couverture"}</span>
+            </p>
+        </section>
+        <form>
+            <label>
+                Votre nom
+                <input id="name" autocomplete="name"
+                    value={name}
+                    aria-describedby="name-says"
+                    aria-invalid={nameSays != ""}
+                    onBlur={() -> { nameLeft = true; }}
+                    onInput={(e) -> { name = e.target.value; }}/>
+            </label>
+            <p id="name-says" class={css.wrong}>{nameSays}</p>
+            <label>
+                Votre adresse e-mail
+                <input id="mail" type="email"
+                    autocomplete="email"
+                    value={mail}
+                    aria-describedby="mail-says"
+                    aria-invalid={mailSays != ""}
+                    onBlur={() -> { mailLeft = true; }}
+                    onInput={(e) -> { mail = e.target.value; }}/>
+            </label>
+            <p id="mail-says" class={css.wrong}>{mailSays}</p>
+            <label class={css.choice}>
+                Gardez-moi une couverture
+                <input type="checkbox" checked={rug}
+                    onChange={() -> { rug = !rug; }}/>
+            </label>
+        </form>
+    </main>;
+}

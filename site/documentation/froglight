@@ -9,8 +9,9 @@
 # --in fr takes the French files of notes.fr/ in the place of those of notes/. A picture whose name ends with .png is made from the
 # .bmp that FrogLight writes. The log of the engine is left out; LOG=1 shows it. ./run-example runs a whole example, and says with
 # PICTURE where its picture goes: the .bmp then stays beside the .png.
-K="/Applications/Unbound Browser.app/Contents/Resources/runtime"
-CACHE=$HOME/build/lilyframe-site/.work/site/.cache
+. "${0:A:h}/kit.sh"
+K=$LIGHT
+CACHE=${0:A:h}/.cache
 mkdir -p "$CACHE/spoken"
 # One at a time: the script starts again, once the lock is its own.
 [[ -z $FROGLIGHT_TURN ]] && exec env FROGLIGHT_TURN=1 /usr/bin/lockf -k -t 600 "$CACHE/froglight" "$0" "$@"
@@ -23,7 +24,7 @@ for word in "$@"; do
         pictures+=("$word")
         word=$CACHE/spoken/picture-$#pictures.bmp
     elif [[ $previous == --site && -n $language && -d $word.$language ]]; then
-        rsync -a --delete "$word/" "$CACHE/spoken/${word:t}/" && rsync -a "$word.$language/" "$CACHE/spoken/${word:t}/"
+        rsync -aI --delete "$word/" "$CACHE/spoken/${word:t}/" && rsync -aI "$word.$language/" "$CACHE/spoken/${word:t}/"
         word=$CACHE/spoken/${word:t}
     fi
     words+=("$word")

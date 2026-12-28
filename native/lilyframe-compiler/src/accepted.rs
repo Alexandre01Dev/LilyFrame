@@ -68,7 +68,7 @@ pub fn refused(property: &str, value: &str) -> bool {
     let value = value.trim();
     let table = table();
     let Some(row) = table.names.get(property).map(|&at| &table.rows[at]) else { return false };
-    if value.len() > LONGEST || validity::WIDE_KEYWORDS.contains(&value) || value == "revert-rule" || substituted(value) {
+    if value.len() > LONGEST || validity::WIDE_KEYWORDS.contains(&value) || substituted(value) {
         return false;
     }
     let Some(value) = ended(value) else { return true };

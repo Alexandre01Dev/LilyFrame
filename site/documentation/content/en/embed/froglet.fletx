@@ -1,0 +1,33 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Froglet programs have their own package: <code>lilyframe.embed</code>.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
+
+        <h2>Install</h2>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <p>Name the package and the library of your platform in <code>project.pad</code>. The library must be inside the project.</p>
+        <Code file="project.pad" text={"native lilyframe_embed {\n    osx-arm64 = \"native/liblilyframe_embed.dylib\"\n}\ndependencies {\n    lilyframe.embed { path = \"…/froglet/package\" }\n}"}/>
+        <p>The package calls native code, so <code>frog</code> asks for your yes. To run, the program needs the folder of the library in <code>LIBRARY_PATH</code> (to link) and <code>DYLD_LIBRARY_PATH</code> (to run).</p>
+        <Run command={"frog install --allow-capability ffi"} on="macOS"/>
+
+        <h2>Show a page</h2>
+        <Code file="main.flet" text={"import lilyframe.embed.{View, Picture, PageEvent};\n\nusing var hud = View(300, 260, 2.0, true) {\n    hud.open(\"/path/of/hud.fletx\");\n}"}/>
+        <p>The path must be absolute. An <code>.html</code> page opens too.</p>
+
+        <h2>Give a value</h2>
+        <Code file="main.flet" text={"hud.setInt(\"health\", 73);\nString now = hud.call(\"heal\", \"[10]\");"}/>
+        <p>A call gives the answer as JSON text: here <code>"83"</code>.</p>
+
+        <h2>Hear a click</h2>
+        <Code file="main.flet" text={"hud.click(40.0, 80.0);\nhud.update();\nfor (said in hud.events()) {\n    match (said) {\n        PageEvent.Call(name, arguments, ask) =>\n            print(name),\n        _ => {}\n    }\n}"}/>
+        <p>What the page calls comes as an event, answered by <code>answer</code>. Define the function in the page as one without a result, or use an HTML page, which can wait for an answer. Call <code>update</code> at each turn.</p>
+
+        <h2>The whole example</h2>
+        <p>This program opens the health bar and a settings menu in HTML, and writes their pictures.</p>
+        <Excerpt id="embed/froglet" file="bound.flet"/>
+        <Run command={"bash bindings/froglet/check.sh"} on="macOS"/>
+    </Page>;
+}

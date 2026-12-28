@@ -1,0 +1,9 @@
+role server
+import lilyframe.http.{connect};
+import lilyframe.{checkedAnswer};
+
+const catalog = connect("catalog", "https://api.example.org");
+async fun item(): String {
+    const answer = await catalog("GET", "/items/42", "");
+    return checkedAnswer(answer);
+}

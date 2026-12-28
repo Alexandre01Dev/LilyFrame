@@ -1,4 +1,4 @@
-// from: 4f80a675
+// from: caed937e
 include std.dom;
 import site.{Page, Lead, Xref, Code, Run};
 
@@ -16,6 +16,6 @@ export fun App(): Node {
         <p><code>lfh_view_pointer</code> transmet le pointeur, <code>lfh_view_key</code> les touches et <code>lfh_view_text</code> un point de code. Après un changement, redessinez. <code>lfh_view_animating(view, &amp;wake)</code> renvoie 1 pendant une animation. Le délai <code>wake</code> est en secondes. Une valeur négative indique qu’aucun réveil n’est prévu.</p>
         <h2>Fermer et gérer les erreurs</h2>
         <p>Appelez <code>lfh_view_destroy</code> une fois sur le fil propriétaire. <code>LFH_WRONG_THREAD</code> laisse la vue en vie. Un appel imbriqué peut renvoyer <code>LFH_BUSY</code>. Une destruction demandée pendant un rappel attend la fin de l’appel. Après <code>LFH_POISONED</code>, seule la destruction reste possible.</p>
-        <p><Xref page="guides/compilation">Créer le fichier compilé</Xref> · <Xref page="reference/host">Appeler les services depuis JavaScript</Xref></p>
+        <p><Xref page="guides/compilation">Créer le fichier compilé</Xref>, <Xref page="reference/host">Appeler les services depuis JavaScript</Xref></p>
     </Page>;
 }

@@ -47,6 +47,7 @@ pub struct HostInfo {
     pub frame_ms: f64,
     pub fps: f64,
     pub memory_mb: f64,
+    pub performance: Option<std::rc::Rc<Json>>,
 }
 
 pub struct Inspected<'a> {

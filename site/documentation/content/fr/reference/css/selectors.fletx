@@ -1,0 +1,160 @@
+// from: 513892fe
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un sélecteur dit quels éléments une règle habille : par leur balise, leur classe, leur place, ou leur état.</Lead>
+        <Example id="reference/css/selectors"/>
+        <p>Changez <code>.list li:nth-child(odd)</code> en <code>even</code>, ou ajoutez une règle. Passez la souris sur une ligne.</p>
+
+        <h2>Les plus simples</h2>
+        <table>
+            <thead><tr><th>Sélecteur</th><th>Ce qu’il choisit</th></tr></thead>
+            <tbody>
+                <tr><td><code>p</code></td><td>tous les éléments <code>p</code></td></tr>
+                <tr><td><code>.note</code></td><td>les éléments de classe <code>note</code></td></tr>
+                <tr><td><code>#title</code></td><td>l’élément dont l’<code>id</code> est <code>title</code></td></tr>
+                <tr><td><code>*</code></td><td>tous les éléments</td></tr>
+                <tr><td><code>[disabled]</code></td><td>les éléments qui ont l’attribut</td></tr>
+                <tr><td><code>[type="email"]</code></td><td>l’attribut avec cette valeur ; <code>^=</code> commence par, <code>$=</code> finit par, <code>*=</code> contient, <code>~=</code> un mot d’une liste, <code>|=</code> une langue et ses variantes</td></tr>
+                <tr><td><code>p, .note</code></td><td>les deux, avec une seule règle</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Par la place</h2>
+        <table>
+            <thead><tr><th>Sélecteur</th><th>Ce qu’il choisit</th></tr></thead>
+            <tbody>
+                <tr><td><code>.card p</code></td><td>un <code>p</code> n’importe où dans <code>.card</code></td></tr>
+                <tr><td><code>.card &gt; p</code></td><td>un enfant direct</td></tr>
+                <tr><td><code>h2 + p</code></td><td>le <code>p</code> qui suit un <code>h2</code></td></tr>
+                <tr><td>every <code>p</code> after an <code>h2</code>, in the same parent</td><td>tous les <code>p</code> après un <code>h2</code>, dans le même parent</td></tr>
+            </tbody>
+        </table>
+        <p>Les règles peuvent s’écrire les unes dans les autres. <code>&amp;</code> désigne le sélecteur du dehors.</p>
+        <Code type="css" text={".card {\n" +
+            "  padding: 12px;\n" +
+            "  & h2 { margin: 0; }\n" +
+            "  &:hover { background: #eef5f0; }\n" +
+            "}"}/>
+
+        <h2>Des questions sur l’élément</h2>
+        <table>
+            <thead><tr><th>Pseudo-classe</th><th>Vraie quand</th></tr></thead>
+            <tbody>
+                <tr><td><code>:root</code></td><td>c’est l’élément <code>html</code></td></tr>
+                <tr><td><code>:empty</code></td><td>il n’a ni enfant ni texte</td></tr>
+                <tr><td><code>:first-child</code>, <code>:last-child</code>, <code>:only-child</code></td><td>il est premier, dernier ou seul chez son parent</td></tr>
+                <tr><td><code>:first-of-type</code>, <code>:last-of-type</code>, <code>:only-of-type</code></td><td>de même, parmi les éléments de sa balise</td></tr>
+                <tr><td><code>:nth-child(2n+1)</code>, <code>:nth-last-child(2)</code></td><td>son numéro convient, compté du début ou de la fin ; <code>odd</code> et <code>even</code> marchent aussi, ainsi que <code>:nth-child(2 of .note)</code></td></tr>
+                <tr><td><code>:nth-of-type(3)</code>, <code>:nth-last-of-type(1)</code></td><td>de même, parmi sa balise</td></tr>
+                <tr><td><code>:not(.done)</code></td><td>il ne correspond pas</td></tr>
+                <tr><td><code>:is(h1, h2)</code>, <code>:matches(h1, h2)</code></td><td>il correspond à l’un de la liste</td></tr>
+                <tr><td><code>:where(h1, h2)</code></td><td>de même, sans aucun poids</td></tr>
+                <tr><td><code>:has(img)</code></td><td>quelque chose dedans, ou après, correspond : <code>.card:has(img)</code>, <code>label:has(+ input:invalid)</code></td></tr>
+                <tr><td><code>:lang(fr)</code></td><td>sa langue est le français</td></tr>
+                <tr><td><code>:dir(rtl)</code></td><td>il se lit de droite à gauche</td></tr>
+                <tr><td><code>:defined</code></td><td>sa balise est connue, éléments personnalisés compris</td></tr>
+                <tr><td><code>:scope</code></td><td>la racine d’une règle <code>@scope</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>La souris, le clavier et les adresses</h2>
+        <table>
+            <thead><tr><th>Pseudo-classe</th><th>Vraie quand</th></tr></thead>
+            <tbody>
+                <tr><td><code>:hover</code></td><td>la souris est dessus</td></tr>
+                <tr><td><code>:active</code></td><td>on appuie dessus</td></tr>
+                <tr><td><code>:focus</code></td><td>il a le clavier</td></tr>
+                <tr><td><code>:focus-visible</code></td><td>il a le clavier et l’anneau doit se voir</td></tr>
+                <tr><td><code>:focus-within</code></td><td>quelque chose en lui a le clavier</td></tr>
+                <tr><td><code>:link</code>, <code>:any-link</code></td><td>c’est un lien avec un <code>href</code></td></tr>
+                <tr><td><code>:target</code></td><td>son <code>id</code> est celui qui suit <code>#</code> dans l’adresse</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les formulaires et les panneaux</h2>
+        <table>
+            <thead><tr><th>Pseudo-classe</th><th>Vraie quand</th></tr></thead>
+            <tbody>
+                <tr><td><code>:checked</code></td><td>une case, un bouton radio ou une option est choisi</td></tr>
+                <tr><td><code>:indeterminate</code></td><td>ni oui ni non</td></tr>
+                <tr><td><code>:default</code></td><td>celui choisi au départ, ou le bouton que la touche Entrée presse</td></tr>
+                <tr><td><code>:disabled</code>, <code>:enabled</code></td><td>il ne peut pas, ou peut, servir</td></tr>
+                <tr><td><code>:required</code>, <code>:optional</code></td><td>il doit, ou peut, être rempli</td></tr>
+                <tr><td><code>:read-only</code>, <code>:read-write</code></td><td>son texte ne peut pas, ou peut, être changé</td></tr>
+                <tr><td><code>:placeholder-shown</code></td><td>le champ est vide et montre son indication</td></tr>
+                <tr><td><code>:valid</code>, <code>:invalid</code></td><td>ce qu’il contient est, ou n’est pas, accepté</td></tr>
+                <tr><td><code>:in-range</code>, <code>:out-of-range</code></td><td>un nombre ou une date est, ou n’est pas, entre <code>min</code> et <code>max</code></td></tr>
+                <tr><td><code>:open</code>, <code>:closed</code></td><td>un <code>details</code>, un <code>dialog</code> ou une liste est ouvert, ou fermé</td></tr>
+                <tr><td><code>:popover-open</code></td><td>un popover est affiché</td></tr>
+                <tr><td><code>:modal</code></td><td>un dialogue bloque le reste de la page</td></tr>
+                <tr><td><code>:fullscreen</code></td><td>l’élément remplit l’écran</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Dans un composant</h2>
+        <p>Elles traversent la frontière d’un arbre fantôme. Voyez <Xref page="reference/html/components">Gabarits et balises à vous</Xref>.</p>
+        <table>
+            <thead><tr><th>Sélecteur</th><th>Ce qu’il choisit</th></tr></thead>
+            <tbody>
+                <tr><td><code>:host</code></td><td>de l’intérieur, l’élément qui porte l’arbre</td></tr>
+                <tr><td><code>:host-context(.dark)</code></td><td>l’hôte, quand quelque chose autour correspond</td></tr>
+                <tr><td><code>::slotted(b)</code></td><td>un élément placé dans un <code>slot</code></td></tr>
+                <tr><td><code>::part(title)</code></td><td>de l’extérieur, un élément marqué <code>part="title"</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les états qu’un script suit</h2>
+        <p>Ces noms font partie de CSS. Pour ce qu’ils décrivent, écoutez l’événement, donnez à l’élément une classe ou un attribut <code>data-</code>, puis sélectionnez-le.</p>
+        <table>
+            <thead><tr><th>Pseudo-classe</th><th>Ce qu’elle décrit</th><th>Dans votre règle</th></tr></thead>
+            <tbody>
+                <tr><td><code>:playing</code>, <code>:paused</code></td><td>un son ou une vidéo tourne, ou non</td><td>événements <code>play</code> et <code>pause</code></td></tr>
+                <tr><td><code>:muted</code>, <code>:volume-locked</code></td><td>son volume</td><td>événement <code>volumechange</code></td></tr>
+                <tr><td><code>:seeking</code>, <code>:buffering</code>, <code>:stalled</code></td><td>elle se déplace, ou attend des données</td><td>événements <code>seeking</code>, <code>waiting</code>, <code>stalled</code></td></tr>
+                <tr><td><code>:picture-in-picture</code></td><td>une vidéo en petite fenêtre</td><td>événements <code>enterpictureinpicture</code>, <code>leavepictureinpicture</code></td></tr>
+                <tr><td><code>:current</code>, <code>:past</code>, <code>:future</code></td><td>la ligne d’un sous-titre</td><td>événement <code>cuechange</code></td></tr>
+                <tr><td><code>:user-valid</code>, <code>:user-invalid</code></td><td>un champ, après son usage</td><td><code>:valid</code> ou <code>:invalid</code>, et une classe ajoutée au <code>blur</code></td></tr>
+                <tr><td><code>:autofill</code></td><td>un champ rempli par le navigateur</td><td>événement <code>change</code></td></tr>
+                <tr><td><code>:blank</code></td><td>un champ vide</td><td><code>:placeholder-shown</code></td></tr>
+                <tr><td><code>:drag</code></td><td>en cours de glissement</td><td>événements <code>dragstart</code>, <code>dragend</code></td></tr>
+                <tr><td><code>:window-inactive</code></td><td>la fenêtre n’est pas devant</td><td>événements <code>blur</code> et <code>focus</code> de <code>window</code></td></tr>
+                <tr><td><code>:target-within</code></td><td>quelque chose dedans est la cible</td><td><code>:has(:target)</code></td></tr>
+                <tr><td><code>:visited</code></td><td>un lien déjà suivi</td><td><code>:link</code>, et une classe que garde votre script</td></tr>
+                <tr><td><code>:state(open)</code></td><td>l’état d’un élément personnalisé</td><td>un attribut que l’élément pose sur lui-même</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les pseudo-éléments : des morceaux d’un élément</h2>
+        <table>
+            <thead><tr><th>Pseudo-élément</th><th>Ce qu’il habille</th></tr></thead>
+            <tbody>
+                <tr><td><code>::before</code>, <code>::after</code></td><td>une boîte ajoutée au début ou à la fin, quand <code>content</code> est donnée</td></tr>
+                <tr><td><code>::first-line</code>, <code>::first-letter</code></td><td>la première ligne, la première lettre d’un bloc</td></tr>
+                <tr><td><code>::marker</code></td><td>la puce d’un élément de liste</td></tr>
+                <tr><td><code>::selection</code></td><td>le texte sélectionné</td></tr>
+                <tr><td><code>::placeholder</code></td><td>l’indication d’un champ vide</td></tr>
+                <tr><td><code>::file-selector-button</code></td><td>le bouton de <code>&lt;input type="file"&gt;</code></td></tr>
+                <tr><td><code>::details-content</code></td><td>ce qu’un <code>details</code> montre ouvert</td></tr>
+                <tr><td><code>::backdrop</code></td><td>le voile derrière un dialogue modal, un popover ou un élément en plein écran</td></tr>
+                <tr><td><code>::picker(select)</code>, <code>::picker-icon</code>, <code>::checkmark</code></td><td>les parties d’une liste, d’une case ou d’un bouton radio avec <code>appearance: base-select</code></td></tr>
+                <tr><td><code>::scroll-marker</code>, <code>::scroll-marker-group</code>, <code>::scroll-button(right)</code></td><td>les points et les flèches d’une rangée qui défile, voyez <Xref page="reference/css/scroll">Le défilement</Xref></td></tr>
+            </tbody>
+        </table>
+        <p>Pour quelques autres, un autre chemin fait le travail.</p>
+        <table>
+            <thead><tr><th>Pseudo-élément</th><th>De quoi il s’agit</th><th>Écrivez plutôt</th></tr></thead>
+            <tbody>
+                <tr><td><code>::highlight(name)</code></td><td>des mots marqués par un script</td><td>un élément <code>&lt;mark&gt;</code> autour</td></tr>
+                <tr><td><code>::target-text</code></td><td>les mots que vise une adresse</td><td>un <code>id</code> et <code>:target</code></td></tr>
+                <tr><td><code>::spelling-error</code>, <code>::grammar-error</code></td><td>des fautes signalées</td><td>un <code>span</code> avec <code>text-decoration: wavy underline red</code></td></tr>
+                <tr><td><code>::cue</code></td><td>les sous-titres d’une vidéo</td><td>votre élément sur la vidéo, rempli au <code>cuechange</code></td></tr>
+                <tr><td><code>::column</code></td><td>une colonne d’un texte</td><td><code>break-inside: avoid</code> et les éléments eux-mêmes</td></tr>
+                <tr><td><code>::view-transition</code>, <code>::view-transition-group</code>, <code>::view-transition-image-pair</code>, <code>::view-transition-old</code>, <code>::view-transition-new</code></td><td>les images d’un changement de page. <code>document.startViewTransition()</code> applique le changement d’un coup</td><td>des <Xref page="reference/css/transitions">transitions</Xref> ou des <Xref page="reference/css/animations">animations</Xref> sur vos éléments</td></tr>
+            </tbody>
+        </table>
+        <Care>Les majuscules comptent dans les noms de classe et les identifiants : <code>.Note</code> et <code>.note</code> sont deux classes.</Care>
+    </Page>;
+}

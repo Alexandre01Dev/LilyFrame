@@ -1,0 +1,32 @@
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>An iPhone or an iPad shows the same folder as a computer. You adapt the page to its screen, and you see the result on your computer.</Lead>
+        <Example id="platforms/iphone"/>
+
+        <h2>See it as an iPhone does</h2>
+        <Run command={"froglight --site notes --device mobile --platform ios --size 390x640"}/>
+        <p>The page is then 390 pixels wide, the pointer is a finger, and <code>&lt;html></code> carries <code>data-platform="ios"</code> and <code>data-form-factor="mobile"</code>. For a tablet, use <code>--device tablet</code>.</p>
+
+        <h2>Keep clear of the edges</h2>
+        <p>The line <code>viewport-fit=cover</code> in <code>index.html</code> lets the page go under the bars of the system. The four values <code>env(safe-area-inset-top)</code>, <code>right</code>, <code>bottom</code> and <code>left</code> then give the room to leave, as the header of the example does. They are 0 on a computer.</p>
+
+        <h2>Style for a finger</h2>
+        <Code file="notes.css" text={"@media (pointer: coarse) {\n" +
+            "  button { min-height: 44px; }\n" +
+            "}\n" +
+            "[data-platform=\"ios\"] h1 { text-align: center; }\n" +
+            "[data-form-factor=\"tablet\"] main { padding: 32px; }"}/>
+        <p>For a field that is under the keyboard and for gestures, see <Xref page="guides/every-screen">Telephones and small screens</Xref>.</p>
+
+        <h2>Or keep the layout of a computer</h2>
+        <p>A page can be laid out as on a wide screen, then shown smaller, and the person pinches to zoom. Say the width in the page, or add <code>"layout_width": 800</code> to the <Xref page="reference/host/manifest">manifest</Xref>:</p>
+        <Code file="index.html" text={"<meta name=\"viewport\" content=\"width=800\">"}/>
+        <Run command={"froglight --site notes --device mobile --platform ios --size 390x640 --layout-width 800"}/>
+        <Shot src="examples/platforms/iphone/output/wide.png" alt="The notes laid out 800 pixels wide on a narrow screen: two cards side by side, in small text">
+            Laid out at 800 pixels, on a screen of 390.
+        </Shot>
+    </Page>;
+}

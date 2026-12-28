@@ -1,0 +1,102 @@
+// from: 90e932e6
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Xref, InFroglet, Run, InHtml, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Reste-t-il une place à la bibliothèque ? Les chiffres viennent d’ailleurs : ils peuvent tarder, manquer, ou ne rien contenir. À chaque fois, la fenêtre a quelque chose à dire, et la lampe s’allume quand elle sait.</Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/15-data"/></div>
+        <p>Ouvrez <em>Le jardin</em>, puis <em>Le grenier</em>. Activez maintenant <em>Couper la ligne</em>, et demandez <em>La salle</em>. Vous avez vu les quatre états d’un écran qui attend des données. Vous allez les faire un par un.</p>
+
+        <h2>Demander un fichier</h2>
+        <Example id="learn/15-data/1-ask"/>
+        <p>Les places sont dans <code>hall.json</code>. Cliquez sur un nombre de ce fichier, changez-le, et la courbe suit.</p>
+        <InFroglet>
+            <p>Dans une page, le réseau appartient à JavaScript. Un petit script fait donc la course : <code>ask.js</code>. Vous pouvez le recopier tel quel.</p>
+            <ul>
+                <li>L’écran dit <code>send("ask", "hall.json")</code>.</li>
+                <li>Le script va chercher le fichier avec <code>fetch</code>. La réponse n’est pas encore là : <code>await</code> l’attend, et la fenêtre continue de vivre.</li>
+                <li>Il envoie ensuite le texte à la page, sous le nom <code>came</code>. L’écran écoute ce nom, et <code>read</code> fait du texte une <code>Room</code>.</li>
+            </ul>
+            <p><code>json.decode&lt;Room&gt;</code>, dans <code>room.fletx</code>, compare le texte à la fiche. Si <code>free</code> était un mot et non un nombre, il le dirait là, et non trois écrans plus loin.</p>
+        </InFroglet>
+        <InHtml><p><code>fetch</code> demande le fichier. La réponse n’est pas encore là : <code>await</code> l’attend, et la fenêtre continue de vivre. <code>json()</code> fait ensuite du texte un objet.</p></InHtml>
+        <p>Un fichier de votre dossier ne demande ni réseau, ni permission. C’est une bonne façon de commencer : vous dessinez d’abord l’écran, avec un fichier écrit par vous. Le jour où les chiffres viendront d’un serveur, seule l’adresse changera.</p>
+        <p><strong>À vous.</strong> Demandez <code>hal.json</code>, qui n’existe pas. La lampe reste éteinte, et la fenêtre ne dit rien. Celui qui la regarde ne sait pas s’il faut attendre ou partir. Les morceaux suivants réparent cela.</p>
+
+        <h2>Pendant qu’elle est en route</h2>
+        <Example id="learn/15-data/2-wait"/>
+        <p>Cliquez sur <em>Le jardin</em>, puis sur <em>La salle</em>. Trois formes pâles gardent la place du nombre, des mots et de la courbe. Elles ont les mêmes tailles : rien ne saute quand la réponse se pose.</p>
+        <p>La lampe ne coûte pas une ligne de programme. Dans <code>seats.css</code>, <code>main:has(.free)</code> est vrai quand le nombre est dans la page, et cette règle l’allume.</p>
+        <p>Un fichier du dossier arrive tout de suite, trop vite pour que l’on voie quoi que ce soit. La ligne avec <code>wait(1500)</code> joue un serveur lointain. Enlevez-la de votre propre application.</p>
+        <InFroglet><p>L’écran est maintenant à une étape à la fois. Un <code>enum</code> est la liste de ces étapes, par leur nom, et <code>match</code> a une ligne pour chacune. Si vous ajoutez une étape en oubliant sa ligne, frog refuse de construire.</p></InFroglet>
+        <p><strong>À vous.</strong> Écrivez <code>15000</code> à la place de <code>1500</code>, et comptez. Quinze secondes, c’est long. Avec les formes, on sait au moins que quelque chose arrive.</p>
+
+        <h2>Quand cela rate</h2>
+        <Example id="learn/15-data/3-fail"/>
+        <p>Activez <em>Couper la ligne</em> et cliquez sur <em>Le jardin</em>. L’écran dit ce qui s’est passé, et propose une sortie. Rétablissez la ligne, appuyez sur <em>Réessayer</em>, et le jardin est là.</p>
+        <p>L’interrupteur est un jouet pour cette leçon : il demande un fichier qui n’existe pas. Une vraie panne prend le même chemin. Trois choses y mènent :</p>
+        <ul>
+            <li>Personne ne répond. <code>fetch</code> lance alors une erreur, et <code>catch</code> l’attrape.</li>
+            <li>Quelqu’un répond qu’il n’y a rien à cette adresse. Pour <code>fetch</code>, c’est encore une réponse : à vous de poser la question, avec <code>answer.ok</code>.</li>
+            <li>C’est trop long. <code>AbortSignal.timeout(5000)</code> abandonne après cinq secondes.</li>
+        </ul>
+        <p>Dites-le avec les mots de la personne, jamais avec le numéro de l’erreur. Et gardez ce qu’elle avait choisi : ici, le bouton du jardin reste enfoncé, et <em>Réessayer</em> sait quoi demander.</p>
+        <InFroglet><p><strong>À vous.</strong> Enlevez la ligne avec <code>answer.ok</code>, coupez la ligne et demandez encore. L’étape <em>Failed</em> ne vient jamais : une réponse est arrivée, et personne ne l’a regardée. Remettez la ligne.</p></InFroglet>
+        <InHtml><p><strong>À vous.</strong> Écrivez <code>throw new Error("no");</code> comme première ligne après <code>try {"{"}</code>. Chaque endroit échoue, et à chaque fois le bouton est là. Enlevez ensuite la ligne.</p></InHtml>
+
+        <h2>Quand il n’y a rien</h2>
+        <Example id="learn/15-data/4-empty"/>
+        <p>Tout s’est bien passé, et le grenier n’a pas de places à compter : sa liste est vide. Sans cette étape, vous verriez un nombre seul au-dessus d’une courbe sans trait, et vous chercheriez la faute dans votre code.</p>
+        <p>Un écran vide est souvent le premier que l’on voit, avant d’avoir rien écrit. Dites pourquoi il est vide, et quoi faire. Un peu d’humour est permis.</p>
+        <p><strong>À vous.</strong> Moss ouvre le grenier. Dans <code>attic.json</code>, écrivez <code>2</code> à la place de <code>0</code>, et <code>2, 2, 3, 3, 2, 1, 1</code> entre les crochets.</p>
+
+        <h2>Depuis un vrai serveur</h2>
+        <p>Donnez à <code>fetch</code> une adresse entière, et nommez cette adresse quand vous ouvrez l’application :</p>
+        <Run command="froglight --site out --net https://library.example"/>
+        <p>Sans <code>--net</code>, la demande est refusée, et votre <em>Réessayer</em> est déjà là pour le dire. Le guide <Xref page="guides/network">Utiliser le réseau</Xref> explique chaque refus.</p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Un écran qui ne se tait jamais.</p>
+        <Folder id="learn/15-data"/>
+
+        <Recap>
+            <ul>
+                <li><code>fetch</code> demande, et <code>await</code> attend sans arrêter la fenêtre.</li>
+                <li>Quatre états : cela arrive, c’est là, cela a raté, il n’y a rien. Dessinez les quatre avant de dire que l’écran est fini.</li>
+                <li>Ce qui attend a la forme de ce qui vient.</li>
+                <li>Une panne a une phrase et un bouton. La <Xref page="learn/16-tests">leçon 16</Xref> appuie dessus pour vous.</li>
+            </ul>
+            <Try>Sous les mots, dites comment va la journée : <em>Entre 9 et 18 aujourd’hui</em>.</Try>
+            <Answer>
+                <Change file="seats/room.fletx" text={" export fun Seats(room: Room): Node {\n" +
+                    "+    var low = 99;\n" +
+                    "+    var high = 0;\n" +
+                    "+    for (count in room.hours) {\n" +
+                    "+        low = min(low, count);\n" +
+                    "+        high = max(high, count);\n" +
+                    "+    }\n" +
+                    "     return <div class={css.room}>\n" +
+                    "         <p class={css.free}>{room.free}</p>\n" +
+                    "         <p>places libres</p>\n" +
+                    "         <p>{room.words}</p>\n" +
+                    "+        <p>{\"Entre \${low} et \${high} aujourd’hui\"}</p>"}/>
+                <p>Le fichier ne contient pas ces deux nombres, et n’a pas à le faire. Ils sont dans la liste.</p>
+            </Answer>
+            <Try>La salle est longue à compter, le jardin est vite fait. Écrivez <code>{"wait(file === \"hall.json\" ? 3000 : 500)"}</code>, cliquez sur <em>La salle</em>, puis vite sur <em>Le jardin</em>. Le jardin arrive, puis la salle prend sa place, sous le mauvais bouton. Réparez cela.</Try>
+            <Answer>
+                <Change file="seats/ask.js" text={"+let last = \"\";\n" +
+                    " globalThis.froglet = {\n" +
+                    "   async send(channel, file) {\n" +
+                    "+    last = file;\n" +
+                    "     await wait(file === \"hall.json\" ? 3000 : 500);\n" +
+                    "     try {\n" +
+                    "       const answer = await fetch(file, {\n" +
+                    "         signal: AbortSignal.timeout(5000),\n" +
+                    "       });\n" +
+                    "+      if (file !== last) return;"}/>
+                <p>Les réponses ne reviennent pas dans l’ordre des questions. Le script retient la dernière question, et laisse tomber la réponse à toute autre.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

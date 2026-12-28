@@ -1,0 +1,32 @@
+body {
+  margin: 0;
+  background: #f4f7f5;
+  color: #173b36;
+  font: 16px/1.45 system-ui, sans-serif;
+}
+main { padding: 22px 24px; }
+h1 { margin: 22px 0 4px; font-size: 26px; line-height: 1.25; }
+button {
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: #173b36;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+p { margin: 0 0 16px; }
+.pick {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #dff3e4;
+}
+.pick button {
+  padding: 6px 14px;
+  border-radius: 9px;
+  background: none;
+  color: inherit;
+}
+.pick [aria-pressed="true"] { background: #173b36; color: #fff; }

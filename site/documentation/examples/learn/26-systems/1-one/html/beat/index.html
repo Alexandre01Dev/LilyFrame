@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Metronome</title>
+  <link rel="stylesheet" href="beat.css">
+</head>
+<body>
+  <main>
+    <button class="dial" aria-label="Metronome">
+      <svg viewBox="0 0 200 190" aria-hidden="true">
+        <path class="case" d="M70 8h60l44 174H26z"/>
+        <path class="marks" d="M84 40h32M80 64h40M76 88h48"/>
+        <g class="arm left">
+          <path d="M100 160V28"/>
+          <path class="weight" d="M88 52h24l-5 26H93z"/>
+        </g>
+        <path class="foot" d="M40 128h120l14 54H26z"/>
+      </svg>
+    </button>
+    <p class="tempo"><b></b> beats a minute</p>
+    <div class="keys">
+      <button value="-4">Slower</button>
+      <button class="go">Start</button>
+      <button value="4">Faster</button>
+    </div>
+  </main>
+  <script src="beat.js"></script>
+</body>
+</html>

@@ -429,7 +429,7 @@ impl Features {
             h.write_u8((e.popover_open && e.has_attr("popover")) as u8 | (e.modal as u8) << 1 | (e.fullscreen as u8) << 2 | (e.is_defined() as u8) << 3 | (e.picker.is_some() as u8) << 4);
         }
         if self.controls && CONTROLS.contains(&e.tag.as_str()) {
-            h.write_u8(1 | (e.indeterminate as u8) << 1 | (selector::disabled(dom, id) as u8) << 2 | (e.refused as u8) << 3);
+            h.write_u8(1 | (e.indeterminate as u8) << 1 | (selector::disabled(dom, id) as u8) << 2);
             let empty = e.children.iter().all(|&c| dom[c].text.as_deref().unwrap_or("").is_empty());
             h.write_u8(empty as u8);
             h.write_u64(text(4, e.chosen.as_deref().unwrap_or("")));

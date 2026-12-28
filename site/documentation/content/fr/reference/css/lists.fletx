@@ -1,0 +1,123 @@
+// from: 326978ac
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Les puces d’une liste, des numéros qui comptent tout seuls, et du texte ajouté par la feuille de style.</Lead>
+        <Example id="reference/css/lists"/>
+        <p>Passez <code>list-style-type</code> à <code>upper-roman</code>, ou changez le texte de <code>content</code>.</p>
+
+        <h2>Les puces d’une liste</h2>
+
+        <h3 id="list-style-type"><code>list-style-type</code></h3>
+        <p>La marque devant chaque élément.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>disc</code></td><td>un point plein</td></tr>
+                <tr><td><code>circle</code></td><td>un point vide</td></tr>
+                <tr><td><code>square</code></td><td>un carré</td></tr>
+                <tr><td><code>decimal</code></td><td>1, 2, 3</td></tr>
+                <tr><td><code>lower-alpha</code></td><td>a, b, c</td></tr>
+                <tr><td><code>upper-roman</code></td><td>I, II, III</td></tr>
+                <tr><td><code>"– "</code></td><td>votre texte</td></tr>
+                <tr><td><code>none</code></td><td>aucune marque</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>disc</code>. Passe aux enfants : oui.</p>
+        <p>Les noms de la règle <Xref page="reference/css/rules"><code>@counter-style</code></Xref> sont acceptés ici aussi, comme les nombreux systèmes d’écriture de CSS, tels que <code>hiragana</code>, <code>hebrew</code> ou <code>armenian</code>.</p>
+
+        <h3 id="list-style-position"><code>list-style-position</code></h3>
+        <p>Dit si la marque se tient dans la marge ou dans la ligne.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>outside</code></td><td>dans la marge</td></tr>
+                <tr><td><code>inside</code></td><td>au début du texte</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>outside</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="list-style-image"><code>list-style-image</code></h3>
+        <p>Une image en guise de marque.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>url("leaf.svg")</code></td><td>une image de votre dossier</td></tr>
+                <tr><td><code>none</code></td><td>la marque de <code>list-style-type</code></td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : oui.</p>
+        <p>Un dégradé peut servir de marque avec <code>::before</code> et un fond.</p>
+
+        <h3 id="list-style"><code>list-style</code></h3>
+        <p>Les trois en un.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>square inside</code></td><td>des carrés dans la ligne</td></tr>
+                <tr><td><code>none</code></td><td>aucune marque</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>disc outside none</code>. Passe aux enfants : oui.</p>
+
+        <h2>Les compteurs</h2>
+        <p>Un compteur est un nombre que la page tient. Donnez-lui un nom, démarrez-le, ajoutez-y, et affichez-le avec <code>counter()</code>.</p>
+
+        <h3 id="counter-reset"><code>counter-reset</code></h3>
+        <p>Démarre un compteur à un nombre, sur l’élément qui contient ce qu’on compte.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>step</code></td><td>démarre <code>step</code> à 0</td></tr>
+                <tr><td><code>step 10</code></td><td>démarre à 10</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+
+        <h3 id="counter-increment"><code>counter-increment</code>, <code>counter-set</code></h3>
+        <p>Ajoute au compteur, ou le fixe, sur chaque chose comptée.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>step</code></td><td>ajoute 1</td></tr>
+                <tr><td><code>step 2</code></td><td>ajoute 2</td></tr>
+                <tr><td><code>step -1</code></td><td>retire 1, pour compter à rebours</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+
+        <h2>Le texte généré</h2>
+
+        <h3 id="content"><code>content</code></h3>
+        <p>Ce que montrent <code>::before</code> et <code>::after</code>. Sans elle, ils n’existent pas.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>"New: "</code></td><td>un texte</td></tr>
+                <tr><td><code>counter(step)</code></td><td>le numéro d’un compteur</td></tr>
+                <tr><td><code>counters(step, ".")</code></td><td>tous les niveaux, comme 2.1.3</td></tr>
+                <tr><td><code>attr(title)</code></td><td>la valeur d’un attribut de l’élément</td></tr>
+                <tr><td><code>url("leaf.svg")</code></td><td>une image</td></tr>
+                <tr><td><code>open-quote</code></td><td>le guillemet ouvrant de <code>quotes</code> ; <code>close-quote</code> le fermant</td></tr>
+                <tr><td><code>"★" / "star"</code></td><td>après la barre, ce que dit un lecteur d’écran</td></tr>
+                <tr><td><code>none</code></td><td>rien</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : non.</p>
+        <Care>Ne mettez pas dans <code>content</code> des mots importants : ils ne font pas partie de la page et ne se sélectionnent pas.</Care>
+
+        <h3 id="quotes"><code>quotes</code></h3>
+        <p>Les guillemets utilisés par <code>open-quote</code> et <code>close-quote</code>, et par l’élément <code>&lt;q&gt;</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>ceux de la langue de la page</td></tr>
+                <tr><td><code>"« " " »"</code></td><td>des guillemets français</td></tr>
+                <tr><td><code>none</code></td><td>aucun</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : oui.</p>
+    </Page>;
+}

@@ -1,0 +1,100 @@
+// from: b18bcfe1
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Quand quelque chose arrive, la page envoie un événement à un élément, et votre fonction est appelée avec lui.</Lead>
+        <Example id="reference/web/events"/>
+        <p>Appuyez sur <em>Garder</em>, puis sur <em>Ne plus écouter</em>, puis encore sur <em>Garder</em>. Un seul écouteur, sur le cadre, entend les deux boutons.</p>
+
+        <h2>Écouter</h2>
+        <p><code>addEventListener</code> prend le nom de l’événement et une fonction. La fonction reçoit l’événement : <code>target</code> est l’élément où il s’est produit.</p>
+        <Code type="js" text={"save.addEventListener(\"click\", (event) => {\n" +
+            "  console.log(event.target.id);\n" +
+            "});"}/>
+        <p>En Froglet : <code>save.addEventListener("click", fun(e: Event) {"{"} {"}"});</code>. Un élément d’une page incluse a <code>page.save.onClick(…)</code>, voyez <Xref page="learn/05-scripts">la leçon sur les scripts</Xref>.</p>
+
+        <h2>Un écouteur pour plusieurs</h2>
+        <p>Un événement remonte de son élément jusqu’à la page. Écoutez sur le parent, et cherchez de quel enfant il vient.</p>
+        <Code type="js" text={"list.addEventListener(\"click\", (event) => {\n" +
+            "  const item = event.target.closest(\"li\");\n" +
+            "  if (item) item.classList.toggle(\"done\");\n" +
+            "});"}/>
+
+        <h2>Empêcher l’action habituelle</h2>
+        <p><code>preventDefault</code> empêche un lien de s’ouvrir ou un formulaire de partir. <code>stopPropagation</code> arrête la montée.</p>
+        <Code type="js" text={"form.addEventListener(\"submit\", (event) => {\n" +
+            "  event.preventDefault();\n" +
+            "});"}/>
+        <p>En Froglet : <code>e.preventDefault();</code>.</p>
+
+        <h2>Envoyer les vôtres</h2>
+        <p>Les parties de votre page peuvent se parler avec des événements qui portent leurs noms à elles.</p>
+        <Code type="js" text={"sheet.dispatchEvent(new CustomEvent(\"saved\", {\n" +
+            "  detail: \"Lily\", bubbles: true,\n" +
+            "}));"}/>
+
+        <h2>Les interfaces</h2>
+        <h3><code>EventTarget</code></h3>
+        <p>Ce qui peut recevoir des événements : les éléments, le document, la fenêtre, et des objets comme une requête. Vous pouvez aussi en créer un avec <code>new EventTarget()</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>addEventListener(type, fn, options)</code></td><td>Écouter. <code>once</code>, <code>capture</code>, <code>passive</code> et <code>signal</code> sont des options</td></tr>
+                <tr><td><code>removeEventListener(type, fn)</code></td><td>Arrêter, avec la même fonction</td></tr>
+                <tr><td><code>dispatchEvent(event)</code></td><td>En envoyer un</td></tr>
+                <tr><td><code>when(type)</code></td><td>Les événements sous forme d'<code>Observable</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>Event</code></h3>
+        <p>Ce que reçoit votre fonction. Vous en créez un avec <code>new Event(type)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>type</code>, <code>target</code>, <code>currentTarget</code></td><td>Quoi, où, et qui écoute</td></tr>
+                <tr><td><code>preventDefault()</code>, <code>defaultPrevented</code></td><td>Annuler l’action habituelle</td></tr>
+                <tr><td><code>stopPropagation()</code>, <code>stopImmediatePropagation()</code></td><td>Arrêter la montée</td></tr>
+                <tr><td><code>bubbles</code>, <code>cancelable</code>, <code>eventPhase</code></td><td>Comment il voyage</td></tr>
+                <tr><td><code>composedPath()</code></td><td>Les éléments qu’il traverse</td></tr>
+                <tr><td><code>timeStamp</code>, <code>isTrusted</code></td><td>Quand, et si c’est la personne qui l’a fait</td></tr>
+            </tbody>
+        </table>
+        <p>Chaque sorte d’événement est un <code>Event</code> qui a ses membres à lui :</p>
+        <table>
+            <thead><tr><th>Sorte</th><th>À savoir</th></tr></thead>
+            <tbody>
+                <tr><td><code>MouseEvent</code>, <code>PointerEvent</code>, <code>WheelEvent</code></td><td>Voyez <Xref page="reference/web/pointer-keys">souris, doigt et clavier</Xref></td></tr>
+                <tr><td><code>KeyboardEvent</code>, <code>FocusEvent</code>, <code>TouchEvent</code></td><td>La même page</td></tr>
+                <tr><td><code>InputEvent</code>, <code>SubmitEvent</code>, <code>FormDataEvent</code></td><td>Voyez <Xref page="reference/web/forms">champs et vérifications</Xref></td></tr>
+                <tr><td><code>CustomEvent</code></td><td><code>detail</code>, ce que vous y mettez</td></tr>
+                <tr><td><code>AnimationEvent</code>, <code>TransitionEvent</code></td><td>Le nom de l’animation ou de la propriété</td></tr>
+                <tr><td><code>MessageEvent</code>, <code>ProgressEvent</code>, <code>ErrorEvent</code></td><td><code>data</code> ; <code>loaded</code> et <code>total</code> ; <code>message</code></td></tr>
+                <tr><td><code>HashChangeEvent</code>, <code>PopStateEvent</code></td><td>Voyez <Xref page="reference/web/window">la fenêtre</Xref></td></tr>
+            </tbody>
+        </table>
+        <p><code>new AbortController()</code> donne un <code>signal</code> : confiez-le à <code>addEventListener</code>, comme le fait l’exemple, puis appelez <code>abort()</code> pour retirer tous les écouteurs qui l’ont. Les deux objets sont expliqués à <Xref page="reference/web/fetch#abortcontroller">AbortController</Xref>.</p>
+        <h3><code>Observable</code></h3>
+        <p>Un flux de valeurs que l’on filtre et transforme avant de le lire. <code>element.when("click")</code> en donne un, <code>Observable.from</code> en fait un à partir d’une liste.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>subscribe(fn)</code></td><td>Commencer à lire</td></tr>
+                <tr><td><code>map</code>, <code>filter</code>, <code>take</code>, <code>drop</code></td><td>Transformer le flux</td></tr>
+                <tr><td><code>takeUntil</code>, <code>flatMap</code>, <code>switchMap</code></td><td>Combiner des flux</td></tr>
+                <tr><td><code>toArray</code>, <code>first</code>, <code>last</code>, <code>reduce</code></td><td>Un résultat, en promesse</td></tr>
+                <tr><td><code>catch</code>, <code>finally</code>, <code>inspect</code></td><td>Les erreurs et la fin</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Subscriber</code></h3>
+        <p>Ce que reçoit la fonction de <code>new Observable((subscriber) => …)</code>, pour envoyer des valeurs.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>next(v)</code>, <code>error(e)</code>, <code>complete()</code></td><td>Envoyer, échouer, finir</td></tr>
+                <tr><td><code>addTeardown(fn)</code></td><td>Ranger à la fin</td></tr>
+                <tr><td><code>active</code>, <code>signal</code></td><td>Si quelqu’un lit encore</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

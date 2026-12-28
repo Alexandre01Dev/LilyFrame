@@ -1,0 +1,13 @@
+role server
+include lilyframe;
+import lilyframe.deploy.{serve};
+
+fun start(ready: fun(): Bool): LilyServer {
+    const app = LilyServer("", 4096);
+    app.get("/ready", publicAccess, fun(ctx: Context): Reply {
+        if (!ready()) { return problem(503, "starting"); }
+        return textReply("ready");
+    });
+    serve(app, "127.0.0.1:0");
+    return app;
+}

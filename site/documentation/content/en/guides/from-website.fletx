@@ -1,0 +1,44 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot, Care, Margin, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A folder of HTML, CSS and scripts opens as it is. Add a manifest, and it has a name and a window of its own.</Lead>
+        <Run command={"froglight --site notes --app --size 520x220"}/>
+        <Shot src="examples/guides/from-website/output/html.png" alt="A window titled Pond notes: two links, Notes and About, then a title and a line of text">
+            The first page of the site, in its window.
+        </Shot>
+        <Shot src="examples/guides/from-website/output/about.png" alt="The second page, About this notebook, with the link About in bold">
+            After a click on About.
+        </Shot>
+        <p>Your folder is the whole site: <code>index.html</code> is the page that opens. To open another first, add <code>--page about.html</code>.</p>
+
+        <h2>Put the site in a folder</h2>
+        <p>If your site is built by a tool, give the folder that the tool wrote, such as <code>dist</code>. <Xref page="guides/frameworks">With your framework</Xref> says what to look at.</p>
+        <p>Paths that start with <code>/</code> work for style sheets and for classic scripts. For scripts with <code>type="module"</code>, make them relative: with Vite, set <code>base: './'</code>.</p>
+
+        <h2>Give it a name</h2>
+        <p>Link a manifest in each page:</p>
+        <Code file="notes/index.html" text={"<link rel=\"manifest\" href=\"manifest.json\">"}/>
+        <Excerpt id="guides/from-website" file="manifest.json"/>
+        <p><code>--app</code> reads it. The name is the title of the application, and <code>icons</code> gives it its picture. See <Xref page="reference/host/manifest">the manifest</Xref>.</p>
+
+        <h2>Links between pages</h2>
+        <p>A link to another page of the folder opens it in the same window. A web or mail address opens in the browser or the mail program of the person.</p>
+        <Care>Links are followed by the part of FrogLight that runs scripts: give each page at least one script. The site above has <code>nav.js</code>, which marks the page that is open.</Care>
+
+        <h2>What a site takes from a server</h2>
+        <p>An application has no server of yours behind it. Three things to look at:</p>
+        <ul>
+            <li>Data fetched from an address: give the address with <code>--net https://example.com</code>, and see <Xref page="guides/network">the network</Xref>.</li>
+            <li>Pages that a server composes: build them into files first.</li>
+            <li>What the site kept in <code>localStorage</code> stays on the computer of the person, not on the one of the site.</li>
+        </ul>
+
+        <h2>Then</h2>
+        <p>Pack it: <Xref page="guides/release">Prepare a release</Xref> and <Xref page="guides/package">Hand over your application</Xref>. The same folder still works as a website.</p>
+        <Margin kind="web">
+            <p>Nothing here is special to LilyFrame: it is the HTML that you have. What is new is what the window can reach, by permission: <Xref page="guides/open-save">open and save files</Xref>.</p>
+        </Margin>
+    </Page>;
+}

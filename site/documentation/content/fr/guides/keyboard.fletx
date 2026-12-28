@@ -1,0 +1,37 @@
+// from: ad84510b
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Employez de vrais boutons, liens et champs : Tab et Entrée marchent alors sans rien écrire. Ajoutez quelques touches à vous pour ce qui va plus vite ainsi.</Lead>
+        <Example id="guides/keyboard"/>
+        <p>Cliquez dans la fenêtre, puis appuyez sur les flèches. Entrée ouvre la note encadrée de rose, Échap la referme.</p>
+
+        <h2>Ce que vous avez sans rien faire</h2>
+        <p><code>&lt;button></code>, <code>&lt;a href></code>, <code>&lt;input></code>, <code>&lt;textarea></code> et <code>&lt;select></code> reçoivent le focus dans l’ordre de la page. Tab va au suivant, Maj et Tab au précédent, Entrée appuie sur un bouton ou suit un lien.</p>
+        <p>Un <code>&lt;div></code> avec une réaction au clic n’a rien de tout cela. Là où l’on doit appuyer, écrivez un bouton, et donnez-lui le style que vous voulez.</p>
+
+        <h2>Montrer où l’on est</h2>
+        <p>Sans cadre autour de l’élément qui a le focus, personne ne sait où ira Entrée. <code>:focus-visible</code> le dessine quand on se sert du clavier :</p>
+        <Code file="notes/notes.css" text={"button:focus-visible { outline: 3px solid #b4466f; }"}/>
+        <p>N’enlevez jamais un contour sans en donner un autre.</p>
+
+        <h2>Vos propres touches</h2>
+        <p>Écoutez sur la fenêtre, regardez <code>key</code>, et n’arrêtez l’action habituelle que pour les touches dont vous vous servez :</p>
+        <Code type="js" text={"addEventListener('keydown', (event) => {\n  const command = event.metaKey || event.ctrlKey;\n  if (command && event.key === 's') {\n    event.preventDefault();\n    save();\n  }\n});"}/>
+        <p><code>metaKey</code> est la touche Commande d’un Mac, <code>ctrlKey</code> la touche Contrôle ailleurs. Tester les deux sert tout le monde.</p>
+        <p><code>element.focus()</code> déplace le focus, comme les flèches ci-dessus.</p>
+        <p>Sur macOS, mettez les mêmes commandes dans la barre des menus, avec leurs touches : voir <Xref page="reference/host/menu">le menu</Xref>.</p>
+        <p>Quand une ligne est supprimée, donnez le focus à sa voisine. Sinon il revient en haut de la page, et la personne doit tout redescendre.</p>
+
+        <h2>Une question devant la page</h2>
+        <p><code>dialog.showModal()</code> ouvre un <code>&lt;dialog></code>, met le focus dedans, et Échap le ferme. Prenez-le plutôt qu’une boîte à vous.</p>
+        <Care>Un raccourci d’une seule lettre part pendant que quelqu’un écrit. Gardez les lettres seules pour les moments où aucun champ n’a le focus, ou ajoutez Commande ou Contrôle.</Care>
+
+        <h2>Vérifier sans souris</h2>
+        <p>FrogLight peut appuyer sur les touches pour vous, puis prendre une image :</p>
+        <Run command={"froglight --site notes --size 520x270 --key tab --key down --key enter --capture keys.bmp"}/>
+        <p>Posez la souris et faites chaque tâche une fois. Si une tâche est impossible, une commande manque ou n’en est pas une. <Xref page="reference/web/pointer-keys">La souris, le doigt et les touches</Xref> liste ce que porte chaque événement.</p>
+    </Page>;
+}

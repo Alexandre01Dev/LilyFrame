@@ -364,6 +364,16 @@ pub(super) struct GridFrame<'s> {
 }
 
 impl GridFrame<'_> {
+    /// The container.
+    pub(super) fn node(&self) -> u32 {
+        self.node
+    }
+
+    /// Per axis, how many tracks are before the explicit grid's first line, and how many are in it.
+    pub(super) fn edges(&self) -> ([u32; 2], [u32; 2]) {
+        (self.leading.map(|n| n.max(0) as u32), self.explicit)
+    }
+
     /// An axis's tracks: their first index in the pool and their count.
     fn axis(&self, axis: usize) -> (usize, usize) {
         if axis == 0 {
@@ -849,6 +859,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             Distribute::from_content(style.align_content),
             style.align_content_safe,
         );
+        self.tell_grid(&frame, (used_width, used_height));
         // The baselines the items share once they are laid out in their areas (Chromium's
         // `GridLayoutAlgorithm::CompleteFinalBaselineAlignment`).
         self.baselines(&frame, 0, row_gaps, depth, true)?;
@@ -5196,6 +5207,33 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 next = range.position;
             }
         }
+    }
+
+    /// Each track of an axis once they are placed, where it starts and ends in the content box, as long as `take` goes on.
+    pub(super) fn each_track(&self, frame: &GridFrame<'s>, axis: usize, mut take: impl FnMut(f64, f64) -> bool) {
+        let ((ranges, range_count), (first, _)) = (frame.range_axis(axis), frame.axis(axis));
+        for range in &self.ws.grid_ranges[ranges..ranges + range_count] {
+            let sizes = &self.ws.grid_tracks[first + range.first as usize..][..range.runs as usize];
+            let mut at = range.position;
+            for track in 0..range.tracks {
+                // (A subgrid's are its parent's: one each, as its range says.)
+                let end = match sizes {
+                    _ if range.collapsed => at,
+                    _ if range.tracks == 1 => range.end,
+                    _ => at + sizes[(track % range.period) as usize].base,
+                };
+                if !take(at, end) {
+                    return;
+                }
+                at = if range.collapsed { end } else { end + range.step };
+            }
+        }
+    }
+
+    /// The lines of each axis the items of a grid are between, its own alone.
+    pub(super) fn item_lines(&self, frame: &GridFrame<'s>) -> impl Iterator<Item = [[u32; 2]; 2]> + '_ {
+        let of = |(start, end): (i32, i32)| [start.max(0) as u32, end.max(0) as u32];
+        self.ws.grid_items[frame.items.0..frame.items.0 + frame.items.1].iter().filter(|entry| entry.carried == NONE).map(move |entry| entry.lines.map(of))
     }
 
     /// An item's area in an axis once its tracks are placed: its start in the content box and its size.

@@ -1,0 +1,58 @@
+role server
+include std.json as json;
+import lilyframe.database.{Database, field, Statement};
+import lilyframe.orm.{repository};
+import lilyframe.cache.{Cache};
+record Draft { title: String, done: Bool }
+record Task { id: Int, revision: Int, title: String, done: Bool }
+record Page { items: List<Task>, next: Int }
+fun encode(d: Draft): String { return json.encode<Draft>(d); }
+fun decode(s: String): Task { return json.decode<Task>(s); }
+record Link { task: Int }
+record Child { id: Int, revision: Int, task: Int }
+fun encodeLink(v: Link): String { return json.encode<Link>(v); }
+fun decodeLink(v: String): Child { return json.decode<Child>(v); }
+const db = Database();
+List<String> empty = [];
+const create = Statement(sql: "CREATE TABLE IF NOT EXISTS lily_marker (code VARCHAR(64) PRIMARY KEY)", values: empty);
+const key = if (db.driver == "postgres") "$1" else "?";
+const marker = Statement(sql: "INSERT INTO lily_marker(code) VALUES (" + key + ")", values: ["initial"]);
+db.migrate("firstMarker", [create, marker]);
+db.migrate("firstMarker", [create, marker]);
+var rolled = false;
+try { db.transaction([Statement(sql: "INSERT INTO lily_marker(code) VALUES (" + key + ")", values: ["rollback"]), marker]); }
+catch (fault: Error) { rolled = true; }
+const markers = db.query(Statement(sql: "SELECT code FROM lily_marker", values: empty));
+if (!rolled || !markers.contains("initial") || markers.contains("rollback")) { panic("migration or rollback"); }
+const repo = repository<Draft, Task>(db, "tasks", [field("title", "String"), field("done", "Bool")], encode, decode);
+const first = repo.create("Ada", Draft(title: "Hello 🐸", done: false));
+const second = repo.create("Ada", Draft(title: "World", done: true));
+const links = repository<Link, Child>(db, "links", [field("task", "Int", "tasks")], encodeLink, decodeLink);
+const linked = links.create("Ada", Link(task: first.id));
+var protected = false;
+try { links.create("Bob", Link(task: first.id)); } catch (fault: Error) { protected = true; }
+if (!protected || linked.task != first.id) { panic("relationship"); }
+links.remove("Ada", linked.id, linked.revision);
+const one = repo.get("Ada", first.id);
+const again = repo.get("Ada", first.id);
+if (again.title != "Hello 🐸" || repo.cache.hits != 1) { panic("cache"); }
+const changed = repo.update("Ada", first.id, one.revision, Draft(title: "New", done: true));
+if (repo.get("Ada", first.id).title != "New" || changed.revision != 2) { panic("invalidation"); }
+const page = json.decode<Page>(repo.page("Ada", 0, 1, "done", "true"));
+if (page.next != first.id || page.items.length != 1) { panic("page"); }
+var rejected = 0;
+try { repo.get("Bob", first.id); } catch (e: Error) { if (e.code == "LILY_NOT_FOUND") { rejected += 1; } }
+try { repo.update("Ada", first.id, one.revision, Draft(title: "Stale", done: false)); } catch (e: Error) { if (e.code == "LILY_CONFLICT") { rejected += 1; } }
+repo.remove("Ada", first.id, changed.revision);
+repo.remove("Ada", second.id, second.revision);
+try { repo.get("Ada", first.id); } catch (e: Error) { if (e.code == "LILY_NOT_FOUND") { rejected += 1; } }
+if (rejected != 3) { panic("scope, stale update or deletion"); }
+var time = 0;
+const test = Cache(1, 10, fun(): Int { return time; });
+test.put("a", "1");
+test.put("b", "2");
+if (test.get("a") != null || test.get("b") != "2") { panic("eviction"); }
+time = 10;
+if (test.get("b") != null) { panic("expiration"); }
+print("ok", db.driver, "migrations, rollback, CRUD, owner, revisions, relationships, filters, pages, cache");
+db.close();

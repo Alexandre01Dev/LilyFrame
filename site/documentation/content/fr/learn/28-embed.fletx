@@ -1,0 +1,91 @@
+// from: d75e33ce
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Care, Term, Xref, InFroglet, Run, InHtml, Shot, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Vous avez un programme qui marche, et vous lui voudriez un bel écran. Pas besoin de le réécrire. Il continue son travail, et une page à vous se charge du dessin.</Lead>
+        <div style={{"max-width": "336px", "margin": "0 auto"}}><Window id="learn/28-embed"/></div>
+        <p>Appuyez sur <em>3</em>. L’ascenseur monte, un étage à la fois. Cet ascenseur est un programme en Python, et il était là avant l’hôtel :</p>
+        <Excerpt id="learn/28-embed/program" file="lift.py"/>
+        <p>Il sait où est l’ascenseur, où quelqu’un veut aller, et comment avancer d’un étage. Il n’a ni fenêtre ni couleur. À la fin de cette leçon, pas une de ses lignes n’aura changé.</p>
+
+        <h2>Dessiner d’abord l’écran</h2>
+        <Example id="learn/28-embed/1-screen"/>
+        <p>Commencez sans le programme. Une page se dessine plus vite quand on la voit à chaque changement, et pour l’instant elle retient l’étage elle-même.</p>
+        <p>La cabine dit <code>data-floor</code>, et quatre règles de la feuille de style la mettent à sa hauteur. Les fenêtres sont dessinées par les boutons : vous pouvez donc appuyer dessus aussi.</p>
+        <p><strong>À vous.</strong> Dans <code>hotel.css</code>, repeignez l’hôtel. <code>--wall</code> contient sa couleur de jour, puis sa couleur de nuit.</p>
+
+        <h2>Laisser votre programme l’ouvrir</h2>
+        <p>À côté de <code>hotel</code>, faites un dossier <code>lift</code> avec <code>lift.py</code> dedans, et ajoutez ce fichier :</p>
+        <Excerpt id="learn/28-embed/program/1-open" file="show.py"/>
+        <InFroglet><Run command="python3 lift/show.py out" on="macOS"/></InFroglet>
+        <InHtml><Run command="python3 lift/show.py hotel" on="macOS"/></InHtml>
+        <p>La fenêtre est une fenêtre ordinaire, faite avec tkinter, qui vient avec Python. <code>Page</code> est un morceau de cette fenêtre, comme le serait un bouton ou un champ. Ce qu’on y voit est votre page, et ses boutons marchent déjà.</p>
+        <p>Il faut pour cela un dossier, <code>lilyframe</code>, à côté de votre programme. La page <Xref page="embed/python">Python</Xref> dit comment l’obtenir. Prenez le Python de python.org, qui a un tkinter récent : la fenêtre demande Tk 8.6.11 ou plus. Si la réponse est <em>No module named '_tkinter'</em>, c’est un autre Python qui a démarré.</p>
+
+        <h2>Dire où est l’ascenseur</h2>
+        <Example id="learn/28-embed/2-value"/>
+        <p>L’écran ne décide plus. Il surveille une valeur qui s’appelle <code>floor</code>, et la suit.</p>
+        <InFroglet><p><code>link.js</code> se tient entre les deux, et passe chaque nouvel étage à l’écran, comme <code>load.js</code> à la <Xref page="learn/15-data">leçon 15</Xref>. Un programme peut aussi ouvrir un écran en Froglet sans ce fichier : voyez <Xref page="embed/values">Des valeurs, dans les deux sens</Xref>.</p></InFroglet>
+        <InHtml><p>Dans <code>hotel.js</code>, <code>program.watch</code> appelle <code>draw</code> à chaque nouvel étage.</p></InHtml>
+        <p>Dans cette fenêtre, il n’y a pas de programme : <code>pretend.js</code> joue son rôle, et quelqu’un d’autre se promène. Gardez-le : vous continuerez à dessiner sans lancer le programme chaque fois. Quand le vrai est là, il lui laisse la place.</p>
+        <p>De l’autre côté, <code>show.py</code> donne la valeur :</p>
+        <Excerpt id="learn/28-embed/program/2-value" file="show.py" mark="3,10-11,13-16,18"/>
+        <p>Toutes les 600 millisecondes, l’ascenseur fait un pas, et <code>set</code> le dit à la page. <code>root.after</code> demande à tkinter de rappeler <code>tick</code>, comme <code>setTimeout</code> dans une page. <code>page.view</code> est la <Term id="view">vue</Term>, la page telle que votre programme la tient.</p>
+        <p><strong>À vous.</strong> Écrivez <code>lift.go(4)</code>, et relancez le programme.</p>
+
+        <h2>Laisser un bouton appeler votre programme</h2>
+        <Example id="learn/28-embed/3-button"/>
+        <p>Dans le programme, une ligne change :</p>
+        <Change file="lift/show.py" text={" lift = Lift()\n" +
+            "-lift.go(3)\n" +
+            "+page.view.define(\"go\", lift.go)"}/>
+        <p><code>define</code> donne à la page une fonction à vous, sous le nom <code>go</code>. La page peut appeler celle-là, et rien d’autre de votre programme.</p>
+        <div style={{"max-width": "320px", "margin": "0 auto"}}><Shot src="examples/learn/28-embed/program/output/python.fr.png" alt="Un hôtel rose sous un ciel bleu pâle. L’ascenseur est à l’étage 3, avec une grenouille dedans">
+            Ce que montre le programme en Python, après un appui sur 3.
+        </Shot></div>
+        <p>Regardez ce que le bouton ne fait pas : il ne déplace pas la cabine. Il demande. Le programme note, avance d’un étage, le dit, et alors seulement la cabine suit. L’écran ne montre donc jamais un ascenseur qui serait ailleurs.</p>
+        <Care>Les deux côtés se connaissent par deux mots, <code>floor</code> et <code>go</code>. Quand la fonction manque, le terminal le dit : <em>the program has no function go</em>. Quand la valeur porte un autre nom, rien ne le dit. Si l’ascenseur reste où il est, relisez d’abord ces deux mots.</Care>
+        <p><strong>À vous.</strong> Enlevez la ligne de <code>define</code>, lancez le programme, et appuyez sur <em>2</em>. La phrase est là, et l’ascenseur attend. Remettez la ligne.</p>
+
+        <h2>Le même écran, depuis C# et depuis C</h2>
+        <p>La page reste comme elle est, à la lettre près. Dans votre programme, deux lignes lui parlent. En C# :</p>
+        <Excerpt id="learn/28-embed/program" file="Show.cs" lines="9-10"/>
+        <p>Et en C, où <code>must</code> vérifie que chaque appel s’est bien passé :</p>
+        <Excerpt id="learn/28-embed/program" file="show.c" lines="54-55"/>
+        <p>Ces deux programmes n’ont pas de fenêtre. Ils appuient eux-mêmes sur le bouton et écrivent une image dans un fichier : c’est celle du dessus, point pour point. Dans le vôtre, vous choisissez <Xref page="embed/drawing">où va l’image</Xref>, et vous transmettez <Xref page="embed/input">la souris et les touches</Xref>.</p>
+        <p>Les pages <Xref page="embed/csharp">C#</Xref> et <Xref page="embed/first">Une première image, en C</Xref> disent comment les construire. Les autres langages et les moteurs de jeu sont dans <Xref page="embed/index">LilyFrame dans votre programme</Xref>.</p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>L’écran, puis l’ascenseur avec ses trois façons de le montrer.</p>
+        <Folder id="learn/28-embed"/>
+        <Folder id="learn/28-embed/program"/>
+
+        <Recap>
+            <ul>
+                <li>Vous dessinez l’écran seul, avec un petit script qui joue le programme.</li>
+                <li>Votre programme ouvre la page comme un morceau de sa fenêtre.</li>
+                <li><code>set</code> donne une valeur à la page, qui la suit.</li>
+                <li><code>define</code> lui donne une fonction, qu’un bouton appelle.</li>
+                <li>Le programme décide et la page montre : chacun peut changer sans l’autre.</li>
+            </ul>
+            <Try>Il est tard. L’hôtel de votre programme devrait avoir ses lumières allumées.</Try>
+            <Answer>
+                <Change file="lift/show.py" text={"-page = Page(root, sys.argv[1], width=320, height=500)\n" +
+                    "+page = Page(root, sys.argv[1], width=320, height=500,\n" +
+                    "+            dark=True)"}/>
+                <div style={{"max-width": "320px", "margin": "0 auto"}}><Shot src="examples/learn/28-embed/program/output/night.fr.png" alt="Le même hôtel la nuit : le ciel est sombre, les fenêtres sont jaunes, et l’ascenseur est à l’étage 4"/></div>
+                <p>Les couleurs de la nuit étaient dans la feuille de style depuis le début. Votre programme dit lesquelles il veut.</p>
+            </Answer>
+            <Try>L’étage 4 est celui où habite Lily. L’ascenseur ne devrait y emmener personne.</Try>
+            <Answer>
+                <Change file="lift/lift.py" text={"     def go(self, floor):\n" +
+                    "-        self.wanted = floor\n" +
+                    "+        if floor < 4:\n" +
+                    "+            self.wanted = floor"}/>
+                <p>Pour une fois, <code>lift.py</code> change, parce que c’est une règle de l’ascenseur. La page n’a rien à apprendre : son bouton demande, et rien ne bouge.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>Form validity</title><style>body { font: 14px Arial } #zone { height: 300px; overflow: auto } td, th { padding: 2px 12px 2px 4px; text-align: left; vertical-align: top } .bad { color: #b00020 }</style>
+<h1>Form validity</h1><p id="count"></p><div id="zone"></div><table id="list"></table>
+<script src="forms.js"></script><script src="edge-forms.js"></script><script>
+// What scripts are told of a field and of a form, in this browser against Edge (edge-forms.js, reference.py forms).
+(async () => {
+  const here = await window.readForms(), edge = window.EDGE_FORMS;
+  if (location.search === '?say') return void fetch('/said', { method: 'POST', body: JSON.stringify({ agent: navigator.userAgent, cases: here }) });
+  if (!edge) return void (document.getElementById('count').textContent = 'The reference (edge-forms.js) is missing: run reference.py forms.');
+  const said = new Map(edge.cases), wrong = here.filter(([name, value]) => said.get(name) !== value);
+  document.getElementById('count').textContent = `${here.length - wrong.length} right of ${here.length}`;
+  for (const [name, value] of wrong) { const row = document.getElementById('list').insertRow(); for (const text of [name, value, said.get(name)]) { row.insertCell().textContent = text; } row.className = 'bad'; }
+  window.forms = JSON.stringify({ right: here.length - wrong.length, asked: here.length, wrong: wrong.map(([name, value]) => [name, value, said.get(name)]) });
+})();
+</script>

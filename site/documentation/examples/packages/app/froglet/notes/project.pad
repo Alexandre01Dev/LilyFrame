@@ -1,0 +1,9 @@
+project {
+    include std
+    capability fs-read "."
+    capability fs "src/gen"
+    sources = "src"
+    dependencies {
+        lily.app { path = "../../LilyFrame/packages/lily.app" }
+    }
+}

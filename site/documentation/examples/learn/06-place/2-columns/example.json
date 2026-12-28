@@ -1,0 +1,19 @@
+{
+    "id": "learn/06-place/2-columns",
+    "folder": "week",
+    "after": "learn/06-place/1-line",
+    "order": [
+        "week.css",
+        "week.fletx",
+        "index.html",
+        "week.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web week -o out\nfroglight --site out --size 380x540",
+        "html": "froglight --site week --size 380x540",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 470
+    }
+}

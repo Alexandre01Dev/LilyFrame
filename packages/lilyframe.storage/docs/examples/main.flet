@@ -1,0 +1,10 @@
+role server
+include lilyframe;
+import lilyframe.database.{Database};
+import lilyframe.auth.{accounts};
+import lilyframe.storage.{attachments};
+
+const db = Database();
+const app = LilyServer("", 16384);
+accounts(app);
+attachments("data/files", 8388608);

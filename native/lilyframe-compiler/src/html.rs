@@ -75,8 +75,6 @@ pub struct RareElement {
     pub adopted: Vec<std::sync::Arc<str>>,
     /// A dialog `showModal` opened (`:modal`).
     pub modal: bool,
-    /// A control whose value its page's scripts, or its length, refuse: no attribute says it (`:invalid`).
-    pub refused: bool,
     /// What a file input says of the files chosen in it; None while there is none.
     pub chosen: Option<Box<str>>,
     /// An element in full screen (`:fullscreen`).
@@ -96,7 +94,7 @@ pub struct RareElement {
 
 impl OrNone for RareElement {
     fn none() -> &'static RareElement {
-        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, refused: false, chosen: None, fullscreen: false, top_layer: 0, picker: None, contents: Vec::new(), lower: None };
+        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, chosen: None, fullscreen: false, top_layer: 0, picker: None, contents: Vec::new(), lower: None };
         &NONE
     }
 }

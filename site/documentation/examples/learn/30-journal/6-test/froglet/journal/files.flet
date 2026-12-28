@@ -1,0 +1,28 @@
+include std.env as env;
+include std.fs as fs;
+import days.{Day, fromFile, toFile, welcome};
+
+const HOME = env.get("HOME") ?? env.get("USERPROFILE") ?? ".";
+const FOLDER = HOME + "/PondJournal";
+
+fun place(number: Int): String {
+    return "${FOLDER}/${number}.txt";
+}
+
+export fun write(day: Day): Void {
+    fs.writeText(place(day.number), toFile(day));
+}
+
+// The files 1.txt, 2.txt… until one is missing.
+export fun all(): List<Day> {
+    fs.createFolder(FOLDER);
+    if (!fs.exists(place(1))) {
+        for (day in welcome()) { write(day); }
+    }
+    const days = List<Day>();
+    while (fs.exists(place(days.length + 1))) {
+        const number = days.length + 1;
+        days.add(fromFile(number, fs.readText(place(number))));
+    }
+    return days;
+}

@@ -69,6 +69,7 @@ double lfdom_version(DomWorld *w);
 uint32_t lfdom_waiting(DomWorld *w, uint32_t page);
 double lfdom_moved(DomWorld *w, uint32_t elements);
 uint32_t lfdom_field_name(DomWorld *w, const char *name, size_t n);
+const char *lfdom_judge(DomWorld *w, const char *field, size_t n, size_t *length);
 const char *lfdom_user_agent(DomWorld *w, size_t *length);
 uint32_t lfdom_hold(DomWorld *w, uint32_t id);
 void lfdom_unhold(DomWorld *w, uint32_t id);
@@ -521,6 +522,19 @@ FN(field_name)
     uint32_t r = lfdom_field_name(W, name.p, name.n);
     sfree(ctx, &name);
     return JS_NewBool(ctx, r);
+}
+
+/* What is wrong with a field, from what 03-html.js says of it (src/fields.rs). */
+FN(judge)
+{
+    (void)this_val;
+    str field;
+    if (sarg(ctx, argc, argv, 0, &field))
+        return JS_EXCEPTION;
+    size_t n = 0;
+    const char *p = lfdom_judge(W, field.p, field.n, &n);
+    sfree(ctx, &field);
+    return JS_NewStringLen(ctx, p, n);
 }
 
 FN(moved) { (void)this_val; return JS_NewFloat64(ctx, lfdom_moved(W, u(ctx, argc, argv, 0))); }
@@ -1499,6 +1513,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("version", 0, js_version),
     JS_CFUNC_DEF("moved", 1, js_moved),
     JS_CFUNC_DEF("fieldName", 1, js_field_name),
+    JS_CFUNC_DEF("judge", 1, js_judge),
     JS_CFUNC_DEF("userAgent", 0, js_user_agent),
     JS_CFUNC_DEF("elements", 3, js_elements),
     JS_CFUNC_DEF("idb", 2, js_idb),

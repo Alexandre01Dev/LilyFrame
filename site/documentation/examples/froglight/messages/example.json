@@ -1,0 +1,15 @@
+{
+    "id": "froglight/messages",
+    "folder": "notes",
+    "order": [
+        "ask.mjs",
+        "index.html",
+        "notes.css"
+    ],
+    "run": {
+        "html": "froglight --site notes --inspect-port 0 --size 640x220"
+    },
+    "window": {
+        "height": 196
+    }
+}

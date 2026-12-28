@@ -1,0 +1,123 @@
+include std.dom;
+include "nav.moss" as s;
+import kit.{tr, speaks};
+import drawings.{Page, allPages, inBar, groupName, pageName, fullName, pageLine, Drawing};
+
+// The bar of every page, in Froglet: site/nav/nav.js. A group opens a panel, at a click or when the mouse stays on its word. Escape, a click outside
+// or the keyboard that leaves close it. On a phone, one button opens the whole site on one sheet.
+
+/// room: how wide the window is. below: the page has moved. broad: there is room for the words. shown: the group that is open, "" for none. sheet: the menu of a phone is open.
+store { below: Bool = false; broad: Bool = true; room: Int = 1440; shown: String = ""; sheet: Bool = false }
+
+var root: String = "../";
+/// (the documentation has the language in its path)
+fun to(p: Page): String { return if (p.url.contains("{lang}")) root + p.url.replace("{lang}", speaks()) else root + p.url + "?lang=" + speaks() + p.ask; }
+fun groups(): List<String> { return inBar().filter(fun(b: String): Bool { return groupName(b) != ""; }); }
+fun page(id: String): Page? { for (p in allPages()) { if (p.id == id) { return p; } }; return null; }
+fun inside(group: String): List<Page> { return allPages().filter(fun(p: Page): Bool { return p.group == group; }); }
+fun beside(): List<Page> { return allPages().filter(fun(p: Page): Bool { return p.beside; }); }
+/// The documentation of the page one is on, named in its bar; and all of them, in the menu of a phone.
+fun guides(here: String): List<Page> { return allPages().filter(fun(p: Page): Bool { return p.of != "" && (here == "" || p.of == here); }); }
+/// The same, and those that go with them although the bar names them alone: the menu of a phone.
+fun listed(group: String): List<Page> { return allPages().filter(fun(p: Page): Bool { return p.group == group || p.near == group; }); }
+/// The pages that the bar names one by one.
+fun alone(): List<Page> { return allPages().filter(fun(p: Page): Bool { return inBar().contains(p.id); }); }
+
+/// The same, in the bar: a page that has a guide of its own names that one, beside itself, and not the documentation of everything.
+fun words(here: String): List<Page> { return alone().filter(fun(p: Page): Bool { return p.id != "docs" || guides(here).length == 0; }); }
+
+// ---- the panels
+var timer: Int = 0;
+var byMouse: Bool = false;
+fun hold() { clearTimeout(timer); }
+fun show(group: String) { hold(); setShown(group); }
+fun soon(group: String, ms: Int) { hold(); timer = setTimeout(fun() { byMouse = shown() != group; show(group); }, ms); }
+fun unfold(open: Bool) {
+    setSheet(open);
+    // (the keyboard stays on the sheet: the page behind it cannot be reached)
+    for (e in document.querySelectorAll("main,footer")) { e.toggleAttribute("inert", open); }
+    if (open) { document.documentElement.style.setProperty("overflow", "hidden"); } else { document.documentElement.style.removeProperty("overflow"); }
+}
+fun isIn(e: Element?): Bool { return e != null && e.closest("[data-nav]") != null; }
+
+fun Word(p: Page, here: String): Node { return <a class={s.navWord(here: p.id == here)} href={to(p)} aria-current={if (p.id == here) "page" else null}>{pageName(p.id)}</a>; }
+
+fun Group(id: String, here: String): Node {
+    const first = page(here);
+    const holds = first != null && first.group == id;
+    return <button type="button" class={s.navWord(here: holds, lit: shown() == id)} data-group={id} aria-expanded={shown() == id} aria-controls={"nav-" + id}
+        onClick={fun(e: Event) { if (byMouse && shown() == id) { byMouse = false; return; }; show(if (shown() == id) "" else id); }}
+        onMouseEnter={fun(e: Event) { soon(id, if (shown() != "") 60 else 140); }}
+        onMouseLeave={fun(e: Event) { soon("", 240); }}
+        onKeyDown={fun(e: Event) {
+            if (e.key != "ArrowDown") { return; }
+            e.preventDefault();
+            show(id);
+            // (once it can be seen: the keyboard does not go to what is hidden)
+            setTimeout(fun() { const a = document.querySelector("#nav-" + id + " a"); if (a != null) { a.focus(); } }, 30);
+        }}>{groupName(id)}<svg class={s.navDown(turned: shown() == id)} viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg></button>;
+}
+
+fun Panel(id: String, here: String): Node {
+    return <div class={s.navPanel(shown: broad() && shown() == id)} id={"nav-" + id} inert={shown() != id} onMouseEnter={fun(e: Event) { hold(); }} onMouseLeave={fun(e: Event) { soon("", 240); }}>
+        <ul class={s.navPages}>{for (p in inside(id)) <li><a class={s.navPage} href={to(p)} aria-current={if (p.id == here) "page" else null}><span class={s.navPicture}><Drawing id={p.id}/></span><b class={s.navName(here: p.id == here)}>{pageName(p.id)}</b><span class={s.navLine}>{pageLine(p.id)}</span></a></li>}</ul>
+    </div>;
+}
+
+/// The two languages: two links to the same page.
+fun Tongues(tall: Bool): Node {
+    return <div class={s.navTongues(tall: tall)} role="group" aria-label={tr(fr: "Langue", en: "Language")}>
+        <a class={s.navTongue(chosen: speaks() == "en", tall: tall)} href={"?lang=en"} hreflang="en" lang="en" aria-label="English" aria-current={if (speaks() == "en") "true" else null}>EN</a>
+        <a class={s.navTongue(chosen: speaks() == "fr", tall: tall)} href={"?lang=fr"} hreflang="fr" lang="fr" aria-label="Français" aria-current={if (speaks() == "fr") "true" else null}>FR</a>
+    </div>;
+}
+
+fun Part(says: String, pages: List<Page>, here: String): Node {
+    return <div>
+        <h2 class={s.navPart}>{says}</h2>
+        <ul class={s.navList}>{for (p in pages) <li><a class={s.navRow} href={to(p)} aria-current={if (p.id == here) "page" else null}><span class={s.navPicture(small: true)}><Drawing id={p.id}/></span><span class={s.navSaid(here: p.id == here)}>{fullName(p.id)}</span></a></li>}</ul>
+    </div>;
+}
+
+fun Logo(here: String): Node {
+    return <a class={s.navLogo} href={if (here == "home") "#" else root + "home/?lang=" + speaks()} aria-label={tr(fr: "LilyFrame, page d’accueil", en: "LilyFrame, home page")}>
+        <svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>
+        <span>LilyFrame</span>
+        {if (room() > 360 && (room() > 1230 || room() <= 1120)) <small class={s.navBadge}>{if (room() > 1300 || (room() > 430 && room() <= 1120)) <b class={s.navVersion}>0.1.0</b>}{tr(fr: "expérimental", en: "experimental")}</small>}
+    </a>;
+}
+
+/// The bar at the top of a page. here: the page one is on; site: the way from it to the folder of the site.
+export fun Nav(here: String, site: String): Node {
+    root = site;
+    const look = fun() { setBelow(document.documentElement.scrollTop > 24); };
+    const measure = fun() { const wide = window.innerWidth > 1120; if (wide != broad()) { unfold(false); show(""); }; setBroad(wide); setRoom(window.innerWidth); };
+    look();
+    measure();
+    window.addEventListener("scroll", fun(e: Event) { look(); });
+    window.addEventListener("resize", fun(e: Event) { measure(); });
+    window.addEventListener("pointerdown", fun(e: Event) { if (shown() != "" && !isIn(e.target)) { show(""); } });
+    window.addEventListener("keydown", fun(e: Event) {
+        if (e.key != "Escape") { return; }
+        const which = if (shown() != "") "[data-group=" + shown() + "]" else if (sheet()) "[data-menu]" else "";
+        if (which == "") { return; }
+        show("");
+        unfold(false);
+        const back = document.querySelector("[data-nav] " + which);
+        if (back != null) { back.focus(); }
+    });
+    // (the keyboard left the bar: one looks where it is once it is there)
+    const left = fun(e: Event) { setTimeout(fun() { const now = document.activeElement; if (shown() != "" && now != null && now.tagName != "BODY" && !isIn(now)) { show(""); } }, 0); };
+    return <header class={s.navBar(solid: below() || sheet() || shown() != "")} data-nav="" onFocusOut={left}>
+        <Logo here={here}/>
+        {if (broad()) <nav class={s.navMain(close: room() <= 1300)} aria-label={tr(fr: "Le site", en: "The site")}>{for (b in groups()) <div class={s.navGroup}><Group id={b} here={here}/><Panel id={b} here={here}/></div>}{for (p in words(here)) <Word p={p} here={here}/>}</nav>}
+        {if (broad()) <nav class={s.navMain(beside: true, close: room() <= 1300)} aria-label={tr(fr: "À côté", en: "Beside it")}>{for (p in beside()) <Word p={p} here={here}/>}{for (p in guides(here)) <Word p={p} here={here}/>}<Tongues tall={false}/></nav>}
+        {if (!broad()) <button type="button" class={s.navMenu} data-menu="" aria-expanded={sheet()} aria-controls="nav-sheet" onClick={fun(e: Event) { unfold(!sheet()); }}>{if (sheet()) tr(fr: "Fermer", en: "Close") else "Menu"}</button>}
+        {if (!broad()) <div class={s.navSheet(shown: sheet())} id="nav-sheet" inert={!sheet()}>
+            {for (b in groups()) <Part says={groupName(b)} pages={listed(b)} here={here}/>}
+            <Part says={tr(fr: "Se décider", en: "Make up your mind")} pages={alone().filter(fun(p: Page): Bool { return p.near == ""; })} here={here}/>
+            <Part says={tr(fr: "À côté", en: "Beside it")} pages={allPages().filter(fun(p: Page): Bool { return p.beside || p.of != ""; })} here={here}/>
+            <Tongues tall={true}/>
+        </div>}
+    </header>;
+}

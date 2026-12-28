@@ -1678,7 +1678,7 @@ fn a_calc_text_indent_and_text_fit_are_read_and_written_back() {
     };
     let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
     let set = style.strut.unwrap().style;
-    assert_eq!(set.indent, TextIndent { px: 20.0, percent: 10.0 });
+    assert_eq!(set.indent, TextIndent { px: 20.0, percent: 10.0, ..TextIndent::NONE });
     assert_eq!(set.indent.resolve(200.0), 40.0);
     assert_eq!(set.indent.resolve(f64::INFINITY), 20.0);
     assert_eq!(set.fit, TextFit { scale: FitScale::Shrink, lines: FitLines::PerLine, limit: 0.75, letters: true, words: false });

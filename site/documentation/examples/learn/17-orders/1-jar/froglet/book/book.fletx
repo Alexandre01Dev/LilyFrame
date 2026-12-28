@@ -1,0 +1,14 @@
+include std.dom;
+include "book.css" as css;
+import jar.{Jar};
+
+export fun App(): Node {
+    const names = ["Cherry", "Apricot", "Plum", "Pear"];
+
+    return <main class={css.book}>
+        <section class={css.shelf}>
+            {for (kind in 0..4)
+                <Jar name={names[kind]} kind={kind}/>}
+        </section>
+    </main>;
+}

@@ -1,0 +1,30 @@
+:root {
+  --ink: #10284c;
+  --high: #5aa7f7;
+  --water: #23606f;
+  font: 16px/1.4 system-ui, sans-serif;
+}
+body { margin: 0; }
+h1, p { margin: 0; }
+main {
+  display: grid;
+  height: 100vh;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--high);
+}
+main > * { grid-area: 1 / 1; }
+.words { padding: 28px; }
+h1 { font-size: 18px; font-weight: 600; }
+.warm {
+  margin-left: -6px;
+  font-size: 104px;
+  font-weight: 200;
+  line-height: 1.15;
+  letter-spacing: -0.04em;
+}
+.water {
+  align-self: end;
+  height: 90px;
+  background: var(--water);
+}

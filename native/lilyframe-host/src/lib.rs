@@ -78,6 +78,7 @@ mod planes;
 #[cfg(test)]
 mod planes_tests;
 pub mod plugins;
+mod pointer_lock;
 pub mod project;
 pub mod pty;
 pub mod raster;
@@ -99,6 +100,8 @@ mod slider;
 pub mod style;
 pub mod svg;
 pub mod svg_motion;
+mod svg_pointer;
+mod text_stroke;
 #[cfg(test)]
 mod test_host;
 mod text_at;

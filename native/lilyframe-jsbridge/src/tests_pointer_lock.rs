@@ -125,3 +125,30 @@ fn the_lock_ends_with_the_element_or_the_page_shown() {
     assert_eq!(told(&w), "mousedown go 10,20 0,0|change go|locked|change none");
     assert_eq!(host_told(&w), ["1", "0", "1", "0", "1", "0"]);
 }
+
+/// A host that holds the pointer still says how far the hand went, and where it left the pointer: the page hears the
+/// movement at the place where it was locked, and nothing of it once let go.
+#[test]
+fn a_held_pointer_gives_the_movement_that_the_host_measured() {
+    let w = page();
+    w.call("__lily_event", r#"{"class":"pointer","type":"down","target":8,"init":{"x":10,"y":20,"button":0}}"#);
+    w.eval("lock(label)");
+    w.call("__lily_pump", "1010");
+    told(&w);
+    for by in ["3000,-12", "-1,0.5"] {
+        let (x, y) = by.split_once(',').unwrap();
+        w.call("__lily_event", &format!(r#"{{"class":"pointer","type":"move","target":"none","init":{{"x":10,"y":20,"movementX":{x},"movementY":{y}}}}}"#));
+    }
+    assert_eq!(told(&w), "mousemove label 10,20 3000,-12|mousemove label 10,20 -1,0.5");
+    w.call("__lily_event", r#"{"type":"pointerunlock"}"#);
+    w.call("__lily_pump", "1020");
+    assert_eq!(told(&w), "change none");
+    assert_eq!(host_told(&w), ["1", "0"]);
+    // (Given back where it was: the next move counts from there.)
+    w.call("__lily_event", r#"{"class":"pointer","type":"move","target":8,"init":{"x":13,"y":24}}"#);
+    assert_eq!(told(&w), "mousemove go 13,24 3,4");
+    w.call("__lily_pump", "9000");
+    w.eval("lock(label)");
+    w.call("__lily_pump", "9010");
+    assert!(told(&w).ends_with("refused NotAllowedError|error"), "a new one needs a new gesture");
+}

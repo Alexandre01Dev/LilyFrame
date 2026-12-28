@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The paper sign</title>
+<link rel="icon" href="../../computer/page/pond.svg">
+<link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../sheet.css"><link rel="stylesheet" href="../number/number.css"><link rel="stylesheet" href="sign.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<main class="sheet">
+  <section class="piece" id="sign">
+    <div class="about">
+      <h2><span lang="fr">La pancarte et sa ficelle</span><span lang="en">The paper sign and its twine</span></h2>
+      <p><span lang="fr">Elle dit l’écart entre deux fenêtres. Sa pointe est du côté de la plus légère, et elle suit la pente de la ficelle.</span><span lang="en">It gives the gap between two windows. Its point is on the side of the lighter one, and it leans with the twine.</span></p>
+    </div>
+    <div class="states">
+      <figure class="state">
+        <div class="hang">
+          <i></i>
+          <div>
+            <p class="sign tied" style="--x:88.2px;--y:73.6px;--slope:5deg"><b><span lang="fr">64 Mo</span><span lang="en">64 MB</span></b><span lang="fr">de moins</span><span lang="en">less</span></p>
+            <svg class="twine" aria-hidden="true">
+              <path d="M0 14.3C35 53 72 76.4 114 76.4S168 62 190.2 50.4"/><path d="M0 14.3C35 53 72 76.4 114 76.4S168 62 190.2 50.4"/><path d="M0 14.3C35 53 72 76.4 114 76.4S168 62 190.2 50.4"/>
+              <circle cx="0" cy="14.3" r="4"/><circle cx="190.2" cy="50.4" r="4"/>
+            </svg>
+          </div>
+          <i class="low"></i>
+        </div>
+        <figcaption><span lang="fr">Pointe à gauche</span><span lang="en">Point on the left</span></figcaption>
+      </figure>
+      <figure class="state">
+        <div class="hang">
+          <i class="low"></i>
+          <div>
+            <p class="sign back tied" style="--x:102px;--y:73.6px;--slope:-5deg"><b><span lang="fr">64 Mo</span><span lang="en">64 MB</span></b><span lang="fr">de moins</span><span lang="en">less</span></p>
+            <svg class="twine" aria-hidden="true">
+              <path d="M190.2 14.3C155.2 53 118.2 76.4 76.2 76.4S22.2 62 0 50.4"/><path d="M190.2 14.3C155.2 53 118.2 76.4 76.2 76.4S22.2 62 0 50.4"/><path d="M190.2 14.3C155.2 53 118.2 76.4 76.2 76.4S22.2 62 0 50.4"/>
+              <circle cx="190.2" cy="14.3" r="4"/><circle cx="0" cy="50.4" r="4"/>
+            </svg>
+          </div>
+          <i></i>
+        </div>
+        <figcaption><span lang="fr">Pointe à droite</span><span lang="en">Point on the right</span></figcaption>
+      </figure>
+      <figure class="state">
+        <div class="hang wide">
+          <i></i>
+          <div>
+            <p class="sign tied" style="--x:116px;--y:74.2px;--slope:4deg"><b><span lang="fr">64 Mo</span><span lang="en">64 MB</span></b><span lang="fr">de moins qu’Electron</span><span lang="en">less than Electron</span></p>
+            <svg class="twine" aria-hidden="true">
+              <path d="M0 14.3C44 53 91 76.4 144 76.4S212 62 240 50.4"/><path d="M0 14.3C44 53 91 76.4 144 76.4S212 62 240 50.4"/><path d="M0 14.3C44 53 91 76.4 144 76.4S212 62 240 50.4"/>
+              <circle cx="0" cy="14.3" r="4"/><circle cx="240" cy="50.4" r="4"/>
+            </svg>
+          </div>
+          <i class="low"></i>
+        </div>
+        <figcaption><span lang="fr">Texte long</span><span lang="en">Long text</span></figcaption>
+      </figure>
+      <figure class="state low-row">
+        <p class="sign"><b><span lang="fr">116 Mo</span><span lang="en">116 MB</span></b><span lang="fr">de moins</span><span lang="en">less</span></p>
+        <figcaption><span lang="fr">Sans ficelle</span><span lang="en">Without the twine</span></figcaption>
+      </figure>
+      <figure class="state low-row">
+        <p class="measure phone"><b><span lang="fr">28,6 Mo</span><span lang="en">28.6 MB</span></b><span>LilyFrame</span><small><span lang="fr">7,5 Mo de graphismes</span><span lang="en">7.5 MB for graphics</span></small><small><span lang="fr">26,4 Mo sur le disque</span><span lang="en">26.4 MB on disk</span></small><small class="sign-line"><span lang="fr">64 Mo de moins</span><span lang="en">64 MB less</span></small></p>
+        <figcaption><span lang="fr">Sur un téléphone, une ligne</span><span lang="en">On a phone, a line</span></figcaption>
+      </figure>
+    </div>
+  </section>
+</main>
+</body>
+</html>

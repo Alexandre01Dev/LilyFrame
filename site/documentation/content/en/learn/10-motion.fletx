@@ -1,0 +1,162 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Run, InFroglet, InHtml, Change, Folder, Term, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            A record comes out of its sleeve, turns, and stops where it is. The rest of the page keeps still, and so does the
+            record for somebody who asks for calm.
+        </Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/10-motion"/></div>
+        <p>
+            Press <em>Play</em>, then <em>Pause</em>. You are going to make this window in five pieces, in a folder
+            called <code>record</code>. The program changes a class, and the style sheet does all the rest.
+        </p>
+
+        <h2>From one place to another</h2>
+        <Example id="learn/10-motion/1-slide"/>
+        <p>
+            Press the button twice. The class around the record goes from <code>away</code> to <code>out</code> and back. In the
+            style sheet, <code>translate</code> gives a place for each: 26 pixels to the right when the record is away, 54 when it
+            is out. The sleeve goes 50 to the left.
+        </p>
+        <p>
+            With nothing more, they would jump. <code>transition: translate 0.8s</code> takes them through all the places in
+            between, in eight tenths of a second. The rule holds whatever the class around them, so it works on the way back too.
+        </p>
+        <p>
+            What follows is the pace. <code>cubic-bezier(0.2, 0.9, 0.3, 1)</code> starts fast and arrives softly, like a thing
+            that a hand has pushed.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Write <code>linear</code> in the place of <code>cubic-bezier(0.2, 0.9, 0.3, 1)</code>.
+            The record keeps the same speed to the end and stops dead. A lift does that, not a hand.
+        </p>
+
+        <h2>It turns</h2>
+        <Example id="learn/10-motion/2-turn"/>
+        <p>
+            A transition goes from one state to another. A record that turns has no other state: it goes round as long as it
+            plays. That is an animation. <code>@keyframes turn</code> says where it arrives, one
+            turn. <code>animation: turn 2s linear infinite</code> says in how long, at what pace, and how many times. Here an even
+            speed is right.
+        </p>
+        <p>
+            Now watch the small line on the label, and press <em>Pause</em>. The line jumps back to where it was at the start. The
+            class has gone, the animation has gone with it, and the record is as if it had never turned. The next piece repairs
+            this.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Write <code>0.5s</code> in the place of <code>2s</code>. Moss and Dew sing four times faster.
+        </p>
+
+        <h2>Stop where it is</h2>
+        <Example id="learn/10-motion/3-pause"/>
+        <p>
+            The animation is now in both classes. <code>.record</code> has one more line, <code>animation-play-state: paused</code>,
+            which holds it still. Nothing is taken away any more, so the record stops where it is, and starts again from there.
+        </p>
+        <p>
+            <strong>Your turn.</strong> In the line of <code>animation</code>, write <code>steps(12)</code> in the place
+            of <code>linear</code>. The record goes round in twelve jumps, like the hand of a clock.
+        </p>
+
+        <h2>Move one thing, not the page</h2>
+        <Example id="learn/10-motion/4-words"/>
+        <p>
+            Some words come under the names when the music starts. They have been there all the time, in their
+            place. <code>opacity: 0</code> hides them, and <code>translate</code> holds them 8 pixels too
+            high. <code>transition-delay</code> lets the record come out first.
+        </p>
+        <p>
+            <strong>Your turn.</strong> In <code>.quiet</code>, write <code>display: none;</code> in the place
+            of <code>opacity: 0;</code>. Press <em>Play</em>. The words appear at once, and everything jumps to make room for
+            them, even the button under your finger. Put <code>opacity: 0;</code> back.
+        </p>
+        <p>
+            <code>translate</code>, <code>rotate</code>, <code>scale</code> and <code>opacity</code> change how a thing is drawn. Its
+            place stays its own, and the others know nothing of it. With <code>width</code>, <code>margin</code> or <code>display</code>, the
+            place itself changes. Everybody else has to find theirs again, and in an animation this
+            happens at each <Term id="frame">frame</Term>. For what moves, take the first four.
+        </p>
+
+        <h2>For those who ask for less</h2>
+        <Example id="learn/10-motion/5-calm"/>
+        <p>
+            Some people feel sick in front of a thing that slides or turns. In the settings of their system, they ask for less
+            motion, and <code>prefers-reduced-motion: reduce</code> is true for them. Here the record is then outside at once, and
+            does not turn. The words still come softly, because a colour that grows does not move. Nothing that one has to know is
+            lost: the button says <em>Pause</em>, and the words say which song it is.
+        </p>
+        <p>One option of the command opens your window as these people see it:</p>
+        <InFroglet><Run command="froglight --site out --size 380x480 --reduced-motion on" on="Windows, macOS"/></InFroglet>
+        <InHtml><Run command="froglight --site record --size 380x480 --reduced-motion on" on="Windows, macOS"/></InHtml>
+        <p>
+            <strong>Your turn.</strong> To see it in this page, write <code>no-preference</code> in the place
+            of <code>reduce</code>, then press <em>Play</em>.
+        </p>
+
+        <h2>How much, how long</h2>
+        <ul>
+            <li>What answers a click is short, half a second or less. A thing that crosses the window may take a little
+                more.</li>
+            <li>One thing moves at a time, or two that belong together, as the sleeve and its record.</li>
+            <li>What goes on without end has a reason. This record turns because the music plays, and one sees it from the
+                other side of the room.</li>
+        </ul>
+
+        <h2>What you have now</h2>
+        <p>A record that turns. The song is up to you: <Xref page="guides/sound-video">Sound and video</Xref> plays it.</p>
+        <Folder id="learn/10-motion"/>
+
+        <Recap>
+            <ul>
+                <li><code>transition</code> goes softly from one state to another, both ways.</li>
+                <li><code>@keyframes</code> and <code>animation</code> make a motion that lasts,
+                    and <code>animation-play-state</code> holds it still.</li>
+                <li><code>translate</code>, <code>rotate</code>, <code>scale</code> and <code>opacity</code> move one thing without
+                    moving the page.</li>
+                <li><code>prefers-reduced-motion</code> keeps the page calm for those who ask. The two references
+                    are <Xref page="reference/css/transitions">Transitions</Xref> and <Xref page="reference/css/animations">Animations</Xref>.</li>
+            </ul>
+            <Try>The button should give a little under the finger, and come back.</Try>
+            <Answer>
+                <Change file="record/record.css" text={" button:focus-visible { outline-color: var(--ink); }\n" +
+                    "+button { transition: scale 0.1s; }\n" +
+                    "+button:active { scale: 0.95; }"}/>
+                <p>
+                    <code>:active</code> is the time during which one presses. A tenth of a second is enough: one feels it more than
+                    one sees it.
+                </p>
+            </Answer>
+            <Try>Before the name of the song, make three small bars dance.</Try>
+            <Answer>
+                <Change file="record/record.fletx" text={"         <p class={if (playing) css.now else css.quiet}>\n" +
+                    "+            <i></i><i></i><i></i>\n" +
+                    "             Side A, first song"}/>
+                <Change file="record/record.css" text={" .now { transition-delay: 0.5s; }\n" +
+                    "+i {\n" +
+                    "+  display: inline-block;\n" +
+                    "+  width: 4px;\n" +
+                    "+  height: 14px;\n" +
+                    "+  margin-right: 3px;\n" +
+                    "+  background: #ff7a2f;\n" +
+                    "+  transform-origin: bottom;\n" +
+                    "+  animation: beat 0.4s ease-in-out infinite alternate;\n" +
+                    "+}\n" +
+                    "+i:nth-child(2) { animation-delay: -0.15s; }\n" +
+                    "+i:nth-child(3) {\n" +
+                    "+  margin-right: 8px;\n" +
+                    "+  animation-delay: -0.3s;\n" +
+                    "+}\n" +
+                    "+@keyframes beat { from { scale: 1 0.3; } }"}/>
+                <Change file="record/record.css" text={"-  .record, .turning { animation: none; }\n" +
+                    "+  .record, .turning, i { animation: none; }"}/>
+                <p>
+                    <code>alternate</code> goes one way, then the other. A delay below zero starts in the middle of the motion, and
+                    the three bars no longer move together. The last change keeps the promise made to those who ask for calm.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

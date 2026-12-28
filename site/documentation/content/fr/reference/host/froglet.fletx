@@ -1,0 +1,33 @@
+// from: 47d8cead
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Shot, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Votre écran est en Froglet, et ce qui demande quelque chose au système est un petit script à côté. Ils se parlent avec des textes.</Lead>
+        <Example id="reference/host/froglet"/>
+        <Shot src="examples/reference/host/froglet/output/saved.fr.png" alt="La fenêtre après un clic sur Enregistrer : la ligne sous le bouton dit Enregistré dans PondNotes.">
+            FrogLight, après un clic sur Enregistrer.
+        </Shot>
+
+        <h2>Deux fichiers, une page</h2>
+        <p><code>index.html</code> nomme l’écran, puis le script : <code>keep.js</code> est un module de la page, et il lit <Xref page="reference/host">window.lilyframe</Xref> en premier.</p>
+        <Excerpt id="reference/host/froglet" file="index.html" lines="7-8"/>
+
+        <h2>De Froglet au script</h2>
+        <p><code>send(channel, text)</code> en Froglet appelle <code>globalThis.froglet.send(channel, text)</code> dans la page. Le script définit cet objet, et regarde le canal.</p>
+        <Excerpt id="reference/host/froglet" file="keep.js" lines="10-16"/>
+
+        <h2>Du script à Froglet</h2>
+        <p>Le script envoie un évènement au <code>document</code>, et Froglet l’écoute dans <code>App</code> :</p>
+        <Excerpt id="reference/host/froglet" file="notes.fletx" lines="7-8"/>
+        <p>Les deux sens transportent du texte. Pour plus d’un mot ou deux, écrivez du JSON d’un côté et lisez-le de l’autre.</p>
+
+        <h2>Compiler et démarrer</h2>
+        <Run command={"mkdir -p \"$HOME/PondNotes\"\nfrog build --target web notes -o out\nfroglight --site out --app --grant \"fs=$HOME/PondNotes\""} on="macOS"/>
+
+        <h2>Un programme compilé pour la machine</h2>
+        <p>Avec <code>frog build --lib</code>, Froglet tourne en code natif et s’adresse lui-même au système, sans script. Il lui faut <code>--grant froglet-native</code>. La <Xref page="learn/19-files">leçon 19</Xref> le fait avec des fichiers.</p>
+        <Care>Si l’écran affiche <code>Démarrez avec --grant fs.</code>, la permission manque dans la commande, ou le dossier n’existait pas.</Care>
+    </Page>;
+}

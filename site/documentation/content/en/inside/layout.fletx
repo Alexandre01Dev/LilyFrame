@@ -1,0 +1,22 @@
+include std.dom;
+import site.{Page, Lead, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Each element becomes a box. This step decides how wide each box is, how tall, and where it goes.</Lead>
+        <Shot src="examples/inside/page/output/boxes.png" alt="The small page with a pink line around each of its boxes: the title, the note, the button and the body">
+            The same page with a line around each box.
+        </Shot>
+
+        <h2>What the picture shows</h2>
+        <p>The body stands 24 pixels from the edges of the window, because of its margin. The title is a block: it takes all the width that is left, whatever its words. The note is a block too, but its <code>max-width</code> stops it, and its words go on a second line.</p>
+        <p>The button is as wide as its words and its padding: it sits in a line, as a word would.</p>
+
+        <h2>The ways of placing</h2>
+        <p>Blocks one under the other, words and small boxes on lines, floats, tables, <code>flex</code> and <code>grid</code> each have their rules, and all of them are applied here.</p>
+        <p>The boxes are kept from one picture to the next. After a change, the engine works out again only what the change could have moved, and ends with the same boxes as a whole new layout.</p>
+
+        <h2>Where to read</h2>
+        <p>The folder <code>native/lilyframe-ui</code>. Next: <Xref page="inside/text">lay out the words</Xref>.</p>
+    </Page>;
+}

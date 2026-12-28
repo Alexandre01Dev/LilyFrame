@@ -1,0 +1,30 @@
+role server
+import lilyframe.ssr.{island, escape, renderPage};
+import model.{Note, NotePage, writePage};
+import assets.{shell};
+
+fun row(item: Note): String {
+    const id = str(item.id);
+    const style = if (item.done) "done" else "";
+    const action = if (item.done) "Undo" else "Done";
+    return "<li id=\"row" + id + "\"><button id=\"check" + id + "\">" + action + "</button><span class=\"" + style + "\">" + escape(item.text) + "</span><button id=\"edit" + id + "\">Edit</button><button id=\"remove" + id + "\">Delete</button></li>";
+}
+
+fun list(page: NotePage): String {
+    var rows = "";
+    for (item in page.items) { rows += row(item); }
+    return "<form id=\"editor\"><input id=\"text\" aria-label=\"Note\" placeholder=\"Make a note…\" maxlength=\"200\" autocomplete=\"off\"><button type=\"submit\" id=\"save\">Add</button><button id=\"cancel\" hidden type=\"button\">Cancel</button></form><p id=\"status\" role=\"status\"></p><ul id=\"rows\">" + rows + "</ul><nav><button id=\"back\" disabled>Previous</button><button id=\"more\">Next</button></nav>";
+}
+
+export fun board(name: String, page: NotePage, size: Int): String {
+    const content = island<NotePage>("board", page, writePage, list);
+    return renderPage(shell(), "<main id=\"notebook\" data-size=\"" + str(size) + "\"><header>LilyFrame / " + escape(name) + "<button id=\"signout\">Sign out</button></header><h1>Field notes</h1>" + content + "</main>");
+}
+
+export fun login(): String {
+    const intro = "<main><header>LilyFrame / Notebook</header><h1>Field notes</h1><p>Sign in to your private notebook.</p>";
+    const name = "<label for=\"name\">Username</label><input id=\"name\" autocomplete=\"username\" aria-describedby=\"name-error\"><small id=\"name-error\"></small>";
+    const password = "<label for=\"password\">Password</label><input id=\"password\" type=\"password\" autocomplete=\"current-password\" aria-describedby=\"password-error\"><small id=\"password-error\"></small>";
+    const actions = "<div class=\"buttons\"><button type=\"submit\">Sign in</button><button id=\"signup\" type=\"button\">Create account</button></div>";
+    return renderPage(shell(), intro + "<form id=\"login\">" + name + password + actions + "</form><p id=\"status\" role=\"status\"></p></main>");
+}

@@ -1,0 +1,62 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Folder, InFroglet, InHtml, Pair, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Grid, container queries and the colours of the night are written as in any page. Here is one sheet for a
+            wide window, a narrow one, the day and the night.
+        </Lead>
+        <Example id="learn/04-layout"/>
+        <p>Change the light of the window. On a large screen, a slider makes it narrower too.</p>
+
+        <h2>Two columns when there is room</h2>
+        <p>
+            In the screen, one <code>div</code> is new: it holds the field and the note, and its class
+            is <code>css.sheet</code>. All the rest is in the sheet.
+        </p>
+        <ul>
+            <li><code>display: grid</code> puts the two one under the other, with a gap.</li>
+            <li><code>container-type: inline-size</code> says that the width of <code>.notes</code> can be asked
+                for.</li>
+            <li><code>@container (width &gt; 560px)</code> asks for it. Above 560 pixels, the note goes to the right of the
+                field, in a column of 200.</li>
+        </ul>
+        <p>
+            A container query looks at the box, where a media query looks at the window. If you put the notebook in half
+            of a larger screen one day, it will still choose well. <code>@media</code> works too.
+        </p>
+
+        <h2>One sheet for the day and the night</h2>
+        <p>
+            <code>color-scheme: light dark</code> says that the page has both, and <code>light-dark()</code> holds the
+            two colours, the one of the day first. The fields, the scroll bars and the buttons follow too. There is
+            nothing in Froglet for this, and nothing to do when the system changes: the page follows it.
+        </p>
+
+        <h2>See the other sizes without moving anything</h2>
+        <p>Two options of the command open the window as somebody else would have it:</p>
+        <InFroglet><Run command={"froglight --site out --size 420x560 --color-scheme light\n" + "froglight --site out --size 720x480 --color-scheme dark"} on="Windows, macOS"/></InFroglet>
+        <InHtml><Run command={"froglight --site notes --size 420x560 --color-scheme light\n" + "froglight --site notes --size 720x480 --color-scheme dark"} on="Windows, macOS"/></InHtml>
+        <Pair>
+            <Shot src="examples/learn/04-layout/output/froglet.narrow.png" alt="The notebook, narrow: the reminder is under the field"/>
+            <Shot src="examples/learn/04-layout/output/froglet.night.png" alt="The notebook at night: a dark green ground, and the note at the right of the field"/>
+        </Pair>
+        <p>Without <code>--color-scheme</code>, the window has the light of the system.</p>
+
+        <h2>When a rule does nothing</h2>
+        <p>
+            <strong>A class is there and its style is not.</strong> frog checks the names in the screen, so the class
+            exists. Look at the sheet: a rule with a mistake in it is left out, as in a browser.
+        </p>
+        <p>
+            <strong>The two columns never come.</strong> A container query asks the nearest parent that
+            has <code>container-type</code>. An element cannot ask itself: that is why the grid is
+            in <code>.sheet</code> and the container is <code>.notes</code>.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>A page that fits its window, by day and at night.</p>
+        <Folder id="learn/04-layout"/>
+    </Page>;
+}

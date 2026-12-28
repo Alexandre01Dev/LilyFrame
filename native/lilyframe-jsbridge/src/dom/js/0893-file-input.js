@@ -39,8 +39,9 @@
   const filesOf = (id) => (control(id).files ??= fileList([]));
   function setFiles(id, files) {
     control(id).files = fileList(files);
+    fieldChanges++;
+    setStated(id, 'chosen', files.length > 0);
     showFiles(id);
-    tellRefused(id);
   }
   // The input's text: the file's name, or how many there are.
   function showFiles(id) {

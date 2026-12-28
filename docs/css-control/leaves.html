@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>CSS check: a page left</title><style>
+@view-transition { navigation: auto; types: gone away }
+body { margin: 0; background: #eef } .hero { position: absolute; left: 40px; top: 40px; width: 120px; height: 80px; background: tomato; view-transition-name: hero } .only { position: absolute; left: 300px; top: 10px; width: 30px; height: 20px; background: teal; view-transition-name: only-there }
+</style><body><div class="hero"></div><div class="only"></div><script>
+// Goes to arrives.html, whose view transition is read there (`@view-transition`, between two documents).
+sessionStorage.said = '[]'; const say = (what) => { sessionStorage.said = JSON.stringify([...JSON.parse(sessionStorage.said), what]); };
+addEventListener('pageswap', (e) => say(['pageswap', e.viewTransition ? [...e.viewTransition.types].join(' ') : 'no transition'])); addEventListener('pagereveal', (e) => say(['pagereveal of the first page', String(e.viewTransition)])); addEventListener('pagehide', () => say(['pagehide after', String(JSON.parse(sessionStorage.said).length)]));
+setTimeout(() => { location.href = 'arrives.html' + location.search; }, 1200);
+</script></body></html>

@@ -333,6 +333,11 @@ pub(crate) trait Source {
     fn text_area(&self, font: &Font, style: &TextStyle) -> (f64, f64) {
         text::content_area(font, style)
     }
+    /// How far the lines after the run's first start in: those a forced break is before, and the others (`text-indent`'s
+    /// `each-line` and `hanging`).
+    fn later_indents(&self) -> [f64; 2] {
+        [0.0; 2]
+    }
     /// Whether the run holds annotations, ruby columns' or emphasis marks, which its lines leave room for (`Breaker::reach`).
     fn annotated(&self) -> bool {
         false
@@ -3502,7 +3507,8 @@ pub(crate) struct Breaker<'s, S: Source> {
     pub justify: text::TextJustify,
     /// `text-wrap-style`: balanced or pretty lines are broken in a narrower width than they are aligned in.
     pub wrap_style: text::WrapStyle,
-    /// How far the first line starts in (`text-indent`, resolved against the container's width; any sign).
+    /// How far the first line starts in (`text-indent`, resolved against the container's width; any sign). The lines after it:
+    /// `Source::later_indents`.
     pub indent: f64,
     /// The container's font, which its inline-level children align to.
     pub em: Em,
@@ -3551,6 +3557,11 @@ impl Sink for FittedText<'_> {
 }
 
 impl<'s, S: Source> Breaker<'s, S> {
+    /// How far a line but the first starts in, `forced` after a forced break.
+    fn later_indent(&self, forced: bool) -> f64 {
+        self.source.later_indents()[usize::from(!forced)]
+    }
+
     /// How much of `line`, broken in `broken_in`, follows the size of its text, and in how many items.
     fn fits(&self, line: &Line<'s, S>, forced_start: bool, broken_in: f64, indent: f64) -> (f64, usize) {
         let line_box = LineBox { top: 0.0, baseline: line.ascent, bottom: line.ascent + line.descent, aligned: &line.aligned, start: 0.0 };
@@ -3583,8 +3594,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                 }
             }
             top += line.ascent + line.descent;
-            (forced_start, indent) = (line.forced, 0.0);
-            next = self.line_at(&line.end, line.forced, &mut top, 0.0, f64::INFINITY);
+            (forced_start, indent) = (line.forced, self.later_indent(line.forced));
+            next = self.line_at(&line.end, line.forced, &mut top, indent, f64::INFINITY);
         }
         least.unwrap_or(1.0)
     }
@@ -3593,7 +3604,7 @@ impl<'s, S: Source> Breaker<'s, S> {
     #[cold]
     #[inline(never)]
     fn line_fit(&self, line: &Line<'s, S>, forced_start: bool, broken_in: f64, room: f64, indent: f64) -> f64 {
-        if self.fit.lines == text::FitLines::PerLine && (line.forced || self.walk(&line.end, None, false, broken_in, 0.0).is_none()) {
+        if self.fit.lines == text::FitLines::PerLine && (line.forced || self.walk(&line.end, None, false, broken_in, self.later_indent(false)).is_none()) {
             return 1.0;
         }
         let (text, _) = self.fits(line, forced_start, broken_in, indent);
@@ -5350,6 +5361,8 @@ impl<'s, S: Source> Breaker<'s, S> {
             || !self.width.is_finite()
             || self.width <= 0.0
             || balance && !first
+            // (Edge 159: of 300 random texts with a hanging indent none is broken otherwise.)
+            || !balance && self.later_indent(false) != 0.0
         {
             return Some(Vec::new());
         }
@@ -5382,7 +5395,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         // What a line that fills its room is broken in: beside the floats, the room it was chosen in, were it lower down
         // than counted (a taller line before it).
         let filled = |line: usize, indent: f64| if line < beside { rooms[0] - indent } else { f64::INFINITY };
-        let as_they_are = |count: usize| (0..beside.min(count)).map(|line| filled(line, if line == 0 { indent } else { 0.0 })).collect::<Vec<_>>();
+        // (No forced break within them.)
+        let later = self.later_indent(false);
+        let as_they_are = |count: usize| (0..beside.min(count)).map(|line| filled(line, if line == 0 { indent } else { later })).collect::<Vec<_>>();
         // The line `line` lines after the first, broken `narrower` than its room.
         let line_at = |from: &Cursor<'s, S>, line: usize, started: bool, indent: f64, narrower: f64| {
             let room = room_of(line) - indent;
@@ -5408,14 +5423,14 @@ impl<'s, S: Source> Breaker<'s, S> {
             if lines.len() == PRETTY && !balance {
                 lines.remove(0);
             }
-            next = if line.forced { None } else { line_at(&line.end, count, false, 0.0, 0.0) };
+            next = if line.forced { None } else { line_at(&line.end, count, false, later, 0.0) };
             lines.push((line, room));
         }
         // The next line shorter than one `width` wide in `room`.
         let shorter = |width: f64, room: f64| room - width + 2.0 * text::unit();
         // Whether a line has no break in it: no shorter one starts where it does.
         let single = |line: &Line<'s, S>, at: usize, room: f64| {
-            line_at(&line.start, at, false, 0.0, shorter(line.width, room)).is_none_or(|(less, _)| less.end.given >= line.end.given)
+            line_at(&line.start, at, false, later, shorter(line.width, room)).is_none_or(|(less, _)| less.end.given >= line.end.given)
         };
         // A first word under the floats: the narrowest lines as many as these, each as full as it can be (Chromium 152:
         // 15 of 15 random paragraphs, where the least room left is that of 10).
@@ -5430,12 +5445,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                     if line.forced || lines > count {
                         break;
                     }
-                    next = self.walk(&line.end, None, false, width, 0.0);
+                    next = self.walk(&line.end, None, false, (width - later).max(0.0), later);
                 }
                 *(if lines == count { &mut wide } else { &mut narrow }) = width;
             }
             let mut limits = vec![wide; if count > 1 { count } else { 0 }];
-            limits.iter_mut().take(1).for_each(|first| *first -= indent);
+            limits.iter_mut().enumerate().for_each(|(line, limit)| *limit -= if line == 0 { indent } else { later });
             return Some(limits);
         }
         let Some((last, room)) = lines.last().filter(|_| count > 1) else { return Some(Vec::new()) };
@@ -5465,7 +5480,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             let (cursor, cost, number) = (starts[index].cursor.clone(), starts[index].cost, starts[index].line);
             let opening = index == 0 && opened == 0;
             let mut narrower = 0.0;
-            while let Some((line, room)) = line_at(&cursor, number, opening && started, if opening { indent } else { 0.0 }, narrower) {
+            while let Some((line, room)) = line_at(&cursor, number, opening && started, if opening { indent } else { later }, narrower) {
                 let left = (room - line.width).max(0.0);
                 let whole = line.end.given == end;
                 if line.end.cut.is_some()
@@ -5485,7 +5500,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     cost
                 };
                 if total <= bound {
-                    let limit = if narrower > 0.0 { room - narrower } else { filled(number, if opening { indent } else { 0.0 }) };
+                    let limit = if narrower > 0.0 { room - narrower } else { filled(number, if opening { indent } else { later }) };
                     let after = if whole { 0 } else { (number + 1).min(beside) };
                     match starts.iter().position(|start| start.at == line.end.given) {
                         // (Of two as good, the one whose lines before are longer.)
@@ -5515,7 +5530,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             limits.push(starts[at].limit);
             at = starts[at].before;
         }
-        limits.extend((0..opened).rev().map(|line| filled(line, if line == 0 { indent } else { 0.0 })));
+        limits.extend((0..opened).rev().map(|line| filled(line, if line == 0 { indent } else { later })));
         limits.reverse();
         Some(limits)
     }
@@ -5704,7 +5719,7 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut lines = Lines::default();
         let mut forced_start = true;
         let mut top = 0.0;
-        // The first line starts `indent` in (`text-indent`); the others at the start.
+        // The first line starts `indent` in (`text-indent`); the others at the start, but as `later_indents` says.
         let mut next = self.line_at(&start, true, &mut top, self.indent, limit_width);
         let mut indent = self.indent;
         // What the next block's top margin collapses with: the bottom margin of the block on the line before, and all those
@@ -5775,12 +5790,12 @@ impl<'s, S: Source> Breaker<'s, S> {
                 next_top = shape.clearance(next_top, line.clear, false);
             }
             if line.forced || later {
-                let chosen = self.limits(&line.end, false, line.forced, next_top, 0.0);
+                let chosen = self.limits(&line.end, false, line.forced, next_top, self.later_indent(line.forced));
                 later = chosen.is_none();
                 limits = chosen.unwrap_or_default().into_iter();
             }
             limit_width = limits.next().unwrap_or(f64::INFINITY);
-            next = self.line_at(&line.end, line.forced, &mut next_top, 0.0, limit_width);
+            next = self.line_at(&line.end, line.forced, &mut next_top, self.later_indent(line.forced), limit_width);
             let room = line_width - line.width;
             let last = next.is_none() || line.forced;
             if forced_start {
@@ -5896,9 +5911,9 @@ impl<'s, S: Source> Breaker<'s, S> {
             }
             top = next_top;
             lines.count += 1;
-            // The first line's indent is in the room it takes (its max-content width).
+            // The line's indent is in the room it takes (its max-content width).
             lines.widest = lines.widest.max(line.width + indent);
-            indent = 0.0;
+            indent = self.later_indent(forced_start);
         }
         lines
     }

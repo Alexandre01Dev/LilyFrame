@@ -1,0 +1,9 @@
+project guide {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lilyframe { path = "../../packages/lilyframe" }
+    }
+    import lilyframe.roles
+    capability net "127.0.0.1"
+}

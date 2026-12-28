@@ -1,0 +1,30 @@
+include std.dom;
+include "week.css" as css;
+
+export fun App(): Node {
+    return <main>
+        <header>
+            <h1>My week</h1>
+            <p>6 things to do</p>
+        </header>
+        <div class={css.week}>
+            <b>h</b>
+            <b>Mon</b>
+            <b>Tue</b>
+            <b class={css.today}>Wed</b>
+            <b>Thu</b>
+            <b>Fri</b>
+            <p class={css.at9}>9</p>
+            <p class={css.at12}>12</p>
+            <p class={css.at15}>15</p>
+            <button class={css.draw}>Drawing</button>
+            <button class={css.teeth}>Dentist</button>
+            <button class={css.dance}>Dance</button>
+            <button class={css.lunch}>Lunch</button>
+            <button class={css.photo}>
+                <span>Photo<wbr/>graphy</span>
+            </button>
+            <button class={css.bike}>Bike</button>
+        </div>
+    </main>;
+}

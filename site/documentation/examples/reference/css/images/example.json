@@ -1,0 +1,15 @@
+{
+    "id": "reference/css/images",
+    "folder": "images",
+    "order": [
+        "style.css",
+        "index.html"
+    ],
+    "run": {
+        "html": "froglight --site images --size 720x320",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 222
+    }
+}

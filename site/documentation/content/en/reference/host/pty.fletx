@@ -1,0 +1,45 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Care, Shot, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.pty</code> opens a terminal for the page: a program runs in it, you read what it shows and you type into it.</Lead>
+        <Shot src="examples/reference/host/pty/output/html.png" alt="A window titled A terminal: the line Name? Lily, the line Hello Lily, and End, code 0">
+            A shell that asks a name, and receives one from the page.
+        </Shot>
+        <Excerpt id="reference/host/pty" file="notes.js" lines="4-13"/>
+        <p>All names are on <Xref page="reference/host">the desktop host</Xref>.</p>
+
+        <h2>Give the permission</h2>
+        <Run command={"froglight --site notes --app --grant pty"} on="macOS"/>
+        <Care>A terminal runs programs with your rights, and <code>pty.environment</code> reads your environment. Give <code>pty</code> to an application that you trust as yourself.</Care>
+
+        <h2>The functions</h2>
+        <table>
+            <thead><tr><th>What you write</th><th>What you get</th></tr></thead>
+            <tbody>
+                <tr><td><code>pty.info()</code></td><td><code>available</code> and <code>shells</code>, a list of <code>{"{"} name, path, args {"}"}</code> that the machine has</td></tr>
+                <tr><td><code>pty.environment()</code></td><td>the environment of the application, as an object</td></tr>
+                <tr><td><code>pty.spawn({"{"} file, args, cwd, cols, rows, env {"}"})</code></td><td><code>{"{"} id, pid {"}"}</code></td></tr>
+                <tr><td><code>pty.listen(id, onData, onExit)</code></td><td>a function that stops listening</td></tr>
+                <tr><td><code>pty.write(id, text)</code></td><td>types the text; <code>'\r'</code> is the Enter key</td></tr>
+                <tr><td><code>pty.resize(id, cols, rows)</code></td><td>gives the terminal another size</td></tr>
+                <tr><td><code>pty.kill(id)</code></td><td>stops the program</td></tr>
+            </tbody>
+        </table>
+        <p><code>file</code> is the program to run. <code>cols</code> is 80 and <code>rows</code> is 24 when you say nothing. The names of <code>env</code> are added to the environment of the application.</p>
+        <p><code>onData</code> receives text, with the escape codes of a terminal in it. <code>onExit</code> receives the exit code, after the last text.</p>
+
+        <h2>Offer the shells of the machine</h2>
+        <Code file="notes.js" text={"const [first] = lily.pty.info().shells;\n" +
+            "const shell = lily.pty.spawn({\n" +
+            "  file: first.path,\n" +
+            "  args: first.args,\n" +
+            "});"}/>
+
+        <h2>When something is wrong</h2>
+        <p><strong>The program is not there.</strong> <code>spawn</code> throws, and the message names the file:</p>
+        <Code text={"/bin/nothing: No such file or directory (os error 2)"}/>
+        <p><strong>The screen shows nothing.</strong> Call <code>listen</code> right after <code>spawn</code>.</p>
+    </Page>;
+}

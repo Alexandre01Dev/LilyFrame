@@ -1,0 +1,14 @@
+import catalogClient.{Catalog};
+import lilyframe.{Answer};
+
+async fun fixture(method: String, path: String, body: String): Answer {
+    if (method != "GET" || path != "/items/42" || body != "") { panic("Unexpected request"); }
+    return Answer(status: 200, body: "{\"title\":\"Frog\",\"active\":true}");
+}
+
+async fun read() {
+    const item = await Catalog(fixture).getItem(42);
+    if (!item.active || item.title != "Frog") { panic("Unexpected record"); }
+    print("ok   imported Catalog.getItem(42) returned a typed Item");
+}
+read().detach();

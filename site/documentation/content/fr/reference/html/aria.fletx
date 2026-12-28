@@ -1,0 +1,61 @@
+// from: 01f2d885
+include std.dom;
+import site.{Page, Lead, Example, Yet, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un lecteur d’écran dit ce qu’est chaque chose, comment elle s’appelle et dans quel état elle est. Les éléments de HTML donnent les trois, quand on prend le bon.</Lead>
+        <Example id="reference/html/aria"/>
+        <p>Le bouton à croix montre un signe et dit <em>Fermer la mare</em> : les mots sont dans la page, et la feuille de style les garde hors de vue.</p>
+        <h2>Les rôles</h2>
+        <p>Le rôle, c’est ce qu’est la chose. LilyFrame donne ceux-ci, et un test les trouve avec <code>page.getByRole()</code>. La dernière colonne dit d’où un lecteur d’écran tire le nom.</p>
+        <table>
+            <thead><tr><th>Élément</th><th>Rôle</th><th>Son nom vient</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;button&gt;</code></td><td><code>button</code></td><td>de ses mots</td></tr>
+                <tr><td><code>&lt;a href&gt;</code></td><td><code>link</code></td><td>de ses mots</td></tr>
+                <tr><td><code>&lt;h1&gt;</code> … <code>&lt;h6&gt;</code></td><td><code>heading</code></td><td>de ses mots</td></tr>
+                <tr><td><code>&lt;img&gt;</code></td><td><code>img</code></td><td>de <code>alt</code></td></tr>
+                <tr><td><code>&lt;input&gt;</code>, <code>&lt;textarea&gt;</code></td><td><code>textbox</code></td><td>du <code>&lt;label for&gt;</code> de son <code>id</code></td></tr>
+                <tr><td><code>&lt;input type="checkbox"&gt;</code></td><td><code>checkbox</code></td><td>du label à côté</td></tr>
+                <tr><td><code>&lt;input type="radio"&gt;</code></td><td><code>radio</code></td><td>du label à côté</td></tr>
+                <tr><td><code>&lt;input type="range"&gt;</code></td><td><code>slider</code></td><td>du label à côté</td></tr>
+                <tr><td><code>&lt;select&gt;</code></td><td><code>combobox</code></td><td>du label à côté</td></tr>
+                <tr><td><code>&lt;option&gt;</code></td><td><code>option</code></td><td>de ses mots</td></tr>
+                <tr><td><code>&lt;progress&gt;</code></td><td><code>progressbar</code></td><td>du label à côté</td></tr>
+                <tr><td><code>&lt;meter&gt;</code></td><td><code>meter</code></td><td>du label à côté</td></tr>
+                <tr><td><code>&lt;ul&gt;</code>, <code>&lt;ol&gt;</code></td><td><code>list</code></td><td>de ce qu’elle contient</td></tr>
+                <tr><td><code>&lt;li&gt;</code></td><td><code>listitem</code></td><td>de ses mots</td></tr>
+                <tr><td><code>&lt;header&gt;</code></td><td><code>banner</code></td><td>de ce qu’il contient</td></tr>
+                <tr><td><code>&lt;nav&gt;</code></td><td><code>navigation</code></td><td>de ce qu’il contient</td></tr>
+                <tr><td><code>&lt;main&gt;</code></td><td><code>main</code></td><td>de ce qu’il contient</td></tr>
+                <tr><td><code>&lt;footer&gt;</code></td><td><code>contentinfo</code></td><td>de ce qu’il contient</td></tr>
+                <tr><td><code>&lt;table&gt;</code></td><td><code>table</code></td><td>de ce qu’il contient</td></tr>
+                <tr><td><code>&lt;tr&gt;</code></td><td><code>row</code></td><td>de ce qu’elle contient</td></tr>
+                <tr><td><code>&lt;td&gt;</code></td><td><code>cell</code></td><td>de ses mots</td></tr>
+                <tr><td><code>&lt;th&gt;</code></td><td><code>columnheader</code></td><td>de ses mots</td></tr>
+                <tr><td><code>&lt;dialog&gt;</code></td><td><code>dialog</code></td><td>de ce qu’il contient</td></tr>
+            </tbody>
+        </table>
+        <Code file="pond.test.flet" text={"test(\"noms\") {\n" +
+            "  expect(page.getByRole(\"heading\", { name: \"La mare\" }))\n" +
+            "    .toHaveCount(1);\n" +
+            "  expect(page.getByRole(\"textbox\", { name: \"Votre nom\" }))\n" +
+            "    .toHaveCount(1);\n" +
+            "  expect(page.getByRole(\"button\", { name: \"Fermer la mare\" }))\n" +
+            "    .toHaveCount(1);\n" +
+            "}"}/>
+        <h2>Donner un nom</h2>
+        <ul>
+            <li>Mettez des mots dans le bouton. Si seul un signe doit se voir, cachez les mots avec une classe, comme l’exemple avec <code>.sr</code>, et pas avec <code>display: none</code>.</li>
+            <li>Donnez à chaque champ un <code>id</code> et un <code>&lt;label for&gt;</code> qui le reprend.</li>
+            <li>Écrivez <code>alt</code> sur chaque image, et <code>alt=""</code> sur une image qui ne dit rien.</li>
+            <li>Prenez <code>&lt;button&gt;</code>, <code>&lt;a&gt;</code> et <code>&lt;nav&gt;</code> avant <code>role="…"</code> : l’élément apporte son clavier avec son rôle.</li>
+        </ul>
+        <p>Dans un test, atteignez une case à cocher ou un bouton radio par les mots à côté, avec <code>page.getByText()</code>.</p>
+        <h2>Les états</h2>
+        <p>Un état se lit sur l’élément lui-même : <code>checked</code>, <code>disabled</code>, <code>required</code>, le <code>open</code> d’un <code>&lt;details&gt;</code>. Réglez la propriété ou l’attribut, il n’y a rien à ajouter.</p>
+        <h2>Dans une fenêtre FrogLight</h2>
+        <p>Le lecteur d’écran du système qui lit une fenêtre FrogLight : <Yet/> Les rôles et les noms ci-dessus sont ce qui lui sera dit. La même page construite pour le web est lue dès maintenant par le lecteur d’écran du navigateur.</p>
+    </Page>;
+}

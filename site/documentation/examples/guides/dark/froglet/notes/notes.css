@@ -21,4 +21,21 @@ p { margin: 0; }
   border-radius: 8px;
   background: light-dark(#ffffff, #172b23);
 }
-select { padding: 4px 8px; font: inherit; }
+.pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: light-dark(#c3dfcb, #1c3429);
+}
+button {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+[aria-pressed="true"] { background: light-dark(#ffffff, #3c5b4c); }

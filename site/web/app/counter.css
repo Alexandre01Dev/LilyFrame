@@ -1,0 +1,19 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-variants.v1,lf-combos;
+:root{--lf-blue:#3557d6;--lf-pale:#c9d4ff;--lf-white:#ffffff;}
+@layer lf-elements{*{box-sizing:border-box;}
+body{margin:0;}
+button{font:inherit;border:0;cursor:pointer;}}
+@layer lf-base{.moss-action{min-height:52px;padding:0 22px;border-radius:14px;background:#ffffff;color:#1b2f86;font-weight:500;}
+.moss-action:hover{background:#c9d4ff;}
+.moss-action:focus-visible{outline:3px solid #ffcf5c;outline-offset:3px;}
+.moss-action:disabled{opacity:0.55;cursor:default;}
+.moss-app{display:grid;grid-template-columns:minmax(0, 1fr);align-items:center;gap:18px;height:100%;padding:22px 20px 24px;background:#3557d6;color:#ffffff;font:18px/1.4 Fira, sans-serif;text-align:center;}
+.moss-clock{margin:6px 0 0;font-size:16px;color:#c9d4ff;font-variant-numeric:tabular-nums;}
+.moss-controls{display:grid;gap:12px;}
+.moss-heading{margin:0 0 6px;font-weight:500;font-size:26px;line-height:1.1;letter-spacing:-0.02em;}
+.moss-number{font-weight:500;font-size:104px;line-height:1;letter-spacing:-0.04em;font-variant-numeric:tabular-nums;}}
+@layer lf-variants.v0{.moss-action-quiet{background:#2742ae;color:#ffffff;}
+.moss-action-quiet:hover{background:#1f3796;}
+.moss-app-wide{grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);gap:60px;padding:24px 34px;}
+.moss-number-wide{font-size:150px;}}
+@layer lf-variants.v1{.moss-app-alone{height:auto;min-height:100vh;}}

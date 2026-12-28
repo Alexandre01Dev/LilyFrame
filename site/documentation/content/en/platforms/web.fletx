@@ -9,6 +9,6 @@ export fun App(): Node {
         <InHtml><p>Use notes as it is. Keep index.html and notes.css together.</p></InHtml>
         <h2>Check the first page</h2>
         <p>Serve that folder with your web server. Open its address in a browser. In the network panel, reload the page and check each request. If a sheet returns 404, compare its address and the spelling of its file name, including capital letters.</p>
-        <p>For an application with several addresses, see <Xref page="learn/14-screens">lesson 14</Xref>.</p>
+        <p>For an application with several addresses, see <Xref page="learn/12-screens">lesson 12</Xref>.</p>
     </Page>;
 }

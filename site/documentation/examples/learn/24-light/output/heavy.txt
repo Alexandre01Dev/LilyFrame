@@ -1,0 +1,3 @@
+stats: 105 frames drawn, 0 skipped; animating true
+stats: 117 frames drawn, 0 skipped; animating true
+stats: 113 frames drawn, 0 skipped; animating true

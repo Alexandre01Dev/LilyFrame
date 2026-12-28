@@ -22,6 +22,7 @@ pub use style::{
 };
 pub use style::{MATH_PARAMS, MathKind, MathStyle, math_flags};
 pub use style::{BaselineEdge, BaselineSource, InitialLetter, InlineBaseline, SizeBasis, SizeBound};
+pub use pass::told::{Told, ToldItem};
 pub use style::{ClipMarginEdge, ColumnWrap, Multicol, OverflowClipMargin, ScrollbarGutter, column_rule, multicol_flags};
 pub(crate) use style::LAYOUT_UNIT_MAX;
 pub use pass::anchor::{

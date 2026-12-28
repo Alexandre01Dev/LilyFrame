@@ -1,0 +1,57 @@
+// from: 197e0cd2
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>À quoi ressemble le pointeur, ce qu’il peut toucher, ce qu’on peut sélectionner, et comment se comportent les champs où l’on écrit.</Lead>
+        <Example id="reference/css/pointer"/>
+        <p>Changez <code>#c4508c</code> : la case, le curseur et le trait d’écriture suivent leur ligne. Écrivez dans le champ, il grandit.</p>
+        <h2>Le pointeur</h2>
+        <h3><code>cursor</code></h3>
+        <p>La forme du pointeur au-dessus de la boîte. Quand le système n’a pas de dessin pour une forme, la flèche reste. <code>url()</code> met votre image, suivie d’un mot-clé.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>auto</code>, <code>default</code>, <code>none</code></td><td>Choisie selon le contenu, la flèche, cachée.</td></tr>
+            <tr><td><code>pointer</code>, <code>help</code>, <code>context-menu</code></td><td>Une main, une question, un menu.</td></tr>
+            <tr><td><code>progress</code>, <code>wait</code></td><td>En train de travailler.</td></tr>
+            <tr><td><code>text</code>, <code>vertical-text</code>, <code>cell</code>, <code>crosshair</code></td><td>Écrire, viser juste.</td></tr>
+            <tr><td><code>alias</code>, <code>copy</code>, <code>move</code>, <code>no-drop</code>, <code>not-allowed</code></td><td>Déplacer des choses.</td></tr>
+            <tr><td><code>grab</code>, <code>grabbing</code>, <code>all-scroll</code></td><td>Tenir la page.</td></tr>
+            <tr><td><code>col-resize</code>, <code>row-resize</code>, <code>n-resize</code>, <code>e-resize</code>, <code>s-resize</code>, <code>w-resize</code>, <code>ne-resize</code>, <code>nw-resize</code>, <code>se-resize</code>, <code>sw-resize</code>, <code>ew-resize</code>, <code>ns-resize</code>, <code>nesw-resize</code>, <code>nwse-resize</code></td><td>Redimensionner.</td></tr>
+            <tr><td><code>zoom-in</code>, <code>zoom-out</code></td><td>La loupe.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>auto</code>. Les enfants en héritent.</p>
+        <h3><code>pointer-events</code></h3>
+        <p><code>none</code> laisse le pointeur traverser la boîte jusqu’à ce qui est dessous : pour un voile décoratif.</p>
+        <p>Valeur de départ : <code>auto</code>. Les enfants en héritent.</p>
+        <p>Pour rendre toute une partie sourde aux clics et au clavier, mettez-lui l’attribut HTML <code>inert</code>.</p>
+        <h2>La sélection</h2>
+        <h3><code>user-select</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>auto</code>, <code>text</code>, <code>contain</code></td><td>Comme d’habitude.</td></tr>
+            <tr><td><code>none</code></td><td>Le texte ne se sélectionne pas : pour les boutons et les tuiles.</td></tr>
+            <tr><td><code>all</code></td><td>Un clic prend toute la boîte : pour un code à copier.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>auto</code>. Les enfants en héritent.</p>
+        <h2>Les champs</h2>
+        <h3><code>accent-color</code></h3>
+        <p>Colore les cases à cocher, les boutons radio, les curseurs et les barres de progression.</p>
+        <p>Valeur de départ : <code>auto</code>. Les enfants en héritent.</p>
+        <h3><code>caret-color</code></h3>
+        <p>La couleur du trait qui clignote là où l’on écrit.</p>
+        <p>Valeur de départ : <code>auto</code>. Les enfants en héritent.</p>
+        <h3><code>appearance</code></h3>
+        <p><code>none</code> retire l’apparence du système, pour que seuls vos bords et vos fonds restent. <code>base-select</code> donne une liste que vous pouvez habiller.</p>
+        <p>Valeur de départ : <code>auto</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>field-sizing</code></h3>
+        <p><code>content</code> donne au champ la largeur ou la hauteur de ce qui est écrit ; fixez <code>min-width</code> et <code>max-width</code>.</p>
+        <p>Valeur de départ : <code>fixed</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>resize</code></h3>
+        <p><code>both</code>, <code>vertical</code>, <code>horizontal</code> ou <code>none</code> : le coin qu’on tire sur un <code>&lt;textarea&gt;</code>. Pour une autre boîte, mettez-y une poignée et changez sa largeur dans un script.</p>
+        <h2>Le toucher et la fenêtre</h2>
+        <h3><code>touch-action</code></h3>
+        <p><code>auto</code>, <code>none</code>, <code>manipulation</code>, <code>pan-x</code>, <code>pan-y</code> sont lus. Pour garder le glissement d’un doigt pour votre dessin, appelez <code>preventDefault()</code> dans un écouteur <code>touchmove</code> ajouté avec <code>{"{"}passive: false{"}"}</code>.</p>
+        <h3><code>app-region</code></h3>
+        <p><code>-webkit-app-region: drag</code> fait déplacer la fenêtre par la boîte qu’on tire, pour une barre de titre que vous dessinez ; <code>no-drag</code> rend son clic à un bouton.</p>
+    </Page>;
+}

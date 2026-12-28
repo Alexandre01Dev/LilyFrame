@@ -1,0 +1,58 @@
+include std.dom;
+include "charge.moss" as s;
+import kit.{tr};
+import sums.{mix, below, sine};
+
+// The charging post: what has gone into the battery.
+
+/// sum: the kilowatt-hours in the battery. n: how many times the post has looked at its power.
+store { sum: Float = 2.38; n: Int = 0 }
+/// The power of the last hour, from 0 to 1, as the post draws it: forty points on a line of twenty, then what it measures.
+var seen: List<Float> = [];
+fun power_(): List<Float> {
+    if (seen.length > 0) { return seen; }
+    const flow = [0.0, 0.1, 0.42, 0.78, 0.95, 1.0, 0.99, 1.0, 0.97, 0.99, 0.94, 0.97, 0.92, 0.95, 0.9, 0.93, 0.91, 0.88, 0.9, 0.86];
+    for (i in 0..40) {
+        const a: Float = Float(i) / 39.0 * 19.0;
+        const k: Int = below(a);
+        seen.add(mix(flow[k], flow[if (k > 18) 19 else k + 1], a - Float(k)));
+    }
+    return seen;
+}
+/// One more look, every eight tenths of a second.
+export fun charges() {
+    const was = power_();
+    const last: Float = was[39];
+    const now: Float = last + (0.93 + 0.05 * sine(Float(n() + 1) * 0.7) - last) * 0.4;
+    var next: List<Float> = [];
+    for (i in 1..40) { next.add(was[i]); }
+    next.add(now);
+    seen = next;
+    setSum(if (sum() > 2.985) 2.38 else sum() + now * 7.4 * 0.8 / 900.0);
+    setN(n() + 1);
+}
+fun high(v: Float): Float { return 146.0 - v * 128.0; }
+fun line(): String {
+    var d = "";
+    if (n() >= 0) { const all = power_(); for (i in 0..40) { d = d + (if (i > 0) "L" else "M") + (Float(i) / 39.0 * 276.0).toFixed(1) + " " + high(all[i]).toFixed(1); } }
+    return d;
+}
+fun now_(): Float { return if (n() >= 0) power_()[39] else 0.0; }
+fun figure(v: Float, digits: Int): String { const says = v.toFixed(digits); return tr(fr: says.replace(".", ","), en: says); }
+
+export fun Charge(): Node {
+    const spot = <i class={s.chargeSpot}></i>;
+    effect { spot.style.setProperty("top", (high(now_()) / 1.5).toFixed(2) + "%"); }
+    return <div class={s.chargeApp}>
+        <b class={s.chargeSum} data-lift="80">{figure(sum(), 2)} kWh</b>
+        <span class={s.chargeTold} data-lift="58">{tr(fr: "En charge, ", en: "Charging, ") + figure(now_() * 7.4, 1) + " kW"}</span>
+        <div class={s.chargePlot} data-lift="30">
+            <svg class={s.chargeCurve} viewBox="0 0 306 150" preserveAspectRatio="none" aria-hidden="true">
+                <path d={line() + "V150H0Z"} fill="#5A3490"/>
+                <path d={line()} fill="none" stroke="#FFC24D" stroke-width="4" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+            </svg>
+            {spot}
+        </div>
+        <span class={s.chargeStop} data-lift="84">{tr(fr: "Arrêter", en: "Stop")}</span>
+    </div>;
+}

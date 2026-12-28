@@ -489,6 +489,8 @@ pub struct RareComputed {
     pub shape_threshold: f32,
     /// A border-shape of one shape (not inherited): its background, border and content drawn through it (CSS Borders 4 §7).
     pub border_shape: Option<std::rc::Rc<crate::clip_path::BorderShape>>,
+    /// Whether something says of the rules in its gaps (`gap_rules`).
+    pub gap_rules: bool,
     /// corner-shape (not inherited): each corner's superellipse parameter K, top-left first, clockwise (CSS Borders 4
     /// §6; 1 is round, the initial value).
     pub corner_shape: [f64; 4],
@@ -534,6 +536,8 @@ pub struct RareComputed {
     pub mask_origin: Option<String>,
     pub mask_clip: Option<String>,
     pub mask_composite: Option<String>,
+    /// `mask-mode`, when a layer of it is of its light.
+    pub mask_mode: Option<String>,
     /// border-image's five values (not inherited; None: all initial).
     pub border_image: Option<Rc<BorderImageValues>>,
 }
@@ -608,6 +612,8 @@ pub struct Computed {
     pub math_depth: i32,
     pub math_compact: bool,
     pub math_shift_compact: bool,
+    /// The `anchor-scope`s it is in, its own last (`AnchorSpec::in_scopes`).
+    pub anchor_scopes: Option<Rc<Vec<crate::anchor::AnchorScope>>>,
     /// The display of the element whose box this one's is laid out in: its parent's, past display: contents.
     pub parent_display: Option<Atom>,
     pub line_height: f64,
@@ -646,6 +652,8 @@ pub struct Computed {
     /// text (the box that decorates paints them in its colour, CSS Text Decoration 3 §2).
     pub decoration_color: Option<u32>,
     pub decoration_inherited_rgba: u32,
+    /// `text-decoration-inset` as written, of the lines it draws; None for none.
+    pub decoration_inset: Option<Box<str>>,
     /// The style of the lines its ancestors give its text (`decoration_style`).
     pub decoration_inherited_style: Option<String>,
     pub opacity: f64,
@@ -806,6 +814,7 @@ impl RareComputed {
             shape_threshold: 0.0,
             object_view_box: None,
             border_shape: None,
+            gap_rules: false,
             corner_shape: [1.0; 4],
             container_type: 0,
             anchor: None,
@@ -834,6 +843,7 @@ impl RareComputed {
             mask_origin: None,
             mask_clip: None,
             mask_composite: None,
+            mask_mode: None,
             border_image: None,
         }
     };
@@ -1021,7 +1031,12 @@ impl Computed {
 
     /// Whether the pointer finds nothing of the element itself.
     pub fn out_of_reach(&self) -> bool {
-        self.pointer_none || self.inert || !self.visible || self.cut_away()
+        self.pointer_none || self.out_of_reach_whole()
+    }
+
+    /// Whether it finds nothing of what an svg draws either, whatever `pointer-events` that has.
+    pub fn out_of_reach_whole(&self) -> bool {
+        self.inert || !self.visible || self.cut_away()
     }
 
     /// Whether what it holds, its own text and its picture too, is skipped (`content-visibility: hidden`).
@@ -1033,6 +1048,11 @@ impl Computed {
     /// for a `display: contents` element, which has no box to draw them (Edge 159; those around it go on through it).
     pub fn own_lines(&self) -> [bool; 3] {
         if self.display == "contents" { [false; 3] } else { [self.underline_own, self.overline_own, self.line_through_own] }
+    }
+
+    /// The colour of the lines it draws: its `text-decoration-color`, else its text's, or its stroke's where it has one.
+    pub fn line_rgba(&self) -> u32 {
+        self.decoration_color.or_else(|| crate::compiler::text_stroke_color(self)).unwrap_or(self.color)
     }
 
     /// The lines on its text: its own, and those of the boxes around it.
@@ -1104,6 +1124,7 @@ impl Computed {
             math_depth: 0,
             math_compact: false,
             math_shift_compact: false,
+            anchor_scopes: None,
             parent_display: None,
             line_height: 0.0,
             line_height_kind: LineHeightKind::Normal,
@@ -1133,6 +1154,7 @@ impl Computed {
             line_through_inherited: false,
             decoration_color: None,
             decoration_inherited_rgba: 0,
+            decoration_inset: None,
             decoration_inherited_style: None,
             opacity: 1.0,
             group_took: 1.0,
@@ -1206,6 +1228,7 @@ impl Computed {
         c.font_size = parent.font_size;
         c.font_size_keyword = parent.font_size_keyword;
         c.font_size_absolute = parent.font_size_absolute;
+        c.anchor_scopes.clone_from(&parent.anchor_scopes);
         (c.math_depth, c.math_compact, c.math_shift_compact) = (parent.math_depth, parent.math_compact, parent.math_shift_compact);
         c.parent_display = Some(if parent.display == "contents" {
             parent.parent_display.clone().unwrap_or_else(|| "block".into())
@@ -1255,7 +1278,7 @@ impl Computed {
         c.line_through_inherited = parent.line_through_inherited || own[2];
         c.text_shadows = parent.text_shadows.clone();
         c.decoration_inherited_rgba = if own != [false; 3] {
-            parent.decoration_color.unwrap_or(parent.color)
+            parent.line_rgba()
         } else {
             parent.decoration_inherited_rgba
         };

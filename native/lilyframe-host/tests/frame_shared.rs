@@ -73,6 +73,31 @@ fn a_srcdoc_shares_and_an_opaque_origin_does_not() {
     shows("frame-shared-opaque", &[("index.html", &top)], "s:object/doc/function o:SecurityError/none/SecurityError b:object/doc/function d:SecurityError/none/SecurityError");
 }
 
+/// An iframe in a srcdoc's page, of the page's site: the page around the two reaches it, with a script or without, in a srcdoc
+/// with a script or without, and it reaches them; a data: page there, or any in an opaque srcdoc, is nobody's.
+#[test]
+fn an_iframe_in_a_srcdocs_page_is_reached() {
+    let top = page(
+        "<iframe id=c></iframe><iframe id=v></iframe><iframe id=o sandbox=allow-scripts></iframe>",
+        "window.a = { n: 1 }; const said = {}, id = (k) => document.getElementById(k), t = (g) => { try { return String(g()); } catch (e) { return e.name; } };
+         const inner = '<p>s</p><iframe id=q src=quiet.html style=\"width:200px;height:100px\"></iframe><iframe id=l src=lively.html></iframe><iframe id=d src=\"data:text/html,<p>d\"></iframe>';
+         const look = `<script>addEventListener('load', () => { const t = (g) => { try { return String(g()); } catch (e) { return e.name; } }, q = document.getElementById('q'); parent.postMessage([frameElement ? 'v' : 'o', t(() => q.contentDocument && q.contentDocument.title), t(() => q.contentWindow.document.title)], '*'); })</scr` + `ipt>`;
+         addEventListener('error', (e) => { document.title = 'error ' + e.message; });
+         const done = () => { if (!said.v || !said.o || !said.c) { document.title = 'heard of ' + Object.keys(said); return; }
+           const d = id('c').contentDocument, q = d.getElementById('q'), l = d.getElementById('l').contentWindow, p = q.contentDocument.getElementById('q'); p.style.width = '44px';
+           document.title = [q.contentDocument.title, p.offsetWidth, q.contentWindow.parent.parent === window, l.seen, l.frameElement.id, t(() => d.getElementById('d').contentDocument), t(() => d.getElementById('d').contentWindow.document), said.v, said.o].join(' '); };
+         addEventListener('message', (e) => { said[e.data[0]] = e.data.slice(1).join('/'); done(); });
+         id('c').onload = () => { said.c = 1; done(); };
+         id('c').srcdoc = inner; id('v').srcdoc = inner + look; id('o').srcdoc = inner + look;",
+    );
+    let lively = "<!doctype html><script>window.seen = [top.a.n, parent.document.querySelector('p').textContent, parent.parent === top, parent !== top].join()</script>";
+    shows(
+        "frame-shared-inner",
+        &[("index.html", &top), ("quiet.html", "<!doctype html><title>calme</title><body><p id=q>texte</p></body>"), ("lively.html", lively)],
+        "calme 44 true 1,s,true,true l null SecurityError calme/calme null/SecurityError",
+    );
+}
+
 /// A page without a script is reached all the same, and what is written in it is its own view's.
 #[test]
 fn a_page_without_scripts_is_reached() {

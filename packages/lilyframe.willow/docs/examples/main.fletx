@@ -1,0 +1,6 @@
+include std.dom;
+import lilyframe.willow.{Scene, Camera, Light, Box};
+
+fun preview(): Node {
+    return <Scene><Camera at={[0.0, 1.0, 4.0]}/><Light/><Box/></Scene>;
+}

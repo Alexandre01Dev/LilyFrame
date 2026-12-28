@@ -1,0 +1,69 @@
+body {
+  margin: 0;
+  padding: 20px;
+  font: 15px/1.4 system-ui, sans-serif;
+  background: #f4f7f5;
+  color: #14342c;
+}
+
+.papers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.paper {
+  box-sizing: border-box;
+  flex: 1 1 140px;
+  height: 112px;
+  padding: 14px 16px;
+  border-radius: 14px;
+}
+
+/* Change the angle, then a colour. */
+.sunrise {
+  background:
+    linear-gradient(160deg, #ffd9a0, #ff8f70 55%,
+      #7a5cc4);
+  color: #4a1d14;
+}
+
+/* One dot, repeated. */
+.dots {
+  background:
+    radial-gradient(#12806a 3px, transparent 4px)
+      0 0 / 22px 22px #e3f2ea;
+}
+
+.dots b {
+  margin: -4px -8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #e3f2ea;
+}
+
+.lined {
+  background:
+    repeating-linear-gradient(
+      transparent 0 25px, #9cc3e0 25px 26px) white;
+  padding-top: 26px;
+  line-height: 26px;
+}
+
+.wheel {
+  background: conic-gradient(from 20deg,
+    #12806a, #f4d35e, #ee6c4d, #7a5cc4, #12806a);
+  color: white;
+}
+
+/* The gradient shows through the letters. */
+.ink {
+  width: fit-content;
+  font-size: 54px;
+  line-height: 1.2;
+  margin: 14px 0 0;
+  background: linear-gradient(90deg,
+    #12806a, #3d8ad6, #c4508c);
+  background-clip: text;
+  color: transparent;
+}

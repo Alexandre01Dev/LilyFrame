@@ -1,0 +1,11 @@
+import graphic.angle.{open, openAt, renderer};
+
+fun loadDriver(directory: String): Result<String, String> {
+    if (directory == "") { return open(); }
+    return openAt(directory);
+}
+fun preferredRenderer(allowEs2: Bool): String {
+    const current = renderer(3);
+    if (current != "" || !allowEs2) { return current; }
+    return renderer(2);
+}

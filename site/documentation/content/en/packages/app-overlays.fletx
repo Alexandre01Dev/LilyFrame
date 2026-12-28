@@ -1,0 +1,58 @@
+include std.dom;
+import site.{Page, Lead, Window, Excerpt};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Windows open above the workspace and stack up: a sheet with sections, a dialog that gives a value back, a drawer, the palette.</Lead>
+        <Window id="packages/app"/>
+        <p>Sign in as Lily, open <em>Settings</em>, then press <em>Delete the note</em>: the dialog asks, and the page says the answer.</p>
+
+        <h2>Declare them</h2>
+        <Excerpt id="packages/app" file="app.flet" lines="18-24"/>
+        <p>A <code>sheet</code> has sections, a menu and a search. A <code>dialog</code> takes values and gives back a <code>Bool</code> or a <code>String</code>. A <code>drawer</code> and a <code>palette</code> are closed, not answered. Only a window with an address, such as <code>"/settings"</code>, has one in the page: a dialog and a palette have none.</p>
+
+        <h2>Open and answer</h2>
+        <Excerpt id="packages/app" file="src/screens.fletx" lines="77-81"/>
+        <p>Inside the dialog, <code>confirm()</code> gives what it was opened with, and <code>answerConfirm(true)</code> closes it with its answer. A click outside or Escape answers <code>false</code>.</p>
+        <p><code>lily gen</code> writes <code>open(…)</code>, <code>close()</code>, <code>follow(path)</code> and <code>address()</code>. A window that is already open comes back on top instead of opening twice.</p>
+
+        <h2>The stack</h2>
+        <p>The rules live in <code>lily.app.overlays</code>, apart from any page, so a test can use them without one.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>Stack</code>, <code>newStack(who: Access)</code></td><td>the windows, the most recent on top</td></tr>
+                <tr><td><code>declare(stack, def: OverlayDef)</code></td><td>adds a window of the app</td></tr>
+                <tr><td><code>overlay(name, kind, address, titleKey, rule)</code></td><td>makes an <code>OverlayDef</code></td></tr>
+                <tr><td><code>section(name, slug, titleKey, rule)</code></td><td>makes a <code>SectionDef</code></td></tr>
+                <tr><td><code>openWindow(stack, name, section, returnFocus): AppError</code></td><td>opens, or says why not</td></tr>
+                <tr><td><code>askWindow(stack, name, payload, returnFocus, onClose)</code></td><td>opens a dialog that answers <code>onClose</code></td></tr>
+                <tr><td><code>selectSection(stack, section)</code></td><td>another section of the window on top</td></tr>
+                <tr><td><code>closeTop(stack, result)</code>, <code>closeAll(stack)</code></td><td>close, and give the element to focus again</td></tr>
+                <tr><td><code>address(stack)</code>, <code>restore(stack, path)</code></td><td>the address of the windows, and the windows of an address</td></tr>
+                <tr><td><code>top(stack)</code>, <code>depth(stack)</code>, <code>isEmpty(stack)</code>, <code>version(stack)</code></td><td>what is open; <code>version</code> goes up at each change</td></tr>
+                <tr><td><code>find(stack, name)</code>, <code>sectionIndex(def, name)</code></td><td>the place of a window or section, -1 when none</td></tr>
+                <tr><td><code>visibleSections(stack, def)</code>, <code>mayOpen(stack, def)</code></td><td>what this person may see</td></tr>
+                <tr><td><code>signIn(stack, access)</code>, <code>who(stack)</code></td><td>the person; signing in closes all the windows</td></tr>
+                <tr><td><code>describeStack(stack)</code></td><td><code>"Settings/Look &gt; Confirm"</code></td></tr>
+                <tr><td><code>Entry</code>, <code>OverlayKind</code>, <code>kindName(kind)</code></td><td>one open window, and its kind</td></tr>
+                <tr><td><code>AppError</code>, <code>isFine(error)</code>, <code>describeError(error)</code></td><td><code>Fine</code>, or why a window did not open</td></tr>
+            </tbody>
+        </table>
+
+        <h2>The part that draws</h2>
+        <p><code>lily.app.host</code> draws the stack. The generated <code>view.fletx</code> gives it your app through a <code>Views</code> record.</p>
+        <table>
+            <thead><tr><th>Name</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>Layer(stack, views)</code></td><td>the layer of the windows, last in the root</td></tr>
+                <tr><td><code>Views</code></td><td>your styles, sections, contents, texts and commands</td></tr>
+                <tr><td><code>opened(stack, result)</code></td><td>after a window opened: draws it, focuses it; false and a console line when it was refused</td></tr>
+                <tr><td><code>close(stack, result)</code>, <code>select(stack, section)</code>, <code>follow(stack, path)</code></td><td>the same moves as above, then the screen follows</td></tr>
+                <tr><td><code>refresh(stack)</code></td><td>tells the views that the stack changed</td></tr>
+                <tr><td><code>windowId(name)</code></td><td>the id of a window in the page</td></tr>
+            </tbody>
+        </table>
+        <p>A sheet is <code>role="dialog"</code> with <code>aria-modal</code>, a confirmation is <code>role="alertdialog"</code>, and the palette is a combobox with a list of options.</p>
+    </Page>;
+}

@@ -1,0 +1,262 @@
+// from: 50657102
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un texte peut courir en plusieurs colonnes, contourner une image ou s’aligner en tableau. Ces propriétés disent aussi où une page ou une colonne peut être coupée.</Lead>
+        <Example id="reference/css/flow"/>
+        <p>Passez <code>columns</code> à <code>3</code>, ou <code>float: left</code> à <code>float: right</code>.</p>
+
+        <h2>Des colonnes de texte</h2>
+
+        <h3 id="column-count"><code>column-count</code>, <code>column-width</code></h3>
+        <p>Le nombre de colonnes, ou la largeur que chacune voudrait avoir.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>l’autre décide</td></tr>
+                <tr><td><code>2</code></td><td><code>column-count: 2</code>, deux colonnes</td></tr>
+                <tr><td><code>14em</code></td><td><code>column-width: 14em</code>, autant de colonnes de cette largeur qu’il en tient</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="columns"><code>columns</code></h3>
+        <p>La largeur et le nombre en un ; après une barre oblique, la hauteur des colonnes.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>3</code></td><td>trois colonnes</td></tr>
+                <tr><td><code>12em 3</code></td><td>au plus trois colonnes d’au moins 12em</td></tr>
+                <tr><td><code>2 / 200px</code></td><td>deux colonnes de 200px de haut</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="column-height"><code>column-height</code></h3>
+        <p>La hauteur d’une colonne. Ce qui ne tient pas passe dans une nouvelle colonne, ou une nouvelle rangée de colonnes.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>la hauteur de la boîte</td></tr>
+                <tr><td><code>200px</code></td><td>des colonnes de 200px</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="column-wrap"><code>column-wrap</code></h3>
+        <p>Dit si les colonnes en plus vont sur le côté ou sur une nouvelle rangée.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>une nouvelle rangée quand <code>column-height</code> est donnée</td></tr>
+                <tr><td><code>wrap</code></td><td>une nouvelle rangée</td></tr>
+                <tr><td><code>nowrap</code></td><td>sur le côté</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="column-fill"><code>column-fill</code></h3>
+        <p>La façon dont le texte se partage entre les colonnes.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>balance</code></td><td>les colonnes finissent à la même hauteur</td></tr>
+                <tr><td><code>auto</code></td><td>chaque colonne se remplit avant la suivante</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>balance</code>. Passe aux enfants : non.</p>
+
+        <h3 id="column-span"><code>column-span</code></h3>
+        <p>Permet à un élément de traverser toutes les colonnes.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>dans sa colonne</td></tr>
+                <tr><td><code>all</code></td><td>sur toute la largeur, comme un titre</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+
+        <h3 id="column-rule"><code>column-rule</code>, <code>column-rule-width</code>, <code>column-rule-style</code>, <code>column-rule-color</code></h3>
+        <p>Un trait dessiné entre les colonnes, écrit comme une <Xref page="reference/css/borders">bordure</Xref>. <code>column-gap</code> règle la place autour.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>1px solid gray</code></td><td>un trait fin</td></tr>
+                <tr><td><code>2px dotted currentcolor</code></td><td>des points de la couleur du texte</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>medium none currentcolor</code>. Passe aux enfants : non.</p>
+
+        <h3 id="rule"><code>rule</code></h3>
+        <p>Un raccourci plus récent pour un trait entre les colonnes et entre les lignes. Pour des traits qui s’affichent partout, utilisez <code>column-rule</code> entre les colonnes, et une bordure sur chaque élément entre les lignes d’une grille ou d’une boîte flex.</p>
+        <p>Passe aux enfants : non.</p>
+
+        <h2>Contourner une image</h2>
+
+        <h3 id="float"><code>float</code></h3>
+        <p>Pousse une boîte sur un côté et laisse le texte la contourner.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>à sa place</td></tr>
+                <tr><td><code>left</code></td><td>à gauche</td></tr>
+                <tr><td><code>right</code></td><td>à droite</td></tr>
+                <tr><td><code>inline-start</code></td><td>du côté où les lignes commencent</td></tr>
+                <tr><td><code>inline-end</code></td><td>du côté où les lignes finissent</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+
+        <h3 id="clear"><code>clear</code></h3>
+        <p>Place un bloc sous les flottants qui le précèdent.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>à côté d’eux s’il y a de la place</td></tr>
+                <tr><td><code>both</code></td><td>sous tous</td></tr>
+                <tr><td><code>left</code></td><td>sous ceux de gauche</td></tr>
+                <tr><td><code>right</code></td><td>sous ceux de droite</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+        <p><code>display: flow-root</code> sur le parent garde ses flottants à l’intérieur.</p>
+
+        <h3 id="shape-outside"><code>shape-outside</code></h3>
+        <p>Le contour que le texte suit autour d’un flottant.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>le rectangle de la boîte</td></tr>
+                <tr><td><code>circle()</code></td><td>un cercle</td></tr>
+                <tr><td><code>ellipse()</code></td><td>un ovale</td></tr>
+                <tr><td><code>inset(10px round 20px)</code></td><td>un rectangle aux coins arrondis</td></tr>
+                <tr><td><code>polygon(0 0, 100% 0, 0 100%)</code></td><td>vos propres points</td></tr>
+                <tr><td><code>margin-box</code></td><td>le bord de la marge</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+
+        <h3 id="shape-margin"><code>shape-margin</code></h3>
+        <p>La place entre le contour et le texte.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>12px</code></td><td>12px d’air</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+
+        <h3 id="shape-image-threshold"><code>shape-image-threshold</code></h3>
+        <p>Quand <code>shape-outside</code> est une image, l’opacité à partir de laquelle un point fait partie de la forme.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>0.5</code></td><td>les points au moins à moitié opaques</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+
+        <h2>Les tableaux</h2>
+
+        <h3 id="table-layout"><code>table-layout</code></h3>
+        <p>La façon de trouver la largeur des colonnes.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>à partir de toutes les cases</td></tr>
+                <tr><td><code>fixed</code></td><td>à partir de la première ligne et de la largeur du tableau : plus rapide et prévisible</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="border-collapse"><code>border-collapse</code></h3>
+        <p>Dit si deux cases voisines partagent la même bordure.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>separate</code></td><td>chaque case a la sienne</td></tr>
+                <tr><td><code>collapse</code></td><td>un seul trait entre deux cases</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>separate</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="border-spacing"><code>border-spacing</code></h3>
+        <p>La place entre des cases séparées, en largeur puis en hauteur. Le style du navigateur donne 2px à un <code>table</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>8px</code></td><td>8px dans les deux sens</td></tr>
+                <tr><td><code>8px 2px</code></td><td>8px en largeur, 2px en hauteur</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="caption-side"><code>caption-side</code></h3>
+        <p>La place du titre d’un tableau.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>top</code></td><td>au-dessus</td></tr>
+                <tr><td><code>bottom</code></td><td>en dessous</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>top</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="empty-cells"><code>empty-cells</code></h3>
+        <p>Dit si les cases vides d’un tableau montrent leur bordure et leur fond. Pour laisser une case vide blanche, écrivez <code>td:empty {"{"} visibility: hidden; {"}"}</code>.</p>
+        <p>Première valeur : <code>show</code>. Passe aux enfants : oui.</p>
+
+        <h2>Où une colonne ou une page est coupée</h2>
+        <p>Elles agissent quand le contenu est coupé en colonnes ou en pages imprimées.</p>
+
+        <h3 id="break-before"><code>break-before</code>, <code>break-after</code></h3>
+        <p>Demande, ou interdit, une coupure avant ou après la boîte.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>où cela tombe</td></tr>
+                <tr><td><code>avoid</code></td><td>la garder avec sa voisine</td></tr>
+                <tr><td><code>column</code></td><td>commencer une nouvelle colonne</td></tr>
+                <tr><td><code>page</code></td><td>commencer une nouvelle page</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="break-inside"><code>break-inside</code></h3>
+        <p>Dit si la boîte peut être coupée en deux.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>peut être coupée</td></tr>
+                <tr><td><code>avoid</code></td><td>gardée entière quand elle tient</td></tr>
+                <tr><td><code>avoid-column</code></td><td>gardée dans une colonne</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="page-break-before"><code>page-break-before</code>, <code>page-break-after</code>, <code>page-break-inside</code></h3>
+        <p>Les anciens noms, pour les pages seulement. <code>always</code> y veut dire <code>break-before: page</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>always</code></td><td>commencer une nouvelle page</td></tr>
+                <tr><td><code>avoid</code></td><td>ne pas couper là</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="orphans"><code>orphans</code>, <code>widows</code></h3>
+        <p>Le nombre minimal de lignes d’un paragraphe laissées en bas d’une colonne, et emportées en haut de la suivante.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>2</code></td><td>jamais une ligne seule</td></tr>
+                <tr><td><code>3</code></td><td>au moins trois</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>2</code>. Passe aux enfants : oui.</p>
+    </Page>;
+}

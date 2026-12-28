@@ -352,6 +352,7 @@ dependencies = [
  "lilyframe_html",
  "lilyframe_svg",
  "lilyframe_webgl",
+ "miniz_oxide",
  "v8",
 ]
 

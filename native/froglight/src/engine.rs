@@ -152,6 +152,9 @@ pub struct Optional {
     /// The cursor entering the window and leaving it (FrogEngine-CPP's glfw_set_cursor_enter_callback): without it
     /// nothing says the pointer has gone, and the page keeps hovering what it was last over.
     pub glfw_set_cursor_enter_callback: Option<unsafe extern "C" fn(i32, Option<CursorEnterFn>) -> Option<CursorEnterFn>>,
+    /// The system's pointer hidden and held still (1), its moves then given by the same callback as places without bounds,
+    /// or given back where it was (0): GLFW_CURSOR_DISABLED (pointer_hold.rs).
+    pub glfw_set_cursor_captured: Option<unsafe extern "C" fn(i32, i32)>,
     /// The scroll event being delivered, as the platform gives it (macOS: precise deltas in points, the gesture's
     /// phases): window_scroll_event(dx, dy, flags) -> 1, or 0 where only wheel notches are known.
     pub window_scroll_event: Option<ScrollEventFn>,
@@ -219,8 +222,12 @@ pub struct Optional {
     /// The last copy another process shared under a name (above) taken into a texture of this one's, made when it is 0: 0
     /// taken, 1 none new, -1 where there is none.
     pub engine_take_shared_texture: Option<unsafe extern "C" fn(*const c_char, i32, i32, *mut u32) -> i32>,
-    /// A texture another device of this process shares by a handle (Direct3D 11's), drawn from as it is: 0 opened.
+    /// A texture another device of this process shares by a handle (Direct3D 11's; an IOSurfaceRef on Metal), drawn from as
+    /// it is: 0 opened.
     pub engine_open_shared_texture: Option<unsafe extern "C" fn(u64, i32, i32, *mut u32) -> i32>,
+    /// What is drawn from now on, the frame begun included, waits on the graphics card for an event (Metal: an
+    /// `id<MTLSharedEvent>`) to reach a value: 0 asked.
+    pub engine_wait_shared_event: Option<unsafe extern "C" fn(*mut c_void, u64) -> i32>,
     /// Other pixels (RGBA) in a texture made of that size: 0 written, -1 where the backend cannot (all but Direct3D 11).
     pub engine_rewrite_texture: Option<unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>,
     /// As `engine_rewrite_texture`, a part of it alone: its left, top, width and height, its first pixel, and the bytes from
@@ -235,6 +242,10 @@ pub struct Optional {
     pub engine_guest_enter: Option<unsafe extern "C" fn(i32)>,
     pub engine_guest_leave: Option<unsafe extern "C" fn(i32)>,
     pub engine_graphics_back: Option<unsafe extern "C" fn()>,
+    /// The handle that says when the screen takes a window's next picture (Windows): the engine's own, the loop's to wait
+    /// for once before each from then on (screen_room.rs). Null: the engine waits as it presents.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub engine_window_room: Option<unsafe extern "C" fn(i32) -> *mut c_void>,
 }
 
 /// frog_cursor_from_rgba(rgba, width, height, hot x, hot y): the pixels top row first (copied), the hotspot from the top left.
@@ -321,6 +332,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char) -> i32>(p)),
                         glfw_set_cursor_enter_callback: find(b"glfw_set_cursor_enter_callback\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, Option<CursorEnterFn>) -> Option<CursorEnterFn>>(p)),
+                        glfw_set_cursor_captured: find(b"glfw_set_cursor_captured\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
                         window_scroll_event: find(b"window_scroll_event\0")
                             .map(|p| std::mem::transmute::<*mut c_void, ScrollEventFn>(p)),
                         engine_debug_post_scroll: find(b"engine_debug_post_scroll\0")
@@ -387,6 +400,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char, i32, i32, *mut u32) -> i32>(p)),
                         engine_open_shared_texture: find(b"engine_open_shared_texture\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u64, i32, i32, *mut u32) -> i32>(p)),
+                        engine_wait_shared_event: find(b"engine_wait_shared_event\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, u64) -> i32>(p)),
                         engine_rewrite_texture: find(b"engine_rewrite_texture\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>(p)),
                         engine_rewrite_texture_part: find(b"engine_rewrite_texture_part\0")
@@ -395,6 +410,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                         engine_resume_graphics: find(b"engine_resume_graphics\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
+                        engine_window_room: find(b"engine_window_room\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> *mut c_void>(p)),
                         engine_lend_graphics: find(b"engine_lend_graphics\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(p)),
                         engine_guest_enter: find(b"engine_guest_enter\0")

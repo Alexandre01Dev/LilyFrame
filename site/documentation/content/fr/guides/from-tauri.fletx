@@ -1,0 +1,51 @@
+// from: 62916320
+include std.dom;
+import site.{Page, Lead, Example, Code, Excerpt, Care, Margin, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Votre interface reste telle qu’elle est. Une commande que la page appelait avec <code>invoke</code> devient une fonction de l’écran, un programme à côté, ou une bibliothèque que la page appelle.</Lead>
+        <Example id="guides/from-tauri"/>
+        <p>Appuyez sur Saluer. C’était la première commande d’un projet Tauri, c’est maintenant une fonction.</p>
+
+        <h2>Une commande devient une fonction</h2>
+        <Code type="rust" text={"#[tauri::command]\nfn greet(name: &str) -> String {\n    format!(\"Bonjour, {name}.\")\n}"}/>
+        <Excerpt id="guides/from-tauri" file="notes.js" lines="1-10"/>
+        <p>Aucun nom à déclarer, et rien à attendre : l’appel est direct. En Froglet, <code>greet</code> est un <code>fun</code> de l’écran, au-dessus de <code>App</code>.</p>
+
+        <h2>Chez eux et ici</h2>
+        <table>
+            <thead><tr><th>Avec Tauri</th><th>Ici</th></tr></thead>
+            <tbody>
+                <tr><td><code>tauri.conf.json</code>, la fenêtre</td><td><code>--size</code>, et le <Xref page="reference/host/manifest">manifeste</Xref></td></tr>
+                <tr><td><code>invoke('nom', arguments)</code></td><td>une fonction, ou un message à un programme à côté</td></tr>
+                <tr><td>les fichiers de capacités</td><td><code>--grant</code>, par nom : <Xref page="guides/permissions">les permissions</Xref></td></tr>
+                <tr><td>le greffon <code>fs</code></td><td><Xref page="reference/host/fs"><code>lilyframe.fs</code></Xref></td></tr>
+                <tr><td>le greffon <code>dialog</code></td><td><Xref page="reference/host/dialog"><code>lilyframe.dialog</code></Xref></td></tr>
+                <tr><td>le greffon du presse-papiers</td><td><Xref page="guides/clipboard"><code>navigator.clipboard</code></Xref></td></tr>
+                <tr><td>ouvrir une adresse</td><td><code>window.open</code> pendant un clic</td></tr>
+                <tr><td>un « sidecar »</td><td><Xref page="reference/host/node">un programme Node</Xref>, ou <Xref page="reference/host/plugins">un greffon</Xref></td></tr>
+                <tr><td><code>emit</code> et <code>listen</code></td><td>les événements de la page</td></tr>
+                <tr><td><code>tauri build</code></td><td><Xref page="guides/release">un fichier <code>.lfb</code></Xref>, puis <Xref page="guides/package">ce que vous donnez</Xref></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Où va le Rust</h2>
+        <p>Triez vos commandes en trois tas.</p>
+        <ul>
+            <li>Les petites, comme une mise en forme ou un tri : écrivez-les dans l’écran.</li>
+            <li>Celles qui atteignent des fichiers ou une fenêtre du système : la page le fait elle-même, avec les noms du tableau.</li>
+            <li>Le vrai travail en Rust : faites-en un <Xref page="reference/host/plugins">greffon</Xref>, une bibliothèque qui exporte des fonctions C, et appelez-le par son nom.</li>
+        </ul>
+
+        <h2>Garder votre processus Rust</h2>
+        <p>Une application peut garder ses commandes, son état et ses greffons, et dessiner avec FrogLight : la bibliothèque <code>tauri-runtime-froglight</code>, dans <code>native/unbound-tauri</code> de LilyFrame, prend la place de la vue web du système. C’est un changement dans <code>Cargo.toml</code> et dans le <code>builder</code>, puis une nouvelle compilation. Sur Windows.</p>
+        <Code type="rust" text={"type Runtime =\n    tauri_runtime_froglight::FrogRuntime<tauri::EventLoopMessage>;\ntauri::Builder::<Runtime>::new()\n    .invoke_handler(tauri::generate_handler![greet])\n    .run(tauri::generate_context!())"}/>
+        <p>Dans <code>Cargo.toml</code>, coupez les options par défaut de <code>tauri</code>, gardez <code>custom-protocol</code>, et ajoutez la bibliothèque par son <code>path</code>. Une commande qui nomme <code>tauri::Wry</code> devient générique sur <code>R: tauri::Runtime</code>.</p>
+        <Care>La bibliothèque sert votre interface compilée, pas un serveur de développement. Compilez l’interface d’abord.</Care>
+        <Margin kind="tauri">
+            <p>Les permissions passent des fichiers du projet à la commande qui démarre l’application. Lisez ce que les vôtres autorisent, et ne donnez que cela.</p>
+        </Margin>
+        <p>Les noms des deux mondes sont côte à côte dans <Xref page="guides/words">les mots que vous connaissez</Xref>.</p>
+    </Page>;
+}

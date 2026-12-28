@@ -1,0 +1,19 @@
+{
+    "id": "learn/15-data/2-wait",
+    "folder": "seats",
+    "after": "learn/15-data/1-ask",
+    "order": [
+        "seats.fletx",
+        "ask.js",
+        "states.fletx",
+        "seats.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web seats -o out\nfroglight --site out --size 360x500",
+        "html": "froglight --site seats --size 360x500",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 460
+    }
+}

@@ -1,0 +1,22 @@
+{
+    "id": "packages/app",
+    "folder": "notes",
+    "order": [
+        "app.flet",
+        "src/screens.fletx",
+        "src/rules.flet",
+        "src/main.fletx",
+        "src/app.css",
+        "src/notes.css",
+        "project.pad"
+    ],
+    "window": {
+        "from": "out",
+        "page": "main.html",
+        "height": 520,
+        "under": true
+    },
+    "run": {
+        "froglet": "cd notes\nfrog install --allow-capability fs\nfrog x lily gen\nfrog build --target web src/main.fletx -o out\nfroglight --site out --page main.html --size 900x560"
+    }
+}

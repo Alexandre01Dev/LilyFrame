@@ -1,0 +1,34 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Put the file in the folder, write <code>&lt;video></code> or <code>&lt;audio></code> with <code>controls</code>, and the person has play, time, volume and full screen.</Lead>
+        <Example id="guides/sound-video"/>
+        <p>Press play on the video, then on the sound. Take <code>controls</code> away: the picture stays, with no button.</p>
+
+        <h2>The two tags</h2>
+        <Code file="notes/index.html" text={"<video src=\"pond.mp4\" controls muted loop></video>\n<audio src=\"note.mp3\" controls></audio>"}/>
+        <p>The files are those of your folder. For video, MP4 with H.264 pictures and AAC sound is the choice that plays on every system. For sound, MP3, M4A, WAV, FLAC and Ogg play.</p>
+        <p>Give the video a size in the style sheet, so that the page does not jump when the file has been read. <code>object-fit: cover</code> fills the box without stretching the picture.</p>
+
+        <h2>Buttons of your own</h2>
+        <p>Leave <code>controls</code> out and call the element from a script:</p>
+        <Code type="js" text={"button.onclick = () => {\n  video.play().catch((error) => console.log(error.name));\n};\nvideo.ontimeupdate = () => {\n  bar.value = video.currentTime / video.duration;\n};"}/>
+        <p><code>play()</code> gives a promise: it is refused when the page may not start the sound by itself. Start from a click, or add <code>muted</code>, which is what <code>autoplay</code> needs.</p>
+        <p>In Froglet, the same element is in the screen, with <code>onClick</code> on your button and a short script beside, as in <Xref page="learn/05-scripts">lesson 5</Xref>.</p>
+
+        <h2>Jump and remember</h2>
+        <p><code>currentTime</code> can be written: <code>video.currentTime = 30</code> goes to the thirtieth second. <code>volume</code> goes from 0 to 1, and <code>muted</code> cuts the sound without losing the level. To start again where the person stopped, keep <code>currentTime</code> in <code>localStorage</code> when the <code>pause</code> event arrives.</p>
+
+        <h2>Captions</h2>
+        <p>A <code>&lt;track></code> inside the video shows a file of captions, in the WebVTT format:</p>
+        <Code type="html" text={"<video src=\"pond.mp4\" controls>\n  <track kind=\"captions\" src=\"pond.vtt\" srclang=\"en\">\n</video>"}/>
+        <p>Somebody who cannot hear, or who is in a quiet room, reads them.</p>
+        <Care>A video given by a web address in <code>src</code> does not play. Ship the file with your application, in its folder.</Care>
+
+        <h2>Shipping it</h2>
+        <p>The files travel inside the one-file form: the video of this page was opened again after its folder had been moved. They make that file as large as they are, so compress them first. See <Xref page="guides/release">Prepare a release</Xref>.</p>
+        <p>Every member of the two elements is in <Xref page="reference/web/media">sound and video</Xref>, and the attributes of the tags in <Xref page="reference/html/media">pictures, sound and frames</Xref>.</p>
+    </Page>;
+}

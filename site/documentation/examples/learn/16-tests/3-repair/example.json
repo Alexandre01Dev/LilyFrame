@@ -1,0 +1,23 @@
+{
+    "id": "learn/16-tests/3-repair",
+    "folder": "bill",
+    "after": "learn/16-tests/2-play",
+    "order": [
+        "share.flet",
+        "share.js",
+        "bill.test.flet",
+        "bill.test.js",
+        "bill.fletx",
+        "bill.js",
+        "index.html",
+        "bill.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web bill -o out\nfroglight --site out --size 360x480",
+        "html": "froglight --site bill --size 360x480",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 480
+    }
+}

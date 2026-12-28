@@ -1,0 +1,38 @@
+// from: 91e48e7c
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Aside, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Sous Linux, vos pages sont mises en page et dessinées par le même moteur. Compilez sa bibliothèque sur la machine, et donnez à vos pages les polices qu’il leur faut.</Lead>
+        <Example id="platforms/linux"/>
+        <p>Dans FrogLight, <code>--platform linux</code> dit à la page qu’elle est sous Linux, sur n’importe quel ordinateur : essayez ainsi vos règles pour <code>[data-platform="linux"]</code>.</p>
+
+        <h2>Compiler la bibliothèque</h2>
+        <p>Avec les sources de LilyFrame et Rust sur la machine Linux :</p>
+        <Run command={"cd native/lilyframe-embed\ncargo build --release"} on="Linux"/>
+        <p>Cela produit <code>liblilyframe_embed.so</code> dans <code>target/release</code>. La bibliothèque dessine une page en pixels pour votre programme. <code>cargo test --release</code>, dans le même dossier, la vérifie sur votre machine.</p>
+        <p>Ensuite, votre programme ouvre une page avec elle : voyez <Xref page="embed/first">Une première image, en C</Xref>.</p>
+        <Aside>Vérifié le 27 décembre 2026 sous Linux ARM64, Debian, sans réseau.</Aside>
+
+        <h2>Les polices</h2>
+        <p>Une page qui demande Arial, Times New Roman, Courier New ou la police du système prend ce que la machine a : Liberation, Arimo, Nimbus, DejaVu ou Noto, entre autres. Une machine sans aucune police utilise celle que votre page apporte avec <code>@font-face</code>.</p>
+        <p>Sans aucune police, le message le dit :</p>
+        <Code text={"this machine has no font: install one, or give the page its own (@font-face)"}/>
+        <Care>Mettez votre police dans le dossier de l’application et nommez-la dans <code>@font-face</code> : la page a alors le même aspect sur tous les Linux.</Care>
+
+        <h2>Ce qu’une application trouve dans FrogLight</h2>
+        <table>
+            <thead><tr><th>Élément</th><th>Sous Linux</th></tr></thead>
+            <tbody>
+                <tr><td>Boîtes « Ouvrir » et « Enregistrer »</td><td><code>zenity</code>, sinon <code>kdialog</code> : installez l’un des deux</td></tr>
+                <tr><td>Montrer dans le gestionnaire de fichiers</td><td>le dossier du fichier, ouvert avec <code>xdg-open</code></td></tr>
+                <tr><td>Nom de l’application</td><td><code>--app-id</code> devient <code>WM_CLASS</code> sous X11 et <code>app_id</code> sous Wayland</td></tr>
+                <tr><td>Icône</td><td>prise dans un fichier <code>.desktop</code> nommé d’après l’<code>app_id</code></td></tr>
+                <tr><td>Menus</td><td>dessinés par la page : gardez un bouton pour chaque action</td></tr>
+                <tr><td><code>data-platform</code></td><td><code>linux</code>, sur l’élément racine</td></tr>
+            </tbody>
+        </table>
+        <p>Les autres systèmes sont sur <Xref page="platforms/index">Une application, partout</Xref>.</p>
+    </Page>;
+}

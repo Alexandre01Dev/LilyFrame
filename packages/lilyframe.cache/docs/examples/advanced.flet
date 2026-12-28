@@ -1,0 +1,14 @@
+import lilyframe.cache.{Cache};
+
+var time = 0;
+const entries = Cache(2, 10, fun(): Int { return time; });
+entries.put("ada:1", "A");
+entries.put("ada:2", "B");
+time = 9;
+print(entries.get("ada:1") ?? "unexpected miss");
+entries.put("ada:3", "C");
+print(entries.get("ada:2") ?? "evicted");
+time = 10;
+print(entries.get("ada:1") ?? "expired");
+print(entries.hits);
+print(entries.misses);

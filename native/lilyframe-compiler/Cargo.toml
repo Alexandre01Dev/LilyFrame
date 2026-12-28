@@ -17,4 +17,8 @@ lilyframe_css_color = { path = "../lilyframe-css-color" }
 lilyframe_html = { path = "../lilyframe-html" }
 
 [profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
 panic = "unwind"

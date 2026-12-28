@@ -94,7 +94,7 @@ export fun Change(file: String, text: String): Node {
 
 // A command and its answer, in one block: "froglight --site notes", without the $. Each line is a command; one that ends with "\\"
 // goes on in the next. on says where it runs, when it does not run everywhere: on="Windows, macOS". The answer is a string, or
-// the file that keeps it: output="learn/12-inside/output/watch.txt".
+// the file that keeps it: output="learn/23-inside/output/watch.txt".
 export fun Run(command: String, answer: String? = null, output: String? = null, on: String? = null): Node {
     const typed = (if (on != null) "# " + on + "\n" else "") + "$ " + command.replace("\n", "\n$ ");
     if (output != null) { return <figure data-example={output + "#answer\n" + typed}></figure>; }
@@ -122,6 +122,28 @@ export fun Aside(children: List<Node>): Node { return <p class="run-note">{child
 export fun Yet(children: List<Node>? = null): Node {
     return <span class="yet"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/></svg>{if (children != null) <span>{children}</span> else <Words id="yet.label"/>}</span>;
 }
+
+// ---- The lessons
+
+// A word of the glossary (coverage/glossary.tsv), where a page uses it first.
+export fun Term(id: String, children: List<Node>): Node { return <a class="term" href={href("glossary") + "#" + id}>{children}</a>; }
+
+// A few lines beside the text, for some readers only: they can be skipped. kind: electron, tauri, web, react (what these readers know),
+// hood (how it works inside), froglet (a word about the language). One or two on a page.
+export fun Margin(kind: String, children: List<Node>): Node {
+    return <aside class="margin"><p class="margin-for"><Words id={"margin." + kind}/></p>{children}</aside>;
+}
+
+// The end of a lesson: what the reader can now do, in three to five lines of a list, then one or two <Try>.
+export fun Recap(children: List<Node>): Node {
+    return <section class="recap"><h2 data-label="recap.title"><Words id="recap.title"/></h2>{children}</section>;
+}
+
+// Something to do alone, a little harder than the lesson. <Answer> follows it.
+export fun Try(children: List<Node>): Node { return <p class="try-it"><strong><Words id="recap.try"/>{" "}</strong>{children}</p>; }
+
+// The answer of a <Try>, folded.
+export fun Answer(children: List<Node>): Node { return <details class="answer"><summary><Words id="recap.answer"/></summary>{children}</details>; }
 
 // ---- Pictures
 

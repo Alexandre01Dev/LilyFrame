@@ -1,0 +1,1 @@
+{"id": "reference/html/media", "folder": "media", "order": ["index.html", "pond.svg", "wide.svg", "style.css"], "run": {"html": "froglight --site media --size 480x470"}, "window": {"height": 470}}

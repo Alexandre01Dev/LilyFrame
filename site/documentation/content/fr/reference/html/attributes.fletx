@@ -1,0 +1,47 @@
+// from: de634748
+include std.dom;
+import site.{Page, Lead, Example, Xref, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Certains attributs marchent sur tous les éléments : pour le nommer, le cacher, lui donner le clavier.</Lead>
+        <Example id="reference/html/attributes"/>
+        <p>Pressez <em>hidden</em>, <em>inert</em> et <em>dir</em> : chaque bouton change un attribut de la boîte.</p>
+        <h2>Le nommer</h2>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>id</code></td><td>un nom que cet élément est seul à porter</td></tr>
+                <tr><td><code>class</code></td><td>des noms partagés avec d’autres, pour la feuille de style</td></tr>
+                <tr><td><code>style</code></td><td>du CSS pour ce seul élément</td></tr>
+                <tr><td><code>data-*</code></td><td>une valeur à vous, lue avec <code>element.dataset</code> : <code>data-kind="frog"</code> donne <code>dataset.kind</code></td></tr>
+                <tr><td><code>title</code></td><td>une note sur l’élément, lue avec <code>element.title</code></td></tr>
+                <tr><td><code>slot, part</code></td><td>pour <Xref page="reference/html/components">vos balises</Xref></td></tr>
+            </tbody>
+        </table>
+        <h2>Le montrer et l’atteindre</h2>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>hidden</code></td><td>pas dessiné, et ne prend pas de place</td></tr>
+                <tr><td><code>inert</code></td><td>dessiné, mais ne reçoit ni clic ni clavier, avec tout ce qu’il contient</td></tr>
+                <tr><td><code>tabindex</code></td><td><code>0</code> : atteint avec <code>Tab</code>. <code>-1</code> : par un script seulement</td></tr>
+                <tr><td><code>autofocus</code></td><td>reçoit le clavier à l’ouverture de la page</td></tr>
+                <tr><td><code>contenteditable</code></td><td>on peut écrire dans son texte</td></tr>
+                <tr><td><code>popover</code></td><td>en fait un <Xref page="reference/html/panels">panneau</Xref></td></tr>
+            </tbody>
+        </table>
+        <h2>La langue et le sens</h2>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>lang</code></td><td>la langue de ce qu’il contient</td></tr>
+                <tr><td><code>dir</code></td><td><code>ltr</code>, <code>rtl</code>, ou <code>auto</code> pour suivre le texte</td></tr>
+                <tr><td><code>translate</code></td><td><code>no</code> signale un nom à ne pas traduire, pour un script de traduction</td></tr>
+            </tbody>
+        </table>
+        <h2>Gardés pour votre script</h2>
+        <p><code>accesskey</code>, <code>draggable</code>, <code>spellcheck</code>, <code>inputmode</code>, <code>enterkeyhint</code> et <code>autocapitalize</code> restent sur l’élément et un script les lit. Pour un raccourci, écoutez <code>keydown</code> ; pour déplacer quelque chose à la souris, écoutez <code>pointerdown</code>, <code>pointermove</code> et <code>pointerup</code>.</p>
+        <Care><code>[hidden]</code> est une règle du moteur comme une autre. Un <code>display</code> dans votre feuille de style l’emporte : écrivez <code>[hidden] {"{"} display: none; {"}"}</code> après vos règles.</Care>
+    </Page>;
+}

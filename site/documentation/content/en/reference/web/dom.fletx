@@ -1,0 +1,252 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A script sees the page as a tree: the document at the top, then elements, with their text inside. These are the objects that hold it, and the ways to find one.</Lead>
+        <Example id="reference/web/dom"/>
+        <p>Click a title or a note: the line under the list says where it is in the tree. Change <code>describe</code> in <code>notes.js</code>, and the window follows.</p>
+
+        <h2>Find an element</h2>
+        <p><code>querySelector</code> takes the same selector as a style sheet and gives the first element that fits, or <code>null</code>. <code>querySelectorAll</code> gives them all.</p>
+        <Code type="js" text={"const first = document.querySelector(\"li\");\n" +
+            "const all = document.querySelectorAll(\"li.card\");\n" +
+            "const byId = document.getElementById(\"list\");"}/>
+        <p>In Froglet the call is the same, and the answer can be <code>null</code>: test it before use. See <Xref page="learn/05-scripts">the lesson on scripts</Xref>.</p>
+
+        <h2>Go up, down and sideways</h2>
+        <p>From an element, you reach its neighbours. <code>closest</code> goes up until a selector fits, which is what you want after a click on something inside a card.</p>
+        <Code type="js" text={"const list = item.parentElement;\n" +
+            "const next = item.nextElementSibling;\n" +
+            "const parts = list.children;\n" +
+            "const card = event.target.closest(\".card\");"}/>
+
+        <h2>Visit every node</h2>
+        <p>A walker goes through a part of the tree one node at a time, and can keep only the texts, or only the elements.</p>
+        <Code type="js" text={"const walker = document.createTreeWalker(\n" +
+            "  list, NodeFilter.SHOW_TEXT);\n" +
+            "while (walker.nextNode()) {\n" +
+            "  console.log(walker.currentNode.data);\n" +
+            "}"}/>
+
+        <h2>Read your own data</h2>
+        <p>An attribute that starts with <code>data-</code> is yours. <code>dataset</code> reads it, with the dashes turned into capitals: <code>data-owner-name</code> becomes <code>dataset.ownerName</code>.</p>
+
+        <h2>The interfaces</h2>
+        <h3><code>Node</code></h3>
+        <p>Everything in the tree is a node: elements, texts, comments, the document. You never make one by this name, you get one of its kinds.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>parentNode</code>, <code>parentElement</code></td><td>The node above</td></tr>
+                <tr><td><code>childNodes</code></td><td>All the children, texts included</td></tr>
+                <tr><td><code>firstChild</code>, <code>lastChild</code></td><td>The first and last child</td></tr>
+                <tr><td><code>nextSibling</code>, <code>previousSibling</code></td><td>The neighbours</td></tr>
+                <tr><td><code>textContent</code></td><td>The text of the node and of all it holds</td></tr>
+                <tr><td><code>nodeType</code>, <code>nodeName</code></td><td>What kind of node it is</td></tr>
+                <tr><td><code>contains(n)</code></td><td>Whether <code>n</code> is inside</td></tr>
+                <tr><td><code>cloneNode(true)</code></td><td>A copy, with its children</td></tr>
+                <tr><td><code>isConnected</code></td><td>Whether it is in the page</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Element</code></h3>
+        <p>A tag of the page. You get one from <code>querySelector</code>, <code>createElement</code> or <code>event.target</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>querySelector</code>, <code>querySelectorAll</code></td><td>Search inside</td></tr>
+                <tr><td><code>closest(sel)</code>, <code>matches(sel)</code></td><td>Go up, or test a selector</td></tr>
+                <tr><td><code>children</code>, <code>firstElementChild</code></td><td>Element children only</td></tr>
+                <tr><td><code>id</code>, <code>className</code>, <code>classList</code>, <code>localName</code></td><td>Its names</td></tr>
+                <tr><td><code>getAttribute</code>, <code>setAttribute</code></td><td>Read and write an attribute</td></tr>
+                <tr><td><code>innerHTML</code>, <code>outerHTML</code></td><td>Its markup, as text</td></tr>
+                <tr><td><code>getBoundingClientRect()</code></td><td>Where it is on screen, see <Xref page="reference/web/geometry">places and sizes</Xref></td></tr>
+            </tbody>
+        </table>
+        <h3><code>HTMLElement</code></h3>
+        <p>An element of HTML. Almost every tag you write is one, with a more precise kind such as <code>HTMLInputElement</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>innerText</code></td><td>The text as it is shown</td></tr>
+                <tr><td><code>dataset</code></td><td>Its <code>data-</code> attributes</td></tr>
+                <tr><td><code>style</code></td><td>Its own style, see <Xref page="reference/web/styles">styles</Xref></td></tr>
+                <tr><td><code>hidden</code>, <code>inert</code>, <code>title</code></td><td>Common attributes</td></tr>
+                <tr><td><code>click()</code>, <code>focus()</code>, <code>blur()</code></td><td>Act as the reader would</td></tr>
+                <tr><td><code>offsetWidth</code>, <code>offsetHeight</code></td><td>Its size in the layout</td></tr>
+                <tr><td><code>showPopover()</code>, <code>hidePopover()</code></td><td>Show or hide a popover</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Document</code></h3>
+        <p>The page itself, under the name <code>document</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>documentElement</code>, <code>head</code>, <code>body</code></td><td>The main parts</td></tr>
+                <tr><td><code>title</code></td><td>The title of the window</td></tr>
+                <tr><td><code>getElementById(id)</code></td><td>The element with that id</td></tr>
+                <tr><td><code>createElement</code>, <code>createTextNode</code></td><td>Make a node, see <Xref page="reference/web/changes">change the page</Xref></td></tr>
+                <tr><td><code>activeElement</code></td><td>The element that has the keys</td></tr>
+                <tr><td><code>forms</code>, <code>images</code>, <code>links</code></td><td>Lists of those elements</td></tr>
+                <tr><td><code>readyState</code>, <code>visibilityState</code></td><td>Loading, and whether it shows</td></tr>
+            </tbody>
+        </table>
+        <h3><code>HTMLDocument</code></h3>
+        <p>The kind of <code>document</code> in an HTML page. It has the members of <code>Document</code>, and none of its own.</p>
+        <h3><code>XMLDocument</code></h3>
+        <p>A document that holds XML, from <code>document.implementation.createDocument</code>. It has the members of <code>Document</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>load()</code></td><td>Loads a file into it</td></tr>
+            </tbody>
+        </table>
+        <h3><code>CharacterData</code></h3>
+        <p>The common part of texts and comments: nodes made of characters.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>data</code></td><td>The characters</td></tr>
+                <tr><td><code>appendData(s)</code>, <code>insertData(i, s)</code></td><td>Add characters</td></tr>
+                <tr><td><code>deleteData(i, n)</code>, <code>replaceData(i, n, s)</code></td><td>Remove or replace</td></tr>
+                <tr><td><code>substringData(i, n)</code></td><td>Read a part</td></tr>
+                <tr><td><code>remove()</code></td><td>Take the node out</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Text</code></h3>
+        <p>The words between two tags. <code>createTextNode</code> makes one.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>splitText(i)</code></td><td>Cut it in two nodes</td></tr>
+                <tr><td><code>wholeText</code></td><td>It and the texts beside it</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Comment</code></h3>
+        <p>A <code>&lt;!-- note --></code> of the page. It is in the tree and is not drawn. <code>createComment</code> makes one.</p>
+        <h3><code>CDATASection</code></h3>
+        <p>Text that XML takes as it is, in an XML document: <code>createCDATASection</code>.</p>
+        <h3><code>ProcessingInstruction</code></h3>
+        <p>A <code>&lt;?name …?></code> of an XML document: <code>createProcessingInstruction</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>target</code></td><td>Its name</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DocumentType</code></h3>
+        <p>The <code>&lt;!doctype html></code> at the top: <code>document.doctype</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code>, <code>publicId</code>, <code>systemId</code></td><td>What it declares</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DocumentFragment</code></h3>
+        <p>A small tree that is not in the page. Fill it, then put it in at once: its children move, the fragment stays empty.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>append</code>, <code>prepend</code>, <code>replaceChildren</code></td><td>Fill it</td></tr>
+                <tr><td><code>querySelector</code>, <code>getElementById</code></td><td>Search in it</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Attr</code></h3>
+        <p>One attribute of an element, as an object: <code>element.getAttributeNode("id")</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code>, <code>value</code></td><td>Its name and value</td></tr>
+                <tr><td><code>ownerElement</code></td><td>The element that has it</td></tr>
+            </tbody>
+        </table>
+        <h3><code>NamedNodeMap</code></h3>
+        <p>The list of the attributes of an element: <code>element.attributes</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item(i)</code></td><td>Count, and read by place</td></tr>
+                <tr><td><code>getNamedItem(n)</code></td><td>Read by name</td></tr>
+                <tr><td><code>setNamedItem</code>, <code>removeNamedItem</code></td><td>Add or remove</td></tr>
+            </tbody>
+        </table>
+        <h3><code>NodeList</code></h3>
+        <p>A list of nodes, from <code>querySelectorAll</code> or <code>childNodes</code>. The second one follows the page, the first stays as it was.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item(i)</code>, <code>[i]</code></td><td>Count and read</td></tr>
+                <tr><td><code>forEach</code>, <code>for…of</code></td><td>Go through</td></tr>
+            </tbody>
+        </table>
+        <h3><code>HTMLCollection</code></h3>
+        <p>A list of elements that follows the page: <code>children</code>, <code>document.forms</code>, <code>getElementsByClassName</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item(i)</code></td><td>Count and read</td></tr>
+                <tr><td><code>namedItem(n)</code></td><td>By id or name</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DOMStringMap</code></h3>
+        <p>What <code>dataset</code> gives: one property per <code>data-</code> attribute. Writing one writes the attribute.</p>
+        <h3><code>TreeWalker</code></h3>
+        <p>From <code>document.createTreeWalker(root, what)</code>: a place in a tree that you move.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>currentNode</code></td><td>Where it stands</td></tr>
+                <tr><td><code>nextNode()</code>, <code>previousNode()</code></td><td>The next in reading order</td></tr>
+                <tr><td><code>parentNode()</code>, <code>firstChild()</code>, <code>nextSibling()</code></td><td>Move by the shape of the tree</td></tr>
+            </tbody>
+        </table>
+        <h3><code>NodeIterator</code></h3>
+        <p>From <code>document.createNodeIterator(root, what)</code>: the same visit, in one line, forwards or back.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>nextNode()</code>, <code>previousNode()</code></td><td>Move</td></tr>
+                <tr><td><code>referenceNode</code>, <code>root</code></td><td>Where it is, and where it started</td></tr>
+            </tbody>
+        </table>
+        <h3><code>XPathEvaluator</code></h3>
+        <p>XPath is another way to search, with paths such as <code>//li</code>. <code>document.evaluate</code> is the short way; <code>new XPathEvaluator()</code> gives the same calls.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>evaluate(path, node, ns, type)</code></td><td>Run a path</td></tr>
+                <tr><td><code>createExpression(path)</code></td><td>Prepare one</td></tr>
+            </tbody>
+        </table>
+        <h3><code>XPathExpression</code></h3>
+        <p>A prepared path, from <code>createExpression</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>evaluate(node, type)</code></td><td>Run it on a node</td></tr>
+            </tbody>
+        </table>
+        <h3><code>XPathResult</code></h3>
+        <p>What an XPath gives back. You say what kind you want with a constant such as <code>XPathResult.NUMBER_TYPE</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>numberValue</code>, <code>stringValue</code>, <code>booleanValue</code></td><td>A single value</td></tr>
+                <tr><td><code>singleNodeValue</code></td><td>The first node found</td></tr>
+                <tr><td><code>iterateNext()</code></td><td>The next node</td></tr>
+                <tr><td><code>snapshotLength</code>, <code>snapshotItem(i)</code></td><td>The nodes as a fixed list</td></tr>
+            </tbody>
+        </table>
+        <h3><code>SVGElement</code></h3>
+        <p>An element inside an <code>&lt;svg></code> drawing. It has <code>dataset</code>, <code>style</code> and <code>focus()</code> like the others.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>ownerSVGElement</code></td><td>The drawing around it</td></tr>
+                <tr><td><code>className</code></td><td>An animated string, see <Xref page="reference/web/geometry">places and sizes</Xref></td></tr>
+            </tbody>
+        </table>
+        <h3><code>MathMLElement</code></h3>
+        <p>An element inside a <code>&lt;math></code> formula. Same common members.</p>
+    </Page>;
+}

@@ -769,7 +769,9 @@ app's own (a menu, a new tab) stays in its window: it is small, and a process is
   ([the CSS control page](css-control.md#how-the-memory-is-counted)).
 - WebGL's pictures reach the page by the GPU: ANGLE draws a context into a keyed-mutex texture (`graphic-angle`'s
   `shared_win.rs`) that the engine opens (`engine_open_shared_texture`), where every frame was read back and sent again:
-  animejs.com's page took 18 ms a frame, 7 now. `FROGLIGHT_WEBGL_COPIES=1` reads them back as before.
+  animejs.com's page took 18 ms a frame, 7 now. `FROGLIGHT_WEBGL_COPIES=1` reads them back as before. A window on
+  macOS does the same with IOSurfaces (`canvas_surfaces.rs`), its Metal queue waiting for ANGLE's; a page host, which
+  draws with OpenGL there, reads them back.
 - A page computes no frame while its window has not taken the last one (`ViewOut::room_in`): they share one surface.
 - `processus off` (`FROGLIGHT_SWITCHES`) and `UNBOUND_ELECTRON_VIEWS=inprocess` draw the pages in the window.
 

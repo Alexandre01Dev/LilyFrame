@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What CSS.supports says of each value Edge takes, or refuses</title>
+<body><div id="g-zone"></div>
+<script src="edge-gen.js"></script>
+<script src="generator.js"></script>
+<script>
+// Every value of the generator, asked to `CSS.supports` in this browser: where it answers otherwise than Edge.
+// `window.supportsCheck`: {asked, no: {property: [values Edge takes]}, yes: {property: [values Edge refuses]}, unknown: [...]}.
+{
+  const REF = window.EDGE_GEN, { LOT } = window.VALEURS, no = {}, yes = {}, unknown = []; let asked = 0;
+  for (const p in REF.props) {
+    if (!CSS.supports(p, 'initial')) { unknown.push(p); continue; }
+    const [, , , code, words] = REF.props[p], takes = [];
+    for (const c of code.split(' ')) { if (c[0] === '~') for (let n = +c.slice(1) || 1; n; n--) takes.push(false); else takes.push(true); }
+    const values = [...LOT, ...(words ? words.split(' ') : [])];
+    values.forEach((v, i) => {
+      asked++; const edge = i >= LOT.length || !!takes[i], here = CSS.supports(p, v);
+      if (edge && !here) (no[p] = no[p] || []).push(v); else if (!edge && here) (yes[p] = yes[p] || []).push(v);
+    });
+  }
+  window.supportsCheck = JSON.stringify({ asked, no, yes, unknown });
+}
+</script>

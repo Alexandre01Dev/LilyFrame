@@ -1,0 +1,8 @@
+project notes {
+    include std
+    dependencies {
+        graphic.willow { path = "../LilyFrame/packages/graphic.willow" }
+        lilyframe.graphic { path = "../LilyFrame/packages/lilyframe.graphic" }
+        lilyframe.willow { path = "../LilyFrame/packages/lilyframe.willow" }
+    }
+}

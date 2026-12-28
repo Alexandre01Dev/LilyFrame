@@ -1,0 +1,65 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>When two rules speak of the same property of the same element, one wins. This page says which, and how to choose it.</Lead>
+        <Example id="reference/css/cascade"/>
+        <p>Change the order of the rules in <code>style.css</code>, or remove the <code>#title</code> rule.</p>
+
+        <h2>The order of the contest</h2>
+        <p>The first of these that tells two rules apart decides.</p>
+        <ul>
+            <li>A declaration with <code>!important</code> beats one without.</li>
+            <li>Your style sheet beats the style of the browser.</li>
+            <li>The <code>style</code> attribute of an element beats the rules of the sheets.</li>
+            <li>Between <code>@layer</code> layers, the later layer wins, and rules outside any layer win over all. With <code>!important</code>, it is the other way round.</li>
+            <li>The more precise selector wins: its specificity.</li>
+            <li>Inside <code>@scope</code>, the rule whose root is the closest wins.</li>
+            <li>Else the rule written last wins.</li>
+        </ul>
+
+        <h2>Specificity</h2>
+        <p>Count the ids, then the classes, then the tags of a selector. The larger count wins, from left to right.</p>
+        <table>
+            <thead><tr><th>Selector</th><th>Ids, classes, tags</th></tr></thead>
+            <tbody>
+                <tr><td><code>p</code></td><td>0, 0, 1</td></tr>
+                <tr><td><code>.note</code></td><td>0, 1, 0</td></tr>
+                <tr><td><code>p.note:hover</code></td><td>0, 2, 1</td></tr>
+                <tr><td><code>#title</code></td><td>1, 0, 0</td></tr>
+                <tr><td><code>:where(#title .note)</code></td><td>0, 0, 0</td></tr>
+            </tbody>
+        </table>
+        <p>Attributes and pseudo-classes count as classes, pseudo-elements as tags. <code>:is()</code>, <code>:not()</code> and <code>:has()</code> weigh what their most precise argument weighs.</p>
+
+        <h2>What passes to the children</h2>
+        <p>Some properties go down to the children, such as <code>color</code> and <code>font</code>. Others stay on the element, such as <code>border</code> and <code>margin</code>. Each property of this reference says which.</p>
+
+        <h2>Words that every property takes</h2>
+        <table>
+            <thead><tr><th>Value</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>inherit</code></td><td>takes the value of the parent</td></tr>
+                <tr><td><code>initial</code></td><td>goes back to the first value of the property</td></tr>
+                <tr><td><code>unset</code></td><td><code>inherit</code> for what passes to children, <code>initial</code> for the rest</td></tr>
+                <tr><td><code>revert</code></td><td>goes back to what the browser’s style says</td></tr>
+                <tr><td><code>revert-layer</code></td><td>goes back to what the layer below says</td></tr>
+            </tbody>
+        </table>
+
+        <h3 id="all"><code>all</code></h3>
+        <p>Sets every property at once, except <code>direction</code>, <code>unicode-bidi</code> and your variables. Use it to start an element afresh.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>initial</code></td><td>every property to its first value</td></tr>
+                <tr><td><code>unset</code></td><td>inherited ones from the parent, the others reset</td></tr>
+                <tr><td><code>revert</code></td><td>back to the browser’s style</td></tr>
+                <tr><td><code>revert-layer</code></td><td>back to the layer below</td></tr>
+            </tbody>
+        </table>
+        <p>Passes to children: no.</p>
+        <p>To see which rule won on a running page, ask the <Xref page="froglight/inspector">inspector</Xref>.</p>
+    </Page>;
+}

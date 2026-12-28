@@ -25,6 +25,8 @@ fn main() {
     if !(v8 || jsc || hermes) {
         println!("cargo:rustc-cfg=lfjs_quickjs");
     }
+    #[cfg(feature = "compact-dom")]
+    pack_dom();
     let mut build = cc::Build::new();
     fingerprint(&build, bellard, v8 || jsc || hermes);
     if jsc {
@@ -70,8 +72,12 @@ fn main() {
         .file("src/dombind.c")
         .define("LILYJS_STATIC", None)
         .define("NDEBUG", None)
-        .opt_level(2)
         .warnings(false);
+    // cc maps Cargo's size levels to /O1, -Os or -Oz for the target compiler.
+    // Keep the existing QuickJS optimisation for debug and speed-oriented builds.
+    if !matches!(std::env::var("OPT_LEVEL").as_deref(), Ok("s" | "z")) {
+        build.opt_level(2);
+    }
     if build.get_compiler().is_like_msvc() {
         // C11 atomics, as quickjs-ng needs them from MSVC; the source as UTF-8.
         build.flag("/std:c11").flag("/experimental:c11atomics").flag("/utf-8").define("_CRT_SECURE_NO_WARNINGS", None);
@@ -219,4 +225,29 @@ fn fingerprint(build: &cc::Build, bellard: bool, v8: bool) {
     }
     feed(&version(&std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()), Some("-V"), &[]));
     println!("cargo:rustc-env=LFJS_BUILD_FINGERPRINT={h:016x}");
+}
+
+#[cfg(feature = "compact-dom")]
+include!("src/dom_source.rs");
+
+#[cfg(feature = "compact-dom")]
+fn pack_dom() {
+    println!("cargo:rerun-if-changed=src/dom_source.rs");
+    println!("cargo:rerun-if-changed=src/dom/js");
+    println!("cargo:rerun-if-changed=../lilyframe-compiler/src/old_names.txt");
+    let source = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        dom_source!(true, "")
+    } else {
+        dom_source!(false, "")
+    };
+    let packed = miniz_oxide::deflate::compress_to_vec(source.as_bytes(), 10);
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    std::fs::write(out.join("dom.len"), source.len().to_string()).expect("write DOM length");
+    // unbound-electron/lib/bridge-check.cjs reads the actual script without loading the library.
+    assert!(packed.len() <= 8 << 20 && source.len() <= 8 << 20, "DOM exceeds the bridge check's limit");
+    let mut block = b"LFJS_DOM_v1\0".to_vec();
+    block.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+    block.extend_from_slice(&(source.len() as u32).to_le_bytes());
+    block.extend_from_slice(&packed);
+    std::fs::write(out.join("dom.deflate"), block).expect("write compressed DOM");
 }

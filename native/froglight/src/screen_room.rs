@@ -9,6 +9,10 @@
 //! one at once. A drawable asked for and given back is lost until the screen's next beat: half the pictures.) Asked only
 //! soon after a picture, by a thread made the first time: a page at rest asks for none, and one kept for a picture that
 //! was not drawn in the end goes with the layer's spares, when the engine shrinks them (`take`: made for another size).
+//!
+//! Windows: a swap chain's Present waited for the screen's next beat, 12 ms in 16 of a page that moves, and a page's timers
+//! ran once a picture there, one opening in two. The chain says by a handle when it takes another (`engine_window_room`), and
+//! the loop, which waits for its messages by handles already, waits for this one with them: no thread.
 #![cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 use std::ffi::c_void;
 use std::time::Duration;
@@ -20,8 +24,58 @@ pub struct ScreenRoom {
     layer: Option<std::sync::Arc<mac::Layer>>,
 }
 
+#[cfg(windows)]
+thread_local! {
+    /// The window's (one a process), of the loop's thread: what draws while Windows resizes the window finds it here too.
+    static CHAIN: chain::Room = chain::Room::default();
+}
+
+/// A picture goes to the screen: the room it takes is taken, waited for here by one that did not wait before (a capture's,
+/// a measure's, one drawn as the window is resized), as presenting it did.
+#[cfg(windows)]
+pub fn takes() {
+    CHAIN.with(|c| {
+        c.within(Duration::from_millis(100));
+        c.here.set(false);
+    });
+}
+
+/// The window's swap chain's room (Windows).
+#[cfg(windows)]
+mod chain {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::time::Duration;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn WaitForSingleObject(handle: *mut c_void, ms: u32) -> u32;
+    }
+
+    #[derive(Default)]
+    pub struct Room {
+        /// The engine's, once asked for; null for a window without one.
+        pub handle: Cell<Option<*mut c_void>>,
+        /// The chain said there is room, and no picture has taken it since. (Said once a picture: a wait takes it.)
+        pub here: Cell<bool>,
+    }
+
+    impl Room {
+        pub fn known(&self) -> Option<*mut c_void> {
+            self.handle.get().filter(|h| !h.is_null())
+        }
+
+        pub fn within(&self, time: Duration) -> bool {
+            let Some(handle) = self.known() else { return true };
+            // SAFETY: the engine's handle, open for as long as the window has its chain (`ScreenRoom::forget`).
+            self.here.get() || unsafe { WaitForSingleObject(handle, time.as_millis() as u32) } == 0 && !self.here.replace(true)
+        }
+    }
+}
+
 impl ScreenRoom {
     /// Asked, unless it is already: `wake` is called, on the thread, when there is room.
+    #[cfg(not(windows))]
     pub fn ask(&mut self, glfw: *mut c_void, wake: Option<unsafe extern "C" fn()>) {
         #[cfg(target_os = "macos")]
         {
@@ -34,8 +88,48 @@ impl ScreenRoom {
         }
     }
 
+    /// The window's chain asked for its room (Windows), from the first picture that may wait for it.
+    #[cfg(windows)]
+    pub fn ask_chain(&self, engine: &crate::engine::Engine, window: i32) {
+        CHAIN.with(|c| {
+            if c.handle.get().is_none() {
+                // SAFETY: the engine's export, on the loop's thread.
+                c.handle.set(Some(engine.optional.engine_window_room.map_or(std::ptr::null_mut(), |room| unsafe { room(window) })));
+            }
+        });
+    }
+
+    /// The graphics device is let go of, the chain and its handle with it.
+    #[cfg(windows)]
+    pub fn forget(&self) {
+        CHAIN.with(|c| {
+            c.handle.set(None);
+            c.here.set(false);
+        });
+    }
+
+    /// `sys::wait_for_input`, ended by the room too; false for a window that has none to wait for (nothing waited).
+    #[cfg(windows)]
+    pub fn wait_with_input(&self, ms: u32) -> bool {
+        CHAIN.with(|c| {
+            let Some(handle) = c.known().filter(|_| !c.here.get()) else { return false };
+            if crate::sys::wait_for_input_or(ms, handle) {
+                c.here.set(true);
+            }
+            true
+        })
+    }
+
     /// Whether there is room, the answer waited for `time` at most (one that is there comes in some 50 µs).
     pub fn free_within(&self, time: Duration) -> bool {
+        #[cfg(windows)]
+        return CHAIN.with(|c| c.within(time));
+        #[cfg(not(windows))]
+        self.free_of_layer(time)
+    }
+
+    #[cfg(not(windows))]
+    fn free_of_layer(&self, time: Duration) -> bool {
         #[cfg(target_os = "macos")]
         if let Some(layer) = &self.layer {
             return layer.free_within(time);

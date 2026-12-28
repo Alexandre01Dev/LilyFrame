@@ -1,0 +1,16 @@
+include std.dom;
+include "book.css" as css;
+
+export fun Jar(name: String, kind: Int): Node {
+    state count = kind + 1;
+
+    return <button class={css.jar} data-kind={str(kind)}
+        onClick={() -> { count += 1; }}>
+        <svg viewBox="0 0 60 70" aria-hidden="true">
+            <path d="M30 70V0" stroke-width="60"
+                stroke-dasharray={"${count * 7} 90"}/>
+        </svg>
+        <b>{count}</b>
+        <span>{name}</span>
+    </button>;
+}

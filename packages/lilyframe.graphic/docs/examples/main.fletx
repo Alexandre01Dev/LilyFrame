@@ -1,0 +1,7 @@
+include std.dom;
+import lilyframe.graphic.{openGl};
+
+fun ready(): Bool {
+    const canvas = document.getElementById("screen");
+    return openGl(canvas) != null;
+}

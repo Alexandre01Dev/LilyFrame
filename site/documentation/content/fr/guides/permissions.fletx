@@ -1,4 +1,4 @@
-// from: ebaefae9
+// from: c097fbb8
 include std.dom;
 import site.{Page, Lead, Run, Code, Care, Yet, InFroglet, InHtml, Xref};
 
@@ -38,7 +38,7 @@ export fun App(): Node {
                 <tr><td><code>clipboard-write</code></td><td>mettre du texte dans le presse-papiers, pendant un clic ou une touche</td></tr>
                 <tr><td><code>clipboard-read</code></td><td>lire le presse-papiers, pendant un clic ou une touche</td></tr>
                 <tr><td><code>open-external</code></td><td>ouvrir une adresse web ou un courriel dans une autre application, sans clic</td></tr>
-                <tr><td><code>node</code></td><td>lancer son propre programme Node (<Xref page="learn/10-node">leçon 10</Xref>)</td></tr>
+                <tr><td><code>node</code></td><td>lancer son propre programme Node (<Xref page="learn/22-node">leçon 22</Xref>)</td></tr>
                 <tr><td><code>pty</code></td><td>ouvrir un terminal et y lancer des commandes</td></tr>
                 <tr><td><code>froglet-native</code></td><td>faire tourner du Froglet compilé pour cette machine</td></tr>
             </tbody>
@@ -51,7 +51,7 @@ export fun App(): Node {
 
         <h2>Ce qui se passe de permission</h2>
         <ul>
-            <li>Un fichier que la personne choisit dans une fenêtre du système. Choisir, c’est permettre (<Xref page="guides/open-save">Ouvrir et enregistrer des fichiers</Xref>).</li>
+            <li>Un fichier que la personne choisit dans une fenêtre du système, même en dehors de vos dossiers. L’application doit avoir <code>fs</code> pour au moins un dossier (<Xref page="guides/open-save">Ouvrir et enregistrer des fichiers</Xref>).</li>
             <li>Copier et coller avec les touches habituelles, dans un champ.</li>
             <li>Un lien vers un site, quand on clique dessus : il s’ouvre dans le navigateur.</li>
             <li><code>localStorage</code>, qui garde le texte de chaque application à part.</li>

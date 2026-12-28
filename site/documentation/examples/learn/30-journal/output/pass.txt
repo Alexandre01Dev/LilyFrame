@@ -1,0 +1,4 @@
+  ok  a new page comes first (36 ms)
+  ok  what one writes shows in the list (193 ms)
+  ok  only the days that hold the word stay (185 ms)
+froglight test: 3 passed, 0 failed, 3 in all, 415 ms

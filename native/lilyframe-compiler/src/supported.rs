@@ -10,7 +10,7 @@
 //! - `alone`, `beside`: the kinds (`kind`) of a value's only part, and those it takes among others only;
 //! - `words`, `words beside`: its keywords, the same way; `functions`: those at its top level.
 //!
-//! The properties Chromium has and this engine draws nothing of (groups of a view transition in one another, gap decorations...) are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
+//! The properties Chromium has and this engine draws nothing of are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
 
 //! What the table lacks of a property it has is asked of Chromium's own grammar (`grammar::takes`): a value it keeps is one
 //! this engine does something with, unless `NOT_DONE` names it. (WPT's values are not all there are: `opacity: 3%`, `content:
@@ -34,22 +34,15 @@ struct Row {
 /// What this engine keeps, gives back to a script, and does nothing with: properties, and the words or the functions
 /// (`name(`) of theirs that are so; none named: whatever `supported.txt` has not of them.
 const NOT_DONE: &[(&str, &[&str])] = &[
-    // The placements tried are the ones that flip as a whole, and the page's own (`anchor.rs`).
-    ("position-try position-try-fallbacks position-visibility", &[]),
     // Containers of a scroll's state contain nothing.
     ("container-type", &[]),
     ("container", &["scroll-state", "anchored"]),
-    // Lists of rules, one a gap.
-    ("rule column-rule column-rule-width column-rule-style column-rule-color -webkit-column-rule -webkit-column-rule-width -webkit-column-rule-style -webkit-column-rule-color", &[]),
-    // The core sizes no flex basis so; a line of flex boxes has no first baseline.
+    // The core sizes no flex basis so.
     ("flex-basis -webkit-flex-basis flex -webkit-flex", &["calc-size("]),
-    ("align-content -webkit-align-content place-content", &["first"]),
-    // Drawn as if they were not there: an svg's order of painting and strokes that keep their width, hints to the renderer.
-    ("paint-order vector-effect buffered-rendering color-rendering shape-rendering text-rendering dynamic-range-limit", &[]),
-    ("pointer-events touch-action speak text-indent scroll-snap-type font-palette font-variant-alternates", &[]),
+    // Drawn as if they were not there: hints to the renderer.
+    ("buffered-rendering color-rendering shape-rendering text-rendering dynamic-range-limit", &[]),
+    ("touch-action speak scroll-snap-type font-palette", &[]),
     ("list-style-type list-style", &["symbols("]),
-    // (An edge alone, or one that does not go with another: `text_box_of` judges, the grammar takes them.)
-    ("text-box text-box-trim text-box-edge", &[]),
     ("-webkit-rtl-ordering -webkit-text-decorations-in-effect -webkit-user-drag -webkit-user-modify", &[]),
 ];
 
@@ -224,10 +217,10 @@ impl Row {
     }
 }
 
-pub(crate) const COLOUR_FUNCTIONS: &[&str] = &["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark", "contrast-color"];
+pub(crate) const COLOUR_FUNCTIONS: &[&str] = &["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark", "contrast-color", "alpha"];
 pub(crate) const MATH_FUNCTIONS: &[&str] = &[
     "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
-    "hypot", "log", "exp", "abs", "sign", "progress", "env",
+    "hypot", "log", "exp", "abs", "sign", "progress", "random", "env",
 ];
 
 /// Whether a colour is one the paint path draws, `currentcolor` and light-dark()'s two in it.
@@ -342,6 +335,10 @@ mod tests {
             ("view-transition-name", "a"),
             ("view-transition-name", "match-element"),
             ("view-transition-class", "a b"),
+            ("view-transition-group", "nearest"),
+            ("rule", "2px solid red"),
+            ("row-rule-inset", "2px 10% / overlap-join"),
+            ("mask-mode", "luminance"),
             ("filter", "-unbound-depth(1px 1px)"),
             ("filter", "blur(1px) -unbound-depth(-0.3em 0 0.5 1) drop-shadow(0 1px 2px red)"),
             ("filter", "-unbound-layer(12)"),
@@ -395,6 +392,18 @@ mod tests {
             ("container", "hidden auto / inline-size"),
             ("appearance", "checkbox"),
             ("text-overflow", "\"…\""),
+            ("vector-effect", "non-scaling-stroke"),
+            ("paint-order", "markers"),
+            ("pointer-events", "bounding-box"),
+            ("text-indent", "each-line 10% hanging"),
+            ("position-try-fallbacks", "top, span-left bottom, flip-x flip-start, --a flip-y"),
+            ("position-visibility", "anchor-valid no-overflow"),
+            ("align-content", "first baseline"),
+            ("text-box", "auto"),
+            ("font-variant-alternates", "swash(a) annotation(b)"),
+            ("text-decoration-inset", "calc(1px + 1em) -3px"),
+            ("width", "random(--a, 10px, 50px, 5px)"),
+            ("-webkit-text-stroke", "2px red"),
         ] {
             if !declaration(property, value) {
                 wrong.push(format!("{property}: {value}"));
@@ -431,7 +440,6 @@ mod tests {
             ("view-transition-name", "auto"),
             ("view-transition-name", "a b"),
             ("view-transition-class", "a none"),
-            ("view-transition-group", "nearest"),
             ("text-box", "trim-both cap"),
             ("text-box-edge", "ideographic"),
             ("interpolate-size", "always"),
@@ -440,13 +448,9 @@ mod tests {
             ("bottom", "calc(100% +4px)"),
             ("margin-trim", "inline"),
             // (Kept, and nothing done with it: `NOT_DONE`.)
-            ("position-try-fallbacks", "flip-x"),
-            ("position-try-fallbacks", "top"),
             ("margin-top", "anchor(top)"),
             ("container-type", "scroll-state"),
             ("container", "a / scroll-state"),
-            ("vector-effect", "non-scaling-stroke"),
-            ("paint-order", "markers"),
             ("user-select", "contain"),
             ("border-shape", "border-box"),
             ("flex-basis", "calc-size(auto, size)"),

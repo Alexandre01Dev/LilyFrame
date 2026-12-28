@@ -1,0 +1,9 @@
+include std.dom;
+include "garden.css" as css;
+
+export fun App(): Node {
+    return <main>
+        <canvas id="garden" role="img"
+            aria-label="Un jardin de fleurs"></canvas>
+    </main>;
+}

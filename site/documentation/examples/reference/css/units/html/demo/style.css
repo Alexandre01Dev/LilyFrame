@@ -1,0 +1,21 @@
+:root {
+  --size: 18px;
+  --leaf: #2f7d55;
+}
+body {
+  margin: 20px;
+  font: 16px/1.4 system-ui, sans-serif;
+  color: #1d3326;
+  background: #f4f7f5;
+}
+.card {
+  box-sizing: border-box;
+  width: min(100%, 28em);
+  font-size: var(--size);
+  padding: 1em 1.2em;
+  border-left: 0.4em solid var(--leaf);
+  border-radius: 0.5em;
+  background: white;
+}
+h2 { margin: 0 0 0.4em; font-size: clamp(1em, 4vw, 1.6em); }
+p  { margin: 0; line-height: 1.5; }

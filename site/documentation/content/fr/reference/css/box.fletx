@@ -1,0 +1,219 @@
+// from: 8e7ebf8c
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Chaque élément est une boîte. Ces propriétés lui donnent sa taille, la place à l’intérieur et la place autour.</Lead>
+        <Example id="reference/css/box"/>
+        <p>Changez <code>padding</code>, <code>margin</code> ou <code>width</code> dans <code>style.css</code> : les trois cartes suivent.</p>
+
+        <h2>La taille</h2>
+
+        <h3 id="width"><code>width</code>, <code>height</code></h3>
+        <p>La largeur et la hauteur du contenu de la boîte.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>la boîte prend la place que son emplacement lui donne, ou celle que demande son contenu</td></tr>
+                <tr><td><code>&lt;length&gt;</code></td><td>une taille fixe : <code>220px</code>, <code>14em</code></td></tr>
+                <tr><td><code>&lt;percentage&gt;</code></td><td>une part de la boîte qui l’entoure</td></tr>
+                <tr><td><code>min-content</code></td><td>aussi étroite que le mot le plus long le permet</td></tr>
+                <tr><td><code>max-content</code></td><td>aussi large que le contenu sur une seule ligne</td></tr>
+                <tr><td><code>fit-content</code></td><td>aussi large que le contenu, sans dépasser la place disponible</td></tr>
+                <tr><td><code>stretch</code></td><td>remplit la place, marges comprises</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+        <p><code>calc-size()</code> calcule une taille à partir d’un de ces mots, par exemple <code>calc-size(auto, size + 40px)</code>.</p>
+
+        <h3 id="min-width"><code>min-width</code>, <code>min-height</code></h3>
+        <p>La plus petite taille que la boîte peut prendre, quoi que disent <code>width</code> et <code>height</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>pas de minimum à elle ; dans une boîte flex ou une grille, la taille du contenu</td></tr>
+                <tr><td><code>&lt;length&gt;</code></td><td>jamais plus petite que cela</td></tr>
+                <tr><td><code>&lt;percentage&gt;</code></td><td>jamais plus petite que cette part</td></tr>
+                <tr><td><code>min-content</code></td><td>jamais plus petite que le mot le plus long</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="max-width"><code>max-width</code>, <code>max-height</code></h3>
+        <p>La plus grande taille que la boîte peut prendre.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>pas de maximum</td></tr>
+                <tr><td><code>&lt;length&gt;</code></td><td>jamais plus grande que cela : <code>max-width: 40em</code> garde un texte facile à lire</td></tr>
+                <tr><td><code>&lt;percentage&gt;</code></td><td>jamais plus grande que cette part</td></tr>
+                <tr><td><code>fit-content</code></td><td>jamais plus grande que le contenu</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>none</code>. Passe aux enfants : non.</p>
+
+        <h3 id="inline-size"><code>inline-size</code>, <code>block-size</code>, <code>min-inline-size</code>, <code>min-block-size</code>, <code>max-inline-size</code>, <code>max-block-size</code></h3>
+        <p>Les mêmes tailles, nommées d’après l’écriture : la taille « inline » suit la ligne, la taille « block » traverse les lignes. Dans un texte écrit de gauche à droite, ce sont la largeur et la hauteur.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>comme pour <code>width</code> et <code>height</code></td></tr>
+                <tr><td><code>max-content</code></td><td>tout le contenu sur une ligne</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+        <p>Les maximums valent <code>none</code> au départ. Voyez <Xref page="reference/css/writing">Les sens d’écriture</Xref>.</p>
+
+        <h3 id="size"><code>size</code></h3>
+        <p>La taille d’une page imprimée, écrite dans <code>@page</code> : une largeur et une hauteur, ou un nom comme <code>A4</code> avec <code>portrait</code> ou <code>landscape</code>. Elle n’a pas d’effet sur un élément. Voyez <Xref page="reference/css/rules">Les règles en @</Xref>.</p>
+        <p>Passe aux enfants : non.</p>
+
+        <h3 id="aspect-ratio"><code>aspect-ratio</code></h3>
+        <p>La forme de la boîte : l’autre côté suit celui que vous donnez.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>le contenu décide ; une image garde sa propre forme</td></tr>
+                <tr><td><code>16 / 9</code></td><td>seize de large pour neuf de haut</td></tr>
+                <tr><td><code>1</code></td><td>un carré</td></tr>
+                <tr><td><code>auto 4 / 3</code></td><td>la forme de l’image si elle en a une, sinon quatre pour trois</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="box-sizing"><code>box-sizing</code></h3>
+        <p>Ce que <code>width</code> et <code>height</code> mesurent.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>content-box</code></td><td>le contenu seul ; le retrait et la bordure s’ajoutent autour</td></tr>
+                <tr><td><code>border-box</code></td><td>la boîte avec son retrait et sa bordure</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>content-box</code>. Passe aux enfants : non.</p>
+        <p>Beaucoup de feuilles de style commencent par <code>* {"{"} box-sizing: border-box; {"}"}</code> : une boîte qui annonce 200px prend alors 200px.</p>
+
+        <h2>La place à l’intérieur : le retrait</h2>
+
+        <h3 id="padding"><code>padding</code></h3>
+        <p>La place entre la bordure et le contenu, sur les quatre côtés à la fois.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>12px</code></td><td>une valeur : les quatre côtés</td></tr>
+                <tr><td><code>12px 20px</code></td><td>deux : haut et bas, puis gauche et droite</td></tr>
+                <tr><td><code>4px 8px 16px</code></td><td>trois : haut, gauche et droite, bas</td></tr>
+                <tr><td><code>4px 8px 12px 16px</code></td><td>quatre : dans le sens des aiguilles depuis le haut</td></tr>
+                <tr><td><code>5%</code></td><td>une part de la largeur de la boîte qui l’entoure, sur les quatre côtés</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+
+        <h3 id="padding-top"><code>padding-top</code>, <code>padding-right</code>, <code>padding-bottom</code>, <code>padding-left</code></h3>
+        <p>Un côté à la fois.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>la place de ce côté</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+
+        <h3 id="padding-block"><code>padding-block</code>, <code>padding-inline</code></h3>
+        <p>Deux côtés à la fois, nommés d’après l’écriture : <code>padding-block</code> avant et après les lignes, <code>padding-inline</code> aux deux bouts d’une ligne. Une ou deux valeurs.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>8px</code></td><td>les deux côtés</td></tr>
+                <tr><td><code>8px 24px</code></td><td>le début, puis la fin</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+
+        <h3 id="padding-block-start"><code>padding-block-start</code>, <code>padding-block-end</code>, <code>padding-inline-start</code>, <code>padding-inline-end</code></h3>
+        <p>Un côté, nommé d’après l’écriture. Dans un texte de droite à gauche, <code>padding-inline-start</code> est à droite.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>la place de ce côté</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+
+        <h2>La place autour : les marges</h2>
+
+        <h3 id="margin"><code>margin</code></h3>
+        <p>La place entre la boîte et ses voisines, sur les quatre côtés, avec une à quatre valeurs comme pour <code>padding</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>16px</code></td><td>la même place partout</td></tr>
+                <tr><td><code>0 auto</code></td><td>centre une boîte qui a une largeur</td></tr>
+                <tr><td><code>-8px</code></td><td>une marge négative tire la boîte vers sa voisine</td></tr>
+                <tr><td><code>&lt;percentage&gt;</code></td><td>une part de la largeur de la boîte qui l’entoure</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+
+        <h3 id="margin-top"><code>margin-top</code>, <code>margin-right</code>, <code>margin-bottom</code>, <code>margin-left</code></h3>
+        <p>Un côté à la fois. <code>auto</code> prend la place qui reste de ce côté.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>la place de ce côté</td></tr>
+                <tr><td><code>auto</code></td><td>la place qui reste</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+
+        <h3 id="margin-block"><code>margin-block</code>, <code>margin-inline</code>, <code>margin-block-start</code>, <code>margin-block-end</code>, <code>margin-inline-start</code>, <code>margin-inline-end</code></h3>
+        <p>Les marges nommées d’après l’écriture. <code>margin-inline: auto</code> centre un bloc quel que soit le sens d’écriture.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>la place</td></tr>
+                <tr><td><code>auto</code></td><td>la place qui reste</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+        <Care>Les marges de deux blocs qui se suivent ne s’additionnent pas : la plus grande l’emporte. Entre les éléments d’une boîte flex ou d’une grille, utilisez <code>gap</code>.</Care>
+
+        <h2>Quel genre de boîte</h2>
+
+        <h3 id="display"><code>display</code></h3>
+        <p>La façon dont l’élément prend sa place et range ses enfants. La première valeur est <code>inline</code> ; le style du navigateur rend <code>div</code>, <code>p</code> et beaucoup d’autres <code>block</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>block</code></td><td>sur sa propre ligne, aussi large que possible</td></tr>
+                <tr><td><code>inline</code></td><td>dans la ligne, parmi les mots ; <code>width</code> et <code>height</code> ne s’appliquent pas</td></tr>
+                <tr><td><code>inline-block</code></td><td>dans la ligne, avec une largeur et une hauteur</td></tr>
+                <tr><td><code>none</code></td><td>pas là du tout : aucune place, non lue à voix haute</td></tr>
+                <tr><td><code>contents</code></td><td>la boîte disparaît, ses enfants prennent sa place</td></tr>
+                <tr><td><code>flow-root</code></td><td>un bloc qui retient ses flottants et garde les marges de ses enfants à l’intérieur</td></tr>
+                <tr><td><code>flex</code></td><td>une <Xref page="reference/css/flex">boîte flexible</Xref></td></tr>
+                <tr><td><code>inline-flex</code></td><td>une boîte flexible dans la ligne</td></tr>
+                <tr><td><code>grid</code></td><td>une <Xref page="reference/css/grid">grille</Xref></td></tr>
+                <tr><td><code>inline-grid</code></td><td>une grille dans la ligne</td></tr>
+                <tr><td><code>table</code></td><td>disposé <Xref page="reference/css/flow">comme un tableau</Xref> ; aussi <code>table-row</code>, <code>table-cell</code>, <code>table-caption</code> et les autres</td></tr>
+                <tr><td><code>list-item</code></td><td>un bloc avec une <Xref page="reference/css/lists">puce</Xref></td></tr>
+                <tr><td><code>ruby</code></td><td>un petit texte au-dessus des lettres, voyez <Xref page="reference/css/writing">Les sens d’écriture</Xref></td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>inline</code>. Passe aux enfants : non.</p>
+
+        <h3 id="visibility"><code>visibility</code></h3>
+        <p>Dit si la boîte est peinte.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>visible</code></td><td>peinte</td></tr>
+                <tr><td><code>hidden</code></td><td>pas peinte, mais sa place est gardée</td></tr>
+                <tr><td><code>collapse</code></td><td>sur une ligne ou une colonne de tableau, rend la place</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>visible</code>. Passe aux enfants : oui.</p>
+        <p>Pour cacher une boîte et rendre sa place, utilisez <code>display: none</code>. Ce qui déborde d’une boîte se règle avec <code>overflow</code>, dans <Xref page="reference/css/scroll">Le défilement</Xref>.</p>
+    </Page>;
+}

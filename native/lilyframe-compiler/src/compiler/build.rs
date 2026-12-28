@@ -660,6 +660,12 @@ impl Compilation {
         let tried = self.position_tries(element, &c, parent, &style);
         let around = if c.anchor.is_some() { self.flow_around(element, c.is_fixed) } else { Default::default() };
         let mut anchor = super::finish::position_area(&c, around, &mut style);
+        // (`anchor-valid` asks nothing of a box that does not read its default anchor.)
+        if let Some(own) = anchor.as_mut().filter(|own| own.visibility & 8 != 0)
+            && !(own.reads_default() || c.anchor.as_ref().is_some_and(|own| own.area.is_some()) || c.self_sides & super::finish::ANCHOR_CENTERS != 0)
+        {
+            std::rc::Rc::make_mut(own).visibility ^= 8;
+        }
         if let Some(anchor) = &mut anchor {
             super::finish::position_fallbacks(std::rc::Rc::make_mut(anchor), around, &style, tried);
         }
@@ -730,6 +736,12 @@ impl Compilation {
             node.clip_path = if none { None } else { c.clip_path.as_deref().or_else(|| c.positioned_clip()).cloned().map(Box::new) };
             node.border_shape = if none { None } else { border_shape_of(&c, &mut node).or_else(|| corner_shape_of(&c, &mut node)) };
             node.anchor = anchor.as_deref().filter(|a| !none && !a.is_empty()).map(|a| Box::new(a.clone()));
+            if let Some(spec) = node.anchor.as_mut().filter(|spec| spec.order > 2) {
+                spec.order = if (spec.order == 3) == around.vertical { 2 } else { 1 };
+            }
+            if let (Some(spec), Some(scopes)) = (&mut node.anchor, &c.anchor_scopes) {
+                spec.in_scopes(scopes);
+            }
             node.blend = if none { 0 } else { c.mix_blend };
             node.transitions = !none && c.context_reasons & crate::computed::context::VIEW_TRANSITION != 0;
             node.fit = (self.dom[element].tree == crate::html::VIEW_TRANSITION_TREE).then(|| Box::new(super::compute::object_fit(&c)));
@@ -742,10 +754,14 @@ impl Compilation {
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.selectable = c.selectable && !c.inert;
             node.no_pointer = c.out_of_reach();
+            node.buried = tag == "svg" && c.out_of_reach_whole();
             node.visibility = self.visibility_of(element, &c);
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);
             node.multicol = if inside { None } else { super::finish::multicol_of(&c).map(Box::new) };
+            if c.gap_rules && !inside && !none {
+                node.gap_rules = self.gap_rules_of(element, None, &c, &mut node).map(Box::new);
+            }
             node.shape = if inside { None } else { super::finish::shape_of(&c, self.options.image_rows.as_ref(), self.natural.is_some()) };
             // (In the element's zoom, as Blink's LayoutReplaced scales its intrinsic size.)
             let zoom = c.zoom as f64;
@@ -1099,6 +1115,7 @@ impl Compilation {
             (face.control_dark, face.disabled) = (dark, disabled);
         }
         face.name = Some(shared_name("::file-selector-button"));
+        face.visibility = [crate::node::visibility_code(label.shows_contents(), label.collapsed); 2];
         face.background = backdrop.map(Box::new);
         face.shadows = shadows_of(&label);
         self.own_line(&mut face, &label);
@@ -1158,6 +1175,7 @@ impl Compilation {
             ..UiStyle::initial()
         });
         indicator.name = Some(shared_name("::-webkit-calendar-picker-indicator"));
+        indicator.visibility = [crate::node::visibility_code(c.shows_contents(), c.collapsed); 2];
         indicator.image = (!disabled && square >= 1.0).then(|| {
             let icon = if clock { crate::dates::CLOCK_ICON } else { crate::dates::CALENDAR_ICON };
             let mut image = Image::new(icon);
@@ -1421,6 +1439,7 @@ impl Compilation {
             }
         }
         self.tree.add(node, &children);
+        self.inset_lines(node, &c);
         node
     }
 
@@ -1472,6 +1491,15 @@ impl Compilation {
         let indented = !matches!(self.tree[node].style.text_indent, UiLength::Auto | UiLength::Zero) && on_line(children.get(start + 1));
         let on_line = on_line(children.get(start)) || on_line(children.get(end));
         let holds = is_container(display) || display == UiDisplay::Inline || on_line || indented;
+        // (A box of its own, whatever the page's rules give it: `::details-content`, CSS Pseudo 4 §4.4.)
+        if self.pseudo_of.get(&element).is_some_and(|all| all.iter().any(|p| p.0 == "details-content")) {
+            let content = self.details_box(element, c, open);
+            let held: Vec<NodeId> = if open { children.splice(start + 1..end, content).collect() } else { children.splice(end..end, content).collect() };
+            if let Some(content) = content {
+                self.tree.add(content, &held);
+            }
+            return;
+        }
         if !holds && open || !(holds || matches!(display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock)) {
             return;
         }
@@ -1797,8 +1825,9 @@ impl Compilation {
         // `font-display`.)
         let mut color = fade(c.text_fill_color.unwrap_or(c.color), if c.shows_contents() && !unseen { c.group_opacity() } else { 0.0 });
         // Transparent text over a background clipped to it: the core paints no transparent text, and its glyphs are the
-        // background's mask. An alpha of 1 (of 255) has the core place them; the view paints them only as the mask.
-        if color & 0xFF == 0 && c.shows_contents() && (c.in_text_clip || c.background_clip.as_deref() == Some("text")) {
+        // background's mask. An alpha of 1 (of 255) has the core place them; the view paints them only as the mask. The same for
+        // glyphs that show nothing with lines under them, or a stroke, that do.
+        if color & 0xFF == 0 && c.shows_contents() && (c.in_text_clip || c.background_clip.as_deref() == Some("text") || super::text_stroke::line_color(c).is_some() || decoration_of(c).0 & 0xFF != 0) {
             color |= 1;
         }
         let leaf = UiStyle {
@@ -1841,8 +1870,10 @@ impl Compilation {
             shadow: text_shadow_of(c),
             decoration_style,
             underline_offset: if underline { underline_offset_of(c) } else { None },
-            decoration_thickness: if underline || overline || line_through { decoration_thickness_of(c) } else { None },
+            decoration_thickness: if underline || overline || line_through { self.decoration_thickness_in(c) } else { None },
             emphasis: self.emphasis_of(c),
+            inset: None,
+            stroke: super::text_stroke::text_stroke_of(c, if c.shows_contents() && !unseen { c.group_opacity() } else { 0.0 }),
             hyphen: c.text_other.get("hyphenate-character").and_then(|value| crate::hyphenate::character(value)).flatten().map(Into::into),
         };
         let make = |part: &str, part_face: Option<String>, small: bool| -> Node {
@@ -2346,7 +2377,9 @@ impl Compilation {
     /// Whether it fills the box.
     fn place_alone(&mut self, leaf: NodeId, c: &Computed) -> bool {
         let (style, rtl) = (&mut self.tree[leaf].style, c.direction == "rtl");
-        if let Some(indent) = text_indent_of(c).filter(|&v| v != UiLength::Auto) {
+        if let Some(mut indent) = text_indent_of(c).filter(|&v| v != UiLength::Auto) {
+            // (Its one line is its first.)
+            indent = if indent.unit.0 & 1 << 8 != 0 { UiLength::Zero } else { UiLength { unit: UiLengthUnit(indent.unit.0 & 0xff), ..indent } };
             *if rtl { &mut style.margin.right } else { &mut style.margin.left } = indent;
         }
         let align = align_of(&c.text_align, &c.direction);
@@ -3094,7 +3127,7 @@ fn decoration_of(c: &Computed) -> (u32, u8) {
     if c.text_lines() == [false; 3] {
         return (0, 0);
     }
-    let lines = fade(if own_lines { c.decoration_color.unwrap_or(c.color) } else { c.decoration_inherited_rgba }, if c.shows_contents() { c.group_opacity() } else { 0.0 });
+    let lines = fade(if own_lines { c.line_rgba() } else { c.decoration_inherited_rgba }, if c.shows_contents() { c.group_opacity() } else { 0.0 });
     let line_style = if own_lines { c.decoration_style.as_deref() } else { c.decoration_inherited_style.as_deref() };
     let decoration_style = match line_style {
         Some("double") => 1,
@@ -3205,7 +3238,8 @@ pub(super) fn node_motion(c: &Computed, animations: Option<Vec<crate::motion::An
         m.and_then(|m| m.transition_durations.as_deref()),
         m.and_then(|m| m.transition_easings.as_deref()),
         m.and_then(|m| m.transition_delays.as_deref()),
-    );
+    )
+    .map(|specs| super::changes::by_what_moves(specs, c));
     if let Some(specs) = &mut transitions {
         // (One of no width moves nothing that shows: at once, and no transition for each element whose text's colour changes.)
         match super::paint::border_drawn(c) {
@@ -4076,7 +4110,8 @@ impl Compilation {
             m.transition_durations.as_deref(),
             m.transition_easings.as_deref(),
             m.transition_delays.as_deref(),
-        )?;
+        )
+        .map(|specs| super::changes::by_what_moves(specs, before))?;
         let covers = |p: &str, d: &str| p == "all" || p == d || d.starts_with(&format!("{p}-")) || p.starts_with(&format!("{d}-"));
         // The declarations each transition (the last one naming a property) covers, grouped by timing.
         let mut groups: Vec<(f64, f64, Easing, Vec<crate::css_parser::Declaration>)> = Vec::new();
@@ -4830,8 +4865,9 @@ pub(crate) fn underline_offset_of(c: &Computed) -> Option<f64> {
     font_length(c.text_other.get("text-underline-offset")?, c)
 }
 
-/// The element's `text-decoration-thickness` in pixels, None for auto or from-font (no entry recorded) or a value the
-/// host cannot take: its lines drawn that thick, as Edge draws them (Kassina's 6px links).
+/// The element's `text-decoration-thickness` in pixels, None for auto (no entry recorded), from-font
+/// (`Compilation::decoration_thickness_in`) or a value the host cannot take: its lines drawn that thick, as Edge draws them
+/// (Kassina's 6px links).
 pub(crate) fn decoration_thickness_of(c: &Computed) -> Option<f64> {
     font_length(c.text_other.get("text-decoration-thickness")?, c).filter(|v| *v >= 0.0)
 }
@@ -4841,11 +4877,44 @@ pub(crate) fn decoration_thickness_of(c: &Computed) -> Option<f64> {
 pub(crate) fn text_indent_of(c: &Computed) -> Option<UiLength> {
     match c.text_other.get("text-indent") {
         None => Some(UiLength::Auto),
-        Some(value) => crate::values::length(value, false).or_else(|| {
-            crate::values::pixels_and_percent(value)?;
-            crate::values::calc_length(value)
-        }),
+        Some(value) => {
+            let (value, words) = indent_words(value)?;
+            let mut length = crate::values::length(&value, false).or_else(|| {
+                crate::values::pixels_and_percent(&value)?;
+                crate::values::calc_length(&value)
+            })?;
+            // (An indent of nothing has no line to say.)
+            if !matches!(length, UiLength::Auto | UiLength::Zero) {
+                length.unit.0 |= words;
+            }
+            Some(length)
+        }
     }
+}
+
+/// A `text-indent`'s length and its keywords, as the core has them in the length's unit (`INDENT_HANGING`, `INDENT_EACH_LINE`);
+/// None for a word that is none, or one twice.
+pub(crate) fn indent_words(value: &str) -> Option<(std::borrow::Cow<'_, str>, u32)> {
+    if !value.contains("ing") && !value.contains("line") {
+        return Some((value.into(), 0));
+    }
+    let (mut length, mut words) = (None, 0);
+    for part in crate::values::words(value) {
+        let bit = if part.eq_ignore_ascii_case("hanging") {
+            1 << 8
+        } else if part.eq_ignore_ascii_case("each-line") {
+            1 << 9
+        } else if length.replace(part).is_none() {
+            continue;
+        } else {
+            return None;
+        };
+        if words & bit != 0 {
+            return None;
+        }
+        words |= bit;
+    }
+    Some((length?.to_string().into(), words))
 }
 
 /// The families whose average character width Blink does not trust (`kFontFamiliesWithInvalidCharWidth`,
@@ -4870,6 +4939,34 @@ const WINDOWS_THIN_SCROLLBAR: f64 = 10.0;
 /// An element's border-shape as drawn (`clip_path::BorderShape`): its shape, stroked by its first side that has a style
 /// (top, left, bottom, right: CSS Borders 4 §7.6's block-start, inline-start, block-end, inline-end in horizontal-tb,
 /// left to right), in the colour the core would draw its border in. Its border radii are ignored (§7.5.1): set to 0.
+impl Compilation {
+    /// The rules in the gaps of a grid, a flex box or columns; None where the core draws them, plain ones between columns, or
+    /// where there are none.
+    pub(super) fn gap_rules_of(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed, node: &mut Node) -> Option<crate::gap_rules::GapRules> {
+        let columns = node.multicol.as_deref().is_some_and(|m| m.column_count > 0 || m.column_width > 0.0 || m.column_height > 0.0);
+        let tracks = matches!(node.style.display, UiDisplay::Grid | UiDisplay::InlineGrid | UiDisplay::Flex | UiDisplay::InlineFlex);
+        if !columns && !tracks {
+            return None;
+        }
+        let opacity = if c.visible { c.group_opacity() } else { 0.0 };
+        let mut value = |name: &str| self.told(element, pseudo, name, false, c).or_else(|| name.ends_with("-color").then(|| crate::motion::css_color(c.color)));
+        let mut rules = crate::gap_rules::GapRules::read(&mut value, f64::from(c.zoom), &|color| fade(color, opacity))?;
+        if columns && !tracks {
+            if rules.is_plain() {
+                return None;
+            }
+            // (The core tells where they are, by plain ones the host does not draw.)
+            rules.gap = Some(if c.column_gap_normal { c.font_size } else { points(node.style.column_gap) });
+            let m = node.multicol.as_deref_mut()?;
+            (m.rule_style, m.rule_width, m.rule_rgba) = (crate::ui::column_rule::of("solid")?, rules.widest().max(1.0), FILL_MARKER);
+        } else if node.style.rgba & 0xFF == 0 {
+            // (Drawn over its background: the host draws them at its fill command.)
+            node.style.rgba = FILL_MARKER;
+        }
+        Some(rules)
+    }
+}
+
 pub(crate) fn border_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate::clip_path::BorderShape>> {
     let mut shape = c.border_shape.as_deref()?.clone();
     let b = node.style.border;
@@ -4915,7 +5012,7 @@ pub(crate) fn corner_shape_of(c: &Computed, node: &mut Node) -> Option<Box<crate
     let shape = BorderShape {
         shape: corners(rx, rv, c.corner_shape),
         inner: Some(inner),
-        boxes: [shape_box::BORDER, shape_box::BORDER],
+        boxes: [shape_box::CORNERS, shape_box::BORDER],
         ..Default::default()
     };
     let mut c2 = c.clone();

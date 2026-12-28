@@ -147,7 +147,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   (`unresolved`). `FROG_TRACE_POINTER=1` prints each press and release: the node and element the page's event targets;
   for a press the page around its iframes hears, where each iframe was (its content box, whether the point is inside,
   whether it was painted in the last frame) and what the tree has at the point; for a press in an iframe, which iframe
-  hears it. Geometry and ids only.
+  hears it. Geometry and ids only. It also says when a page's lock takes the system's pointer and gives it back
+  (`pointer hold:`).
 - **No context menu**: `--no-context-menu` keeps the system's menu closed at a right click (macOS, "What macOS does with a
   text" below), for an application that has its own or wants none.
 - **The app's name, id and icon**: `--app-name <name>`, `--app-id <id>` and `--icon <file.png>` (up to 32), over
@@ -236,6 +237,9 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   would open, an item a line with its action, without opening it, and chooses one by its title or its action;
   `--look-up x,y` prints the word whose definition would open, its place and its font; `--chord meta+equal` presses keys together; `--pinch
   scale,steps[,hold]` (`--pinch-at x,y`) pinches the trackpad through the engine, as the system sends it.
+  While a page has the pointer locked, `--move x,y` is a movement from where the pointer was, and may go past the
+  window's edges; `--click` presses without moving it, and `--key Escape` gives it back. A capture and a `--hidden` run
+  never touch the system's pointer.
 - **The system's dialogs, answered**: `LILYFRAME_DIALOG_ANSWER` (paths separated as the system's PATH, empty for a
   cancelled dialog) answers `lilyframe.dialog` as the user would, for tests and headless runs: the user's gesture is
   still required (one dialog a gesture), and what it gives is granted and kept as a real choice. It answers `confirm` and
@@ -426,8 +430,9 @@ application, with its name, its icon and its title bar.
 The bundle holds the parsed DOM, linked and embedded style rules, selector programs, inline
 declarations, the initial node records and a paint plan. It can reuse the node records directly
 for an eligible inert page with matching environment, fonts and viewport. Scripts, controls or
-images can require the full live tree. A new viewport, theme or DOM can require new style,
-layout and paint decisions. A changed stacking order invalidates the plan.
+images can require the full live tree: such a page is compiled as it opens, and its bundle keeps
+the record of its root alone. A new viewport, theme or DOM can require new style, layout and paint
+decisions. A changed stacking order invalidates the plan.
 
 The builder prepares bounded font metrics, glyph advances, kerning pairs and raster images,
 including static SVG sizes. Other sizes and dynamic images still use the original assets. System
@@ -486,6 +491,103 @@ browser-managed page. In that mode the browser also receives location changes as
 `link`, `redirect` or `replace`, followed by a tab and the destination. The receiver
 must validate every request, restrict remote resources and bound redirect chains.
 This channel grants neither filesystem access nor direct network access to page scripts.
+
+### Choosing a desktop package
+
+The output name follows `--build`. Use a separate output directory outside the site.
+The three switches are mutually exclusive. Omitting them keeps the historical
+`--build name.lfb` format.
+
+| Mode | Output | Deployment |
+|---|---|---|
+| `--shared` | One application file | Keep one compatible runtime per OS and architecture. Start it with the file as its argument. |
+| `--modular` | A new directory | Start `FrogLightApp`. Move the whole directory together. |
+| `--standalone` | A new Windows executable, Linux executable or macOS app bundle | Uses the Lite profile. No external runtime to install. |
+
+Build both binaries for the target desktop. The following commands run from the
+repository root. Place the resulting executables alongside one another in the SDK.
+The full host also needs the target's Engine library. Only applications that use
+scripts require a JS bridge. Add the target's ANGLE libraries for WebGL where needed.
+
+```sh
+cargo build --locked --release --manifest-path native/froglight/Cargo.toml
+cargo build --locked --release --manifest-path native/froglight-lite/Cargo.toml
+```
+
+On MSVC, to also include the C runtime in Lite, build the release template with
+`RUSTFLAGS=-C target-feature=+crt-static` set in the environment for all dependencies.
+In PowerShell, set `$env:RUSTFLAGS = "-C target-feature=+crt-static"` for the Lite
+build only, then restore its previous value.
+
+Use `--auto` with either `--modular` or `--shared` for conservative selection:
+
+```sh
+froglight --site dist --app --modular --auto --build HelloFolder
+froglight --site dist --app --shared --auto --build hello.lfb
+froglight --check-shared hello.lfb
+froglight hello.lfb
+```
+
+The compiler reports the selected runtime. It chooses Lite only if its template
+is present, the compiler's DOM, cascade and node checks allow static reuse and
+there are no signs of conditional styling, viewport units, linked sheets or
+advanced effects. A possible match in ordinary text can keep the full runtime.
+Controls, scripts and uncertain cases keep the full runtime. This is a conservative
+heuristic. Check the rendered result before distributing the app. A full SDK
+forwards a Lite file passed as the first argument, or to `--check-shared`, to
+the adjacent `froglight-lite`. If the target only has Lite, invoke it directly.
+Without a profile flag, shared and modular builds always use the full host.
+
+For static applications, install only `froglight-lite` once. Each additional application
+consists of its own compressed page. Here and below, the Windows executable suffix
+is optional when invoking the tools. Give a standalone output the suffix `.exe` on
+Windows, `.app` on macOS and no suffix on Linux.
+
+```sh
+froglight --site dist --app --size 640x400 --shared --lite --build hello.lfb
+froglight-lite --check-shared hello.lfb
+froglight-lite hello.lfb
+froglight-lite hello.lfb --click 68,218 --capture preview.bmp
+froglight --site dist --app --size 640x400 --modular --lite --build HelloFolder
+froglight --site dist --app --size 640x400 --standalone --build Hello.exe
+```
+
+Lite uses the LilyFrame layout engine and the CPU painter. The DOM, script runtime,
+live CSS compiler and GPU engine are absent at run time. It lays out the compiled
+tree at the window's current size. It supports text, boxes, basic controls,
+scrolling and simple local raster images where a decoder is available at build time.
+System fonts must be available on the target. No live media-query changes, general
+CSS state updates, animation, external navigation, editable fields, media or scripts.
+The builder rejects scripts and a number of unsupported nodes. Check the actual
+rendering of a page before selecting Lite. For full CSS, JS or Froglet functionality
+use a full shared or modular package.
+
+```sh
+froglight --site dist --app --shared --build dashboard.lfb
+froglight --check-shared dashboard.lfb
+froglight dashboard.lfb
+froglight --site dist --app --modular --build Dashboard
+```
+
+A full modular build copies the host, Engine and `app.lfb`. It includes the JS
+bridge for pages with JavaScript or frames. Use `--with-js` to include it explicitly
+and `--with-angle` to include EGL and GLES libraries. The application receives no
+extra grants. A standalone output, a Lite page and a modular folder must be new.
+
+Keep Lite and full runtimes in separately versioned directories. A full application
+uses the original LFA1 archive. A Lite file contains a zlib-compressed LFB picture,
+its size, initial window dimensions, checksum and the FLSTAT01 format tag.
+These two .lfb formats require their respective runtime. Run its `--check-shared`
+against each file before updating a shared installation. The check validates
+the archive format and integrity. It does not check all fonts, platform dependencies,
+script behaviour or publisher identity. Keep the previous runtime for rollback.
+
+The Lite window uses Win32/GDI, AppKit or X11 (including XWayland). macOS keeps
+the page in Contents/Resources before signing. Windows and Linux read the page
+from the end of the executable. Do not append further data or strip a packaged
+executable. Use a modular installation when signing would append a certificate.
+To exercise the desktop SDK with a JS bridge installed, run
+`python native/froglight/tests/packages.py /path/to/sdk`.
 
 ## Hot reload (`--watch`)
 
@@ -659,6 +761,14 @@ What `view` and `input` do, as the C# host does it:
   Chromium's `CursorManager` shows the view's under the mouse. `cursor: none` hides the pointer (a transparent cursor
   of the engine's, `frog_cursor_from_rgba`; the arrow with an engine without it). Chromium waits 50 ms; here the next
   frame.
+- **Pointer lock**: `requestPointerLock` holds the system's pointer (`pointer_hold.rs`, by the engine's
+  `glfw_set_cursor_captured`, the same on macOS, Windows and Linux; not tried on the last two yet): hidden and still,
+  its movement alone goes to the page, without end, as `movementX`/`movementY` in the page's pixels
+  (`lilyframe-host/src/pointer_lock.rs`). Every press, move and wheel is the locking page's then, whatever is under the
+  pointer: title bar, inspector and iframes hear none. `exitPointerLock`, Escape, another window coming forward or the
+  page going gives it back, and the page hears `pointerlockchange`. An iframe's page can hold it; one with a `sandbox`
+  cannot (its record does not keep `allow-pointer-lock`). A page host (`--view-out`) and the processor's loop
+  (`cpu.rs`) do not hold it: the page has its events, the pointer stays the system's.
 - **Keyboard and links**: Tab, Enter and Space, `#id` links, Ctrl+A and Ctrl+C, the caret's blink at the system's rate.
 
 What `froglight` does:
@@ -1230,8 +1340,9 @@ An iframe whose `srcdoc` or `src` names a page of the site, or whose `src` is a 
   `name`. A capture waits for the iframes' timers too. An empty iframe a script writes in (`document.write`, nodes put in
   its body) shows it.
 - **Which pages share a world**: those of a window whose origin, the host's word (`family::key_of`), is the same; the files
-  of a site's folder are one. Not a page of an opaque origin, nor one with a power beyond a web page's (`Grants::powers`), which
-  its iframes would reach through `parent`.
+  of a site's folder are one; a `srcdoc`'s page is of the page's around it, and so are the iframes in it that show that
+  origin's pages, though `about:srcdoc` names none. Not a page of an opaque origin, nor one with a power beyond a web
+  page's (`Grants::powers`), which its iframes would reach through `parent`.
 - **Pointer and keys**: the pointer over an iframe, or pressed in one until the release, goes to its page; its scripts
   hear it first as the window's page hears its own (`session::script_input`): its moves once a frame, what it goes
   over and leaves, the pointer events and their mouse ones, clicks, double clicks and the context menu, the button the
@@ -1763,3 +1874,57 @@ loaded, its bytecode was run unchecked, it read the clipboard and opened the sys
   VS Code's Workspace Trust decides whether the folder's settings choose the terminal's program, a program that is not
   one of the shells found here starts once the user lets it, and an extension writes no setting that chooses one.
 - **Tests start no program**: lilyframe-host's `tests/trust.rs` notes the programs asked (`pty::record_spawns`).
+
+## Shared launchers on Windows x64
+
+From the project directory, build a new launcher and its page together.
+
+```bat
+set "SDK=C:\FrogLight\sdk"
+"%SDK%\froglight.exe" --site dist --app --shared --auto --build Hello.exe
+"%SDK%\froglight.exe" --check-shared Hello.lfb
+set "FROGLIGHT_RUNTIME_HOME=%SDK%"
+Hello.exe
+```
+
+Ship `Hello.exe` and `Hello.lfb` together. Keep their base names identical.
+`--auto` selects Lite for eligible static pages. Omit it for Full, or use
+`--lite` to require Lite. A bare `--build Hello.lfb` creates no launcher.
+
+The Windows 10/11 x64 launcher uses the system UCRT and a statically linked
+compiler runtime. It reads the profile, JavaScript requirement and minimum version
+from PE resource 417. Lite needs `froglight-lite.exe`. Full needs
+`froglight.exe` and `Engine.dll`, plus `lilyframe_jsbridge.dll` for JavaScript
+or frames. The launcher checks file sizes and SHA-256 hashes against its
+embedded catalog, then runs the selected runtime's `--check-shared` before
+opening the page. A failed page check stops the launch.
+
+`FROGLIGHT_RUNTIME_HOME` selects one absolute runtime directory. With it
+unset, the launcher searches `FrogLight\runtimes\<version>\win-x64` under
+`%LOCALAPPDATA%` and `%ProgramFiles%`. Users can choose a local executable
+or approve installation of missing components under `%LOCALAPPDATA%`.
+For offline installation, set `FROGLIGHT_PACKAGE_HOME` to the absolute
+local SDK directory. The proposed `froglet.run/download/runtime` page and
+`/download/runtime/<version>/win-x64/<file>` endpoints are unpublished.
+
+**Building a release.** This development kit is unsigned. For distribution,
+sign the four runtime binaries first. Put their final bytes and an ASCII
+`runtime.version` file (for example `0.1.0`) in the SDK directory. From the
+shared host source directory, use an x64 MSVC developer prompt with Node.js.
+
+```bat
+set "SDK=C:\FrogLight\sdk"
+call build.cmd "%SDK%" "%SDK%\host-build"
+copy "%SDK%\host-build\froglight-launcher.exe" "%SDK%\"
+```
+
+Rebuild the template whenever a runtime binary changes. Each catalog pins
+one release. `--min-runtime X.Y.Z` defaults to the SDK version and cannot
+authorize a newer release by itself. Generate the application pair, then sign
+the final `.exe` after FrogLight writes its resource. That signature does
+not cover the sibling `.lfb`. Distribute both files through a trusted channel.
+
+Run `python tests/packages.py "%SDK%"` from `native/froglight`. In an x64 MSVC
+prompt, `install-tests\run.cmd "%SDK%" "%SDK%\host-build"` checks the installer
+against the generated catalog in temporary folders. It blocks network access
+in the test build and exercises failed verification and partial publication.

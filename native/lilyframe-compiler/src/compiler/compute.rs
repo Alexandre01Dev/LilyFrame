@@ -415,6 +415,77 @@ impl Compilation {
         self.elements_by_id.as_ref()?.get(id).copied()
     }
 
+    /// What an inline svg's elements point to: a use's href, and each `url(#id)` of their attributes and styles (a mask, a clip-path, a
+    /// gradient's fill, a filter, a marker), and what those point to in turn. A page often keeps them in another svg: Discord's
+    /// avatars mask their picture and their status dot with masks of one hidden svg of the page's, so the dot was drawn as an
+    /// unmasked square and the picture's mask was lost.
+    /// (A walk of its own, not a recursion: an svg may nest as deep as the parser lets it.)
+    fn svg_references(&mut self, svg: ElementId) -> Vec<(String, Option<ElementId>)> {
+        let mut referenced: Vec<(String, Option<ElementId>)> = Vec::new();
+        let mut walk: Vec<ElementId> = self.dom[svg].children.iter().rev().copied().collect();
+        let mut ids: Vec<String> = Vec::new();
+        while let Some(child) = walk.pop() {
+            let dom = &self.dom;
+            ids.clear();
+            // (A gradient, a pattern or a filter names its template so too, in another svg of the page's or not.)
+            if matches!(svg_name(&dom[child].tag), "use" | "linearGradient" | "radialGradient" | "pattern" | "filter") {
+                let href = dom[child].attr("href").or_else(|| dom[child].attr("xlink:href"));
+                if let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) {
+                    ids.push(href[1..].to_string());
+                }
+            }
+            for (_, value) in &dom[child].attributes {
+                url_ids(value, &mut ids);
+            }
+            // Its children first, then what it points to, itself and its children (as the recursion went).
+            let mut next: Vec<ElementId> = Vec::new();
+            for id in ids.drain(..) {
+                if !referenced.iter().any(|(known, _)| *known == id) {
+                    let target = self.element_by_id(&id);
+                    next.extend(target);
+                    referenced.push((id, target));
+                }
+            }
+            walk.extend(self.dom[child].children.iter().rev().copied());
+            walk.extend(next.into_iter().rev());
+        }
+        referenced
+    }
+
+    /// The elements an inline svg's picture is made of, in the order its markup has them (`inline_svg`: one an element of the
+    /// markup, the svg first).
+    pub(super) fn drawn_in_svg(&mut self, svg: ElementId) -> Vec<ElementId> {
+        let referenced = self.svg_references(svg);
+        let own = self.computed.get(&svg).cloned();
+        let mut order = vec![svg];
+        // (The `<defs>` that holds those of elsewhere.)
+        order.extend((!referenced.is_empty()).then_some(svg));
+        let outer = referenced.into_iter().filter_map(|(_, target)| target).filter(|&t| !is_inside(&self.dom, t, svg));
+        let mut walk: Vec<ElementId> = outer.chain(self.dom[svg].children.iter().copied()).collect();
+        walk.reverse();
+        while let Some(e) = walk.pop() {
+            if self.dom[e].is_text() || self.dom[e].tag == "script" {
+                continue;
+            }
+            if svg_name(&self.dom[e].tag) == "foreignObject" {
+                let held = self.foreign_picture(e).or_else(|| own.as_ref().and_then(|c| self.foreign_box(e, svg, c)));
+                let more = match held {
+                    None => continue,
+                    Some(Held::Picture(..)) => 0,
+                    Some(Held::Box(shape)) => shape.match_indices('<').filter(|(at, _)| shape.as_bytes().get(at + 1) != Some(&b'/')).count(),
+                };
+                order.extend(std::iter::repeat_n(e, 1 + more));
+                continue;
+            }
+            if self.is_undrawn(e) {
+                continue;
+            }
+            order.push(e);
+            walk.extend(self.dom[e].children.iter().rev().copied());
+        }
+        order
+    }
+
     /// An inline svg as an SVG image (a data: URL): its markup, what its uses point to, the page's fill on it.
     fn inline_svg(&mut self, svg: ElementId, c: &Computed) -> Option<Image> {
         if self.dom[svg].children.is_empty() {
@@ -422,41 +493,7 @@ impl Compilation {
         }
         // (Its transparency with it: apple.com's menu is drawn in rgba(0, 0, 0, 0.8).)
         let color = if c.color & 0xff == 0xff { format!("#{:06x}", c.color >> 8) } else { format!("#{:08x}", c.color) };
-        // What the svg's elements point to: a use's href, and each `url(#id)` of their attributes and styles (a mask, a
-        // clip-path, a gradient's fill, a filter, a marker), and what those point to in turn. A page often keeps them in
-        // another svg: Discord's avatars mask their picture and their status dot with masks of one hidden svg of the
-        // page's, so the dot was drawn as an unmasked square and the picture's mask was lost.
-        // (A walk of its own, not a recursion: an svg may nest as deep as the parser lets it.)
-        let mut referenced: Vec<(String, Option<ElementId>)> = Vec::new();
-        {
-            let mut walk: Vec<ElementId> = self.dom[svg].children.iter().rev().copied().collect();
-            let mut ids: Vec<String> = Vec::new();
-            while let Some(child) = walk.pop() {
-                let dom = &self.dom;
-                ids.clear();
-                // (A gradient, a pattern or a filter names its template so too, in another svg of the page's or not.)
-                if matches!(svg_name(&dom[child].tag), "use" | "linearGradient" | "radialGradient" | "pattern" | "filter") {
-                    let href = dom[child].attr("href").or_else(|| dom[child].attr("xlink:href"));
-                    if let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) {
-                        ids.push(href[1..].to_string());
-                    }
-                }
-                for (_, value) in &dom[child].attributes {
-                    url_ids(value, &mut ids);
-                }
-                // Its children first, then what it points to, itself and its children (as the recursion went).
-                let mut next: Vec<ElementId> = Vec::new();
-                for id in ids.drain(..) {
-                    if !referenced.iter().any(|(known, _)| *known == id) {
-                        let target = self.element_by_id(&id);
-                        next.extend(target);
-                        referenced.push((id, target));
-                    }
-                }
-                walk.extend(self.dom[child].children.iter().rev().copied());
-                walk.extend(next.into_iter().rev());
-            }
-        }
+        let referenced = self.svg_references(svg);
         // The page's SVG properties on the svg itself, from the cascade (presentation attributes lose to it): viewBox is
         // theirs as much as fill's, and an icon's `stroke: currentColor` on the svg's class is what colours its paths.
         let inline = self.dom[svg].attr("style").map(str::to_string);
@@ -495,6 +532,8 @@ impl Compilation {
         // What shows nothing, left out: a lottie animation keeps every layer of its film in its svg, all but a few
         // `display: none` (180 elements of 263), and writes the others' attributes at each frame.
         let mut undrawn: std::collections::HashSet<ElementId> = std::collections::HashSet::new();
+        // Those with transitions, with their geometry.
+        let mut moving: Vec<(ElementId, Vec<(String, String)>)> = Vec::new();
         while let Some(e) = walk.pop() {
             if svg_name(&self.dom[e].tag) == "foreignObject" {
                 if let Some(held) = self.foreign_picture(e).or_else(|| self.foreign_box(e, svg, c)) {
@@ -520,7 +559,7 @@ impl Compilation {
             walk.extend(self.dom[e].children.iter().copied());
             // (Its rules known and none naming what is read below: nothing to resolve.)
             let named = |p: &str| {
-                p.starts_with("--") || SVG_PAGE_PROPERTIES.contains(&p) || svg_values::OWN_PROPERTIES.contains(&p) || p.starts_with("animation") || p.eq_ignore_ascii_case("all")
+                p.starts_with("--") || SVG_PAGE_PROPERTIES.contains(&p) || svg_values::OWN_PROPERTIES.contains(&p) || p.starts_with("animation") || p.contains("transition") || p.eq_ignore_ascii_case("all")
             };
             let declared = self.cascade.may_declare(e, named).then(|| self.cascade.cascade_shared(&self.dom, e, None).0);
             let cascaded = declared.as_deref().unwrap_or_default();
@@ -559,6 +598,22 @@ impl Compilation {
             if !parts.is_empty() {
                 page_styles.insert(e, parts.join(";"));
             }
+            // Its transitions: what they move as it is drawn, compared once all of it is known; what they give it now.
+            let own_transition = self.dom[e].attr("style").is_some_and(|s| s.contains("transition"));
+            if self.options.states && (own_transition || cascaded.iter().any(|d| d.declaration.property.contains("transition"))) {
+                let mut geometry: Vec<(String, String)> = Vec::new();
+                for property in svg_values::OWN_PROPERTIES {
+                    if !svg_values::is_of(property, &self.dom[e].tag) || matches!(property, "transform-origin" | "transform-box") {
+                        continue;
+                    }
+                    let own = self.dom[e].attr("style").and_then(|own| svg_motion::last_declaration(own, property));
+                    let said: Vec<String> = own.into_iter().chain(cascaded.iter().rev().filter(|d| d.declaration.property == property).map(|d| d.declaration.value.trim().to_string())).collect();
+                    let value = said.iter().find_map(|value| self.svg_own_value(property, &resolved(value, custom), units));
+                    let value = value.or_else(|| self.dom[e].attr(property).and_then(|value| svg_values::of_attribute(property, value)));
+                    geometry.push((property.to_string(), value.unwrap_or_else(|| svg_values::initial(property).to_string())));
+                }
+                moving.push((e, geometry));
+            }
             // Its CSS animations of SVG properties, which the host plays on the markup (`svg_motion`; its own style's
             // too, which the page's rules lose to). (Its ancestors' page styles are known: they were walked first.)
             let own = self.dom[e].attr("style").filter(|s| s.contains("animation")).map(str::to_string);
@@ -585,6 +640,19 @@ impl Compilation {
                 page_motion.insert(e, motion);
             }
         }
+        for (e, geometry) in moving {
+            self.changed_in_svg(e, svg, geometry);
+            // (Over all of its own.)
+            if let Some(over) = self.moving_over.get(&(e, 0)) {
+                let over = over.iter().map(|d| format!("{}:{}", d.property, d.value)).collect::<Vec<_>>().join(";");
+                page_styles.entry(e).or_default();
+                let own = own_styles.entry(e).or_default();
+                if !own.is_empty() {
+                    own.push(';');
+                }
+                own.push_str(&over);
+            }
+        }
         let custom = PageValues { custom: &own_custom, root: &own_custom, layers: &layers, dark, functions: functions.as_ref(), media, asked: &asked };
         // Its root's style: the page's SVG properties on it (an icon's paths inherit their stroke and fill from the
         // svg's classes; without them a stroked path, its fill none, drew nothing at all), and for a svg holding text the
@@ -609,6 +677,10 @@ impl Compilation {
                 // Inherited from a box around it (its own attribute, a rule of its own, wins over that).
                 root_style.push(format!("{property}:{}", replace_current_color(&resolved(value, custom), &color)));
             }
+        }
+        // (Inherited: what the svg holds takes the pointer where it says so itself.)
+        if c.pointer_none && !root_style.iter().any(|part| part.starts_with("pointer-events:")) {
+            root_style.push("pointer-events:none".into());
         }
         if has_text {
             root_style.push(format!("font-family:{}", c.font_family));
@@ -1323,6 +1395,7 @@ impl Compilation {
         let list = |l: &Option<String>| l.as_deref().map(|l| split_top_level(l, ',')).unwrap_or_default();
         let (sizes, positions, repeats) = (list(&c.mask_size), list(&c.mask_position), list(&c.mask_repeat));
         let (origins, clips, composites) = (list(&c.mask_origin), list(&c.mask_clip), list(&c.mask_composite));
+        let modes = list(&c.mask_mode);
         let pick = |list: &[String], i: usize, initial: &str| if list.is_empty() { initial.to_string() } else { list[i % list.len()].trim().to_string() };
         let boxed = |b: String| match b.as_str() {
             "padding-box" | "padding" => BACKGROUND_CLIP_PADDING_BOX,
@@ -1353,6 +1426,13 @@ impl Compilation {
                 "exclude" => node::MASK_EXCLUDE,
                 _ => node::MASK_ADD,
             };
+            if modes.get(i % modes.len().max(1)).is_some_and(|mode| mode.trim() == "luminance") {
+                if crate::gradient::is_gradient(&image.address) {
+                    image.address = crate::gradient::luminance(&image.address);
+                } else {
+                    image.composite |= node::MASK_LUMINANCE;
+                }
+            }
             image.under = below.take().map(Box::new);
             below = Some(image);
         }
@@ -1490,6 +1570,8 @@ impl Compilation {
                 "ruby-align" | "ruby-position" | "ruby-overhang" => true,
                 // Its marks, drawn by the host (`emphasis.rs`).
                 "text-emphasis-style" | "text-emphasis-color" | "text-emphasis-position" => true,
+                // Its glyphs' outlines, drawn by the host (`text_stroke.rs`).
+                "-webkit-text-stroke-width" | "-webkit-text-stroke-color" => true,
                 // The baseline of vertical lines (text_flags bits 16 and 17).
                 "text-orientation" | "text-combine-upright" => true,
                 // Which characters may start a line, and the tab stops (text_flags bits 21 to 31).
@@ -1498,7 +1580,7 @@ impl Compilation {
                 // The underline's place, drawn by the host (bundle prop UNDERLINE_OFFSET).
                 "text-underline-offset" => super::build::underline_offset_of(c).is_some(),
                 // The lines' thickness, drawn by the host (bundle prop DECORATION_THICKNESS).
-                "text-decoration-thickness" => super::build::decoration_thickness_of(c).is_some(),
+                "text-decoration-thickness" => value == "from-font" || super::build::decoration_thickness_of(c).is_some(),
                 // How words break (document ABI 41, text_flags; keep-all is normal in the core, as it breaks no CJK).
                 "overflow-wrap" => value == "break-word" || value == "anywhere",
                 // Where words may be hyphenated (`text_leaf_split`).
@@ -1586,10 +1668,12 @@ impl Compilation {
             return face;
         }
         // (The alternates first: font-feature-settings wins over them. The last rule that names one is the one read.)
-        let alternates = if alternates.is_empty() {
+        let family = if alternates.is_empty() { String::new() } else { self.family_of(c) };
+        // (Of a font the page brings alone: Edge 159 draws an installed one's as if none was asked.)
+        let own = || self.cascade.font_faces.iter().any(|r| r.family == family && !r.face.is_empty()) || crate::site::site_family(&face).is_some();
+        let alternates = if alternates.is_empty() || !own() {
             String::new()
         } else {
-            let family = self.family_of(c);
             crate::var_instance::alternate_settings(alternates, |kind, name| {
                 let rules = self.cascade.font_faces.iter().rev().filter(|r| r.family == family);
                 rules.flat_map(|r| r.alternates.iter().rev()).find(|a| a.0 == kind && a.1 == name).map(|a| a.2.clone())
@@ -2438,7 +2522,9 @@ impl Compilation {
             self.viewport_elements.insert(element);
         }
         let keep = key.filter(|_| {
-            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_viewport && !self.reads_attributes
+            // (A scope of anchors is its element's own: one as it would have the same.)
+            let scope = c.anchor_scopes.as_ref().and_then(|all| all.last()).is_some_and(|own| own.of == element);
+            self.matched.is_some() && own_sink.is_empty() && own_not_drawn.is_empty() && self.warnings.len() == warnings_before && !self.uses_viewport && !self.reads_attributes && !scope
         });
         outer_sink.extend(own_sink);
         outer_not_drawn.extend(own_not_drawn);
@@ -3069,7 +3155,11 @@ fn svg_name(tag: &str) -> &str {
 
 /// Those an inline svg inherits from the boxes around it (SVG 2: fill, stroke and theirs are inherited properties, on an
 /// HTML element as on a shape).
-pub(super) const SVG_INHERITED: [&str; 14] = [
+pub(super) const SVG_INHERITED: [&str; 18] = [
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "paint-order",
     "fill",
     "fill-opacity",
     "fill-rule",
@@ -3087,7 +3177,21 @@ pub(super) const SVG_INHERITED: [&str; 14] = [
 ];
 
 /// The SVG properties an inline svg's elements take from the page's rules (`inline_svg`), in the order they are written.
-const SVG_PAGE_PROPERTIES: [&str; 24] = [
+const SVG_PAGE_PROPERTIES: [&str; 38] = [
+    "pointer-events",
+    "filter",
+    "clip-path",
+    "mask",
+    "flood-color",
+    "flood-opacity",
+    "marker",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "paint-order",
+    "vector-effect",
+    "mix-blend-mode",
+    "word-spacing",
     "fill",
     "fill-opacity",
     "fill-rule",

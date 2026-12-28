@@ -1,0 +1,118 @@
+// from: a8423760
+include std.dom;
+import site.{Page, Lead, Example, Yet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Images, vidéos, sons et pages dans la page. Leurs fichiers sont ceux de votre dossier.</Lead>
+        <Example id="reference/html/media"/>
+        <p>Lancez la vidéo, puis le son. Remplacez <code>media="(min-width: 500px)"</code> par <code>200px</code> et la mare bleue prend la place de la verte.</p>
+        <h3 id="el-img"><code>&lt;img&gt;</code></h3>
+        <p>Une image : PNG, JPEG, GIF, WebP, AVIF ou SVG.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>le fichier</td></tr>
+                <tr><td><code>alt</code></td><td>ce que dit l’image, en mots. Vide pour une décoration</td></tr>
+                <tr><td><code>width</code>, <code>height</code></td><td>sa taille, réservée avant l’arrivée du fichier</td></tr>
+                <tr><td><code>srcset</code>, <code>sizes</code></td><td>d’autres fichiers pour d’autres largeurs et densités</td></tr>
+                <tr><td><code>loading</code></td><td><code>lazy</code> attend que l’image approche de la fenêtre</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : dans la ligne du texte, à sa taille. Avec un fichier illisible : une petite icône et les mots de <code>alt</code>.</p>
+        <p>Attention. Pour remplir un cadre sans déformer, donnez <code>width</code>, <code>height</code> et <code>object-fit: cover</code>.</p>
+        <h3 id="el-picture"><code>&lt;picture&gt;</code></h3>
+        <p>Propose plusieurs fichiers pour une image : le premier <code>&lt;source&gt;</code> qui convient l’emporte, et l’<code>&lt;img&gt;</code> l’affiche.</p>
+        <p>Au départ : ce que dessine son <code>&lt;img&gt;</code>.</p>
+        <p>Attention. L’<code>&lt;img&gt;</code> vient en dernier, et il est obligatoire.</p>
+        <h3 id="el-source"><code>&lt;source&gt;</code></h3>
+        <p>Un choix, dans <code>&lt;picture&gt;</code>, <code>&lt;video&gt;</code> ou <code>&lt;audio&gt;</code>.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>srcset</code>, <code>media</code></td><td>dans une image : le fichier, et quand le prendre</td></tr>
+                <tr><td><code>src</code>, <code>type</code></td><td>dans une vidéo ou un son : le fichier et son format</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien.</p>
+        <h3 id="el-figure"><code>&lt;figure&gt;</code></h3>
+        <p>Une image, un dessin ou du code, avec sa légende.</p>
+        <p>Au départ : un bloc en retrait de 40 px de chaque côté.</p>
+        <h3 id="el-figcaption"><code>&lt;figcaption&gt;</code></h3>
+        <p>La légende d’une <code>&lt;figure&gt;</code>.</p>
+        <p>Au départ : un bloc.</p>
+        <h3 id="el-video"><code>&lt;video&gt;</code></h3>
+        <p>Une vidéo, un fichier MP4 ou WebM de votre dossier.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>le fichier</td></tr>
+                <tr><td><code>controls</code></td><td>lecture, durée, son et plein écran</td></tr>
+                <tr><td><code>autoplay</code></td><td>démarrer tout de suite. Il faut aussi <code>muted</code></td></tr>
+                <tr><td><code>loop</code>, <code>muted</code></td><td>en boucle ; sans le son</td></tr>
+                <tr><td><code>poster</code></td><td>l’image montrée avant la lecture</td></tr>
+                <tr><td><code>width</code>, <code>height</code></td><td>sa taille</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : son image tient entière dans son cadre (<code>object-fit: contain</code>).</p>
+        <p>Attention. Une vidéo se lit depuis votre dossier. Une adresse web dans <code>src</code> ne se lit pas : livrez le fichier avec l’application.</p>
+        <h3 id="el-audio"><code>&lt;audio&gt;</code></h3>
+        <p>Un son.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>le fichier</td></tr>
+                <tr><td><code>controls</code></td><td>la barre avec lecture et durée</td></tr>
+                <tr><td><code>autoplay</code>, <code>loop</code>, <code>muted</code></td><td>comme pour une vidéo</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : une barre avec <code>controls</code>, rien sans lui.</p>
+        <h3 id="el-track"><code>&lt;track&gt;</code></h3>
+        <p>Sous-titres ou chapitres d’une vidéo.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>un fichier WebVTT</td></tr>
+                <tr><td><code>kind</code></td><td><code>subtitles</code>, <code>captions</code>, <code>chapters</code> et ainsi de suite</td></tr>
+                <tr><td><code>srclang</code>, <code>label</code></td><td>la langue, et son nom dans un menu</td></tr>
+                <tr><td><code>default</code></td><td>celle à montrer</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien.</p>
+        <p>Attention. Des sous-titres lus dans un fichier : <Yet/> Aujourd’hui, inscrivez-les dans les images de la vidéo, ou affichez votre texte à côté à partir de l’événement <code>timeupdate</code>.</p>
+        <h3 id="el-iframe"><code>&lt;iframe&gt;</code></h3>
+        <p>Une autre page dans celle-ci.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>une page de votre dossier</td></tr>
+                <tr><td><code>srcdoc</code></td><td>le HTML lui-même</td></tr>
+                <tr><td><code>width</code>, <code>height</code></td><td>sa taille</td></tr>
+                <tr><td><code>loading</code></td><td><code>lazy</code> attend qu’elle approche</td></tr>
+                <tr><td><code>title</code></td><td>ce qu’elle contient, pour un lecteur d’écran</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : un cadre avec une bordure de 2 px.</p>
+        <p>Attention. Écrivez <code>border: 0</code> pour retirer le cadre.</p>
+        <h3 id="el-embed"><code>&lt;embed&gt;</code></h3>
+        <p>Un fichier montré dans la page, une image par exemple.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code>, <code>type</code></td><td>le fichier et son format</td></tr>
+                <tr><td><code>width</code>, <code>height</code></td><td>sa taille</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : ce que dessine le fichier, dans le cadre que vous lui donnez.</p>
+        <h3 id="el-object"><code>&lt;object&gt;</code></h3>
+        <p>Comme <code>&lt;embed&gt;</code>, avec quelque chose à montrer si le fichier échoue.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>data</code>, <code>type</code></td><td>le fichier et son format</td></tr>
+                <tr><td><code>width</code>, <code>height</code></td><td>sa taille</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : ce que dessine le fichier. Sinon ce qui se trouve dans l’élément.</p>
+    </Page>;
+}

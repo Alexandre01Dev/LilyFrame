@@ -1,0 +1,168 @@
+// from: 3c479db2
+include std.dom;
+import site.{Page, Lead, Window, Example, Run, InFroglet, InHtml, Change, Folder, Term, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Un disque sort de sa pochette, tourne, et s’arrête où il est. Le reste de la page ne bouge pas, et le disque non plus,
+            pour qui demande du calme.
+        </Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/10-motion"/></div>
+        <p>
+            Appuyez sur <em>Écouter</em>, puis sur <em>Pause</em>. Vous allez faire cette fenêtre en cinq morceaux, dans un dossier
+            nommé <code>record</code>, « disque ». Le programme change une classe, et la feuille de style fait tout le reste.
+        </p>
+
+        <h2>D’un endroit à un autre</h2>
+        <Example id="learn/10-motion/1-slide"/>
+        <p>
+            Appuyez deux fois sur le bouton. La classe autour du disque passe
+            de <code>away</code>, « rangé », à <code>out</code>, « sorti », et revient. Dans la feuille de
+            style, <code>translate</code> donne une place pour chacune : 26 pixels à droite quand le disque est rangé, 54 quand il
+            est sorti. La pochette, elle, va de 50 à gauche.
+        </p>
+        <p>
+            Sans rien de plus, ils sauteraient. <code>transition: translate 0.8s</code> les fait passer par tous les endroits entre
+            les deux, en huit dixièmes de seconde. La règle vaut quelle que soit la classe autour d’eux : elle marche aussi au
+            retour.
+        </p>
+        <p>
+            Ce qui suit est l’allure. <code>cubic-bezier(0.2, 0.9, 0.3, 1)</code> part vite et arrive en douceur, comme une chose
+            qu’une main a poussée.
+        </p>
+        <p>
+            <strong>À vous.</strong> Écrivez <code>linear</code> à la place
+            de <code>cubic-bezier(0.2, 0.9, 0.3, 1)</code>. Le disque garde la même vitesse jusqu’au bout et s’arrête net. Un
+            ascenseur fait cela, pas une main.
+        </p>
+
+        <h2>Il tourne</h2>
+        <Example id="learn/10-motion/2-turn"/>
+        <p>
+            Une transition va d’un état à un autre. Un disque qui tourne n’a pas d’autre état : il tourne tant que la musique dure.
+            C’est une animation. <code>@keyframes turn</code> dit où elle arrive, un
+            tour. <code>animation: turn 2s linear infinite</code> dit en combien de temps, à quelle allure, et combien de fois. Ici,
+            une vitesse égale est juste.
+        </p>
+        <p>
+            Regardez maintenant le petit trait sur l’étiquette, et appuyez sur <em>Pause</em>. Le trait revient d’un bond à sa
+            place du début. La classe est partie, l’animation est partie avec elle, et le disque est comme s’il n’avait jamais
+            tourné. Le morceau suivant répare cela.
+        </p>
+        <p>
+            <strong>À vous.</strong> Écrivez <code>0.5s</code> à la place de <code>2s</code>. Moss et Dew chantent quatre fois plus vite.
+        </p>
+
+        <h2>S’arrêter où il est</h2>
+        <Example id="learn/10-motion/3-pause"/>
+        <p>
+            L’animation est maintenant dans les deux classes. <code>.record</code> a une ligne de
+            plus, <code>animation-play-state: paused</code>, qui la retient. On n’enlève plus rien : le disque s’arrête où il est,
+            et repart de là.
+        </p>
+        <p>
+            <strong>À vous.</strong> Dans la ligne d’<code>animation</code>, écrivez <code>steps(12)</code> à la place
+            de <code>linear</code>. Le disque fait son tour en douze bonds, comme l’aiguille d’une horloge.
+        </p>
+
+        <h2>Bouger une chose, pas la page</h2>
+        <Example id="learn/10-motion/4-words"/>
+        <p>
+            Des mots viennent sous les noms quand la musique commence. Ils étaient là depuis le début, à leur
+            place. <code>opacity: 0</code> les cache, et <code>translate</code> les tient 8 pixels trop
+            haut. <code>transition-delay</code> laisse d’abord sortir le disque.
+        </p>
+        <p>
+            <strong>À vous.</strong> Dans <code>.quiet</code>, écrivez <code>display: none;</code> à la place
+            de <code>opacity: 0;</code>. Appuyez sur <em>Écouter</em>. Les mots apparaissent d’un coup, et tout saute pour leur
+            faire de la place, même le bouton sous votre doigt. Remettez <code>opacity: 0;</code>.
+        </p>
+        <p>
+            <code>translate</code>, <code>rotate</code>, <code>scale</code> et <code>opacity</code> changent la façon de dessiner
+            une chose. Sa place reste la sienne, et les autres n’en savent rien. Avec <code>width</code>, <code>margin</code> ou
+            encore <code>display</code>, c’est la place elle-même qui change. Toutes les autres doivent retrouver la leur, et dans
+            une animation cela arrive à chaque <Term id="frame">image</Term>. Pour ce qui bouge, prenez les quatre premières.
+        </p>
+
+        <h2>Pour qui en demande moins</h2>
+        <Example id="learn/10-motion/5-calm"/>
+        <p>
+            Certaines personnes ont la nausée devant une chose qui glisse ou qui tourne. Dans les réglages de leur système, elles
+            demandent moins de mouvement, et <code>prefers-reduced-motion: reduce</code> est vrai pour elles. Le disque est alors
+            dehors tout de suite, et ne tourne pas. Les mots viennent toujours en douceur, car une couleur qui monte ne bouge pas.
+            Rien d’utile n’est perdu : le bouton dit <em>Pause</em>, et les mots disent quelle chanson passe.
+        </p>
+        <p>Une option de la commande ouvre votre fenêtre comme ces personnes la voient :</p>
+        <InFroglet><Run command="froglight --site out --size 380x480 --reduced-motion on" on="Windows, macOS"/></InFroglet>
+        <InHtml><Run command="froglight --site record --size 380x480 --reduced-motion on" on="Windows, macOS"/></InHtml>
+        <p>
+            <strong>À vous.</strong> Pour le voir dans cette page, écrivez <code>no-preference</code> à la place
+            de <code>reduce</code>, puis appuyez sur <em>Écouter</em>.
+        </p>
+
+        <h2>Combien, et combien de temps</h2>
+        <ul>
+            <li>Ce qui répond à un clic est court, une demi-seconde ou moins. Une chose qui traverse la fenêtre peut prendre un peu
+                plus.</li>
+            <li>Une seule chose bouge à la fois, ou deux qui vont ensemble, comme la pochette et son disque.</li>
+            <li>Ce qui continue sans fin a une raison. Ce disque tourne parce que la musique passe, et cela se voit de l’autre bout
+                de la pièce.</li>
+        </ul>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Un disque qui tourne. À vous de choisir la chanson : <Xref page="guides/sound-video">Son et vidéo</Xref> la joue.</p>
+        <Folder id="learn/10-motion"/>
+
+        <Recap>
+            <ul>
+                <li><code>transition</code> va en douceur d’un état à un autre, dans les deux sens.</li>
+                <li><code>@keyframes</code> et <code>animation</code> font un mouvement qui dure,
+                    et <code>animation-play-state</code> le retient.</li>
+                <li><code>translate</code>, <code>rotate</code>, <code>scale</code> et <code>opacity</code> bougent une chose sans
+                    bouger la page.</li>
+                <li><code>prefers-reduced-motion</code> garde la page calme pour qui le demande. Les deux références
+                    sont <Xref page="reference/css/transitions">Les transitions</Xref> et <Xref page="reference/css/animations">Les animations</Xref>.</li>
+            </ul>
+            <Try>Le bouton doit s’enfoncer un peu sous le doigt, et revenir.</Try>
+            <Answer>
+                <Change file="record/record.css" text={" button:focus-visible { outline-color: var(--ink); }\n" +
+                    "+button { transition: scale 0.1s; }\n" +
+                    "+button:active { scale: 0.95; }"}/>
+                <p>
+                    <code>:active</code> est le temps pendant lequel on appuie. Un dixième de seconde suffit : on le sent plus qu’on
+                    ne le voit.
+                </p>
+            </Answer>
+            <Try>Devant le nom de la chanson, faites danser trois petites barres.</Try>
+            <Answer>
+                <Change file="record/record.fletx" text={"         <p class={if (playing) css.now else css.quiet}>\n" +
+                    "+            <i></i><i></i><i></i>\n" +
+                    "             Face A, première chanson"}/>
+                <Change file="record/record.css" text={" .now { transition-delay: 0.5s; }\n" +
+                    "+i {\n" +
+                    "+  display: inline-block;\n" +
+                    "+  width: 4px;\n" +
+                    "+  height: 14px;\n" +
+                    "+  margin-right: 3px;\n" +
+                    "+  background: #ff7a2f;\n" +
+                    "+  transform-origin: bottom;\n" +
+                    "+  animation: beat 0.4s ease-in-out infinite alternate;\n" +
+                    "+}\n" +
+                    "+i:nth-child(2) { animation-delay: -0.15s; }\n" +
+                    "+i:nth-child(3) {\n" +
+                    "+  margin-right: 8px;\n" +
+                    "+  animation-delay: -0.3s;\n" +
+                    "+}\n" +
+                    "+@keyframes beat { from { scale: 1 0.3; } }"}/>
+                <Change file="record/record.css" text={"-  .record, .turning { animation: none; }\n" +
+                    "+  .record, .turning, i { animation: none; }"}/>
+                <p>
+                    <code>alternate</code> va dans un sens, puis dans l’autre. Un délai sous zéro commence au milieu du mouvement, et
+                    les trois barres ne bougent plus ensemble. Le dernier changement tient la promesse faite à ceux qui demandent du
+                    calme.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

@@ -1,0 +1,79 @@
+role server
+include std.json as json;
+include lilyframe;
+include lilyframe.server;
+import lilyframe.orm.{Repository};
+
+fun failure(fault: Error): Reply {
+    if (fault.code == "LILY_NOT_FOUND") { return problem(404, "not_found"); }
+    if (fault.code == "LILY_CONFLICT") { return problem(409, "stale_revision"); }
+    if (fault.code == "LILY_INVALID_INPUT") { return problem(400, "invalid_input"); }
+    throw fault;
+}
+
+fun number(raw: String): Int {
+    try { return restInt(raw); }
+    catch (fault: Error) { throw Error("LILY_INVALID_INPUT", "Expected an integer."); }
+}
+
+fun owner(ctx: Context): String {
+    const name = ctx.state.get("user");
+    if (name == null || name == "") { throw Error("LILY_SCOPE", "An authenticated owner is required."); }
+    return name;
+}
+
+/// A route is bound explicitly. The guard sets ctx.state["user"] before any row lookup.
+///
+/// **Failure behavior**
+///
+/// Registration rejects invalid or duplicate routes. The guard must supply a user or LILY_SCOPE is raised. Input, missing rows, stale writes and media type errors map to HTTP 400, 404, 409 and 415. A notification failure happens after the commit.
+///
+/// @example
+/// ```froglet
+/// collection(app, "/tasks", tasks, authenticated, readDraft, writeTask, changed);
+/// ```
+export fun collection<I, T>(service: LilyServer, path: String, repo: Repository<I, T>, guard: fun(Context): Reply?, read: fun(String): I, write: fun(T): String, changed: fun(String, String): Void) {
+    const root = actionPath(path);
+    const item = root + "/{id}";
+    service.get(root, guard, fun(ctx: Context): Reply {
+        try {
+            const after = number(ctx.query.get("after") ?? "0");
+            const fallback = if (repo.maxPageSize < 25) repo.maxPageSize else 25;
+            const limit = number(ctx.query.get("limit") ?? str(fallback));
+            const field = ctx.query.get("field") ?? "";
+            return jsonReply(repo.page(owner(ctx), after, limit, field, ctx.query.get("value") ?? "null"));
+        } catch (fault: Error) { return failure(fault); }
+    });
+    service.get(item, guard, fun(ctx: Context): Reply {
+        try { return jsonReply(write(repo.get(owner(ctx), number(ctx.params["id"])))); }
+        catch (fault: Error) { return failure(fault); }
+    });
+    fun change(ctx: Context): Reply {
+        const user = owner(ctx);
+        const deleting = ctx.method == "DELETE";
+        const creating = ctx.method == "POST";
+        if (!deleting && !jsonType(ctx.header("content-type") ?? "")) { return problem(415, "expected_json"); }
+        var parsing = false;
+        try {
+            const id = if (creating) 0 else number(ctx.params["id"]);
+            const version = if (creating) 0 else number(ctx.query.get("revision") ?? "");
+            if (deleting) {
+                const previous = repo.remove(user, id, version);
+                changed(user, "delete");
+                return jsonReply(write(previous));
+            }
+            parsing = true;
+            const input = read(ctx.body);
+            parsing = false;
+            const row = if (creating) repo.create(user, input) else repo.update(user, id, version, input);
+            changed(user, if (creating) "create" else "update");
+            return jsonReply(write(row), if (creating) 201 else 200);
+        } catch (fault: Error) {
+            if (parsing) { return problem(400, "invalid_input"); }
+            return failure(fault);
+        }
+    }
+    service.route("POST", root, guard, change);
+    service.route("PUT", item, guard, change);
+    service.route("DELETE", item, guard, change);
+}

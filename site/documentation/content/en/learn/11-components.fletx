@@ -1,0 +1,64 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A list that changes, a piece of screen used several times, and colours with names: what a screen needs when it grows.</Lead>
+        <Example id="learn/11-components"/>
+        <p>Type a task and press <kbd>Enter</kbd>. Tick a box: the line fades, and the number at the bottom follows.</p>
+        <p>
+            There is no <code>index.html</code> any more. When a screen comes alone, frog writes its page, under the name of the
+            screen: <code>tasks.html</code>. This is what <code>--page</code> asks for.
+        </p>
+
+        <h2>A list is a state</h2>
+        <p>
+            <code>state tasks</code> holds the tasks. To change it, you give it another list: <code>tasks[:]</code> makes a
+            copy, <code>map</code> makes one where a line is different. The page changes the lines that differ, and leaves the others alone.
+        </p>
+        <p>
+            For this it must know which line is which. That is what <code>key(task.id)</code> says in the loop. Without a key, a box
+            that you have ticked could land on its neighbour.
+        </p>
+        <p>
+            <code>derived left</code> is counted from the list. You never set it: it is right each time the list changes.
+        </p>
+
+        <h2>A component is a function</h2>
+        <Excerpt id="learn/11-components" file="row.fletx"/>
+        <p>
+            <code>Row</code> receives a task and gives back a line. You use it as a tag, <code>{"<Row …/>"}</code>, as you use <code>li</code>. It
+            does not know the list. When somebody ticks the box, it calls <code>onToggle</code>, which the screen has given to it.
+        </p>
+        <p>
+            Cut a screen when a part of it has a name of its own, or comes back twice. Not before.
+        </p>
+
+        <h2>Styles with names</h2>
+        <Excerpt id="learn/11-components" file="tasks.moss"/>
+        <p>
+            MOSS is Froglet’s language for styles. The properties are those of CSS. Three things are new:
+        </p>
+        <ul>
+            <li><strong>tokens</strong> are your colours, by name. The second line gives the same names their colours for the night;</li>
+            <li><strong>page</strong> is for the page as a whole, and <strong>style</strong> for one thing: <code>s.add</code> is the class of the button;</li>
+            <li><strong>variant</strong> is a state of that thing. <code>s.row(done: task.done)</code> puts it on or takes it off.</li>
+        </ul>
+        <p>
+            You can still use a <code>.css</code> file, as the notes do. MOSS adds one comfort: a name that does not exist is an error, not a
+            style that is missing.
+        </p>
+
+        <h2>When something is wrong</h2>
+        <p><strong>frog does not know a name.</strong> It is often a letter:</p>
+        <Run command="frog build --target web tasks/tasks.fletx -o out" output="learn/11-components/output/misspelt.txt"/>
+        <p>
+            <strong>The list changes and the page does not.</strong> <code>tasks.add(…)</code> changes the list from the inside, and
+            nobody hears of it. Make a copy, add to the copy, then write <code>tasks = more</code>.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>The three habits of a Froglet screen. Next, <Xref page="learn/12-screens">several screens</Xref>.</p>
+        <Folder id="learn/11-components"/>
+    </Page>;
+}

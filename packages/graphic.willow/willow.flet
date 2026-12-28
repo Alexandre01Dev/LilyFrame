@@ -11,16 +11,31 @@ import graphic.willow.paint.{Lights, Material, Paint};
 
 /// Something with a place. What it holds moves with it.
 export class Thing {
+    /// Position relative to the parent.
     var at: Vec3;
     /// Around x, then y, then z, in radians.
     var turn: Vec3;
+    /// Scale along each local axis.
     var size: Vec3;
+    /// Whether the scene should visit this object for drawing.
     var isShown: Bool = true;
+    /// Containing object, or null at the root.
     var parent: Thing? = null;
+    /// Objects that inherit this transform.
     var children: List<Thing> = [];
     /// From the thing to the world, as the last frame had it. Null before the first.
     var world: Any? = null;
 
+    /// Initialize `Thing`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A new node is detached. Attach it to the scene and avoid cycles.
+    ///
+    /// @example
+    /// ```froglet
+    /// Thing();
+    /// ```
     init(at: Vec3? = null, turn: Vec3? = null, size: Vec3? = null) {
         this.at = at ?? Vec3(0.0, 0.0, 0.0);
         this.turn = turn ?? Vec3(0.0, 0.0, 0.0);
@@ -28,6 +43,15 @@ export class Thing {
     }
 
     /// Puts `child` in this one, and takes it out of the one it was in.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A hierarchy cycle raises willow. Adding an already attached child changes its parent.
+    ///
+    /// @example
+    /// ```froglet
+    /// group.add(mesh);
+    /// ```
     fun add(child: Thing) {
         if (this.isIn(child)) {
             throw Error("willow", "A thing cannot be put in itself.");
@@ -38,12 +62,30 @@ export class Thing {
     }
 
     /// Is this one `other`, or somewhere in it?
+    ///
+    /// **Failure behavior**
+    ///
+    /// A node outside the requested ancestry gives false.
+    ///
+    /// @example
+    /// ```froglet
+    /// mesh.isIn(group);
+    /// ```
     fun isIn(other: Thing): Bool {
         const parent = this.parent;
         return this == other || (parent != null && (parent as Thing).isIn(other));
     }
 
     /// Takes this one out of the one it is in.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A node without a parent needs no detachment.
+    ///
+    /// @example
+    /// ```froglet
+    /// mesh.leave();
+    /// ```
     fun leave() {
         const parent: Thing? = this.parent;
         if (parent == null) {
@@ -62,13 +104,27 @@ export class Thing {
 
 /// A form drawn with a material.
 export class Mesh extends Thing {
+    /// Vertex and index data for the surface.
     var form: Form;
+    /// Shader and compositing settings.
     var material: Material;
+    /// Number of copies to draw.
     var instances: Int = 1;
+    /// Reusable submission for this mesh.
     var draw: Draw? = null;
     /// The same thing as the sun sees it.
     var cast: Draw? = null;
 
+    /// Initialize `Mesh`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Check that the geometry supplies the channels needed by the material before drawing.
+    ///
+    /// @example
+    /// ```froglet
+    /// Mesh(cube, surface);
+    /// ```
     init(form: Form, material: Material? = null, at: Vec3? = null, turn: Vec3? = null, size: Vec3? = null) {
         super(at, turn, size);
         this.form = form;
@@ -79,12 +135,27 @@ export class Mesh extends Thing {
 /// A sun shines on everything the same way, from its place towards (0, 0, 0). A lamp shines around itself up to `reach`.
 /// The first sun with a `shadow` makes some, that far around what the camera looks at: the smaller, the sharper.
 export class Light extends Thing {
+    /// Whether this is a directional light.
     var isSun: Bool;
+    /// Light tint.
     var color: Vec3;
+    /// Multiplier for emitted light.
     var strength: Float;
+    /// Range of a local light.
     var reach: Float;
+    /// Shadow setting for the light.
     var shadow: Float;
 
+    /// Initialize `Light`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use a positive reach for a local light. A light outside the hierarchy cannot illuminate it.
+    ///
+    /// @example
+    /// ```froglet
+    /// Light(strength: 0.8);
+    /// ```
     init(isSun: Bool = true, color: Vec3? = null, strength: Float = 1.0, reach: Float = 10.0, at: Vec3? = null, shadow: Float = 0.0) {
         super(at ?? Vec3(1.0, 2.0, 1.5));
         this.isSun = isSun;
@@ -97,14 +168,29 @@ export class Light extends Thing {
 
 /// It stands at a place and looks at another. It is not a thing of the tree.
 export class Camera {
+    /// Eye position in world space.
     var at: Vec3;
+    /// Point the camera faces.
     var look: Vec3;
+    /// Direction treated as vertical.
     var up: Vec3;
     /// How much it sees from bottom to top, in radians.
     var angle: Float;
+    /// Distance to the near clipping plane.
     var near: Float;
+    /// Distance to the far clipping plane.
     var far: Float;
 
+    /// Initialize `Camera`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Keep the near plane positive and below the far plane to avoid invalid projection.
+    ///
+    /// @example
+    /// ```froglet
+    /// Camera(near: 0.1, far: 100.0);
+    /// ```
     init(at: Vec3? = null, look: Vec3? = null, angle: Float = 0.8, near: Float = 0.1, far: Float = 100.0) {
         this.at = at ?? Vec3(0.0, 1.0, 4.0);
         this.look = look ?? Vec3(0.0, 0.0, 0.0);
@@ -117,11 +203,23 @@ export class Camera {
 
 /// What is under a point of the picture.
 export class Hit {
+    /// Surface selected by the ray.
     var mesh: Mesh;
     /// Where, in the world, and how far from the eye.
     var at: Vec3;
+    /// Distance along the ray.
     var far: Float;
 
+    /// Initialize `Hit`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// This packages an intersection supplied by the caller. It does not test the ray.
+    ///
+    /// @example
+    /// ```froglet
+    /// Hit(mesh, position, 4.0);
+    /// ```
     init(mesh: Mesh, at: Vec3, far: Float) {
         this.mesh = mesh;
         this.at = at;
@@ -129,45 +227,75 @@ export class Hit {
     }
 }
 
+/// Collect a hierarchy of objects into a frame for rendering and picking.
+///
 /// ```froglet
 /// const scene = Scene();
 /// scene.root.add(Light());
 /// scene.root.add(Mesh(box(), Paint(color: Color(0.9, 0.5, 0.2))));
 /// const frame = scene.frame(1280, 720);
-/// for (draw in frame.draws) { ... }
+/// print(frame.draws.length);
 /// ```
 export class Scene {
+    /// Parent of the scene hierarchy.
     var root: Thing;
+    /// Active viewpoint.
     var camera: Camera;
     /// The light that comes from everywhere.
     var ambient: Vec3;
+    /// Matrix storage and operations used for this scene.
     var maths: Maths;
+    /// Reusable frame produced by the scene.
     var last: Frame;
+    /// Lighting data shared with materials.
     var lights: Lights;
+    /// Scratch transform used during projection and picking.
     var own: Any;
+    /// Meshes gathered during traversal.
     var meshes: List<Mesh> = [];
+    /// Active lights collected for the frame.
     var shining: List<Light> = [];
+    /// Programs prepared for this scene.
     var programs: List<Program> = [];
     /// The six sides of what the camera sees, a x + b y + c z + d with what is inside positive, then the eye.
     var sight: Any;
     /// One number for each draw, in the order the draws take.
     var order: List<Int> = [];
+    /// Candidate submissions before sorting.
     var found: List<Draw> = [];
+    /// Inverse camera matrix for projecting screen points into the scene.
     var back: Any;
+    /// Whether picking has valid frame data.
     var canSee: Bool = false;
     /// The camera and the shape of the picture `sight` was worked out for: it is worked out again when they change.
     var seen: Camera? = null;
+    /// Aspect ratio used to compute the camera matrix.
     var ratio: Float;
+    /// Whether the latest camera matrix was invertible.
     var hasBack: Bool = false;
     /// The same for the sun that makes shadows: from where, around what, how far.
     var sunSight: Any? = null;
+    /// Eye position for the shadow camera.
     var sunAt: Vec3;
+    /// Target of the shadow camera.
     var sunLook: Vec3;
+    /// Far clipping distance for shadow rendering.
     var sunFar: Float;
     /// The picture the host draws the shadows into (Shade). Without one there is no shadow.
     var map: Texture? = null;
+    /// Reusable shadow projection state.
     var caster: Cast? = null;
 
+    /// Initialize `Scene`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use one maths implementation consistently across all transform buffers.
+    ///
+    /// @example
+    /// ```froglet
+    /// Scene();
+    /// ```
     init(maths: Maths? = null) {
         this.maths = maths ?? Maths();
         this.root = Thing();
@@ -185,6 +313,15 @@ export class Scene {
     }
 
     /// Works out one frame of `width` by `height` pixels. What it gives is used again by the next call.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use nonzero dimensions for projection and picking. A material or scene callback can propagate errors.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.frame(1280, 720);
+    /// ```
     fun frame(width: Int, height: Int): Frame {
         const frame = this.last;
         frame.width = width;
@@ -212,6 +349,15 @@ export class Scene {
     }
 
     /// Is the camera as it was when its matrix was worked out?
+    ///
+    /// **Failure behavior**
+    ///
+    /// A changed camera or aspect ratio requires a fresh view calculation.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.isSeenAs(16.0 / 9.0);
+    /// ```
     fun isSeenAs(ratio: Float): Bool {
         const camera = this.camera;
         const seen: Camera? = this.seen;
@@ -220,6 +366,15 @@ export class Scene {
     }
 
     /// The matrix of the camera, its eye, and the sides of what it sees.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A noninvertible view prevents picking. Keep camera position and look target distinct.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.see(16.0 / 9.0);
+    /// ```
     fun see(ratio: Float) {
         const camera = this.camera;
         const seen = Camera(camera.at, camera.look, camera.angle, camera.near, camera.far);
@@ -250,6 +405,15 @@ export class Scene {
     }
 
     /// The six sides of what a camera sees, then its eye.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Supply a matrix from the active maths implementation. Mixed list and native representations can fail to cast.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.sidesOf(viewProjection, camera.at);
+    /// ```
     fun sidesOf(m: Any, eye: Vec3): Any {
         const maths = this.maths;
         const x = maths.get(m, 3);
@@ -271,6 +435,16 @@ export class Scene {
         return maths.numbers(sides);
     }
 
+    /// Traverse visible descendants and update their world transforms, meshes and lights.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Hidden branches are skipped. The parent transform must belong to this scene's maths implementation.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.walk(scene.root, null);
+    /// ```
     fun walk(thing: Thing, parent: Any?) {
         if (!thing.isShown) {
             return;
@@ -293,6 +467,15 @@ export class Scene {
     }
 
     /// What the first sun that makes shadows sees: a square of the world, seen from far away.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A frame with no eligible shadow source has no shadow pass.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.shade();
+    /// ```
     fun shade() {
         const shade = this.last.shade;
         shade.isOn = false;
@@ -338,6 +521,15 @@ export class Scene {
 
     /// The camera of a sun at `from`, that looks towards the middle of the world and sees `shadow` around what the
     /// camera looks at.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Supply a positive shadow extent and a valid light transform. Degenerate projections cannot give usable depth.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.shine(shadowPass, sunPosition, 12.0);
+    /// ```
     fun shine(shade: Shade, from: Vec3, shadow: Float) {
         const back = unit(from.x, from.y, from.z, Vec3(0.0, 1.0, 0.0));
         const right = unit(back.z, 0.0, 0.0 - back.x, Vec3(1.0, 0.0, 0.0));
@@ -372,6 +564,16 @@ export class Scene {
         cast.deep = far;
     }
 
+    /// Find the directional light used to prepare a shadow pass.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Returns null when no eligible sun casts a shadow.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.sunWithShadow();
+    /// ```
     fun sunWithShadow(): Light? {
         for (light in this.shining) {
             if (light.isSun && light.shadow > 0.0) {
@@ -382,6 +584,15 @@ export class Scene {
     }
 
     /// Hands the lights to every material, suns first, eight at most. The sun that makes shadows is the first.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The frame uses a limited light list. Custom material lighting callbacks may fail.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.light();
+    /// ```
     fun light() {
         const lights = this.lights;
         const shade = this.last.shade;
@@ -413,6 +624,16 @@ export class Scene {
         }
     }
 
+    /// Append one transformed light, scaled by its strength, to the current source list.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A ninth source is ignored. Calculate the light's world transform before adding it.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.give(lamp);
+    /// ```
     fun give(light: Light) {
         const sources = this.lights.sources;
         if (sources.length >= 8) {
@@ -426,6 +647,15 @@ export class Scene {
     }
 
     /// Adds the draw of a mesh to the frame, unless the camera cannot see it.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Invisible or culled geometry can produce no draw. Prepare world transforms before collecting draws.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.draw(mesh);
+    /// ```
     fun draw(mesh: Mesh) {
         const form = mesh.form;
         const world = mesh.world as Any;
@@ -458,6 +688,15 @@ export class Scene {
 
     /// Solid things first, grouped by program, nearest first; then the transparent ones, farthest first. Each draw
     /// becomes one whole number that says all of that, and numbers sort without a call for each pair.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The list is reordered in place. Copy it first if insertion order matters.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.sort(frame.draws);
+    /// ```
     fun sort(draws: List<Draw>) {
         const count = draws.length;
         if (count < 2) {
@@ -497,6 +736,16 @@ export class Scene {
         }
     }
 
+    /// Find or assign a program index for draw ordering.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The index belongs to the current program list. Do not persist it as a stable shader identifier.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.programOf(draw);
+    /// ```
     fun programOf(draw: Draw): Int {
         const program = draw.shader.program();
         for (i in 0..this.programs.length) {
@@ -510,6 +759,15 @@ export class Scene {
 
     /// The nearest mesh under a point of the last frame, in its pixels from the top left. The points a shader moves and
     /// the places of instances are not known here: the form is taken as it is.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Returns null for a miss or unavailable view. Use coordinates relative to the most recent frame.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.under(320.0, 180.0);
+    /// ```
     fun under(x: Float, y: Float): Hit? {
         if (!this.canSee) {
             return null;
@@ -542,6 +800,16 @@ export class Scene {
         return Hit(found as Mesh, at, sqrt(dx * dx + dy * dy + dz * dz));
     }
 
+    /// Transform a point and divide its projected coordinates by w.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The homogeneous divisor must be nonzero. Supply a valid 4 by 4 transform.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.through(matrix, 0.0, 0.0, 1.0);
+    /// ```
     fun through(matrix: Any, x: Float, y: Float, z: Float): Vec3 {
         const m = this.maths;
         const w = m.get(matrix, 3) * x + m.get(matrix, 7) * y + m.get(matrix, 11) * z + m.get(matrix, 15);
@@ -552,6 +820,15 @@ export class Scene {
     }
 
     /// Where the line from `a` to `b` first meets the form, from 0 to 1; `best` when it does not, or later.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Returns the previous best distance if no nearer intersection is found.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.meet(form, nearPoint, farPoint, true, 1.0);
+    /// ```
     fun meet(form: Form, a: Vec3, b: Vec3, bothSides: Bool, best: Float): Float {
         const dx = b.x - a.x;
         const dy = b.y - a.y;
@@ -619,6 +896,16 @@ export class Scene {
         return least;
     }
 
+    /// Count complete vertices in a CPU-readable channel.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Returns zero for storage other than a float list. The component count must be positive.
+    ///
+    /// @example
+    /// ```froglet
+    /// scene.pointsOf(form, channel);
+    /// ```
     fun pointsOf(form: Form, channel: Channel): Int {
         const numbers = channel.numbers;
         return if (numbers is List<Float>) (numbers as List<Float>).length / channel.size else 0;

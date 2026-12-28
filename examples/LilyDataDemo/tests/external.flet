@@ -1,0 +1,14 @@
+role server
+include std.json as json;
+include std.cli as cli;
+import lilyframe.http.{connect};
+import lilyframe.{checkedAnswer};
+
+record Health { ok: Bool }
+async fun probe() {
+    const call = connect("testServer", cli.args()[0]);
+    const reply = await call("GET", "/health", "");
+    if (!json.decode<Health>(checkedAnswer(reply)).ok) { panic("health"); }
+    print("ok native HTTP");
+}
+probe().detach();

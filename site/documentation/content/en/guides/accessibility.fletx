@@ -1,0 +1,41 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Shot, Care, Yet, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page for everybody is made of right tags, a keyboard that reaches everything, colours that can be read, text that can grow and movement that can stop.</Lead>
+        <Example id="guides/accessibility"/>
+        <p>The label names the field, the buttons are buttons, and the line that says <code>Saved.</code> is announced as a status.</p>
+
+        <h2>Screen readers</h2>
+        <p><Yet/> A screen reader does not yet read a window of FrogLight. Check the same page in a browser, with the screen reader of your system: the HTML is the same.</p>
+
+        <h2>The five things to check</h2>
+        <table>
+            <thead><tr><th>Check</th><th>What to write</th></tr></thead>
+            <tbody>
+                <tr><td>right tags</td><td><code>&lt;h1></code>, <code>&lt;button></code>, <code>&lt;label for="…"></code>, <code>&lt;main></code>, <code>alt</code> on pictures</td></tr>
+                <tr><td>keyboard</td><td>Tab reaches every control, <code>:focus-visible</code> shows it: see <Xref page="guides/keyboard">keyboard</Xref></td></tr>
+                <tr><td>contrast</td><td>dark letters on a pale ground, or the reverse, and never meaning by colour alone</td></tr>
+                <tr><td>larger text</td><td>sizes in <code>rem</code>, boxes without a fixed height</td></tr>
+                <tr><td>less movement</td><td>animations inside <code>prefers-reduced-motion: no-preference</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Text that grows</h2>
+        <p>Open the window at one and a half times its size:</p>
+        <Run command={"froglight --site notes --zoom 150 --size 520x420"}/>
+        <Shot src="examples/guides/accessibility/output/larger.png" alt="The same screen at 150 percent: the title, the field and the button are larger and still in their places">
+            At 150 percent, everything is still there.
+        </Shot>
+        <p>In a real window, the person zooms with the keys of their system. Your page only has to leave room: no fixed height on a box that holds text.</p>
+        <p>Try it with a long sentence too: a button that was wide enough for Save may not be for its translation.</p>
+
+        <h2>Colours and movement</h2>
+        <p>The sheet asks what the person has chosen:</p>
+        <Code file="notes/notes.css" text={"@media (prefers-reduced-motion: no-preference) {\n  button { transition: transform .2s; }\n}\n@media (prefers-contrast: more) {\n  body { background: #fff; color: #000; }\n}"}/>
+        <p>Write the movement inside the first rule: somebody who asked for less then sees none. To try both without changing your own settings, add <code>--reduced-motion on</code> or <code>--color-scheme dark</code>. For day and night, see <Xref page="guides/dark">light and dark</Xref>.</p>
+        <Care>A grey hint in a field is not a label: it goes away with the first letter. Keep a <code>&lt;label></code>, or an <code>aria-label</code> when there is no room for words.</Care>
+        <p>The attributes that add meaning are on <Xref page="reference/html/aria">ARIA</Xref>, the media queries on <Xref page="reference/css/adapt">adapting</Xref>. Reach for ARIA only when no tag says what you mean.</p>
+    </Page>;
+}

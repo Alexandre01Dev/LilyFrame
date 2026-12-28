@@ -1,0 +1,118 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A <Term id="canvas">canvas</Term> is a surface that a script draws on: shapes, text and pictures, one over the other.</Lead>
+        <Example id="reference/web/canvas"/>
+        <p>Change a colour, or add a lily pad to the list <code>pads</code>. When the system asks for less motion, the pond is drawn once and stays still.</p>
+
+        <h2>Draw</h2>
+        <p><code>canvas.getContext("2d")</code> gives the context that draws. Set a colour, then fill. A path is begun, drawn, then filled or stroked.</p>
+        <Code type="js" text={"const ctx = canvas.getContext(\"2d\");\n" +
+            "ctx.fillStyle = \"#4f9d55\";\n" +
+            "ctx.beginPath();\n" +
+            "ctx.arc(60, 60, 40, 0, Math.PI * 2);\n" +
+            "ctx.fill();\n" +
+            "ctx.font = \"20px serif\";\n" +
+            "ctx.fillText(\"Lily\", 40, 130);"}/>
+
+        <h2>Stay sharp</h2>
+        <p><code>canvas.width</code> is counted in dots, the CSS width in pixels of the page. On a screen with two dots per pixel, give the canvas twice the dots and scale the context by <code>devicePixelRatio</code>, as the example does.</p>
+
+        <h2>Keep the picture</h2>
+        <p><code>canvas.toDataURL()</code> gives the picture as an address, and <code>canvas.toBlob(done)</code> as a <Xref page="reference/web/files">file</Xref>, in PNG or in JPEG. <code>canvas.transferControlToOffscreen()</code> hands the drawing to a <Xref page="reference/web/workers">worker</Xref>.</p>
+
+        <h2>The interfaces</h2>
+
+        <h3><code>CanvasRenderingContext2D</code></h3>
+        <p>The 2D context. Nothing to ask permission for.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>fillRect</code>, <code>strokeRect</code>, <code>clearRect</code></td><td>Rectangles, at once.</td></tr>
+                <tr><td><code>beginPath</code>, <code>moveTo</code>, <code>lineTo</code>, <code>arc</code>, <code>arcTo</code>, <code>ellipse</code>, <code>rect</code>, <code>roundRect</code>, <code>quadraticCurveTo</code>, <code>bezierCurveTo</code>, <code>closePath</code></td><td>Build a path.</td></tr>
+                <tr><td><code>fill</code>, <code>stroke</code>, <code>clip</code>, <code>isPointInPath</code>, <code>isPointInStroke</code></td><td>Use it, or ask whether a point is inside.</td></tr>
+                <tr><td><code>fillStyle</code>, <code>strokeStyle</code>, <code>lineWidth</code>, <code>lineCap</code>, <code>lineJoin</code>, <code>miterLimit</code>, <code>setLineDash</code>, <code>getLineDash</code>, <code>lineDashOffset</code></td><td>Colours and lines.</td></tr>
+                <tr><td><code>createLinearGradient</code>, <code>createRadialGradient</code>, <code>createConicGradient</code>, <code>createPattern</code></td><td>Gradients and repeated pictures.</td></tr>
+                <tr><td><code>globalAlpha</code>, <code>globalCompositeOperation</code>, <code>filter</code>, <code>shadowColor</code>, <code>shadowBlur</code>, <code>shadowOffsetX</code>, <code>shadowOffsetY</code></td><td>How it lays over what is there.</td></tr>
+                <tr><td><code>fillText</code>, <code>strokeText</code>, <code>measureText</code>, <code>font</code>, <code>textAlign</code>, <code>textBaseline</code>, <code>direction</code>, <code>letterSpacing</code>, <code>fontKerning</code></td><td>Text.</td></tr>
+                <tr><td><code>drawImage</code>, <code>getImageData</code>, <code>putImageData</code>, <code>createImageData</code>, <code>imageSmoothingEnabled</code>, <code>imageSmoothingQuality</code></td><td>Pictures and their dots.</td></tr>
+                <tr><td><code>save</code>, <code>restore</code>, <code>translate</code>, <code>rotate</code>, <code>scale</code>, <code>transform</code>, <code>setTransform</code>, <code>resetTransform</code>, <code>getTransform</code></td><td>Move the sheet, and go back.</td></tr>
+                <tr><td><code>reset</code>, <code>canvas</code>, <code>getContextAttributes</code>, <code>isContextLost</code></td><td>Start over, and the state of the context.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>CanvasGradient</code></h3>
+        <p>A passage between colours, made by a <code>create…Gradient</code> method and put in <code>fillStyle</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>addColorStop</code></td><td>A colour at a place from 0 to 1.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>CanvasPattern</code></h3>
+        <p>A picture repeated, from <code>createPattern</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>setTransform</code></td><td>Move or turn the repeats.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>Path2D</code></h3>
+        <p>A path kept for later: <code>new Path2D()</code>, a copy of another, or the text of an SVG path.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>moveTo</code>, <code>lineTo</code>, <code>arc</code>, <code>arcTo</code>, <code>ellipse</code>, <code>rect</code>, <code>roundRect</code>, <code>quadraticCurveTo</code>, <code>bezierCurveTo</code>, <code>closePath</code></td><td>As on the context.</td></tr>
+                <tr><td><code>addPath</code></td><td>Add another path.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextMetrics</code></h3>
+        <p>What <code>measureText(text)</code> gives.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>width</code></td><td>How wide the text is.</td></tr>
+                <tr><td><code>actualBoundingBoxLeft</code>, <code>actualBoundingBoxRight</code>, <code>actualBoundingBoxAscent</code>, <code>actualBoundingBoxDescent</code></td><td>The ink of these letters.</td></tr>
+                <tr><td><code>fontBoundingBoxAscent</code>, <code>fontBoundingBoxDescent</code>, <code>emHeightAscent</code>, <code>emHeightDescent</code>, <code>hangingBaseline</code>, <code>alphabeticBaseline</code>, <code>ideographicBaseline</code></td><td>The lines of the font.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ImageData</code></h3>
+        <p>A block of dots: <code>ctx.getImageData(x, y, w, h)</code>, or <code>new ImageData(w, h)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>data</code></td><td>Four numbers a dot: red, green, blue, opacity.</td></tr>
+                <tr><td><code>width</code>, <code>height</code>, <code>colorSpace</code>, <code>pixelFormat</code></td><td>Its size and the meaning of the numbers.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ImageBitmap</code></h3>
+        <p>A picture ready to draw: <code>await createImageBitmap(source)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>width</code>, <code>height</code>, <code>close</code></td><td>Its size, and freeing its memory.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>OffscreenCanvas</code></h3>
+        <p>A canvas that is not in the page, also usable in a worker: <code>new OffscreenCanvas(w, h)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>getContext</code>, <code>width</code>, <code>height</code></td><td>Draw, and its size.</td></tr>
+                <tr><td><code>convertToBlob</code>, <code>transferToImageBitmap</code></td><td>Take the picture out.</td></tr>
+                <tr><td><code>oncontextlost</code>, <code>oncontextrestored</code></td><td>The context was lost, or given back.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>OffscreenCanvasRenderingContext2D</code></h3>
+        <p>Its 2D context. It has the methods and settings of <code>CanvasRenderingContext2D</code>.</p>
+    </Page>;
+}

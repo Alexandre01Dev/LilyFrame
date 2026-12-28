@@ -119,6 +119,7 @@ pub fn take_over(e: &mut Engine, memory_profile: bool) -> bool {
     o.glfw_get_window_attrib = None;
     o.engine_prepare_context = None;
     o.glfw_set_cursor_enter_callback = None;
+    o.glfw_set_cursor_captured = None;
     o.window_scroll_event = None;
     o.engine_debug_post_scroll = None;
     o.window_text_input = None;

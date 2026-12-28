@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>turned</title>
+<!-- Rounded boxes and gradients, turned and slanted. -->
+<style>
+body { margin: 0; background: #1b1a22; height: 776px; position: relative; overflow: hidden }
+i { position: absolute; display: block }
+.ray { left: 317px; top: 317px; width: 14px; height: 60px; border-radius: 7px; background: linear-gradient(#ff4b4b, #ffd23f) }
+.corners, .oval, .stripes, .cut, .hue { width: 120px; height: 80px }
+.corners { border-radius: 20px 4px 40px 0; background: linear-gradient(45deg, #4bf, #f4b) }
+.oval { border-radius: 50%/30%; background: radial-gradient(circle, #fff, #083) }
+.stripes { border-radius: 16px; background: repeating-linear-gradient(90deg, #fd0 0 10px, #222 10px 20px); border: 4px solid #fff }
+.cut { border-radius: 16px; overflow: hidden; background: linear-gradient(#08f, #f80) }
+.cut u { position: absolute; left: 60px; top: 40px; width: 80px; height: 60px; background: #0f8 }
+.hue { border-radius: 16px; filter: hue-rotate(90deg); background: linear-gradient(#08f, #f80) }
+</style>
+<body>
+<script>
+let all = '';
+for (let k = 0; k < 40; k++) all += `<i class="ray" style="transform:rotate(${k * 9}deg) translateY(-220px) scaleY(${1 + .6 * Math.sin(k)})"></i>`;
+['corners', 'oval', 'stripes', 'cut', 'hue'].forEach((kind, k) => {
+  for (const j of [0, 1]) all += `<i class="${kind}" style="left:${720 + j * 240}px;top:${30 + k * 145}px;transform:rotate(${j ? -25 : 17}deg) skewX(${j * 10}deg);opacity:${j ? .6 : 1}"><u></u></i>`;
+});
+document.body.innerHTML = all;
+</script>

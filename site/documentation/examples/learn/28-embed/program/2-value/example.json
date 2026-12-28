@@ -1,0 +1,8 @@
+{
+    "id": "learn/28-embed/program/2-value",
+    "folder": "lift",
+    "order": [
+        "lift.py",
+        "show.py"
+    ]
+}

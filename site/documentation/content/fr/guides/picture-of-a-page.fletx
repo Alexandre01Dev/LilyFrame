@@ -1,4 +1,4 @@
-// from: 0aa6de50
+// from: 3fa5014d
 include std.dom;
 import site.{Page, Lead, Run, Pair, Shot, InFroglet, InHtml, Care, Xref};
 
@@ -35,7 +35,7 @@ export fun App(): Node {
         <p>
             Gardez une image qui vous plaît. Le jour où vous touchez au style, prenez-en une autre et comparez :
         </p>
-        <Run command="froglight --diff 1-before.bmp 2-after.bmp --diff-out what-changed.bmp" answer="diff 1-before.bmp | 2-after.bmp: 780x960 compared, identical 97.29 %, within 8 97.37 %, mean |d| 0.874"/>
+        <Run command="froglight --diff 1-before.bmp 2-after.bmp --diff-out what-changed.bmp" answer="diff 1-before.bmp | 2-after.bmp: 780x960 compared, identical 97.41 %, within 8 97.46 %, mean |d| 0.918"/>
         <Shot src="examples/guides/every-screen/output/what-changed.fr.png" alt="La page en gris. Le deuxième bouton est en jaune et la phrase du bas en rouge : c’est ce qui a changé"/>
         <p>
             <em>identical</em> est la part des points qui n’ont pas bougé. <em>within 8</em> pardonne les plus petits écarts de couleur. Dans l’image, ce qui est

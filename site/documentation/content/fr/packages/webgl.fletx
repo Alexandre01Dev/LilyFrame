@@ -1,0 +1,38 @@
+// from: e5ffc473
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.webgl</code> dessine en WebGL dans un programme natif, sans fenêtre ni page. Vous relisez les pixels et vous les gardez.</Lead>
+        <Shot src="examples/packages/webgl/output/pond.png" alt="Une mare sombre vue de dessus, avec deux feuilles de nénuphar et des ronds autour">
+            Cette image a été écrite par le programme ci-dessous, en 480 sur 320 pixels.
+        </Shot>
+        <p>Servez-vous-en pour fabriquer des images sur un serveur ou dans un outil, ou pour essayer ce qu’une page dessine. Pour dessiner dans une page, prenez <Xref page="packages/graphic">lilyframe.graphic</Xref>.</p>
+
+        <h2>L’ajouter</h2>
+        <p>Construit et essayé sur macOS avec une puce Apple. Construisez les deux petites bibliothèques dans votre projet, depuis son dossier :</p>
+        <Run command={"sh ../LilyFrame/packages/graphic.angle/build-native.sh \"$PWD\"\nsh ../LilyFrame/packages/lilyframe.webgl/build-native.sh \"$PWD\""} on="macOS"/>
+        <Excerpt id="packages/webgl" file="project.pad"/>
+        <p>Elles chargent ANGLE, la bibliothèque avec laquelle dessinent les navigateurs, depuis la copie que garde macOS.</p>
+
+        <h2>Dessiner</h2>
+        <Example id="packages/webgl"/>
+        <p>Chaque appel est une ligne : son nom puis ses arguments. <code>0x8892</code> et les autres nombres sont ceux de WebGL. <code>callWith</code> donne une liste de nombres, nommée <code>@f32</code> dans la ligne.</p>
+        <p>La réponse d’un appel est une ligne de JSON : <code>{"{"}"ret":…{"}"}</code> ou <code>{"{"}"error":…{"}"}</code>. Un appel faux donne une erreur et ne dessine rien. Il passe les mêmes contrôles que ceux d’une page dans LilyFrame.</p>
+
+        <h2>Chaque nom</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle donne</th></tr></thead>
+            <tbody>
+                <tr><td><code>openContext(width: Int, height: Int, version: Int, depth: Bool = false): Gl?</code></td><td>un contexte WebGL 1 ou 2, ou null s’il n’y a pas d’ANGLE</td></tr>
+                <tr><td><code>call(gl: Gl, request: String): String</code></td><td>un appel</td></tr>
+                <tr><td><code>callWith(gl: Gl, request: String, data: List&lt;Float&gt;): String</code></td><td>le même, avec des nombres</td></tr>
+                <tr><td><code>readPixels(gl: Gl, x: Int, y: Int, width: Int, height: Int): List&lt;Int&gt;</code></td><td>quatre nombres par pixel, la ligne du bas d’abord ; <code>[]</code> si c’est refusé</td></tr>
+                <tr><td><code>close(gl: Gl)</code></td><td>rend la mémoire ; un appel ensuite répond que le contexte est fermé</td></tr>
+                <tr><td><code>Gl</code></td><td>le contexte</td></tr>
+            </tbody>
+        </table>
+        <p>Un contexte tient 256 Mo au plus. Un shader en langage <code>.dew</code> se traduit dans le texte que lit WebGL avec <code>frog dew file.dew Name -o folder</code>.</p>
+    </Page>;
+}

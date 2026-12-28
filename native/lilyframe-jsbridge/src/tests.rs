@@ -158,6 +158,8 @@ struct HostState {
     anim_driven: bool,
     /// What the host says of a view transition (`vt.state`, `vt.step`); None: it draws none.
     view_transition: Option<[&'static str; 2]>,
+    /// The types of the view transition the page before this one left it (`vt.arrived`).
+    view_transition_from: Option<&'static str>,
     /// The site's files the host has, by their path under file:///site/ (the canvas images' tests): `fetch` answers
     /// their bytes (body64), typed by their extension, and `image.size` the size an image shows at, as lilyframe-host
     /// answers them (decode.rs; "0" for a file it lacks or one that is no image). With none, neither is answered.
@@ -349,6 +351,9 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "anim.values" => Some(r#"{"opacity":"0.3"}"#.to_string()),
         "anim.list" => state.anim_list.clone(),
         "anim.driven" => Some(u8::from(state.anim_driven).to_string()),
+        "vt.arrives" => state.view_transition_from.map(|_| "1".to_string()),
+        "vt.leaves" => state.view_transition_from.map(|types| format!("+{types}")),
+        "vt.arrived" => state.view_transition_from.take().map(|types| format!("+{types}")),
         "vt.state" => state.view_transition.map(|v| v[0].to_string()),
         "vt.step" => state.view_transition.map(|v| v[1].to_string()),
         "vt.ask" | "vt.changed" | "vt.show" | "vt.end" => state.view_transition.map(|_| "1".to_string()),
@@ -3710,6 +3715,92 @@ fn a_typed_character_fires_keypress_before_its_input_and_a_cancelled_keypress_in
     w.eval("typed.length = 0");
     w.call("__lily_event", r#"{"class":"text","init":{"data":"日本"}}"#);
     assert_eq!(w.eval("typed.join()"), "input 日本");
+}
+
+/// A field its user has changed is told to the host once it is left, as one of a form that was to be sent; a custom element's own
+/// states, to the selectors scripts ask too.
+#[test]
+fn the_states_of_a_field_and_of_a_custom_element_are_told() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let told = |w: &World| w.eval("[...document.querySelectorAll('input,textarea')].map((e) => +e.matches(':user-valid')).join('')");
+    w.eval("document.body.innerHTML = '<form id=f><input id=i><input type=checkbox id=c></form><textarea id=t></textarea>'; t.focus();");
+    w.call("__lily_event", r#"{"target":"active","type":"keydown","class":"keyboard","init":{"key":"a","code":"KeyA"}}"#);
+    assert_eq!(w.call("__lily_event", r#"{"class":"text","init":{"data":"a"}}"#), "handled");
+    assert_eq!(told(&w), "000", "still in it");
+    w.eval("t.blur()");
+    assert_eq!(told(&w), "001");
+    w.eval("c.click(); i.value = 'b'");
+    assert_eq!(told(&w), "001", "what a script does is not its user's");
+    w.eval("f.addEventListener('submit', (e) => e.preventDefault()); f.requestSubmit()");
+    assert_eq!(told(&w), "111");
+    assert_eq!(w.eval("i.cloneNode().matches(':user-valid') + ' ' + t.outerHTML"), "true <textarea id=\"t\"></textarea>");
+    w.eval("f.reset()");
+    assert_eq!(told(&w), "001");
+    // Asked of one field alone, then of them all, each time something of one changed.
+    let one = "(() => { const g = document.createElement('form'); g.innerHTML = '<fieldset><input required><input type=number max=5 value=3></fieldset>'; document.body.append(g);
+        const [a, b] = g.elements[0].elements, said = () => [a, b, g, g.firstChild].map((e) => +e.matches(':invalid')).join('') + g.querySelectorAll('input:invalid').length + +!!a.closest('form:invalid');
+        const out = [said()]; a.value = 'x'; out.push(said()); b.value = 9; out.push(said()); b.max = 10; out.push(said()); a.setCustomValidity('no'); out.push(said()); a.disabled = true; out.push(said()); g.remove(); return out.join() })()";
+    assert_eq!(w.eval(one), "101111,000000,011111,000000,101111,000000");
+    let states = "customElements.define('x-s', class extends HTMLElement { constructor() { super(); this.s = this.attachInternals().states; } });
+        const x = document.createElement('x-s'), s = x.s; s.add('on'); s.add('a b');
+        const m = () => [':state(on)', ':state(a\\\\ b)', ':state(off)'].map((q) => +x.matches(q)).join('');
+        const was = m(); s.delete('on'); const then = m(); s.clear();
+        [was, then, m(), s.size, String(s), s.add('z'), s.has('z'), [...s].join(), typeof CustomStateSet].join()";
+    assert_eq!(w.eval(states), "110,010,000,0,[object CustomStateSet],,true,z,function");
+}
+
+/// What is wrong with a field is said to scripts as to the style sheets, one answer (Edge 159's, controle-css/forms.html has 350): its
+/// flags alive, its message in the page's language, `invalid` for each wrong one, and a form with one is not sent, its first shown.
+#[test]
+fn a_form_with_a_wrong_field_is_not_sent() {
+    let w = World::new();
+    w.call("__lily_load", &PAGE.replacen("\"viewport\":", "\"language\":\"fr-FR\",\"viewport\":", 1));
+    w.call("__lily_run", "");
+    w.eval(
+        "document.body.innerHTML = '<form id=f><input id=a value=v required><input id=b required><input id=c type=email value=z><select id=s required><option value=\"\">-<option>1</select><button id=k>k</button></form>';
+         globalThis.heard = []; for (const t of ['invalid', 'submit', 'focusin']) f.addEventListener(t, (e) => { heard.push(t + ' ' + e.target.id); if (t === 'submit') e.preventDefault(); }, true);",
+    );
+    let heard = |w: &World| w.eval("heard.splice(0).join()");
+    let flags = |w: &World, id: &str| w.eval(&format!("Object.keys(ValidityState.prototype).filter((n) => {id}.validity[n]).join()"));
+    assert_eq!([flags(&w, "a"), flags(&w, "b"), flags(&w, "c"), flags(&w, "s")], ["valid", "valueMissing", "typeMismatch", "valueMissing"]);
+    assert_eq!(w.eval("[b.validationMessage, a.validationMessage, b.willValidate, String(b.validity), b.validity === b.validity].join('|')"), "Veuillez remplir ce champ.||true|[object ValidityState]|true");
+    assert_eq!(w.eval("[f, a, b, k].map((e) => +e.matches(':valid') + '' + +e.matches(':invalid')).join() + ' ' + f.querySelectorAll('input:invalid').length"), "01,10,01,10 2");
+    assert_eq!(w.eval("a.className = 'is-valid'; a.value = ''; const of = ['', ':INVALID', ':valid'].map((s) => f.querySelectorAll('.is-valid' + s).length).join(); a.value = 'v'; of"), "1,1,0");
+    assert_eq!((w.eval("f.checkValidity()"), heard(&w)), ("false".into(), "invalid b,invalid c,invalid s".into()));
+    w.eval("k.click()");
+    assert_eq!((heard(&w), w.eval("document.activeElement.id")), ("invalid b,invalid c,invalid s,focusin b".into(), "b".into()));
+    w.eval("b.blur(); k.formNoValidate = true; k.click()");
+    assert_eq!(heard(&w), "submit f");
+    w.eval("k.formNoValidate = false; b.value = 'v'; c.value = 'a@b'; s.selectedIndex = 1; k.click()");
+    assert_eq!(heard(&w), "submit f");
+    w.eval("a.setCustomValidity('no'); f.requestSubmit()");
+    assert_eq!((heard(&w), w.eval("a.validationMessage + a.validity.customError")), ("invalid a,focusin a".into(), "notrue".into()));
+    w.eval("a.setCustomValidity(''); f.noValidate = true; a.value = ''; f.requestSubmit()");
+    assert_eq!((heard(&w), w.eval("f.checkValidity()")), ("submit f".into(), "false".into()));
+    w.eval("const d = document.createElement('input'); d.type = 'number'; d.max = 8; d.value = 9; heard.push(d.matches(':out-of-range'), d.validity.rangeOverflow, d.validationMessage)");
+    assert_eq!(heard(&w), "invalid a,true,true,La valeur doit être inférieure ou égale à 8.");
+    assert_eq!(w.eval("try { new ValidityState() } catch (e) { e.message }"), "Illegal constructor");
+}
+
+/// A number typed a character at a time (Edge 159's, controle-css/forms.html): what is none yet stays shown, its value empty and
+/// its field wrong, and its user goes on from it; no other character than a number's goes in.
+#[test]
+fn a_number_half_typed_is_kept_for_its_user_to_go_on() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        "document.body.innerHTML = '<input id=n type=number>'; n.focus();
+         globalThis.type = (text) => { for (const c of text) c === '<' ? document.execCommand('delete') : document.execCommand('insertText', false, c); return said(); };
+         globalThis.said = () => [n.value, n.validity.badInput, n.matches(':invalid')].join();",
+    );
+    for (typed, said) in [("-", ",true,true"), ("5", "-5,false,false"), ("<<", ",false,false"), ("1e", ",true,true"), ("5", "1e5,false,false"), ("<", ",true,true"), ("<", "1,false,false"), ("a2b", "12,false,false"), ("<<+7", "7,false,false")] {
+        assert_eq!(w.eval(&format!("type('{typed}')")), said, "{typed}");
+    }
+    assert_eq!(w.eval("type('e'); n.value = '3'; said()"), "3,false,false");
+    assert_eq!(w.eval("type('e'); n.type = 'text'; n.type = 'number'; said()"), ",false,false");
 }
 
 /// An installed app's window as the host says it (an app with a Window Controls Overlay, its display mode, the system's
@@ -7572,6 +7663,28 @@ fn a_value_left_open_is_closed() {
         w.eval(page),
         r#"transform: rotate(calc(1deg * 2)); left: 4px; --x: [a (b)]; background-image: url("a).png"); / left: 7px; width: calc(1px + 2px); / 2"#
     );
+}
+
+/// A value written by a script at each frame is kept as given, and read as a browser writes it: its numbers of six digits, its sides
+/// said once (Edge 159).
+#[test]
+fn a_style_written_is_said_when_it_is_read() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("globalThis.d = document.createElement('div'), s = d.style; document.body.append(d); globalThis.w = (name, value) => { d.removeAttribute('style'); s[name] = value; return s[name] + ' | ' + d.getAttribute('style'); }");
+    for (name, value, read) in [
+        ("opacity", "40/97", "0.412371"),
+        ("width", "12.3456789 + 'px'", "12.3457px"),
+        ("transform", "`translateX(${10/3}px) rotate(.50deg)`", "translateX(3.33333px) rotate(0.5deg)"),
+        ("margin", "'5px 2px 5px 2px'", "5px 2px"),
+        ("padding", "'3px 3px'", "3px"),
+        ("color", "'rgb(12, 0, 0)'", "rgb(12, 0, 0)"),
+        ("left", "'-0.000012px'", "-0.000012px"),
+    ] {
+        assert_eq!(w.eval(&format!("w('{name}', {value})")), format!("{read} | {name}: {read};"));
+    }
+    assert_eq!(w.eval("d.removeAttribute('style'); s.width = 1/3 + 'px'; [d.matches('[style*=\"0.333333px\"]'), d.outerHTML].join()"), "true,<div style=\"width: 0.333333px;\"></div>");
 }
 
 /// CSS.supports asks the host (`css.supports`: lilyframe-host answers with the compiler that answers the page's

@@ -6,8 +6,8 @@
 // can be older than this unbound-electron. Two levels say so, before the app's first window:
 // - the features refuse. One built before the fixes below opens the window, then fails deep in the app (VS Code's
 //   workbench: "SyntaxError: Unexpected token '.'", its style sheets parsed as JavaScript because the import map it
-//   inserts was ignored). Each fix is found by a line of the bridge's DOM source, which the bridge carries as it is
-//   (include_str!): no build of it lacks its own source text. A bridge without one of them is refused (bridgeProblem);
+//   inserts was ignored). Each fix is found by a line of the bridge's DOM source, embedded as text or DEFLATE.
+//   A bridge without one of them is refused (bridgeProblem);
 // - the build stamp warns. Every bridge carries the last commit that touched native/lilyframe-jsbridge when it was
 //   built, with -dirty when that folder had changes not committed (build.rs, src/stamp.rs). From a git checkout,
 //   bridgeStampCheck asks git for the commits of the checkout that touched the folder since then: a bridge that lacks
@@ -77,6 +77,25 @@ const FOLDER = 'native/lilyframe-jsbridge';
 /** Its HTML parser, the page compiler's too, in a folder of its own: its commits count as the bridge's. */
 const PARSER = 'native/lilyframe-html';
 
+// native/lilyframe-jsbridge/build.rs (compact-dom) puts both sizes before the raw DEFLATE stream.
+const DOM_MARKER = Buffer.from('LFJS_DOM_v1\0');
+const MAX_DOM = 8 << 20;
+function compactDom(fd, offset, size) {
+  const header = Buffer.alloc(8);
+  if (fs.readSync(fd, header, 0, 8, offset) !== 8) return null;
+  const packed = header.readUInt32LE(0);
+  const length = header.readUInt32LE(4);
+  if (!packed || !length || packed > MAX_DOM || length > MAX_DOM || offset + 8 + packed > size) return null;
+  const data = Buffer.allocUnsafe(packed);
+  if (fs.readSync(fd, data, 0, packed, offset + 8) !== packed) return null;
+  try {
+    const { buffer, engine } = require('node:zlib').inflateRawSync(data, { maxOutputLength: length, info: true });
+    return engine.bytesWritten === packed && buffer.length === length && buffer[length - 1] === 0 ? buffer : null;
+  } catch {
+    return null;
+  }
+}
+
 const scanned = new Map();
 // What earlier processes found, from the file rememberIn reads, and what this one found since (to be written there):
 // scans by their key, kept as the lines lacked and the stamp; git's lists of commits by checkout, git, commit and HEAD.
@@ -100,7 +119,7 @@ const keep = (kept, key, value) => {
  */
 function scan(bridge, features, chunk) {
   const stat = fs.statSync(bridge);
-  const key = `${bridge}\0${stat.size}\0${stat.mtimeMs}\0${chunk}\0${features.map((f) => f.text).join('\0')}`;
+  const key = `dom1:${bridge}\0${stat.size}\0${stat.mtimeMs}\0${chunk}\0${features.map((f) => f.text).join('\0')}`;
   if (scanned.has(key)) return scanned.get(key);
   const known = keptScans.get(key);
   if (known) {
@@ -110,19 +129,29 @@ function scan(bridge, features, chunk) {
   }
   const needles = features.map((f) => Buffer.from(f.text, 'utf8'));
   const marker = Buffer.from(STAMP_MARKER, 'latin1');
-  const overlap = Math.max(marker.length + STAMP_ROOM, ...needles.map((n) => n.length)) - 1;
+  const overlap = Math.max(DOM_MARKER.length, marker.length + STAMP_ROOM, ...needles.map((n) => n.length)) - 1;
   const found = needles.map(() => false);
   let stamp;
+  let compact = false;
   const buffer = Buffer.alloc(chunk + overlap);
   const fd = fs.openSync(bridge, 'r');
   try {
     let kept = 0;
-    for (let position = 0; stamp === undefined || found.includes(false); ) {
+    for (let position = 0; stamp === undefined || (!compact && found.includes(false)); ) {
       const read = fs.readSync(fd, buffer, kept, chunk, position);
       if (read === 0) break;
       position += read;
       const window = buffer.subarray(0, kept + read);
-      needles.forEach((n, i) => (found[i] ||= window.includes(n)));
+      if (!compact) {
+        const block = window.indexOf(DOM_MARKER);
+        if (block < 0) needles.forEach((n, i) => (found[i] ||= window.includes(n)));
+        else {
+          // A marked bridge must carry the required lines in its DOM, even if other sections also contain them.
+          compact = true;
+          const dom = compactDom(fd, position - window.length + block + DOM_MARKER.length, stat.size);
+          needles.forEach((n, i) => (found[i] = dom?.includes(n) ?? false));
+        }
+      }
       const at = stamp === undefined ? window.indexOf(marker) : -1;
       // (A marker too near the window's end is read whole from the next window, which starts with this one's end,
       // unless the file ends here.)

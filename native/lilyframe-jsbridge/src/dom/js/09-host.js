@@ -43,7 +43,7 @@
       forget(freed) {
         for (const id of freed) {
           scrollState.delete(id); alreadyStarted.delete(id); layoutCache.delete(id); boxCache.delete(id);
-          computedDeclsCache.delete(id); manualAssigned.delete(id); controls.delete(id);
+          computedDeclsCache.delete(id); manualAssigned.delete(id); controls.delete(id); statedOf.delete(id); customMessages.delete(id); unsettled.delete(id);
           popoverOpen.delete(id); modals.delete(id); dialogs.delete(id); queuedToggles.delete(id); targetElements.delete(id);
           clicking.delete(id); submitting.delete(id); imageRequests.delete(id); dropImage(id); imagesWereNear.delete(id);
           pendingToggles.delete(id); parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id);
@@ -135,6 +135,7 @@
         hasSelectedContent = true;
         queueTask(() => { for (let n = N.parent(id); n; n = N.parent(n)) if (isHtml(n, 'select')) { copySelected(n); break; } });
       }
+      if (statedOf.size && statedOf.has(id)) tellStated(id);
       const c = controls.size ? controls.get(id) : undefined;
       if (!c) return;
       if (c.dirty) hostProperty(id, 'value', c.value);
@@ -509,11 +510,11 @@
     scroll: (x, y) => scrollWindow(x, y, false), scrollTo: (x, y) => scrollWindow(x, y, false), scrollBy: (x, y) => scrollWindow(x, y, true),
     moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
     EventTarget, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, FocusEvent, ErrorEvent, PromiseRejectionEvent,
-    MessageEvent, HashChangeEvent, PopStateEvent, StorageEvent, ProgressEvent, SubmitEvent, ToggleEvent, CommandEvent, PageTransitionEvent,
+    MessageEvent, HashChangeEvent, PopStateEvent, StorageEvent, ProgressEvent, SubmitEvent, ToggleEvent, CommandEvent, PageTransitionEvent, PageRevealEvent, PageSwapEvent,
     Node, Element, CharacterData, Text, CDATASection, Comment, ProcessingInstruction, DocumentType, DocumentFragment, ShadowRoot, Attr,
-    Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap, ValidityState,
+    Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap,
     HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, FileList, SVGElement, SVGGraphicsElement,
-    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection, DataTransfer,
+    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, CustomStateSet, ValidityState, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection, DataTransfer,
     DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, DOMQuad, WebKitCSSMatrix: DOMMatrix,
     SVGAnimatedString, SVGTransform, SVGTransformList, SVGLength, SVGPointList, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, SVGRect: DOMRect, DOMParser, XMLSerializer, NodeFilter, NodeIterator, TreeWalker,
     Range, StaticRange, AbstractRange,
@@ -1630,10 +1631,10 @@
       if (old === null && ((local === 'src' && ns === null && isHtml(e, 'script')) || (local === 'href' && (ns === null || ns === XLINK_NS) && isSvg(e, 'script'))) && !alreadyStarted.has(e) && !parserInserted.has(e) && isConnected(e)) connectedSteps(e);
       if (ns === null && local === 'value' && isHtml(e, 'input')) {
         if (controls.get(e)?.kept !== undefined) controls.get(e).kept = undefined;
-        hostProperty(e, 'value', inputValue(e));
+        hostProperty(e, 'value', fieldText(e));
       }
+      if (ns === null && local === 'type') forgetShown(e);
       if (ns === null && (local === 'min' || local === 'max' || local === 'step') && isSlider(e)) sliderChanged(e, local, old);
-      if (ns === null && HELD_BY.has(local) && controls.has(e)) tellRefused(e);
     };
   }
   // A link the page's source holds, once it is in its place; and the events of those, which the window's own `load` waits
@@ -2638,7 +2639,9 @@
   }
   // What of a text the control's maxlength lets the user put in place of start..end.
   function fittingText(id, start, end, text) {
-    const el = wrap(id), most = inputType(id) === 'number' ? -1 : el.maxLength;
+    // (A number field takes the characters of a number alone, as Blink's.)
+    if (isHtml(id, 'input') && inputType(id) === 'number') return text.replace(/[^-+.\deE]/g, '');
+    const el = wrap(id), most = el.maxLength;
     const room = Math.max(0, most - (el.value.length - (end - start)));
     if (most < 0 || text.length <= room) return text;
     return text.slice(0, room > 0 && isHigh(text.charCodeAt(room - 1)) ? room - 1 : room);
@@ -2651,9 +2654,9 @@
     if (fits === '' && start === end) return true;
     if (data === text) data = fits;
     text = fits;
-    const v = el.value;
+    const v = fieldText(id);
     const selected = selectionOf(id).slice(0, 2);
-    el.value = v.slice(0, start) + text + v.slice(end);
+    writeValue(id, v.slice(0, start) + text + v.slice(end));
     const caret = start + text.length;
     selectInField(id, caret, caret);
     showTyped(id);
@@ -2686,21 +2689,22 @@
     }
     h.undone = [];
     h.open = true;
-    h.value = el.value;
+    h.value = fieldText(el[ID]);
     // (Made something else of it, as a type's own rules or an input method do: it cannot be put back.)
     if (h.value !== was.slice(0, at) + text + was.slice(at + old.length)) fieldEdits.delete(el);
   }
   // Ctrl+Z, Ctrl+Y there: nothing is asked when there is nothing to undo, as in Blink.
   function undoField(id, back) {
-    const el = wrap(id), h = fieldEdits.get(el), v = el.value;
+    const el = wrap(id), h = fieldEdits.get(el), v = fieldText(id);
     if (!h || h.value !== v || !(back ? h.done : h.undone).length) return true;
     if (!beforeInput(id, back ? 'historyUndo' : 'historyRedo')) return true;
-    if (el.value !== v) return true;
+    if (fieldText(id) !== v) return true;
     const edit = (back ? h.done : h.undone).pop();
     (back ? h.undone : h.done).push(edit);
     h.open = false;
     const { at, old, text, selected } = edit;
-    el.value = h.value = back ? v.slice(0, at) + old + v.slice(at + text.length) : v.slice(0, at) + text + v.slice(at + old.length);
+    h.value = back ? v.slice(0, at) + old + v.slice(at + text.length) : v.slice(0, at) + text + v.slice(at + old.length);
+    writeValue(id, h.value);
     if (back) selectInField(id, ...selected);
     else selectInField(id, at + text.length, at + text.length);
     showTyped(id);
@@ -2787,13 +2791,13 @@
     }
     if (['inserttext', 'delete', 'forwarddelete', 'undo', 'redo'].includes(command)) {
       if (!editable(id)) return false;
-      const el = wrap(id), before = commanded;
+      const v = fieldText(id), before = commanded;
       let [s, e] = selectionOf(id);
       commanded = true;
       try {
         if (command === 'undo' || command === 'redo') return undoField(id, command === 'undo');
         if (command === 'inserttext') return editText(id, s, e, String(value ?? ''), 'insertText', String(value ?? ''));
-        if (s === e) { if (command === 'delete') s = Math.max(0, s - charBefore(el.value, s)); else e = Math.min(el.value.length, e + charAfter(el.value, e)); }
+        if (s === e) { if (command === 'delete') s = Math.max(0, s - charBefore(v, s)); else e = Math.min(v.length, e + charAfter(v, e)); }
         return s === e || editText(id, s, e, '', command === 'delete' ? 'deleteContentBackward' : 'deleteContentForward');
       } finally { commanded = before; }
     }
@@ -2803,9 +2807,8 @@
     if (!clipboardWriteAllowed()) return false;
     let selected = null, after = null;
     if (editable(id)) {
-      const el = wrap(id);
       const [s, e] = selectionOf(id);
-      selected = el.value.slice(s, e);
+      selected = fieldText(id).slice(s, e);
       if (command === 'cut') after = () => editText(id, s, e, '', 'deleteByCut');
     } else {
       selected = selectedText();
@@ -2913,7 +2916,7 @@
     if (host && editingKey(host, i)) return true;
     if (editable(id)) {
       const el = wrap(id);
-      const v = el.value;
+      const v = fieldText(id);
       const [s, e, direction] = selectionOf(id);
       // (On macOS what the pointer selected has no direction: an arrow moves the end on its side.)
       // (Option and the left arrow alone go from its end.)
@@ -3088,6 +3091,8 @@
     };
     if (readStopped) return read();
     readyState = 'interactive';
+    // (Another page left its pictures for a view transition to this one: `revealPage`.)
+    if (hostCall('vt.arrives', '') === '1') { arriving = true; wantFrame(); }
     timePage('domInteractive');
     const run = (id, module) => {
       if (readStopped) return;
@@ -3331,6 +3336,8 @@
       // The focus among the pages in pages: given to this one or taken (`pageFocus`); Tab that comes into it, or that one of
       // its iframes lets go on.
       if (m.type === 'pagefocus') { givePageFocus(m.on === true); checkpoint(); return ''; }
+      // (The host takes the pointer back: Escape where another page has the keys, its window left.)
+      if (m.type === 'pointerunlock') { releasePointerLock(false); checkpoint(); return ''; }
       if (m.type === 'tab') { focusNext(m.back === true, m.entering === true); checkpoint(); return ''; }
       // 'active': what has the focus (a key's target), the body when nothing has.
       const target = m.target === 'window' ? G : m.target === 'document' ? documentObject
@@ -3346,11 +3353,12 @@
       if (m.class === 'input' && id !== undefined) {
         // The user changed a control in the host: its value, then input (and change).
         if (init.value !== undefined) {
-          if (isHtml(id, 'textarea')) { const c = control(id); c.value = String(init.value); c.dirty = c.edited = true; tellRefused(id); }
+          if (isHtml(id, 'textarea')) { const c = control(id); c.value = String(init.value); c.dirty = true; }
           else if (isHtml(id, 'input')) setInputValue(id, String(init.value), true);
           else if (isHtml(id, 'select')) { const o = optionsOf(id).find((x) => wrap(x).value === String(init.value)); if (o) setOptionSelected(o, true, true); }
         }
         if (init.checked !== undefined && isHtml(id, 'input')) setCheckedness(id, !!init.checked, true);
+        if (m.type === 'change') changedByUser(id);
         fireEvent(target, new G.InputEvent('input', { bubbles: true, composed: true, data: init.data ?? null, inputType: init.inputType || 'insertText' }));
         if (m.type === 'change') fireEvent(target, new Event('change', { bubbles: true }));
         checkpoint();

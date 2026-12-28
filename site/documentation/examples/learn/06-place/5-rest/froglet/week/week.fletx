@@ -1,0 +1,45 @@
+include std.dom;
+include "week.css" as css;
+
+export fun App(): Node {
+    state note = "Choose something in your week.";
+
+    return <main>
+        <header>
+            <h1>My week</h1>
+            <p>6 things to do</p>
+        </header>
+        <div class={css.week}>
+            <b>h</b>
+            <b>Mon</b>
+            <b>Tue</b>
+            <b class={css.today}>Wed</b>
+            <b>Thu</b>
+            <b>Fri</b>
+            <p class={css.at9}>9</p>
+            <p class={css.at12}>12</p>
+            <p class={css.at15}>15</p>
+            <button class={css.draw} onClick={() -> {
+                note = "Drawing. Take the big paper.";
+            }}>Drawing</button>
+            <button class={css.teeth} onClick={() -> {
+                note = "Dentist. Dew comes along.";
+            }}>Dentist</button>
+            <button class={css.dance} onClick={() -> {
+                note = "Dance with Moss, in the big room.";
+            }}>Dance</button>
+            <button class={css.lunch} onClick={() -> {
+                note = "Lunch with Mint, by the window.";
+            }}>Lunch</button>
+            <button class={css.photo} onClick={() -> {
+                note = "Photography. Charge the battery.";
+            }}>
+                <span>Photo<wbr/>graphy</span>
+            </button>
+            <button class={css.bike} onClick={() -> {
+                note = "Bike. Pump up both tyres.";
+            }}>Bike</button>
+        </div>
+        <p class={css.note} role="status">{note}</p>
+    </main>;
+}

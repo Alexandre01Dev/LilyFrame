@@ -1,0 +1,23 @@
+// from: 22737f72
+include std.dom;
+import site.{Page, Lead, Window, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>La liste est prête. FrogLight la donne à la carte graphique, qui remplit la fenêtre.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
+
+        <h2>Une forme, une petite fiche</h2>
+        <p>Chaque forme de la liste devient une courte fiche. FrogLight les envoie toutes à la carte d’un coup à chaque image, et dessine en une fois les formes qui se suivent avec la même image et la même découpe. Le programme de la carte qui colore les points est celui de l’interface de FrogEngine.</p>
+        <p>Sur un Mac, il dessine avec Metal. La bibliothèque graphique de FrogEngine est chargée au démarrage du programme.</p>
+
+        <h2>Sans carte graphique</h2>
+        <p>Sur Windows, la variable d’environnement <code>FROGLIGHT_RENDERER=cpu</code> dessine la fenêtre avec le seul processeur, sans charger de pilote graphique. Seuls les points qui ont changé depuis l’image précédente sont redessinés.</p>
+
+        <h2>Dans votre propre programme</h2>
+        <p>La même liste peut aussi devenir des pixels dans une image que reçoit votre programme : voyez <Xref page="embed/first">Une première image</Xref>.</p>
+
+        <h2>Où lire la suite</h2>
+        <p>Le dossier <code>native/froglight</code>. Ensuite : <Xref page="inside/changes">seulement ce qui a changé</Xref>.</p>
+    </Page>;
+}

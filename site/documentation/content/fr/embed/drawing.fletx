@@ -1,0 +1,35 @@
+// from: cd55118b
+include std.dom;
+import site.{Page, Lead, Code, Shot, Xref, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Commencez par des pixels dans votre propre mémoire : ils marchent partout. Partagez ensuite une surface ou remplissez une texture si vous voulez économiser une copie.</Lead>
+        <Shot src="examples/embed/own-engine/output/scene.fr.png" alt="Un panneau d’une page posé sur un dégradé bleu et vert qui bouge">
+            Une page sur l’image qu’un programme dessine.
+        </Shot>
+
+        <h2>Trois façons</h2>
+        <table>
+            <thead><tr><th>Votre image</th><th>Appel</th><th>Quand</th></tr></thead>
+            <tbody>
+                <tr><td>Dans votre mémoire, pour tout moteur et toute interface graphique</td><td><code>lfe_view_copy_pixels</code></td><td>Toujours</td></tr>
+                <tr><td>Partagée, sans copie : de la mémoire, une <code>IOSurface</code> ou une texture Metal</td><td><code>lfe_view_acquire</code>, puis <code>lfe_view_release</code></td><td>Les surfaces sur macOS</td></tr>
+                <tr><td>Dans une texture que vous avez faite : OpenGL, Metal ou D3D11</td><td><code>lfe_view_fill</code></td><td>Ce que <code>lfe_machine_info</code> dit dans <code>targets</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Des pixels</h2>
+        <Code file="main.c" text={"/* 4 octets par pixel : 1600 sur 1200 au plus */\nstatic uint8_t pixels[1600 * 1200 * 4];\nlfe_frame frame = { .size = sizeof frame };\n\n/* à chaque tour */\nframe.since = frame.number;\nif (lfe_view_copy_pixels(view, &frame, pixels,\n        sizeof pixels) == LFE_OK) {\n    for (uint32_t i = 0; i < frame.dirty_count; i++)\n        upload(pixels, frame.stride, frame.dirty[i]);\n}"}/>
+        <p><code>since</code> nomme l’image que votre mémoire contient : seul ce qui a changé depuis est écrit. <code>LFE_NOTHING</code> veut dire qu’il n’y a rien de plus récent. <code>upload</code> est à vous. Un tampon d’envoi mappé de D3D12 ou de Vulkan est aussi une telle mémoire.</p>
+        <p>Les pixels ont 8 bits par canal, en sRGB, la rangée du haut d’abord, en BGRA ou RGBA (le <code>format</code> de la vue). Ils sont prémultipliés par l’alpha. Pour poser la page sur une scène, le résultat est <em>page + scène × (1 − alpha de la page)</em>, calculé sur les valeurs enregistrées. Prenez une texture sans le drapeau sRGB.</p>
+        <Care>Demandez <code>LFE_VIEW_TRANSPARENT</code> quand la page va par-dessus quelque chose. Sans lui, ce que la page ne peint pas est blanc.</Care>
+
+        <h2>Sans copie</h2>
+        <p><code>lfe_view_acquire</code> donne l’image la plus récente elle-même. Elle est entière quand vous la recevez, et ne change pas tant que vous ne l’avez pas rendue avec <code>lfe_view_release(token)</code>. Rendez-la quand votre carte graphique a fini de la lire. Gardez-en une ou deux à la fois : au-delà de quatre, l’appel dit <code>LFE_TOO_MANY</code>.</p>
+
+        <h2>Dans votre texture</h2>
+        <p><code>lfe_view_fill</code> écrit ce qui a changé dans une texture que votre moteur a créée. Quand la taille n’est pas celle de l’image, elle dit <code>LFE_BUFFER_TOO_SMALL</code> et écrit la taille nécessaire dans la trame. Avec OpenGL, le contexte doit être actif sur ce fil. Avec Metal, assurez-vous qu’aucun tampon de commandes ne lit encore la texture : gardez-en une par image en cours.</p>
+        <p><Xref page="embed/own-engine">Votre propre moteur</Xref> montre la boucle entière.</p>
+    </Page>;
+}

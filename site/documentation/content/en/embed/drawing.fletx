@@ -1,0 +1,34 @@
+include std.dom;
+import site.{Page, Lead, Code, Shot, Xref, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Start with pixels in your own memory: they work everywhere. Then share a surface or fill a texture if you want to spare a copy.</Lead>
+        <Shot src="examples/embed/own-engine/output/scene.png" alt="A panel of a page laid over a moving blue and green gradient">
+            A page over the picture that a program draws.
+        </Shot>
+
+        <h2>Three ways</h2>
+        <table>
+            <thead><tr><th>Your picture</th><th>Call</th><th>When</th></tr></thead>
+            <tbody>
+                <tr><td>In your memory, for any engine and any graphics interface</td><td><code>lfe_view_copy_pixels</code></td><td>Always</td></tr>
+                <tr><td>Shared, without a copy: memory, an <code>IOSurface</code> or a Metal texture</td><td><code>lfe_view_acquire</code>, then <code>lfe_view_release</code></td><td>Surfaces on macOS</td></tr>
+                <tr><td>In a texture that you made: OpenGL, Metal or D3D11</td><td><code>lfe_view_fill</code></td><td>What <code>lfe_machine_info</code> says in <code>targets</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Pixels</h2>
+        <Code file="main.c" text={"/* 4 bytes a pixel: 1600 by 1200 at most */\nstatic uint8_t pixels[1600 * 1200 * 4];\nlfe_frame frame = { .size = sizeof frame };\n\n/* at each turn */\nframe.since = frame.number;\nif (lfe_view_copy_pixels(view, &frame, pixels,\n        sizeof pixels) == LFE_OK) {\n    for (uint32_t i = 0; i < frame.dirty_count; i++)\n        upload(pixels, frame.stride, frame.dirty[i]);\n}"}/>
+        <p><code>since</code> names the picture that your memory holds: only what changed since is written. <code>LFE_NOTHING</code> means that there is nothing newer. <code>upload</code> is yours. A mapped upload buffer of D3D12 or Vulkan is such memory too.</p>
+        <p>The pixels are 8 bits a channel, sRGB, the top row first, in BGRA or RGBA (the <code>format</code> of the view). They are premultiplied by alpha. To lay the page over a scene, the result is <em>page + scene × (1 − alpha of the page)</em>, computed on the stored values. Use a texture without the sRGB flag.</p>
+        <Care>Ask for <code>LFE_VIEW_TRANSPARENT</code> when the page goes over something. Without it, what the page does not paint is white.</Care>
+
+        <h2>Without a copy</h2>
+        <p><code>lfe_view_acquire</code> gives the newest picture itself. It is whole when you get it, and it does not change until you give it back with <code>lfe_view_release(token)</code>. Give it back once your graphics card has finished reading it. Hold one or two at a time: past four, the call says <code>LFE_TOO_MANY</code>.</p>
+
+        <h2>Into your texture</h2>
+        <p><code>lfe_view_fill</code> writes what changed into a texture that your engine made. When the size is not the picture's, it says <code>LFE_BUFFER_TOO_SMALL</code> and writes the size needed in the frame. With OpenGL, the context must be current on this thread. With Metal, make sure that no command buffer still reads the texture: keep one for each frame in flight.</p>
+        <p><Xref page="embed/own-engine">Your own engine</Xref> has the whole loop.</p>
+    </Page>;
+}

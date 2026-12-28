@@ -1,0 +1,44 @@
+// from: ed0b2136
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Code, Aside, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un shader est un petit programme qui dit la couleur de chaque point. Ici, c’est un fichier <code>.dew</code>, pour une page ou pour un jeu.</Lead>
+        <Example id="packages/shader"/>
+        <p>Appuyez sur <em>Orage</em>, puis sur <em>Bruine</em>. La page ne change qu’un nombre, <code>heavy</code>, et le shader dessine la pluie.</p>
+
+        <h2>Dans une page</h2>
+        <p>Ajoutez <code>lilyframe.graphic</code>, comme sur <Xref page="packages/graphic">sa page</Xref>. Un shader prend ses valeurs comme des champs :</p>
+        <Excerpt id="packages/shader" file="rain.dew" lines="6-8"/>
+        <p>La page change <code>rain.heavy</code> et appelle <code>gl.wake()</code> : une image fixe, pour qui demande moins de mouvement, est ainsi redessinée.</p>
+
+        <h2>Dans un jeu : engine.shader</h2>
+        <p><code>engine.shader</code> donne la même sorte de shader à FrogEngine, hors de toute page. Le moteur lit du GLSL avec OpenGL et du SPIR-V avec Vulkan, et le traduit pour Metal et Direct3D 12. Direct3D 11 ne prend aucun shader à vous.</p>
+        <Code file="main.flet" text={"import engine.shader.{EngineShader};\nimport shore.{Shore};      // shore.dew\n\nconst shore = Shore();\nconst drawn = EngineShader(shore, window);\n\n// In the frame loop:\nshore.time = time;\ndrawn.bind();"}/>
+        <p>Le jeu nomme sa propre copie du moteur dans <code>project.pad</code> sous <code>native engine</code>, puis l’autorise avec <code>frog install --allow-capability ffi</code>. <code>examples/shore</code>, dans le paquet, en est un entier.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>EngineShader(shader, window)</code></td><td>un shader fait pour une fenêtre ; <code>camera</code>, <code>model</code>, <code>eye</code>, <code>bind()</code>, <code>close()</code></td></tr>
+                <tr><td><code>EngineTexture(id)</code></td><td>une image que tient le moteur</td></tr>
+            </tbody>
+        </table>
+        <Aside>Le paquet compare les images dessinées par le moteur et par WebGL2 : mesuré le 23 décembre 2026 sur un Apple M1 Pro, 4 pixels au plus sur 65 536 diffèrent, d’un cran sur 255.</Aside>
+
+        <h2>Connaître d’abord la carte : graphic.angle</h2>
+        <p>Avant de dessiner sans fenêtre, <code>graphic.angle</code> dit si cette machine le peut, et avec quelle carte. <Xref page="packages/webgl">lilyframe.webgl</Xref> s’en sert.</p>
+        <Example id="packages/angle"/>
+        <Run command="./card" output="packages/angle/output/card.txt" on="macOS"/>
+        <table>
+            <thead><tr><th>Nom</th><th>Donne</th></tr></thead>
+            <tbody>
+                <tr><td><code>open(): Result&lt;String, String&gt;</code></td><td><code>Ok</code> avec la version et l’endroit, ou <code>Err</code> avec la raison</td></tr>
+                <tr><td><code>openAt(path: String): Result&lt;String, String&gt;</code></td><td>regarde d’abord à ce chemin absolu</td></tr>
+                <tr><td><code>renderer(major: Int): String</code></td><td>le nom de la carte pour OpenGL ES 2 ou 3, <code>""</code> sans ANGLE</td></tr>
+                <tr><td><code>owner(): Pointer</code></td><td>l’ANGLE du programme, pour une autre bibliothèque qui dessine</td></tr>
+            </tbody>
+        </table>
+        <p>Il regarde votre chemin, puis le dossier du programme, puis la copie que macOS garde dans WebKit. Jamais le dossier courant.</p>
+    </Page>;
+}

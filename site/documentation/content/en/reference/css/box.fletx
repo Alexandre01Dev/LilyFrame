@@ -1,0 +1,218 @@
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Every element is a box. These properties give it its size, the room inside it and the room around it.</Lead>
+        <Example id="reference/css/box"/>
+        <p>Change <code>padding</code>, <code>margin</code> or <code>width</code> in <code>style.css</code>: the three cards follow.</p>
+
+        <h2>Size</h2>
+
+        <h3 id="width"><code>width</code>, <code>height</code></h3>
+        <p>How wide and how tall the content of the box is.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>the box takes the room that its place gives, or what its content needs</td></tr>
+                <tr><td><code>&lt;length&gt;</code></td><td>a fixed size: <code>220px</code>, <code>14em</code></td></tr>
+                <tr><td><code>&lt;percentage&gt;</code></td><td>a share of the box around it</td></tr>
+                <tr><td><code>min-content</code></td><td>as narrow as the longest word allows</td></tr>
+                <tr><td><code>max-content</code></td><td>as wide as the content on one line</td></tr>
+                <tr><td><code>fit-content</code></td><td>as wide as the content, without going past the room there is</td></tr>
+                <tr><td><code>stretch</code></td><td>fills the room, margins included</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+        <p><code>calc-size()</code> computes a size from one of these words, for instance <code>calc-size(auto, size + 40px)</code>.</p>
+
+        <h3 id="min-width"><code>min-width</code>, <code>min-height</code></h3>
+        <p>The smallest size that the box may take, whatever <code>width</code> or <code>height</code> says.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>no minimum of its own; in a flex or grid box, the size of the content</td></tr>
+                <tr><td><code>&lt;length&gt;</code></td><td>never smaller than this</td></tr>
+                <tr><td><code>&lt;percentage&gt;</code></td><td>never smaller than this share</td></tr>
+                <tr><td><code>min-content</code></td><td>never smaller than the longest word</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+
+        <h3 id="max-width"><code>max-width</code>, <code>max-height</code></h3>
+        <p>The largest size that the box may take.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>none</code></td><td>no maximum</td></tr>
+                <tr><td><code>&lt;length&gt;</code></td><td>never larger than this: <code>max-width: 40em</code> keeps a text easy to read</td></tr>
+                <tr><td><code>&lt;percentage&gt;</code></td><td>never larger than this share</td></tr>
+                <tr><td><code>fit-content</code></td><td>never larger than the content</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>none</code>. Passes to children: no.</p>
+
+        <h3 id="inline-size"><code>inline-size</code>, <code>block-size</code>, <code>min-inline-size</code>, <code>min-block-size</code>, <code>max-inline-size</code>, <code>max-block-size</code></h3>
+        <p>The same sizes named after the writing: the inline size runs along the line, the block size across the lines. In a text written from left to right they are the width and the height.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>as for <code>width</code> and <code>height</code></td></tr>
+                <tr><td><code>max-content</code></td><td>all the content on one line</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+        <p>The maximums start at <code>none</code>. See <Xref page="reference/css/writing">Directions of writing</Xref>.</p>
+
+        <h3 id="size"><code>size</code></h3>
+        <p>The size of a printed page, written inside <code>@page</code>: a width and a height, or a name such as <code>A4</code> with <code>portrait</code> or <code>landscape</code>. It does nothing on an element. See <Xref page="reference/css/rules">At-rules</Xref>.</p>
+        <p>Passes to children: no.</p>
+
+        <h3 id="aspect-ratio"><code>aspect-ratio</code></h3>
+        <p>The shape of the box: the other side follows the one that you give.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>the content decides; a picture keeps its own shape</td></tr>
+                <tr><td><code>16 / 9</code></td><td>sixteen wide for nine tall</td></tr>
+                <tr><td><code>1</code></td><td>a square</td></tr>
+                <tr><td><code>auto 4 / 3</code></td><td>the shape of the picture if it has one, else four for three</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+
+        <h3 id="box-sizing"><code>box-sizing</code></h3>
+        <p>What <code>width</code> and <code>height</code> measure.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>content-box</code></td><td>the content alone; padding and border are added around it</td></tr>
+                <tr><td><code>border-box</code></td><td>the box with its padding and its border</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>content-box</code>. Passes to children: no.</p>
+        <p>Many style sheets start with <code>* {"{"} box-sizing: border-box; {"}"}</code>: a box that says 200px then takes 200px.</p>
+
+        <h2>Room inside: padding</h2>
+
+        <h3 id="padding"><code>padding</code></h3>
+        <p>The room between the border and the content, on the four sides at once.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>12px</code></td><td>one value: the four sides</td></tr>
+                <tr><td><code>12px 20px</code></td><td>two: top and bottom, then left and right</td></tr>
+                <tr><td><code>4px 8px 16px</code></td><td>three: top, left and right, bottom</td></tr>
+                <tr><td><code>4px 8px 12px 16px</code></td><td>four: clockwise from the top</td></tr>
+                <tr><td><code>5%</code></td><td>a share of the width of the box around it, on all four sides</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0</code>. Passes to children: no.</p>
+
+        <h3 id="padding-top"><code>padding-top</code>, <code>padding-right</code>, <code>padding-bottom</code>, <code>padding-left</code></h3>
+        <p>One side at a time.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>the room on that side</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0</code>. Passes to children: no.</p>
+
+        <h3 id="padding-block"><code>padding-block</code>, <code>padding-inline</code></h3>
+        <p>Two sides at once, named after the writing: <code>padding-block</code> is before and after the lines, <code>padding-inline</code> at both ends of a line. One value or two.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>8px</code></td><td>both sides</td></tr>
+                <tr><td><code>8px 24px</code></td><td>the start, then the end</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0</code>. Passes to children: no.</p>
+
+        <h3 id="padding-block-start"><code>padding-block-start</code>, <code>padding-block-end</code>, <code>padding-inline-start</code>, <code>padding-inline-end</code></h3>
+        <p>One side, named after the writing. In a text from right to left, <code>padding-inline-start</code> is on the right.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>the room on that side</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0</code>. Passes to children: no.</p>
+
+        <h2>Room around: margins</h2>
+
+        <h3 id="margin"><code>margin</code></h3>
+        <p>The room between the box and its neighbours, on the four sides, with one to four values as for <code>padding</code>.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>16px</code></td><td>the same room everywhere</td></tr>
+                <tr><td><code>0 auto</code></td><td>centres a box that has a width</td></tr>
+                <tr><td><code>-8px</code></td><td>a negative margin pulls the box towards its neighbour</td></tr>
+                <tr><td><code>&lt;percentage&gt;</code></td><td>a share of the width of the box around it</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0</code>. Passes to children: no.</p>
+
+        <h3 id="margin-top"><code>margin-top</code>, <code>margin-right</code>, <code>margin-bottom</code>, <code>margin-left</code></h3>
+        <p>One side at a time. <code>auto</code> takes the room that is left on that side.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>the room on that side</td></tr>
+                <tr><td><code>auto</code></td><td>the room that is left</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0</code>. Passes to children: no.</p>
+
+        <h3 id="margin-block"><code>margin-block</code>, <code>margin-inline</code>, <code>margin-block-start</code>, <code>margin-block-end</code>, <code>margin-inline-start</code>, <code>margin-inline-end</code></h3>
+        <p>The margins named after the writing. <code>margin-inline: auto</code> centres a block in any direction of writing.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>the room</td></tr>
+                <tr><td><code>auto</code></td><td>the room that is left</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0</code>. Passes to children: no.</p>
+        <Care>The margins of two blocks that follow each other do not add up: the larger one wins. Between the items of a flex box or a grid, use <code>gap</code>.</Care>
+
+        <h2>What kind of box</h2>
+
+        <h3 id="display"><code>display</code></h3>
+        <p>How the element takes its place and how it arranges its children. The first value is <code>inline</code>; the style of the browser makes <code>div</code>, <code>p</code> and many others <code>block</code>.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>block</code></td><td>on a line of its own, as wide as there is room</td></tr>
+                <tr><td><code>inline</code></td><td>in the line, among the words; <code>width</code> and <code>height</code> do not apply</td></tr>
+                <tr><td><code>inline-block</code></td><td>in the line, with a width and a height</td></tr>
+                <tr><td><code>none</code></td><td>not there at all: no room, not read aloud</td></tr>
+                <tr><td><code>contents</code></td><td>the box goes away, its children take its place</td></tr>
+                <tr><td><code>flow-root</code></td><td>a block that holds its floats and keeps its children’s margins inside</td></tr>
+                <tr><td><code>flex</code></td><td>a <Xref page="reference/css/flex">flexible box</Xref></td></tr>
+                <tr><td><code>inline-flex</code></td><td>a flexible box in the line</td></tr>
+                <tr><td><code>grid</code></td><td>a <Xref page="reference/css/grid">grid</Xref></td></tr>
+                <tr><td><code>inline-grid</code></td><td>a grid in the line</td></tr>
+                <tr><td><code>table</code></td><td>laid out <Xref page="reference/css/flow">as a table</Xref>; also <code>table-row</code>, <code>table-cell</code>, <code>table-caption</code> and the others</td></tr>
+                <tr><td><code>list-item</code></td><td>a block with a <Xref page="reference/css/lists">marker</Xref></td></tr>
+                <tr><td><code>ruby</code></td><td>small text above the letters, see <Xref page="reference/css/writing">Directions of writing</Xref></td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>inline</code>. Passes to children: no.</p>
+
+        <h3 id="visibility"><code>visibility</code></h3>
+        <p>Whether the box is painted.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>visible</code></td><td>painted</td></tr>
+                <tr><td><code>hidden</code></td><td>not painted, but its room is kept</td></tr>
+                <tr><td><code>collapse</code></td><td>on a row or a column of a table, gives the room back</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>visible</code>. Passes to children: yes.</p>
+        <p>To hide a box and give its room back, use <code>display: none</code>. What spills out of a box is set by <code>overflow</code>, in <Xref page="reference/css/scroll">Scrolling</Xref>.</p>
+    </Page>;
+}

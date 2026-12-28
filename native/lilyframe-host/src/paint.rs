@@ -220,6 +220,25 @@ fn dashes(list: &mut DrawList, band: Rect, horizontal: bool, width: f32, dotted:
         let piece =
             if horizontal { Rect::new(band.x + at, band.y, size, band.h) } else { Rect::new(band.x, band.y + at, band.w, size) };
         list.rect(piece, color, if dotted && width >= 3.0 { width / 2.0 } else { 0.0 }, None);
+        if !dotted && list.matrix_now() == 0 {
+            faint_ends(list, piece, horizontal, color);
+        }
+    }
+}
+
+/// The pixels a dash covers less than half of at its ends, as much as it does (Chromium smooths them): the renderer fills those
+/// whose middle is in a rectangle, and leaves these.
+fn faint_ends(list: &mut DrawList, dash: Rect, horizontal: bool, color: u32) {
+    let scale = lilyframe_truetype::screen_scale() as f32;
+    let (from, to) = if horizontal { (dash.x * scale, dash.right() * scale) } else { (dash.y * scale, dash.bottom() * scale) };
+    for (pixel, covered) in [(from.floor(), from.ceil() - from), (to.floor(), to - to.floor())] {
+        // (Of a hair, or by as many as a colour has steps: nothing.)
+        if !(0.02..0.5).contains(&covered) {
+            continue;
+        }
+        let faint = color & !0xFF | round((color & 0xFF) as f32 * covered) as u32;
+        let (at, one) = (pixel / scale, 1.0 / scale);
+        list.rect(if horizontal { Rect::new(at, dash.y, one, dash.h) } else { Rect::new(dash.x, at, dash.w, one) }, faint, 0.0, None);
     }
 }
 
@@ -454,6 +473,20 @@ mod tests {
             let upright = Rect::new(20.0, 10.0, width, 1000.0);
             assert_eq!(dots(None, upright, false, width, dotted).len(), all.len());
         }
+    }
+
+    /// Dashes that end between two pixels: the pixel one covers a part of is drawn by as much (Edge 159's own values).
+    #[test]
+    fn a_dash_covers_a_part_of_the_pixels_it_ends_in() {
+        let mut list = DrawList::new();
+        dashes(&mut list, Rect::new(10.0, 20.0, 140.0, 3.0), true, 3.0, false, 0xEE33_33FF, None);
+        let faint: Vec<(f32, u32)> = list.items.iter().filter(|i| i.rgba & 0xFF != 0xFF).map(|i| (i.rect.x, i.rgba & 0xFF)).collect();
+        // (A dash of 6 each 8.93 px: the second starts 0.07 before a pixel, the last but one ends 0.07 after one.)
+        assert_eq!((faint[0], faint.len()), ((18.0, 17), 14), "{faint:?}");
+        assert!(list.items.iter().all(|i| i.rgba >> 8 == 0xEE3333));
+        let mut whole = DrawList::new();
+        dashes(&mut whole, Rect::new(0.0, 0.0, 3.0, 60.0), false, 3.0, false, 0xEE33_33FF, None);
+        assert!(whole.items.iter().all(|i| i.rgba & 0xFF == 0xFF), "on whole pixels, nothing more");
     }
 
     #[test]

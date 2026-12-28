@@ -1,0 +1,171 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Term, Xref, Pair, Shot, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            The weather at the pond, under a sky that follows your system: dawn when it is light, a night with its moon when it
+            is dark.
+        </Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/08-pictures"/></div>
+        <p>
+            Go from <em>Day</em> to <em>Night</em> above the window. You are going to make it in five pieces, in a folder
+            called <code>pond</code>.
+        </p>
+
+        <h2>Colours with a name</h2>
+        <Example id="learn/08-pictures/1-names"/>
+        <p>
+            <strong>Your turn.</strong> Write <code>#ffb3c7</code> in the place of <code>#5aa7f7</code>. The whole sky turns pink.
+        </p>
+        <p>
+            A name that starts with two dashes holds a value that you choose, and <code>var(--high)</code> reads it. The three
+            names here say what the colour is for: the ink of the words, the top of the sky, the water. A name such
+            as <code>--blue</code> would be wrong already, now that your sky is pink.
+        </p>
+
+        <h2>Day and night</h2>
+        <Example id="learn/08-pictures/2-night"/>
+        <p>
+            Change the light above this window too. Only the names have changed: <code>light-dark()</code> gives each one a colour
+            for the day, then one for the night. The rules that use them stay as they are.
+            As in <Xref page="learn/04-layout">lesson 4</Xref>, <code>color-scheme</code> says that the page has both.
+        </p>
+        <p>
+            A night is not a day turned inside out. The ground is a very dark blue rather than black, and the ink a pale blue
+            rather than white: the words can be read, and nothing dazzles in a dark room.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Choose another night: write <code>#33101f</code> in the place
+            of <code>#0a0f33</code>, and look at it with <em>Night</em>.
+        </p>
+
+        <h2>A sky</h2>
+        <Example id="learn/08-pictures/3-sky"/>
+        <p>
+            A <Term id="gradient">gradient</Term> goes from one colour to another. This one starts from the top
+            with <code>--high</code>, and arrives at <code>--low</code> three quarters of the way down. At night it is
+            beautiful. By day, look at the middle: it is grey. Blue and orange are opposite colours, and half of one mixed with
+            half of the other gives something dull.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Write <code>in oklch,</code> after the opening parenthesis
+            of <code>linear-gradient</code>. The gradient no longer mixes the two colours. It goes round, through violet and
+            pink, and the grey is gone. That is a dawn.
+        </p>
+
+        <h2>Shapes that follow</h2>
+        <Example id="learn/08-pictures/4-shapes"/>
+        <p>
+            The hills and the sun are SVG: shapes written in the page, between two tags. <code>viewBox</code> gives the sheet on
+            which one draws, here 380 by 240. In a <code>path</code>, <code>M</code> puts the pen
+            down, <code>Q</code> draws a curve that a point pulls towards itself, <code>V</code> and <code>H</code> go straight,
+            and <code>Z</code> closes the shape. Such a drawing has no dots: it is sharp at every size.
+        </p>
+        <p>
+            In the style sheet, <code>fill</code> colours a shape as <code>color</code> colours words. The hills read your names, so
+            the night comes to them too.
+        </p>
+        <p>
+            Then the sun becomes the moon. A <Term id="mask">mask</Term> lets through what is white in it, and hides what is
+            black. The circle <code>.bite</code> is white by day, and takes nothing away. At night it is black, and bites into the
+            sun.
+        </p>
+        <p>
+            <strong>Your turn.</strong> In <code>pond.fletx</code>, write <code>70</code> in the place of <code>58</code>, and
+            look at the night. The moon has grown.
+        </p>
+
+        <h2>A picture, sharp on every screen</h2>
+        <Example id="learn/08-pictures/5-frog"/>
+        <p>
+            This frog has too many shades to be written as shapes. It is a picture, made of dots. <code>alt</code> says what one
+            sees, for somebody who does not see it. <code>width</code> and <code>height</code> keep its place until it arrives.
+        </p>
+        <p>
+            <code>frog@2x.png</code> is 480 dots wide, and it is shown on 240 <Term id="css-pixel">CSS pixels</Term>. A dense
+            screen puts two dots in the width of each pixel, so it needs them all. The folder also
+            holds <code>frog.png</code>, the same picture with 240 dots, that such a screen has to stretch.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Write <code>frog.png</code> in the place of <code>frog@2x.png</code>, and look at the
+            eyes. On a dense screen, they become soft:
+        </p>
+        <Pair>
+            <Shot src="examples/learn/08-pictures/output/small.png" alt="The eyes of the frog, close: their edges are soft">240 dots on 240 pixels, on a dense screen, four times larger.</Shot>
+            <Shot src="examples/learn/08-pictures/output/large.png" alt="The eyes of the frog, close: their edges are sharp">480 dots on 240 pixels, on the same screen.</Shot>
+        </Pair>
+        <p>
+            On a screen that is not dense, the large picture is only heavier. To give each screen its own,
+            write <code>srcset="frog.png, frog@2x.png 2x"</code> beside <code>src</code>: LilyFrame takes the one that suits.
+        </p>
+
+        <h2>Shapes or dots</h2>
+        <p>
+            For an icon, a logo, a chart, a simple drawing, take SVG: one file for every size, and colours that follow the page.
+            For a photograph or a picture full of shades, take dots, in PNG or in WebP, at twice the size where they are
+            shown. The frog was drawn with LilyFrame as well, out of green balls: <Xref page="packages/willow">Draw in
+            3D</Xref> shows how.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>A window that has a day and a night. Put your own town in it.</p>
+        <Folder id="learn/08-pictures"/>
+
+        <Recap>
+            <ul>
+                <li>A colour has one name, given once in <code>:root</code>, and <code>var()</code> reads it.</li>
+                <li><code>light-dark()</code> gives this name its colour for the day and its colour for the night. The
+                    guide <Xref page="guides/dark">Light and dark</Xref> lets a person choose.</li>
+                <li><code>linear-gradient(in oklch, …)</code> goes from one colour to another without passing through grey.</li>
+                <li>SVG shapes take their colours from the style sheet and are sharp at every size.</li>
+                <li>A picture needs twice as many dots as the pixels that it covers, to be sharp on a dense screen.</li>
+            </ul>
+            <Try>Put three stars in the sky, that one sees only at night.</Try>
+            <Answer>
+                <Change file="pond/pond.fletx" text={"     return <main>\n" +
+                    "+        <svg class={css.stars} viewBox=\"0 0 380 200\"\n" +
+                    "+            aria-hidden=\"true\">\n" +
+                    "+            <circle cx=\"196\" cy=\"46\" r=\"2\"/>\n" +
+                    "+            <circle cx=\"236\" cy=\"168\" r=\"1.5\"/>\n" +
+                    "+            <circle cx=\"338\" cy=\"186\" r=\"2\"/>\n" +
+                    "+        </svg>"}/>
+                <Change file="pond/pond.css" text={" .bite { fill: light-dark(white, black); }\n" +
+                    "+.stars {\n" +
+                    "+  width: 100%;\n" +
+                    "+  fill: light-dark(transparent, white);\n" +
+                    "+}"}/>
+                <p>By day the stars are there, and transparent. That is how it is in the real sky too.</p>
+            </Answer>
+            <Try>Add a button that makes the night come, whatever the system says.</Try>
+            <Answer>
+                <Change file="pond/pond.fletx" text={" export fun App(): Node {\n" +
+                    "-    return <main>\n" +
+                    "+    state night = false;\n" +
+                    "+\n" +
+                    "+    return <main class={if (night) css.night else css.day}>"}/>
+                <Change file="pond/pond.fletx" text={"             <p>Light wind, no rain.</p>\n" +
+                    "+            <button onClick={() -> { night = !night; }}>\n" +
+                    "+                {if (night) \"Morning\" else \"Night\"}\n" +
+                    "+            </button>"}/>
+                <Change file="pond/pond.css" text={" main > * { grid-area: 1 / 1; }\n" +
+                    "+.day { color-scheme: light; }\n" +
+                    "+.night { color-scheme: dark; }"}/>
+                <Change file="pond/pond.css" text={" .words { padding: 28px; }\n" +
+                    "+button {\n" +
+                    "+  margin-top: 16px;\n" +
+                    "+  padding: 8px 18px;\n" +
+                    "+  border: 1px solid;\n" +
+                    "+  border-radius: 99px;\n" +
+                    "+  background: none;\n" +
+                    "+  color: inherit;\n" +
+                    "+  font: inherit;\n" +
+                    "+}"}/>
+                <p>
+                    <code>color-scheme</code> can be given to one element, for all that it holds. All
+                    the <code>light-dark()</code> inside then change together: the words, the sky, the hills and the moon.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

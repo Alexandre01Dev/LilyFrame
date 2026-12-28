@@ -1,0 +1,89 @@
+// from: 94228435
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Xref, InFroglet, Run, InHtml, Shot, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un framework complet. Le même projet donne la page et l’app. Voici les crêpes de Lily, derrière une adresse pour tout le monde, et dans une fenêtre à elles pour ceux qui en font chaque dimanche.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="learn/27-web"/></div>
+        <p>Appuyez sur <em>+</em> : un invité arrive, et la pile gagne deux crêpes. Ce que vous voyez ici est le site, dessiné par votre propre navigateur. Il y a en bas une phrase que l’application n’a pas.</p>
+
+        <h2>Une page, pour les deux</h2>
+        <Example id="learn/27-web/1-page"/>
+        <p>Un seul nombre, <code>people</code>, est derrière tout le reste : les crêpes de la pile, la farine, les œufs. Les commandes sous le code l’ouvrent dans FrogLight, comme à chaque leçon.</p>
+        <InFroglet><p>Regardez maintenant la première. <code>--target web</code> dit que frog écrit une page pour le web. Vous faites des sites depuis la <Xref page="learn/01-window">leçon 1</Xref>, et vous les ouvrez dans une fenêtre.</p></InFroglet>
+        <InHtml><p>Le dossier <code>crepes</code> est déjà un site. FrogLight l’ouvre tel quel, et un navigateur aussi.</p></InHtml>
+        <p><strong>À vous.</strong> La grand-mère de Lily met plus de beurre. Écrivez <code>people * 12</code> à la place de <code>people * 8</code>.</p>
+
+        <h2>La mettre sur le web</h2>
+        <p>Essayez d’abord chez vous, comme un visiteur la recevra. N’importe quel programme qui sert des fichiers convient. Si vous avez Python, celui-ci est déjà là :</p>
+        <InFroglet><Run command="python3 -m http.server 8123 --directory out" on="macOS, Linux"/></InFroglet>
+        <InHtml><Run command="python3 -m http.server 8123 --directory crepes" on="macOS, Linux"/></InHtml>
+        <p>Ouvrez <code>http://localhost:8123</code> dans votre navigateur. Les crêpes sont là, avec leur pile et leurs boutons.</p>
+        <p>Pour la publier, copiez le dossier entier à un endroit qui sert des fichiers. Rien ne doit tourner sur le serveur : ni programme, ni base de données. Trois choses à regarder la première fois :</p>
+        <ul>
+            <li><strong>Le dossier part en entier.</strong> <code>index.html</code> seul arriverait sans son style ni son programme.</li>
+            <li><strong>Les majuscules comptent.</strong> Sur beaucoup de serveurs, <code>Icon.png</code> et <code>icon.png</code> sont deux fichiers, même s’ils n’en font qu’un sur votre ordinateur.</li>
+            <li><strong>Les adresses partent de la page.</strong> Écrivez <code>crepes.css</code>, et non <code>/crepes.css</code> : le site marche alors aussi dans un dossier d’un autre site.</li>
+        </ul>
+        <p>La page <Xref page="platforms/web">Sur le web</Xref> dit comment vérifier chaque fichier avec votre navigateur.</p>
+
+        <h2>En faire une application</h2>
+        <Example id="learn/27-web/2-both"/>
+        <p>Deux choses sont nouvelles, et aucune ne touche aux quantités ni à la pile.</p>
+        <p><code>manifest.json</code> donne le nom et l’icône, comme à la <Xref page="learn/18-identity">leçon 18</Xref>. Avec <code>--app</code>, la fenêtre les prend. Le site garde le même fichier : il a d’abord été fait pour le web.</p>
+        <p>La page demande ensuite où elle se trouve. À la question <code>display-mode: standalone</code>, <code>matchMedia</code> répond oui dans une application, et non dans l’onglet d’un navigateur. La page se donne la classe <code>app</code>, et une règle de la feuille de style cache l’invitation à ceux qui l’ont acceptée :</p>
+        <Shot src="examples/learn/27-web/output/app.fr.png" alt="L’application : la pile de crêpes, les quantités, et aucune phrase en bas">
+            L’application, dessinée par LilyFrame. La phrase du bas a disparu.
+        </Shot>
+        <p><strong>À vous.</strong> À la fin de <code>crepes.css</code>, écrivez <code>.web</code> à la place de <code>.app .web</code>. La fenêtre de cette page n’est pas une application : c’est la façon de voir ici à quoi l’autre ressemble.</p>
+
+        <h2>Ce que chacune ajoute</h2>
+        <p><strong>La page</strong> a une adresse à envoyer, qui s’ouvre tout de suite. Le visiteur reçoit toujours la dernière version que vous avez publiée. Elle ne touche à rien sur son ordinateur.</p>
+        <p><strong>L’application</strong> a une icône à sa place, et une fenêtre à elle. Elle s’ouvre sans réseau. Avec une permission, elle atteint ce qu’une page ne peut pas toucher :</p>
+        <ul>
+            <li>les <Xref page="learn/19-files">fichiers</Xref> de la personne, et <Xref page="learn/20-keep">ce qu’elle a écrit hier</Xref> ;</li>
+            <li>le <Xref page="learn/21-menu">menu de macOS</Xref>, en haut de l’écran ;</li>
+            <li>votre <Xref page="learn/22-node">code Node</Xref>, qui tourne dedans.</li>
+        </ul>
+        <p>Gardez un seul projet, et laissez la page demander avant de se servir de ce que seule l’application possède. Dans un script, <code>window.lilyframe</code> existe dans LilyFrame et nulle part ailleurs :</p>
+        <Change file="crepes/index.html" text={"+    const files = window.lilyframe?.fs;\n" +
+            "+    if (files) { /* ouvrir, enregistrer */ }"}/>
+        <InFroglet><p>En Froglet, un fichier peut avoir à côté de lui une deuxième version pour le web : <code>files.flet</code> pour la machine et <code>files.web.flet</code> pour la page. La leçon 19 a les deux, et frog choisit.</p></InFroglet>
+        <p>Ne faites pas deux projets. Le jour où une faute est réparée dans l’un, elle reste dans l’autre.</p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Un dossier à publier, et le même dossier à ouvrir dans une fenêtre.</p>
+        <Folder id="learn/27-web"/>
+
+        <Recap>
+            <ul>
+                <li>La page et l’application sont un seul projet. Une construction sert pour les deux.</li>
+                <li>Publier, c’est copier un dossier à un endroit qui sert des fichiers.</li>
+                <li>La page peut demander si elle est dans une application, et changer ce qu’elle dit.</li>
+                <li>Ce que seule l’application possède se demande poliment, avec une sortie pour le web.</li>
+            </ul>
+            <Try>Lily envoie une adresse à une amie qui reçoit cinq personnes. Une adresse qui finit par <code>#6</code> doit s’ouvrir pour six.</Try>
+            <Answer>
+                <Change file="crepes/crepes.fletx" text={"+// Une adresse qui finit par #6 est pour six personnes.\n" +
+                    "+fun asked(): Int {\n" +
+                    "+    for (i in 1..9) {\n" +
+                    "+        if (location.hash == \"#\${i}\") { return i; }\n" +
+                    "+    }\n" +
+                    "+    return 4;\n" +
+                    "+}\n" +
+                    " \n" +
+                    " export fun App(): Node {\n" +
+                    "-    state people = 4;\n" +
+                    "+    state people = asked();"}/>
+                <p>L’adresse est un cadeau du web, et FrogLight l’accepte aussi : <code>--page "index.html#6"</code>.</p>
+            </Answer>
+            <Try>Dans l’application, la barre de titre de la fenêtre dit déjà <em>Les crêpes de Lily</em>. Enlevez-y le grand titre, et là seulement.</Try>
+            <Answer>
+                <Change file="crepes/crepes.css" text={"-.app .web { display: none; }\n" +
+                    "+.app .web, .app h1 { display: none; }"}/>
+                <p>Le site garde son titre, et il en a besoin : dans un onglet, c’est la première chose que l’on lit.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

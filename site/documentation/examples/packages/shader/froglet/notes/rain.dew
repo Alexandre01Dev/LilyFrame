@@ -1,0 +1,25 @@
+/// A fixed number between 0 and 1 for a whole number.
+fun chance(n: Float): Float {
+    return fract(n * (n * 0.3337 + 0.7899))
+}
+
+export shader Rain(time: Float, heavy: Float = 0.5,
+        wide: Float = 1.7,
+        deep: Color = #0b2a33, light: Color = #a9dccf) {
+    pixel {
+        const p = vec2(uv.x * wide, uv.y)
+        var shine = 0.0
+        for i in 0..14 {
+            const n = Float(i)
+            const age = fract(time * 0.35 + chance(n))
+            const at = vec2(chance(n + 3.0) * wide, chance(n + 7.0))
+            const far = length(p - at)
+            const edge = age * 0.35
+            const ring = 1.0 - smoothstep(0.0, 0.012, abs(far - edge))
+            const here = step(chance(n + 11.0), heavy)
+            shine += ring * (1.0 - age) * here
+        }
+        const sky = mix(deep, light, uv.y * 0.14)
+        color = mix(sky, light, clamp(shine, 0.0, 1.0))
+    }
+}

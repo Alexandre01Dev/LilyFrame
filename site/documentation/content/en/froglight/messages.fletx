@@ -1,0 +1,111 @@
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The inspector answers questions about a page that is running. Each question is a small JSON message, so your own program can ask them.</Lead>
+        <Example id="froglight/messages"/>
+        <p>For what a person does with the same inspector, see <Xref page="froglight/inspector">The inspector and its port</Xref>.</p>
+
+        <h2>Connect</h2>
+        <p>Start FrogLight with a port for programs, <code>0</code> for any free one. It prints an address, and <code>ask.mjs</code> receives it:</p>
+        <Run command={"froglight --site notes --inspect-port 0"}/>
+        <Run command={"node notes/ask.mjs \"ws://127.0.0.1:50990/inspector?token=…\""}/>
+        <Code text={"found p#text.note\n" +
+            "box 24 59 592 40\n" +
+            "[ 'Added class pinned on p#text.note' ]"}/>
+        <Care>The token in the address is a password: anyone who has it can read and change the page. The address is also written in <code>agent.json</code>, a file that only you can read.</Care>
+
+        <h2>The shape of a message</h2>
+        <p>You send <code>{"{"}"id": 1, "op": "hello"{"}"}</code>, with the other fields of the question beside them. The answers come as a list: <code>{"{"}"id": 1, "result": …{"}"}</code> or <code>{"{"}"id": 1, "error": "…"{"}"}</code>. FrogLight also sends events, with an <code>event</code> field and no <code>id</code>. A node is named by a text such as <code>e12</code>, as an answer gave it.</p>
+
+        <h2>Start and find</h2>
+        <table>
+            <thead><tr><th>Send</th><th>Answer</th></tr></thead>
+            <tbody>
+                <tr><td><code>hello</code></td><td>the host, the title, the address, <code>features</code> (what you may ask) and <code>prefs</code></td></tr>
+                <tr><td><code>tree.root</code></td><td>the root and its first levels</td></tr>
+                <tr><td><code>tree.children</code> <code>node</code></td><td>the children: tag, id, classes, attributes, text, box</td></tr>
+                <tr><td><code>tree.path</code> <code>node</code></td><td>the ancestors, the root first</td></tr>
+                <tr><td><code>node.query</code> <code>text</code>, <code>limit</code></td><td>the elements that match a selector, or that contain the text</td></tr>
+                <tr><td><code>node.select</code> <code>node</code></td><td>selects it, outlined on the page</td></tr>
+                <tr><td><code>node.describe</code> <code>node</code></td><td>the box, the layout, the computed values, the rules and the classes</td></tr>
+                <tr><td><code>agent.context</code> <code>node</code></td><td>the same and its surroundings, in one answer</td></tr>
+                <tr><td><code>overlay.highlight</code> <code>node</code>, <code>show</code></td><td>draws its boxes on the page</td></tr>
+                <tr><td><code>overlay.pick</code> <code>on</code></td><td>the next click picks an element; events <code>hovered</code> and <code>picked</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Change the page</h2>
+        <p>A change goes where a change of a script would go. Your files stay as they are.</p>
+        <table>
+            <thead><tr><th>Send</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>style.toggle</code> <code>node</code>, <code>rule</code>, <code>decl</code>, <code>on</code></td><td>switches a declaration of a rule off or on</td></tr>
+                <tr><td><code>style.set</code> <code>node</code>, <code>rule</code>, <code>decl</code>, <code>property</code>, <code>value</code></td><td>edits it; <code>decl: -1</code> adds one</td></tr>
+                <tr><td><code>inline.set</code> <code>node</code>, <code>text</code></td><td>sets the <code>style</code> attribute</td></tr>
+                <tr><td><code>class.toggle</code> <code>node</code>, <code>name</code>, <code>on</code></td><td>adds or removes a class</td></tr>
+                <tr><td><code>attr.set</code> <code>node</code>, <code>name</code>, <code>value</code></td><td>sets an attribute; without <code>value</code>, removes it</td></tr>
+                <tr><td><code>node.hide</code> <code>node</code>, <code>how</code></td><td><code>display</code>, <code>visibility</code> or <code>opacity</code>; send it again to show</td></tr>
+                <tr><td><code>node.remove</code> <code>node</code></td><td>takes the element out</td></tr>
+                <tr><td><code>undo</code></td><td>takes back the last change</td></tr>
+                <tr><td><code>changes</code></td><td>the list of the changes, in words</td></tr>
+            </tbody>
+        </table>
+        <p>The <code>rule</code> and <code>decl</code> to give are those of <code>node.describe</code>.</p>
+
+        <h2>Paint, figures and console</h2>
+        <table>
+            <thead><tr><th>Send</th><th>Answer</th></tr></thead>
+            <tbody>
+                <tr><td><code>paint.at</code> <code>x</code>, <code>y</code></td><td>everything drawn at this point, the top first</td></tr>
+                <tr><td><code>paint.highlight</code> <code>rect</code></td><td>outlines a rectangle; without <code>rect</code>, clears it</td></tr>
+                <tr><td><code>stats</code></td><td>frame time, nodes, draw items, memory</td></tr>
+                <tr><td><code>console.eval</code> <code>code</code></td><td>runs JavaScript in the page: <code>{"{"}type, value{"}"}</code></td></tr>
+                <tr><td><code>console.read</code> <code>from</code></td><td>the lines of the console, and where to read from next</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Network, storage and sources</h2>
+        <table>
+            <thead><tr><th>Send</th><th>Answer</th></tr></thead>
+            <tbody>
+                <tr><td><code>network.list</code> <code>since</code></td><td>the requests of the page</td></tr>
+                <tr><td><code>network.body</code> <code>request</code></td><td>what one request received; <code>request</code> is its id</td></tr>
+                <tr><td><code>network.record</code> <code>on</code></td><td>records or pauses</td></tr>
+                <tr><td><code>network.clear</code></td><td>empties the list</td></tr>
+                <tr><td><code>storage.list</code> <code>kind</code></td><td><code>local</code>, <code>session</code> or <code>cookies</code></td></tr>
+                <tr><td><code>storage.usage</code></td><td>how many entries and bytes</td></tr>
+                <tr><td><code>storage.set</code> <code>kind</code>, <code>key</code>, <code>value</code></td><td>writes an entry</td></tr>
+                <tr><td><code>storage.remove</code> <code>kind</code>, <code>key</code></td><td>removes it</td></tr>
+                <tr><td><code>storage.clear</code> <code>kind</code></td><td>empties the store</td></tr>
+                <tr><td><code>idb.start</code> <code>action</code></td><td>asks IndexedDB: <code>list</code>, <code>entries</code>, <code>delete</code>, <code>clear</code>, <code>deleteAll</code>, <code>deleteEntry</code>; gives a <code>ticket</code></td></tr>
+                <tr><td><code>idb.result</code> <code>ticket</code></td><td>the answer, once <code>done</code> is <code>true</code></td></tr>
+                <tr><td><code>sources.list</code></td><td>the files of the application and the inline scripts</td></tr>
+                <tr><td><code>sources.read</code> <code>path</code> or <code>node</code></td><td>the text of one</td></tr>
+            </tbody>
+        </table>
+        <p><code>idb.start</code> also takes <code>db</code>, <code>store</code>, <code>offset</code> and <code>limit</code> for the entries.</p>
+
+        <h2>The telephone view and the panel</h2>
+        <table>
+            <thead><tr><th>Send</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>device.get</code></td><td>the state of the telephone view, with its <code>presets</code></td></tr>
+                <tr><td><code>device.set</code> <code>on</code>, <code>device</code>, <code>width</code>, <code>height</code>, <code>rotate</code>, <code>zoom</code></td><td>lays the page out as on this device</td></tr>
+                <tr><td><code>open</code></td><td>opens the inspector</td></tr>
+                <tr><td><code>close</code></td><td>closes it</td></tr>
+                <tr><td><code>dock</code> <code>side</code></td><td><code>right</code>, <code>bottom</code> or <code>window</code></td></tr>
+                <tr><td><code>prefs.set</code> <code>key</code>, <code>value</code></td><td>remembers a setting of the panel</td></tr>
+            </tbody>
+        </table>
+        <p>The settings come back in <code>hello</code>, under <code>prefs</code>: there is no <code>prefs.get</code> question. FrogLight keeps them in <code>prefs.json</code>. The panel is itself a web page, with files such as <code>device.html</code>, <code>device.css</code>, <code>device.js</code>, <code>network.js</code> and <code>sources.js</code>.</p>
+
+        <h2>When it refuses</h2>
+        <p>The answer has an <code>error</code> in the place of a <code>result</code>:</p>
+        <Code text={"no such node\n" +
+            "unknown request nothing.here\n" +
+            "cannot dock left"}/>
+        <p><strong><code>no such node</code>.</strong> The page changed, or the name was not given by an answer. Ask <code>node.query</code> again. An assistant can use the same port: see <Xref page="froglight/program">From a program, from an assistant</Xref>.</p>
+    </Page>;
+}

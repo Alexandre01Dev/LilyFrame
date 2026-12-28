@@ -1,0 +1,57 @@
+// from: 5d1e3998
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Donnez une couleur. <code>lily.app</code> en tire un thème clair et un thème sombre, et vérifie que chaque texte se lit.</Lead>
+        <Window id="packages/app"/>
+        <p>Appuyez sur <em>Sombre</em>. Les deux palettes viennent de <code>#2f7d4f</code>.</p>
+
+        <h2>Une couleur</h2>
+        <Excerpt id="packages/app" file="app.flet" lines="9"/>
+        <p><code>lily gen</code> construit les palettes en OKLCH, où la clarté est celle que voit l'œil, et écrit <code>src/gen/theme.moss</code>. Il mesure ensuite chaque paire qu’on lit avec le contraste de WCAG 2 : le texte sur ses fonds et le libellé d’un bouton principal à 4,5:1, l’anneau du curseur à 3:1. Il déplace la clarté jusqu’à ce que la paire passe. Une paire qui ne peut pas passer arrête la construction, avec <code>LF7010</code>.</p>
+        <p>Une couleur s’écrit <code>"#rrggbb"</code> ou <code>oklch(L C H)</code>.</p>
+
+        <h2>Écrire soi-même quelques couleurs</h2>
+        <Code file="notes/app.flet" text={"theme {\n    light = \"#2f7d4f\";\n    dark { base = \"#6fcf97\"; bg = \"#101512\"; }\n}"}/>
+        <p>Les noms sont <code>bg</code>, <code>surface</code>, <code>surface2</code>, <code>border</code>, <code>text</code>, <code>muted</code>, <code>primary</code>, <code>onPrimary</code>, <code>primarySoft</code>, <code>onPrimarySoft</code>, <code>danger</code>, <code>onDanger</code>, <code>focus</code> et <code>scrim</code>. Une couleur que vous écrivez est mesurée et jamais déplacée.</p>
+        <p>Les coins, le fond et le flou derrière une fenêtre se disent aussi, avec <code>window {"{"} radius = 24; blur = 6; {"}"}</code> dans le thème.</p>
+
+        <p>Le fond des fenêtres est une propriété que votre feuille peut fixer, pour la nuit comme pour le jour :</p>
+        <Excerpt id="packages/app" file="src/app.css"/>
+
+        <h2>Deux autres vérifications</h2>
+        <p>Une cible de moins de 24 pixels, ou de moins de 44 sur un système tactile, donne <code>LF7002</code>. Deux boutons principaux dans un composant donnent <code>LF7003</code>. Une feuille de plus de 7 sections donne <code>LF7001</code>. Chacune se lève avec une raison : <code>@allow(ux.hick, reason: "…")</code>.</p>
+
+        <h2>Les textes en deux langues</h2>
+        <p>Chaque langue est un fichier JSON de <code>locales/</code>. <code>lily gen</code> fait une fonction typée par clé : <code>side.signed</code> devient <code>sideSigned(who: String)</code>. Une clé qui manque, ou un argument différent, arrête la construction. Les pluriels suivent les règles de la langue.</p>
+
+        <h2>Les noms des couleurs</h2>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>parseColor(text)</code>, <code>parseHex(text)</code>, <code>parseNumber(text)</code></td><td>lisent une couleur ou un nombre, null sinon</td></tr>
+                <tr><td><code>Oklch</code>, <code>Rgb</code></td><td>une couleur dans l’un ou l’autre espace</td></tr>
+                <tr><td><code>toOklch(rgb)</code>, <code>toRgb(color)</code>, <code>fit(color)</code></td><td>convertissent ; <code>fit</code> garde l’allure et baisse la saturation pour rester à l’écran</td></tr>
+                <tr><td><code>luminance(rgb)</code>, <code>contrast(a, b)</code></td><td>la mesure de WCAG 2, de 1 à 21</td></tr>
+                <tr><td><code>derive(base)</code>, <code>lightOf(base)</code>, <code>darkOf(base)</code>, <code>settle(palette)</code></td><td>fabriquent les deux palettes puis corrigent leurs contrastes</td></tr>
+                <tr><td><code>Palette</code>, <code>Swatch</code>, <code>Pair</code>, <code>tokenNames()</code></td><td>les couleurs, leurs paires, les noms</td></tr>
+                <tr><td><code>fixed</code></td><td>un nombre avec un compte fixe de décimales</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les noms des textes</h2>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>parseMessage(text)</code>, <code>Message</code>, <code>Part</code>, <code>Case</code></td><td>lisent un message à la façon ICU, pluriel et choix</td></tr>
+                <tr><td><code>argsOf(parts, out)</code>, <code>Arg</code></td><td>ce qu’un message demande</td></tr>
+                <tr><td><code>functionName(key)</code>, <code>literal(text)</code></td><td>le nom Froglet et le texte d’une clé</td></tr>
+                <tr><td><code>checkStrings(files, required, diags)</code>, <code>Strings</code>, <code>LocaleFile</code></td><td>comparent les langues</td></tr>
+                <tr><td><code>emitStrings(strings, from)</code></td><td>écrit <code>strings.fletx</code></td></tr>
+                <tr><td><code>category(locale, n)</code>, <code>categories(locale)</code></td><td>la forme plurielle d’un nombre : le français, l’anglais, le russe et l’arabe ont leurs règles</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

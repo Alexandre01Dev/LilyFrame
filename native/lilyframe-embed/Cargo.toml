@@ -17,4 +17,8 @@ lilyframe_svg = { path = "../lilyframe-svg" }
 lilyframe_truetype = { path = "../lilyframe-truetype" }
 
 [profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
 panic = "unwind"

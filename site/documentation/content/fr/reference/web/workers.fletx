@@ -1,0 +1,90 @@
+// from: 32b6cdab
+include std.dom;
+import site.{Page, Lead, Example, Code, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un <Term id="worker">worker</Term> est un script qui tourne à côté de la page. Pendant qu’il calcule, la page continue de répondre à la souris.</Lead>
+        <Example id="reference/web/workers"/>
+        <p>Appuyez sur le premier bouton, puis touchez le second pendant le calcul. Changez <code>3_000_000</code> pour allonger le travail.</p>
+
+        <h2>En lancer un, et lui parler</h2>
+        <p><code>new Worker("primes.js")</code> prend un fichier du dossier, ou une adresse faite à partir d’un <code>Blob</code>. Ajoutez <code>{"{"} type: "module" {"}"}</code> pour employer <code>import</code>. Les deux côtés s’envoient des copies de valeurs avec <code>postMessage</code>.</p>
+        <Code type="js" text={"const worker = new Worker(\"lib.js\", { type: \"module\" });\n" +
+            "worker.onmessage = (event) => console.log(event.data);\n" +
+            "worker.onerror = (event) => console.log(event.message);\n" +
+            "worker.postMessage(21);"}/>
+
+        <h2>Ce qu’un worker a</h2>
+        <p>Il a <code>fetch</code> pour les fichiers du dossier, les minuteries, <code>indexedDB</code>, <code>caches</code>, <code>crypto</code>, <code>OffscreenCanvas</code> et <code>WebAssembly</code>. Il n’a pas de page : la page reçoit ses résultats et les montre. Un worker ne reçoit aucune des permissions : pour le réseau ou un fichier, demandez à la page de le faire.</p>
+        <p>La page et ses workers se partagent 64 Mo pour leurs scripts. Un projet peut demander davantage avec <code>capability scripts memory=384M</code>.</p>
+
+        <h2>Envoyer sans copier</h2>
+        <p>Un <code>ArrayBuffer</code>, un <code>MessagePort</code> ou un <code>OffscreenCanvas</code> peuvent être remis : nommez-les dans le second argument, et l’expéditeur ne les a plus.</p>
+        <Code type="js" text={"const buffer = new ArrayBuffer(8);\n" +
+            "worker.postMessage(buffer, [buffer]);\n" +
+            "buffer.byteLength;   // 0"}/>
+
+        <h2>Les interfaces</h2>
+
+        <h3><code>Worker</code></h3>
+        <p>Le worker, vu de la page.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>postMessage</code>, <code>terminate</code></td><td>Envoyer une valeur, ou l’arrêter.</td></tr>
+                <tr><td><code>onmessage</code>, <code>onmessageerror</code>, <code>onerror</code></td><td>Ce qu’il envoie, et ce qui ne va pas.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>DedicatedWorkerGlobalScope</code></h3>
+        <p>Dans le worker, <code>self</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>postMessage</code>, <code>onmessage</code></td><td>Parler à la page.</td></tr>
+                <tr><td><code>close</code>, <code>name</code>, <code>location</code></td><td>S’arrêter, son nom, son adresse.</td></tr>
+                <tr><td><code>importScripts</code></td><td>Charge d’autres scripts, dans un worker classique.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>WorkerGlobalScope</code></h3>
+        <p>Ce dont hérite le <code>self</code> de tout worker.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>onerror</code>, <code>onunhandledrejection</code>, <code>onlanguagechange</code>, <code>ononline</code>, <code>onoffline</code></td><td>Ses propres événements.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MessageChannel</code></h3>
+        <p>Deux bouts reliés : <code>new MessageChannel()</code>. Donnez-en un à un worker, et deux parties se parlent directement.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>port1</code>, <code>port2</code></td><td>Les deux bouts.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>MessagePort</code></h3>
+        <p>Un bout.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>postMessage</code></td><td>Envoyer à l’autre bout.</td></tr>
+                <tr><td><code>onmessage</code>, <code>start</code>, <code>close</code></td><td>Écouter ; <code>start</code> est nécessaire après <code>addEventListener</code>.</td></tr>
+                <tr><td><code>onmessageerror</code></td><td>Une valeur qui ne peut pas être lue.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>BroadcastChannel</code></h3>
+        <p>Un nom que plusieurs parties écoutent : <code>new BroadcastChannel("pond")</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>postMessage</code>, <code>onmessage</code></td><td>Dire à toutes les autres, et les entendre.</td></tr>
+                <tr><td><code>name</code>, <code>close</code></td><td>Son nom, et quitter.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

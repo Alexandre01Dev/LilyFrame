@@ -1,4 +1,4 @@
-// from: 9b790f2a
+// from: 545dde13
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Pair, Shot, InFroglet, InHtml, Care, Xref};
 
@@ -8,7 +8,7 @@ export fun App(): Node {
         <Example id="guides/dark"/>
         <Pair>
             <Shot src="examples/guides/dark/output/froglet.fr.png" alt="La page le jour : vert pâle, texte foncé"/>
-            <Shot src="examples/guides/dark/output/froglet.dark.fr.png" alt="La même page la nuit : vert foncé, texte pâle, et la liste des choix est sombre aussi"/>
+            <Shot src="examples/guides/dark/output/froglet.dark.fr.png" alt="La même page la nuit : vert foncé, texte pâle, et les trois choix sont sombres aussi"/>
         </Pair>
 
         <h2>Suivre le système</h2>
@@ -26,10 +26,10 @@ export fun App(): Node {
         <Excerpt id="guides/dark" file="notes.css" lines="14-15"/>
         <InFroglet><p>
             Dans l’écran, <code>state look</code> tient le mot, et <code>{"data-look={look}"}</code> le met sur la page. Pour le retrouver demain, gardez-le
-            comme dans la <Xref page="learn/08-keep">leçon 8</Xref>.
+            comme dans la <Xref page="learn/20-keep">leçon 20</Xref>.
         </p></InFroglet>
         <InHtml><p>
-            Le script écrit le mot dans <code>data-look</code>. Pour le retrouver demain, gardez-le comme dans la <Xref page="learn/08-keep">leçon 8</Xref>.
+            Le script écrit le mot dans <code>data-look</code>. Pour le retrouver demain, gardez-le comme dans la <Xref page="learn/20-keep">leçon 20</Xref>.
         </p></InHtml>
         <Care>
             <code>@media (prefers-color-scheme: dark)</code> marche aussi, mais n’écoute que le système : le choix de la personne n’y change rien.
@@ -41,7 +41,7 @@ export fun App(): Node {
             MOSS, le langage de style de Froglet, nomme les couleurs une fois, avec une deuxième liste pour la nuit. Le reste de la feuille ne se sert que
             des noms :
         </p>
-        <Excerpt id="learn/13-froglet" file="tasks.moss" lines="1-2"/>
+        <Excerpt id="learn/11-components" file="tasks.moss" lines="1-2"/>
 
         <h2>Voir les deux sans changer votre ordinateur</h2>
         <InFroglet><Run command={"froglight --site out --color-scheme light\nfroglight --site out --color-scheme dark"}/></InFroglet>

@@ -34,7 +34,7 @@ export fun App(): Node {
                 <tr><td><code>clipboard-write</code></td><td>put text in the clipboard, during a click or a key</td></tr>
                 <tr><td><code>clipboard-read</code></td><td>read the clipboard, during a click or a key</td></tr>
                 <tr><td><code>open-external</code></td><td>open a web or mail address in another application without a click</td></tr>
-                <tr><td><code>node</code></td><td>start its own Node program (<Xref page="learn/10-node">lesson 10</Xref>)</td></tr>
+                <tr><td><code>node</code></td><td>start its own Node program (<Xref page="learn/22-node">lesson 22</Xref>)</td></tr>
                 <tr><td><code>pty</code></td><td>open a terminal and run commands in it</td></tr>
                 <tr><td><code>froglet-native</code></td><td>run Froglet code built for this machine</td></tr>
             </tbody>
@@ -47,7 +47,7 @@ export fun App(): Node {
 
         <h2>What needs no permission</h2>
         <ul>
-            <li>A file that the person chooses in a dialog. Choosing is the permission (<Xref page="guides/open-save">Open and save files</Xref>).</li>
+            <li>A file that the person chooses in a dialog, even outside your folders. The application must have <code>fs</code> for one folder at least (<Xref page="guides/open-save">Open and save files</Xref>).</li>
             <li>Copy and paste with the usual keys, in a field.</li>
             <li>A link to a website, when it is clicked: it opens in the browser.</li>
             <li><code>localStorage</code>, which keeps its text apart for each application.</li>

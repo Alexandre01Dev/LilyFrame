@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The line to drag</title>
+<link rel="icon" href="../../computer/page/pond.svg">
+<link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../sheet.css"><link rel="stylesheet" href="edge.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<main class="sheet">
+  <section class="piece" id="edge">
+    <div class="about">
+      <h2><span lang="fr">La ligne à tirer</span><span lang="en">The line to drag</span></h2>
+      <p><span lang="fr">Elle sépare deux états de la même chose, avant et après. On la tire à la main, ou avec les flèches du clavier.</span><span lang="en">It separates two states of the same thing, before and after. Drag it by hand, or use the arrow keys.</span></p>
+      <p><span lang="fr">On la prend quand les deux côtés se superposent ligne à ligne. Sinon, on les pose l’un à côté de l’autre.</span><span lang="en">Use it when both sides match line for line. If they don’t, put them side by side.</span></p>
+    </div>
+    <div class="states">
+      <figure class="state live">
+        <p class="aloud" id="edge-picture"><span lang="fr">L’écran de stock d’un logiciel d’entrepôt, avant et après. Les trois mêmes produits dans les deux.</span><span lang="en">The stock screen of a warehouse program, before and after. The same three products in both.</span></p>
+        <p class="aloud" id="edge-pick"><span lang="fr">Les mêmes données, deux écrans</span><span lang="en">The same data, two screens</span></p>
+        <div class="split" data-piece="edge" style="--cut:46%" role="group" aria-labelledby="edge-picture">
+          <div class="before old" role="group" aria-labelledby="edge-old">
+            <p class="name">STOCK</p>
+            <table>
+              <thead><tr><th scope="col">REF</th><th scope="col"><span lang="fr">ARTICLE</span><span lang="en">ITEM</span></th><th scope="col"><span lang="fr">QTE</span><span lang="en">QTY</span></th></tr></thead>
+              <tbody>
+                <tr><td>0181</td><td><span lang="fr">CAPTEUR</span><span lang="en">SENSOR</span></td><td>36</td></tr>
+                <tr><td>0182</td><td><span lang="fr">VANNE</span><span lang="en">VALVE</span></td><td>210</td></tr>
+                <tr class="low"><td>0190</td><td><span lang="fr">POMPE</span><span lang="en">PUMP</span></td><td>4</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="after new" role="group" aria-labelledby="edge-new">
+            <p class="name"><span lang="fr">Stock du dépôt</span><span lang="en">Warehouse stock</span></p>
+            <ul>
+              <li><span><b><span lang="fr">Capteur</span><span lang="en">Sensor</span></b><small>0181</small></span><i style="--full:.6"></i><strong>36</strong><em><span lang="fr">En stock</span><span lang="en">In stock</span></em></li>
+              <li><span><b><span lang="fr">Vanne</span><span lang="en">Valve</span></b><small>0182</small></span><i style="--full:1"></i><strong>210</strong><em><span lang="fr">En stock</span><span lang="en">In stock</span></em></li>
+              <li class="low"><span><b><span lang="fr">Pompe</span><span lang="en">Pump</span></b><small>0190</small></span><i style="--full:.07"></i><strong>4</strong><em><span lang="fr">Bientôt épuisé</span><span lang="en">Running low</span></em></li>
+            </ul>
+          </div>
+          <input class="slide" type="range" min="0" max="100" step="5" value="45" aria-labelledby="edge-pick">
+          <div class="edge" aria-hidden="true"><i></i></div>
+        </div>
+        <p class="ages"><span id="edge-old"><span lang="fr">Ancien écran</span><span lang="en">Old screen</span></span><span id="edge-new"><span lang="fr">Nouvel écran</span><span lang="en">New screen</span></span></p>
+        <figcaption><span lang="fr">Un dessin, avec des données inventées. Tirez la ligne rose.</span><span lang="en">A drawing with invented data. Drag the pink line.</span></figcaption>
+      </figure>
+      <figure class="state sample"><div class="split" aria-hidden="true"><div class="before"></div><div class="after"></div><div class="edge"><i></i></div></div><figcaption><span lang="fr">Au repos</span><span lang="en">At rest</span></figcaption></figure>
+      <figure class="state sample"><div class="split" aria-hidden="true"><div class="before"></div><div class="after"></div><div class="edge" data-show="hover"><i></i></div></div><figcaption><span lang="fr">Souris dessus</span><span lang="en">Mouse over</span></figcaption></figure>
+      <figure class="state sample"><div class="split" aria-hidden="true"><div class="before"></div><div class="after"></div><div class="edge" data-show="pressed"><i></i></div></div><figcaption><span lang="fr">Tenue</span><span lang="en">Held</span></figcaption></figure>
+      <figure class="state sample"><div class="split" aria-hidden="true"><div class="before"></div><div class="after"></div><div class="edge"><i data-show="focus"></i></div></div><figcaption><span lang="fr">Au clavier</span><span lang="en">With the keyboard</span></figcaption></figure>
+      <figure class="state sample"><div class="split" style="--cut:0%" aria-hidden="true"><div class="before"></div><div class="after"></div><div class="edge"><i></i></div></div><figcaption><span lang="fr">Au bout à gauche</span><span lang="en">All the way left</span></figcaption></figure>
+      <figure class="state sample"><div class="split" style="--cut:100%" aria-hidden="true"><div class="before"></div><div class="after"></div><div class="edge"><i></i></div></div><figcaption><span lang="fr">Au bout à droite</span><span lang="en">All the way right</span></figcaption></figure>
+    </div>
+  </section>
+</main>
+<script type="module">
+import { edge } from './edge.js'
+for (const e of document.querySelectorAll('[data-piece=edge]')) edge(e)
+</script>
+</body>
+</html>

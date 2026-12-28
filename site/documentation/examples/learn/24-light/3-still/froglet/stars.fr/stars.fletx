@@ -1,0 +1,37 @@
+include std.dom;
+include "stars.css" as css;
+import sky.{catalogue};
+
+export fun App(): Node {
+    state chosen = 2;
+
+    return <main>
+        <h1>Mille étoiles</h1>
+        <Sky chosen={chosen} pick={id -> { chosen = id; }}/>
+    </main>;
+}
+
+fun Sky(chosen: Int, pick: fun(Int): Void): Node {
+    const stars = catalogue();
+    // La hauteur d’une ligne, comme dans stars.css.
+    const high = 48;
+    state first = 0;
+    derived seen = stars[first:min(first + 10, 1000)];
+
+    fun scrolled(e: Event): Void {
+        first = (e.currentTarget?.scrollTop ?? 0) / high;
+    }
+
+    return <div class={css.sky} onScroll={scrolled}>
+        <ul style={{"height": "${high * 1000}px"}}>
+        {for (star in seen) <li
+            style={{"top": "${high * star.id}px"}}>
+            <button aria-pressed={star.id == chosen}
+                onClick={() -> pick(star.id)}>
+                <i data-size={str(star.size)}></i>
+                <b>{star.name}</b>
+                <span>{star.far} années-lumière</span>
+            </button>
+        </li>}
+    </ul></div>;
+}

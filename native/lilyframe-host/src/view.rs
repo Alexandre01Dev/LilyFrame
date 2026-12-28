@@ -45,14 +45,27 @@ pub struct Glyph {
     pub uv: Rect,
 }
 
+/// A picture on the graphics card, drawn there by another device of this process (`lilyframe_webgl::shared::Texture`).
+#[derive(Clone, Debug)]
+pub struct SharedTexture {
+    /// What the host opens it by (`Host::shared_texture`).
+    pub handle: u64,
+    /// Which one it is: the same for every picture drawn in it, no other's.
+    pub name: u64,
+    /// What the host's own device waits for before it reads it: an event and its value, or zeros.
+    pub ready: (u64, u64),
+    /// Its memory, kept for as long as the picture is.
+    pub kept: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+}
+
 /// A canvas's pixels as its page's scripts drew them (RGBA, its bitmap's size), and which of them is on the GPU.
 #[derive(Debug)]
 pub struct CanvasPicture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
-    /// The texture its picture is in, in place of pixels (`set_canvas_texture`); 0 for none.
-    pub texture: u64,
+    /// The texture its picture is in, in place of pixels (`set_canvas_texture`).
+    pub texture: Option<SharedTexture>,
     pub version: u64,
     pub uploaded: u64,
     /// Its texture's key in the host, never another canvas's. A page and its iframes' pages draw through one host, and
@@ -71,7 +84,7 @@ static RETIRED_CANVAS_TEXTURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 impl Default for CanvasPicture {
     fn default() -> Self {
         let key = format!("canvas:{}", NEXT_CANVAS_KEY.fetch_add(1, Ordering::Relaxed));
-        Self { width: 0, height: 0, rgba: Vec::new(), texture: 0, version: 0, uploaded: 0, key }
+        Self { width: 0, height: 0, rgba: Vec::new(), texture: None, version: 0, uploaded: 0, key }
     }
 }
 
@@ -79,7 +92,7 @@ impl Clone for CanvasPicture {
     /// The same pixels under a key of its own, uploaded the first time it is drawn.
     fn clone(&self) -> Self {
         let mut picture = Self::default();
-        (picture.width, picture.height, picture.rgba, picture.texture, picture.version) = (self.width, self.height, self.rgba.clone(), self.texture, self.version);
+        (picture.width, picture.height, picture.rgba, picture.texture, picture.version) = (self.width, self.height, self.rgba.clone(), self.texture.clone(), self.version);
         picture
     }
 }
@@ -287,9 +300,9 @@ pub trait Host: Textures {
     /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
     /// (a window resized through font sizes in vw makes new sizes at each width).
     fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
-    /// The texture another graphics device of this process shares by `handle` (`View::set_canvas_texture`), under `key`, in
-    /// place of the one there; `changed`: drawn into since it was last asked for. 0 for a host that opens none.
-    fn shared_texture(&mut self, _key: &str, _width: u32, _height: u32, _handle: u64, _changed: bool) -> u32 {
+    /// The texture another graphics device of this process shares (`View::set_canvas_texture`), under `key`, in place of the
+    /// one there; `changed`: drawn into since it was last asked for. 0 for a host that opens none.
+    fn shared_texture(&mut self, _key: &str, _width: u32, _height: u32, _texture: &SharedTexture, _changed: bool) -> u32 {
         0
     }
     /// The last picture another process shared under `name` (a view's page host's, `view_pages.rs`), `width` by `height`
@@ -751,6 +764,12 @@ pub struct View {
     pub(crate) states_at: Option<(f32, f32)>,
     pub(crate) states_active: Option<usize>,
     states_hover: Option<usize>,
+    /// The elements an inline svg draws that are hovered and pressed (`svg_pointer`), what was found in one lately, and those
+    /// asked of first.
+    pub(crate) states_drawn: [Option<lilyframe_compiler::html::ElementId>; 2],
+    pub(crate) svg_lately: std::cell::RefCell<Vec<crate::svg_pointer::Lately>>,
+    pub(crate) svg_loose: std::cell::RefCell<crate::svg_pointer::Loose>,
+    pub(crate) svg_cursor: crate::svg_pointer::Cursor,
     /// What the hover was found for: the pointer, the page's scroll, the document's revision, its boxes' scrolling
     /// (`Document::scroll_serial`).
     pub(crate) states_key: (Option<(f32, f32)>, f32, u64, u64),
@@ -874,7 +893,7 @@ pub struct View {
     /// The clip commands open while painting; kept from frame to frame.
     clip_commands: Vec<usize>,
     /// The boxes the last frame drew as planes seen in depth.
-    planes: crate::planes::Planes,
+    pub(crate) planes: crate::planes::Planes,
     /// The transformed boxes (`moved_boxes`), found once for the document's revision, its boxes' scrolling, the scene
     /// the number of nodes and the scale they were found at.
     turned: std::cell::RefCell<(PlacesKey, std::rc::Rc<TurnedBoxes>)>,
@@ -894,6 +913,10 @@ pub struct View {
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
+    pub(crate) strokes: crate::text_stroke::Strokes,
+    /// Whether the text being drawn is the first of its element's lines, and the last; and how wide the lines of the box its
+    /// decoration is of are together (`TextInset`).
+    line_ends: ([bool; 2], f32),
     /// The texts each background cut to them is seen through (`paint_text_mask`), by its element, and the list they were
     /// found in: the frame, where the list is and how long, and which reading of it.
     clip_texts: ((u64, usize, usize, u64), HashMap<usize, Vec<(usize, usize)>>),
@@ -1093,6 +1116,8 @@ pub struct View {
     pub(crate) menu_asked: Option<crate::text_at::MenuAsked>,
     /// The page's scripts heard a press not yet released: the pointer is theirs until then, over an iframe too.
     pub(crate) page_pressed: bool,
+    /// The page's script has the pointer locked (pointer_lock.rs).
+    pub(crate) pointer_lock: bool,
     /// GLFW's modifier bits with the pointer's last event (`Session::pointer`): its iframes' pages hear them with it.
     pub(crate) pointer_mods: i32,
     /// An iframe's page: its fonts are reported by the page around it (with its own), not to the host.
@@ -1111,7 +1136,7 @@ pub struct View {
     motion_epoch: Instant,
     /// When the page's first animations started (`motion_now`'s ms), which the inline svgs' animations count from
     /// (`Host::svg_motion_time`): kept by a page compiled again, as its animations carry on.
-    svg_motion_epoch: Option<f64>,
+    pub(crate) svg_motion_epoch: Option<f64>,
     /// What transitions and animations moved out of the window and the core does not have yet, by node: sent once it
     /// comes near the window (a spinner scrolled away does not lay the page out at every frame).
     motion_stale: HashMap<usize, u32>,
@@ -1584,7 +1609,7 @@ impl View {
             // What the user is in the middle of: where the window is scrolled to and still going, a gesture, a press, a drag.
             read_again, motion, scrolled_for_frame, bar, hbar, drag_start_x, drag_start_scroll_x, arrow_pressed_x, arrow_repeated_x, drag_start_y, drag_start_scroll,
             arrow_pressed, arrow_repeated, axis_lock, window_scrolled, scrolled_down, precise_phase, stretch, stretch_raw,
-            bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, page_pressed,
+            bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, page_pressed, pointer_lock,
             selecting, held, presses, down_at, down_point, drag_point, press_edits, field_selecting, field_presses, field_down_at,
             field_down_point, pointer_left_for_frame, menu_asked, dom_slides, date_part, date_pressed_part, date_text_rgba, date_typing,
             // And on which of its elements: taken already (`let_go`).
@@ -1595,12 +1620,12 @@ impl View {
             // Made anew (`View::new`): what is laid out and drawn of the page.
             inspect_id: _, doc: _, options: _, glyph_buf: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, fixed: _, clipped: _,
-            outlined: _, hovered: _, states_hover: _, states_key: _, states_looked: _,
+            outlined: _, hovered: _, states_hover: _, states_drawn: _, svg_lately: _, svg_loose: _, svg_cursor: _, states_key: _, states_looked: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
             least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
             refocus: _, focus_watch: _, caret_shown: _, reveal_caret: _, hold: _, scrollports: _, clip_commands: _, planes: _, turned: _, plane_places: _, lately_found: _, dark_bars: _,
-            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
+            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, strokes: _, line_ends: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
             native_gutter: _, rest_look: _, cursor_key: _, cursor_generation: _,
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
@@ -1660,6 +1685,7 @@ impl View {
         (self.arrow_pressed, self.arrow_repeated, self.arrow_pressed_x, self.arrow_repeated_x) = (arrow_pressed, arrow_repeated, arrow_pressed_x, arrow_repeated_x);
         (self.window_pointer, self.pointer_mods, self.ctrl, self.swallow_text) = (window_pointer, pointer_mods, ctrl, swallow_text);
         (self.dom_release, self.page_pressed, self.pointer_left_for_frame, self.dom_slides) = (dom_release, page_pressed, pointer_left_for_frame, dom_slides);
+        self.pointer_lock = pointer_lock;
         (self.selecting, self.held, self.presses, self.press_edits) = (selecting, held, presses, press_edits);
         self.menu_asked = menu_asked;
         (self.down_at, self.down_point, self.drag_point) = (down_at, down_point, drag_point);
@@ -2163,6 +2189,10 @@ impl View {
             states_at: None,
             states_active: None,
             states_hover: None,
+            states_drawn: [None; 2],
+            svg_lately: Default::default(),
+            svg_loose: Default::default(),
+            svg_cursor: Default::default(),
             states_key: (None, -1.0, u64::MAX, u64::MAX),
             states_looked: None,
             scrolled_at: None,
@@ -2239,6 +2269,8 @@ impl View {
             page_bar: false,
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
+            strokes: Default::default(),
+            line_ends: ([true; 2], 0.0),
             clip_texts: Default::default(),
             shadow_textures: crate::shadow::Cache::default(),
             media_nodes,
@@ -2334,6 +2366,7 @@ impl View {
             pointer_left_for_frame: false,
             menu_asked: None,
             page_pressed: false,
+            pointer_lock: false,
             pointer_mods: 0,
             nested: false,
             own_fonts: Vec::new(),
@@ -2656,7 +2689,11 @@ impl View {
             {
                 continue;
             }
-            let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+            // (An element an inline svg draws has transitions of its own.)
+            let specs = match lilyframe_compiler::motion::part_of(&property) {
+                Some((element, _)) => self.page.live_mut().and_then(|live| live.transitions_in_svg(element)),
+                None => self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone()),
+            };
             self.transitions.intercept_declared(now, n, specs.as_deref(), &property, &before, &after);
         }
         any
@@ -2814,7 +2851,7 @@ impl View {
         let (lx, ly) = (x - self.bounds.x, y - self.bounds.y);
         let fixed = !self.fixed_nodes().is_empty();
         if fixed && let Some(n) = self.fixed_at(lx, ly) {
-            return self.over_fixed_behind(Some(n), lx, ly);
+            return self.over_drawings(self.over_fixed_behind(Some(n), lx, ly), lx, ly);
         }
         if ((self.scroll_x, self.scroll_y) == (0.0, 0.0) || !fixed)
             && let Some(n) = self.doc.hit_test((lx + self.scroll_x) as f64, (ly + self.scroll_y) as f64)
@@ -2822,7 +2859,7 @@ impl View {
             && !self.out_of_a_shape(n, lx, ly)
         {
             let n = self.over_by_z_index(n, lx, ly).unwrap_or(n);
-            return self.over_fixed_behind(Some(n), lx, ly);
+            return self.over_drawings(self.over_fixed_behind(Some(n), lx, ly), lx, ly);
         }
         self.deepest_at(lx, ly)
     }
@@ -4037,7 +4074,7 @@ impl View {
     /// Each node found is compared with the topmost so far from where their ancestries meet (`paints_over`), and only one
     /// painted over it is asked whether the point is open to it (`open`: no ancestor clips it out, a walk up the tree):
     /// siblings cost a look each, the 10,000 leaves of `many_nodes_in_the_box_cost_one_look_each` too.
-    fn topmost(&self, found: impl Iterator<Item = usize>, open: impl Fn(usize) -> bool) -> Option<usize> {
+    pub(crate) fn topmost(&self, found: impl Iterator<Item = usize>, open: impl Fn(usize) -> bool) -> Option<usize> {
         let mut top = Topmost::default();
         let mut below = Vec::new();
         for n in found {
@@ -4128,7 +4165,7 @@ impl View {
     }
 
     /// Whether an ancestor of `n` that clips leaves the point out: those around a box fixed in the window do not hold it.
-    fn clipped_at(&self, n: usize, x: f64, y: f64, moved: &Moved) -> bool {
+    pub(crate) fn clipped_at(&self, n: usize, x: f64, y: f64, moved: &Moved) -> bool {
         self.clipped_below(n, self.window_box(n), x, y, moved)
     }
 
@@ -4224,6 +4261,10 @@ impl View {
 
     /// The deepest node at a point of the view: a box fixed in the window where it is drawn, the rest scrolled.
     pub(crate) fn deepest_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.over_drawings(self.deepest_box_at(x, y), x, y)
+    }
+
+    fn deepest_box_at(&self, x: f32, y: f32) -> Option<usize> {
         if !self.fixed_nodes().is_empty()
             && let Some(still) = self.found_at(x, y, true)
         {
@@ -4317,6 +4358,7 @@ impl View {
             self.states_key = key;
             self.states_looked = Some(now);
             self.states_hover = self.states_at.and_then(|(x, y)| self.deepest_at(x, y));
+            self.states_drawn[0] = self.states_at.and_then(|(x, y)| self.drawn_element_at(self.states_hover, x, y));
         } else if !resting && key != self.states_key {
             let at = self.scrolled_at.unwrap() + HOVER_AFTER_SCROLL;
             self.wake = Some(self.wake.map_or(at, |w| w.min(at)));
@@ -4324,8 +4366,16 @@ impl View {
         let (focused, visible) = self.doc.focused();
         let media = self.page.state().media;
         let state =
-            StateKey { hover: self.states_hover, active: self.states_active, focus: focused.map(|f| (f, visible)), media };
+            StateKey { hover: self.states_hover, active: self.states_active, focus: focused.map(|f| (f, visible)), media, drawn: self.states_drawn };
         self.restyle(state)
+    }
+
+    /// The focus a script just gave or took, in the page's styles before it asks what one of them is (its other states follow
+    /// at the next frame).
+    pub(crate) fn follow_focus(&mut self) -> bool {
+        let (focused, visible) = self.doc.focused();
+        let (focus, was) = (self.refocus.or(focused.map(|f| (f, visible))), self.page.state());
+        focus != was.focus && self.page.is_live() && self.restyle(StateKey { focus, ..was })
     }
 
     fn restyle(&mut self, state: StateKey) -> bool {
@@ -4458,6 +4508,7 @@ impl View {
         remap_in_place(&mut self.scrollports, &place);
         self.box_geometry.clear();
         self.states_hover = self.states_hover.and_then(place);
+        self.states_drawn[0] = self.states_drawn[0].filter(|_| self.states_hover.is_some());
         self.refocus = self.refocus.and_then(|(n, v)| place(n).map(|p| (p, v)));
         // A page compiled again that has not drawn a frame yet (`adopt`): what it still has to carry on from the page it
         // replaced (`adopted`, with its next frame) is by its nodes, which move here too. A node taken out carries
@@ -4982,7 +5033,17 @@ impl View {
                 let y = get(1).or_else(|| get(3).map(|b| ch - b - h));
                 x.is_none_or(|x| x >= -0.5 && x + w <= cw + 0.5) && y.is_none_or(|y| y >= -0.5 && y + h <= ch + 0.5)
             };
-            let mut chosen = options.iter().find(|o| fits(o)).or(options.first()).cloned().unwrap_or_default();
+            // (`position-try-order`: of the ones that fit, the one with the most room between its insets, the first of those.)
+            let room = |values: &[(u8, f64)]| {
+                let across = spec.order == 1;
+                let of = if across { cw } else { ch };
+                let inset = |p: u8| values.iter().find(|v| v.0 == p).map_or_else(|| given[usize::from(p)].resolve(of), |v| v.1);
+                let (start, end) = if across { (0, 2) } else { (1, 3) };
+                of - inset(start) - inset(end)
+            };
+            let fitting = options.iter().filter(|o| fits(o));
+            let best = if spec.order == 0 { fitting.into_iter().next() } else { fitting.rev().max_by(|a, b| room(a).total_cmp(&room(b))) };
+            let mut chosen = best.or(options.first()).cloned().unwrap_or_default();
             // Insets a rule sets in some option but not in the chosen one go back to auto.
             let mut touched: Vec<u8> = options.iter().flatten().map(|v| v.0).collect();
             // `anchor-center` (rules 6 in x, 7 in y): the margin box, as laid out, centered on the anchor's center as
@@ -5704,7 +5765,7 @@ impl View {
         let mut planes: Vec<(usize, usize, u32)> = Vec::new();
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
         // For each clip pushed, whether it is a rounded one (its corners' mask opened as what is drawn reaches them).
-        let mut clip_masks: Vec<bool> = Vec::new();
+        let mut clip_masks: Vec<ClipMask> = Vec::new();
         // How many layers each open box pushed (two for a clip-path: its mask layer, then the box inside it).
         let mut layer_pushes: Vec<usize> = Vec::new();
         // Magnified by a pinch, the host draws the list that much larger: text and images are made for the pixels they
@@ -5712,18 +5773,15 @@ impl View {
         let scale = pixel_scale * self.pinch.raster_scale();
         let first_matrix = list.matrices.len();
         // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
-        // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
+        // (and the window's own box, the scrollbar) stays (`Aside`).
         let sideways = if self.holds_scroll() { round(self.scroll_x * scale) / scale } else { 0.0 };
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
-        let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
-        // (The clips that stay where they are, the window's own and the one an iframe's page is drawn in, each with one that
-        // moves with the page: a box or a field's text brought in from the right was cut to nothing by them.)
-        let mut around: Vec<(i32, i32)> = Vec::new();
+        let mut aside = Aside { by: sideways, first: (first_item, first_clip), ..Aside::default() };
         if sideways != 0.0 {
-            around.extend(list.move_clip(sideways));
+            aside.around.extend(list.move_clip(sideways));
         }
         self.box_geometry.clear();
-        self.begin_apart(list, bounds);
+        self.begin_apart(list, bounds, &mut aside);
         // Each scrolling box's bars where its clip closes for the last time: over the positioned boxes it clips too.
         let mut clip_commands = std::mem::take(&mut self.clip_commands);
         clip_commands.clear();
@@ -5741,9 +5799,9 @@ impl View {
                             layers -= 1;
                         }
                     }
-                    self.turn_apart(list, faded, true, matrices, bounds);
+                    self.turn_apart(list, faded, true, matrices, bounds, &mut aside);
                 } else {
-                    self.turn_apart(list, faded, false, matrices, bounds);
+                    self.turn_apart(list, faded, false, matrices, bounds, &mut aside);
                     let node = &self.page.nodes[faded];
                     if !node.has_effects() {
                         // (What blends in it, two pictures of a view transition too, blends in a picture of its own.)
@@ -5755,7 +5813,8 @@ impl View {
                         continue;
                     }
                     let (alpha, filter, blend) = (node.group_opacity.unwrap_or(1.0) as f32, node.filter.clone(), node.blend);
-                    let (shape, backdrop, border_shape) = (node.clip_path.clone(), node.backdrop.clone(), node.border_shape.clone());
+                    let (shape, backdrop) = (node.clip_path.clone(), node.backdrop.clone());
+                    let border_shape = node.border_shape.clone().filter(|shape| !shape.is_corners());
                     let laid = self.settled_box(faded).map(|b| {
                         Rect::new(bounds.x + b.x as f32, bounds.y + b.y as f32 + self.shift(Some(faded)), b.width as f32, b.height as f32)
                     });
@@ -5844,7 +5903,7 @@ impl View {
                         && sideways != 0.0
                         && self.is_fixed(n)
                     {
-                        still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                        aside.still.push((items_before, list.items.len(), clips_before, list.clips.len()));
                     }
                     close_clip(list, &mut clip_masks);
                     clips -= 1;
@@ -5900,8 +5959,12 @@ impl View {
                 legend_gap = Some(if matrices == 0 { snap(gap, scale) } else { gap });
             }
             // A list item's marker keeps its place between pixels (a circle's ring stroked about its square's edge, as
-            // Chromium).
-            let marker = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.name.as_deref() == Some("::marker")));
+            // Chromium), but one that is a gradient, a picture as another.
+            let marker = owner.is_some_and(|n| {
+                self.page.nodes.get(n).is_some_and(|node| {
+                    node.name.as_deref() == Some("::marker") && !node.background.as_ref().is_some_and(|b| lilyframe_compiler::gradient::is_gradient(&b.address))
+                })
+            });
             if (step.clip || matches!(c.kind, core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_COLUMN_RULE)) && matrices == 0 && !marker {
                 let raw = rect;
                 rect = snap(rect, scale);
@@ -5918,7 +5981,7 @@ impl View {
             }
             let windows = sideways != 0.0 && owner.is_none_or(|n| n == self.page.root());
             let fixed_here = windows || sideways != 0.0 && owner.is_some_and(|n| self.is_fixed(n));
-            list.clip_for(&around, fixed_here);
+            list.clip_for(&aside.around, fixed_here);
             let (items_before, clips_before) = (list.items.len(), list.clips.len());
             // A clip far from all that shows (a row of a list scrolled away, its picture's rounded corners): nothing it
             // holds can be seen, all passed over to where it closes. (As `shown`, a margin kept for the pictures about
@@ -5941,15 +6004,15 @@ impl View {
                 continue;
             }
             if step.clip {
-                let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
+                let masked = self.push_clip_shaped(host, list, c, owner, rect, matrices == 0, scale);
                 clip_masks.push(masked);
                 clip_commands.push(step.command);
                 clips += 1;
                 if fixed_here {
-                    still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                    aside.still.push((items_before, list.items.len(), clips_before, list.clips.len()));
                 }
                 if windows {
-                    around.extend(list.move_clip(sideways));
+                    aside.around.extend(list.move_clip(sideways));
                 }
                 continue;
             }
@@ -5973,7 +6036,26 @@ impl View {
                         self.note_ahead(step.command, owner, rect, |view| view.clip_of(&walk, &clip_commands));
                     }
                 }
-                core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, view, &commands),
+                // The corners of a corner-shape: the box's shadows, then its background and its picture seen through them.
+                core::PAINT_FILL if owner.is_some_and(|n| self.has_shaped_corners(n)) => {
+                    if let Some((n, shape)) = owner.and_then(|n| Some((n, self.page.nodes[n].border_shape.clone()?))) {
+                        self.paint_shape_shadows(host, list, n, &shape, rect, scale, false);
+                        list.push_mask_layer();
+                        self.paint_border_shape(host, list, &shape, rect, scale, false);
+                        list.begin_masked_content();
+                        list.push_isolated_layer(1.0, None);
+                        self.paint_fill(host, list, c, owner, rect, scale, view, &commands);
+                        list.pop_layer();
+                        list.pop_layer();
+                    }
+                }
+                core::PAINT_FILL => {
+                    self.paint_fill(host, list, c, owner, rect, scale, view, &commands);
+                    if let Some(n) = owner.filter(|&n| self.page.nodes[n].gap_rules.as_deref().is_some_and(|rules| rules.gap.is_none())) {
+                        let whole = Rect::new(bounds.x + c.rect.x, bounds.y + c.rect.y + dy, c.rect.width, c.rect.height);
+                        self.paint_gap_rules(list, n, whole, matrices == 0, scale, view);
+                    }
+                }
                 // A border-shape's border: the shape's stroke instead of the box's sides (CSS Borders 4 §7.2).
                 core::PAINT_BORDER if owner.is_some_and(|n| self.page.nodes[n].border_shape.is_some()) => {
                     if let Some(shape) = owner.and_then(|n| self.page.nodes[n].border_shape.clone()) {
@@ -6010,13 +6092,38 @@ impl View {
                     if let Some(clip) = clip {
                         list.push_clip(clip);
                     }
+                    if let Some((n, inset)) = owner.and_then(|n| Some((n, *self.page.nodes[n].text_style.inset.as_deref()?))) {
+                        let is_text = |c: &&core::PaintCommand| c.kind == core::PAINT_TEXT && c.font_size > 0.0;
+                        // The first of its own text's lines and the last; with `each`, those of the box's on every line.
+                        let of = std::iter::successors(Some(n), |&n| self.page.nodes[n].parent).nth(usize::from(inset.up)).unwrap_or(n);
+                        let within = of..=self.page.subtree_end(of);
+                        let on_it = |found: &core::PaintCommand| (found.baseline - c.baseline).abs() < 1.0 && self.doc.node_of(found.node).is_some_and(|n| within.contains(&n));
+                        let same = |found: Option<&core::PaintCommand>| found.is_some_and(|found| if inset.each { on_it(found) } else { found.node == c.node });
+                        let ends = [!same(commands[..step.command].iter().rev().find(is_text)), !same(commands[step.command + 1..].iter().find(is_text))];
+                        // (How wide the box's lines are together, or that one, where a share of it is cut.)
+                        let mut whole = 0.0;
+                        if inset.cut.iter().flatten().any(|part| part[1] != 0.0) {
+                            let of_it = |c: &&core::PaintCommand| if inset.each { on_it(c) } else { self.doc.node_of(c.node).is_some_and(|n| within.contains(&n)) };
+                            whole = commands.iter().filter(is_text).filter(of_it).map(|c| c.rect.width).sum();
+                        }
+                        self.line_ends = (ends, whole);
+                    }
                     self.paint_glyphs(host, list, c, owner, dy, step.command, false);
                     if clip.is_some() {
                         list.pop_clip();
                     }
                 }
                 // A rule between two columns (document ABI 44), right after its container's background and border.
-                core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect, view),
+                // (Those of a list, or with rows: all of them at the first.)
+                core::PAINT_COLUMN_RULE if owner.is_some_and(|n| self.page.nodes[n].gap_rules.is_some()) => {
+                    let of_it = |k: usize| commands.get(k).is_some_and(|o| o.kind == c.kind && o.node == c.node);
+                    if let Some(n) = owner.filter(|_| step.command == 0 || !of_it(step.command - 1)) {
+                        let (dx, dy) = (bounds.x, bounds.y + dy);
+                        let plain: Vec<Rect> = (step.command..).take_while(|&k| of_it(k)).map(|k| &commands[k].rect).map(|r| Rect::new(dx + r.x, dy + r.y, r.width, r.height)).collect();
+                        self.paint_gaps_of_columns(list, n, &plain, matrices == 0, scale, view);
+                    }
+                }
+                core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect, true, view),
                 // Its outline, where Chromium paints it (document ABI 43): `rect` is its border box as drawn.
                 core::PAINT_OUTLINE => {
                     if let Some(n) = owner {
@@ -6024,7 +6131,7 @@ impl View {
                     }
                 }
                 core::PAINT_PUSH_CLIP => {
-                    let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
+                    let masked = self.push_clip_shaped(host, list, c, owner, rect, matrices == 0, scale);
                     clip_masks.push(masked);
                     clip_commands.push(step.command);
                     clips += 1;
@@ -6042,10 +6149,10 @@ impl View {
                 _ => {}
             }
             if fixed_here {
-                still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                aside.still.push((items_before, list.items.len(), clips_before, list.clips.len()));
             }
             if windows && c.kind == core::PAINT_PUSH_CLIP {
-                around.extend(list.move_clip(sideways));
+                aside.around.extend(list.move_clip(sideways));
             }
         }
         for _ in 0..clips {
@@ -6059,25 +6166,25 @@ impl View {
             list.pop_layer();
         }
         list.close_masks();
-        self.end_apart(list);
+        self.end_apart(list, &mut aside);
         self.ready_ahead(host, list, &owners, &commands, scale);
         self.doc.paint = commands;
         self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps });
         list.mark_owner(None);
         self.mark_held(list, self.editing);
-        list.clip_for(&around, false);
+        list.clip_for(&aside.around, false);
         self.paint_caret(list, scale);
         self.mark_held(list, None);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
-        list.clip_for(&around, true);
+        list.clip_for(&aside.around, true);
         self.paint_scrollbar(host, list, scale);
-        list.clip_for(&around, false);
+        list.clip_for(&aside.around, false);
         let (bar_items_end, bar_clips_end) = (list.items.len(), list.clips.len());
         if let Some(h) = self.hold.as_mut() {
             h.bar = (bar_items, bar_items_end);
         }
         if sideways != 0.0 {
-            still.push((bar_items, bar_items_end, bar_clips, bar_clips_end));
+            aside.still.push((bar_items, bar_items_end, bar_clips, bar_clips_end));
         }
         self.paint_outlines(list, scale);
         // A page without states of its own: the host's ring on what the keyboard focused.
@@ -6107,67 +6214,12 @@ impl View {
         // An open date picker over everything.
         self.mark_held(list, None);
         let (picker_items, picker_clips) = (list.items.len(), list.clips.len());
-        list.clip_for(&around, true);
+        list.clip_for(&aside.around, true);
         self.paint_date_picker(host, list, scale);
         if sideways != 0.0 {
             // (It is where it shows: it keeps to the window.)
-            still.push((picker_items, list.items.len(), picker_clips, list.clips.len()));
-            // Everything drawn moves left but what stays (its ranges, in order).
-            let (mut item, mut clip) = (first_item, first_clip);
-            let mut shifted_shape = vec![false; list.shapes.len()];
-            let mut shifted_matrix = vec![false; list.matrices.len()];
-            let mut move_items = |list: &mut DrawList, shifted_shape: &mut [bool], to: usize, from: &mut usize| {
-                for i in &mut list.items[*from..to] {
-                    // What is drawn through a matrix, by its matrix (once).
-                    if let Some(at) = (i.matrix as usize).checked_sub(1) {
-                        if shifted_matrix.get(at) == Some(&false) {
-                            shifted_matrix[at] = true;
-                            crate::draw::move_matrices(&mut list.matrices, &mut list.tilts, at..at + 1, (-sideways, 0.0));
-                        }
-                        continue;
-                    }
-                    i.rect.x -= sideways;
-                    if i.kind == crate::draw::ItemKind::Shape
-                        && let Some(s) = (i.texture as usize).checked_sub(1)
-                        && s < shifted_shape.len()
-                        && !shifted_shape[s]
-                    {
-                        shifted_shape[s] = true;
-                        let shape = &mut list.shapes[s];
-                        if shape.cut != [0.0; 4] {
-                            shape.cut[0] -= sideways;
-                        }
-                        if !shape.image_rect.is_empty() {
-                            shape.image_rect.x -= sideways;
-                        }
-                        if !shape.part.is_empty() {
-                            shape.part.x -= sideways;
-                        }
-                    }
-                }
-                *from = to;
-            };
-            let move_clips = |list: &mut DrawList, from: usize, to: usize| {
-                for k in from..to {
-                    list.clips[k].x -= sideways;
-                    if let Some(raw) = list.raw_clips.as_mut() {
-                        raw[k].0.x -= sideways;
-                    }
-                    if let Some(round) = list.clip_rounds.get_mut(k) && round.is_round() {
-                        round.rect.x -= sideways;
-                    }
-                }
-            };
-            for &(i0, i1, c0, c1) in &still {
-                move_items(list, &mut shifted_shape, i0, &mut item);
-                item = i1;
-                move_clips(list, clip, c0);
-                clip = c1;
-            }
-            let end = list.items.len();
-            move_items(list, &mut shifted_shape, end, &mut item);
-            let clip_end = list.clips.len();
-            move_clips(list, clip, clip_end);
+            aside.still.push((picker_items, list.items.len(), picker_clips, list.clips.len()));
+            std::mem::take(&mut aside).moved(list);
         }
         // Magnified by a pinch: what the page drew moves by the part shown's corner (the host draws the list the
         // magnification larger, from the window's corner), what is drawn through a matrix by its matrix; the window's
@@ -6383,25 +6435,7 @@ impl View {
         let svg = svg(f64::from(size.0), f64::from(size.1), (view_x, view_y, f64::from(width) / kx, f64::from(height) / ky));
         let key = format!("clip-path:{width}x{height}:{svg}");
         let (w, h) = (width as u32, height as u32);
-        let texture = host.texture(&key, w, h, &mut || {
-            let factor = if u64::from(w) * u64::from(h) <= 1_000_000 { 2 } else { 1 };
-            let Some(fine) = crate::svg::render(&svg, w * factor, h * factor) else { return Vec::new() };
-            if factor == 1 {
-                return fine;
-            }
-            // Each 2 × 2 averaged (its alpha; white stays white).
-            let stride = (w * factor * 4) as usize;
-            let mut rgba = vec![0u8; (w * h * 4) as usize];
-            for y in 0..h as usize {
-                for x in 0..w as usize {
-                    let at = 2 * y * stride + 2 * x * 4 + 3;
-                    let sum = u32::from(fine[at]) + u32::from(fine[at + 4]) + u32::from(fine[at + stride]) + u32::from(fine[at + stride + 4]);
-                    let o = (y * w as usize + x) * 4;
-                    rgba[o..o + 4].copy_from_slice(&[255, 255, 255, ((sum + 2) / 4) as u8]);
-                }
-            }
-            rgba
-        });
+        let texture = host.texture(&key, w, h, &mut || white_raster(&svg, w, h));
         if !self.clip_textures.contains(&key) {
             self.clip_textures.push_back(key);
             while self.clip_textures.len() > KEPT {
@@ -6478,6 +6512,29 @@ impl View {
             return None;
         }
         oval((c.radii, c.radii_y))
+    }
+
+    /// Whether the corners of `n` are those of a `corner-shape`.
+    fn has_shaped_corners(&self, n: usize) -> bool {
+        self.page.nodes[n].border_shape.as_deref().is_some_and(|shape| shape.is_corners())
+    }
+
+    /// `push_clip_rounded`, or the inside of a box's corners where a `corner-shape` gives them.
+    #[allow(clippy::too_many_arguments)]
+    fn push_clip_shaped(&mut self, host: &mut dyn Host, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect, straight: bool, scale: f32) -> ClipMask {
+        let Some(n) = owner.filter(|&n| self.has_shaped_corners(n)) else {
+            return if self.push_clip_rounded(list, c, owner, rect, straight, scale) { ClipMask::Rounded } else { ClipMask::None };
+        };
+        let node = &self.page.nodes[n];
+        let Some(shape) = node.border_shape.clone() else { return ClipMask::None };
+        let [left, top, right, bottom] = node.style.border().map(|w| w as f32);
+        let border = Rect::new(rect.x - left, rect.y - top, rect.w + left + right, rect.h + top + bottom);
+        list.push_clip(rect);
+        list.push_mask_layer();
+        self.paint_shape(host, list, border, border, (border.w, border.h), scale, 0xFFFF_FFFF, &|w, h, view| shape.inner_svg(w, h, Some(view)));
+        list.begin_masked_content();
+        list.push_isolated_layer(1.0, None);
+        ClipMask::Shaped
     }
 
     /// Pushes a clip command's clip (its padding box `rect`), its corners rounded when it has any (on whole device
@@ -6584,6 +6641,15 @@ impl View {
         view: Option<Rect>,
         commands: &[core::PaintCommand],
     ) {
+        // `visibility: hidden`, as drawn: nothing of the box. (Its compiler fades its colours out; what the host draws itself
+        // has none it knows: an iframe's page, a canvas's picture, a player, a checkbox, a gauge stayed on the screen.)
+        if let Some(n) = owner.filter(|&n| self.page.nodes[n].visibility[0] != lilyframe_compiler::node::VISIBLE) {
+            // (Its page goes on, unseen.)
+            if self.native_frame(n) {
+                self.paint_iframe(host, list, n, rect, scale);
+            }
+            return;
+        }
         if c.rgba == FILL_MARKER && owner.is_some_and(|n| {
             let node = &self.page.nodes[n];
             node.tag.is_none() && node.name.as_deref() == Some("#broken-image-icon")
@@ -7086,6 +7152,108 @@ impl View {
         )
     }
 
+    /// The rules in the gaps of the grid or the flex box `n` (`gap_rules`), its border box at `border`, over its background. Its
+    /// tracks are asked of the core the first time: they show from the next frame on.
+    fn paint_gap_rules(&mut self, list: &mut DrawList, n: usize, border: Rect, snaps: bool, scale: f32, view: Option<Rect>) {
+        let Some(rules) = self.page.nodes[n].gap_rules.clone() else { return };
+        let Some(told) = self.doc.told_tracks(n) else {
+            self.doc.tell_tracks(n, true);
+            self.wake_now();
+            return;
+        };
+        let (vertical, _, _) = self.page.nodes[n].style.axes();
+        let inside = self.content_box(border, n);
+        let drawn = match told.flex {
+            None => rules.of_grid(&told.axes, &told.items.iter().map(|item| item.lines).collect::<Vec<_>>()),
+            Some([rows, ..]) => {
+                let mut gaps = vec![Vec::new(); told.axes[1].len()];
+                for (k, gaps) in gaps.iter_mut().enumerate() {
+                    let line: Vec<_> = told.items.iter().filter(|item| item.lines[1][0] as usize == k).collect();
+                    for pair in line.windows(2) {
+                        // (Back from the box of the one that follows, its margin left out: Edge's place for it.)
+                        gaps.push(if pair[1].along[0] >= pair[0].along[1] {
+                            [pair[0].along[1] + pair[1].margins[0], pair[1].along[0] + pair[1].margins[0]]
+                        } else {
+                            [pair[1].along[1] - pair[1].margins[1], pair[0].along[0] - pair[1].margins[1]]
+                        });
+                    }
+                }
+                let length = f64::from(if rows != vertical { inside.w } else { inside.h });
+                rules.of_flex(&told.axes[1], &gaps, length, rows)
+            }
+        };
+        // (What scrolls in it takes its rules along, and is cut at its padding.)
+        let scrolls = self.page.nodes[n].style.clips();
+        if scrolls {
+            let b = self.page.nodes[n].style.border().map(|v| v as f32);
+            list.push_clip(Rect::new(border.x + b[0], border.y + b[1], border.w - b[0] - b[2], border.h - b[1] - b[3]));
+        }
+        let by = scrolls.then(|| self.doc.read_box(n)).flatten().map_or((0.0, 0.0), |(b, _)| (b.scroll_x as f32, b.scroll_y as f32));
+        self.paint_rules(list, n, Rect::new(inside.x - by.0, inside.y - by.1, inside.w, inside.h), &drawn, snaps, scale, view);
+        if scrolls {
+            list.pop_clip();
+        }
+    }
+
+    /// The rules of a list between the columns of `n`, or its rows', where the core has its plain ones (`plain`).
+    fn paint_gaps_of_columns(&mut self, list: &mut DrawList, n: usize, plain: &[Rect], snaps: bool, scale: f32, view: Option<Rect>) {
+        let Some(rules) = self.page.nodes[n].gap_rules.clone() else { return };
+        let Some((laid, _)) = self.doc.read_box(n) else { return };
+        let (vertical, back, rows_back) = self.page.nodes[n].style.axes();
+        // (The content box: where the page draws it, from where its box is laid out.)
+        let border = Rect::new(laid.x as f32 + self.bounds.x, laid.y as f32 + self.bounds.y + self.shift(Some(n)), laid.width as f32, laid.height as f32);
+        let inside = self.content_box(border, n);
+        let (along, across) = if vertical { (inside.h, inside.w) } else { (inside.w, inside.h) };
+        // Each rule as its middle along the lines and where it is down the box.
+        let read = |r: &Rect| {
+            let (middle, from, to) = if vertical { (r.y + r.h / 2.0 - inside.y, r.x - inside.x, r.right() - inside.x) } else { (r.x + r.w / 2.0 - inside.x, r.y - inside.y, r.bottom() - inside.y) };
+            let middle = if back { along - middle } else { middle };
+            let (from, to) = if vertical && rows_back { (across - to, across - from) } else { (from, to) };
+            (f64::from(middle), [f64::from(from), f64::from(to)])
+        };
+        let mut rows: Vec<([f64; 2], usize)> = Vec::new();
+        let mut middles: Vec<f64> = Vec::new();
+        for (middle, row) in plain.iter().map(read) {
+            match rows.last_mut().filter(|last| last.0 == row) {
+                Some(last) => last.1 += 1,
+                None => rows.push((row, 1)),
+            }
+            if rows.len() == 1 {
+                middles.push(middle);
+            }
+        }
+        let Some(&first) = middles.first() else { return };
+        // (The ones past the last column with something in it: as far apart as the others.)
+        let gap = rules.gap.unwrap_or(0.0);
+        let pitch = middles.get(1).map_or(first + gap / 2.0, |second| second - first);
+        let count = ((f64::from(along) + gap) / pitch).round().clamp(1.0, 1000.0) as usize - 1;
+        let gaps: Vec<[f64; 2]> = (0..count.max(middles.len())).map(|k| first + k as f64 * pitch).map(|m| [m, m]).collect();
+        let drawn = rules.of_columns(&rows, &gaps, f64::from(along));
+        self.paint_rules(list, n, inside, &drawn, snaps, scale, view);
+    }
+
+    /// Rules (`gap_rules::Drawn`) in the content box `inside` of `n`, from where its lines and its blocks start.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_rules(&self, list: &mut DrawList, n: usize, inside: Rect, drawn: &[lilyframe_compiler::gap_rules::Drawn], snaps: bool, scale: f32, view: Option<Rect>) {
+        let (vertical, back, rows_back) = self.page.nodes[n].style.axes();
+        let (along, across) = if vertical { (inside.h, inside.w) } else { (inside.w, inside.h) };
+        for rule in drawn {
+            let half = (rule.width / 2.0) as f32;
+            let (middle, from, to) = (rule.middle as f32, rule.along[0] as f32, rule.along[1] as f32);
+            let (mut lines, mut blocks) = if rule.columns { ([middle - half, middle + half], [from, to]) } else { ([from, to], [middle - half, middle + half]) };
+            if back {
+                lines = [along - lines[1], along - lines[0]];
+            }
+            if rows_back {
+                blocks = [across - blocks[1], across - blocks[0]];
+            }
+            let [xs, ys] = if vertical { [blocks, lines] } else { [lines, blocks] };
+            let rect = Rect::new(inside.x + xs[0], inside.y + ys[0], xs[1] - xs[0], ys[1] - ys[0]);
+            let rect = if snaps { snap(rect, scale) } else { rect };
+            paint_column_rule(list, rule.rgba, u64::from(rule.style), rect, rule.columns != vertical, view);
+        }
+    }
+
     /// An element's border-image: its picture's parts (`border_image::parts`) over the border box `rect`, whose border is
     /// `border` wide (left, top, right, bottom).
     fn paint_border_image(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, border: [f32; 4], scale: f32) {
@@ -7183,6 +7351,9 @@ impl View {
         view: Option<Rect>,
     ) {
         let [left, top, right, bottom] = c.border;
+        if owner.is_some_and(|n| self.page.nodes[n].visibility[0] != lilyframe_compiler::node::VISIBLE) {
+            return;
+        }
         if let Some(n) = owner {
             let node = &self.page.nodes[n];
             if node.control == Control::Select && !node.page_look {
@@ -7270,9 +7441,9 @@ impl View {
         if area.w <= 0.0 || area.h <= 0.0 || picture.width == 0 || picture.height == 0 {
             return;
         }
-        let texture = if picture.texture != 0 {
+        let texture = if let Some(texture) = &picture.texture {
             let changed = std::mem::replace(&mut picture.uploaded, picture.version) != picture.version;
-            host.shared_texture(&picture.key, picture.width, picture.height, picture.texture, changed)
+            host.shared_texture(&picture.key, picture.width, picture.height, texture, changed)
         } else if picture.uploaded != picture.version {
             picture.uploaded = picture.version;
             host.replace_texture(&picture.key, picture.width, picture.height, &picture.rgba)
@@ -7287,13 +7458,13 @@ impl View {
     /// What a page's script drew into a canvas (its element's id, its node now when drawn, its bitmap's size and RGBA
     /// pixels): shown at the next frame (and once its box appears if the element had none yet).
     pub fn set_canvas(&mut self, id: i32, node: Option<usize>, width: u32, height: u32, rgba: Vec<u8>) {
-        self.show_canvas(id, node, |picture| (picture.width, picture.height, picture.rgba, picture.texture) = (width, height, rgba, 0));
+        self.show_canvas(id, node, |picture| (picture.width, picture.height, picture.rgba, picture.texture) = (width, height, rgba, None));
     }
 
-    /// `set_canvas`, its picture in a texture that another graphics device of the process shares by `handle`
-    /// (`lilyframe_webgl::shared`): drawn from there, the same one for as long as the canvas has its size.
-    pub fn set_canvas_texture(&mut self, id: i32, node: Option<usize>, width: u32, height: u32, handle: u64) {
-        self.show_canvas(id, node, |picture| (picture.width, picture.height, picture.rgba, picture.texture) = (width, height, Vec::new(), handle));
+    /// `set_canvas`, its picture in a texture that another graphics device of the process shares
+    /// (`lilyframe_webgl::shared`): drawn from there.
+    pub fn set_canvas_texture(&mut self, id: i32, node: Option<usize>, width: u32, height: u32, texture: SharedTexture) {
+        self.show_canvas(id, node, |picture| (picture.width, picture.height, picture.rgba, picture.texture) = (width, height, Vec::new(), Some(texture)));
     }
 
     fn show_canvas(&mut self, id: i32, node: Option<usize>, set: impl FnOnce(&mut CanvasPicture)) {
@@ -7366,6 +7537,12 @@ impl View {
             .map(|(i, image)| {
                 let [origin, clip, composite] = of(i);
                 image.origin = origin;
+                if composite & lilyframe_compiler::node::MASK_LUMINANCE != 0
+                    && let Some((w, h)) = host.image_size(&image.address)
+                {
+                    image.address = light_of(&image.address, w, h);
+                }
+                let composite = composite & !lilyframe_compiler::node::MASK_LUMINANCE;
                 // One colour, over all of its clip box (its size its box's, repeated or its box holding the clip's).
                 let covers = matches!(image.size.as_str(), "auto" | "auto auto" | "cover" | "contain" | "100% 100%") && (image.repeat == "repeat" || origin <= clip);
                 let plain = (covers && lilyframe_compiler::gradient::is_gradient(&image.address))
@@ -8438,7 +8615,12 @@ impl View {
             crate::draw::round_half_up_on(self.bounds.y + c.baseline + dy + mty, self.doc.screen() as f32) - mty + field_dy
         };
         let rgba = if mask { 0xFFFF_FFFF } else { self.doc.text_rgba(c) };
-        if !mask && rgba & 0xFF == 1 && self.clip_text_only(owner) {
+        // The line along its outlines, of a mask as well (a background cut to the text is behind that too: Edge 159).
+        let mut stroke = owner.and_then(|n| self.page.nodes[n].text_style.stroke.as_deref().copied());
+        if let Some(stroke) = stroke.as_mut().filter(|_| mask) {
+            stroke.rgba = rgba;
+        }
+        if !mask && rgba & 0xFF == 1 && stroke.is_none() && self.clip_text_only(owner) {
             return;
         }
         let current = !mask && self.selection.is_command_current(index, self.doc.paint_read(), (self.bounds.x, self.bounds.y));
@@ -8598,6 +8780,14 @@ impl View {
             }
         }
         host.smooth_text(true);
+        let strokes = stroke.map_or_else(Vec::new, |stroke| {
+            let shown = glyphs[..glyph_index].iter().filter(|g| !g.upright() && hidden_before.is_none_or(|cut| self.bounds.x + g.x >= cut - 0.01));
+            let placed: Vec<(u32, f32)> = shown.map(|g| (g.codepoint, self.bounds.x + g.x + field_dx + mtx)).collect();
+            let scale = self.doc.screen() as f32 * turned_scale;
+            let mut quads = self.stroke_quads(host, &file, size, &placed, baseline + mty, stroke.width, scale);
+            quads.iter_mut().for_each(|(_, r)| (r.x, r.y) = (r.x - mtx, r.y - mty));
+            quads
+        });
         let mut lines: Vec<Rect> = Vec::new();
         let mut line_rgba = rgba;
         // Dotted, dashed, wavy or double lines (text_lines, the C# host's LilyTextLines): drawn after the glyphs; a
@@ -8621,7 +8811,15 @@ impl View {
                 None => exact.floor().max(1.0),
             };
             let ascent = round(self.doc.ascent_of(c.font) as f32);
-            let x = round(self.bounds.x + c.rect.x);
+            // (Less what its ends lose, on the text's first line and on its last: `text-decoration-inset`.)
+            let lost = t.inset.as_deref().map_or([0.0; 2], |inset| {
+                let ([first, last], whole) = self.line_ends;
+                let cut = |line: usize, side: usize| inset.cut[line][side][0] + inset.cut[line][side][1] * whole;
+                [0, 1].map(|side| if first { cut(0, side) } else { 0.0 } + if last { cut(1, side) } else { 0.0 })
+            });
+            let origin = round(self.bounds.x + c.rect.x);
+            let x = origin + lost[0];
+            let width = c.rect.width - lost[0] - lost[1];
             // In the decorating box's colour (text-decoration-color), else the text's.
             if t.decoration_rgba != 0 {
                 line_rgba = t.decoration_rgba;
@@ -8633,19 +8831,22 @@ impl View {
                 Some(offset) => round(baseline + offset),
                 None => baseline + (exact / 2.0).ceil().max(1.0),
             };
-            let (over, through) = (baseline - ascent - thickness, round(baseline - ascent / 3.0 - exact / 2.0));
+            // (Half a pixel is down: Edge 159, lines of 1 to 8 px.)
+            let (over, through) = (baseline - ascent - thickness, (baseline - ascent / 3.0 - exact / 2.0 + 0.5).floor());
             if t.decoration_style == crate::text_lines::SOLID {
                 if t.underline {
-                    skipping_ink(&mut lines, x, c.rect.width, under, thickness, inks);
+                    skipping_ink(&mut lines, x, width, under, thickness, inks);
                 }
                 if t.overline {
-                    skipping_ink(&mut lines, x, c.rect.width, over, thickness, inks);
+                    skipping_ink(&mut lines, x, width, over, thickness, inks);
                 }
                 if t.line_through {
-                    lines.push(Rect::new(x, through, c.rect.width, thickness));
+                    lines.push(Rect::new(x, through, width, thickness));
                 }
             } else {
-                let line = crate::text_lines::Line { x, width: c.rect.width, thickness, exact, style: t.decoration_style, rgba: line_rgba };
+                // (Made of the thickness given, to whole pixels, else of the size's own.)
+                let exact = if t.decoration_thickness.is_some() { thickness } else { exact };
+                let line = crate::text_lines::Line { x, origin, width, thickness, exact, style: t.decoration_style, rgba: line_rgba };
                 styled = Some((line, t.underline.then_some(under), t.overline.then_some(over), t.line_through.then_some(through)));
             }
         }
@@ -8656,9 +8857,17 @@ impl View {
         if let Some(shadow) = shadow.as_ref() {
             text_shadows(list, shadow, blurred, silhouette.as_deref(), &quads, &lines);
         }
+        // (Its stroke, over them or under them, casts no shadow: Edge 159.)
+        let stroke = |list: &mut DrawList, under: bool| {
+            if let Some(stroke) = stroke.as_ref().filter(|stroke| stroke.under == under) {
+                crate::text_stroke::draw(list, &strokes, stroke.rgba);
+            }
+        };
+        stroke(list, true);
         for &(t, r, uv, rgba, color) in &quads {
             glyph_quad(list, t, r, uv, rgba, color, true);
         }
+        stroke(list, false);
         if !upright.is_empty() {
             let face = face.as_str();
             let lines_of = self.doc.font_face_of(c.font);
@@ -9965,6 +10174,26 @@ fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
     matches!((size(a), size(b)), (Some(x), Some(y)) if (x.0 - y.0).abs() <= 1 && (x.1 - y.1).abs() <= 1)
 }
 
+/// A white svg drawn `w` by `h` pixels: at twice that where it is not large, each 2 × 2 averaged (its alpha; white stays white).
+pub(crate) fn white_raster(svg: &str, w: u32, h: u32) -> Vec<u8> {
+    let factor = if u64::from(w) * u64::from(h) <= 1_000_000 { 2 } else { 1 };
+    let Some(fine) = crate::svg::render(svg, w * factor, h * factor) else { return Vec::new() };
+    if factor == 1 {
+        return fine;
+    }
+    let stride = (w * factor * 4) as usize;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let at = 2 * y * stride + 2 * x * 4 + 3;
+            let sum = u32::from(fine[at]) + u32::from(fine[at + 4]) + u32::from(fine[at + stride]) + u32::from(fine[at + stride + 4]);
+            let o = (y * w as usize + x) * 4;
+            rgba[o..o + 4].copy_from_slice(&[255, 255, 255, ((sum + 2) / 4) as u8]);
+        }
+    }
+    rgba
+}
+
 /// A text's shadows under it, from its glyphs' quads and its lines (a blurred one from its `silhouette` where there is one).
 fn text_shadows(list: &mut DrawList, shadow: &crate::draw::NodeFilter, blurred: bool, silhouette: Option<&[(u32, Rect, Rect, bool)]>, quads: &[GlyphQuad], lines: &[Rect]) {
     const SILHOUETTE: u32 = 0x0000_00FF;
@@ -10148,8 +10377,108 @@ fn oval((rx, ry): (Corners, Corners)) -> Option<(Corners, Corners)> {
 }
 
 /// Pops the clip pushed last (a rounded one's mask closed with it: `DrawList::pop_rounded_clip`).
-fn close_clip(list: &mut DrawList, rounded: &mut Vec<bool>) {
-    list.pop_rounded_clip(rounded.pop().unwrap_or(false));
+fn close_clip(list: &mut DrawList, masks: &mut Vec<ClipMask>) {
+    let mask = masks.pop().unwrap_or(ClipMask::None);
+    if mask == ClipMask::Shaped {
+        list.pop_layer();
+        list.pop_layer();
+    }
+    list.pop_rounded_clip(mask == ClipMask::Rounded);
+}
+
+/// A list drawn for a page scrolled sideways, on its way: what it draws moves left once it is drawn (`by`, on whole device
+/// pixels), from its first item and clip on, but what stays where it is in the window (what is fixed there, the window's own
+/// box, its bars): the ranges of their items and clips, in order.
+#[derive(Default)]
+pub(crate) struct Aside {
+    pub by: f32,
+    pub first: (usize, usize),
+    pub still: Vec<(usize, usize, usize, usize)>,
+    /// The clips that stay where they are, the window's own and the one an iframe's page is drawn in, each with one that moves
+    /// with the page: a box or a field's text brought in from the right was cut to nothing by them.
+    pub around: Vec<(i32, i32)>,
+}
+
+impl Aside {
+    /// The list drawn: moved.
+    pub fn moved(self, list: &mut DrawList) {
+        if self.by == 0.0 {
+            return;
+        }
+        let Aside { by: sideways, first: (mut item, mut clip), still, .. } = self;
+        let mut shifted_shape = vec![false; list.shapes.len()];
+        let mut shifted_matrix = vec![false; list.matrices.len()];
+        let mut move_items = |list: &mut DrawList, shifted_shape: &mut [bool], to: usize, from: &mut usize| {
+            for i in &mut list.items[*from..to] {
+                // What is drawn through a matrix, by its matrix (once).
+                if let Some(at) = (i.matrix as usize).checked_sub(1) {
+                    if shifted_matrix.get(at) == Some(&false) {
+                        shifted_matrix[at] = true;
+                        crate::draw::move_matrices(&mut list.matrices, &mut list.tilts, at..at + 1, (-sideways, 0.0));
+                    }
+                    continue;
+                }
+                i.rect.x -= sideways;
+                if i.kind == crate::draw::ItemKind::Shape
+                    && let Some(s) = (i.texture as usize).checked_sub(1)
+                    && s < shifted_shape.len()
+                    && !shifted_shape[s]
+                {
+                    shifted_shape[s] = true;
+                    let shape = &mut list.shapes[s];
+                    if shape.cut != [0.0; 4] {
+                        shape.cut[0] -= sideways;
+                    }
+                    if !shape.image_rect.is_empty() {
+                        shape.image_rect.x -= sideways;
+                    }
+                    if !shape.part.is_empty() {
+                        shape.part.x -= sideways;
+                    }
+                }
+            }
+            *from = to;
+        };
+        let move_clips = |list: &mut DrawList, from: usize, to: usize| {
+            for k in from..to {
+                list.clips[k].x -= sideways;
+                if let Some(raw) = list.raw_clips.as_mut() {
+                    raw[k].0.x -= sideways;
+                }
+                if let Some(round) = list.clip_rounds.get_mut(k) && round.is_round() {
+                    round.rect.x -= sideways;
+                }
+            }
+        };
+        for &(i0, i1, c0, c1) in &still {
+            move_items(list, &mut shifted_shape, i0, &mut item);
+            item = i1;
+            move_clips(list, clip, c0);
+            clip = c1;
+        }
+        let end = list.items.len();
+        move_items(list, &mut shifted_shape, end, &mut item);
+        let clip_end = list.clips.len();
+        move_clips(list, clip, clip_end);
+    }
+}
+
+/// What a clip pushed is closed with: nothing more, the mask of its round corners, or that of its corners' shape.
+#[derive(Clone, Copy, PartialEq)]
+enum ClipMask {
+    None,
+    Rounded,
+    Shaped,
+}
+
+/// The address of a picture whose alpha is the light of the one at `address`, `w` by `h`, times its alpha (`mask-mode:
+/// luminance`): an svg of the page's own, which shows any picture the page may.
+fn light_of(address: &str, w: u32, h: u32) -> String {
+    let href = address.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\" preserveAspectRatio=\"none\"><filter id=\"l\" x=\"0\" y=\"0\" width=\"1\" height=\"1\" color-interpolation-filters=\"sRGB\"><feColorMatrix type=\"luminanceToAlpha\" result=\"l\"/><feComposite in=\"l\" in2=\"SourceGraphic\" operator=\"in\"/></filter><image filter=\"url(#l)\" width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\" href=\"{href}\"/></svg>"
+    );
+    format!("data:image/svg+xml,{}", lilyframe_compiler::compiler::escape_data_string(&svg))
 }
 
 /// A rule between two columns (`PAINT_COLUMN_RULE`, document ABI 44): `rect` the rule, `rgba` its colour, `style` its
@@ -10158,7 +10487,8 @@ fn close_clip(list: &mut DrawList, rounded: &mut Vec<bool>) {
 /// `ComputedStyle::CollapsedBorderStyle` in core/style/computed_style.h @158.0.8127.100). None or hidden, transparent,
 /// empty or out of any float: nothing (the C# host's `PaintColumnRule`). Dashed or dotted, what reaches `view` (security
 /// audit E1: a rule as tall as its multicol container, which the core lets be 1e9 px).
-pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect: Rect, view: Option<Rect>) {
+/// `upright`: it runs down the page; else across it, drawn as a top side.
+pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect: Rect, upright: bool, view: Option<Rect>) {
     use crate::page::{BorderLine, BorderSide};
     let finite = rect.x.is_finite() && rect.y.is_finite() && rect.w.is_finite() && rect.h.is_finite();
     if rgba & 0xFF == 0 || !finite || rect.w <= 0.0 || rect.h <= 0.0 {
@@ -10177,7 +10507,8 @@ pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect
         7 | 8 => side(BorderLine::TwoTone, light, dark),
         _ => return,
     };
-    paint::border_sides(list, rect, [0.0, 0.0, 0.0, rect.w], &[left; 4], view);
+    let widths = if upright { [0.0, 0.0, 0.0, rect.w] } else { [rect.h, 0.0, 0.0, 0.0] };
+    paint::border_sides(list, rect, widths, &[left; 4], view);
 }
 
 /// A run of a right-to-left line that passes its block's left content edge, against the cut (that edge plus the
@@ -10412,7 +10743,7 @@ mod anchor_tests {
         let (b, t) = (named(view, "b"), named(view, "t"));
         let media = view.page.state().media;
         let restyle = |view: &mut super::View, hover: Option<usize>, rules: &[(u8, f64)]| {
-            let changes = view.page.set_state(crate::page::StateKey { hover, active: None, focus: None, media });
+            let changes = view.page.set_state(crate::page::StateKey { hover, active: None, focus: None, media, drawn: [None; 2] });
             assert!(!changes.is_empty());
             // (As the restyled record would have them.)
             view.page.nodes[t].anchor = (!rules.is_empty()).then(|| {
@@ -10497,6 +10828,47 @@ mod anchor_tests {
         assert_eq!(of(view, "t"), (90.0, 55.0, 20.0, 25.0));
         assert_eq!(of(view, "u"), (70.0, 255.0, 40.0, 25.0));
         assert!(!view.resolve_anchors(400.0, 300.0), "resolved once");
+    }
+
+    /// `anchor-scope` and `position-try-order`, each box where Edge 159 has it: a scope's anchors are its own boxes' alone, and theirs
+    /// are its own; of the places that fit, the roomiest, the box's own among them.
+    #[test]
+    fn a_scope_keeps_its_anchors_and_the_roomiest_place_is_taken() {
+        let boxes = |css: &str, body: &str| {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} * {{ box-sizing: border-box }} .w {{ position: absolute; left: 0; top: 0; width: 800px; height: 600px }}\
+                 .a {{ position: absolute; width: 40px; height: 20px; anchor-name: --n }} .t {{ position: absolute; width: 60px; height: 30px; left: anchor(--n right, 700px); top: anchor(--n bottom, 500px) }}\
+                 @position-try --r {{ inset: 0 0 0 anchor(right) }} @position-try --d {{ inset: anchor(bottom) 0 0 0 }} {css}</style></head><body><div class=w>{body}</div></body></html>"
+            );
+            let dir = std::env::temp_dir().join(format!("lf-anchor-scope-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap();
+            std::fs::remove_dir_all(&dir).ok();
+            let view = &mut opened.view;
+            view.lay_out_as_shown(800.0, 600.0).unwrap();
+            let nodes: Vec<usize> = (0..view.page.nodes.len()).filter(|&n| view.page.nodes[n].name.as_deref() == Some("t")).collect();
+            nodes.into_iter().map(|n| view.doc.read_box(n).unwrap().0).map(|b| [b.x, b.y, b.width, b.height]).collect::<Vec<_>>()
+        };
+        let anchor = |x: u32, y: u32| format!("<div class=a style='left: {x}px; top: {y}px'></div>");
+        let (first, second, target) = (anchor(100, 100), anchor(300, 300), "<div class=t id=t></div>");
+        let in_a_scope = |scope: &str, inside: &str| format!("<div style='anchor-scope: {scope}'>{inside}</div>");
+        let (found, other, lost) = ([140.0, 120.0, 60.0, 30.0], [340.0, 320.0, 60.0, 30.0], [700.0, 500.0, 60.0, 30.0]);
+        let of = |body: String| boxes("", &body)[0];
+        assert_eq!(of(in_a_scope("all", &format!("{first}{target}")) + &second), found);
+        assert_eq!(of(in_a_scope("--x, --n", &format!("{first}{target}")) + &second), found);
+        assert_eq!(of(second.clone() + &in_a_scope("none", &(first.clone() + target))), found);
+        assert_eq!(of(second.clone() + &in_a_scope("--n", &(second.clone() + target))), other);
+        assert_eq!(of(in_a_scope("all", &first) + target), lost, "an anchor in a scope");
+        assert_eq!(of(first.clone() + &in_a_scope("all", target)), lost, "a box in one");
+        assert_eq!(of(first.clone() + "<div class=t id=t style='anchor-scope: all'></div>"), lost, "its own");
+        let placed = |css: &str| boxes(&format!(".t {{ width: auto; height: auto; position-anchor: --n; inset: 0 anchor(left) 0 0; {css} }}"), &(anchor(300, 200) + target))[0];
+        let (own, below) = ([0.0, 0.0, 300.0, 600.0], [0.0, 220.0, 800.0, 380.0]);
+        assert_eq!(placed("position-try: --r, --d"), own);
+        assert_eq!(placed("position-try: most-width --r, --d"), below);
+        assert_eq!(placed("position-try-fallbacks: --r, --d; position-try-order: most-inline-size"), below);
+        assert_eq!(placed("position-try: most-height --r, --d"), own);
+        assert_eq!(placed("position-try: most-width --d; width: 900px; height: 20px"), [0.0, 0.0, 900.0, 20.0], "none fits");
     }
 
     /// Rows that each scroll and hold an anchor by the same name: each row's box reads its own row's, laid out in all the
@@ -10848,6 +11220,55 @@ mod anchor_tests {
         assert!(shown.0 > none.0 + 10 && !shown.2, "{} {}", shown.0, none.0);
         assert_eq!(frame(&mut view, 50.0), hidden);
         assert!(frame(&mut open("position-visibility: always"), 50.0).0 > hidden.0 + 10);
+    }
+
+    /// `visibility: hidden`, an element's own or the box's around it, leaves nothing of it drawn, what the host draws itself
+    /// included: a site's tabs, each a hidden box with its iframe, were all seen at once.
+    #[test]
+    fn a_hidden_element_draws_nothing_whatever_it_is() {
+        let drawn = |element: &str, around: &str, style: &str| {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} #r {{ height: 200px; {around} }} #r > * {{ width: 120px; height: 60px; {style} }}</style></head>\
+                 <body><div id=r>{element}</div></body></html>"
+            );
+            let name = format!("{element}{around}{style}").bytes().fold(0u64, |h, b| h.wrapping_mul(31) + u64::from(b));
+            let dir = std::env::temp_dir().join(format!("lf-hidden-{}-{name:x}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap().view;
+            view.lay_out_as_shown(400.0, 300.0).unwrap();
+            let mut list = crate::draw::DrawList::new();
+            // (An iframe's page is there from the second frame on.)
+            for _ in 0..4 {
+                list.clear();
+                view.frame(&mut crate::test_host::FakeHost, &mut list, crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+            }
+            std::fs::remove_dir_all(&dir).ok();
+            list.items.len()
+        };
+        let nothing = drawn("", "", "");
+        for element in [
+            "<iframe srcdoc='<body style=background:red>in'></iframe>",
+            "<audio controls></audio>",
+            "<video style=background:red></video>",
+            "<input type=checkbox checked>",
+            "<input type=radio checked>",
+            "<input type=range>",
+            "<input type=color>",
+            "<input type=date>",
+            "<input type=file>",
+            "<input value=field>",
+            "<progress value=.5></progress>",
+            "<meter value=.5></meter>",
+            "<select><option>one</select>",
+            "<button>go</button>",
+            "<div style='background: linear-gradient(red, blue); border: 3px dashed red; box-shadow: 0 0 9px red; outline: 2px solid'>text</div>",
+        ] {
+            assert!(drawn(element, "", "") > nothing, "{element} draws something");
+            assert_eq!(drawn(element, "", "visibility: hidden"), nothing, "{element} hidden");
+            assert_eq!(drawn(element, "visibility: hidden", ""), nothing, "{element} in a hidden box");
+            assert!(drawn(element, "visibility: hidden", "visibility: visible") > nothing, "{element} shown in a hidden box");
+        }
     }
 
     /// A box anchored in an inline box is placed from that box's padding edges, and reads an absolute anchor only when it is

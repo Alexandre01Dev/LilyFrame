@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>The HUD of Five Lamps</title>
+<link rel="stylesheet" href="hud.css">
+<main>
+  <!-- far away, on the night itself -->
+  <div class="far">
+    <div class="aim">
+      <svg viewBox="-24 -24 48 48">
+        <circle r="16"/><circle class="part" r="16"/>
+      </svg>
+    </div>
+    <i class="hurt"></i>
+  </div>
+
+  <!-- on the back of the glass -->
+  <div class="frost"><img src="art/frost.svg" alt=""><img src="art/frost.svg" alt=""><img src="art/frost.svg" alt=""><img src="art/frost.svg" alt=""></div>
+
+  <!-- on the glass -->
+  <div class="middle">
+    <section class="task glass">
+      <h1></h1>
+      <p></p>
+      <time></time>
+      <ol class="lamps"></ol>
+      <svg class="water" viewBox="0 0 250 100"><path d="M0 7Q12.5 0 25 7T50 7T75 7T100 7T125 7T150 7T175 7T200 7T225 7T250 7V100H0Z"/></svg>
+    </section>
+
+    <section class="map glass">
+      <div class="ground"><svg viewBox="0 0 52 52"><path class="stones" d=""/><path class="boards" d=""/><path class="land" d=""/></svg></div>
+      <div class="marks"></div>
+      <img class="me" src="art/me.svg" alt="">
+      <b class="north">N</b>
+    </section>
+
+    <ol class="news"></ol>
+
+    <section class="over glass" hidden>
+      <h2></h2>
+      <p></p>
+      <div class="friends"></div>
+      <button></button>
+    </section>
+  </div>
+
+  <!-- before the glass, within reach -->
+  <div class="near">
+    <section class="health">
+      <div class="glass"><svg class="level" viewBox="0 0 250 100"><path class="air" d="M0 7.6Q12.5 .6 25 7.6T50 7.6T75 7.6T100 7.6T125 7.6T150 7.6T175 7.6T200 7.6T225 7.6T250 7.6V-99H0Z"/><path d="M0 7Q12.5 0 25 7T50 7T75 7T100 7T125 7T150 7T175 7T200 7T225 7T250 7V100H0Z"/></svg></div>
+      <img src="art/lotus.svg" alt="">
+      <b>100</b>
+    </section>
+
+    <ol class="bag"></ol>
+  </div>
+</main>
+<button class="back" hidden><kbd>E</kbd> <span></span></button>
+
+<!-- what the logic makes copies of -->
+<template id="lamp"><li><svg viewBox="0 0 24 66"><path d="M8 0H16V4H8ZM2 4H22V8H2ZM3 24H21V28H3ZM10 28H14V66H10Z"/><path class="flame" d="M5 8H19V24H5Z"/></svg></li></template>
+<template id="thing"><li class="glass"><img src="" alt=""><span></span><b></b></li></template>
+<template id="note"><li><article class="glass"><img src="" alt=""><b></b><p></p></article></li></template>
+<template id="answers"><div class="answers"></div></template>
+<template id="reply"><button><kbd></kbd></button></template>
+<template id="friend"><img src="" alt=""></template>
+<script type="application/froglet" src="hud.flet"></script>
+</html>

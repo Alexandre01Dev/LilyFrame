@@ -26,6 +26,7 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use crate::dom::ffi::{self as dom, DomWorld};
+use crate::fields::v8_judge;
 use crate::{LFJS_BAD_BYTECODE, LFJS_EXCEPTION, LFJS_INTERRUPTED, LFJS_NO_FUNCTION, LFJS_OK, Lfjs, LfjsHost, stack_left, too_little_stack};
 
 mod preload;
@@ -223,7 +224,7 @@ struct WatchState {
     /// The native operations' deadline when the world was entered (another world's around it on this thread), put back
     /// when it is left.
     outer_native: Option<Instant>,
-    /// Its script waits for the user (`hold`): not stopped meanwhile; and what such waits took on its thread, which its
+    /// Its script waits for the user (`stand_by`): not stopped meanwhile; and what such waits took on its thread, which its
     /// deadline does not count (dom/mod.rs, `scripts_now`).
     held: bool,
     put_off: Duration,
@@ -241,7 +242,7 @@ thread_local! {
 }
 
 /// Their scripts wait for the user from now on, or no longer (lib.rs, `waiting`).
-pub(crate) fn hold(on: bool) {
+pub(crate) fn stand_by(on: bool) {
     ARMED.with(|armed| {
         for dog in armed.borrow().iter() {
             let mut s = dog.state.lock().unwrap();
@@ -3454,6 +3455,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "waiting" => waiting, "version" => version, "fieldName" => field_name,
+        "judge" => v8_judge,
         "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
         "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
         "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room,

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Lily’s crêpes</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="crepes.css">
+  <script>
+    const { matches } = matchMedia("(display-mode: standalone)");
+    document.documentElement.classList.toggle("app", matches);
+  </script>
+</head>
+<body>
+  <main>
+    <h1>Lily’s crêpes</h1>
+    <div class="stack" aria-hidden="true"></div>
+    <p class="people">
+      <button aria-label="Fewer">−</button>
+      <b></b>
+      <button aria-label="More">+</button>
+    </p>
+    <ul>
+      <li>Flour <b></b></li>
+      <li>Eggs <b></b></li>
+      <li>Milk <b></b></li>
+      <li>Butter <b></b></li>
+    </ul>
+    <p>Mix, let it rest an hour, and spread thin.</p>
+    <p class="web">
+      Keep it at hand: Lily’s crêpes is an application too.</p>
+  </main>
+  <script src="crepes.js"></script>
+</body>
+</html>

@@ -632,8 +632,11 @@ pub fn host_op_bytes(op: &str, arg: &[u8]) -> Option<String> {
     let node = data.borrow().element_node.get(&id).copied();
     // (A WebGL canvas's, that stand for a texture of the GPU's: their mark may come alone.)
     #[cfg(feature = "webgl")]
-    if let Some(handle) = lilyframe_webgl::shared::marked(rgba) {
-        view.set_canvas_texture(id, node, w, h, handle);
+    if let Some(texture) = lilyframe_webgl::shared::marked(rgba) {
+        if let Some((handle, kept)) = texture.open() {
+            let name = if texture.serial != 0 { texture.serial } else { texture.handle };
+            view.set_canvas_texture(id, node, w, h, crate::view::SharedTexture { handle, name, ready: texture.ready, kept });
+        }
         return Some("1".into());
     }
     if rgba.len() as u64 != w as u64 * h as u64 * 4 {
@@ -656,15 +659,28 @@ fn show_canvas(view: &mut View, id: i32, node: Option<usize>, w: u32, h: u32, rg
 /// Whether a property's resolved value is read from the box laid out (CSSOM §9, `UsedBox`).
 fn asks_a_box(property: &str) -> bool {
     matches!(property, "width" | "height" | "top" | "right" | "bottom" | "left" | "transform" | "transform-origin" | "perspective-origin")
+        || asks_tracks(property)
         || property.starts_with("margin-")
         || property.starts_with("padding-")
 }
 
-/// An element's node, or its pseudo-element's, a child of it.
+/// Whether it is from the tracks of a grid.
+fn asks_tracks(property: &str) -> bool {
+    matches!(property, "grid-template-columns" | "grid-template-rows" | "grid")
+}
+
+/// An element's node, or its pseudo-element's: a child of it, or of a box no element made between the two (an anonymous block,
+/// a line's own box).
 fn styled_node(view: &View, node: Option<usize>, pseudo: Option<&str>) -> Option<usize> {
     let Some(name) = pseudo else { return node };
-    let named = |c: &usize| view.page.nodes[*c].name.as_deref().is_some_and(|n| n.strip_prefix("::") == Some(name));
-    view.page.nodes.get(node?)?.children.iter().copied().find(named)
+    let nodes = &view.page.nodes;
+    // (`#details-content`: what a `<details>` holds.)
+    let named = |c: &usize| nodes[*c].name.as_deref().is_some_and(|n| n.trim_start_matches([':', '#']) == name && n != name);
+    let children = &nodes.get(node?)?.children;
+    children.iter().copied().find(named).or_else(|| {
+        let anonymous = children.iter().filter(|&&c| nodes[c].tag.is_none() && nodes[c].name.is_none());
+        anonymous.flat_map(|&c| &nodes[c].children).copied().find(named)
+    })
 }
 
 /// A margin, a padding or an inset an animation or a transition moves, in pixels as its box is laid out now: what the
@@ -694,10 +710,31 @@ fn used_edge(property: &str, used: &UsedBox, now: Option<&String>) -> Option<f64
 }
 
 /// The box an element's node has in the layout (or its pseudo-element's, a child of it), as the resolved values read it.
-fn used_box(view: &mut View, node: Option<usize>, pseudo: Option<&str>) -> Option<UsedBox> {
+/// `tracks`: a grid's too, which the core is asked for the first time they are read (`Document::tell_tracks`).
+fn used_box(view: &mut View, node: Option<usize>, pseudo: Option<&str>, tracks: bool) -> Option<UsedBox> {
     use crate::core::{BOX_INLINE, BOX_SCROLLS};
+    // (A field's placeholder is drawn in the field's own box: as wide and as tall as what this one holds.)
+    if matches!(pseudo, Some("placeholder" | "-webkit-input-placeholder")) {
+        let field = used_box(view, node, None, false)?;
+        let inside = [0, 1].map(|axis| field.size[axis] - field.border[axis] - field.border[axis + 2] - field.padding[axis] - field.padding[axis + 2]);
+        return Some(UsedBox { size: inside, container: inside, ..UsedBox::default() });
+    }
     let node = styled_node(view, node, pseudo)?;
     view.ensure_viewport_layout();
+    let tracks = (tracks && matches!(view.page.nodes[node].style.display(), crate::style::DISPLAY_GRID | crate::style::DISPLAY_INLINE_GRID)).then(|| {
+        if view.doc.told_tracks(node).is_none() {
+            view.doc.tell_tracks(node, true);
+            view.ensure_viewport_layout();
+        }
+        view.doc.told_tracks(node)
+    });
+    let tracks = tracks.flatten().filter(|told| told.flex.is_none()).map(|told| {
+        Box::new([0, 1].map(|axis| lilyframe_compiler::compiler::LaidTracks {
+            sizes: told.axes[axis].iter().map(|[from, to]| to - from).collect(),
+            leading: told.leading[axis] as usize,
+            explicit: told.explicit[axis] as usize,
+        }))
+    });
     let (b, offset_parent) = view.doc.read_box(node)?;
     let scrollbar = |b: &crate::core::LayoutBox| {
         if b.flags & BOX_SCROLLS == 0 {
@@ -705,16 +742,26 @@ fn used_box(view: &mut View, node: Option<usize>, pseudo: Option<&str>) -> Optio
         }
         [(b.width - b.border[0] - b.border[2] - b.client_width).max(0.0), (b.height - b.border[1] - b.border[3] - b.client_height).max(0.0)]
     };
-    let position = view.page.nodes[node].style.position();
+    // A marker that is a disc, a circle or a square: Blink's box for it is two pixels wider, and as tall as its line.
+    let own = &view.page.nodes[node];
+    if pseudo == Some("marker") && own.background.is_none() && own.children.is_empty() && (b.width - b.height).abs() < 0.01 {
+        let line = own.parent.and_then(|line| view.doc.read_box(line)).map_or(b.height, |(line, _)| line.height);
+        return Some(UsedBox { size: [b.width + 2.0, line], ..UsedBox::default() });
+    }
+    let position = own.style.position();
     let fixed = position == crate::style::POSITION_FIXED;
     let insets = (fixed || position == crate::style::POSITION_ABSOLUTE).then(|| {
-        // Its containing block: the padding box of its nearest positioned ancestor, else the window.
+        // Its containing block: the padding box of its nearest positioned ancestor, else the window; a fixed one's, of the
+        // nearest that is transformed.
         let root = view.page.root();
-        let around = offset_parent.filter(|p| *p != root && !fixed).and_then(|p| view.doc.read_box(p));
+        let mut above = std::iter::successors(view.page.nodes[node].parent, |&p| view.page.nodes[p].parent);
+        let around = if fixed { above.find(|&p| view.page.nodes[p].style.transformed()) } else { offset_parent };
+        let around = around.filter(|p| *p != root).and_then(|p| view.doc.read_box(p));
         let (x, y, [w, h]) = match around {
             Some((p, _)) => {
                 let bars = scrollbar(&p);
-                (b.offset_x, b.offset_y, [p.width - p.border[0] - p.border[2] - bars[0], p.height - p.border[1] - p.border[3] - bars[1]])
+                let (x, y) = if fixed { (b.x - p.x - p.border[0], b.y - p.y - p.border[1]) } else { (b.offset_x, b.offset_y) };
+                (x, y, [p.width - p.border[0] - p.border[2] - bars[0], p.height - p.border[1] - p.border[3] - bars[1]])
             }
             None => {
                 let window = view.doc.read_box(root).map_or(view.bounds.w as f64, |(r, _)| if r.client_width > 0.0 { r.client_width } else { r.width });
@@ -738,6 +785,7 @@ fn used_box(view: &mut View, node: Option<usize>, pseudo: Option<&str>) -> Optio
         inline: b.flags & BOX_INLINE != 0,
         insets,
         container,
+        tracks,
     })
 }
 
@@ -806,6 +854,24 @@ fn push_numbers(out: &mut String, values: impl IntoIterator<Item = f64>) {
     }
 }
 
+/// A style as a script reads it back (`written::Style`), from its declarations as they were written: `{"d": [[name, value,
+/// important]…]}` answers its text and its longhands (`{"t", "l"}`), and with a property's name (`"p"`) what that one says
+/// (`[value, important]`).
+fn style_read(arg: &str) -> Option<String> {
+    let asked = json::parse(arg)?;
+    let said = |one: &Json| {
+        let parts = one.array();
+        Some((parts.first()?.str()?.to_string(), parts.get(1)?.str()?.to_string(), parts.get(2).and_then(Json::boolean) == Some(true)))
+    };
+    let declarations: Vec<(String, String, bool)> = asked.get("d")?.array().iter().filter_map(said).collect();
+    let style = lilyframe_compiler::compiler::written::Style::read(declarations.iter().map(|(name, value, important)| (name.as_str(), value.as_str(), *important)));
+    if let Some(name) = asked.get("p").and_then(Json::str) {
+        return Some(format!("[{},{}]", json::quote(&style.value(name)), style.is_important(name)));
+    }
+    let list = style.0.iter().map(|one| format!("[{},{},{}]", json::quote(&one.name), json::quote(&one.value), one.important)).collect::<Vec<_>>().join(",");
+    Some(format!("{{\"t\":{},\"l\":[{list}]}}", json::quote(&style.text())))
+}
+
 /// A box's flags as the scripts read them: 1 it scrolls, 2 it is fixed or in a fixed box, 4 it is inline.
 fn box_bits(flags: u32) -> u32 {
     use crate::core::{BOX_FIXED, BOX_INLINE, BOX_SCROLLS};
@@ -821,6 +887,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // Whether a browser throws away a value a script sets, or reads in a style attribute: `property\nvalue`.
         let (property, value) = arg.split_once('\n')?;
         return Some(lilyframe_compiler::cascade::refused_declaration(property, value).to_string());
+    }
+    if op == "css.shorthands" {
+        // The shorthands and their longhands, a line each.
+        return Some(lilyframe_compiler::compiler::written::shorthands_table());
+    }
+    if op == "css.read" {
+        return style_read(arg);
     }
     // (What the element that asks says of its page, before the name it asks for: `says origin\n/a.js`.)
     if op.starts_with("script.") || op.starts_with("image.") || op == "resource.exists" {
@@ -892,13 +965,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             .into_iter()
             .filter(|l| only.as_ref().is_none_or(|u| *u == l.uid))
             .filter_map(|l| {
-                let element = element_of(&view.page, &data.node_element, l.node)?;
+                let part = lilyframe_compiler::motion::part_of(&l.name);
+                let element = match part {
+                    Some((element, _)) => unsafe { &*scripts }.live.as_ref()?.js_id(element)?,
+                    None => element_of(&view.page, &data.node_element, l.node)?,
+                };
+                let name = part.map_or(l.name.as_str(), |(_, name)| name);
                 Some(format!(
                     r#"{{"u":{},"k":"{}","i":{element},"p":"{}","n":{},"x":{},"g":{},"t":{{"d":{},"de":{},"n":{},"di":"{}","fi":"{}"}},"s":{{"st":{},"h":{},"r":{}}},"c":{}}}"#,
                     json::quote(&l.uid),
                     if l.animation { 'a' } else { 't' },
-                    pseudo_of(&view.page, l.node),
-                    json::quote(&l.name),
+                    if part.is_some() { "" } else { pseudo_of(&view.page, l.node) },
+                    json::quote(name),
                     l.index,
                     time(Some(l.generation), !l.animation),
                     number(l.duration),
@@ -939,6 +1017,21 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         if !asked_by_page() {
             return None;
         }
+        if step == "arrived" {
+            // (The page took another's place, whose pictures show: the types of their transition, after a sign.)
+            return view.view_transition_arrived().map(|types| format!("+{types}"));
+        }
+        if step == "arrives" {
+            return view.has_arrived().then(|| "1".into());
+        }
+        if step == "leaves" {
+            // (The types its own rule gives the transition, the same way.)
+            return view.page.live_mut()?.navigation_transition().map(|types| format!("+{types}"));
+        }
+        if step == "stay" {
+            unsafe { &mut *scripts }.stays = true;
+            return None;
+        }
         return unsafe { &mut *scripts }.view_transition(view, step).map(str::to_string);
     }
     if matches!(op, "layout" | "layouts" | "box" | "rects" | "computed" | "hit" | "window.size") {
@@ -955,6 +1048,17 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // (Its style may ask the size of a container: known once laid out.)
         view.reflow();
         unsafe { &*scripts }.sync_view_rebase(view);
+    }
+    if op == "computed" {
+        // (The focus given to an element that had no box yet: it has one now.)
+        let due = data.borrow().focus_due.and_then(|(id, visible)| Some((*data.borrow().element_node.get(&id)?, visible)));
+        if let Some((node, visible)) = due {
+            data.borrow_mut().focus_due = None;
+            view.focus_for_script(node, visible);
+        }
+        if view.follow_focus() {
+            unsafe { &*scripts }.sync_view_rebase(view);
+        }
     }
     let mut data = data.borrow_mut();
     // What the host granted is the page's: an iframe's realm or a worker asks with none of it (`with_calling_realm`).
@@ -980,6 +1084,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             if !view.nested {
                 view.document_title = Some(crate::app_window::window_title(arg));
             }
+            None
+        }
+        // Its script locks the pointer to an element, or lets go of it (pointer_lock.rs).
+        "pointerLock" => {
+            view.lock_pointer(arg == "1");
             None
         }
         // Its icons' addresses (a JSON array).
@@ -1209,6 +1318,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // (A box of a view transition is an element here.)
             let (element, pseudo, at) = match pseudo.filter(|p| p.starts_with("view-transition")) {
                 Some(name) if live.transition_element(name).is_some() => (live.transition_element(name)?, None, view.transition_box(name)),
+                // (The box of the groups in one that has none: there is none, but of its element's borders.)
+                Some(name) if name.starts_with("view-transition-group-children(") => {
+                    let group = live.transition_element(&name.replacen("-children", "", 1));
+                    (group.or_else(|| live.element(id))?, Some(name), None)
+                }
                 _ => (live.element(id)?, pseudo, data.element_node.get(&id).copied()),
             };
             if crate::motion::begun() {
@@ -1225,7 +1339,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             // (The transitions its last change starts.)
             view.start_declared();
-            let used = if only.is_none_or(asks_a_box) { used_box(view, at, pseudo) } else { None };
+            let used = if only.is_none_or(asks_a_box) { used_box(view, at, pseudo, only.is_none_or(asks_tracks)) } else { None };
             let mut values = view.page.live_mut()?.resolved_style(element, pseudo, used.as_ref(), only)?;
             // What an animation or a transition moves: as it is this moment (the compiler's is without it, or its end), but
             // what is read of the box laid out, which moves with it.
@@ -1239,6 +1353,31 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                         continue;
                     }
                     let Some(now) = view.value_in_motion(node, name, boxed.map(|b| b.size)) else { continue };
+                    // (A border's thickness is none while it has no line, though it moves on its way to one.)
+                    if name.starts_with("border-") && name.ends_with("-width") {
+                        let line = name.replace("-width", "-style");
+                        let line = view.value_in_motion(node, &line, None).or_else(|| Some(view.page.live_mut()?.resolved_style(element, pseudo, None, Some(&line))?.pop()?.1));
+                        if matches!(line.as_deref(), Some("none" | "hidden")) {
+                            *value = "0px".into();
+                            continue;
+                        }
+                    }
+                    // (As many pictures as the places a transition gives, before they are there.)
+                    if *name == "background-image" {
+                        let layers = |text: &str| lilyframe_compiler::motion::top_level(text, ',').len();
+                        let places = ["background-position-x", "background-position-y"].into_iter().filter_map(|part| view.value_in_motion(node, part, None)).map(|text| layers(&text)).max();
+                        let more = places.unwrap_or(0).saturating_sub(layers(&now));
+                        *value = now + &", none".repeat(more);
+                        continue;
+                    }
+                    // (Of a relative box, a side that is `auto` is as far as the other one is the other way.)
+                    let across = [("top", "bottom"), ("bottom", "top"), ("left", "right"), ("right", "left")].into_iter().find(|(side, _)| side == name).map(|(_, other)| other);
+                    if let (true, "auto", Some(other), Some(used)) = (relative, now.as_str(), across, laid_out)
+                        && let Some(px) = view.value_in_motion(node, other, None).and_then(|now| used_edge(other, used, Some(&now)))
+                    {
+                        *value = format!("{}px", lilyframe_compiler::motion::css_number(-(px * 64.0).floor() / 64.0));
+                        continue;
+                    }
                     match laid_out {
                         None => *value = now,
                         Some(used) => {
@@ -1247,6 +1386,19 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                             }
                         }
                     }
+                }
+            }
+            // (What says where a box is on a path, told from its parts: some move that scripts alone are told of.)
+            if let Some(node) = styled_node(view, at, pseudo)
+                && let Some((_, value)) = values.iter_mut().find(|(name, _)| *name == "offset")
+            {
+                let parts = ["offset-position", "offset-path", "offset-distance", "offset-rotate", "offset-anchor"].map(|part| view.value_in_motion(node, part, None));
+                if parts.iter().any(Option::is_some) {
+                    let own: Vec<(&'static str, String)> = view.page.live_mut()?.resolved_style(element, pseudo, None, None)?;
+                    *value = lilyframe_compiler::compiler::offset_of(&mut |part| {
+                        let moved = part.strip_prefix("offset-").and_then(|part| ["position", "path", "distance", "rotate", "anchor"].iter().position(|own| *own == part)).and_then(|at| parts[at].clone());
+                        moved.or_else(|| own.iter().find(|(name, _)| *name == part).map(|(_, value)| value.clone())).unwrap_or_default()
+                    });
                 }
             }
             // A track list a transition moves: as it is laid out this moment (the compiler's is its end).
@@ -2330,7 +2482,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let (x, y) = (p.array().first()?.num()?, p.array().get(1)?.num()?);
             view.ensure_viewport_layout();
             let node = view.node_at(x as f32 + view.bounds.x, y as f32 + view.bounds.y)?;
-            element_of(&view.page, &data.node_element, node).map(|e| e.to_string())
+            // (A shape of an inline svg has no node: by its element.)
+            let drawn = view.drawn_element_at(Some(node), x as f32, y as f32).and_then(|e| unsafe { &*scripts }.live.as_ref()?.js_id(e));
+            drawn.or_else(|| element_of(&view.page, &data.node_element, node)).map(|e| e.to_string())
         }
         "caret" => {
             // The text place at a point of the viewport (`caretPositionFromPoint`): [element id, offset in its text], the
@@ -2665,6 +2819,8 @@ pub struct Running {
     /// The boxes of a view transition the scripts animate, by their pseudo-elements: their ids by their places
     /// (`TRANSITION_BOXES`).
     transition_boxes: Vec<String>,
+    /// The page's scripts want no transition as it is left (`pageswap`).
+    pub(crate) stays: bool,
     /// The page's style elements (a script changing one restyles the page).
     styles: std::collections::HashSet<i32>,
     started: Instant,
@@ -2939,6 +3095,7 @@ impl Scripts {
             answers,
             text_parent,
             transition_boxes: Vec::new(),
+            stays: false,
             styles,
             started: Instant::now(),
             next_due: None,
@@ -3601,13 +3758,25 @@ impl Running {
     /// 1366 of a page cut down to 894 brought FrogLight down.
     pub fn css_events(&mut self, world: &mut dyn JsWorld, view: &mut View, events: &[crate::motion::CssEvent]) {
         self.sync_view_rebase(view);
+        // (One of what an inline svg draws is its own element's.)
+        let part = |e: &crate::motion::CssEvent| lilyframe_compiler::motion::part_of(&e.name).map(|(element, name)| (element, name.to_string()));
         let targets: Vec<Option<(i32, String)>> = {
             let data = self.data.borrow();
-            events.iter().map(|e| Some((element_of(&view.page, &data.node_element, e.target)?, pseudo_of(&view.page, e.target).to_string()))).collect()
+            let of = |e: &crate::motion::CssEvent| match part(e) {
+                Some((element, _)) => Some((self.live.as_ref()?.js_id(element)?, String::new())),
+                None => Some((element_of(&view.page, &data.node_element, e.target)?, pseudo_of(&view.page, e.target).to_string())),
+            };
+            events.iter().map(of).collect()
         };
         for (e, target) in events.iter().zip(targets) {
-            if let Some((target, pseudo)) = target {
-                self.css_on(world, view, e, target, &pseudo);
+            let Some((target, pseudo)) = target else { continue };
+            match part(e) {
+                Some((_, name)) => {
+                    let mut own = e.clone();
+                    own.name = name;
+                    self.css_on(world, view, &own, target, &pseudo);
+                }
+                None => self.css_on(world, view, e, target, &pseudo),
             }
         }
     }
@@ -3830,6 +3999,9 @@ impl Running {
             let data = self.data.borrow();
             node.and_then(|n| element_of(&view.page, &data.node_element, n))
         };
+        // (A shape of an inline svg, which has no node: by its element.)
+        let drawn = view.drawn_element_at(node, at.0, at.1).and_then(|e| self.live.as_ref()?.js_id(e));
+        let target = drawn.or(target);
         if kind != "move" && std::env::var_os("FROG_TRACE_POINTER").is_some() {
             let core = view.doc.hit_test((at.0 - view.bounds.x + view.scroll_x()) as f64, (at.1 - view.bounds.y + view.scroll_y()) as f64);
             eprintln!("pointer {kind} at {at:?}: node {node:?} -> element {target:?}; core hit {core:?}; bounds {:?}", (view.bounds.x, view.bounds.y));
@@ -3870,6 +4042,35 @@ impl Running {
             view.press_edits = answer == "editing";
         }
         answer == "prevented"
+    }
+
+    /// The pointer that this page's script locked went that far, held at `at` (both in the page's units, from its view's
+    /// corner): the element that locked it hears a move, `movementX` and `movementY` the movement.
+    pub(crate) fn held_move(&mut self, world: &mut dyn JsWorld, view: &mut View, at: (f32, f32), by: (f64, f64), mods: i32) {
+        let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"handler: held move");
+        self.sync_view_rebase(view);
+        let screen = crate::session::screen_origin();
+        let event = format!(
+            "{{\"class\":\"pointer\",\"type\":\"move\",\"target\":\"none\",\"init\":{{\"x\":{},\"y\":{},\"movementX\":{},\"movementY\":{},\"button\":0,\"screenX\":{},\"screenY\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",
+            at.0,
+            at.1,
+            by.0,
+            by.1,
+            screen.0 + view.bounds.x + at.0,
+            screen.1 + view.bounds.y + at.1,
+            mods & 1 != 0,
+            mods & 2 != 0,
+            mods & 4 != 0,
+            mods & 8 != 0,
+        );
+        self.call(world, view, "__lily_event", &event);
+    }
+
+    /// The host takes the pointer back from this page's script.
+    pub(crate) fn end_pointer_lock(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        self.call(world, view, "__lily_event", "{\"type\":\"pointerunlock\"}");
+        // (Its `pointerlockchange` is a task: the next frame runs it, whatever timer was due later.)
+        self.next_due = None;
     }
 
     /// A press in one of this page's iframes: the user's gesture for this page too (HTML's activation notification gives

@@ -1,0 +1,52 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lily.app</code> gives you the frame of an application: one workspace that never changes page, windows above it, roles, two languages and a theme from one colour.</Lead>
+        <Example id="packages/app"/>
+        <p>Click <em>Sign in as Lily</em>, then <em>Settings</em>. Press Ctrl+K, or <em>Commands</em>. Press Escape: the window on top closes and the focus goes back where it was.</p>
+        <p>The window on this page keeps no history; built in a folder of yours, Back closes the window on top.</p>
+
+        <h2>Add it</h2>
+        <p>With a copy of LilyFrame beside your folder:</p>
+        <Excerpt id="packages/app" file="project.pad"/>
+
+        <h2>Declare the application</h2>
+        <p>One file, <code>app.flet</code>, says what the application is. It starts with <code>use lily.app;</code>, imports your components, and lists roles, theme, languages, the parts of the workspace and the windows.</p>
+        <Excerpt id="packages/app" file="app.flet"/>
+        <p>You write the components that it names, in <code>src/</code>. A section of a sheet is <code>{"{"}Window{"}"}{"{"}Section{"}"}</code>, such as <code>SettingsAccount</code>. A dialog or a drawer is <code>{"{"}Window{"}"}Content</code>.</p>
+
+        <h2>Generate and build</h2>
+        <Run command={"frog install --allow-capability fs\nfrog x lily gen"}/>
+        <p><code>lily</code> reads <code>app.flet</code>, the texts in <code>locales/</code>, the plugins in <code>plugins/</code> and your sources, then writes <code>src/gen/</code>. When something is wrong it writes nothing and says the file, the line, why and what to write. <code>frog x lily check</code> only reports.</p>
+        <p>What it writes is typed. <code>open(Settings.Account)</code> compiles; a section that does not exist does not.</p>
+
+        <h2>Four pages</h2>
+        <ul>
+            <li><Xref page="packages/app-commands">Commands and keys</Xref>: the palette, the shortcuts, the history.</li>
+            <li><Xref page="packages/app-overlays">Menus and dialogs</Xref>: sheets, dialogs, drawers and their stack.</li>
+            <li><Xref page="packages/app-theme">Colours and contrast</Xref>: a theme from one colour, and the checks.</li>
+            <li><Xref page="packages/app-plugins">Plugins and roles</Xref>: who sees what, and what other people add.</li>
+        </ul>
+
+        <h2>The file that lily reads</h2>
+        <p>These are the names of the reader itself. You meet them if you write a tool on the app file.</p>
+        <table>
+            <thead><tr><th>Name</th><th>What it is</th></tr></thead>
+            <tbody>
+                <tr><td><code>parse(text, file, diags): AppDecl</code></td><td>reads an app file</td></tr>
+                <tr><td><code>Parser</code>, <code>Token</code>, <code>tokenize</code></td><td>the reader and its words</td></tr>
+                <tr><td><code>AppDecl</code>, <code>OverlayDecl</code>, <code>SectionDecl</code>, <code>Slot</code>, <code>Param</code>, <code>ThemeToken</code></td><td>what was read</td></tr>
+                <tr><td><code>Diag</code>, <code>Allow</code>, <code>quote</code></td><td>one diagnostic, an <code>@allow</code> line, a text between quotes</td></tr>
+                <tr><td><code>check</code>, <code>predicates</code>, <code>hickLimit</code></td><td>the checks of the file, the predicates it calls, the 7</td></tr>
+                <tr><td><code>lintMoss</code>, <code>lintFletx</code>, <code>lines</code>, <code>pixels</code></td><td>the checks of your styles and components</td></tr>
+                <tr><td><code>slugOf</code>, <code>titleOf</code>, <code>sectionTitleOf</code>, <code>hasSections</code></td><td>the address and the title of a section or window</td></tr>
+                <tr><td><code>emitModel</code>, <code>emitView</code>, <code>emitTheme</code>, <code>importedNames</code>, <code>capitalized</code>, <code>lowered</code></td><td>the writers of <code>src/gen</code>, and their small helpers</td></tr>
+                <tr><td><code>lowerApp</code></td><td>the same <code>app</code> block compiled by Froglet itself</td></tr>
+                <tr><td><code>hostStyles</code>, <code>version</code>, <code>main</code></td><td>the styles of the frame, the version, the command</td></tr>
+            </tbody>
+        </table>
+        <p>A second way writes the model without <code>lily gen</code>: put <code>use lily.app;</code> in a source file and allow it in <code>project.pad</code> with <code>features</code> and <code>lily.app = [lowering-code]</code>. The example <code>examples/LilyAppNative</code> shows it; texts, theme and view still come from <code>lily gen</code>.</p>
+    </Page>;
+}

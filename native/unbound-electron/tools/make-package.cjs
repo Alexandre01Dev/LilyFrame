@@ -33,7 +33,8 @@
 // On macOS, the libraries they link outside the system (Homebrew's libpng and brotli for the engine, libnode and its
 // libraries for Node) are copied beside them and pointed at @loader_path; then every Mach-O file is stripped of its
 // debug and local symbols (strip -S -x: the exported ones stay, which N-API modules and FrogLight look up) and signed
-// again (ad hoc). --no-bundle skips the libraries, --no-strip the stripping.
+// again (ad hoc). Linux builds strip unneeded ELF symbols from the host copies when strip is available.
+// --no-bundle skips the libraries, --no-strip the stripping.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -212,22 +213,17 @@ function bundleMacLibraries(folder, sources) {
   return copied;
 }
 
-/** Whether `file` is a Mach-O file (thin or universal). */
-function isMachO(file) {
-  const head = Buffer.alloc(4);
-  const fd = fs.openSync(file, 'r');
-  try {
-    if (fs.readSync(fd, head, 0, 4, 0) < 4) return false;
-  } finally {
-    fs.closeSync(fd);
-  }
-  const magic = head.readUInt32BE(0);
-  return [0xcffaedfe, 0xcefaedfe, 0xfeedfacf, 0xfeedface, 0xcafebabe].includes(magic);
+function isMachO(id) {
+  return [0xcffaedfe, 0xcefaedfe, 0xfeedfacf, 0xfeedface, 0xcafebabe].includes(id);
 }
 
 /** Whether `file` is a library or an executable of some platform: Mach-O, ELF, or PE. */
 function isLibrary(file) {
-  if (isMachO(file)) return true;
+  const id = magic(file);
+  return isMachO(id) || id === 0x7f454c46 || (id >>> 16) === 0x4d5a;
+}
+
+function magic(file) {
   const head = Buffer.alloc(4);
   const fd = fs.openSync(file, 'r');
   try {
@@ -235,7 +231,7 @@ function isLibrary(file) {
   } finally {
     fs.closeSync(fd);
   }
-  return head.readUInt32BE(0) === 0x7f454c46 || head.readUInt16BE(0) === 0x4d5a;
+  return head.readUInt32BE(0);
 }
 
 /** Strips the Mach-O files of `folder` of their debug and local symbols, and signs them again. Returns the bytes saved. */
@@ -243,11 +239,38 @@ function stripMac(folder) {
   let saved = 0;
   for (const entry of fs.readdirSync(folder)) {
     const file = path.join(folder, entry);
-    if (!fs.statSync(file).isFile() || !isMachO(file)) continue;
+    if (!fs.statSync(file).isFile() || !isMachO(magic(file))) continue;
     const before = fs.statSync(file).size;
     run('strip', ['-S', '-x', file]);
     run('codesign', ['--force', '--sign', '-', file]);
     saved += before - fs.statSync(file).size;
+  }
+  return saved;
+}
+
+/** Only this Linux host's own files. Keep the original copy when strip is absent or saves nothing. */
+function stripLinux(folder) {
+  let saved = 0;
+  for (const entry of fs.readdirSync(folder)) {
+    const file = path.join(folder, entry);
+    if (!fs.statSync(file).isFile() || magic(file) !== 0x7f454c46) continue;
+    const tmp = fs.mkdtempSync(path.join(folder, '.strip-'));
+    const out = path.join(tmp, entry);
+    try {
+      run('strip', ['--strip-unneeded', '-o', out, file]);
+      const before = fs.statSync(file);
+      const gain = before.size - fs.statSync(out).size;
+      if (gain > 0) {
+        fs.chmodSync(out, before.mode & 0o777);
+        fs.renameSync(out, file);
+        saved += gain;
+      }
+    } catch (error) {
+      if (error.code === 'ENOENT' && error.path === 'strip') return saved;
+      throw error;
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   }
   return saved;
 }
@@ -290,7 +313,8 @@ function addPlatform(out, rid, given, { bundle = false, strip = false, icu = 'fu
   const mac = rid.startsWith('osx-') && process.platform === 'darwin';
   const copied = bundle && mac ? bundleMacLibraries(folder, sources) : [];
   const slimmed = icu !== 'full' && bundle && mac ? slimMacIcu(folder, sources, icu) : null;
-  const saved = strip && mac ? stripMac(folder) : 0;
+  const linux = rid.startsWith('linux-') && process.platform === 'linux';
+  const saved = strip && mac ? stripMac(folder) : strip && linux ? stripLinux(folder) : 0;
   return { copied, saved, slimmed };
 }
 

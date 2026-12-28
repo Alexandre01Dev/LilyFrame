@@ -1,0 +1,47 @@
+include std.dom;
+include "look.moss" as s;
+include week as week;
+import week.{Outing};
+import words.{tr, km, lake};
+import run.{Run};
+import hills.{Hills};
+import lily.router.{go};
+
+export fun Diary(): Node {
+    state next = 4.0;
+    derived total = sum(week.runs());
+    effect { document.title = km(total); }
+
+    fun add() {
+        const id = week.runs().length + 1;
+        week.runs().add(Outing(id: id, name: lake(), far: next, minutes: Int(next * 6.6)));
+        week.touchRuns();
+    }
+    return <main class={s.app}>
+        <section class={s.sky}>
+            <i class={s.sun}/>
+            <Hills next={fun(): Float { return next; }}/>
+            <p class={s.total}>{km(total)}</p>
+            <h1 class={s.week}>{tr(fr: "Cette semaine", en: "This week")}</h1>
+        </section>
+        <section class={s.sheet}>
+            <ul class={s.list}>
+                {for (run in week.runs()) key(run.id)
+                    <Run name={run.name} far={run.far} minutes={run.minutes}
+                        open={fun() { go("/runs/" + str(run.id)); }}/>}
+            </ul>
+            <div class={s.adding}>
+                <button type="button" class={s.step} aria-label={tr(fr: "Moins loin", en: "Shorter")} disabled={next < 1.0} onClick={fun(e: Event) { next -= 0.5; }}>−</button>
+                <output class={s.far}>{km(next)}</output>
+                <button type="button" class={s.step} aria-label={tr(fr: "Plus loin", en: "Longer")} disabled={next > 9.0} onClick={fun(e: Event) { next += 0.5; }}>+</button>
+                <button type="button" class={s.add} disabled={week.runs().length > 3} onClick={add}>{tr(fr: "Ajouter", en: "Add")}</button>
+            </div>
+        </section>
+    </main>;
+}
+
+fun sum(runs: List<Outing>): Float {
+    var all = 0.0;
+    for (run in runs) { all += run.far; }
+    return all;
+}

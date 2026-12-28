@@ -1,0 +1,9 @@
+import lilyframe.forms.{Fields, Pages};
+
+const fields = Fields();
+fields.check("title", false, "Enter a title.");
+print(fields.message("title"));
+const pages = Pages(10);
+pages.next = 12;
+pages.forward();
+print(pages.current());

@@ -1,0 +1,11 @@
+import lily.workspace.{Registry, Panel};
+
+const registry = Registry(["left"]);
+const files = Panel(id: "files", slot: "left", title: "Files", command: "browse", permission: "read");
+print(registry.register("editor", files));
+print(registry.register("editor", files));
+const saved = "old:preview,editor:files";
+print(registry.visible("left", [], saved).length);
+print(registry.visible("left", ["read"], saved).length);
+registry.remove("editor");
+print(registry.visible("left", ["read"], saved).length);

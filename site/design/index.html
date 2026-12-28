@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The kit</title>
+<link rel="icon" href="../computer/page/pond.svg">
+<link rel="stylesheet" href="base.css"><link rel="stylesheet" href="sheet.css"><link rel="stylesheet" href="index.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<header class="front">
+  <div>
+    <h1><span lang="fr">La trousse</span><span lang="en">The kit</span></h1>
+    <p><span lang="fr">Les pièces communes aux pages de LilyFrame, d’Unbound et de Froglet, avec tous leurs états.</span><span lang="en">The pieces shared by the pages of LilyFrame, Unbound and Froglet, in every state.</span></p>
+  </div>
+  <div class="choice" role="radiogroup" aria-label="Langue, language" id="language"><button type="button" role="radio" data-v="fr" lang="">Français</button><button type="button" role="radio" data-v="en" lang="">English</button></div>
+</header>
+<main class="sheet" id="pieces"></main>
+<script type="module" src="index.js"></script>
+</body>
+</html>

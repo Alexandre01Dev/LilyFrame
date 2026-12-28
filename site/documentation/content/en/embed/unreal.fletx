@@ -1,0 +1,17 @@
+include std.dom;
+import site.{Page, Lead, Shot, Xref, Yet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A health bar, a menu or a screen in the world written as a page, in an Unreal Engine 5 game.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion">
+            A page as the library draws it.
+        </Shot>
+
+        <h2>Unreal</h2>
+        <p>The Unreal plugin: <Yet/>. It will put a page over the viewport, in UMG or on a screen in the world, with its values and functions in C++ and in Blueprints.</p>
+
+        <h2>Today</h2>
+        <p>A game that owns its textures can use the C interface now: see <Xref page="embed/own-engine">your own engine</Xref>. The page itself is written the same way for every engine, so what you write now will stay: <Xref page="embed/values">values</Xref>, <Xref page="embed/calls">functions</Xref>.</p>
+    </Page>;
+}

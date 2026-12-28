@@ -1,0 +1,13 @@
+include std.dom;
+include "pond.css" as css;
+
+export fun App(): Node {
+    return <main>
+        <div class={css.water}></div>
+        <div class={css.words}>
+            <h1>L’étang de Lily</h1>
+            <p class={css.warm}>17°</p>
+            <p>Vent léger, pas de pluie.</p>
+        </div>
+    </main>;
+}

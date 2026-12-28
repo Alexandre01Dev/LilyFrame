@@ -33,7 +33,7 @@ export fun App(): Node {
         <p>
             Keep a picture that you like. The day you touch the style, take another one and compare:
         </p>
-        <Run command="froglight --diff 1-before.bmp 2-after.bmp --diff-out what-changed.bmp" answer="diff 1-before.bmp | 2-after.bmp: 780x960 compared, identical 97.85 %, within 8 97.91 %, mean |d| 0.746"/>
+        <Run command="froglight --diff 1-before.bmp 2-after.bmp --diff-out what-changed.bmp" answer="diff 1-before.bmp | 2-after.bmp: 780x960 compared, identical 97.97 %, within 8 98.01 %, mean |d| 0.774"/>
         <Shot src="examples/guides/every-screen/output/what-changed.png" alt="The page in grey. The second button is in yellow and the sentence at the bottom in red: that is what changed"/>
         <p>
             <em>identical</em> is the share of the dots that did not move. <em>within 8</em> forgives the smallest differences of colour. In the picture, what is

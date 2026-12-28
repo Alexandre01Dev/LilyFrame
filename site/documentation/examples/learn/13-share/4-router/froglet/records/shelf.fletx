@@ -1,0 +1,17 @@
+include std.dom;
+include "records.css" as css;
+import lily.router.{RouteLink};
+import music.{Disc, isLoved};
+
+export fun Shelf(discs: List<Disc>): Node {
+    return <ul class={css.shelf}>
+        {for (disc in discs) key(disc.id) <li>
+            <RouteLink to={"/records/${disc.id}"}>
+                <i class={css.art} data-art={disc.art}></i>
+                <b>{disc.name}</b>
+                <span>{disc.by}
+                    {if (isLoved(disc.id)) " ♥"}</span>
+            </RouteLink>
+        </li>}
+    </ul>;
+}

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rain</title>
+<style>
+body { margin: 0; background: #0b2a33; color: #e8f4ef;
+    font: 16px system-ui, sans-serif }
+canvas { display: block; width: 100vw; height: 100vh }
+nav { position: fixed; left: 16px; bottom: 14px;
+    display: flex; gap: 8px }
+button { font: inherit; color: inherit; cursor: pointer;
+    background: #17454c; border: 1px solid #3d7a78;
+    border-radius: 8px; padding: 6px 14px }
+</style><link rel="modulepreload" href="froglet-vm.js">
+</head>
+<body>
+<canvas id="pond">Rain drops making rings on a pond</canvas>
+<nav>
+    <button id="drizzle">Drizzle</button>
+    <button id="rain">Rain</button>
+    <button id="storm">Storm</button>
+</nav>
+<script type="module" src="./notes.js"></script>
+</body>
+</html>

@@ -5,7 +5,8 @@ mod apply;
 mod base_select;
 mod between;
 mod changes;
-pub use between::between;
+pub use between::{between, between_in_svg, place_in};
+pub use told::offset_of;
 pub(crate) use resolved::words;
 pub use paint::radius_of;
 pub(crate) use build::{is_list_box, line_width, selected_option};
@@ -13,6 +14,8 @@ pub(crate) use between::between_registered;
 pub(crate) use changes::{is_movable, movable, Movable, PageMoves};
 pub use changes::{covers, Change};
 mod border_image;
+pub(crate) use build::indent_words;
+pub(crate) use text_stroke::line_color as text_stroke_color;
 pub(crate) use apply::{chooses_or_calls, computed_where_declared, has_substitution, siblings_counted};
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
@@ -27,6 +30,7 @@ pub use compute::{matched_hits, set_matched_cache};
 pub(crate) mod counter_styles;
 mod density;
 pub mod emphasis;
+mod text_stroke;
 mod facts;
 mod finish;
 mod first_line;
@@ -53,11 +57,16 @@ pub mod spatial;
 mod states;
 mod structure;
 mod taken;
+mod tracks;
 mod told;
 mod text_case;
 mod text_items;
 
 pub use containers::CONTAINER_ROUNDS;
+pub use compute::escape_data_string;
+pub mod written;
+mod written_values;
+pub use tracks::LaidTracks;
 pub use resolved::UsedBox;
 pub use lazy_images::LazyImages;
 pub use structure::{DomChanges, Restructured, ASLEEP, DEFINED, REFUSED};
@@ -406,10 +415,10 @@ impl CompiledPage {
 }
 
 /// Properties that do not move a box: paint, interaction, and what only other layout modes read.
-pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "-webkit-text-decoration", "-webkit-text-decoration-line", "-webkit-text-decoration-color", "-webkit-text-decoration-style", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scrollbar-color", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-lines", "-webkit-box-flex-group"];
+pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "-webkit-text-decoration", "-webkit-text-decoration-line", "-webkit-text-decoration-color", "-webkit-text-decoration-style", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scrollbar-color", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "empty-cells", "column-rule", "column-fill", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-lines", "-webkit-box-flex-group"];
 
 /// Inherited properties the compiler reads (`user-select` included because `ComputedStyle::inherit_from` propagates `selectable`).
-pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "text-align-last", "text-combine-upright", "text-justify", "text-autospace", "text-fit", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "text-orientation", "hyphens", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse", "font-stretch", "font-kerning", "math-depth", "math-style", "math-shift", "user-select", "-webkit-user-select", "text-underline-offset", "ruby-align", "ruby-position", "ruby-overhang", "text-emphasis-style", "text-emphasis-color", "text-emphasis-position", "font-optical-sizing", "font-variation-settings", "font-size-adjust", "font-synthesis", "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "quotes", "tab-size", "hyphenate-limit-chars", "hyphenate-character", "-webkit-font-smoothing", "image-orientation"];
+pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "text-align-last", "text-combine-upright", "text-justify", "text-autospace", "text-fit", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "text-orientation", "hyphens", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse", "font-stretch", "font-kerning", "math-depth", "math-style", "math-shift", "user-select", "-webkit-user-select", "text-underline-offset", "ruby-align", "ruby-position", "ruby-overhang", "text-emphasis-style", "text-emphasis-color", "text-emphasis-position", "-webkit-text-stroke-width", "-webkit-text-stroke-color", "font-optical-sizing", "font-variation-settings", "font-size-adjust", "font-synthesis", "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "quotes", "tab-size", "hyphenate-limit-chars", "hyphenate-character", "-webkit-font-smoothing", "image-orientation"];
 pub const INVALID_PREFIX: &str = "ignored, invalid CSS: ";
 
 /// Compiles the page `html` with `options`.
@@ -640,6 +649,12 @@ pub struct Compilation {
     /// Whether the page has colours that are not of the old notations (`Computed::wide`), and how many elements a change
     /// of the page has given others to by declarations.
     pub(crate) wide_page: bool,
+    /// The page's sheets have a transition that flips (`changes::brings_flips`): all that its elements declare is kept.
+    pub(crate) flips_page: bool,
+    /// Of each element an inline svg draws that has transitions: what they move as it was last drawn, and the transitions.
+    pub(crate) drawn_by_svg: HashMap<ElementId, (Vec<(String, String)>, Vec<crate::motion::TransitionSpec>)>,
+    /// Those of an svg that a transition gives something at this moment (`moving_over`), by the svg.
+    pub(crate) moved_in_svg: HashMap<ElementId, Vec<ElementId>>,
     /// Whether it may move sizes between a keyword and a length (`interpolate-size`, `calc-size()`).
     pub(crate) sizes_page: bool,
     pub(crate) colours_declared: usize,
@@ -652,6 +667,11 @@ pub struct Compilation {
     pub(crate) momentary: bool,
     /// The declaration of an element whose computed value is being read as if it won over all of its own.
     pub(crate) last_word: Option<(moments::Moved, Rc<crate::css_parser::Declaration>)>,
+    /// The text's colour of the elements with transitions that hold nothing, whose values are not kept (`trim`), for a
+    /// transition of it to start from (`drawn_colour`).
+    pub(crate) untold_colours: HashMap<ElementId, u32>,
+    /// All an element declared before a change, while its values of then are read (`changes::flipped`).
+    pub(crate) listed: Option<(moments::Moved, Movable)>,
     pub(crate) holds_visibility: bool,
     /// How many changes added or took out boxes.
     pub(crate) restructured: u32,
@@ -904,6 +924,7 @@ impl Compilation {
         crate::site::mark(|| "page's sheets there".into());
         let sizes_page = inputs.iter().any(|i| compute::moves_sizes(&i.css));
         let wide_page = inputs.iter().any(|i| crate::css_color::is_wide(&i.css));
+        let flips_page = inputs.iter().any(|i| changes::brings_flips(&i.css));
         cascade.add_all(inputs, options.cascade_seed.as_deref());
         crate::sheets_ahead::end();
         // LF_TRACE_SHEETS=1: how long a page's sheets took as it opened (those of a change: `reload_sheets`).
@@ -980,12 +1001,17 @@ impl Compilation {
             registered_was: HashMap::new(),
             moved_by_script: light::Moving::default(),
             wide_page,
+            flips_page,
+            drawn_by_svg: HashMap::new(),
+            moved_in_svg: HashMap::new(),
             sizes_page,
             colours_declared: 0,
             pseudo_moves: HashSet::new(),
             changes: Vec::new(),
             momentary: false,
             last_word: None,
+            listed: None,
+            untold_colours: HashMap::new(),
             holds_visibility: false,
             restructured: 0,
             reparented: Vec::new(),

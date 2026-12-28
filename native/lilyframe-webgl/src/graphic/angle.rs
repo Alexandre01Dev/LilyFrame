@@ -9,7 +9,8 @@
 //! The drawing buffer is a framebuffer of its own (the page's framebuffer 0): a texture for its colours, multisampled
 //! when antialiased through EXT_multisampled_render_to_texture (the samples live in the tile memory of Apple's GPUs:
 //! nothing more in memory), a renderbuffer for depth and stencil. It is presented by a copy (flipped, straight alpha)
-//! into a surface the CPU reads (an IOSurface, macOS), or else read with ReadPixels.
+//! into a surface the CPU reads (an IOSurface, macOS), or else read with ReadPixels; or, where the page is drawn by a
+//! device that opens such a surface, into one that stays on the graphics card (`present_shared`).
 
 #![allow(non_snake_case, clippy::too_many_arguments)]
 
@@ -120,9 +121,16 @@ pub struct AngleExec {
     color: u32,
     depth_stencil: u32,
     present: Option<Shared>,
+    /// The surfaces its pictures are handed over in, one after the other (`present_shared`).
+    #[cfg(target_os = "macos")]
+    turns: Vec<Shared>,
+    #[cfg(target_os = "macos")]
+    unsaid: bool,
     /// The frames given to the graphics card that it may not have drawn yet, the oldest first (`keep_up`).
     #[cfg(windows)]
     given: std::collections::VecDeque<GlSync>,
+    #[cfg(target_os = "macos")]
+    given: std::collections::VecDeque<graphic_angle::Drawn>,
     shadow: Shadow,
     syncs: HashMap<Name, Sync_>,
     next_sync: Name,
@@ -192,7 +200,11 @@ impl AngleExec {
             color: 0,
             depth_stencil: 0,
             present: None,
-            #[cfg(windows)]
+            #[cfg(target_os = "macos")]
+            turns: Vec::new(),
+            #[cfg(target_os = "macos")]
+            unsaid: false,
+            #[cfg(any(target_os = "macos", windows))]
             given: Default::default(),
             shadow: Shadow { color_mask: [true; 4], depth_mask: true, stencil_mask: [!0, !0], clear_depth: 1.0, default_draw: 0x0405, default_read: 0x0405, pack: [4, 0, 0, 0], unpack: [4, 0, 0, 0, 0, 0], ..Default::default() },
             syncs: HashMap::new(),
@@ -358,9 +370,45 @@ impl AngleExec {
         }
     }
 
-    /// The surface presented into let go (the context is current: its texture is deleted).
+    /// The same on macOS, where glFinish kept the scene with the graphics card: `drawn`, the frame just sent, is the third
+    /// it may have to draw.
+    #[cfg(target_os = "macos")]
+    fn keep_up(&mut self, drawn: graphic_angle::Drawn) {
+        const AHEAD: usize = 2;
+        const MILLISECONDS: u64 = 100;
+        self.given.push_back(drawn);
+        while self.given.len() > AHEAD
+            && let Some(oldest) = self.given.pop_front()
+        {
+            oldest.wait(MILLISECONDS);
+        }
+    }
+
+    /// The surfaces presented into let go (the context is current: their textures are deleted).
     fn drop_present(&mut self) {
         self.present = None;
+        #[cfg(target_os = "macos")]
+        self.turns.clear();
+    }
+
+    /// A surface of the drawing buffer's size that nobody shows, made when all are shown: its place among `turns`. The
+    /// graphics card draws the page some frames late (three, the engine's most): the one shown, the two before it and the
+    /// next make four. None when more are held than that: the picture goes by copy.
+    #[cfg(target_os = "macos")]
+    fn turn(&mut self) -> Option<usize> {
+        const MOST: usize = 6;
+        let (w, h) = (self.surface.width, self.surface.height);
+        if self.turns.first().is_some_and(|s| s.size() != (w, h)) {
+            self.turns.clear();
+        }
+        if let Some(at) = self.turns.iter().position(|s| !s.in_use()) {
+            return Some(at);
+        }
+        if self.turns.len() >= MOST {
+            return None;
+        }
+        self.turns.push(graphic_angle::SharedSurface::new(&self.ctx, w, h).ok()?);
+        Some(self.turns.len() - 1)
     }
 
     /// The surface presented into, at the drawing buffer's size; None where there is none.
@@ -441,6 +489,8 @@ impl Drop for AngleExec {
         } else {
             // Its device gone: the surface's texture is not deleted in whatever context is current instead.
             std::mem::forget(self.present.take());
+            #[cfg(target_os = "macos")]
+            std::mem::forget(std::mem::take(&mut self.turns));
         }
     }
 }
@@ -617,8 +667,33 @@ impl Executor for AngleExec {
         true
     }
 
+    #[cfg(target_os = "macos")]
+    fn present_shared(&mut self, unpremultiply: bool) -> Option<crate::shared::Texture> {
+        let (w, h) = (self.surface.width, self.surface.height);
+        if by_reading() || w < 1 || h < 1 {
+            return None;
+        }
+        // (Nothing says when a picture is whole on this system: by copy, from the first one on.)
+        if self.unsaid {
+            return None;
+        }
+        let at = self.turn()?;
+        let to = &self.turns[at];
+        // SAFETY: the context is current; both textures are its own. (An opaque canvas's colours have no alpha: 1 is written.)
+        unsafe { (self.gl().CopySubTextureCHROMIUM)(self.color, 0, 0x0DE1, to.texture(), 0, 0, 0, 0, 0, w, h, 1, 0, unpremultiply as u8) };
+        let Some(drawn) = self.ctx.send() else {
+            self.unsaid = true;
+            self.turns.clear();
+            return None;
+        };
+        let (number, serial) = to.name();
+        let texture = crate::shared::Texture { handle: number.into(), serial, ready: (drawn.event(), drawn.value()) };
+        self.keep_up(drawn);
+        Some(texture)
+    }
+
     #[cfg(windows)]
-    fn present_shared(&mut self, unpremultiply: bool) -> Option<u64> {
+    fn present_shared(&mut self, unpremultiply: bool) -> Option<crate::shared::Texture> {
         let (w, h) = (self.surface.width, self.surface.height);
         if by_reading() || w < 1 || h < 1 {
             return None;
@@ -632,7 +707,7 @@ impl Executor for AngleExec {
         }
         let handle = to.handle();
         self.keep_up();
-        Some(handle)
+        Some(crate::shared::Texture { handle, ..Default::default() })
     }
 
     fn clear_drawing_buffer(&mut self) {

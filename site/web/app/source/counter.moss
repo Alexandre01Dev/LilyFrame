@@ -1,0 +1,44 @@
+// The counter that was weighed, dressed for the page LilyFrame Web.
+tokens {
+    blue: #3557D6
+    pale: #C9D4FF
+    white: #ffffff
+}
+
+page {
+    * { box-sizing: border-box }
+    body { margin: 0 }
+    button { font: inherit; border: 0; cursor: pointer }
+}
+
+style app {
+    display: grid
+    grid: minmax(0, 1fr)
+    align: center
+    gap: 18px
+    height: 100%
+    padding: 22px 20px 24px
+    background: blue
+    color: white
+    font: 18px 1.4 Fira, sans-serif
+    text-align: center
+    // room for the number beside the buttons, and a clear lane between them
+    variant wide { grid: minmax(0, 1fr) minmax(0, 1fr); gap: 60px; padding: 24px 34px }
+    variant alone { height: auto; min-height: 100vh }
+}
+style number { font-weight: 500; font-size: 104px; line-height: 1; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; variant wide { font-size: 150px } }
+style controls { display: grid; gap: 12px }
+style heading { margin: 0 0 6px; font-weight: 500; font-size: 26px; line-height: 1.1; letter-spacing: -0.02em }
+style action {
+    min-height: 52px
+    padding: 0 22px
+    radius: 14px
+    background: white
+    color: #1B2F86
+    font-weight: 500
+    :hover { background: pale }
+    :focus { outline: 3px solid #FFCF5C; outline-offset: 3px }
+    variant quiet { background: #2742AE; color: white; :hover { background: #1F3796 } }
+    :disabled { opacity: 0.55; cursor: default }
+}
+style clock { margin: 6px 0 0; font-size: 16px; color: pale; font-variant-numeric: tabular-nums }

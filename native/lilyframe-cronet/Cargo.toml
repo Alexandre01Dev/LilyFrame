@@ -18,3 +18,9 @@ path = "src/bin/lilyframe-cronet-service.rs"
 [[example]]
 name = "lfnet-stand-in"
 crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

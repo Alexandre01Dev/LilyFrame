@@ -1,0 +1,16 @@
+export record Star {
+    id: Int, name: String, far: Int, size: Int
+}
+
+// A catalogue that we make up: the same thousand each time.
+export fun catalogue(): List<Star> {
+    const names = [
+        "Kettle", "Ladder", "Lantern", "Key", "Spoon",
+    ];
+    const stars = List<Star>();
+    for (i in 0..1000) {
+        stars.add(Star(id: i, name: "${names[i % 5]} ${i + 1}",
+            far: 8 + i * 377 % 990, size: i * 31 % 4));
+    }
+    return stars;
+}

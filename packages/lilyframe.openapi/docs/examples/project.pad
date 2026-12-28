@@ -1,0 +1,12 @@
+project guide {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lilyframe.backend { path = "../../packages/lilyframe.backend" }
+        lilyframe.database { path = "../../packages/lilyframe.database" }
+        lilyframe.openapi { path = "../../packages/lilyframe.openapi" }
+    }
+    role server
+    capabilities ffi
+    native lilykit { osx-arm64 = "build/liblilykit.dylib", linux-x64 = "build/liblilykit.so", linux-arm64 = "build/liblilykit.so" }
+}

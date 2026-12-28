@@ -19,7 +19,7 @@ export const strings = {
         recording: "Open a recording of the chat, with one slow picture in it",
     },
     fr: {
-        title: "Où passe la mémoire ?",
+        title: "Où passe la mémoire\u00a0?",
         lead: "Scalpel regarde dans une application pendant qu’elle tourne, sur un Mac. Il montre ce qui pèse, et de quelle partie de l’application cela vient. Posez un repère, continuez à vous servir de l’application, et vous voyez ce qui a changé depuis.",
         invented: "L’application et tous ses chiffres sont inventés pour cette démonstration.",
         app: "Team Chat", day: "Aujourd’hui", frame: "Scalpel mesure la messagerie",
@@ -38,8 +38,9 @@ export function scalpel(root, { lang = "en" } = {}) {
     const t = strings[lang] ?? strings.en;
     const here = new URL(".", import.meta.url);
     root.classList.add("scalpel-section");
+    const title = document.querySelector("h1") ? "h2" : "h1"; // (alone on its page, it is the title of the page)
     root.innerHTML = `
-<header class="words"><h2>${safe(t.title)}</h2><p>${safe(t.lead)}</p></header>
+<header class="words"><${title}>${safe(t.title)}</${title}><p>${safe(t.lead)}</p></header>
 <div class="desk">
   <div class="path"><ol>${t.steps.map((step, i) => `<li><i aria-hidden="true">${i + 1}</i><span>${safe(step)}</span></li>`).join("")}</ol><p class="found" aria-live="polite"></p></div>
   <div class="chat window">${bar(t.app)}

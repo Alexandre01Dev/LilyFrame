@@ -1,0 +1,17 @@
+body {
+  margin: 0;
+  padding: 20px 22px;
+  font: 15px/1.5 system-ui, sans-serif;
+  background: #f4f7f5;
+  color: #17352c;
+}
+h1, h2, h3, p { margin: 0 0 10px; }
+:focus-visible {
+  outline: 2px solid #2f8f6f;
+  outline-offset: 2px;
+}
+nav { display: flex; gap: 18px; margin-bottom: 8px; }
+a { color: #1f6f55; }
+.tall { height: 160px; }
+h2 { font-size: 18px; }
+#about { color: #53756a; }

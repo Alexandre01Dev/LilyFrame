@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Dessiné au trait</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg viewBox="0 0 120 120" width="120">
+    <circle class="ring back" cx="60" cy="60" r="46"/>
+    <circle class="ring done" cx="60" cy="60" r="46"/>
+    <text x="60" y="60">70 %</text>
+  </svg>
+  <svg viewBox="0 0 240 120" width="190">
+    <defs>
+      <linearGradient id="water" x2="0" y2="1">
+        <stop offset="0" class="top"/>
+        <stop offset="1" class="bottom"/>
+      </linearGradient>
+    </defs>
+    <path class="area" d="M0 90 L40 60 L80 75 L120 35
+      L160 55 L200 20 L240 40 V120 H0 Z"/>
+    <path class="line" d="M0 90 L40 60 L80 75 L120 35
+      L160 55 L200 20 L240 40"/>
+  </svg>
+</body>
+</html>

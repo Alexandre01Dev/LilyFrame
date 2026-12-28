@@ -45,6 +45,8 @@ pub struct Pages {
     /// What the program keeps of the window around its pages, in points: above, right, below, left (a browser's bar, a
     /// panel of its own). None: the panel takes its part of the whole window.
     insets: Option<[f32; 4]>,
+    /// What the UI is to hear of the program (`program`, `show`), each an event's text.
+    said: Vec<String>,
     /// Pick mode and device mode as the page's own process last said them.
     pub picking: bool,
     pub device: bool,
@@ -60,6 +62,8 @@ pub struct Asked {
     pub hello: bool,
     /// The page chosen in the list (`page.select`).
     pub select: Option<u64>,
+    /// Whether the UI shows the program's figures (`program.watch`): it is told of them while it does.
+    pub watch: Option<bool>,
 }
 
 impl Pages {
@@ -131,6 +135,7 @@ impl Pages {
 
     /// The panel closed: its page's process hears it from the link, and closes its own side.
     pub fn close(&mut self) {
+        self.said.clear();
         self.let_go();
         (self.restart, self.spoke) = (false, false);
         self.early.clear();
@@ -205,14 +210,32 @@ impl Pages {
         self.news = true;
     }
 
+    /// The program's figures for the Performance panel (`{"event":"program","figures":…}`): the last ones only.
+    pub fn figures(&mut self, figures: &Json) {
+        self.said.retain(|e| !e.starts_with("{\"event\":\"program\""));
+        self.said.push(format!("{{\"event\":\"program\",\"figures\":{}}}", json::stringify(figures)));
+    }
+
+    /// The panel the program asks the UI, open already, to show.
+    pub fn show(&mut self, view: &str) {
+        self.said.push(format!("{{\"event\":\"show\",\"view\":{}}}", json::quote(view)));
+    }
+
     /// Something came from the page's process, or is to be told to the UI: a frame is wanted.
     pub fn pending(&mut self) -> bool {
         self.join();
-        self.news || self.restart && (!self.away() || self.link.is_some()) || self.link.as_ref().is_some_and(|l| l.pending())
+        self.news || !self.said.is_empty() || self.restart && (!self.away() || self.link.is_some()) || self.link.as_ref().is_some_and(|l| l.pending())
     }
 
     /// The list for the UI (`pages`), when it changed since it was told. `waiting`: the page's process has not answered.
     pub fn take_news(&mut self) -> Option<String> {
+        let said = std::mem::take(&mut self.said);
+        let list = self.take_list();
+        let all: Vec<String> = list.into_iter().chain(said).collect();
+        (!all.is_empty()).then(|| all.join(","))
+    }
+
+    fn take_list(&mut self) -> Option<String> {
         if !std::mem::take(&mut self.news) {
             return None;
         }
@@ -290,7 +313,7 @@ pub fn split(batch: &str) -> Vec<Asked> {
             let op = r.get("op").and_then(Json::str).unwrap_or("");
             let select = (op == "page.select").then(|| r.get("page").and_then(Json::num).filter(|n| *n >= 0.0).map(|n| n as u64)).flatten();
             let id = r.get("id").and_then(Json::int).unwrap_or(0);
-            Asked { id, hello: op == "hello", text: json::stringify(&r), own: matches!(op, "dock" | "close" | "prefs.set" | "page.select"), select }
+            Asked { id, hello: op == "hello", text: json::stringify(&r), own: matches!(op, "dock" | "close" | "prefs.set" | "page.select"), select, watch: (op == "program.watch").then(|| r.get("on").and_then(Json::boolean) == Some(true)) }
         })
         .collect()
 }
@@ -318,6 +341,14 @@ mod tests {
         assert!(p.take_news().is_none(), "told once");
         set(&mut p, r#"{"pages":[{"id":3,"title":"Un \"titre\"","url":"https://a.test/"},{"id":4,"title":"Deux"}],"current":4}"#);
         assert!(p.take_news().is_none(), "the same list is no news");
+        // The program's figures and the panel it asks for: the last figures only.
+        p.figures(&json::parse(r#"{"n":1}"#).unwrap());
+        p.show("performance");
+        p.figures(&json::parse(r#"{"n":2}"#).unwrap());
+        assert_eq!(p.take_news().unwrap(), r#"{"event":"show","view":"performance"},{"event":"program","figures":{"n":2}}"#);
+        assert!(p.take_news().is_none(), "told once");
+        let asked = split(r#"[{"id":1,"op":"program.watch","on":true},{"id":2,"op":"stats"}]"#);
+        assert_eq!(asked.iter().map(|a| (a.watch, a.own)).collect::<Vec<_>>(), [(Some(true), false), (None, false)]);
         set(&mut p, r#"{"pages":[{"id":3,"title":"Un"}],"current":4}"#);
         assert_eq!(p.current(), WINDOW, "its page closed");
         assert!(p.take_restart(), "the UI starts again on the window's own page");

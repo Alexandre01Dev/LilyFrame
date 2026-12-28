@@ -1,0 +1,42 @@
+/// Encode text before interpolating it into element content or quoted attributes.
+///
+/// **Failure behavior**
+///
+/// Empty text remains empty. This operation is for HTML text and quoted attributes, not script or URL validation.
+///
+/// @example
+/// ```froglet
+/// escape("Tea & toast");
+/// ```
+export fun escape(value: String): String {
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
+}
+
+/// The initial snapshot travels on the island. Only the supplied render callback produces trusted markup.
+///
+/// **Failure behavior**
+///
+/// Serializer and renderer failures propagate. Escape dynamic text in the HTML returned by the renderer.
+///
+/// @example
+/// ```froglet
+/// island<String>("title", title, encode, heading);
+/// ```
+export fun island<T>(name: String, data: T, encode: fun(T): String, render: fun(T): String): String {
+    return "<section id=\"" + escape(name) + "\" data-snapshot=\"" + escape(encode(data)) + "\">" + render(data) + "</section>";
+}
+
+/// Insert rendered HTML into the shell at the lily-body comment.
+///
+/// **Failure behavior**
+///
+/// A missing insertion marker raises LILY_TEMPLATE. Multiple markers repeat the content.
+///
+/// @example
+/// ```froglet
+/// renderPage("<main><!--lily-body--></main>", content);
+/// ```
+export fun renderPage(template: String, content: String): String {
+    if (!template.contains("<!--lily-body-->")) { throw Error("LILY_TEMPLATE", "Missing lily-body slot."); }
+    return template.replace("<!--lily-body-->", content);
+}

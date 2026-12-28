@@ -13,6 +13,15 @@ unsafe extern "C" {
     fn IOSurfaceUnlock(s: Handle, options: u32, seed: *mut u32) -> i32;
     fn IOSurfaceGetBaseAddress(s: Handle) -> *mut u8;
     fn IOSurfaceGetBytesPerRow(s: Handle) -> usize;
+    fn IOSurfaceIsInUse(s: Handle) -> u8;
+    fn IOSurfaceGetID(s: Handle) -> u32;
+    fn IOSurfaceLookup(number: u32) -> Handle;
+    fn IOSurfaceSetValue(s: Handle, key: Handle, value: Handle);
+    fn IOSurfaceCopyValue(s: Handle, key: Handle) -> Handle;
+    fn CFStringCreateWithCString(a: Handle, text: *const std::ffi::c_char, encoding: u32) -> Handle;
+    fn CFGetTypeID(p: Handle) -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(n: Handle, ty: isize, v: *mut c_void) -> u8;
     fn CFDictionaryCreateMutable(a: Handle, capacity: isize, keys: *const c_void, values: *const c_void) -> Handle;
     fn CFDictionarySetValue(d: Handle, k: *const c_void, v: *const c_void);
     fn CFNumberCreate(a: Handle, ty: isize, v: *const c_void) -> Handle;
@@ -25,8 +34,25 @@ unsafe extern "C" {
     static kIOSurfacePixelFormat: *const c_void;
 }
 
+/// The serial number of a surface, attached to it: the system gives a surface's own number again at once to the next one.
+fn serial_key() -> Handle {
+    static KEY: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: a NUL-terminated text in UTF-8; the string is kept for good.
+    *KEY.get_or_init(|| unsafe { CFStringCreateWithCString(std::ptr::null_mut(), c"LilyFrameSerial".as_ptr(), 0x0800_0100) as usize }) as Handle
+}
+
+/// A number no other surface of the process has, whatever copy of this crate made it.
+fn next_serial() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static NEXT: std::sync::OnceLock<AtomicU64> = std::sync::OnceLock::new();
+    // (From where the system's generator says, as each `RandomState` is made of.)
+    let first = || AtomicU64::new(std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8));
+    NEXT.get_or_init(first).fetch_add(1, Relaxed)
+}
+
 pub struct SharedSurface<'d> {
     d: &'d Display,
+    serial: u64,
     surface: Handle,
     pbuffer: Handle,
     texture: u32,
@@ -86,7 +112,11 @@ impl<'d> SharedSurface<'d> {
                 CFRelease(surface);
                 return Err(Error::Surface("the pbuffer could not be bound to a texture"));
             }
-            Ok(SharedSurface { d, surface, pbuffer, texture, width, height })
+            let serial = next_serial();
+            let n = CFNumberCreate(std::ptr::null_mut(), 4, (&raw const serial).cast()); // kCFNumberSInt64Type
+            IOSurfaceSetValue(surface, serial_key(), n);
+            CFRelease(n);
+            Ok(SharedSurface { d, serial, surface, pbuffer, texture, width, height })
         }
     }
 
@@ -101,6 +131,16 @@ impl<'d> SharedSurface<'d> {
     /// alive as long as this.
     pub fn io_surface(&self) -> *mut c_void {
         self.surface
+    }
+    /// What finds it again for as long as it lives (`Kept::find`): the system's number for it, and its serial number.
+    pub fn name(&self) -> (u32, u64) {
+        // SAFETY: a live surface.
+        (unsafe { IOSurfaceGetID(self.surface) }, self.serial)
+    }
+    /// Whether whoever shows the IOSurface says that it still does (`IOSurfaceIncrementUseCount`): not to be drawn into.
+    pub fn in_use(&self) -> bool {
+        // SAFETY: a live surface.
+        unsafe { IOSurfaceIsInUse(self.surface) != 0 }
     }
 
     /// Its rows, top to bottom as stored, into `out` (width * height * 4 bytes); after the GPU finished drawing into
@@ -143,5 +183,43 @@ impl Drop for SharedSurface<'_> {
             (gl.DeleteTextures)(1, &self.texture);
             CFRelease(self.surface);
         }
+    }
+}
+
+/// An IOSurface kept alive, by whoever shows it, past the `SharedSurface` that made it.
+#[derive(Debug)]
+pub struct Kept(usize);
+
+impl Kept {
+    /// The surface of this name (`SharedSurface::name`), made by any copy of this crate in the process; None once it is gone.
+    pub fn find((number, serial): (u32, u64)) -> Option<Kept> {
+        // SAFETY: the lookup answers a reference of ours or none, released in `drop`; the value read is copied, and is a
+        // number of 64 bits when it says so.
+        unsafe {
+            let surface = IOSurfaceLookup(number);
+            if surface.is_null() {
+                return None;
+            }
+            let kept = Kept(surface as usize);
+            let said = IOSurfaceCopyValue(surface, serial_key());
+            if said.is_null() {
+                return None;
+            }
+            let mut its = 0u64;
+            let read = CFGetTypeID(said) == CFNumberGetTypeID() && CFNumberGetValue(said, 4, (&raw mut its).cast()) != 0;
+            CFRelease(said);
+            (read && its == serial).then_some(kept)
+        }
+    }
+    /// The IOSurface (an IOSurfaceRef), alive as long as this.
+    pub fn io_surface(&self) -> *mut c_void {
+        self.0 as *mut c_void
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        // SAFETY: the reference taken in `of`.
+        unsafe { CFRelease(self.0 as *const c_void) };
     }
 }

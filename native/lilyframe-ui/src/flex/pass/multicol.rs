@@ -3465,7 +3465,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         rows.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         rows.push(plan);
         if spanned {
-            self.note_row(&mut entry, row_top, plan.height, used)?;
+            // (Its rules go down to the end of a definite height, Edge 159.)
+            let height = definite.map_or(plan.height, |definite| plan.height.max(definite - row_top));
+            self.note_row(&mut entry, row_top, height, used)?;
         }
         // The multi-column containers nested in these columns that a column's end cut: laid out again in rows that go
         // on in them, these columns with them (`Band`, `Pass::compute_core`).

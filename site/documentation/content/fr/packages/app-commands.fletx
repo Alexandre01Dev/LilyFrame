@@ -1,0 +1,45 @@
+// from: 7008338d
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>On trouve n’importe quelle fenêtre au clavier. Vous déclarez une palette avec son raccourci, et <code>lily.app</code> donne les touches.</Lead>
+        <Window id="packages/app"/>
+        <p>Entrez comme Lily, tapez Ctrl+K (⌘K sur un Mac), écrivez <em>appa</em> puis Entrée.</p>
+
+        <h2>Déclarer la palette</h2>
+        <p>Dans <code>app.flet</code> :</p>
+        <Excerpt id="packages/app" file="app.flet" lines="25-27"/>
+        <p>Une application a une seule palette, et il lui faut un raccourci. Elle liste chaque fenêtre et chaque section que la personne peut ouvrir, triées à mesure qu’elle écrit. Les dialogues et la palette n’y sont pas. Une extension peut y ajouter des commandes.</p>
+
+        <h2>Ce que font les touches</h2>
+        <table>
+            <thead><tr><th>Touche</th><th>Ce qui se passe</th></tr></thead>
+            <tbody>
+                <tr><td>le raccourci</td><td>ouvre la palette, ou la ferme</td></tr>
+                <tr><td>Échap</td><td>ferme la fenêtre du dessus et rend le curseur</td></tr>
+                <tr><td>Tab, Maj+Tab</td><td>restent dans la fenêtre du dessus</td></tr>
+                <tr><td>↑, ↓</td><td>se déplacent dans la palette, en bouclant</td></tr>
+                <tr><td>Entrée</td><td>ouvre la commande choisie</td></tr>
+            </tbody>
+        </table>
+        <p>Un clic à l’extérieur ferme aussi la fenêtre du dessus. Dans un navigateur, Retour la ferme, et un lien comme <code>#/settings/look</code> la rouvre.</p>
+
+        <h2>Les fonctions du clavier</h2>
+        <p><code>lily gen</code> écrit <code>startApp()</code> : appelez-le une fois, avant de montrer <code>&lt;Shell/&gt;</code>. Il appelle les deux premières.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>installKeys(stack, views, palette: String, shortcut: String)</code></td><td>les touches du tableau ci-dessus</td></tr>
+                <tr><td><code>installHistory(stack)</code></td><td>chaque fenêtre ouverte est une étape de l’historique du navigateur ; un hôte natif ne garde pas encore d’historique, ses fenêtres se ferment avec Échap, la croix et le clic à l’extérieur</td></tr>
+                <tr><td><code>matches(e: Event, shortcut: String): Bool</code></td><td>dit si une touche est <code>"Ctrl+K"</code> ou <code>"Ctrl+Shift+P"</code> ; Ctrl accepte aussi ⌘</td></tr>
+                <tr><td><code>commands(stack, views, query: String): List&lt;Command&gt;</code></td><td>ce que la palette montre pour une recherche</td></tr>
+                <tr><td><code>nextFocus(ids, current, backwards): String</code></td><td>l’élément où va Tab dans une fenêtre</td></tr>
+                <tr><td><code>focusedId(): String</code></td><td>l’élément qui a le curseur, avec un id donné s’il n’en a pas</td></tr>
+                <tr><td><code>listen(hub, module, receive)</code></td><td>un module écoute l’hôte, voir <Xref page="packages/app-plugins">les extensions</Xref></td></tr>
+            </tbody>
+        </table>
+        <p><code>Command</code> est un enregistrement avec <code>overlay</code>, <code>section</code> et <code>label</code>.</p>
+    </Page>;
+}

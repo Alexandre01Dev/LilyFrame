@@ -503,7 +503,7 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
     (`t<n>.<i>`), their time is shared. A CSS animation reversed by script sends no CSS events, and one paused by
     script at its end stays in the runner (finished, its fill drawn).
   - `composite: 'add'` and `'accumulate'` are read and given back, but drawn as `'replace'`.
-  - No real view transition (no capture, no `::view-transition` pseudo-elements). No scroll or view timelines.
+  - No scroll or view timelines. (View transitions are drawn since: the host's `view_transition.rs`.)
   - A `pseudoElement` target is kept but not drawn.
   - Properties Blink interpolates that the runner does not (`filter`, `text-shadow`, `font-weight`, `z-index`,
     `clip-path`, `background-position`, ...) are discrete.

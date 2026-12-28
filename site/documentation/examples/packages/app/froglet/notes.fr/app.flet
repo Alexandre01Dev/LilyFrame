@@ -1,0 +1,28 @@
+use lily.app;
+
+import rules.{isAuthor};
+import screens.{Top, Side, Page, Info, Foot, SettingsAccount,
+    SettingsLook, SettingsSharing, ConfirmContent, ShareContent};
+
+app Notes {
+    roles { writer; owner }
+    theme = "#2f7d4f";
+    locales = ["fr", "en"];
+    shell {
+        header Top;
+        sidebar Side;
+        main Page;
+        aside Info;
+        footer Foot;
+    }
+    overlay Settings "/settings" sheet {
+        section Account;
+        section Look;
+        section Sharing requires owner;
+    }
+    overlay Confirm dialog(message: String) -> Bool;
+    overlay Share "/share" drawer requires writer && isAuthor(note);
+    overlay Commands palette {
+        shortcut "Ctrl+K";
+    }
+}

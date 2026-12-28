@@ -1,0 +1,190 @@
+// What you ship. One picture: parcels on one floor. The face of a parcel is as large as its weight on disk; the tape and the paper label
+// keep their size, so a big parcel looks big. ship.fletx gives the sizes: big, ours, theirs, and how long a parcel takes to change.
+tokens {
+    text: #D5E6E2
+    soft: #A9C6C3
+    lily: #4FB36B
+    iron: #5E7580
+    paper: #F3EAD0
+    on-paper: #33270F
+    twine: #CDBF9B
+}
+
+page { * { box-sizing: border-box } }
+
+style ship-view {
+    position: relative
+    padding: 54px 18px 34px
+    variant broad { display: flex; direction: column; min-height: min(calc(100vh - 146px), 760px); padding: 44px max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 40px }
+}
+// on a wide window the words stand beside the top of the largest parcel
+style ship-words { variant broad { position: absolute; z-index: 1; left: 0; right: 0; top: 44px; padding: 0 max(clamp(18px, 4vw, 60px), calc(50% - 780px)) } }
+style ship-title {
+    font-weight: 500
+    font-size: clamp(32px, 3.5vw, 50px)
+    line-height: 1.05
+    letter-spacing: -0.034em
+    variant broad { max-width: calc(100% - var(big) - 312px) }
+    variant snug { max-width: calc(100% - var(big) - 286px) }
+}
+style ship-lead {
+    margin-top: 12px
+    font-size: 18px
+    line-height: 1.5
+    color: text
+    variant broad { max-width: calc(100% - var(big) - 312px) }
+    variant snug { max-width: calc(100% - var(big) - 286px) }
+}
+
+style ship-sides {
+    position: relative
+    margin-top: 26px
+    padding-top: calc(var(big) + 46px)
+    // the floor goes from one edge of the window to the other
+    ::before { content: ""; position: absolute; left: calc(50% - 50vw); right: calc(50% - 50vw); top: calc(var(big) - 14px); height: 40px; background: linear-gradient(180deg, #17414A, #0F2C34) }
+    variant broad {
+        height: calc(var(big) + 34px)
+        margin-top: auto
+        padding: 0
+        ::before { top: calc(var(big) - 18px); height: 52px }
+    }
+}
+
+style ship-spot {
+    position: absolute
+    left: 0
+    top: calc(var(big) - var(ours))
+    width: var(ours)
+    height: var(ours)
+    transition: width var(pace-ours) cubic-bezier(0.25, 0.8, 0.35, 1), height var(pace-ours) cubic-bezier(0.25, 0.8, 0.35, 1), top var(pace-ours) cubic-bezier(0.25, 0.8, 0.35, 1)
+    variant theirs {
+        left: auto
+        right: 0
+        top: calc(var(big) - var(theirs))
+        width: var(theirs)
+        height: var(theirs)
+        transition: width var(pace-theirs) cubic-bezier(0.25, 0.8, 0.35, 1), height var(pace-theirs) cubic-bezier(0.25, 0.8, 0.35, 1), top var(pace-theirs) cubic-bezier(0.25, 0.8, 0.35, 1)
+    }
+    variant broad { }
+    variant snug { }
+    when broad and theirs { right: 270px }
+    when snug and theirs { right: 244px }
+}
+style ship-box {
+    position: absolute
+    left: 0
+    top: 0
+    width: 100%
+    height: 100%
+    radius: 3px
+    background: linear-gradient(180deg, #DFA96F, #CC9258)
+    shadow: inset 0 2px 0 #EFC796, inset 0 -3px 0 #A9713D, 0 5px 7px -3px #04121799
+}
+style ship-tape {
+    position: absolute
+    left: 50%
+    top: 0
+    transform: translateX(-50%)
+    width: min(34px, 26%)
+    height: min(104px, 34%)
+    background: lily
+    shadow: inset 0 2px 0 #ffffff38
+    variant theirs { background: iron }
+}
+// this way up, printed on the cardboard when there is room for it
+style ship-up {
+    position: absolute
+    right: 14px
+    bottom: 18px
+    width: 38px
+    fill: none
+    stroke: #8F5B2B
+    stroke-width: 4px
+    opacity: 0
+    variant broad { right: 22px; bottom: 22px; width: 52px }
+    variant large { opacity: 1 }
+}
+// the label. A parcel smaller than its label has it beside it, at the end of a twine
+style ship-paper {
+    position: absolute
+    left: 50%
+    bottom: min(30px, 11%)
+    transform: translateX(-50%)
+    padding: 5px 8px
+    radius: 2px
+    background: paper
+    color: on-paper
+    shadow: 0 1px 0 #7A4C20
+    font-weight: 500
+    font-size: 17px
+    line-height: 22px
+    letter-spacing: -0.02em
+    font-variant-numeric: tabular-nums
+    white-space: nowrap
+    variant broad { padding: 9px 10px; font-size: 22px; line-height: 26px }
+    variant theirs { }
+    variant large { left: 14px; transform: none }
+    variant out {
+        left: 0
+        bottom: calc(100% + 12px)
+        transform: none
+        shadow: none
+        ::after { content: ""; position: absolute; left: 12px; top: 100%; width: 2px; height: 13px; background: twine }
+    }
+    when broad and large { left: 24px }
+    when theirs and out { left: auto; right: 0; ::after { left: auto; right: 8px } }
+    when broad and theirs and out { left: auto; right: calc(100% + 16px); bottom: 0; ::after { left: 100%; right: auto; top: 50%; width: 17px; height: 2px } }
+}
+
+// what is inside. The versions lie on one another: each is as wide as the box and gives its width back
+style ship-said {
+    display: flex
+    direction: row
+    align: start
+    position: absolute
+    left: 0
+    top: calc(var(big) + 46px)
+    width: calc(50% - 10px)
+    variant theirs { position: relative; top: 0; width: 100% }
+    variant broad {
+        align: end
+        top: auto
+        bottom: 66px
+        left: calc(var(ours) + 28px)
+        width: 260px
+        transition: left var(pace-ours) cubic-bezier(0.25, 0.8, 0.35, 1)
+    }
+    variant snug { width: 160px }
+    when broad and theirs { position: absolute; left: auto; right: 0; top: auto; width: 242px }
+    when snug and theirs { width: 216px }
+}
+style ship-in {
+    flex: none
+    width: 100%
+    margin-right: -100%
+    transition: opacity 240ms
+    variant away { opacity: 0; pointer-events: none; user-select: none; transition: opacity 100ms }
+}
+style ship-name {
+    margin: 0
+    min-height: 2.4em
+    font-weight: 500
+    font-size: 19px
+    line-height: 1.2
+    letter-spacing: -0.015em
+    variant theirs { margin-left: calc(50% + 6px) }
+    variant broad { min-height: 0; margin-left: 0; font-size: 22px }
+}
+style ship-list {
+    min-height: 4.5em
+    margin-top: 8px
+    font-size: 17px
+    line-height: 1.5
+    color: text
+    variant theirs { margin-left: calc(50% + 6px) }
+    variant broad { min-height: 0; margin-left: 0; font-size: 18px }
+}
+style ship-why { margin-top: 16px; font-size: 16px; line-height: 1.42; color: soft; variant broad { margin-top: 12px } }
+
+style ship-note { margin-top: 14px; font-size: 15px; line-height: 1.55; color: soft }
+style ship-aloud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0) }

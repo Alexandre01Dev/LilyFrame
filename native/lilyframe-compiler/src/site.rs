@@ -2388,6 +2388,12 @@ pub fn cap_height(face: &str) -> Option<f64> {
     Some(if font.cap_height > 0 { f64::from(font.cap_height) / em } else { font.line_metrics(em).0 / em })
 }
 
+/// How thick a face says an underline is, in ems (`text-decoration-thickness: from-font`); None where it says nothing.
+pub fn underline_thickness(face: &str) -> Option<f64> {
+    let font = face_font(face)?;
+    (font.underline > 0).then(|| f64::from(font.underline) / font.em)
+}
+
 /// The advance of 水 (U+6C34) in a face, in ems (the `ic` unit, CSS Values 4 §6.1.1); None for a face without the
 /// glyph, whose `ic` is an em.
 pub fn water_advance(face: &str) -> Option<f64> {

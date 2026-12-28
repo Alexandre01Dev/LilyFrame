@@ -1,0 +1,33 @@
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The window of an application takes its title from the page, and the page can draw the bar at the top itself. These are the usual web names.</Lead>
+        <Example id="reference/host/window"/>
+
+        <h2>The title</h2>
+        <p><code>document.title</code> is the title of the window, from the <code>title</code> element of the page, then from your script. The size comes from <code>--size</code>, and the person changes it.</p>
+
+        <h2>Draw the bar yourself</h2>
+        <p>Ask for it in the <Xref page="reference/host/manifest">manifest</Xref>, with <code>"display_override": ["window-controls-overlay"]</code>, and start with <code>--app</code>. The buttons of the system stay, over your page.</p>
+        <p>In your CSS, <code>app-region: drag</code> makes an element move the window, and <code>app-region: no-drag</code> gives the click back to a button inside it. Four values say where your bar has room: <code>env(titlebar-area-x)</code>, <code>env(titlebar-area-y)</code>, <code>env(titlebar-area-width)</code> and <code>env(titlebar-area-height)</code>. Give each a second value, for a page that has no such bar.</p>
+        <p>On macOS the buttons are on the left, and the free area starts 72 pixels from the edge. On Windows they are on the right. For the steps, see <Xref page="guides/title-bar">Draw the title bar</Xref>.</p>
+
+        <h2>Ask from a script</h2>
+        <table>
+            <thead><tr><th>What you write</th><th>What you get</th></tr></thead>
+            <tbody>
+                <tr><td><code>navigator.windowControlsOverlay.visible</code></td><td><code>true</code> when the page draws the bar</td></tr>
+                <tr><td><code>windowControlsOverlay.getTitlebarAreaRect()</code></td><td>the rectangle that is free for you</td></tr>
+                <tr><td><code>windowControlsOverlay</code>, event <code>geometrychange</code></td><td>the rectangle changed</td></tr>
+                <tr><td><code>matchMedia('(display-mode: window-controls-overlay)')</code></td><td>the same answer, in CSS and in scripts</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Another window</h2>
+        <p><code>window.open('second.html')</code>, during a click, opens a page of your folder in a window of its own. A web or mail address opens in the browser or the mail program of the person. The call returns <code>null</code>: the first page has no hold on the second.</p>
+        <Care>Call it during a click or a key. A page that must open an address without one needs <code>--grant open-external</code>.</Care>
+        <p>See <Xref page="guides/windows">Several windows</Xref>. What the desktop adds to <code>window</code> is on <Xref page="reference/host">the desktop host</Xref>.</p>
+    </Page>;
+}

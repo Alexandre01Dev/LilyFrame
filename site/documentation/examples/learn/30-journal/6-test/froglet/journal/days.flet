@@ -1,0 +1,52 @@
+export record Day { number: Int, water: String, text: String }
+
+// The first line, for the list.
+export fun title(day: Day): String {
+    const at = day.text.indexOf("\n");
+    const line = if (at < 0) day.text else day.text.substring(0, at);
+    return if (line == "") "An empty page" else line;
+}
+
+export fun words(text: String): Int {
+    var count = 0;
+    var inside = false;
+    for (i in 0..text.length) {
+        const blank = " \n".contains(text.substring(i, 1));
+        if (!blank && !inside) { count += 1; }
+        inside = !blank;
+    }
+    return count;
+}
+
+// Whether a day holds what one looks for.
+export fun holds(day: Day, search: String): Bool {
+    return day.text.toLower().contains(search.toLower());
+}
+
+// A file holds the water on its first line, then the text.
+export fun toFile(day: Day): String {
+    return day.water + "\n" + day.text;
+}
+export fun fromFile(number: Int, file: String): Day {
+    const at = file.indexOf("\n");
+    return Day(number: number, water: file.substring(0, at),
+        text: file.substring(at + 1));
+}
+
+// What the journal holds the first time.
+export fun welcome(): List<Day> {
+    return [
+        Day(number: 1, water: "sun",
+            text: "Welcome to your journal.\n\n" +
+            "Write what you have seen, heard or thought. " +
+            "It is kept by itself, a moment after you stop."),
+        Day(number: 2, water: "rain",
+            text: "The drops say how the day was.\n\n" +
+            "On this one it rained. " +
+            "Press another drop, and the page changes."),
+        Day(number: 3, water: "calm",
+            text: "Nothing is lost.\n\n" +
+            "Look for a word, such as rained. " +
+            "Only the days that hold it stay in the list."),
+    ];
+}

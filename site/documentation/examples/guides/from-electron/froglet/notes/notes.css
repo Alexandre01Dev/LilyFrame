@@ -1,0 +1,28 @@
+body {
+  margin: 0;
+  background: #f4f7f5;
+  color: #173b36;
+  font: 16px/1.45 system-ui, sans-serif;
+}
+main { padding: 22px 24px; }
+button {
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: #173b36;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid #a9c3b9;
+  border-radius: 10px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}

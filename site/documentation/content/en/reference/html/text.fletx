@@ -1,0 +1,157 @@
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A tag says what a piece of text is: a title, a warning, a key to press. The style sheet then says how it looks.</Lead>
+        <Example id="reference/html/text"/>
+        <p>Wrap another word in <code>&lt;mark&gt;</code> or <code>&lt;kbd&gt;</code> in the code above: the window follows.</p>
+        <h3 id="el-h1"><code>&lt;h1&gt;</code>, <code>&lt;h2&gt;</code>, <code>&lt;h3&gt;</code>, <code>&lt;h4&gt;</code>, <code>&lt;h5&gt;</code>, <code>&lt;h6&gt;</code></h3>
+        <p>Titles, from the most important to the least.</p>
+        <p>At first: bold blocks with a margin above and below. Their sizes, from <code>h1</code> to <code>h6</code>: 2, 1.5, 1.17, 1, 0.83 and 0.67 times the text around them.</p>
+        <p>Watch out. Choose the level for the place of the title in the page, and set its size in the style sheet.</p>
+        <h3 id="el-p"><code>&lt;p&gt;</code></h3>
+        <p>A paragraph.</p>
+        <p>At first: a block with a margin of one line above and below.</p>
+        <p>Watch out. A <code>&lt;p&gt;</code> ends by itself when a block starts inside it, such as <code>&lt;div&gt;</code> or <code>&lt;ul&gt;</code>.</p>
+        <h3 id="el-br"><code>&lt;br&gt;</code></h3>
+        <p>Ends the line.</p>
+        <p>At first: a line break.</p>
+        <p>Watch out. For space between two blocks, use a margin.</p>
+        <h3 id="el-wbr"><code>&lt;wbr&gt;</code></h3>
+        <p>A place where a long word may be cut.</p>
+        <p>At first: nothing, until the line needs it.</p>
+        <h3 id="el-strong"><code>&lt;strong&gt;</code></h3>
+        <p>Something that matters.</p>
+        <p>At first: bold.</p>
+        <h3 id="el-b"><code>&lt;b&gt;</code></h3>
+        <p>Words set apart, such as a name in a summary, with no more weight in the meaning.</p>
+        <p>At first: bold.</p>
+        <h3 id="el-em"><code>&lt;em&gt;</code></h3>
+        <p>Stress: the word one would say louder.</p>
+        <p>At first: italic.</p>
+        <h3 id="el-i"><code>&lt;i&gt;</code></h3>
+        <p>Words in another voice: a term, a thought, a foreign word.</p>
+        <p>At first: italic.</p>
+        <h3 id="el-mark"><code>&lt;mark&gt;</code></h3>
+        <p>Highlights a passage, such as what a search found.</p>
+        <p>At first: black on yellow.</p>
+        <h3 id="el-small"><code>&lt;small&gt;</code></h3>
+        <p>The fine print.</p>
+        <p>At first: a size smaller.</p>
+        <h3 id="el-s"><code>&lt;s&gt;</code></h3>
+        <p>What is no longer right.</p>
+        <p>At first: struck through.</p>
+        <h3 id="el-del"><code>&lt;del&gt;</code></h3>
+        <p>What has been removed from a text.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>cite</code></td><td>the address of a page that says why</td></tr>
+                <tr><td><code>datetime</code></td><td>when</td></tr>
+            </tbody>
+        </table>
+        <p>At first: struck through.</p>
+        <h3 id="el-ins"><code>&lt;ins&gt;</code></h3>
+        <p>What has been added to a text.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>cite</code></td><td>the address of a page that says why</td></tr>
+                <tr><td><code>datetime</code></td><td>when</td></tr>
+            </tbody>
+        </table>
+        <p>At first: underlined.</p>
+        <h3 id="el-u"><code>&lt;u&gt;</code></h3>
+        <p>A word marked for a reason that is not stress, such as a spelling mistake.</p>
+        <p>At first: underlined.</p>
+        <p>Watch out. Readers take an underline for a link.</p>
+        <h3 id="el-sub"><code>&lt;sub&gt;</code></h3>
+        <p>Below the line.</p>
+        <p>At first: smaller and lower.</p>
+        <h3 id="el-sup"><code>&lt;sup&gt;</code></h3>
+        <p>Above the line.</p>
+        <p>At first: smaller and higher.</p>
+        <h3 id="el-abbr"><code>&lt;abbr&gt;</code></h3>
+        <p>An abbreviation.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>title</code></td><td>the words in full</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a dotted underline, when it has a <code>title</code>.</p>
+        <p>Watch out. Write the words in full the first time, in the text: a reader with no mouse never sees a <code>title</code>.</p>
+        <h3 id="el-dfn"><code>&lt;dfn&gt;</code></h3>
+        <p>The word that a sentence defines.</p>
+        <p>At first: italic.</p>
+        <h3 id="el-cite"><code>&lt;cite&gt;</code></h3>
+        <p>The title of a work.</p>
+        <p>At first: italic.</p>
+        <h3 id="el-q"><code>&lt;q&gt;</code></h3>
+        <p>A short quotation inside a sentence.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>cite</code></td><td>the address of the source</td></tr>
+            </tbody>
+        </table>
+        <p>At first: the quotation marks of the language of the page, added for you.</p>
+        <p>Watch out. Do not type the marks: they would show twice.</p>
+        <h3 id="el-code"><code>&lt;code&gt;</code></h3>
+        <p>A piece of code.</p>
+        <p>At first: a fixed-width font.</p>
+        <h3 id="el-kbd"><code>&lt;kbd&gt;</code></h3>
+        <p>A key, or what one types.</p>
+        <p>At first: a fixed-width font. The example draws a box around it.</p>
+        <h3 id="el-samp"><code>&lt;samp&gt;</code></h3>
+        <p>What a program answered.</p>
+        <p>At first: a fixed-width font.</p>
+        <h3 id="el-var"><code>&lt;var&gt;</code></h3>
+        <p>A variable of a formula or of a program.</p>
+        <p>At first: italic.</p>
+        <h3 id="el-pre"><code>&lt;pre&gt;</code></h3>
+        <p>Text whose spaces and line breaks count: code, a drawing made of letters.</p>
+        <p>At first: a block in a fixed-width font, spaces kept.</p>
+        <p>Watch out. A long line does not wrap: give it <code>overflow: auto</code>, or <code>white-space: pre-wrap</code>.</p>
+        <h3 id="el-time"><code>&lt;time&gt;</code></h3>
+        <p>A date or a time, with a form that a program can read.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>datetime</code></td><td>the date for a program: <code>2026-12-27</code>, <code>09:30</code></td></tr>
+            </tbody>
+        </table>
+        <p>At first: like the text around it.</p>
+        <h3 id="el-data"><code>&lt;data&gt;</code></h3>
+        <p>Words that stand for a value of a program.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>the value, read as <code>element.value</code></td></tr>
+            </tbody>
+        </table>
+        <p>At first: like the text around it.</p>
+        <h3 id="el-ruby"><code>&lt;ruby&gt;</code></h3>
+        <p>Small signs above a text, to say how it is read.</p>
+        <p>At first: the text, with what <code>&lt;rt&gt;</code> holds above it.</p>
+        <h3 id="el-rt"><code>&lt;rt&gt;</code></h3>
+        <p>The small signs of a <code>&lt;ruby&gt;</code>.</p>
+        <p>At first: half the size of the text, above it.</p>
+        <h3 id="el-rp"><code>&lt;rp&gt;</code></h3>
+        <p>Brackets for a reader that cannot draw ruby.</p>
+        <p>At first: nothing.</p>
+        <h3 id="el-bdi"><code>&lt;bdi&gt;</code></h3>
+        <p>Keeps a piece of text of unknown direction, such as a name typed by someone, from disturbing the sentence.</p>
+        <p>At first: like the text around it.</p>
+        <h3 id="el-bdo"><code>&lt;bdo&gt;</code></h3>
+        <p>Forces a direction of writing.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>dir</code></td><td><code>ltr</code> or <code>rtl</code></td></tr>
+            </tbody>
+        </table>
+        <p>At first: the letters in the order of <code>dir</code>.</p>
+    </Page>;
+}

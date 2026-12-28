@@ -1,0 +1,79 @@
+include std.dom;
+import site.{Page, Lead, Example, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>What somebody has highlighted is a selection. A script reads it, moves it, and works on the text it covers.</Lead>
+        <Example id="reference/web/selection"/>
+        <p>Press <em>Select the name</em>, then <em>Mark it</em>. You can also select words with the pointer.</p>
+
+        <h2>Read what is selected</h2>
+        <Code type="js" text={"document.addEventListener(\"selectionchange\", () => {\n" +
+            "  console.log(getSelection().toString());\n" +
+            "});"}/>
+
+        <h2>Select by script</h2>
+        <p>A range says where the selection starts and ends: a node and a place in it.</p>
+        <Code type="js" text={"const range = document.createRange();\n" +
+            "range.setStart(text.firstChild, 0);\n" +
+            "range.setEnd(text.firstChild, 4);\n" +
+            "getSelection().removeAllRanges();\n" +
+            "getSelection().addRange(range);"}/>
+
+        <h2>Keep it while a button is pressed</h2>
+        <p>A press on a button can drop the selection before your code reads it. Cancel <code>mousedown</code> on the button, as a text editor's toolbar does.</p>
+        <Code type="js" text={"button.addEventListener(\"mousedown\",\n" +
+            "  (event) => event.preventDefault());"}/>
+
+        <h2>Let the person write</h2>
+        <p><code>contenteditable</code> turns an element into a place to write. <code>document.execCommand("bold")</code> acts on the selection there.</p>
+
+        <h2>The interfaces</h2>
+        <h3><code>Selection</code></h3>
+        <p>The one selection of the page: <code>getSelection()</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>toString()</code></td><td>The selected words</td></tr>
+                <tr><td><code>anchorNode</code>, <code>focusNode</code>, <code>isCollapsed</code></td><td>Start, end, and whether it is empty</td></tr>
+                <tr><td><code>getRangeAt(0)</code>, <code>addRange(r)</code></td><td>Read or set it as a range</td></tr>
+                <tr><td><code>removeAllRanges()</code>, <code>collapse(node, i)</code></td><td>Clear, or put the cursor</td></tr>
+                <tr><td><code>selectAllChildren(node)</code>, <code>extend(node, i)</code></td><td>Select</td></tr>
+                <tr><td><code>modify("extend", "forward", "word")</code></td><td>Grow it by words or lines</td></tr>
+            </tbody>
+        </table>
+        <h3><code>AbstractRange</code></h3>
+        <p>The common part of ranges: two boundaries.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>startContainer</code>, <code>startOffset</code></td><td>Where it starts</td></tr>
+                <tr><td><code>endContainer</code>, <code>endOffset</code></td><td>Where it ends</td></tr>
+                <tr><td><code>collapsed</code></td><td>Whether the two are the same</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Range</code></h3>
+        <p>A live stretch of the page, from <code>document.createRange()</code>. It follows the changes of the tree.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>setStart</code>, <code>setEnd</code>, <code>selectNodeContents</code></td><td>Place it</td></tr>
+                <tr><td><code>cloneContents</code>, <code>extractContents</code>, <code>deleteContents</code></td><td>Copy, cut out, delete</td></tr>
+                <tr><td><code>insertNode(n)</code>, <code>surroundContents(n)</code></td><td>Put a node in, or around</td></tr>
+                <tr><td><code>getBoundingClientRect()</code>, <code>getClientRects()</code></td><td>Where the text is drawn</td></tr>
+                <tr><td><code>compareBoundaryPoints</code>, <code>isPointInRange</code></td><td>Compare</td></tr>
+            </tbody>
+        </table>
+        <h3><code>StaticRange</code></h3>
+        <p>A range that does not follow the page: <code>new StaticRange({"{"}…{"}"})</code>. <code>InputEvent.getTargetRanges()</code> gives some.</p>
+        <h3><code>CaretPosition</code></h3>
+        <p>The place in the text under a point: <code>document.caretPositionFromPoint(x, y)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>offsetNode</code>, <code>offset</code></td><td>The text node and the place in it</td></tr>
+                <tr><td><code>getClientRect()</code></td><td>Where the cursor would be drawn</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

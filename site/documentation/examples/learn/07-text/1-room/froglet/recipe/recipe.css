@@ -1,0 +1,27 @@
+:root {
+  color-scheme: light dark;
+  font: 17px/1.6 system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  background: light-dark(#fff6fa, #1d0f19);
+  color: light-dark(#35152a, #f7e5ee);
+}
+h1, p { margin: 0; }
+
+header {
+  padding: 32px 26px 28px;
+  background: light-dark(#6f1a53, #4e133b);
+  color: #ffd3e6;
+}
+h1 {
+  font-size: 52px;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.taste {
+  margin-top: 14px;
+  font-size: 21px;
+  line-height: 1.35;
+}
+main { padding: 24px 26px 32px; }

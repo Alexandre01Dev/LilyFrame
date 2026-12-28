@@ -1,0 +1,24 @@
+include std.dom;
+
+export fun App(): Node {
+    state found = "Nothing counted yet.";
+    state taps = 0;
+
+    // What the script answers comes as a message of the document.
+    document.addEventListener("found", fun(e: Event) {
+        found = e.data ?? "";
+    });
+
+    return <main>
+        <button onClick={fun(e: Event) {
+            found = "Counting…";
+            send("count", "3000000");
+        }}>
+            Count the primes
+        </button>
+        <p role="status">{found}</p>
+        <button onClick={fun(e: Event) {
+            taps = taps + 1;
+        }}>Tap: {taps}</button>
+    </main>;
+}

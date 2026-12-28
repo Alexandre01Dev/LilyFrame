@@ -588,6 +588,115 @@ pub fn lcd_glyph(spec: &str, size: f32, codepoint: u32, quarter: u8) -> Option<L
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Point {
+    x: f32,
+    y: f32,
+}
+
+/// What DirectWrite writes a glyph's outline in: its `IDWriteGeometrySink`, kept as a path's data.
+#[repr(C)]
+struct PathSink {
+    methods: &'static SinkMethods,
+    path: String,
+}
+
+#[repr(C)]
+#[allow(clippy::type_complexity)]
+struct SinkMethods {
+    query: unsafe extern "system" fn(*mut PathSink, *const c_void, *mut *mut c_void) -> Hresult,
+    add_ref: unsafe extern "system" fn(*mut PathSink) -> u32,
+    release: unsafe extern "system" fn(*mut PathSink) -> u32,
+    set_fill_mode: unsafe extern "system" fn(*mut PathSink, u32),
+    set_segment_flags: unsafe extern "system" fn(*mut PathSink, u32),
+    begin_figure: unsafe extern "system" fn(*mut PathSink, Point, u32),
+    add_lines: unsafe extern "system" fn(*mut PathSink, *const Point, u32),
+    add_beziers: unsafe extern "system" fn(*mut PathSink, *const [Point; 3], u32),
+    end_figure: unsafe extern "system" fn(*mut PathSink, u32),
+    close: unsafe extern "system" fn(*mut PathSink) -> Hresult,
+}
+
+/// Methods of a sink on the stack of the call it is given to: nothing keeps it after.
+mod path_sink {
+    use super::{c_void, Hresult, PathSink, Point, SinkMethods};
+    use std::fmt::Write;
+
+    const E_NOINTERFACE: Hresult = 0x8000_4002_u32 as Hresult;
+
+    unsafe extern "system" fn query(_: *mut PathSink, _: *const c_void, _: *mut *mut c_void) -> Hresult {
+        E_NOINTERFACE
+    }
+    unsafe extern "system" fn count(_: *mut PathSink) -> u32 {
+        1
+    }
+    unsafe extern "system" fn ignore(_: *mut PathSink, _: u32) {}
+    unsafe extern "system" fn begin(sink: *mut PathSink, at: Point, _: u32) {
+        // SAFETY: the sink the caller made, alive for the call.
+        let _ = write!(unsafe { &mut (*sink).path }, "M{} {}", at.x, at.y);
+    }
+    unsafe extern "system" fn lines(sink: *mut PathSink, points: *const Point, count: u32) {
+        // SAFETY: as `begin`; `count` points there.
+        let (path, points) = unsafe { (&mut (*sink).path, std::slice::from_raw_parts(points, count as usize)) };
+        for p in points {
+            let _ = write!(path, "L{} {}", p.x, p.y);
+        }
+    }
+    unsafe extern "system" fn curves(sink: *mut PathSink, curves: *const [Point; 3], count: u32) {
+        // SAFETY: as `lines`.
+        let (path, curves) = unsafe { (&mut (*sink).path, std::slice::from_raw_parts(curves, count as usize)) };
+        for [a, b, c] in curves {
+            let _ = write!(path, "C{} {} {} {} {} {}", a.x, a.y, b.x, b.y, c.x, c.y);
+        }
+    }
+    unsafe extern "system" fn end(sink: *mut PathSink, _: u32) {
+        // SAFETY: as `begin`.
+        unsafe { (*sink).path.push('Z') }
+    }
+    unsafe extern "system" fn close(_: *mut PathSink) -> Hresult {
+        0
+    }
+
+    pub static METHODS: SinkMethods = SinkMethods {
+        query,
+        add_ref: count,
+        release: count,
+        set_fill_mode: ignore,
+        set_segment_flags: ignore,
+        begin_figure: begin,
+        add_lines: lines,
+        add_beziers: curves,
+        end_figure: end,
+        close,
+    };
+}
+
+/// The outline of a character (or of a glyph, as `lcd_glyph` takes one) of the face `spec` in an em of `size`, as a path's data from
+/// its pen on the baseline, y down; empty for one that draws nothing. None where DirectWrite is not there or does not have the face.
+pub fn outline(spec: &str, size: f32, codepoint: u32) -> Option<String> {
+    direct_write()?;
+    let (file, index) = split_face(spec);
+    let face = face_at(file, index)?;
+    // SAFETY: COM calls on a live face; the arrays and the sink are locals that outlive them.
+    unsafe {
+        let glyph: u16 = if (0x10_0000..=0x10_FFFD).contains(&codepoint) {
+            (codepoint - 0x10_0000) as u16
+        } else {
+            let indices: unsafe extern "system" fn(*mut c_void, *const u32, u32, *mut u16) -> Hresult = face.method(11);
+            let mut g = 0u16;
+            if indices(face.0, &codepoint, 1, &mut g) < 0 {
+                return None;
+            }
+            g
+        };
+        // IDWriteFontFace::GetGlyphRunOutline (14).
+        #[allow(clippy::type_complexity)]
+        let run: unsafe extern "system" fn(*mut c_void, f32, *const u16, *const f32, *const GlyphOffset, u32, i32, i32, *mut PathSink) -> Hresult = face.method(14);
+        let mut sink = PathSink { methods: &path_sink::METHODS, path: String::new() };
+        (run(face.0, size, &glyph, std::ptr::null(), std::ptr::null(), 1, 0, 0, &mut sink) >= 0).then_some(sink.path)
+    }
+}
+
 /// The engine's eight coverage tables for its "edge" preset (contrast 1, sRGB gamma; coverageTableRows): row `b` serves
 /// a colour channel (subpixel text) or a luminance (grayscale text) in the b-th eighth of 0..255.
 pub fn coverage_rows() -> &'static [[u8; 256]; 8] {

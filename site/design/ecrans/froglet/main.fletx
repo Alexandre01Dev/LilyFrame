@@ -1,0 +1,24 @@
+include std.dom;
+import kit.{listen, tr};
+import nav.{Nav};
+import way.{way, atHome};
+import first.{First};
+
+// The top of the home page: the bar of the site and the first screen. The home page gives each its place (site/home/top/); alone, they make a page to try them.
+export fun App(): Node {
+    listen();
+    const bar = document.getElementById("bar");
+    const pond = document.getElementById("pond");
+    if (bar != null && pond != null) {
+        // (the still first screen of the page stays until the water is there: nothing jumps)
+        const was = pond.querySelector("[data-still]");
+        const place = document.createElement("div");
+        place.setAttribute("style", "position:absolute;left:0;right:0;top:0;opacity:0");
+        place.append(First(fun() { was?.remove(); place.removeAttribute("style"); }));
+        pond.append(place);
+        bar.replaceWith(Nav("home", way()));
+        return <span hidden={true}></span>;
+    }
+    effect { document.title = tr(fr: "Le haut de la page d’accueil", en: "The top of the home page"); }
+    return <div><Nav here="home" site={way()}/><main><First ready={fun() { }}/></main></div>;
+}

@@ -1,0 +1,39 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A picture rarely has the shape of the box that holds it. These properties say how it fills the box, which part shows and how it is turned.</Lead>
+        <Example id="reference/css/images"/>
+        <p>Make the three frames wider or narrower in <code>img</code>, or write another <code>object-position</code>.</p>
+        <h2>Fill the box</h2>
+        <h3><code>object-fit</code></h3>
+        <p>Fits an <code>&lt;img&gt;</code> or a <code>&lt;video&gt;</code> into the width and height that you gave it.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>fill</code></td><td>Stretched to the box.</td></tr>
+            <tr><td><code>cover</code></td><td>Fills the box, keeps its shape, cuts the rest.</td></tr>
+            <tr><td><code>contain</code></td><td>Whole, keeps its shape, leaves room on two sides.</td></tr>
+            <tr><td><code>none</code></td><td>At its own size.</td></tr>
+            <tr><td><code>scale-down</code></td><td>Its own size, or smaller to fit.</td></tr>
+        </tbody></table>
+        <p>First value: <code>fill</code>. Not passed to the children.</p>
+        <h3><code>object-position</code></h3>
+        <p>Says which part stays when the picture is cut, or where it sits when it does not fill: <code>left</code>, <code>right top</code>, <code>70% 20%</code>.</p>
+        <p>First value: <code>50% 50%</code>. Not passed to the children.</p>
+        <h3><code>object-view-box</code></h3>
+        <p>Shows only a part of the picture, as if it had been cropped: <code>object-view-box: inset(0 50% 0 0)</code> keeps the left half.</p>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <h2>Turned photos</h2>
+        <h3><code>image-orientation</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>from-image</code></td><td>A photo of a phone is turned as its file says.</td></tr>
+            <tr><td><code>none</code></td><td>As the pixels are stored.</td></tr>
+        </tbody></table>
+        <p>First value: <code>from-image</code>. Passes to the children.</p>
+        <h2>Sharpness</h2>
+        <h3><code>image-rendering</code></h3>
+        <p>Pictures are drawn smoothly. For hard squares, as in pixel art, save the picture at the size it is shown, or draw it with rectangles in <Xref page="reference/css/svg">SVG</Xref>.</p>
+        <p>First value: <code>auto</code>. Passes to the children.</p>
+        <p>The size of the box itself, <code>aspect-ratio</code> included, is on <Xref page="reference/css/box">sizes, margins and padding</Xref>.</p>
+    </Page>;
+}

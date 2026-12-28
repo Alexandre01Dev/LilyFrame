@@ -1,4 +1,4 @@
-// from: 20e690a2
+// from: a1c7deaf
 include std.dom;
 import site.{Page, Lead, Xref};
 
@@ -8,16 +8,16 @@ export fun App(): Node {
         <h2>Construire un carnet</h2>
         <ul>
             <li><Xref page="learn/01-window">Ouvrir une fenêtre et y écrire une note</Xref></li>
-            <li><Xref page="learn/03-layout">Rétrécir la fenêtre en gardant la note lisible</Xref></li>
-            <li><Xref page="learn/08-keep">Retrouver son brouillon au prochain lancement</Xref></li>
+            <li><Xref page="learn/04-layout">Rétrécir la fenêtre en gardant la note lisible</Xref></li>
+            <li><Xref page="learn/20-keep">Retrouver son brouillon au prochain lancement</Xref></li>
             <li><Xref page="guides/open-save">Choisir un fichier et y enregistrer la note</Xref></li>
-            <li><Xref page="learn/09-menu">Commander le carnet depuis son menu</Xref></li>
+            <li><Xref page="learn/21-menu">Commander le carnet depuis son menu</Xref></li>
         </ul>
         <h2>Réagir aux actions</h2>
         <ul>
-            <li><Xref page="learn/13-froglet">Cocher une tâche et mettre le compteur à jour</Xref></li>
-            <li><Xref page="learn/14-screens">Réserver « Sous le saule » pour Mint et vérifier la liste</Xref></li>
-            <li><Xref page="learn/10-node">Modifier une lettre et recalculer l’empreinte du texte avec Node</Xref></li>
+            <li><Xref page="learn/11-components">Cocher une tâche et mettre le compteur à jour</Xref></li>
+            <li><Xref page="learn/12-screens">Réserver « Sous le saule » pour Mint et vérifier la liste</Xref></li>
+            <li><Xref page="learn/22-node">Modifier une lettre et recalculer l’empreinte du texte avec Node</Xref></li>
         </ul>
         <h2>Vérifier le résultat</h2>
         <ul>

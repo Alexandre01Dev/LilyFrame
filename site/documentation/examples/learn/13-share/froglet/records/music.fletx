@@ -1,0 +1,30 @@
+include std.dom;
+
+// What the whole application shares.
+export record Disc {
+    id: Int, name: String, by: String, art: String
+}
+
+store {
+    playing: Int = 1
+    loved: List<Int> = [2, 3]
+    discs: List<Disc> = [
+        Disc(id: 1, name: "Blue Hour", by: "Lily", art: "hour"),
+        Disc(id: 2, name: "Nine Lamps", by: "Dew", art: "lamps"),
+        Disc(id: 3, name: "Low Hills", by: "Moss", art: "hills"),
+        Disc(id: 4, name: "Warm Stone", by: "Moss", art: "stone"),
+        Disc(id: 5, name: "Slow Rain", by: "Mint", art: "rain"),
+        Disc(id: 6, name: "Again", by: "Dew", art: "turn"),
+    ]
+}
+
+export fun isLoved(id: Int): Bool {
+    return loved().contains(id);
+}
+
+// Loves a record, or no longer.
+export fun love(id: Int): Void {
+    const now = loved().filter(one -> one != id).toList();
+    if (!isLoved(id)) { now.add(id); }
+    setLoved(now);
+}

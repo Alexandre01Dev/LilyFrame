@@ -3,6 +3,8 @@ import std.math.{atan2, cos, sin, sqrt};
 import graphic.shader.{Vec3};
 import graphic.willow.{Camera};
 
+/// Rotate a camera around its target and constrain the zoom distance.
+///
 /// ```froglet
 /// const orbit = Orbit(scene.camera);
 /// orbit.turn(0.1, 0.0);        // a tenth of a radian around
@@ -10,18 +12,33 @@ import graphic.willow.{Camera};
 /// ```
 /// It starts from where the camera is, and keeps what it looks at. `up` is taken as (0, 1, 0).
 export class Orbit {
+    /// Camera controlled by the orbit.
     var camera: Camera;
+    /// Target around which the camera moves.
     var around: Float;
     /// Above what it looks at, from almost under it to almost over it.
     var rise: Float;
+    /// Current radius of the orbit.
     var far: Float;
     /// Between which distances it stays.
     var least: Float;
+    /// Upper distance bound.
     var most: Float;
     /// Between which heights, in radians: from 0 up, it never goes under a ground.
     var lowest: Float;
+    /// Upper elevation bound in radians.
     var highest: Float;
 
+    /// Initialize `Orbit`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Keep the minimum distance below the maximum and avoid the poles when setting angles.
+    ///
+    /// @example
+    /// ```froglet
+    /// Orbit(camera, 1.0, 20.0);
+    /// ```
     init(camera: Camera, least: Float = 0.0, most: Float = 0.0, lowest: Float = -1.5, highest: Float = 1.5) {
         this.camera = camera;
         const x = camera.at.x - camera.look.x;
@@ -38,6 +55,15 @@ export class Orbit {
     }
 
     /// `x` radians around, `y` up.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Vertical movement is constrained by the configured angular limits.
+    ///
+    /// @example
+    /// ```froglet
+    /// orbit.turn(0.1, -0.05);
+    /// ```
     fun turn(x: Float, y: Float) {
         this.around += x;
         this.rise = clamp(this.rise + y, this.lowest, this.highest);
@@ -45,6 +71,15 @@ export class Orbit {
     }
 
     /// `by` times as near.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Distance is constrained by the configured bounds. Supply a positive zoom factor.
+    ///
+    /// @example
+    /// ```froglet
+    /// orbit.nearer(0.9);
+    /// ```
     fun nearer(by: Float) {
         if (by > 0.0) {
             this.far = clamp(this.far / by, this.least, this.most);
@@ -52,6 +87,16 @@ export class Orbit {
         }
     }
 
+    /// Apply the orbit angles and radius to the attached camera.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A zero distance puts the eye on its target. Choose a positive viewing distance.
+    ///
+    /// @example
+    /// ```froglet
+    /// orbit.put();
+    /// ```
     fun put() {
         const look = this.camera.look;
         const flat = cos(this.rise) * this.far;

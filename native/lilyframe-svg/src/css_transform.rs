@@ -121,7 +121,7 @@ pub(crate) fn length(text: &str, of: Option<f64>, em: f64) -> Option<f64> {
 }
 
 /// An angle, in radians.
-fn angle(text: &str) -> Option<f64> {
+pub(crate) fn angle(text: &str) -> Option<f64> {
     let t = text.trim().to_ascii_lowercase();
     let pi = std::f64::consts::PI;
     for (unit, scale) in [("deg", pi / 180.0), ("grad", pi / 200.0), ("rad", 1.0), ("turn", 2.0 * pi)] {

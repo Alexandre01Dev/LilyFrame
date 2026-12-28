@@ -1,0 +1,112 @@
+// from: 0e2f9f86
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>L’inspecteur répond à des questions sur une page qui tourne. Chaque question est un petit message JSON : votre propre programme peut donc les poser.</Lead>
+        <Example id="froglight/messages"/>
+        <p>Pour ce qu’une personne fait avec ce même inspecteur, voyez <Xref page="froglight/inspector">L’inspecteur et son port</Xref>.</p>
+
+        <h2>Se connecter</h2>
+        <p>Démarrez FrogLight avec un port pour les programmes, <code>0</code> pour n’importe lequel de libre. Il affiche une adresse, et <code>ask.mjs</code> la reçoit :</p>
+        <Run command={"froglight --site notes --inspect-port 0"}/>
+        <Run command={"node notes/ask.mjs \"ws://127.0.0.1:50990/inspector?token=…\""}/>
+        <Code text={"found p#text.note\n" +
+            "box 24 59 592 40\n" +
+            "[ 'Added class pinned on p#text.note' ]"}/>
+        <Care>Le jeton contenu dans l’adresse est un mot de passe : qui l’a peut lire et changer la page. L’adresse est aussi écrite dans <code>agent.json</code>, un fichier que vous seul pouvez lire.</Care>
+
+        <h2>La forme d’un message</h2>
+        <p>Vous envoyez <code>{"{"}"id": 1, "op": "hello"{"}"}</code>, avec à côté les autres champs de la question. Les réponses arrivent dans une liste : <code>{"{"}"id": 1, "result": …{"}"}</code> ou <code>{"{"}"id": 1, "error": "…"{"}"}</code>. FrogLight envoie aussi des évènements, avec un champ <code>event</code> et sans <code>id</code>. Un nœud est désigné par un texte comme <code>e12</code>, tel qu’une réponse l’a donné.</p>
+
+        <h2>Commencer et chercher</h2>
+        <table>
+            <thead><tr><th>Envoyez</th><th>Réponse</th></tr></thead>
+            <tbody>
+                <tr><td><code>hello</code></td><td>l’hôte, le titre, l’adresse, <code>features</code> (ce que vous pouvez demander) et <code>prefs</code></td></tr>
+                <tr><td><code>tree.root</code></td><td>la racine et ses premiers niveaux</td></tr>
+                <tr><td><code>tree.children</code> <code>node</code></td><td>les enfants : balise, id, classes, attributs, texte, boîte</td></tr>
+                <tr><td><code>tree.path</code> <code>node</code></td><td>les ancêtres, la racine d’abord</td></tr>
+                <tr><td><code>node.query</code> <code>text</code>, <code>limit</code></td><td>les éléments qui correspondent à un sélecteur, ou qui contiennent le texte</td></tr>
+                <tr><td><code>node.select</code> <code>node</code></td><td>le sélectionne, entouré dans la page</td></tr>
+                <tr><td><code>node.describe</code> <code>node</code></td><td>la boîte, la disposition, les valeurs calculées, les règles et les classes</td></tr>
+                <tr><td><code>agent.context</code> <code>node</code></td><td>la même chose et son entourage, en une réponse</td></tr>
+                <tr><td><code>overlay.highlight</code> <code>node</code>, <code>show</code></td><td>dessine ses boîtes sur la page</td></tr>
+                <tr><td><code>overlay.pick</code> <code>on</code></td><td>le prochain clic choisit un élément ; évènements <code>hovered</code> et <code>picked</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Changer la page</h2>
+        <p>Un changement va là où irait celui d’un script. Vos fichiers restent comme ils sont.</p>
+        <table>
+            <thead><tr><th>Envoyez</th><th>Ce que cela fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>style.toggle</code> <code>node</code>, <code>rule</code>, <code>decl</code>, <code>on</code></td><td>coupe ou remet une déclaration d’une règle</td></tr>
+                <tr><td><code>style.set</code> <code>node</code>, <code>rule</code>, <code>decl</code>, <code>property</code>, <code>value</code></td><td>la modifie ; <code>decl: -1</code> en ajoute une</td></tr>
+                <tr><td><code>inline.set</code> <code>node</code>, <code>text</code></td><td>pose l’attribut <code>style</code></td></tr>
+                <tr><td><code>class.toggle</code> <code>node</code>, <code>name</code>, <code>on</code></td><td>ajoute ou retire une classe</td></tr>
+                <tr><td><code>attr.set</code> <code>node</code>, <code>name</code>, <code>value</code></td><td>pose un attribut ; sans <code>value</code>, le retire</td></tr>
+                <tr><td><code>node.hide</code> <code>node</code>, <code>how</code></td><td><code>display</code>, <code>visibility</code> ou <code>opacity</code> ; envoyez-le encore pour montrer</td></tr>
+                <tr><td><code>node.remove</code> <code>node</code></td><td>enlève l’élément</td></tr>
+                <tr><td><code>undo</code></td><td>annule le dernier changement</td></tr>
+                <tr><td><code>changes</code></td><td>la liste des changements, en mots</td></tr>
+            </tbody>
+        </table>
+        <p>Les valeurs <code>rule</code> et <code>decl</code> à donner sont celles de <code>node.describe</code>.</p>
+
+        <h2>Dessin, mesures et console</h2>
+        <table>
+            <thead><tr><th>Envoyez</th><th>Réponse</th></tr></thead>
+            <tbody>
+                <tr><td><code>paint.at</code> <code>x</code>, <code>y</code></td><td>tout ce qui est dessiné à ce point, le dessus d’abord</td></tr>
+                <tr><td><code>paint.highlight</code> <code>rect</code></td><td>entoure un rectangle ; sans <code>rect</code>, l’efface</td></tr>
+                <tr><td><code>stats</code></td><td>durée d’une image, nœuds, éléments dessinés, mémoire</td></tr>
+                <tr><td><code>console.eval</code> <code>code</code></td><td>exécute du JavaScript dans la page : <code>{"{"}type, value{"}"}</code></td></tr>
+                <tr><td><code>console.read</code> <code>from</code></td><td>les lignes de la console, et d’où reprendre ensuite</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Réseau, stockage et sources</h2>
+        <table>
+            <thead><tr><th>Envoyez</th><th>Réponse</th></tr></thead>
+            <tbody>
+                <tr><td><code>network.list</code> <code>since</code></td><td>les requêtes de la page</td></tr>
+                <tr><td><code>network.body</code> <code>request</code></td><td>ce qu’une requête a reçu ; <code>request</code> est son id</td></tr>
+                <tr><td><code>network.record</code> <code>on</code></td><td>enregistre ou met en pause</td></tr>
+                <tr><td><code>network.clear</code></td><td>vide la liste</td></tr>
+                <tr><td><code>storage.list</code> <code>kind</code></td><td><code>local</code>, <code>session</code> ou <code>cookies</code></td></tr>
+                <tr><td><code>storage.usage</code></td><td>combien d’entrées et d’octets</td></tr>
+                <tr><td><code>storage.set</code> <code>kind</code>, <code>key</code>, <code>value</code></td><td>écrit une entrée</td></tr>
+                <tr><td><code>storage.remove</code> <code>kind</code>, <code>key</code></td><td>la retire</td></tr>
+                <tr><td><code>storage.clear</code> <code>kind</code></td><td>vide le stockage</td></tr>
+                <tr><td><code>idb.start</code> <code>action</code></td><td>interroge IndexedDB : <code>list</code>, <code>entries</code>, <code>delete</code>, <code>clear</code>, <code>deleteAll</code>, <code>deleteEntry</code> ; donne un <code>ticket</code></td></tr>
+                <tr><td><code>idb.result</code> <code>ticket</code></td><td>la réponse, quand <code>done</code> vaut <code>true</code></td></tr>
+                <tr><td><code>sources.list</code></td><td>les fichiers de l’application et les scripts écrits dans la page</td></tr>
+                <tr><td><code>sources.read</code> <code>path</code> ou <code>node</code></td><td>le texte de l’un d’eux</td></tr>
+            </tbody>
+        </table>
+        <p><code>idb.start</code> prend aussi <code>db</code>, <code>store</code>, <code>offset</code> et <code>limit</code> pour les entrées.</p>
+
+        <h2>La vue téléphone et le panneau</h2>
+        <table>
+            <thead><tr><th>Envoyez</th><th>Ce que cela fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>device.get</code></td><td>l’état de la vue téléphone, avec ses <code>presets</code></td></tr>
+                <tr><td><code>device.set</code> <code>on</code>, <code>device</code>, <code>width</code>, <code>height</code>, <code>rotate</code>, <code>zoom</code></td><td>met la page en page comme sur cet appareil</td></tr>
+                <tr><td><code>open</code></td><td>ouvre l’inspecteur</td></tr>
+                <tr><td><code>close</code></td><td>le ferme</td></tr>
+                <tr><td><code>dock</code> <code>side</code></td><td><code>right</code>, <code>bottom</code> ou <code>window</code></td></tr>
+                <tr><td><code>prefs.set</code> <code>key</code>, <code>value</code></td><td>retient un réglage du panneau</td></tr>
+            </tbody>
+        </table>
+        <p>Les réglages reviennent dans <code>hello</code>, sous <code>prefs</code> : il n’y a pas de question <code>prefs.get</code>. FrogLight les garde dans <code>prefs.json</code>. Le panneau est lui-même une page web, avec des fichiers comme <code>device.html</code>, <code>device.css</code>, <code>device.js</code>, <code>network.js</code> et <code>sources.js</code>.</p>
+
+        <h2>Quand c’est refusé</h2>
+        <p>La réponse porte un <code>error</code> à la place du <code>result</code> :</p>
+        <Code text={"no such node\n" +
+            "unknown request nothing.here\n" +
+            "cannot dock left"}/>
+        <p><strong><code>no such node</code>.</strong> La page a changé, ou le nom ne venait pas d’une réponse. Refaites <code>node.query</code>. Un assistant peut utiliser le même port : voyez <Xref page="froglight/program">Depuis un programme ou un assistant</Xref>.</p>
+    </Page>;
+}

@@ -12,8 +12,14 @@
 //     select: (webContents) => {},            // the user chose another in the list
 //     insets: () => ({ top, right, bottom, left }), // what the window keeps around its pages: the panel docks within
 //     changed: ({ open, side, size }) => {},  // the panel opened, closed, moved or resized
+//     watch: (on) => {},                      // the Performance panel shows the program's own figures, or no more
 //   });
 //   win.inspector.refresh();                  // something of it changed
+//   win.inspector.toggle({ view: 'performance' }); // opened there; closed when it shows it already
+//   win.inspector.figures({ rows, reserved, graphics, cpu, processes }); // the program's, while they are watched
+//   await win.inspector.processes();          // on Windows, every process and its memory (processes.cjs)
+
+const { Processes } = require('./processes.cjs');
 
 /** `webPreferences.devTools`: `true` gives the window its keys (F12), `false` no inspector; else the program opens it. */
 function access(win) {
@@ -35,6 +41,8 @@ class Inspector {
     this._served = null; // the link of the page whose endpoint was asked for
     this._chosen = 0; // the page shown when no provider says it
     this._heard = new WeakSet();
+    this._processes = null;
+    this.watched = false;
     this.open = false;
     this.side = 'right';
     this.size = 0;
@@ -126,13 +134,37 @@ class Inspector {
     this._win._command({ op: 'openDevTools', ...(side ? { side } : {}) });
   }
 
-  /** The window's own key or menu: closed when it is open, whatever page it shows; else opened on the current one. */
-  toggle() {
-    if (this.open) this.hide();
-    else {
-      this._tell();
-      this._win._command({ op: 'openDevTools' });
+  /**
+   * The window's own key or menu: closed when it is open, whatever page it shows; else opened on the current one. With a
+   * `view` (one of its panels), it goes there, and closes when it was there.
+   */
+  toggle({ view } = {}) {
+    if (this.open && (!view || (view === 'performance' && this.watched))) {
+      this.hide();
+      return;
     }
+    this._tell();
+    this._win._command({ op: 'openDevTools', ...(view ? { view } : {}) });
+  }
+
+  /** The program's figures, for the Performance panel. */
+  figures(figures) {
+    if (this.open && this.watched) this._win._command({ op: 'inspectorFigures', figures });
+  }
+
+  /** On Windows, every process of the machine and its memory: read while the figures are watched. */
+  async processes() {
+    if (process.platform !== 'win32') return [];
+    if (!this._processes) this._processes = new Processes(() => require('../froglight.cjs').froglightPath());
+    return this._processes.look();
+  }
+
+  _watch(on) {
+    if (this.watched === on) return;
+    this.watched = on;
+    if (!on && this._processes) this._processes.close();
+    if (!on) this._processes = null;
+    if (this._provider.watch) this._provider.watch(on);
   }
 
   hide() {
@@ -143,7 +175,7 @@ class Inspector {
     return this.open && this.page === (wc._win._pageHost ? wc._win.id : 0);
   }
 
-  /** What the window says of its panel (`inspector`), or the user chose in its list (`inspector-select`). */
+  /** What the window says of its panel (`inspector`, `inspector-watch`), or the user chose in its list (`inspector-select`). */
   _event(msg) {
     if (msg.ev === 'inspector-select') {
       const chosen = this._pages().find((p) => p.id === Number(msg.id));
@@ -153,8 +185,13 @@ class Inspector {
       this.refresh();
       return;
     }
+    if (msg.ev === 'inspector-watch') {
+      this._watch(msg.on === true && this.open);
+      return;
+    }
     const was = this.open;
     this.open = msg.open === true;
+    if (!this.open) this._watch(false);
     this.side = String(msg.side);
     this.size = Number(msg.size) || 0;
     if (!this.open) this._served = null;

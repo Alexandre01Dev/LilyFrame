@@ -1,0 +1,51 @@
+/* Three directions for the first screen of the home page. The pond, the bar and the words are the site's own code (home/pond, nav): only what differs is here. */
+@font-face{font-family:Inter;src:url(../../polices/Inter-latin.woff2);font-weight:100 900;font-display:swap}
+body{margin:0;background:#07161B;color:#EFF7F2;font:400 18px/1.55 Fira,sans-serif;overflow-x:hidden}.bare :is(.nav,.pond-words,h1,.words,.picker){visibility:hidden}
+
+/* B: each window of the pond is a page of the site, its name and its real picture */
+.b .pond-open span{display:none}
+.six.door{display:grid;grid-template-rows:auto minmax(0,1fr);border-radius:24px 24px 6px 6px;background:var(--door);color:var(--say,#07161B)}
+.six.door b{padding:14px 18px 11px;font-size:20px;line-height:1.15;letter-spacing:-.015em}.six.door img{display:block;width:100%;height:100%;object-fit:cover;object-position:var(--look,50% 50%)}
+.six.door.compare{padding-bottom:20px}.six.door.compare ul{align-self:end;margin:0;padding:0 16px;list-style:none;display:flex;align-items:end;gap:10px}.six.door.compare li{flex:1;font-size:15px;line-height:1.3}.six.door.compare li i{display:block;border-radius:6px;margin-bottom:8px;background:#06210F}.six.door.compare li+li i{background:#2F8A4E}.six.door.compare strong{display:block;font-size:17px;letter-spacing:-.02em;white-space:nowrap}
+.b .pond-win{--own:transparent!important}
+
+/* C: one app on four screens, the title above them */
+.c .pond{height:max(100svh,700px)}.c .water{position:absolute;inset:0;width:100%;height:100%;display:block}
+.c h1{position:absolute;z-index:5;left:0;right:0;top:clamp(84px,12.4vh,112px);text-align:center;font-weight:500;font-size:clamp(38px,6.1vw,96px);line-height:1;letter-spacing:-.042em}
+.c .screen{position:absolute;left:0;top:0;transform-origin:0 0}.c .screen>img{position:absolute;pointer-events:none}.c .screen>.app{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;outline:0}
+.c .web{border-radius:12px 12px 0 0;overflow:hidden;background:#E4EEEA}.c .web p{margin:0;display:flex;align-items:center;gap:7px;height:34px;padding:0 12px;color:#17333B;font-size:14px}.c .web p i{width:9px;height:9px;border-radius:50%;background:#9DB5B3}.c .web p span{flex:1;margin-left:8px;padding:2px 12px;border-radius:99px;background:#fff}.c .web .app{position:absolute;left:0;top:34px;transform-origin:0 0;overflow:hidden}
+.c .run .page>em{top:calc(var(--h)*.73px)!important}.c .run :is(.dots,.route,.note){display:none!important}
+.c .run .page>b{top:calc(var(--h)*.078px)}.c .run .page>span{top:calc(var(--h)*.078px + 53px)}
+.c .words{position:absolute;z-index:5;left:var(--marge);right:var(--marge);bottom:clamp(24px,5vh,46px);display:flex;align-items:end;justify-content:space-between;gap:40px}.c .words p{margin:0;max-width:36em;color:#D5E6E2;font-size:clamp(17px,1.32vw,20px);line-height:1.5;text-wrap:balance;text-shadow:0 1px 14px #07161B}.c .words .pond-links{flex:none;margin:0!important}
+@media(max-width:859px){.c h1{font-size:clamp(38px,11.6vw,60px);text-wrap:balance;padding:0 18px}.c .words{display:block;bottom:24px}.c .words p{font-size:16.5px;text-wrap:pretty}.c .words .pond-links{margin-top:16px!important}.c .words .pond-links a{height:48px;padding:0 18px;font-size:17px}}
+
+/* D: the pond of today, and one app that goes through its six windows, by itself */
+.d .water{position:absolute;inset:0;width:100%;height:100%;display:block}.d .screens{position:absolute;inset:0}.d .pond{touch-action:pan-y;user-select:none;-webkit-user-select:none}.d .narrow .screens{cursor:grab}
+.d .pond>.wet{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}.d .pond>.fore{z-index:2}.d .pond>.solid{position:absolute;z-index:3;display:none;pointer-events:none}
+.d .hush{position:absolute;z-index:9;left:50%;top:84px;translate:-50% 0;padding:12px 18px;border-radius:12px;background:#EFF7F2;color:#07161B;font-weight:500;font-size:16px;opacity:0;pointer-events:none}.d .hush:focus-visible{opacity:1;pointer-events:auto;outline:3px solid #FFCF5C;outline-offset:2px}
+.d .win{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;background:#0A1A20;will-change:transform;z-index:1}.d .win>.hold{position:absolute;left:var(--edge);right:var(--edge);top:calc(var(--edge) + var(--top));bottom:0;overflow:hidden}
+.d .hold>.pane{position:absolute;inset:0;overflow:hidden}.d .pane>.app{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;border-radius:0!important;outline:0}
+.d .win>.bar{position:absolute;left:0;right:0;top:0;height:var(--top);margin:0;display:flex;align-items:center;gap:6px;padding:0 11px;overflow:hidden;background:#E4EEEA;color:#17333B;font-size:13px;line-height:1}.d .win>.bar i{flex:none;width:9px;height:9px;border-radius:50%;background:#9DB5B3}.d .win>.bar span{flex:1;margin-left:8px;padding:0 11px;border-radius:99px;background:#fff;line-height:19px}.d .win>.bar b{font-weight:500}
+.d .mac>.bar i:nth-child(1){background:#F2695E}.d .mac>.bar i:nth-child(2){background:#F4BE4F}.d .mac>.bar i:nth-child(3){background:#5FC454}.d .mac>.bar b{flex:1;text-align:center;margin-right:39px}.d .windows>.bar b{flex:1}
+.d :is(.android,.iphone)::after{content:"";position:absolute;z-index:2;left:50%;translate:-50% 0;background:#0A1A20;border-radius:99px}.d .android::after{top:12px;width:9px;height:9px}.d .iphone::after{top:13px;width:42px;height:12px}
+.d .heat.small{background:none}
+.d .own::after{display:none}
+.d .run.device .page>em{top:calc(var(--h)*.73px)!important}.d .run.device :is(.dots,.route,.note){display:none!important}.d .run.device .page>b{top:calc(var(--h)*.078px);font-size:44px}.d .run.device .page>span{top:calc(var(--h)*.078px + 50px);font-size:15px}.d :is(.android,.iphone) .run.device .page>b{top:calc(var(--h)*.12px)}.d :is(.android,.iphone) .run.device .page>span{top:calc(var(--h)*.12px + 53px)}
+/* a window that opens: its page, its glass, what comes off it, and what is written under it */
+.d .front{z-index:3;overflow:hidden}.d .front.through{z-index:4}.d .front .pane{border-radius:inherit}.d .front.through .app{border-radius:var(--corner,0)!important}.d .front.out:not(:has(.run)),.d .front.out:not(:has(.run)) :is(.hold,.pane,.app){overflow:visible}.d .front.through .talk .wash{border-radius:var(--corner)}.d .front.through .talk header{border-radius:var(--corner);border-bottom-left-radius:0;border-bottom-right-radius:0}.d .front.through .talk .foot{border-radius:var(--corner);border-top-left-radius:0;border-top-right-radius:0}
+.d .win>.sheen{position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;background:linear-gradient(104deg,#fff0 34%,#ffffff2e 46%,#ffffff14 54%,#fff0 62%) calc(50% + var(--turn,0)*190%) 0/260% 100% no-repeat}.d .through .sheen{opacity:1}
+.d .win .pond-open{padding-bottom:15px;border-radius:inherit}.d .win .pond-open:focus-visible{outline:4px solid #FFCF5C;outline-offset:-6px}
+.d .front.out .notebook .tool{z-index:4}.d .front:focus{outline:none}.d .front.out .talk.device .thread{left:-90px;right:-90px;padding-inline:104px}
+.d .win.whole{background:none;box-shadow:none}.d .whole>.sheen,.d .whole:before,.d .whole:after{display:none}.d .opened .front{cursor:grab}.d .turning,.d .turning *{cursor:grabbing!important}.d .front .pane{pointer-events:none}
+.d .pond>.shut{position:absolute;z-index:6;left:50%;top:84px;translate:-50% 0;min-height:44px;padding:0 20px;border-radius:12px;background:#17414A;color:#EFF7F2;font-weight:500;font-size:16px;clip-path:inset(50%);opacity:0}.d .pond>.shut:focus-visible{clip-path:none;opacity:1;outline:3px solid #FFCF5C;outline-offset:2px}
+
+/* Where one is among the scenes: small, on the water, under what it changes. */
+.d .scenes{position:absolute;z-index:5;left:50%;translate:-50% 0;display:flex;align-items:center;gap:2px;color:#CFE3DF}.d .scenes button{height:32px;display:grid;place-items:center;cursor:pointer;border-radius:10px}.d .scenes button:focus-visible{outline:3px solid #FFCF5C;outline-offset:1px}
+.d .dots{display:flex}.d .dots button{width:18px}.d .dots button::before{content:"";width:7px;height:7px;border-radius:4px;background:currentColor;opacity:.42;transition:width .45s cubic-bezier(.3,.9,.3,1),opacity .3s,scale .2s}.d .dots button:hover::before{opacity:.85;scale:1.25}.d .dots [aria-checked=true]{width:33px}.d .dots [aria-checked=true]::before{width:22px;opacity:1;background:#EFF7F2;scale:1}
+.d .step{width:38px;opacity:.62;transition:opacity .2s}.d .step:hover,.d .step:focus-visible{opacity:1}.d .step svg{width:9px;height:15px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.d .narrow .step{display:none}.d .narrow .dots button{width:26px;height:40px}.d .narrow .dots [aria-checked=true]{width:36px}
+@media(prefers-reduced-motion:reduce){.d .scenes *,.d .scenes *::before{transition:none!important}}
+
+/* The words change with what one sees: the windows, then the whole objects. */
+.d .pond-words :is(h1,p:not(.pond-links)){display:grid}.d .pond-words :is(.said,.then){grid-area:1/1;transition:opacity .5s,transform .9s cubic-bezier(.2,.8,.25,1),filter .5s}
+.d .then,.d .free .said{opacity:0;transform:translateY(-.34em);filter:blur(7px)}.d .then{transform:translateY(.34em)}.d .free .then{opacity:1;transform:none;filter:none;transition-delay:.28s}.d :not(.free)>.pond-words .said{transition-delay:.28s}

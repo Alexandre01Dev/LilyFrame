@@ -1,0 +1,42 @@
+include std.dom;
+import site.{Page, Lead, Run, Excerpt, Folder, Shot, Xref, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Forty lines of C open a page and write its picture in a file. It takes about five minutes.</Lead>
+        <Shot src="examples/embed/first/output/first.png" alt="A dark green card that says Hello, Lily, and under it: This page is inside a C program">
+            The picture that the program below writes.
+        </Shot>
+
+        <h2>The page</h2>
+        <p>Make a folder, and put <code>hello.fletx</code> and <code>hello.moss</code> in it. The first is the screen, in Froglet. The second is its style, in MOSS.</p>
+        <Excerpt id="embed/first" file="hello.fletx"/>
+        <Excerpt id="embed/first" file="hello.moss"/>
+        <p>The same call opens an ordinary web page. If you would rather write HTML, take <code>web.html</code> instead: the program does not change. Give it another name than the <code>.fletx</code>, because the build of <code>hello.fletx</code> writes its own <code>hello.html</code> beside it.</p>
+        <Excerpt id="embed/first" file="web.html" fold={8}/>
+
+        <h2>The program</h2>
+        <p>Save this as <code>first.c</code>, in the same folder.</p>
+        <Excerpt id="embed/first" file="first.c"/>
+        <p>It makes a <strong>view</strong>, which is one page with its picture, 360 by 180 CSS pixels. <code>scale</code> 2 gives a picture of 720 by 360. Then it opens the page, waits until it is drawn and still, copies the pixels into its own memory, writes them as a BMP file, and ends the view.</p>
+        <p><code>must</code> is worth keeping: each call returns a status, and <code>lfe_last_error</code> says in a sentence why it failed.</p>
+
+        <h2>Build and run it</h2>
+        <p>In the LilyFrame folder, build the library once. It goes into <code>bindings/lib</code>. Then, in your folder, compile and run, with your own path to LilyFrame.</p>
+        <Run command={"bash bindings/build.sh"} on="macOS"/>
+        <Run command={"LILY=$HOME/LilyFrame\ncc -std=c11 first.c -o first -I $LILY/native/lilyframe-embed/include -L $LILY/bindings/lib -llilyframe_embed -Wl,-rpath,$LILY/bindings/lib\n./first \"$PWD/hello.fletx\" first.bmp\nopen first.bmp"} on="macOS"/>
+        <Care>The path to the page must be absolute. That is why the command says <code>"$PWD/hello.fletx"</code>.</Care>
+        <p>A Froglet page is built by <code>frog embed</code>, which the library starts itself. It finds <code>frog</code> in your <code>PATH</code>, or where <code>LILYFRAME_FROG</code> says. An HTML page needs no compiler: run <code>./first "$PWD/web.html" first.bmp</code>.</p>
+
+        <h2>When nothing comes</h2>
+        <ul>
+            <li><em>does not know <code>embed</code></em> means that your <code>frog</code> cannot build a page for a program. Update Froglet, or open <code>web.html</code>.</li>
+            <li><em>there is no frog here to build it</em> means that no <code>frog</code> was found. Put it in your <code>PATH</code>.</li>
+            <li>A mistake in the page is told with its file, line and column.</li>
+        </ul>
+
+        <h2>What next</h2>
+        <p>Give the page <Xref page="embed/values">a value</Xref>, let it <Xref page="embed/calls">call your code</Xref>, or put its picture <Xref page="embed/drawing">on your screen</Xref> instead of a file.</p>
+        <Folder id="embed/first"/>
+    </Page>;
+}

@@ -1,0 +1,63 @@
+// One choice among a few words: a dark track with a thin rim, the chosen word on a white pill, the title above.
+tokens {
+    ground: #07161B
+    ink: #EFF7F2
+    faint: #8FAFB3
+    well: #06191FE6
+    rim: #CFE9E440
+    veil: #CFE9E433
+    sun: #FFCF5C
+}
+
+page { * { box-sizing: border-box } }
+
+style choice-picker {
+    display: inline-grid
+    grid: minmax(0, auto)
+    gap: 6px
+    max-width: 100%
+    text-align: left
+    variant centred { text-align: center }
+}
+style choice-title { font-weight: 500; font-size: 17px; line-height: 20px; color: ink }
+
+style choice-track {
+    display: inline-flex
+    gap: 4px
+    max-width: 100%
+    padding: 4px
+    radius: 12px
+    background: well
+    shadow: inset 0 0 0 1.5px rim
+}
+
+style choice-option {
+    min-height: 38px
+    padding: 4px clamp(8px, 3vw, 14px)
+    radius: 9px
+    font-weight: 500
+    font-size: 15.5px
+    line-height: 1.25
+    color: ink
+    transition: background-color 160ms ease-out, color 160ms ease-out
+    :hover { background: veil }
+    [data-show=hover] { background: veil }
+    :focus { outline: 3px solid sun; outline-offset: 2px }
+    [data-show=focus] { outline: 3px solid sun; outline-offset: 2px }
+    variant chosen {
+        background: ink
+        color: ground
+        :hover { background: ink }
+    }
+    // what does not exist yet says so in the option
+    variant soon {
+        color: faint
+        cursor: default
+        :hover { background: none }
+    }
+}
+style choice-soon { font-weight: 400; font-size: 13px; white-space: nowrap }
+
+// ---- the workshop only
+style choice-row { margin: 0; variant roomy { margin-right: -40px } }
+style choice-apart { display: inline-block; vertical-align: top; max-width: 100%; margin: 0 40px 16px 0 }

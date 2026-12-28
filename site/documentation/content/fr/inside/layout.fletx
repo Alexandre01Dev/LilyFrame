@@ -1,0 +1,23 @@
+// from: 1ff15697
+include std.dom;
+import site.{Page, Lead, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Chaque élément devient une boîte. Cette étape décide de sa largeur, de sa hauteur et de sa place.</Lead>
+        <Shot src="examples/inside/page/output/boxes.fr.png" alt="La petite page avec un trait rose autour de chacune de ses boîtes : le titre, la note, le bouton et le corps">
+            La même page, un trait autour de chaque boîte.
+        </Shot>
+
+        <h2>Ce que montre l’image</h2>
+        <p>Le corps de la page se tient à 24 pixels des bords de la fenêtre, à cause de sa marge. Le titre est un bloc : il prend toute la largeur qui reste, quels que soient ses mots. La note est un bloc aussi, mais sa <code>max-width</code> l’arrête, et ses mots passent à la ligne.</p>
+        <p>Le bouton est aussi large que ses mots et sa marge intérieure : il tient dans une ligne, comme un mot.</p>
+
+        <h2>Les façons de placer</h2>
+        <p>Les blocs les uns sous les autres, les mots et les petites boîtes en lignes, les flottants, les tableaux, <code>flex</code> et <code>grid</code> ont chacun leurs règles, et toutes s’appliquent ici.</p>
+        <p>Les boîtes sont gardées d’une image à l’autre. Après un changement, le moteur ne recalcule que ce qui a pu bouger, et arrive aux mêmes boîtes qu’avec une mise en page refaite en entier.</p>
+
+        <h2>Où lire la suite</h2>
+        <p>Le dossier <code>native/lilyframe-ui</code>. Ensuite : <Xref page="inside/text">poser les mots</Xref>.</p>
+    </Page>;
+}

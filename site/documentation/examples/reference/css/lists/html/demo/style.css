@@ -1,0 +1,21 @@
+body {
+  margin: 20px;
+  font: 16px/1.7 system-ui, sans-serif;
+  color: #1d3326;
+  background: #f4f7f5;
+}
+h2 { margin: 0; font-size: 20px; }
+ol, ul { margin: 12px 0 0; padding-left: 24px; }
+ol { list-style-type: decimal; }
+ul {
+  padding: 0;
+  list-style: none;
+  counter-reset: who;
+}
+ul li { counter-increment: who; }
+ul li::before {
+  content: "No. " counter(who) " ";
+  color: #2f7d55;
+  font-weight: 700;
+}
+li::marker { color: #b4542c; }

@@ -225,3 +225,133 @@ fn a_blend_stops_at_its_stacking_context() {
         s.list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).map(|i| (DrawList::is_isolated(i), DrawList::blend_of(i))).collect();
     assert_eq!(layers, [(true, 1), (true, 0), (true, 1), (true, 0), (true, 1)]);
 }
+
+/// `view-transition-group: contain` and `nearest` (CSS View Transitions 2 §4): a group in the box of the groups of another, where
+/// it is in that one, and as wide as the element's padding box.
+#[test]
+fn a_group_goes_in_the_group_that_contains_it() {
+    let nested = "#a { box-sizing: border-box; border: 5px solid; view-transition-group: contain } #b, #b.n { view-transition-name: inner } </style>";
+    let mut s = Shown::new("nested", &PAGE.replace("</style>", nested));
+    s.transit(|s| s.class("a", "n"));
+    s.show();
+    let (children, inner) = {
+        let view = s.view();
+        let find = |view: &View, name: &str| view.transition_box(name).unwrap_or_else(|| panic!("{name}"));
+        (find(view, "view-transition-group-children(hero)"), find(view, "view-transition-group(inner)"))
+    };
+    let view = s.view();
+    assert_eq!(view.page.nodes[inner].parent, Some(children));
+    assert_eq!(view.page.nodes[children].style.border()[0], 5.0);
+    assert!(view.transition_box("view-transition-group-children(inner)").is_none(), "none holds a group");
+    // (It stays at the corner of the padding box of the one that moves.)
+    s.frame(125.0);
+    let (outer, inner) = (s.drawn(0x010203)[0].0, s.drawn(0x070809)[0].0);
+    assert!(outer[0] > 30, "{outer:?}");
+    assert!((inner[0] - outer[0] - 5).abs() <= 1 && (inner[1] - outer[1] - 5).abs() <= 1, "{inner:?} in {outer:?}");
+}
+
+/// An element shown apart in another that is turned is turned with it, in a group of its own as in the other's: its picture is
+/// drawn in the other's list, which does not say so.
+#[test]
+fn a_box_in_a_turned_one_shown_apart_is_turned_with_it() {
+    for contained in ["", "#a { view-transition-group: contain }"] {
+        let css = format!("#a.n {{ transform: rotate(90deg) }} #b, #b.n {{ view-transition-name: inner }} ::view-transition-group(*) {{ animation-timing-function: linear }} {contained}</style>");
+        let mut s = Shown::new("turned", &PAGE.replace("</style>", &css));
+        s.transit(|s| s.class("a", "n"));
+        s.show();
+        s.frame(125.0);
+        let view = s.view();
+        let turn = |name: &str| view.page.nodes[view.transition_box(name).unwrap()].style.transform();
+        let ([a, b, ..], [c, d, ..]) = (turn("view-transition-group(hero)"), turn("view-transition-group(inner)"));
+        assert!((a - 0.5f64.sqrt()).abs() < 0.02 && (b - 0.5f64.sqrt()).abs() < 0.02, "halfway: {a} {b}");
+        // (In the other's group, what turns is this one alone.)
+        let own = if contained.is_empty() { (a, b) } else { (1.0, 0.0) };
+        assert!((c - own.0).abs() < 0.02 && (d - own.1).abs() < 0.02, "{contained}: {c} {d}");
+    }
+}
+
+/// A page scrolled sideways, then magnified: its elements go from where they show to where they do.
+#[test]
+fn a_page_moved_aside_has_its_transitions() {
+    let page = PAGE.replace("</style>", "body { width: 1200px } #f { position: fixed; left: 300px; top: 5px; width: 20px; height: 20px; background: #0a0a0b; view-transition-name: fixed } </style>").replace("</body>", "<div id=f></div></body>");
+    let mut s = Shown::new("aside", &page);
+    s.view().set_scroll_x(15.0);
+    s.frame(16.0);
+    assert_eq!((s.drawn(0x010203)[0].0, s.drawn(0x0a0a0b)[0].0), ([5, 20, 100, 50], [300, 5, 20, 20]));
+    s.transit(|s| s.class("a", "n"));
+    assert_eq!(s.view().view_transition_state(), "ready");
+    s.show();
+    assert_eq!((s.drawn(0x010203)[0].0, s.drawn(0x0a0a0b)[0].0), ([5, 20, 100, 50], [300, 5, 20, 20]));
+    s.frame(249.0);
+    let new = s.drawn(0x040506)[0].0;
+    assert!((new[0] - 105).abs() <= 1 && (new[1] - 80).abs() <= 1, "{new:?}");
+    s.end();
+    assert_eq!(s.drawn(0x040506)[0].0, [105, 80, 200, 100]);
+}
+
+/// From a page to the one that takes its place (`@view-transition { navigation: auto }` in both): what the first showed shows until
+/// the second's boxes do, and goes to where its element of that name is there.
+#[test]
+fn a_page_goes_to_the_next_through_a_view_transition() {
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    let auto = |page: &str| page.replace("<style>", "<style>@view-transition { navigation: auto; types: next }");
+    let mut first = Shown::new("first", &auto(PAGE));
+    assert!(first.view().leave_with_pictures(&mut FakeHost, bounds, 1.0).is_none(), "of no origin");
+    first.view().origin = "https://a.test".into();
+    let left = first.view().leave_with_pictures(&mut FakeHost, bounds, 1.0).expect("its pictures");
+    let mut second = Shown::new("second", &auto(PAGE).replace("left:20px;top:20px;width:100px;height:50px;background:#010203", "left:120px;top:80px;width:200px;height:100px;background:#040506"));
+    second.view().origin = "https://a.test".into();
+    assert!(second.view().arrive(left));
+    second.frame(16.0);
+    assert_eq!((second.drawn(0x010203), second.drawn(0x040506)), (vec![([20, 20, 100, 50], 1.0)], vec![]));
+    assert_eq!((second.view().view_transition_arrived().as_deref(), second.view().view_transition_arrived()), (Some("next"), None));
+    second.view().view_transition_changed();
+    second.frame(16.0);
+    second.show();
+    second.frame(125.0);
+    let (old, new) = (second.drawn(0x010203)[0].0, second.drawn(0x040506)[0].0);
+    assert!(old == new && old[0] > 60 && old[0] < 119, "{old:?} {new:?}");
+    assert!(second.view().shows_left());
+    second.end();
+    assert!(!second.view().shows_left());
+    // Neither to a page of another origin, nor to one that has none.
+    for (origin, page) in [("https://b.test", auto(PAGE)), ("https://a.test", PAGE.to_string())] {
+        let left = first.view().leave_with_pictures(&mut FakeHost, bounds, 1.0).expect("its pictures");
+        let mut other = Shown::new("other", &page);
+        other.view().origin = origin.into();
+        assert!(!other.view().arrive(left));
+    }
+}
+
+/// The rules in the gaps of a grid and of a flex box, from the tracks the core tells once it is asked: over the background, from
+/// the next frame on.
+#[test]
+fn the_gaps_of_a_grid_and_of_a_flex_box_have_their_rules() {
+    let page = "<!doctype html><style>body { margin: 0 } #g { display: grid; grid-template-columns: 40px 40px; gap: 10px; column-rule: 2px solid #010203; row-rule: 4px solid #040506 } \
+        i { height: 20px } #f { position: absolute; top: 100px; left: 10px; display: flex; gap: 6px; column-rule: 2px solid #070809 } #f i { width: 30px }</style>\
+        <body><div id=g><i></i><i></i><i></i></div><div id=f><i></i><i></i></div></body>";
+    let mut s = Shown::new("gaps", page);
+    s.frame(16.0);
+    assert_eq!(s.drawn(0x010203), [([44, 0, 2, 50], 1.0)]);
+    assert_eq!(s.drawn(0x040506), [([0, 23, 90, 4], 1.0)]);
+    assert_eq!(s.drawn(0x070809), [([42, 100, 2, 20], 1.0)]);
+}
+
+/// The same from right to left, of a flex box of rows, then of columns: each rule in the gap where it shows (Edge 159). And the
+/// colors a `repeat()` holds.
+#[test]
+fn the_rules_of_a_flex_box_from_right_to_left_are_in_its_gaps() {
+    let page = "<!doctype html><style>body { margin: 0 } .f { position: absolute; left: 0; top: 0; display: flex; flex-wrap: wrap; width: 140px; height: 100px; gap: 12px; align-content: flex-start; direction: rtl } i { width: 36px; height: 22px } \
+        #r { column-rule: 4px solid #010203, 2px solid #040506 } #c { top: 200px; flex-direction: column; column-rule: 4px solid #070809; row-rule: 4px solid #0a0b0c } \
+        #g { position: absolute; left: 200px; top: 0; display: grid; grid-template-columns: repeat(3, 20px); gap: 10px; column-rule-style: solid; column-rule-width: 2px; column-rule-color: repeat(2, #0d0e0f, #101112) }</style>\
+        <body><div class=f id=r><i></i><i style='width: 60px'></i><i style='width: 70px; height: 30px'></i><i></i></div>\
+        <div class=f id=c><i></i><i></i><i></i><i></i></div><div id=g><i></i><i></i><i></i></div></body>";
+    let mut s = Shown::new("gaps-rtl", page);
+    s.frame(16.0);
+    assert_eq!(s.drawn(0x010203), [([96, 0, 4, 22], 1.0)]);
+    assert_eq!(s.drawn(0x040506), [([63, 34, 2, 30], 1.0)]);
+    assert_eq!(s.drawn(0x070809), [([96, 200, 4, 100], 1.0)]);
+    assert_eq!(s.drawn(0x0a0b0c), [([104, 226, 36, 4], 1.0), ([104, 260, 36, 4], 1.0)]);
+    assert_eq!(s.drawn(0x0d0e0f), [([224, 0, 2, 22], 1.0)]);
+    assert_eq!(s.drawn(0x101112), [([254, 0, 2, 22], 1.0)]);
+}

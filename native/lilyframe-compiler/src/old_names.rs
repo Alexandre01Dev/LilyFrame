@@ -46,7 +46,7 @@ pub fn value<'a>(name: &str, value: &'a str) -> Option<Cow<'a, str>> {
     let is = |word: &str| value.eq_ignore_ascii_case(word);
     // (A keyword of every property, a `var()` whose value is not known yet.)
     if rule.is_empty()
-        || ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|w| is(w))
+        || ["inherit", "initial", "unset", "revert", "revert-layer", "revert-rule"].iter().any(|w| is(w))
         || crate::compiler::has_substitution(value) && crate::compiler::siblings_counted(&value.to_ascii_lowercase()).is_none()
     {
         return Some(value.into());

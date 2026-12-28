@@ -1,0 +1,43 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Do something later, again and again, or at each frame of the screen.</Lead>
+        <Example id="reference/web/time"/>
+        <p>Write in the field, then stop: <em>Saved.</em> comes a moment later. Change <code>600</code> to make it wait longer.</p>
+
+        <h2>Once, later</h2>
+        <p><code>setTimeout</code> calls your function after a delay in thousandths of a second. It gives back a number that <code>clearTimeout</code> cancels.</p>
+        <Code type="js" text={"const later = setTimeout(save, 600);\n" +
+            "clearTimeout(later);"}/>
+        <p>In Froglet: <code>setTimeout(fun() {"{"} {"}"}, 600);</code>, see <Xref page="learn/05-scripts">the lesson on scripts</Xref>.</p>
+
+        <h2>Again and again</h2>
+        <Code type="js" text={"const tick = setInterval(showTime, 1000);\n" +
+            "clearInterval(tick);"}/>
+        <p>In Froglet: <code>setInterval</code> and <code>clearInterval</code> are written the same.</p>
+
+        <h2>At each frame</h2>
+        <p>For anything that moves, ask for the next frame: the movement follows the screen. The function gets the time.</p>
+        <Code type="js" text={"function move(now) {\n" +
+            "  frog.style.left = (now / 10 % 300) + \"px\";\n" +
+            "  requestAnimationFrame(move);\n" +
+            "}\n" +
+            "requestAnimationFrame(move);"}/>
+        <p>To move an element along a path that you know, <Xref page="reference/web/animations">an animation</Xref> does it without your function.</p>
+
+        <h2>Other ways to wait</h2>
+        <table>
+            <thead><tr><th>Call</th><th>What to know</th></tr></thead>
+            <tbody>
+                <tr><td><code>queueMicrotask(fn)</code></td><td>Right after the current script</td></tr>
+                <tr><td><code>requestIdleCallback(fn)</code></td><td>When the page has nothing else to do</td></tr>
+                <tr><td><code>performance.now()</code></td><td>Thousandths of a second since the page opened, with decimals</td></tr>
+                <tr><td><code>performance.mark(name)</code></td><td>Put a mark in that time</td></tr>
+                <tr><td><code>Date.now()</code></td><td>The clock of the computer</td></tr>
+                <tr><td><code>AbortSignal.timeout(ms)</code></td><td>Give up after a delay, see <Xref page="reference/web/fetch#abortsignal">Ask a server</Xref></td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

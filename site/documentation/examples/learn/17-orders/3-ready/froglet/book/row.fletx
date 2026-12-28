@@ -1,0 +1,18 @@
+include std.dom;
+include "book.css" as css;
+import jar.{Dots};
+import orders.{Order, advance};
+
+export fun Row(order: Order): Node {
+    return <li data-step={str(order.step)}>
+        <b>{order.name}</b>
+        <Dots jars={order.jars}/>
+        {match (order.step) {
+            0 => <button onClick={() -> advance(order.id)}>
+                It is ready</button>,
+            1 => <button onClick={() -> advance(order.id)}>
+                Hand over</button>,
+            _ => <span>given</span>,
+        }}
+    </li>;
+}

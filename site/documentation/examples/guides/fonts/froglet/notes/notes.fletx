@@ -1,0 +1,10 @@
+include std.dom;
+include "notes.css" as css;
+
+export fun App(): Node {
+    return <main>
+        <h1 class={css.own}>Pond notes</h1>
+        <p class={css.own}>Lily found 12 lilies.</p>
+        <p>This line has the font of the system.</p>
+    </main>;
+}

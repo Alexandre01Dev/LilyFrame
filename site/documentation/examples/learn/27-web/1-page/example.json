@@ -1,0 +1,20 @@
+{
+    "id": "learn/27-web/1-page",
+    "folder": "crepes",
+    "order": [
+        "crepes.fletx",
+        "crepes.js",
+        "crepes.css",
+        "index.html",
+        "manifest.json"
+    ],
+    "run": {
+        "froglet": "frog build --target web crepes -o out\nfroglight --site out --size 376x640",
+        "html": "froglight --site crepes --size 376x640",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "light": "light-dark(#fffdf4, #2a2016)",
+        "height": 640
+    }
+}

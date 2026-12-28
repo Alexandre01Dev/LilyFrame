@@ -13,6 +13,7 @@
         "on": "macOS, Windows"
     },
     "window": {
-        "height": 280
+        "light": "light-dark(#dff3e4, #0f2019)",
+        "height": 250
     }
 }

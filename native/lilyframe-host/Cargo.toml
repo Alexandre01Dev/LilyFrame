@@ -38,6 +38,10 @@ frog-memory = { git = "ssh://git@192.168.0.78/alexandre/frog-memory.git", rev = 
 libc = "0.2"
 
 [profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
 panic = "unwind"
 
 # cargo-mutants only (`.cargo/mutants.toml` selects it): the test profile, incremental, without debug info.

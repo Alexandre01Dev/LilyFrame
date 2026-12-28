@@ -1,0 +1,7 @@
+project notes {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lilyframe.graphic { path = "../LilyFrame/packages/lilyframe.graphic" }
+    }
+}

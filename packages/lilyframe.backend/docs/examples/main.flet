@@ -1,0 +1,5 @@
+role server
+import lilyframe.backend.{adapter};
+
+const version = adapter("version");
+print(version);

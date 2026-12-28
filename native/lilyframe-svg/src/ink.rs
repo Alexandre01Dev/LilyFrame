@@ -82,7 +82,7 @@ impl Context<'_> {
         }
         if is_container(name) {
             if name != "svg" || std::ptr::eq(e, self.root) {
-                return self.inks(&e.children, &paint, &local, viewport, clip, depth);
+                return self.inks(self.shown(e), &paint, &local, viewport, clip, depth);
             }
             let (fit, inner, corners) = self.viewport_of(e, &p, viewport)?;
             let clip = match corners {
@@ -101,7 +101,7 @@ impl Context<'_> {
             ("path" | "polygon" | "polyline", stroke::Join::Miter) => paint.miter_limit.max(std::f64::consts::SQRT_2),
             _ => std::f64::consts::SQRT_2,
         };
-        let reach = if stroked { (paint.stroke_width / 2.0 * corner) as f32 * local.stretch() } else { 0.0 };
+        let reach = if stroked { (paint.stroke_width / 2.0 * corner) as f32 * if paint.fixed_stroke { 1.0 } else { local.stretch() } } else { 0.0 };
         let b = if name == "text" {
             // (A glyph may reach a little out of its cell: an accent, a slanted letter.)
             let b = self.text_bbox(e, &paint, viewport)?;
@@ -111,7 +111,11 @@ impl Context<'_> {
             let points = shape(e, &p, viewport, 1.0)?;
             points_bbox(&points.into_iter().map(|(points, closed)| (points.into_iter().map(|p| local.apply(p)).collect(), closed)).collect())?
         };
-        cut([b[0] - reach, b[1] - reach, b[2] + reach, b[3] + reach], clip)
+        let mut all = Some([b[0] - reach, b[1] - reach, b[2] + reach, b[3] + reach]);
+        for (marker, at) in self.markers_of(e, &p, &paint, &local, viewport) {
+            all = joined(all, self.marker_ink(marker, viewport, depth).and_then(|b| through(&at, b)));
+        }
+        cut(all?, clip)
     }
 
     fn inks(&self, children: &[Element], paint: &Paint, local: &M, viewport: V2, clip: Option<Area>, depth: u32) -> Option<Area> {

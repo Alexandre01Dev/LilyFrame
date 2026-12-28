@@ -1,0 +1,7 @@
+{
+    "id": "embed/cpp",
+    "folder": "hud",
+    "order": [
+        "hud.cpp"
+    ]
+}

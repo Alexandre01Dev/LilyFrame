@@ -765,11 +765,12 @@ impl super::Compilation {
         body.or(top).unwrap_or_default()
     }
 
-    /// The computed values and the style of an element under each @position-try rule its `position-try-fallbacks` names,
-    /// in their order: its own with the rule's declarations over them (CSS Anchor Positioning 1 §5.3: only insets, margins,
+    /// The computed values and the style of an element under each @position-try rule its `position-try-fallbacks` names, each
+    /// `position-area` and each `flip-start`, in their order: its own with the rule's declarations over them (CSS Anchor Positioning 1 §5.3: only insets, margins,
     /// sizes, self-alignment and what anchors it). None for a name without a rule, which is no option.
     pub(super) fn position_tries(&mut self, element: crate::html::ElementId, c: &Computed, parent: &Computed, style: &UiStyle) -> Vec<Option<(Computed, UiStyle)>> {
-        let Some(anchor) = c.anchor.as_deref().filter(|a| a.declared.iter().any(|d| d.0.is_some())) else { return Vec::new() };
+        let made = |d: &(Option<String>, u8)| d.0.is_some() || d.1 & crate::anchor::FLIP_START != 0;
+        let Some(anchor) = c.anchor.as_deref().filter(|a| a.declared.iter().any(made)) else { return Vec::new() };
         if !matches!(c.position.as_str(), "absolute" | "fixed") {
             return Vec::new();
         }
@@ -783,8 +784,15 @@ impl super::Compilation {
         let own = self.cascade.cascade_shared(&self.dom, element, inline).0;
         let important: Vec<_> = own.iter().map(|d| d.declaration.clone()).filter(|d| d.important && accepted(&d.property)).collect();
         let mut out = Vec::new();
-        for (name, _) in anchor.declared.iter().take(MOST_TRIES) {
-            let rule = name.as_ref().and_then(|name| self.cascade.position_tries.get(name)).cloned();
+        for (name, flips) in anchor.declared.iter().take(MOST_TRIES) {
+            let turned = flips & crate::anchor::FLIP_START != 0;
+            let rule = match name {
+                Some(area) if crate::anchor::is_area(area) => {
+                    Some(std::rc::Rc::new(vec![crate::css_parser::Declaration { property: "position-area".into(), value: area.clone(), important: false }]))
+                }
+                Some(name) => self.cascade.position_tries.get(name).cloned(),
+                None => turned.then(Default::default),
+            };
             out.push(rule.map(|declarations| {
                 let mut tried = c.clone();
                 let (mut sink, mut not_drawn) = Default::default();
@@ -798,10 +806,57 @@ impl super::Compilation {
                     ($($field:ident),*) => { $(if own.$field != new.$field { of.$field = new.$field; })* };
                 }
                 take!(inset, margin, width, height, min_width, min_height, max_width, max_height, align_self, justify_self);
+                if turned {
+                    let around = self.flow_around(element, c.is_fixed);
+                    turn_over(&mut tried, &mut of, around.corner_is_main());
+                }
                 (tried, of)
             }));
         }
         out
+    }
+}
+
+/// A box's insets, margins, sizes, self-alignment and what they read of anchors, across the diagonal of its containing block's
+/// start corner (`flip-start`, CSS Anchor Positioning 1 §5.1): of the top left one (`main`), or of the top right one.
+fn turn_over(c: &mut Computed, of: &mut UiStyle, main: bool) {
+    let turned = |mut e: UiEdgeLengths| {
+        if main {
+            std::mem::swap(&mut e.left, &mut e.top);
+            std::mem::swap(&mut e.right, &mut e.bottom);
+        } else {
+            std::mem::swap(&mut e.left, &mut e.bottom);
+            std::mem::swap(&mut e.right, &mut e.top);
+        }
+        e
+    };
+    (of.inset, of.margin) = (turned(of.inset), turned(of.margin));
+    (of.width, of.height) = (of.height, of.width);
+    (of.min_width, of.min_height) = (of.min_height, of.min_width);
+    (of.max_width, of.max_height) = (of.max_height, of.max_width);
+    let align = match UiJustify(of.justify_self.0 & 0xff) {
+        UiJustify::Start => UiAlign::FlexStart,
+        UiJustify::End => UiAlign::FlexEnd,
+        UiJustify::Center => UiAlign::Center,
+        UiJustify::Stretch => UiAlign::Stretch,
+        UiJustify::Normal => UiAlign::Normal,
+        _ => UiAlign::Auto,
+    };
+    of.justify_self = match of.align_self {
+        UiAlign::FlexStart => UiJustify::Start,
+        UiAlign::FlexEnd => UiJustify::End,
+        UiAlign::Center => UiJustify::Center,
+        UiAlign::Stretch => UiJustify::Stretch,
+        UiAlign::Normal => UiJustify::Normal,
+        _ => UiJustify::Auto,
+    };
+    of.align_self = align;
+    let centered = c.self_sides & (ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER);
+    if centered == ALIGN_ANCHOR_CENTER || centered == JUSTIFY_ANCHOR_CENTER {
+        c.self_sides ^= ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER;
+    }
+    if let Some(anchor) = &mut c.anchor {
+        std::rc::Rc::make_mut(anchor).turn(main);
     }
 }
 
@@ -816,7 +871,10 @@ pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, around: c
     let mut tried = tried.into_iter();
     for (name, flips) in std::mem::take(&mut spec.declared).into_iter().take(MOST_TRIES) {
         let found = tried.next().flatten();
-        if name.is_none() {
+        // (`flip-x` is one of the two others, whichever axis is x there; two of the same undo one another.)
+        let across = |on: bool, block: bool| if !on { 0 } else if block { 1 } else { 2 };
+        let flips = flips & 3 ^ across(flips & crate::anchor::FLIP_X != 0, around.vertical) ^ across(flips & crate::anchor::FLIP_Y != 0, !around.vertical);
+        if name.is_none() && found.is_none() {
             spec.fallbacks.push(flips);
         }
         let Some((c, mut of)) = found else { continue };
@@ -865,6 +923,9 @@ pub(super) fn position_fallbacks(spec: &mut crate::anchor::AnchorSpec, around: c
         spec.tries.push(AnchorTry { target: own.target, rules: own.rules, formulas: own.formulas, lengths, alignment, zone: own.zone });
     }
 }
+
+/// Either `anchor-center` (`Computed::self_sides`).
+pub(super) const ANCHOR_CENTERS: u8 = ALIGN_ANCHOR_CENTER | JUSTIFY_ANCHOR_CENTER;
 
 /// `anchor-center` (CSS Anchor Positioning 1 §4.1) on an absolutely positioned box with a default anchor, in a
 /// horizontal-tb containing block: in each axis it aligns, a rule for the layout to center it on the anchor's center

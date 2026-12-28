@@ -1,0 +1,5 @@
+export const name = "Carnet";
+export const keep = "Enregistrer";
+export const kept = "Enregistré";
+export const flower = "Un lotus sur sa feuille";
+export const ink = "Encre";

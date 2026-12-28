@@ -3,15 +3,18 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="icon" href="pond.svg">
-<title>LilyFrame Unbound</title>
-<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
-<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../../home/home.css"><link rel="stylesheet" href="../../home/code.css"><link rel="stylesheet" href="../style.css"><link rel="stylesheet" href="script/script.css"><link rel="stylesheet" href="page.css">
+<title>LilyFrame Unbound: keep your app, change what draws it</title>
+<meta name="description" content="Unbound takes over applications made with Electron, Tauri, WebView2 or CEF. V8 runs your JavaScript, LilyFrame draws the windows. In development.">
+<meta property="og:title" content="Keep your app. Change what draws it."><meta property="og:description" content="LilyFrame Unbound, for applications made with Electron, Tauri, WebView2 or CEF. In development."><meta property="og:type" content="website"><meta property="og:image" content="https://lilyframe.dev/home/share.jpg"><meta name="twitter:card" content="summary_large_image">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'
+if (document.documentElement.lang === 'fr') document.title = 'LilyFrame Unbound : gardez votre app, changez ce qui la dessine'</script>
+<link rel="stylesheet" href="../../commun.css"><link rel="stylesheet" href="../../home/home.css"><link rel="stylesheet" href="../../home/code.css"><link rel="stylesheet" href="../style.css"><link rel="stylesheet" href="script/script.css"><link rel="stylesheet" href="../cases/cases.css"><link rel="stylesheet" href="page.css">
 </head>
 <body>
 <div class="site-bar" role="banner"></div>
 <main id="overview">
   <div class="pond" id="intro">
-    <div class="words"><h1></h1><p class="sentence"></p><p class="state"></p></div>
+    <div class="words"><h1></h1><p class="sentence"></p><p class="state"></p><p class="ways"><a class="see" href="#cases"></a><a class="read" href="#browser"></a></p></div>
     <div class="machine"><script>document.currentScript.outerHTML = (l => `<picture><source media="(max-aspect-ratio:13/20) and (min-height:580px)" srcset="../set/tall-${l}.webp" width="884" height="1742"><img srcset="../set/wide-${l}.webp 1800w, ../set/wide-${l}-large.webp 3000w" sizes="min(135vw,calc(215vh - 200px))" width="1800" height="1170" alt="" fetchpriority="high" decoding="async"></picture>`)(document.documentElement.lang)</script></div>
     <div class="under"><p class="note"></p></div>
   </div>
@@ -32,7 +35,7 @@ let first = null
 if (query.has('under')) $('.pond').remove()
 else {
   const [{ machine }, { strings }] = await Promise.all([import('../machine.js'), import('../strings.js')]), t = strings[lang]
-  $('h1').textContent = t.title; $('.sentence').textContent = t.sentence; $('.state').textContent = t.state; $('.note').textContent = t.note; $('.machine img').alt = t.picture
+  $('h1').innerHTML = t.title.map(s => `<span>${s}</span>`).join(' '); $('.sentence').textContent = t.sentence; $('.state').textContent = t.state; $('.see').textContent = t.see; $('.read').textContent = t.limits; $('.note').textContent = t.note; $('.machine img').alt = t.picture
   first = window.machine = machine($('.pond'), { lang, words: t })
 }
 window.all = under($('.rest'), { lang, first, firstPlace: $('.pond') })

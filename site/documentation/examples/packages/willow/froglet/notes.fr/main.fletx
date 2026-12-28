@@ -1,0 +1,49 @@
+include std.dom;
+include std.ui;
+include "scene.css" as css;
+import graphic.shader.{Color, Vec3};
+import graphic.willow.{Thing};
+import graphic.willow.paint.{Paint};
+import lilyframe.willow.{Camera, Group, Light, Plane, Scene, Sphere};
+
+const water = Paint(color: Color(0.07, 0.29, 0.31), roughness: 0.18);
+const leafy = Paint(color: Color(0.27, 0.6, 0.25), roughness: 0.55);
+const skin = Paint(color: Color(0.45, 0.76, 0.3), roughness: 0.35);
+const white = Paint(color: Color(0.97, 0.98, 0.95), roughness: 0.3);
+const black = Paint(color: Color(0.03, 0.05, 0.04), roughness: 0.2);
+const petal = Paint(color: Color(0.98, 0.62, 0.74), roughness: 0.5);
+
+// A ball pressed flat is a leaf of a water lily.
+const pad = Thing(size: Vec3(1.0, 0.07, 1.0));
+const small = Thing(at: Vec3(1.7, 0.0, -0.5), size: Vec3(1.0, 0.07, 1.0));
+
+export fun App(): Node {
+    return <Scene className={className(css.pond)}
+            label="Une petite grenouille sur une feuille de nénuphar"
+            fallback={<p>Ce navigateur n’a pas WebGL2.</p>}
+            ambient={[0.34, 0.4, 0.46]}>
+        <Camera at={[2.1, 1.8, 3.4]} look={[0.2, 0.25, 0.0]}
+            orbit={true} lowest={0.1}/>
+        <Light at={[-3.0, 5.0, 2.5]} strength={2.4} shadow={2.6}/>
+        <Plane size={200.0} at={[0.0, -0.08, 0.0]} material={water}/>
+        <Group thing={small}>
+            <Sphere size={1.1} rings={24} material={leafy}/>
+        </Group>
+        <Sphere at={[1.7, 0.14, -0.5]} size={0.34} material={petal}/>
+        <Group>
+            <Group thing={pad}>
+                <Sphere size={2.0} rings={32} material={leafy}/>
+            </Group>
+            <Sphere at={[0.0, 0.34, 0.0]} size={0.72} rings={24}
+                material={skin}/>
+            <Sphere at={[-0.17, 0.68, 0.2]} size={0.28} material={skin}/>
+            <Sphere at={[0.17, 0.68, 0.2]} size={0.28} material={skin}/>
+            <Sphere at={[-0.17, 0.71, 0.3]} size={0.17} material={white}/>
+            <Sphere at={[0.17, 0.71, 0.3]} size={0.17} material={white}/>
+            <Sphere at={[-0.17, 0.72, 0.38]} size={0.08} material={black}/>
+            <Sphere at={[0.17, 0.72, 0.38]} size={0.08} material={black}/>
+            <Sphere at={[-0.36, 0.1, 0.24]} size={0.3} material={skin}/>
+            <Sphere at={[0.36, 0.1, 0.24]} size={0.3} material={skin}/>
+        </Group>
+    </Scene>;
+}

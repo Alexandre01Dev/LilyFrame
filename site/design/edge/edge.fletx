@@ -1,0 +1,110 @@
+include std.dom;
+include "edge.moss" as s;
+import kit.{tr, speaks, roomy, Piece, Shown};
+
+/// Two contents one on the other, and the line one drags between them: before and after match line for line.
+/// It fills the box it is put in and takes its corners. left and right name the two sides, as the slider says them. grip: how low the handle sits.
+export fun Edge(pick: fun(): String, left: fun(): String, right: fun(): String, before: Node, after: Node, cut: Float = 46.0, grip: String = "86%"): Node {
+    state at: Float = cut;
+    state held = false;
+    state keyed = false;
+    var hold: Float = 0.0;
+    const share = fun(v: Float): String { return str(Int(v + 0.5)) + (if (speaks() == "fr") " %" else "%"); };
+    const says = fun(): String {
+        if (at < 0.5) { return right(); }
+        if (at > 99.5) { return left(); }
+        return left() + " " + share(at) + ", " + right() + " " + share(100.0 - at);
+    };
+    // Froglet reads no number from a text: the notch is found among the slider's own
+    const notch = fun(v: String): Float {
+        for (n in 0..21) { if (str(n * 5) == v) { return Float(n * 5); } }
+        return at;
+    };
+    const slide: Element = <input class={s.edgeSlide} type="range" min="0" max="100" step="5" value={str(Int(cut))} aria-label={pick()} aria-valuetext={says()}
+        onInput={fun(e: Event) { at = notch((e.target as Element).value); keyed = true; }} onFocus={fun(e: Event) { keyed = true; }} onBlur={fun(e: Event) { keyed = false; }}/>;
+    const box: Element = <div class={s.edgeSplit} role="group" aria-label={pick()} style={{"--part": str(cut / 100.0), "--grip": grip}}>
+        <div class={s.edgeView}>
+            <div class={s.edgeAfter} inert={at > 70.0}><div class={s.edgeWhole(after: true)}>{after}</div></div>
+            <div class={s.edgeBefore} inert={at < 30.0}><div class={s.edgeWhole}>{before}</div></div>
+            <div class={s.edgeLine}></div>
+        </div>
+        {slide}
+        <div class={s.edgePull} aria-hidden="true" onTouchStart={fun(e: Event) { e.preventDefault(); }}
+            onPointerDown={fun(e: Event) {
+                if (e.button != 0) { return; }
+                e.preventDefault();
+                hold = Float(e.clientX) - Float((e.currentTarget as Element).parentElement.getBoundingClientRect().width) * at / 100.0;
+                keyed = false;
+                held = true;
+            }}>
+            <i class={s.edgeHandle(keyed: keyed, held: held)}></i>
+        </div>
+    </div>;
+    effect { box.style.setProperty("--part", str(at / 100.0)); }
+    // the line follows the hand anywhere in the window: Froglet cannot hold the pointer
+    const drop = fun(e: Event) { if (held) { held = false; slide.value = str(Int(at)); } };
+    window.addEventListener("pointermove", fun(e: Event) {
+        const wide = box.getBoundingClientRect().width;
+        if (held && wide > 0) { at = clamp((Float(e.clientX) - hold) / Float(wide) * 100.0, 0.0, 100.0); }
+    });
+    window.addEventListener("pointerup", drop);
+    window.addEventListener("pointercancel", drop);
+    return box;
+}
+
+record Item { code: String, fr: String, en: String, count: Int }
+fun stock(): List<Item> { return [Item(code: "0181", fr: "Capteur", en: "Sensor", count: 36), Item(code: "0182", fr: "Vanne", en: "Valve", count: 210), Item(code: "0190", fr: "Pompe", en: "Pump", count: 4)]; }
+
+fun OldScreen(): Node {
+    return <div class={s.edgeTube}>
+        <p class={s.edgeTubeName}>STOCK</p>
+        <div class={s.edgeTubeRow(head: true)}><span>REF</span><span>{tr(fr: "ARTICLE", en: "ITEM")}</span><span class={s.edgeRight}>{tr(fr: "QTE", en: "QTY")}</span></div>
+        {for (i in stock()) key(i.code) <div class={s.edgeTubeRow(low: i.count < 10)}><span>{i.code}</span><span>{tr(fr: i.fr.toUpper(), en: i.en.toUpper())}</span><span class={s.edgeRight}>{i.count}</span></div>}
+    </div>;
+}
+
+fun NewScreen(): Node {
+    return <div class={s.edgeFresh}>
+        <p class={s.edgeFreshName}>{tr(fr: "Stock du dépôt", en: "Warehouse stock")}</p>
+        <ul class={s.edgeFreshList}>{for (i in stock()) key(i.code) <li class={s.edgeFreshRow(roomy: roomy(), low: i.count < 10)}>
+            <span><b class={s.edgeFreshItem}>{tr(fr: i.fr, en: i.en)}</b><small class={s.edgeFreshRef}>{i.code}</small></span>
+            {if (roomy()) <i class={s.edgeFreshBar(low: i.count < 10)} style={{"--full": str(min(1.0, Float(i.count) / 60.0))}}></i>}
+            <strong class={s.edgeFreshCount}>{i.count}</strong>
+            <span class={s.edgeRight}><span class={s.edgeFreshTag(low: i.count < 10)}>{if (i.count < 10) tr(fr: "Bientôt épuisé", en: "Running low") else tr(fr: "En stock", en: "In stock")}</span></span>
+        </li>}</ul>
+    </div>;
+}
+
+/// A small still picture of the line, for one state.
+fun Still(part: String = "0.46", show: String? = null, keyed: Bool = false, held: Bool = false): Node {
+    return <div class={s.edgeSample} aria-hidden="true" style={{"--part": part, "--grip": "66%"}}>
+        <div class={s.edgeView}>
+            <div class={s.edgeAfter}><div class={s.edgeWhole(after: true)}><div class={s.edgeSampleNew}><div class={s.edgeStroke(look: EdgeStrokeLook.full)}></div><div class={s.edgeStroke(look: EdgeStrokeLook.rest)}></div></div></div></div>
+            <div class={s.edgeBefore}><div class={s.edgeWhole}><div class={s.edgeSampleOld}><div class={s.edgeStroke(look: EdgeStrokeLook.long)}></div><div class={s.edgeStroke(look: EdgeStrokeLook.short)}></div></div></div></div>
+            <div class={s.edgeLine}></div>
+        </div>
+        <div class={s.edgePull}><i class={s.edgeHandle(keyed: keyed, held: held)} data-show={show}></i></div>
+    </div>;
+}
+
+export fun EdgeSheet(): Node {
+    const left = fun(): String { return tr(fr: "Ancien écran", en: "Old screen"); };
+    const right = fun(): String { return tr(fr: "Nouvel écran", en: "New screen"); };
+    return <Piece id="edge" title={fun(): String { return tr(fr: "La ligne à tirer", en: "The line to drag"); }}
+        about={fun(): String { return tr(fr: "Elle sépare deux états de la même chose, avant et après. On la tire à la main, ou avec les flèches du clavier. On la prend quand les deux côtés se superposent ligne à ligne.", en: "It separates two states of the same thing, before and after. Drag it by hand, or use the arrow keys. Use it when both sides match line for line."); }}>
+        <div class={s.edgeStand(roomy: roomy())}>
+            <Shown whole={true} says={fun(): String { return tr(fr: "Un dessin, avec des données inventées. Tirez la ligne rose.", en: "A drawing with invented data. Drag the pink line."); }}>
+                <div class={s.edgeScreen}><Edge pick={fun(): String { return tr(fr: "Les mêmes données, deux écrans", en: "The same data, two screens"); }} left={left} right={right} before={OldScreen()} after={NewScreen()} grip="88%"/></div>
+                <p class={s.edgeAges}><span>{left()}</span><span>{right()}</span></p>
+            </Shown>
+            <div class={s.edgeSamples(roomy: roomy())}>
+                <Shown says={fun(): String { return tr(fr: "Au repos", en: "At rest"); }}><Still/></Shown>
+                <Shown says={fun(): String { return tr(fr: "Souris dessus", en: "Mouse over"); }}><Still show="hover"/></Shown>
+                <Shown says={fun(): String { return tr(fr: "Tenue", en: "Held"); }}><Still held={true}/></Shown>
+                <Shown says={fun(): String { return tr(fr: "Au clavier", en: "With the keyboard"); }}><Still keyed={true}/></Shown>
+                <Shown says={fun(): String { return tr(fr: "Au bout à gauche", en: "All the way left"); }}><Still part="0"/></Shown>
+                <Shown says={fun(): String { return tr(fr: "Au bout à droite", en: "All the way right"); }}><Still part="1"/></Shown>
+            </div>
+        </div>
+    </Piece>;
+}

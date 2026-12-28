@@ -271,6 +271,11 @@ impl LiveStates {
     /// The page restyled for these states (nodes by their place: the one under the pointer, the pressed one, the
     /// focused one and whether the keyboard focused it); the records of the nodes that changed.
     pub fn apply(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>) -> Restyled {
+        self.apply_drawn(hover, active, focus, [None; 2])
+    }
+
+    /// As `apply`, where what is hovered or pressed is an element an inline svg draws (`drawn`).
+    pub fn apply_drawn(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>, drawn: [Option<ElementId>; 2]) -> Restyled {
         if self.deferred.is_some() && focus.is_none() {
             // No author state selectors or interactive elements. The UA
             // focus-visible rule still applies if the host requests focus.
@@ -282,8 +287,21 @@ impl LiveStates {
         let node = |i: Option<usize>| i.and_then(|i| self.at.nodes.get(i).copied());
         let (hovered, pressed, focused) = (node(hover), node(active), node(focus.map(|f| f.0)));
         let before = self.page.restructured();
-        let (_, patched) = self.page.apply_states(hovered, pressed, focused, focus.is_some_and(|f| f.1));
+        let (_, patched) = self.page.apply_states_drawn(hovered, pressed, focused, focus.is_some_and(|f| f.1), drawn);
         self.restyled(before, patched)
+    }
+
+    /// The elements the picture of the inline svg at a place draws (`CompiledPage::drawn_in_svg`).
+    pub fn drawn_in_svg(&mut self, node: usize) -> Vec<ElementId> {
+        if self.resume().is_err() {
+            return Vec::new();
+        }
+        self.at.nodes.get(node).copied().map_or_else(Vec::new, |id| self.page.drawn_in_svg(id))
+    }
+
+    /// The cursor over an element an inline svg draws (`CompiledPage::cursor_in_svg`).
+    pub fn cursor_in_svg(&mut self, element: ElementId) -> u8 {
+        if self.resume().is_err() { 0 } else { self.page.cursor_in_svg(element) }
     }
 
     /// Why the page is refused: a restyle, or a compilation of its scripts' changes, went past the selectors' matching
@@ -364,6 +382,11 @@ impl LiveStates {
     pub fn take_changes(&mut self) -> Vec<(usize, String, String, String)> {
         let taken = self.page.take_changes();
         taken.into_iter().filter_map(|c| Some((self.at.place(c.node)?, c.property, c.before, c.after))).collect()
+    }
+
+    /// The transitions of an element an inline svg draws (`CompiledPage::transitions_in_svg`).
+    pub fn transitions_in_svg(&self, element: ElementId) -> Option<Vec<lilyframe_compiler::motion::TransitionSpec>> {
+        self.page.transitions_in_svg(element)
     }
 
     /// A script's keyframes compiled for an element (`node`, its node's place) as its `@keyframes` would be
@@ -1063,9 +1086,19 @@ impl LiveStates {
         self.page.view_transitions().into_iter().filter_map(|(e, n)| Some((e, self.at.place(n)?))).collect()
     }
 
+    /// The types of the transition a navigation from the page, or to it, has.
+    pub fn navigation_transition(&self) -> Option<String> {
+        self.page.navigation_transition()
+    }
+
     /// What one of them is shown by.
     pub fn view_transition_of(&mut self, element: ElementId) -> Option<lilyframe_compiler::compiler::view_transition::Named> {
         self.page.view_transition_of(element)
+    }
+
+    /// The group each of these is in, among them (`CompiledPage::containing_groups`).
+    pub fn containing_groups(&self, elements: &[(ElementId, &lilyframe_compiler::compiler::view_transition::Named)]) -> Vec<Option<usize>> {
+        self.page.containing_groups(elements)
     }
 
     /// How a transition's picture is fitted in the box at this place, as a background's size and position.
@@ -2363,11 +2396,12 @@ impl LiveSite {
         let bundle = self.bundle(page, &dom);
         if let (Some(cache), Ok(b)) = (archive, &bundle) {
             let picture = b.write_page();
+            let inputs = b.dom.as_ref().filter(|_| eligible && static_records(b)).and_then(|d| Some((d, self.prepared_inputs(&dom, &d.document, &picture)?)));
+            // (A page that is compiled again as it opens has no use for its records, ten times its HTML or more: read, checked
+            // and thrown away at each opening. Its root alone keeps the file one of the format.)
+            let picture = if inputs.is_some() { picture } else { Bundle { meta: b.meta.clone(), faces: b.faces.clone(), nodes: b.nodes[..1].to_vec(), ..Bundle::default() }.write_page() };
             cache.save(crate::prepared::Part::Page, &[], &picture);
-            if eligible && let Some(script_dom) = &b.dom
-                && let Some(mut data) = self.prepared_inputs(&dom, &script_dom.document, &picture)
-                && static_records(b)
-            {
+            if let Some((script_dom, mut data)) = inputs {
                 data.extend_from_slice(&ratio.to_le_bytes());
                 data.extend_from_slice(&(script_dom.map.len() as u32).to_le_bytes());
                 for (id, place) in &script_dom.map {
@@ -3073,6 +3107,19 @@ impl LiveSite {
                     self.changes.note_previous(e, VIEW_TRANSITION, before.as_deref());
                     return true;
                 }
+                // (The states its scripts say it is in: `:target`, `:state()`.)
+                if name == "states" {
+                    use lilyframe_compiler::selector::STATES;
+                    let before = self.dom[e].attr(STATES).map(str::to_string);
+                    if let crate::record::PropValue::Text(states) = value {
+                        self.dom.el(e).set_attr(STATES, states.clone());
+                    } else {
+                        self.dom.el(e).remove_attr(STATES);
+                    }
+                    self.changes.attributes.insert(e);
+                    self.changes.note_previous(e, STATES, before.as_deref());
+                    return true;
+                }
                 self.changes.attributes.insert(e);
                 // Noted as the attribute the compiler reads it from, with its value before (a textarea's value, its
                 // text): what a rule naming it can reach is restyled, no more (`[value]`, `:checked`, `:empty`). Monaco
@@ -3136,7 +3183,6 @@ impl LiveSite {
                         let said = if let crate::record::PropValue::Text(text) = value { text.as_str() } else { "" };
                         self.dom.el(e).chosen = (!said.is_empty()).then(|| said.into());
                     }
-                    "refused" => self.dom.el(e).refused = *value == crate::record::PropValue::On(true),
                     "indeterminate" if self.dom[e].tag == "input" => {
                         self.dom.el(e).indeterminate = *value == crate::record::PropValue::On(true);
                     }
@@ -4473,10 +4519,30 @@ mod tests {
         };
         let points = lilyframe_compiler::ui::UiLength::Points;
         assert_eq!(drawn(&mut live), (points(50.0), points(10.0)));
-        for (refused, wanted) in [(true, (90.0, 30.0)), (false, (50.0, 10.0))] {
-            live.apply(&record_of(&format!(r#"{{"o":"prop","i":{id},"n":"refused","v":{refused}}}"#)));
+        for (states, wanted) in [(r#""custom""#, (90.0, 30.0)), ("null", (50.0, 10.0))] {
+            live.apply(&record_of(&format!(r#"{{"o":"prop","i":{id},"n":"states","v":{states}}}"#)));
             assert_eq!(drawn(&mut live), (points(wanted.0), points(wanted.1)));
         }
+    }
+
+    /// The states scripts say an element is in are no attribute of its page, and restyle what a rule asks of them alone.
+    #[test]
+    fn a_state_scripts_tell_restyles_what_names_it() {
+        let html = "<!doctype html><style>i{color:red} i:hover{margin:1px} #a:target ~ i{color:blue} p:state(on){margin:5px}</style><p id=a>x</p><i id=b>y</i>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let of = |live: &LiveSite, id: &str| live.dom().find_by_id(DOCUMENT, id).unwrap();
+        let (a, b) = (of(&live, "a"), of(&live, "b"));
+        let id = live.js_id(a).unwrap();
+        let mut states = live.compile().unwrap().live.expect("a page with :hover has states");
+        let colour = |states: &mut LiveStates| states.resolved_style(b, None, None, Some("color")).unwrap().remove(0).1;
+        assert_eq!(colour(&mut states), "rgb(255, 0, 0)");
+        for (told, seen) in [(r#""target""#, "rgb(0, 0, 255)"), (r#""user""#, "rgb(255, 0, 0)"), (r#""user target""#, "rgb(0, 0, 255)"), ("null", "rgb(255, 0, 0)")] {
+            live.apply(&record_of(&format!(r#"{{"o":"prop","i":{id},"n":"states","v":{told}}}"#)));
+            let (touched, changes) = (live.take_touched(), live.take_changes());
+            assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
+            assert_eq!(colour(&mut states), seen, "{told}");
+        }
+        assert!(!live.dom()[a].has_attr(lilyframe_compiler::selector::STATES));
     }
 
     /// The records that change an element's children note whether it was empty before the batch's first of them

@@ -15,6 +15,6 @@ export fun App(): Node {
         <p>Use <code>lfh_view_pointer</code> for pointer input, <code>lfh_view_key</code> for keys and <code>lfh_view_text</code> for one code point. Redraw after a change. <code>lfh_view_animating(view, &amp;wake)</code> returns 1 during animation. The delay <code>wake</code> is in seconds. A negative value means no scheduled wake.</p>
         <h2>Close and handle errors</h2>
         <p>Call <code>lfh_view_destroy</code> once on the owning thread. <code>LFH_WRONG_THREAD</code> leaves the view alive. A nested call can return <code>LFH_BUSY</code>. Destruction requested in a callback waits for the outer call to end. After <code>LFH_POISONED</code>, only destruction remains available.</p>
-        <p><Xref page="guides/compilation">Build a bundle</Xref> · <Xref page="reference/host">Call services from JavaScript</Xref></p>
+        <p><Xref page="guides/compilation">Build a bundle</Xref>, <Xref page="reference/host">Call services from JavaScript</Xref></p>
     </Page>;
 }

@@ -1,9 +1,12 @@
 # The doors of the bar, and the parts under each. pages: a folder, or names of pages. The front is not in the bar.
 entry	part	title	pages
-Front	front	LilyFrame	search enterprise licence measures
+Front	front	LilyFrame	search enterprise licence measures glossary
 Learn	learn	Learn	learn/
+Guides	guides	Guides	guides/
 Platforms	platforms	Platforms	platforms/
 FrogLight	froglight	FrogLight	froglight/
-Guides	guides	Guides	guides/
+Embed	embed	Embed	embed/
+Packages	packages	Packages	packages/
 AI	ai	AI	ai/
 Reference	reference	Reference	reference/
+Inside	inside	Inside	inside/

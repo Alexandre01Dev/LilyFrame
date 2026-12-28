@@ -2,11 +2,12 @@
 // of those that draw with WebGL runs at a time, the one that is most in view; nothing runs when nothing is seen.
 // under(root, { lang, first }) fills an empty element. `first`: the computer, or anything with pause() and resume(), and `firstPlace`, where it stands.
 import { script } from './script/script.js'
+import { cases } from '../cases/cases.js'
 import { mount, PIECES, options } from './pieces.js'
 
 export function under(root, { lang = 'en', first = null, firstPlace = null } = {}) {
-  root.innerHTML = `<section id="script"></section><section id="scalpel"></section><section id="depth"></section>
-<section id="browser"></section><section id="motion"></section><section id="soon" hidden></section><section id="begin"></section>`
+  root.innerHTML = `<section id="cases"></section><section id="motion"></section><section id="script"></section><section id="scalpel"></section>
+<section id="depth"></section><section id="browser"></section><section id="soon" hidden></section><section id="begin"></section>`
   const $ = (id) => root.querySelector('#' + id), all = new Map()
 
   // ---- One at a time: each piece says how much of the window it takes, the largest runs ----
@@ -25,7 +26,7 @@ export function under(root, { lang = 'en', first = null, firstPlace = null } = {
   // ---- When one comes near ----
   const near = (id, then) => new IntersectionObserver(([{ isIntersecting }], one) => { if (isIntersecting) { one.disconnect(); then($(id)) } }, { rootMargin: '900px' }).observe($(id))
   if (first && firstPlace) { all.set(firstPlace, first); watch.observe(firstPlace); running = first }
-  const pieces = { script: script($('script'), { lang }) }
+  const pieces = { cases: cases($('cases'), { lang }), script: script($('script'), { lang }) }
   enters($('script'), pieces.script)
   /** Back to the computer, for the eyes and for the keyboard. */
   const back = () => { const top = firstPlace ?? $('script'), title = top.querySelector('h1,h2'); scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); if (title) { title.tabIndex = -1; title.focus({ preventScroll: true }) } }
@@ -47,7 +48,7 @@ export function under(root, { lang = 'en', first = null, firstPlace = null } = {
     return next.get(id)
   }
   for (const id of ['scalpel', 'depth', 'browser', 'motion', 'begin']) near(id, () => bring(id))
-  near('motion', () => bring('soon'))
+  near('browser', () => bring('soon'))
 
   // A direct jump can arrive before the preceding sections have their
   // final heights. Follow layout changes until the reader takes over.
@@ -55,7 +56,7 @@ export function under(root, { lang = 'en', first = null, firstPlace = null } = {
   const go = async () => {
     stop()
     const id = location.hash.slice(1)
-    if (!Object.hasOwn(PIECES, id) && id !== 'script') return
+    if (!Object.hasOwn(PIECES, id) && !['script', 'cases'].includes(id)) return
     const target = $(id), listeners = new AbortController()
     const align = () => {
       if (!listeners.signal.aborted && location.hash.slice(1) === id && !target.hidden) target.scrollIntoView({ block: 'start', behavior: 'instant' })

@@ -1,0 +1,13 @@
+{
+    "id": "reference/web/sockets",
+    "folder": "notes",
+    "order": [
+        "notes.js",
+        "index.html",
+        "notes.css"
+    ],
+    "run": {
+        "html": "froglight --site notes --net-local 8747 --size 720x480",
+        "on": "Windows, macOS"
+    }
+}

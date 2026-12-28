@@ -165,3 +165,49 @@ test('a program gives its own list, its current page and the place it keeps arou
   assert.equal(current, a.wc, 'a page it does not have is not chosen');
   end(win, a, b);
 });
+
+test('a program opens it on a panel, and gives its figures while they are shown', () => {
+  const win = new BrowserWindow({ show: false, webPreferences: { devTools: true } });
+  const { sent, take } = linked(win);
+  const watched = [];
+  win.inspector.provide({ watch: (on) => watched.push(on) });
+  const figures = { reserved: 1, rows: [] };
+  win.inspector.figures(figures);
+  win.inspector.toggle({ view: 'performance' });
+  assert.deepEqual(sent.splice(0), [{ op: 'openDevTools', view: 'performance' }], 'and no figures: nobody looks');
+  win.inspector._event({ ev: 'inspector-watch', on: true });
+  assert.deepEqual(watched, [], 'not before it is open');
+  win.inspector._event({ ev: 'inspector', open: true, side: 'right', size: 460, page: 0 });
+  // Open on another panel, it goes to this one; there already, it closes.
+  win.inspector.toggle({ view: 'performance' });
+  assert.equal(take('openDevTools').length, 1);
+  win.inspector._event({ ev: 'inspector-watch', on: true });
+  win.inspector.figures(figures);
+  assert.deepEqual(sent.splice(0), [{ op: 'inspectorFigures', figures }]);
+  win.inspector.toggle({ view: 'performance' });
+  assert.equal(take('closeDevTools').length, 1);
+  win.inspector._event({ ev: 'inspector', open: false, side: 'right', size: 0, page: 0 });
+  win.inspector.figures(figures);
+  assert.deepEqual([watched, sent], [[true, false], []]);
+  end(win);
+});
+
+test('Windows’ processes: the helper’s answers read, given up on when it ends', async () => {
+  const { Processes, table, graphics } = require('../lib/electron/processes.cjs');
+  const line = (pid, parent, reserved, name) => [pid, parent, 133, 25_000_000, 5000, reserved, 4000, 12, name, 'C:\\x\\' + name, 'a "b"'].join('\t');
+  assert.deepEqual(table(`${line(4, 0, 7, 'System')}\r\n\r\nodd\n`), [{ pid: 4, parent: 0, time: 2500, resident: 5000, reserved: 7, name: 'System' }]);
+  assert.deepEqual([...graphics('12 100 5\r\n12 1 1\nadapter 7 7\n13 0 9\n')], [[12, 107], [13, 9]]);
+  const { EventEmitter } = require('node:events');
+  const child = Object.assign(new EventEmitter(), { stdout: Object.assign(new EventEmitter(), { setEncoding() {} }), stdin: Object.assign(new EventEmitter(), { asked: [], write: (t) => child.stdin.asked.push(t), end: () => child.emit('exit') }) });
+  const started = [];
+  const processes = new Processes(() => 'froglight', (program, args) => (started.push([program, ...args]), child));
+  const look = processes.look();
+  assert.deepEqual([started, child.stdin.asked], [[['froglight', '--scalpel-proc']], ['1 processes\n', '2 gpu\n']]);
+  // (In pieces, and the second before the first.)
+  child.stdout.emit('data', '12 100 5\n<<en');
+  child.stdout.emit('data', `d 2>>\n${line(12, 4, 900, 'froglight.exe')}\n<<end 1>>\n`);
+  assert.deepEqual((await look).map((p) => [p.pid, p.reserved, p.graphics]), [[12, 900, 105]]);
+  const late = processes.look();
+  processes.close();
+  assert.deepEqual(await late, []);
+});

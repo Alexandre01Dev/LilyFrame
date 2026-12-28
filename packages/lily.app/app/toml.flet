@@ -8,25 +8,45 @@ import lily.app.lint.{lines};
 /// One `key = value`: `table` is the full name of its table ("contributes", "contributes.overlays"); `index` counts
 /// the `[[…]]` tables of that name (0 for a plain table); `items` holds an array's elements (strings unquoted).
 export class TomlEntry {
+    /// Containing table.
     var table: String = "";
+    /// Table occurrence for repeated sections.
     var index: Int = 0;
+    /// Key within the table.
     var key: String = "";
     /// "string", "integer", "boolean" or "array".
     var kind: String = "";
+    /// Parsed text value.
     var text: String = "";
+    /// Original value spelling.
     var raw: String = "";
+    /// Elements of a list value.
     var items: List<String> = [];
+    /// Source line used by diagnostics.
     var line: Int = 0;
 }
 
 /// A file read: its entries in order, and the `[[…]]` tables (name and count) it opened.
 export class Document {
+    /// Source path.
     var file: String = "";
+    /// Parsed key and value entries.
     var entries: List<TomlEntry> = [];
+    /// Table names encountered in the file.
     var tables: List<String> = [];
+    /// Occurrences aligned with the table names.
     var counts: List<Int> = [];
 
     /// The entry `key` of table `table` (its `index`-th when repeated), or null.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing table, index or key yields null.
+    ///
+    /// @example
+    /// ```froglet
+    /// doc.get("plugin", 0, "name");
+    /// ```
     fun get(table: String, index: Int, key: String): TomlEntry? {
         // An index, not the element from inside the loop: the C backend mistypes an TomlEntry? returned from a for-in.
         Int at = -1;
@@ -43,6 +63,15 @@ export class Document {
     }
 
     /// How many `[[table]]` the file opened (1 for a plain `[table]` it opened, 0 when absent).
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing table yields zero.
+    ///
+    /// @example
+    /// ```froglet
+    /// doc.count("commands");
+    /// ```
     fun count(table: String): Int {
         for (i in 0..this.tables.length) {
             if (this.tables[i] == table) {
@@ -52,6 +81,16 @@ export class Document {
         return 0;
     }
 
+    /// Read a string from one table instance.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An absent entry returns an empty string. Use get to distinguish it from an explicit empty value.
+    ///
+    /// @example
+    /// ```froglet
+    /// doc.string("plugin", 0, "name");
+    /// ```
     fun string(table: String, index: Int, key: String): String {
         TomlEntry? e = this.get(table, index, key);
         if (e == null) {
@@ -60,6 +99,16 @@ export class Document {
         return e.text;
     }
 
+    /// Read the list of string values stored at a table key.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing entry yields an empty list.
+    ///
+    /// @example
+    /// ```froglet
+    /// doc.strings("plugin", 0, "roles");
+    /// ```
     fun strings(table: String, index: Int, key: String): List<String> {
         TomlEntry? e = this.get(table, index, key);
         if (e == null) {
@@ -73,6 +122,16 @@ export class Document {
         return one;
     }
 
+    /// Find the source line for a table entry to place a diagnostic.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The fallback line is 1 when no entry matches.
+    ///
+    /// @example
+    /// ```froglet
+    /// doc.line("plugin", 0, "name");
+    /// ```
     fun line(table: String, index: Int, key: String): Int {
         TomlEntry? e = this.get(table, index, key);
         if (e == null) {
@@ -265,6 +324,15 @@ fun value(entry: TomlEntry, text: String): Bool {
 }
 
 /// Reads a TOML text.
+///
+/// **Failure behavior**
+///
+/// Unsupported syntax adds diagnostics. Only use the parsed document after checking them.
+///
+/// @example
+/// ```froglet
+/// read(text, "plugin.toml", diagnostics);
+/// ```
 export fun read(text: String, file: String, diags: List<Diag>): Document {
     var doc = Document();
     doc.file = file;

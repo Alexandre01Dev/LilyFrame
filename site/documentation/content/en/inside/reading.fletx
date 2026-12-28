@@ -1,0 +1,25 @@
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page arrives as text. The first step turns it into a tree: each element, with what it holds.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
+
+        <h2>The file</h2>
+        <Excerpt id="inside/page" file="index.html"/>
+
+        <h2>The tree</h2>
+        <p>The engine reads the text letter by letter, then puts each element inside the one that is still open. For our page:</p>
+        <Code text={"html\n  head\n    meta, title, link\n  body\n    h1        Pond notes\n    p.note    Nine lily pads, shared in three.\n    button    Count them\n    script"}/>
+        <p>It follows the rules that the HTML Standard writes for every browser, as Chromium 152 applies them. A closing tag that you forget is put where a browser puts it, so the tree is the same.</p>
+        <p>A page without <code>&lt;!doctype html&gt;</code> is read in the old way that browsers keep for old pages, called quirks mode.</p>
+
+        <h2>A file that someone else wrote</h2>
+        <p>The reader is made to take any text. The time it takes grows with the length of the file, however badly the tags are nested, and no element is put deeper than Chromium puts one.</p>
+        <p>The same reader serves the page and its scripts: what you give to <code>innerHTML</code> is read the same way.</p>
+
+        <h2>Where to read</h2>
+        <p>The folder <code>native/lilyframe-html</code>. Next: <Xref page="inside/styles">find each element’s style</Xref>.</p>
+    </Page>;
+}

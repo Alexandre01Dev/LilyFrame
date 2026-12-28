@@ -3940,7 +3940,7 @@ impl Context {
         let unpremultiply = self.attrs.premultiplied && self.attrs.alpha;
         let Some(e) = self.exec.as_mut() else { return false };
         // (By the GPU alone, where the program that shows it says it can.)
-        let shared = read && shown && crate::shared::wanted() && e.present_shared(unpremultiply).is_some_and(|handle| crate::shared::mark(out, handle));
+        let shared = read && shown && crate::shared::wanted() && e.present_shared(unpremultiply).is_some_and(|texture| crate::shared::mark(out, texture));
         let ok = shared || read && e.present(out, unpremultiply);
         if mode != 0 && read {
             self.dirty = false;

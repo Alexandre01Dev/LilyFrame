@@ -1,0 +1,18 @@
+[plugin]
+id = "words"
+version = "0.1.0"
+runtime = "froglet"
+module = "plugins.words"
+
+[[contributes.sections]]
+sheet = "Settings"
+name = "Count"
+title = "words.Count"
+
+[[contributes.commands]]
+id = "words.open"
+title = "words.open"
+opens = "Settings.Count"
+
+[permissions]
+roles = []

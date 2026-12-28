@@ -1,0 +1,41 @@
+include std.dom;
+include std.json as json;
+
+// jars holds a number for each flavour, in the order of names.
+export record Order {
+    id: Int, name: String, jars: List<Int>, step: Int
+}
+
+store {
+    flavours: List<String> = [
+        "Cherry", "Apricot", "Plum", "Pear",
+    ]
+    orders: List<Order> = List<Order>()
+}
+
+// The jars of this flavour that are still to make.
+export fun toMake(kind: Int): Int {
+    var all = 0;
+    for (order in orders()) {
+        if (order.step == 0) { all += order.jars[kind]; }
+    }
+    return all;
+}
+
+// To make, then ready, then given.
+export fun advance(id: Int): Void {
+    setOrders(orders().map(one -> if (one.id != id) one
+        else Order(id: id, name: one.name,
+            jars: one.jars, step: one.step + 1)).toList());
+}
+
+export fun add(name: String, jars: List<Int>): Void {
+    const more = orders()[:];
+    more.add(Order(id: more.length + 1, name: name,
+        jars: jars, step: 0));
+    setOrders(more);
+}
+
+export fun read(text: String): Void {
+    setOrders(json.decode<List<Order>>(text));
+}

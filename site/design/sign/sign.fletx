@@ -1,0 +1,81 @@
+include std.dom;
+include "sign.moss" as s;
+import kit.{tr, Piece, Shown};
+import number.{megabytes, onDisk, graphics, Measure};
+
+export record Point { x: Float, y: Float }
+
+/// For the pages: the paper sign, how much less the lighter window takes. Its point is on the left, or on the right with back.
+/// The paper widens with its words, the point keeps its shape.
+export fun Sign(number: String, word: String, back: Bool = false): Node { return paper(number, word, back, null, 0.0); }
+
+fun paper(number: String, word: String, back: Bool, at: Point?, lean: Float): Element {
+    const sign = <p class={s.signPaper(back: back, tied: at != null)}>
+        <svg class={s.signPoint(back: back)} viewBox="0 0 20 60" preserveAspectRatio="none" aria-hidden="true"><path d={if (back) "M1 0 20 30 1 60H0V0Z" else "M19 0 0 30 19 60H20V0Z"}/></svg>
+        <b class={s.signNumber}>{number}</b><span class={s.signWord}>{word}</span>
+    </p>;
+    if (at != null) {
+        sign.style.setProperty("--x", str(at.x) + "px");
+        sign.style.setProperty("--y", str(at.y) + "px");
+        sign.style.setProperty("--lean", str(lean) + "deg");
+    }
+    return sign;
+}
+
+/// The sign on its twine, from one window's ring to the other's, in pixels of the box that holds it. It leans with the twine, 5 degrees at most.
+export fun Hung(number: String, word: String, from: Point, to: Point, back: Bool = false): Node {
+    // the curve goes down from the higher ring, further than from the lower one
+    const w = to.x - from.x;
+    const down = from.y < to.y;
+    const a = Point(x: from.x + w * (if (down) 0.315 else 0.395), y: from.y + (if (down) 65.7 else 47.6));
+    const b = Point(x: to.x - w * (if (down) 0.395 else 0.315), y: to.y + (if (down) 47.6 else 65.7));
+    const middle = Point(x: (from.x + 3.0 * a.x + 3.0 * b.x + to.x) / 8.0, y: (from.y + 3.0 * a.y + 3.0 * b.y + to.y) / 8.0);
+    // under 8 degrees an angle is its slope, near enough; above, the sign stops leaning
+    const slope = (b.y + to.y - from.y - a.y) / (b.x + to.x - from.x - a.x) * 57.3 * 0.6;
+    const lean = if (slope > 5.0) 5.0 else if (slope < -5.0) -5.0 else slope;
+    const d = "M" + pair(from) + "C" + pair(a) + " " + pair(b) + " " + pair(to);
+    return <div>
+        {paper(number, word, back, middle, lean)}
+        <svg class={s.signTwine} aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
+            <path class={s.signStrand(part: SignStrandPart.edge)} d={d}/>
+            <path class={s.signStrand(part: SignStrandPart.body)} d={d}/>
+            <path class={s.signStrand(part: SignStrandPart.light)} d={d}/>
+            <circle class={s.signRing} cx={from.x} cy={from.y} r="4"/>
+            <circle class={s.signRing} cx={to.x} cy={to.y} r="4"/>
+        </svg>
+    </div>;
+}
+
+fun pair(p: Point): String { return str(p.x) + " " + str(p.y); }
+
+/// Two plain windows, and what hangs between them.
+fun Scene(back: Bool, long: Bool, children: List<Node>): Node {
+    return <div class={s.signHang}>
+        <i class={s.signStub(low: back)}></i>
+        <div class={s.signGap(long: long)}>{children}</div>
+        <i class={s.signStub(low: !back)}></i>
+    </div>;
+}
+
+export fun SignSheet(): Node {
+    const less = fun(): String { return tr(fr: "de moins", en: "less"); };
+    return <Piece id="sign" title={fun(): String { return tr(fr: "La pancarte et sa ficelle", en: "The paper sign and its twine"); }}
+        about={fun(): String { return tr(fr: "Elle dit l’écart entre deux fenêtres. Sa pointe est du côté de la plus légère, et elle suit la pente de la ficelle.", en: "It gives the gap between two windows. Its point is on the side of the lighter one, and it leans with the twine."); }}>
+        <Shown says={fun(): String { return tr(fr: "Pointe à gauche", en: "Point on the left"); }}>
+            <Scene back={false} long={false}><Hung number={gap("64")} word={less()} from={Point(x: 0.0, y: 14.3)} to={Point(x: 190.2, y: 50.4)}/></Scene>
+        </Shown>
+        <Shown says={fun(): String { return tr(fr: "Pointe à droite", en: "Point on the right"); }}>
+            <Scene back={true} long={false}><Hung back={true} number={gap("64")} word={less()} from={Point(x: 0.0, y: 50.4)} to={Point(x: 190.2, y: 14.3)}/></Scene>
+        </Shown>
+        <Shown says={fun(): String { return tr(fr: "Texte long", en: "Long text"); }}>
+            <Scene back={false} long={true}><Hung number={gap("64")} word={tr(fr: "de moins qu’Electron", en: "less than Electron")} from={Point(x: 0.0, y: 14.3)} to={Point(x: 240.0, y: 50.4)}/></Scene>
+        </Shown>
+        <Shown says={fun(): String { return tr(fr: "Sans ficelle", en: "Without the twine"); }}><Sign number={gap("116")} word={less()}/></Shown>
+        <Shown says={fun(): String { return tr(fr: "Sur un téléphone, une ligne", en: "On a phone, a line"); }}>
+            <Measure narrow={true} number={megabytes(28.6)} name="LilyFrame" lines={[graphics(7.5), onDisk(26.4)]} less={gap("64") + " " + less()}/>
+        </Shown>
+    </Piece>;
+}
+
+/// The gap is a whole number of megabytes: 92.6 less 28.6 on macOS, 157.1 less 41.5 on Windows.
+fun gap(n: String): String { return n + " " + tr(fr: "Mo", en: "MB"); }

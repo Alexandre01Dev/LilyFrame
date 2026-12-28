@@ -1,0 +1,41 @@
+include std.dom;
+include std.json as json;
+
+// jars a un nombre par parfum, dans l’ordre de flavours.
+export record Order {
+    id: Int, name: String, jars: List<Int>, step: Int
+}
+
+store {
+    flavours: List<String> = [
+        "Cerise", "Abricot", "Prune", "Poire",
+    ]
+    orders: List<Order> = List<Order>()
+}
+
+// Les pots de ce parfum qui restent à faire.
+export fun toMake(kind: Int): Int {
+    var all = 0;
+    for (order in orders()) {
+        if (order.step == 0) { all += order.jars[kind]; }
+    }
+    return all;
+}
+
+// À faire, puis prêt, puis donné.
+export fun advance(id: Int): Void {
+    setOrders(orders().map(one -> if (one.id != id) one
+        else Order(id: id, name: one.name,
+            jars: one.jars, step: one.step + 1)).toList());
+}
+
+export fun add(name: String, jars: List<Int>): Void {
+    const more = orders()[:];
+    more.add(Order(id: more.length + 1, name: name,
+        jars: jars, step: 0));
+    setOrders(more);
+}
+
+export fun read(text: String): Void {
+    setOrders(json.decode<List<Order>>(text));
+}

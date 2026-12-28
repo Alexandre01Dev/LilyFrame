@@ -1,0 +1,93 @@
+// from: 9add7d4b
+include std.dom;
+import site.{Page, Lead, Example, Xref, Yet, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un seul élément, <code>&lt;input&gt;</code>, et son <code>type</code> choisit le champ : une ligne de texte, une case à cocher, une date, un curseur.</Lead>
+        <Example id="reference/html/inputs"/>
+        <p>Changez un champ dans la fenêtre : la ligne sous le formulaire donne son type et sa valeur. Les couleurs et les coins viennent de la feuille de style.</p>
+        <h2>L’élément</h2>
+        <h3 id="el-input"><code>&lt;input&gt;</code></h3>
+        <p>Un champ. Sa valeur se lit et s’écrit avec <code>element.value</code>, toujours sous forme de texte.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>type</code></td><td>le genre de champ, <code>text</code> sans lui</td></tr>
+                <tr><td><code>name</code></td><td>le nom sous lequel la valeur est envoyée</td></tr>
+                <tr><td><code>value</code></td><td>la valeur au départ</td></tr>
+                <tr><td><code>placeholder</code></td><td>un mot gris tant qu’un champ de texte est vide</td></tr>
+                <tr><td><code>required</code></td><td>à remplir</td></tr>
+                <tr><td><code>disabled</code>, <code>readonly</code></td><td>désactivé ; en lecture seule</td></tr>
+                <tr><td><code>maxlength</code></td><td>le plus grand nombre de lettres qu’on peut taper</td></tr>
+                <tr><td><code>min</code>, <code>max</code>, <code>step</code></td><td>les limites et les pas des nombres, curseurs et dates</td></tr>
+                <tr><td><code>checked</code></td><td>cochée au départ</td></tr>
+                <tr><td><code>autofocus</code></td><td>reçoit le clavier à l’ouverture</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : du petit texte en Arial dans une bordure en creux. La feuille de style change tout cela.</p>
+        <h2>Le texte, type par type</h2>
+        <table>
+            <thead><tr><th>Type</th><th>Le champ</th><th>Clavier et souris</th></tr></thead>
+            <tbody>
+                <tr><td><code>text</code></td><td>une ligne de texte</td><td>taper, se déplacer avec les flèches, <code>Home</code> et <code>End</code>, sélectionner, copier, coller, annuler</td></tr>
+                <tr><td><code>search</code></td><td>une ligne pour chercher</td><td>comme <code>text</code></td></tr>
+                <tr><td><code>email</code></td><td>une adresse de courriel</td><td>comme <code>text</code>. <code>:invalid</code> signale une mauvaise adresse</td></tr>
+                <tr><td><code>password</code></td><td>un secret, affiché en points</td><td>comme <code>text</code></td></tr>
+                <tr><td><code>tel</code></td><td>un numéro de téléphone</td><td>comme <code>text</code></td></tr>
+                <tr><td><code>url</code></td><td>une adresse web</td><td>comme <code>text</code></td></tr>
+                <tr><td><code>number</code></td><td>un nombre</td><td>taper les chiffres. <code>stepUp()</code> et <code>stepDown()</code> l’avancent ou le reculent d’un <code>step</code></td></tr>
+            </tbody>
+        </table>
+        <p>La touche <code>Entrée</code> dans l’un de ces champs envoie le formulaire. On saute un mot avec <code>Option</code> et une flèche sur Mac, avec <code>Ctrl</code> ailleurs.</p>
+        <h2>Dates et heures</h2>
+        <table>
+            <thead><tr><th>Type</th><th>Sa valeur</th></tr></thead>
+            <tbody>
+                <tr><td><code>date</code></td><td><code>2026-05-04</code></td></tr>
+                <tr><td><code>time</code></td><td><code>09:30</code></td></tr>
+                <tr><td><code>datetime-local</code></td><td><code>2026-05-04T09:30</code></td></tr>
+                <tr><td><code>month</code></td><td><code>2026-05</code></td></tr>
+                <tr><td><code>week</code></td><td><code>2026-W19</code></td></tr>
+            </tbody>
+        </table>
+        <p>Chaque partie du champ se tape à part, ou se change avec les flèches haut et bas. La petite icône ouvre un calendrier ou une liste d’heures, que les flèches et <code>Entrée</code> pilotent aussi.</p>
+        <h2>Les choix</h2>
+        <table>
+            <thead><tr><th>Type</th><th>Le champ</th><th>Clavier et souris</th></tr></thead>
+            <tbody>
+                <tr><td><code>checkbox</code></td><td>une case à cocher</td><td>un clic ou <code>Espace</code>. Lire <code>element.checked</code></td></tr>
+                <tr><td><code>radio</code></td><td>un parmi plusieurs, ceux qui ont le même <code>name</code></td><td>un clic ou <code>Espace</code></td></tr>
+                <tr><td><code>range</code></td><td>un curseur</td><td>un clic, les flèches, <code>Home</code>, <code>End</code>, <code>Page Up</code>, <code>Page Down</code></td></tr>
+                <tr><td><code>color</code></td><td>un échantillon de la couleur de <code>value</code>, <code>#rrggbb</code></td><td>un script règle la valeur</td></tr>
+                <tr><td><code>file</code></td><td>un bouton et le nom du fichier</td><td>lire <code>element.files</code></td></tr>
+                <tr><td><code>hidden</code></td><td>pas dessiné. Sa valeur part avec le formulaire</td><td>aucun</td></tr>
+            </tbody>
+        </table>
+        <p>Une fenêtre pour choisir une couleur avec <code>type="color"</code> : <Yet/> Aujourd’hui, proposez quelques pastilles en boutons <code>radio</code>, chacune avec sa couleur dans <code>value</code>.</p>
+        <p>La fenêtre de choix de <code>type="file"</code> : <Yet/> Aujourd’hui, demandez le fichier avec <code>window.lilyframe.dialog.showOpenDialog()</code>, comme dans <Xref page="learn/19-files">la leçon sur les fichiers</Xref>.</p>
+        <h2>Les boutons</h2>
+        <table>
+            <thead><tr><th>Type</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>button</code></td><td>rien à lui seul : votre script écoute</td></tr>
+                <tr><td><code>submit</code></td><td>envoie le formulaire</td></tr>
+                <tr><td><code>reset</code></td><td>remet chaque champ comme au départ</td></tr>
+                <tr><td><code>image</code></td><td>une image, prise dans <code>src</code>, qui envoie le formulaire. Donnez-lui <code>alt</code></td></tr>
+            </tbody>
+        </table>
+        <h2>Vérifier ce qui est saisi</h2>
+        <p>Pour un champ <code>required</code>, et pour un <code>email</code>, le sélecteur <code>:invalid</code> suit chaque touche : l’exemple s’en sert pour tracer une bordure rouge.</p>
+        <p>Les autres règles se vérifient par votre script, à l’envoi. Le formulaire part dès qu’on le demande : c’est donc dans <code>submit</code> que l’on accepte ou que l’on refuse une valeur.</p>
+        <Code file="check.js" text={"form.addEventListener(\"submit\", (event) => {\n" +
+            "  event.preventDefault();\n" +
+            "  const age = Number(form.elements.age.value);\n" +
+            "  if (age < 1 || age > 9) {\n" +
+            "    out.value = \"Entre 1 et 9.\";\n" +
+            "    return;\n" +
+            "  }\n" +
+            "  send(age);\n" +
+            "});"}/>
+        <p><code>maxlength</code> n’a pas besoin de script : le champ ne prend pas une lettre de plus.</p>
+    </Page>;
+}

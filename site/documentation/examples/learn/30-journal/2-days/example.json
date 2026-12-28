@@ -1,0 +1,24 @@
+{
+    "id": "learn/30-journal/2-days",
+    "folder": "journal",
+    "after": "learn/30-journal/1-page",
+    "order": [
+        "days.flet",
+        "journal.fletx",
+        "days.js",
+        "journal.js",
+        "index.html",
+        "journal.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web journal -o out\nfroglight --site out --size 760x520",
+        "html": "froglight --site journal --size 760x520",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "light": "light-dark(#e6f2ef, #17323b)",
+        "height": 520,
+        "under": true,
+        "page": "index.html"
+    }
+}

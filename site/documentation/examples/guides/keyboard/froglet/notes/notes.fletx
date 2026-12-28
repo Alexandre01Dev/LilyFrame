@@ -1,0 +1,45 @@
+include std.dom;
+include "notes.css" as css;
+
+export fun App(): Node {
+    const notes = [
+        "Buy lilies",
+        "Call Mint",
+        "Water the pond"];
+    state open = "No note is open.";
+    var at = 0;   // The line that has the arrows.
+
+    fun move(to: Int): Void {
+        at = (to + notes.length) % notes.length;
+        document.getElementById("note${at}")?.focus();
+    }
+
+    window.addEventListener("keydown", fun(e: Event) {
+        if (e.key == "ArrowDown") {
+            e.preventDefault();
+            move(at + 1);
+        }
+        if (e.key == "ArrowUp") {
+            e.preventDefault();
+            move(at - 1);
+        }
+        if (e.key == "Escape") {
+            open = "No note is open.";
+        }
+    });
+
+    return <main>
+        <h1>Arrows, Enter, Escape</h1>
+        <ul>
+            {for (i in 0..notes.length) key(i)
+                <li><button id={"note${i}"}
+                    onClick={fun(e: Event) {
+                        at = i;
+                        open = notes[i];
+                    }}>
+                    {notes[i]}
+                </button></li>}
+        </ul>
+        <p role="status">{open}</p>
+    </main>;
+}

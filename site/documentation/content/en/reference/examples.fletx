@@ -7,16 +7,16 @@ export fun App(): Node {
         <h2>Build a notebook</h2>
         <ul>
             <li><Xref page="learn/01-window">Open a window and write a note</Xref></li>
-            <li><Xref page="learn/03-layout">Keep the note readable in a narrow window</Xref></li>
-            <li><Xref page="learn/08-keep">Recover a draft on the next launch</Xref></li>
+            <li><Xref page="learn/04-layout">Keep the note readable in a narrow window</Xref></li>
+            <li><Xref page="learn/20-keep">Recover a draft on the next launch</Xref></li>
             <li><Xref page="guides/open-save">Choose a file and save the note</Xref></li>
-            <li><Xref page="learn/09-menu">Control the notebook from its menu</Xref></li>
+            <li><Xref page="learn/21-menu">Control the notebook from its menu</Xref></li>
         </ul>
         <h2>Respond to user actions</h2>
         <ul>
-            <li><Xref page="learn/13-froglet">Tick a task and update the count</Xref></li>
-            <li><Xref page="learn/14-screens">Reserve “Under the willow” for Mint and check the list</Xref></li>
-            <li><Xref page="learn/10-node">Change a letter and recompute the text fingerprint with Node</Xref></li>
+            <li><Xref page="learn/11-components">Tick a task and update the count</Xref></li>
+            <li><Xref page="learn/12-screens">Reserve “Under the willow” for Mint and check the list</Xref></li>
+            <li><Xref page="learn/22-node">Change a letter and recompute the text fingerprint with Node</Xref></li>
         </ul>
         <h2>Check the result</h2>
         <ul>

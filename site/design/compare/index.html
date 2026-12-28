@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The comparison line</title>
+<link rel="icon" href="../../computer/page/pond.svg">
+<link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../sheet.css"><link rel="stylesheet" href="../choice/choice.css"><link rel="stylesheet" href="../button/button.css"><link rel="stylesheet" href="../number/number.css"><link rel="stylesheet" href="compare.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<main class="sheet">
+  <section class="piece" id="compare">
+    <div class="about">
+      <h2><span lang="fr">Une ligne de comparaison</span><span lang="en">A comparison line</span></h2>
+      <p><span lang="fr">Un nom, une barre, un chiffre. Dans un groupe, toutes les barres partent de zéro et ont la même échelle.</span><span lang="en">A name, a bar, a number. In a group, every bar starts from zero and has the same scale.</span></p>
+      <p><span lang="fr">Elle servira à la page Comparer, bientôt.</span><span lang="en">It is for the Compare page, coming soon.</span></p>
+    </div>
+    <div class="states">
+      <figure class="state wide">
+        <div data-piece="compare">
+          <div class="picker">
+            <p id="compare-what"><span lang="fr">Ce que prend le même petit chat</span><span lang="en">What the same small chat takes</span></p>
+            <div class="choice" role="radiogroup" aria-labelledby="compare-what">
+              <button type="button" role="radio" data-v="memory" aria-checked="true" tabindex="0"><span lang="fr">Mémoire</span><span lang="en">Memory</span></button>
+              <button type="button" role="radio" data-v="graphics" aria-checked="false" tabindex="-1"><span lang="fr">Graphismes</span><span lang="en">Graphics</span></button>
+              <button type="button" role="radio" data-v="disk" aria-checked="false" tabindex="-1"><span lang="fr">Disque</span><span lang="en">Disk</span></button>
+            </div>
+          </div>
+          <ul class="compare" role="list" aria-labelledby="compare-what" style="--max:100" data-memory="100" data-graphics="8" data-disk="350">
+            <li class="scale" aria-hidden="true"><span>0</span><b><span lang="fr">100 Mo</span><span lang="en">100 MB</span></b></li>
+            <li class="ours" style="--v:28.6" data-memory="28.6" data-graphics="7.5" data-disk="26.4"><span class="name">LilyFrame<small><span lang="fr">Sans JavaScript</span><span lang="en">Without JavaScript</span></small></span><i class="bar"></i><b><span lang="fr">28,6 Mo</span><span lang="en">28.6 MB</span></b></li>
+            <li class="ours" style="--v:33.6" data-memory="33.6" data-graphics="7.4" data-disk="76.6"><span class="name">LilyFrame Unbound<small><span lang="fr">Avec JavaScript</span><span lang="en">With JavaScript</span></small></span><i class="bar"></i><b><span lang="fr">33,6 Mo</span><span lang="en">33.6 MB</span></b></li>
+            <li style="--v:92.6" data-memory="92.6" data-graphics="6.9" data-disk="300.6"><span class="name">Electron</span><i class="bar"></i><b><span lang="fr">92,6 Mo</span><span lang="en">92.6 MB</span></b></li>
+            <li class="absent soon"><span class="name">Tauri</span><b><span lang="fr">Bientôt</span><span lang="en">Coming soon</span></b></li>
+            <li class="absent soon"><span class="name">CEF</span><b><span lang="fr">Bientôt</span><span lang="en">Coming soon</span></b></li>
+          </ul>
+          <p class="measured"><span lang="fr">Mesuré le 27 décembre 2026 sur un Mac M1 Pro, macOS 27, fenêtre ouverte, dix secondes au repos, cinq essais. Electron 44, repris d’une app installée.</span><span lang="en">Measured on 27 December 2026 on an M1 Pro Mac, macOS 27, window open, ten seconds at rest, five runs. Electron 44, taken from an installed app.</span> <a class="link" href="#compare" lang="fr">Voir les mesures</a><a class="link" href="#compare" lang="en">See the measurements</a></p>
+          <p class="aloud" aria-live="polite"></p>
+        </div>
+      </figure>
+      <div class="lines">
+        <figure class="state line">
+          <ul class="compare" role="list" style="--max:100">
+            <li class="ours" style="--v:28.6"><span class="name">LilyFrame</span><i class="bar"></i><b><span lang="fr">28,6 Mo</span><span lang="en">28.6 MB</span></b></li>
+          </ul>
+          <figcaption><span lang="fr">Mesuré, échelle de 100 Mo</span><span lang="en">Measured, scale of 100 MB</span></figcaption>
+        </figure>
+        <figure class="state line">
+          <ul class="compare" role="list" style="--max:100">
+            <li class="ours absent"><span class="name">LilyFrame<small><span lang="fr">Graphismes, sous Windows</span><span lang="en">Graphics, on Windows</span></small></span><b><span lang="fr">Pas mesuré</span><span lang="en">Not measured</span></b></li>
+          </ul>
+          <figcaption><span lang="fr">Pas mesuré</span><span lang="en">Not measured</span></figcaption>
+        </figure>
+        <figure class="state line">
+          <ul class="compare" role="list" style="--max:100">
+            <li class="absent soon"><span class="name">Tauri</span><b><span lang="fr">Bientôt</span><span lang="en">Coming soon</span></b></li>
+          </ul>
+          <figcaption><span lang="fr">Bientôt</span><span lang="en">Coming soon</span></figcaption>
+        </figure>
+        <figure class="state line">
+          <ul class="compare" role="list" style="--max:350">
+            <li class="ours" style="--v:26.4"><span class="name">LilyFrame</span><i class="bar"></i><b><span lang="fr">26,4 Mo</span><span lang="en">26.4 MB</span></b></li>
+            <li style="--v:300.6"><span class="name">Electron</span><i class="bar"></i><b><span lang="fr">300,6 Mo</span><span lang="en">300.6 MB</span></b></li>
+          </ul>
+          <figcaption><span lang="fr">Une petite valeur à côté d’une grande, échelle de 350 Mo</span><span lang="en">A small value beside a large one, scale of 350 MB</span></figcaption>
+        </figure>
+        <figure class="state line">
+          <ul class="compare" role="list" style="--max:100">
+            <li class="ours" style="--v:33.6"><span class="name">LilyFrame Unbound <span lang="fr">avec JavaScript</span><span lang="en">with JavaScript</span></span><i class="bar"></i><b><span lang="fr">33,6 Mo</span><span lang="en">33.6 MB</span></b></li>
+          </ul>
+          <figcaption><span lang="fr">Un nom long</span><span lang="en">A long name</span></figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+</main>
+<script type="module">
+import { choice } from '../choice/choice.js'
+import { compare } from './compare.js'
+for (const e of document.querySelectorAll('.choice')) choice(e)
+for (const e of document.querySelectorAll('[data-piece=compare]')) compare(e)
+</script>
+</body>
+</html>

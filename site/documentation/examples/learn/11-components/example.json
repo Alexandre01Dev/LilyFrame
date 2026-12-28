@@ -1,0 +1,7 @@
+{
+    "id": "learn/11-components",
+    "folder": "tasks",
+    "order": ["tasks.fletx", "row.fletx", "tasks.moss"],
+    "run": "frog build --target web tasks/tasks.fletx -o out\nfroglight --site out --page tasks.html --size 480x360",
+    "window": { "height": 320, "scheme": true }
+}

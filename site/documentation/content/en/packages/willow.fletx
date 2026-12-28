@@ -1,0 +1,60 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A 3D scene written as tags: a camera, a light, shapes. <code>lilyframe.willow</code> finds what is out of sight, makes the shadows and says what is under the pointer.</Lead>
+        <Example id="packages/willow"/>
+        <p>Drag to turn around the frog, turn the wheel to come nearer. The frog is made of nine balls, and its leaf is a ball pressed flat.</p>
+
+        <h2>Add it</h2>
+        <p>Three packages: the scene, the drawing, and the tags.</p>
+        <Excerpt id="packages/willow" file="project.pad"/>
+
+        <h2>Write the scene</h2>
+        <Excerpt id="packages/willow" file="main.fletx" lines="20-31"/>
+        <p>Give the <code>Scene</code> a size in your style sheet. <code>label</code> says to a person who does not see it what it shows, and <code>fallback</code> stands there when there is no WebGL2.</p>
+        <p>For what moves at each picture, keep a <code>Thing</code> of yours, change it in <code>onFrame</code> and give it to a <code>Group</code>: nothing is made again. For a few shapes, a <code>state</code> is simpler. For who asks for less motion, the scene draws one picture, and again when the mouse turns it.</p>
+
+        <h2>The tags</h2>
+        <table>
+            <thead><tr><th>Tag</th><th>What it takes</th></tr></thead>
+            <tbody>
+                <tr><td><code>Scene</code></td><td><code>label</code>, <code>className</code>, <code>ambient</code>, <code>onFrame</code>, <code>onDraw</code>, <code>own</code>, <code>fallback</code></td></tr>
+                <tr><td><code>Camera</code></td><td><code>at</code>, <code>look</code>, <code>angle</code>, <code>near</code>, <code>far</code>, <code>orbit</code>, <code>lowest</code></td></tr>
+                <tr><td><code>Light</code></td><td><code>kind</code> (<code>"sun"</code> or <code>"lamp"</code>), <code>at</code>, <code>color</code>, <code>strength</code>, <code>reach</code>, <code>shadow</code></td></tr>
+                <tr><td><code>Box</code></td><td><code>shape</code> for its width, height and depth</td></tr>
+                <tr><td><code>Sphere</code></td><td><code>rings</code> for how fine it is</td></tr>
+                <tr><td><code>Plane</code></td><td>lies flat; <code>squares</code> to cut it for a shader</td></tr>
+                <tr><td><code>Mesh</code></td><td>any <code>Form</code>, made once and kept</td></tr>
+                <tr><td><code>Points</code></td><td>points that no light reaches, <code>dot</code> pixels wide</td></tr>
+                <tr><td><code>Model</code></td><td>a <code>.glb</code> file, <code>src</code></td></tr>
+                <tr><td><code>Group</code></td><td>what it holds moves with it: <code>at</code>, <code>turn</code>, <code>size</code>, <code>thing</code></td></tr>
+                <tr><td><code>Effect</code></td><td>a shader over the whole picture</td></tr>
+            </tbody>
+        </table>
+        <p>Shapes take <code>at</code>, <code>turn</code> (in radians), <code>size</code>, <code>material</code> or <code>shader</code>. <code>onClick</code>, <code>onHover</code> and <code>onDrag</code> work on shapes, models and groups.</p>
+        <p><code>shadow</code> on one sun says how far around what the camera looks at it makes shadows: the smaller, the sharper. What is transparent casts none, and <code>material.casts = false</code> takes a thing out.</p>
+        <p>A <code>.glb</code> file is read as one that may be hostile: 64 MiB at most, every place checked, no address in it followed. Its animations and skins are left out, and the console says so.</p>
+        <p>The package's <code>host.flet</code> exports <code>PageMaths</code> and <code>PageBytes</code>: faster matrices and file bytes for a page.</p>
+
+        <h2>The scene alone</h2>
+        <p><code>graphic.willow</code> knows no page: a game can use it and draw its list itself.</p>
+        <table>
+            <thead><tr><th>Name</th><th>What it is</th></tr></thead>
+            <tbody>
+                <tr><td><code>Scene</code></td><td><code>root</code>, <code>camera</code>, <code>ambient</code>; <code>frame(width, height)</code> gives the draws, <code>under(x, y)</code> what is under a point</td></tr>
+                <tr><td><code>Thing</code></td><td><code>at</code>, <code>turn</code>, <code>size</code>, <code>isShown</code>, <code>add</code>, <code>leave</code></td></tr>
+                <tr><td><code>Mesh</code>, <code>Light</code>, <code>Camera</code></td><td>the things of the scene</td></tr>
+                <tr><td><code>Hit</code></td><td><code>mesh</code>, <code>at</code>, <code>far</code></td></tr>
+                <tr><td><code>Form</code>, <code>Channel</code></td><td>numbers for each point</td></tr>
+                <tr><td><code>box</code>, <code>ball</code>, <code>plane</code>, <code>points</code></td><td>ready forms</td></tr>
+                <tr><td><code>Material</code>, <code>Paint</code>, <code>Lights</code></td><td><code>Paint(color, roughness, metalness, glow, picture, mix, twoSided)</code>; a <code>Material</code> of your own holds any shader</td></tr>
+                <tr><td><code>Draw</code>, <code>Frame</code>, <code>Shade</code>, <code>Mix</code></td><td>what a host draws: solid, over or added</td></tr>
+                <tr><td><code>Orbit</code></td><td>turns a camera around what it looks at: <code>turn</code>, <code>nearer</code></td></tr>
+                <tr><td><code>Model</code>, <code>readGlb</code>, <code>Image</code></td><td>a <code>.glb</code> read from <code>Bytes</code></td></tr>
+                <tr><td><code>Json</code>, <code>readJson</code>, <code>Bytes</code>, <code>floatAt</code>, <code>Maths</code></td><td>what the reader of files and the scene use; a host can give its own</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

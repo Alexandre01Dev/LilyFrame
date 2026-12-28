@@ -1,0 +1,15 @@
+include std.dom;
+
+export fun App(): Node {
+    state said = "";
+
+    return <main>
+        <h1>Pond notes</h1>
+        <label for="note">Your note</label>
+        <textarea id="note" rows="3"></textarea>
+        <button onClick={fun(e: Event) {
+            said = "Saved.";
+        }}>Save</button>
+        <p role="status">{said}</p>
+    </main>;
+}

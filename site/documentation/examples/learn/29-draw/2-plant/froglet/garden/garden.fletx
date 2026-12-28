@@ -1,0 +1,34 @@
+include std.dom;
+include "garden.css" as css;
+
+export fun App(): Node {
+    state colour = "#f2674a";
+
+    fun choose(next: String): Void {
+        colour = next;
+        send("colour", next);
+    }
+
+    return <main>
+        <canvas id="garden" role="img"
+            aria-label="A garden of flowers"></canvas>
+        <nav>
+            {for (one in ["#f2674a", "#8d6bea", "#f7c23c", "#fffaf0"])
+                <button value={one} aria-label={nameOf(one)}
+                    aria-pressed={one == colour}
+                    onClick={() -> choose(one)}></button>}
+            <button class={css.again}
+                onClick={() -> send("clear", "")}>
+                Start again</button>
+        </nav>
+    </main>;
+}
+
+fun nameOf(colour: String): String {
+    return match (colour) {
+        "#f2674a" => "Coral",
+        "#8d6bea" => "Violet",
+        "#f7c23c" => "Yellow",
+        _ => "White",
+    };
+}

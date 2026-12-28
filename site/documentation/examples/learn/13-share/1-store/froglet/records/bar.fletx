@@ -1,0 +1,12 @@
+include std.dom;
+include "records.css" as css;
+import music.{discs, playing};
+
+export fun Bar(): Node {
+    derived disc = discs()[playing() - 1];
+
+    return <footer class={css.bar}>
+        <i class={css.art} data-art={disc.art}></i>
+        <p><b>{disc.name}</b><span>{disc.by}</span></p>
+    </footer>;
+}
