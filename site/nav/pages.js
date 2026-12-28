@@ -10,7 +10,7 @@ export const PAGES = {
   ai: { url: 'ai/', group: 'make', ready: true, next: 'tests', en: ['AI', 'Your assistant sees your app.'], fr: ['IA', 'Votre assistant voit votre app.'] },
   tests: { url: 'tests/', group: 'make', ready: true, next: 'web', en: ['Test your app', 'The same test on three screens.'], fr: ['Tester votre app', 'Le même test sur trois écrans.'] },
   // (`said`: its name aloud)
-  web: { url: 'web/', said: 'LilyFramework', group: 'make', ready: true, next: 'compare', en: ['LilyFrame{work}', 'One project: the page and the app. Coming soon: the server too.'], fr: ['LilyFrame{work}', 'Un seul projet\u00a0: la page et l’app. Bientôt, le serveur aussi.'] },
+  web: { url: 'web/', said: 'LilyFramework', group: 'make', ready: true, next: 'compare', en: ['LilyFrame{work}', 'One project: the page, the app and the server.'], fr: ['LilyFrame{work}', 'Un seul projet\u00a0: la page, l’app et le serveur.'] },
   embed: { url: 'embed/', group: 'place', ready: true, next: 'enterprise', en: ['In your software', 'One new screen in the program you have.'], fr: ['Dans un logiciel', 'Un écran neuf dans le programme que vous avez.'] },
   games: { url: 'games/', group: 'place', ready: true, next: 'nano', en: ['Games and 3D', 'The life bar, the bag and the map are pages.'], fr: ['Jeux et 3D', 'La vie, le sac et la carte sont des pages.'] },
   nano: { url: 'nano/', group: 'place', ready: true, next: 'enterprise', en: ['Nano', 'A prototype for very small screens.'], fr: ['Nano', 'Un prototype pour les tout petits écrans.'] },

@@ -17,20 +17,20 @@ const BUILD = { client: 'frog build <b>--role client</b> <b>--platform web</b> <
 const code = s => line(s, false)
 
 export async function server(main, words, lang, calm) {
-  const t = words.server, soon = `<p class="web-soon">${t.soon}</p>`, box = document.createElement('div'); box.className = 'web-server'; main.append(box)
+  const t = words.server, box = document.createElement('div'); box.className = 'web-server'; main.append(box)
   const [service, keep] = await Promise.all([read('service.flet'), read('keep.flet')])
   const blocks = keep.slice(keep.findIndex(l => /^client import/.test(l))).join('\n').split('\n\n').flatMap((b, i) => i ? [b.split('\n')] : b.split(/\n(?=server import|@role)/).map(l => l.split('\n')))
-  box.innerHTML = `<section class="web-live" id="server"><div class="say"><h2>${t.title}</h2>${soon}<p class="lead">${t.lead}</p></div>
+  box.innerHTML = `<section class="web-live" id="server"><div class="say"><h2>${t.title}</h2><p class="lead">${t.lead}</p></div>
 <div class="relay"><figure class="side"><div class="half">${window_(words)}<iframe src="${APP}?lang=${lang}&two" title="${words.name}, ${t.app}" loading="lazy"></iframe></div><figcaption>${t.app}</figcaption></figure>
 <div class="road"><p class="name">service.flet</p><ol>${STOPS.map((s, i) => `<li><p>${t.stops[i]}</p><code>${code(service.find(l => s.test(l)))}</code></li>`).join('')}</ol></div>
 <figure class="side"><div class="half">${browser_(words)}<iframe src="${APP}?lang=${lang}&two" title="${words.name}, ${t.page}" loading="lazy"></iframe></div><figcaption>${t.page}</figcaption></figure>
 <svg class="threads" aria-hidden="true"></svg><svg class="hand" viewBox="0 0 24 28" width="26" height="30" aria-hidden="true"><path d="M3 2v20l5.2-4.6 3.5 8 3.9-1.7-3.5-7.9H19z" fill="#fff" stroke="#07181D" stroke-width="1.6" stroke-linejoin="round"/></svg></div><p class="measured">${t.note}</p></section>
-<section class="web-roles" id="roles"><div class="say"><h2>${t.roles}</h2>${soon}<p class="lead">${t.rolesLead}</p>
+<section class="web-roles" id="roles"><div class="say"><h2>${t.roles}</h2><p class="lead">${t.rolesLead}</p>
 <div class="programs" role="group" aria-label="${t.pick}">${Object.keys(ICON).map((k, i) => `<button type="button" data-v="${k}" aria-pressed="false"><svg viewBox="0 0 40 40" aria-hidden="true">${ICON[k]}</svg>${t.who[i]}</button>`).join('')}</div><p class="does">${t.does[0]}</p>
 <p class="build"><code>${BUILD.all}</code></p><p class="how">${t.build}</p></div>
 <div class="proof"><figure class="file"><figcaption>keep.flet</figcaption><pre><code>${code('...')}${blocks.map(b => `<span class="mine" data-of="${whose(b)}"><span>${b.map(code).join('')}</span></span>`).join('')}</code></pre></figure>
 <div class="refuse"><p>${t.refuse}</p><code>${code('import tables.{table};')}</code><code class="says">error FLET4129: A file marked 'role server' cannot be used by role client. Check the entry and imports.</code></div></div></section>
-<section class="web-rest" id="rest"><div class="say"><h2>${t.rest}</h2>${soon}</div><ul>${t.lines.map(([l, says]) => `<li><code>${code(l)}</code><p>${says}</p></li>`).join('')}</ul></section>`
+<section class="web-rest" id="rest"><div class="say"><h2>${t.rest}</h2></div><ul>${t.lines.map(([l, says]) => `<li><code>${code(l)}</code><p>${says}</p></li>`).join('')}</ul></section>`
   relay(box.querySelector('.web-live'), words, calm); roles(box.querySelector('.web-roles'), t.does, calm)
   const rest = box.querySelector('.web-rest'); if (calm) rest.classList.add('here'); else new IntersectionObserver((l, eye) => { if (l.some(e => e.isIntersecting)) { eye.disconnect(); rest.classList.add('here') } }, { threshold: .35 }).observe(rest)
 }

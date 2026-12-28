@@ -1,4 +1,4 @@
-// LilyFrame Web, the whole page. One app all along, a running diary written in Froglet, and one pink line: it cuts the app in two frames, it arrives with the
+// LilyFrame{work}, the whole page. One app all along, a running diary written in Froglet, and one pink line: it cuts the app in two frames, it arrives with the
 // files a visitor receives, it ties each line of code to what it makes, and at the end the app opens along it: a window on one side, a page on the other.
 import { nav } from '../../nav/nav.js'
 import { WEB } from '../../compare/data.js'
@@ -40,5 +40,5 @@ server(main, t, lang, calm).then(goTo, e => console.error(e))
 // The name: what stands between braces is a value. It takes the three things one project gives, once, and becomes the name.
 const word = $('.web-name b'); if (!calm) document.fonts.ready.then(async () => {
   const wait = ms => new Promise(r => setTimeout(r, ms)), own = word.textContent, wide = w => { word.textContent = w; word.style.width = ''; return word.getBoundingClientRect().width }, all = [...t.values, own], sizes = all.map(wide); word.textContent = own; word.style.width = sizes.at(-1) + 'px'; await wait(500)
-  for (const [i, w] of all.entries()) { word.classList.add('turns'); await wait(150); word.textContent = w; word.style.width = sizes[i] + 'px'; word.classList.remove('turns'); await wait(820) } word.style.width = ''
+  for (const [i, w] of all.entries()) { word.classList.add('turns'); await wait(150); word.textContent = w; word.style.width = sizes[i] + 'px'; await wait(270); word.classList.remove('turns'); await wait(680) } word.style.width = ''
 })
