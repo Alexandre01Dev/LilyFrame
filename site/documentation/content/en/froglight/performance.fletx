@@ -6,14 +6,12 @@ export fun App(): Node {
         <Lead>Your page stutters, or the fan starts. The Performance panel says in words what takes the time, and which figure to watch.</Lead>
         <p>Open the page with the inspector, or press <kbd>F12</kbd> in its window, then choose <em>Performance</em>:</p>
         <Run command="froglight --site notes --inspect"/>
-        <Shot src="examples/froglight/performance/output/panel.png" alt="The Performance panel: reserved memory 128 MB, 116 pictures a second, the processor at 91 % of a core. Below, What to look at: 7 slow pictures, mostly the page's JavaScript">
-            The panel speaks French on a computer in French, as here, and English elsewhere.
-        </Shot>
+        <Shot src="examples/froglight/performance/output/panel.png" alt="The Performance panel: reserved memory 142 MB, 106 frames a second, the processor at 81 % of one core. Below, What to look at: 11 slow frames, the page’s JavaScript took 80 % of their time"/>
 
         <h2>Find the cause</h2>
         <p>
-            This page moves 120 jars. <em>What to look at</em> gives the answer: the slow pictures come from the page’s JavaScript. Under it, the bar
-            says the same with figures. A picture took 7.9 ms, of which 7.2 for the scripts.
+            This page moves 120 jars. <em>What to look at</em> gives the answer: the slow frames come from the page’s JavaScript. Under it, the bar
+            says the same with figures. A frame took 8.6 ms, of which 7.9 for the scripts.
         </p>
         <p>
             The script changed a margin, then asked for the height of the shelf, for each jar. At each question, the engine had to lay the whole
@@ -21,8 +19,8 @@ export fun App(): Node {
         </p>
         <Change file="jars.js" text={" for (const [i, jar] of jars.entries()) {\n-  jar.style.marginTop = Math.round(6 + 6 * Math.sin(time / 300 + i)) + \"px\";\n-  shelf.offsetHeight;\n+  jar.style.transform = \"translateY(\" + 6 * Math.sin(time / 300 + i) + \"px)\";\n }"}/>
         <Pair>
-            <Shot src="examples/froglight/performance/output/before.png" alt="Before: 7.9 ms of work for a picture, 7.2 ms of it in the scripts">Before.</Shot>
-            <Shot src="examples/froglight/performance/output/after.png" alt="After: 3.7 ms of work for a picture, 2.6 ms of it in the scripts">After: less than half the work.</Shot>
+            <Shot src="examples/froglight/performance/output/before.png" alt="Before: 8.6 ms of work for a frame, 7.9 ms of it in the scripts">Before.</Shot>
+            <Shot src="examples/froglight/performance/output/after.png" alt="After: 2.6 ms of work for a frame, 1.4 ms of it in the scripts">After: less than a third of the work.</Shot>
         </Pair>
         <p>
             <code>transform</code> and <code>opacity</code> move or fade a box without laying the others out. That is the first thing to try.
@@ -34,16 +32,16 @@ export fun App(): Node {
             <tbody>
                 <tr><td>Reserved memory</td><td>what the page’s process has asked the system for. If it only ever goes up, something is kept: see <Xref page="guides/memory">what takes the memory</Xref></td></tr>
                 <tr><td>Graphics memory</td><td>what images and layers take on the graphics card. The total is given on Windows</td></tr>
-                <tr><td>Pictures a second</td><td>and how many came late</td></tr>
+                <tr><td>Frame rate</td><td>the pictures drawn in a second, and how many came late</td></tr>
                 <tr><td>Processor</td><td>100 % is one core, entirely busy</td></tr>
-                <tr><td>Where a picture’s time goes</td><td>scripts, styles and layout, drawing, waiting for the screen, mouse and keys. At 60 pictures a second, each has 17 ms</td></tr>
-                <tr><td>Slow pictures</td><td>the last ones, with what took their time</td></tr>
+                <tr><td>Where a frame’s time goes</td><td>scripts, styles and layout, drawing, waiting for the screen, mouse and keys. At 60 frames a second, each has 17 ms</td></tr>
+                <tr><td>Slow frames</td><td>the last ones, with what took their time</td></tr>
                 <tr><td>What the page holds</td><td>objects, images, elements, layers, requests. Press one to follow it over the minute</td></tr>
             </tbody>
         </table>
         <Care>
             The inspector takes a little time itself, and a window that is hidden goes as fast as it can: compare two versions in the same conditions,
-            and look at the milliseconds rather than at the pictures a second.
+            and look at the milliseconds rather than at the frame rate.
         </Care>
         <p>
             Measure on the oldest computer that you want to serve. To keep watch without looking,

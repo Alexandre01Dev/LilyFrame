@@ -1,4 +1,4 @@
-// from: 222dd4c1
+// from: bf32b1dc
 include std.dom;
 import site.{Page, Lead, Run, Shot, Pair, Change, Care, Xref};
 
@@ -7,7 +7,7 @@ export fun App(): Node {
         <Lead>Votre page saccade, ou le ventilateur se met en route. Le panneau Performance dit avec des mots ce qui prend le temps, et quel nombre surveiller.</Lead>
         <p>Ouvrez la page avec l’inspecteur, ou appuyez sur <kbd>F12</kbd> dans sa fenêtre, puis choisissez <em>Performance</em> :</p>
         <Run command="froglight --site notes --inspect"/>
-        <Shot src="examples/froglight/performance/output/panel.png" alt="Le panneau Performance : 128 Mo de mémoire réservée, 116 images par seconde, le processeur à 91 % d’un cœur. En dessous, À regarder : 7 images lentes, surtout le JavaScript de la page"/>
+        <Shot src="examples/froglight/performance/output/panel.fr.png" alt="Le panneau Performance : 128 Mo de mémoire réservée, 116 images par seconde, le processeur à 91 % d’un cœur. En dessous, À regarder : 7 images lentes, surtout le JavaScript de la page"/>
 
         <h2>Trouver la cause</h2>
         <p>
@@ -20,8 +20,8 @@ export fun App(): Node {
         </p>
         <Change file="jars.js" text={" for (const [i, jar] of jars.entries()) {\n-  jar.style.marginTop = Math.round(6 + 6 * Math.sin(time / 300 + i)) + \"px\";\n-  shelf.offsetHeight;\n+  jar.style.transform = \"translateY(\" + 6 * Math.sin(time / 300 + i) + \"px)\";\n }"}/>
         <Pair>
-            <Shot src="examples/froglight/performance/output/before.png" alt="Avant : 7,9 ms de travail pour une image, dont 7,2 ms dans les scripts">Avant.</Shot>
-            <Shot src="examples/froglight/performance/output/after.png" alt="Après : 3,7 ms de travail pour une image, dont 2,6 ms dans les scripts">Après : moins de la moitié du travail.</Shot>
+            <Shot src="examples/froglight/performance/output/before.fr.png" alt="Avant : 7,9 ms de travail pour une image, dont 7,2 ms dans les scripts">Avant.</Shot>
+            <Shot src="examples/froglight/performance/output/after.fr.png" alt="Après : 3,7 ms de travail pour une image, dont 2,6 ms dans les scripts">Après : moins de la moitié du travail.</Shot>
         </Pair>
         <p>
             <code>transform</code> et <code>opacity</code> déplacent ou estompent une boîte sans refaire la mise en page des autres. C’est la première chose à essayer.
