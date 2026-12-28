@@ -1,0 +1,40 @@
+[package]
+name = "lilyframe_wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "LilyFrame inside a web page, a trial: the page engine compiled to WebAssembly gives a page as pixels in memory, for a WebGL texture. Built from a copy of the engine (build.sh)."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lilyframe_host = { path = "../lilyframe-host", default-features = false }
+lilyframe_compiler = { path = "../lilyframe-compiler" }
+lilyframe_html = { path = "../lilyframe-html" }
+lilyframe_svg = { path = "../lilyframe-svg" }
+lilyframe_truetype = { path = "../lilyframe-truetype" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+lilyframe_web_std = { path = "../lilyframe-web-std" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The same, made small first.
+[profile.small]
+inherits = "release"
+opt-level = "z"
+
+# For trying things out: built in a tenth of the time.
+[profile.quick]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
