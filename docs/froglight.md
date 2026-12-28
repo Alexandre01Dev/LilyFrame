@@ -438,10 +438,14 @@ decisions. A changed stacking order invalidates the plan.
 The builder prepares bounded font metrics, glyph advances, kerning pairs and raster images,
 including static SVG sizes. Other sizes and dynamic images still use the original assets. System
 fonts and the GPU remain device-dependent. The distribution includes supported local scripts,
-media, fonts and web manifests, and the files a page fetches or adds while it runs (`.json`, `.txt`,
-`.csv`, `.xml`, `.css`, `.html` and the like: `CARRIED` in `aot.rs`). Hidden directories, test files,
-symlinks, unrelated native libraries and the project's own `package.json` are skipped, and the build
-names what it leaves out. Keep private data outside the distribution. A link opens another page of
+media, fonts and web manifests, and the files a page fetches or adds while it runs: every `.css`,
+`.html`, `.vtt`, `.pdf`, `.glb`, `.gltf` and `.hdr`, and the data files, `.json`, `.geojson`, `.txt`, `.csv`,
+`.tsv`, `.xml` and `.bin`, whether the page reads them or not. A `.yaml`, `.yml`, `.toml` or `.md` goes in only
+when a page or a script of the folder names it in quotes (`fetch('words.md')`), or with `--carry words.md`
+(its path in the folder, or `*.md`; the option may be repeated): these hold a project's settings and notes more
+often than a page's data. Hidden directories, test files, symlinks, unrelated native libraries and the
+project's own `package.json` are skipped. The build prints the data files it carries and what it leaves out:
+whoever has the bundle can read them. Keep private data outside the distribution. A link opens another page of
 the bundle; only the first page is prepared ahead, the others are compiled from their files when
 they open. External services need separate provisioning. The format is limited to
 256 MiB per application and 96 MiB per component. It does not conceal source code.

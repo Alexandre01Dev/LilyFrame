@@ -74,7 +74,8 @@ impl Table {
 // An explicit trusted base is a read-through cache. Only entries requested
 // by this build are copied to the result. Name-based entries (page, linked
 // sheets, assets) must always be reconstructed from current site inputs.
-pub struct Build(Mutex<Table>, Option<Arc<Packed>>, AtomicUsize);
+// Last, the configuration files the command names (`--carry`).
+pub struct Build(Mutex<Table>, Option<Arc<Packed>>, AtomicUsize, Vec<String>);
 
 impl Store for Build {
     fn stage(&self) -> Stage {
@@ -172,6 +173,57 @@ const CARRIED: &[&str] = &[
     "pdf", "bin", "glb", "gltf", "hdr",
 ];
 
+/// Of them, those a project more often keeps for its tools and for its authors, keys and notes among them, than for its page: in
+/// a bundle when the page names them or the command does (`configuration_carried`).
+const CONFIGURATION: &[&str] = &["yaml", "yml", "toml", "md"];
+
+/// And those said as the bundle is made, for its author to see that none is private.
+const DATA: &[&str] = &["json", "geojson", "txt", "csv", "tsv", "xml", "yaml", "yml", "toml", "md", "bin"];
+
+fn is_of(name: &str, kinds: &[&str]) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, kind)| kinds.iter().any(|k| kind.eq_ignore_ascii_case(k)))
+}
+
+/// Whether a text of the page's names a file in quotes, as what it fetches: `'words.md'`, "/notes/words.md?2", `${base}/words.md`.
+fn names(text: &[u8], file: &str) -> bool {
+    let quote = |b: u8| matches!(b, b'"' | b'\'' | b'`');
+    let last = file.rsplit('/').next().unwrap_or(file).as_bytes();
+    let ends = text.windows(last.len()).enumerate().filter(|(_, w)| *w == last).map(|(at, _)| at + last.len());
+    ends.into_iter().any(|end| {
+        if !text.get(end).is_some_and(|&b| quote(b) || matches!(b, b'?' | b'#')) {
+            return false;
+        }
+        let before = end - last.len();
+        let from = before.saturating_sub(1024);
+        let Some(start) = text[from..before].iter().rposition(|&b| quote(b) || b.is_ascii_whitespace()).filter(|&at| quote(text[from + at])) else { return false };
+        let Ok(address) = std::str::from_utf8(&text[from + start + 1..end]) else { return false };
+        if address.contains("://") || address.starts_with("//") {
+            return false;
+        }
+        let path = address.rsplit(['}', '\\']).next().unwrap_or(address);
+        let path = path.rsplit("./").next().unwrap_or(path).trim_start_matches('/');
+        file == path || file.strip_suffix(path).is_some_and(|before| before.ends_with('/'))
+    })
+}
+
+/// The configuration files that go in the bundle, of those the site has: the ones its pages and scripts name, and the ones the
+/// command asks for (`words.md`, `notes/words.md`, `*.md`). An asked one that is not there is an error.
+fn configuration_carried(found: &[String], asked: &[String], texts: &[&[u8]]) -> Result<Vec<String>, String> {
+    let is_asked = |name: &str, ask: &str| ask.strip_prefix("*.").map_or(name == ask, |kind| is_of(name, &[kind]));
+    if let Some(none) = asked.iter().find(|ask| !found.iter().any(|name| is_asked(name, ask))) {
+        return Err(format!("--carry {none}: the site has no such {} file", CONFIGURATION.join(", ")));
+    }
+    let wanted = |name: &&String| asked.iter().any(|ask| is_asked(name, ask)) || texts.iter().any(|text| names(text, name));
+    Ok(found.iter().filter(wanted).cloned().collect())
+}
+
+/// Names for a line of the build's report, the first `most` of them.
+fn listed(names: &[String], most: usize) -> String {
+    let more = names.len().saturating_sub(most);
+    let shown = names[..names.len() - more].join(", ");
+    if more > 0 { format!("{shown} and {more} more") } else { shown }
+}
+
 /// Check the complete set before creating the first file. A file cannot
 /// also be a directory, even on a case-insensitive target filesystem.
 fn check_assets<'a>(keys: impl Iterator<Item = &'a [u8]>) -> Result<(), String> {
@@ -205,9 +257,9 @@ fn left_out(name: &str) -> bool {
     clean(name) && !name.split('/').any(|p| p.starts_with('.'))
 }
 
-fn assets(root: &Path, table: &mut Table, dom: &lilyframe_host::scripts::Dom) -> Result<(), String> {
+fn assets(root: &Path, table: &mut Table, dom: &lilyframe_host::scripts::Dom, asked: &[String]) -> Result<(), String> {
     let mut folders = vec![root.to_owned()];
-    let mut without = Vec::new();
+    let (mut without, mut data, mut configuration) = (Vec::new(), Vec::new(), Vec::new());
     let mut scanned = 0;
     while let Some(dir) = folders.pop() {
         for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
@@ -229,18 +281,38 @@ fn assets(root: &Path, table: &mut Table, dom: &lilyframe_host::scripts::Dom) ->
                 if resource(&format!("{name}/x.js")) {
                     folders.push(path);
                 }
+            } else if ty.is_file() && resource(&name) && is_of(&name, CONFIGURATION) {
+                configuration.push(name);
             } else if ty.is_file() && resource(&name) {
                 asset(table, &name, &path)?;
+                if is_of(&name, DATA) {
+                    data.push(name);
+                }
             } else if ty.is_file() && left_out(&name) {
                 without.push(name);
             }
         }
     }
+    configuration.sort();
+    let carried = {
+        let pages = table.parts.get(&ASSET).into_iter().flatten().filter(|(name, _)| std::str::from_utf8(name).is_ok_and(|name| is_of(name, &["html", "htm", "js", "mjs", "cjs"])));
+        configuration_carried(&configuration, asked, &pages.map(|(_, text)| text.as_slice()).collect::<Vec<_>>())?
+    };
+    for name in &carried {
+        asset(table, name, &root.join(name))?;
+    }
+    configuration.retain(|name| !carried.contains(name));
+    data.extend(carried);
+    if !data.is_empty() {
+        data.sort();
+        eprintln!("froglight: data files in the bundle, which whoever has it can read: {}", listed(&data, 200));
+    }
+    if !configuration.is_empty() {
+        eprintln!("froglight: not in the bundle, the page names none (--carry <name> takes one): {}", listed(&configuration, 12));
+    }
     if !without.is_empty() {
         without.sort();
-        let more = without.len().saturating_sub(12);
-        without.truncate(12);
-        eprintln!("froglight: not in the bundle: {}{}", without.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() });
+        eprintln!("froglight: not in the bundle: {}", listed(&without, 12));
     }
     if let Some(script) = lilyframe_host::froglet::script_of(&dom.document)? {
         let path = lilyframe_host::froglet::locate(root, &script)?;
@@ -251,7 +323,7 @@ fn assets(root: &Path, table: &mut Table, dom: &lilyframe_host::scripts::Dom) ->
 }
 
 impl Build {
-    pub fn new() -> Arc<Self> {
+    pub fn new(carry: Vec<String>) -> Arc<Self> {
         let previous = std::env::var_os("FROGLIGHT_BUILD_BASE").and_then(|path| {
             let file = fs::File::open(&path).ok()?;
             let meta = file.metadata().ok()?;
@@ -263,7 +335,7 @@ impl Build {
             let (app, _) = Application::parse(&bytes).ok()?;
             Some(app.data.clone())
         });
-        Arc::new(Self(Mutex::new(Table::default()), previous, AtomicUsize::new(0)))
+        Arc::new(Self(Mutex::new(Table::default()), previous, AtomicUsize::new(0), carry))
     }
 
     /// Written only after the compiler, DOM and node checks in live.rs.
@@ -300,7 +372,7 @@ impl Build {
             eprintln!("lfb: reused {} compiled components from the previous build", self.2.load(Ordering::Relaxed));
         }
         let mut table = self.0.lock().unwrap();
-        assets(Path::new(site), &mut table, dom)?;
+        assets(Path::new(site), &mut table, dom, &self.3)?;
         if let Some(files) = table.parts.get(&ASSET) {
             check_assets(files.keys().map(Vec::as_slice))?;
         }
@@ -815,7 +887,7 @@ mod tests {
     fn incremental_build_keeps_only_referenced_content_keys() {
         let data = example(PAGE, &[DOM, (6, b".same", b"selector"), (4, b"old", b"style")]);
         let (source, _) = Application::parse(&data).unwrap();
-        let build = Build(Mutex::new(Table::default()), Some(source.data.clone()), AtomicUsize::new(0));
+        let build = Build(Mutex::new(Table::default()), Some(source.data.clone()), AtomicUsize::new(0), Vec::new());
         assert!(build.load(Part::Html { xml: false, scripting: true }, PAGE.as_bytes()).is_none());
         assert!(build.load(Part::Styling, b"new").is_none());
         assert_eq!(build.load(Part::Selectors, b".same").unwrap(), b"selector");
@@ -893,6 +965,26 @@ mod tests {
             assert!(resource(name), "{name}");
             assert!(Application::parse(&example(PAGE, &[DOM, (ASSET, name.as_bytes(), b"x")])).is_ok(), "{name}");
         }
+    }
+
+    /// A project's configuration and notes go in a bundle when its page names them in what it fetches, or the command asks.
+    #[test]
+    fn a_bundle_leaves_out_the_configuration_its_page_does_not_name() {
+        for text in ["fetch('words.md')", "fetch(\"/notes/words.md?2\")", "fetch(`${base}/notes/words.md`)", "import('../../notes/words.md#a')", "['./words.md']"] {
+            assert!(names(text.as_bytes(), "notes/words.md"), "{text}");
+        }
+        for text in ["// see words.md", "fetch('https://a.test/notes/words.md')", "fetch('//a.test/words.md')", "'other/words.md'", "'mywords.md'", "'words.mdx'", "words.md", "'see words.md'"] {
+            assert!(!names(text.as_bytes(), "notes/words.md"), "{text}");
+        }
+        let found = ["README.md", "ci.yml", "deploy/keys.toml", "notes/words.md"].map(String::from);
+        let carried = |asked: &[&str], text: &str| configuration_carried(&found, &asked.iter().map(|a| a.to_string()).collect::<Vec<_>>(), &[text.as_bytes()]);
+        assert_eq!(carried(&[], "let a = 1;").unwrap(), [""; 0]);
+        assert_eq!(carried(&[], "fetch('notes/words.md')").unwrap(), ["notes/words.md"]);
+        assert_eq!(carried(&["ci.yml"], "fetch('notes/words.md')").unwrap(), ["ci.yml", "notes/words.md"]);
+        assert_eq!(carried(&["*.md"], "").unwrap(), ["README.md", "notes/words.md"]);
+        assert!(carried(&["keys.toml"], "").unwrap_err().contains("--carry keys.toml"), "its whole path, as nothing else of its name would be meant");
+        let many: Vec<String> = (0..5).map(|n| format!("{n}.json")).collect();
+        assert_eq!((listed(&many, 5), listed(&many, 2)), ("0.json, 1.json, 2.json, 3.json, 4.json".into(), "0.json, 1.json and 3 more".into()));
     }
 
     #[test]

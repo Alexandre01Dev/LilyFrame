@@ -486,6 +486,8 @@ struct Args {
     watch: bool,
     launch: launch::Options,
     build: Option<String>,
+    /// The configuration files `--build` takes in the bundle though its page names none.
+    carry: Vec<String>,
     package: Option<package::Mode>,
     lite: bool,
     auto_profile: bool,
@@ -1360,6 +1362,7 @@ fn parse() -> Result<Args, String> {
         watch: false,
         launch: launch::Options::default(),
         build: None,
+        carry: Vec::new(),
         package: None,
         lite: false,
         auto_profile: false,
@@ -1498,6 +1501,7 @@ fn parse() -> Result<Args, String> {
                 a.build = Some(value(&mut i)?);
                 a.launch.prepare = true;
             }
+            "--carry" => a.carry.push(value(&mut i)?),
             "--fletvm" => a.fletvm = Some(value(&mut i)?),
             "--fletvm-only" => {
                 a.fletvm = Some(value(&mut i)?);
@@ -1844,6 +1848,9 @@ fn parse() -> Result<Args, String> {
     if a.package.is_some() && a.build.is_none() {
         return Err("select a destination with --build".into());
     }
+    if !a.carry.is_empty() && a.build.is_none() {
+        return Err("--carry <file> goes with --build".into());
+    }
     if a.min_runtime.is_some() && (a.package != Some(package::Mode::Shared)
         || !a.build.as_deref().is_some_and(|s| s.to_ascii_lowercase().ends_with(".exe"))) {
         return Err("--min-runtime X.Y.Z requires --shared --build MyApp.exe".into());
@@ -2073,7 +2080,7 @@ fn froglight_main() {
                 "       an app: froglight --site <folder> --page <page> --app --grant froglet-native[,system][,project][,unbound] [--project-frog <frog>] [--unbound-launcher <bin/unbound-electron.js> [--unbound-node <node>]]"
             );
             eprintln!("       --prepare | --live <html,styling,render|all> --compiled <parts> --runtime <parts>");
-            eprintln!("       --site dist [--shared | --modular | --standalone] [--auto | --lite] --build <app.lfb | directory | executable>");
+            eprintln!("       --site dist [--shared | --modular | --standalone] [--auto | --lite] [--carry <file>] --build <app.lfb | directory | executable>");
             eprintln!("       --check-shared app.lfb   |   froglight app.lfb");
             #[cfg(all(windows, target_arch = "x86_64"))]
             eprintln!("       --site dist --app --shared --auto [--min-runtime X.Y.Z] --build MyApp.exe");
@@ -2726,7 +2733,7 @@ fn prepare_page(args: &Args) -> Result<(), String> {
     if w <= 0 || h <= 0 || w > 32768 || h > 32768 {
         return Err("--prepare needs a positive window size".into());
     }
-    let build = args.build.as_ref().map(|_| aot::Build::new());
+    let build = args.build.as_ref().map(|_| aot::Build::new(args.carry.clone()));
     if build.is_some() && (!lilyframe_host::files::page_of_site(site, &args.page) || !launch.fully_compiled()) {
         return Err("--build needs a local HTML entry point and all components compiled".into());
     }
