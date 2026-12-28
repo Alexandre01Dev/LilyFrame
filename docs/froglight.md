@@ -763,6 +763,13 @@ The DOM's host questions FrogLight answers include `layout` (the JS bridge since
 as the core reads them (document ABI 26, `lf_ui_document_read_boxes`) for offset*, offsetParent, client* and scroll*,
 as 26 numbers (`[]` for an element without a box), the root standing for itself as an offset parent.
 
+A form is checked before it is sent, as HTML says (`required`, `type`, `pattern`, `min`, `max`, `step`, `minlength`,
+`maxlength`, `setCustomValidity`; `novalidate` and `formnovalidate` turn it off): the first wrong field gets the focus and
+a message under it, in English or in French as the system is, and `:invalid`, `matches` and `validity` say the same thing. A
+right one opens the page its `action` names: with `method=get` its data is in the address (`two.html?mail=…`); a `post` to
+a page of the site opens it without its data, as a browser does with a file, and a `post` to the web is refused from a page
+of the disk, with a console warning.
+
 A bundle compiled from HTML carries the page's DOM (`DOMS`). A page that cannot run a script (no `script` element,
 no `on…` handler attribute) gets no JS world as it opens: its DOM and bytecode are given back at once. Its world is made
 at its user's first gesture that needs one (`Reopen::wakes`: a press on a link, a control, a label or a `summary`, Tab, a

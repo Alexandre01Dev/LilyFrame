@@ -201,3 +201,27 @@ fn a_script_scrolls_to_what_it_just_added() {
     let Some(text) = page_says(&site, &[]) else { return };
     assert!(text.contains("PROBE 2000 3000"), "{text}");
 }
+
+/// A form with a wrong value is kept, whichever way it is sent, and says so under the field; once right, it opens the page it
+/// names with what it holds. In a page without a script too.
+#[test]
+fn a_form_is_kept_until_it_is_right_then_opens_its_page() {
+    let form = "<!doctype html><style>body { margin: 0 } input, button { display: block; width: 200px; height: 40px; margin: 0; box-sizing: border-box; border: 0; background: #fff }
+        input:invalid { background: #f00 }</style><form action=two.html><input name=mail type=email required><button name=b value=ok>go</button></form>";
+    let two = ("two.html", "<!doctype html><script>console.log('PROBE two', location.search)</script>");
+    let scripted = format!("{form}<script>addEventListener('invalid', (e) => console.log('PROBE invalid', e.target.name, e.target.matches(':invalid')), true); addEventListener('submit', () => console.log('PROBE submit'))</script>");
+    for (name, html) in [("form-scripted", &*scripted), ("form", form)] {
+        let site = Site::new(name, &[("index.html", html), two]);
+        let shot = site.path().join("shot.bmp");
+        let folder = site.path().to_string_lossy();
+        let Some(run) = froglight(&["--site", &folder, "--click", "100,60", "--wait", "500", "--shot", &shot.to_string_lossy(), "--exit-after", "3"], &[]) else { return };
+        let text = said(run);
+        assert!(!text.contains("PROBE submit") && !text.contains("PROBE two"), "{name}: {text}");
+        assert_eq!(text.matches("PROBE invalid mail true").count(), (name == "form-scripted") as usize, "{name}: {text}");
+        assert!(pixels(&shot, [255, 0, 0]) > 4000, "{name}: the field is not drawn wrong: {text}");
+        // (The mark of its message.)
+        assert!(pixels(&shot, [232, 113, 10]) > 150, "{name}: no message: {text}");
+        let text = page_says(&site, &["--click", "100,20", "--type-text", "a@b.fr", "--key", "Enter", "--wait", "600"]).unwrap();
+        assert!(text.contains("PROBE two ?mail=a%40b.fr&b=ok"), "{name}: {text}");
+    }
+}

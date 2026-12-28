@@ -7014,6 +7014,8 @@ mod autofocus;
 mod composition;
 #[path = "tests_editing.rs"]
 mod editing;
+#[path = "tests_validity.rs"]
+mod validity;
 #[path = "tests_pressed.rs"]
 mod pressed;
 #[path = "tests_field_caret.rs"]

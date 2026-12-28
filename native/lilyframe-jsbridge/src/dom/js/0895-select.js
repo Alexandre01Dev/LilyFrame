@@ -4,6 +4,11 @@
   let selectSerial = 0;
   /** A colour that lets what is under it through. */
   const CLEAR = /^(?:|transparent|rgba\(.*, 0(?:\.\d+)?\))$/;
+  /** Whether an element of this computed style is drawn on dark. */
+  const isDark = (style) => {
+    const schemes = String(style.colorScheme).split(/\s+/);
+    return schemes.includes('dark') && (colorScheme === 'dark' || !schemes.includes('light'));
+  };
   const makeElement = (tag) => wrap(createElementFor(mainDocument, HTML_NS, tag, null, true));
   function canPick(id) {
     return isConnected(id) && getA(id, 'hidden') === null && !isDisabledControl(id) && !isMultiple(id)
@@ -142,8 +147,7 @@
     else panel.setAttribute('aria-label', getA(id, 'aria-label') || field.labels?.[0]?.textContent.trim() || field.name || 'Options');
     const style = getComputedStyle(field);
     // (`normal`, a page that says nothing of it: light, whatever the user's theme (CSS Color Adjust 1, 2.1).)
-    const schemes = String(style.colorScheme).split(/\s+/);
-    const dark = schemes.includes('dark') && (colorScheme === 'dark' || !schemes.includes('light'));
+    const dark = isDark(style);
     // A page with LilyFrame's own colours has a list in their manner; any other, a list as Chromium's: the field's font and
     // colours, its rows close together, against the field.
     const themed = getComputedStyle(wrap(documentElementOf(mainDocument))).getPropertyValue('--lf-surface').trim() !== '';

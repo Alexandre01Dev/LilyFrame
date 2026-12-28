@@ -115,6 +115,7 @@ macro_rules! dom_source {
             include_str!("dom/js/087-observable.js"),
             include_str!("dom/js/088-xpath.js"),
             include_str!("dom/js/089-opaque-range.js"),
+            include_str!("dom/js/0894-validity.js"),
             include_str!("dom/js/0895-select.js"),
             include_str!("dom/js/0896-top-layer.js"),
             include_str!("dom/js/0897-editing.js"),

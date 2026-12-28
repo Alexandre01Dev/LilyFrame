@@ -138,13 +138,15 @@
     }
     querySelector(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'querySelector': 1 argument required, but only 0 present.");
-      const r = N.query(this[ID], String(selectors), false);
+      selectors = String(selectors);
+      const ask = () => N.query(this[ID], selectors, false), r = ask() ?? askValidity(this[ID], selectors, ask);
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return wrap(r[0] || 0);
     }
     querySelectorAll(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'querySelectorAll': 1 argument required, but only 0 present.");
-      const r = N.query(this[ID], String(selectors), true);
+      selectors = String(selectors);
+      const ask = () => N.query(this[ID], selectors, true), r = ask() ?? askValidity(this[ID], selectors, ask);
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return staticList(r);
     }
@@ -363,13 +365,15 @@
     }
     closest(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'closest': 1 argument required, but only 0 present.");
-      const r = N.closest(this[ID], String(selectors));
+      selectors = String(selectors);
+      const ask = () => N.closest(this[ID], selectors), r = ask() ?? askValidity(this[ID], selectors, ask);
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return wrap(r);
     }
     matches(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'matches': 1 argument required, but only 0 present.");
-      const r = N.matches(this[ID], String(selectors));
+      selectors = String(selectors);
+      const ask = () => N.matches(this[ID], selectors), r = ask() ?? askValidity(this[ID], selectors, ask);
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return r;
     }

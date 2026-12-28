@@ -334,6 +334,8 @@ pub struct Dom {
     /// Other namespaces' URIs, by node (NS_OTHER).
     pub ns_uris: HashMap<Id, u32>,
     pub doctype_ids: HashMap<Id, (String, String)>,
+    /// What each control's value is (`selectors::VALID`…), while a selector that asks it is matched.
+    pub validity: Option<HashMap<Id, u8>>,
     /// Parsed selectors, by their text.
     pub selectors: HashMap<String, std::rc::Rc<selectors::Selector>>,
     /// The HTML documents (the others are XML documents: names keep their case).
@@ -443,6 +445,7 @@ impl Dom {
             ns_uris: HashMap::new(),
             doctype_ids: HashMap::new(),
             quirks: HashMap::new(),
+            validity: None,
             selectors: HashMap::new(),
             html_documents: Default::default(),
             main: NONE,

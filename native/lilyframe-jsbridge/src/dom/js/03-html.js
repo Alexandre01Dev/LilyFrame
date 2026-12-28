@@ -1064,6 +1064,7 @@
     if (id === focused) return;
     if (by && by !== 'gone') focusRing.pressed = by === 'press';
     if (selectPopup && selectPopup.id !== id && !(id && inPicker(id))) closeSelectPopup();
+    if (message && message.id !== id) closeMessage();
     invalidateLayoutCache();
     settleComposition();
     const old = focused, enters = showsPage(id), left = showsPage(old), told = !left || frameHeard;
@@ -1145,6 +1146,7 @@
   // The caret of the field the user types in, or moves it in with a key (`moved`), is brought in view by the host once the
   // page is laid out with it: no layout is made for it at each letter.
   function showTyped(id, moved = false) {
+    if (id && !moved) { control(id).edited = true; tellRefused(id); }
     if (id && id === focused && !commanded && inDocument(id) === N.main()) hostCall('field.show', moved ? 'moved' : 'typed');
   }
   // What has the focus once it is given to `id`: itself, or what its shadow tree leaves it to; 0 where nothing takes it.
@@ -1365,8 +1367,10 @@
       const old = inputValue(id);
       c.value = sanitize(type, v, id);
       c.dirty = true;
+      c.edited = !!fromUser;
       if (old !== c.value) caretToEnd(id, c.value.length);
       if (!fromUser) hostProperty(id, 'value', c.value);
+      tellRefused(id);
     } else if (mode === 'default' || mode === 'default/on') setA(id, 'value', v);
     else if (v === '') control(id).files = [];
     else throw fail('InvalidStateError', 'A file input may only be cleared.');
@@ -1468,14 +1472,12 @@
   let hostImageReady = () => {};
   // Something the window's `load` may wait for came, or is awaited no more (09-host.js).
   let loadMayCome = () => {};
-  function validityOf(id) {
-    void id;
-    return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
-      rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
-  }
   // Form controls' resets (form.reset()) and clones (cloning steps).
   function resetControl(id) {
+    const { customValidity, refused } = controls.get(id) ?? {};
     controls.delete(id);
+    // (The page's own message outlives it.)
+    if (customValidity || refused) { Object.assign(control(id), { customValidity, refused }); tellRefused(id); }
     N.setState(id, STATE_CHECKED_DIRTY | STATE_CHECKED, false);
     choices++;
   }
@@ -1483,8 +1485,8 @@
   cloningSteps = (from, to) => {
     const c = controls.get(from);
     if (c) {
-      const { selection, ...copied } = c;
-      void selection;
+      const { selection, customValidity, refused, ...copied } = c;
+      void selection, customValidity, refused;
       controls.set(to, copied);
       if (c.checkedDirty || c.selectedDirty) {
         N.setState(to, STATE_CHECKED_DIRTY, true);
@@ -1622,6 +1624,7 @@
     if (!form || submitting.has(form) || !isConnected(form)) return;
     submitting.add(form);
     try {
+      if (getA(form, 'novalidate') === null && !(submitter && getA(submitter, 'formnovalidate') !== null) && !checkValidityOf([...formElements(form)], true)) return;
       const event = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: submitter ? wrap(submitter) : null });
       if (!fireEvent(wrap(form), event)) return;
       const method = asciiLower(getA(submitter, 'formmethod') ?? getA(form, 'method') ?? 'get');
@@ -1641,11 +1644,13 @@
   const submitting = new Set();
   // A form that goes: told to the host, and to the script the host put before the page's own (a browser's preload, which
   // sends it: `lilyframe:form`, at the window, trusted as no event of the page is).
-  let sendsForm = () => false; // 0863-goes.js's: a form of an iframe's page, or one aimed at an iframe
+  // 0863-goes.js's: a form of an iframe's page, or one aimed at an iframe; then one no host sends, opened as a link is.
+  let sendsForm = () => false, followForm = () => {};
   function sendForm(form, submitter, action, method) {
     if (sendsForm(form, submitter)) return;
     hostCall('submit', JSON.stringify({ action, method }));
     fireEvent(G, new CustomEvent('lilyframe:form', { detail: { form: wrap(form), submitter: submitter ? wrap(submitter) : null } }));
+    followForm(form, submitter);
   }
   // Enter in a control that is no button (HTML's implicit submission, as Blink's HTMLFormElement::SubmitImplicitly): the
   // form's first submit button is clicked, and one that is disabled lets nothing go; a form without one goes when this
@@ -3311,8 +3316,8 @@
         } else submitForm(this[ID], 0);
       },
       reset() { resetForm(this[ID]); },
-      checkValidity() { return true; },
-      reportValidity() { return true; },
+      checkValidity() { return checkValidityOf([...formElements(this[ID])], false); },
+      reportValidity() { return checkValidityOf([...formElements(this[ID])], true); },
     });
   });
   iface('HTMLLabelElement', 'label', (c) => {
@@ -3328,13 +3333,13 @@
       form: { get() { return wrap(formOwner(this[ID])); }, configurable: true },
       labels: { get() { return labelsOf(this[ID]); }, configurable: true },
       validity: { get() { return validityOf(this[ID]); }, configurable: true },
-      validationMessage: { get() { return control(this[ID]).customValidity || ''; }, configurable: true },
-      willValidate: { get() { return !isDisabledControl(this[ID]); }, configurable: true },
+      validationMessage: { get() { return validationMessageOf(this[ID]); }, configurable: true },
+      willValidate: { get() { return isValidated(this[ID]); }, configurable: true },
     });
     Object.assign(c.prototype, {
-      checkValidity() { return true; },
-      reportValidity() { return true; },
-      setCustomValidity(m) { control(this[ID]).customValidity = String(m); },
+      checkValidity() { return checkValidityOf([this[ID]], false); },
+      reportValidity() { return checkValidityOf([this[ID]], true); },
+      setCustomValidity(m) { control(this[ID]).customValidity = String(m).replace(/\r\n?/g, '\n'); tellRefused(this[ID]); },
     });
   };
   iface('HTMLInputElement', 'input', (c) => {
@@ -3599,7 +3604,7 @@
       defaultValue: { get() { return N.string(this[ID], 4); }, set(v) { this.textContent = v; }, enumerable: true, configurable: true },
       value: {
         get() { return textareaValue(this[ID]); },
-        set(v) { const s = control(this[ID]), old = textareaValue(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; hostProperty(this[ID], 'value', s.value); if (old !== s.value) caretToEnd(this[ID], s.value.length); },
+        set(v) { const s = control(this[ID]), old = textareaValue(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; s.edited = false; hostProperty(this[ID], 'value', s.value); tellRefused(this[ID]); if (old !== s.value) caretToEnd(this[ID], s.value.length); },
         enumerable: true, configurable: true,
       },
       textLength: { get() { return textareaValue(this[ID]).length; }, configurable: true },

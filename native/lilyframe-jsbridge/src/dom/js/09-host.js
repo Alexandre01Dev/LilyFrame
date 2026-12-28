@@ -496,7 +496,7 @@
     EventTarget, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, FocusEvent, ErrorEvent, PromiseRejectionEvent,
     MessageEvent, HashChangeEvent, PopStateEvent, StorageEvent, ProgressEvent, SubmitEvent, ToggleEvent, CommandEvent, PageTransitionEvent,
     Node, Element, CharacterData, Text, CDATASection, Comment, ProcessingInstruction, DocumentType, DocumentFragment, ShadowRoot, Attr,
-    Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap,
+    Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap, ValidityState,
     HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, SVGElement, SVGGraphicsElement,
     SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection, DataTransfer,
     DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, DOMQuad, WebKitCSSMatrix: DOMMatrix,
@@ -1617,6 +1617,7 @@
         hostProperty(e, 'value', inputValue(e));
       }
       if (ns === null && (local === 'min' || local === 'max' || local === 'step') && isSlider(e)) sliderChanged(e, local, old);
+      if (ns === null && HELD_BY.has(local) && controls.has(e)) tellRefused(e);
     };
   }
   // A link the page's source holds, once it is in its place; and the events of those, which the window's own `load` waits
@@ -3124,6 +3125,7 @@
 
   function ownMutations() {
     if (selectPopup && (selectPopup.panel && !selectPopup.panel.isConnected || !canPick(selectPopup.id))) closeSelectPopup();
+    if (message) placeMessage();
     // (What changed may have given an animation another place along its scroll, or its first: known once it is laid out,
     // so asked again after.)
     if (movedPage || N.version() !== lastFlushedDomVersion || hostRecords.length) { movedPage = !movedPage; driveAnimations(true); }
@@ -3313,7 +3315,7 @@
       if (m.class === 'input' && id !== undefined) {
         // The user changed a control in the host: its value, then input (and change).
         if (init.value !== undefined) {
-          if (isHtml(id, 'textarea')) { const c = control(id); c.value = String(init.value); c.dirty = true; }
+          if (isHtml(id, 'textarea')) { const c = control(id); c.value = String(init.value); c.dirty = c.edited = true; tellRefused(id); }
           else if (isHtml(id, 'input')) setInputValue(id, String(init.value), true);
           else if (isHtml(id, 'select')) { const o = optionsOf(id).find((x) => wrap(x).value === String(init.value)); if (o) setOptionSelected(o, true, true); }
         }
@@ -3423,6 +3425,7 @@
     __lily_scrolled(text) {
       const r = JSON.parse(text);
       // One [host id or null, x, y], or a list of them (the window and the boxes the user scrolled in the same frame).
+      if (message) queueTask(() => { if (message) placeMessage(); });
       for (const [h, x, y] of Array.isArray(r[0]) ? r : [r]) {
         // (A picker the page draws follows its list; its own scrolling moves neither.)
         if (selectPopup && !selectPopup.panel) queueTask(() => { if (selectPopup && !selectPopup.panel) placePicker(selectPopup.id); });

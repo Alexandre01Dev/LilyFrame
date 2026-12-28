@@ -1978,19 +1978,21 @@ fn email_address(value: &str) -> bool {
     let Some((local, domain)) = value.split_once('@') else { return false };
     !local.is_empty()
         && local.bytes().all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&b))
+        // (A letter of another alphabet is written with these ones.)
         && domain.split('.').all(|label| {
             (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || !c.is_ascii() && c.is_alphanumeric())
         })
 }
 
 /// Only classify constraints represented in the compiled DOM. Other inputs keep the unknown match.
-/// Whether a control is one whose value is checked (HTML §4.10.21.1): not disabled, not read only, no plain button.
+/// Whether a control is one whose value is checked (HTML §4.10.21.1): not disabled, not read only, no plain button; as
+/// Blink has it, no picture's either.
 fn validated(dom: &Dom, element: ElementId) -> bool {
     let e = &dom[element];
     let kind = if e.tag == "input" { input_kind(e) } else { String::new() };
-    let read_only = e.has_attr("readonly") && !matches!(kind.as_str(), "checkbox" | "radio" | "file" | "range" | "color" | "submit" | "image");
-    let plain = matches!(kind.as_str(), "hidden" | "button" | "reset") || e.tag == "button" && !submits(e);
+    let read_only = e.has_attr("readonly") && matches!(e.tag.as_str(), "input" | "textarea");
+    let plain = matches!(kind.as_str(), "hidden" | "button" | "reset" | "image") || e.tag == "button" && !submits(e);
     !read_only && !plain && !disabled(dom, element)
 }
 
@@ -2070,15 +2072,19 @@ fn in_range(e: &crate::html::Element) -> Option<bool> {
 fn field_validity(dom: &Dom, element: ElementId) -> Option<bool> {
     let e = &dom[element];
     let required = e.has_attr("required");
+    if e.refused {
+        return Some(false);
+    }
     match e.tag.as_str() {
         "textarea" => return Some(!required || !empty_field(dom, element)),
         "button" => return Some(true),
-        // (Its first option chosen, when that one is of no value.)
+        // (The first option of a drop-down list, of no value and in no group, asks for a choice and is none.)
         "select" => {
             let options: Vec<ElementId> = below(dom, element).filter(|&o| dom[o].tag == "option").collect();
-            let chosen = options.iter().copied().find(|&o| dom[o].has_attr("selected")).or_else(|| options.first().copied().filter(|_| !e.has_attr("multiple")));
+            let chosen = options.iter().copied().find(|&o| dom[o].has_attr("selected")).or_else(|| options.first().copied().filter(|_| !crate::compiler::is_list_box(dom, element)));
             let of_none = |o: ElementId| dom[o].attr("value").map_or_else(|| dom[o].children.iter().all(|&t| dom[t].text.as_deref().unwrap_or("").trim().is_empty()), str::is_empty);
-            return Some(!required || chosen.is_some_and(|o| !of_none(o)));
+            let asks = |o: ElementId| options.first() == Some(&o) && dom[o].parent == Some(element) && !e.has_attr("multiple") && !crate::compiler::is_list_box(dom, element) && of_none(o);
+            return Some(!required || chosen.is_some_and(|o| !asks(o)));
         }
         _ => {}
     }

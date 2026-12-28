@@ -3132,6 +3132,7 @@ impl LiveSite {
                         self.opened += 1;
                         self.dom.el(e).top_layer = self.opened;
                     }
+                    "refused" => self.dom.el(e).refused = *value == crate::record::PropValue::On(true),
                     "indeterminate" if self.dom[e].tag == "input" => {
                         self.dom.el(e).indeterminate = *value == crate::record::PropValue::On(true);
                     }
@@ -4452,6 +4453,25 @@ mod tests {
             assert_eq!(live.dom()[element].indeterminate, mixed);
             assert!(!live.dom()[element].has_attr("indeterminate"));
             assert!(live.dom()[element].has_attr("checked"));
+        }
+    }
+
+    /// What a page's scripts refuse of a field, which no attribute says, draws it and its form as `:invalid`.
+    #[test]
+    fn a_field_its_scripts_refuse_is_drawn_invalid() {
+        let html = "<!doctype html><style>input{width:50px} input:invalid{width:90px} form{height:10px} form:invalid{height:30px}</style><form id=f><input id=i></form>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let id = live.js_id(live.dom().find_by_id(DOCUMENT, "i").unwrap()).unwrap();
+        let drawn = |live: &mut LiveSite| {
+            let page = live.compile().unwrap().live.unwrap().page;
+            let of = |name: &str| page.tree.nodes.iter().find(|n| n.name.as_deref() == Some(name)).map(|n| (n.style.width, n.style.height)).unwrap();
+            (of("i").0, of("f").1)
+        };
+        let points = lilyframe_compiler::ui::UiLength::Points;
+        assert_eq!(drawn(&mut live), (points(50.0), points(10.0)));
+        for (refused, wanted) in [(true, (90.0, 30.0)), (false, (50.0, 10.0))] {
+            live.apply(&record_of(&format!(r#"{{"o":"prop","i":{id},"n":"refused","v":{refused}}}"#)));
+            assert_eq!(drawn(&mut live), (points(wanted.0), points(wanted.1)));
         }
     }
 

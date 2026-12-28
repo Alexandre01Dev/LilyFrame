@@ -115,9 +115,15 @@
   // Forms in or aimed at an iframe go through frame.go. For the window itself an opted-in host receives
   // a navigation instead of the preload's trusted lilyframe:form event. Never use both paths for one submission.
   // (Its `referrerpolicy` says nothing, as in Chromium: only a link has one.)
+  const saidOf = (form, submitter) => (k, own) => (submitter ? N.getAttr(submitter, 'form' + k) : null) ?? N.getAttr(form, k) ?? own;
+  const pairsOf = (data) => {
+    const lines = (s) => s.replace(/\r\n?|\n/g, '\r\n');
+    return [...data].map(([k, v]) => [lines(k), typeof v === 'string' ? lines(v) : v.name]);
+  };
+  const dataOf = (form, submitter) => new FormData(wrap(form), submitter ? wrap(submitter) : undefined);
   sendsForm = (form, submitter) => {
     if (!hostGoes) return false;
-    const of = (k, own) => (submitter ? N.getAttr(submitter, 'form' + k) : null) ?? N.getAttr(form, k) ?? own;
+    const of = saidOf(form, submitter);
     const target = targetOf(form, of('target', null)), way = pageNamed(target);
     if (way === null) return hostForms;
     const windowForm = way === OWN_PAGE && !frameWorld;
@@ -128,9 +134,8 @@
     try { url = new URL(of('action', '') || currentURL(), documentBaseURL(mainDocument)); } catch { return true; }
     if (windowForm && (url.protocol !== 'https:' || !isConnected(form))) return true;
     if (!isWebAddress(url.href)) return false;
-    const data = new FormData(wrap(form), submitter ? wrap(submitter) : undefined), how = { __proto__: null, form: true, policy: policyToGo(form) };
-    const lines = (s) => s.replace(/\r\n?|\n/g, '\r\n');
-    const pairs = () => [...data].map(([k, v]) => [lines(k), typeof v === 'string' ? lines(v) : v.name]);
+    const data = dataOf(form, submitter), how = { __proto__: null, form: true, policy: policyToGo(form) };
+    const pairs = () => pairsOf(data);
     if (method !== 'post') url.search = new URLSearchParams(pairs()).toString();
     else {
       const body = type === 'multipart/form-data' ? extractBody(data)
@@ -141,6 +146,22 @@
     if (windowForm) navigate(url.href, false, how, true);
     else followTo(way, url.href, how);
     return true;
+  };
+  // A form of an application's own page: what it holds goes in its address, and that page opens. A file takes no body: what
+  // a `post` holds is dropped there, as in Chromium.
+  followForm = (form, submitter) => {
+    if (networkPage || !isConnected(form)) return;
+    const of = saidOf(form, submitter), method = asciiLower(of('method', 'get'));
+    if (method === 'dialog') return;
+    let url;
+    try { url = new URL(of('action', '') || currentURL(), documentBaseURL(N.owner(form))); } catch { return; }
+    if (method === 'post') {
+      if (isWebAddress(url.href)) { hostCall('console', ['warn', `A form was not sent to ${url.origin}: a page of an application posts with fetch().`]); return; }
+    } else if (!isScriptAddress(url.href)) {
+      const query = new URLSearchParams(pairsOf(dataOf(form, submitter))).toString();
+      url.search = url.protocol === 'mailto:' ? query.replace(/\+/g, '%20') : query;
+    }
+    followAddress(form, url.href, of('target', null));
   };
 
   // `contentWindow`, the same object wherever its iframe goes: each document has a window of its own here, of this origin

@@ -2425,8 +2425,11 @@
   }
   followHyperlink = (id) => {
     const href = N.getAttr(id, 'href');
-    if (href === null) return;
-    const target = hostGoes ? targetOf(id, N.getAttr(id, 'target')) : N.getAttr(id, 'target');
+    if (href !== null) followAddress(id, href, N.getAttr(id, 'target'));
+  };
+  // Where a link leads, or a form, in the window its own `target` names.
+  function followAddress(id, href, own) {
+    const target = hostGoes ? targetOf(id, own) : own;
     const way = hostGoes && target ? pageNamed(target) : null;
     if (way !== null && !isScriptAddress(href.trim())) { followTo(way, href, { policy: policyToGo(id) }); return; }
     // Another window (the system's browser): on a gesture only (a script's click() without one is blocked, as popups are).
@@ -2442,7 +2445,7 @@
       return;
     }
     navigate(href, false, { policy: policyToGo(id) });
-  };
+  }
   // :target follows the URL's fragment: the element of that id, else the `<a>` of that name, by the fragment as it is
   // written, then percent-decoded. `#` and `#top` lead to the top of the page, when nothing has that name.
   let targetElement = 0, targetIsTop = false;

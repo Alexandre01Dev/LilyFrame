@@ -1010,7 +1010,14 @@ pub unsafe extern "C" fn lfdom_closest(w: *mut DomWorld, id: u32, selector: *con
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_set_state(w: *mut DomWorld, id: u32, bits: u32, on: u32) {
     let w = world!(w);
-    if valid(w, id) {
+    // (Above the flags' bits, what a control's value is: for the time between the document of no node's being on and off.)
+    if bits >> 16 != 0 {
+        if id == NONE {
+            w.dom.validity = (on != 0).then(Default::default);
+        } else if let Some(marked) = &mut w.dom.validity {
+            *marked.entry(id).or_default() |= (bits >> 16) as u8;
+        }
+    } else if valid(w, id) {
         w.dom.set_state(id, bits as u16, on != 0);
     }
 }
