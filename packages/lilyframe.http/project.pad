@@ -2,6 +2,7 @@ project lilyframe.http {
     version = "0.1.0"
     froglet = "0.1"
     description = "Named native HTTP clients"
+    license = "AGPL-3.0-only"
     include std
     dependencies {
         lilyframe { path = "../lilyframe" }

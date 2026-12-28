@@ -10,3 +10,8 @@ completed versions in lily_versions. Serialize releases. MySQL may commit DDL im
 changes before mapping a changed table. See [the data test](../../examples/LilyDataDemo/tests/data.flet).
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

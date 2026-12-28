@@ -13,7 +13,7 @@ export const PAGES = {
   web: { url: 'web/', said: 'LilyFramework', group: 'make', ready: true, next: 'compare', en: ['LilyFrame{work}', 'One project: the page, the app and the server.'], fr: ['LilyFrame{work}', 'Un seul projet\u00a0: la page, l’app et le serveur.'] },
   embed: { url: 'embed/', group: 'place', ready: true, next: 'enterprise', en: ['In your software', 'One new screen in the program you have.'], fr: ['Dans un logiciel', 'Un écran neuf dans le programme que vous avez.'] },
   games: { url: 'games/', group: 'place', ready: true, next: 'nano', en: ['Games and 3D', 'The life bar, the bag and the map are pages.'], fr: ['Jeux et 3D', 'La vie, le sac et la carte sont des pages.'] },
-  nano: { url: 'nano/', group: 'place', ready: true, next: 'enterprise', en: ['Nano', 'A prototype for very small screens.'], fr: ['Nano', 'Un prototype pour les tout petits écrans.'] },
+  nano: { url: 'nano/', group: 'place', ready: false, next: 'enterprise', en: ['Nano', 'A prototype for very small screens.'], fr: ['Nano', 'Un prototype pour les tout petits écrans.'] },
   compare: { url: 'compare/', ready: true, next: 'demos', en: ['Compare', 'Less memory, one engine, the same app.'], fr: ['Comparer', 'Moins de mémoire, un seul moteur, la même app.'] },
   demos: { url: 'demos/', ready: false, next: 'unbound', en: ['Demos', 'Real programs, filmed as they run.'], fr: ['Démonstrations', 'De vrais programmes, filmés en marche.'] },
   enterprise: { url: 'enterprise/', ready: true, next: 'compare', en: ['Enterprise', 'Keep your PCs, change the software.'], fr: ['Entreprises', 'Gardez vos PC, changez vos logiciels.'] },

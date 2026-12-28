@@ -8,17 +8,18 @@ const t = {
     learn: 'Learn', reference: 'Reference', examples: 'Examples', studio: 'Studio', unbound: 'Unbound', enterprise: 'Enterprise', site: 'The site', beside: 'Beside it', menu: 'Menu', language: 'Language', stage: 'experimental', stageNote: 'LilyFrame still changes from one version to the next.',
     skip: 'Go to the text', pages: 'The pages', here: 'On this page', soon: 'Coming soon', state: 'LilyFrame is in development and cannot be installed yet.', yet: 'Not there yet.',
     copy: 'Copy', copied: 'Copied', code: 'Code', all: n => `Show all ${n} lines`, less: 'Show fewer lines', before: 'Before', next: 'Next', link: 'Link to this section',
-    foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The examples', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence']], licence: 'LilyFrame and Unbound · AGPLv3, Community or Enterprise.', made: 'This site is made with Froglet and LilyFrame.' },
+    foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The examples', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence']], licence: 'LilyFrame, Unbound and Scalpel · AGPLv3, Community or Enterprise.', made: 'This site is made with Froglet and LilyFrame.' },
   },
   fr: {
     learn: 'Apprendre', reference: 'Référence', examples: 'Exemples', studio: 'Studio', unbound: 'Unbound', enterprise: 'Entreprises', site: 'Le site', beside: 'À côté', menu: 'Menu', language: 'Langue', stage: 'expérimental', stageNote: 'LilyFrame change encore d’une version à l’autre.',
     skip: 'Aller au texte', pages: 'Les pages', here: 'Sur cette page', soon: 'Bientôt', state: 'LilyFrame est en développement et ne peut pas encore être installé.', yet: 'Pas encore.',
     copy: 'Copier', copied: 'Copié', code: 'Code', all: n => `Afficher les ${n} lignes`, less: 'Afficher moins de lignes', before: 'Avant', next: 'Ensuite', link: 'Lien vers cette partie',
-    foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'Les exemples', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence']], licence: 'LilyFrame et Unbound · AGPLv3, Community ou Enterprise.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
+    foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'Les exemples', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence']], licence: 'LilyFrame, Unbound et Scalpel · AGPLv3, Community ou Enterprise.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
   },
 }[lang]
 const PAD = '<path d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/>', LOGO = `<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><g fill="#4FB36B">${PAD}</g><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>`
-const home = `../../home/?lang=${lang}`, unbound = `../../computer/?lang=${lang}`, to = { [t.foot.around[1][0]]: home + '#studio', [t.foot.around[1][1]]: unbound, [t.foot.around[1][2]]: `/${lang}/index.html` }
+const manual = `../../docs/${lang}/`
+const home = `../../home/?lang=${lang}`, unbound = `../../computer/?lang=${lang}`, to = { [t.foot.project[1][1]]: manual + 'enterprise.html', [t.foot.project[1][2]]: manual + 'licence.html', [t.foot.around[1][0]]: home + '#studio', [t.foot.around[1][1]]: unbound, [t.foot.around[1][2]]: `/${lang}/index.html` }
 
 // ---- the page's text, in the language asked for; the other one goes, so that each id is there once
 $$('article').forEach(a => a.lang === lang || a.remove())
@@ -28,7 +29,7 @@ article.id = 'text'; document.title = `${$('h1', article).textContent}, LilyFram
 
 // ---- the bar of the site, the same as on the first page, and its menu on narrow screens
 const bar = make(`<header class="site-bar follows"><a class="skip" href="#text">${t.skip}</a><a class="logo" href="${home}">${LOGO}LilyFrame<span class="version-badge" title="${t.stageNote}"><b>0.1.0</b>${t.stage}</span></a><button class="menu" type="button" aria-expanded="false" aria-controls="menu">${t.menu}</button><div class="panel" id="menu"><nav aria-label="${t.site}"><a href="#">${t.learn}</a><a href="#">${t.reference}</a><a href="#">${t.examples}</a><a href="${home}#studio">${t.studio}</a></nav>
-<nav class="beside" aria-label="${t.beside}"><a href="${unbound}">${t.unbound}</a><a href="#">${t.enterprise}</a></nav><label class="language"><span>${t.language}</span><select><option value="en" lang="en">English</option><option value="fr" lang="fr">Français</option></select></label></div></header>`)
+<nav class="beside" aria-label="${t.beside}"><a href="${unbound}">${t.unbound}</a><a href="${manual}enterprise.html">${t.enterprise}</a></nav><label class="language"><span>${t.language}</span><select><option value="en" lang="en">English</option><option value="fr" lang="fr">Français</option></select></label></div></header>`)
 document.body.prepend(bar); $('select', bar).value = lang
 $('select', bar).addEventListener('change', e => { const u = new URL(location.href); u.searchParams.set('lang', e.target.value); location.href = u.href })
 const menu = $('.menu', bar), open = on => { bar.classList.toggle('open', on); menu.setAttribute('aria-expanded', on) }

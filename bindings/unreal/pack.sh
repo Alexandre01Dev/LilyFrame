@@ -11,6 +11,10 @@ mkdir -p "$plugin/Source/ThirdParty/LilyFrame/include" "$plugin/ExampleContent"/
 cp -R "$here/LilyFrame.uplugin" "$here/README.md" "$here/Examples" "$plugin/"
 cp -R "$here/Source/LilyFrame" "$plugin/Source/"
 cp "$bindings/../native/lilyframe-embed/include/lilyframe_embed.h" "$plugin/Source/ThirdParty/LilyFrame/include/"
+# Include the first-party terms with the redistributable component.
+mkdir -p "$plugin/LICENSES"
+cp "$bindings/../LICENSE" "$plugin/"
+cp "$bindings/../LICENSES/"{AGPL-3.0-only.txt,Community.md,Enterprise.md,EXCLUSIONS.md} "$plugin/LICENSES/"
 cp "$bindings"/examples/hud.{fletx,moss} "$plugin/ExampleContent/Hud/"
 cp "$bindings/examples/rules.flet" "$plugin/ExampleContent/Rules/"
 cp "$bindings"/examples/menu.{html,css,js} "$plugin/ExampleContent/Menu/"

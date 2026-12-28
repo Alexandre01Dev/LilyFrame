@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)../LICENSE" Pack="true" PackagePath="/" />
+    <None Include="$(MSBuildThisFileDirectory)AGPL-3.0-only.txt;$(MSBuildThisFileDirectory)Community.md;$(MSBuildThisFileDirectory)Enterprise.md;$(MSBuildThisFileDirectory)EXCLUSIONS.md" Pack="true" PackagePath="LICENSES/" />
+  </ItemGroup>
+</Project>

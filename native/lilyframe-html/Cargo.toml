@@ -1,6 +1,7 @@
 [package]
 name = "lilyframe_html"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "LilyFrame's HTML parser: the HTML Standard's tokenizer and tree construction as Chromium 152 applies them, over a sink that makes the nodes, shared by the HTML/CSS compiler and the JavaScript bridge. No dependency."

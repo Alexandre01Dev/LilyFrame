@@ -1,6 +1,7 @@
 project lilyframe.embed {
     version = "0.1.0"
     froglet = "0.1"
+    license = "AGPL-3.0-only"
     include std
     capabilities ffi
     native lilyframe_embed

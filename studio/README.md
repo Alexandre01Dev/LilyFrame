@@ -426,6 +426,8 @@ actif> » et ouvre le panneau choisi à la place de la fiche. Deux sont branché
 
 ## License
 
+Include the [SIL Open Font License 1.1 and copyright notices](src/polices/OFL.txt) when distributing the bundled Instrument Serif, Inter or JetBrains Mono fonts.
+
 LilyFrame Studio comes with the same three licensing options as LilyFrame: AGPL-3.0-only, Community or Enterprise. See
 [the licensing options](../LICENSE) and [the exceptions](../LICENSES/EXCLUSIONS.md).
 

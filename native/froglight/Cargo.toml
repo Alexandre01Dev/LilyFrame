@@ -1,6 +1,7 @@
 [package]
 name = "froglight"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "FrogLight: a LilyFrame page in a FrogEngine window, in Rust, with no .NET and no NativeAOT (LILYFRAME_PLAN.md §2, desktop-light)."

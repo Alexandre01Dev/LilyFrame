@@ -10,3 +10,8 @@ transport. Use manual adapters for unions, composition, multipart bodies and cus
 not fetch remote schemas. Run it in an isolated folder as shown in tests/check.sh.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

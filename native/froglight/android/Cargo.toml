@@ -1,6 +1,7 @@
 [package]
 name = "froglight_android"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "FrogLight as an Android app's library: the same sources as the froglight executable (../src/main.rs), entered from the activity's shell (shell.cpp) through froglight_android_run (../src/android.rs). LILYFRAME_MOBILE_PLAN.md §5."

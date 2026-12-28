@@ -104,3 +104,8 @@ The language of `.dew` files is in Froglet's `Docs/froglet/shader.md`.
   that always moves is faster with `own: true`.
 - `loop` rests while the canvas is out of sight. For who asks their system for less motion, it draws one picture.
 - A shader is compiled aside: the first pictures may miss it, and the page never stops for it.
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

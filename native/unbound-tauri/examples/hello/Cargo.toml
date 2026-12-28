@@ -1,6 +1,7 @@
 [package]
 name = "unbound-tauri-hello"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2021"
 publish = false
 description = "unbound-tauri's minimal app: one window, a command, an event; run on FrogLight (default) or on wry (--no-default-features --features wry), to compare."

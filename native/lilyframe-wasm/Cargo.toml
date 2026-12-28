@@ -1,6 +1,7 @@
 [package]
 name = "lilyframe_wasm"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "LilyFrame inside a web page, a trial: the page engine compiled to WebAssembly gives a page as pixels in memory, for a WebGL texture. Built from a copy of the engine (build.sh)."

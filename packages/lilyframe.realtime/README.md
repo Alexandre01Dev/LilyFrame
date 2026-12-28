@@ -8,3 +8,8 @@ connection is checked again before each delivery. Include live.js after the brow
 reconnection. These are transient notifications within one process. Keep authoritative data in the repository.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

@@ -1,6 +1,7 @@
 [package]
 name = "lilyframe_embed"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "A LilyFrame page inside any application: one small, stable C interface that gives the page as a finished picture (pixels in memory, a shared surface where the system has one) and takes its input, its size and its messages."

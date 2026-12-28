@@ -104,3 +104,8 @@ how.
 - A `.glb` file is read as a file that may be hostile: 64 MiB at most, every place checked, no address in it followed.
   Animations and skins are left out, and the console says so.
 - For who asks their system for less motion, a scene with `onFrame` draws one picture, and again when the mouse turns it.
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

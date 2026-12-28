@@ -9,6 +9,13 @@
             "instead": "<Yet/> (Coming soon, Bientôt) with one sentence on what it will bring; or the steps, when the repository proves that they work"
         },
         {
+            "id": "open-source",
+            "pattern": "\\bopen[- ]source\\b",
+            "fr": "\\blogiciel libre\\b",
+            "why": "The reader can choose from three licences. Name the one that applies.",
+            "instead": "AGPLv3, Community or Enterprise, with a link to the licence page"
+        },
+        {
             "id": "sandbox",
             "pattern": "\\bsandbox(?:ed|es)?\\b",
             "fr": "\\bbac à sable\\b",

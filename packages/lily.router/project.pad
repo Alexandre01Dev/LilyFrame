@@ -5,6 +5,7 @@ project lily.router {
     version     = "0.1.0"
     froglet     = "0.1"
     description = "LilyFrame's router: address patterns with typed parameters, navigation, links, guards"
+    license = "AGPL-3.0-only"
     include std
     platforms desktop, mobile, web
 }

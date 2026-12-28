@@ -6,4 +6,5 @@
     <ProjectReference Include="..\LilyFrame.Style\LilyFrame.Style.csproj" />
     <ProjectReference Include="..\LilyFrame.Layout\LilyFrame.Layout.csproj" />
   </ItemGroup>
+  <Import Project="../../LICENSES/PackageLicense.props" />
 </Project>

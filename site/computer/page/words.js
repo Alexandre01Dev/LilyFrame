@@ -11,7 +11,7 @@ export const strings = {
     begin: {
       title: 'Where to begin', on: { manual: 'The documentation', disk: 'HTML and CSS', card: 'Enterprise' },
       picture: 'On old planks beside the water, lit by three fireflies: a manual with a frog on its cover, a five-inch disk, and a card with a pen.',
-      ways: [['The documentation', 'From the folder of your application to its first window.', 'docs'], ['LilyFrame', 'It draws the pages. Write your own interfaces with it too, in HTML and CSS.', 'home'], ['Enterprise', 'One offer for Froglet, LilyFrame and Unbound: the licence and the support.', 'firms']],
+      ways: [['The documentation', 'From the folder of your application to its first window.', 'docs'], ['LilyFrame', 'It draws the pages. Write your own interfaces with it too, in HTML and CSS.', 'home'], ['Enterprise', 'Using Unbound or Scalpel? Compare licences and ask about support.', 'firms']],
     },
   },
   fr: {
@@ -25,7 +25,7 @@ export const strings = {
     begin: {
       title: 'Par où commencer', on: { manual: 'La documentation', disk: 'HTML et CSS', card: 'Entreprises' },
       picture: 'Sur de vieilles planches, au bord de l’eau, éclairés par trois lucioles\u00a0: un manuel avec une grenouille sur la couverture, une disquette de cinq pouces, une fiche et un stylo.',
-      ways: [['La documentation', 'Du dossier de votre application à sa première fenêtre.', 'docs'], ['LilyFrame', 'C’est lui qui dessine les pages. Écrivez aussi vos propres interfaces avec lui, en HTML et CSS.', 'home'], ['Entreprises', 'Une seule offre pour Froglet, LilyFrame et Unbound\u00a0: la licence et le support.', 'firms']],
+      ways: [['La documentation', 'Du dossier de votre application à sa première fenêtre.', 'docs'], ['LilyFrame', 'C’est lui qui dessine les pages. Écrivez aussi vos propres interfaces avec lui, en HTML et CSS.', 'home'], ['Entreprises', 'Vous utilisez Unbound ou Scalpel ? Comparez les licences et demandez un devis.', 'firms']],
     },
   },
 }

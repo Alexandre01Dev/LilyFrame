@@ -37,15 +37,26 @@ function named(text, from) {
   })
 }
 const todo = [...entries, ...(asked.length ? [] : every.filter(f => WHOLE.some(w => w.test(f)) && !/\/tests?\//.test(f)))]
+// The Nano firmware and demo are private, including both language variants.
+for (const e of entries) if (e.startsWith('nano/')) throw new Error('Nano requires separate authorisation.')
 for (const e of entries) if (!known.has(e)) { console.error(`no ${e}`); process.exit(1) }
 while (todo.length) {
   const file = todo.pop()
-  if (kept.has(file) || WAITS.has(file) || (NEVER.test(file) && !entries.includes(file))) continue
+  if (file.startsWith('nano/') || kept.has(file) || WAITS.has(file) || (NEVER.test(file) && !entries.includes(file))) continue
   kept.add(file)
   if (!TEXT.has(extname(file)) || statSync(join(site, file)).size > 3e6) continue
   const text = readFileSync(join(site, file), 'utf8'), from = dirname(file)
   const words = [...text.matchAll(/(["'`])((?:\\.|(?!\1)[^\\\n]){1,200})\1/g)].map(m => m[2]).concat([...text.matchAll(/url\(\s*([^)"']+?)\s*\)/g)].map(m => m[1]), [...text.matchAll(/(?:src|href|srcset|poster|data-[a-z]+)=([^\s"'>]+)/g)].map(m => m[1]), [...text.matchAll(/srcset="([^"]+)"/g)].flatMap(m => m[1].split(',').map(s => s.trim().split(/\s+/)[0])))
   for (const w of words) for (const f of named(w, from)) if (!kept.has(f)) todo.push(f)
+}
+
+// The demo loads these resources indirectly. Keep their notices with the exact files.
+if ([...kept].some(file => file.endsWith('.woff2'))) {
+  for (const notice of ['FiraSans-LICENSE.txt', 'JetBrainsMono-OFL.txt', 'Newsreader-OFL.txt']) kept.add('polices/' + notice)
+}
+if (kept.has('unbound/gl/engine.wasm.gz')) {
+  for (const notice of ['engine.LICENSE.txt', 'engine.RUST.txt', 'fonts/OFL.txt']) kept.add('unbound/gl/' + notice)
+  console.warn('Check the WebAssembly build and its corresponding source against unbound/gl/engine.PROVENANCE.md before distribution.')
 }
 
 rmSync(out, { recursive: true, force: true })

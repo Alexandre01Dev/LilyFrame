@@ -11,7 +11,8 @@ const chapters = [
   ['browser',t('Web et JavaScript','Web and JavaScript')],
   ['automation',t('Automatisation et IA','Automation and AI')],
   ['scalpel','Scalpel'],
-  ['checks',t('Valider un portage','Validate a port')]
+  ['checks',t('Valider un portage','Validate a port')],
+  ['licence',t('Licence et tarif','Licensing and pricing')]
 ]
 const topic = new URLSearchParams(location.search).get('topic')
 const index = Math.max(0, chapters.findIndex(([id]) => id === topic))
@@ -193,6 +194,13 @@ const articles = {
     p('Répétez le geste. Une hausse qui se stabilise peut venir du cache. Si elle continue, comparez le tas JavaScript, les ressources graphiques et la mémoire native. Une hausse isolée ne suffit pas à démontrer une fuite.','Repeat the action. A rise that levels off may reflect a cache. If growth persists, compare the JavaScript heap, graphics resources and native memory. A single increase is insufficient evidence of a leak.')
     link(address('scalpel',lang),t('Voir la démonstration Scalpel','View the Scalpel demo'))
     link(site('guides/memory'),t('Établir un protocole de mesure','Design a measurement protocol'))
+  },
+  licence() {
+    intro(t('Choisir une licence','Choose a licence'),t('Unbound et Scalpel suivent les mêmes règles que LilyFrame pour les versions qui adoptent ces conditions.','Unbound and Scalpel follow the same rules as LilyFrame for releases that adopt these terms.'))
+    p('Vous pouvez utiliser l’AGPLv3 quel que soit votre chiffre d’affaires. Pour livrer une application propriétaire, Community est gratuite si le chiffre d’affaires consolidé du groupe est strictement inférieur à un million d’euros sur le dernier exercice clos. Vérifiez ce montant chaque année.','You can use AGPLv3 at any revenue level. To ship a proprietary app, Community is free if consolidated group revenue was below €1 million in the last completed financial year. Check this each year.')
+    p('Enterprise permet de négocier les droits de distribution et le support. Les applications que vous ouvrez avec Unbound, leurs contenus et les composants tiers gardent leurs propres licences.','Enterprise lets you negotiate distribution rights and support. Apps opened in Unbound, their content and third-party components keep their own licences.')
+    link(site('licence'), t('Comparer les trois licences et lire les textes','Compare the three licences and read the terms'))
+    link(site('enterprise'), t('Demander un devis','Request a quote'))
   },
   checks() {
     intro(t('Valider un écran pilote','Validate a pilot screen'),t('Commencez par un geste que votre équipe connaît bien. Sur un écran de stock, le résultat visible après le clic est aussi important que la mémoire de la fenêtre.','Start with an action your team knows well. On an inventory screen, the visible result of a click matters as much as window memory.'))

@@ -2,6 +2,7 @@ project lilyframe.crud {
     version = "0.1.0"
     froglet = "0.1"
     description = "Guarded typed REST collections for mapped records"
+    license = "AGPL-3.0-only"
     include std
     dependencies {
         lilyframe { path = "../lilyframe" }

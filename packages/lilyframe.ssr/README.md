@@ -9,3 +9,8 @@ existing elements. See the paired markup.flet and page.fletx example. Only inclu
 see.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

@@ -2,6 +2,7 @@
 // `frog build --lib src/scalpel.fletx --shared --cc <cc>` writes the whole site in dist/: the page, its style sheet,
 // the library under dist/.lily/froglet, and public/'s files (the app's manifest, its icons).
 project scalpel {
+    license = "AGPL-3.0-only"
     include std
     capability system "Scalpel shows the processes running on this machine and the memory each holds."
     capability process "Scalpel starts an Electron app's code again on unbound-electron, beside the app, to compare them."

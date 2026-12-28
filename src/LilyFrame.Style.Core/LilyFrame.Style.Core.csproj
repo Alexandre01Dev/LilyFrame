@@ -6,4 +6,5 @@
     <ProjectReference Include="..\LilyFrame.Style.Native\LilyFrame.Style.Native.csproj" />
     <ProjectReference Include="..\LilyFrame.UI.Interop\LilyFrame.UI.Interop.csproj" />
   </ItemGroup>
+  <Import Project="../../LICENSES/PackageLicense.props" />
 </Project>

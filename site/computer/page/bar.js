@@ -4,11 +4,11 @@ const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"
 const strings = {
   en: {
     home: 'LilyFrame, home page', learn: 'Learn', reference: 'Reference', studio: 'Studio', unbound: 'Unbound', enterprise: 'Enterprise', site: 'The site', beside: 'Beside it', menu: 'Menu', language: 'Language', stage: 'experimental', stageNote: 'Unbound Browser 0.3.21. Unbound still changes from one version to the next.',
-    foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence', 'Where I stand on AI']], licence: 'The licence terms will be published with the first release.', made: 'This site is made with Froglet and LilyFrame.' },
+    foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence', 'Where I stand on AI']], licence: 'LilyFrame, Unbound and Scalpel · AGPLv3, Community or Enterprise.', made: 'This site is made with Froglet and LilyFrame.' },
   },
   fr: {
     home: 'LilyFrame, page d’accueil', learn: 'Apprendre', reference: 'Référence', studio: 'Studio', unbound: 'Unbound', enterprise: 'Entreprises', site: 'Le site', beside: 'À côté', menu: 'Menu', language: 'Langue', stage: 'expérimental', stageNote: 'Unbound Browser 0.3.21. Unbound change encore d’une version à l’autre.',
-    foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence', 'Mon rapport à l’IA']], licence: 'Les conditions de licence seront publiées avec la première version.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
+    foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence', 'Mon rapport à l’IA']], licence: 'LilyFrame, Unbound et Scalpel · AGPLv3, Community ou Enterprise.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
   },
 }
 
@@ -41,6 +41,7 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
       link('electron', say('Intégrer Electron', 'Integrate Electron'), guide('electron')),
       link('hosts', say('Tauri et autres applications', 'Tauri and other apps'), guide('hosts')),
       link('checks', say('Valider un portage', 'Validate a port'), guide('checks')),
+      link('licence', say('Licences et tarifs', 'Licensing and pricing'), guide('licence')),
     ]),
     group('Unbound Browser', [
       link('browser', say('Découvrir le navigateur', 'Explore the browser')),
@@ -96,7 +97,7 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
 
   const f = t.foot, to = { [f.learn[1][2]]: `../../docs/${lang}/reference/index.html`, [f.learn[1][0]]: `../../docs/${lang}/learn/index.html`, [f.learn[1][1]]: `../../docs/${lang}/guides/index.html`, [f.around[1][0]]: `${start}#studio`, [f.around[1][1]]: visit(), [f.around[1][2]]: `/${lang}/index.html`, [f.project[1][0]]: `../../docs/${lang}/measures.html`, [f.project[1][1]]: `../../enterprise/?lang=${lang}`, [f.project[1][2]]: `../../docs/${lang}/licence.html`, [f.project[1][3]]: `/${lang}/ai.html` }
   // The course, the guides, the reference and Froglet's site are not published beside this one yet: no link goes to a page that is not there.
-  const there = (name) => /^(\.\/|\.\.\/\.\.\/(home|enterprise|scalpel)\/)/.test(to[name] ?? '')
+  const there = (name) => name === f.project[1][2] || /^(\.\/|\.\.\/\.\.\/(home|enterprise|scalpel)\/)/.test(to[name] ?? '')
   const list = ([title, items]) => items.some(there) ? `<div><h3>${title}</h3><ul>${items.filter(there).map((name) => `<li><a href="${to[name] ?? '#'}">${name}</a></li>`).join('')}</ul></div>` : ''
   const examples = ['script','depth','motion','soon'].map(id => link(id, labels[sections.indexOf(id)]))
   const demos = `<nav class="demo-links" aria-label="${say('Démonstrations','Demos')}"><strong>${say('Démonstrations','Demos')}</strong>${examples.join('')}</nav>`

@@ -1,6 +1,7 @@
 [package]
 name = "lilyframe_cronet"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "Chromium's network stack for LilyFrame: our C ABI over //net (lfnet/lfnet.h) loaded at run time (no crate, nothing linked at build time), one hop per request, and lilyframe-cronet-service for hosts that want it as a process (unbound-electron). docs/cronet.md."

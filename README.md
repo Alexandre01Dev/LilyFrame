@@ -10,6 +10,10 @@ The repository also holds the C# side: the interface model, the MOSS style langu
 The flow of a page: `lilyframe-compiler` turns HTML and CSS into nodes; `lilyframe-ui` lays them out and paints them
 (the core); `lilyframe-host` does what a host needs around them; an application shows the result.
 
+## Licensing in brief
+
+You get the same engine with all three options. Choose [AGPLv3](#license) to share covered code, [Community](LICENSES/Community.md) for eligible closed applications, or [Enterprise](LICENSES/Enterprise.md) for a negotiated agreement. The same choices apply to **Unbound and Scalpel**. See [the exceptions](LICENSES/EXCLUSIONS.md).
+
 ## Map of the repository
 
 | Folder | What it does | C ABI |
@@ -26,7 +30,9 @@ The flow of a page: `lilyframe-compiler` turns HTML and CSS into nodes; `lilyfra
 | `native/lilyframe-embed` | A page in any application: pictures out, input and messages in, with [adapters](bindings/README.md) for languages, toolkits and engines | `lfe_*` ([`lilyframe_embed.h`](native/lilyframe-embed/include/lilyframe_embed.h)); see [docs/embedding.md](docs/embedding.md) |
 | `native/lilyframe-cronet` | Chromium's network stack, loaded at run time | see [docs/cronet.md](docs/cronet.md) |
 | `native/froglight` | The Rust application: a page in a FrogEngine window | none (an executable) |
-| `native/unbound-electron` | Electron compatibility, in JavaScript | none |
+| `native/unbound`, `native/unbound-*` | [Unbound](docs/unbound.md), the launcher and adapters for Electron, WebView2, CEF and Tauri. Electron also carries [Scalpel](docs/scalpel-cli.md). | adapter-specific |
+| `packages/`, `bindings/` | Froglet packages and host adapters | see the individual packages |
+| `studio/`, `site/` | LilyFrame Studio under its own terms, and the website | |
 | `native/lilyframe-wpt` | The web-platform-tests bench | none (a tool) |
 | `native/vendor` | Third-party code kept for comparisons: not built by default, not ours | none |
 | `src/LilyFrame.Model`, `.Style`, `.Web` | C#: the closed node kinds, MOSS, the static HTML emitter | |
@@ -65,5 +71,16 @@ FrogEngine-Csharp repository; its locked decisions prevail.
 
 ## License
 
-See [the licensing options](LICENSE) for AGPL-3.0-only, Community and Enterprise. Review [the exceptions](LICENSES/EXCLUSIONS.md) and [the history notice](PUBLIC-HISTORY.md).
+[LICENSE](LICENSE) covers this version of LilyFrame, FrogLight, Embed and all first-party subprojects, including Unbound, Unbound Web, Unbound Browser and Scalpel. New modules follow the same rules unless listed in [LICENSES/EXCLUSIONS.md](LICENSES/EXCLUSIONS.md).
 
+| Option | What it lets you do |
+| --- | --- |
+| [GNU AGPLv3 only](LICENSES/AGPL-3.0-only.txt) | Use, modify and sell software at any revenue level under the AGPL. Follow the source and notice requirements when distributing covered work. If people interact remotely with your modified version over a network, prominently offer them its corresponding source free of charge under section 13. |
+| [Community](LICENSES/Community.md) | Build and ship your own closed application with the necessary runtime. Testing outside production is free for everyone. Production requires group revenue strictly below EUR 1 million in the last completed financial year. |
+| [Enterprise](LICENSES/Enterprise.md) | Agree on proprietary rights, deployment terms or support in writing. Available to organisations of any size. |
+
+For example, a shop that modifies a LilyFrame server its customers use online can offer those customers the source of the modified version under the AGPL, use Community if eligible or negotiate Enterprise. Customer records are not source code. Simply opening an app with Unbound does not put that app under the AGPL.
+
+The revenue limit applies only to Community. Earlier grants remain in effect for the versions they cover. [LilyFrame Studio](studio/README.md#license) follows the same three options. Nano, third-party material and other exceptions have separate terms.
+
+See [how to contribute](CONTRIBUTING.md), [CLA 2.1](CLA.md), the [corporate schedule](LICENSES/Corporate-CLA.md) and the [release checklist](LICENSES/Review.md).

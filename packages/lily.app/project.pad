@@ -5,6 +5,7 @@ project lily.app {
     version     = "0.1.0"
     froglet     = "0.1"
     description = "LilyFrame's app model: workspace, overlay stack, addresses, permissions, OKLCH themes, typed texts, UX lints"
+    license = "AGPL-3.0-only"
     include std
     capabilities fs
     commands {

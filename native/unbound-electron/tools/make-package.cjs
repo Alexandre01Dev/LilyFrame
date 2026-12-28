@@ -11,7 +11,7 @@
 //   <out>/                              native/unbound-electron/target/unbound_electron by default
 //     froglet.fletproj                  name, version (package.json's), and a `native` line per library and platform
 //     unbound_electron.flet           the module `frog publish` compiles: the package's version
-//     README.md  LICENSE  package.json
+//     README.md  LICENSE  LICENSES/  package.json
 //     cli/unbound-electron                 the launcher (sh; unbound-electron.cmd on Windows): this machine's Node when it
 //                                       is recent enough, else the package's own (a package leaves out folders named bin)
 //     cli/unbound-electron.js              the runtime's entry point, for any Node 22.15 or later
@@ -106,21 +106,18 @@ function copyRuntime(out, version) {
     makeExecutable(path.join(out, 'cli', name));
   }
   fs.copyFileSync(path.join(ROOT, 'package', 'README.md'), path.join(out, 'README.md'));
-  // Unbound and the included LilyFrame runtime carry the same terms.
-  fs.copyFileSync(path.join(REPO, 'LICENSE'), path.join(out, 'LICENSE'));
-  fs.mkdirSync(path.join(out, 'LICENSES'), { recursive: true });
-  for (const file of ['AGPL-3.0-only.txt', 'Community.md', 'Enterprise.md', 'EXCLUSIONS.md']) {
-    fs.copyFileSync(path.join(REPO, 'LICENSES', file), path.join(out, 'LICENSES', file));
-  }
-  const coreTerms = path.join(out, 'LilyFrame');
-  fs.mkdirSync(path.join(coreTerms, 'LICENSES'), { recursive: true });
-  fs.copyFileSync(path.join(REPO, 'LICENSE'), path.join(coreTerms, 'LICENSE'));
-  for (const file of ['AGPL-3.0-only.txt', 'Community.md', 'Enterprise.md', 'EXCLUSIONS.md']) {
-    fs.copyFileSync(path.join(REPO, 'LICENSES', file), path.join(coreTerms, 'LICENSES', file));
+  // Ship the same choices at the root and at the existing runtime notice path.
+  for (const folder of [out, path.join(out, 'LilyFrame')]) {
+    fs.mkdirSync(path.join(folder, 'LICENSES'), { recursive: true });
+    fs.copyFileSync(path.join(REPO, 'LICENSE'), path.join(folder, 'LICENSE'));
+    for (const file of ['AGPL-3.0-only.txt', 'Community.md', 'Enterprise.md', 'EXCLUSIONS.md']) {
+      fs.copyFileSync(path.join(REPO, 'LICENSES', file), path.join(folder, 'LICENSES', file));
+    }
   }
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const own = {
     name: pkg.name,
+    license: pkg.license,
     version,
     private: true,
     description: pkg.description,

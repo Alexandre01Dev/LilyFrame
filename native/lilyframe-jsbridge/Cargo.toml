@@ -1,6 +1,7 @@
 [package]
 name = "lilyframe_jsbridge"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "LilyFrame's JS bridge: QuickJS (quickjs-ng 0.18.0) and an emulated DOM behind a C ABI of UTF-8 strings, for any host (FrogEngine's C# host, FrogLight without .NET)."

@@ -90,3 +90,9 @@ The script copies this machine's builds, and the Node it runs on.
 - It replaces ICU's data with an English-only copy (`--icu en`, the default; `lean` keeps every locale, `full` keeps
   the data as it came).
 - It strips every Mach-O file of its debug symbols (`--no-strip` keeps them).
+
+## License
+
+For the LilyFrame runtime, choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The assembled package includes `LICENSE` and the full terms in `LICENSES/`. Review `LICENSES/EXCLUSIONS.md`
+and the notices for bundled dependencies before redistributing the runtime.

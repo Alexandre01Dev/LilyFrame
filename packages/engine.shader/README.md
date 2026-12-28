@@ -77,3 +77,8 @@ passes when at most 1 pixel in 500 is further than one step of 255.
 
 **What this does not say.** One card, one system, three scenes with no texture. Direct3D 12 was never drawn, and
 Direct3D 11 takes no such shader.
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

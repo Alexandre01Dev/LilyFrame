@@ -8,3 +8,8 @@ authorization scope its own keys. The LRU list is designed for small caches and 
 There is no cross-process invalidation.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

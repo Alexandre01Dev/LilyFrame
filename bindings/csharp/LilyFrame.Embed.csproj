@@ -18,4 +18,5 @@
     <Compile Include="LilyFrameEmbed.cs" />
     <Compile Include="LilyFrameBound.cs" />
   </ItemGroup>
+  <Import Project="../../LICENSES/PackageLicense.props" />
 </Project>

@@ -11,3 +11,8 @@ zero for immediate visibility of external writes. Use explicit migrations for sc
 creates missing tables, with physical names like lily_e_items and f_title.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

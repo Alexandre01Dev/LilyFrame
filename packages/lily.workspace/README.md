@@ -22,3 +22,8 @@ node ./sync.mjs --check "$HOME/develop/ribbit" "$HOME/develop/dreamnetwork"
 ## Web example
 
 DreamNetwork can host the Ribbit frame in the trial service detail view. Set `DN_RIBBIT_EMBED` to the freshly compiled embed directory before running the dashboard's `site.mjs`. Its four assets are served on the same origin. The frame can provide a text snapshot on request or on save. Drafts are scoped to a service in memory. Only the console pin preference persists. The editor has no operation to deploy, run or change a service. Closing the page loses unsaved drafts.
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

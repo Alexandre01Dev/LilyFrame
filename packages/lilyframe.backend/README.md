@@ -11,3 +11,8 @@ Go module is assembled in a scratch directory with the selected sibling sources.
 and the bundled SQLite sources from go-sqlite3.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

@@ -8,3 +8,8 @@ application/octet-stream body to /files/ and retain the returned id and byte cou
 local disk. Configure the size bound and a retention policy for the application.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).
