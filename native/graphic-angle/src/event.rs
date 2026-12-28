@@ -130,7 +130,7 @@ impl Context<'_> {
         let (create, destroy) = (*d.syncs.get_or_init(|| {
             // SAFETY: an initialized display's string, read at once.
             let offered = unsafe {
-                let p = (d.egl.QueryString)(d.display, 0x3055); // EGL_EXTENSIONS
+                let p = (d.egl.QueryString)(d.handles().0, 0x3055); // EGL_EXTENSIONS
                 !p.is_null() && CStr::from_ptr(p).to_string_lossy().split(' ').any(|e| e == "EGL_ANGLE_metal_shared_event_sync")
             };
             if !offered {
@@ -151,12 +151,12 @@ impl Context<'_> {
         // SAFETY: the context is current; the list ends with EGL_NONE; the event lives on, and ANGLE's own commands keep what
         // they use past the sync's end.
         unsafe {
-            let sync = create(d.display, 0x34D8, attrs.as_ptr()); // EGL_SYNC_METAL_SHARED_EVENT_ANGLE
+            let sync = create(d.handles().0, 0x34D8, attrs.as_ptr()); // EGL_SYNC_METAL_SHARED_EVENT_ANGLE
             if sync.is_null() {
                 return None;
             }
             (d.gl.Flush)();
-            destroy(d.display, sync);
+            destroy(d.handles().0, sync);
         }
         event.given.store(value, SeqCst);
         if !event.awake.load(SeqCst) {

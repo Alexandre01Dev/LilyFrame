@@ -2155,12 +2155,12 @@ impl View {
     /// The iframe whose page, or one within it, has the pointer locked.
     fn with_pointer_frame(&mut self, turn: impl FnOnce(Option<&mut FrameScripts>, &mut View)) {
         let Some(n) = self.iframes.iter().find(|(_, f)| f.view.as_ref().is_some_and(|v| v.holds_pointer())).map(|(n, _)| *n) else { return };
-        let _around = self.around();
-        if let Some(f) = self.iframes.get_mut(&n)
-            && let Some(view) = f.view.as_mut()
-        {
-            turn(f.scripts.as_mut(), view);
-        }
+        self.here();
+        let Some(f) = self.iframes.get_mut(&n) else { return };
+        let Some(mut view) = f.view.take() else { return };
+        let mut scripts = f.scripts.take();
+        turn(scripts.as_mut(), &mut view);
+        self.put_frame(n, view, scripts);
     }
 
     /// That iframe's node.

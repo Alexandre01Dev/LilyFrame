@@ -21,7 +21,7 @@ impl View {
 
     /// Whether the page, or the page of one of its iframes, has the pointer locked: the system's is its host's to hold.
     pub fn holds_pointer(&self) -> bool {
-        self.pointer_lock || self.iframe_views().any(View::holds_pointer)
+        self.pointer_lock || self.iframes.values().filter_map(|f| f.view.as_deref()).any(View::holds_pointer)
     }
 
     /// Where the pointer last was, in the window's units.
