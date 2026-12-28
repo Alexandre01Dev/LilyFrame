@@ -11,7 +11,7 @@ const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', { sin, min, P
 const TOUR = [['adventure', 4.6, 11.4], ['flight', .6, 8.4], ['race', .2, 7.6]], LENGTH = TOUR.reduce((a, [, , s]) => a + s, 0)
 const screen_ = document.querySelector('.screen'), page = document.querySelector('.page'), canvas = document.querySelector('canvas'), button = document.querySelector('.start'), world = await marsh(canvas, lang), calm = matchMedia('(prefers-reduced-motion: reduce)').matches
 const made = Object.fromEntries(TOUR.map(([k]) => { const h = huds[k](words[lang]); page.append(h.e); return [k, h] }))
-const me = yours({ world, t: words[lang], lang, calm, page, canvas, rig: screen_, loose: true, leave: () => leave() }); let W = 1, H = 1, shown = null, eye = null, speed = 0, lamps = [0, 0, 0, 0, 0], count = 0
+const me = yours({ world, t: words[lang], lang, calm, page, canvas, rig: screen_, leave: () => leave() }); let W = 1, H = 1, shown = null, eye = null, speed = 0, lamps = [0, 0, 0, 0, 0], count = 0
 const size = () => { W = innerWidth; H = innerHeight; world.size(W, H, min(2, devicePixelRatio || 1)) }; size(); addEventListener('resize', size)
 
 /** Where the tour is at `t`: the flight, its own time, the one before it, and how far we are from one to the other. */
