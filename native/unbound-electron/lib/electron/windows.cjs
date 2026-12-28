@@ -2349,6 +2349,7 @@ class BrowserWindow extends EventEmitter {
         break;
       case 'inspector':
       case 'inspector-select':
+      case 'inspector-watch':
       case 'inspector-endpoint':
         devtools.event(this, msg);
         break;

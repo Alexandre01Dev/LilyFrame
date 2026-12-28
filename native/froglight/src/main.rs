@@ -64,6 +64,7 @@ mod memmap;
 mod memory_budget;
 mod moving_rest;
 mod order;
+mod performance;
 #[cfg(target_os = "macos")]
 mod no_window;
 #[cfg(target_os = "macos")]
@@ -4122,6 +4123,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // FROGLIGHT_STATS=<folder>: the window's frames, drops, GPU and JS heaps, written there every two seconds for
     // unbound-electron's scalpel (window_stats.rs).
     let mut window_stats = window_stats::WindowStats::from_env(started);
+    // What the inspector's Performance panel is told, while the inspector attends the page.
+    let mut watch: Option<performance::Watch> = None;
     // The system's web view shown beside the pages, when the main process asks for it (`webview`).
     let mut system_view: Option<webview::SystemView> = None;
     // FROGLIGHT_CAPTURE_EACH: every frame captured once the steps reach FROGLIGHT_CAPTURE_FROM (frame_shots.rs).
@@ -6209,7 +6212,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if blind {
             last_frame = Instant::now();
             skipped += 1;
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             continue;
         }
         // (A frame of the host's begins: the raster images' textures drawn in it are kept, N5.)
@@ -6298,8 +6301,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             v.frame(&mut host, &mut list, scale / zoom);
         }
         // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
-        if inspector.attends() {
+        if !inspector.attends() {
+            watch = None;
+        } else {
             let (_, footprint) = sys::memory();
+            if watch.is_none() && window_stats.is_none() && !trace_times {
+                // (Nobody counted them from zero until now: all the time since the page's start is not its first frame's.)
+                times = FrameTimes::default();
+            }
+            let told = watch.get_or_insert_with(performance::Watch::new).told(Instant::now(), || performance::Held {
+                images: host.images.texture_bytes,
+                layers: renderer.target_stats().1,
+                script: world.as_mut().and_then(|w| w.heap_used()),
+            });
             let info = inspector::HostInfo {
                 host: "FrogLight".into(),
                 title: view.document_title.clone().unwrap_or_default(),
@@ -6307,6 +6321,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 frame_ms: frame_started.elapsed().as_secs_f64() * 1000.0,
                 fps: 0.0,
                 memory_mb: footprint as f64 / 1048576.0,
+                performance: Some(told),
             };
             let page_scripts = match (scripts.as_mut(), world.as_mut()) {
                 (Some(s), Some(w)) => Some((s, w as &mut dyn lilyframe_host::scripts::JsWorld)),
@@ -6389,7 +6404,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             last_frame = Instant::now();
             skipped += 1;
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             continue;
         }
         let drawn_anyway = capture.is_some()
@@ -6415,7 +6430,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             settle = settle.max(1);
             skipped += 1;
             last_frame = Instant::now();
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             continue;
         }
         // FROGLIGHT_DUMP_LIST=<file>: when `<file>.ask` is there, this frame's draw list written to `<file>` (to see what
@@ -6432,7 +6447,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             last_frame = Instant::now();
             skipped += 1;
             unchanged_frames += 1;
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             if !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
                 eprintln!("frame {}: the picture on screen, not drawn again", view.frames);
             }
@@ -6470,7 +6485,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             owed = Some(next_beat(scripts.as_ref(), frame_begun, frame_step));
             last_frame = Instant::now();
             skipped += 1;
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             continue;
         }
         // FROGLIGHT_TRACE_CHANGES=1: what a presented frame changed of the last one's list (a page that repaints at rest).
@@ -6494,7 +6509,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 None => {
                     last_frame = Instant::now();
                     skipped += 1;
-                    frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+                    frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
                     continue;
                 }
             },
@@ -6906,7 +6921,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             spares_due = true;
         }
         lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"present", ms_since(present_started, Instant::now()));
-        frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, Some(ms_since(present_started, Instant::now())));
+        frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, Some(ms_since(present_started, Instant::now())));
         if presented_frames == 1 {
             trace("first frame presented");
         }
@@ -7014,11 +7029,12 @@ struct FrameTimes {
     draw: f64,
 }
 
-/// A frame done (`present`: None for one not drawn): told to FROGLIGHT_STATS's file and FROGLIGHT_TRACE_TIMES's line, its
+/// A frame done (`present`: None for one not drawn): told to FROGLIGHT_STATS's file, to the inspector's Performance panel
+/// (`watch`) and to FROGLIGHT_TRACE_TIMES's line, its
 /// times then counted from zero again.
 fn frame_done(
     times: &mut FrameTimes,
-    stats: &mut Option<window_stats::WindowStats>,
+    (stats, watch): (&mut Option<window_stats::WindowStats>, &mut Option<performance::Watch>),
     trace: bool,
     frame: u64,
     started: Instant,
@@ -7028,14 +7044,20 @@ fn frame_done(
     // The black box: the frame from its input to its present (or to the decision not to draw it), less nothing: a
     // frame longer than FROG_TRACE_HITCH_MS has the engine write a report, its phases above naming what was slow.
     lilyframe_host::blackbox::complete(lilyframe_host::blackbox::FRAME, c"frame", ms_since(frame_start, Instant::now()));
-    if let Some(s) = stats.as_mut() {
+    if stats.is_some() || watch.is_some() {
         let t = &*times;
         let sample = window_stats::Frame { number: frame, events: t.events, input: t.input, steps: t.steps, scripts: t.scripts, view: t.view, draw: t.draw, present };
-        s.frame(&sample, Instant::now());
+        let now = Instant::now();
+        if let Some(s) = stats.as_mut() {
+            s.frame(&sample, now);
+        }
+        if let Some(w) = watch.as_mut() {
+            w.frame(&sample, now);
+        }
     }
     if trace {
         times.report(frame, started, present);
-    } else if stats.is_some() {
+    } else if stats.is_some() || watch.is_some() {
         *times = FrameTimes::default();
     }
 }

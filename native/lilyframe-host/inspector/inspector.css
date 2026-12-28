@@ -960,6 +960,10 @@ input {
 }
 
 .status b { color: var(--text); font-weight: 500; }
+/* (Narrow, the draws and the layers give way: the memory, at the end, is always whole.) */
+.status span { flex: none; }
+.status .grow { flex: 1 0 0; }
+#s-items, #s-layers { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .live {
   flex: none;
   width: 6px;

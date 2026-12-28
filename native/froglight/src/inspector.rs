@@ -207,6 +207,8 @@ pub struct Panel {
     /// asked of it since.
     told: (bool, &'static str, i32, u64),
     news: Vec<String>,
+    /// The panel its program opens it on (`openDevTools {view}`), until its settings are read.
+    opens_on: Option<String>,
     /// Whether it is shown (asked: the UI is opened at the next frame).
     open: bool,
     pages: Option<ViewPages>,
@@ -301,6 +303,9 @@ fn ask(inspector: &mut Inspector, tabs: &mut Pages, news: &mut Vec<String>, aske
         if let Some(page) = a.select {
             news.push(format!("{{\"ev\":\"inspector-select\",\"id\":{page}}}"));
             out.push(format!("{{\"id\":{},\"result\":{{\"ok\":true}}}}", a.id));
+        } else if let Some(on) = a.watch {
+            news.push(format!("{{\"ev\":\"inspector-watch\",\"on\":{on}}}"));
+            out.push(format!("{{\"id\":{},\"result\":{{\"ok\":true}}}}", a.id));
         } else if a.own || !tabs.away() {
             out.extend(inspector.handle_batch(&format!("[{}]", a.text), target));
         } else {
@@ -351,6 +356,7 @@ impl Panel {
             served: false,
             told: (false, "", 0, 0),
             news: Vec::new(),
+            opens_on: None,
             open,
             pages: None,
             inspector: {
@@ -676,7 +682,8 @@ impl Panel {
     /// One of the program's commands for the inspector (`names`), as its JSON text; what it is to be answered, if
     /// anything (an event).
     ///
-    /// - `openDevTools`, `closeDevTools`, `toggleDevTools`.
+    /// - `openDevTools {side, view}`, `closeDevTools`, `toggleDevTools`.
+    /// - `inspectorFigures {figures}`: the whole program's, for the Performance panel (asked for by `inspector-watch {on}`).
     /// - `inspectorAccess {access}`: what opens it (`Access::read`).
     /// - `inspectorPages {pages: [{id, title, url}], current}`: the pages the panel offers, and the one it shows.
     /// - `inspectorConnect {id, url}`: where page `id`'s process answers.
@@ -689,6 +696,13 @@ impl Panel {
                 // (Where its program docks it: `mode`, taken at its first frame as the UI's own button is.)
                 if let Some(side) = cmd.get("side").and_then(Json::str).filter(|s| !self.open && self.access != Access::Off && ["right", "bottom", "window"].contains(s)) {
                     self.inspector.dock_request = Some(side.to_string());
+                }
+                // (The panel it opens on, `view`: as if the user had left it there; one that is open goes there.)
+                if let Some(view) = cmd.get("view").and_then(Json::str).filter(|v| v.len() < 40) {
+                    match self.open {
+                        true => self.tabs.show(view),
+                        false => self.opens_on = Some(view.to_string()),
+                    }
                 }
                 self.set_open(true);
             }
@@ -717,6 +731,11 @@ impl Panel {
                     self.tabs.connect(id.max(0.0) as u64, url);
                 }
             }
+            "inspectorFigures" => {
+                if let Some(figures) = cmd.get("figures").filter(|_| self.open) {
+                    self.tabs.figures(figures);
+                }
+            }
             "inspectorServe" => {
                 if cmd.get("on").and_then(Json::boolean) == Some(false) {
                     if self.served {
@@ -736,7 +755,7 @@ impl Panel {
 
     /// Whether a window's command is the inspector's (`command`).
     pub fn names(op: &str) -> bool {
-        matches!(op, "openDevTools" | "closeDevTools" | "toggleDevTools" | "inspectorAccess" | "inspectorPages" | "inspectorConnect" | "inspectorServe")
+        matches!(op, "openDevTools" | "closeDevTools" | "toggleDevTools" | "inspectorAccess" | "inspectorPages" | "inspectorConnect" | "inspectorServe" | "inspectorFigures")
     }
 
     /// Opens an endpoint for one panel, another process's, to show this process's page (a new one each time: the panel
@@ -1682,6 +1701,13 @@ impl Panel {
     /// the side it was docked at (unless LILY_INSPECT_DOCK says one). A capture neither reads nor writes them: what it
     /// shows does not depend on the user's last session, and it leaves the user's data alone.
     fn load_prefs(&mut self) {
+        self.read_prefs();
+        if let Some(view) = self.opens_on.take() {
+            self.inspector.remember("view", Json::String(view));
+        }
+    }
+
+    fn read_prefs(&mut self) {
         if self.virtual_clock {
             return;
         }
@@ -2188,7 +2214,7 @@ pub(crate) mod tests {
     fn a_page_of_another_process_answers_the_window_s_panel() {
         let folder = page_dir("served");
         let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
-        let info = || HostInfo { host: "FrogLight".into(), title: "Served".into(), url: folder.clone(), frame_ms: 0.0, fps: 0.0, memory_mb: 0.0 };
+        let info = || HostInfo { host: "FrogLight".into(), title: "Served".into(), url: folder.clone(), frame_ms: 0.0, fps: 0.0, memory_mb: 0.0, performance: None };
         let list = DrawList::new();
         // Its process: no panel of its own, no key.
         let mut served = panel(false);
