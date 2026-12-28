@@ -77,6 +77,7 @@ mod resident;
 #[allow(dead_code)]
 mod private_dir;
 mod proc_server;
+mod pointer_hold;
 mod screen;
 mod screen_room;
 mod pwserve;
@@ -2301,6 +2302,37 @@ fn give_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_
     view.pointer(host, Pointer { kind: PointerKind::Move, x: at.0, y: at.1, button: 0, notches: 0.0, shift: false });
 }
 
+/// How far the hand went since this was last asked, to the page that has the pointer locked (`pointer_hold`), held at `at`.
+fn give_held_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, hold: &mut pointer_hold::PointerHold, at: (f32, f32), mods: i32) {
+    let Some(by) = hold.take() else { return };
+    if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+        lilyframe_host::session::held_move(w, s, view, at, by, mods);
+    }
+}
+
+/// A button with the pointer held: the page's alone. (The view ends what a press before the lock began.)
+#[allow(clippy::too_many_arguments)]
+fn give_held_button(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, kind: PointerKind, at: (f32, f32), button: u32, mods: i32) {
+    script_input(world, scripts, view, Input::Button(kind, at, button, mods));
+    if kind == PointerKind::Up {
+        view.pointer(host, Pointer { kind, x: at.0, y: at.1, button, notches: 0.0, shift: mods & keys::MOD_SHIFT != 0 });
+    }
+}
+
+/// Escape with the pointer held: to the scripts of what has the keys, whose lock it ends, then to whatever else has one.
+fn give_held_escape(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, mods: i32) {
+    script_input(world, scripts, view, Input::Key(keys::ESCAPE, keys::PRESS, mods, None, true));
+    if view.holds_pointer() {
+        end_pointer_lock(world, scripts, view);
+    }
+}
+
+fn end_pointer_lock(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View) {
+    if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+        lilyframe_host::session::end_pointer_lock(w, s, view);
+    }
+}
+
 /// The page asked to go elsewhere (`location`): a page of the same site (another one, the same with another query, the
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
@@ -4005,6 +4037,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let memory = memory_budget_start(&args);
     let mut memory_updated = Instant::now() - Duration::from_secs(1);
     let mut pointer = (0f32, 0f32);
+    // The system's pointer while a page has it locked. (Not a page host's: its view's window has the system's.)
+    let mut pointer_hold = pointer_hold::PointerHold::default();
+    let holds_pointers = args.view_out.is_none();
+    let hands_off = capture.is_some() || args.hidden;
     let mut cursor_shown = CursorShape::Default;
     // `cursor: none`'s transparent cursor once made (null: the engine could not make one).
     let mut hidden_cursor: Option<*mut std::ffi::c_void> = None;
@@ -4213,6 +4249,25 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 );
             }
             break;
+        }
+        // A page's script locked the pointer, or let go of it, since the events were last read: the system's held for it,
+        // or given back; and taken back from it as soon as the window is not the user's.
+        if holds_pointers
+            && let Some(mut w) = pointer_hold::EngineWindow::of(e, window, hands_off.then(|| view.pointer_place()))
+        {
+            let turned = pointer_hold.turn(view.holds_pointer(), Instant::now(), &mut w);
+            if turned != pointer_hold::Turn::Same && std::env::var_os("FROG_TRACE_POINTER").is_some() {
+                eprintln!("pointer hold: {turned:?}");
+            }
+            match turned {
+                pointer_hold::Turn::Took if hands_off => pointer = view.pointer_place(),
+                pointer_hold::Turn::Lost => {
+                    if of_page!(end_pointer_lock(&mut world, &mut scripts, &mut view)).is_none() {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
         }
         // A still-hidden native window with its final geometry needs no
         // decoration change between the empty layout and its first content.
@@ -4602,6 +4657,37 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 moved = false;
                 give_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point(pointer), held_mods);
             }
+            // The pointer held for the page that locked it: its movement, its presses are that page's, whatever is where it
+            // was left (the inspector, a title bar, another view), and nothing else of the view follows them.
+            if pointer_hold.held() {
+                if !matches!(ev, Event::Move(..)) {
+                    give_held_move(&mut world, &mut scripts, &mut view, &mut pointer_hold, inspector.page_point(pointer), held_mods);
+                }
+                let taken = match ev {
+                    Event::Move(x, y) => {
+                        pointer_hold.moved_to(x, y);
+                        true
+                    }
+                    Event::Button(button, action, mods) => {
+                        held_mods = mods;
+                        let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
+                        give_held_button(&mut world, &mut scripts, &mut view, &mut host, kind, inspector.page_point(pointer), button as u32, mods);
+                        true
+                    }
+                    // Escape gives it back, whatever has the keys; the page hears of that alone.
+                    Event::Key(keys::ESCAPE, keys::PRESS, mods) => {
+                        held_mods = mods;
+                        give_held_escape(&mut world, &mut scripts, &mut view, mods);
+                        true
+                    }
+                    Event::Leave => true,
+                    _ => false,
+                };
+                if taken {
+                    index += 1;
+                    continue;
+                }
+            }
             match ev {
                 Event::Key(key, action, mods) => {
                     held_mods = mods;
@@ -4872,7 +4958,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                                     index += 1;
                                 }
                                 Event::Move(mx, my)
-                                    if matches!(events.get(index + 2), Some(&Event::Precise(_, _, np, nm)) if np == phase && nm == momentum) =>
+                                    if !pointer_hold.held() && matches!(events.get(index + 2), Some(&Event::Precise(_, _, np, nm)) if np == phase && nm == momentum) =>
                                 {
                                     pointer = (mx as f32, my as f32);
                                     moved = true;
@@ -4971,6 +5057,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if moved {
             give_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point(pointer), held_mods);
         }
+        give_held_move(&mut world, &mut scripts, &mut view, &mut pointer_hold, inspector.page_point(pointer), held_mods);
         });
         if heard.is_none() {
             continue;
@@ -5764,6 +5851,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 steps_done += 1;
                 // Each step goes as the user's input would: to the page's DOM first, then to the view.
                 match step {
+                    // (The pointer held for a page: a click where it is, a move of the hand, Escape.)
+                    Step::Click(..) if pointer_hold.held() => {
+                        for kind in [PointerKind::Down, PointerKind::Up] {
+                            give_held_button(&mut world, &mut scripts, &mut view, &mut host, kind, inspector.page_point(pointer), 0, 0);
+                        }
+                        println!("click: the pointer is held");
+                    }
+                    Step::Move(x, y) if pointer_hold.held() => {
+                        pointer_hold.moved_to(x.into(), y.into());
+                        give_held_move(&mut world, &mut scripts, &mut view, &mut pointer_hold, inspector.page_point(pointer), 0);
+                    }
+                    Step::Key(keys::ESCAPE, mods) if pointer_hold.held() => give_held_escape(&mut world, &mut scripts, &mut view, mods),
                     Step::Click(x, y) if inspector.scripted_click(&mut host, &view, (x, y)) => println!("click: the inspector"),
                     Step::Click(x, y) if view_pages.as_mut().is_some_and(|v| v.click(&mut host, (x, y), 0)) => {
                         println!("click: the page of view {}", view_pages.as_ref().and_then(|v| v.focused()).unwrap_or(0));

@@ -961,6 +961,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             None
         }
+        // Its script locks the pointer to an element, or lets go of it (pointer_lock.rs).
+        "pointerLock" => {
+            view.lock_pointer(arg == "1");
+            None
+        }
         // Its icons' addresses (a JSON array).
         "icons" => {
             if !view.nested && arg.len() <= 1 << 20 {
@@ -3819,6 +3824,35 @@ impl Running {
             view.press_edits = answer == "editing";
         }
         answer == "prevented"
+    }
+
+    /// The pointer that this page's script locked went that far, held at `at` (both in the page's units, from its view's
+    /// corner): the element that locked it hears a move, `movementX` and `movementY` the movement.
+    pub(crate) fn held_move(&mut self, world: &mut dyn JsWorld, view: &mut View, at: (f32, f32), by: (f64, f64), mods: i32) {
+        let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"handler: held move");
+        self.sync_view_rebase(view);
+        let screen = crate::session::screen_origin();
+        let event = format!(
+            "{{\"class\":\"pointer\",\"type\":\"move\",\"target\":\"none\",\"init\":{{\"x\":{},\"y\":{},\"movementX\":{},\"movementY\":{},\"button\":0,\"screenX\":{},\"screenY\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",
+            at.0,
+            at.1,
+            by.0,
+            by.1,
+            screen.0 + view.bounds.x + at.0,
+            screen.1 + view.bounds.y + at.1,
+            mods & 1 != 0,
+            mods & 2 != 0,
+            mods & 4 != 0,
+            mods & 8 != 0,
+        );
+        self.call(world, view, "__lily_event", &event);
+    }
+
+    /// The host takes the pointer back from this page's script.
+    pub(crate) fn end_pointer_lock(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        self.call(world, view, "__lily_event", "{\"type\":\"pointerunlock\"}");
+        // (Its `pointerlockchange` is a task: the next frame runs it, whatever timer was due later.)
+        self.next_due = None;
     }
 
     /// A press in one of this page's iframes: the user's gesture for this page too (HTML's activation notification gives

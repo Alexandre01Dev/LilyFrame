@@ -3297,6 +3297,8 @@
       // The focus among the pages in pages: given to this one or taken (`pageFocus`); Tab that comes into it, or that one of
       // its iframes lets go on.
       if (m.type === 'pagefocus') { givePageFocus(m.on === true); checkpoint(); return ''; }
+      // (The host takes the pointer back: Escape where another page has the keys, its window left.)
+      if (m.type === 'pointerunlock') { releasePointerLock(false); checkpoint(); return ''; }
       if (m.type === 'tab') { focusNext(m.back === true, m.entering === true); checkpoint(); return ''; }
       // 'active': what has the focus (a key's target), the body when nothing has.
       const target = m.target === 'window' ? G : m.target === 'document' ? documentObject

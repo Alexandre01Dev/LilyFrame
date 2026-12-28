@@ -147,7 +147,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   (`unresolved`). `FROG_TRACE_POINTER=1` prints each press and release: the node and element the page's event targets;
   for a press the page around its iframes hears, where each iframe was (its content box, whether the point is inside,
   whether it was painted in the last frame) and what the tree has at the point; for a press in an iframe, which iframe
-  hears it. Geometry and ids only.
+  hears it. Geometry and ids only. It also says when a page's lock takes the system's pointer and gives it back
+  (`pointer hold:`).
 - **The app's name, id and icon**: `--app-name <name>`, `--app-id <id>` and `--icon <file.png>` (up to 32), over
   what an app's manifest says ("The app's name, id and icon" below).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
@@ -232,6 +233,9 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   `--menu "Top>Item"` chooses an item of the macOS menu bar as the user would (validated first, refused when off) and
   prints `menu: Top>Item: chosen` or `no such item`; `--chord meta+equal` presses keys together; `--pinch
   scale,steps[,hold]` (`--pinch-at x,y`) pinches the trackpad through the engine, as the system sends it.
+  While a page has the pointer locked, `--move x,y` is a movement from where the pointer was, and may go past the
+  window's edges; `--click` presses without moving it, and `--key Escape` gives it back. A capture and a `--hidden` run
+  never touch the system's pointer.
 - **The system's dialogs, answered**: `LILYFRAME_DIALOG_ANSWER` (paths separated as the system's PATH, empty for a
   cancelled dialog) answers `lilyframe.dialog` as the user would, for tests and headless runs: the user's gesture is
   still required (one dialog a gesture), and what it gives is granted and kept as a real choice. froglight's
@@ -747,6 +751,14 @@ What `view` and `input` do, as the C# host does it:
   Chromium's `CursorManager` shows the view's under the mouse. `cursor: none` hides the pointer (a transparent cursor
   of the engine's, `frog_cursor_from_rgba`; the arrow with an engine without it). Chromium waits 50 ms; here the next
   frame.
+- **Pointer lock**: `requestPointerLock` holds the system's pointer (`pointer_hold.rs`, by the engine's
+  `glfw_set_cursor_captured`, the same on macOS, Windows and Linux; not tried on the last two yet): hidden and still,
+  its movement alone goes to the page, without end, as `movementX`/`movementY` in the page's pixels
+  (`lilyframe-host/src/pointer_lock.rs`). Every press, move and wheel is the locking page's then, whatever is under the
+  pointer: title bar, inspector and iframes hear none. `exitPointerLock`, Escape, another window coming forward or the
+  page going gives it back, and the page hears `pointerlockchange`. An iframe's page can hold it; one with a `sandbox`
+  cannot (its record does not keep `allow-pointer-lock`). A page host (`--view-out`) and the processor's loop
+  (`cpu.rs`) do not hold it: the page has its events, the pointer stays the system's.
 - **Keyboard and links**: Tab, Enter and Space, `#id` links, Ctrl+A and Ctrl+C, the caret's blink at the system's rate.
 
 What `froglight` does:

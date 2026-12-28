@@ -78,6 +78,7 @@ mod planes;
 #[cfg(test)]
 mod planes_tests;
 pub mod plugins;
+mod pointer_lock;
 pub mod project;
 pub mod pty;
 pub mod raster;

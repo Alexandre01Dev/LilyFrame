@@ -147,7 +147,7 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             // Over an iframe showing a page of ours, the wheel is that page's: a browser gives the page around it none
             // of it, and the view hands it to the frame (its scripts, then its scrolling; the page around it scrolls when
             // the frame cannot). Given to this page first, VS Code took it and an extension's README never scrolled.
-            if node.is_some_and(|n| view.native_frame(n)) {
+            if !view.pointer_lock && node.is_some_and(|n| view.native_frame(n)) {
                 return false;
             }
             // Shift turns the wheel sideways, as Chromium does; a gesture that is sideways already keeps its own.
@@ -180,6 +180,17 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             s.text_input(w, view, &c.to_string())
         }
     }
+}
+
+/// The pointer that a page locked (`View::holds_pointer`), held at a point of the window, went that far: its movement
+/// alone, the page's scripts hear it as a move. (Nothing else of the page follows it.)
+pub fn held_move(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, at: (f32, f32), by: (f64, f64), mods: i32) {
+    crate::pointer_lock::moved(w, s, view, at, by, mods);
+}
+
+/// The host takes the pointer back from the page that locked it: Escape (which the page is not given), the window left.
+pub fn end_pointer_lock(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View) {
+    crate::pointer_lock::ended(w, s, view);
 }
 
 /// Gives the page's scripts what an input method did, as `script_input` the rest; true when the page took it.

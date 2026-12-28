@@ -1101,6 +1101,8 @@ pub struct View {
     pub(crate) pointer_left_for_frame: bool,
     /// The page's scripts heard a press not yet released: the pointer is theirs until then, over an iframe too.
     pub(crate) page_pressed: bool,
+    /// The page's script has the pointer locked (pointer_lock.rs).
+    pub(crate) pointer_lock: bool,
     /// GLFW's modifier bits with the pointer's last event (`Session::pointer`): its iframes' pages hear them with it.
     pub(crate) pointer_mods: i32,
     /// An iframe's page: its fonts are reported by the page around it (with its own), not to the host.
@@ -1592,7 +1594,7 @@ impl View {
             // What the user is in the middle of: where the window is scrolled to and still going, a gesture, a press, a drag.
             read_again, motion, scrolled_for_frame, bar, hbar, drag_start_x, drag_start_scroll_x, arrow_pressed_x, arrow_repeated_x, drag_start_y, drag_start_scroll,
             arrow_pressed, arrow_repeated, axis_lock, window_scrolled, scrolled_down, precise_phase, stretch, stretch_raw,
-            bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, page_pressed,
+            bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, page_pressed, pointer_lock,
             selecting, held, presses, down_at, down_point, drag_point, press_edits, field_selecting, field_presses, field_down_at,
             field_down_point, pointer_left_for_frame, dom_slides, date_part, date_pressed_part, date_text_rgba, date_typing,
             // And on which of its elements: taken already (`let_go`).
@@ -1668,6 +1670,7 @@ impl View {
         (self.arrow_pressed, self.arrow_repeated, self.arrow_pressed_x, self.arrow_repeated_x) = (arrow_pressed, arrow_repeated, arrow_pressed_x, arrow_repeated_x);
         (self.window_pointer, self.pointer_mods, self.ctrl, self.swallow_text) = (window_pointer, pointer_mods, ctrl, swallow_text);
         (self.dom_release, self.page_pressed, self.pointer_left_for_frame, self.dom_slides) = (dom_release, page_pressed, pointer_left_for_frame, dom_slides);
+        self.pointer_lock = pointer_lock;
         (self.selecting, self.held, self.presses, self.press_edits) = (selecting, held, presses, press_edits);
         (self.down_at, self.down_point, self.drag_point) = (down_at, down_point, drag_point);
         (self.date_part, self.date_pressed_part, self.date_text_rgba, self.date_typing) = (date_part, date_pressed_part, date_text_rgba, date_typing);
@@ -2346,6 +2349,7 @@ impl View {
             hover_frame: None,
             pointer_left_for_frame: false,
             page_pressed: false,
+            pointer_lock: false,
             pointer_mods: 0,
             nested: false,
             own_fonts: Vec::new(),

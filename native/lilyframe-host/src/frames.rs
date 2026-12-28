@@ -1995,7 +1995,8 @@ impl View {
     /// The pointer over an iframe, or pressed in one until it is released: its page's; true when an iframe took it.
     pub(crate) fn iframe_pointer(&mut self, host: &mut dyn Host, e: &Pointer, local: (f32, f32)) -> bool {
         self.here();
-        if self.iframes.is_empty() {
+        // (Locked by this page's script: no iframe under it has it.)
+        if self.iframes.is_empty() || self.pointer_lock {
             return false;
         }
         let mut target = self.pointer_frame;
@@ -2126,7 +2127,40 @@ impl View {
     /// Whether a pointer event at a point of the window (as `pointer` is given it) goes to the page of an iframe of ours
     /// that shows one: the one pressed in until the release, else the one under it (`iframe_pointer`'s).
     pub(crate) fn pointer_in_frame(&self, x: f32, y: f32) -> bool {
-        self.frame_at(x, y).is_some()
+        !self.pointer_lock && self.frame_at(x, y).is_some()
+    }
+
+    /// The pointer that the page of an iframe locked went that far (`pointer_lock::moved`, this page's units).
+    pub(crate) fn frame_pointer_moved(&mut self, at: (f32, f32), by: (f64, f64), mods: i32) {
+        let (at, by) = (self.page_point(at.0, at.1), self.page_movement(by));
+        self.with_pointer_frame(|scripts, view| match scripts {
+            Some(s) => {
+                s.flush_move(view);
+                crate::pointer_lock::moved(s.world.as_mut(), &mut s.scripts, view, at, by, mods);
+            }
+            None => view.frame_pointer_moved(at, by, mods),
+        });
+    }
+
+    /// The host takes back the pointer that the page of an iframe locked (`pointer_lock::ended`).
+    pub(crate) fn end_frame_pointer_lock(&mut self) {
+        self.with_pointer_frame(|scripts, view| match scripts {
+            Some(s) => crate::pointer_lock::ended(s.world.as_mut(), &mut s.scripts, view),
+            None => view.end_frame_pointer_lock(),
+        });
+        // (Its `pointerlockchange` is a task of its next turn.)
+        self.wake_now();
+    }
+
+    /// The iframe whose page, or one within it, has the pointer locked.
+    fn with_pointer_frame(&mut self, turn: impl FnOnce(Option<&mut FrameScripts>, &mut View)) {
+        let Some(n) = self.iframes.iter().find(|(_, f)| f.view.as_ref().is_some_and(|v| v.holds_pointer())).map(|(n, _)| *n) else { return };
+        let _around = self.around();
+        if let Some(f) = self.iframes.get_mut(&n)
+            && let Some(view) = f.view.as_mut()
+        {
+            turn(f.scripts.as_mut(), view);
+        }
     }
 
     /// That iframe's node.
