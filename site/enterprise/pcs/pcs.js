@@ -1,10 +1,16 @@
 // The top of the Enterprise page: the computers a company already has, an office PC and an old laptop. They wake up, and the software on them is new.
-// The day's orders get ready on the first, the round fills on the second. It plays by itself until someone touches it, then it waits for them.
+// Three cases follow one another on the same two machines: a program made in-house (apps.js), an Electron app (chat.js), a program one sells (till.js).
+// The end of the title and its reason change with them. It plays by itself until someone chooses a case or touches a computer, then it waits for them.
+import { choice } from '../../design/choice/choice.js'
 import { near, seen, stage as table } from '../../design/stage/stage.js'
 import { slab, lathe, join, move, turnX, mul, sweep, round } from '../../home/pond/solid.js'
-import { apps } from './apps.js'
+import { mail } from '../words.js'
+import { orders } from './apps.js'
+import { chat } from './chat.js'
+import { till } from './till.js'
 const { min, max, cos, sin, PI, round: whole } = Math, part = (mesh, look, at = [0, 0, 0], box) => ({ mesh, ...look, at, box }), LIE = turnX(-PI / 2)
 const BLACK = { colour: '#0B0E11', skin: [.16, 0, .9, 0] }, SHELL = { colour: '#B9BFC1', skin: [.42, .45, .15, 0] }, FRONT = { colour: '#30373B', skin: [.5, .2, .15, 0] }, DARK = { colour: '#1D2327', skin: [.6, .1, .1, 0] }, STEEL = { colour: '#D3D6D4', skin: [.25, 1, 0, 0] }
+const STAY = 16 // how long a case is there at least, in seconds: the time to read its words
 const LAMP = '#6FE39A', TOP = 118, FACE = 66, BUTTON = [-246, 64] // the height of the case, where its front is, where its power button is
 const keys = (cols, w, h, gap) => { const l = []; for (let r = 0; r < 5; r++) for (let i = 0; i < cols; i++) { if (r === 4 && i > 2 && i < cols - 4) { if (i === 3) l.push([slab((cols - 7) * (w + gap) - gap, h, 5, 3, 1.2, 3), move(((3 + cols - 5) / 2 - (cols - 1) / 2) * (w + gap), (2 - r) * (h + gap), 0)]); continue } l.push([slab(w, h, 5, 3, 1.2, 3), move((i - (cols - 1) / 2) * (w + gap), (2 - r) * (h + gap), 0)]) } return join(l) }
 
@@ -31,35 +37,52 @@ function portable() {
   return { dev, lamps: [dev.around[5]] }
 }
 
-export function pcs(root, { lang, calm, note }) {
-  root.insertAdjacentHTML('beforeend', '<div class="pcs-room" aria-hidden="true"><i></i></div><div class="pcs-things"></div><p class="pcs-note"></p><p class="pcs-said" aria-live="polite"></p>')
-  const $ = q => root.querySelector(q), small = () => root.clientWidth < 760, under = () => root.clientWidth < 1200, stage = table($('.pcs-things'), { calm }); $('.pcs-note').textContent = note
-  let mine = false, clock = 1.4, begun = false
-  const say = text => { if (mine) $('.pcs-said').textContent = text }, shop = apps(lang, { tell: c => say(shop.w.said.ready(c)) }), { w } = shop
-  const pc = { ...desktop(), light: 0, on: false, late: .5 }, old = { ...portable(), light: 0, on: false, late: 1.5 }, both = [pc, old], power = document.createElement('button'); shop.reset(2)
-  power.type = 'button'; power.className = 'pcs-power'; power.setAttribute('aria-label', w.power)
+export function pcs(root, { lang, calm, t }) {
+  root.insertAdjacentHTML('beforeend', `<div class="pcs-room" aria-hidden="true"><i></i></div><div class="choice" role="radiogroup" aria-label="${t.which}">${t.cases.map((c, i) => `<button type="button" role="radio" data-v="${c.id}" aria-checked="${!i}">${c.name}</button>`).join('')}</div><div class="pcs-things"></div><p class="pcs-note">${t.drawn}</p><p class="pcs-said" aria-live="polite"></p>`)
+  const $ = q => root.querySelector(q), all = q => [...root.querySelectorAll(q)], small = () => root.clientWidth < 760, under = () => root.clientWidth < 1200, stage = table($('.pcs-things'), { calm }), pick = $('.choice'), write = $('.ways .first')
+  // mine: a hand is on the computers, the story waits; chosen: this case plays once and stays; reading: someone is on the words; seen: the computers are in view
+  let mine = false, chosen = false, reading = false, inView = false, clock = 1.4, age = 0, begun = false, now = -1, rest = false, mix = 1, from = ['#BFD8CE', '#A9C9D2']
+  const say = text => { if (mine) $('.pcs-said').textContent = text }, shops = [orders, chat, till].map(f => f(lang, { tell: say })), desks = [0, 1].map(i => { const d = document.createElement('div'); d.className = 'desk'; d.append(...shops.map(s => s.els[i])); d.insertAdjacentHTML('beforeend', '<i class="dark" aria-hidden="true"></i>'); return d })
+  const pc = { ...desktop(), light: 0, on: false, late: .5 }, old = { ...portable(), light: 0, on: false, late: 1.5 }, both = [pc, old], power = document.createElement('button')
+  power.type = 'button'; power.className = 'pcs-power'; power.setAttribute('aria-label', t.power)
   /** How bright a machine is: its lamps first, its screen after, and a little more light in the room. */
-  const lit = () => { both.forEach((m, i) => { for (const l of m.lamps) { l.skin[3] = m.on ? .9 : 0; l.colour = m.on ? LAMP : '#3C4446' } shop.els[i].inert = !m.on; shop.els[i].style.setProperty('--dark', (1 - m.light).toFixed(3)) }); root.style.setProperty('--day', ((pc.light + old.light) / 2).toFixed(3)); power.setAttribute('aria-pressed', pc.on) }
+  const lit = () => { both.forEach((m, i) => { for (const l of m.lamps) { l.skin[3] = m.on ? .9 : 0; l.colour = m.on ? LAMP : '#3C4446' } desks[i].inert = !m.on; desks[i].style.setProperty('--dark', (1 - m.light).toFixed(3)) }); root.style.setProperty('--day', ((pc.light + old.light) / 2).toFixed(3)); power.setAttribute('aria-pressed', pc.on) }
   const set = (m, on) => { m.on = on; if (calm) { m.light = +on; lit(); stage.draw() } }
-  power.addEventListener('click', () => { mine = true; pc.late = 0; pc.down = .16; set(pc, !pc.on); say(w.said[pc.on ? 'on' : 'off']); stage.wake(4) })
-  const moving = () => both.some(m => Math.abs(m.light - m.on) > .002) || pc.down > 0
+  /** Another case: the same computers, another program on them, and the words that go with it. */
+  const show = i => {
+    if (now >= 0) { from = tint(); mix = 0 } for (const s of shops) s.stop?.(); now = i; rest = false; clock = 2.2; age = 0; shops[i].reset(calm); choice(pick, choose, t.cases[i].id); write.href = mail(t.cases[i].subject)
+    shops.forEach((s, j) => s.els.forEach(e => { e.classList.toggle('here', j === i); e.inert = j !== i })); for (const q of ['.turns b', '.leads p']) all(q).forEach((e, j) => { e.classList.toggle('here', j === i); e.setAttribute('aria-hidden', j !== i) })
+    if (calm) { mix = 1; stage.draw() }
+  }
+  const keep = id => history.replaceState(history.state, '', '#' + id)
+  const choose = id => { chosen = true; mine = false; $('.pcs-said').textContent = pc.on || now < 0 ? '' : t.on; if (!pc.on && now >= 0) { pc.late = 0; set(pc, true) } keep(id); show(t.cases.findIndex(c => c.id === id)) }
+  for (const n of ['click', 'focusin']) pick.addEventListener(n, () => { chosen = true; if (n === 'click') keep(t.cases[now].id) })
+  power.addEventListener('click', () => { hold(); pc.late = 0; pc.down = .16; set(pc, !pc.on); say(t[pc.on ? 'on' : 'off']); stage.wake(4) })
+  const moving = () => mix < 1 || both.some(m => Math.abs(m.light - m.on) > .002) || pc.down > 0
   const tick = h => {
     for (const m of both) { if (!m.on && m.late > 0 && (m.late -= h) <= 0) m.on = true; if (Math.abs(m.light - m.on) > .002) m.light = near(m.light, +m.on, m.on ? 2.6 : 9, h); else m.light = +m.on }
-    if (pc.down > 0) pc.down -= h; pc.knob.at = pc.down > 0 ? mul(pc.rest, move(0, 0, -5)) : pc.rest; if (moving() || !begun) { begun = true; lit() }
-    if (mine || old.light < .9 || (clock -= h) > 0) return; const wait = shop.next(); if (wait) clock = wait; else if (shop.done) { shop.done = false; shop.reset(1); clock = 1.6 } else { shop.done = true; clock = 6 }
+    if (pc.down > 0) pc.down -= h; pc.knob.at = pc.down > 0 ? mul(pc.rest, move(0, 0, -5)) : pc.rest; if (moving() || !begun) { begun = true; lit() } mix = min(1, mix + h / .8)
+    if (mine || old.light < .9 || !inView) return; age += h; if ((clock -= h) > 0) return; const wait = shops[now].next()
+    if (wait) clock = wait; else if (!rest) { rest = true; clock = 3.2 } else if (chosen || reading || age < STAY) clock = .4; else show((now + 1) % shops.length)
   }
   // the first real gesture stops the story: a key that arrives here, the mouse that presses, a finger that taps
-  const hand = e => { if (e.isTrusted) mine = true }; $('.pcs-things').addEventListener('click', hand); $('.pcs-things').addEventListener('focusin', hand); $('.pcs-things').addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') hand(e) })
+  const hold = () => { if (!mine) { mine = true; shops[now].free?.() } }, hand = e => { if (e.isTrusted) hold() }; $('.pcs-things').addEventListener('click', hand); $('.pcs-things').addEventListener('focusin', hand); $('.pcs-things').addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') hand(e) })
+  const words = $('.words'); words.addEventListener('pointerenter', e => { reading = e.pointerType === 'mouse' }); words.addEventListener('pointerleave', () => { reading = false })
+  words.addEventListener('focusin', () => { reading = true }); words.addEventListener('focusout', () => { reading = false }); words.addEventListener('pointerdown', () => { chosen = true })
   // beside the words, under them, or one above the other
-  const edge = W => max(24, W * .035), k = (W, H) => min((W - (under() ? 0 : max(420, W * .3)) - 2 * edge(W)) / 872, (H - 150) / 596, 1.25), right = (W, H) => under() ? (W + 872 * k(W, H)) / 2 : W - edge(W)
+  const edge = W => max(24, W * .035), k = (W, H) => min((W - (under() ? 0 : max(420, W * .325)) - 2 * edge(W)) / 872, (H - (under() ? 104 : 200)) / 596, 1.25), right = (W, H) => under() ? (W + 872 * k(W, H)) / 2 : W - edge(W), foot = () => under() ? 92 : 84
   const place = [
-    (W, H) => small() ? { x: W / 2, foot: H * .58, c: min((W - 20) / 690, H * .54 / 640) } : { x: right(W, H) - 584 * k(W, H), foot: H - 92, c: k(W, H) * .93 },
-    (W, H) => small() ? { x: W / 2, foot: H - 104, c: min((W - 20) / 672, .8) } : { x: right(W, H) - 180 * k(W, H), foot: H - 74, c: k(W, H) * .665 }]
-  const shade = (a, b, t) => '#' + [1, 3, 5].map(i => whole(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('')
-  // on a phone the PC shows one order at a time, larger
-  const narrow = matchMedia('(max-width:560px)'), lay = () => { pc.dev.page = narrow.matches ? [560, 448] : [800, 640]; shop.els[0].classList.toggle('alone', narrow.matches); stage.set(both.map((m, i) => ({ dev: m.dev, el: shop.els[i], yaw: small() ? [.05, -.05][i] : [.1, -.18][i], swing: [.55, .8][i], at: place[i], glow: () => shade('#0A1114', ['#BFD8CE', '#A9C9D2'][i], m.light), always: moving, tick: i ? undefined : tick,
-    placed: i ? undefined : (spot, c) => { const [x, y] = spot(BUTTON[0], BUTTON[1], FACE + 10); power.style.cssText = `left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;width:${max(44, 54 * c).toFixed(1)}px` } }))) }
+    (W, H) => small() ? { x: W / 2, foot: H * .495, c: min((W - 20) / 690, (H * .495 - 24) / 614) } : { x: right(W, H) - 584 * k(W, H), foot: H - foot(), c: k(W, H) * .93 },
+    (W, H) => small() ? { x: W / 2, foot: H - 104, c: min((W - 20) / 672, .8) } : { x: right(W, H) - 180 * k(W, H), foot: H - foot() + 18, c: k(W, H) * .665 }]
+  const shade = (a, b, t) => '#' + [1, 3, 5].map(i => whole(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join(''), tint = () => shops[now].glow.map((g, i) => shade(from[i], g, mix))
+  // on a phone the PC shows less at a time, larger
+  const narrow = matchMedia('(max-width:560px)'), lay = () => { pc.dev.page = narrow.matches ? [560, 448] : [760, 608]; for (const s of shops) s.els[0].classList.toggle('alone', narrow.matches); stage.set(both.map((m, i) => ({ dev: m.dev, el: desks[i], yaw: small() ? [.05, -.05][i] : [.1, -.18][i], swing: [.55, .8][i], at: place[i], glow: () => shade('#0A1114', tint()[i], m.light), always: moving, tick: i ? undefined : tick,
+    placed: i ? undefined : (spot, c) => { const [x, y] = spot(BUTTON[0], BUTTON[1], FACE + 10), W = root.clientWidth, H = root.clientHeight; power.style.cssText = `left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;width:${max(44, 54 * c).toFixed(1)}px`; root.style.setProperty('--middle', whole(right(W, H) - 436 * k(W, H)) + 'px') } }))) }
+  // the address may ask for one case (#electron, #sell): it comes first, and stays
+  const asked = () => t.cases.findIndex(c => c.id === location.hash.slice(1)); chosen = asked() >= 0; show(max(0, asked())); addEventListener('hashchange', () => { if (asked() >= 0 && asked() !== now) choose(t.cases[asked()].id) })
   lay(); for (const w of [760, 561]) matchMedia(`(min-width:${w}px)`).addEventListener('change', lay)
   $('.pcs-things').append(power); if (calm) { for (const m of both) { m.on = true; m.light = 1 } } lit(); stage.draw()
+  // on a small screen the words are read first: the story waits until the computers are in view
+  new IntersectionObserver(l => { inView = l.at(-1).intersectionRatio >= .3 }, { threshold: [0, .3, .6] }).observe($('.pcs-things'))
   seen(root, v => { if (v) stage.resume(); else stage.pause() })
 }
