@@ -68,13 +68,13 @@ export fun First(ready: fun(): Void): Node {
         <Flora/>
         <div class={s.firstWords(thin: isThin())} data-words="">
             <h1 class={s.firstTitle(thin: isThin())}>
-                <span class={s.firstSaid(away: isFree())}>{tr(fr: "Une app.", en: "One app.")}<br/>{tr(fr: "Tous vos écrans.", en: "Every screen.")}</span>
-                <span class={s.firstThen(here: isFree())} aria-hidden="true">{tr(fr: "Possibilités", en: "Unlimited")}<br/>{tr(fr: "illimitées.", en: "possibilities.")}</span>
+                <span class={s.firstSaid(away: isFree())} data-said="row">{tr(fr: "Une app.", en: "One app.")}<br/>{tr(fr: "Tous vos écrans.", en: "Every screen.")}</span>
+                <span class={s.firstThen(here: isFree())} data-said="alone" aria-hidden="true">{tr(fr: "Possibilités", en: "Unlimited")}<br/>{tr(fr: "illimitées.", en: "possibilities.")}</span>
             </h1>
             <div>
                 <p class={s.firstText(thin: isThin())}>
-                    <span class={s.firstSaid(away: isFree())}>{tr(fr: "Gardez votre HTML et votre CSS. LilyFrame les dessine avec son propre moteur, sans embarquer Chromium. Windows, macOS, iOS, Android et le web : c’est la même app.", en: "Keep your HTML and your CSS. LilyFrame draws them with its own engine, with no Chromium inside. Windows, macOS, iOS, Android and the web: it is the same app.")}</span>
-                    <span class={s.firstThen(here: isFree())} aria-hidden="true">{tr(fr: "Un tableau de bord, un thermostat, une montre : ces exemples sont en HTML et en CSS, comme vos apps.", en: "A dashboard, a thermostat, a watch: these examples are HTML and CSS, like your apps.")}</span>
+                    <span class={s.firstSaid(away: isFree())} data-said="row">{tr(fr: "Gardez votre HTML et votre CSS. LilyFrame les dessine avec son propre moteur, sans embarquer Chromium. Windows, macOS, iOS, Android et le web : c’est la même app.", en: "Keep your HTML and your CSS. LilyFrame draws them with its own engine, with no Chromium inside. Windows, macOS, iOS, Android and the web: it is the same app.")}</span>
+                    <span class={s.firstThen(here: isFree())} data-said="alone" aria-hidden="true">{tr(fr: "Un tableau de bord, un thermostat, une montre : ces exemples sont en HTML et en CSS, comme vos apps.", en: "A dashboard, a thermostat, a watch: these examples are HTML and CSS, like your apps.")}</span>
                 </p>
                 <p class={s.firstLinks(thin: isThin())}>
                     <ButtonTo says={tr(fr: "Modifier une page", en: "Change a page")} href={(if (atHome()) "" else way() + "home/?lang=" + speaks()) + "#start"} main={true}/>

@@ -31,6 +31,8 @@ export class Fore {
     var w: Float = 1.0
     var h: Float = 1.0
     var k: Float = 1.0
+    /// Nothing passes in front of anything: the canvas is not there.
+    var bare: Bool = false
     init(gl: WebGL2RenderingContext, canvas: Element) {
         this.gl = gl;
         this.canvas = canvas;
@@ -51,6 +53,10 @@ export class Fore {
         this.gl.drawArrays(GL.TRIANGLES, 0, 6);
     }
     fun draw(all: List<Standing>, time: Float, scale: Float) {
+        var none = true;
+        for (one in all) { if (!one.open && !one.body && one.out >= 0.002) { none = false; } }
+        if (none != this.bare) { this.bare = none; this.canvas.style.setProperty("display", if (none) "none" else "block"); }
+        if (none) { return; }
         const gl = this.gl;
         const t = this.tool;
         gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
