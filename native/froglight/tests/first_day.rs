@@ -225,3 +225,23 @@ fn a_form_is_kept_until_it_is_right_then_opens_its_page() {
         assert!(text.contains("PROBE two ?mail=a%40b.fr&b=ok"), "{name}: {text}");
     }
 }
+
+/// `alert`, `confirm` and `prompt` ask the user and give the script their answer, however long they take; in a run nobody
+/// watches they are said in the console, and nothing waits.
+#[test]
+fn a_script_asks_its_user() {
+    let site = Site::new("asks", &[("index.html", "<!doctype html><title>Notes</title><script>
+        console.log('PROBE', alert('Hello'), confirm('Delete?'), prompt('Name?', 'me'));
+        setTimeout(() => console.log('PROBE later', confirm('Again?')), 50);</script>")]);
+    let folder = site.path().to_string_lossy();
+    for (answer, first, later) in [(Some("Ann"), "undefined true Ann", "true"), (Some(""), "undefined false null", "false"), (None, "undefined false null", "false")] {
+        let env: Vec<(&str, &str)> = answer.map(|a| ("LILYFRAME_DIALOG_ANSWER", a)).into_iter().collect();
+        let Some(run) = froglight(&["--site", &folder, "--wait", "300", "--exit-after", "3"], &env) else { return };
+        let text = said(run);
+        assert!(text.contains(&format!("PROBE {first}")) && text.contains(&format!("PROBE later {later}")), "{answer:?}: {text}");
+        match answer {
+            Some(_) => assert!(text.contains(r#"title: "Notes", text: "Name?""#) && text.contains(r#"value: Some("me")"#), "{text}"),
+            None => assert!(text.contains("confirm: Delete?") && text.contains("prompt: Name?"), "{text}"),
+        }
+    }
+}

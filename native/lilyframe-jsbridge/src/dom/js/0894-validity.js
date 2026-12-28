@@ -243,6 +243,7 @@
       steps: (a, b) => `Please enter a valid value.${b !== undefined ? ` The two nearest valid values are ${a} and ${b}.` : a !== undefined ? ` The nearest valid value is ${a}.` : ''}`,
       week: (w, y) => `Week ${w}, ${y}`, day: (d, m, y) => `${m}/${d}/${y}`, at: ', ',
       time: (h, rest) => `${h % 12 || 12}${rest} ${h < 12 ? 'AM' : 'PM'}`,
+      cancel: 'Cancel', page: 'This page',
       months: 'January February March April May June July August September October November December'.split(' '),
     },
     fr: {
@@ -265,6 +266,7 @@
       steps: (a, b) => `Veuillez saisir une valeur valide.${b !== undefined ? ` Les deux valeurs valides les plus proches sont ${a} et ${b}.` : a !== undefined ? ` La valeur valide la plus proche est ${a}.` : ''}`,
       week: (w, y) => `semaine ${w}, ${y}`, day: (d, m, y) => `${d}/${m}/${y}`, at: ' ',
       time: (h, rest) => twoDigits(h) + rest,
+      cancel: 'Annuler', page: 'Cette page',
       months: 'janvier février mars avril mai juin juillet août septembre octobre novembre décembre'.split(' '),
     },
   };

@@ -812,6 +812,18 @@ static void give_turn(lilyjs *js)
     js->calling_kind = kind;
 }
 
+#if defined(_MSC_VER)
+#  define LILYJS_THREAD __declspec(thread)
+#else
+#  define LILYJS_THREAD _Thread_local
+#endif
+/* The clock of the scripts' deadlines: it stands still while a script waits for the user (dom/mod.rs, scripts_now). */
+static LILYJS_THREAD uint64_t put_off_ms;
+
+static uint64_t scripts_ms(void) { return now_ms() - put_off_ms; }
+
+LILYJS_API void lilyjs_put_off(uint64_t milliseconds) { put_off_ms += milliseconds; }
+
 static int interrupt_handler(JSContext *ctx, void *opaque)
 {
     lilyjs *js = (lilyjs *)opaque;
@@ -820,7 +832,7 @@ static int interrupt_handler(JSContext *ctx, void *opaque)
         js->interrupted = 1;
         return 1;
     }
-    if (js->deadline != 0 && now_ms() > js->deadline) {
+    if (js->deadline != 0 && scripts_ms() > js->deadline) {
         js->interrupted = 1;
         return 1;
     }
@@ -834,18 +846,13 @@ static int interrupt_handler(JSContext *ctx, void *opaque)
 /* The native operations' view of the budget (dom/ffi.rs): the milliseconds left, 0 for none. */
 extern void lfdom_set_native_budget(uint64_t ms);
 
-#if defined(_MSC_VER)
-#  define LILYJS_THREAD __declspec(thread)
-#else
-#  define LILYJS_THREAD _Thread_local
-#endif
 /* The deadline the native operations see on this thread: the innermost world's being run (no later than those around
    it), 0 for none. */
 static LILYJS_THREAD uint64_t native_deadline;
 
 static void tell_native_deadline(uint64_t deadline)
 {
-    uint64_t now = now_ms();
+    uint64_t now = scripts_ms();
     native_deadline = deadline;
     lfdom_set_native_budget(deadline == 0 ? 0 : deadline > now ? deadline - now : 1);
 }
@@ -867,7 +874,7 @@ static void enter(lilyjs *js)
         }
         JS_SetMaxStackSize(js->rt, limit);
         js->interrupted = 0;
-        js->deadline = js->budget ? now_ms() + js->budget : 0;
+        js->deadline = js->budget ? scripts_ms() + js->budget : 0;
         /* No later than the deadline of a world entered around this one on this thread (a host call of its script
            entered this one): the innermost world's budget replaced the outer one's, an outer world of 3 s waited 60 s
            for an inner one, and without an inner budget its query went to its end (the audit's counter-check of

@@ -331,6 +331,8 @@ pub(crate) struct HostData {
     /// The system's dialogs the page asked for on the user's gesture (`lilyframe.dialog`), each with the page's id for
     /// its answer: run at the page's next frame, outside any script (`frame`), the answer given to `__lily_dialog`.
     dialogs: Vec<(i64, Dialog)>,
+    /// The boxes its scripts have shown since its last frame (`message`).
+    boxes_shown: usize,
     /// Where the bridge has the window scrolled (scrollX, scrollY): what was reported to it or a script made it.
     window_scroll: (f64, f64),
     /// What the host granted this world (`grants.rs`): nothing unless it decided so, whatever the site's path.
@@ -390,6 +392,10 @@ fn scripted_answer(dialog: &Dialog) -> Option<Vec<std::path::PathBuf>> {
 
 /// The most dialogs a page has waiting (one at a time is shown; a page asking again and again gets no queue).
 const MAX_DIALOGS: usize = 2;
+
+/// The most boxes (`alert`, `confirm`, `prompt`) scripts show between two frames: a script that asks in a loop without end
+/// lets its window go.
+const MAX_MESSAGES: usize = 50;
 
 impl HostData {
     pub(crate) fn node_of(&self, element: i32) -> Option<usize> {
@@ -2178,6 +2184,26 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 !granted_fs.is_empty()
             ))
         }
+        // `alert`, `confirm`, `prompt`: a box of the system's, waited for here, the script with it. "1" then what was typed, "0"
+        // for one closed; nothing when none was shown: nobody there, a sandboxed iframe (its record has no room to say
+        // `allow-modals`), too many.
+        "message" => {
+            if view.sandboxed.kept != 0 || data.boxes_shown >= MAX_MESSAGES {
+                return None;
+            }
+            data.boxes_shown += 1;
+            let asked = json::parse(arg)?;
+            let text = |name: &str| asked.get(name).and_then(|v| v.str()).unwrap_or_default().to_string();
+            let kind = text("kind");
+            let answer = crate::desktop::show_message(&crate::desktop::Message {
+                title: text("title"),
+                text: text("text"),
+                cancel: (kind != "alert").then(|| text("cancel")),
+                value: (kind == "prompt").then(|| text("value")),
+            })?;
+            view.wake_now();
+            Some(answer.map_or("0".into(), |typed| format!("1{typed}")))
+        }
         // The system's open or save dialog, on the user's gesture (taken: one dialog a gesture; the bridge checks it
         // too): run at the next frame, outside the script (`frame`). "1" when it will show, "0" when it will not.
         "dialog.open" | "dialog.save" => {
@@ -2813,6 +2839,7 @@ impl Scripts {
                 opened: Vec::new(),
                 windows: Vec::new(),
                 dialogs: Vec::new(),
+                boxes_shown: 0,
                 window_scroll: (0.0, 0.0),
                 grants,
                 frame,
@@ -3151,6 +3178,7 @@ impl Running {
         if plugin && let Some(events) = crate::plugins::take_events() {
             self.call(world, view, "__lily_plugin", &events);
         }
+        self.data.borrow_mut().boxes_shown = 0;
         // The system's dialogs it asked for, run now (outside any script: a modal loop of the system's), each answered;
         // the items the user chose in the app's menu bar, a gesture as a click is. The top page's only.
         if !self.data.borrow().frame {

@@ -95,6 +95,8 @@ struct HostState {
     console: Vec<String>,
     titles: Vec<String>,
     icons: Vec<String>,
+    /// The user's answer to a script's box (`message`), None: nobody is there.
+    message: Option<&'static str>,
     /// How many times the page read the clipboard, and what it asked the host to open.
     clipboard_reads: u32,
     opened: Vec<String>,
@@ -319,6 +321,11 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             Some(if arg.contains("kept.html") { "1" } else { "goes" }.to_string())
         }
         "fs.available" => Some("1".to_string()),
+        // (A box the user takes a while to answer.)
+        "message" => state.message.map(|answer| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            answer.to_string()
+        }),
         // (A text control's characters, each 10 px wide.)
         "edit.field" => crate::json::Json::parse(arg).ok().and_then(|a| a.array().first()?.num()).map(|x| ((x / 10.0).round() as i64).to_string()),
         // (Taken, as lilyframe-host takes them: frames.rs carries them to the other world; dropped, as it drops one
@@ -2413,6 +2420,34 @@ fn an_endless_script_is_stopped_and_the_world_goes_on() {
     let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"loop.js".as_ptr(), 0) };
     assert_eq!(status, LFJS_INTERRUPTED);
     assert_eq!(w.eval("1 + 1"), "2");
+}
+
+/// `alert`, `confirm` and `prompt` wait for the user and give their answer; that time is not the script's, which its budget
+/// stops all the same afterwards.
+#[test]
+fn a_script_waits_for_the_users_answer() {
+    let mut w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    unsafe { lfjs_set_budget(w.js, 60) };
+    w.host.message = Some("1");
+    assert_eq!(w.eval("String([alert('a\\r\\nb'), alert(), alert(undefined), confirm('Sure?')])"), ",,,true");
+    let asked: Vec<&str> = w.host.asked.iter().filter(|(op, _)| op == "message").map(|(_, arg)| arg.as_str()).collect();
+    assert!(asked[0].contains(r#""kind":"alert""#) && asked[0].contains(r#""text":"a\nb""#) && !asked[0].contains("value"), "{}", asked[0]);
+    assert!(asked[1].contains(r#""text":"""#) && asked[2].contains(r#""text":"undefined""#), "{asked:?}");
+    w.host.message = Some("1Ann, 3");
+    assert_eq!(w.eval("prompt('Who?', 'me') + (document.querySelectorAll('*').length > 5)"), "Ann, 3true");
+    assert!(w.host.asked.last().unwrap().1.contains(r#""value":"me""#), "{:?}", w.host.asked.last());
+    w.host.message = Some("1");
+    assert_eq!(w.eval("prompt('Who?') === ''"), "true");
+    w.host.message = Some("0");
+    assert_eq!(w.eval("String([confirm(), prompt('Who?')])"), "false,");
+    let code = "confirm('Go on?'); for (;;) {}";
+    assert_eq!(unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"loop.js".as_ptr(), 0) }, LFJS_INTERRUPTED);
+    // Nobody there: the console says what was asked, and the script goes on as if it had been closed.
+    w.host.message = None;
+    assert_eq!(w.eval("String([confirm('Delete?'), prompt('Who?') === null])"), "false,true");
+    assert!(w.host.console.iter().any(|l| l.contains("confirm: Delete?")), "{:?}", w.host.console);
 }
 
 #[test]

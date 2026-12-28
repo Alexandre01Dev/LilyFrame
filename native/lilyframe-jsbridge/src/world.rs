@@ -334,11 +334,10 @@ unsafe fn serve(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: 
         Ok(false) => return 0,
         Ok(true) => {}
     }
-    match world.host {
-        // SAFETY: the host's callback with its own pointer, as it gave them to lfjs_new.
-        Some(host) => unsafe { host(world.user, js, op, op_length, arg, arg_length) },
-        None => 0,
-    }
+    let Some(host) = world.host else { return 0 };
+    // SAFETY: the host's callback with its own pointer, as it gave them to lfjs_new.
+    let ask = || unsafe { host(world.user, js, op, op_length, arg, arg_length) };
+    if op_text == "message" { crate::waiting(ask) } else { ask() }
 }
 
 /// `LFJS_CAPABILITIES` over a host's declaration: it may only narrow it (audit M1), and says so on the error stream.

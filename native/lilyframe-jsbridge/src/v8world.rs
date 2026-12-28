@@ -223,6 +223,10 @@ struct WatchState {
     /// The native operations' deadline when the world was entered (another world's around it on this thread), put back
     /// when it is left.
     outer_native: Option<Instant>,
+    /// Its script waits for the user (`hold`): not stopped meanwhile; and what such waits took on its thread, which its
+    /// deadline does not count (dom/mod.rs, `scripts_now`).
+    held: bool,
+    put_off: Duration,
     /// The world whose memory is checked while a script runs (a world with a limit), and when next.
     memory: Option<usize>,
     next_check: Instant,
@@ -231,12 +235,28 @@ struct WatchState {
     checking: bool,
 }
 
+thread_local! {
+    /// The watchdogs of the worlds entered on this thread, the innermost last.
+    static ARMED: std::cell::RefCell<Vec<Arc<Watchdog>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Their scripts wait for the user from now on, or no longer (lib.rs, `waiting`).
+pub(crate) fn hold(on: bool) {
+    ARMED.with(|armed| {
+        for dog in armed.borrow().iter() {
+            let mut s = dog.state.lock().unwrap();
+            (s.held, s.put_off) = (on, crate::dom::put_off());
+            dog.wake.notify_one();
+        }
+    });
+}
+
 /// How often a running script's world has its memory checked.
 const MEMORY_CHECK: Duration = Duration::from_millis(20);
 
 impl Watchdog {
     fn start(handle: v8::IsolateHandle) -> Arc<Watchdog> {
-        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, outer_native: None, memory: None, next_check: Instant::now(), checking: false };
+        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, outer_native: None, held: false, put_off: Duration::ZERO, memory: None, next_check: Instant::now(), checking: false };
         let dog = Arc::new(Watchdog {
             state: Mutex::new(state),
             wake: Condvar::new(),
@@ -255,7 +275,8 @@ impl Watchdog {
                     continue;
                 }
                 let now = Instant::now();
-                if let Some(at) = s.deadline
+                let deadline = s.deadline.filter(|_| !s.held).map(|at| at + s.put_off);
+                if let Some(at) = deadline
                     && now >= at
                 {
                     s.deadline = None;
@@ -263,7 +284,7 @@ impl Watchdog {
                     handle.terminate_execution();
                     continue;
                 }
-                let mut wait = s.deadline.map(|at| at - now);
+                let mut wait = deadline.map(|at| at - now);
                 if let Some(world) = s.memory.filter(|_| !s.checking) {
                     if now >= s.next_check {
                         s.checking = true;
@@ -283,14 +304,16 @@ impl Watchdog {
         dog
     }
 
-    fn arm(&self, budget: u32) {
+    fn arm(self: &Arc<Self>, budget: u32) {
+        ARMED.with(|a| a.borrow_mut().push(self.clone()));
         let mut s = self.state.lock().unwrap();
+        s.put_off = crate::dom::put_off();
         s.armed = true;
         s.fired = false;
         // No later than a world entered around this one on this thread (lilyjs.c's enter does the same; the audit's
         // counter-check of 2026-11-26, a weak point: the innermost world's budget replaced the outer one's).
         let outer = crate::dom::native_deadline();
-        s.deadline = crate::dom::earliest((budget > 0).then(|| Instant::now() + Duration::from_millis(budget as u64)), outer);
+        s.deadline = crate::dom::earliest((budget > 0).then(|| crate::dom::scripts_now() + Duration::from_millis(budget as u64)), outer);
         s.outer_native = outer;
         s.next_check = Instant::now() + MEMORY_CHECK;
         crate::dom::set_native_deadline(s.deadline);
@@ -311,7 +334,8 @@ impl Watchdog {
     }
 
     /// Disarmed; whether it fired.
-    fn disarm(&self) -> bool {
+    fn disarm(self: &Arc<Self>) -> bool {
+        ARMED.with(|a| a.borrow_mut().retain(|d| !Arc::ptr_eq(d, self)));
         let mut s = self.state.lock().unwrap();
         s.armed = false;
         s.deadline = None;

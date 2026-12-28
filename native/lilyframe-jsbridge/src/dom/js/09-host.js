@@ -455,6 +455,18 @@
     if (!m) { fireEvent(G, new MessageEvent('messageerror', { data: null, origin, source })); return; }
     fireEvent(G, postedMessage('message', { data: m.data, origin, source, ports: m.ports }));
   }
+  // alert, confirm and prompt: a box of the system's, the script waiting for its answer ('message', lilyframe-host's): what
+  // was typed, null when it was closed. Where nobody can answer (a capture, no such box here), a line in the console, and as
+  // one closed; an iframe from another site has none either, as in browsers.
+  const askUser = (kind, text, value) => {
+    const web = (o) => /^https?:/.test(o), origin = G.location.origin, words = wordsSaid();
+    const foreign = pageAncestors.some((o) => o !== origin && (web(o) || web(origin)));
+    const title = web(origin) ? G.location.host : documentObject.title || words.page;
+    const answer = foreign ? '' : hostCall('message', { kind, title, text: text.replace(/\r\n?/g, '\n'), value, cancel: words.cancel });
+    if (typeof answer === 'string' && answer !== '') return answer[0] === '1' ? answer.slice(1) : null;
+    hostCall('console', ['info', kind + ': ' + text]);
+    return null;
+  };
   const globals = {
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
     document: documentObject, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
@@ -478,9 +490,12 @@
     cancelIdleCallback: clearTimer,
     structuredClone, postMessage, fetch, matchMedia, getComputedStyle, getSelection, reportError: (e) => reportException(e),
     atob: atobImpl, btoa: btoaImpl, Worker,
-    alert: (m) => hostCall('console', ['info', 'alert: ' + (m === undefined ? '' : String(m))]),
-    confirm: (m) => { hostCall('console', ['info', 'confirm: ' + (m === undefined ? '' : String(m))]); return false; },
-    prompt: (m) => { hostCall('console', ['info', 'prompt: ' + (m === undefined ? '' : String(m))]); return null; },
+    alert: (...said) => { askUser('alert', said.length ? String(said[0]) : ''); },
+    confirm: (...said) => askUser('confirm', said[0] === undefined ? '' : String(said[0])) !== null,
+    prompt: (...said) => {
+      const text = said[0] === undefined ? '' : String(said[0]);
+      return askUser('prompt', text, said[1] === undefined ? '' : String(said[1]).replace(/[\r\n]/g, ''));
+    },
     print() {}, stop() {}, focus() {}, blur() {}, close() {}, captureEvents() {}, releaseEvents() {},
     // On a gesture only, as browsers block popups (or with the host's `open-external`); the host decides what it opens
     // (http, https, mailto: lilyframe-host's external::allowed), and the bridge checks it natively too (trust.rs).

@@ -1997,6 +1997,18 @@ fn froglight_main() {
     if args.frames_out.is_some() || win_polish::glass_requested() || app::window_effect().is_some() {
         lilyframe_host::live::set_window_canvas(0);
     }
+    // Nobody answers a box of a page's (`alert`): a line in the console in its place.
+    if args.capture.is_some()
+        || args.batch.is_some()
+        || args.hidden
+        || args.test.is_some()
+        || args.test_serve
+        || args.bench.is_some()
+        || args.self_test
+        || args.exit_after.is_some()
+    {
+        lilyframe_host::desktop::leave_unattended();
+    }
     if let Some(plan) = args.batch.clone() {
         if let Err(e) = batch::run(args, &plan) {
             eprintln!("froglight: {e}");

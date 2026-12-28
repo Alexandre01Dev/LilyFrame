@@ -234,7 +234,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   scale,steps[,hold]` (`--pinch-at x,y`) pinches the trackpad through the engine, as the system sends it.
 - **The system's dialogs, answered**: `LILYFRAME_DIALOG_ANSWER` (paths separated as the system's PATH, empty for a
   cancelled dialog) answers `lilyframe.dialog` as the user would, for tests and headless runs: the user's gesture is
-  still required (one dialog a gesture), and what it gives is granted and kept as a real choice. froglight's
+  still required (one dialog a gesture), and what it gives is granted and kept as a real choice. It answers `confirm` and
+  `prompt` too: its text is typed, empty cancels. froglight's
   `tests/dialogs.rs` uses it; `LILYFRAME_CHOSEN` names the file the choices are kept in (below) in a test's place.
 - **Benches**: `--bench scroll[:N]` and `--bench resize[:N]` (LilyFrameDesktop's): every frame drawn, from the fifth
   the pointer at the window's centre, then N frames (300 by default) scrolled 40 px each (back at the ends) or the window
@@ -762,6 +763,11 @@ More detail on the record-based sections:
 The DOM's host questions FrogLight answers include `layout` (the JS bridge since lily/jsbridge 5cbc375): a node's boxes
 as the core reads them (document ABI 26, `lf_ui_document_read_boxes`) for offset*, offsetParent, client* and scroll*,
 as 26 numbers (`[]` for an element without a box), the root standing for itself as an offset parent.
+
+`alert`, `confirm` and `prompt` show a box of the system's (AppKit's, Windows' own, zenity's or kdialog's), titled as the
+page, or as its site for a page of the web; the script waits for the answer, and that time is not counted in the time it
+may run. Where nobody can answer (`--capture`, `--hidden`, `--exit-after`, a test, Linux without zenity or kdialog) the
+question is said in the console, and answered as if closed. An iframe with a `sandbox`, or from another site, shows none.
 
 A form is checked before it is sent, as HTML says (`required`, `type`, `pattern`, `min`, `max`, `step`, `minlength`,
 `maxlength`, `setCustomValidity`; `novalidate` and `formnovalidate` turn it off): the first wrong field gets the focus and

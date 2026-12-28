@@ -144,7 +144,7 @@ pub fn save_dialog(options: &SaveOptions) -> Option<Option<PathBuf>> {
 pub fn ask_to_allow(title: &str, text: &str) -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
-        mac::message(title, text, &["Don\u{2019}t Allow", "Allow"]).map(|pressed| pressed == 1)
+        mac::message(title, text, &["Don\u{2019}t Allow", "Allow"], None).map(|(pressed, _)| pressed == 1)
     }
     #[cfg(windows)]
     {
@@ -159,6 +159,66 @@ pub fn ask_to_allow(title: &str, text: &str) -> Option<bool> {
         let _ = (title, text);
         None
     }
+}
+
+/// What a page's script says or asks in a box of the system's (`alert`, `confirm`, `prompt`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Message {
+    pub title: String,
+    pub text: String,
+    /// The second button's label, in the page's language: none for a box that only says something.
+    pub cancel: Option<String>,
+    /// The text proposed in the box's field, for one that has a field.
+    pub value: Option<String>,
+}
+
+static UNATTENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Nobody is there to answer a script's box (a capture, a test, a measure): none is shown from now on, the run would wait
+/// for ever.
+pub fn leave_unattended() {
+    UNATTENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A script's box, waited for: what the user typed (empty in a box without a field), None inside when they closed it; None when
+/// nobody was asked: nobody there (`leave_unattended`), no such box here (Linux without zenity or kdialog), or not the main
+/// thread on macOS. `LILYFRAME_DIALOG_ANSWER` answers it as it does the file dialogs: its text is typed, empty closes the box.
+pub fn show_message(m: &Message) -> Option<Option<String>> {
+    if let Some(answer) = std::env::var_os("LILYFRAME_DIALOG_ANSWER") {
+        let answer = answer.to_string_lossy();
+        eprintln!("message {m:?}: answered {answer:?} (LILYFRAME_DIALOG_ANSWER)");
+        let typed = if m.value.is_some() { answer.to_string() } else { String::new() };
+        return Some((m.cancel.is_none() || !answer.is_empty()).then_some(typed));
+    }
+    if UNATTENDED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let m = &Message { title: shortened(&m.title, 1, 100), text: shortened(&m.text, 30, 2000), ..m.clone() };
+    #[cfg(target_os = "macos")]
+    {
+        let buttons: Vec<&str> = std::iter::once("OK").chain(m.cancel.as_deref()).collect();
+        mac::message(&m.title, &m.text, &buttons, m.value.as_deref()).map(|(pressed, typed)| (pressed == 0).then_some(typed))
+    }
+    #[cfg(windows)]
+    {
+        win::show_message(m)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::show_message(m)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = m;
+        None
+    }
+}
+
+/// A box keeps its buttons on the screen, however long what a page says.
+fn shortened(text: &str, lines: usize, letters: usize) -> String {
+    let end = text.match_indices('\n').nth(lines - 1).map_or(text.len(), |(at, _)| at);
+    let end = text.char_indices().nth(letters).map_or(end, |(at, _)| at.min(end));
+    if end < text.len() { format!("{}\u{2026}", &text[..end]) } else { text.to_owned() }
 }
 
 /// What the user chose in the system's dialogs since the process started and the page was granted for it (a page with
@@ -665,6 +725,91 @@ mod win {
         }
     }
 
+    /// A script's box: MessageBoxW's, or its own dialog for one with a field. The window it is about waits behind it.
+    pub fn show_message(m: &super::Message) -> Option<Option<String>> {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBoxW(window: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+            fn GetActiveWindow() -> *mut c_void;
+            fn DialogBoxIndirectParamW(program: *mut c_void, template: *const u32, window: *mut c_void, procedure: unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize, param: isize) -> isize;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        }
+        const MB_OKCANCEL: u32 = 0x1;
+        const MB_TASKMODAL: u32 = 0x2000;
+        const MB_SETFOREGROUND: u32 = 0x10000;
+        // SAFETY: this thread's own active window, or none.
+        let window = unsafe { GetActiveWindow() };
+        if let Some(value) = &m.value {
+            let template = super::prompt_dialog::template(m);
+            let mut field = wide(value);
+            // SAFETY: the template and what the field holds live through the call, which ends with the dialog.
+            let ended = unsafe { DialogBoxIndirectParamW(GetModuleHandleW(std::ptr::null()), template.as_ptr(), window, prompt_procedure, &mut field as *mut Vec<u16> as isize) };
+            return match ended {
+                1 => Some(Some(String::from_utf16_lossy(&field))),
+                2 => Some(None),
+                _ => None,
+            };
+        }
+        let (t, c) = (wide(&m.text), wide(&m.title));
+        let kind = if m.cancel.is_some() { MB_OKCANCEL } else { 0 } | if window.is_null() { MB_TASKMODAL } else { 0 } | MB_SETFOREGROUND;
+        // SAFETY: two NUL-terminated strings alive through the call.
+        match unsafe { MessageBoxW(window, t.as_ptr(), c.as_ptr(), kind) } {
+            1 => Some(Some(String::new())),
+            2 => Some(None),
+            _ => None,
+        }
+    }
+
+    /// The dialog of `prompt`: its parameter is the field's text (a `Vec<u16>`), read back as the user agrees.
+    unsafe extern "system" fn prompt_procedure(dialog: *mut c_void, message: u32, w: usize, l: isize) -> isize {
+        use super::prompt_dialog::{CANCEL, FIELD, OK};
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SetWindowLongPtrW(window: *mut c_void, index: i32, value: isize) -> isize;
+            fn GetWindowLongPtrW(window: *mut c_void, index: i32) -> isize;
+            fn GetDlgItem(dialog: *mut c_void, id: i32) -> *mut c_void;
+            fn SetWindowTextW(window: *mut c_void, text: *const u16) -> i32;
+            fn GetWindowTextLengthW(window: *mut c_void) -> i32;
+            fn GetWindowTextW(window: *mut c_void, text: *mut u16, room: i32) -> i32;
+            fn SendMessageW(window: *mut c_void, message: u32, w: usize, l: isize) -> isize;
+            fn SetFocus(window: *mut c_void) -> *mut c_void;
+            fn EndDialog(dialog: *mut c_void, result: isize) -> i32;
+        }
+        const WM_INITDIALOG: u32 = 0x110;
+        const WM_COMMAND: u32 = 0x111;
+        const EM_SETSEL: u32 = 0xB1;
+        const GWLP_USERDATA: i32 = -21;
+        // SAFETY: called by DialogBoxIndirectParamW alone, on its thread, while its parameter lives.
+        unsafe {
+            let field = GetDlgItem(dialog, FIELD as i32);
+            match message {
+                WM_INITDIALOG => {
+                    SetWindowLongPtrW(dialog, GWLP_USERDATA, l);
+                    SetWindowTextW(field, (*(l as *const Vec<u16>)).as_ptr());
+                    SendMessageW(field, EM_SETSEL, 0, -1);
+                    SetFocus(field);
+                    // (The focus is set: not the dialog's first item.)
+                    0
+                }
+                WM_COMMAND if [OK, CANCEL].contains(&(w as u16)) => {
+                    let value = GetWindowLongPtrW(dialog, GWLP_USERDATA) as *mut Vec<u16>;
+                    if w as u16 == OK && !value.is_null() {
+                        let mut typed = vec![0u16; GetWindowTextLengthW(field).max(0) as usize + 1];
+                        let n = GetWindowTextW(field, typed.as_mut_ptr(), typed.len() as i32);
+                        typed.truncate(n.max(0) as usize);
+                        *value = typed;
+                    }
+                    EndDialog(dialog, w as u16 as isize);
+                    1
+                }
+                _ => 0,
+            }
+        }
+    }
+
     /// The dialog in a single-threaded apartment: this thread's, else a thread of its own.
     pub fn dialog(save: bool, o: OpenOptions) -> Option<Vec<PathBuf>> {
         // SAFETY: COM entered here and left here when this entered it.
@@ -782,6 +927,79 @@ mod win {
     }
 }
 
+/// The dialog of a script's `prompt` on Windows, whose own box has no field: a DLGTEMPLATE and its items (the text, the field,
+/// the two buttons), in the dialog's units (a quarter of a letter across, an eighth of a line down).
+#[cfg(any(windows, test))]
+#[cfg_attr(all(test, not(windows)), allow(dead_code))]
+mod prompt_dialog {
+    use super::Message;
+
+    pub const FIELD: u16 = 100;
+    pub const OK: u16 = 1;
+    pub const CANCEL: u16 = 2;
+    const WIDTH: i16 = 240;
+    const MARGIN: i16 = 9;
+
+    struct Words(Vec<u16>);
+    impl Words {
+        fn long(&mut self, v: u32) {
+            self.0.extend([v as u16, (v >> 16) as u16]);
+        }
+        fn text(&mut self, s: &str) {
+            self.0.extend(s.encode_utf16().filter(|&u| u != 0).chain(Some(0)));
+        }
+        fn place(&mut self, place: [i16; 4]) {
+            self.0.extend(place.map(|v| v as u16));
+        }
+        /// Each item starts at a multiple of four bytes.
+        fn item(&mut self, class: u16, id: u16, style: u32, place: [i16; 4], text: &str) {
+            const WS_CHILD_VISIBLE: u32 = 0x5000_0000;
+            if self.0.len() % 2 == 1 {
+                self.0.push(0);
+            }
+            self.long(WS_CHILD_VISIBLE | style);
+            self.long(0);
+            self.place(place);
+            self.0.extend([id, 0xFFFF, class]);
+            self.text(text);
+            self.0.push(0);
+        }
+    }
+
+    pub fn template(m: &Message) -> Vec<u32> {
+        const BUTTON: u16 = 0x80;
+        const EDIT: u16 = 0x81;
+        const STATIC: u16 = 0x82;
+        const WS_TABSTOP: u32 = 0x1_0000;
+        const WS_BORDER: u32 = 0x80_0000;
+        const ES_AUTOHSCROLL: u32 = 0x80;
+        const SS_NOPREFIX: u32 = 0x80;
+        const BS_DEFPUSHBUTTON: u32 = 1;
+        // WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_CENTER | DS_SETFOREGROUND | DS_MODALFRAME | DS_SETFONT
+        const STYLE: u32 = 0x80C8_0AC0;
+        let inside = WIDTH - 2 * MARGIN;
+        let lines: usize = m.text.split('\n').map(|l| l.chars().count().div_ceil(50).max(1)).sum();
+        let text = lines as i16 * 9;
+        let field = MARGIN + text + 4;
+        let buttons = field + 14 + 9;
+        let mut w = Words(Vec::new());
+        w.long(STYLE);
+        w.long(0);
+        w.0.push(4);
+        w.place([0, 0, WIDTH, buttons + 14 + MARGIN]);
+        // No menu, the dialogs' own class, its title, its font.
+        w.0.extend([0, 0]);
+        w.text(&m.title);
+        w.0.push(9);
+        w.text("Segoe UI");
+        w.item(STATIC, 0xFFFF, SS_NOPREFIX, [MARGIN, MARGIN, inside, text], &m.text);
+        w.item(EDIT, FIELD, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, [MARGIN, field, inside, 14], "");
+        w.item(BUTTON, OK, WS_TABSTOP | BS_DEFPUSHBUTTON, [WIDTH - MARGIN - 104, buttons, 50, 14], "OK");
+        w.item(BUTTON, CANCEL, WS_TABSTOP, [WIDTH - MARGIN - 50, buttons, 50, 14], m.cancel.as_deref().unwrap_or("Cancel"));
+        w.0.chunks(2).map(|pair| pair[0] as u32 | (pair.get(1).copied().unwrap_or(0) as u32) << 16).collect()
+    }
+}
+
 // (Compiled in tests everywhere: type-checked on a Mac too.)
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 #[cfg_attr(test, allow(dead_code))]
@@ -789,7 +1007,7 @@ mod linux {
     //! The desktop's own dialog through the program it gives for it: zenity (GNOME's, and most desktops have it), else
     //! kdialog (KDE's), started with its arguments (no shell), waited for.
 
-    use super::OpenOptions;
+    use super::{Message, OpenOptions};
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -821,12 +1039,46 @@ mod linux {
     }
 
     pub fn ask_to_allow(title: &str, text: &str) -> Option<bool> {
+        let out = on_screen(tool()?, |tool| allow_arguments(tool, title, text))?;
+        allowed(out.status.code(), &String::from_utf8_lossy(&out.stderr))
+    }
+
+    /// The arguments of a script's box.
+    pub fn message_arguments(tool: &str, m: &Message) -> Vec<String> {
+        let zenity = tool == "zenity";
+        // (zenity reads `\n` and the like in what it shows.)
+        let text = if zenity { m.text.replace('\\', "\\\\") } else { m.text.clone() };
+        let mut all: Vec<String> = Vec::new();
+        if zenity {
+            all.push(if m.value.is_some() { "--entry" } else if m.cancel.is_some() { "--question" } else { "--info" }.into());
+            all.extend(m.value.is_none().then(|| "--no-markup".into()));
+            all.extend([format!("--title={}", m.title), format!("--text={text}"), "--ok-label=OK".into()]);
+            all.extend(m.cancel.as_ref().map(|c| format!("--cancel-label={c}")));
+            all.extend(m.value.as_ref().map(|v| format!("--entry-text={v}")));
+        } else {
+            all.extend(["--title".into(), m.title.clone()]);
+            match (&m.value, &m.cancel) {
+                (Some(value), _) => all.extend(["--inputbox".into(), text, value.clone()]),
+                (None, Some(cancel)) => all.extend(["--yes-label".into(), "OK".into(), "--no-label".into(), cancel.clone(), "--yesno".into(), text]),
+                (None, None) => all.extend(["--msgbox".into(), text]),
+            }
+        }
+        all
+    }
+
+    pub fn show_message(m: &Message) -> Option<Option<String>> {
+        let out = on_screen(tool()?, |tool| message_arguments(tool, m))?;
+        let agreed = allowed(out.status.code(), &String::from_utf8_lossy(&out.stderr))?;
+        // (The line ends with a new line of the tool's.)
+        Some(agreed.then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_owned()))
+    }
+
+    /// The tool run with its arguments; None without a screen.
+    fn on_screen(tool: &str, arguments: impl Fn(&str) -> Vec<String>) -> Option<std::process::Output> {
         if !["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty())) {
             return None;
         }
-        let tool = tool()?;
-        let out = Command::new(tool).args(allow_arguments(tool, title, text)).output().ok()?;
-        allowed(out.status.code(), &String::from_utf8_lossy(&out.stderr))
+        Command::new(tool).args(arguments(tool)).output().ok()
     }
 
     pub fn dialog(save: bool, o: &OpenOptions) -> Option<Vec<PathBuf>> {
@@ -929,6 +1181,15 @@ mod mac {
         y: f64,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    }
+
     struct Pool(*mut c_void);
     impl Pool {
         fn new() -> Pool {
@@ -985,14 +1246,19 @@ mod mac {
         msg![Id; class!("NSURL"), "fileURLWithPath:", ns_string(path) => Id]
     }
 
-    /// A box of the system's with these buttons, the first the default: the index of the one pressed. (Shown before any window
-    /// of the program's: it is an application with a place in the Dock from then on, in front.)
-    pub fn message(title: &str, text: &str, buttons: &[&str]) -> Option<usize> {
+    /// A box of the system's with these buttons, the first the default, and a field with this text in it if any: the index of
+    /// the one pressed, and what the field holds. (Shown before any window of the program's: it is an application with a place
+    /// in the Dock from then on, in front.)
+    pub fn message(title: &str, text: &str, buttons: &[&str], field: Option<&str>) -> Option<(usize, String)> {
         if !on_main_thread() {
             return None;
         }
         let _pool = Pool::new();
-        msg![bool; app(), "setActivationPolicy:", 0isize => isize];
+        // (NSApplicationActivationPolicyProhibited: a program that has shown nothing yet. An Electron app's page host stays out
+        // of the Dock.)
+        if msg![isize; app(), "activationPolicy"] == 2 {
+            msg![bool; app(), "setActivationPolicy:", crate::electron::active() as isize => isize];
+        }
         msg![(); app(), "activateIgnoringOtherApps:", true => bool];
         let alert = msg![Id; msg![Id; class!("NSAlert"), "alloc"], "init"];
         if alert.is_null() {
@@ -1001,16 +1267,30 @@ mod mac {
         msg![Id; alert, "autorelease"];
         msg![(); alert, "setMessageText:", ns_string(title) => Id];
         msg![(); alert, "setInformativeText:", ns_string(text) => Id];
-        for label in buttons {
-            msg![Id; alert, "addButtonWithTitle:", ns_string(label) => Id];
+        for (i, label) in buttons.iter().enumerate() {
+            let button = msg![Id; alert, "addButtonWithTitle:", ns_string(label) => Id];
+            // (Escape: AppKit gives it to a button it finds named Cancel, in its own language.)
+            if i > 0 {
+                msg![(); button, "setKeyEquivalent:", ns_string("\u{1b}") => Id];
+            }
         }
+        let input = field.map(|value| {
+            let size = Rect { x: 0.0, y: 0.0, w: 260.0, h: 24.0 };
+            let input = msg![Id; msg![Id; class!("NSTextField"), "alloc"], "initWithFrame:", size => Rect];
+            msg![Id; input, "autorelease"];
+            msg![(); input, "setStringValue:", ns_string(value) => Id];
+            msg![(); alert, "setAccessoryView:", input => Id];
+            msg![(); msg![Id; alert, "window"], "setInitialFirstResponder:", input => Id];
+            input
+        });
         let window = msg![Id; app(), "keyWindow"];
         // NSAlertFirstButtonReturn is 1000; a modal session that ended otherwise (the program quitting) is nobody's answer.
         let answer = msg![isize; alert, "runModal"] - 1000;
         if !window.is_null() {
             msg![(); window, "makeKeyAndOrderFront:", std::ptr::null_mut::<c_void>() => Id];
         }
-        usize::try_from(answer).ok().filter(|&pressed| pressed < buttons.len())
+        let typed = input.and_then(|input| rust_string(msg![Id; input, "stringValue"])).unwrap_or_default();
+        usize::try_from(answer).ok().filter(|&pressed| pressed < buttons.len()).map(|pressed| (pressed, typed))
     }
 
     pub fn open_dialog(o: &OpenOptions) -> Option<Vec<PathBuf>> {
@@ -1612,6 +1892,59 @@ mod tests {
     fn a_label_cannot_hide_text_in_direction_controls() {
         let items = parse_template("[{\"label\":\"Open\u{202E}exe.txt\",\"id\":\"x\"}]").unwrap();
         assert_eq!(items[0].label, "Openexe.txt");
+    }
+
+    #[test]
+    fn a_scripts_box_keeps_its_buttons_on_the_screen() {
+        assert_eq!(shortened("a\nb", 2, 9), "a\nb");
+        assert_eq!(shortened("a\nb\nc", 2, 9), "a\nb\u{2026}");
+        assert_eq!(shortened("h\u{e9}llo", 1, 2), "h\u{e9}\u{2026}");
+        assert_eq!(shortened("", 1, 2), "");
+    }
+
+    #[test]
+    fn a_scripts_box_is_what_it_asks_on_linux() {
+        let m = Message { title: "Notes".into(), text: "Who\\is?".into(), ..Default::default() };
+        let said = |tool, m: &Message| linux::message_arguments(tool, m).join("|");
+        assert_eq!(said("zenity", &m), "--info|--no-markup|--title=Notes|--text=Who\\\\is?|--ok-label=OK");
+        assert_eq!(said("kdialog", &m), "--title|Notes|--msgbox|Who\\is?");
+        let m = Message { cancel: Some("Annuler".into()), ..m };
+        assert_eq!(said("zenity", &m), "--question|--no-markup|--title=Notes|--text=Who\\\\is?|--ok-label=OK|--cancel-label=Annuler");
+        assert_eq!(said("kdialog", &m), "--title|Notes|--yes-label|OK|--no-label|Annuler|--yesno|Who\\is?");
+        let m = Message { value: Some("me".into()), ..m };
+        assert!(said("zenity", &m).starts_with("--entry|--title=") && said("zenity", &m).ends_with("|--entry-text=me"));
+        assert_eq!(said("kdialog", &m), "--title|Notes|--inputbox|Who\\is?|me");
+    }
+
+    /// The template of `prompt`'s dialog on Windows, read as the system reads it: four items, each at a multiple of four bytes.
+    #[test]
+    fn a_prompt_has_its_field_on_windows() {
+        let m = Message { title: "Notes".into(), text: "Who?\nYou.".into(), cancel: Some("Annuler".into()), value: Some("me".into()) };
+        let words: Vec<u16> = prompt_dialog::template(&m).iter().flat_map(|w| [*w as u16, (w >> 16) as u16]).collect();
+        let text = |at: &mut usize| {
+            let end = *at + words[*at..].iter().position(|&w| w == 0).unwrap();
+            let s = String::from_utf16_lossy(&words[*at..end]);
+            *at = end + 1;
+            s
+        };
+        assert_eq!((words[4], words[9], words[10]), (4, 0, 0));
+        let mut at = 11;
+        assert_eq!((text(&mut at), words[at]), ("Notes".into(), 9));
+        at += 1;
+        assert_eq!(text(&mut at), "Segoe UI");
+        let mut items = Vec::new();
+        for _ in 0..4 {
+            at = at.next_multiple_of(2);
+            let (y, height, id, class) = (words[at + 5], words[at + 7], words[at + 8], [words[at + 9], words[at + 10]]);
+            assert!(y + height < words[8], "within the dialog");
+            assert_eq!(class[0], 0xFFFF);
+            at += 11;
+            items.push((id, class[1], text(&mut at)));
+            assert_eq!(words[at], 0, "nothing more for it");
+            at += 1;
+        }
+        let said: Vec<(u16, u16, &str)> = items.iter().map(|(id, class, text)| (*id, *class, text.as_str())).collect();
+        assert_eq!(said, [(0xFFFF, 0x82, "Who?\nYou."), (100, 0x81, ""), (1, 0x80, "OK"), (2, 0x80, "Annuler")]);
     }
 
     #[test]
