@@ -1,0 +1,21 @@
+role server
+include lilyframe;
+include std.fs as fs;
+
+const app = LilyServer();
+var asked = 0;
+
+app.get("/hello", publicAccess, fun(ctx: Context): Reply {
+    asked += 1;
+    return textReply("Bonjour du serveur. Questions reçues : ${asked}.");
+});
+
+fun file(address: String, name: String, type: String) {
+    asset(app, address, "${type}; charset=utf-8", fs.readText("web/${name}"));
+}
+file("/", "index.html", "text/html");
+file("/notes.css", "notes.css", "text/css");
+file("/notes.js", "notes.js", "text/javascript");
+file("/browser.js", "browser.js", "text/javascript");
+
+app.listen(8787);

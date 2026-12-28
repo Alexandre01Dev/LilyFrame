@@ -1,0 +1,57 @@
+// from: a64d2a51
+include std.dom;
+import site.{Page, Lead, Excerpt, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Quatre paquets gardent des records dans SQLite, PostgreSQL ou MySQL, les donnent à la page, et ne laissent jamais quelqu’un voir les lignes d’un autre.</Lead>
+        <p>La leçon est <Xref page="server/03-database">Garder les notes</Xref>. Trois lignes suffisent pour une table et ses cinq adresses :</p>
+        <Excerpt id="server/04-accounts" file="server.flet" lines="10-18" mark="10-12,18"/>
+        <h2>lilyframe.orm</h2>
+        <p><code>repository</code> relie un record à une table. Chaque ligne a en plus un numéro, une révision et un propriétaire.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>repository&lt;I, T&gt;(db, table, fields, encode, decode, capacity = 128, ttl = 5000): Repository&lt;I, T&gt;</code></td><td>la table, créée si elle manque ; les deux derniers gardent en mémoire les lignes récentes, combien et pendant combien de millisecondes</td></tr>
+                <tr><td><code>create(owner, draft): T</code></td><td>une nouvelle ligne, avec son numéro</td></tr>
+                <tr><td><code>get(owner, id): T</code></td><td>une ligne ; <code>LILY_NOT_FOUND</code> si elle n’est pas là, ou si elle est à quelqu’un d’autre</td></tr>
+                <tr><td><code>update(owner, id, revision, draft): T</code></td><td>la ligne changée ; <code>LILY_CONFLICT</code> si quelqu’un l’a changée avant</td></tr>
+                <tr><td><code>remove(owner, id, revision): T</code></td><td>la ligne qui vient d’être effacée</td></tr>
+                <tr><td><code>page(owner, after, limit, field, value): String</code></td><td>quelques lignes en JSON, après un numéro, filtrées sur une colonne si vous en nommez une</td></tr>
+            </tbody>
+        </table>
+        <h2>lilyframe.crud</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>collection(service, path, repo, guard, read, write, changed)</code></td><td>ouvre les cinq adresses d’une table ; <code>changed</code> est appelé après chaque changement, avec le propriétaire et <code>create</code>, <code>update</code> ou <code>delete</code></td></tr>
+                <tr><td><code>client&lt;I, T, P&gt;(path, send, encode, read, readPage)</code></td><td>dans la page, depuis <code>lilyframe.crud.client</code> : <code>create</code>, <code>get</code>, <code>update</code>, <code>remove</code>, <code>page</code></td></tr>
+            </tbody>
+        </table>
+        <p>Le gardien doit laisser un nom dans <code>{"ctx.state[\"user\"]"}</code>, comme le fait <code>authenticated</code>. Une page a 25 lignes au départ, 100 au plus, ou ce que dit <code>LILY_PAGE_LIMIT</code>.</p>
+        <h2>lilyframe.database</h2>
+        <p>Pour ce qu’une table ne dit pas : une somme, un changement de colonnes, deux écritures qui vont ensemble. Écrivez une seule <code>Database()</code> pour tout le programme.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>field(name: String, kind: String, reference: String = "")</code></td><td>une colonne : <code>String</code>, <code>Int</code>, <code>Bool</code> ou <code>Float</code> ; <code>reference</code> nomme la table qu’elle désigne</td></tr>
+                <tr><td><code>query(Statement(sql, values)): String</code></td><td>demande en SQL, et répond une liste en JSON ; les valeurs vont à part, jamais dans le texte</td></tr>
+                <tr><td><code>transaction(statements)</code></td><td>toutes, ou aucune</td></tr>
+                <tr><td><code>migrate(version, statements)</code></td><td>un changement des tables, fait une seule fois et retenu par son nom</td></tr>
+                <tr><td><code>now(): Int, pageLimit(): Int, close()</code></td><td>l’heure en millisecondes, la plus grande page, et la fin</td></tr>
+            </tbody>
+        </table>
+        <Code text={"db.migrate(\"addColour\", [Statement(sql: \"ALTER TABLE jars ADD colour TEXT\", values: List<String>())]);\nconst rows = db.query(Statement(sql: \"SELECT COUNT(*) AS n FROM notes WHERE done = ?\", values: [\"1\"]));"}/>
+        <Care>La place d’une valeur s’écrit <code>?</code> avec SQLite et MySQL, <code>$1</code>, <code>$2</code> avec PostgreSQL.</Care>
+        <h2>lilyframe.cache</h2>
+        <p>Une petite mémoire pour ce qui est long à calculer, dans un seul programme. Donnez à chaque personne des clés à elle.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>Cache(capacity: Int, ttl: Int, clock: fun(): Int)</code></td><td>combien de textes, pendant combien de millisecondes, et l’horloge qui les compte ; avec 0, rien n’est gardé</td></tr>
+                <tr><td><code>get(key: String): String?, put(key: String, value: String)</code></td><td>lit et écrit ; le plus longtemps inutilisé part le premier</td></tr>
+                <tr><td><code>forget(key: String), clear()</code></td><td>en retire un, ou tous</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

@@ -1,0 +1,58 @@
+include std.dom;
+import site.{Page, Lead, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>One project gives the page, the server that answers it and the app for the desktop. Each program takes only the code that is its own, and they all share the same types. This is what we call LilyFrame{"{"}work{"}"}.</Lead>
+        <Code file="notes.flet" text={"@server\nfun save(draft: Draft): Note { return notes.create(draft); }\n\n@client\nasync fun send(text: String): Note { return await server.add(Draft(text: text)); }"}/>
+        <p>
+            Both functions stand in the same file. The page never contains <code>save</code>, and the server never
+            contains <code>send</code>. If the page tries to call <code>save</code>, it does not compile.
+        </p>
+
+        <h2>What you will make</h2>
+        <p>
+            A notebook, a little more complete at each lesson. Each one takes five to ten minutes, starts from the one before and ends
+            with something that runs.
+        </p>
+        <table>
+            <thead><tr><th>Lesson</th><th>What you have at the end</th></tr></thead>
+            <tbody>
+                <tr><td><Xref page="server/01-answer">A server that answers</Xref></td><td>a page that asks, and a server that replies</td></tr>
+                <tr><td><Xref page="server/02-contract">The same types on both sides</Xref></td><td>notes sent to the server, checked by the compiler from end to end</td></tr>
+                <tr><td><Xref page="server/03-database">Keep the notes</Xref></td><td>a list in a database, still there tomorrow</td></tr>
+                <tr><td><Xref page="server/04-accounts">Everyone has their own</Xref></td><td>accounts, and notes that nobody else can read</td></tr>
+                <tr><td><Xref page="server/05-live">Two windows that agree</Xref></td><td>a change seen at once in the other windows</td></tr>
+                <tr><td><Xref page="server/06-desktop">A window of its own</Xref></td><td>the same screen as a Mac app, with or without a server</td></tr>
+                <tr><td><Xref page="server/07-online">Put it online</Xref></td><td>one program behind HTTPS, and a backup</td></tr>
+            </tbody>
+        </table>
+
+        <h2>What you need</h2>
+        <ul>
+            <li><code>frog</code>, and a copy of LilyFrame beside your own folder: the packages are read from there;</li>
+            <li>a browser, to open the page;</li>
+            <li>Node 22 or later, from the second lesson: it writes the code of the contract, and is not in what you deliver;</li>
+            <li>Go and a C compiler, from the third lesson: they build the module that speaks to the databases.</li>
+        </ul>
+        <p>
+            If you have never written a screen in Froglet, begin with <Xref page="learn/11-components">lists and components</Xref>.
+        </p>
+
+        <h2>Three words to know</h2>
+        <p>
+            A <strong>role</strong> is one of the programs of the project, here <code>client</code> or <code>server</code>. You choose it on the
+            command line: <code>frog build --role client</code>. A <strong>variant</strong> is an edition of that
+            program, <code>dev</code> or <code>prod</code>. The <strong>platform</strong> is where it runs. Froglet's own guide explains
+            how the three combine.
+        </p>
+        <Care>
+            A role decides what is compiled. It opens no address and gives no right by itself: a server answers only at the
+            addresses that you write, and each one says who may ask.
+        </Care>
+        <p>
+            Already know what you are looking for? Every package and every function is
+            in <Xref page="packages/server">the packages of the server</Xref>.
+        </p>
+    </Page>;
+}

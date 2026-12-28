@@ -25,6 +25,8 @@ export fun App(): Node {
                 <tr><td>Your own drawing on the graphics card of a page</td><td><Xref page="packages/graphic">lilyframe.graphic</Xref></td></tr>
                 <tr><td>A 3D scene written as tags</td><td><Xref page="packages/willow">lilyframe.willow</Xref></td></tr>
                 <tr><td>Shaders in a page or in a game</td><td><Xref page="packages/shader">engine.shader and graphic.angle</Xref></td></tr>
+                <tr><td>A page that speaks to a server of yours</td><td><Xref page="packages/server">lilyframe</Xref></td></tr>
+                <tr><td>A database, accounts, news, files</td><td><Xref page="packages/server-data">lilyframe.orm</Xref>, <Xref page="packages/server-accounts">lilyframe.auth</Xref> and their neighbours</td></tr>
             </tbody>
         </table>
         <p>The packages are separate from the engine: a page without them is a page with HTML, CSS and scripts, as in <Xref page="learn/01-window">lesson 1</Xref>.</p>

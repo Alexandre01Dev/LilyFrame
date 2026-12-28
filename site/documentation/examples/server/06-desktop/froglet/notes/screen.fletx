@@ -1,0 +1,34 @@
+role screens
+include std.dom;
+import api.{Note, Summary};
+import notes.{submitNote, readSummary};
+import lilyframe.views.{resource, textAction, SubmitButton, ActionStatus};
+
+fun failure(fault: Error): String {
+    if (fault.code == "LILY_HTTP_400" || fault.code == "LILY_INVALID_INPUT") { return "Enter 1 to 200 characters."; }
+    return "Couldn't save the note. Try again.";
+}
+
+export fun App(): Node {
+    const summary = resource<Summary>(readSummary);
+    fun saved(item: Note): String { return "Saved #" + str(item.id) + " · " + item.text; }
+    const save = textAction<Note>("note", submitNote, saved, failure, summary.refresh, "Notes stay in memory while this app runs.");
+    const where = when role { device => " on this device", _ => " on this server" };
+    fun total(): String {
+        if (summary.error() != null) { return "Count unavailable"; }
+        const info = summary.value();
+        if (info == null) { return "Connecting…"; }
+        return str(info.count) + (if (info.count == 1) " note" else " notes") + where;
+    }
+    return <main>
+        <p class="label">LILYFRAME / NOTES</p>
+        <h1>One quick note.</h1>
+        <form onSubmit={save.submit}>
+            <label for="note">Note</label>
+            <input id="note" maxlength="200" placeholder="Remember to…" autocomplete="off"/>
+            <SubmitButton action={save} label="Save note"/>
+        </form>
+        <ActionStatus action={save}/>
+        <p>{total() as String}</p>
+    </main>;
+}

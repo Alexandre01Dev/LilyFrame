@@ -1,0 +1,59 @@
+// from: faa87062
+include std.dom;
+import site.{Page, Lead, Excerpt, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Qui est là, ce qui vient de changer, et les fichiers que les gens déposent : quatre paquets qui partent tous de la même session.</Lead>
+        <h2>lilyframe.auth</h2>
+        <p>Ouvrez d’abord la base, puis appelez <code>accounts(app)</code>. La leçon est <Xref page="server/04-accounts">Chacun les siennes</Xref>.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>accounts(service: LilyServer)</code></td><td>ajoute les adresses ci-dessous, et les tables qu’il leur faut</td></tr>
+                <tr><td><code>authenticated(ctx: Context): Reply?</code></td><td>le gardien : 401 sans session ; sinon le nom est dans <code>{"ctx.state[\"user\"]"}</code></td></tr>
+                <tr><td><code>validSession(owner: String, cookie: String): Bool</code></td><td>vérifie de nouveau qu’une session est toujours à cette personne ; les nouvelles s’en servent</td></tr>
+            </tbody>
+        </table>
+        <table>
+            <thead><tr><th>Adresse</th><th>Corps</th><th>Réponses</th></tr></thead>
+            <tbody>
+                <tr><td><code>POST /session/new</code></td><td><code>name</code>, <code>password</code></td><td>200 et le cookie ; 400 pour un nom ou un mot de passe qui ne convient pas ; 401 quand les inscriptions sont fermées ; 409 pour un nom déjà pris</td></tr>
+                <tr><td><code>POST /session/login</code></td><td><code>name</code>, <code>password</code></td><td>200 et le cookie ; 401 ; 429 après trop d’essais</td></tr>
+                <tr><td><code>POST /session/logout</code></td><td><code>{"{}"}</code></td><td>200, et la session est finie</td></tr>
+                <tr><td><code>GET /session</code></td><td></td><td>le nom, ou 401</td></tr>
+            </tbody>
+        </table>
+        <h2>lilyframe.realtime</h2>
+        <p>Des nouvelles du serveur vers les fenêtres ouvertes d’une personne. La leçon est <Xref page="server/05-live">Deux fenêtres d’accord</Xref>. Dans la page, <code>live.js</code> vient après <code>browser.js</code>.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>Topic(valid: fun(String, String): Bool)</code></td><td>une ligne de nouvelles ; <code>valid</code> est interrogé avant chaque départ</td></tr>
+                <tr><td><code>listen(service, path, guard)</code></td><td>ouvre l’adresse que la page surveille</td></tr>
+                <tr><td><code>publish(owner: String, message: String)</code></td><td>prévient toutes les fenêtres de cette personne</td></tr>
+            </tbody>
+        </table>
+        <h2>lilyframe.websocket</h2>
+        <p>Les mêmes nouvelles par un WebSocket, pour un programme qui en attend un. Il va seulement du serveur vers la page, et il lui faut <code>serve(app)</code>.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>sockets()</code></td><td>ouvre <code>/socket</code>, après <code>accounts</code> et avant <code>serve</code></td></tr>
+                <tr><td><code>notify(owner: String, change: String)</code></td><td>envoie un mot à cette personne ; une fenêtre trop lente est lâchée</td></tr>
+            </tbody>
+        </table>
+        <h2>lilyframe.storage</h2>
+        <p>Des fichiers qui appartiennent à une personne. Ils passent sans être gardés entiers en mémoire, et il leur faut aussi <code>serve(app)</code>.</p>
+        <Code text={"accounts(app);\nattachments(\"data/files\", 8388608);\nserve(app);"}/>
+        <table>
+            <thead><tr><th>Adresse</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>POST /files/</code></td><td>garde le corps, de type <code>application/octet-stream</code>, et répond son numéro et sa taille ; 413 au-delà de la taille que vous avez donnée, 8 Mio au départ</td></tr>
+                <tr><td><code>GET /files/&lt;id&gt;</code></td><td>le rend, entier ou en partie</td></tr>
+                <tr><td><code>HEAD</code>, <code>DELETE</code></td><td>sa taille, et sa fin</td></tr>
+            </tbody>
+        </table>
+        <Care>Le fichier de quelqu’un d’autre répond 404, comme un fichier qui n’existe pas. Le nom et le genre du fichier ne sont pas gardés : mettez-les dans un record à vous, avec son numéro.</Care>
+    </Page>;
+}

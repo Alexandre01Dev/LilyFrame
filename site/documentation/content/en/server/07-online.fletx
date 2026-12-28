@@ -1,0 +1,73 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Code, Run, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Your server becomes a program that you start on a machine of yours, behind HTTPS. You also learn to copy its data, and to put it back.</Lead>
+        <Example id="server/07-online"/>
+
+        <h2>One line changes</h2>
+        <Excerpt id="server/07-online" file="server.flet" lines="19-24"/>
+        <p>
+            <code>serve(app)</code> takes the place of <code>app.listen(8787)</code>. The address, the certificate and the origin now come from the
+            outside, when the server starts.
+        </p>
+        <p>
+            <code>frog build --role server</code> makes <code>notes-server</code>. It needs neither frog, nor Node, nor Go. Keep the folders <code>web</code> and <code>build</code> beside
+            it, and build it in the folder where it will stay: the permission to load <code>liblilykit</code> names that place.
+        </p>
+
+        <h2>Start it behind HTTPS</h2>
+        <Run command={"LILY_ADDR=0.0.0.0:443 \\\n" + "LILY_CERT=/etc/notes/fullchain.pem LILY_KEY=/etc/notes/key.pem \\\n" + "LILY_PUBLIC_ORIGIN=https://notes.example.org \\\n" + "./notes-server"} on="macOS, Linux"/>
+        <table>
+            <thead><tr><th>Name</th><th>What it says</th><th>Without it</th></tr></thead>
+            <tbody>
+                <tr><td><code>LILY_ADDR</code></td><td>the address and the port to listen on</td><td><code>127.0.0.1:8787</code></td></tr>
+                <tr><td><code>LILY_CERT</code>, <code>LILY_KEY</code></td><td>the files of the certificate</td><td>plain HTTP on your own computer only, with <code>LILY_DEV_HTTP=1</code></td></tr>
+                <tr><td><code>LILY_PUBLIC_ORIGIN</code></td><td>the exact address that people type</td><td>the address it listens on</td></tr>
+                <tr><td><code>LILY_DSN</code></td><td>where the database is</td><td><code>data/app.sqlite</code></td></tr>
+                <tr><td><code>LILY_SIGNUP=1</code></td><td>visitors may create an account</td><td>they may not</td></tr>
+                <tr><td><code>LILY_SESSION_TTL</code></td><td>how long a session lasts</td><td><code>12h</code></td></tr>
+            </tbody>
+        </table>
+        <p>
+            Without a certificate, the server refuses to listen beyond your own computer. Passwords never travel in the clear because a
+            setting was forgotten.
+        </p>
+        <p>
+            Another program in front of yours already has the certificate? Let it pass the name of the site on, leave
+            the answers of <code>/events</code> open, and keep your server on <code>127.0.0.1</code>.
+        </p>
+
+        <h2>Copy the data, put it back</h2>
+        <p>Stop the server first. The copy goes into a new folder, and is checked:</p>
+        <Run command={"python3 -I ../LilyFrame/packages/lilyframe.deploy/snapshot.py backup data copy-of-monday\n" + "python3 -I ../LilyFrame/packages/lilyframe.deploy/snapshot.py restore copy-of-monday data-again"}/>
+        <p>
+            After a return, everybody signs in again: the old sessions are not valid any more. This is for SQLite and the files that go
+            with it. PostgreSQL and MySQL have tools of their own.
+        </p>
+        <Care>
+            Try the return one day when nothing is wrong. A copy that nobody has ever put back is only a hope.
+        </Care>
+
+        <h2>Change the version</h2>
+        <p>
+            The complete notebook of the repository, <code>examples/LilyDataDemo</code>, comes with <code>release.sh</code>. It keeps each version in
+            its own folder, tries it on an empty database, and only then makes it the current one. If it turns out badly, <code>rollback</code> returns to the one before. The data does not move: plan your changes of columns
+            so that both versions can read them.
+        </p>
+
+        <Recap>
+            <ul>
+                <li>One program, two folders, and settings given when it starts.</li>
+                <li>No password without HTTPS, except on your own computer.</li>
+                <li>A copy is good once it has been put back.</li>
+            </ul>
+        </Recap>
+        <p>
+            The notebook is complete. For each package, its functions and what they refuse, see <Xref page="packages/server">the packages of
+            the server</Xref>.
+        </p>
+        <Folder id="server/07-online"/>
+    </Page>;
+}

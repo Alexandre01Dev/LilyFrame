@@ -84,5 +84,6 @@ export fun App(): Node {
                 <p>The website keeps its title, and needs it: in a tab, it is the first thing that one reads.</p>
             </Answer>
         </Recap>
+        <p>To give your site a server of its own, with a database and accounts, go on with <Xref page="server/index">a page and its server</Xref>.</p>
     </Page>;
 }

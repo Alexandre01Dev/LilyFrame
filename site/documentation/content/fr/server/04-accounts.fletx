@@ -1,0 +1,61 @@
+// from: ac8f2829
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Code, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Trois lignes changent dans le serveur, et chacun a ses propres notes. Les autres ne peuvent pas les lire, même en devinant leur numéro.</Lead>
+        <Example id="server/04-accounts"/>
+        <Shot src="examples/server/04-accounts/output/page.fr.png" alt="La page dans un navigateur : un nom, un mot de passe, et deux boutons, Entrer et Créer un compte"/>
+
+        <h2>Trois lignes</h2>
+        <Excerpt id="server/04-accounts" file="server.flet" mark="5,17,18"/>
+        <p>
+            <code>accounts(app)</code> ajoute les adresses pour s’inscrire, entrer et sortir. <code>authenticated</code> prend la place
+            de <code>me</code> : il lit la session et dit à qui sont les notes. Sans session, la réponse est 401, et votre code n’est pas
+            appelé.
+        </p>
+        <p>
+            Créez le compte <code>lily</code>, écrivez une note, sortez, puis créez <code>mint</code>. La liste de Mint est vide. Si Mint
+            demande <code>/notes/1</code>, la réponse est 404, la même que pour une note qui n’a jamais existé.
+        </p>
+
+        <h2>Ce qui est gardé, et comment</h2>
+        <ul>
+            <li>Le mot de passe n’est jamais gardé. La base contient une empreinte Argon2id, avec un sel différent pour chacun.</li>
+            <li>La session est un nombre au hasard, dans un cookie que les scripts de la page ne peuvent pas lire et que les autres sites
+                ne peuvent pas envoyer. La base n’en a qu’une empreinte.</li>
+            <li>Après trop de mauvais mots de passe pour un nom, la réponse est 429 pendant un moment.</li>
+            <li>Une session dure douze heures. <code>LILY_SESSION_TTL=2h</code> change cela.</li>
+        </ul>
+
+        <h2>Les deux mots devant la commande</h2>
+        <p>
+            <code>LILY_SIGNUP=1</code> laisse les visiteurs créer un compte. Enlevez-le une fois vos comptes créés : plus personne ne pourra
+            alors s’inscrire. <code>LILY_DEV_HTTP=1</code> autorise le cookie sur votre propre ordinateur, où il n’y a pas encore de HTTPS.
+        </p>
+        <Care>
+            Rien ici n’envoie de courrier : quelqu’un qui oublie son mot de passe ne peut pas en obtenir un autre tout seul. Décidez comment
+            vous l’aiderez avant d’inviter du monde.
+        </Care>
+
+        <h2>Dans la page</h2>
+        <Excerpt id="server/04-accounts" file="screen.fletx" lines="7-28"/>
+        <p>
+            La liste est passée dans <code>list.fletx</code>, sans changer, et l’écran la montre une fois que quelqu’un est entré. Un nom commence
+            par une lettre et a 48 caractères au plus. Un mot de passe en a 12 ou plus.
+        </p>
+
+        <Recap>
+            <ul>
+                <li>Un gardien se tient devant chaque adresse : <code>publicAccess</code>, <code>authenticated</code>, ou un des vôtres.</li>
+                <li>Le propriétaire d’une note vient de la session, jamais de ce que dit la page.</li>
+                <li>La note d’un autre reçoit la même réponse qu’une note qui n’existe pas.</li>
+            </ul>
+            <Try>Écrivez un gardien qui ne laisse que <code>lily</code> lire l’adresse <code>/count</code>.</Try>
+            <Answer><p>Appelez d’abord <code>authenticated(ctx)</code>, et rendez sa réponse s’il y en a une. Comparez ensuite <code>{"ctx.state[\"user\"]"}</code> à <code>{"\"lily\""}</code>, et rendez <code>{"problem(403, \"not_yours\")"}</code> pour les autres.</p></Answer>
+        </Recap>
+        <p>Ouvrez la page dans deux fenêtres et ajoutez une note dans l’une. L’autre n’en sait rien, <Xref page="server/05-live">pour l’instant</Xref>.</p>
+        <Folder id="server/04-accounts"/>
+    </Page>;
+}

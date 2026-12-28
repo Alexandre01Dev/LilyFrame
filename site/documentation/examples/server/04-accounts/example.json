@@ -1,0 +1,21 @@
+{
+    "id": "server/04-accounts",
+    "folder": "notes",
+    "after": "server/03-database",
+    "order": [
+        "server.flet",
+        "screen.fletx",
+        "list.fletx",
+        "model.flet",
+        "row.fletx",
+        "files.flet",
+        "page.fletx",
+        "project.pad",
+        "index.html",
+        "notes.css"
+    ],
+    "run": {
+        "froglet": "bash ../LilyFrame/packages/lilyframe.backend/build.sh build orm auth\nfrog build --role client --platform web -o web\ncp ../LilyFrame/packages/lilyframe/browser.js web/\nLILY_SIGNUP=1 LILY_DEV_HTTP=1 frog run --role server",
+        "on": "macOS, Linux"
+    }
+}

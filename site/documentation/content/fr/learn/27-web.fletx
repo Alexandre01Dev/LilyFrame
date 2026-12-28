@@ -1,4 +1,4 @@
-// from: 94228435
+// from: 7bb33b48
 include std.dom;
 import site.{Page, Lead, Window, Example, Change, Folder, Xref, InFroglet, Run, InHtml, Shot, Recap, Try, Answer};
 
@@ -85,5 +85,6 @@ export fun App(): Node {
                 <p>Le site garde son titre, et il en a besoin : dans un onglet, c’est la première chose que l’on lit.</p>
             </Answer>
         </Recap>
+        <p>Pour donner à votre site un serveur à lui, avec une base de données et des comptes, continuez avec <Xref page="server/index">une page et son serveur</Xref>.</p>
     </Page>;
 }

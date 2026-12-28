@@ -1,0 +1,111 @@
+// from: 2aaaad60
+include std.dom;
+import site.{Page, Lead, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Ce que partagent une page et son serveur : les rôles, les adresses, les contrats, et ce qu’il faut à un écran pour demander et pour attendre.</Lead>
+        <p>Pour apprendre pas à pas, commencez par <Xref page="server/index">une page et son serveur</Xref>. Cette page sert à retrouver un nom.</p>
+        <h2>Quel paquet pour quoi</h2>
+        <table>
+            <thead><tr><th>Paquet</th><th>À quoi il sert</th></tr></thead>
+            <tbody>
+                <tr><td><code>lilyframe</code></td><td>les rôles, le serveur, les contrats, l’écran</td></tr>
+                <tr><td><code>lilyframe.database</code>, <code>lilyframe.orm</code>, <code>lilyframe.crud</code>, <code>lilyframe.cache</code></td><td><Xref page="packages/server-data">des données qui restent</Xref></td></tr>
+                <tr><td><code>lilyframe.auth</code>, <code>lilyframe.realtime</code>, <code>lilyframe.websocket</code>, <code>lilyframe.storage</code></td><td><Xref page="packages/server-accounts">des comptes, des nouvelles et des fichiers</Xref></td></tr>
+                <tr><td><code>lilyframe.ssr</code>, <code>lilyframe.forms</code></td><td><Xref page="packages/server-pages">des pages écrites par le serveur, et des formulaires</Xref></td></tr>
+                <tr><td><code>lilyframe.rest</code>, <code>lilyframe.http</code>, <code>lilyframe.openapi</code></td><td>les autres services, plus bas</td></tr>
+                <tr><td><code>lilyframe.backend</code>, <code>lilyframe.deploy</code></td><td>le module natif, et <Xref page="server/07-online">la mise en ligne</Xref></td></tr>
+            </tbody>
+        </table>
+        <h2>Le projet</h2>
+        <p>Avec une copie de LilyFrame à côté de votre dossier. Les deux <code>features</code> ne servent qu’à ceux qui préfèrent écrire <code>server fun</code> plutôt que <code>@server</code> ; un fichier demande ce mot avec <code>use lilyframe.server;</code>.</p>
+        <Code file="project.pad" text={"project notes {\n    include std\n    dependencies {\n        lilyframe { path = \"../LilyFrame/packages/lilyframe\" }\n    }\n    import std.platforms\n    import lilyframe.roles\n    extensions = [\"package:lilyframe\"]\n    features { lilyframe.server = []; lilyframe.client = [] }\n    entrypoints { client = \"page.fletx\"; server = \"server.flet\" }\n    capability net \"127.0.0.1\"\n}"}/>
+        <p><code>include lilyframe;</code> donne à chaque rôle ce qui est à lui. Une page importe en plus <code>lilyframe.browser</code> et <code>lilyframe.views</code>.</p>
+        <h2>Le serveur</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>LilyServer(origin: String = "", bodyLimit: Int = 65536)</code></td><td>un serveur ; <code>origin</code> est le seul site qui peut lui envoyer un formulaire, <code>bodyLimit</code> le plus long corps qu’il lit (413 au-delà)</td></tr>
+                <tr><td><code>get(path, guard, handle)</code></td><td>répond à un GET ; <code>guard</code> dit qui peut demander</td></tr>
+                <tr><td><code>post(path, guard, handle)</code></td><td>la même chose pour un POST</td></tr>
+                <tr><td><code>route(method, path, guard, handle)</code></td><td>la même chose pour toute méthode ; deux adresses de même forme sont refusées, <code>LILY_DUPLICATE</code></td></tr>
+                <tr><td><code>before(filter: fun(Context): Reply?)</code></td><td>une fonction appelée avant chaque gardien ; si elle rend une réponse, c’est celle-là qui part</td></tr>
+                <tr><td><code>after(observe: fun(Context, Reply): Void)</code></td><td>une fonction qui voit chaque réponse avant son départ, pour ajouter un en-tête par exemple</td></tr>
+                <tr><td><code>listen(port: Int, address: String = "127.0.0.1")</code></td><td>commence à écouter ; le port 0 en prend un libre</td></tr>
+                <tr><td><code>stop()</code></td><td>arrête d’écouter</td></tr>
+                <tr><td><code>onFailure, missing</code></td><td>que faire d’une erreur chez vous, et que répondre à une adresse inconnue</td></tr>
+                <tr><td><code>asset(service, path, mediaType, content)</code></td><td>donne un fichier de texte à une adresse, à tout le monde</td></tr>
+            </tbody>
+        </table>
+        <h3>La question</h3>
+        <p><code>Context</code> contient <code>method</code>, <code>path</code>, <code>body</code>, <code>headers</code>, <code>params</code> (les parties de l’adresse entre accolades), <code>query</code> et <code>state</code>, où un gardien laisse ce qu’il a trouvé, <code>user</code> surtout. <code>header(name)</code> lit un en-tête, en majuscules ou en minuscules.</p>
+        <h3>La réponse</h3>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>textReply(text: String, status: Int = 200): Reply</code></td><td>du texte simple</td></tr>
+                <tr><td><code>htmlReply(markup: String, status: Int = 200): Reply</code></td><td>une page ; faites d’abord passer par <code>htmlText</code> ce que les gens ont écrit</td></tr>
+                <tr><td><code>jsonReply(encoded: String, status: Int = 200): Reply</code></td><td>du JSON déjà écrit</td></tr>
+                <tr><td><code>problem(status: Int, code: String): Reply</code></td><td>une erreur avec un code de votre choix ; rien d’autre de l’erreur ne sort</td></tr>
+                <tr><td><code>Reply.header(name: String, value: String): Reply</code></td><td>ajoute un en-tête, et rend la réponse</td></tr>
+                <tr><td><code>publicAccess(ctx: Context): Reply?</code></td><td>le gardien qui laisse entrer tout le monde</td></tr>
+                <tr><td><code>htmlText(value: String): String</code></td><td>rend un texte sûr dans une page</td></tr>
+                <tr><td><code>jsonType(value: String): Bool, restInt(value: String): Int</code></td><td>lisent un type de contenu, et un nombre entier d’une adresse</td></tr>
+            </tbody>
+        </table>
+        <h2>Les contrats</h2>
+        <p><code>rest/generate.mjs</code> lit un fichier <code>.lily</code> et écrit trois modules. Une <code>class</code> contient une ligne par opération :</p>
+        <Code file="notes.lily" text={"record Note { id: Int, text: String }\n\nclass NotesApi {\n    http get \"/notes/{id}\" find(id: Int): Note;\n}"}/>
+        <Code text={"node ../LilyFrame/packages/lilyframe/rest/generate.mjs notes.lily . api"}/>
+        <p>À la main, un contrat est un record : <code>Action</code> pour ce qui change quelque chose, <code>Loader</code> pour ce qu’on lit seulement. Chacun porte son adresse et les fonctions qui passent de ses types à du texte, et retour.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>expose(service, spec: Action, guard, handle)</code></td><td>ouvre une action ; un corps illisible donne une 400</td></tr>
+                <tr><td><code>exposeChecked(service, spec: Action, guard, checkInput, handle)</code></td><td>la même chose, avec un second gardien qui voit ce qui a été envoyé, déjà typé</td></tr>
+                <tr><td><code>provide(service, spec: Loader, guard, read)</code></td><td>ouvre une lecture</td></tr>
+                <tr><td><code>invoke(spec: Action, input, post): Future</code></td><td>dans la page, appelle une action</td></tr>
+                <tr><td><code>load(spec: Loader, get): Future</code></td><td>dans la page, appelle une lecture</td></tr>
+            </tbody>
+        </table>
+        <h2>Dans la page</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>browserGet(path: String): Future&lt;Answer&gt;</code></td><td>interroge le serveur qui a donné la page ; <code>Answer</code> contient un <code>status</code> et un <code>body</code>, et l’état 0 veut dire qu’aucune réponse n’est venue</td></tr>
+                <tr><td><code>browserPost(path: String, body: String): Future&lt;Answer&gt;</code></td><td>lui envoie du JSON</td></tr>
+                <tr><td><code>browserRest(method: String, path: String, body: String): Future&lt;Answer&gt;</code></td><td>la même chose pour toute méthode ; c’est ce que prend un client généré</td></tr>
+                <tr><td><code>remoteRest(service: String)</code></td><td>la même chose pour un autre site, nommé d’avance par <code>lilyActions.connect</code> dans un script de la page ; en HTTPS seulement</td></tr>
+                <tr><td><code>checkedAnswer(reply: Answer): String</code></td><td>le corps, ou une erreur : <code>LILY_NETWORK</code>, <code>LILY_HTTP_404</code>…</td></tr>
+            </tbody>
+        </table>
+        <h3>lilyframe.views</h3>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>resource&lt;T&gt;(fetch: fun(): Future&lt;T&gt;): Resource&lt;T&gt;</code></td><td>demande aussitôt et garde la dernière réponse : <code>value()</code>, <code>pending()</code>, <code>error()</code>, <code>refresh()</code>, <code>close()</code></td></tr>
+                <tr><td><code>formAction&lt;I, O&gt;(read, send, saved, failed, initial, working): FormAction</code></td><td>un formulaire : ce qu’il lit, où il l’envoie, ce qu’il dit ensuite ; <code>submit</code>, <code>pending()</code>, <code>message()</code>, <code>close()</code></td></tr>
+                <tr><td><code>textAction&lt;O&gt;(id, send, saved, failed, refresh, initial, working): FormAction</code></td><td>la même chose pour un seul champ, vidé une fois son texte en sûreté</td></tr>
+                <tr><td><code>SubmitButton(action, label, working)</code></td><td>un bouton qui attend pendant que le formulaire voyage</td></tr>
+                <tr><td><code>ActionStatus(action)</code></td><td>le message du formulaire, qu’un lecteur d’écran dit à voix haute</td></tr>
+            </tbody>
+        </table>
+        <Care>Un composant qui disparaît pendant qu’il attend appelle <code>close()</code> : la réponse qui arrive plus tard est alors ignorée. Ce que le serveur avait commencé est fait quand même.</Care>
+        <h2>Les autres services</h2>
+        <p>Une description au format OpenAPI 3 donne un client typé. Le quatrième mot est le nom de sa classe :</p>
+        <Code text={"node ../LilyFrame/packages/lilyframe/rest/generate.mjs stock.openapi.json . stock Stock"}/>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>lilyframe.http: connect(name: String, origin: String)</code></td><td>depuis le serveur, une ligne vers un autre serveur. En HTTPS, ou en HTTP sur cet ordinateur ; des réponses de 4 Mio au plus ; une redirection est refusée</td></tr>
+                <tr><td><code>lilyframe.rest: RequestPath(path)</code></td><td>une adresse avec ses questions : <code>query(key, value)</code> en ajoute une et l’encode, <code>url()</code> donne le tout</td></tr>
+                <tr><td><code>lilyframe.openapi: Description(title)</code></td><td>décrit vos collections aux autres : <code>collection(name, path, fields)</code>, puis <code>encode()</code></td></tr>
+            </tbody>
+        </table>
+        <h2>Le module natif</h2>
+        <p>La base de données, les comptes, les fichiers, le WebSocket et HTTPS se servent de pilotes en Go. <code>lilyframe.backend/build.sh</code> met ceux que vous nommez dans une seule bibliothèque, sur macOS et Linux :</p>
+        <Code text={"bash ../LilyFrame/packages/lilyframe.backend/build.sh build orm auth deploy storage websocket http"}/>
+        <p>Le serveur des deux premières leçons n’en a pas besoin.</p>
+    </Page>;
+}

@@ -1,0 +1,25 @@
+project notes {
+    include std
+    dependencies {
+        lilyframe { path = "../LilyFrame/packages/lilyframe" }
+        lilyframe.backend { path = "../LilyFrame/packages/lilyframe.backend" }
+        lilyframe.database { path = "../LilyFrame/packages/lilyframe.database" }
+        lilyframe.cache { path = "../LilyFrame/packages/lilyframe.cache" }
+        lilyframe.orm { path = "../LilyFrame/packages/lilyframe.orm" }
+        lilyframe.auth { path = "../LilyFrame/packages/lilyframe.auth" }
+        lilyframe.crud { path = "../LilyFrame/packages/lilyframe.crud" }
+    }
+    import std.platforms
+    import lilyframe.roles
+    entrypoints {
+        client = "page.fletx"
+        server = "server.flet"
+    }
+    capabilities ffi, fs, net
+    capability net "127.0.0.1"
+    capability fs-read "web"
+    native lilykit {
+        osx-arm64 = "build/liblilykit.dylib"
+        linux-x64 = "build/liblilykit.so"
+    }
+}

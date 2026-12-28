@@ -1,0 +1,20 @@
+{
+    "id": "server/03-database",
+    "folder": "notes",
+    "after": "server/02-contract",
+    "order": [
+        "server.flet",
+        "model.flet",
+        "screen.fletx",
+        "row.fletx",
+        "files.flet",
+        "page.fletx",
+        "project.pad",
+        "index.html",
+        "notes.css"
+    ],
+    "run": {
+        "froglet": "bash ../LilyFrame/packages/lilyframe.backend/build.sh build orm\nfrog install --allow-capability net,ffi\nfrog build --role client --platform web -o web\ncp ../LilyFrame/packages/lilyframe/browser.js web/\nfrog run --role server",
+        "on": "macOS, Linux"
+    }
+}

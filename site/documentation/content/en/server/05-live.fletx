@@ -1,0 +1,54 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Pair, Code, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Write a note in one window, and it appears in the other. The server says that something changed, and each window asks for the list again.</Lead>
+        <Example id="server/05-live"/>
+        <Pair>
+            <Shot src="examples/server/05-live/output/page.png" alt="The window where the notes were written, with two notes in its list">Here, two notes were written.</Shot>
+            <Shot src="examples/server/05-live/output/other.png" alt="The second window, with the same two notes">Nobody touched this one.</Shot>
+        </Pair>
+
+        <p>
+            <code>lilyframe.realtime</code> is a new package that wants the network: the first command allows it, once.
+        </p>
+
+        <h2>The server says it</h2>
+        <Excerpt id="server/05-live" file="server.flet" lines="15-23"/>
+        <p>
+            <code>changed</code> was empty until now. <code>collection</code> calls it after each change, once the note is safely in the
+            database. <code>news.publish</code> then tells every open window of that person, and of nobody else.
+        </p>
+
+        <h2>The page listens</h2>
+        <Excerpt id="server/05-live" file="list.fletx" lines="33-34"/>
+        <p>
+            <code>lily-watch</code> opens the line, <code>lily-change</code> arrives at each piece of news. The page does not try to guess
+            what changed: it asks for the list, and shows what the server has.
+        </p>
+        <p>
+            If the network goes away and comes back, the browser opens the line again by itself, and the page asks for the list once
+            more. What was missed in between is there.
+        </p>
+        <Care>
+            The news is not kept, and stays within one server. What counts is in the database. If you run several servers side by
+            side, the windows of one do not hear the changes made on another.
+        </Care>
+
+        <Recap>
+            <ul>
+                <li>The news says that something changed, the database says what.</li>
+                <li>Only the windows of the same person hear it, and their session is checked each time.</li>
+                <li>A line that was cut comes back by itself.</li>
+            </ul>
+            <Try>Tick a note in one window, and look at the other. Then sign out in the first one.</Try>
+            <Answer><p>The tick follows at once. After you sign out, the second window hears no more news: they share the same session.</p></Answer>
+        </Recap>
+        <p>
+            A <Xref page="packages/server-accounts">WebSocket</Xref> does the same where one is needed. Next, the notebook leaves the browser and
+            gets <Xref page="server/06-desktop">a window of its own</Xref>.
+        </p>
+        <Folder id="server/05-live"/>
+    </Page>;
+}

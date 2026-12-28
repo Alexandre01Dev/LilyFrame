@@ -1,0 +1,23 @@
+role server
+include lilyframe;
+import lilyframe.database.{Database, field};
+import lilyframe.orm.{repository};
+import lilyframe.auth.{accounts, authenticated, validSession};
+import lilyframe.crud.{collection};
+import lilyframe.realtime.{Topic};
+import model.{Draft, Note, readDraft, writeDraft, readNote, writeNote};
+import files.{files};
+
+const db = Database();
+const columns = [field("text", "String"), field("done", "Bool")];
+const notes = repository<Draft, Note>(db, "notes", columns, writeDraft, readNote);
+
+const news = Topic(validSession);
+fun changed(owner: String, action: String) { news.publish(owner, action); }
+
+const app = LilyServer("http://127.0.0.1:8787");
+accounts(app);
+news.listen(app, "/events", authenticated);
+collection(app, "/notes", notes, authenticated, readDraft, writeNote, changed);
+files(app);
+app.listen(8787);

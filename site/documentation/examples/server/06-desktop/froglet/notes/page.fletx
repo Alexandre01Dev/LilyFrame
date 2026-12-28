@@ -1,0 +1,5 @@
+role client
+include std.dom;
+include "index.html" as shell;
+import screen.{App};
+document.body.append(App());

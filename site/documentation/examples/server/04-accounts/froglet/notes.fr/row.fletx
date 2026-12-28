@@ -1,0 +1,15 @@
+role client
+include std.dom;
+import model.{Note};
+
+/// One note. Whoever shows it says what the box and the button do.
+export fun Row(note: Note, change: fun(Note, Bool): Void): Node {
+    return <li>
+        <label>
+            <input type="checkbox" checked={note.done}
+                onChange={fun(e: Event) { change(note, false); }}/>
+            {note.text}
+        </label>
+        <button class="small" onClick={() -> change(note, true)}>Effacer</button>
+    </li>;
+}

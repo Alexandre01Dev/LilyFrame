@@ -1,0 +1,39 @@
+role server
+include lilyframe;
+include std.fs as fs;
+import api.{Draft, Note, Summary};
+import apiServer.{bindSummary, bindFind, bindAdd};
+
+const app = LilyServer("http://127.0.0.1:8787");
+List<Note> notes = [];
+
+fun add(ctx: Context, draft: Draft): Note? {
+    const text = draft.text.trim();
+    if (text == "" || text.length > 200) { throw Error("LILY_INVALID_INPUT", "1 to 200 letters"); }
+    const note = Note(id: notes.length + 1, text: text);
+    notes.add(note);
+    return note;
+}
+
+fun find(ctx: Context, id: Int): Note? {
+    return if (id >= 1 && id <= notes.length) notes[id - 1] else null;
+}
+
+fun summary(ctx: Context): Summary? {
+    const last = if (notes.length == 0) "" else notes[notes.length - 1].text;
+    return Summary(count: notes.length, last: last);
+}
+
+bindSummary(app, publicAccess, summary);
+bindFind(app, publicAccess, find);
+bindAdd(app, publicAccess, add);
+
+fun file(address: String, name: String, type: String) {
+    asset(app, address, "${type}; charset=utf-8", fs.readText("web/${name}"));
+}
+file("/", "index.html", "text/html");
+file("/notes.css", "notes.css", "text/css");
+file("/notes.js", "notes.js", "text/javascript");
+file("/browser.js", "browser.js", "text/javascript");
+
+app.listen(8787);

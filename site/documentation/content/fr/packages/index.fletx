@@ -1,4 +1,4 @@
-// from: 9f4069a1
+// from: 2561e5b6
 include std.dom;
 import site.{Page, Lead, Run, Example, Code, Xref};
 
@@ -26,6 +26,8 @@ export fun App(): Node {
                 <tr><td>Votre propre dessin sur la carte graphique d’une page</td><td><Xref page="packages/graphic">lilyframe.graphic</Xref></td></tr>
                 <tr><td>Une scène en 3D écrite avec des balises</td><td><Xref page="packages/willow">lilyframe.willow</Xref></td></tr>
                 <tr><td>Des shaders dans une page ou dans un jeu</td><td><Xref page="packages/shader">engine.shader et graphic.angle</Xref></td></tr>
+                <tr><td>Une page qui parle à un serveur à vous</td><td><Xref page="packages/server">lilyframe</Xref></td></tr>
+                <tr><td>Une base de données, des comptes, des nouvelles, des fichiers</td><td><Xref page="packages/server-data">lilyframe.orm</Xref>, <Xref page="packages/server-accounts">lilyframe.auth</Xref> et leurs voisins</td></tr>
             </tbody>
         </table>
         <p>Les paquets sont à part du moteur : une page sans paquet est une page en HTML, CSS et scripts, comme dans la <Xref page="learn/01-window">leçon 1</Xref>.</p>

@@ -1,0 +1,17 @@
+{
+    "id": "server/06-desktop",
+    "folder": "notes",
+    "order": [
+        "project.pad",
+        "notes.flet",
+        "domain.flet",
+        "device.fletx",
+        "screen.fletx",
+        "page.fletx",
+        "service.flet"
+    ],
+    "run": {
+        "froglet": "cd LilyFrame/examples/LilyServerDemo\nbash desktop.sh direct",
+        "on": "macOS"
+    }
+}
