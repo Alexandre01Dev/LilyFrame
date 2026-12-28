@@ -107,7 +107,7 @@
     changedAttribute(e, local, ns, old, null);
     return attr || null;
   }
-  let observing = () => false;
+  let observing = () => false, observesOldValues = () => false;
 
   // Converting nodes and strings into a node (ParentNode and ChildNode methods).
   function convertNodes(nodes, doc) {
@@ -383,7 +383,7 @@
     matches(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'matches': 1 argument required, but only 0 present.");
       settleFor(selectors);
-      const r = N.matches(this[ID], tellFields(this[ID], String(selectors)));
+      const r = N.matches(this[ID], tellFields(this[ID], String(selectors), true));
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return r;
     }

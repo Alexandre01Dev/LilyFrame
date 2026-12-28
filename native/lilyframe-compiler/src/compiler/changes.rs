@@ -377,7 +377,111 @@ fn taken_alike(name: &str, a: &str, b: &str) -> bool {
     }
 }
 
+thread_local! {
+    /// The names a style is told by (`resolved_table`), and those of them each property is of: found once, in a page's usual
+    /// writing mode.
+    static TOLD_NAMES: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TOLD_OF: std::cell::RefCell<std::collections::HashMap<String, Rc<[&'static str]>>> = std::cell::RefCell::default();
+}
+
+/// The told names a property gives, in the writing mode of `c`.
+fn told_of(property: &str, c: &Computed) -> Rc<[&'static str]> {
+    let usual = c.writing_mode == "horizontal-tb" && c.direction == "ltr";
+    if usual && let Some(known) = TOLD_OF.with(|of| of.borrow().get(property).cloned()) {
+        return known;
+    }
+    let mut names: Vec<String> = names_of(property, c).unwrap_or_default();
+    names.push(property.to_string());
+    let of_one = |name: &str| names.iter().any(|of| is_of(of, name, c));
+    // (A shorthand told with the longhands that say it: `white-space`.)
+    let found: Rc<[&'static str]> = TOLD_NAMES
+        .with(|all| all.borrow().iter().copied().filter(|name| of_one(name) || super::written::longhands(name).is_some_and(|all| all.iter().any(|one| of_one(one)))).collect());
+    if usual {
+        TOLD_OF.with(|of| of.borrow_mut().insert(property.to_string(), found.clone()));
+    }
+    found
+}
+
+/// Whether two declared values have values between them whatever they compute to: two colours, two numbers of one unit. None for
+/// what is not declared, where the value it has then is known to be one too: a colour's, an opacity's.
+fn moves_on(name: &str, was: Option<&str>, now: Option<&str>) -> bool {
+    let unit = |value: &str| {
+        let number = |c: char| c.is_ascii_digit() || matches!(c, '-' | '.');
+        let unit = value.trim_start_matches(number);
+        (value.starts_with(number) && unit.len() <= 4 && unit.bytes().all(|b| b.is_ascii_alphabetic() || b == b'%')).then(|| unit.to_string())
+    };
+    if is_colour(name) || name == "outline-color" {
+        // (`auto`, a CSS-wide keyword and `currentcolor` are asked of.)
+        let colour = |value: &str| {
+            let word = value.starts_with(|c: char| c.is_ascii_alphabetic()) && !value.contains('(');
+            value.starts_with('#') || value.starts_with("rgb") || word && super::paint::try_color(value).is_some_and(|c| c.is_some())
+        };
+        return [was, now].into_iter().flatten().all(colour);
+    }
+    let moves = |was: &str, now: &str| unit(was).is_some_and(|a| unit(now) == Some(a));
+    match (was, now) {
+        (Some(was), Some(now)) => fields_of(name) != field::NONE && !super::moments::is_told(name) && moves(was, now),
+        (Some(one), None) | (None, Some(one)) => name == "opacity" && moves(one, "1"),
+        _ => false,
+    }
+}
+
 impl Compilation {
+    /// The names whose values a change of an element's own declarations may have changed, of those a transition that flips is of
+    /// (`covered`); None for all of them.
+    fn told_otherwise<'d>(&self, (was, now): (&'d Movable, &'d Movable), (before, parent_before): (&Computed, &Computed), (c, parent): (&Computed, &Computed), covered: impl Fn(&str) -> bool) -> Option<Vec<&'static str>> {
+        let turned = (before.writing_mode != c.writing_mode) || (before.direction != c.direction) || before.zoom != c.zoom;
+        if turned || !std::ptr::eq(parent_before, parent) && parent_before != parent || TOLD_NAMES.with(|all| all.borrow().is_empty()) {
+            return None;
+        }
+        let same = |a: &Rc<Declaration>, b: &Rc<Declaration>| Rc::ptr_eq(a, b) || a.property == b.property && a.value == b.value && a.important == b.important;
+        // (Written the same as far as they go from each end: a rule more, or one in place of another.)
+        let start = was.iter().zip(now.iter()).take_while(|(a, b)| same(a, b)).count();
+        let end = was[start..].iter().rev().zip(now[start..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
+        let every = (was, now);
+        let (was, now) = (&was[start..was.len() - end], &now[start..now.len() - end]);
+        let mut names: Vec<&'static str> = Vec::new();
+        let mut custom = false;
+        let mut add = |property: &str, but: &dyn Fn(&str) -> bool| {
+            for &name in told_of(property, c).iter() {
+                if !names.contains(&name) && !stays(name) && !but(name) && covered(name) {
+                    names.push(name);
+                }
+            }
+        };
+        for d in was.iter().chain(now) {
+            if d.property == "all" || matches!(d.property.as_str(), "appearance" | "-webkit-appearance") {
+                return None;
+            }
+            custom |= d.property.starts_with("--");
+            // (What it said before and what it says now, no shorthand after them saying it otherwise, and nothing to ask of them.)
+            let last = |list: &'d Movable| -> Option<Option<&'d str>> {
+                let Some(at) = list.iter().rposition(|o| o.property == d.property) else { return Some(None) };
+                let hidden = list[at + 1..].iter().any(|o| o.property != d.property && told_of(&o.property, c).iter().any(|name| **name == *d.property));
+                (!hidden).then(|| Some(&*list[at].value))
+            };
+            let said = last(every.0).zip(last(every.1));
+            add(&d.property, &|name| *name == *d.property && said.is_some_and(|(before, after)| moves_on(name, before, after)));
+            // What is told by others: a box's kind by its place, a scroll by the other axis, a thickness by its line.
+            match d.property.as_str() {
+                "position" | "float" => add("display", &|_| false),
+                "overflow" | "overflow-x" | "overflow-y" => add("overflow", &|_| false),
+                "outline-style" => add("outline-width", &|_| false),
+                p if p.starts_with("border") && p.ends_with("-style") => add("border-width", &|_| false),
+                p if p.contains("rule") && p.ends_with("-style") => add("column-rule-width", &|_| false),
+                _ => {}
+            }
+        }
+        // What computes with something that changed: a length of the font, a `var()`.
+        let font = before.font_size != c.font_size || before.font_family != c.font_family || before.font_weight != c.font_weight;
+        if custom || font {
+            for d in every.1.iter().filter(|d| is_relative(&d.value)) {
+                add(&d.property, &|_| false);
+            }
+        }
+        Some(names)
+    }
+
     /// The values of an element a change of the page gave it, `was` and `now` all it declared before and declares, that have
     /// nothing between them and whose transition is `allow-discrete` (CSS Transitions 2 §3): the first is shown until
     /// halfway. (One from or to `display: none` is held where the box is: `hold_display`.)
@@ -403,10 +507,38 @@ impl Compilation {
         let moving = self.moving_over.remove(&of);
         let still = moving.is_some().then(|| self.computed_unmoved(&animated, c, parent, Some(of.0) == self.root_element));
         let after = still.as_ref().unwrap_or(c);
-        let mut now_told = self.resolved_table(of.0, animated.pseudo, after, parent, None, None);
+        let mut names = self.told_otherwise((was, now), (before, parent_before), (after, parent), |name| covering(name).is_some());
+        if let Some(names) = &mut names {
+            for d in moving.iter().flatten() {
+                let told = told_of(&d.property, after);
+                names.extend(told.iter().copied().filter(|name| *name == d.property));
+            }
+            // (In the order they are told in, all of them.)
+            *names = TOLD_NAMES.with(|all| all.borrow().iter().copied().filter(|name| names.contains(name)).collect());
+            if names.is_empty() {
+                if let Some(moving) = moving {
+                    self.moving_over.insert(of, moving);
+                }
+                return;
+            }
+            // (Past so many, the whole costs less.)
+            const MOST: usize = 24;
+            if names.len() > MOST {
+                names.clear();
+            }
+        }
+        let names = names.filter(|names| !names.is_empty());
+        let mut now_told = self.told_as(&animated, after, parent, names.as_deref());
         self.listed = Some((of, was.clone()));
-        let mut was_told = self.resolved_table(of.0, animated.pseudo, before, parent_before, None, None);
+        let mut was_told = self.told_as(&animated, before, parent_before, names.as_deref());
         self.listed = None;
+        if names.is_none() {
+            TOLD_NAMES.with(|all| {
+                if all.borrow().is_empty() {
+                    *all.borrow_mut() = now_told.iter().map(|(name, _)| *name).collect();
+                }
+            });
+        }
         super::resolved::write_last(&mut now_told);
         super::resolved::write_last(&mut was_told);
         let axes = ["overflow-x", "overflow-y"].map(|axis| now_told.iter().find(|(name, _)| *name == axis).map(|(_, value)| value.clone()).unwrap_or_default());
@@ -489,6 +621,14 @@ impl Compilation {
         }
         if let Some(moving) = moving {
             self.moving_over.insert(of, moving);
+        }
+    }
+
+    /// An element's values as they are told, or those of some names.
+    fn told_as(&mut self, of: &super::build::Animated, c: &Computed, parent: &Computed, names: Option<&[&'static str]>) -> Vec<(&'static str, String)> {
+        match names {
+            Some(names) => names.iter().flat_map(|name| self.resolved_table(of.element, of.pseudo, c, parent, None, Some(name))).collect(),
+            None => self.resolved_table(of.element, of.pseudo, c, parent, None, None),
         }
     }
 
@@ -632,6 +772,17 @@ impl Compilation {
         }
         let Some(m) = moves else { return };
         let Some(specs) = specs_of(m, c) else { return };
+        // (All that an element declares is kept where a transition flips something, for `flipped`: the others move some of it alone.)
+        let page = self.page_moves() & !FLIPPING | TRANSITS;
+        let flips = m.transition_discrete.as_ref().is_some_and(|d| d.contains(&true));
+        let moving = |list: &Option<Movable>| -> Option<Movable> {
+            let kept: Vec<Rc<Declaration>> = list.iter().flat_map(|list| list.iter()).filter(|d| is_movable(d, page)).cloned().collect();
+            (!kept.is_empty()).then(|| kept.into())
+        };
+        let whole = (was.clone(), now.clone());
+        let (was, now) = if self.flips_page { (moving(&was), moving(&now)) } else { (was, now) };
+        // (Those its values of before are made of.)
+        let given = if flips { whole.clone() } else { (was.clone(), now.clone()) };
         let (element, which) = of;
         let pass = self.pass.as_mut().expect("a change");
         let kept = pass.before.remove(&element);
@@ -643,7 +794,7 @@ impl Compilation {
             Some(before) => before,
             // (Without a box before: `display: none`, no transition of it starts.)
             None if self.node_of.get(&element).is_none_or(|n| self.tree[n].style.display == crate::ui::UiDisplay::None) => return,
-            None if which == 0 => self.values_of_before(element, c, was.as_ref(), now.as_ref(), above.as_ref().unwrap_or(parent), parent),
+            None if which == 0 => self.values_of_before(element, c, given.0.as_ref(), given.1.as_ref(), above.as_ref().unwrap_or(parent), parent),
             None => match self.computed.get(&element) {
                 Some(own) => Computed::clone(own),
                 None => return,
@@ -652,15 +803,19 @@ impl Compilation {
         if own_before.display != "none" && c.display != "none" {
             if which == 0 {
                 let above = above.as_ref().unwrap_or(parent);
-                self.flipped(of, was.as_ref(), now.as_ref(), (&own_before, above), (c, parent), m);
+                if flips {
+                    self.flipped(of, whole.0.as_ref(), whole.1.as_ref(), (&own_before, above), (c, parent), m);
+                }
                 self.compare_values(of, was, now, (&own_before, above), (c, parent), &specs);
             } else if self.pseudo_node(of).is_some() {
                 // (Its values before: its element's then, under what it declared of these.)
                 let mut before = Computed::inherit(&own_before);
-                let list: Vec<Rc<Declaration>> = was.iter().flat_map(|list| list.iter().cloned()).collect();
+                let list: Vec<Rc<Declaration>> = given.0.iter().flat_map(|list| list.iter().cloned()).collect();
                 let list = self.expand_shared(list, &mut Default::default());
                 self.apply_declarations(&mut before, &own_before, &list, &mut Default::default(), &mut Default::default(), false);
-                self.flipped(of, was.as_ref(), now.as_ref(), (&before, &own_before), (c, parent), m);
+                if flips {
+                    self.flipped(of, whole.0.as_ref(), whole.1.as_ref(), (&before, &own_before), (c, parent), m);
+                }
                 self.compare_values(of, was, now, (&before, &own_before), (c, parent), &specs);
             }
         }

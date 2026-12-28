@@ -422,6 +422,44 @@ fn what_flips_is_what_the_transition_names() {
     assert_eq!(between("math-depth", "0", "8", 0.25).as_deref(), Some("2"), "an animation's");
 }
 
+/// What an element's declarations changed is all that is asked of its styles (`told_otherwise`): the same is told as when every value
+/// is, which the first change of a thread asks.
+#[test]
+fn a_change_tells_as_much_as_every_value_does() {
+    let changed = |style: &str, to: &str| {
+        let mut p = page(&format!("#c {{ {style} }}"), "x");
+        let (element, _) = found(&p, "");
+        p.restyle_attributes(&[(element, "style".into(), Some(format!("transition: all 1s allow-discrete; {to}")))]).expect("in place");
+        p.take_changes().into_iter().map(|c| (c.property, c.before, c.after)).collect::<Vec<_>>()
+    };
+    for (style, to) in [
+        ("color: red", "color: blue; width: 20px"),
+        ("width: 10px; opacity: .2", "width: 20px; opacity: 1; height: 5px"),
+        ("display: block", "display: flex; color: red"),
+        ("position: static; display: inline", "position: absolute"),
+        ("overflow-x: hidden", "overflow: scroll"),
+        ("border: 3px none red", "border: 5px solid blue"),
+        ("outline: 3px none red", "outline-style: solid"),
+        ("--a: 3px; padding-left: var(--a)", "--a: 9px; float: left"),
+        ("font-size: 10px; column-gap: 2em", "font-size: 20px"),
+        ("background: red", "background: url(a.png) no-repeat"),
+        ("margin-inline: 4px auto", "margin-inline: auto 4px; direction: rtl"),
+        ("text-align: left; white-space: nowrap", "text-align: right; white-space: pre-wrap"),
+        ("grid-template-columns: 1fr 2fr", "grid-template-columns: none; grid-auto-flow: dense"),
+        ("fill: currentcolor; caret-color: auto", "color: green; caret-color: red"),
+        ("mask-image: none", "mask: linear-gradient(red, blue)"),
+        ("white-space-collapse: preserve", "text-wrap-mode: nowrap; font-variant-caps: small-caps"),
+        ("text-decoration-line: underline; text-decoration-style: wavy", "text-decoration-line: none; place-items: center; row-gap: normal"),
+        ("overflow-y: scroll; scroll-snap-type: x", "overflow-y: visible; container-type: size; contain: paint"),
+        ("list-style: square; font: 12px serif", "list-style-position: inside; font: italic 12px serif"),
+        ("all: initial", "visibility: hidden; z-index: 3; cursor: help"),
+    ] {
+        // (On a thread of its own: which names there are is learnt once a thread.)
+        let [every, some] = std::thread::scope(|s| s.spawn(|| [changed(style, to), changed(style, to)]).join().expect("told"));
+        assert_eq!(every, some, "{style} -> {to}");
+    }
+}
+
 /// A transition's places are of as many layers as its list, before its pictures are there.
 #[test]
 fn a_background_has_a_layer_for_each_of_the_places_a_transition_gives() {

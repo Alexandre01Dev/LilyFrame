@@ -747,6 +747,9 @@ impl Compilation {
                 if only.is_none_or(|o| o == $name) {
                     let value: String = $value;
                     out.push(($name, value));
+                    if only.is_some() {
+                        return out;
+                    }
                 }
             };
         }

@@ -43,7 +43,7 @@
       forget(freed) {
         for (const id of freed) {
           scrollState.delete(id); alreadyStarted.delete(id); layoutCache.delete(id); boxCache.delete(id);
-          computedDeclsCache.delete(id); manualAssigned.delete(id); controls.delete(id); statedOf.delete(id); customMessages.delete(id);
+          computedDeclsCache.delete(id); manualAssigned.delete(id); controls.delete(id); statedOf.delete(id); customMessages.delete(id); unsettled.delete(id);
           popoverOpen.delete(id); modals.delete(id); dialogs.delete(id); queuedToggles.delete(id); targetElements.delete(id);
           clicking.delete(id); submitting.delete(id); imageRequests.delete(id); dropImage(id); imagesWereNear.delete(id);
           pendingToggles.delete(id); parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id);

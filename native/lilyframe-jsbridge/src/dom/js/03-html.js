@@ -228,6 +228,17 @@
   const OWN_NAMES = new Set(['-webkit-box-decoration-break', '-webkit-text-orientation', '-webkit-writing-mode']);
   const isRenamed = (name) => RENAMED.has(name) && !OWN_NAMES.has(name);
   const declaredName = (property) => { const name = property.startsWith('--') ? property : property.toLowerCase(); return isRenamed(name) ? standardName(name) : name; };
+  // What a script names a property by, found once (it writes the same few at each frame of an animation): its name here, the old
+  // name it is said by, whether it is one of its page's own, and whether there is none of that name.
+  const namedBy = new Map();
+  function namedAs(property) {
+    const known = namedBy.get(property);
+    if (known) return known;
+    const custom = property.startsWith('--'), old = custom ? '' : property.toLowerCase(), name = declaredName(property);
+    const found = { custom, old, name, by: !custom && old !== name, unknown: !custom && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name) };
+    if (namedBy.size < 2048) namedBy.set(property, found);
+    return found;
+  }
   // Shorthands of old that say less than the property they are of: their value is not read as its.
   const READ_APART = new Set(['after', 'before', 'inside'].flatMap((at) => [`page-break-${at}`, `-webkit-column-break-${at}`]));
   // A declaration by an old name: drawn by the new one, read back from what was written (the last two, for `css.read`).
@@ -358,23 +369,45 @@
     'padding-top padding-right padding-bottom padding-left font-size letter-spacing flex-basis row-gap column-gap stroke-dashoffset').split(' '));
   const PLAIN_NUMBERS = new Set('opacity z-index order flex-grow flex-shrink line-height'.split(' '));
   const PLAIN_WORDS = new Set('display visibility position pointer-events cursor box-sizing float overflow-x overflow-y user-select will-change'.split(' '));
-  const PLAIN_NUMBER = '(?:0|-?[1-9]\\d{0,5}|-?(?:0|[1-9]\\d{0,2})\\.\\d{0,2}[1-9])';
+  const PLAIN_NUMBER = '(?:0|-?[1-9]\\d{0,5}|-?(?!0\\.0000)(?:0|[1-9]\\d{0,5})\\.\\d{0,8}[1-9])';
   const PLAIN_LENGTH = `${PLAIN_NUMBER}(?:px|%|em|rem|vw|vh)`;
   const IS_LENGTH = new RegExp(`^${PLAIN_LENGTH}$`), IS_NUMBER = new RegExp(`^${PLAIN_NUMBER}$`), IS_WORD = /^(?:none|block|flex|grid|inline|inline-block|inline-flex|contents|hidden|visible|absolute|relative|fixed|static|sticky|auto|all|default|pointer|text|move|grab|grabbing|border-box|content-box|left|right|scroll|clip|transform|opacity)$/;
   const PLAIN_MOVE = `(?:translate(?:3d|X|Y|Z)?\\(${PLAIN_LENGTH}(?:, ${PLAIN_LENGTH})*\\)|scale(?:X|Y)?\\(${PLAIN_NUMBER}(?:, ${PLAIN_NUMBER})?\\)|rotate\\(${PLAIN_NUMBER}deg\\))`;
   const IS_MOVE = new RegExp(`^${PLAIN_MOVE}(?: ${PLAIN_MOVE})*$`);
-  // Whether a value is read back as it was written.
-  const isPlain = (name, value) => name.startsWith('--') || (PLAIN_LENGTHS.has(name) ? IS_LENGTH.test(value) || value === 'auto' : PLAIN_NUMBERS.has(name) ? IS_NUMBER.test(value)
-    : name === 'transform' ? value === 'none' || IS_MOVE.test(value) : PLAIN_WORDS.has(name) && IS_WORD.test(value));
-  // Whether a whole style is: what a shorthand may say together with others is not (`top`, `right`, `bottom` and `left`).
-  const IN_GROUPS = /^(?:top|margin-top|padding-top|row-gap|overflow-x|flex-grow)$/;
-  function allPlain(decls) {
-    let groups = false;
-    for (const d of decls) {
-      if (d.length > 3 || !isPlain(d[0], d[1])) return false;
-      if (IN_GROUPS.test(d[0])) groups = true;
+  const PLAIN_COLORS = new Set('color background-color border-top-color border-right-color border-bottom-color border-left-color outline-color'.split(' '));
+  const PLAIN_LEVEL = '(?:\\d|[1-9]\\d|1\\d\\d|2[0-4]\\d|25[0-5])';
+  const IS_COLOR = new RegExp(`^(?:rgb\\(${PLAIN_LEVEL}, ${PLAIN_LEVEL}, ${PLAIN_LEVEL}\\)|black|white|red|green|blue|gray|yellow|orange|transparent)$`);
+  // A number of six digits at most, as a browser writes it (a script's have all of theirs: `0.4123711340206186`).
+  const shortened = (value) => (value.includes('.') ? value.replace(/\d*\.\d+/g, (number) => (+number >= 1e-4 ? String(+(+number).toPrecision(6)) : number)) : value);
+  // How a value is read back, where that is seen from it; null where the host is asked.
+  function plainOf(name, value) {
+    if (name.startsWith('--')) return value;
+    const said = shortened(value);
+    if (PLAIN_LENGTHS.has(name)) return IS_LENGTH.test(said) || said === 'auto' ? said : null;
+    if (PLAIN_NUMBERS.has(name)) return IS_NUMBER.test(said) ? said : null;
+    if (PLAIN_COLORS.has(name)) return IS_COLOR.test(said) ? said : null;
+    if (name === 'transform') return said === 'none' || IS_MOVE.test(said) ? said : null;
+    if (name === 'margin' || name === 'padding') {
+      const sides = said.split(' ');
+      if (sides.length > 4 || !sides.every((side) => IS_LENGTH.test(side))) return null;
+      if (sides.length === 4 && sides[3] === sides[1]) sides.pop();
+      if (sides.length === 3 && sides[2] === sides[0]) sides.pop();
+      if (sides.length === 2 && sides[1] === sides[0]) sides.pop();
+      return sides.join(' ');
     }
-    return !groups || decls.length < 2;
+    return PLAIN_WORDS.has(name) && IS_WORD.test(said) ? said : null;
+  }
+  // The same of a whole style: what a shorthand may say together with others is not (`top`, `right`, `bottom` and `left`).
+  const IN_GROUPS = /^(?:top|margin(?:-top)?|padding(?:-top)?|row-gap|overflow-x|flex-grow|border-top-color)$/;
+  function plainStyle(decls) {
+    let groups = false, text = '';
+    for (const d of decls) {
+      const said = d.length > 3 ? null : plainOf(d[0], d[1]);
+      if (said === null) return null;
+      if (IN_GROUPS.test(d[0])) groups = true;
+      text += `${text && ' '}${d[0]}: ${said}${d[2] ? ' !important' : ''};`;
+    }
+    return !groups || decls.length < 2 ? text : null;
   }
   // What the host says of a style, kept as long as it says the same: its text, its longhands, its properties asked for.
   function styleSaid(s) {
@@ -394,7 +427,11 @@
     const name = declaredName(asked), d = s.decls.find((x) => x[0] === name);
     if (name.startsWith('--')) return d ? [d[1], d[2]] : null;
     const others = s.decls.length > (d ? 1 : 0) && s.decls.some((x) => x !== d && (x[0] === 'all' || overlaps(x[0], name)));
-    if (!others && (!d || d.length < 4 && isPlain(name, d[1]))) return d ? [d[1], d[2]] : null;
+    if (!others) {
+      if (!d) return null;
+      const said = d.length < 4 ? plainOf(name, d[1]) : null;
+      if (said !== null) return [said, d[2]];
+    }
     return styleSaid(s).list ? propertySaid(s, READ_APART.has(asked) ? asked : name) : d ? [readBack(name, d[1]), d[2]] : null;
   }
   // Its longhands, in their order: names, values, importance.
@@ -404,12 +441,13 @@
   }
   const serializeDeclarations = (decls) => decls.map(([k, v, imp]) => `${k}: ${v}${imp ? ' !important' : ''};`).join(' ');
 
+  const NONE = Object.freeze([]);
   const styleState = new WeakMap(); // declaration -> { element, text, decls, computed }
   class CSSStyleDeclaration {
     constructor() { throw new TypeError('Illegal constructor'); }
     get cssText() {
       const decls = declarations(this), s = styleState.get(this);
-      return s.computed || allPlain(decls) ? serializeDeclarations(decls) : styleSaid(s).text;
+      return s.computed ? serializeDeclarations(decls) : plainStyle(decls) ?? styleSaid(s).text;
     }
     set cssText(v) {
       const s = styleState.get(this);
@@ -439,17 +477,15 @@
       const s = styleState.get(this);
       if (s.readOnly) throw fail('NoModificationAllowedError', 'The declaration is read-only.');
       property = String(property);
-      const custom = property.startsWith('--');
-      const old = custom ? '' : property.toLowerCase();
-      const name = declaredName(property);
-      if (!custom && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name)) return;
+      const { custom, old, name, by, unknown } = namedAs(property);
+      if (unknown) return;
       // (A custom property may be empty: written with a space alone.)
-      value = value === null || value === undefined ? '' : String(value);
-      if (value === '' || !custom && value.trim() === '') return void this.removeProperty(property);
-      value = value.trim();
+      const given = value === null || value === undefined ? '' : String(value);
+      value = given.trim();
+      if (value === '' && (given === '' || !custom)) return void this.removeProperty(property);
       priority = String(priority);
       if (priority !== '' && priority.toLowerCase() !== 'important') return;
-      const said = value, by = old !== name && !custom;
+      const said = value;
       if (by) value = renamedValue(old, value);
       let norm = value === null ? null : normalizeValue(name, value);
       if (norm === null) return;
@@ -462,7 +498,13 @@
         if (decls[i][0] === name) { k = i; break; }
       }
       // (One that says something of the same after it, or as important as it is not: each longhand by itself, for the cascade.)
-      const others = decls.length > (k >= 0 ? 1 : 0) && !custom ? decls.filter((d, i) => i !== k && overlaps(d[0], name)) : [];
+      // (Written again among the same ones: found once.)
+      const alone = custom || decls.length === (k >= 0 ? 1 : 0) || k >= 0 && s.alone?.of === decls && s.alone.names.has(name);
+      const others = alone ? NONE : decls.filter((d, i) => i !== k && overlaps(d[0], name));
+      if (!others.length && !alone) {
+        if (s.alone?.of !== decls) s.alone = { of: decls, names: new Set() };
+        s.alone.names.add(name);
+      } else if (k < 0 && others.length) s.alone = undefined;
       if (others.length && (k >= 0 || others.some((d) => d[2] !== imp))) {
         const list = taken(styleSaid(s).list ?? decls).filter((d) => d[1] !== ''), at = list.findIndex((d) => d[0] === name);
         s.decls = at < 0 ? [...list, one] : list.map((d, i) => (i === at ? one : d));
@@ -585,13 +627,17 @@
     return s.computed ? decls : longhandList(s);
   }
   // The elements whose attribute has what a script wrote, not yet as it is read: said anew before it is (`settleStyle`).
+  // Nothing of it is looked at when it is written: an animation writes a hundred of them at each frame, and reads none.
   const unsettled = new Map(); // element -> its style's state
-  const MOST_UNSETTLED = 4096;
+  const MOST_UNSETTLED = 16384;
   function sayAnew(id, s, of = s) {
     unsettled.delete(id);
+    s.waits = false;
+    const plain = plainStyle(of.decls);
+    if (plain === s.text) return;
     // (The element of that number is another since.)
     if (N.getAttrNS(id, '', 'style') !== s.text) return;
-    const { text, list } = styleSaid(of);
+    const { text, list } = plain === null ? styleSaid(of) : { text: plain, list: NONE };
     if (!list || text === s.text) return;
     N.setAttrNS(id, '', '\u0001:style', text);
     s.text = text;
@@ -606,17 +652,18 @@
     }
     const text = serializeDeclarations(s.decls);
     // (What an observer is told it said before is as it was read.)
-    if (unsettled.size && observing() && unsettled.get(s.element) === s) sayAnew(s.element, s, { decls: parseDeclarations(s.text) });
+    const heard = observesOldValues();
+    if (heard && s.waits && !s.plain) sayAnew(s.element, s, { decls: parseDeclarations(s.text) });
     s.text = text;
     s.dirty = false;
     s.version = (s.version ?? 0) + 1;
     s.writing = true;
     try { setA(s.element, 'style', text); } finally { s.writing = false; }
-    if (allPlain(s.decls)) unsettled.delete(s.element);
-    else {
-      if (unsettled.size >= MOST_UNSETTLED) settleStyles();
-      unsettled.set(s.element, s);
-    }
+    s.plain = heard && plainStyle(s.decls) === text;
+    if (s.waits) return;
+    if (unsettled.size >= MOST_UNSETTLED) settleStyles();
+    s.waits = true;
+    unsettled.set(s.element, s);
   }
   // (By the element's wrapper, which each declaration holds: `pins`, perNode.)
   const styles = new WeakMap();
@@ -1081,7 +1128,9 @@
   // The states an element is in that no attribute tells, in words, for `:state()` and `:user-valid`: kept by the tree for the
   // selectors scripts ask, told to the host for the style sheets'. By element: a set of them.
   const statedOf = new Map();
+  let fieldChanges = 0; // How many times something of a field changed that no change of the document says (`tellFields`).
   function setStated(id, word, on) {
+    fieldChanges++;
     const words = statedOf.get(id);
     if ((words?.has(word) ?? false) === on) return;
     if (!words) statedOf.set(id, new Set([word]));
@@ -1560,6 +1609,7 @@
       const c = control(id);
       const old = inputValue(id);
       forgetShown(id);
+      fieldChanges++;
       c.value = sanitize(type, v, id);
       c.dirty = true;
       if (statedOf.size) setStated(id, 'typed', false);
@@ -1588,6 +1638,7 @@
   }
   function setFiles(id, files) {
     control(id).files = files;
+    fieldChanges++;
     setStated(id, 'chosen', files?.length > 0);
   }
   function checkedness(id) {
@@ -1601,6 +1652,7 @@
   }
   function setCheckedness(id, on, fromUser) {
     const c = control(id);
+    fieldChanges++;
     c.checked = !!on;
     c.checkedDirty = true;
     N.setState(id, STATE_CHECKED_DIRTY, true);
@@ -1657,6 +1709,7 @@
   function setSelectedState(option, on, notify) {
     const c = control(option);
     choices++;
+    fieldChanges++;
     const was = c.selectedDirty ? c.selected : getA(option, 'selected') !== null;
     c.selected = !!on;
     c.selectedDirty = true;
@@ -1748,28 +1801,38 @@
   // `:valid`, `:in-range` and their like in a selector scripts ask: what each field and each form is now, in words (`Dom::stated`).
   // (Not of a class or an attribute that has the word: `.is-invalid`, `[aria-invalid]`.)
   const ASKS_FIELDS = /:(?:user-)?(?:in)?valid(?![\w-])|:(?:in|out-of)-range(?![\w-])/i;
-  function tellFields(root, selector) {
+  // Said once for as long as neither the document nor a field changes; and of the one field `matches()` asks of, itself alone
+  // (`alone`: a selector of nothing around it).
+  const toldFields = { top: 0, version: -1, changes: -1 };
+  const sayStates = (id, words) => N.setAttrNS(id, '', '\u0002:states', [...(statedOf.get(id) ?? []), ...words].join(' '));
+  // Whether a field is right, said in its words; undefined for one that is not judged.
+  function tellField(id) {
+    const [flags] = judged(id);
+    if (flags & NOT_JUDGED) { sayStates(id, NONE); return undefined; }
+    const is = flags & WRONG ? 'invalid' : 'valid';
+    sayStates(id, [is, ...(statedOf.get(id)?.has('user') ? [`user-${is}`] : []), ...(flags & HAS_RANGE ? [flags & OUT_OF_RANGE ? 'out-of-range' : 'in-range'] : [])]);
+    return is === 'valid';
+  }
+  function tellFields(root, selector, alone = false) {
     if (!ASKS_FIELDS.test(selector)) return selector;
-    const top = N.root(root), all = (tag) => (isHtml(top, tag) ? [top, ...N.elements(top, 1, tag)] : N.elements(top, 1, tag));
-    const right = new Map(), say = (id, words) => N.setAttrNS(id, '', '\u0002:states', [...(statedOf.get(id) ?? []), ...words].join(' '));
-    for (const tag of ['input', 'select', 'textarea', 'button']) {
-      for (const id of all(tag)) {
-        const [flags] = judged(id), words = [];
-        if (!(flags & NOT_JUDGED)) {
-          const is = flags & WRONG ? 'invalid' : 'valid';
-          right.set(id, is === 'valid');
-          words.push(is, ...(statedOf.get(id)?.has('user') ? [`user-${is}`] : []), ...(flags & HAS_RANGE ? [flags & OUT_OF_RANGE ? 'out-of-range' : 'in-range'] : []));
-        }
-        say(id, words);
-      }
+    const top = N.root(root), version = N.version();
+    if (toldFields.top === top && toldFields.version === version && toldFields.changes === fieldChanges) return selector;
+    if (alone && !/[\s>+~]|:has\(/i.test(selector.trim())) {
+      if (['input', 'select', 'textarea', 'button'].some((tag) => isHtml(root, tag))) { tellField(root); return selector; }
+      if (!isHtml(root, 'form') && !isHtml(root, 'fieldset')) return selector;
     }
-    for (const id of all('form')) say(id, [formElements(id).some((e) => right.get(e) === false) ? 'invalid' : 'valid']);
-    for (const id of all('fieldset')) say(id, [[...right].some(([e, is]) => !is && N.contains(id, e)) ? 'invalid' : 'valid']);
+    const all = (tag) => (isHtml(top, tag) ? [top, ...N.elements(top, 1, tag)] : N.elements(top, 1, tag)), wrong = [];
+    for (const tag of ['input', 'select', 'textarea', 'button']) for (const id of all(tag)) if (tellField(id) === false) wrong.push(id);
+    const forms = new Set(wrong.map((e) => formOwner(e)));
+    for (const id of all('form')) sayStates(id, [forms.has(id) ? 'invalid' : 'valid']);
+    for (const id of all('fieldset')) sayStates(id, [wrong.some((e) => N.contains(id, e)) ? 'invalid' : 'valid']);
+    Object.assign(toldFields, { top, version, changes: fieldChanges });
     return selector;
   }
   // Form controls' resets (form.reset()) and clones (cloning steps).
   function resetControl(id) {
     controls.delete(id);
+    fieldChanges++;
     if (statedOf.size) for (const word of ['user', 'typed', 'chosen', 'bad']) setStated(id, word, false);
     N.setState(id, STATE_CHECKED_DIRTY | STATE_CHECKED, false);
     choices++;
@@ -3913,7 +3976,7 @@
       defaultValue: { get() { return N.string(this[ID], 4); }, set(v) { this.textContent = v; }, enumerable: true, configurable: true },
       value: {
         get() { return textareaValue(this[ID]); },
-        set(v) { const s = control(this[ID]), old = textareaValue(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; if (statedOf.size) setStated(this[ID], 'typed', false); hostProperty(this[ID], 'value', s.value); if (old !== s.value) caretToEnd(this[ID], s.value.length); },
+        set(v) { const s = control(this[ID]), old = textareaValue(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; fieldChanges++; if (statedOf.size) setStated(this[ID], 'typed', false); hostProperty(this[ID], 'value', s.value); if (old !== s.value) caretToEnd(this[ID], s.value.length); },
         enumerable: true, configurable: true,
       },
       textLength: { get() { return textareaValue(this[ID]).length; }, configurable: true },

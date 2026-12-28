@@ -3699,6 +3699,11 @@ fn the_states_of_a_field_and_of_a_custom_element_are_told() {
     assert_eq!(w.eval("i.cloneNode().matches(':user-valid') + ' ' + t.outerHTML"), "true <textarea id=\"t\"></textarea>");
     w.eval("f.reset()");
     assert_eq!(told(&w), "001");
+    // Asked of one field alone, then of them all, each time something of one changed.
+    let one = "(() => { const g = document.createElement('form'); g.innerHTML = '<fieldset><input required><input type=number max=5 value=3></fieldset>'; document.body.append(g);
+        const [a, b] = g.elements[0].elements, said = () => [a, b, g, g.firstChild].map((e) => +e.matches(':invalid')).join('') + g.querySelectorAll('input:invalid').length + +!!a.closest('form:invalid');
+        const out = [said()]; a.value = 'x'; out.push(said()); b.value = 9; out.push(said()); b.max = 10; out.push(said()); a.setCustomValidity('no'); out.push(said()); a.disabled = true; out.push(said()); g.remove(); return out.join() })()";
+    assert_eq!(w.eval(one), "101111,000000,011111,000000,101111,000000");
     let states = "customElements.define('x-s', class extends HTMLElement { constructor() { super(); this.s = this.attachInternals().states; } });
         const x = document.createElement('x-s'), s = x.s; s.add('on'); s.add('a b');
         const m = () => [':state(on)', ':state(a\\\\ b)', ':state(off)'].map((q) => +x.matches(q)).join('');
@@ -7596,6 +7601,28 @@ fn a_value_left_open_is_closed() {
         w.eval(page),
         r#"transform: rotate(calc(1deg * 2)); left: 4px; --x: [a (b)]; background-image: url("a).png"); / left: 7px; width: calc(1px + 2px); / 2"#
     );
+}
+
+/// A value written by a script at each frame is kept as given, and read as a browser writes it: its numbers of six digits, its sides
+/// said once (Edge 159).
+#[test]
+fn a_style_written_is_said_when_it_is_read() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("globalThis.d = document.createElement('div'), s = d.style; document.body.append(d); globalThis.w = (name, value) => { d.removeAttribute('style'); s[name] = value; return s[name] + ' | ' + d.getAttribute('style'); }");
+    for (name, value, read) in [
+        ("opacity", "40/97", "0.412371"),
+        ("width", "12.3456789 + 'px'", "12.3457px"),
+        ("transform", "`translateX(${10/3}px) rotate(.50deg)`", "translateX(3.33333px) rotate(0.5deg)"),
+        ("margin", "'5px 2px 5px 2px'", "5px 2px"),
+        ("padding", "'3px 3px'", "3px"),
+        ("color", "'rgb(12, 0, 0)'", "rgb(12, 0, 0)"),
+        ("left", "'-0.000012px'", "-0.000012px"),
+    ] {
+        assert_eq!(w.eval(&format!("w('{name}', {value})")), format!("{read} | {name}: {read};"));
+    }
+    assert_eq!(w.eval("d.removeAttribute('style'); s.width = 1/3 + 'px'; [d.matches('[style*=\"0.333333px\"]'), d.outerHTML].join()"), "true,<div style=\"width: 0.333333px;\"></div>");
 }
 
 /// CSS.supports asks the host (`css.supports`: lilyframe-host answers with the compiler that answers the page's
