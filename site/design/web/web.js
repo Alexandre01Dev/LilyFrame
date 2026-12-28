@@ -3,11 +3,13 @@
 import { nav } from '../../nav/nav.js'
 import { WEB } from '../../compare/data.js'
 import { words } from './words.js'
-import { frame, follow, cut, window_, browser_ } from './frame.js'
+import { APP, frame, follow, cut, window_, browser_ } from './frame.js'
 import { steps } from './steps.js'
 const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', t = words[lang], calm = matchMedia('(prefers-reduced-motion: reduce)').matches, main = document.querySelector('main'), $ = s => main.querySelector(s), { format } = new Intl.NumberFormat(lang === 'fr' ? 'fr-FR' : 'en-GB')
 const END = 70000, TIME = 4200
-document.title = 'LilyFrame Web'; nav({ lang, here: 'web' })
+// two addresses open this page: web/, and design/web/ in the workshop. The way to the root is the page's to say; its app is found from here
+const ROOT = document.documentElement.dataset.root ?? '../../'
+document.title = 'LilyFrame Web'; nav({ lang, here: 'web', root: ROOT })
 let n = 0; const all = t.all.replace(/<a>/g, () => `<a href="#code" data-step="${n++}">`)
 main.innerHTML = `<section class="web-top"><div><h1>${t.title}</h1><p class="lead">${t.lead}</p><p class="ways"><a class="button main" href="#code">${t.code}</a><a class="link" href="#size">${t.size}</a></p></div>
 <figure>${frame(t, lang, 'top')}<p class="ages"><span id="top-app">${t.app}</span><span id="top-page">${t.web}</span></p><figcaption>${t.note}</figcaption></figure></section>
@@ -16,7 +18,7 @@ main.innerHTML = `<section class="web-top"><div><h1>${t.title}</h1><p class="lea
 <p class="rank">${t.rank}</p><p class="measured">${t.how}</p></section>
 <section class="web-code" id="code"><div class="web-pin"><div class="say"><h2>${t.full}</h2><p class="lead">${t.fullLead}</p><p class="web-all">${all}</p><div class="deck">${t.steps.map((s, i) => `<div class="step"><p>${s}</p><div class="files"></div>${i ? '' : `<div class="call"><code>${t.call[0]}</code><code>${t.call[1]}</code><p><span>error FLET1216: Argument for parameter 'far' expects 'Float', but received 'String'.</span><span>${t.built}</span></p></div>`}</div>`).join('')}</div></div>
 <figure>${frame(t, lang, 'code')}<p class="ages"><span id="code-app">${t.app}</span><span id="code-page">${t.web}</span></p></figure><svg class="threads" aria-hidden="true"></svg><svg class="hand" viewBox="0 0 24 28" width="26" height="30" aria-hidden="true"><path d="M3 2v20l5.2-4.6 3.5 8 3.9-1.7-3.5-7.9H19z" fill="#fff" stroke="#07181D" stroke-width="1.6" stroke-linejoin="round"/></svg></div></section>
-<section class="web-two" id="change"><div class="say"><h2>${t.two}</h2><p class="lead">${t.twoLead}</p></div><div class="halves">${t.ways.map(([name, says], i) => `<figure><div class="half">${i ? browser_(t) : window_(t)}<iframe src="app/?lang=${lang}" title="${t.name}" tabindex="-1" loading="lazy"></iframe></div><figcaption><h3>${name}</h3><p>${says}</p></figcaption></figure>`).join('')}</div></section>`
+<section class="web-two" id="change"><div class="say"><h2>${t.two}</h2><p class="lead">${t.twoLead}</p></div><div class="halves">${t.ways.map(([name, says], i) => `<figure><div class="half">${i ? browser_(t) : window_(t)}<iframe src="${APP}?lang=${lang}" title="${t.name}" tabindex="-1" loading="lazy"></iframe></div><figcaption><h3>${name}</h3><p>${says}</p></figcaption></figure>`).join('')}</div><p class="ways"><a class="link" href="${ROOT}docs/${lang}/learn/index.html">${t.learn}</a><a class="link" href="${ROOT}compare/?lang=${lang}">${t.compare}</a></p></section>`
 
 for (const s of ['.web-top', '.web-code']) { cut($(`${s} .split`)); follow($(s), t) } main.querySelectorAll('.half').forEach(e => follow(e, t))
 steps($('.web-code'), t, calm).then(s => { window.steps = s }, e => { console.error(e); $('.web-code').classList.add('lost') }).finally(() => { window.done = true })
