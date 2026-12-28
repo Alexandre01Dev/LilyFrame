@@ -1,21 +1,22 @@
 include std.dom;
 include std.webgl;
 import sums.{root, pi, mix, held, size, sine, cosine, grown, power, bent, ease, sunk, unsunk, below, left, px, Spring};
-import shapes.{Shape, apps, shapesOf, shapeOf, devicesOf, whole, score, line, isThing, glowOf};
+import shapes.{Shape, apps, shapesOf, shapeOf, devicesOf, whole, score, line, isThing, glowOf, standsAs};
 import space.{Device, Stood, Pose, deviceOf, poseOf, stand};
 import devices.{Solid, solidOf};
 import solid.{Bench, Sight, benchOn};
 import water.{Water, Standing, Night, waterOn};
 import fore.{Fore, foreOn};
 import heat.{setHeat, heatSet, heatLight, heatBy};
-import run.{runs, runsAgain};
+import run.{runs, runsAgain, runLooks};
+import cockpit.{cockpitAgain};
 import drive.{drives, drivesAgain};
 import town.{townGoes, townSteer};
 import charge.{charges, chargeAgain};
 import talk.{talkWrites};
 import dial.{dialTurns, dialAgain, dialAngle, dialLight, dialBy, dialPitch};
 import screen.{inApp, Spot};
-import notebook.{paperHand, paperFree};
+import notebook.{paperHand, paperFree, paperDrop, menuShut};
 import hand.{handPulls, wasUsed};
 
 // The scene, which plays by itself. The same rules and the same times as site/design/ecrans/d.js.
@@ -325,7 +326,9 @@ fun nextOf(k: String): String {
 /// To a scene. asked: someone chose it, so it comes sooner, and stays longer.
 export fun to(k: String, asked: Bool) {
     if (asked) { quick = 1.9; rest = -7.0; }
-    if (open != null && !alone) { wish = k; wished = true; setMarked(k); shut(false); return; }
+    if (open != null && !alone) {
+        if (calm) { shut(true); } else { wish = k; wished = true; setMarked(k); shut(false); return; }
+    }
     if (k == scene) { return; }
     const back = asked && placeOf(k) < placeOf(scene);
     scene = k;
@@ -728,7 +731,9 @@ fun back(w: Win) {
     // (what one has changed goes back to what it was before it plays again; what one has written or drawn stays)
     if (w.face.app == "heat") { dialAgain(); }
     if (w.face.app == "charge") { chargeAgain(); }
-    if (w.face.app == "drive") { drivesAgain(); }
+    if (w.face.app == "drive") { drivesAgain(); cockpitAgain(); }
+    if (w.face.app == "run") { runLooks(); }
+    if (w.face.app == "notebook") { menuShut(); }
     if (w.later) { w.later = false; w.follows = true; w.clock = 0.0; w.wait = 0.0; }
     const next: Win? = queued;
     queued = null;
@@ -769,9 +774,11 @@ fun frame(w: Win) {
     e.style.setProperty("height", str(v.high) + "px");
     e.style.setProperty("z-index", if (!w.solid) "1" else if (whole(v.kind)) "3" else "4");
     e.style.setProperty("background", if (whole(v.kind) || w.face.body) "none" else "#0A1A20");
-    // (open, its app answers; in the row, a press opens it)
+    // (open and arrived, its app answers; in the row, and on its way, a press is for the device)
     const face = e.querySelector("[data-screen]");
-    if (face != null) { face.toggleAttribute("inert", !w.solid); face.style.setProperty("pointer-events", if (w.solid) "auto" else "none"); }
+    const here = w.solid && w.peeled;
+    if (face != null) { face.toggleAttribute("inert", !here); face.style.setProperty("pointer-events", if (here) "auto" else "none"); }
+    if (w.solid) { e.setAttribute("role", "group"); e.setAttribute("aria-label", standsAs(w.face.app, w.face.shape.kind)); } else { e.removeAttribute("role"); e.removeAttribute("aria-label"); }
     e.style.setProperty("cursor", if (w.solid) "grab" else "pointer");
     const glass = e.querySelector("[data-glass]");
     if (glass != null) { glass.style.setProperty("opacity", if (w.solid && !whole(v.kind)) "1" else "0"); }
@@ -943,6 +950,8 @@ fun onBody(x: Float, y: Float): Bool {
     return b.solid(Int((x - areaX) * areaK), Int((at - areaY) * areaK));
 }
 fun downOn(e: Event) {
+    // (a second finger: what the first one was doing ends there)
+    if (pressed) { paperDrop(); lift(true); return; }
     if (e.button != 0 || (e.target as Element).closest("a,[data-aside]") != null) { return; }
     var w: Win? = winOf(e);
     if (w == null && !onBody(Float(e.clientX), Float(e.clientY))) { w = deviceAt(Float(e.clientX), Float(e.clientY) - topOf()); }
@@ -1008,6 +1017,8 @@ fun lift(cancelled: Bool) {
     if (!pressed) { return; }
     pressed = false;
     lean.to = 0.0;
+    // (the click that follows a pull is still part of it; the next one, from the keyboard too, is not)
+    setTimeout(fun() { if (!pressed) { handPulls(false); } }, 0);
     if (grip != "") { if (grip == "paper") { paperFree(); }; grip = ""; if (calm) { draw(0.0); }; return; }
     if (pulls) { pulls = false; push = if (moved) held(push, -1400.0, 1400.0) else 0.0; }
     if (moved || cancelled) { return; }
@@ -1023,7 +1034,7 @@ export fun press(w: Win) {
 fun keyOn(e: Event) {
     const w: Win? = open;
     if (w == null) { return; }
-    if (e.key == "Escape") { shut(false); return; }
+    if (e.key == "Escape") { if (!menuShut()) { shut(false); }; return; }
     const d: Float = if (e.key == "ArrowLeft") -1.0 else if (e.key == "ArrowRight") 1.0 else 0.0;
     if (d == 0.0) { return; }
     const at = document.activeElement;

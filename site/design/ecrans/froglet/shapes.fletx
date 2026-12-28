@@ -46,9 +46,9 @@ fun window(kind: String, wide: Float, high: Float, near: Bool): Shape {
     const v = shapeOf(kind);
     return Shape(wide: wide, high: high, near: near, corner: if (kind == "tablet") 18.0 else v.corner, edge: v.edge, top: v.top, kind: kind);
 }
-/// The six apps, each on the device one would really use it on: they stand on the water as they are, from the front. narrow: on a phone the car has the screen that is made for it.
+/// The six apps, each on the device one would really use it on: they stand on the water as they are, from the front. narrow: on a phone the car has the screen that is made for it, and the notebook is on a tablet that stands upright.
 export fun devicesOf(narrow: Bool): List<Shape> {
-    return [window("mac", 352.0, 238.0, true), smaller("dial", 150.0, false), window("iphone", 138.0, 268.0, true), smaller("watch-whole", 150.0, false), if (narrow) smaller("car-tall", 210.0, true) else smaller("car", 400.0, true), smaller("post", 118.0, false)];
+    return [if (narrow) shapeOf("tablet") else window("mac", 352.0, 238.0, true), smaller("dial", 150.0, false), window("iphone", 138.0, 268.0, true), smaller("watch-whole", 150.0, false), if (narrow) smaller("car-tall", 210.0, true) else smaller("car", 400.0, true), smaller("post", 118.0, false)];
 }
 /// The screens of a row, from left to right: "" is the six apps where nothing draws their devices; an app has six screens of its own.
 export fun shapesOf(app: String): List<Shape> {
@@ -78,8 +78,9 @@ export fun sceneName(scene: String): String {
     return nameOf(scene) + tr(fr: ", sur six écrans", en: ", on six screens");
 }
 
-/// What the button over a window says.
-export fun opens(app: String, kind: String): String {
+/// What the button over a window says, and what the device is called once it is open.
+export fun opens(app: String, kind: String): String { return tr(fr: "Ouvrir ", en: "Open ") + standsAs(app, kind); }
+export fun standsAs(app: String, kind: String): String {
     const where = if (kind == "tablet") tr(fr: " sur tablette", en: " on a tablet")
         else if (kind == "android") tr(fr: " sur Android", en: " on Android")
         else if (kind == "iphone") tr(fr: " sur iPhone", en: " on iPhone")
@@ -88,7 +89,7 @@ export fun opens(app: String, kind: String): String {
         else if (kind == "windows") tr(fr: " sous Windows", en: " on Windows")
         else if (kind == "web") tr(fr: " dans un navigateur", en: " in a browser")
         else "";
-    return tr(fr: "Ouvrir ", en: "Open ") + nameOf(app) + where;
+    return nameOf(app) + where;
 }
 
 /// The colour of an app, which fills its screen whatever its shape.

@@ -33,7 +33,7 @@ fun Sunset(): Node {
 
 // ---- what a hand draws. Everything that is done to a sheet is kept, in order: that is how it can be undone
 
-/// what: "line" is a stroke, "fill" is the colour of the paper, "wipe" empties the sheet. ink: "" rubs out; around: the mirror repeats it six times.
+/// what: "line" is a stroke, "fill" is the colour of the paper, "wipe" empties the sheet, "first" puts back what was on it at the start. ink: "" rubs out; around: the mirror repeats it six times.
 /// d is the area that the brush has covered, not a line with a width: under a perspective, some browsers give a line the wrong width.
 record Mark { sheet: Int, what: String, ink: String, d: String, around: Bool }
 /// tool: the brush, the pencil, the petal, the bucket, the rubber. ink: "many" is each in turn. line: the stroke that is being drawn; menu: the one that is open.
@@ -41,11 +41,13 @@ store { marks: List<Mark> = []; gone: List<Mark> = []; line: String = ""; ink: S
 
 const PAPER = "#FFFDF6";
 fun inkNow(): String { return if (tool() == 4) "" else if (ink() == "many") ["#f45340", "#f6ba00", "#2F9E63", "#05a5b3", "#2F62E0", "#864ad2"][marks().length % 6] else ink(); }
-fun wideNow(): Float { return if (tool() == 1) 4.0 else if (tool() == 4) 34.0 else 14.0; }
+/// The tool in hand. The small sheet has three of the five: the others are its brush.
+fun held(large: Bool): Int { return if (large || tool() == 2 || tool() == 4) tool() else 0; }
+fun wideNow(t: Int): Float { return if (t == 1) 4.0 else if (t == 4) 34.0 else 14.0; }
 /// What there is on a sheet since it was last emptied.
 fun kept(n: Int): List<Mark> {
     var out: List<Mark> = [];
-    for (m in marks()) { if (m.sheet == n) { if (m.what == "wipe") { out = List<Mark>(); }; out.add(m); } }
+    for (m in marks()) { if (m.sheet == n) { if (m.what == "wipe" || m.what == "first") { out = List<Mark>(); }; out.add(m); } }
     return out;
 }
 fun strokes(n: Int): List<Mark> { var out: List<Mark> = []; for (m in kept(n)) { if (m.what == "line") { out.add(m); } }; return out; }
@@ -98,16 +100,21 @@ export fun paperHand(x: Float, y: Float, large: Bool, begins: Bool) {
     if (begins) { setMenu(0); }
     const px: Float = if (large) (x - 62.0) / 0.9206 else 136.2 + (x - 12.0) / 0.4318;
     const py: Float = if (large) (y - 58.0) / 0.9206 else (y - 44.0) / 0.4318;
-    if (begins && tool() == 3) { add("fill", ""); return; }
-    if (begins && tool() == 2) { add("line", petal(px, py)); return; }
-    if (tool() == 2 || tool() == 3) { return; }
+    const t = held(large);
+    if (begins && t == 3) { add("fill", ""); return; }
+    if (begins && t == 2) { add("line", petal(px, py)); return; }
+    if (t == 2 || t == 3) { return; }
     // (a hand that hardly moves adds nothing)
     if (!begins && root((px - lastX) * (px - lastX) + (py - lastY) * (py - lastY)) < 1.6) { return; }
     if (begins) { lastX = px - 0.1; lastY = py; }
-    setLine((if (begins) "" else line()) + pass(lastX, lastY, px, py, wideNow() / 2.0));
+    setLine((if (begins) "" else line()) + pass(lastX, lastY, px, py, wideNow(t) / 2.0));
     lastX = px;
     lastY = py;
 }
+/// A second finger came: what the first one was drawing is not a drawing.
+export fun paperDrop() { if (line() != "") { setLine(""); } }
+/// Whether there was a menu to close.
+export fun menuShut(): Bool { const was = menu() != 0; if (was) { setMenu(0); }; return was; }
 /// It has gone.
 export fun paperFree() { if (line() != "") { add("line", line()); setLine(""); } }
 
@@ -130,8 +137,8 @@ fun Ink(colour: String, large: Bool): Node {
     return <button type="button" class={s.notebookInk(chosen: ink() == colour, large: large)} aria-label={inkName(colour)} aria-pressed={ink() == colour} style={{"background": colour}} onClick={fun(e: Event) { if (tapped()) { setInk(colour); if (tool() == 4) { setTool(0); } } }}></button>;
 }
 
-fun Tool(n: Int, says: String, d: String): Node {
-    return <button type="button" class={s.notebookTool(chosen: tool() == n)} aria-label={says} aria-pressed={tool() == n} onClick={fun(e: Event) { if (tapped()) { setTool(n); } }}><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d={d}/></svg></button>;
+fun Tool(n: Int, says: String, d: String, large: Bool): Node {
+    return <button type="button" class={s.notebookTool(chosen: held(large) == n, small: !large)} aria-label={says} aria-pressed={held(large) == n} onClick={fun(e: Event) { if (tapped()) { setTool(n); } }}><svg viewBox="0 0 24 24" width={if (large) "23" else "20"} height={if (large) "23" else "20"} fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d={d}/></svg></button>;
 }
 /// A menu of the bar: what it opens lies under its name.
 fun Menu(n: Int, says: String, lines: List<String>, does: fun(Int): Void): Node {
@@ -141,12 +148,23 @@ fun Menu(n: Int, says: String, lines: List<String>, does: fun(Int): Void): Node 
     </span>;
 }
 
-/// The poster, 200 by 290: the sheet and the inks.
+const BRUSH = "M20 4L11.5 12.5M11 13c-1.6-1.6-4-1.3-5.2.4-1.1 1.6-.6 3.7-2.8 5.4 2.9 1.1 6.9 1 8.6-1.1 1.3-1.6.9-3.3-.6-4.7Z";
+const PETAL = "M12,21.5C19,15.8,19,7.8,12,2.5,5,7.8,5,15.8,12,21.5Z";
+const RUBBER = "M8.5 19.5L3.8 14.8a1.5 1.5 0 0 1 0-2.1L12.7 3.8a1.5 1.5 0 0 1 2.1 0L20.2 9.2a1.5 1.5 0 0 1 0 2.1L12 19.5H8.5ZM8.2 8.3L15.7 15.8M12 19.5H20";
+/// The tools of the small sheet.
+fun Three(large: Bool): Node {
+    return <span class={s.notebookThree}>
+        <Tool n={0} large={large} says={tr(fr: "Pinceau", en: "Brush")} d={BRUSH}/>
+        <Tool n={2} large={large} says={tr(fr: "Pétale", en: "Petal")} d={PETAL}/>
+        <Tool n={4} large={large} says={tr(fr: "Gomme", en: "Eraser")} d={RUBBER}/>
+    </span>;
+}
+/// The poster, 200 by 290: the sheet, three tools and the inks.
 export fun Notebook(): Node {
     return <div class={s.notebookApp}>
-        <p class={s.notebookName} data-lift="14">{tr(fr: "Carnet", en: "Notebook")}</p>
+        <div class={s.notebookTop} data-lift="14"><p class={s.notebookName}>{tr(fr: "Carnet", en: "Notebook")}</p>{Three(false)}</div>
         <div class={s.notebookSheet} data-hand="paper" data-lift="40">{Sheet(sheet(), "136.2 0 407.6 440", true)}</div>
-        <div class={s.notebookInks} data-lift="84">{for (one in inks()) <Ink colour={one} large={false}/>}</div>
+        <div class={s.notebookInks} data-lift="46">{for (one in inks()) <Ink colour={one} large={false}/>}</div>
     </div>;
 }
 
@@ -155,17 +173,17 @@ export fun NotebookLarge(): Node {
     return <div class={s.notebookLarge}>
         <div class={s.notebookHead} data-lift="14">
             <b class={s.notebookTitle}>{tr(fr: "Carnet", en: "Notebook")}</b>
-            <Menu n={1} says={tr(fr: "Fichier", en: "File")} lines={[tr(fr: "Nouvelle feuille", en: "New sheet"), tr(fr: "Ouvrir Lotus", en: "Open Lotus"), tr(fr: "Ouvrir Crépuscule", en: "Open Sunset")]} does={fun(i: Int) { setSheet(if (i == 0) 2 else i - 1); if (i == 0) { add("wipe", ""); } }}/>
+            <Menu n={1} says={tr(fr: "Fichier", en: "File")} lines={[tr(fr: "Nouvelle feuille", en: "New sheet"), tr(fr: "Ouvrir Lotus", en: "Open Lotus"), tr(fr: "Ouvrir Crépuscule", en: "Open Sunset")]} does={fun(i: Int) { setSheet(if (i == 0) 2 else i - 1); if (i == 0) { add("wipe", ""); } else if (wiped(i - 1)) { add("first", ""); } }}/>
             <Menu n={2} says={tr(fr: "Édition", en: "Edit")} lines={[tr(fr: "Annuler", en: "Undo"), tr(fr: "Rétablir", en: "Redo"), tr(fr: "Tout effacer", en: "Clear")]} does={fun(i: Int) { if (i == 2) { add("wipe", ""); } else { undo(i == 0); } }}/>
             <button type="button" class={s.notebookMirror(chosen: around())} aria-pressed={around()} onClick={fun(e: Event) { if (tapped()) { setAround(!around()); } }}><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12,12C17,8.4,17,3.4,12,0,7,3.4,7,8.4,12,12ZM12,12C17.6,14.5,22,12,22.4,6,17,3.3,12.6,5.9,12,12ZM12,12C12.6,18.1,17,20.7,22.4,18,22,12,17.6,9.5,12,12ZM12,12C7,15.6,7,20.6,12,24,17,20.6,17,15.6,12,12ZM12,12C6.4,9.5,2,12,1.6,18,7,20.7,11.4,18.1,12,12ZM12,12C11.4,5.9,7,3.3,1.6,6,2,12,6.4,14.5,12,12Z"/></svg>{tr(fr: "Miroir", en: "Mirror")}</button>
         </div>
         <div class={s.notebookPaper} data-hand="paper" data-lift="40">{Sheet(sheet(), "0 0 680 440", true)}</div>
         <div class={s.notebookTools} data-lift="78">
-            <Tool n={0} says={tr(fr: "Pinceau", en: "Brush")} d="M20 4L11.5 12.5M11 13c-1.6-1.6-4-1.3-5.2.4-1.1 1.6-.6 3.7-2.8 5.4 2.9 1.1 6.9 1 8.6-1.1 1.3-1.6.9-3.3-.6-4.7Z"/>
-            <Tool n={1} says={tr(fr: "Crayon", en: "Pencil")} d="M4 20l1.2-4.8L16.4 4a1.9 1.9 0 0 1 2.7 0l.9.9a1.9 1.9 0 0 1 0 2.7L8.8 18.8ZM14 6.4l3.6 3.6"/>
-            <Tool n={2} says={tr(fr: "Pétale", en: "Petal")} d="M12,21.5C19,15.8,19,7.8,12,2.5,5,7.8,5,15.8,12,21.5Z"/>
-            <Tool n={3} says={tr(fr: "Remplir", en: "Fill")} d="M10.5 3.5l8 8-7.1 7.1a2 2 0 0 1-2.8 0L3.4 13.4a2 2 0 0 1 0-2.8ZM3.2 12H18M20.6 15.5c1 1.5 1.4 2.3 1.4 3a1.5 1.5 0 0 1-3 0c0-.7.6-1.6 1.6-3Z"/>
-            <Tool n={4} says={tr(fr: "Gomme", en: "Eraser")} d="M8.5 19.5L3.8 14.8a1.5 1.5 0 0 1 0-2.1L12.7 3.8a1.5 1.5 0 0 1 2.1 0L20.2 9.2a1.5 1.5 0 0 1 0 2.1L12 19.5H8.5ZM8.2 8.3L15.7 15.8M12 19.5H20"/>
+            <Tool n={0} large={true} says={tr(fr: "Pinceau", en: "Brush")} d={BRUSH}/>
+            <Tool n={1} large={true} says={tr(fr: "Crayon", en: "Pencil")} d="M4 20l1.2-4.8L16.4 4a1.9 1.9 0 0 1 2.7 0l.9.9a1.9 1.9 0 0 1 0 2.7L8.8 18.8ZM14 6.4l3.6 3.6"/>
+            <Tool n={2} large={true} says={tr(fr: "Pétale", en: "Petal")} d={PETAL}/>
+            <Tool n={3} large={true} says={tr(fr: "Remplir", en: "Fill")} d="M10.5 3.5l8 8-7.1 7.1a2 2 0 0 1-2.8 0L3.4 13.4a2 2 0 0 1 0-2.8ZM3.2 12H18M20.6 15.5c1 1.5 1.4 2.3 1.4 3a1.5 1.5 0 0 1-3 0c0-.7.6-1.6 1.6-3Z"/>
+            <Tool n={4} large={true} says={tr(fr: "Gomme", en: "Eraser")} d={RUBBER}/>
         </div>
         <i class={s.notebookDrop} style={{"background": if (ink() == "many") "#864ad2" else ink()}} data-lift="78"></i>
         <div class={s.notebookSide} data-lift="84">

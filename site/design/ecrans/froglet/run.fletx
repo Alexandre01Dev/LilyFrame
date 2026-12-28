@@ -11,6 +11,7 @@ store { gone: Float = 5.2; page: Int = 0 }
 
 export fun runs(by: Float) { if (gone() + by < 5.736) { setGone(gone() + by); } }
 export fun runsAgain() { setGone(5.2); setPage(0); }
+export fun runLooks() { setPage(0); }
 
 /// The height of the ground at a kilometre: each hill is a place, a height in metres and a slope; one sees the highest, with soft folds between them.
 fun ground(at: List<Float>, high: List<Float>, steep: List<Float>, km: Float): Float {

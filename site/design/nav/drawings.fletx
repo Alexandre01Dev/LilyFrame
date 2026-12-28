@@ -46,6 +46,11 @@ export fun pageName(id: String): String {
     if (id == "guide") { return tr(fr: "Documentation", en: "Documentation"); }
     return "";
 }
+/// Its name aloud, when it is not the one that is written.
+export fun saidName(id: String, all: Bool): String? {
+    if (id == "web") { return "LilyFramework" + (if (all) ". " + pageLine(id) else ""); }
+    return null;
+}
 /// Its name where nothing else says whose it is.
 export fun fullName(id: String): String {
     if (id == "guide") { return tr(fr: "Documentation de Scalpel", en: "Scalpel documentation"); }
@@ -56,7 +61,7 @@ export fun pageLine(id: String): String {
     if (id == "froglet") { return tr(fr: "Changez une valeur dans le code, l’étang suit.", en: "Change a value in the code, the pond follows."); }
     if (id == "ai") { return tr(fr: "Votre assistant voit votre app.", en: "Your assistant sees your app."); }
     if (id == "tests") { return tr(fr: "Le même test sur trois écrans.", en: "The same test on three screens."); }
-    if (id == "web") { return tr(fr: "Un seul projet : la page et l’app. Le serveur arrive.", en: "One project: the page and the app. The server is coming."); }
+    if (id == "web") { return tr(fr: "Un seul projet : la page et l’app. Bientôt, le serveur aussi.", en: "One project: the page and the app. Coming soon: the server too."); }
     if (id == "embed") { return tr(fr: "Un écran neuf dans le programme que vous avez.", en: "One new screen in the program you have."); }
     if (id == "games") { return tr(fr: "La vie, le sac et la carte sont des pages.", en: "The life bar, the bag and the map are pages."); }
     if (id == "nano") { return tr(fr: "Un prototype pour les tout petits écrans.", en: "A prototype for very small screens."); }

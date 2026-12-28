@@ -1,7 +1,7 @@
 include std.dom;
 include "nav.moss" as s;
 import kit.{tr, speaks};
-import drawings.{Page, allPages, inBar, groupName, pageName, fullName, pageLine, Drawing};
+import drawings.{Page, allPages, inBar, groupName, pageName, saidName, fullName, pageLine, Drawing};
 
 // The bar of every page, in Froglet: site/nav/nav.js. A group opens a panel, at a click or when the mouse stays on its word. Escape, a click outside
 // or the keyboard that leaves close it. On a phone, one button opens the whole site on one sheet.
@@ -60,7 +60,7 @@ fun Group(id: String, here: String): Node {
 
 fun Panel(id: String, here: String): Node {
     return <div class={s.navPanel(shown: broad() && shown() == id)} id={"nav-" + id} inert={shown() != id} onMouseEnter={fun(e: Event) { hold(); }} onMouseLeave={fun(e: Event) { soon("", 240); }}>
-        <ul class={s.navPages}>{for (p in inside(id)) <li><a class={s.navPage} href={to(p)} aria-current={if (p.id == here) "page" else null}><span class={s.navPicture}><Drawing id={p.id}/></span><b class={s.navName(here: p.id == here)}>{pageName(p.id)}</b><span class={s.navLine}>{pageLine(p.id)}</span></a></li>}</ul>
+        <ul class={s.navPages}>{for (p in inside(id)) <li><a class={s.navPage} href={to(p)} aria-label={saidName(p.id, true)} aria-current={if (p.id == here) "page" else null}><span class={s.navPicture}><Drawing id={p.id}/></span><b class={s.navName(here: p.id == here)}>{pageName(p.id)}</b><span class={s.navLine}>{pageLine(p.id)}</span></a></li>}</ul>
     </div>;
 }
 
@@ -75,7 +75,7 @@ fun Tongues(tall: Bool): Node {
 fun Part(says: String, pages: List<Page>, here: String): Node {
     return <div>
         <h2 class={s.navPart}>{says}</h2>
-        <ul class={s.navList}>{for (p in pages) <li><a class={s.navRow} href={to(p)} aria-current={if (p.id == here) "page" else null}><span class={s.navPicture(small: true)}><Drawing id={p.id}/></span><span class={s.navSaid(here: p.id == here)}>{fullName(p.id)}</span></a></li>}</ul>
+        <ul class={s.navList}>{for (p in pages) <li><a class={s.navRow} href={to(p)} aria-label={saidName(p.id, false)} aria-current={if (p.id == here) "page" else null}><span class={s.navPicture(small: true)}><Drawing id={p.id}/></span><span class={s.navSaid(here: p.id == here)}>{fullName(p.id)}</span></a></li>}</ul>
     </div>;
 }
 

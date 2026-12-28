@@ -10,6 +10,8 @@ import hand.{tapped};
 
 /// Whether the music plays, which piece, and how warm it is in front, on both sides, in tenths of a degree.
 store { plays: Bool = true; piece: Int = 0; seat: Int = 205; air: Int = 210 }
+/// It is closed: the next one finds it as it was.
+export fun cockpitAgain() { setPlays(true); setPiece(0); setSeat(205); setAir(210); }
 fun warm(v: Int): String { const n = (Float(v) / 10.0).toFixed(1); return (if (v % 10 == 0) str(v / 10) else tr(fr: n.replace(".", ","), en: n)) + "°"; }
 fun warmer(v: Int): Int { return if (v > 234) 180 else v + 5; }
 
@@ -27,6 +29,17 @@ fun beat(): String {
     const t: Float = Float(townBeat()) / 12.0;
     for (i in 0..4) { const k = Float(i); const l: Float = if (plays()) 3.0 + 8.0 * size(sine(t * (3.1 + k * 0.83) + k * 1.7)) else 1.2; d = d + "M" + (4.0 + k * 7.2).toFixed(1) + " " + (12.0 - l).toFixed(1) + "V" + (12.0 + l).toFixed(1); }
     return d;
+}
+fun songSays(): String { return if (plays()) tr(fr: "Arrêter la musique", en: "Stop the music") else tr(fr: "Lancer la musique", en: "Play the music"); }
+fun sings(e: Event) { if (tapped()) { if (!plays()) { setPiece(1 - piece()); }; setPlays(!plays()); } }
+fun airs(e: Event) { if (tapped()) { setAir(warmer(air())); } }
+const FAN = "M12 12C9 8 10 4 13 4S15 9 12 12ZM12 12C16.5 10 20 12 19 15S14 15 12 12ZM12 12C11.5 17 8 20 5.5 18S8 13 12 12Z";
+/// On a phone, the music and the air are two large keys over the map.
+fun Keys(): Node {
+    return <div class={s.cockpitKeys} data-lift="34">
+        <button type="button" class={s.cockpitKey} aria-label={tr(fr: "L’air, ", en: "The air, ") + warm(air())} onClick={airs}><Line size="32" d={FAN}/><b class={s.cockpitHeat(tall: true)}>{warm(air())}</b></button>
+        <button type="button" class={s.cockpitKey} aria-label={songSays()} onClick={sings}><svg viewBox="0 0 30 24" width="42" height="34" fill="none" stroke="#F78BB6" stroke-width="3.4" stroke-linecap="round" aria-hidden="true"><path d={beat()}/></svg></button>
+    </div>;
 }
 fun Line(d: String, size: String): Node { return <svg class={s.cockpitLine} viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={d}/></svg>; }
 
@@ -48,14 +61,15 @@ export fun Cockpit(tall: Bool): Node {
             {if (!tall) <span class={s.cockpitGoal}>{tr(fr: "Étang aux roseaux", en: "Reed Pond")}</span>}
             <span class={s.cockpitRest(tall: tall)}>{left()}</span>
         </div>
-        {if (!tall) <button type="button" class={s.cockpitSong} data-lift="20" aria-label={if (plays()) tr(fr: "Arrêter la musique", en: "Stop the music") else tr(fr: "Lancer la musique", en: "Play the music")} onClick={fun(e: Event) { if (tapped()) { if (!plays()) { setPiece(1 - piece()); }; setPlays(!plays()); } }}>
+        {if (tall) <Keys/>}
+        {if (!tall) <button type="button" class={s.cockpitSong} data-lift="20" aria-label={songSays()} onClick={sings}>
             <svg class={s.cockpitCover} viewBox="0 0 64 64" aria-hidden="true"><path fill="#F78BB6" d="M0 0H64V64H0Z"/><circle cx="43" cy="24" r="12" fill="#FFF0D4"/><path fill="#7A4BC2" d="M0 40Q16 27 34 38T64 34V64H0Z"/><path fill="#2B2A78" d="M0 50Q20 40 38 49T64 46V64H0Z"/></svg>
             <span class={s.cockpitTrack}><b class={s.cockpitTune}>{if (piece() == 0) "Blue Hour" else "Slow Water"}</b><span class={s.cockpitSoft}>{if (plays()) tr(fr: "Soirée", en: "Evening") else tr(fr: "En pause", en: "Paused")}</span></span>
             <svg viewBox="0 0 30 24" width="30" height="24" fill="none" stroke="#F78BB6" stroke-width="3.4" stroke-linecap="round" aria-hidden="true"><path d={beat()}/></svg>
         </button>}
         {if (!tall) <div class={s.cockpitAir} data-lift="24">
             <button type="button" class={s.cockpitWarm} aria-label={tr(fr: "Le siège, ", en: "The seat, ") + warm(seat())} onClick={fun(e: Event) { if (tapped()) { setSeat(warmer(seat())); } }}><Line size="25" d="M7 4L9 14H17V20M9 14L6.5 14.5L7.5 20H17"/><b class={s.cockpitHeat}>{warm(seat())}</b></button>
-            <button type="button" class={s.cockpitWarm} aria-label={tr(fr: "L’air, ", en: "The air, ") + warm(air())} onClick={fun(e: Event) { if (tapped()) { setAir(warmer(air())); } }}><Line size="25" d="M12 12C9 8 10 4 13 4S15 9 12 12ZM12 12C16.5 10 20 12 19 15S14 15 12 12ZM12 12C11.5 17 8 20 5.5 18S8 13 12 12Z"/><b class={s.cockpitHeat}>{warm(air())}</b></button>
+            <button type="button" class={s.cockpitWarm} aria-label={tr(fr: "L’air, ", en: "The air, ") + warm(air())} onClick={airs}><Line size="25" d={FAN}/><b class={s.cockpitHeat}>{warm(air())}</b></button>
         </div>}
     </div>;
 }

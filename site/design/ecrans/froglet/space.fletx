@@ -36,6 +36,7 @@ export fun poseOf(kind: String): Pose {
     if (kind == "mac") { return Pose(c: 0.47, left: 334.0, right: 334.0, yaw: 0.2, foot: 330.0); }
     if (kind == "dial") { return Pose(c: 0.54, left: 168.0, right: 168.0, yaw: 0.2, foot: 304.0); }
     if (kind == "iphone") { return Pose(c: 0.5, left: 142.0, right: 142.0, yaw: 0.14, foot: 326.0); }
+    if (kind == "tablet") { return Pose(c: 0.5, left: 202.0, right: 202.0, yaw: 0.16, foot: 326.0); }
     if (kind == "watch") { return Pose(c: 0.56, left: 128.0, right: 144.0, yaw: -0.16, foot: 306.0); }
     if (kind == "car") { return Pose(c: 0.425, left: 500.0, right: 500.0, yaw: -0.06, foot: 332.0); }
     if (kind == "car-tall") { return Pose(c: 0.5, left: 248.0, right: 248.0, yaw: -0.08, foot: 326.0); }

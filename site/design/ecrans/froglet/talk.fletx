@@ -104,16 +104,20 @@ fun Flower(): Node { return <svg viewBox="-24 -24 48 48" width="32" height="32" 
 fun Arrow(): Node { return <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>; }
 /// What Lily answers.
 fun answer(to: String, turn: Int): String {
-    const t = to.toLower();
-    const has = fun(l: List<String>): Bool { for (w in l) { if (t.contains(w)) { return true; } }; return false; };
-    if (t == "") { return tr(fr: "Elle est jolie. Je la garde.", en: "It’s pretty. I’m keeping it."); }
+    // (whole words: "Achille" says no hi)
+    const low = to.toLower();
+    var t = " ";
+    for (i in 0..low.length) { const c = low.substring(i, 1); t = t + (if (".,;:!?’'-…()".contains(c)) " " else c); }
+    t = t + " ";
+    const has = fun(l: List<String>): Bool { for (w in l) { if (t.contains(" " + w + " ") || t.contains(" " + w + "s ")) { return true; } }; return false; };
+    if (to == "") { return tr(fr: "Elle est jolie. Je la garde.", en: "It’s pretty. I’m keeping it."); }
     if (has(["mouche", "fly", "flies", "bug"])) { return tr(fr: "Pas de mouches sur ma part.", en: "No bugs on my slice."); }
     if (has(["fleur", "flower"])) { return tr(fr: "La fleur est prise.", en: "The flower is taken."); }
-    if (has(["manque", "missing"])) { return tr(fr: "Ils sont tous comme ça.", en: "They all come like that."); }
+    if (has(["manque", "manquent", "missing"])) { return tr(fr: "Ils sont tous comme ça.", en: "They all come like that."); }
     if (has(["part", "faim", "slice", "hungry", "nénuphar", "pad"])) { return tr(fr: "Sers-toi.", en: "Help yourself."); }
     if (has(["où", "where"])) { return tr(fr: "Troisième roseau à gauche.", en: "Third reed on the left."); }
     if (has(["quand", "heure", "when", "time"])) { return tr(fr: "Il est déjà là.", en: "It’s already here."); }
-    if (has(["merci", "thank"])) { return tr(fr: "Avec plaisir.", en: "Any time."); }
+    if (has(["merci", "thank", "thx"])) { return tr(fr: "Avec plaisir.", en: "Any time."); }
     if (has(["bonjour", "salut", "coucou", "bonsoir", "hello", "hi", "hey"])) { return tr(fr: "Coâ !", en: "Ribbit!"); }
     return [tr(fr: "À tout de suite, alors.", en: "See you in a bit, then."), tr(fr: "Ha ! Bien sûr.", en: "Ha! Of course."), tr(fr: "Ne sonne pas. Saute.", en: "Don’t ring. Jump.")][turn % 3];
 }

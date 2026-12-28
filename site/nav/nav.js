@@ -12,8 +12,8 @@ const WORDS = {
 export function nav({ lang = 'en', here = '', root = '../' } = {}) {
   const t = WORDS[lang] ?? WORDS.en, keep = new URLSearchParams(location.search).has('plan') ? '&plan' : '', name = id => PAGES[id][lang][0], line = id => PAGES[id][lang][1], group = PAGES[here]?.group
   const at = ({ url, ask = '' }) => url.includes('{lang}') ? url.replace('{lang}', lang) : `${url}?lang=${lang}${ask}${keep}`
-  const to = id => `href="${root}${at(PAGES[id])}"${id === here ? ' aria-current="page"' : id === PAGES[here]?.of ? ' aria-current="true"' : ''}`, full = id => PAGES[id][lang][2] ?? name(id), link = id => `<a ${to(id)}>${name(id)}</a>`, own = GUIDES.filter(id => PAGES[id].of === here), aside = [...BESIDE.filter(ready), ...GUIDES]
-  const page = id => `<li><a class="nav-page" ${to(id)}>${PICTURES[id]}<b>${name(id)}</b><span>${line(id)}</span></a></li>`, small = id => `<li><a ${to(id)}>${PICTURES[id]}${full(id)}</a></li>`
+  const to = (id, all) => `${PAGES[id].said ? `aria-label="${PAGES[id].said}${all ? `. ${line(id)}` : ''}" ` : ''}href="${root}${at(PAGES[id])}"${id === here ? ' aria-current="page"' : id === PAGES[here]?.of ? ' aria-current="true"' : ''}`, full = id => PAGES[id][lang][2] ?? name(id), link = id => `<a ${to(id)}>${name(id)}</a>`, own = GUIDES.filter(id => PAGES[id].of === here), aside = [...BESIDE.filter(ready), ...GUIDES]
+  const page = id => `<li><a class="nav-page" ${to(id, true)}>${PICTURES[id]}<b>${name(id)}</b><span>${line(id)}</span></a></li>`, small = id => `<li><a ${to(id)}>${PICTURES[id]}${full(id)}</a></li>`
   const groups = Object.keys(GROUPS).filter(g => inside(g).length), alone = BAR.filter(b => !GROUPS[b] && !PAGES[b].near && ready(b))
   const languages = () => `<div class="choice" role="radiogroup" aria-label="${t.language}">${Object.entries(LANGUAGES).map(([k, [short, full]]) => `<button type="button" role="radio" data-v="${k}" aria-checked="${k === lang}" aria-label="${full}">${short}</button>`).join('')}</div>`
   const bar = document.querySelector('.nav') ?? document.createElement('header'), logo = `<a class="nav-logo" href="${root}home/?lang=${lang}${keep}" aria-label="${t.home}">${LOGO}LilyFrame</a>`
@@ -46,7 +46,7 @@ export function nav({ lang = 'en', here = '', root = '../' } = {}) {
   const follow = () => bar.classList.toggle('follows', scrollY > 24); addEventListener('scroll', follow, { passive: true }); follow()
 
   const next = document.querySelector('.nav-next'), n = after(here)
-  if (next && n) next.innerHTML = `<a ${to(n)}>${PICTURES[n]}<span><small>${t.next}</small><b>${name(n)}</b><span>${line(n)}</span></span></a>`
+  if (next && n) next.innerHTML = `<a ${to(n, true)}>${PICTURES[n]}<span><small>${t.next}</small><b>${name(n)}</b><span>${line(n)}</span></span></a>`
   const foot = document.querySelector('.nav-foot'), column = (title, ids) => ids.length ? `<div><h2>${title}</h2><ul>${ids.map(id => `<li><a ${to(id)}>${full(id)}</a></li>`).join('')}</ul></div>` : ''
   if (foot) foot.innerHTML = `<div class="rows"><div>${logo}<p>${t.say}</p></div>${groups.map(g => column(GROUPS[g][lang], listed(g))).join('')}${column(t.compare, alone)}${column(t.beside, aside)}</div><p class="last"><span>© 2026 Alexandre Taillet</span><span>${t.by}</span><span>${t.marks}</span></p>`
 }
