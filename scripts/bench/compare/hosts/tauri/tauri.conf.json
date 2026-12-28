@@ -1,0 +1,8 @@
+{
+  "productName": "Chat",
+  "version": "1.0.0",
+  "identifier": "local.lilyframe-bench.tauri",
+  "build": { "frontendDist": "../../pages/chat" },
+  "app": { "windows": [], "security": { "csp": null } },
+  "bundle": { "active": false }
+}

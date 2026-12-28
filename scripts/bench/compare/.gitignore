@@ -1,0 +1,7 @@
+engines/*
+!engines/README.txt
+results/
+.helpers/
+hosts/tauri/target/
+hosts/tauri/gen/
+pages/chat-froglet/.lily/

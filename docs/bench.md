@@ -72,6 +72,7 @@ In [`scripts/bench/pages`](../scripts/bench/pages); each opens in any browser.
 | Which CSS we take, against Edge, value by value; what each property costs in time and memory | [the CSS control page](css-control.md) |
 | Which CSS we take, beside Chrome, Safari and Firefox | [css-support.md](css-support.md), made by `docs/css-control/support.py` |
 | How near a real page's boxes and pixels are to Edge's | [fidelity.md](fidelity.md), `scripts/fidelity` |
+| What the same small application takes in LilyFrame, Electron, Tauri and CEF: size, memory, opening, response (macOS) | [`scripts/bench/compare`](../scripts/bench/compare/README.md) |
 | What a site takes in Unbound Browser on macOS, against Brave and WebKit | [browser-benchmarks.md](browser-benchmarks.md) |
 | Whether the code is right: the suites, WPT | [browser-tests.md](browser-tests.md) |
 | How fast the layout is | [rust-ui-layout-speed.md](rust-ui-layout-speed.md) |

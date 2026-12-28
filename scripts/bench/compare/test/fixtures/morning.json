@@ -1,0 +1,194 @@
+{
+ "schema": "lilyframe-bench/1",
+ "taken": "2026-12-27T13:04:48.818Z",
+ "page": "chat",
+ "size": "480x360",
+ "hidden": false,
+ "wait": 10,
+ "runs": 5,
+ "machine": {
+  "model": "MacBookPro18,3",
+  "chip": "Apple M1 Pro",
+  "cores": 8,
+  "memoryGB": 16,
+  "system": "macOS 27.0 (26A428)",
+  "screen": {
+   "hz": 120,
+   "varies": true,
+   "slowest": 24,
+   "scale": 2
+  },
+  "power": "mains",
+  "node": "v26.5.0"
+ },
+ "load": {
+  "min": 3.92578125,
+  "max": 7.85986328125
+ },
+ "engines": {
+  "froglet": {
+   "version": "FrogLight of 2026-12-27 (main 5cefe070)"
+  },
+  "v8": {
+   "version": "FrogLight of 2026-12-27 (main 5cefe070), v8 crate 152.2.0"
+  },
+  "quickjs": {
+   "version": "FrogLight of 2026-12-27 (main 5cefe070), quickjs-ng 0.18.0"
+  },
+  "electron": {
+   "version": "Electron 44.10.2, Chromium 152.0.7977.169"
+  }
+ },
+ "missing": [],
+ "memory": {
+  "froglet": [
+   {
+    "total": 29.907,
+    "graphics": 7.531,
+    "rest": 22.376,
+    "processes": 1
+   },
+   {
+    "total": 24.72,
+    "graphics": 7.531,
+    "rest": 17.189,
+    "processes": 1
+   },
+   {
+    "total": 28.954,
+    "graphics": 7.531,
+    "rest": 21.423,
+    "processes": 1
+   },
+   {
+    "total": 26.673,
+    "graphics": 7.391,
+    "rest": 19.282,
+    "processes": 1
+   },
+   {
+    "total": 28.563,
+    "graphics": 7.375,
+    "rest": 21.188,
+    "processes": 1
+   }
+  ],
+  "quickjs": [
+   {
+    "total": 35.673,
+    "graphics": 7.516,
+    "rest": 28.157,
+    "processes": 1
+   },
+   {
+    "total": 36.032,
+    "graphics": 7.391,
+    "rest": 28.641,
+    "processes": 1
+   },
+   {
+    "total": 35.876,
+    "graphics": 7.375,
+    "rest": 28.501,
+    "processes": 1
+   },
+   {
+    "total": 35.813,
+    "graphics": 7.375,
+    "rest": 28.438,
+    "processes": 1
+   },
+   {
+    "total": 36.329,
+    "graphics": 7.516,
+    "rest": 28.813,
+    "processes": 1
+   }
+  ],
+  "v8": [
+   {
+    "total": 33.064,
+    "graphics": 7.375,
+    "rest": 25.689,
+    "processes": 1
+   },
+   {
+    "total": 33.579,
+    "graphics": 7.391,
+    "rest": 26.188,
+    "processes": 1
+   },
+   {
+    "total": 33.642,
+    "graphics": 7.531,
+    "rest": 26.111,
+    "processes": 1
+   },
+   {
+    "total": 36.376,
+    "graphics": 7.391,
+    "rest": 28.985,
+    "processes": 1
+   },
+   {
+    "total": 33.97,
+    "graphics": 7.516,
+    "rest": 26.454,
+    "processes": 1
+   }
+  ],
+  "electron": [
+   {
+    "total": 95.067,
+    "graphics": 6.938,
+    "rest": 88.129,
+    "processes": 4
+   },
+   {
+    "total": 91.474,
+    "graphics": 6.828,
+    "rest": 84.646,
+    "processes": 4
+   },
+   {
+    "total": 92.489,
+    "graphics": 7.984,
+    "rest": 84.505,
+    "processes": 4
+   },
+   {
+    "total": 92.833,
+    "graphics": 6.844,
+    "rest": 85.989,
+    "processes": 4
+   },
+   {
+    "total": 92.599,
+    "graphics": 8.016,
+    "rest": 84.583,
+    "processes": 4
+   }
+  ]
+ },
+ "disk": {
+  "froglet": {
+   "bytes": 26408970,
+   "files": 10
+  },
+  "quickjs": {
+   "bytes": 31761338,
+   "files": 10
+  },
+  "v8": {
+   "bytes": 76569114,
+   "files": 10
+  },
+  "electron": {
+   "bytes": 300557923,
+   "files": 270
+  }
+ },
+ "notes": [
+  "Measured on the morning of 27 December 2026 with the scripts this tool was made from."
+ ]
+}
