@@ -11,7 +11,7 @@ page { * { box-sizing: border-box } }
 
 style talk-app { width: 252px; height: 252px; padding: 15px 15px 0; color: ink; font-size: 16px; line-height: 1.35 }
 style talk-line { display: flex; direction: row; margin-bottom: 9px; variant mine { justify: flex-end } }
-style talk-bubble { max-width: 232px; radius: 19px; background: #ffffff; variant photo { padding: 7px } variant mine { background: mine; color: #ffffff } }
+style talk-bubble { max-width: 232px; radius: 19px; background: #ffffff; variant photo { padding: 7px } variant mine { background: mine; color: #ffffff } variant gift { background: none } }
 style talk-said { margin: 0; padding: 8px 16px; font-size: 18px; line-height: 23px; variant under { padding: 6px 7px 1px; font-weight: 500; font-size: 19px } }
 style talk-photo { display: block; width: 182px; height: 109px; radius: 13px; background: #D5F1EC; variant large { width: 206px; height: 124px } }
 
@@ -19,7 +19,7 @@ style talk-phone { position: relative; width: 300px; height: 620px; color: ink; 
 style talk-wash { position: absolute; left: 0; right: 0; top: 534px; bottom: 0; background: low }
 style talk-thread { position: absolute; left: 0; right: 0; top: 106px; bottom: 86px; display: flex; direction: column; justify: flex-end; padding: 14px 14px 20px }
 style talk-date { margin: 0 4px 0; font-size: 14px }
-style talk-row { display: flex; direction: row; margin-top: 7px; variant mine { justify: flex-end } }
+style talk-row { flex: none; display: flex; direction: row; margin-top: 7px; variant mine { justify: flex-end } }
 style talk-text { margin: 0; padding: 9px 14px; variant under { padding: 6px 7px 1px; font-weight: 500 } }
 style talk-writing { display: flex; direction: row; align: center; gap: 6px; height: 40px; margin: 0; padding: 0 17px }
 style talk-dot { display: block; width: 7px; height: 7px; radius: 50%; background: ink; opacity: 0.3; transition: opacity 250ms; variant lit { opacity: 1 } }
@@ -32,6 +32,6 @@ style talk-place { font-size: 14px }
 style talk-others { position: relative; display: flex; direction: row; align: center; gap: 3px; height: 54px; padding: 0 8px 0 12px }
 style talk-news { position: absolute; right: -2px; top: -2px; min-width: 24px; padding: 0 6px; radius: 12px; background: sun; font-weight: 500; font-size: 15px; line-height: 24px; text-align: center }
 style talk-camera { position: absolute; z-index: 9; left: 140px; top: 16px; width: 20px; height: 20px; radius: 12px; background: #07090A; variant island { left: 108px; top: 13px; width: 84px; height: 23px } }
-style talk-foot { position: absolute; left: 14px; right: 14px; top: 554px; display: flex; direction: row; align: center; gap: 8px }
-style talk-field { flex: 1; height: 46px; padding: 0 18px; radius: 23px; background: #ffffff; color: soft; line-height: 46px }
-style talk-draw { display: flex; align: center; justify: center; flex: none; width: 46px; height: 46px; radius: 50%; background: sun }
+style talk-foot { position: absolute; left: 14px; right: 14px; top: 554px; margin: 0; display: flex; direction: row; align: center; gap: 8px }
+style talk-field { flex: 1; width: 40px; height: 46px; margin: 0; padding: 0 18px; border: 0; radius: 23px; background: #ffffff; color: ink; font: 400 16px 1.35 Fira, sans-serif; :focus { outline: 3px solid ink; outline-offset: -3px } }
+style talk-draw { display: flex; align: center; justify: center; flex: none; width: 46px; height: 46px; margin: 0; padding: 0; border: 0; radius: 50%; background: sun; color: ink; cursor: pointer; :focus { outline: 3px solid ink; outline-offset: 2px } }

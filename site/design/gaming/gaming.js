@@ -1,6 +1,6 @@
 // Games and real time. The game is never behind the page: it is a screen that stands on it, and its interface floats before that screen, since it is a page of its own.
 // The screen stays while the first four views go by, and takes the pose of each (POSES):
-//   top      four flights, four interfaces, one after the other, by themselves
+//   top      four flights, four interfaces, one after the other, by themselves; for a moment in each, one piece is pointed at and its lines are read (peek.js)
 //   in       one page before the game, then on a computer's glass in its scene
 //   value    no game at all: the page alone, and the lines of code that change it
 //   over     three layers apart: the game, its interface, and the overlay that lies over both
@@ -9,10 +9,11 @@
 // Below, on the plain ground: the engines, the two clocks, and how to write to us.
 import { nav } from '../../nav/nav.js'
 import { marsh, LAMPS, WATER } from './world.js'
-import { FLIGHTS, clamp, mix, soft, swing } from './flights.js'
+import { FLIGHTS, PHONE, clamp, mix, soft, swing } from './flights.js'
 import { huds } from './huds.js'
 import { inside } from './inside.js'
 import { yours, drift } from './yours.js'
+import { peeks } from './peek.js'
 import { words } from './words.js'
 const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', t = words[lang], calm = matchMedia('(prefers-reduced-motion: reduce)').matches, main = document.querySelector('main'), { sin, min, max, PI, abs, exp } = Math
 // (whole and between quotes, for tools/publish.mjs, which follows the files that a page names)
@@ -41,7 +42,7 @@ const $ = s => main.querySelector(s), all = s => [...main.querySelectorAll(s)], 
 let enter = null, wish = false; button.addEventListener('click', () => { if (enter) enter(); else { wish = true; button.setAttribute('aria-busy', 'true') } })
 
 // ---- the world and its camera
-const show = $('.show'), canvas = $('.world canvas'), world = await marsh(canvas, lang), made = Object.fromEntries(Object.entries(huds).map(([k, f]) => { const h = f(t); page.append(h.e); return [k, h] })), ORDER = ['adventure', 'flight', 'race', 'board'], GO = 2.5, one = inside(world, t, lang, calm), places = all('.inside .lines li'), me = yours({ world, t, lang, calm, page, canvas, rig, old: one.desk, leave: () => leave() });
+const show = $('.show'), canvas = $('.world canvas'), world = await marsh(canvas, lang), made = Object.fromEntries(Object.entries(huds).map(([k, f]) => { const h = f(t); page.append(h.e); return [k, h] })), ORDER = ['adventure', 'flight', 'race', 'board'], GO = 2.5, one = inside(world, t, lang, calm), places = all('.inside .lines li'), me = yours({ world, t, lang, calm, page, canvas, rig, old: one.desk, leave: () => leave() }), peek = peeks({ rig, made, ready: () => { if (calm && ready && !me.on) { frame(0); pose(0) } } });
 let ready = false, W = 1, H = 1, time = 0, count = 0, narrow = false, lamps = [0, 0, 0, 0, 0], want = null, scene = 'adventure', clock = 0, from = null, way = 1, SW = 1, SH = 1, fit = 1, camera = null, eye = null, speed = 0, seen = true, air = null
 const POSES = { top: { x: .69, y: .53, k: .97, turn: -22, tilt: 7, gap: 124 }, in: { x: .695, y: .53, k: 1.02, turn: -10, tilt: 4, gap: 84 }, value: { x: .695, y: .53, k: .98, turn: -15, tilt: 5, gap: 0 }, over: { x: .68, y: .53, k: .86, turn: -33, tilt: 9, gap: 190 } }
 /** On a phone: straighter, above the words, in the middle of the height they leave. */
@@ -66,6 +67,7 @@ const fly = name => { if (name === scene) return; from = { scene, clock, at: way
 const hudOf = () => scene === 'still' || (calm && scene === 'desk') ? 'adventure' : scene
 const frame = s => {
   if (me.on) { time += s; me.step(s, W, H, narrow); return }
+  const real = s; s *= peek.pace
   // (the pointer is on the interface: this flight stays, a moment before its end)
   time += s; clock += s; count++; const f = FLIGHTS[scene]; if (view.is === 'top' && held()) clock = min(clock, max(clock - s, f.time - .3)); if (view.is === 'top' && !calm && clock > f.time) return fly(ORDER[(ORDER.indexOf(scene) + 1) % 4]), frame(0)
   way = min(1, way + s / GO); const k = soft(way), now = f.at(clock); let c = now
@@ -73,20 +75,23 @@ const frame = s => {
   const heading = c.turn; camera = c; const asked = want ?? (from && way < .5 ? lamps : f.lamps?.(clock)) ?? [1, 1, 1, 1, 1], goal = asked.map((v, i) => i === hand.lamp ? 1 - (v > .5) : v); lamps = lamps.map((v, i) => clamp(v + clamp(goal[i] - v, -s * (i === hand.lamp ? 4 : 1.4), s * (i === hand.lamp ? 4 : 1.4)), 0, 1)); if (calm) lamps = goal.slice()
   const pads = from?.pads ? drift(from.pads, f.pads(clock, time), k) : (way < .45 && from ? FLIGHTS[from.scene] : f).pads(way < .45 && from ? from.clock : clock, time), high = from?.pads ? { water: mix(from.at?.water ?? WATER, WATER, k) } : null; if (high) c.water = high.water
   if (s && scene === 'race' && way > .4 && count % 9 === 0) { const p = pads[count / 9 % 5 | 0]; world.ring(p.x - 1, p.z, .5) }
+  // (after the lamp, one looks at the phone: the same as when one plays)
+  if (!calm) { const film = view.is === 'top' && scene === 'adventure' && way === 1; if (film && clock > 5) me.pocket(); made.adventure.e.classList.toggle('reads', me.glance(s, c, film && clock > PHONE[0] && clock < PHONE[1])) }
   if (s && eye) speed = mix(speed, Math.hypot(...c.eye.map((v, i) => v - eye[i])) / s * 3.6, .12); eye = c.eye; world.eye = c.eye; world.step(s); if (view.is === 'in') { want = one.lamps; const n = one.k > .5 ? 1 : 0; places.forEach((e, i) => e.classList.toggle('now', calm || i === n)) } if (view.is !== 'value' || hide.v < .99 || calm) world.draw({ ...c, lamps, pads, ...high }); air = { ...c, lamps, pads }; one.step(s, view.is === 'in' && (way > .5 || calm), lamps, W, H, narrow, now_.gap)
   const on = calm || view.is === 'value' || (way > .62 && (view.is !== 'top' || clock < f.time - .25)), id = hudOf(), hud = made[id]; for (const n in made) if (made[n].on !== (on && n === id)) { made[n].on = on && n === id; made[n].e.classList.toggle('on', made[n].on) }
   if (hud) hud.draw({ scene, t: clock, W, H, narrow, spot: world.spot, ground: (x, y) => world.ground(x, y), eye: c.eye, turn: heading, nod: c.nod, speed, lamps, pads, tick: calm || count % 8 === 0 })
+  peek.step({ s: real, scene, clock, W, H, narrow, scale: fit * POSES.top.k * 1.06, ok: view.is === 'top' && way === 1 && on && !press?.on, free: !(hand.on && performance.now() - hand.at < 1200), over: held(), calm })
 }
 
 // ---- how the screen stands: where its middle is, how large, how far it is turned, and how far its layers are from one another
 const spring = (v, stiff, slow = 2 * Math.sqrt(stiff)) => ({ v, to: v, d: 0, step(h) { this.d += ((this.to - this.v) * stiff - this.d * slow) * h; this.v += this.d * h }, set(x) { this.v = this.to = x; this.d = 0 } })
 const pull = spring(0, 70), lure = spring(0, 60)
 const turn = spring(0, 30, 5.2), lean = spring(0, 40), given = v => .5 * Math.tanh(v / .5), hide = spring(0, 22), apart = spring(0, 14)
-const KEYS = ['x', 'y', 'k', 'turn', 'tilt', 'gap'], now_ = { ...POSES.top, k: 0 }, going = Object.fromEntries(KEYS.map(k => [k, spring(POSES.top[k], 13)])), poseOf = () => { if (me.on) return middle(); const p = (narrow ? SMALL : POSES)[view.is], room = free[view.is]; return narrow ? { ...p, y: (BAR + room / 2 + 4) / SH, k: min(fit * p.k, room / (H * (view.is === 'over' ? 1.34 : 1.09))) } : { ...p, y: p.y + 14 / SH, k: p.k * fit } }
+const KEYS = ['x', 'y', 'k', 'turn', 'tilt', 'gap'], now_ = { ...POSES.top, k: 0 }, going = Object.fromEntries(KEYS.map(k => [k, spring(POSES.top[k], 13)])), poseOf = () => { if (me.on) return middle(); let p = (narrow ? SMALL : POSES)[view.is], room = free[view.is]; if (peek.on) p = { ...p, ...(narrow ? { turn: -3, tilt: 2 } : { turn: -8, tilt: 3.5, k: p.k * 1.06 }) }; return narrow ? { ...p, y: (BAR + room / 2 + 4) / SH, k: min(fit * p.k, room / (H * (view.is === 'over' ? 1.34 : 1.09))) } : { ...p, y: p.y + 14 / SH, k: p.k * fit } }
 const under = () => { for (const v in texts) { const e = texts[v], r = narrow ? e.getBoundingClientRect() : null, edge = narrow ? stage.getBoundingClientRect().top + SH * now_.y + H * now_.k * .56 : 0, cut = narrow ? max(0, edge - r.top) : 0; if (e.cut === cut) continue; e.cut = cut; e.style.clipPath = cut ? `inset(${min(cut, r.height).toFixed(1)}px -20px -20px)` : ''; e.style.opacity = cut ? clamp(1 - cut / 190, 0, 1).toFixed(2) : '' } }; addEventListener('scroll', under, { passive: true })
 const pose = s => {
   const p = poseOf(); for (const k of KEYS) { const g = going[k]; g.to = p[k]; if (calm || rig.narrow !== narrow) g.set(p[k]); else g.step(s); now_[k] = g.v } rig.narrow = narrow; hide.to = +(view.is === 'value' && !me.on); apart.to = +(view.is === 'over' && !me.on); if (calm) { hide.set(hide.to); apart.set(apart.to) } else { hide.step(s); apart.step(s) }
-  if (!press) { turn.to = calm || me.on ? 0 : hand.game ? turn.v : .11 * sin(time * .5); turn.step(s); lean.step(s); pull.step(s) } lure.to = +(hand.game && !press && !calm && !narrow && open()) * .055; lure.step(s)
+  if (!press) { turn.to = calm || me.on || peek.on ? 0 : hand.game ? turn.v : .11 * sin(time * .5); turn.step(s); lean.step(s); pull.step(s) } lure.to = +(hand.game && !press && !calm && !narrow && open()) * .055; lure.step(s)
   // the hand brings the window to the middle: on its way it stands up, and the words make room
   const drawn = me.on ? 0 : clamp(max(pull.v, lure.v), 0, 1); if (drawn > .001) { const m = middle(); for (const k of KEYS) now_[k] = mix(now_[k], m[k], drawn) } if (rig.drawn !== drawn) { rig.drawn = drawn; show.style.setProperty('--away', clamp((drawn - .06) * 2.7, 0, 1).toFixed(3)) }
   const { x, y, k, turn: yaw, tilt, gap } = now_, X = SW * x, Y = SH * y, [aside, up] = me.on ? me.head : [0, 0]
@@ -115,12 +120,12 @@ page.addEventListener('pointerleave', () => { hand.on = false; hand.lamp = hand.
 
 // ---- in, and out again
 const begin = () => {
-  if (!open()) return; if (!air) frame(0); button.removeAttribute('aria-busy'); hand.on = hand.game = false; hand.lamp = -1; press = null; stage.classList.remove('held'); for (const k of KEYS) { going[k].v = now_[k]; going[k].d = 0 } pull.set(0); lure.set(0); show.style.setProperty('--away', 0); rig.drawn = 0
+  if (!open()) return; peek.stop(); if (!air) frame(0); button.removeAttribute('aria-busy'); hand.on = hand.game = false; hand.lamp = -1; press = null; stage.classList.remove('held'); for (const k of KEYS) { going[k].v = now_[k]; going[k].d = 0 } pull.set(0); lure.set(0); show.style.setProperty('--away', 0); rig.drawn = 0
   for (const n in made) { made[n].on = false; made[n].e.classList.remove('on') } me.start(air); from = null; stage.dataset.view = 'play'; stage.removeAttribute('aria-hidden'); show.classList.add('playing'); one.off(); tall(); if (calm) requestAnimationFrame(loop)
 }
 const leave = () => {
   if (!me.on) return; const inside = rig.contains(document.activeElement), was = me.stop(); from = { scene, clock, at: was, pads: was.pads }; lamps = was.lamps; clock = 0; way = 0; if (view.is === 'top') scene = 'adventure'; eye = null; camera = air = was; out = performance.now(); stage.dataset.view = view.is; stage.setAttribute('aria-hidden', 'true'); show.classList.remove('playing'); tall(); if (inside) { const to = view.is === 'top' ? button : texts[view.is]; if (to !== button) to.tabIndex = -1; to.focus({ preventScroll: true }) }
-  for (const e of all('[data-flight]')) e.classList.toggle('now', e.dataset.flight === scene); if (calm) { way = 1; from = null; if (view.is === 'top') clock = 19; for (let i = 0; i < 2; i++) { frame(0); pose(0) } }
+  for (const e of all('[data-flight]')) e.classList.toggle('now', e.dataset.flight === scene); if (calm) { way = 1; from = null; if (view.is === 'top') clock = 24; for (let i = 0; i < 2; i++) { frame(0); pose(0) } }
 }
 
 // ---- the lines that change the page
@@ -183,8 +188,8 @@ const drawClocks = () => {
 // ---- what is in sight, and the time
 const look = new IntersectionObserver(l => { for (const e of l) e.target.share = e.intersectionRatio; const best = all('[data-view]').reduce((a, b) => (b.share ?? 0) > (a.share ?? 0) ? b : a); const is = best.dataset.view; if (is === view.is || !best.share) return; if (me.on) { view.is = is; leave() } view.is = is; stage.dataset.view = is; tall(); if (is === 'top') { want = null; if (!calm) fly('adventure') } else fly(is === 'in' ? 'desk' : 'still'); if (is === 'in') one.begin(); if (is === 'over') want = [1, 1, 1, 1, 1]; if (calm) { way = 1; from = null; if (is === 'top') { scene = 'adventure'; clock = 9.4 } frame(0); play(0); pose(0); frame(0) } }, { threshold: [0, .2, .4, .5, .6, .8, 1] }); for (const e of all('[data-view]')) look.observe(e)
 new IntersectionObserver(l => { seen = l.at(-1).isIntersecting; if (!seen && me.on) leave() }).observe(stage); new IntersectionObserver(l => { shownAt = l.at(-1).isIntersecting }, { threshold: .4 }).observe(five); new IntersectionObserver(l => { ticking = l.at(-1).isIntersecting }).observe(clocks)
-stage.dataset.view = 'top'; $('[data-flight=adventure]').classList.add('now'); if (calm) { clock = 19; flow = 12.6 } size(); new ResizeObserver(size).observe(stage); drawClocks(); new ResizeObserver(drawClocks).observe(clocks)
+stage.dataset.view = 'top'; $('[data-flight=adventure]').classList.add('now'); if (calm) { clock = 24; flow = 12.6 } size(); new ResizeObserver(size).observe(stage); drawClocks(); new ResizeObserver(drawClocks).observe(clocks)
 let last = 0; ready = true; const loop = now => { if (calm && !me.on) { last = 0; return } const gap = now - last; if (!document.hidden && gap > 14) { const s = last ? min(.05, gap / 1000) : 0; last = now; if (seen) { play(s); frame(s); pose(s); through(s) } line5(s); if (ticking && !calm) { flow += s * .95; drawClocks() } } requestAnimationFrame(loop) }
 if (calm) { const again = () => { frame(0); if (!world.picture.set) setTimeout(again, 120); else setTimeout(() => frame(0), 700) }; again() } else requestAnimationFrame(loop)
 enter = begin; if (wish) begin()
-window.gaming = { me, begin, leave, hand, POSES, fly, view, world, get scene() { return scene }, skip(v) { clock = v; way = 1; from = null } }; window.done = true
+window.gaming = { me, peek, begin, leave, hand, POSES, fly, view, world, get scene() { return scene }, skip(v) { clock = v; way = 1; from = null } }; window.done = true

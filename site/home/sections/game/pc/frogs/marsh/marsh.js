@@ -13,7 +13,7 @@ const WORDS = {
     home: { nour: 'Home. She counted 214 stars.', basile: 'Home. The guitar is dry.', ines: 'Home, with a crate of oranges.', theo: 'Home. His hands are cold.', mint: 'Home, soaked, and very happy.' },
     state: ['still missing', 'home'], quote: (words) => `“${words}”`,
     call: (name) => `Call ${name}`, find: { nour: 'Find her lamp', basile: 'Find his lamp', ines: 'Find her lamp', theo: 'Find his lamp', mint: 'Find your lamp' },
-    until: 'Under water in', under: 'Under water', dry: 'The water can rise now',
+    news: 'News of everyone', until: 'Under water in', under: 'Under water', dry: 'The water can rise now',
     word: { none: 'Light a lamp, and one of them comes home.', nour: 'Lily is back. I kept her a slice of lily pad.', basile: 'Mint is back. He wants to play us something.', ines: 'Moss is back. Oranges for everyone, all week.', theo: 'Dew is back. His lily pad went on without him.', mint: 'You are back. Here is a towel.', all: 'They are all here. I am going to bed.', high: 'The water is very high. Stay on the boards.' },
   },
   fr: {
@@ -23,7 +23,7 @@ const WORDS = {
     home: { nour: 'Rentrée. Elle a compté 214 étoiles.', basile: 'Rentré. La guitare est au sec.', ines: 'Rentrée, avec une caisse d’oranges.', theo: 'Rentré. Il a les mains gelées.', mint: 'Rentrée, trempée et ravie.' },
     state: ['toujours dehors', 'au chaud'], quote: (words) => `« ${words} »`,
     call: (name) => `Appeler ${name}`, find: { nour: 'Voir sa lampe', basile: 'Voir sa lampe', ines: 'Voir sa lampe', theo: 'Voir sa lampe', mint: 'Voir votre lampe' },
-    until: 'Inondé dans', under: 'Inondé', dry: 'L’eau peut monter',
+    news: 'Des nouvelles de chacun', until: 'Inondé dans', under: 'Inondé', dry: 'L’eau peut monter',
     word: { none: 'Allumez une lampe, et l’un d’eux rentrera.', nour: 'Lily est rentrée. Je lui ai gardé une part de nénuphar.', basile: 'Mint est rentré. Il veut nous jouer un morceau.', ines: 'Moss est rentrée. Des oranges pour tous.', theo: 'Dew est rentré. Son nénuphar, non.', mint: 'Vous êtes de retour. Voici une serviette.', all: 'Ils sont tous là. Je vais me coucher.', high: 'L’eau est très haute. Restez sur les planches.' },
   },
 }[lang];
@@ -78,9 +78,10 @@ function draw() {
 
 // ---- the sheet: the five friends, one of them open. Who is missing still sits on a lily pad
 $('.faces').innerHTML = WHO.map((who) => `<li><button data-who="${who}"><img src="../hud/art/${who}.svg" alt=""><svg viewBox="0 0 100 100"><path class="wet" d="M0 80H100V100H0Z"/><path class="leaf" d="M12 80A38 8 0 1 0 88 80A38 8 0 1 0 12 80Z"/></svg></button><i></i></li>`).join('');
+$('.news h2').textContent = WORDS.news; $('.news ul').innerHTML = WHO.map((who) => `<li style="--tint:${TINTS[who]}"><img src="../hud/art/${who}.svg" alt=""><b>${NAMES[who]}</b><p></p></li>`).join('');
 function tell() {
   const out = WHO.filter((_, i) => !lit(i)).length, who = open ?? first(), i = WHO.indexOf(who), back = lit(i), text = $('.friend p');
-  $('h2').textContent = WORDS.missing[out];
+  $('h2').textContent = WORDS.missing[out]; $$('.news p').forEach((p, k) => { p.textContent = WORDS[lit(k) ? 'home' : 'out'][WHO[k]]; });
   $$('.faces button').forEach((b, k) => { b.classList.toggle('home', lit(k)); b.classList.toggle('open', k === i); b.setAttribute('aria-label', `${NAMES[WHO[k]]}, ${WORDS.state[+lit(k)]}`); });
   marks.pads.forEach((p, k) => { p.classList.toggle('chosen', k === i); p.style.zIndex = k === i ? 1 : ''; });
   $('.friend').style.setProperty('--tint', TINTS[who]); $('h3').textContent = NAMES[who];

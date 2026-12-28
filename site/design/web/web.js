@@ -1,17 +1,18 @@
-// LilyFrame Web, the whole page. One app all along, a running diary written in Froglet, and one pink line: it cuts the app in two frames, it arrives with the
+// LilyFrame{work}, the whole page. One app all along, a running diary written in Froglet, and one pink line: it cuts the app in two frames, it arrives with the
 // files a visitor receives, it ties each line of code to what it makes, and at the end the app opens along it: a window on one side, a page on the other.
 import { nav } from '../../nav/nav.js'
 import { WEB } from '../../compare/data.js'
 import { words } from './words.js'
 import { APP, frame, follow, cut, window_, browser_ } from './frame.js'
 import { steps } from './steps.js'
+import { server } from './server.js'
 const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', t = words[lang], calm = matchMedia('(prefers-reduced-motion: reduce)').matches, main = document.querySelector('main'), $ = s => main.querySelector(s), { format } = new Intl.NumberFormat(lang === 'fr' ? 'fr-FR' : 'en-GB')
 const END = 70000, TIME = 4200
 // two addresses open this page: web/, and design/web/ in the workshop. The way to the root is the page's to say; its app is found from here
 const ROOT = document.documentElement.dataset.root ?? '../../'
-document.title = 'LilyFrame Web'; nav({ lang, here: 'web', root: ROOT })
+document.title = 'LilyFramework'; nav({ lang, here: 'web', root: ROOT })
 let n = 0; const all = t.all.replace(/<a>/g, () => `<a href="#code" data-step="${n++}">`)
-main.innerHTML = `<section class="web-top"><div><h1>${t.title}</h1><p class="lead">${t.lead}</p><p class="ways"><a class="button main" href="#code">${t.code}</a><a class="link" href="#size">${t.size}</a></p></div>
+main.innerHTML = `<section class="web-top"><div><h1 class="web-name" aria-label="LilyFramework"><span aria-hidden="true">LilyFrame{<b>work</b>}</span></h1><p class="web-says">${t.title}</p><p class="lead">${t.lead} <a href="#server">${t.toServer}</a></p><p class="ways"><a class="button main" href="#code">${t.code}</a><a class="link" href="#size">${t.size}</a></p></div>
 <figure>${frame(t, lang, 'top')}<p class="ages"><span id="top-app">${t.app}</span><span id="top-page">${t.web}</span></p><figcaption>${t.note}</figcaption></figure></section>
 <section class="web-size" id="size"><div class="say"><h2 id="size-name">${t.sizes}</h2><p class="lead">${t.sizesLead}</p></div>
 <div class="race" style="--end:${END}"><ul aria-labelledby="size-name">${Object.entries(WEB).map(([k, v]) => `<li class="${k}" style="--v:${v}"><span class="name">${t.names[k][0]}<small>${t.names[k][1]}</small></span><span class="lane"><i></i><b>0<small>+</small></b></span><strong>${format(v)} ${t.bytes}</strong></li>`).join('')}</ul><u aria-hidden="true"><i></i></u></div>
@@ -33,4 +34,11 @@ let count = 0; const counts = rows.map(r => r.querySelector('b').firstChild); if
 
 // The app opens along the line.
 const halves = $('.halves'); if (calm) halves.classList.add('open'); else new IntersectionObserver((l, eye) => { if (l.some(e => e.isIntersecting)) { eye.disconnect(); setTimeout(() => halves.classList.add('open'), 700) } }, { threshold: .55 }).observe(halves)
-if (['#size', '#code', '#change'].includes(location.hash)) $(location.hash).scrollIntoView({ behavior: 'instant' })
+const goTo = () => { if (/^#(size|code|change|server|roles|rest)$/.test(location.hash)) $(location.hash)?.scrollIntoView({ behavior: 'instant' }) }; goTo()
+server(main, t, lang, calm).then(goTo, e => console.error(e))
+
+// The name: what stands between braces is a value. It takes the three things one project gives, once, and becomes the name.
+const word = $('.web-name b'); if (!calm) document.fonts.ready.then(async () => {
+  const wait = ms => new Promise(r => setTimeout(r, ms)), own = word.textContent, wide = w => { word.textContent = w; word.style.width = ''; return word.getBoundingClientRect().width }, all = [...t.values, own], sizes = all.map(wide); word.textContent = own; word.style.width = sizes.at(-1) + 'px'; await wait(500)
+  for (const [i, w] of all.entries()) { word.classList.add('turns'); await wait(150); word.textContent = w; word.style.width = sizes[i] + 'px'; await wait(270); word.classList.remove('turns'); await wait(680) } word.style.width = ''
+})

@@ -20,3 +20,5 @@ style run-far {
 style run-unit { font-size: 22px; letter-spacing: 0; }
 style run-told { position: absolute; left: 0; right: 0; width: fit-content; margin: 0 auto; text-align: center; font-weight: 500; font-size: 16px; line-height: 1.3; white-space: nowrap; }
 style run-time { position: absolute; left: 0; right: 0; width: fit-content; margin: 0 auto; text-align: center; font-style: normal; font-weight: 500; font-size: 21px; line-height: 1.3; white-space: nowrap; font-variant-numeric: tabular-nums }
+// the whole face can be pressed
+style run-next { position: absolute; left: 0; top: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; :focus { outline: 4px solid #ffffff; outline-offset: -8px } }

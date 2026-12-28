@@ -1,0 +1,5 @@
+record Week { id: Int, runs: Int }
+
+class WeeksApi {
+    http get "/weeks/{id}" week(id: Int): Week;
+}

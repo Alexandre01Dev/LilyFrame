@@ -1,0 +1,7 @@
+role client
+import lilyframe.browser.{browserRest};
+import lilyframe.crud.client.{client};
+import model.{Run, RunDraft, RunPage, writeDraft, readRun, readPage};
+
+const runs = client<RunDraft, Run, RunPage>("/runs", browserRest, writeDraft, readRun, readPage);
+export async fun create(draft: RunDraft): Run { return await runs.create(draft); }

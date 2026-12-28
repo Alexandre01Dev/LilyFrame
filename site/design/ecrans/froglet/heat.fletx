@@ -3,9 +3,19 @@ include "heat.moss" as s;
 import kit.{tr};
 import sums.{sine, cosine};
 import colour.{painted, shade};
+import hand.{handUses};
 
 // The thermostat: its colour is the warmth. set: half degrees above or below 21.5, the same on every screen that plays.
+// fine: what a hand has turned of the next half degree.
 store { set: Int = 0 }
+var fine: Float = 0.0;
+/// The ring in a hand: by how many degrees.
+export fun heatBy(by: Float) {
+    handUses();
+    fine = fine + by * 2.0;
+    const whole = Int(fine);
+    if (whole != 0) { fine = fine - Float(whole); const to = set() + whole; setSet(if (to < -15) -15 else if (to > 13) 13 else to); }
+}
 
 export fun setHeat(by: Int) { setSet(by); }
 export fun heatSet(): Int { return set(); }
@@ -38,6 +48,8 @@ export fun Heat(): Node {
                 <circle cx={84.0 + 68.0 * sine(reach(degrees()))} cy={84.0 - 68.0 * cosine(reach(degrees()))} r="11" fill="#1E1205"/>
             </svg>
             <b class={s.heatNow} data-lift="54">{said(degrees())}</b>
+            <i class={s.heatHand} role="slider" tabindex="0" data-hand="heat" data-keys="" aria-label={tr(fr: "La température", en: "The temperature")} aria-valuemin="14" aria-valuemax="28" aria-valuenow={degrees().toFixed(1)} aria-valuetext={said(degrees())}
+                onKeyDown={fun(e: Event) { const by: Float = if (e.key == "ArrowRight" || e.key == "ArrowUp") 0.5 else if (e.key == "ArrowLeft" || e.key == "ArrowDown") -0.5 else 0.0; if (by != 0.0) { e.preventDefault(); heatBy(by); } }}></i>
         </div>
         <div class={s.heatTold}>
             <strong class={s.heatRoom} data-lift="62">{tr(fr: "Salon", en: "Living room")}</strong>

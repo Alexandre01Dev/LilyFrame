@@ -6,3 +6,5 @@ style dial-glass { position: absolute; left: 0; top: 0; width: 300px; height: 30
 style dial-now { position: absolute; left: 0; right: 0; top: 101px; font-weight: 500; font-size: 87px; line-height: 1; letter-spacing: -0.055em; padding-left: 0.16em }
 style dial-room { position: absolute; left: 0; right: 0; top: 69px; font-size: 20px; line-height: 1.2; color: #ffffffc7 }
 style dial-says { position: absolute; left: 0; right: 0; top: 203px; font-size: 17px; line-height: 1.2; color: #ffffffc7 }
+// what a hand turns: the marks, all around
+style dial-ring { position: absolute; left: 0; top: 0; width: 300px; height: 300px; radius: 50%; cursor: grab; :focus { outline: 5px solid #FFCF5C; outline-offset: -9px } }

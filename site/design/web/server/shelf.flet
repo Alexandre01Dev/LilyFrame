@@ -1,0 +1,15 @@
+role device
+import lilyframe.http.{connect};
+import model.{Run, RunDraft, writeDraft, readRun};
+
+/// The same address as the page's, from the app's own window.
+const call = connect("diary", "https://api.example.org");
+export async fun send(draft: RunDraft): Run {
+    const answer = await call("POST", "/runs", writeDraft(draft));
+    if (answer.status != 201) { throw Error("LILY_NETWORK", "The run was not kept."); }
+    return readRun(answer.body);
+}
+
+const here: List<Run> = [];
+/// And one of each stays on the device.
+export fun copy(run: Run): Run { here.add(run); return run; }

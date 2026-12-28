@@ -1,12 +1,26 @@
 include std.dom;
 include "drive.moss" as s;
-import sums.{sine, below};
+import kit.{tr};
+import sums.{sine, below, mix};
+import hand.{tapped};
 
 // The car, on a screen of any size. The app paints it on a canvas; the same shapes are an SVG here.
 // way: how far the road has gone by, in dashes.
-store { way: Float = 0.0 }
+// pace: how fast it goes, and wish: how fast one wants to go.
+store { way: Float = 0.0; pace: Float = 72.0; wish: Float = 72.0 }
 
-export fun drives(by: Float) { setWay(way() + by - Float(below(way() + by))); }
+export fun drives(by: Float) {
+    if (pace() != wish()) { const near: Float = mix(pace(), wish(), 0.14); setPace(if (max(near - wish(), wish() - near) < 0.4) wish() else near); }
+    const to: Float = way() + by * pace() / 72.0;
+    setWay(to - Float(below(to)));
+}
+export fun drivesAgain() { setWish(72.0); }
+fun faster() {
+    const was: Float = pace();
+    setWish(if (wish() < 60.0) 72.0 else if (wish() < 80.0) 90.0 else if (wish() < 100.0) 110.0 else 50.0);
+    // (when the animation is stopped, nothing brings it there little by little)
+    setTimeout(fun() { if (pace() == was) { setPace(wish()); } }, 200);
+}
 
 /// The hills behind the road, on a screen of any size.
 fun hill(wide: Float, high: Float, y: Float, tall: Float, long: Float, from: Float): String {
@@ -56,7 +70,8 @@ export fun Drive(wide: Float, high: Float, corner: Float): Node {
                 <rect x="-11" y="-15" width="22" height="8" rx="2" fill="#C9DADF"/>
             </g>
         </svg>
-        <b class={s.driveSpeed} data-lift="76">72</b>
+        <b class={s.driveSpeed} data-lift="76">{str(Int(pace() + 0.5))}</b>
         <span class={s.driveUnit} data-lift="58">km/h</span>
+        <button type="button" class={s.driveFaster} aria-label={tr(fr: "Changer de vitesse", en: "Change speed")} onClick={fun(e: Event) { if (tapped()) { faster(); } }}></button>
     </div>;
 }

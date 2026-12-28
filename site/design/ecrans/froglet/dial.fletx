@@ -3,16 +3,21 @@ include "dial.moss" as s;
 import kit.{tr};
 import sums.{sine, cosine, held, mix};
 import colour.{painted, between, shade};
+import hand.{handUses};
 
 // The thermostat as an object: a round black glass, the temperature, and a mark for each tenth of a turn of its ring. The ring is WebGL's (gaps.md).
 // since: for how many seconds a hand has been turning it, by itself: up, a rest, down, a rest.
-store { since: Float = 0.0 }
+// held_: the temperature that someone has chosen, or 0: it turns by itself.
+store { since: Float = 0.0; chosen: Float = 0.0 }
 
-export fun dialTurns(by: Float) { setSince(if (since() + by > 10.0) since() + by - 10.0 else since() + by); }
-export fun dialAgain() { setSince(0.0); }
+export fun dialTurns(by: Float) { if (chosen() == 0.0) { setSince(if (since() + by > 10.0) since() + by - 10.0 else since() + by); } }
+export fun dialAgain() { setSince(0.0); setChosen(0.0); }
+/// The ring in a hand: by how many degrees it is turned, or one step from the keyboard.
+export fun dialBy(by: Float) { handUses(); setChosen(held(wanted() + by, 14.0, 28.0)); }
 
 /// The temperature wanted at this moment.
 fun wanted(): Float {
+    if (chosen() > 0.0) { return chosen(); }
     const at = [0.0, 1.5, 3.7, 6.4, 8.4, 10.0];
     const to = [18.5, 18.5, 22.5, 22.5, 18.5, 18.5];
     var i = 1;
@@ -28,6 +33,8 @@ fun ember(k: Float): String { return painted(between([11.0, 11.0, 12.0], hue(), 
 /// How far its ring is turned.
 export fun dialAngle(): Float { return angle(wanted()); }
 
+/// How many degrees of warmth one radian of the ring is.
+export fun dialPitch(): Float { return 7.0 / SWEEP; }
 const SWEEP = 2.42;
 fun angle(v: Float): Float { return -SWEEP + (v - 14.0) / 14.0 * 2.0 * SWEEP; }
 fun spoke(a: Float, near: Float, far: Float): String {
@@ -53,6 +60,8 @@ fun said(): String {
 }
 
 export fun Dial(): Node {
+    const ring = <i class={s.dialRing} role="slider" tabindex="0" data-hand="dial" data-keys="" aria-label={tr(fr: "La température", en: "The temperature")} aria-valuemin="14" aria-valuemax="28" aria-valuenow={(Float(Int(wanted() * 2.0 + 0.5)) / 2.0).toFixed(1)} aria-valuetext={said()}
+        onKeyDown={fun(e: Event) { const by: Float = if (e.key == "ArrowRight" || e.key == "ArrowUp") 0.5 else if (e.key == "ArrowLeft" || e.key == "ArrowDown") -0.5 else 0.0; if (by != 0.0) { e.preventDefault(); dialBy(by); } }}></i>;
     return <div class={s.dialFace}>
         <svg class={s.dialGlass} viewBox="0 0 300 300" aria-hidden="true">
             <defs><radialGradient id="dial-ember" gradientUnits="userSpaceOnUse" cx="150" cy="150" r="212.13"><stop offset="0" stop-color={ember(0.42)}/><stop offset=".48" stop-color={ember(0.13)}/><stop offset=".74" stop-color="#0B0B0C"/></radialGradient></defs>
@@ -66,5 +75,6 @@ export fun Dial(): Node {
         <span class={s.dialRoom} data-lift="24">{tr(fr: "Salon", en: "Living room")}</span>
         <b class={s.dialNow} data-lift="40">{said()}</b>
         <span class={s.dialSays} data-lift="24">{if (wanted() > 19.6) tr(fr: "Le chauffage tourne", en: "The heating is on") else tr(fr: "Bonne température", en: "Just right")}</span>
+        {ring}
     </div>;
 }

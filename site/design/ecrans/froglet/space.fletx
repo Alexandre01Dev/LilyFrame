@@ -26,7 +26,21 @@ export fun deviceOf(v: Shape): Device {
     if (v.kind == "dial") { return Device(wide: 372.0, tall: 392.0, most: 1.3, yaw: 0.42, swing: 0.8, lens: 1500.0, screen: 266.0, high: 266.0, round_: 133.0, y: 208.0, z: 0.0, lean: 0.12, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 7.4); }
     if (v.kind == "car") { return Device(wide: 1022.0, tall: 419.0, most: 1.24, yaw: 0.1, swing: 0.42, lens: 2900.0, screen: 940.0, high: 271.0, round_: 26.0, y: 269.5, z: 0.0, lean: 0.07, pitch: 0.0, afloat: 0.0, fill: 0.76, stay: 8.2); }
     if (v.kind == "car-tall") { return Device(wide: 502.0, tall: 520.0, most: 1.24, yaw: 0.1, swing: 0.42, lens: 2900.0, screen: 420.0, high: 372.0, round_: 26.0, y: 320.0, z: 0.0, lean: 0.07, pitch: 0.0, afloat: 0.0, fill: 0.92, stay: 8.2); }
+    if (v.kind == "post") { return Device(wide: 404.0, tall: 488.0, most: 1.14, yaw: 0.42, swing: 0.8, lens: 1700.0, screen: 206.0, high: 234.0, round_: 18.0, y: 338.0, z: 0.0, lean: 0.0, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 4.6); }
     return Device(wide: 756.0, tall: 500.0, most: 1.2, yaw: 0.3, swing: 0.5, lens: 2900.0, screen: 624.0, high: 390.0, round_: 6.0, y: 16.0 + 212.0 * cosine(0.2), z: -212.0 * sine(0.2), lean: 0.2, pitch: 0.17, afloat: 418.0, fill: 0.0, stay: 4.6);
+}
+
+/// How a device stands in the row of the six: how large, how far it goes to the left and to the right of its axis, how it is turned, how far below the horizon its foot is.
+export record Pose { c: Float, left: Float, right: Float, yaw: Float, foot: Float }
+export fun poseOf(kind: String): Pose {
+    if (kind == "mac") { return Pose(c: 0.47, left: 334.0, right: 334.0, yaw: 0.2, foot: 330.0); }
+    if (kind == "dial") { return Pose(c: 0.54, left: 168.0, right: 168.0, yaw: 0.2, foot: 304.0); }
+    if (kind == "iphone") { return Pose(c: 0.5, left: 142.0, right: 142.0, yaw: 0.14, foot: 326.0); }
+    if (kind == "tablet") { return Pose(c: 0.5, left: 202.0, right: 202.0, yaw: 0.16, foot: 326.0); }
+    if (kind == "watch") { return Pose(c: 0.56, left: 128.0, right: 144.0, yaw: -0.16, foot: 306.0); }
+    if (kind == "car") { return Pose(c: 0.425, left: 500.0, right: 500.0, yaw: -0.06, foot: 332.0); }
+    if (kind == "car-tall") { return Pose(c: 0.5, left: 248.0, right: 248.0, yaw: -0.08, foot: 326.0); }
+    return Pose(c: 0.55, left: 128.0, right: 200.0, yaw: -0.2, foot: 312.0);
 }
 
 const GLASS: Look = Look(128, 128, 128, [0.5, 0.0, 0.0, 0.0]);
@@ -82,6 +96,8 @@ export class Stood {
     var right: Float = 0.0
     var bottom: Float = 0.0
     var things: List<Thing> = []
+    /// How a point of its page goes to the picture: three numbers for its x, three for its y, three for what neither changes.
+    var flat: List<Float> = []
     var M: Float32Array
     var T: Float32Array
     var x: Float = 0.0
@@ -117,8 +133,8 @@ export class Stood {
 fun number(v: Float): String { return v.toFixed(9); }
 
 /// o: 0 in the row, 1 open. x, foot: where it stands on the picture; eye: how high the horizon is above its foot; under: how deep it is.
-/// k0, k1: how large a pixel of the page is at both ends; c: the scale of the device; yaw, pitch: how it is turned.
-export fun stand(d: Device, shape: Shape, o: Float, x: Float, foot: Float, eye: Float, under: Float, k0: Float, k1: Float, c: Float, yaw: Float, pitch: Float): Stood {
+/// k0, k1: how large a pixel of the page is at both ends; c: the scale of the device; yaw, pitch: how it is turned; sink: how far a device of the row is under the water.
+export fun stand(d: Device, shape: Shape, o: Float, x: Float, foot: Float, eye: Float, under: Float, k0: Float, k1: Float, c: Float, yaw: Float, pitch: Float, sink: Float = -1.0): Stood {
     const s = solidOf(shape);
     if (s.reach == 0.0) { bounds(d, s); }
     const L: Float = d.lens * max(0.7, c);
@@ -130,7 +146,7 @@ export fun stand(d: Device, shape: Shape, o: Float, x: Float, foot: Float, eye: 
     const mid: Float = mix((shape.high * k0 / 2.0 - under) / c, d.y, o) + sine(pi() * o) * 12.0;
     const tilt: Float = pitch * u;
     const lift: Float = d.afloat * sine(tilt) * u * c;
-    const M = mul(mul(mul(move(0.0, lift, 0.0), turnY(yaw)), turnX(tilt)), sized(c, c, c));
+    const M = mul(mul(mul(move(0.0, lift - max(0.0, sink), 0.0), turnY(yaw)), turnX(tilt)), sized(c, c, c));
     const Q = mul(move(0.0, mid, d.z * o), turnX(-d.lean * o));
     const T = mul(M, Q);
     const seen = Float32Array([1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, -x / L, (eye - foot) / L, 0.0, -1.0 / L, x, foot, 0.0, 1.0]);
@@ -139,7 +155,11 @@ export fun stand(d: Device, shape: Shape, o: Float, x: Float, foot: Float, eye: 
     const r = Stood();
     r.css = "matrix3d(" + number(m.get(0)) + "," + number(m.get(1)) + ",0," + number(m.get(3)) + "," + number(m.get(4)) + "," + number(m.get(5)) + ",0," + number(m.get(7)) + ",0,0,1,0," + number(m.get(12)) + "," + number(m.get(13)) + ",0," + number(m.get(15)) + ")";
     const wet: Float = (high / 2.0 - mid) * c / k;
-    r.under = if (lift != 0.0) 0.0 else max(0.0, wet);
+    // (a device of the row: where its page meets the water, whichever way it leans)
+    r.flat = [m.get(0), m.get(1), m.get(3), m.get(4), m.get(5), m.get(7), m.get(12), m.get(13), m.get(15)];
+    const level: Float = T.get(13) / T.get(5);
+    const deep: Float = (high / 2.0 - level) * c / k;
+    r.under = if (sink >= 0.0) max(0.0, deep) else if (lift != 0.0) 0.0 else max(0.0, wet);
     r.wide = shape.wide * k;
     r.high = shape.high * k;
     r.middle = foot - mid * c - lift;
@@ -151,7 +171,7 @@ export fun stand(d: Device, shape: Shape, o: Float, x: Float, foot: Float, eye: 
     r.lens = L;
     r.c = c;
     r.grown = g;
-    r.cut = if (d.afloat > 0.0) -100000.0 else 2.5;
+    r.cut = if (d.afloat > 0.0) (if (sink > 0.0) 0.0 else -100000.0) else 2.5 * c;
     const R: Float = s.reach * c;
     const near: Float = L / (L - R);
     const tall: Float = max(s.top, high) * c + lift;

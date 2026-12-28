@@ -1,0 +1,11 @@
+include std.json as json;
+
+export record RunDraft { name: String, far: Float, minutes: Int }
+export record Run { id: Int, revision: Int, name: String, far: Float, minutes: Int }
+export record RunPage { items: List<Run>, next: Int }
+
+export fun readDraft(raw: String): RunDraft { return json.decode<RunDraft>(raw); }
+export fun writeDraft(draft: RunDraft): String { return json.encode<RunDraft>(draft); }
+export fun readRun(raw: String): Run { return json.decode<Run>(raw); }
+export fun writeRun(run: Run): String { return json.encode<Run>(run); }
+export fun readPage(raw: String): RunPage { return json.decode<RunPage>(raw); }

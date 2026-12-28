@@ -24,6 +24,11 @@ export fun pageName(id: String): String {
 ${ids.map(id => `    if (id == ${q(id)}) { return tr(fr: ${q(PAGES[id].fr[0])}, en: ${q(PAGES[id].en[0])}); }`).join('\n')}
     return "";
 }
+/// Its name aloud, when it is not the one that is written.
+export fun saidName(id: String, all: Bool): String? {
+${ids.filter(id => PAGES[id].said).map(id => `    if (id == ${q(id)}) { return ${q(PAGES[id].said)} + (if (all) ". " + pageLine(id) else ""); }`).join('\n')}
+    return null;
+}
 /// Its name where nothing else says whose it is.
 export fun fullName(id: String): String {
 ${ids.filter(id => PAGES[id].fr[2]).map(id => `    if (id == ${q(id)}) { return tr(fr: ${q(PAGES[id].fr[2])}, en: ${q(PAGES[id].en[2])}); }`).join('\n')}

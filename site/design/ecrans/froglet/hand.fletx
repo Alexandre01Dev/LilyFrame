@@ -1,0 +1,11 @@
+// The hand on an app that is open. A press uses the app, a pull turns its device: what a button does, it does only when nothing was pulled.
+
+var pulled: Bool = false;
+var used: Bool = false;
+/// The scene says it: a press begins, or has become a pull.
+export fun handPulls(so: Bool) { pulled = so; }
+/// A button of an app asks before it answers. One that answers keeps its device in front a while longer.
+export fun tapped(): Bool { if (!pulled) { used = true; }; return !pulled; }
+export fun handUses() { used = true; }
+/// Whether an app has been used since the last time one asked.
+export fun wasUsed(): Bool { const so = used; used = false; return so; }

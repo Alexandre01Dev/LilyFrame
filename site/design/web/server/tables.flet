@@ -1,0 +1,8 @@
+role server
+import lilyframe.database.{Database, field};
+import lilyframe.orm.{Repository, repository};
+import model.{Run, RunDraft, writeDraft, readRun};
+
+const fields = [field("name", "String"), field("far", "Float"), field("minutes", "Int")];
+const runs = repository<RunDraft, Run>(Database(), "runs", fields, writeDraft, readRun);
+export fun table(): Repository<RunDraft, Run> { return runs; }

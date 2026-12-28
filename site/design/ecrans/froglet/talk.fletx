@@ -1,6 +1,7 @@
 include std.dom;
 include "talk.moss" as s;
 import kit.{tr};
+import hand.{tapped, handUses};
 
 // The messages: a water lily pad that five frogs share, like a pizza.
 
@@ -87,20 +88,64 @@ export fun Talk(): Node {
 }
 
 /// Lily is writing: which of her three dots is lit.
-store { beat: Int = 0 }
+/// said: what has been written since; a flower has no words. typed: what is in the field; writes: Lily is answering.
+record Said { id: Int, mine: Bool, words: String }
+store { beat: Int = 0; said: List<Said> = []; typed: String = ""; writes: Bool = true }
+var clock: Int = 0;
+fun say(mine: Bool, words: String) {
+    var all: List<Said> = [];
+    for (one in said()) { all.add(one); }
+    // (the thread keeps what it has room for)
+    if (all.length > 11) { all.removeAt(0); }
+    all.add(Said(id: if (all.length > 0) all[all.length - 1].id + 1 else 0, mine: mine, words: words));
+    setSaid(all);
+}
+fun Flower(): Node { return <svg viewBox="-24 -24 48 48" width="32" height="32" aria-hidden="true"><Bloom/></svg>; }
+fun Arrow(): Node { return <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>; }
+/// What Lily answers.
+fun answer(to: String, turn: Int): String {
+    // (whole words: "Achille" says no hi)
+    const low = to.toLower();
+    var t = " ";
+    for (i in 0..low.length) { const c = low.substring(i, 1); t = t + (if (".,;:!?’'-…()".contains(c)) " " else c); }
+    t = t + " ";
+    const has = fun(l: List<String>): Bool { for (w in l) { if (t.contains(" " + w + " ") || t.contains(" " + w + "s ")) { return true; } }; return false; };
+    if (to == "") { return tr(fr: "Elle est jolie. Je la garde.", en: "It’s pretty. I’m keeping it."); }
+    if (has(["mouche", "fly", "flies", "bug"])) { return tr(fr: "Pas de mouches sur ma part.", en: "No bugs on my slice."); }
+    if (has(["fleur", "flower"])) { return tr(fr: "La fleur est prise.", en: "The flower is taken."); }
+    if (has(["manque", "manquent", "missing"])) { return tr(fr: "Ils sont tous comme ça.", en: "They all come like that."); }
+    if (has(["part", "faim", "slice", "hungry", "nénuphar", "pad"])) { return tr(fr: "Sers-toi.", en: "Help yourself."); }
+    if (has(["où", "where"])) { return tr(fr: "Troisième roseau à gauche.", en: "Third reed on the left."); }
+    if (has(["quand", "heure", "when", "time"])) { return tr(fr: "Il est déjà là.", en: "It’s already here."); }
+    if (has(["merci", "thank", "thx"])) { return tr(fr: "Avec plaisir.", en: "Any time."); }
+    if (has(["bonjour", "salut", "coucou", "bonsoir", "hello", "hi", "hey"])) { return tr(fr: "Coâ !", en: "Ribbit!"); }
+    return [tr(fr: "À tout de suite, alors.", en: "See you in a bit, then."), tr(fr: "Ha ! Bien sûr.", en: "Ha! Of course."), tr(fr: "Ne sonne pas. Saute.", en: "Don’t ring. Jump.")][turn % 3];
+}
+fun sends(e: Event) {
+    e.preventDefault();
+    if (!tapped()) { return; }
+    const words = typed().trim();
+    setTyped("");
+    say(true, words);
+    const turn = said().length;
+    clearTimeout(clock);
+    setWrites(false);
+    clock = setTimeout(fun() { setWrites(true); clock = setTimeout(fun() { setWrites(false); say(false, answer(words, turn)); }, 1500); }, 600);
+}
 export fun talkWrites() { setBeat(if (beat() == 3) 0 else beat() + 1); }
 
 /// The whole conversation, 300 by 620, on a telephone. island: where the camera of an iPhone is; corner: that of the glass.
 export fun TalkLarge(island: Bool, corner: Float): Node {
     return <div class={s.talkPhone}>
         <i class={s.talkWash} style={{"border-radius": "0 0 " + corner.toFixed(1) + "px " + corner.toFixed(1) + "px"}}></i>
-        <div class={s.talkThread}>
+        <div class={s.talkThread} style={{"clip-path": "inset(0 -100px -100px -100px)"}} role="log" aria-live="polite">
             <p class={s.talkDate}>{tr(fr: "Aujourd’hui", en: "Today")}</p>
             <div class={s.talkRow}><div class={s.talkBubble} data-lift="50"><p class={s.talkText}>{tr(fr: "Nénuphar commandé.", en: "Lily pad ordered.")}</p></div></div>
             <div class={s.talkRow(mine: true)}><div class={s.talkBubble(mine: true)} data-lift="92"><p class={s.talkText}>{tr(fr: "En combien de parts ?", en: "How many slices?")}</p></div></div>
             <div class={s.talkRow}><div class={s.talkBubble(photo: true)} data-lift="50"><Photo large={true}/><p class={s.talkText(under: true)}>{arrived()}</p></div></div>
             <div class={s.talkRow(mine: true)}><div class={s.talkBubble(mine: true)} data-lift="92"><p class={s.talkText}>{missing()}</p></div></div>
-            <div class={s.talkRow}><div class={s.talkBubble} data-lift="50"><p class={s.talkWriting}><i class={s.talkDot(lit: beat() == 0)}></i><i class={s.talkDot(lit: beat() == 1)}></i><i class={s.talkDot(lit: beat() == 2)}></i></p></div></div>
+            {for (one in said()) key(str(one.id)) <div class={s.talkRow(mine: one.mine)}><div class={s.talkBubble(mine: one.mine && one.words != "", gift: one.words == "")} data-lift={if (one.mine) "92" else "50"}>{if (one.words == "") <svg viewBox="-24 -24 48 48" width="74" height="74" role="img" aria-label={tr(fr: "Une fleur", en: "A flower")}><Bloom/></svg> else <p class={s.talkText}>{one.words}</p>}</div></div>}
+            {if (writes()) <div class={s.talkRow}><div class={s.talkBubble} data-lift="50"><p class={s.talkWriting}><i class={s.talkDot(lit: beat() == 0)}></i><i class={s.talkDot(lit: beat() == 1)}></i><i class={s.talkDot(lit: beat() == 2)}></i></p></div></div>}
         </div>
         <div class={s.talkHead}>
             <div class={s.talkAbout} data-lift="40">
@@ -115,9 +160,9 @@ export fun TalkLarge(island: Bool, corner: Float): Node {
             </div>
         </div>
         <i class={s.talkCamera(island: island)}></i>
-        <div class={s.talkFoot} data-lift="56">
-            <span class={s.talkField}>{tr(fr: "Écrire à Lily", en: "Write to Lily")}</span>
-            <i class={s.talkDraw}><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5V19M5 12H19"/></svg></i>
-        </div>
+        <form class={s.talkFoot} data-lift="56" onSubmit={sends}>
+            <input class={s.talkField} type="text" maxlength="70" autocomplete="off" enterkeyhint="send" placeholder={tr(fr: "Écrire à Lily", en: "Write to Lily")} aria-label={tr(fr: "Écrire à Lily", en: "Write to Lily")} value={typed()} onInput={fun(e: Event) { handUses(); setTyped((e.target as Element).value); }}/>
+            <button type="submit" class={s.talkDraw} aria-label={if (typed().trim() == "") tr(fr: "Envoyer une fleur", en: "Send a flower") else tr(fr: "Envoyer", en: "Send")}>{if (typed().trim() == "") <Flower/> else <Arrow/>}</button>
+        </form>
     </div>;
 }

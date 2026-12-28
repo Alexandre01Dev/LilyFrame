@@ -1,4 +1,5 @@
-import words.{canal, park, hill};
+include std.dom;
+import words.{canal, park, hill, lake, wood};
 
 export record Outing { id: Int, name: String, far: Float, minutes: Int }
 
@@ -8,4 +9,13 @@ store {
         Outing(id: 2, name: park(), far: 3.8, minutes: 24),
         Outing(id: 3, name: hill(), far: 7.4, minutes: 52)
     ]
+}
+
+/// Whether there is room for one more: a page that shows two windows has a taller sheet.
+export fun open(): Bool { return runs().length < (if (location.search.contains("two")) 5 else 4); }
+export fun put(far: Float) {
+    if (!open()) { return; }
+    const id = runs().length + 1;
+    runs().add(Outing(id: id, name: if (id == 4) lake() else wood(), far: far, minutes: Int(far * 6.6)));
+    touchRuns();
 }

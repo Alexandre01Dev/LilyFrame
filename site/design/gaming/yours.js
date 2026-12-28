@@ -10,6 +10,7 @@ import { Screen } from '../../home/sections/game/pc/frogs/screen.js'
 import { SCREEN, caps as letters_ } from '../../home/sections/game/pc/frogs/computer.js'
 import { LAPTOP, several, shining } from '../../home/sections/game/pc/frogs/laptop.js'
 import { clamp, mix, soft, swing } from './flights.js'
+import { codes } from './codes.js'
 // (whole and between quotes, for tools/publish.mjs, which follows the files that a page names)
 const PART = '../../home/sections/game/pc/frogs/hud/art/${n}.svg'
 const ROOT = document.documentElement.dataset.root ?? '../../', art = n => `<img src="${PART.replace('../../', ROOT).replace('${n}', n)}" alt="">`
@@ -55,11 +56,27 @@ export function yours({ world, t, lang, calm, page, canvas, rig, old = null, lea
   const mid = Object.assign(document.createElement('i'), { className: 'mid', hidden: true, innerHTML: '<svg viewBox="-20 -20 40 40"><circle r="15"/><circle class="part" r="15" pathLength="1"/></svg>' }); stand.append(mid)
   const sat = v => { e.classList.toggle('seated', v); if (!on) return; if (v) { phone.out = false; free() } else { back(); take() } }
   const given = v => { e.classList.toggle('reads', v); if (!on) return; if (v) free(); else { back(); setTimeout(() => take()) } }
+  // (until a page answers from its frame, nothing here is offered: an engine may not let one read it)
+  const src = `${MARSH}?lang=${lang}`, joins = v => marsh.show(v.frame).then(() => { alive = true; e.classList.add('alive') })
+  /** The phone alone: the film takes it out too. */
+  const pocket = () => { if (phone) return; marsh = site(words); phone = new Phone({ picture, stage: stand, deck: stand, src, title: strings[lang].phone, calm, turn: given }); mine = [phone]; joins(phone) }
   const prepare = () => {
-    if (phone) return; const s = strings[lang], all = { picture, canvas, src: `${MARSH}?lang=${lang}`, calm, turn: sat }; marsh = site(words)
-    const desk = new Screen({ ...SCREEN, ...all, title: s.computer, letters: letters_(lang) }), lid = shining(new Screen({ ...LAPTOP, ...all, title: s.laptop })); phone = new Phone({ picture, stage: stand, deck: stand, src: all.src, title: s.phone, calm, turn: given })
-    seat = several(desk, lid); mine = [desk, lid, phone]; for (const v of mine) marsh.show(v.frame).then(() => { alive = true; e.classList.add('alive') }) // (until a page answers from its frame, nothing here is offered: an engine may not let one read it)
+    pocket(); if (seat) return; const s = strings[lang], all = { picture, canvas, src, calm, turn: sat }, desk = new Screen({ ...SCREEN, ...all, title: s.computer, letters: letters_(lang) }), lid = shining(new Screen({ ...LAPTOP, ...all, title: s.laptop }))
+    seat = several(desk, lid); mine = [desk, lid, phone]; joins(desk); joins(lid)
   }
+  // ---- in the film nobody plays, and the phone comes out all the same: the thumb pushes its page up, lets go, and it runs on
+  const film = { alone: false, over: null, busy: true, lit: [], clock: 0, floor: true, vy: 0, sway: 0, way: 0, turn: 0, nod: 0 }, PUSH = [.95, 2.15, 3.4], LOW = [92, -150], LONG = 205; let since = 0, runs = 0, top = 0
+  /** `c`: where one looks from; `now`: is it the moment. Answers whether the phone is out. */
+  const glance = (s, c, now) => {
+    if (!phone || !alive || !(now || picture.extras.includes(phone))) return false; const first = !picture.extras.includes(phone), page = phone.frame.contentWindow
+    if (first) { picture.extras = [...picture.extras, phone]; since = runs = top = 0; const { world: w } = world; marsh.set('ground', w.map); for (const n of [-1, 0]) marsh.set('lamps', LAMPS.map((l, i) => [l.x + .5, l.z + .5, i === n])); marsh.set('place', [c.eye[0], c.eye[2], c.turn]); marsh.set('water', .3); marsh.set('left', 104); marsh.set('pads', LAMPS.map(l => l.stop)); marsh.set('said', {}) }
+    const { known } = phone; phone.out = now; phone.hand.inert = true; film.turn = c.turn; film.nod = c.nod; since += s
+    const n = PUSH.findIndex(p => since > p - .42 && since < p + .3), u = n < 0 ? -1 : (since - PUSH[n]) / .3, on = u >= 0; phone.aim = n < 0 ? [LOW[0] + 24, LOW[1] + 70, 44] : on ? [LOW[0] - 6 * u, LOW[1] + LONG * soft(u), 15] : [...LOW, 34]
+    const was = phone.tip[1]; phone.step(s, film); phone.known = known; if (stand.clientWidth < 700) phone.self = true
+    if (s) { if (on) runs = mix(runs, (phone.tip[1] - was) * phone.page[1] / 620 / s, .5); else runs *= Math.exp(-s * 3.2); const { scrollHeight: h, clientHeight: v } = page.document.documentElement; top = clamp(top + max(0, runs) * s, 0, max(0, h - v)); if (phone.on) page.scrollTo({ top, behavior: 'instant' }) }
+    if (!now && phone.p === 0) { picture.extras = picture.extras.filter(v => v !== phone); phone.hand.hidden = true; page.scrollTo(0, 0) } return now
+  }
+  const shows = codes({ e, words: t.code, frame: () => !on ? null : phone?.out ? phone.frame : seat?.all.find(s => s.on)?.frame ?? null })
   const told = { set: (k, v) => sees[k]?.(v), call: (k, ...all) => calls[k]?.(...all) }, back = () => { if (on) canvas.focus({ preventScroll: true }) }, again = () => { play.begin(); play.step(1 / 60); back(); take() }
   const act = () => { if (way < 1 || halt) return; if (phone.out) { phone.out = false; if (!play.aim()) return } if (play.over) { if (play.over.t > 1.2) again() } else play.act() }
   prompt.addEventListener('click', () => { act(); back() }); $('.leave').addEventListener('click', () => { if (phone.out && thin) phone.out = false; else leave() }); $('.pocket').addEventListener('click', () => { if (on && way === 1 && !halt && alive) phone.out = !phone.out }); $('.result button').addEventListener('click', again)
@@ -88,6 +105,7 @@ export function yours({ world, t, lang, calm, page, canvas, rig, old = null, lea
   // ---- the hands: arrows or the four letters to walk, the mouse to look around, a click or E to act. On a phone, the left thumb walks and the right one looks
   addEventListener('keydown', ev => {
     const a = document.activeElement; if (on && ev.metaKey) still(); if (!on || ev.metaKey || ev.ctrlKey || ev.altKey || (a && a !== document.body && !rig.contains(a))) return
+    if (ev.code === 'KeyC') { if (!thin) { ev.preventDefault(); if (!ev.repeat) shows.toggle() } return }
     if (seat.on && !/^Key[FG]$/.test(ev.code)) { if (/^(Escape|KeyE|KeyS|ArrowDown)$/.test(ev.code)) { ev.preventDefault(); if (!ev.repeat) seat.leave() } return }
     if (ev.code === 'Escape') { ev.preventDefault(); if (phone.out) { phone.out = false; return } if (locked()) return free(); return performance.now() - lost < 300 ? undefined : leave() } if (halt) return; if (a?.matches?.('button') && /^(Enter|Space)$/.test(ev.code)) return
     const { code } = ev; if (!/^(Arrow\w+|Space|Enter|Shift\w+|Key[WASDEFGMT]|Digit[1-5])$/.test(code)) return; ev.preventDefault(); play.keys.add(code); caps[code in WALK ? WALK[code] : ARROWS.indexOf(code)]?.classList.add('down'); if (ev.repeat) return
@@ -110,10 +128,10 @@ export function yours({ world, t, lang, calm, page, canvas, rig, old = null, lea
   for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, ev => { const f = fingers.get(ev.pointerId); if (!f) return; fingers.delete(ev.pointerId); rig.classList.remove('looks'); if (f.walk) { play.stick = [0, 0]; thumb.classList.remove('here') } if (on && n === 'pointerup' && !(f.held && tries < 2 && !play.over) && f.far < (f.touch ? 12 : 6) && ev.timeStamp - f.at < 400) { if (!phone.out) return act(); const r = canvas.getBoundingClientRect(), k = r.width / rig.offsetWidth; if (!phone.holds((ev.clientX - r.left) / k, (ev.clientY - r.top) / k)) phone.out = false } })
 
   return {
-    get on() { return on }, get here() { return way === 1 }, get head() { return play.head }, get state() { return play }, get phone() { return phone }, get seat() { return seat }, hud, prepare,
+    get on() { return on }, get here() { return way === 1 }, get head() { return play.head }, get state() { return play }, get phone() { return phone }, get seat() { return seat }, hud, prepare, pocket, glance,
     /** From where the camera is, into the player's eyes. */
     start(was) {
-      prepare(); if (!play) { play = new Play(world.world, marsh.over(told), words); marsh.play = play; play.calm = calm; play.wants.push(p => alive ? seat.wants(p) : null) } picture.extras = [...picture.extras.filter(v => v !== old), ...mine]; from = was; play.alone = false; play.time = world.play.time; play.begin(); play.heading = play.turn; play.step(1 / 60); play.clock = 0; on = true; way = calm ? 1 : 0; walked = 0; e.classList.remove('knows', 'by-thumb')
+      prepare(); if (!play) { play = new Play(world.world, marsh.over(told), words); marsh.play = play; play.calm = calm; play.wants.push(p => alive ? seat.wants(p) : null) } picture.extras = [...picture.extras.filter(v => v !== old && !mine.includes(v)), ...mine]; if (phone.out) phone.out = false; phone.frame.contentWindow?.scrollTo(0, 0); from = was; play.alone = false; play.time = world.play.time; play.begin(); play.heading = play.turn; play.step(1 / 60); play.clock = 0; on = true; way = calm ? 1 : 0; walked = 0; e.classList.remove('knows', 'by-thumb')
       if (matchMedia('(pointer:coarse)').matches) e.classList.add('by-thumb'); canvas.tabIndex = 0; canvas.setAttribute('role', 'application'); canvas.setAttribute('aria-label', t.window); halt = true; wait(false); tries = 0; take()
     },
     /** Out of it. Answers what the flights need, so that they go on from here. */
@@ -127,7 +145,7 @@ export function yours({ world, t, lang, calm, page, canvas, rig, old = null, lea
       if (way === 1) { if (!halt) play.step(s); if (play.again) { play.again = false; again() } shown = seat.view(play) }
       else { play.time += s; const k = soft(way), far = hypot(...play.eye.map((v, i) => v - from.eye[i])); shown = Object.assign(Object.create(play), { eye: play.eye.map((v, i) => mix(from.eye[i], v, k) + (i === 1 ? sin(k * PI) * min(9, far * .14) : 0)), turn: swing(from.turn, play.turn, k), nod: mix(from.nod, play.nod, k) - sin(k * PI) * min(.25, far * .004), zoom: mix(from.zoom, 1, k), held: null, glow: play.glow * k, water: mix(WATER, play.water, k), lamps: from.lamps.map((v, i) => mix(v, play.lamps[i], k)), pads: drift(from.pads, play.pads, k) }) }
       const none = way < 1 || halt || !!play.over || phone.out || seat.on; if (mid.hidden !== none) mid.hidden = none
-      last = shown; world.eye = shown.eye; world.picture.draw(shown)
+      shows.step(W, H); last = shown; world.eye = shown.eye; world.picture.draw(shown)
       if (hud.on !== (way > .8)) { hud.on = way > .8; e.classList.toggle('on', hud.on) }
       if (way === 1 && !e.classList.contains('knows') && (play.moved || play.keys.size) && (walked += s) > 1.3) e.classList.add('knows')
       // the nearest lamp that is still dark

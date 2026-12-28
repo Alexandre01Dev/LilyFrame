@@ -35,6 +35,6 @@ export fun OnWeb(): Node {
         <h2 class={s.onwebTitle} id="onweb-name">{tr(fr: "Et plus léger sur le web.", en: "And lighter on the web.")}</h2>
         <p class={s.onwebLead}>{tr(fr: "Le même petit compteur, avec chacun d’eux : voici ce que charge votre visiteur. Et le même projet donne aussi l’app de bureau.", en: "The same small counter, with each of them: this is what your visitor loads. And the same project gives you the desktop app too.")}</p>
         <ul class={s.onwebRows} role="list" aria-labelledby="onweb-name">{for (p in pages) <Row page={p}/>}</ul>
-        <div class={s.onwebEnd}><ButtonTo says={tr(fr: "Voir LilyFrame Web", en: "See LilyFrame Web")} href={to("web/")}/><span class={s.onwebHow}>{tr(fr: "Sur ce compteur, tous les fichiers livrés, compressés en gzip niveau 9. 27 décembre 2026, Vue et React la veille.", en: "On this counter, every file served, compressed with gzip level 9. 27 December 2026, Vue and React the day before.")}</span></div>
+        <div class={s.onwebEnd}><ButtonTo says={tr(fr: "Voir LilyFrame{work}", en: "See LilyFrame{work}")} href={to("web/")}/><span class={s.onwebHow}>{tr(fr: "Sur ce compteur, tous les fichiers livrés, compressés en gzip niveau 9. 27 décembre 2026, Vue et React la veille.", en: "On this counter, every file served, compressed with gzip level 9. 27 December 2026, Vue and React the day before.")}</span></div>
     </section>;
 }

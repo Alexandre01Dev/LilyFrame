@@ -12,9 +12,13 @@ export const START = -8, PACE = 6.4, FINISH = 60
 /** The race: how far each of the five is, at a moment. The board is made from this, and from nothing else. */
 export const racers = t => LAMPS.map((l, i) => { const own = [[1.9, .62, 0], [1.5, .8, 2.1], [2.2, .5, 4], [1.6, .71, 5.2], [1.3, .9, 1.2]][i], go = clamp(t / 1.6, 0, 1); return START + PACE * t + go * (own[0] * sin(t * own[1] + own[2]) + [.2, .9, -.4, .5, -.9][i]) })
 
+/** In the first flight: from when to when the phone is out. */
+export const PHONE = [11, 16.8]
+
 export const FLIGHTS = {
-  // Someone walks past the computer to the first lamp, and lights it. The flies come to the light, and a frog wakes up and comes for the flies.
-  adventure: { time: 21, aside: [.32, 0], lamps: t => [+(t > 8.6), 0, 0, 0, 0], pads: (t, time) => { const p = waiting(time), k = 1 - (1 - clamp((t - 10.4) / 6.4, 0, 1)) ** 3, f = [38.4, 23.4]; p[0].x = mix(f[0], p[0].x, k); p[0].z = mix(f[1], p[0].z, k); return p }, at(t) { const k = soft(t / 7.6), go = sin(k * PI) > .02 && t < 7.4 ? 1 : 0; return { eye: [mix(23.5, 26.9, soft(t / 4.4)), 2.5 + go * .035 * sin(t * 8.2), mix(41.6, 33.5, k)], turn: mix(-.16, .5, soft((t - 2.4) / 5)) + .3 * soft((t - 10.6) / 3.6) + .01 * sin(t * .9), nod: mix(-.03, .1, soft((t - 4) / 4)) - .04 * soft((t - 10.6) / 3.6), zoom: 1 } } },
+  // Someone walks past the computer to the first lamp, and lights it; looks at the phone for a moment, and lets its page run under the thumb (yours.js, glance).
+  // Meanwhile the flies come to the light, and a frog comes for the flies: it is there when one looks up.
+  adventure: { time: 25, aside: [.32, 0], lamps: t => [+(t > 8.6), 0, 0, 0, 0], pads: (t, time) => { const p = waiting(time), k = 1 - (1 - clamp((t - 14.8) / 6.4, 0, 1)) ** 3, f = [38.4, 23.4]; p[0].x = mix(f[0], p[0].x, k); p[0].z = mix(f[1], p[0].z, k); return p }, at(t) { const k = soft(t / 7.6), go = sin(k * PI) > .02 && t < 7.4 ? 1 : 0; return { eye: [mix(23.5, 26.9, soft(t / 4.4)), 2.5 + go * .035 * sin(t * 8.2), mix(41.6, 33.5, k)], turn: mix(-.16, .5, soft((t - 2.4) / 5)) + .3 * soft((t - PHONE[1] - .1) / 3.4) + .01 * sin(t * .9), nod: mix(-.03, .1, soft((t - 4) / 4)) - .04 * soft((t - PHONE[1] - .1) / 3.4) - .1 * soft((t - PHONE[0] + .1) / .8) * (1 - soft((t - PHONE[1]) / .9)), zoom: 1 } } },
   // A drone goes around the marsh; the lamps light as it passes.
   flight: { time: 13, aside: [.36, 0], lamps: t => [1, +(t > 9.6), +(t > 7.2), +(t > 4.6), +(t > 2.4)], pads: (t, time) => waiting(time), at(t) {
     const a = .3 + 5.1 * mix(t / 13, soft(t / 13), .25), eye = [26 + 32 * sin(a), 7.5 + 3.4 * sin(a * 1.3 - .4), 20 + 28 * cos(a)], ahead = atan2(32 * cos(a), 28 * sin(a)), middle = atan2(26 - eye[0], eye[2] - 20)

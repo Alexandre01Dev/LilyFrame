@@ -1,26 +1,30 @@
 include std.dom;
 include std.webgl;
 import sums.{root, pi, mix, held, size, sine, cosine, grown, power, bent, ease, sunk, unsunk, below, left, px, Spring};
-import shapes.{Shape, apps, shapesOf, shapeOf, whole, score, line, isThing, glowOf};
-import space.{Device, Stood, deviceOf, stand};
+import shapes.{Shape, apps, shapesOf, shapeOf, devicesOf, whole, score, line, isThing, glowOf, standsAs};
+import space.{Device, Stood, Pose, deviceOf, poseOf, stand};
 import devices.{Solid, solidOf};
 import solid.{Bench, Sight, benchOn};
 import water.{Water, Standing, Night, waterOn};
 import fore.{Fore, foreOn};
-import heat.{setHeat, heatSet, heatLight};
-import run.{runs, runsAgain};
-import drive.{drives};
+import heat.{setHeat, heatSet, heatLight, heatBy};
+import run.{runs, runsAgain, runLooks};
+import cockpit.{cockpitAgain};
+import drive.{drives, drivesAgain};
 import town.{townGoes, townSteer};
-import charge.{charges};
+import charge.{charges, chargeAgain};
 import talk.{talkWrites};
-import dial.{dialTurns, dialAgain, dialAngle, dialLight};
+import dial.{dialTurns, dialAgain, dialAngle, dialLight, dialBy, dialPitch};
+import screen.{inApp, Spot};
+import notebook.{paperHand, paperFree, paperDrop, menuShut};
+import hand.{handPulls, wasUsed};
 
 // The scene, which plays by itself. The same rules and the same times as site/design/ecrans/d.js.
-//   wide     the six apps, each on a platform of its own. Then one app takes the six windows: a wave goes out from its own window, each goes down into the water and comes back as another screen.
+//   wide     the six apps, each on the device it is made for, which stands on the water. Then one app takes the six windows: a wave goes out from its own window, each goes down into the water and comes back as another screen.
 //   to       from one scene to another, by itself or by the dots: they say where one is, and take one anywhere, at once and in either direction.
 //   alone    then all of them go under, and whole objects come by from the right, one after the other. The title changes with them.
 //   narrow   one row that glides slowly past, without an end. A finger can push it.
-//   hand     a window under the mouse holds everything still. Pressed, it comes forward as its device, and one turns it by hand; the others go half under, and can still be chosen.
+//   hand     a window under the mouse holds everything still. Pressed, it comes forward; then a press uses the app and a pull turns its device; the others go half under, and can still be chosen.
 // The water and what stands in it are water.fletx and fore.fletx, the devices solid.fletx, devices.fletx and space.fletx.
 
 /// What the page shows of the scene. free: whole objects are on the water, and the words are theirs. up: something is open. hushed: one has stopped the animation.
@@ -37,8 +41,8 @@ export fun sceneNow(): String { return marked(); }
 export fun dotsTop(): Float { return dotsAt(); }
 export fun hush() { setHushed(!hushed()); }
 
-/// What a window shows.
-export record Face { app: String, shape: Shape }
+/// What a window shows. body: it stands in the row as its device, from the start.
+export record Face { app: String, shape: Shape, body: Bool }
 record Place { x: Float, foot: Float, s: Float }
 
 export class Win {
@@ -70,6 +74,7 @@ export class Win {
     // open: 1 when it stands in front
     var o: Spring
     var dev: Device
+    var pose: Pose
     var solid: Bool = false
     var peeled: Bool = false
     var lifts: List<Element> = []
@@ -105,6 +110,7 @@ export class Win {
         this.rise = Spring(v: 0.0, stiff: 60.0, slow: 13.0);
         this.o = Spring(v: 0.0, stiff: 23.0, slow: 9.6);
         this.dev = deviceOf(face.shape);
+        this.pose = poseOf(face.shape.kind);
         this.now = Standing();
         this.now.seed = Float(i) * 1.7 + 1.0;
     }
@@ -148,6 +154,7 @@ var horizon: Float = 0.0;
 var top: Float = 0.0;
 var low: Float = 0.0;
 var narrow: Bool = false;
+var bodies: Bool = true;
 var placed: Bool = false;
 
 var time: Float = 40.0;
@@ -173,37 +180,45 @@ fun appOf(n: Int): String { const k = left(n, 24); return if (k < 6) "" else lin
 fun passing(n: Int): Face {
     const k = left(n, 24);
     const app = appOf(n);
-    return if (app == "") Face(app: apps()[k], shape: shapesOf("")[k]) else Face(app: app, shape: shapesOf("run")[k % 6]);
+    return if (app == "") first(k) else Face(app: app, shape: shapesOf("run")[k % 6], body: false);
 }
+/// One of the six apps. Without a graphics card nothing draws the devices: windows take their place.
+export fun first(i: Int): Face { return Face(app: apps()[i], shape: if (bodies) devicesOf(narrow)[i] else shapesOf("")[i], body: bodies); }
+/// How wide it is in the row.
+fun wideOf(w: Win): Float { return broad(w.face) * w.s; }
+fun broad(f: Face): Float { const p = poseOf(f.shape.kind); return if (f.body) (p.left + p.right) * p.c else f.shape.wide; }
 fun same(a: Win?, b: Win?): Bool { return a != null && b != null && a.i == b.i; }
-fun faceOf(app: String, i: Int): Face { return Face(app: if (app == "") apps()[i] else app, shape: shapesOf(app)[i]); }
+fun faceOf(app: String, i: Int): Face { return if (app == "") first(i) else Face(app: app, shape: shapesOf(app)[i], body: false); }
+fun facesOf(app: String): List<Face> { var out: List<Face> = []; for (i in 0..6) { out.add(faceOf(app, i)); }; return out; }
 fun rankOf(app: String): Int {
     const all = apps();
     for (i in 0..6) { if (all[i] == app) { return i; } }
     return 0;
 }
 
-/// Where six windows of these shapes stand: the near ones come lower, and a little larger.
-fun row(shapes: List<Shape>): List<Place> {
+/// Where these six stand: the near ones come lower, and a little larger.
+fun row(faces: List<Face>): List<Place> {
     var all: Float = 45.0;
-    for (v in shapes) { all = all + v.wide * (if (v.near) 1.0 else 0.95); }
+    for (f in faces) { all = all + broad(f) * (if (f.body || f.shape.near) 1.0 else 0.95); }
     const s: Float = min(scale, (wide - 2.0 * max(16.0, wide * 0.034)) / all);
     var x: Float = (wide - all * s) / 2.0;
     var out: List<Place> = [];
-    for (v in shapes) {
-        const k: Float = if (v.near) 1.0 else 0.95;
-        out.add(Place(x: x, foot: top + 281.0 * scale + (if (v.near) 40.0 * scale else 0.0), s: s * k));
-        x = x + (v.wide * k + 9.0) * s;
+    for (f in faces) {
+        const k: Float = if (f.body || f.shape.near) 1.0 else 0.95;
+        out.add(Place(x: x, foot: top + (if (f.body) poseOf(f.shape.kind).foot else if (f.shape.near) 321.0 else 281.0) * scale, s: s * k));
+        x = x + (broad(f) * k + 9.0) * s;
     }
     return out;
 }
-fun footOf(w: Win): Float { return top + (286.0 + (if (w.face.shape.near) 20.0 else 0.0)) * scale; }
+fun footOf(w: Win): Float { return top + (if (w.face.body) w.pose.foot - 8.0 else 286.0 + (if (w.face.shape.near) 20.0 else 0.0)) * scale; }
 fun set(w: Win, at: Place) { w.x = at.x; w.foot = at.foot; w.s = at.s; }
 /// Puts an app in a window, in this shape.
 fun put(w: Win, face: Face) {
     w.face = face;
     w.show(face);
     w.dev = deviceOf(face.shape);
+    w.pose = poseOf(face.shape.kind);
+    w.stood = null;
     w.solid = false;
     w.peeled = false;
     frame(w);
@@ -259,11 +274,11 @@ fun place() {
             w.s = scale;
             w.x = x;
             w.foot = footOf(w);
-            x = x + (w.face.shape.wide + 13.0) * scale;
+            x = x + wideOf(w) + 13.0 * scale;
         }
     } else {
-        var now: List<Shape> = [];
-        for (w in wins) { now.add(w.face.shape); }
+        var now: List<Face> = [];
+        for (w in wins) { now.add(w.face); }
         const at = row(now);
         for (w in wins) { set(w, at[w.i]); }
     }
@@ -311,7 +326,9 @@ fun nextOf(k: String): String {
 /// To a scene. asked: someone chose it, so it comes sooner, and stays longer.
 export fun to(k: String, asked: Bool) {
     if (asked) { quick = 1.9; rest = -7.0; }
-    if (open != null && !alone) { wish = k; wished = true; setMarked(k); shut(false); return; }
+    if (open != null && !alone) {
+        if (calm) { shut(true); } else { wish = k; wished = true; setMarked(k); shut(false); return; }
+    }
     if (k == scene) { return; }
     const back = asked && placeOf(k) < placeOf(scene);
     scene = k;
@@ -333,7 +350,7 @@ fun coolAgain() { setHeat(0); warmer = false; }
 fun spread(app: String) {
     if (app == shown) { return; }
     const first = rankOf(if (app == "") shown else app);
-    const at = row(shapesOf(app));
+    const at = row(facesOf(app));
     if (app == "heat") { coolAgain(); }
     shown = app;
     moving = true;
@@ -359,8 +376,8 @@ fun change(w: Win) {
 /// The others come back up, the nearest first.
 fun comeBack(w: Win) { for (one in wins) { if (one.i != w.i) { one.late = 0.15 + size(one.x - w.x) / wide * 0.7; one.goal = 0.0; } } }
 /// The pond's own rings, faint: one where a window goes under or comes out.
-fun splash(w: Win, force: Float) { sea?.touch(w.x + w.face.shape.wide * w.s / 2.0, w.foot + 4.0, time, force); }
-fun restOf(app: String): Float { return if (app == "heat") 5.0 else if (app == "") 3.4 else 3.0; }
+fun splash(w: Win, force: Float) { sea?.touch(w.x + wideOf(w) / 2.0, w.foot + 4.0, time, force); }
+fun restOf(app: String): Float { return if (app == "heat") 5.0 else if (app == "") 5.4 else 3.0; }
 fun quietHand(): Bool { return !hushed() && open == null && over == null; }
 
 fun go(h: Float) {
@@ -405,7 +422,7 @@ var pulled: Float = 0.0;
 var push: Float = 0.0;
 
 var looked: Int = 0;
-fun middle(w: Win): Float { return w.x + w.face.shape.wide * w.s / 2.0 - wide / 2.0; }
+fun middle(w: Win): Float { return w.x + wideOf(w) / 2.0 - wide / 2.0; }
 fun turnTo(w: Win, n: Int) { w.n = n; put(w, passing(n)); w.foot = footOf(w); }
 fun glide(h: Float) {
     for (w in wins) { if (w.dip > 0.0) { w.dip = if (w.dip < 0.002) 0.0 else w.dip * grown(-h * 4.2); } }
@@ -428,10 +445,10 @@ fun glide(h: Float) {
     const a = line[0];
     const z = line[5];
     if (d > 0.0) {
-        if (a.x + a.face.shape.wide * a.s < -40.0) { turnTo(a, z.n + 1); a.x = z.x + z.face.shape.wide * z.s + gap; }
+        if (a.x + wideOf(a) < -40.0) { turnTo(a, z.n + 1); a.x = z.x + wideOf(z) + gap; }
     } else if (a.x > -40.0) {
         turnTo(z, a.n - 1);
-        z.x = a.x - gap - z.face.shape.wide * z.s;
+        z.x = a.x - gap - wideOf(z);
     }
 }
 
@@ -466,6 +483,7 @@ fun parade(h: Float) {
         enter();
         return;
     }
+    if (wasUsed() && !leaves && clock > COME) { clock = COME; }
     if (leaves || clock < COME || !(hushed() || pressed || touched)) { clock = clock + h * (if (leaves) quick else 1.0); }
     const was = w.slide;
     if (!leaves) {
@@ -492,15 +510,18 @@ fun enter() {
     if (!isThing(next)) { again(next); return; }
     quick = 1.0;
     const app = next.substring(1, next.length - 1);
-    const w = wins[rankOf(app)];
+    // (the window that has this object already: the town is one picture, for one place)
+    var w = wins[rankOf(app)];
+    for (one in wins) { if (one.face.app == app && one.face.body) { w = one; } }
     if (app == "run") { runsAgain(); }
     if (app == "heat") { dialAgain(); }
-    put(w, Face(app: app, shape: shapeAlone(app)));
+    put(w, Face(app: app, shape: shapeAlone(app), body: false));
     star = w;
     clock = 0.0;
     leaves = false;
     touched = false;
     from = way;
+    straight = false;
     open = w;
     aim(w);
     w.hide.put(0.0);
@@ -553,11 +574,11 @@ fun again(app: String) {
             put(w, passing(n));
             w.foot = footOf(w);
             w.x = x;
-            x = x + (w.face.shape.wide + 13.0) * scale;
+            x = x + wideOf(w) + 13.0 * scale;
             n = n + 1;
         }
     } else {
-        const at = row(shapesOf(app));
+        const at = row(facesOf(app));
         shown = app;
         for (w in wins) { put(w, faceOf(app, w.i)); set(w, at[w.i]); }
     }
@@ -601,6 +622,7 @@ fun aim(w: Win) {
 export fun choose(w: Win) {
     if (open != null || alone || w.solid || w.part < 0.2) { return; }
     w.solid = true;
+    straight = false;
     open = w;
     over = null;
     turn.put(0.0);
@@ -706,13 +728,19 @@ fun back(w: Win) {
     flat(w);
     turn.put(0.0);
     frame(w);
+    // (what one has changed goes back to what it was before it plays again; what one has written or drawn stays)
+    if (w.face.app == "heat") { dialAgain(); }
+    if (w.face.app == "charge") { chargeAgain(); }
+    if (w.face.app == "drive") { drivesAgain(); cockpitAgain(); }
+    if (w.face.app == "run") { runLooks(); }
+    if (w.face.app == "notebook") { menuShut(); }
     if (w.later) { w.later = false; w.follows = true; w.clock = 0.0; w.wait = 0.0; }
     const next: Win? = queued;
     queued = null;
     if (next != null) { choose(next); } else if (w.keyed) {
         w.keyed = false;
         const e = w.e;
-        if (e != null) { const b = e.querySelector("button"); if (b != null) { b.focus(); } }
+        if (e != null) { const b = e.querySelector("[data-open]"); if (b != null) { b.focus(); } }
     }
 }
 /// Without movement: everything is at once where it goes.
@@ -741,20 +769,27 @@ fun frame(w: Win) {
     const e = w.e;
     if (e == null) { return; }
     const v = w.face.shape;
+    const all = w.solid || w.face.body;
     e.style.setProperty("width", str(v.wide) + "px");
     e.style.setProperty("height", str(v.high) + "px");
     e.style.setProperty("z-index", if (!w.solid) "1" else if (whole(v.kind)) "3" else "4");
-    e.style.setProperty("background", if (whole(v.kind)) "none" else "#0A1A20");
+    e.style.setProperty("background", if (whole(v.kind) || w.face.body) "none" else "#0A1A20");
+    // (open and arrived, its app answers; in the row, and on its way, a press is for the device)
+    const face = e.querySelector("[data-screen]");
+    const here = w.solid && w.peeled;
+    if (face != null) { face.toggleAttribute("inert", !here); face.style.setProperty("pointer-events", if (here) "auto" else "none"); }
+    if (w.solid) { e.setAttribute("role", "group"); e.setAttribute("aria-label", standsAs(w.face.app, w.face.shape.kind)); } else { e.removeAttribute("role"); e.removeAttribute("aria-label"); }
+    e.style.setProperty("cursor", if (w.solid) "grab" else "pointer");
     const glass = e.querySelector("[data-glass]");
     if (glass != null) { glass.style.setProperty("opacity", if (w.solid && !whole(v.kind)) "1" else "0"); }
-    const b = e.querySelector("button");
+    const b = e.querySelector("[data-open]");
     if (b != null) { b.toggleAttribute("hidden", w.solid); }
-    if (!w.solid) { e.style.setProperty("border-radius", str(v.corner) + "px " + str(v.corner) + "px " + str(min(8.0, v.corner)) + "px " + str(min(8.0, v.corner)) + "px"); }
+    if (!all) { e.style.setProperty("border-radius", str(v.corner) + "px " + str(v.corner) + "px " + str(min(8.0, v.corner)) + "px " + str(min(8.0, v.corner)) + "px"); }
     const hold = e.querySelector("[data-hold]");
     if (hold == null) { return; }
     const r = str(max(0.0, v.corner - v.edge)) + "px";
-    hold.style.setProperty("bottom", if (w.solid) str(v.edge) + "px" else "0");
-    hold.style.setProperty("border-radius", (if (v.top > 0.0) "0 0 " else r + " " + r + " ") + (if (w.solid) r + " " + r else "0 0"));
+    hold.style.setProperty("bottom", if (all) str(v.edge) + "px" else "0");
+    hold.style.setProperty("border-radius", (if (v.top > 0.0) "0 0 " else r + " " + r + " ") + (if (all) r + " " + r else "0 0"));
 }
 /// What is on the page goes back on it.
 fun flat(w: Win) {
@@ -811,7 +846,66 @@ var lastX: Float = 0.0;
 var pressWin: Win? = null;
 var moved: Bool = false;
 var turns: Bool = false;
+var near: Bool = false;
+/// The open device faces us: a hand is on it, or has just used it.
+var straight: Bool = false;
 var turned: Float = 0.0;
+/// What a hand holds of the open app: "paper", "dial", "heat", or nothing. Until it lets go, the device does not turn.
+var grip: String = "";
+var gripX: Float = 0.0;
+var gripY: Float = 0.0;
+/// The point of the open page that is under this point of the picture, in the pixels of the page.
+fun pageAt(w: Win, x: Float, y: Float): Spot? {
+    const s = w.stood;
+    if (s == null) { return null; }
+    const m = s.flat;
+    if (m.length < 9) { return null; }
+    // x (g X + h Y + i) = a X + b Y + c, and the same for y
+    const a: Float = m[0] - x * m[2];
+    const b: Float = m[3] - x * m[5];
+    const c: Float = m[6] - x * m[8];
+    const d: Float = m[1] - y * m[2];
+    const f: Float = m[4] - y * m[5];
+    const g: Float = m[7] - y * m[8];
+    const n: Float = a * f - b * d;
+    if (size(n) < 0.0000001) { return null; }
+    return Spot(x: (b * g - c * f) / n, y: (c * d - a * g) / n);
+}
+/// What the hand takes when it comes down here.
+fun gripOf(w: Win, e: Event, x: Float, y: Float): String {
+    const p = pageAt(w, x, y - topOf());
+    if (p == null) { return ""; }
+    const v = w.face.shape;
+    const at = (e.target as Element).closest("[data-hand]");
+    if (v.kind == "dial") {
+        // (its ring of steel, or the marks along it: the middle of the glass turns the whole thing)
+        const r: Float = root((p.x - v.wide / 2.0) * (p.x - v.wide / 2.0) + (p.y - v.high / 2.0) * (p.y - v.high / 2.0)) / v.wide * 2.0;
+        return if (r > 0.62 && r < 1.32) "dial" else "";
+    }
+    return if (at == null || !same(winOf(e), w)) "" else at.getAttribute("data-hand") ?? "";
+}
+fun holds(w: Win, x: Float, y: Float, begins: Bool) {
+    const p = pageAt(w, x, y - topOf());
+    if (p == null) { return; }
+    const v = w.face.shape;
+    if (grip == "paper") { const q = inApp(w.face.app, v, p.x, p.y); paperHand(q.x, q.y, v.kind == "mac" || v.kind == "web" || v.kind == "windows", begins); return; }
+    // (the ring follows the hand: by how much it has gone around the middle)
+    var midX: Float = v.wide / 2.0;
+    var midY: Float = v.high / 2.0;
+    var at = p;
+    if (grip == "heat") { at = inApp(w.face.app, v, p.x, p.y); midX = 80.0; midY = 83.0; }
+    if (!begins) {
+        const ax: Float = gripX - midX;
+        const ay: Float = gripY - midY;
+        const bx: Float = at.x - midX;
+        const by: Float = at.y - midY;
+        const l: Float = max(1.0, root((ax * ax + ay * ay) * (bx * bx + by * by)));
+        const d: Float = (ax * by - ay * bx) / l;
+        if (grip == "heat") { heatBy(d * dialPitch()); } else { dialBy(d * dialPitch()); }
+    }
+    gripX = at.x;
+    gripY = at.y;
+}
 /// The finger goes sideways: the row is what it moves, not the page.
 var sideways: Bool = false;
 
@@ -822,6 +916,15 @@ fun winOf(e: Event): Win? {
     for (w in wins) { if (str(w.i) == id) { return w; } }
     return null;
 }
+/// The device of the row that is at this point: the whole of it can be pressed, not only its screen.
+fun deviceAt(x: Float, y: Float): Win? {
+    var found: Win? = null;
+    for (w in wins) {
+        const n = w.now;
+        if (w.face.body && !w.solid && w.part > 0.2 && x > n.left && x < n.left + n.wide && y > n.foot - n.high * n.out && y < n.foot + 6.0) { found = w; }
+    }
+    return found;
+}
 export fun hover(w: Win?) {
     over = w;
     for (one in wins) {
@@ -830,7 +933,7 @@ export fun hover(w: Win?) {
     }
     if (w != null) {
         if (rest > 1.6) { rest = 1.6; }
-        if (!calm) { for (k in [0.1, 0.9]) { sea?.touch(w.x + w.face.shape.wide * w.s * k, w.foot + 4.0, time, 0.45); } }
+        if (!calm) { for (k in [0.1, 0.9]) { sea?.touch(w.x + wideOf(w) * k, w.foot + 4.0, time, 0.45); } }
     }
     if (calm) { draw(0.0); }
 }
@@ -847,8 +950,11 @@ fun onBody(x: Float, y: Float): Bool {
     return b.solid(Int((x - areaX) * areaK), Int((at - areaY) * areaK));
 }
 fun downOn(e: Event) {
+    // (a second finger: what the first one was doing ends there)
+    if (pressed) { paperDrop(); lift(true); return; }
     if (e.button != 0 || (e.target as Element).closest("a,[data-aside]") != null) { return; }
-    const w: Win? = winOf(e);
+    var w: Win? = winOf(e);
+    if (w == null && !onBody(Float(e.clientX), Float(e.clientY))) { w = deviceAt(Float(e.clientX), Float(e.clientY) - topOf()); }
     pressed = true;
     moved = false;
     sideways = false;
@@ -858,7 +964,13 @@ fun downOn(e: Event) {
     pressWin = w;
     turned = 0.0;
     const o: Win? = open;
-    turns = same(w, o) || (w == null && o != null && onBody(pressX, pressY));
+    handPulls(false);
+    near = same(w, o) || (w == null && o != null && onBody(pressX, pressY));
+    straight = near;
+    grip = if (near && o != null && o.peeled) gripOf(o, e, pressX, pressY) else "";
+    if (grip != "" && o != null) { holds(o, pressX, pressY, true); if (calm) { draw(0.0); } }
+    // (beside an open device, a pull turns it too, and a press closes it)
+    turns = grip == "" && (near || (w == null && o != null));
     if (w == null && !turns && pressY - topOf() > horizon + 12.0) { sea?.touch(pressX, pressY - topOf(), time, 1.0); }
     if (o == null && narrow) { pulls = true; pulled = 0.0; }
 }
@@ -867,9 +979,11 @@ fun moveTo(e: Event) {
     const y = Float(e.clientY);
     if (!narrow) { eye = x; }
     if (pressed) {
+        const held_: Win? = open;
+        if (grip != "" && held_ != null) { moved = true; holds(held_, x, y, false); if (calm) { draw(0.0); }; return; }
         const dx: Float = size(x - pressX);
         const dy: Float = size(y - pressY);
-        if (!moved && dx + dy > 6.0) { moved = true; sideways = dx > dy; }
+        if (!moved && dx + dy > 6.0) { moved = true; handPulls(true); sideways = dx > dy; }
         if (!moved) { return; }
         if (turns) {
             const d: Float = (x - lastX) * (if (narrow) 0.0095 else 0.0062);
@@ -883,8 +997,13 @@ fun moveTo(e: Event) {
         return;
     }
     if (narrow) { return; }
-    const w: Win? = winOf(e);
     const o: Win? = open;
+    var w: Win? = winOf(e);
+    const aside = (e.target as Element).closest("a,button,[data-aside]") != null;
+    if (w == null && !aside && !(o != null && onBody(x, y))) { w = deviceAt(x, y - topOf()); }
+    // (under the mouse an open device stands straight: one uses it)
+    straight = o != null && (same(w, o) || onBody(x, y));
+    pond?.style.setProperty("cursor", if (w != null && !same(w, o)) "pointer" else "");
     if (alone) { const at: Win? = star; touched = same(w, at); }
     if (o != null) {
         for (one in wins) { one.rise.to = if (same(one, w) && !same(one, o)) 1.0 else 0.0; }
@@ -898,11 +1017,14 @@ fun lift(cancelled: Bool) {
     if (!pressed) { return; }
     pressed = false;
     lean.to = 0.0;
+    // (the click that follows a pull is still part of it; the next one, from the keyboard too, is not)
+    setTimeout(fun() { if (!pressed) { handPulls(false); } }, 0);
+    if (grip != "") { if (grip == "paper") { paperFree(); }; grip = ""; if (calm) { draw(0.0); }; return; }
     if (pulls) { pulls = false; push = if (moved) held(push, -1400.0, 1400.0) else 0.0; }
     if (moved || cancelled) { return; }
     const w: Win? = pressWin;
     const o: Win? = open;
-    if (o == null) { if (w != null) { choose(w); } } else if (w != null && w.i != o.i) { swap(w); } else if (w == null && !turns) { shut(false); }
+    if (o == null) { if (w != null) { choose(w); } } else if (w != null && w.i != o.i) { swap(w); } else if (w == null && !near) { shut(false); }
 }
 /// The button of a window, from the keyboard: the mouse has been heard already.
 export fun press(w: Win) {
@@ -912,11 +1034,12 @@ export fun press(w: Win) {
 fun keyOn(e: Event) {
     const w: Win? = open;
     if (w == null) { return; }
-    if (e.key == "Escape") { shut(false); return; }
+    if (e.key == "Escape") { if (!menuShut()) { shut(false); }; return; }
     const d: Float = if (e.key == "ArrowLeft") -1.0 else if (e.key == "ArrowRight") 1.0 else 0.0;
     if (d == 0.0) { return; }
     const at = document.activeElement;
-    if (at == null) { return; }
+    // (what is chosen in the app keeps its own keys)
+    if (at == null || at.closest("input,[data-keys]") != null) { return; }
     const mine = at.closest("[data-win]");
     if (mine == null || mine.getAttribute("data-win") != str(w.i)) { return; }
     if (calm) { turn.put(held(turn.v + d * 0.3, -1.0, 1.0)); draw(0.0); } else { turn.d = held(turn.d + d * 4.2, -6.0, 6.0); }
@@ -968,7 +1091,7 @@ fun draw(h: Float) {
     quiet.to = if (over != null || now != null) 0.0 else 1.0;
     quiet.step(h);
     lean.step(h);
-    if (pressed && moved && turns) { turn.d = held(mix(turn.d, turned / max(h, 0.008), 0.5), -5.0, 5.0); turned = 0.0; } else if (!calm) { turn.to = if (now != null) sine((time - since) * 0.75) * 0.4 else 0.0; turn.step(h); }
+    if (pressed && moved && turns) { turn.d = held(mix(turn.d, turned / max(h, 0.008), 0.5), -5.0, 5.0); turned = 0.0; } else if (!calm) { turn.to = if (now != null && !straight) sine((time - since) * 0.75) * 0.4 else 0.0; turn.step(h); }
     for (w in wins) { drawWin(w, h); }
     drawPlants(h);
     drawWater(h);
@@ -1012,25 +1135,50 @@ fun area(s: Stood, all: Bool) {
     e.setAttribute("width", str(Int(areaW * areaK + 0.5)));
     e.setAttribute("height", str(Int(areaH * areaK + 0.5)));
 }
-/// The open device itself, over the page.
+/// The devices, over their pages: those of the row, then the one that is open.
+fun solidsNow(all: List<Win>, front: Win?) {
+    const b = bench;
+    if (b == null) { return; }
+    if (all.length == 0) { if (front != null) { body(front); }; return; }
+    // (one canvas for all of them: as wide as the page, as high as the highest)
+    const box = Stood();
+    box.top = high;
+    for (w in all) { const s = w.stood; if (s != null) { box.top = min(box.top, s.top); box.bottom = max(box.bottom, s.bottom); } }
+    const f = front?.stood;
+    if (f != null) { box.top = min(box.top, f.top); box.bottom = max(box.bottom, f.bottom); }
+    area(box, true);
+    wipe(b);
+    for (w in all) { b.gl.clear(256); one(w, b); }
+    if (front != null) { b.gl.clear(256); one(front, b); }
+}
+fun wipe(b: Bench) {
+    const g = b.gl;
+    g.viewport(0, 0, g.drawingBufferWidth, g.drawingBufferHeight);
+    g.clearColor(0.0, 0.0, 0.0, 0.0);
+    g.clear(16640);
+}
+/// The open device alone.
 fun body(w: Win) {
     const s = w.stood;
     const b = bench;
     if (s == null || b == null) { return; }
     area(s, w.slides);
-    const g = b.gl;
+    wipe(b);
+    one(w, b);
+}
+fun one(w: Win, b: Bench) {
+    const s = w.stood;
+    if (s == null) { return; }
     const n = w.now;
     const sight = s.sight(areaX, areaY, areaW, areaH, false);
     sight.glow = [power(n.red, 2.2), power(n.green, 2.2), power(n.blue, 2.2)];
-    g.viewport(0, 0, g.drawingBufferWidth, g.drawingBufferHeight);
-    g.clearColor(0.0, 0.0, 0.0, 0.0);
-    g.clear(16640);
     b.draw(s.things, sight);
 }
 fun drawWater(h: Float) {
     var deep: Win? = null;
     var here: List<Standing> = [];
     var all: List<Standing> = [];
+    var stand: List<Win> = [];
     for (w in wins) {
         const n = w.now;
         if (w.solid && w.stood != null) { deep = w; }
@@ -1041,11 +1189,14 @@ fun drawWater(h: Float) {
         n.top = w.face.shape.top;
         n.s = w.s;
         n.open = w.solid;
+        n.body = w.face.body && !w.solid;
+        n.stood = w.stood;
+        if (n.body && w.stood != null && w.part > 0.0 && n.left < wide && n.left + n.wide > 0.0) { stand.add(w); }
         tint(w, h);
         all.add(n);
         if (n.left < wide && n.left + n.wide > 0.0) { here.add(n); }
     }
-    if (deep != null) { body(deep); } else if (areaW > 0.0) { areaW = 0.0; solids?.style.setProperty("display", "none"); }
+    if (deep != null || stand.length > 0) { solidsNow(stand, deep); } else if (areaW > 0.0) { areaW = 0.0; solids?.style.setProperty("display", "none"); }
     front?.draw(here, time, scale);
     const s = sea;
     if (s == null) { return; }
@@ -1053,7 +1204,7 @@ fun drawWater(h: Float) {
     const n = deep?.now;
     const edge: List<Float> = if (n != null) [n.left, n.left + n.wide, n.foot - horizon, o] else [0.0, 0.0, 0.0, 0.0];
     const night = Night(time: time, horizon: horizon, scale: scale, end: high + 2.0, words: mix(max(0.42, (low - horizon) / 430.0 * 1.22), (low - horizon) / 430.0 + 0.1, o), sway: cam.v, front: edge);
-    s.mirror(here, night, deep?.stood, n);
+    s.mirror(here, night);
     s.draw(all, here, night);
 }
 fun drawWin(w: Win, h: Float) {
@@ -1065,11 +1216,14 @@ fun drawWin(w: Win, h: Float) {
     w.rise.step(h);
     w.o.step(if (queued != null) h * 1.5 else h);
     const k: Float = w.s;
-    const a: Float = w.face.shape.wide;
-    const b: Float = w.face.shape.high;
+    const body = w.face.body;
+    // (a device of the row: how large it is now, and the room it takes)
+    const c0: Float = k * w.pose.c;
+    const a: Float = if (body) broad(w.face) else w.face.shape.wide;
+    const b: Float = if (body) w.dev.tall * w.pose.c else w.face.shape.high;
     const o = held(w.o.v, 0.0, 1.0);
     const deep: Float = 1.0 - (1.0 - w.dip) * (1.0 - held(w.hide.v, 0.0, 1.0)) * (1.0 - 0.055 * held(w.duck.v, 0.0, 1.0));
-    const swell: Float = if (calm) 5.0 else 5.0 + 1.5 * sine(time * 1.15 + Float(w.i) * 1.9) * quiet.v - (3.2 + 34.0 * min(1.0, w.hide.v * 2.0)) * w.rise.v;
+    const swell: Float = if (body) (if (calm) 0.0 else 1.0 + sine(time * 1.15 + Float(w.i) * 1.9) * quiet.v) else if (calm) 5.0 else 5.0 + 1.5 * sine(time * 1.15 + Float(w.i) * 1.9) * quiet.v - (3.2 + 34.0 * min(1.0, w.hide.v * 2.0)) * w.rise.v;
     const under: Float = swell * k + deep * b * k;
     const x: Float = w.x + (if (narrow) 0.0 else cam.v * (if (w.face.shape.near) 1.0 else 0.34)) * (1.0 - o);
     w.part = if (w.slides) 1.0 else max(0.0, 1.0 - under / (b * k));
@@ -1088,7 +1242,8 @@ fun drawWin(w: Win, h: Float) {
             if (was < 0.02 && w.part >= 0.02) { splash(w, 0.26); n.drip = 1.0; } else if (was > 0.02 && w.part <= 0.02) { splash(w, 0.34); }
         }
         if (seen != w.seen) { w.seen = seen; e.style.setProperty("display", if (seen) "block" else "none"); }
-        if (!seen) { return; }
+        if (!seen) { w.stood = null; return; }
+        if (body) { inRow(w, x + w.pose.left * c0, under, c0); return; }
         e.style.setProperty("transform", "translate(" + px(x) + "," + px(w.foot + under - b * k) + ") scale(" + k.toFixed(4) + ")");
         e.style.setProperty("clip-path", "inset(0 0 " + px(max(0.0, under / k)) + ")");
         return;
@@ -1104,7 +1259,10 @@ fun drawWin(w: Win, h: Float) {
     const foot = mix(w.foot, w.oy, o);
     const yaw: Float = d.yaw * ease(0.0, 1.0, o) * (1.0 - ease(0.86, 1.0, o)) + d.swing * sine(pi() * power(o, 0.8)) * 1.15 + MOST * bent(turn.v / MOST) * ease(0.5, 1.0, o);
     const mid: Float = w.ox + w.slide * (if (w.slides) wide / 2.0 + d.wide * w.c * 0.8 else 0.0);
-    const at = stand(d, w.face.shape, o, mix(x + a * k / 2.0, mid, o), foot, foot - horizon, under * (1.0 - o), k, w.k1, w.c, yaw, d.pitch + lean.v);
+    // (a device of the row only comes nearer: it is one already)
+    const c: Float = if (body) mix(c0, w.c, o) else w.c;
+    const at = if (body) stand(d, w.face.shape, 1.0, mix(x + w.pose.left * c0, mid, o), foot, foot - horizon, 0.0, k, c * d.screen / w.face.shape.wide, c, w.pose.yaw * (1.0 - ease(0.0, 0.8, o)) + d.swing * 0.4 * sine(pi() * power(o, 0.8)) + MOST * bent(turn.v / MOST) * ease(0.5, 1.0, o), d.pitch + lean.v, under * (1.0 - o))
+        else stand(d, w.face.shape, o, mix(x + a * k / 2.0, mid, o), foot, foot - horizon, under * (1.0 - o), k, w.k1, w.c, yaw, d.pitch + lean.v);
     w.stood = at;
     // (an open device counts as one that is out of the water: its foot is on it)
     n.left = mix(x, mid - d.wide * w.c / 2.0, o);
@@ -1120,13 +1278,34 @@ fun drawWin(w: Win, h: Float) {
     n.halfY = at.high / 2.0;
     e.style.setProperty("transform", at.css);
     const R: Float = d.round_ * w.c / w.k1;
-    const r = px(mix(w.face.shape.corner, R, ease(0.0, 0.5, o)));
-    const f = if (at.under > 0.5) "0px" else px(R * ease(0.3, 1.0, o));
+    const r = px(if (body) R else mix(w.face.shape.corner, R, ease(0.0, 0.5, o)));
+    const f = if (at.under > 0.5) "0px" else px(if (body) R else R * ease(0.3, 1.0, o));
     const out = peel(w, yaw, lean.v, o);
     e.style.setProperty("border-radius", r + " " + r + " " + f + " " + f);
     e.style.setProperty("clip-path", if (out) "none" else "inset(0 0 " + px(at.under) + " 0 round " + r + " " + r + " " + f + " " + f + ")");
     const sheen = e.querySelector("[data-sheen]");
     if (sheen != null) { sheen.style.setProperty("transform", "translate(" + px(-(0.8 + 3.04 * sine(yaw)) * a) + ",0)"); }
+}
+/// A device of the row, where it stands: turned a little towards the middle, and towards us under the mouse.
+fun inRow(w: Win, x: Float, sink: Float, c0: Float) {
+    const e = w.e;
+    if (e == null) { return; }
+    const d = w.dev;
+    const v = w.face.shape;
+    const near = held(w.rise.v, 0.0, 1.2);
+    const c: Float = c0 * (1.0 + 0.05 * near);
+    const s = solidOf(v);
+    if (v.kind == "dial") { s.hand = dialAngle(); }
+    // (the town is seen from far away: every other picture is enough)
+    if (w.face.app == "drive") { if (calm || ticks % 2 == 0) { townGoes(if (calm || hushed()) 0.0 else 0.034, v.kind == "car-tall", min(2.0, dots()) * 0.5, calm); }; s.hand = townSteer(); }
+    const yaw: Float = w.pose.yaw * (1.0 - 0.75 * near) + (if (narrow) -middle(w) / wide * 0.22 else cam.v * 0.0045);
+    const at = stand(d, v, 1.0, x, w.foot, w.foot - horizon, 0.0, w.s, c * d.screen / v.wide, c, yaw, d.pitch, sink);
+    w.stood = at;
+    e.style.setProperty("transform", at.css);
+    const R: Float = d.round_ * v.wide / d.screen;
+    const f = if (at.under > 0.5) "0px" else px(R);
+    e.style.setProperty("border-radius", px(R) + " " + px(R) + " " + f + " " + f);
+    e.style.setProperty("clip-path", "inset(0 0 " + px(min(v.high, at.under)) + " 0 round " + px(R) + " " + px(R) + " " + f + " " + f + ")");
 }
 /// The lilies make room for what is open.
 fun drawPlants(h: Float) {
@@ -1238,6 +1417,7 @@ export fun awaken(root: Element, ready: fun(): Void) {
     if (w0 != null) { sea = waterOn(w0); }
     if (w1 != null) { front = foreOn(w1); }
     if (w2 != null) { bench = benchOn(w2); }
+    bodies = bench != null;
     const picture = mirrors;
     if (picture != null) { sea?.learn(picture); }
     // ?app=run: this app, and nothing changes; ?rest: the six apps, and nothing changes
@@ -1256,7 +1436,7 @@ export fun awaken(root: Element, ready: fun(): Void) {
     root.addEventListener("pointerdown", downOn);
     root.addEventListener("pointerleave", fun(e: Event) { eye = -1.0; touched = false; if (!pressed && open == null) { hover(null); } });
     // (a finger that goes sideways moves the row, not the page)
-    root.addEventListener("touchmove", fun(e: Event) { if (pressed && moved && sideways) { e.preventDefault(); } });
+    root.addEventListener("touchmove", fun(e: Event) { if (pressed && (grip != "" || (moved && sideways))) { e.preventDefault(); } });
     window.addEventListener("pointermove", moveTo);
     window.addEventListener("pointerup", fun(e: Event) { lift(false); });
     window.addEventListener("pointercancel", fun(e: Event) { lift(true); });

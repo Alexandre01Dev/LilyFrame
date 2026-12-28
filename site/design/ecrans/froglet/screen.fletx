@@ -1,7 +1,7 @@
 include std.dom;
 include "screen.moss" as s;
 import kit.{tr};
-import shapes.{Shape, nameOf, colourOf, whole};
+import shapes.{Shape, nameOf, colourOf, whole, shapeOf};
 import run.{Run};
 import heat.{Heat, heatColour};
 import talk.{Talk, TalkLarge};
@@ -38,7 +38,12 @@ fun apart(a: Float, b: Float): Float { return if (a > b) a / b else b / a; }
 fun fit(app: String, shape: Shape, notch: Float): Fit {
     const w: Float = shape.wide - 2.0 * shape.edge;
     const h: Float = shape.high - shape.edge - shape.top - notch;
-    if (whole(shape.kind)) { return Fit(wide: shape.wide, high: shape.high, x: 0.0, y: 0.0, k: 1.0, large: false); }
+    if (whole(shape.kind)) {
+        // (the post shows its app a little larger than its own pixels)
+        if (shape.kind == "post") { const k: Float = shape.wide / 262.0; return Fit(wide: 262.0, high: shape.high / k, x: 0.0, y: 0.0, k: k, large: false); }
+        const own = shapeOf(shape.kind);
+        return Fit(wide: own.wide, high: own.high, x: 0.0, y: 0.0, k: shape.wide / own.wide, large: false);
+    }
     if (app == "run" || app == "drive") {
         // (these two have any shape: this is how wide they are at least)
         const k: Float = min(1.0, w / (if (app == "run") 165.0 else 200.0));
@@ -59,6 +64,7 @@ fun fit(app: String, shape: Shape, notch: Float): Fit {
 
 fun Inside(app: String, shape: Shape, at: Fit): Node {
     if (shape.kind == "dial") { return Dial(); }
+    if (shape.kind == "post") { return Charge(high_: at.high); }
     if (shape.kind == "car") { return Cockpit(tall: false); }
     if (shape.kind == "car-tall") { return Cockpit(tall: true); }
     if (app == "notebook") { return if (at.large) NotebookLarge() else Notebook(); }
@@ -70,17 +76,25 @@ fun Inside(app: String, shape: Shape, at: Fit): Node {
     return Charge();
 }
 
-/// The whole face of a window. Nothing in it answers the mouse: the app shows itself.
+/// Where a point of the page is in its app.
+export record Spot { x: Float, y: Float }
+export fun inApp(app: String, shape: Shape, x: Float, y: Float): Spot {
+    const at = fitted(app, shape);
+    return Spot(x: (x - shape.edge - at.x) / at.k, y: (y - shape.edge - shape.top - at.y) / at.k);
+}
+fun fitted(app: String, shape: Shape): Fit { return fit(app, shape, if ((shape.kind == "iphone" || shape.kind == "android") && (app == "notebook" || app == "drive")) 22.0 else 0.0); }
+
+/// The whole face of a window. In the row nothing in it answers: a press opens it. Once it is open the scene gives it to the hand.
 export fun Screen(app: String, shape: Shape): Node {
     const phone = shape.kind == "iphone" || shape.kind == "android";
-    const at = fit(app, shape, if (phone && (app == "notebook" || app == "drive")) 22.0 else 0.0);
+    const at = fitted(app, shape);
     const edge = str(shape.edge) + "px";
     const inner = str(max(0.0, shape.corner - shape.edge)) + "px";
     const live = app == "heat" && !whole(shape.kind);
     return <div class={s.screenFace} inert={true} data-screen={app}>
         {if (shape.top > 0.0) <Bar shape={shape} app={app}/>}
         <div class={s.screenHold} data-hold="" style={{"left": edge, "right": edge, "top": str(shape.edge + shape.top) + "px", "border-radius": if (shape.top > 0.0) "0" else inner + " " + inner + " 0 0"}}>
-            <svg class={s.screenGround} aria-hidden="true"><rect width="100%" height="100%" fill={if (whole(shape.kind)) "#0B0B0C" else if (live) heatColour() else colourOf(app)}/></svg>
+            <svg class={s.screenGround} aria-hidden="true"><rect width="100%" height="100%" fill={if (whole(shape.kind) && shape.kind != "post") "#0B0B0C" else if (live) heatColour() else colourOf(app)}/></svg>
             <div class={s.screenApp} data-app="" style={{"width": str(at.wide) + "px", "height": str(at.high) + "px", "transform": "translate(" + at.x.toFixed(2) + "px, " + at.y.toFixed(2) + "px) scale(" + at.k.toFixed(4) + ")"}}>{Inside(app, shape, at)}</div>
         </div>
         {if (phone && !(app == "talk")) <i class={s.screenEye(island: shape.kind == "iphone")}></i>}

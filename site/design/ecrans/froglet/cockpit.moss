@@ -31,10 +31,13 @@ style cockpit-hour { display: block; font-weight: 500; font-size: 50px; line-hei
 style cockpit-goal { display: block; margin-top: 8px; white-space: nowrap }
 style cockpit-rest { display: block; color: pale; white-space: nowrap; variant tall { font-size: 25px } }
 
-style cockpit-song { position: absolute; right: 38px; top: 142px; width: 232px; display: flex; direction: row; align: center; gap: 13px }
+style cockpit-song { position: absolute; right: 30px; top: 134px; width: 248px; margin: 0; padding: 8px; border: 0; radius: 18px; display: flex; direction: row; align: center; gap: 13px; background: none; color: #ffffff; font: 400 18px 1.3 Fira, sans-serif; text-align: left; cursor: pointer; :hover { background: #ffffff14 } :focus { outline: 4px solid #FFCF5C; outline-offset: 0px } }
 style cockpit-cover { display: block; flex: none; width: 58px; height: 58px; radius: 13px; overflow: hidden }
-style cockpit-track { flex: 1 }
+style cockpit-track { display: block; flex: 1 }
 style cockpit-tune { display: block; font-weight: 500; font-size: 19px; line-height: 1.25; letter-spacing: -0.02em }
 
-style cockpit-air { position: absolute; right: 38px; bottom: 28px; width: 232px; display: flex; direction: row; align: center; gap: 8px; color: pale }
-style cockpit-heat { margin-right: auto; font-weight: 500; font-size: 22px; letter-spacing: -0.02em; color: #ffffff }
+style cockpit-air { position: absolute; right: 30px; bottom: 18px; width: 248px; display: flex; direction: row; align: center }
+style cockpit-warm { flex: 1; height: 46px; margin: 0; padding: 0 8px; border: 0; radius: 14px; display: flex; direction: row; align: center; gap: 8px; background: none; color: pale; font: 400 18px 1.3 Fira, sans-serif; cursor: pointer; :hover { background: #ffffff14 } :focus { outline: 4px solid #FFCF5C; outline-offset: 0px } }
+style cockpit-heat { margin-right: auto; font-weight: 500; font-size: 22px; letter-spacing: -0.02em; color: #ffffff; variant tall { margin: 0; font-size: 28px } }
+style cockpit-keys { position: absolute; right: 16px; bottom: 112px; display: flex; direction: row; gap: 10px }
+style cockpit-key { height: 66px; margin: 0; padding: 0 17px 0 13px; border: 0; radius: 20px; display: flex; direction: row; align: center; gap: 9px; background: #0B2530F2; color: pale; font: 400 25px 1 Fira, sans-serif; cursor: pointer; :hover { background: #143946 } :focus { outline: 4px solid #FFCF5C; outline-offset: 0px } }
