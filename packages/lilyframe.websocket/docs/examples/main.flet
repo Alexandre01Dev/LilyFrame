@@ -1,0 +1,5 @@
+role server
+import lilyframe.websocket.{sockets, notify};
+
+fun registerSocket() { sockets(); }
+fun afterSave(owner: String) { notify(owner, "update"); }

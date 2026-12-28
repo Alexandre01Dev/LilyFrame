@@ -1,0 +1,28 @@
+{
+  "format": "frogdoc/0",
+  "package": {
+    "name": "lilyframe.forms",
+    "version": "0.1.0"
+  },
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Validate a field and advance a cursor"
+    },
+    {
+      "path": "setup.md",
+      "title": "Project setup and responsibilities"
+    }
+  ],
+  "api": "api.json",
+  "examples": [
+    {
+      "path": "examples/main.flet",
+      "title": "Validate a field and advance a cursor"
+    },
+    {
+      "path": "examples/project.pad",
+      "title": "Local project manifest"
+    }
+  ]
+}

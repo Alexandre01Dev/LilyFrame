@@ -1,0 +1,7 @@
+project guide {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lily.router { path = "../../packages/lily.router" }
+    }
+}

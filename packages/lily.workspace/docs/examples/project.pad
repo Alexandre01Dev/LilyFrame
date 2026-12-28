@@ -1,0 +1,7 @@
+project guide {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lily.workspace { path = "../../packages/lily.workspace" }
+    }
+}

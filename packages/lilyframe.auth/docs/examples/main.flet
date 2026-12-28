@@ -1,0 +1,11 @@
+role server
+include lilyframe;
+import lilyframe.database.{Database};
+import lilyframe.auth.{accounts, authenticated};
+
+const db = Database();
+const app = LilyServer("", 4096);
+accounts(app);
+app.get("/me", authenticated, fun(ctx: Context): Reply {
+    return textReply(ctx.state["user"]);
+});

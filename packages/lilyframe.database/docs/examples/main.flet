@@ -1,0 +1,7 @@
+role server
+import lilyframe.database.{Database, Statement};
+
+const db = Database();
+const sql = if (db.driver == "postgres") "SELECT CAST(\$1 AS TEXT) AS label" else "SELECT ? AS label";
+print(db.query(Statement(sql: sql, values: ["field notes"])));
+db.close();

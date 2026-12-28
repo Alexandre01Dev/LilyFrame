@@ -1,0 +1,13 @@
+project guide {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lilyframe { path = "../../packages/lilyframe" }
+        lilyframe.backend { path = "../../packages/lilyframe.backend" }
+        lilyframe.websocket { path = "../../packages/lilyframe.websocket" }
+    }
+    import lilyframe.roles
+    capability net "127.0.0.1"
+    capabilities ffi
+    native lilykit { osx-arm64 = "build/liblilykit.dylib", linux-x64 = "build/liblilykit.so", linux-arm64 = "build/liblilykit.so" }
+}

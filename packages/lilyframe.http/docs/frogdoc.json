@@ -1,0 +1,28 @@
+{
+  "format": "frogdoc/0",
+  "package": {
+    "name": "lilyframe.http",
+    "version": "0.1.0"
+  },
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Connect a named HTTP service"
+    },
+    {
+      "path": "setup.md",
+      "title": "Project setup and responsibilities"
+    }
+  ],
+  "api": "api.json",
+  "examples": [
+    {
+      "path": "examples/main.flet",
+      "title": "Connect a named HTTP service"
+    },
+    {
+      "path": "examples/project.pad",
+      "title": "Local project manifest"
+    }
+  ]
+}

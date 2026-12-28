@@ -1,0 +1,28 @@
+{
+  "format": "frogdoc/0",
+  "package": {
+    "name": "graphic.angle",
+    "version": "0.1.0"
+  },
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Initialize the native graphics provider"
+    },
+    {
+      "path": "setup.md",
+      "title": "Project setup and responsibilities"
+    }
+  ],
+  "api": "api.json",
+  "examples": [
+    {
+      "path": "examples/main.flet",
+      "title": "Initialize the native graphics provider"
+    },
+    {
+      "path": "examples/project.pad",
+      "title": "Local project manifest"
+    }
+  ]
+}

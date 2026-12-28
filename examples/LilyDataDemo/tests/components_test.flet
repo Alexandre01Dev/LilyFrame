@@ -1,0 +1,65 @@
+role server
+include std.json as json;
+import lilyframe.cache.{Cache};
+import lilyframe.forms.{Fields, Pages};
+import lilyframe.rest.{RequestPath};
+import lilyframe.ssr.{island, escape};
+import lilyframe.database.{field};
+import lilyframe.openapi.{Description};
+import model.{NoteDraft, validate};
+
+fun testCacheExpiration() {
+    var now = 0;
+    const entries = Cache(2, 1000, fun(): Int { return now; });
+    entries.put("ada:42", "draft");
+    now = 999;
+    assert(entries.get("ada:42") == "draft", "read before expiry");
+    now = 1000;
+    assert(entries.get("ada:42") == null, "expire at the deadline");
+    assert(entries.hits == 1 && entries.misses == 1, "record the two reads");
+}
+
+fun testFormAndCursor() {
+    const fields = Fields();
+    fields.check("title", false, "Enter a title.");
+    assert(!fields.valid(), "show a field error");
+    fields.check("title", true, "");
+    assert(fields.valid(), "clear a corrected field");
+    const page = Pages(5);
+    page.next = 12;
+    page.forward();
+    assert(page.current() == 12, "advance by the server cursor");
+    page.back();
+    assert(page.current() == 0, "return to the first page");
+}
+
+fun testQueryEncoding() {
+    const target = RequestPath("/notes");
+    target.query("q", "red & blue");
+    assert(target.url() == "/notes?q=red%20%26%20blue", "encode a single value");
+}
+
+fun testSharedValidation() {
+    const note = validate(NoteDraft(text: "  Read  ", done: false));
+    assert(note.text == "Read", "trim the draft");
+    var refused = false;
+    try { validate(NoteDraft(text: "  ", done: false)); }
+    catch (fault: Error) { refused = fault.code == "LILY_INVALID_INPUT"; }
+    assert(refused, "reject a blank note");
+}
+
+fun testServerMarkup() {
+    fun encode(text: String): String { return json.quote(text); }
+    fun render(text: String): String { return "<p>" + escape(text) + "</p>"; }
+    const html = island<String>("note", "tea & milk", encode, render);
+    assert(html.contains("<p>tea &amp; milk</p>"), "render display text");
+    assert(html.contains("data-snapshot="), "carry the initial state");
+}
+
+fun testResourceContract() {
+    const spec = Description("Notebook");
+    spec.collection("Note", "/notes", [field("text", "String"), field("done", "Bool")]);
+    const raw = spec.encode();
+    assert(raw.contains("/notes/{id}"), "include the item route");
+    assert(raw.contains("updateNote"), "include the update operation");
+}

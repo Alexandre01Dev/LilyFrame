@@ -1,0 +1,28 @@
+{
+  "format": "frogdoc/0",
+  "package": {
+    "name": "lilyframe.rest",
+    "version": "0.1.0"
+  },
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Encode request parameters"
+    },
+    {
+      "path": "setup.md",
+      "title": "Project setup and responsibilities"
+    }
+  ],
+  "api": "api.json",
+  "examples": [
+    {
+      "path": "examples/main.flet",
+      "title": "Encode request parameters"
+    },
+    {
+      "path": "examples/project.pad",
+      "title": "Local project manifest"
+    }
+  ]
+}

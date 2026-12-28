@@ -1,0 +1,9 @@
+role server
+include lilyframe;
+
+const app = LilyServer("", 4096);
+app.get("/health", publicAccess, fun(ctx: Context): Reply {
+    return jsonReply("{\"ok\":true}");
+});
+app.listen(0);
+print(app.http.url);

@@ -1,0 +1,4 @@
+import lily.app.access.{access, hasRole};
+
+const viewer = access("ada", ["editor"]);
+print(hasRole(viewer, "editor"));

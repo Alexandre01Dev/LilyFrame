@@ -5,6 +5,5 @@ project lilyframe.rest {
     include std
     dependencies {
         lily.router { path = "../lily.router" }
-        lilyframe { path = "../lilyframe" }
     }
 }

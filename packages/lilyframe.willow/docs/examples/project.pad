@@ -1,0 +1,6 @@
+project guide {
+    include std
+    dependencies {
+        lilyframe.willow { path = "../../packages/lilyframe.willow" }
+    }
+}

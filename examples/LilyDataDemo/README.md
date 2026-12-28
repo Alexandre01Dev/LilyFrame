@@ -65,6 +65,11 @@ The default maximum is 100 rows per page. Override it with LILY_PAGE_LIMIT.
 
 ## Verification
 
+Run `frog test --role server tests/components_test.flet` for six focused checks on cache expiration, forms,
+query encoding, shared validation, server-rendered state and the API contract. Each test also runs in check.sh.
+From the repository root, `python3 scripts/check-frogpkg.py` verifies every package guide and its sample.
+To retain the staged documentation, pass `--output` with a new directory outside the packages tree.
+
 Run `bash tests/check.sh` with Python 3, or add `--prebuilt` to reuse the native kit.
 The two expected backend failure logs exercise a rollback and a rejected cross-owner reference.
 Set PYTHON to an interpreter containing openapi-spec-validator and websockets (sync client with proxy support)

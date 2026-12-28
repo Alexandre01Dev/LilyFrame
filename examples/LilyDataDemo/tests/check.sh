@@ -6,6 +6,7 @@ frog=${FROG:-frog}
 python=${PYTHON:-python3}
 unset LILY_DSN LILY_DRIVER LILY_PUBLIC_ORIGIN LILY_CERT LILY_KEY LILY_SESSION_TTL LILY_PAGE_LIMIT
 bash build.sh "$@"
+"$frog" test --role server tests/components_test.flet
 "$frog" build --role server tests/data.flet -o build/data-test
 "$frog" build --role server tests/external.flet -o build/external
 LILY_DSN=:memory: ./build/data-test

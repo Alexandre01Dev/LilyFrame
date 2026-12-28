@@ -1,0 +1,28 @@
+{
+  "format": "frogdoc/0",
+  "package": {
+    "name": "lilyframe.willow",
+    "version": "0.1.0"
+  },
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Compose scene nodes"
+    },
+    {
+      "path": "setup.md",
+      "title": "Project setup and responsibilities"
+    }
+  ],
+  "api": "api.json",
+  "examples": [
+    {
+      "path": "examples/main.fletx",
+      "title": "Compose scene nodes"
+    },
+    {
+      "path": "examples/project.pad",
+      "title": "Local project manifest"
+    }
+  ]
+}

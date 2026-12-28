@@ -1,0 +1,4 @@
+import lily.workspace.{ordered};
+
+const tabs = ordered("preview,files", ["files", "preview", "changes"]);
+print(tabs.join(", "));

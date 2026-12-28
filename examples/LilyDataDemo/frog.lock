@@ -132,8 +132,7 @@
       "version": "0.1.0",
       "froglet": "0.1",
       "dependencies": {
-        "lily.router": "0.1.0",
-        "lilyframe": "0.1.0"
+        "lily.router": "0.1.0"
       },
       "path": "../../packages/lilyframe.rest"
     },
