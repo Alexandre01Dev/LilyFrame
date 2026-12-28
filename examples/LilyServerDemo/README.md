@@ -11,8 +11,8 @@ bash build.sh dev
 ```
 
 Open [the notes page](http://127.0.0.1:8787/) at that exact origin. Stop the process with Ctrl+C.
-Use `bash build.sh prod` to select production. This development server reads files from `web/`, relative
-to the project. Build again if you move it. All data is public to callers on loopback and lives in memory.
+Use `bash build.sh prod` to select production. This development server reads files from the `web/`
+folder beside it. Move the `build` folder as a whole. All data is public to callers on loopback and lives in memory.
 No accounts, persistence or synchronization are included.
 
 ## Package for macOS

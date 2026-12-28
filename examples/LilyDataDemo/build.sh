@@ -16,7 +16,10 @@ else
     bash ../../packages/lilyframe.backend/build.sh build orm auth deploy storage websocket http
 fi
 "$frog" build --role client --variant "$variant" --platform web -o web
-cp tools/{embed.flet,project.pad} web/{index.html,froglet-vm.js,lilydata.js} ../../packages/lilyframe/browser.js ../../packages/lilyframe.realtime/live.js build/site/
+cp tools/{embed.flet,project.pad} web/{index.html,lilydata.js} ../../packages/lilyframe/browser.js ../../packages/lilyframe.realtime/live.js build/site/
+# A page built with --no-direct-js comes with froglet-vm.js, the others without it.
+rm -f build/site/froglet-vm.js
+[[ ! -f web/froglet-vm.js ]] || cp web/froglet-vm.js build/site/
 (cd build/site; "$frog" run embed.flet)
 cp build/site/assets.flet src/
 "$frog" build --role server --variant "$variant" -o build/demo

@@ -17,7 +17,9 @@ if [[ $mode != direct ]]; then
     cp "$pkg/browser.js" web/
 fi
 bundle() {
-    node "$host/embed.mjs" web "build/$1.flet" "$2" index.html lilyserverdemo.js browser.js froglet-vm.js
+    # A page built with --no-direct-js comes with froglet-vm.js, the others without it.
+    local machine=; [[ ! -f web/froglet-vm.js ]] || machine=froglet-vm.js
+    node "$host/embed.mjs" web "build/$1.flet" "$2" index.html lilyserverdemo.js browser.js $machine
 }
 if [[ $mode == embedded || $mode == all ]]; then
     bundle embedded 0
