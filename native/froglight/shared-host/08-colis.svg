@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 582 890" class="froglet-colis" role="img" aria-label="Froglet : un colis">
+  <title>Froglet : un colis</title>
+  <!-- La mascotte de Froglet : un colis. Chaque membre est un groupe qui tourne autour de son articulation (transform-origin). -->
+
+  <!-- LES COULEURS. On change un code ici, tout le dessin suit.
+       ombre        l'ombre au sol
+       grenouille   la grenouille
+       iris         le jaune de l'œil
+       pupille      le carré de l'œil, les traits foncés
+       reflet       le petit point de lumière
+       carton       le carton
+       rabat        le rabat du carton
+       tasse        le corail : tasse, ruban, bug, confettis
+       (Ne rien écrire entre les accolades en dehors des couleurs : macOS afficherait du noir.) -->
+  <style>
+    :root, .froglet-colis { --ombre: #E3EDDD; --grenouille: #86C440; --iris: #FFD25A; --pupille: #173D2B; --reflet: #FFFFFF; --carton: #E9C590; --rabat: #D9AE72; --tasse: #FF6F61 }
+    .ombre { fill: var(--ombre) }
+    .grenouille { fill: var(--grenouille) }
+    .iris { fill: var(--iris) }
+    .pupille { fill: var(--pupille) }
+    .reflet { fill: var(--reflet) }
+    .carton { fill: var(--carton) }
+    .rabat { fill: var(--rabat) }
+    .tasse { fill: var(--tasse) }
+    .trait-pupille { fill: none; stroke: var(--pupille); stroke-linecap: round; stroke-linejoin: round }
+  </style>
+
+  <!-- L'ANIMATION. Elle dort. Pour la lancer : ajouter le mot anime à la classe du dessin (class="froglet-colis anime"). -->
+  <style>
+    .froglet-colis.anime #bras-avant, .froglet-colis.anime #colis { animation: colis-pese 1.5s ease-in-out infinite alternate }
+    @keyframes colis-pese { from { transform: rotate(1.5deg) } to { transform: rotate(-4.5deg) } }
+    .froglet-colis.anime #paupiere { animation: colis-cligne 5.2s infinite }
+    @keyframes colis-cligne { 0%, 93%, 98%, 100% { opacity: 0 } 94%, 97% { opacity: 1 } }
+    @media (prefers-reduced-motion: reduce) { .froglet-colis.anime * { animation: none !important } }
+  </style>
+
+  <path id="ombre" class="ombre" style="transform-origin: 128px 837px" d="
+    M216,837 C216,844.2 176.6,850 128,850 C79.4,850 40,844.2 40,837 C40,829.8 79.4,824 128,824
+    C176.6,824 216,829.8 216,837 Z
+  "/>
+
+  <g id="personnage">
+    <!-- le bâton du corps -->
+    <path id="corps" class="grenouille" d="
+      M101.5,342 C103.8,390.7 98.9,439.6 94.8,488.1 C90.5,538.6 87.2,589.2 86.9,640
+      C86.7,694.3 89.6,748.6 96,802.5 C96.9,817.4 109.6,828.8 124.5,828 C139.4,827.1 150.8,814.4 150,799.5
+      C150.5,747.9 156.2,696.6 163.7,645.6 C170.9,596.5 179.6,547.6 186.5,498.5 C193.9,446 200.5,393 200.5,340
+      C199.9,312.6 177.3,290.9 150,291.5 C122.6,292.1 100.9,314.7 101.5,342 Z
+    "/>
+    <!-- tourne autour du cou -->
+    <g id="tete" style="transform-origin: 151px 341px">
+      <path class="grenouille" d="
+        M102.6,351.3 C91.4,298.5 101.3,227.9 103.4,184 C104.7,157.3 123.4,134.7 149.4,128.5 L514,41
+        C523,38.8 532.5,42.6 537.6,50.4 C542.6,58.2 542.2,68.4 536.6,75.8 C479.2,148.6 316.9,256 210.9,320.3
+        C203.6,324.7 200,333.3 201.7,341.6 L199.4,351.3 C194.6,374.2 174.4,390.5 151,390.5
+        C127.6,390.5 107.4,374.2 102.6,351.3 Z
+      "/>
+      <g id="oeil">
+        <g id="oeil-ouvert">
+          <circle id="iris" class="iris" cx="240" cy="129.9" r="62"/>
+          <g id="regard">
+            <path id="pupille" class="pupille" d="
+              M236.2,107.2 L271.5,99.7 C276.3,98.6 281.1,101.8 282.1,106.6 L289.6,141.8
+              C290.7,146.7 287.5,151.5 282.7,152.5 L247.5,160 C242.6,161 237.8,157.9 236.8,153.1 L229.3,117.8
+              C228.3,113 231.4,108.2 236.2,107.2 Z
+            "/>
+            <circle id="reflet" class="reflet" cx="269.5" cy="114.4" r="8.8"/>
+          </g>
+        </g>
+        <g id="paupiere" opacity="0">
+          <circle class="grenouille" cx="240" cy="129.9" r="63.5"/>
+          <path id="cils" class="trait-pupille" stroke-width="11.5" d="M207.1,133.8 C226.7,158.3 263.8,150.4 272.7,119.9"/>
+        </g>
+      </g>
+    </g>
+    <!-- le colis suit le bras -->
+    <g id="colis" style="transform-origin: 143px 415px">
+      <rect id="carton" class="carton" x="232" y="341" width="216" height="158" rx="16"/>
+      <rect id="rabat" class="rabat" x="232" y="341" width="216" height="42" rx="14"/>
+      <rect id="ruban" class="tasse" x="318" y="341" width="44" height="78" rx="3"/>
+      <path id="fleche-du-colis" class="trait-pupille" stroke-width="8" d="M386,461 L411,461 L400,450 M411,461 L400,472"/>
+    </g>
+    <!-- tourne autour de l'épaule -->
+    <g id="bras-avant" style="transform-origin: 143px 415px">
+      <path class="grenouille" d="
+        M111,437.3 C146.1,476.7 207.2,509.3 257.7,523.7 C309.5,538.3 364.2,542.1 417.7,537.4
+        C430.1,536.5 439.4,525.7 438.4,513.3 C437.5,500.9 426.7,491.6 414.3,492.6
+        C367.1,495.5 317.4,492.1 272.5,476.4 C226,460.1 195.8,438.1 175,392.7 C162.7,375.1 138.4,370.7 120.7,383
+        C103.1,395.3 98.7,419.6 111,437.3 Z
+      "/>
+    </g>
+  </g>
+</svg>

@@ -63,7 +63,7 @@ for pair in "$@"; do
     mkdir -p "$WORK/stage/lib/$abi"
     # The shell, against the engine's headers and libEngine.so (engine.h takes in GLFW's header for its types, as the
     # engine's own mobile build does: the glfw submodule's, with no GL header).
-    "$TC/$clang$CMD" -shared -fPIC -std=c++17 -O2 -static-libstdc++ -DGLFW_INCLUDE_NONE -I"$ENGINE_SRC" \
+    "$TC/$clang$CMD" -shared -fPIC -std=c++17 -Oz -ffunction-sections -fdata-sections -Wl,--gc-sections -static-libstdc++ -DGLFW_INCLUDE_NONE -I"$ENGINE_SRC" \
         -I"$ENGINE_SRC/include" -I"$ENGINE_SRC/glfw/include" \
         "$HERE/shell.cpp" -L"$dir" -lEngine -landroid -llog -o "$WORK/libfroglightshell.so"
     for src in "$WORK/libfroglightshell.so" "$dir/libEngine.so" "$TARGET_DIR/$triple/release/libfroglight.so" \

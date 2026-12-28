@@ -27,6 +27,9 @@ macro_rules! println {
 mod app;
 mod aot;
 mod aot_scripts;
+mod package;
+#[path = "../../lilyframe-jsbridge/src/image/deflate.rs"]
+mod page_deflate;
 // (The attribute below is cpuprof's: a module added above it must not take it, or FrogLight stops building elsewhere.)
 mod batch;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -466,6 +469,12 @@ struct Args {
     watch: bool,
     launch: launch::Options,
     build: Option<String>,
+    package: Option<package::Mode>,
+    lite: bool,
+    auto_profile: bool,
+    min_runtime: Option<String>,
+    with_js: bool,
+    with_angle: bool,
     /// `--watch-capture <shot.bmp>`: after each change brought up, the window captured there.
     watch_capture: Option<String>,
     /// `--fletvm <runner library>` (else FROGLIGHT_FLETVM): a Froglet page's logic run from its bytecode
@@ -1319,6 +1328,12 @@ fn parse() -> Result<Args, String> {
         watch: false,
         launch: launch::Options::default(),
         build: None,
+        package: None,
+        lite: false,
+        auto_profile: false,
+        min_runtime: None,
+        with_js: false,
+        with_angle: false,
         watch_capture: None,
         fletvm: std::env::var("FROGLIGHT_FLETVM").ok().filter(|p| !p.trim().is_empty()),
         fletvm_only: false,
@@ -1437,6 +1452,14 @@ fn parse() -> Result<Args, String> {
             "--compiled" => a.launch.set(&value(&mut i)?, launch::Mode::Compiled)?,
             "--runtime" => a.launch.set(&value(&mut i)?, launch::Mode::Runtime)?,
             "--prepare" => a.launch.prepare = true,
+            "--shared" => package::select(&mut a.package, package::Mode::Shared)?,
+            "--standalone" => package::select(&mut a.package, package::Mode::Standalone)?,
+            "--lite" => a.lite = true,
+            "--auto" => a.auto_profile = true,
+            "--min-runtime" => a.min_runtime = Some(value(&mut i)?),
+            "--modular" => package::select(&mut a.package, package::Mode::Modular)?,
+            "--with-js" => a.with_js = true,
+            "--with-angle" => a.with_angle = true,
             "--build" => {
                 a.build = Some(value(&mut i)?);
                 a.launch.prepare = true;
@@ -1768,6 +1791,25 @@ fn parse() -> Result<Args, String> {
         }
         i += 1;
     }
+    if a.package.is_some() && a.build.is_none() {
+        return Err("select a destination with --build".into());
+    }
+    if a.min_runtime.is_some() && (a.package != Some(package::Mode::Shared)
+        || !a.build.as_deref().is_some_and(|s| s.to_ascii_lowercase().ends_with(".exe"))) {
+        return Err("--min-runtime X.Y.Z requires --shared --build MyApp.exe".into());
+    }
+    if a.auto_profile && (a.lite || !matches!(a.package, Some(package::Mode::Shared | package::Mode::Modular))) {
+        return Err("--auto needs --shared or --modular, without --lite".into());
+    }
+    if a.lite && (a.package.is_none() || a.with_js || a.with_angle) {
+        return Err("--lite requires a packaging mode and excludes JS and ANGLE".into());
+    }
+    if (a.with_js || a.with_angle) && a.package != Some(package::Mode::Modular) {
+        return Err("--with-js and --with-angle require --modular".into());
+    }
+    if a.bundle.is_none() && a.site.is_none() && !a.launch.prepare {
+        a.bundle = package::default_bundle();
+    }
     let _ = SCRIPTED_ARGUMENTS.set(scripted);
     // An Electron window's page is an Electron renderer: the network as Chromium gives it (`--net` says otherwise).
     if a.electron.is_some() && a.net.is_none() {
@@ -1927,6 +1969,26 @@ fn froglight_main() {
     if raw.get(1).map(String::as_str) == Some("--scalpel-proc") {
         proc_server::run();
     }
+    if let Some(result) = package::open_lite(&raw[1..]) {
+        match result {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("froglight: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if raw.get(1).map(String::as_str) == Some("--check-shared") {
+        let result = match &raw[2..] {
+            [file] => aot::Application::check_shared(std::path::Path::new(file)),
+            _ => Err("usage: froglight --check-shared app.lfb".into()),
+        };
+        if let Err(e) = result {
+            eprintln!("froglight: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if raw.get(1).map(String::as_str) == Some("--diff") {
         let (Some(a), Some(b)) = (raw.get(2), raw.get(3)) else {
             eprintln!("froglight --diff a b [--diff-out d.bmp] [--rows y0,y1]");
@@ -1959,7 +2021,10 @@ fn froglight_main() {
                 "       an app: froglight --site <folder> --page <page> --app --grant froglet-native[,system][,project][,unbound] [--project-frog <frog>] [--unbound-launcher <bin/unbound-electron.js> [--unbound-node <node>]]"
             );
             eprintln!("       --prepare | --live <html,styling,render|all> --compiled <parts> --runtime <parts>");
-            eprintln!("       --site dist --build app.lfb   |   froglight app.lfb");
+            eprintln!("       --site dist [--shared | --modular | --standalone] [--auto | --lite] --build <app.lfb | directory | executable>");
+            eprintln!("       --check-shared app.lfb   |   froglight app.lfb");
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            eprintln!("       --site dist --app --shared --auto [--min-runtime X.Y.Z] --build MyApp.exe");
             std::process::exit(64);
         }
     };
@@ -2490,13 +2555,14 @@ fn prepare_page(args: &Args) -> Result<(), String> {
     page.view.prepare_plan(w as f64, h as f64).map_err(|e| format!("paint order: {e:?}"))?;
     store.check()?;
     if let (Some(archive), Some(output)) = (build, args.build.as_deref()) {
-        if let Some(dom) = page.dom.as_ref() && lilyframe_host::froglet::script_of(&dom.document)?.is_none() {
+        if !args.lite && args.package != Some(package::Mode::Standalone)
+            && let Some(dom) = page.dom.as_ref() && lilyframe_host::froglet::script_of(&dom.document)?.is_none() {
             match aot_scripts::prepare(dom, site, &args.page) {
                 Ok(n) => eprintln!("froglight: {n} scripts prepared for the local bridge"),
                 Err(e) => eprintln!("froglight: JS preparation unavailable ({e}), retaining the scripts"),
             }
         }
-        return archive.write(std::path::Path::new(output), site, &args.page, args.app, (w,h), &page);
+        return package::publish(args, &archive, site, (w, h), &page, std::path::Path::new(output));
     }
     println!("froglight: prepared {} at {w}x{h} ({} nodes)", args.page, page.view.page.nodes.len());
     Ok(())

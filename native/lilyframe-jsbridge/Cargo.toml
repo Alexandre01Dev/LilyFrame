@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 # it loads (FrogLight: FROG_JSBRIDGE).
 [features]
 default = ["net-apple", "net-cronet", "webgl"]
+# Store the DOM as DEFLATE. The first use retains one uncompressed copy per process.
+compact-dom = ["dep:miniz_oxide"]
 # Fabrice Bellard's QuickJS (vendor/quickjs-bellard): GCC or clang, on Windows the x86_64-pc-windows-gnu target.
 bellard = []
 # V8 (the v8 crate's prebuilt library, downloaded by its build): the bridge's side in Rust (src/v8world.rs).
@@ -33,6 +35,7 @@ net-cronet = ["dep:lilyframe_cronet"]
 webgl = ["dep:lilyframe_webgl"]
 
 [dependencies]
+miniz_oxide = { version = "0.8.9", optional = true }
 # The page's own colour reader, for the canvas's colours: no outside dependency of its own.
 lilyframe_css_color = { path = "../lilyframe-css-color" }
 # The HTML parser, shared with the page compiler: no dependency of its own.
@@ -58,9 +61,16 @@ v8 = { version = "152.2.0", optional = true, features = ["v8_enable_pointer_comp
 libc = "0.2"
 
 [build-dependencies]
+miniz_oxide = { version = "0.8.9", optional = true }
 # Compiles quickjs-ng's amalgamation and lilyjs.c with the platform's C compiler (MSVC, clang, gcc). Build time only.
 cc = "1"
 
 # lfcrypto_apple_check: type-checks the macOS Web Crypto backend (src/crypto/apple.rs) on another system.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(lfcrypto_apple_check)", "cfg(lfjs_quickjs)"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

@@ -83,6 +83,45 @@ test('a bridge built on main just before round 5 (5835066b) is refused for what 
   }
 });
 
+test('compact DOM: the same lines are required, even across a header split, and malformed streams fail closed', () => {
+  const dir = temp();
+  try {
+    const stamp = '4'.repeat(40);
+    const pack = (text) => {
+      const body = Buffer.from(text);
+      const data = require('node:zlib').deflateRawSync(body);
+      const header = Buffer.alloc(20);
+      header.write('LFJS_DOM_v1\0');
+      header.writeUInt32LE(data.length, 12);
+      header.writeUInt32LE(body.length, 16);
+      return Buffer.concat([header, data]);
+    };
+    const put = (name, block) => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, Buffer.concat([Buffer.alloc(29), block, Buffer.from(STAMP_MARKER + stamp + '\0')]));
+      return file;
+    };
+    const lines = BRIDGE_FEATURES.map((f) => f.text);
+    const all = pack(lines.join('\n') + '\0');
+    const bridge = put('all', all);
+    assert.deepEqual(bridgeLacks(bridge, BRIDGE_FEATURES, 31), []);
+    assert.equal(bridgeStamp(bridge, 31), stamp);
+    assert.equal(bridgeProblem(bridge), null);
+    const some = put('some', pack(lines.slice(1).join('\n') + '\0'));
+    assert.deepEqual(bridgeLacks(some), [BRIDGE_FEATURES[0]]);
+    assert.ok(bridgeProblem(some).includes(BRIDGE_FEATURES[0].what));
+    const broken = [all.subarray(0, 16), all.subarray(0, -2), pack(lines.join('\n'))];
+    for (const [at, value] of [[12, 0xffffffff], [16, 0xffffffff], [16, 16], [12, all.length - 19]]) {
+      const bad = Buffer.from(all);
+      bad.writeUInt32LE(value, at);
+      broken.push(bad);
+    }
+    broken.forEach((block, i) => assert.deepEqual(bridgeLacks(put('bad' + i, block)), BRIDGE_FEATURES));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a bridge with every line, one without, one without some, and a line that straddles two chunks', () => {
   const dir = temp();
   try {

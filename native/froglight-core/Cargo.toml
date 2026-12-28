@@ -33,16 +33,19 @@ libc = "0.2"
 dead_code = "allow"
 
 # The build to edit against: incremental, no link-time optimisation, so a change to the core relinks in seconds instead
-# of the release build's minutes; the code is optimised as release's (opt-level 3), so pictures and timings match it.
+# of the release build's minutes; keep opt-level 3 for interactive development.
 #   cargo build --profile hot --manifest-path native/froglight-core/Cargo.toml
 [profile.hot]
 inherits = "release"
+opt-level = 3
+strip = "none"
 lto = false
 codegen-units = 256
 incremental = true
 debug = false
 
 [profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 4
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

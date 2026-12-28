@@ -271,6 +271,17 @@ impl Build {
         Arc::new(Self(Mutex::new(Table::default()), previous, AtomicUsize::new(0)))
     }
 
+    /// Written only after the compiler, DOM and node checks in live.rs.
+    pub fn static_eligible(&self) -> bool {
+        self.0.lock().unwrap().get(kind(Part::Page), b"eligibility").is_some()
+    }
+
+    /// Only the page picture and its fonts, without the live DOM or scripts.
+    pub fn static_page(&self) -> Result<Vec<u8>, String> {
+        self.check()?;
+        self.0.lock().unwrap().get(kind(Part::Page), &[]).map(<[u8]>::to_vec).ok_or("missing precompiled nodes".into())
+    }
+
     pub fn write(
         &self,
         output: &Path,
@@ -589,6 +600,17 @@ impl Application {
             let images = lilyframe_host::images::prepared::load(&self.site(), data).ok_or("invalid compiled images")?;
             opened.images.extend(images);
         }
+        Ok(())
+    }
+
+    /// Validate the complete archive with this runtime, without mounting files,
+    /// creating a window, granting permissions or executing any page code.
+    pub fn check_shared(path: &Path) -> Result<(), String> {
+        let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut bytes = Vec::new();
+        file.take(MAX as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        let (app, _) = Self::parse(&bytes)?;
+        println!("FrogLight LFA1 / LFB {}: {} ({}x{})", bundle::VERSION, app.page, app.size.0, app.size.1);
         Ok(())
     }
 
