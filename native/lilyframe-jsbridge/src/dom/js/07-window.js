@@ -2342,7 +2342,10 @@
     if (beingAsked || gone) return;
     beingAsked = true;
     try {
-      if (hearsLeaving) fireEvent(G, new BeforeUnloadEvent('beforeunload', { cancelable: true }), true);
+      if (hearsLeaving) {
+        hostCall('page.leaving', '1');
+        try { fireEvent(G, new BeforeUnloadEvent('beforeunload', { cancelable: true }), true); } finally { hostCall('page.leaving', '0'); }
+      }
       childRealms.each((r) => { if (r.__lily_leave) r.__lily_leave('asked'); });
     } finally { beingAsked = false; }
   }

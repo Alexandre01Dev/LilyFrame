@@ -523,6 +523,39 @@ thread_local! {
     static HOST: RefCell<Option<UnderWay>> = const { RefCell::new(None) };
     // The realm of the world whose script asks (`with_calling_realm`): the page's unless its host says otherwise.
     static CALLER: Cell<i32> = const { Cell::new(REALM_PAGE) };
+    // How many pages are being left by the call under way (`beforeunload` to `unload`): no script it runs, of theirs or of
+    // another page they reach, shows a box (`message`).
+    static LEAVING: Cell<u32> = const { Cell::new(0) };
+}
+
+/// A call into a world: what it said of pages being left ends with it, a script stopped in the middle of it too.
+struct Leaving(u32);
+
+impl Leaving {
+    fn during(leaving: bool) -> Leaving {
+        let before = LEAVING.get();
+        LEAVING.set(before + u32::from(leaving));
+        Leaving(before)
+    }
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        LEAVING.set(self.0);
+    }
+}
+
+/// What a script's box says it is from, as the host knows it, never as the script says: a page of the web its site, another
+/// its title, or `untitled`. None for a page within one of another origin, which shows no box, as in browsers.
+fn box_title(view: &View, untitled: String) -> Option<String> {
+    // (An opaque origin, "" here, is no other's: not a file's page's either, "null".)
+    if view.ancestors.iter().any(|around| *around != view.origin) {
+        return None;
+    }
+    if crate::electron::web_address(&view.origin) {
+        return view.origin.split_once("://").map(|(_, site)| site.to_owned());
+    }
+    Some(view.document_title.clone().filter(|title| !title.is_empty()).unwrap_or(untitled))
 }
 
 /// The realms of a world, as the JS bridge names the one that asks (`lfjs_calling_realm`): the page's, an iframe's
@@ -2246,6 +2279,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             None
         }
+        // Its script asks the page to go: its `beforeunload` starts ("1"), or is over.
+        "page.leaving" => {
+            LEAVING.set(if arg == "1" { LEAVING.get() + 1 } else { LEAVING.get().saturating_sub(1) });
+            None
+        }
         "fetch.later" => {
             // A request a page from the web makes of the web (`fetch`, an asynchronous `XMLHttpRequest`, an image of
             // another origin), sent to the main process, its network, without waiting for its answer: a ticket, which
@@ -2412,17 +2450,18 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         // `alert`, `confirm`, `prompt`: a box of the system's, waited for here, the script with it. "1" then what was typed, "0"
         // for one closed; nothing when none was shown: nobody there, a sandboxed iframe (its record has no room to say
-        // `allow-modals`), too many.
+        // `allow-modals`), one within another site's page, a page being left, too many.
         "message" => {
-            if view.sandboxed.kept != 0 || data.boxes_shown >= MAX_MESSAGES {
+            if view.sandboxed.kept != 0 || LEAVING.get() > 0 || data.boxes_shown >= MAX_MESSAGES {
                 return None;
             }
-            data.boxes_shown += 1;
             let asked = json::parse(arg)?;
             let text = |name: &str| asked.get(name).and_then(|v| v.str()).unwrap_or_default().to_string();
+            let title = box_title(view, text("untitled"))?;
+            data.boxes_shown += 1;
             let kind = text("kind");
             let answer = crate::desktop::show_message(&crate::desktop::Message {
-                title: text("title"),
+                title,
                 text: text("text"),
                 cancel: (kind != "alert").then(|| text("cancel")),
                 value: (kind == "prompt").then(|| text("value")),
@@ -3279,6 +3318,7 @@ impl Running {
         self.told_clock = self.told_clock.max(now);
         // (An iframe's world asks the main process as its own page, `electron::asked_by`.)
         let (result, jobs, changes) = crate::electron::asked_by(&asker, || {
+            let _leaving = Leaving::during(leaving);
             let result = world.call(name, arg);
             let jobs = world.run_jobs();
             (result, jobs, Changes::of(world))
@@ -4943,6 +4983,37 @@ fn kept_at_its_origin(url: &str, file: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A script's box names the site of a page of the web and the title of another, and a page within one of another origin has
+    /// none, wherever it stands.
+    #[test]
+    fn a_scripts_box_says_what_the_host_knows() {
+        let folder = std::env::temp_dir().join(format!("lf-box-title-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.html"), "<!doctype html><title>Notes</title><p>page</p>").unwrap();
+        let mut view = crate::open_site(&folder.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap().view;
+        std::fs::remove_dir_all(&folder).unwrap();
+        let mut said = |origin: &str, ancestors: &[&str], title: Option<&str>| {
+            (view.origin, view.document_title) = (origin.into(), title.map(str::to_owned));
+            view.ancestors = ancestors.iter().map(|a| a.to_string()).collect();
+            box_title(&view, "This page".into())
+        };
+        assert_eq!(said("null", &[], Some("Notes")).as_deref(), Some("Notes"));
+        assert_eq!(said("null", &["null"], None).as_deref(), Some("This page"));
+        assert_eq!(said("https://a.test:8443", &[], Some("System")).as_deref(), Some("a.test:8443"));
+        assert_eq!(said("https://a.test", &["https://a.test"], None).as_deref(), Some("a.test"));
+        for (origin, ancestors) in [
+            ("https://b.test", &["https://a.test"][..]),
+            ("http://a.test", &["https://a.test"]),
+            ("null", &["https://a.test"]),
+            ("", &["https://a.test"]),
+            ("", &["null"]),
+            ("https://b.test", &["null"]),
+            ("https://a.test", &["https://b.test", "https://a.test"]),
+        ] {
+            assert_eq!(said(origin, ancestors, Some("System")), None, "{origin} in {ancestors:?}");
+        }
+    }
 
     /// A chosen file is read in the bounds it was given with, and no more once it is another; a folder's files are named from it.
     #[test]

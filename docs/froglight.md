@@ -888,7 +888,8 @@ as 26 numbers (`[]` for an element without a box), the root standing for itself 
 `alert`, `confirm` and `prompt` show a box of the system's (AppKit's, Windows' own, zenity's or kdialog's), titled as the
 page, or as its site for a page of the web; the script waits for the answer, and that time is not counted in the time it
 may run. Where nobody can answer (`--capture`, `--hidden`, `--exit-after`, a test, Linux without zenity or kdialog) the
-question is said in the console, and answered as if closed. An iframe with a `sandbox`, or from another site, shows none.
+question is said in the console, and answered as if closed. An iframe with a `sandbox`, or from another site, shows none, nor
+does a page being left (`beforeunload`, `pagehide`, `unload`).
 
 A form is checked before it is sent, as HTML says (`required`, `type`, `pattern`, `min`, `max`, `step`, `minlength`,
 `maxlength`, `setCustomValidity`; `novalidate` and `formnovalidate` turn it off): the first wrong field gets the focus and
