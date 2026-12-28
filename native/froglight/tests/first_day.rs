@@ -288,3 +288,62 @@ fn a_file_input_takes_the_users_file() {
         }
     }
 }
+
+/// The line around the control that has the focus is drawn at Tab, and leaves with it, where a rule changes `outline` alone.
+#[test]
+fn the_focus_line_is_drawn_at_tab() {
+    let page = "<!doctype html><style>button { position: absolute; top: 20px; width: 120px; height: 40px; border: 0; background: #ddd; outline: none }
+        button:focus-visible { outline: 4px solid #f00 }</style><button style='left: 20px'>one</button><button style='left: 200px'>two</button>";
+    let site = Site::new("focus-line", &[("index.html", page)]);
+    let folder = site.path().to_string_lossy();
+    let mut lines = Vec::new();
+    for tabs in 0..3 {
+        let shot = site.path().join(format!("{tabs}.bmp")).to_string_lossy().into_owned();
+        let mut args = vec!["--site", &folder, "--wait", "300"];
+        args.extend(["--key", "Tab", "--wait", "200"].repeat(tabs));
+        args.extend(["--shot", &shot, "--exit-after", "3"]);
+        let Some(run) = froglight(&args, &[]) else { return };
+        let text = said(run);
+        lines.push((pixels(std::path::Path::new(&shot), [255, 0, 0]), text));
+    }
+    let red: Vec<usize> = lines.iter().map(|l| l.0).collect();
+    assert!(red[0] == 0 && red[1] > 1000 && red[2] == red[1], "{red:?}: {}", lines[1].1);
+}
+
+/// The browser's own line goes around a list, a check box and a button alike, from Tab and from a script; a page that gives
+/// `outline` another value has that one alone.
+#[test]
+fn the_browsers_focus_line_leaves_when_the_page_has_its_own() {
+    const OWN: [u8; 3] = [16, 16, 16];
+    let page = |control: &str, script: &str| {
+        let controls: String = ["", "class=none", "class=red"].map(|c| control.replace('*', &format!("{c} autocomplete=off"))).concat();
+        format!("<!doctype html><style>body {{ margin: 0 }} body > * {{ position: absolute; top: 20px; width: 60px; height: 30px; color: transparent }}
+            body > :nth-of-type(1) {{ left: 20px }} body > :nth-of-type(2) {{ left: 120px }} body > :nth-of-type(3) {{ left: 220px }}
+            .none {{ outline: none }} .red:focus-visible {{ outline: 4px solid #f00; outline-offset: 4px }}</style>{controls}{script}")
+    };
+    let seen = |name: &str, html: String, tabs: usize| -> Option<(bool, bool)> {
+        let site = Site::new(name, &[("index.html", &html)]);
+        let shot = site.path().join("shot.bmp");
+        let (folder, shot_at) = (site.path().to_string_lossy(), shot.to_string_lossy());
+        let mut args = vec!["--site", &folder, "--wait", "400"];
+        args.extend(["--key", "Tab", "--wait", "100"].repeat(tabs));
+        args.extend(["--wait", "200", "--shot", &shot_at, "--exit-after", "2"]);
+        said(froglight(&args, &[])?);
+        Some((pixels(&shot, OWN) > 200, pixels(&shot, [255, 0, 0]) > 1000))
+    };
+    let expected = [(true, false), (false, false), (false, true)];
+    let controls = [("list", "<select *><option>a</option></select>"), ("box", "<input type=checkbox *>"), ("button", "<button *></button>")];
+    std::thread::scope(|each| {
+        for (kind, control) in controls {
+            let (page, seen) = (&page, &seen);
+            each.spawn(move || {
+                for (nth, expected) in expected.iter().enumerate() {
+                    let Some(tabbed) = seen(&format!("ring-tab-{kind}-{nth}"), page(control, ""), nth + 1) else { return };
+                    assert_eq!(tabbed, *expected, "Tab, {kind} {nth}");
+                    let script = format!("<script>document.querySelectorAll('body > :not(script)')[{nth}].focus()</script>");
+                    assert_eq!(seen(&format!("ring-script-{kind}-{nth}"), page(control, &script), 0), Some(*expected), "script, {kind} {nth}");
+                }
+            });
+        }
+    });
+}

@@ -1532,7 +1532,7 @@ impl View {
     pub fn focus_for_script(&mut self, n: usize, visible: bool) {
         self.seen = None;
         if self.doc.has_laid_out(n) {
-            self.doc.focus(&self.page, Some(n), visible);
+            self.doc.focus_node(n, visible);
         } else {
             self.refocus = Some((n, visible));
         }
@@ -4570,6 +4570,9 @@ impl View {
             outlines |= c.outline;
             if c.fields != 0 || c.semantics != 0 {
                 self.doc.restyle(&self.page, c.node, c.fields, c.semantics);
+                if c.paint_flags {
+                    self.doc.commands_changed(c.node);
+                }
                 if c.fields & crate::style::field::POSITION != 0 {
                     self.motion_core_transformed.remove(&c.node);
                 }
@@ -5454,7 +5457,7 @@ impl View {
         }
         self.pictures_laid_out();
         if let Some((n, visible)) = self.refocus.take() {
-            self.doc.focus(&self.page, Some(n), visible);
+            self.doc.focus_node(n, visible);
         }
         if self.options.states && self.page.has_states && self.apply_states() {
             self.refused(list)?;
@@ -6669,7 +6672,11 @@ impl View {
         }
         match owner {
             // (One with appearance: none is the page's box: its background, drawn as any element's below.)
-            Some(n) if self.page.nodes[n].is_toggle() && !self.page.nodes[n].page_look => self.paint_toggle(host, list, rect, n, scale),
+            Some(n) if self.page.nodes[n].is_toggle() && !self.page.nodes[n].page_look => {
+                self.paint_toggle(host, list, rect, n, scale);
+                let round = self.page.nodes[n].control == Control::Radio;
+                self.paint_default_ring(list, rect, n, if round { rect.w.max(rect.h) * 0.5 } else { CONTROL_RADIUS });
+            }
             Some(n)
                 if matches!(self.page.nodes[n].control, Control::Range | Control::ColorWell | Control::Progress | Control::Meter)
                     && self.page.nodes[n].gauge.is_some() =>
@@ -6686,6 +6693,9 @@ impl View {
                 // (A slider's thumb is over the background the page gives it.)
                 if self.page.nodes[n].background.is_none() {
                     self.paint_gauge(list, rect, n, scale);
+                }
+                if self.page.nodes[n].control == Control::Range {
+                    self.paint_default_ring(list, rect, n, CONTROL_RADIUS);
                 }
             }
             Some(n) if is_file_button(&self.page.nodes[n]) => {
@@ -7181,11 +7191,7 @@ impl View {
                     (true, true) => top,
                 };
                 self.paint_chevron(host, list, rect, colour, scale, n, inset);
-                let (focused, visible) = self.doc.focused();
-                if focused == Some(n) && visible && node.outline.is_none() {
-                    let radius = c.radii[0].max(CONTROL_RADIUS);
-                    list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), colour, 2.0, radius + 2.0);
-                }
+                self.paint_default_ring(list, rect, n, c.radii[0].max(CONTROL_RADIUS));
             }
             if node.control != Control::None && !node.page_look && !uses_page_frame(node) {
                 self.paint_control_frame(list, rect, n, scale);
@@ -9360,15 +9366,33 @@ impl View {
                 }
             }
         } else if Some(n) == self.editing {
-            if node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3) {
+            if node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3) && node.outline.as_deref().is_none_or(|o| o.auto) {
                 list.ring(rect, ring, 2.0, CONTROL_RADIUS);
             }
         } else {
-            let (focused, visible) = self.doc.focused();
-            if node.control == Control::Button && !node.page_look && focused == Some(n) && visible {
-                list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), ring, 2.0, CONTROL_RADIUS + 2.0);
+            if matches!(node.control, Control::Button | Control::ListBox | Control::ColorWell) && !node.page_look {
+                self.paint_default_ring(list, rect, n, CONTROL_RADIUS);
             }
         }
+    }
+
+    /// The browser's own ring around control `n`, two pixels outside its box, where it has it.
+    fn paint_default_ring(&self, list: &mut DrawList, rect: Rect, n: usize, radius: f32) {
+        if self.default_ring(n) {
+            let ring = if self.page.nodes[n].control_dark { DARK_FOCUS_RING } else { FOCUS_RING };
+            list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), ring, 2.0, radius + 2.0);
+        }
+    }
+
+    /// Whether the browser's own ring goes around control `n`: focused by the keyboard, and its outline the browser's
+    /// (`auto`). A page that gives it another, or `none`, has that one alone.
+    fn default_ring(&self, n: usize) -> bool {
+        self.doc.focused() == (Some(n), true)
+            && match self.page.nodes[n].outline.as_deref() {
+                Some(outline) => outline.auto,
+                // (A page without states of its own says nothing of it.)
+                None => !(self.options.states && self.page.has_states),
+            }
     }
 
     // ---- Fields: what painting needs (the rest is in input.rs) ----

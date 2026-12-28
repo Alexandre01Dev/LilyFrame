@@ -1099,7 +1099,8 @@
       if (edited || ring) N.setState(id, STATE_FOCUS_VISIBLE, true);
       const h = N.hostId(id);
       // (A field always shows it: for the host, `visible` is one that Tab reached, whose text it selects.)
-      if (!numberIsNaN(h)) hostCall('focus', (edited ? by === 'tab' : ring) ? `${h} visible` : String(h));
+      const typed = isTextField(id) || isHtml(id, 'input') && ['date', 'month', 'week', 'time', 'datetime-local'].includes(inputType(id));
+      if (!numberIsNaN(h)) hostCall('focus', (typed ? by === 'tab' : ring) ? `${h} visible` : String(h));
       // (Tab selects what an input holds; the caret of a text area, or of what a script or a press focuses, is where it was.)
       if (isTextField(id)) {
         if (by === 'tab' && isHtml(id, 'input')) selectInField(id, 0, inputValue(id).length, 'none', SELECT);

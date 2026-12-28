@@ -2001,6 +2001,8 @@ pub struct Changed {
     pub recoloured: bool,
     /// Its outline changed (the outlined nodes are gathered again).
     pub outline: bool,
+    /// Its paint flags changed (it gained or lost an outline, a stacking context): the core's commands are others.
+    pub paint_flags: bool,
     /// Its colours, transformation and lengths before the change: what a transition starts from.
     pub before: crate::motion::Values,
     /// Its transformation's functions before the change (None: none, or not known): what a transition of it starts
@@ -2640,6 +2642,7 @@ impl Page {
                 || current.contexts_marked != value.contexts_marked
                 || current.style.stacking_context() != value.style.stacking_context();
             let (fields, semantics) = current.style.changes(&value.style);
+            let paint_flags = current.style.u32_at(684) != value.style.u32_at(684);
             // The core's pointer values (its cursor, its cursor image, user-select, editable, pointer-events: the
             // POINTER group, `Document::style_of`) are written from the node's own, not from its style: told when one of
             // them changed, or the core went on answering the cursor the node had (`View::cursor_for`) and hitting it as
@@ -2705,6 +2708,7 @@ impl Page {
                 text,
                 recoloured,
                 outline,
+                paint_flags,
                 before,
                 before_source,
                 before_visibility,
