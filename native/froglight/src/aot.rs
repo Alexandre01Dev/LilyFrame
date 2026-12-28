@@ -74,7 +74,14 @@ impl Table {
 // An explicit trusted base is a read-through cache. Only entries requested
 // by this build are copied to the result. Name-based entries (page, linked
 // sheets, assets) must always be reconstructed from current site inputs.
-pub struct Build(Mutex<Table>, Option<Arc<Packed>>, AtomicUsize);
+pub struct Build {
+    table: Mutex<Table>,
+    previous: Option<Arc<Packed>>,
+    reused: AtomicUsize,
+    /// For FrogLight Lite, which shows the page from its picture alone: that picture, and whether the page is still; or why
+    /// it has none. `None` where the page is not asked to be shown so.
+    picture: Option<Mutex<Result<(Vec<u8>, bool), String>>>,
+}
 
 impl Store for Build {
     fn stage(&self) -> Stage {
@@ -85,7 +92,7 @@ impl Store for Build {
     }
     fn load(&self, part: Part, key: &[u8]) -> Option<Vec<u8>> {
         let tag = kind(part);
-        let mut current = self.0.lock().ok()?;
+        let mut current = self.table.lock().ok()?;
         if let Some(value) = current.get(tag, key) {
             return Some(value.to_vec());
         }
@@ -94,22 +101,30 @@ impl Store for Build {
         if !matches!(part, Part::Styling | Part::Selectors | Part::Inline | Part::Render | Part::Metrics) {
             return None;
         }
-        let data = self.1.as_ref()?.parts.get(tag, key)?;
+        let data = self.previous.as_ref()?.parts.get(tag, key)?;
         current.insert(tag, key, data).ok()?;
-        self.2.fetch_add(1, Ordering::Relaxed);
+        self.reused.fetch_add(1, Ordering::Relaxed);
         Some(data.to_vec())
     }
     fn skipped(&self, part: Part) {
-        self.0.lock().unwrap().failure = Some(format!("cannot prepare {part:?}"));
+        self.table.lock().unwrap().failure = Some(format!("cannot prepare {part:?}"));
     }
     fn save(&self, part: Part, key: &[u8], data: &[u8]) {
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         if let Err(e) = table.insert(kind(part), key, data) {
             table.failure = Some(e);
         }
     }
     fn check(&self) -> Result<(), String> {
-        self.0.lock().unwrap().failure.clone().map_or(Ok(()), Err)
+        self.table.lock().unwrap().failure.clone().map_or(Ok(()), Err)
+    }
+    fn wants_picture(&self) -> bool {
+        self.picture.is_some()
+    }
+    fn picture(&self, made: Result<(Vec<u8>, bool), String>) {
+        if let Some(picture) = &self.picture {
+            *picture.lock().unwrap() = made;
+        }
     }
 }
 
@@ -256,7 +271,8 @@ fn assets(root: &Path, table: &mut Table, dom: &lilyframe_host::scripts::Dom) ->
 }
 
 impl Build {
-    pub fn new() -> Arc<Self> {
+    /// `lite`: the page may be asked to be shown by FrogLight Lite.
+    pub fn new(lite: bool) -> Arc<Self> {
         let previous = std::env::var_os("FROGLIGHT_BUILD_BASE").and_then(|path| {
             let file = fs::File::open(&path).ok()?;
             let meta = file.metadata().ok()?;
@@ -268,18 +284,20 @@ impl Build {
             let (app, _) = Application::parse(&bytes).ok()?;
             Some(app.data.clone())
         });
-        Arc::new(Self(Mutex::new(Table::default()), previous, AtomicUsize::new(0)))
+        let picture = lite.then(|| Mutex::new(Err("it was not compiled".into())));
+        Arc::new(Self { table: Mutex::new(Table::default()), previous, reused: AtomicUsize::new(0), picture })
     }
 
-    /// Written only after the compiler, DOM and node checks in live.rs.
+    /// Whether the compiler, DOM and node checks in live.rs found nothing in the page that changes by itself.
     pub fn static_eligible(&self) -> bool {
-        self.0.lock().unwrap().get(kind(Part::Page), b"eligibility").is_some()
+        self.picture.as_ref().is_some_and(|p| p.lock().unwrap().as_ref().is_ok_and(|p| p.1))
     }
 
-    /// Only the page picture and its fonts, without the live DOM or scripts.
+    /// Only the page picture and the names of its fonts, without the live DOM or scripts; or why the page has none.
     pub fn static_page(&self) -> Result<Vec<u8>, String> {
         self.check()?;
-        self.0.lock().unwrap().get(kind(Part::Page), &[]).map(<[u8]>::to_vec).ok_or("missing precompiled nodes".into())
+        let picture = self.picture.as_ref().ok_or("missing precompiled nodes")?.lock().unwrap();
+        picture.as_ref().map(|p| p.0.clone()).map_err(Clone::clone)
     }
 
     pub fn write(
@@ -301,10 +319,10 @@ impl Build {
         let dom = opened.dom.as_ref().ok_or("the page lacks a DOM")?;
         let pictures = lilyframe_host::images::prepared::compile(site, &opened.view);
         self.check()?;
-        if self.1.is_some() {
-            eprintln!("lfb: reused {} compiled components from the previous build", self.2.load(Ordering::Relaxed));
+        if self.previous.is_some() {
+            eprintln!("lfb: reused {} compiled components from the previous build", self.reused.load(Ordering::Relaxed));
         }
-        let mut table = self.0.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
         assets(Path::new(site), &mut table, dom)?;
         if let Some(files) = table.parts.get(&ASSET) {
             check_assets(files.keys().map(Vec::as_slice))?;
@@ -340,6 +358,13 @@ impl Build {
         file.extend_from_slice(&lilyframe_host::bytecode::fnv1a64(&file).to_le_bytes());
         file.extend_from_slice(END);
         write_output(output, &file)?;
+        let places = crate::own_places::OwnPlaces::of(site);
+        for (&tag, items) in &table.parts {
+            for (key, value) in items {
+                let name = if tag == ASSET { String::from_utf8_lossy(key) } else { "the compiled page".into() };
+                places.warn(&name, value);
+            }
+        }
         eprintln!(
             "froglight: built {} ({} bytes, {} assets, {} selectors, {} sheets, {} metric sets, {} raster bytes)",
             output.display(),
@@ -814,13 +839,13 @@ mod tests {
     fn incremental_build_keeps_only_referenced_content_keys() {
         let data = example(PAGE, &[DOM, (6, b".same", b"selector"), (4, b"old", b"style")]);
         let (source, _) = Application::parse(&data).unwrap();
-        let build = Build(Mutex::new(Table::default()), Some(source.data.clone()), AtomicUsize::new(0));
+        let build = Build { table: Mutex::new(Table::default()), previous: Some(source.data.clone()), reused: AtomicUsize::new(0), picture: None };
         assert!(build.load(Part::Html { xml: false, scripting: true }, PAGE.as_bytes()).is_none());
         assert!(build.load(Part::Styling, b"new").is_none());
         assert_eq!(build.load(Part::Selectors, b".same").unwrap(), b"selector");
         assert_eq!(build.load(Part::Selectors, b".same").unwrap(), b"selector");
-        assert_eq!(build.2.load(Ordering::Relaxed), 1);
-        assert_eq!(build.0.lock().unwrap().count, 1);
+        assert_eq!(build.reused.load(Ordering::Relaxed), 1);
+        assert_eq!(build.table.lock().unwrap().count, 1);
     }
 
     const PAGE: &str = "docs/index.html";

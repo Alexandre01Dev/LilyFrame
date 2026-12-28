@@ -509,6 +509,14 @@ On MSVC, to also include the C runtime in Lite, build the release template with
 In PowerShell, set `$env:RUSTFLAGS = "-C target-feature=+crt-static"` for the Lite
 build only, then restore its previous value.
 
+A compiler leaves the paths of its sources in a program. For an SDK whose runtimes you
+give to others, add `--remap-path-prefix` to the flags of both builds ("What a package
+says of its maker", below):
+
+```sh
+RUSTFLAGS="--remap-path-prefix=$HOME=home" cargo build --locked --release --manifest-path native/froglight-lite/Cargo.toml
+```
+
 Use `--auto` with either `--modular` or `--shared` for conservative selection:
 
 ```sh
@@ -519,9 +527,10 @@ froglight hello.lfb
 ```
 
 The compiler reports the selected runtime. It chooses Lite only if its template
-is present, the compiler's DOM, cascade and node checks allow static reuse and
-there are no signs of conditional styling, viewport units, linked sheets or
-advanced effects. A possible match in ordinary text can keep the full runtime.
+is present, the compiler's DOM, cascade and node checks find nothing in the page that
+changes by itself, Lite draws all it has, and there are no signs of conditional styling,
+viewport units, linked sheets or advanced effects. A page in the system's font can be one
+of them. A possible match in ordinary text can keep the full runtime.
 Controls, scripts and uncertain cases keep the full runtime. This is a conservative
 heuristic. Check the rendered result before distributing the app. A full SDK
 forwards a Lite file passed as the first argument, or to `--check-shared`, to
@@ -538,6 +547,7 @@ froglight --site dist --app --size 640x400 --shared --lite --build hello.lfb
 froglight-lite --check-shared hello.lfb
 froglight-lite hello.lfb
 froglight-lite hello.lfb --click 68,218 --capture preview.bmp
+froglight-lite hello.lfb --scale 2 --capture retina.bmp
 froglight --site dist --app --size 640x400 --modular --lite --build HelloFolder
 froglight --site dist --app --size 640x400 --standalone --build Hello.exe
 ```
@@ -546,11 +556,27 @@ Lite uses the LilyFrame layout engine and the CPU painter. The DOM, script runti
 live CSS compiler and GPU engine are absent at run time. It lays out the compiled
 tree at the window's current size. It supports text, boxes, basic controls,
 scrolling and simple local raster images where a decoder is available at build time.
-System fonts must be available on the target. No live media-query changes, general
-CSS state updates, animation, external navigation, editable fields, media or scripts.
-The builder rejects scripts and a number of unsupported nodes. Check the actual
-rendering of a page before selecting Lite. For full CSS, JS or Froglet functionality
-use a full shared or modular package.
+No live media-query changes, general CSS state updates, animation, external navigation,
+editable fields, media or scripts.
+
+`--lite` and `--standalone` refuse a page that has something Lite does not draw, and say
+what: a script, a font the page brings (`@font-face`), a gradient or a background picture,
+a shadow, an opacity, a filter, a clipping shape, a blend mode, vertical text, an ellipsis,
+a transition, a field, a list, a frame, a link to another page. They accept a page with
+`:hover` or `@media` rules, which Lite shows as the page is at rest at the size it was built
+for. The look of a button or a checkbox is simpler than the full host's. Check the actual
+rendering of a page before selecting Lite. For full CSS, JS or Froglet functionality use a
+full shared or modular package.
+
+Text is drawn in the target's own fonts, with the letters where the full host has them. The
+file names a system font by its path, and any other by what it is ("What a package says of
+its maker"). On macOS the system's font (`system-ui`, `-apple-system`) is one variable font:
+Lite makes it at each weight and size of the page the first time the page is opened, and
+keeps it in the user's `~/.cache/lilyframe/fonts` (the user's temporary folder where that
+cannot be written). A font the target does not have is replaced by the page's default font.
+Emoji and other scripts need the Engine library beside `froglight` when the page is built:
+it chooses the font of each character. Without it, a page that has such a character is
+refused rather than drawn with boxes.
 
 ```sh
 froglight --site dist --app --shared --build dashboard.lfb
@@ -571,6 +597,24 @@ These two .lfb formats require their respective runtime. Run its `--check-shared
 against each file before updating a shared installation. The check validates
 the archive format and integrity. It does not check all fonts, platform dependencies,
 script behaviour or publisher identity. Keep the previous runtime for rollback.
+
+#### What a package says of its maker
+
+What FrogLight writes in a package names no folder of the machine it was built on, neither
+the user's, nor the project's, nor the font cache's:
+
+- a font is named by its path only where every machine of its system has it
+  (`/System/Library/Fonts`, Windows' `Fonts` folder, `/usr`). Any other is named by the
+  platform's face it is or was made of, and by what was done to it: `lily-face:system-ui`,
+  then `weight 700` and `optical 36 auto` (`lilyframe_compiler::told_face`). The runtime does
+  the same again with its own font. A runtime earlier than these names sets that text in the
+  page's default font, and a file built before them still opens;
+- a page's own files are named by their place in the site, a Lite page's pictures by number.
+
+What is copied as it is may name one: a script's source map, a library a compiler left its
+sources' paths in, the runtime itself. The build then says which file and which folder, and
+changes nothing: build that file again without the path (Rust: `--remap-path-prefix`, C:
+`-ffile-prefix-map`, a macOS library: `strip -S` before it is signed).
 
 The Lite window uses Win32/GDI, AppKit or X11 (including XWayland). macOS keeps
 the page in Contents/Resources before signing. Windows and Linux read the page
@@ -795,7 +839,7 @@ A string is an i32 UTF-8 length followed by its bytes.
 |---|---|
 | `META` | Key/value strings: `viewport.width`, `viewport.height`, `selection.*`, `states`, `site`, `page`, `platform`, `scroll`, `wheel.*`. |
 | `SBAR` | The window's scrollbar style, the page's own colours merged in (`LilyScrollbarStyle`). |
-| `FACE` | (face, font file) pairs; the first is the page's own font, face "". |
+| `FACE` | (face, font file) pairs; the first is the page's own font, face "". In a package, a font that is not at the same path on every machine has the name `lily-face:` and what it is in place of a path ("What a package says of its maker"). |
 | `NODE` | The nodes in pre-order (the core's insertion order): i32 parent (-1 for the root), then a record. |
 | `STAT` | The states: deltas, then four per-node maps (hover, active, focus visible, focus hidden), each giving a delta's index or -1. |
 | `MDIA` | Window-width ranges (from, to), each with its patches packed apart with zlib. |

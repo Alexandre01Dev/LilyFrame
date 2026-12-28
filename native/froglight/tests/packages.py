@@ -1,10 +1,176 @@
 """End-to-end packaging test. Run with the path to the freshly built SDK."""
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import zlib
+
+MAKER, PROJECT = 'zorblax-the-maker', 'a-secret-project'
+FONTS = [Path(p) for p in ('/System/Library/Fonts/Supplemental/Verdana.ttf', 'C:/Windows/Fonts/verdana.ttf',
+                           '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', '/usr/share/fonts/dejavu/DejaVuSans.ttf',
+                           '/usr/share/fonts/TTF/DejaVuSans.ttf')]
+EXT = '.exe' if os.name == 'nt' else ''
+
+
+def pixels(path):
+    """A BMP's rows from the top, each the darkness of its pixels."""
+    bmp = path.read_bytes()
+    at, = struct.unpack_from('<I', bmp, 10)
+    w, h = struct.unpack_from('<ii', bmp, 18)
+    size = struct.unpack_from('<H', bmp, 28)[0] // 8
+    row = (w * size + 3) // 4 * 4
+    rows = [bmp[at + y * row:][:w * size] for y in range(abs(h))]
+    return [[255 - min(r[x:x + 3]) for x in range(0, w * size, size)] for r in (rows if h < 0 else rows[::-1])]
+
+
+def contents(file):
+    """A file's bytes, and a Lite page's as they are before it is packed."""
+    data = file.read_bytes()
+    yield data
+    if data.endswith(b'FLSTAT01'):
+        length, = struct.unpack_from('<Q', data, len(data) - 32)
+        yield zlib.decompress(data[-32 - length:-32])
+
+
+def png(w, h):
+    def part(tag, body):
+        return struct.pack('>I', len(body)) + tag + body + struct.pack('>I', zlib.crc32(tag + body))
+    rows = b''.join(b'\0' + bytes([200, 40, 90]) * w for _ in range(h))
+    return (b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+            + part(b'IDAT', zlib.compress(rows)) + part(b'IEND', b''))
+
+
+def verify_text(sdk, root, run):
+    """Lite draws the letters the full host draws, where it draws them, or the build says why not."""
+    compiler, lite = sdk / ('froglight' + EXT), sdk / ('froglight-lite' + EXT)
+    site = root / 'text'
+    site.mkdir()
+    page = site / 'index.html'
+    options = ['--site', site, '--size', '640x420', '--app', '--shared']
+    page.write_text('''<!doctype html><meta charset="utf-8"><title>Text</title>
+<style>body{margin:16px;font:16px/1.5 system-ui,sans-serif;background:#fff;color:#111}p{margin:0}h1{font-size:34px;font-weight:700}
+.m{font-weight:500}.s{font-size:12px}.a{font-family:-apple-system,system-ui}.f{font:20px Georgia,serif}.u{font-family:"No Such Family"}
+.n{font-variant-numeric:tabular-nums}.t{-webkit-font-smoothing:antialiased}</style>
+<h1>AVATAR Today 700</h1><p>Regular: The quick brown fox, Tomorrow Way 0123.</p><p class="m">Medium: Tomorrow Way.</p>
+<p class="s">Small, <u>underlined jpg</u> and <s>struck</s></p><p class="a">-apple-system</p><p class="f">Georgia</p>
+<p>Emoji: \U0001f438 done</p><p class="u">An unknown family</p><p class="n">1111 2222</p><p class="t">Antialiased</p>''', encoding='utf-8')
+    run(compiler, *options, '--lite', '--build', root / 'text-lite.lfb')
+    run(compiler, *options, '--build', root / 'text-full.lfb')
+    run(compiler, root / 'text-full.lfb', '--hidden', '--frames', '6', '--size', '640x420', '--capture', root / 'text-full.bmp')
+    full = pixels(root / 'text-full.bmp')
+    scale = len(full[0]) // 640
+    run(lite, root / 'text-lite.lfb', '--capture', root / 'text-lite.bmp', '--scale', str(scale))
+    drawn = pixels(root / 'text-lite.bmp')
+    ink = [sum(v > 96 for row in picture for v in row) for picture in (drawn, full)]
+    apart = sum(abs(a - b) > 96 for one, two in zip(drawn, full) for a, b in zip(one, two))
+    print(f'Text at scale {scale}: {ink[0]} dark pixels in Lite, {ink[1]} in the full host, {apart} apart', flush=True)
+    assert ink[1] > 4000 * scale and abs(ink[0] - ink[1]) < ink[1] // 20
+    assert sys.platform != 'darwin' or apart < ink[1] // 100
+
+    shutil.copy(next(f for f in FONTS if f.is_file()), site / 'own.ttf')
+    for source, reason in (
+        ('<style>@font-face{font-family:Own;src:url(own.ttf)}p{font-family:Own}</style><p>Hi</p>', b"font 'own' is the page's own"),
+        ('<style>p{opacity:.5}</style><p>Hi</p>', b'an opacity'),
+        ('<style>p{text-shadow:1px 1px red}</style><p>Hi</p>', b'a shadow'),
+        ('<style>p{writing-mode:vertical-rl}</style><p>Hi</p>', b'vertical text'),
+        ('<style>p{width:9px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}</style><p>Hi you</p>', b'text-overflow'),
+        ('<style>p{background:linear-gradient(red,blue)}</style><p>Hi</p>', b'gradient'),
+        ('<a href="https://example.org">Hi</a>', b'a link to another page'),
+        ('<select><option>One</select>', b'a list'),
+    ):
+        page.write_text('<!doctype html><meta charset="utf-8"><title>T</title>' + source, encoding='utf-8')
+        said = run(compiler, *options, '--lite', '--build', root / 'refused.lfb', success=False)
+        assert reason in said and not (root / 'refused.lfb').exists(), (source, said)
+        assert b'--auto selected full froglight' in run(compiler, *options, '--auto', '--build', root / 'auto-full.lfb')
+    print('Lite refuses with a reason what it does not draw, --auto takes the full host', flush=True)
+
+
+def verify_maker(sdk, root, environment):
+    """What is delivered says nothing of who made it, and opens without them: another folder, an empty home."""
+    compiler, lite = sdk / ('froglight' + EXT), sdk / ('froglight-lite' + EXT)
+    mac = sys.platform == 'darwin'
+    home = root / 'home' / MAKER
+    site = home / PROJECT / 'site'
+    installed = home / ('Library/Fonts' if mac else '.fonts')
+    for folder in (site / 'css', installed):
+        folder.mkdir(parents=True)
+    font = next(f for f in FONTS if f.is_file())
+    shutil.copy(font, installed / font.name)
+    shutil.copy(font, site / 'css/own.ttf')
+    (site / 'picture.png').write_bytes(png(40, 30))
+    head = '''<!doctype html><meta charset="utf-8"><title>T</title><style>body{font:16px system-ui;background:#fff}
+h1{font-weight:700;font-size:30px}.i{font-family:Verdana,"DejaVu Sans"}.n{font-variant-numeric:tabular-nums}</style>'''
+    text = '<h1>Title</h1><p>Text</p><p class="i">A font of the maker</p><p class="n">0123</p>'
+    for name, source in {
+        'css/first.css': '@import "second.css";@font-face{font-family:Own;src:url(own.ttf)}h2{font-family:Own}div{background:url(../picture.png)}',
+        'css/second.css': 'p{color:#123}',
+        'module.js': 'console.log("module")',
+        'frame.html': '<!doctype html><p>In a frame</p>',
+        'text.html': head + text,
+        'installed.html': '<!doctype html><title>T</title><style>p{font:16px Verdana,"DejaVu Sans"}</style><p>One</p>',
+        'picture.html': head + text + '<img src="picture.png" width="40" height="30">',
+        'pointer.html': head + '<style>p{cursor:url(picture.png),pointer}</style>' + text,
+        'rich.html': head + '<link rel="stylesheet" href="css/first.css">' + text + '''<h2>Own</h2><div>Behind</div>
+<img src="picture.png"><iframe src="frame.html"></iframe><iframe srcdoc="<p>Within"></iframe>
+<script type="module" src="module.js"></script><script>console.log(1)</script>''',
+    }.items():
+        (site / name).write_text(source, encoding='utf-8')
+
+    def at_home(folder):
+        env = {**environment, 'HOME': str(folder), 'USERPROFILE': str(folder), 'LOCALAPPDATA': str(folder / 'AppData')}
+        return {k: v for k, v in env.items() if k not in ('LILYFRAME_CACHE', 'FROGLIGHT_BUILD_BASE')}
+
+    def call(env, *cmd):
+        done = subprocess.run(cmd, cwd=env['HOME'], env=env, capture_output=True, timeout=120,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        assert done.returncode == 0, (cmd, done.stdout, done.stderr)
+
+    made = root / 'made'
+    made.mkdir()
+    static = ('text', 'installed', 'picture', 'pointer')
+    kinds = {'--shared': '.lfb', '--modular': '', '--standalone': '.app' if mac else EXT}
+    modes = ('--shared', '--modular', '--shared --auto', '--shared --lite', '--modular --lite', '--standalone')
+    file_of = lambda page, mode: page + mode.replace(' ', '').replace('--', '-') + kinds[mode.split()[0]]
+    traces = [form for word in (MAKER, PROJECT) for form in (word.encode(), word.encode('utf-16-le'))]
+    for page in (*static, 'rich'):
+        for mode in modes[:3] if page == 'rich' else modes:
+            target = made / file_of(page, mode)
+            call(at_home(home), compiler, '--site', site, '--page', page + '.html', '--size', '500x400', '--app', *mode.split(), '--build', target)
+            for file in [target] if target.is_file() else [f for f in target.rglob('*') if f.is_file()]:
+                for data in contents(file):
+                    for trace in traces:
+                        at = data.lower().find(trace)
+                        assert at < 0, (target.name, file.name, data[max(0, at - 80):at + 80])
+    print('Nothing delivered names its maker, their folders or their project', flush=True)
+
+    def captures(folder, name, env):
+        shots = []
+        for page in static:
+            for mode in modes:
+                target = folder / file_of(page, mode)
+                host = compiler if target.suffix == '.lfb' and mode == '--shared' else lite if mode == '--shared --lite' else None
+                if mode == '--shared --auto':
+                    continue
+                program = target / ('Contents/MacOS' if mode == '--standalone' else '') / ('FrogLightApp' + EXT) if target.is_dir() else target
+                shot = root / f'{name}-{len(shots)}.bmp'
+                hidden = [] if 'lite' in mode or 'alone' in mode else ['--hidden', '--frames', '4', '--size', '500x400']
+                call(env, *([host, target] if host else [program]), *hidden, '--capture', shot)
+                shots.append(shot.read_bytes())
+        return shots
+
+    before = captures(made, 'before', at_home(home))
+    moved = root / 'elsewhere' / 'given'
+    moved.parent.mkdir()
+    made.rename(moved)
+    shutil.rmtree(root / 'home')
+    empty = root / 'empty'
+    empty.mkdir()
+    # (The font the maker had installed is the system's here: the same letters.)
+    assert captures(moved, 'after', at_home(empty)) == before
+    print('Every package draws the same once moved, its maker and their fonts gone', flush=True)
 
 
 def verify(sdk, root):
@@ -129,6 +295,9 @@ def verify(sdk, root):
     build(root / 'invalid.lfb', '--auto', '--lite', '--shared', success=False)
     build(root / 'invalid.lfb', '--auto', '--standalone', success=False)
     print('Automatic selection and routing OK', flush=True)
+
+    verify_text(sdk, root, run)
+    verify_maker(sdk, root, environment)
 
     if os.name == 'nt' and (sdk / 'froglight-launcher.exe').is_file():
         version = (sdk / 'runtime.version').read_bytes().strip()

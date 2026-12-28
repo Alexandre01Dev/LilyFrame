@@ -8770,23 +8770,8 @@ impl View {
         // text-shadow casts none of them (as the C# host's a1e6cc76 has it).
         let mut styled: Option<(crate::text_lines::Line, Option<f32>, Option<f32>, Option<f32>)> = None;
         if let Some(t) = decorated {
-            // As Edge 158 places them (the C# host's e44dbf9b, measured in Arial, Times New Roman, Segoe UI and Georgia
-            // from 14 to 32 px): a tenth of the size thick (at least one pixel, whole pixels), the underline half of that
-            // below the baseline (rounded up), the overline just over the font's ascent, the line-through a third of the
-            // ascent over the baseline less half its thickness.
-            let size = t.font_size as f32;
-            // text-decoration-thickness when set (Kassina's 6px links), else a tenth of the size: drawn rounded to whole
-            // pixels, at least one; Blink's gap under the baseline, max(1, ceil(thickness / 2)), and the line-through
-            // centred on its place, both from the thickness as given (Edge: 1px at baseline + 1, 6px at + 3).
-            let exact = match t.decoration_thickness {
-                Some(v) => v.max(0.0),
-                None => (size / 10.0).max(1.0),
-            };
-            let thickness = match t.decoration_thickness {
-                Some(v) => v.round().max(1.0),
-                None => exact.floor().max(1.0),
-            };
             let ascent = round(self.doc.ascent_of(c.font) as f32);
+            let crate::text_lines::Places { thickness, exact, under, over, through } = crate::text_lines::places(&t, baseline, ascent);
             // (Less what its ends lose, on the text's first line and on its last: `text-decoration-inset`.)
             let lost = t.inset.as_deref().map_or([0.0; 2], |inset| {
                 let ([first, last], whole) = self.line_ends;
@@ -8801,14 +8786,6 @@ impl View {
                 line_rgba = t.decoration_rgba;
             }
             let inks = inks.as_deref();
-            // An underline offset (text-underline-offset) puts it that far under the baseline instead, rounded as Edge
-            // draws it (Tadpole's code panel: 3px).
-            let under = match t.underline_offset {
-                Some(offset) => round(baseline + offset),
-                None => baseline + (exact / 2.0).ceil().max(1.0),
-            };
-            // (Half a pixel is down: Edge 159, lines of 1 to 8 px.)
-            let (over, through) = (baseline - ascent - thickness, (baseline - ascent / 3.0 - exact / 2.0 + 0.5).floor());
             if t.decoration_style == crate::text_lines::SOLID {
                 if t.underline {
                     skipping_ink(&mut lines, x, width, under, thickness, inks);

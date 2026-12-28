@@ -11,6 +11,8 @@
 //! tables of variations (fvar, gvar, avar, HVAR, MVAR, STAT, cvar) and those of device metrics (hdmx, LTSH, VDMX) are
 //! left out. CFF2 outlines are not instanced (None).
 
+use crate::told_face::Step;
+
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?]))
 }
@@ -880,7 +882,7 @@ pub fn synthetic_face(family: &str, face: &str, bold: bool, italic: bool) -> Opt
         if crate::site::site_face_file(&name).as_deref() != Some(file.as_str()) {
             crate::site::register_site_face(&name, &file);
             crate::site::register_site_family(&name, family);
-            derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+            made_from(&name, face);
         }
         Some(name)
     };
@@ -901,7 +903,7 @@ fn register_subsets(face: &str, name: &str, mark: &str, family: &str, file: impl
         let (from, file) = (s.face.clone(), file.clone());
         crate::site::register_site_face_later(&subset, false, move || file(&from));
         crate::site::register_site_family(&subset, family);
-        derived().lock().unwrap_or_else(|e| e.into_inner()).insert(subset.clone(), s.face.clone());
+        made_from(&subset, &s.face);
         (subset, s.ranges.clone())
     });
     let made = made.collect();
@@ -927,7 +929,7 @@ pub fn face_at_weight(family: &str, face: &str, weight: i32) -> Option<String> {
             crate::site::register_site_face(&name, &instance_file(&now.0, weight)?);
             crate::site::register_site_family(&name, family);
         }
-        derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+        made_from(&name, face);
         Some(name)
     };
     let name = register(face)?;
@@ -1401,7 +1403,7 @@ pub fn platform_weight(face: &str, weight: i32) -> Option<String> {
     // (`optical_face` sets the optical size of the variable font again, at this weight.)
     origins().lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), (file, at));
     crate::site::register_site_face(&name, &path);
-    derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+    made_by(&name, face, Step::Weight(weight));
     Some(name)
 }
 
@@ -1464,10 +1466,34 @@ fn tracked(track: &[(f64, f64)], size: f64) -> f64 {
     ems * size
 }
 
-/// The faces `optical_face` made, each the face it was made of.
-fn derived() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
-    static DERIVED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+/// The faces made here, each the face it was made of, and what was done to that one where it may be done again on another
+/// machine (`told_face`: the platform's; None for one made of a page's own font).
+type Derived = std::collections::HashMap<String, (String, Option<Step>)>;
+fn derived() -> &'static std::sync::Mutex<Derived> {
+    static DERIVED: std::sync::OnceLock<std::sync::Mutex<Derived>> = std::sync::OnceLock::new();
     DERIVED.get_or_init(Default::default)
+}
+
+/// `name` is made of `face`.
+pub(crate) fn made_from(name: &str, face: &str) {
+    derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), (face.to_string(), None));
+}
+
+/// `name` is what `step` makes of `face`.
+fn made_by(name: &str, face: &str, step: Step) {
+    derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), (face.to_string(), Some(step)));
+}
+
+/// The face `face` was made of, and what was done to it, in order; None where one of them cannot be done again.
+pub(crate) fn made_of(face: &str) -> Option<(String, Vec<Step>)> {
+    let derived = derived().lock().unwrap_or_else(|e| e.into_inner());
+    let (mut at, mut steps) = (face, Vec::new());
+    while let Some((base, step)) = derived.get(at) {
+        steps.push(step.clone()?);
+        at = base;
+    }
+    steps.reverse();
+    Some((at.to_string(), steps))
 }
 
 type OpticalKey = (String, i64, bool, String);
@@ -1493,7 +1519,7 @@ pub fn forget_faces() {
 pub fn base_face(face: &str) -> String {
     let derived = derived().lock().unwrap_or_else(|e| e.into_inner());
     let mut at = face;
-    while let Some(base) = derived.get(at) {
+    while let Some((base, _)) = derived.get(at) {
         at = base;
     }
     at.to_string()
@@ -1855,7 +1881,7 @@ pub fn featured_face(face: &str, numeric: &str, settings: &str) -> Option<String
         if let Some(family) = crate::site::site_family(face) {
             crate::site::register_site_family(&name, &family);
         }
-        derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+        made_by(&name, face, Step::Features(numeric.to_string(), settings.to_string()));
         name
     };
     let marked = suffix.replace(' ', "_");
@@ -1965,7 +1991,7 @@ pub fn adjusted_face(face: &str, basis: SizeBasis, part: f64) -> Option<String> 
         if let Some(family) = &family {
             crate::site::register_site_family(&name, family);
         }
-        derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+        made_by(&name, face, Step::Adjusted(basis, part));
     };
     let made = match crate::site::face_segments(face).filter(|s| !s.is_empty()) {
         None => file_of(face).map(|file| {
@@ -2087,7 +2113,7 @@ fn optical_made(face: &str, size: f64, auto: bool, settings: &str) -> Option<Str
         let renamed = segments.iter().map(|s| (if s.face == face { name.clone() } else { s.face.clone() }, s.ranges.clone())).collect();
         crate::site::register_face_segments(&name, renamed);
     }
-    derived().lock().unwrap_or_else(|e| e.into_inner()).insert(name.clone(), face.to_string());
+    made_by(&name, face, Step::Optical(size, auto, settings.to_string()));
     Some(name)
 }
 

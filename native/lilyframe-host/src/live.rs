@@ -1835,7 +1835,12 @@ fn prepared_nodes(bytes: &[u8]) -> Option<Bundle> {
     if !r.done() {
         return None;
     }
-    let bundle = Bundle::parse(bytes).ok()?;
+    let mut bundle = Bundle::parse(bytes).ok()?;
+    for (_, file) in &mut bundle.faces {
+        if let Some(own) = lilyframe_compiler::told_face::platform_face(file) {
+            *file = platform_faces().get(own)?.clone();
+        }
+    }
     if !static_records(&bundle) {
         return None;
     }
@@ -1845,19 +1850,22 @@ fn prepared_nodes(bytes: &[u8]) -> Option<Bundle> {
 /// Never open an address or font file chosen by a stored record. The only
 /// faces allowed here are exact entries of this machine's font catalogue.
 fn static_records(bundle: &Bundle) -> bool {
+    let faces = platform_faces();
+    let platforms = |(name, file): &(String, String)| {
+        let key = if name.is_empty() { "times new roman" } else { name.as_str() };
+        faces.get(key).map_or("", String::as_str) == file && (name.is_empty() || !file.is_empty())
+    };
+    bundle.faces.iter().all(platforms) && static_nodes(bundle)
+}
+
+/// `static_records`, whatever files its faces have.
+fn static_nodes(bundle: &Bundle) -> bool {
     if bundle.page_scrollbar.is_some() || !bundle.images.is_empty() || bundle.nodes.is_empty()
         || bundle.nodes.len() > 65536 || bundle.faces.first().is_none_or(|(name, _)| !name.is_empty())
         || bundle.meta.keys().any(|k| !matches!(k.as_str(), "viewport.width" | "viewport.height" | "states" |
             "overscroll-y" | "window.border" | "window.border.inactive" | "window.radius"))
     {
         return false;
-    }
-    let faces = platform_faces();
-    for (name, file) in &bundle.faces {
-        let key = if name.is_empty() { "times new roman" } else { name.as_str() };
-        if faces.get(key).map_or("", String::as_str) != file || (!name.is_empty() && file.is_empty()) {
-            return false;
-        }
     }
     let mut stack = Vec::new();
     for (i, (parent, bytes)) in bundle.nodes.iter().enumerate() {
@@ -2205,21 +2213,23 @@ impl LiveSite {
         self.compile_inspected(|_| {})
     }
 
+    /// Whether the page is one of those that change by nothing of their own, opened as a window's page is.
+    fn opens_still(&self, dom: &Dom) -> bool {
+        // A prebuilt page's text runs were split for the system fonts. A custom face
+        // may cover only some sequences and must be applied before that split.
+        let o = &self.options;
+        crate::font_fallback::emoji_file().is_none() && !o.xhtml && o.scripting && o.keep_compilation && o.states && o.best_effort
+            && o.stylesheets.is_empty() && o.root_id.is_none() && o.standards_mode.is_none() && o.small_viewport.is_none()
+            && o.large_viewport.is_none() && o.titlebar_area.is_none() && static_document(dom)
+    }
+
     /// Only used by LiveSite::open, whose site callbacks come from the
     /// current platform. Files inside the build directory are never inputs.
     fn prepared_inputs(&self, dom: &Dom, document: &str, picture: &[u8]) -> Option<Vec<u8>> {
-        // A prebuilt page's text runs were split for the system fonts. A custom face
-        // may cover only some sequences and must be applied before that split.
-        if crate::font_fallback::emoji_file().is_some() {
+        if !self.opens_still(dom) || !lilyframe_compiler::site::site_faces().is_empty() {
             return None;
         }
         let o = &self.options;
-        if o.xhtml || !o.scripting || !o.keep_compilation || !o.states || !o.best_effort || !o.stylesheets.is_empty()
-            || o.root_id.is_some() || o.standards_mode.is_some() || o.small_viewport.is_some() || o.large_viewport.is_some()
-            || o.titlebar_area.is_some() || !static_document(dom) || !lilyframe_compiler::site::site_faces().is_empty()
-        {
-            return None;
-        }
         let mut data = b"LFEL\x03".to_vec();
         let canvas = window_canvas();
         data.extend_from_slice(&canvas.to_le_bytes());
@@ -2335,11 +2345,24 @@ impl LiveSite {
         let dom = read.unwrap_or_else(|| std::mem::take(&mut page.dom));
         let bundle = self.bundle(page, &dom);
         if let (Some(cache), Ok(b)) = (archive, &bundle) {
-            let picture = b.write_page();
-            let inputs = b.dom.as_ref().filter(|_| eligible && static_records(b)).and_then(|d| Some((d, self.prepared_inputs(&dom, &d.document, &picture)?)));
+            let told = crate::bundle::told_faces(&b.faces);
+            if cache.wants_picture() {
+                cache.picture(match &told {
+                    Ok(faces) => Ok((b.write_page_with(faces, &b.nodes), eligible && self.opens_still(&dom) && static_nodes(b))),
+                    Err(face) => Err(format!("its font '{face}' is the page's own")),
+                });
+            }
+            let inputs = b.dom.as_ref().filter(|_| eligible && static_records(b)).zip(told.ok()).and_then(|(d, faces)| {
+                let picture = b.write_page_with(&faces, &b.nodes);
+                Some((d, self.prepared_inputs(&dom, &d.document, &picture)?, picture))
+            });
             // (A page that is compiled again as it opens has no use for its records, ten times its HTML or more: read, checked
-            // and thrown away at each opening. Its root alone keeps the file one of the format.)
-            let picture = if inputs.is_some() { picture } else { Bundle { meta: b.meta.clone(), faces: b.faces.clone(), nodes: b.nodes[..1].to_vec(), ..Bundle::default() }.write_page() };
+            // and thrown away at each opening; nor for its faces, found again then. Its root alone keeps the file one of the
+            // format. A host that compiles nothing has the whole picture, above.)
+            let (inputs, picture) = match inputs {
+                Some((script_dom, data, picture)) => (Some((script_dom, data)), picture),
+                None => (None, b.write_page_with(&[], &b.nodes[..1])),
+            };
             cache.save(crate::prepared::Part::Page, &[], &picture);
             if let Some((script_dom, mut data)) = inputs {
                 data.extend_from_slice(&ratio.to_le_bytes());
@@ -3869,6 +3892,57 @@ mod tests {
         assert!(one != two);
     }
 
+    /// A page a host draws without compiling it (FrogLight Lite) has all its nodes, whether or not a full host opens it from
+    /// them, and its fonts by what they are; only the root is kept for a host that compiles it as it opens.
+    #[test]
+    fn a_picture_to_show_elsewhere_is_whole_and_names_no_font_file_of_this_machine() {
+        use crate::prepared::{Part, Stage, Store, during_open};
+        type Picture = Result<(Vec<u8>, bool), String>;
+        #[derive(Default)]
+        struct Packager(std::sync::Mutex<(Option<Picture>, Vec<u8>)>);
+        impl Store for Packager {
+            fn stage(&self) -> Stage {
+                Stage::Build
+            }
+            fn enabled(&self, _: Part) -> bool {
+                false
+            }
+            fn load(&self, _: Part, _: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn save(&self, part: Part, key: &[u8], data: &[u8]) {
+                if part == Part::Page && key.is_empty() {
+                    self.0.lock().unwrap().1 = data.to_vec();
+                }
+            }
+            fn wants_picture(&self) -> bool {
+                true
+            }
+            fn picture(&self, made: Picture) {
+                self.0.lock().unwrap().0 = Some(made);
+            }
+        }
+        for (style, still) in [("", true), ("p:hover{color:red}", false)] {
+            let html = format!("<!doctype html><style>p{{font:700 20px system-ui}}{style}</style><p>Hello</p><p>Again</p>");
+            let packager = std::sync::Arc::new(Packager::default());
+            let page = during_open(Some(packager.clone()), || static_site(&html).compile().unwrap());
+            let (picture, kept) = std::mem::take(&mut *packager.0.lock().unwrap());
+            let (picture, is_still) = picture.unwrap().unwrap();
+            let picture = Bundle::parse(&picture).unwrap();
+            assert_eq!((&picture.nodes, is_still), (&page.nodes, still), "{style}");
+            assert_eq!(picture.faces.len(), page.faces.len());
+            for ((face, told), (own, file)) in picture.faces.iter().zip(&page.faces) {
+                assert_eq!(face, own);
+                assert!(!told.contains(".cache") && !told.contains("LilyFrame"), "{told}");
+                assert_eq!(lilyframe_compiler::told_face::found(face, told).as_ref(), Some(file));
+            }
+            if !still {
+                let kept = Bundle::parse(&kept).unwrap();
+                assert_eq!((kept.nodes.len(), kept.faces.len()), (1, 0));
+            }
+        }
+    }
+
     #[test]
     fn prepared_nodes_reject_dynamic_pages_files_and_invalid_records() {
         use crate::prepared::during_open;
@@ -3890,8 +3964,13 @@ mod tests {
         b.nodes[1].0 = 1;
         assert!(prepared_nodes(&b.write_page()).is_none());
         b.nodes[1].0 = 0;
-        b.faces[0].1 = "/not/a/platform-font.ttf".into();
-        assert!(prepared_nodes(&b.write_page()).is_none());
+        // (By its face's name too, what stands in a file made on a machine that has the font of its user.)
+        let own = std::mem::replace(&mut b.faces[0].1, "lily-face:times new roman".into());
+        assert_eq!(prepared_nodes(&b.write_page()).map(|b| b.faces[0].1.clone()), Some(own).filter(|own| !own.is_empty()));
+        for none in ["/not/a/platform-font.ttf", "lily-face:no such face", "lily-face:times new roman\nweight 700"] {
+            b.faces[0].1 = none.into();
+            assert!(prepared_nodes(&b.write_page()).is_none(), "{none}");
+        }
     }
 
     /// A record (`__lily_mutations`) from its JSON.

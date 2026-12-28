@@ -27,6 +27,7 @@ macro_rules! println {
 mod app;
 mod aot;
 mod aot_scripts;
+mod own_places;
 mod package;
 #[path = "../../lilyframe-jsbridge/src/image/deflate.rs"]
 mod page_deflate;
@@ -2564,7 +2565,12 @@ fn prepare_page(args: &Args) -> Result<(), String> {
     if w <= 0 || h <= 0 || w > 32768 || h > 32768 {
         return Err("--prepare needs a positive window size".into());
     }
-    let build = args.build.as_ref().map(|_| aot::Build::new());
+    let lite = args.lite || args.auto_profile || args.package == Some(package::Mode::Standalone);
+    let build = args.build.as_ref().map(|_| aot::Build::new(lite));
+    if build.is_some() && lite {
+        // (FrogLight Lite draws each text in the font chosen here.)
+        engine::install_font_fallback();
+    }
     if build.is_some() && (!lilyframe_host::files::page_of_site(site, &args.page) || !launch.fully_compiled()) {
         return Err("--build needs a local HTML entry point and all components compiled".into());
     }

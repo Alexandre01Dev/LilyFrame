@@ -36,6 +36,14 @@ pub trait Store: Send + Sync {
     fn check(&self) -> Result<(), String> {
         Ok(())
     }
+    /// Whether the page is to be shown from its picture alone, by a host that compiles nothing (FrogLight Lite): `picture`
+    /// is then given it as the page is compiled.
+    fn wants_picture(&self) -> bool {
+        false
+    }
+    /// The page's picture, every node in it, and whether nothing of the page can change once it is laid out; or why there is
+    /// none to show elsewhere.
+    fn picture(&self, _made: Result<(Vec<u8>, bool), String>) {}
 }
 
 pub type Cache = Arc<dyn Store>;

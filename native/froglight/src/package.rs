@@ -1,7 +1,10 @@
 //! Deployment is separate from the page's launch modes. A shared application is
 //! the standard, portable AOT archive. A modular one additionally carries its
 //! desktop host. A standalone one has a small, static layout/paint runtime.
+use crate::own_places::{OwnPlaces, warn_of_file};
 use crate::{Args, aot, engine};
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -68,13 +71,53 @@ pub fn open_lite(args: &[String]) -> Option<Result<i32, String>> {
     }))
 }
 
+/// What a node has that Lite does not draw, or does nothing with; None for one it shows as the full host does.
+fn beyond_lite(n: &lilyframe_host::page::Node) -> Option<&'static str> {
+    use lilyframe_host::page::Control;
+    let t = &n.text_style;
+    let text = n.text.is_some();
+    [
+        (n.background.is_some(), "a background picture or gradient"),
+        (n.mask.is_some(), "a mask"),
+        (n.border_image.is_some(), "a border image"),
+        (n.iframe.is_some(), "a frame"),
+        (n.media.is_some(), "a video or a sound"),
+        (n.field.is_some() || n.date_input.is_some(), "a field to type in"),
+        (matches!(n.control, Control::Select | Control::ListBox | Control::ListOption) || n.gauge.is_some(), "a list, a slider or a gauge"),
+        (n.href.as_ref().is_some_and(|s| !s.starts_with('#')), "a link to another page"),
+        (n.motion.is_some(), "an animation or a transition"),
+        (n.filter.is_some() || n.backdrop.is_some(), "a filter"),
+        (n.shadows.is_some() || (text && t.shadow.is_some()), "a shadow"),
+        (n.group_opacity.is_some_and(|o| o != 1.0), "an opacity"),
+        (n.blend != 0, "a blend mode"),
+        (n.clip_path.is_some() || n.border_shape.is_some(), "a clipping shape"),
+        (n.gap_rules.is_some(), "rules in its gaps"),
+        (n.factors.is_some(), "a transformation in depth"),
+        (n.text_overflow, "text-overflow: ellipsis"),
+        (text && (t.stroke.is_some() || t.emphasis.is_some() || t.inset.is_some()), "a text's stroke, emphasis marks or inset lines"),
+        (text && n.style.line_axis().0, "vertical text"),
+    ]
+    .into_iter()
+    .find_map(|(has, what)| has.then_some(what))
+}
+
+/// A character no font was chosen for: Lite would draw a box, as the full host would not.
+fn without_font(page: &lilyframe_host::page::Page) -> Option<char> {
+    page.nodes.iter().find_map(|n| lilyframe_host::font_fallback::without_font(&n.text_style.face, n.text.as_deref()?))
+}
+
 /// Cache eligibility allows a live host to restyle on resize. Lite cannot,
 /// so also exclude linked styles, conditional rules and viewport dimensions.
-fn automatic(args: &Args, archive: &aot::Build, doc: &str, scripts: bool, unsupported: bool) -> bool {
+fn automatic(args: &Args, archive: &aot::Build, doc: &str, scripts: bool, page: &lilyframe_host::page::Page) -> bool {
+    let unsupported = page.nodes.iter().find_map(beyond_lite);
     let reason = if scripts || !args.scripts || args.with_js || args.with_angle {
         "scripts or explicitly requested components"
-    } else if unsupported || !archive.static_eligible() {
+    } else if let Some(what) = unsupported {
+        what
+    } else if !archive.static_eligible() {
         "the compiler cannot certify this page as static"
+    } else if without_font(page).is_some() {
+        "a character no font was found for"
     } else if component(&executable("froglight-lite")).is_err() {
         "the Lite template is absent"
     } else {
@@ -122,6 +165,7 @@ fn automatic(args: &Args, archive: &aot::Build, doc: &str, scripts: bool, unsupp
 
 fn modular(
     dest: &Path,
+    places: &OwnPlaces,
     lite: bool,
     js: bool,
     webgl: bool,
@@ -161,6 +205,7 @@ fn modular(
         made.push(app);
         for (src, name) in files.into_iter().rev() {
             let path = dest.join(name);
+            warn_of_file(places, &src);
             let mut input = fs::File::open(&src).map_err(|e| format!("{}: {e}", src.display()))?;
             let mut output = fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             made.push(path);
@@ -179,28 +224,58 @@ fn modular(
     result
 }
 
+/// A node's record without a path of this machine: its picture under the name `pictures` gives its address, and no picture
+/// for its pointer, which Lite shows none of.
+fn nameless(record: &[u8], pictures: &HashMap<String, String>) -> Option<Vec<u8>> {
+    use lilyframe_host::{bundle::Reader, page::{self, prop}};
+    let props = page::props(record)?;
+    let mut out = u16::try_from(props.len()).ok()?.to_le_bytes().to_vec();
+    for (tag, bytes) in props {
+        let body = match tag {
+            prop::IMAGE => {
+                let mut r = Reader::new(bytes);
+                let name = pictures.get(&r.str()?)?;
+                let mut body = i32::try_from(name.len()).ok()?.to_le_bytes().to_vec();
+                body.extend_from_slice(name.as_bytes());
+                body.extend_from_slice(&bytes[r.position()..]);
+                Cow::Owned(body)
+            }
+            prop::CURSOR => Cow::Owned([bytes.get(..1)?, &[0; 4]].concat()),
+            _ => Cow::Borrowed(bytes),
+        };
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&u32::try_from(body.len()).ok()?.to_le_bytes());
+        out.extend_from_slice(&body);
+    }
+    Some(out)
+}
+
 fn static_page(archive: &aot::Build, site: &str, page: &lilyframe_host::Opened) -> Result<Vec<u8>, String> {
     use lilyframe_host::{bundle::Bundle, images::prepared};
-    let data = archive.static_page()?;
+    let mut bundle = Bundle::parse(&archive.static_page()?)?;
     let images = page.view.page.nodes.iter().filter_map(|n| n.image.as_deref());
-    if images.clone().next().is_none() {
-        return Ok(data);
-    }
     if images.clone().any(|img| img.is_background || img.under.is_some() || img.size != "100% 100%") {
-        return Err("--standalone supports simple images with object-fit: fill. Use --modular for other images".into());
+        return Err("it has an image drawn otherwise than whole in its box (object-fit: fill)".into());
     }
-    // Use the host's site confinement, static-image check, size limits and EXIF orientation.
-    let mut prepared = prepared::load(site, &prepared::compile(site, &page.view)).ok_or("invalid image cache")?;
-    let mut bundle = Bundle::parse(&data)?;
     bundle.images.clear();
-    for image in images {
-        if bundle.images.contains_key(&image.address) {
-            continue;
+    let mut names = HashMap::new();
+    if images.clone().next().is_some() {
+        // Use the host's site confinement, static-image check, size limits and EXIF orientation.
+        let mut prepared = prepared::load(site, &prepared::compile(site, &page.view)).ok_or("invalid image cache")?;
+        for image in images {
+            if names.contains_key(&image.address) {
+                continue;
+            }
+            let item = prepared
+                .remove(&image.address)
+                .ok_or("it has an image that is no small local still PNG or JPEG file")?;
+            let name = format!("picture {}", names.len());
+            names.insert(image.address.clone(), name.clone());
+            bundle.images.insert(name, item);
         }
-        let item = prepared
-            .remove(&image.address)
-            .ok_or("--standalone could not embed an image. Use small local static PNG/JPEG files or --modular")?;
-        bundle.images.insert(image.address.clone(), item);
+    }
+    for (_, record) in &mut bundle.nodes {
+        *record = nameless(record, &names).ok_or("one of its records does not read")?;
     }
     Ok(bundle.write_page())
 }
@@ -249,13 +324,14 @@ fn emit(dest: &Path, data: &[u8], launch: bool) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn standalone(dest: &Path, data: &[u8]) -> Result<(), String> {
+fn standalone(dest: &Path, places: &OwnPlaces, data: &[u8]) -> Result<(), String> {
     // Keep resources inside the .app. The Mach-O executable can be signed
     // normally without modifying its load commands or existing signature.
     if !dest.extension().is_some_and(|s| s == "app") {
         return Err("--standalone expects a new .app on macOS".into());
     }
     let template = component(&executable("froglight-lite"))?;
+    warn_of_file(places, &template);
     fs::create_dir(dest).map_err(|e| e.to_string())?;
     let contents = dest.join("Contents");
     let exe = contents.join("MacOS/FrogLightApp");
@@ -290,10 +366,11 @@ fn standalone(dest: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn standalone(dest: &Path, data: &[u8]) -> Result<(), String> {
+fn standalone(dest: &Path, places: &OwnPlaces, data: &[u8]) -> Result<(), String> {
     if cfg!(windows) && !dest.extension().is_some_and(|s| s.eq_ignore_ascii_case("exe")) {
         return Err("--standalone expects an .exe on Windows".into());
     }
+    warn_of_file(places, &component(&executable("froglight-lite"))?);
     emit(dest, data, true)
 }
 
@@ -415,29 +492,17 @@ pub fn publish(
     let dom = page.dom.as_ref().ok_or("missing page DOM")?;
     let native = lilyframe_host::froglet::script_of(&dom.document)?.is_some();
     let js = !native && (!page.scripts.is_empty() || dom.has_scripts());
-    let unsupported = page.view.page.nodes.iter().any(|n| {
-        n.background.is_some()
-            || n.mask.is_some()
-            || n.border_image.is_some()
-            || n.iframe.is_some()
-            || n.media.is_some()
-            || n.field.is_some()
-            || n.href.as_ref().is_some_and(|s| !s.starts_with('#'))
-            || n.motion.is_some()
-            || n.filter.is_some()
-            || n.shadows.is_some()
-            || n.backdrop.is_some()
-    });
+    let places = OwnPlaces::of(site);
     let lite = args.lite
         || mode == Mode::Standalone
-        || (args.auto_profile && automatic(args, archive, &dom.document, native || js, unsupported));
+        || (args.auto_profile && automatic(args, archive, &dom.document, native || js, &page.view.page));
     if !lite {
         let write = |path: &Path| archive.write(path, site, &args.page, args.app, size, page);
         let frames = page.view.page.nodes.iter().any(|n| n.iframe.is_some());
         if mode == Mode::Shared {
             return shared(output, args.min_runtime.as_deref(), false, js || frames, write);
         }
-        return modular(output, false, js || frames || args.with_js, args.with_angle, write);
+        return modular(output, &places, false, js || frames || args.with_js, args.with_angle, write);
     }
     if native || js || !args.scripts {
         return Err(
@@ -445,14 +510,20 @@ pub fn publish(
                 .into(),
         );
     }
-    if unsupported {
-        return Err("the static runtime supports text, boxes and simple images. Use --modular or --shared for navigation, fields, media or effects".into());
+    let refused = |why: String| format!("FrogLight Lite cannot show this page: {why}. Use --shared or --modular without --lite, or with --auto, for the full runtime");
+    if let Some(what) = page.view.page.nodes.iter().find_map(beyond_lite) {
+        return Err(refused(format!("it has {what}")));
     }
-    let data = lite_archive(&static_page(archive, site, page)?, size)?;
+    if let Some(c) = without_font(&page.view.page) {
+        return Err(refused(format!("no font was found for its character U+{:04X} (is {} beside froglight?)", c as u32, engine::LIBRARY)));
+    }
+    let picture = static_page(archive, site, page).map_err(refused)?;
+    places.warn("the compiled page", &picture);
+    let data = lite_archive(&picture, size)?;
     let write = |path: &Path| emit(path, &data, false);
     match mode {
-        Mode::Standalone => standalone(output, &data)?,
-        Mode::Modular => modular(output, true, false, false, write)?,
+        Mode::Standalone => standalone(output, &places, &data)?,
+        Mode::Modular => modular(output, &places, true, false, false, write)?,
         Mode::Shared => shared(output, args.min_runtime.as_deref(), true, false, write)?,
     }
     eprintln!("froglight: {} ({} bytes of static UI, no live CSS, JS or external assets)", output.display(), data.len());

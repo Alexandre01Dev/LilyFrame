@@ -150,7 +150,9 @@ impl BundleImage {
 pub struct Bundle {
     pub meta: HashMap<String, String>,
     pub scrollbar: Option<ScrollbarStyle>,
-    /// (face, font file); the first is the page's own font (face "").
+    /// (face, font file); the first is the page's own font (face ""). A file given to others has the name `told_faces`
+    /// gives in place of a path of its maker's machine (no change of version: an earlier reader sets that text in the
+    /// page's own font, and one written before has paths alone).
     pub faces: Vec<(String, String)>,
     /// (parent index or -1, record), in pre-order.
     pub nodes: Vec<(i32, Vec<u8>)>,
@@ -245,6 +247,12 @@ impl Bundle {
     /// reads them; no states, media ranges, scripts or DOM (a page shown while its own starts: FrogLight's start-up
     /// snapshot). Meta keys in their sorted order, so that the same page writes the same bytes.
     pub fn write_page(&self) -> Vec<u8> {
+        self.write_page_with(&self.faces, &self.nodes)
+    }
+
+    /// `write_page` with these faces and nodes in place of its own: a page given to others names its fonts by what they
+    /// are (`told_faces`).
+    pub fn write_page_with(&self, faces: &[(String, String)], nodes: &[(i32, Vec<u8>)]) -> Vec<u8> {
         fn str(out: &mut Vec<u8>, s: &str) {
             out.extend_from_slice(&(s.len() as i32).to_le_bytes());
             out.extend_from_slice(s.as_bytes());
@@ -255,7 +263,7 @@ impl Bundle {
             out.extend_from_slice(&(body.len() as u64).to_le_bytes());
             out.extend_from_slice(body);
         }
-        let mut out = Vec::with_capacity(self.nodes.iter().map(|n| n.1.len() + 4).sum::<usize>() + 4096);
+        let mut out = Vec::with_capacity(nodes.iter().map(|n| n.1.len() + 4).sum::<usize>() + 4096);
         out.extend_from_slice(b"LFBUNDLE");
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());
@@ -269,15 +277,15 @@ impl Bundle {
         }
         section(&mut out, b"META", &body);
         body.clear();
-        body.extend_from_slice(&(self.faces.len() as i32).to_le_bytes());
-        for (face, file) in &self.faces {
+        body.extend_from_slice(&(faces.len() as i32).to_le_bytes());
+        for (face, file) in faces {
             str(&mut body, face);
             str(&mut body, file);
         }
         section(&mut out, b"FACE", &body);
         body.clear();
-        body.extend_from_slice(&(self.nodes.len() as i32).to_le_bytes());
-        for (parent, record) in &self.nodes {
+        body.extend_from_slice(&(nodes.len() as i32).to_le_bytes());
+        for (parent, record) in nodes {
             body.extend_from_slice(&parent.to_le_bytes());
             body.extend_from_slice(record);
         }
@@ -298,6 +306,12 @@ impl Bundle {
         section(&mut out, b"END\0", &[]);
         out
     }
+}
+
+/// A page's faces as a file given to others names them (`lilyframe_compiler::told_face`): no path of this machine's own. The
+/// name of a face that has none, a font the page brings, when there is one.
+pub fn told_faces(faces: &[(String, String)]) -> Result<Vec<(String, String)>, &str> {
+    faces.iter().map(|(face, file)| Ok((face.clone(), lilyframe_compiler::told_face::told(face, file).ok_or(face.as_str())?))).collect()
 }
 
 fn read_meta(s: &mut Reader, b: &mut Bundle) -> Option<()> {

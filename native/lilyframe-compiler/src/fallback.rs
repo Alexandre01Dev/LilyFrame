@@ -382,6 +382,19 @@ pub fn platform() -> Option<FontFallbackFn> {
     Some(Rc::new(move |request: &FallbackRequest| ask(runs, request)))
 }
 
+/// A character of a text set in `face` that this font lacks, where nothing chooses another for it (no engine: `platform`).
+/// Where the engine chose, none is left but those no font of the machine has.
+pub fn without_font(face: &str, text: &str) -> Option<char> {
+    if text.is_ascii() || engine().is_some() {
+        return None;
+    }
+    let font = match crate::site::face_font(face) {
+        Some(font) => font,
+        None => crate::site::loaded_font(&crate::site::default_font_file()?)?,
+    };
+    text.chars().find(|&c| !c.is_whitespace() && !c.is_control() && !lilyframe_truetype::default_ignorable(c as u32) && !font.has(c as u32))
+}
+
 /// The language the platform's fallback is asked in: the element's; none on macOS, where Blink asks for a font in no
 /// language (`FontCache::PlatformFallbackFontForCharacter`, `inLanguage:nil`): Japanese that no font of the page has is
 /// drawn there as it is in an English page (Chromium 152, WPT css-text `line-break-*`).

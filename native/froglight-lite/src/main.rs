@@ -115,6 +115,7 @@ fn run() -> Result<(), String> {
     drop(page);
     let mut out = None;
     let mut click = None;
+    let mut scale = 1u32;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--capture") => out = Some(args.next().ok_or("--capture file.bmp")?),
@@ -140,7 +141,11 @@ fn run() -> Result<(), String> {
                     return Err("invalid size".into());
                 }
             }
-            _ => return Err("expected [--size WxH] [--capture file.bmp [--click x,y]]".into()),
+            // As on a screen of so many pixels a CSS pixel (macOS's Retina: 2).
+            Some("--scale") => {
+                scale = args.next().and_then(|v| v.to_str()?.parse().ok()).filter(|v| (1..=4).contains(v)).ok_or("--scale 1 to 4")?;
+            }
+            _ => return Err("expected [--size WxH] [--capture file.bmp [--scale N] [--click x,y]]".into()),
         }
     }
     if let Some(path) = out {
@@ -149,10 +154,11 @@ fn run() -> Result<(), String> {
             scene.pointer(x as f32, y as f32, true);
             scene.pointer(x as f32, y as f32, false);
         }
-        return capture(Path::new(&path), w, h, scene.render(w, h, 1.0)?).map_err(|e| e.to_string());
+        let (w, h) = (w * scale, h * scale);
+        return capture(Path::new(&path), w, h, scene.render(w, h, scale as f32)?).map_err(|e| e.to_string());
     }
-    if click.is_some() {
-        return Err("--click requires --capture".into());
+    if click.is_some() || scale != 1 {
+        return Err("--click and --scale require --capture".into());
     }
     window::run(scene, title, w, h)
 }

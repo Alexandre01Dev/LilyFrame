@@ -38,6 +38,42 @@ pub struct Line {
     pub rgba: u32,
 }
 
+/// How thick a text's lines are, in whole pixels and as given, and where the band of each is, were it to have it.
+pub struct Places {
+    pub thickness: f32,
+    pub exact: f32,
+    pub under: f32,
+    pub over: f32,
+    pub through: f32,
+}
+
+/// The lines of a text of the style `t` on its `baseline`, `ascent` its font's in whole pixels.
+///
+/// As Edge 158 places them (the C# host's e44dbf9b, measured in Arial, Times New Roman, Segoe UI and Georgia from 14 to
+/// 32 px): a tenth of the size thick (at least one pixel, whole pixels), the underline half of that below the baseline
+/// (rounded up), the overline just over the font's ascent, the line-through a third of the ascent over the baseline less
+/// half its thickness.
+pub fn places(t: &crate::page::TextStyle, baseline: f32, ascent: f32) -> Places {
+    // text-decoration-thickness when set (Kassina's 6px links), else a tenth of the size: drawn rounded to whole pixels, at
+    // least one; Blink's gap under the baseline, max(1, ceil(thickness / 2)), and the line-through centred on its place, both
+    // from the thickness as given (Edge: 1px at baseline + 1, 6px at + 3).
+    let (exact, thickness) = match t.decoration_thickness {
+        Some(v) => (v.max(0.0), v.round().max(1.0)),
+        None => {
+            let exact = (t.font_size as f32 / 10.0).max(1.0);
+            (exact, exact.floor())
+        }
+    };
+    // An underline offset (text-underline-offset) puts it that far under the baseline instead, rounded as Edge draws it
+    // (Tadpole's code panel: 3px).
+    let under = match t.underline_offset {
+        Some(offset) => crate::draw::round(baseline + offset),
+        None => baseline + (exact / 2.0).ceil().max(1.0),
+    };
+    // (Half a pixel is down: Edge 159, lines of 1 to 8 px.)
+    Places { thickness, exact, under, over: baseline - ascent - thickness, through: (baseline - ascent / 3.0 - exact / 2.0 + 0.5).floor() }
+}
+
 /// The line whose solid band's top is `y`; `outward`: +1 for an underline, -1 for an overline, 0 for a line-through;
 /// `inks`: the glyphs' bitmaps it leaves a gap around.
 pub fn paint(list: &mut DrawList, line: &Line, y: f32, outward: i32, inks: Option<&[Rect]>) {

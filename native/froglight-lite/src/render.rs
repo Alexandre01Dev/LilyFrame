@@ -6,8 +6,11 @@ use crate::picture;
 use lilyframe_host::bundle::Bundle;
 use lilyframe_host::core;
 use lilyframe_host::document::{Document, FontFiles, platform_size};
-use lilyframe_host::draw::{DrawList, Rect, round_half_up_on};
+use lilyframe_host::draw::{DrawList, Rect, round, round_half_up_on};
+use lilyframe_host::files::printable;
 use lilyframe_host::page::{Control, Page};
+use lilyframe_host::text_lines::{self, Line};
+use lilyframe_truetype::glyph_code_point;
 use std::collections::HashMap;
 
 fn default_font() -> String {
@@ -35,6 +38,20 @@ fn default_font() -> String {
     }
 }
 
+/// The system's font is made at a weight and a size once, in the user's cache. Where nothing can be written there (no home, or
+/// a locked one), macOS's own folder for this user's temporary files has it instead.
+#[cfg(target_os = "macos")]
+fn writable_cache() {
+    let writes = |folder: String| {
+        let probe = std::path::Path::new(&folder).join(format!("{}.tmp", std::process::id()));
+        std::fs::create_dir_all(&folder).is_ok() && std::fs::write(&probe, []).is_ok() && std::fs::remove_file(&probe).is_ok()
+    };
+    if !lilyframe_compiler::woff::cache_folder().is_some_and(writes) {
+        // SAFETY: the page is read on the program's first thread, before any other is started.
+        unsafe { std::env::set_var("LILYFRAME_CACHE", std::env::temp_dir().join("lilyframe")) };
+    }
+}
+
 pub struct Scene {
     page: Page,
     doc: Document,
@@ -50,25 +67,34 @@ pub struct Scene {
     down: Option<usize>,
     pressed: bool,
     clicks: HashMap<usize, u32>,
+    /// Whether it was said that a font does not draw a letter.
+    unread: bool,
 }
 
 impl Scene {
     pub fn new(bytes: &[u8]) -> Result<Self, String> {
         let b = Bundle::parse(bytes)?;
         let page = Page::from_bundle(&b)?;
+        // What the page says of its fonts is what they are, not where its maker had them: the system's own at a weight and a
+        // size is made here, once, as a page's compilation makes it. A face this machine has not is left out, and the document
+        // then looks for the platform's of that name, else sets its text in the page's font.
+        #[cfg(target_os = "macos")]
+        if b.faces.iter().any(|(_, told)| lilyframe_compiler::told_face::is_made(told)) {
+            writable_cache();
+        }
         // Keep the full host's restriction on font paths, including drive types and face indices.
         let mut files = b
             .faces
             .into_iter()
+            .filter_map(|(face, told)| {
+                let file = lilyframe_compiler::told_face::found(&face, &told)?;
+                Some((face, file))
+            })
             .filter(|(_, file)| lilyframe_host::files::local_font_file(file))
             .collect::<HashMap<_, _>>();
-        #[cfg(not(windows))]
         files.retain(|_, file| {
-            let path = file
-                .rsplit_once('#')
-                .filter(|(_, i)| i.parse::<u32>().is_ok())
-                .map_or(file.as_str(), |(p, _)| p);
-            std::path::Path::new(path).is_file()
+            let here = lilyframe_host::document::platform_font_file(file);
+            std::path::Path::new(&lilyframe_truetype::split_face(&here).0).is_file()
         });
         let default = files.remove("").unwrap_or_else(default_font);
         let doc = Document::new(FontFiles::new(default, files), page.nodes.len()).map_err(|e| e.0)?;
@@ -102,6 +128,7 @@ impl Scene {
             down: None,
             pressed: false,
             clicks: HashMap::new(),
+            unread: false,
         })
     }
 
@@ -216,10 +243,22 @@ impl Scene {
                     let size = platform_size(c.font_size as f64, scale as f64).max(1.0) as f32;
                     let baseline = round_half_up_on(c.baseline, scale);
                     let rgba = self.doc.text_rgba(c);
+                    let smooth = node.is_none_or(|n| !n.text_style.unsmoothed);
+                    let lines = node.map(|n| &*n.text_style).filter(|t| t.underline || t.overline || t.line_through);
+                    let mut inks = Vec::new();
                     for placed in self.doc.glyphs_of(c) {
                         let pen = placed.x * scale + 0.125;
                         let quarter = ((pen - pen.floor()) * 4.0) as u8;
-                        let Some(mask) = self.faces.mask(file, size * scale, placed.code(), quarter, true) else {
+                        let mut mask = |file: &str, code| self.faces.mask(file, size * scale, code, quarter, smooth);
+                        // A letter its own font does not draw is drawn in the page's, never left out in silence. (The number
+                        // of a glyph says nothing in another font: it stands as the character no font has.)
+                        let Some(mask) = mask(file, placed.code()).or_else(|| {
+                            if !std::mem::replace(&mut self.unread, true) {
+                                eprintln!("froglight-lite: {} does not draw a letter; it is drawn in the page's font", printable(file));
+                            }
+                            let code = glyph_code_point(placed.code()).map_or(placed.code(), |_| 0xFFFD);
+                            mask(&self.doc.fonts.default_file, code)
+                        }) else {
                             continue;
                         };
                         let (w, h, px) = (mask.w, mask.h, mask.px);
@@ -240,10 +279,36 @@ impl Scene {
                         });
                         glyphs.push(id);
                         let uv = Rect::new(0., 0., 1., 1.);
+                        if lines.is_some() {
+                            inks.push(rect);
+                        }
                         if mask.kind == MaskKind::Color {
                             list.image(id, rect, uv, 0xffffff00 | (rgba & 255));
                         } else {
                             list.glyph(id, rect, uv, rgba);
+                        }
+                    }
+                    if let Some(t) = lines {
+                        let at = text_lines::places(t, baseline, round(self.doc.ascent_of(c.font) as f32));
+                        let exact = if t.decoration_thickness.is_some() { at.thickness } else { at.exact };
+                        let x = round(c.rect.x);
+                        let line = Line {
+                            x,
+                            origin: x,
+                            width: c.rect.width,
+                            thickness: at.thickness,
+                            exact,
+                            style: t.decoration_style,
+                            rgba: if t.decoration_rgba != 0 { t.decoration_rgba } else { rgba },
+                        };
+                        for (drawn, y, outward, inks) in [
+                            (t.underline, at.under, 1, Some(inks.as_slice())),
+                            (t.overline, at.over, -1, Some(inks.as_slice())),
+                            (t.line_through, at.through, 0, None),
+                        ] {
+                            if drawn {
+                                text_lines::paint(list, &line, y, outward, inks);
+                            }
                         }
                     }
                 }

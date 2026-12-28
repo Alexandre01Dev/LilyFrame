@@ -2338,7 +2338,7 @@ fn stand_ins_wanted() -> bool {
         && !*OFF.get_or_init(|| std::env::var("LILYFRAME_STAND_IN_FONTS").is_ok_and(|v| v == "0"))
 }
 
-fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
+pub(crate) fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
     static FONTS: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<TrueType>>>>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| Mutex::new(HashMap::new()));
     // (Poisoned by a font whose reading panicked: the fonts read before it are whole.)

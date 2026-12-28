@@ -621,6 +621,21 @@ pub fn symbol(name: &[u8]) -> Option<*mut c_void> {
     OPENED.get()?.0.symbol(name)
 }
 
+/// The engine's choice of a font for the characters a text's own lacks (emoji, another script), alone: for a page compiled
+/// to be shown by a host that compiles nothing. Whether there is one.
+pub fn install_font_fallback() -> bool {
+    let library = find().and_then(|path| os::Library::open(&path).ok());
+    if let Some(library) = library {
+        if let Some(runs) = library.symbol(b"font_fallback_runs\0") {
+            // SAFETY: the engine's export of that name (engine_font.h), in a library kept loaded for the process.
+            let runs = unsafe { std::mem::transmute::<*mut c_void, lilyframe_host::font_fallback::RunsFn>(runs) };
+            lilyframe_host::font_fallback::install(Some(runs));
+        }
+        std::mem::forget(library);
+    }
+    lilyframe_host::font_fallback::platform().is_some()
+}
+
 /// The engine library's file name on this platform.
 pub const LIBRARY: &str = if cfg!(windows) { "Engine.dll" } else if cfg!(target_os = "macos") { "Engine.dylib" } else { "libEngine.so" };
 
