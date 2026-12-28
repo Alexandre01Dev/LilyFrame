@@ -172,11 +172,11 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     }),
     ("setHostId", Place::Dom, |w, a| {
         let (id, host) = (a.u32(0), a.f64(1));
-        unsafe { dom::lfdom_set_host_id(w.dom, id, host) };
+        unsafe { dom::lfdom_set_host_id(w.dom, 0, id, host) };
         Ret::Undefined
     }),
-    ("hostId", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_host_id(w.dom, a.u32(0)) })),
-    ("byHostId", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_by_host_id(w.dom, a.f64(0)) } as f64)),
+    ("hostId", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_host_id(w.dom, 0, a.u32(0)) })),
+    ("byHostId", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_by_host_id(w.dom, 0, a.f64(0)) } as f64)),
     ("setRecording", Place::Dom, |w, a| {
         let on = a.bool(0);
         unsafe { dom::lfdom_set_recording(w.dom, on as u32) };
@@ -184,12 +184,14 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     }),
     ("takeRecords", Place::Dom, |w, _| {
         let mut n = 0usize;
-        let p = unsafe { dom::lfdom_take_records(w.dom, &mut n) };
+        let p = unsafe { dom::lfdom_take_records(w.dom, 0, &mut n) };
         Ret::Str(bytes_of(p, n))
     }),
+    ("waiting", Place::Dom, |w, _| Ret::Bool(unsafe { dom::lfdom_waiting(w.dom, 0) } != 0)),
     ("version", Place::Dom, |w, _| Ret::Num(unsafe { dom::lfdom_version(w.dom) })),
     ("moved", Place::Dom, |w, a| Ret::Num(unsafe { dom::lfdom_moved(w.dom, a.u32(0)) })),
     ("fieldName", Place::Dom, field_name),
+    ("judge", Place::Dom, judge),
     ("userAgent", Place::Dom, |w, _| {
         let mut n = 0usize;
         let p = unsafe { dom::lfdom_user_agent(w.dom, &mut n) };
@@ -237,6 +239,8 @@ pub(crate) static NATIVES: &[(&str, Place, Native)] = &[
     ("image", Place::Dom, image_call),
     ("imageInfo", Place::Dom, image_info_call),
     ("imageDecode", Place::Dom, image_decode_call),
+    ("svgInfo", Place::Dom, svg_info_call),
+    ("svgDraw", Place::Dom, svg_draw_call),
 ];
 
 /// A world (returned to the host as its `Lfjs`).
@@ -576,6 +580,10 @@ fn matches(w: &mut World, a: &mut dyn Args) -> Ret {
     checked(if r == 2 { Ret::Null } else { Ret::Bool(r != 0) })
 }
 
+fn judge(_: &mut World, a: &mut dyn Args) -> Ret {
+    Ret::Str(crate::fields::judge(&arg_string!(a, 0).unwrap_or_default()).into_bytes())
+}
+
 fn field_name(w: &mut World, a: &mut dyn Args) -> Ret {
     let name = arg_string!(a, 0);
     let (p, n) = pn(&name);
@@ -709,6 +717,27 @@ fn image_decode_call(_: &mut World, a: &mut dyn Args) -> Ret {
     // SAFETY: the view's own bytes (the source was copied before); nothing runs meanwhile.
     let out: &mut [u8] = if n == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(p, n) } };
     Ret::Bool(crate::image::decode_into(&bytes, in_base64, out))
+}
+
+fn svg_info_call(_: &mut World, a: &mut dyn Args) -> Ret {
+    let Some((bytes, in_base64)) = image_source(a, 0) else { return Ret::Null };
+    match crate::image::svg::info(&bytes, in_base64) {
+        Some(found) => Ret::List(found.iter().map(|&x| Ret::Num(x)).collect()),
+        None => Ret::Null,
+    }
+}
+
+fn svg_draw_call(_: &mut World, a: &mut dyn Args) -> Ret {
+    let Some((bytes, in_base64)) = image_source(a, 0) else { return Ret::Bool(false) };
+    let Some(spec) = a.bytes(1) else { return Ret::Bool(false) };
+    let spec: Vec<f64> = spec.chunks_exact(8).map(|b| f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])).collect();
+    let Some((p, n, kind)) = a.view_mut(2) else { return Ret::Bool(false) };
+    if !matches!(kind, ViewKind::Uint8 | ViewKind::Uint8Clamped) {
+        return Ret::Bool(false);
+    }
+    // SAFETY: the view's own bytes (the source and the numbers were copied before); nothing runs meanwhile.
+    let out: &mut [u8] = if n == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(p, n) } };
+    Ret::Bool(crate::image::svg::draw_into(&bytes, in_base64, &spec, out))
 }
 
 // ---- Entries from the host. ----
@@ -957,6 +986,17 @@ pub unsafe fn lilyjs_interrupt(js: *mut Lfjs) {
 
 /// (No breaks in these engines' scripts.)
 pub unsafe fn lilyjs_ask_turn(_js: *mut Lfjs) {}
+
+/// These engines have no realms: an iframe's page gets a world of its own (`lfjs_new_page` 0).
+pub unsafe fn lilyjs_new_page(_js: *mut Lfjs, _user: *mut c_void, _realm: c_int) -> c_int {
+    0
+}
+
+pub unsafe fn lilyjs_enter_page(_js: *mut Lfjs, _page: c_int) -> c_int {
+    0
+}
+
+pub unsafe fn lilyjs_free_page(_js: *mut Lfjs, _page: c_int) {}
 
 pub unsafe fn lilyjs_user(js: *mut Lfjs) -> *mut c_void {
     if js.is_null() { std::ptr::null_mut() } else { unsafe { (*(js as *mut World)).user } }

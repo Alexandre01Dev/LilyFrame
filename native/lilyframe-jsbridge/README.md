@@ -56,6 +56,33 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
   starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
   natively, per-world state in `World::slot`).
 
+## The pages of one origin
+
+An iframe's page of the origin of the page around it lives in that page's world (`lfjs_new_page`), as HTML's similar-origin
+window agent has it: `parent`, `top`, `frames[0]`, `contentWindow`, `contentDocument` and `frameElement` are the things
+themselves, a node goes from one document to the other with its object, an observer of one hears of the other's changes. One
+of another origin has a world of its own (`lfjs_new_in_port_hub`) and shares no object: what crosses is a message. The host
+says which pages are of one origin, by its own word of their origins; a page never does.
+
+- Each page is a realm of the engine (`src/v8world.rs`, `src/lilyjs.c`) with its own globals, its own host entries, its own
+  `World` on this side (its grants, its workers, its gesture) and its own host callback. The host enters the page it calls
+  (`lfjs_enter_page`); an operation a script asks goes to the host of the page whose function asked it, whichever page's
+  script is under way (`src/tests_pages.rs`).
+- The native DOM is one for all. Each document a host shows has its records and its host ids (`Dom::add_page`), so that each
+  host is told the changes of its own page alone, whoever made them; a page that another left something to do has its host
+  told by `page.wake`.
+- What is by document is asked of the page that shows it: a node's box or resolved style, whichever realm asks
+  (`awayPage`, `src/dom/js/0869-pages.js`). A node adopted by another page's document takes that page's prototypes (Blink
+  keeps the first's, whose methods are native): `instanceof` differs there, and there alone.
+- A page without scripts gets its window when the page around it reaches for it (`frame.open`). An iframe with an empty page
+  has a realm only once its window is used, and a host page once something is put in it (`frame.blank`, `__lily_attach`,
+  `src/dom/js/08695-written.js`: `document.open`, `write` and `close` with it).
+- `document.domain` brings no two origins together (Edge 159 does it in a page that is not a secure context). An iframe's
+  `contentWindow` is one object wherever the iframe goes, and its own scripts are given their window itself, so
+  `parent.frames[0] === window` holds there; the two are not equal once a script keeps one to compare it with the other.
+
+Engines without realms (JavaScriptCore, Hermes) give each iframe's page a world of its own: `lfjs_new_page` answers 0.
+
 ## Realms and the stack
 
 A world's realms (the page's, an iframe's under `frameScripts`, each worker's scope) are contexts of one engine, and one
@@ -333,8 +360,8 @@ kept live, the event dispatch algorithm with shadow retargeting, event handlers,
 `requestAnimationFrame` frames, `MessageChannel`), `URL` and `URLSearchParams`, `TextEncoder`/`TextDecoder`, `Blob`,
 `fetch` and `XMLHttpRequest` over the host, `location` and `history` (same-document navigation, hashes, `pushState`),
 storage, cookies, `matchMedia`, ES modules with import maps, and iframes: each connected iframe has its document, and
-when the host asks for it (`"frameScripts"`) a realm of its own (a QuickJS context on the world's runtime, the same
-native DOM, its own globals) where its page's scripts run.
+its page's scripts run in a realm of their own: that of a page the host shows ("The pages of one origin"), or, for a test
+runner that shows none, when it asks for it (`"frameScripts"`), one on the same native DOM.
 
 The host's protocol: it gives the page (`__lily_load`: the tree it parsed, or the HTML itself), runs it (`__lily_run`:
 the nodes put in as a parser would, each script seeing what precedes it), sends events and the time (`__lily_event`,
@@ -533,8 +560,18 @@ gradients keep their state and draw no pixels. What a script can read back is wh
   be decoded.", "The ImageBitmap could not be allocated."). Formats are decode.rs's (PNG, JPEG, GIF, BMP, WebP, ICO),
   on macOS (ImageIO, its colours converted to sRGB) and Windows (WIC); elsewhere an image has its size and draws
   nothing.
-- Not as in Chromium: an SVG image or a video gives no pixels (an SVG img loads, sized as the host says, and draws
-  nothing); `premultiplyAlpha: 'none'` and `colorSpaceConversion: 'none'` are not honoured (the pixels are always as
+- An SVG image (`src/image/svg.rs`, by the engine the hosts draw their pages' SVG with, `native/lilyframe-svg`, linked
+  in) is drawn as Edge 159 draws one (`src/tests_canvas_svg.txt`): the shapes themselves at the pixels they cover, sharp
+  at any size and whatever `imageSmoothingEnabled` says. Its `naturalWidth` and `naturalHeight` are what its root says in
+  300 by 150, whole pixels (a percentage says nothing); on a canvas one that says no size takes the canvas's. Its
+  drawings are kept with the decoded images, one for each size and place in a pixel; one that moves or grows is drawn at a
+  few sizes only after its 32nd, interpolated. `createImageBitmap` draws it at the size asked for; one that does not say
+  both its sides needs both of them asked for (`InvalidStateError`), and is no WebGL texture (`INVALID_VALUE`). A Blob is
+  one by its type, `image/svg+xml`, alone.
+- Not as in Chromium: a file that is not well-formed XML, or has no SVG namespace, may still be an SVG image; an `image`
+  of another file in one draws nothing (Chromium: a broken image's icon); one with animations is drawn without them
+  (Chromium: as they begin, or as they are when its img is in the page); `createImageBitmap` of one that says no size, both asked for, draws it (Edge 159: a blank bitmap).
+  `premultiplyAlpha: 'none'` and `colorSpaceConversion: 'none'` are not honoured (the pixels are always as
   Chromium shows the image); an animated image draws its first frame; images draw at the nearest pixel, whatever
   `imageSmoothingEnabled` says; a pattern's `setTransform` is ignored, and only `fillRect` fills with one; `sizes` is
   not parsed (100vw); the taint looks at every URL of `src` and `srcset` (Blink at the one chosen), so a `srcset`

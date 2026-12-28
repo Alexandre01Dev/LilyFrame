@@ -115,8 +115,8 @@ fn an_elements_style_gives_back_what_edge_does() {
             wrong.push(format!("{name}: {value}: {here}, Edge {back}"));
         }
     }
-    // The page is drawn with what was written: the attribute keeps it.
+    // The page is drawn with what was written; the attribute says it as it is read back (Edge 159).
     let kept = w.eval("(() => { const e = document.createElement('i'); e.style.marginLeft = '1328.234375px'; return e.getAttribute('style') + '|' + e.style.cssText })()");
-    assert_eq!(kept, "margin-left: 1328.234375px;|margin-left: 1328.23px;");
+    assert_eq!(kept, "margin-left: 1328.23px;|margin-left: 1328.23px;");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

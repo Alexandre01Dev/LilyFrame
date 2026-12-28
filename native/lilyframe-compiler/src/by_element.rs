@@ -24,6 +24,10 @@ impl<T> ByElement<T> {
         self.at.get(*key)?.as_ref()
     }
 
+    pub fn get_mut(&mut self, key: &usize) -> Option<&mut T> {
+        self.at.get_mut(*key)?.as_mut()
+    }
+
     pub fn contains_key(&self, key: &usize) -> bool {
         self.get(key).is_some()
     }

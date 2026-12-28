@@ -78,7 +78,8 @@ recompilations wherever the host can keep them so:
 | `undo` / `changes` | The last change undone; the changes' labels. Changes are a stack the UI lists. |
 | `paint.at {x, y}` | Every draw item covering the point, topmost first: `{index, kind, rgba, rect, clip, layer, node}`. |
 | `paint.highlight {rect}` | A draw item's rectangle outlined on the page (none: cleared). |
-| `stats` | Frame times, nodes, draw items, layers and masks, textures, memory, `requests` (the Network log's length). |
+| `stats` | Frame times, nodes, draw items, layers and masks, memory, `requests` (the Network log's length), and `performance` ("Performance", below). |
+| `program.watch {on}` | The Performance panel shows the program's own figures, or no more: the window's program is told. |
 | `console.eval {code}` / `console.read {from}` | Runs JS in the inspected page, reads its console. |
 | `device.get` | Device mode's state (below), with `presets`, the devices offered: `[{name, width, height, kind}]`. |
 | `device.set {on, device, width, height, rotate, zoom, menu}` | Any of them, applied in that order; answers the state. Event `device` when it changed. |
@@ -230,10 +231,36 @@ Read-only: editing a sheet's text is a milestone below.
 
 ### Performance
 
-DevTools' performance monitor: the frame rate, the frame time, the nodes, the draw items, the layers, the memory and
-the requests over the last minute, one chart each, any of them switched off. Sampled from `stats`, twice a second
-while the panel is shown and once a second otherwise (the status line's own reading), so the charts are already
-filled when it opens.
+What the page costs, and what slows it. Sampled from `stats`, twice a second while the panel is shown and once a second
+otherwise (the status line's own reading), so its charts are already filled when it opens. In English, or in French where
+the system is.
+
+- **Four figures at the top**: the memory the page's process **reserved** (what it asked the system for: its RAM is less, and
+  moves with what the system needs), its **graphics memory** (with what its images and its layers take of it), the pictures
+  shown in the last second and those that were late, the processor (100 % is one core). A press on one charts it, large; so
+  does one on a figure of "What the page holds".
+- **What to look at**, in words: slow frames and what took their time, reserved memory that goes up without coming down, a
+  page at work while nothing moves, layers or images that hold much graphics memory, JavaScript's objects, a page of very
+  many elements. Nothing to say is said too.
+- **Where a frame's time goes**: scripts, style and layout, drawing, the screen (mostly the wait for its next picture), the
+  mouse and the keys, as a mean over the last second; then the last **slow frames** of the minute: more than 16.7 ms of work,
+  or a present of more than two frames.
+- **What the page holds**: JavaScript's objects, images, layers' pictures, elements, drawn items, layers, requests.
+- **The whole browser**, where the window's program says it (`program`): each page and what runs it, with the memory it
+  reserved, its graphics memory and its processor time.
+
+The process measures it itself (`froglight/src/performance.rs`), while the inspector attends the page and not otherwise:
+`stats` answers `performance: {reserved, peak, graphics, images, layers, script, cpu, frames, late, work, stages, slow}`, in
+bytes, ms and % of a core, `null` for what the platform does not say. On Windows the graphics memory is DXGI's count for the
+process (`QueryVideoMemoryInfo`), a card's own and the computer's that it takes; on macOS it is in the footprint, which is
+what `reserved` is there. A host that measures none of it (FrogUI, an embedded document) has its own figures shown under the
+same names.
+
+A program asks for it by `win.inspector.toggle({ view: 'performance' })` (`openDevTools {view}` on its link). The panel asks
+the program for its figures while it is shown (`program.watch {on}`, told as `inspector-watch`), and gets them by
+`win.inspector.figures(…)` (`inspectorFigures`), as the event `program {figures}`. On Windows, `win.inspector.processes()`
+reads every process, its reserved and its graphics memory through `froglight --scalpel-proc`, a process of 10 MB that
+lives while the panel is shown.
 
 ## Plugins and agents
 

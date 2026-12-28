@@ -1,0 +1,78 @@
+role server
+include std.http;
+include lilyframe;
+include lilyframe.server;
+
+record Subscription { owner: String, cookie: String, events: HttpEvents }
+
+/// Each subscriber has an authenticated principal and is checked again for each delivery.
+export class Topic {
+    /// Active event subscribers.
+    var observers: List<Subscription> = [];
+    /// Run the validator supplied when the topic was created.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A false result closes the affected stream on delivery. A custom validator can throw.
+    ///
+    /// @example
+    /// ```froglet
+    /// feed.valid("ada", cookieHeader);
+    /// ```
+    var valid: fun(String, String): Bool;
+    /// Initialize `Topic`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The validity callback runs before each delivery. A false result closes the matching subscription.
+    ///
+    /// @example
+    /// ```froglet
+    /// Topic(isSubscribed);
+    /// ```
+    init(valid: fun(String, String): Bool) { this.valid = valid; }
+    /// Register an SSE endpoint. Subscribers receive ready and subsequent events for their owner.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Invalid paths raise LILY_PATH. A rejected subscription returns the guard status or 401 when identity is missing.
+    ///
+    /// @example
+    /// ```froglet
+    /// feed.listen(app, "/events", authenticated);
+    /// ```
+    fun listen(api: LilyServer, path: String, guard: fun(Context): Reply?) {
+        api.http.get(actionPath(path), fun(request: HttpRequest, response: HttpResponse) {
+            const ctx = Context(request);
+            const allowed = api.dispatch(ctx, guard, fun(ctx: Context): Reply { return textReply(""); });
+            const owner = ctx.state.get("user");
+            if (allowed.status != 200 || owner == null) {
+                response.status(if (allowed.status != 200) allowed.status else 401).text("Denied");
+                return;
+            }
+            this.observers = this.observers.filter(fun(s: Subscription): Bool { return s.events.open; });
+            const events = response.header("Cache-Control", "no-store").events();
+            this.observers.add(Subscription(owner: owner, cookie: ctx.header("cookie") ?? "", events: events));
+            events.send("ready");
+        });
+    }
+    /// Revalidate and notify open streams belonging to one owner.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Closed streams are pruned. Failed revalidation closes a subscription. Keep event data small and handle errors from custom validators.
+    ///
+    /// @example
+    /// ```froglet
+    /// feed.publish("ada", "update");
+    /// ```
+    fun publish(owner: String, message: String) {
+        for (s in this.observers) {
+            if (s.events.open && s.owner == owner) {
+                if (this.valid(owner, s.cookie)) { s.events.send(message); }
+                else { s.events.close(); }
+            }
+        }
+        this.observers = this.observers.filter(fun(s: Subscription): Bool { return s.events.open; });
+    }
+}

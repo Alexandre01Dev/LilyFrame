@@ -60,8 +60,6 @@ public sealed class DocumentMeasurementTests
         trees["column stretches before measuring"] = () => new LayoutNode(
             new LayoutStyle { Width = P(100), Direction = FlexDirection.Column }, [Measured(min: 40)]);
         trees["leaf max width remeasures"] = () => Measured(new LayoutStyle { MaxWidth = P(100) }, min: 40);
-        trees["indefinite percent basis"] = () => new LayoutNode(children:
-            [Measured(new LayoutStyle { Width = P(10), Basis = Length.Percent(50) }, min: 0, max: 100)]);
         trees["indefinite percent height"] = () => new LayoutNode(new LayoutStyle { Width = P(200) },
             [Measured(new LayoutStyle { Width = P(100), Height = Length.Percent(50) }, min: 40)]);
         trees["transferred aspect suggestion"] = () => new LayoutNode(new LayoutStyle { Width = P(100), Height = P(30) },
@@ -81,6 +79,19 @@ public sealed class DocumentMeasurementTests
         LayoutNode tree = BehaviourTrees()[name]();
         (_, L5Measurers host) = AssertMatchesLayoutEngine(tree);
         Assert.NotEmpty(host.Requests);
+    }
+
+    [Fact]
+    public void IndefinitePercentBasisUsesPreferredWidthBeforeFlexing()
+    {
+        LayoutNode tree = new(children:
+            [Measured(new LayoutStyle { Width = P(10), Basis = Length.Percent(50) }, min: 0, max: 100)]);
+        // L5 uses the max-content width here. The UI follows the browser fixture in flex/tests.rs
+        // (an_indefinite_percent_basis_leaves_the_row_its_items_preferred_width).
+        Assert.Equal(100.0, DocumentLayoutOracleTests.Absolute(LayoutEngine.Calculate(tree)).First().Width);
+        (UiSceneItem[] scene, L5Measurers host) = InsertMeasuredTree(tree);
+        Assert.NotEmpty(host.Requests);
+        Assert.Equal((10.0, 5.0), (scene[0].Width, scene[1].Width));
     }
 
     [Fact]
@@ -321,8 +332,8 @@ public sealed class DocumentMeasurementTests
             Create create = Export<Create>(module, "lf_ui_document_create");
             Destroy destroy = Export<Destroy>(module, "lf_ui_document_destroy");
             RawApply apply = Export<RawApply>(module, "lf_ui_document_apply");
-            // (The document ABI the core takes: 51 since min(), max() and clamp(); 1 to 50 are refused.)
-            Assert.Equal(UiDocumentStatus.Ok, create(51, 0, out IntPtr document));
+            // Use the same version as the managed loader for this raw ABI call.
+            Assert.Equal(UiDocumentStatus.Ok, create(RustUiDocument.EXPECTED_DOCUMENT_ABI_VERSION, 0, out IntPtr document));
             try
             {
                 UiNodeId[] ids = new UiNodeId[2];
@@ -438,6 +449,13 @@ public sealed class DocumentMeasurementTests
     /// <summary>Insert <paramref name="tree"/> through the ABI and compare the scene with LayoutEngine.</summary>
     private static (UiSceneItem[] Scene, L5Measurers Host) AssertMatchesLayoutEngine(LayoutNode tree)
     {
+        (UiSceneItem[] scene, L5Measurers host) = InsertMeasuredTree(tree);
+        CompareScene(scene, DocumentLayoutOracleTests.Absolute(LayoutEngine.Calculate(tree)).ToArray(), "tree");
+        return (scene, host);
+    }
+
+    private static (UiSceneItem[] Scene, L5Measurers Host) InsertMeasuredTree(LayoutNode tree)
+    {
         List<IContentMeasurer> measurers = [];
         List<UiOperation> operations = [];
         void Add(LayoutNode node, int parent)
@@ -462,16 +480,24 @@ public sealed class DocumentMeasurementTests
         UiNodeId[] ids = new UiNodeId[operations.Count];
         UiSceneCommand[] commands = new UiSceneCommand[operations.Count * 2];
         Assert.Equal(UiDocumentStatus.Ok, document.Apply(0, operations.ToArray(), ids, commands, host, out _));
-        UiSceneItem[] scene = AssertScene(document, tree, "tree");
+        UiSceneItem[] scene = new UiSceneItem[operations.Count];
+        Assert.Equal(UiDocumentStatus.Ok, document.ReadScene(scene, out UiSceneInfo info));
+        Assert.Equal((uint)operations.Count, info.ItemCount);
         return (scene, host);
     }
 
-    private static UiSceneItem[] AssertScene(RustUiDocument document, LayoutNode tree, string where)
+    private static void AssertScene(RustUiDocument document, LayoutNode tree, string where)
     {
         LayoutRect[] expected = DocumentLayoutOracleTests.Absolute(LayoutEngine.Calculate(tree)).ToArray();
         UiSceneItem[] scene = new UiSceneItem[expected.Length];
         Assert.Equal(UiDocumentStatus.Ok, document.ReadScene(scene, out UiSceneInfo info));
         Assert.Equal((uint)expected.Length, info.ItemCount);
+        CompareScene(scene, expected, where);
+    }
+
+    private static void CompareScene(UiSceneItem[] scene, LayoutRect[] expected, string where)
+    {
+        Assert.Equal(expected.Length, scene.Length);
         for (int i = 0; i < expected.Length; i++)
         {
             double[] e = [expected[i].X, expected[i].Y, expected[i].Width, expected[i].Height];
@@ -482,7 +508,6 @@ public sealed class DocumentMeasurementTests
                     $"{where}, node {i}[{axis}]: LayoutEngine {e[axis]}, document {a[axis]}");
             }
         }
-        return scene;
     }
 
     private static MeasureRequest ToL5(in UiMeasureRequest request) => new(

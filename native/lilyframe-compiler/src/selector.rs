@@ -3,6 +3,7 @@
 
 use crate::casing::InvariantCase;
 use crate::html::{class_words, Dom, ElementId};
+use lilyframe_html::fields;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use crate::fast::HashSet;
@@ -237,9 +238,9 @@ pub fn lower_names(selector: &mut Complex) {
 }
 
 const AT_REST: &[&str] = &[
-    "hover", "active", "focus", "focus-visible", "focus-within", "visited", "target", "target-within", "current",
-    "past", "future", "playing", "paused", "seeking", "buffering", "stalled", "muted", "volume-locked", "picture-in-picture", "user-invalid", "user-valid", "autofill",
-    "-webkit-autofill", "host", "host-context", "state", "drag", "-webkit-drag", "window-inactive",
+    "hover", "active", "focus", "focus-visible", "focus-within", "visited", "current",
+    "past", "future", "playing", "paused", "seeking", "buffering", "stalled", "muted", "volume-locked", "picture-in-picture", "autofill",
+    "-webkit-autofill", "host", "host-context", "drag", "-webkit-drag", "window-inactive",
     "-internal-autofill-selected",
 ];
 
@@ -248,17 +249,50 @@ const STRUCTURAL: &[&str] = &[
     "link", "any-link", "-webkit-any-link", "defined", "scope", "checked", "disabled", "enabled", "required",
     "optional", "read-only", "read-write", "placeholder-shown", "default", "indeterminate", "valid", "invalid",
     "in-range", "out-of-range", "open", "closed", "blank", "popover-open", "modal", "fullscreen",
-    "-webkit-full-screen",
+    "-webkit-full-screen", "active-view-transition",
 ];
 
+/// The attribute the root element has while a view transition of the page runs: its types.
+pub const VIEW_TRANSITION: &str = "-lilyframe-view-transition";
+
+/// The attribute an element has while it is in states that only its page's scripts know of, one word each: `target`, `user` (a
+/// field its user has changed, or whose form was to be sent) and a custom element's own, `state(x)`. (No attribute of a page has
+/// its name: `lilyframe-jsbridge` tells it to the host as a property.)
+pub const STATES: &str = "-lilyframe-states";
+
+/// The selectors a pseudo-class of these states is read as, together as specific as it: of that attribute, which styles are kept
+/// and made again by as by another.
+fn of_scripts(pname: &str, argument: Option<&str>) -> Result<Option<Vec<Simple>>, ParseError> {
+    let word = |word: String| Simple::Attribute(Box::new(AttributeSelector { name: STATES.to_string(), op: Some("~=".to_string()), value: word, ignore_case: false }));
+    Ok(match (pname, argument) {
+        ("target", None) => Some(vec![word("target".to_string())]),
+        ("user-valid" | "user-invalid", None) => {
+            let user = Complex { compounds: Box::new([Compound { parts: Box::new([word("user".to_string())]), pseudo_element: None }]), combinators: Box::new([]), specificity: Specificity::default() };
+            let list = SelectorList { selectors: vec![user] };
+            let known = PseudoClass::new(pname["user-".len()..].to_string(), None, None, String::new());
+            Some(vec![Simple::Pseudo(Arc::new(known)), Simple::Pseudo(Arc::new(PseudoClass::new("where".to_string(), Some(list), None, String::new())))])
+        }
+        ("state", Some(own)) => {
+            let (own, mut i) = (own.trim(), 0);
+            let read = if is_ident_start(own, i) { name(own, &mut i) } else { String::new() };
+            if read.is_empty() || i < own.len() {
+                return invalid(format!(":state({own})"));
+            }
+            // (A name with spaces is one word: `setStated` in the bridge.)
+            Some(vec![word(format!("state({})", read.replace([' ', '\t', '\n', '\r', '\u{c}'], "\u{1}")))])
+        }
+        ("state", None) => return invalid(":state without its argument".to_string()),
+        _ => None,
+    })
+}
+
 const WITH_ARGUMENTS: &[&str] =
-    &["not", "is", "where", "matches", "has", "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type", "lang", "dir"];
+    &["not", "is", "where", "matches", "has", "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type", "lang", "dir", "active-view-transition-type"];
 
 const PSEUDO_ELEMENTS: &[&str] = &[
     "before", "after", "first-line", "first-letter", "marker", "placeholder", "selection", "backdrop",
     "file-selector-button", "cue", "grammar-error", "spelling-error", "target-text", "highlight", "part",
-    "slotted", "view-transition", "view-transition-group", "view-transition-image-pair", "view-transition-old",
-    "view-transition-new", "details-content", "column", "scroll-marker", "scroll-marker-group", "scroll-button",
+    "slotted", "details-content", "column", "scroll-marker", "scroll-marker-group", "scroll-button",
     "checkmark", "picker-icon", "picker",
 ];
 
@@ -753,6 +787,10 @@ pub fn host_of(dom: &Dom, element: ElementId) -> Option<ElementId> {
     let tree = dom[element].tree;
     if tree == 0 {
         return None;
+    }
+    if tree == crate::html::VIEW_TRANSITION_TREE {
+        // (The root element hosts no shadow tree: its children are the page's.)
+        return std::iter::successors(Some(element), |&e| parent_element(dom, e)).last();
     }
     let mut at = parent_element(dom, element);
     while let Some(p) = at {
@@ -1434,9 +1472,11 @@ fn place(dom: &Dom, element: ElementId, unknown: &mut Option<String>) -> Option<
             if !spend(children.len() as u64, unknown) {
                 return None;
             }
+            // (A view transition's box is beside the page's elements, in a tree of its own: none of them.)
+            let apart = (dom[parent].tag == "html").then_some(dom[parent].tree);
             let mut places = Places::default();
             for (i, &c) in children.iter().enumerate() {
-                if dom[c].is_text() {
+                if dom[c].is_text() || apart.is_some_and(|tree| dom[c].tree != tree) {
                     continue;
                 }
                 let of_type = places.types.entry(dom[c].tag.clone()).or_insert(0);
@@ -1794,6 +1834,10 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
         "popover-open" => of(e.popover_open && e.has_attr("popover")),
         "modal" => of(e.modal),
         "fullscreen" | "-webkit-full-screen" => of(e.fullscreen),
+        "active-view-transition" => of(e.has_attr(VIEW_TRANSITION)),
+        "active-view-transition-type" => of(e.attr(VIEW_TRANSITION).is_some_and(|types| {
+            pseudo.argument.split(',').any(|asked| types.split_ascii_whitespace().any(|t| t == asked.trim()))
+        })),
         "indeterminate" => of(match tag {
             "input" if e.indeterminate => eq_ci(e.attr("type").unwrap_or(""), "checkbox"),
             // (A radio button none of whose group is chosen.)
@@ -1806,7 +1850,7 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
             "input" | "button" => submits(e) && form_of(dom, element).is_some_and(|form| below(dom, form).find(|&d| submits(&dom[d])) == Some(element)),
             _ => false,
         }),
-        "in-range" | "out-of-range" => of(tag == "input" && validated(dom, element) && in_range(e).is_some_and(|there| there == (name == "in-range"))),
+        "in-range" | "out-of-range" => of(tag == "input" && with_field(dom, element, |field| fields::refused(field) & fields::BARRED == 0 && fields::in_range(field) == Some(name == "in-range"))),
         "required" | "optional" => {
             let accepts = matches!(tag, "select" | "textarea") || tag == "input" &&
                 !matches!(input_kind(e).as_str(), "hidden" | "button" | "image" | "reset" | "submit" | "range" | "color");
@@ -1820,19 +1864,11 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
         }),
         // (A form, or a fieldset, is what every control of it is.)
         "valid" | "invalid" if matches!(tag, "form" | "fieldset") => {
-            let refused = |&d: &ElementId| matches!(dom[d].tag.as_str(), "input" | "textarea" | "select") && validated(dom, d) && field_validity(dom, d) == Some(false);
-            let any = below(dom, element).any(|d| refused(&d));
+            let any = below(dom, element).any(|d| matches!(dom[d].tag.as_str(), "input" | "textarea" | "select" | "button") && field_refused(dom, d) == Some(true));
             of(any == (name == "invalid"))
         }
         "valid" | "invalid" if matches!(tag, "input" | "textarea" | "select" | "button") => {
-            if !validated(dom, element) {
-                Match::No
-            } else if let Some(valid) = field_validity(dom, element) {
-                of(valid == (name == "valid"))
-            } else {
-                unknown.get_or_insert_with(|| format!(":{name}"));
-                Match::Unknown
-            }
+            of(field_refused(dom, element) == Some(name == "invalid"))
         }
         "disabled" => of(control() && disabled(dom, element)),
         "enabled" => of(control() && !disabled(dom, element)),
@@ -1961,27 +1997,6 @@ fn empty_field(dom: &Dom, element: ElementId) -> bool {
     }
 }
 
-/// HTML's email state accepts a single domain label. It does not parse display names or quoted mailboxes.
-fn email_address(value: &str) -> bool {
-    let Some((local, domain)) = value.split_once('@') else { return false };
-    !local.is_empty()
-        && local.bytes().all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&b))
-        && domain.split('.').all(|label| {
-            (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-}
-
-/// Only classify constraints represented in the compiled DOM. Other inputs keep the unknown match.
-/// Whether a control is one whose value is checked (HTML §4.10.21.1): not disabled, not read only, no plain button.
-fn validated(dom: &Dom, element: ElementId) -> bool {
-    let e = &dom[element];
-    let kind = if e.tag == "input" { input_kind(e) } else { String::new() };
-    let read_only = e.has_attr("readonly") && !matches!(kind.as_str(), "checkbox" | "radio" | "file" | "range" | "color" | "submit" | "image");
-    let plain = matches!(kind.as_str(), "hidden" | "button" | "reset") || e.tag == "button" && !submits(e);
-    !read_only && !plain && !disabled(dom, element)
-}
-
 /// Whether a control submits its form.
 fn submits(e: &crate::html::Element) -> bool {
     match e.tag.as_str() {
@@ -2027,101 +2042,74 @@ pub(crate) fn radio_group(dom: &Dom, element: ElementId) -> impl Iterator<Item =
     })
 }
 
-/// Whether a control's value is between its `min` and its `max`; None for one of neither.
-fn in_range(e: &crate::html::Element) -> Option<bool> {
-    let kind = input_kind(e);
-    let number = |text: &str| crate::number::parse_double(text.trim()).filter(|n| n.is_finite() && !text.starts_with('+'));
-    let value = e.attr("value").unwrap_or("").trim();
-    match kind.as_str() {
-        "number" => {
-            let (min, max) = (e.attr("min").and_then(number), e.attr("max").and_then(number));
-            (min.is_some() || max.is_some()).then(|| number(value).is_none_or(|v| min.is_none_or(|min| v >= min) && max.is_none_or(|max| v <= max)))
-        }
-        // (Its value is brought between them.)
-        "range" => Some(true),
-        // Written the longest unit first: they are in the order of their text.
-        "date" | "month" | "week" | "time" | "datetime-local" => {
-            let bound = |name: &str| e.attr(name).map(str::trim).filter(|b| b.starts_with(|c: char| c.is_ascii_digit()));
-            let (min, max) = (bound("min"), bound("max"));
-            let there = || {
-                // (A time's `max` before its `min` goes round midnight.)
-                let (after, before) = (min.is_none_or(|min| value >= min), max.is_none_or(|max| value <= max));
-                value.is_empty() || if kind == "time" && min.zip(max).is_some_and(|(min, max)| max < min) { after || before } else { after && before }
-            };
-            (min.is_some() || max.is_some()).then(there)
-        }
-        _ => None,
-    }
+/// The types of an input that has none of them are a `text`'s.
+const INPUT_TYPES: &[&str] = &[
+    "hidden", "text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number", "range", "color", "checkbox",
+    "radio", "file", "submit", "image", "reset", "button",
+];
+
+/// A field as its page has it now, for `lilyframe_html::fields` to judge, as scripts have it judged (`validityOf` in the bridge).
+fn with_field<T>(dom: &Dom, element: ElementId, read: impl FnOnce(&fields::Field) -> T) -> T {
+    let e = &dom[element];
+    let states = e.attr(STATES).unwrap_or("");
+    let is = |word: &str| states.split(' ').any(|state| state == word);
+    let kind = match e.tag.as_str() {
+        "input" => Some(input_kind(e)).filter(|kind| INPUT_TYPES.contains(&kind.as_str())).unwrap_or_else(|| "text".to_string()),
+        "button" if submits(e) => "submit".to_string(),
+        "button" => "button".to_string(),
+        _ => String::new(),
+    };
+    let text: String = if e.tag == "textarea" { e.children.iter().filter_map(|&child| dom[child].text.as_deref()).collect() } else { String::new() };
+    let (required, multiple) = (e.has_attr("required"), e.has_attr("multiple"));
+    let chosen = match (e.tag.as_str(), kind.as_str()) {
+        ("select", _) => !required || {
+            let options: Vec<ElementId> = below(dom, element).filter(|&o| dom[o].tag == "option").collect();
+            let size = e.attr("size").and_then(|size| size.trim().parse().ok()).unwrap_or(0);
+            options.iter().enumerate().any(|(at, &o)| {
+                let text = || dom[o].children.iter().filter_map(|&child| dom[child].text.as_deref()).collect::<String>();
+                let value = dom[o].attr("value").map_or_else(|| text().trim().to_string(), str::to_string);
+                option_chosen(dom, o) && !fields::placeholder(at == 0, dom[o].parent == Some(element), &value, multiple, size)
+            })
+        },
+        (_, "file") => is("chosen"),
+        _ => e.has_attr("checked"),
+    };
+    let named = e.attr("name").is_some_and(|name| !name.is_empty());
+    let group = if kind == "radio" && named {
+        [true, radio_group(dom, element).any(|r| dom[r].has_attr("required")), radio_group(dom, element).any(|r| dom[r].has_attr("checked"))]
+    } else {
+        [false; 3]
+    };
+    let length = |name: &str| e.attr(name).and_then(|length| length.trim().parse().ok());
+    read(&fields::Field {
+        tag: &e.tag,
+        kind: &kind,
+        // (A number half written, which its field shows, is no value.)
+        value: if e.tag == "textarea" { &text } else { e.attr("value").filter(|_| !is("bad")).unwrap_or("") },
+        first: e.attr("value"),
+        min: e.attr("min"),
+        max: e.attr("max"),
+        step: e.attr("step"),
+        pattern: e.attr("pattern"),
+        min_length: length("minlength"),
+        max_length: length("maxlength"),
+        required,
+        multiple,
+        chosen,
+        group,
+        disabled: disabled(dom, element),
+        read_only: e.has_attr("readonly"),
+        listed: std::iter::successors(e.parent, |&p| dom[p].parent).any(|p| dom[p].tag == "datalist"),
+        typed: is("typed"),
+        bad: is("bad"),
+        custom: is("custom"),
+    })
 }
 
-/// Whether what a control holds is accepted (HTML §4.10.21.2); None where this does not know.
-fn field_validity(dom: &Dom, element: ElementId) -> Option<bool> {
-    let e = &dom[element];
-    let required = e.has_attr("required");
-    match e.tag.as_str() {
-        "textarea" => return Some(!required || !empty_field(dom, element)),
-        "button" => return Some(true),
-        // (Its first option chosen, when that one is of no value.)
-        "select" => {
-            let options: Vec<ElementId> = below(dom, element).filter(|&o| dom[o].tag == "option").collect();
-            let chosen = options.iter().copied().find(|&o| dom[o].has_attr("selected")).or_else(|| options.first().copied().filter(|_| !e.has_attr("multiple")));
-            let of_none = |o: ElementId| dom[o].attr("value").map_or_else(|| dom[o].children.iter().all(|&t| dom[t].text.as_deref().unwrap_or("").trim().is_empty()), str::is_empty);
-            return Some(!required || chosen.is_some_and(|o| !of_none(o)));
-        }
-        _ => {}
-    }
-    let kind = input_kind(e);
-    let raw = e.attr("value").unwrap_or("");
-    let value = if matches!(kind.as_str(), "email" | "url") { raw.trim_ascii() } else { raw };
-    match kind.as_str() {
-        "checkbox" => return Some(!required || e.has_attr("checked")),
-        "radio" => {
-            let asked = required || radio_group(dom, element).any(|r| dom[r].has_attr("required"));
-            return Some(!asked || e.has_attr("checked") || radio_group(dom, element).any(|r| dom[r].has_attr("checked")));
-        }
-        "submit" | "image" | "range" | "color" => return Some(true),
-        "file" => return if required { None } else { Some(true) },
-        "number" | "date" | "month" | "week" | "time" | "datetime-local" => {
-            // (One that is no number is taken as empty.)
-            let empty = value.trim().is_empty() || kind == "number" && crate::number::parse_double(value.trim()).is_none();
-            if empty {
-                return Some(!required);
-            }
-            let step = || -> Option<bool> {
-                let (min, value) = (crate::number::parse_double(e.attr("min")?.trim())?, crate::number::parse_double(value.trim())?);
-                let step = match e.attr("step") {
-                    Some(any) if eq_ci(any.trim(), "any") => return None,
-                    step => step.and_then(|s| crate::number::parse_double(s.trim())).filter(|s| *s > 0.0).unwrap_or(1.0),
-                };
-                let turns = (value - min) / step;
-                Some((turns - turns.round()).abs() < 1e-6)
-            };
-            return Some(in_range(e) != Some(false) && (kind != "number" || step() != Some(false)));
-        }
-        _ => {}
-    }
-    if value.is_empty() {
-        return Some(!required);
-    }
-    let several = kind == "email" && e.has_attr("multiple");
-    let accepted = match kind.as_str() {
-        "email" if several => value.split(',').all(|part| email_address(part.trim_ascii())),
-        "email" => email_address(value),
-        "url" => value.split_once(':').is_some_and(|(scheme, rest)| {
-            let named = scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
-            let host = rest.trim_start_matches(['/', '\\']).split(['/', '?', '#']).next().unwrap_or("");
-            named && (!matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "ws" | "wss" | "ftp") || !host.is_empty() && !host.contains([' ', '<', '>', '^', '|']))
-        }),
-        _ => true,
-    };
-    if !accepted {
-        return Some(false);
-    }
-    match e.attr("pattern") {
-        None => Some(true),
-        Some(pattern) if several => value.split(',').map(|part| crate::pattern::matches(pattern, part.trim_ascii())).try_fold(true, |all, one| Some(all && one?)),
-        Some(pattern) => crate::pattern::matches(pattern, value),
-    }
+/// Whether something is wrong with a field; None for one that is not judged.
+fn field_refused(dom: &Dom, element: ElementId) -> Option<bool> {
+    let flags = with_field(dom, element, fields::refused);
+    (flags & fields::BARRED == 0).then_some(flags != 0)
 }
 
 fn read_write(dom: &Dom, element: ElementId) -> bool {
@@ -2285,6 +2273,9 @@ fn parse_through_shadow(s: &str, i: &mut usize) -> Result<Option<(u8, Compound)>
         return Ok(None);
     }
     let (_, name, argument) = read_pseudo(s, i)?;
+    if name.starts_with("view-transition") {
+        return view_transition_part(&name, argument.as_deref(), s, i).map(Some);
+    }
     let Some(argument) = argument else { return invalid(format!("::{name} without its argument")) };
     let argument = argument.trim();
     let (combinator, mut parts) = if name == "slotted" {
@@ -2319,6 +2310,45 @@ fn parse_through_shadow(s: &str, i: &mut usize) -> Result<Option<(u8, Compound)>
     Ok(Some((combinator, Compound { parts: parts.into_boxed_slice(), pseudo_element })))
 }
 
+/// An identifier alone, its escapes read; None for anything else.
+fn whole_name(s: &str) -> Option<String> {
+    let mut end = 0;
+    let read = is_ident_start(s, 0).then(|| name(s, &mut end))?;
+    (end == s.len()).then_some(read)
+}
+
+/// A view transition's boxes (`::view-transition-old(hero)`, CSS View Transitions 1 §4), which the host puts beside the
+/// page's elements in a tree of the root element's own (`LiveSite::show_view_transition`): a part of it, by the name of the
+/// pseudo-element, that of what it shows (`=hero`, `*` any) and its classes (`.card`). `:only-child` may follow.
+fn view_transition_part(name: &str, argument: Option<&str>, s: &str, i: &mut usize) -> Result<(u8, Compound), ParseError> {
+    let wrong = || ParseError::Invalid(format!("::{name}({})", argument.unwrap_or("")));
+    let mut named = format!("::{name}");
+    match (name, argument.map(str::trim)) {
+        ("view-transition", None) => {}
+        ("view-transition-group" | "view-transition-group-children" | "view-transition-image-pair" | "view-transition-old" | "view-transition-new", Some(of)) => {
+            let mut pieces = split_top_level(of, b'.').into_iter();
+            match pieces.next().unwrap_or("") {
+                "*" => named.push_str(" *"),
+                "" if of.starts_with('.') => {}
+                one => named = format!("{named} ={}", whole_name(one).ok_or_else(wrong)?),
+            }
+            for class in pieces {
+                named = format!("{named} .{}", whole_name(class).ok_or_else(wrong)?);
+            }
+        }
+        _ => return Err(wrong()),
+    }
+    let mut parts = vec![Simple::Pseudo(Arc::new(PseudoClass::new("part".to_string(), None, None, named)))];
+    if s.as_bytes().get(*i) == Some(&b':') {
+        let rest = parse_compound(s, i)?;
+        if rest.pseudo_element.is_some() || !rest.parts.iter().all(|p| matches!(p, Simple::Pseudo(p) if p.name == "only-child")) {
+            return Err(wrong());
+        }
+        parts.extend(rest.parts);
+    }
+    Ok((PART, Compound { parts: parts.into_boxed_slice(), pseudo_element: None }))
+}
+
 /// The pseudo-elements of a slotted element a shadow tree may style: those that are boxes of the tree (CSS Pseudo 4,
 /// "tree-abiding"), in no state of the element or of theirs (Chromium 152, probed).
 const AFTER_SLOTTED: &[&str] = &[
@@ -2337,10 +2367,10 @@ fn after_part(simple: &Simple) -> bool {
     !(name.ends_with("-child") || name.ends_with("-of-type") || matches!(name, "empty" | "has" | "root" | "scope" | "host" | "host-context"))
 }
 
-/// Whether `::slotted(` or `::part(` is at `i`.
+/// Whether `::slotted(` or `::part(` is at `i`, or a view transition's box.
 fn through_shadow(s: &str, i: usize) -> bool {
     let at = |name: &str| s.as_bytes().get(i..i + name.len()).is_some_and(|b| b.eq_ignore_ascii_case(name.as_bytes()));
-    at("::slotted(") || at("::part(")
+    at("::slotted(") || at("::part(") || at("::view-transition")
 }
 
 /// What `::slotted()` weighs besides its argument: a pseudo-element's. (`::part()`'s compound has its own.)
@@ -2360,7 +2390,8 @@ fn compound_specificity(compound: &Compound) -> Specificity {
                 Simple::Pseudo(p) if matches!(p.name.as_str(), "not" | "is" | "matches" | "has") => {
                     max_of(p.selectors.as_ref().unwrap())
                 }
-                Simple::Pseudo(p) if p.name == "part" => Specificity::new(0, 0, 1),
+                // (`::view-transition-old(*)`: any, which weighs nothing.)
+                Simple::Pseudo(p) if p.name == "part" => Specificity::new(0, 0, i32::from(!p.argument.ends_with(" *"))),
                 Simple::Pseudo(p) if p.selectors.is_some() && matches!(p.name.as_str(), "nth-child" | "nth-last-child" | "host" | "host-context") => {
                     Specificity::new(0, 1, 0) + max_of(p.selectors.as_ref().unwrap())
                 }
@@ -2427,7 +2458,10 @@ fn parse_compound_in(s: &str, i: &mut usize, parts: &mut Vec<Simple>) -> Result<
                 }
                 continue;
             }
-            parts.push(Simple::Pseudo(Arc::new(parse_pseudo_class(&pname, argument)?)));
+            match of_scripts(&pname, argument.as_deref())? {
+                Some(of_it) => parts.extend(of_it),
+                None => parts.push(Simple::Pseudo(Arc::new(parse_pseudo_class(&pname, argument)?))),
+            }
         } else if c == b'&' {
             return unsupported("a nesting selector &");
         } else {
@@ -2611,6 +2645,12 @@ fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClas
                 return invalid(format!(":lang({argument})"));
             }
             Ok(pc(None, None, range.to_string()))
+        }
+        "active-view-transition-type" => {
+            if !split_top_level(&argument, b',').iter().all(|t| whole_name(t.trim()).is_some()) {
+                return invalid(format!(":{name}({argument})"));
+            }
+            Ok(pc(None, None, argument))
         }
         "dir" => {
             let d = argument.trim().lower_invariant();
@@ -3019,6 +3059,64 @@ mod tests {
         assert_eq!(kept(), before);
     }
     use crate::html::{parse as parse_html, DOCUMENT};
+
+    /// Each of these fields is what Edge 159 says of it: what is wrong with it, whether it is judged, `:valid` or `:invalid`, and what
+    /// its user is told.
+    #[test]
+    fn a_field_is_as_edge_judges_it() {
+        const FLAGS: [&str; 10] = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "badInput", "customError"];
+        let (mut asked, mut wrong) = (0, Vec::new());
+        // (The same fields to an English user, those there is something to tell of.)
+        let mut english = include_str!("../tests/data/fields_in_english.txt").lines().map(|line| line.split_once('\t').unwrap()).peekable();
+        for line in include_str!("../tests/data/fields.txt").lines().filter(|line| line.contains('\t')) {
+            let parts: Vec<&str> = line.split('\t').collect();
+            let [html, flags, judged, matched, told] = parts[..] else { panic!("{line}") };
+            let dom = parse_html(&format!("<!doctype html><body>{}</body>", html.replace("\\n", "\n")), false);
+            let body = (0..dom.nodes.len()).find(|&e| dom[e].tag == "body").unwrap();
+            let e = below(&dom, body).find(|&e| dom[e].attr("class") == Some("e")).unwrap_or_else(|| dom.elements(body).next().unwrap());
+            let (found, message, in_english) = with_field(&dom, e, |field| {
+                let found = fields::refused(field);
+                (found, fields::message(field, found, "fr"), fields::message(field, found, "en-US"))
+            });
+            if let Some((_, wanted)) = english.next_if(|(of, _)| *of == html)
+                && in_english != wanted
+            {
+                wrong.push(format!("{html}\n  here {in_english}\n  Edge {wanted}"));
+            }
+            let names = FLAGS.iter().enumerate().filter(|(bit, _)| found & 1 << bit != 0).map(|(_, name)| *name).collect::<Vec<_>>().join(" ");
+            let names = if names.is_empty() { "valid" } else { &names };
+            let is = ["valid", "invalid"].into_iter().find(|name| match_list(&dom, &parse(&format!(":{name}"), false).unwrap(), e, &mut None) == Match::Yes).unwrap_or("neither");
+            let here = [names, if found & fields::BARRED != 0 { "barred" } else { "judged" }, is, &message];
+            asked += 1;
+            if here != [flags, judged, matched, told] {
+                wrong.push(format!("{html}\n  here {here:?}\n  Edge {:?}", [flags, judged, matched, told]));
+            }
+        }
+        assert!(english.next().is_none(), "a field of the English list is not in the other, or not at its place");
+        assert!(wrong.is_empty() && asked == 277, "{} of {asked} otherwise:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// `:target`, `:state()` and a field its user has changed: read as an attribute scripts alone give, as strong as a pseudo-class.
+    #[test]
+    fn the_states_scripts_alone_know_are_words_of_one_attribute() {
+        let mut dom = parse_html("<p id=a>x</p><input id=b required><input id=c required value=v><x-y id=d></x-y>", false);
+        let at = |dom: &Dom, id: &str| dom.find_by_id(DOCUMENT, id).unwrap();
+        let ids = ["a", "b", "c", "d"].map(|id| at(&dom, id));
+        let matched = |dom: &Dom, selector: &str| {
+            let list = parse(selector, false).unwrap();
+            assert_eq!(list.selectors[0].specificity, parse(".x", false).unwrap().selectors[0].specificity, "{selector}");
+            ids.iter().zip("abcd".chars()).filter(|(e, _)| match_list(dom, &list, **e, &mut None) == Match::Yes).map(|(_, id)| id).collect::<String>()
+        };
+        let all = [":target", ":user-valid", ":user-invalid", ":state(on)", ":state(a\\ b)", ":not(:target)"];
+        assert_eq!(all.map(|s| matched(&dom, s)), ["", "", "", "", "", "abcd"]);
+        for (e, words) in ids.iter().zip(["target", "user", "other user", "state(on) state(a\u{1}b)"]) {
+            dom[*e].set_attr(STATES, words.to_string());
+        }
+        assert_eq!(all.map(|s| matched(&dom, s)), ["a", "c", "b", "d", "d", "bcd"]);
+        for wrong in [":state()", ":state", ":state(a b)", ":state(\"a\")", ":state(1)", ":target-within"] {
+            assert!(parse(wrong, false).is_err(), "{wrong}");
+        }
+    }
 
     /// The ancestor filter has every key of every ancestor (no false negative: a rule it passes over cannot match),
     /// in a pass as from scratch; siblings share their parent's; a pass after a change of the DOM sees the change.

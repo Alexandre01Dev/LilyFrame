@@ -488,12 +488,15 @@
   }
   const PSEUDO_ELEMENTS = new Set(['::before', '::after', '::marker', '::placeholder', '::selection', '::first-letter', '::first-line', '::backdrop',
     '::file-selector-button', '::view-transition', '::scroll-marker', '::scroll-marker-group']);
+  const VIEW_TRANSITION_PSEUDO = /^::view-transition-(group|group-children|image-pair|old|new)\(/;
   function pseudoSelector(v, ctx) {
     if (v === null || v === undefined) return null;
     let s = hostText(v);
     if (/^:(before|after|first-letter|first-line)$/i.test(s)) s = ':' + s.toLowerCase();
     const lower = s.toLowerCase();
-    if (PSEUDO_ELEMENTS.has(lower) || /^::(view-transition-(group|image-pair|old|new)|part|slotted|highlight)\(.*\)$/.test(lower)) return lower;
+    // (What a transition names is told in its own letters.)
+    if (VIEW_TRANSITION_PSEUDO.test(lower) && lower.endsWith(')')) return lower.slice(0, lower.indexOf('(')) + s.slice(s.indexOf('('));
+    if (PSEUDO_ELEMENTS.has(lower) || /^::(part|slotted|highlight)\(.*\)$/.test(lower)) return lower;
     throw new DOMException(`${ctx}A valid pseudo-selector must be null or start with ::.`, 'SyntaxError');
   }
   function elementOrNull(v, ctx) {
@@ -1171,7 +1174,8 @@
     const a = x.css, b = y.css;
     if (a.kind !== b.kind) return a.kind === 't' ? -1 : 1;
     if (a.owner !== b.owner) return N.compare(a.owner, b.owner) & 4 ? -1 : 1;
-    const [p, q] = [x, y].map((s) => PSEUDO_ORDER.indexOf(effects.get(s.effect).pseudo));
+    // (A view transition's boxes after all the others, as the host has them.)
+    const [p, q] = [x, y].map((s) => (PSEUDO_ORDER.indexOf(effects.get(s.effect).pseudo) + 1 || PSEUDO_ORDER.length + 1));
     if (p !== q) return p - q;
     if (a.kind === 'a') return a.index - b.index;
     if (a.generation !== b.generation) return a.generation - b.generation;
@@ -1362,7 +1366,7 @@
     });
     const timing = { d: t.duration === 'auto' ? 0 : t.duration === Infinity ? null : t.duration, de: t.delay, ed: t.endDelay,
       n: t.iterations === Infinity ? null : t.iterations, s: t.iterationStart, di: t.direction, fi: t.fill === 'auto' ? 'none' : t.fill, e: t.easing.text };
-    return { o: 'anim', k: 'set', u: s.uid, f: frames, t: timing, s: timeState(s) };
+    return { o: 'anim', k: 'set', u: s.uid, p: e.pseudo || undefined, f: frames, t: timing, s: timeState(s) };
   }
   // The time the host draws at: held, or running from a start time on the page's timeline, or none (idle).
   function timeState(s) {
@@ -1384,7 +1388,7 @@
         continue;
       }
       const e = s.effect ? effects.get(s.effect) : null;
-      const drawn = tracked.has(a) && e && e.target && e.pseudo === null && s.replace !== 'removed' && !s.css;
+      const drawn = tracked.has(a) && e && e.target && (e.pseudo === null || inTransition(e.pseudo)) && s.replace !== 'removed' && !s.css;
       if (!drawn) {
         if (s.host) hostAnimation(0, { o: 'anim', k: 'cancel', u: s.uid });
         s.host = false;
@@ -1526,11 +1530,13 @@
     return end > start ? (at - start) / (end - start) : +(at >= end);
   }
 
-  // ---- View transitions (CSS View Transitions 1 and 2, Chromium's view_transition.cc). LilyFrame captures neither the
-  // old state nor the new one, so each transition is skipped as the specification skips one it cannot run ("skip the
-  // view transition"): the update callback still runs, as a task (the update callback queue); updateCallbackDone
-  // follows it; ready rejects with an AbortError, marked handled as Chromium marks it; finished follows
-  // updateCallbackDone (fulfilled with undefined, or rejected with its reason). ----
+  // ---- View transitions (CSS View Transitions 1, Chromium's view_transition.cc). This side leads one, step by step, at each
+  // frame (`stepViewTransition`); the host keeps the pictures of what the page showed, and draws them and what it shows now in
+  // the boxes of the transition (view_transition.rs): `vt.ask` for the pictures, which the next frame takes; the update
+  // callback, as a task, the page as it was still showing; `vt.changed`, for the next frame to see where its elements are;
+  // `vt.show`, the boxes, `ready`; `vt.step` at each frame, until none of their animations runs; `vt.end`, `finished`.
+  // One that cannot go on, or whose page is hidden, is skipped: its callback runs all the same. A page the host does not draw
+  // (an iframe's, a worker's) has each skipped from its start. ----
 
   let constructTransition = false;
   const viewTransitions = new WeakMap();
@@ -1574,8 +1580,15 @@
       types.clear();
       if (value !== null && value !== undefined) for (const type of value) types.add(String(type));
     }
-    // (Skipped from its start: nothing more to skip.)
-    skipTransition() { transitionOf(this); }
+    skipTransition() { skipTransition(transitionOf(this), aborted('AbortError', 'skipped. skipTransition() called')); }
+    get transitionRoot() { transitionOf(this); return documentObject.documentElement; }
+    waitUntil(promise) {
+      const v = transitionOf(this), one = NativePromise.resolve(promise);
+      if (v.over) throw new DOMException("Failed to execute 'waitUntil' on 'ViewTransition': The transition is over.", 'InvalidStateError');
+      v.waits++;
+      const done = () => { v.waits--; };
+      Reflect.apply(promiseThen, one, [done, done]);
+    }
   }
   function transitionOf(t) {
     const v = viewTransitions.get(t);
@@ -1602,32 +1615,176 @@
         update = u;
       }
     }
+    const v = newTransition(update, types);
+    if (activeTransition) skipTransition(activeTransition, aborted('AbortError', 'skipped. New ViewTransition started'));
+    if (pageHidden) skipTransition(v, aborted('InvalidStateError', 'aborted because of invalid state. The page is hidden'));
+    else if (hostCall('vt.ask', '') !== '1') skipTransition(v, aborted('AbortError', 'skipped'));
+    else {
+      activeTransition = v;
+      tellTransition(v);
+      wantFrame();
+    }
+    return v.transition;
+  }
+
+  let activeTransition = null;
+  // A page that takes another's place with a view transition (CSS View Transitions 2 §3, `@view-transition { navigation: auto }`
+  // in both): what that one showed is there already, and its transition goes on from where its elements are now. Its first
+  // frame says so to the page (`pagereveal`).
+  let revealed = false, arriving = false;
+  const hears = (type) => (listeners.get(G) || []).some((l) => l.type === type);
+  function newTransition(update, types) {
     constructTransition = true;
     let transition, typeSet;
     try {
       transition = new ViewTransition();
       typeSet = new ViewTransitionTypeSet();
-    } finally {
-      constructTransition = false;
-    }
+    } finally { constructTransition = false; }
     for (const type of types) typesOf(typeSet).add(type);
-    const v = { updateCallbackDone: newPromise(), ready: newPromise(), finished: newPromise(), types: typeSet };
+    // Its step: `ask` (the pictures of what the page shows), `update` (the page changes), `seen` (where its elements are now),
+    // `run` (its boxes show). `over`: nothing of it shows any more.
+    const v = { transition, updateCallbackDone: newPromise(), ready: newPromise(), finished: newPromise(), types: typeSet, update, called: false, over: false, step: 'ask', waits: 0, waited: 0 };
     viewTransitions.set(transition, v);
-    // Skipped: ready rejected (handled), finished following updateCallbackDone.
-    markHandled(v.ready.promise);
-    v.ready.settled = true;
-    v.ready.reject(new DOMException('Transition was skipped', 'AbortError'));
-    Reflect.apply(promiseThen, v.updateCallbackDone.promise, [() => v.finished.resolve(undefined), (reason) => v.finished.reject(reason)]);
-    // The update callback, as a task.
+    return v;
+  }
+  // The transition from a page to the next, its update done, by the types the host says after a `+`; null where it says none.
+  function crossing(step) {
+    const said = hostCall(step, '');
+    if (typeof said !== 'string' || said[0] !== '+') return null;
+    const v = newTransition(null, said.slice(1).split(/\s+/).filter(Boolean));
+    v.called = true;
+    return v;
+  }
+  function revealPage() {
+    const v = arriving ? crossing('vt.arrived') : null;
+    if (v) {
+      v.updateCallbackDone.resolve(undefined);
+      v.step = 'seen';
+      activeTransition = v;
+      tellTransition(v);
+    }
+    if (hears('pagereveal')) runTask(() => fireEvent(G, new PageRevealEvent('pagereveal', { viewTransition: v && v.transition }), true));
+    if (v && !v.over) {
+      hostCall('vt.changed', '');
+      wantFrame();
+    }
+  }
+  // The one a page that is left has, for `pageswap` to hear of: it may be skipped, and what it names is then no matter.
+  function leavingTransition() {
+    const v = pageHidden ? null : crossing('vt.leaves');
+    if (!v) return null;
+    v.leaves = true;
+    v.updateCallbackDone.resolve(undefined);
+    return v.transition;
+  }
+  const aborted = (name, why) => new DOMException(`Transition was ${why}`, name);
+  // (Chromium's: an update that takes longer has its transition skipped.)
+  const UPDATE_TIMEOUT = 4000;
+  const MOST_FRAMES_WAITED = 60;
+  // The root element matches `:active-view-transition` from now on (`v` null: no more), and by its types.
+  function tellTransition(v) {
+    const root = documentObject.documentElement;
+    if (!root) return;
+    N.setState(idOf(root), STATE_MODAL, v !== null);
+    hostProperty(idOf(root), 'viewTransition', v === null ? null : [...typesOf(v.types)].join(' '));
+  }
+  // The update callback, once, as a task; `finished` follows it when nothing shows.
+  function callUpdate(v) {
+    if (v.called) return;
+    v.called = true;
     queueTask(() => {
       let result;
+      const failed = (reason) => {
+        v.updateCallbackDone.reject(reason);
+        v.updated = false;
+        skipTransition(v, reason);
+      };
       try {
-        result = update === null ? undefined : Reflect.apply(update, undefined, []);
+        result = v.update === null ? undefined : Reflect.apply(v.update, undefined, []);
       } catch (e) {
-        v.updateCallbackDone.reject(e);
+        failed(e);
         return;
       }
-      Reflect.apply(promiseThen, NativePromise.resolve(result), [() => v.updateCallbackDone.resolve(undefined), (reason) => v.updateCallbackDone.reject(reason)]);
+      Reflect.apply(promiseThen, NativePromise.resolve(result), [() => {
+        v.updateCallbackDone.resolve(undefined);
+        if (v.over) return;
+        v.step = 'seen';
+        hostCall('vt.changed', '');
+        wantFrame();
+      }, failed]);
     });
-    return transition;
+  }
+  // What shows of it is taken away, and the page drawn as ever.
+  function endTransition(v) {
+    if (v.over) return;
+    v.over = true;
+    if (activeTransition !== v) return;
+    activeTransition = null;
+    tellTransition(null);
+    hostCall('vt.end', '');
+    layoutChanged();
+  }
+  function skipTransition(v, reason) {
+    if (v.over) return;
+    if (v.leaves) hostCall('vt.stay', '');
+    endTransition(v);
+    if (!v.ready.settled) {
+      v.ready.settled = true;
+      markHandled(v.ready.promise);
+      v.ready.reject(reason);
+    }
+    if (!v.finished.settled) {
+      v.finished.settled = true;
+      Reflect.apply(promiseThen, v.updateCallbackDone.promise, [() => v.finished.resolve(undefined), (e) => v.finished.reject(e)]);
+    }
+    callUpdate(v);
+  }
+  // Whether a script's animation of one of its boxes has not ended.
+  function animatesTransition() {
+    for (const a of tracked) {
+      const s = anims.get(a), e = s.effect ? effects.get(s.effect) : null;
+      if (!s.css && e && inTransition(e.pseudo) && ['running', 'paused'].includes(playState(s))) return true;
+    }
+    return false;
+  }
+  const inTransition = (pseudo) => pseudo !== null && pseudo.startsWith('::view-transition');
+  // A frame, before its callbacks: whether these wait, the page as it was still showing.
+  function stepViewTransition() {
+    const v = activeTransition;
+    if (!v) return false;
+    if (v.step === 'update') return true;
+    let state = hostCall('vt.state', '');
+    // (A page the host draws no more, without a word: it is not waited for.)
+    if (state === 'wait' && ++v.waited > MOST_FRAMES_WAITED) state = 'not drawn';
+    if (state === 'wait') {
+      wantFrame();
+      return v.step === 'seen';
+    }
+    v.waited = 0;
+    if (state !== 'ready') {
+      skipTransition(v, aborted('InvalidStateError', 'aborted because of invalid state. ' + (v.step === 'ask' ? 'Snapshot capture failed' : 'Animation start failed')));
+      return false;
+    }
+    if (v.step === 'ask') {
+      v.step = 'update';
+      addInternalTimer(() => v.step === 'update' && skipTransition(v, aborted('TimeoutError', 'aborted because of timeout in DOM update. DOM update timed out')), UPDATE_TIMEOUT);
+      callUpdate(v);
+      return true;
+    }
+    if (v.step === 'seen') {
+      if (hostCall('vt.show', '') !== '1') {
+        skipTransition(v, aborted('InvalidStateError', 'aborted because of invalid state. Animation start failed'));
+        return false;
+      }
+      layoutChanged();
+      v.step = 'run';
+      v.ready.settled = true;
+      v.ready.resolve(undefined);
+    } else if (hostCall('vt.step', '') !== 'run' && !animatesTransition() && !v.waits) {
+      endTransition(v);
+      settlePromise(v.finished, undefined);
+      return false;
+    }
+    wantFrame();
+    return false;
   }

@@ -1,6 +1,15 @@
 /// lily.app.hoststyle — host.moss as text, for the generator: written by tools/embed.py, do not edit.
 
 /// The styles of the shell and the windows, written after the app's tokens in its theme.moss.
+///
+/// **Failure behavior**
+///
+/// The host must include the returned stylesheet. No style is installed by calling this function.
+///
+/// @example
+/// ```froglet
+/// hostStyles();
+/// ```
 export fun hostStyles(): String {
     List<String> lines = [
         "// The look of lily.app's shell and windows. The generator writes these styles after the app's tokens (theme.moss):\n",

@@ -167,6 +167,10 @@ impl Facts {
 pub(super) fn refused(property: &str, value: &str) -> bool {
     // (A place among siblings is a number to a grammar.)
     let lower = super::lower_invariant(value);
+    // (The browser's sheet's own word, in no grammar: a table's borders lost their colour, and were grey.)
+    if lower == super::paint::TEXT_COLOR {
+        return false;
+    }
     (!has_substitution(value) || super::siblings_counted(&lower).is_some()) && crate::grammar::keeps(property, &lower) == Some(false)
 }
 

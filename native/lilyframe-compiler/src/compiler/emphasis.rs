@@ -18,7 +18,7 @@ const POSITION: &str = "text-emphasis-position";
 const SHAPES: [&str; 5] = ["dot", "circle", "double-circle", "triangle", "sesame"];
 
 /// What a value is kept as: `None` for the initial one.
-type Kept = Option<String>;
+pub(super) type Kept = Option<String>;
 
 /// A `text-emphasis-style` of these words: a string as written, or its shape, `open` before it. `None`: not one.
 fn style_of(words: &[&str]) -> Option<Kept> {
@@ -48,7 +48,7 @@ fn style_of(words: &[&str]) -> Option<Kept> {
 }
 
 /// A `text-emphasis-color`; `None`: not one.
-fn color_of(value: &str) -> Option<Kept> {
+pub(super) fn color_of(value: &str) -> Option<Kept> {
     try_color(&value.to_ascii_lowercase()).map(|color| color.map(|_| value.to_ascii_lowercase()))
 }
 

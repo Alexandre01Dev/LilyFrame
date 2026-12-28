@@ -5,25 +5,71 @@ import std.math.{cos, sin, sqrt};
 /// Scene: the numbers are the same, only who computes them changes. A matrix is an `Any`: a List<Float> here, the
 /// host's own array there.
 export class Maths {
+    /// Initialize `Maths`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// This implementation uses lists. Use page maths when the renderer expects page arrays.
+    ///
+    /// @example
+    /// ```froglet
+    /// Maths();
+    /// ```
     init() { }
 
     /// A new matrix, that changes nothing.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The returned matrix belongs to this backend. Use matching accessors when working with other storage types.
+    ///
+    /// @example
+    /// ```froglet
+    /// maths.matrix();
+    /// ```
     fun matrix(): Any {
         return [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
     }
 
     /// One number of a matrix, or of the numbers of a Channel.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An invalid index or incompatible storage can fail at runtime.
+    ///
+    /// @example
+    /// ```froglet
+    /// maths.get(transform, 12);
+    /// ```
     fun get(numbers: Any, index: Int): Float {
         return (numbers as List<Float>)[index];
     }
 
     /// Numbers that do not change, as the host reads them best.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The base implementation retains the list. Later mutations can be visible to the caller.
+    ///
+    /// @example
+    /// ```froglet
+    /// maths.numbers([1.0, 2.0, 3.0]);
+    /// ```
     fun numbers(values: List<Float>): Any {
         return values;
     }
 
     /// How far the ball around (x, y, z) is from the eye once `matrix` has moved it, squared; -1 when it is out of
     /// sight. `sight` is six sides (a x + b y + c z + d, positive inside), then the place of the eye.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A negative result indicates that the bounding sphere is outside the visible region.
+    ///
+    /// @example
+    /// ```froglet
+    /// maths.reach(world, 0.0, 0.0, 0.0, 1.0, sight);
+    /// ```
     fun reach(matrix: Any, x: Float, y: Float, z: Float, radius: Float, sight: Any): Float {
         const m = matrix as List<Float>;
         const s = sight as List<Float>;
@@ -47,6 +93,16 @@ export class Maths {
         return ex * ex + ey * ey + ez * ez;
     }
 
+    /// Copy numeric values into an existing matrix buffer.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Supply a compatible destination and enough space for every value.
+    ///
+    /// @example
+    /// ```froglet
+    /// maths.fill(matrix, values);
+    /// ```
     fun fill(into: Any, values: List<Float>) {
         const o = into as List<Float>;
         for (i in 0..16) {
@@ -55,6 +111,15 @@ export class Maths {
     }
 
     /// `left` after `right`. `into` may be one of the two.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use complete 16-element matrices from the same maths implementation.
+    ///
+    /// @example
+    /// ```froglet
+    /// maths.product(world, parent, local);
+    /// ```
     fun product(into: Any, left: Any, right: Any) {
         const a = left as List<Float>;
         const b = right as List<Float>;
@@ -72,6 +137,15 @@ export class Maths {
     }
 
     /// The matrix that undoes `of`; false, and `into` as it was, when there is none.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A singular matrix returns false. Use the destination only on success.
+    ///
+    /// @example
+    /// ```froglet
+    /// maths.inverse(back, world);
+    /// ```
     fun inverse(into: Any, of: Any): Bool {
         const m = of as List<Float>;
         const a = m[0] * m[5] - m[1] * m[4];
@@ -107,6 +181,15 @@ export class Maths {
     }
 
     /// The size, then the turns around x, y and z in radians, then the place.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Zero scale can produce a singular matrix. Check inverse before using it for picking.
+    ///
+    /// @example
+    /// ```froglet
+    /// maths.place(local, 1.0, 0.0, 2.0, 0.0, 0.5, 0.0, 1.0, 1.0, 1.0);
+    /// ```
     fun place(into: Any, x: Float, y: Float, z: Float, turnX: Float, turnY: Float, turnZ: Float, sizeX: Float, sizeY: Float, sizeZ: Float) {
         const a = cos(turnX);
         const b = sin(turnX);

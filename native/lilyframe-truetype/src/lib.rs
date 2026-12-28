@@ -106,6 +106,8 @@ pub struct TrueType<M: Measure> {
     pub x_height: i16,
     /// The capitals' height OS/2 says (sCapHeight), in font units, 0 where it says none.
     pub cap_height: i16,
+    /// How thick the font says an underline is (post's underlineThickness), in font units, 0 where it says none.
+    pub underline: i16,
     advances: Vec<u16>,
     glyphs: CharacterMap,
     vertical: Vertical,
@@ -387,16 +389,23 @@ fn face_tables(file: &mut (impl std::io::Read + std::io::Seek), length: u64, fac
     }
     let header = part(at, 12)?;
     let records = part(at + 12, 16 * u64::from(u16_at(&header, 4)?))?;
-    let read: &[&[u8; 4]] = &[b"head", b"hhea", b"hmtx", b"OS/2", b"name", b"GPOS", b"kerx", b"kern", b"cmap", b"GSUB", b"morx", b"vhea", b"vmtx", b"sbix", b"EBLC", b"gasp"];
-    let read = if classic { read } else { &read[..14] };
+    let read: &[&[u8; 4]] = &[b"head", b"hhea", b"hmtx", b"OS/2", b"name", b"GPOS", b"kerx", b"kern", b"cmap", b"GSUB", b"morx", b"vhea", b"vmtx", b"sbix", b"post", b"EBLC", b"gasp"];
+    let read = if classic { read } else { &read[..15] };
     // (Of two records of a name the last, as `parse_face` takes them; one past the file's end is a table it has not.)
     let tables: Vec<(&[u8], u64, u64)> = read
         .iter()
         .filter_map(|tag| records.chunks_exact(16).rfind(|record| record[..4] == tag[..]))
         .filter_map(|record| Some((&record[..4], u64::from(u32_at(record, 8)?), u64::from(u32_at(record, 12)?))))
         .filter(|(_, from, count)| from + count <= length)
-        // (Only whether it has one is asked of these.)
-        .map(|(tag, from, count)| (tag, from, if matches!(tag, b"morx" | b"vmtx" | b"sbix") { count.min(8) } else { count }))
+        // (Only whether it has one is asked of these; of the last, how thick a line under a text is.)
+        .map(|(tag, from, count)| {
+            let read = match tag {
+                b"morx" | b"vmtx" | b"sbix" => 8,
+                b"post" => 12,
+                _ => count,
+            };
+            (tag, from, count.min(read))
+        })
         .collect();
     let directory = 12 + 16 * tables.len() as u64;
     if directory + tables.iter().map(|(_, _, count)| count).sum::<u64>() > length {
@@ -562,6 +571,7 @@ impl<M: Measure> TrueType<M> {
         // (sxHeight: in version 2 of the table and later. The glyph of x tells better: `measure_x`.)
         let x_height = table(b"OS/2").filter(|t| t.len() >= 88 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 86)).unwrap_or(0) as i16;
         let cap_height = table(b"OS/2").filter(|t| t.len() >= 90 && u16_at(t, 0).is_some_and(|v| v >= 2)).and_then(|t| i16_at(t, 88)).unwrap_or(0) as i16;
+        let underline = table(b"post").and_then(|t| i16_at(t, 10)).unwrap_or(0) as i16;
         let kerning = Kerning::read_from(Kept::of(table(b"GPOS").unwrap_or(&[]), map), table(b"kerx").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
         let gdi = if M::GDI_CLASSIC {
             // Blink asks no embedded bitmaps of two families (`BLOCKED_FAMILIES`): they keep their fractional advances at
@@ -579,7 +589,7 @@ impl<M: Measure> TrueType<M> {
                 ligatures.ascii |= 1 << c;
             }
         }
-        let mut parsed = TrueType { units_per_em, em, box_width, x_height, cap_height, advances, glyphs, vertical, kerning, ligatures, gdi, measure: PhantomData };
+        let mut parsed = TrueType { units_per_em, em, box_width, x_height, cap_height, underline, advances, glyphs, vertical, kerning, ligatures, gdi, measure: PhantomData };
         parsed.measure_x(face, &mut |at, bytes| {
             let at = usize::try_from(at).ok()?;
             bytes.copy_from_slice(font.get(at..at.checked_add(bytes.len())?)?);

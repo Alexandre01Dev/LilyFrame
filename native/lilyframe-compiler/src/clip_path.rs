@@ -50,6 +50,8 @@ pub mod shape_box {
     pub const PADDING: u8 = 2;
     /// The content box (read as the padding box here: the padding is not known to the drawing).
     pub const CONTENT: u8 = 3;
+    /// The border box too, of the corners a `corner-shape` gives a box: what overflows it is seen (a `border-shape` cuts all).
+    pub const CORNERS: u8 = 4;
 
     /// A box keyword's code; None for another word.
     pub fn of(word: &str) -> Option<u8> {
@@ -95,11 +97,26 @@ impl BorderShape {
     pub fn box_of(&self, boxed: u8, width: f64, height: f64) -> (f64, f64, f64, f64) {
         let [t, r, b, l] = self.borders.map(|v| v.max(0.0));
         let (t, r, b, l) = match boxed {
-            shape_box::BORDER => (0.0, 0.0, 0.0, 0.0),
+            shape_box::BORDER | shape_box::CORNERS => (0.0, 0.0, 0.0, 0.0),
             shape_box::PADDING | shape_box::CONTENT => (t, r, b, l),
             _ => (t / 2.0, r / 2.0, b / 2.0, l / 2.0),
         };
         (l, t, (width - l - r).max(0.0), (height - t - b).max(0.0))
+    }
+
+    /// Whether it is the corners of a box (`corner-shape`), not a `border-shape`.
+    pub fn is_corners(&self) -> bool {
+        self.boxes[0] == shape_box::CORNERS
+    }
+
+    /// The inner shape filled, white: what cuts what a box with such corners holds, where its `overflow` does.
+    pub fn inner_svg(&self, width: f64, height: f64, view: Option<(f64, f64, f64, f64)>) -> String {
+        let mut s = svg_open(width, height, view);
+        if let Some(inner) = &self.inner {
+            self.push_in_box(&mut s, inner, self.boxes[1], width, height, "fill=\"#fff\"");
+        }
+        s.push_str("</svg>");
+        s
     }
 
     /// `shape` in its box `boxed`, painted with `paint`, appended to `s`.
@@ -478,6 +495,48 @@ impl ClipPath {
             PATH => self.path.clone(),
             SHAPE => shape_path(self.path.as_deref().unwrap_or(""), v, width, height),
             _ => None,
+        }
+    }
+
+    /// The rectangle an inset() shape is in a `width` × `height` box (left, top, right, bottom), with its corners' radii
+    /// across, then down, from the top left clockwise: drawn as one, without an image of it. None for any other shape.
+    pub fn rectangle(&self, width: f64, height: f64) -> Option<([f64; 4], [f64; 4], [f64; 4])> {
+        let v = &self.values;
+        if self.kind != INSET || v.len() < 12 {
+            return None;
+        }
+        let (x0, y0) = (v[3].of(width), v[0].of(height));
+        let (x1, y1) = ((width - v[1].of(width)).max(x0), (height - v[2].of(height)).max(y0));
+        let r = inset_radii(v, x1 - x0, y1 - y0);
+        Some(([x0, y0, x1, y1], [r[0], r[2], r[4], r[6]], [r[1], r[3], r[5], r[7]]))
+    }
+
+    /// How far the shape goes in a `width` × `height` box, or past it (left, top, right, bottom); None for a path's, which
+    /// its outline tells.
+    pub fn reach(&self, width: f64, height: f64) -> Option<[f64; 4]> {
+        let v = &self.values;
+        let around = |points: &[ClipLength]| {
+            points.chunks_exact(2).fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |[l, t, r, b], p| {
+                let (x, y) = (p[0].of(width), p[1].of(height));
+                [l.min(x), t.min(y), r.max(x), b.max(y)]
+            })
+        };
+        let oval = |cx: f64, cy: f64, rx: f64, ry: f64| [cx - rx, cy - ry, cx + rx, cy + ry];
+        match self.kind {
+            INSET => self.rectangle(width, height).map(|(edges, _, _)| edges),
+            CIRCLE => {
+                let (cx, cy) = (v[1].of(width), v[2].of(height));
+                let r = side(v[0], cx, cy, width, height, (width * width + height * height).sqrt() / 2f64.sqrt(), false, true);
+                Some(oval(cx, cy, r, r))
+            }
+            ELLIPSE => {
+                let (cx, cy) = (v[2].of(width), v[3].of(height));
+                Some(oval(cx, cy, side(v[0], cx, cy, width, height, width, true, false), side(v[1], cx, cy, width, height, height, false, false)))
+            }
+            POLYGON if v.len() > 1 => Some(around(v)),
+            ROUND_POLYGON if v.len() > 2 => Some(around(&v[1..])),
+            PATH | SHAPE => None,
+            _ => Some([0.0, 0.0, width, height]),
         }
     }
 
@@ -1281,16 +1340,23 @@ pub fn corner_shape_parameter(value: &str) -> Option<f64> {
     }
 }
 
-/// How far from its corner, of its radius, the middle of a superellipse of parameter `k` (positive) is on each axis.
-fn half_of(k: f64) -> f64 {
-    0.5f64.powf(1.0 / k.clamp(0.0, 10.0).exp2())
+/// The ways across a corner's curve at its horizontal side and at its vertical one, as angles from the horizontal, where the
+/// border is `across` wide on the vertical side and `down` on the horizontal one (measured in Edge 159 on nine shapes): of a
+/// bevel, across the line that is as far from both ends of the outer one; of a round corner or a fuller one, along the sides;
+/// of a scoop or a deeper one, the other way about; of those between them, between these.
+fn across_corner(k: f64, (rx, ry): (f64, f64), (across, down): (f64, f64)) -> [f64; 2] {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let line = rx.atan2(ry) - ((across - down) / rx.hypot(ry)).clamp(-1.0, 1.0).asin();
+    let part = (1.0 - k.abs()).max(0.0).powf(1.36);
+    let (straight, other) = (quarter - part * (quarter - line), part * line);
+    if k < 0.0 { [other, straight] } else { [straight, other] }
 }
 
 /// A box's corners (`CORNERS`: radii x, radii y, parameters K, then the widths of the border the path is inside of, on
 /// each corner's vertical side and on its horizontal one) as SVG path data in a `width` × `height` box: the radii
 /// scaled down together where two of a side go past it, each corner a superellipse. A concave one (K below 0) is turned
-/// about the box's corner. Inside a border, a corner is as far from the outer one as the border is wide at its middle
-/// (Edge 159, measured on each keyword and between them).
+/// about the box's corner. Inside a border, the ends of a corner are as far from the outer one's as the border is wide there
+/// (`across_corner`).
 pub fn corners_path(v: &[ClipLength], width: f64, height: f64) -> String {
     let mut rx: [f64; 4] = std::array::from_fn(|i| v[i].of(width).max(0.0));
     let mut ry: [f64; 4] = std::array::from_fn(|i| v[4 + i].of(height).max(0.0));
@@ -1323,34 +1389,32 @@ pub fn corners_path(v: &[ClipLength], width: f64, height: f64) -> String {
                 points.push(at(theta.cos().max(0.0).powf(2.0 / n), theta.sin().max(0.0).powf(2.0 / n)));
             }
         };
-        let quarter = std::f64::consts::FRAC_PI_2;
-        if k < 0.0 && rx[i] > 0.0 {
-            let more = (std::f64::consts::FRAC_1_SQRT_2 / half_of(-k)).max(1.0);
-            let (ex, ey) = (rx[i] + across * more, ry[i] + down * more);
-            if k == f64::NEG_INFINITY {
-                points.extend([(across, ey), (ex, ey), (ex, down)]);
-            } else {
-                // (From where it meets the one side of the border to where it meets the other.)
-                let (from, to) = ((across / ex).powf(n / 2.0).acos(), (down / ey).powf(n / 2.0).asin());
-                curve(from, to, &mut points, &|c, s| (ex * c, ey * s));
+        let (rx, ry) = (rx[i], ry[i]);
+        if rx <= 0.0 || k == f64::INFINITY {
+            points.push((across, down));
+        } else if k == f64::NEG_INFINITY {
+            points.extend([(across, ry + across), (rx + down, ry + across), (rx + down, down)]);
+        } else if k == 1.0 && rx > across && ry > down {
+            points.extend([(across, ry), (rx, down)]);
+            if !up {
+                points.reverse();
             }
+            let place = |(x, y): (f64, f64)| format!("{},{}", f(px + sx * x), f(py + sy * y));
+            d.push_str(&format!("{}{} A{},{} 0 0 1 {}", if i == 0 { "M" } else { " L" }, place(points[0]), f(rx - across), f(ry - down), place(points[1])));
+            continue;
         } else {
-            let less = ((1.0 - std::f64::consts::FRAC_1_SQRT_2) / (1.0 - half_of(k.max(0.0)))).min(1.0);
-            let (ex, ey) = (rx[i] - across * less, ry[i] - down * less);
-            if rx[i] <= 0.0 || ex <= 0.0 || ey <= 0.0 || k == f64::INFINITY {
-                points.push((across, down));
-            } else if k == 1.0 {
-                points.extend([(across, down + ey), (across + ex, down)]);
+            // Its two ends as far from the outer one's as the border is wide there, each along the way across the curve.
+            let [start, end] = across_corner(k, (rx, ry), (across, down));
+            let (top, side) = ((rx + down * start.cos(), down * start.sin()), (across * end.cos(), ry + across * end.sin()));
+            let (wide, tall) = (top.0 - side.0, side.1 - top.1);
+            // (From where it meets the one side of the border to where it meets the other.)
+            let met = |at: f64| if k < 0.0 { at } else { 1.0 - at };
+            let (c, s) = (met((across - side.0) / wide), met((down - top.1) / tall));
+            let (from, to) = (c.clamp(0.0, 1.0).powf(n / 2.0).acos(), s.clamp(0.0, 1.0).powf(n / 2.0).asin());
+            if wide > 0.0 && tall > 0.0 && (0.0..=1.0).contains(&c) && (0.0..=1.0).contains(&s) && if k < 0.0 { from > to } else { from < to } {
+                curve(from, to, &mut points, &|c, s| (side.0 + wide * met(c), top.1 + tall * met(s)));
             } else {
-                curve(0.0, quarter, &mut points, &|c, s| (across + ex * (1.0 - c), down + ey * (1.0 - s)));
-            }
-            if k == 1.0 && points.len() == 2 {
-                if !up {
-                    points.reverse();
-                }
-                let place = |(x, y): (f64, f64)| format!("{},{}", f(px + sx * x), f(py + sy * y));
-                d.push_str(&format!("{}{} A{},{} 0 0 1 {}", if i == 0 { "M" } else { " L" }, place(points[0]), f(ex), f(ey), place(points[1])));
-                continue;
+                points.push((across, down));
             }
         }
         if !up {

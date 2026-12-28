@@ -1,0 +1,15 @@
+role server
+include lilyframe;
+include std.fs as fs;
+import application.{application};
+
+const service = application();
+service.origin = "http://127.0.0.1:8787";
+asset(service, "/", "text/html; charset=utf-8", fs.readText("web/index.html"));
+// A page built with --no-direct-js comes with froglet-vm.js, the others without it.
+for (file in ["froglet-vm.js", "lilyserverdemo.js", "browser.js"]) {
+    if (!fs.exists("web/" + file)) { continue; }
+    asset(service, "/" + file, "text/javascript; charset=utf-8", fs.readText("web/" + file));
+}
+service.listen(8787);
+print("Notes: http://127.0.0.1:8787/");

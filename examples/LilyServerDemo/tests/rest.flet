@@ -1,0 +1,8 @@
+role server
+include lilyframe;
+import application.{application};
+
+const service = application();
+service.listen(0);
+service.origin = service.http.url;
+print(service.origin);

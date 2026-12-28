@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>layers</title>
+<!-- Effects that need a layer of their own, beside and over one another. -->
+<style>
+body { margin: 0; background: repeating-linear-gradient(45deg, #e8eef8 0 14px, #fff 14px 28px); font: 15px "Segoe UI" }
+.row { display: flex; flex-wrap: wrap; gap: 14px; padding: 12px 20px }
+.row > * { width: 84px; height: 52px; flex: none; box-sizing: border-box }
+.text { background: linear-gradient(90deg, #c00, #06c); -webkit-background-clip: text; color: transparent; font-weight: 700 }
+.mask { background: #0a7; mask-image: linear-gradient(#000, transparent) }
+.ring { background: #a0c; mask: radial-gradient(circle, #000 40%, transparent 60%) }
+.clip { background: #e70; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%) }
+.faded { background: #08f; opacity: .5 }
+.faded i { display: block; background: #f40; height: 30px; margin: 14px }
+.glass { background: #fff6; backdrop-filter: blur(6px); border: 1px solid #0003 }
+.round { background: #fff6; backdrop-filter: blur(14px) saturate(1.6); border-radius: 12px }
+.blur { background: #d33; filter: blur(3px) }
+.shadow { background: #3a3; filter: drop-shadow(3px 5px 4px #0008) }
+.mixed { background: #fc0; mix-blend-mode: multiply }
+.nested { opacity: .8; filter: blur(1px) }
+.nested b { display: block; height: 40px; background: #639; mask-image: linear-gradient(90deg, #000, transparent) }
+.pile { position: relative; width: 560px; height: 150px; margin: 0 20px }
+.pile > * { position: absolute; width: 150px; height: 90px }
+</style>
+<div class="row"></div>
+<div class="pile">
+<div class="faded" style="left:0;top:0"><i></i></div><div class="glass" style="left:60px;top:20px">over</div>
+<div class="blur" style="left:120px;top:30px"></div><div class="round" style="left:170px;top:10px">over</div>
+<div class="text" style="left:200px;top:40px">A text cut out of a background</div><div class="glass" style="left:250px;top:50px">over them all</div>
+<div class="mixed" style="left:330px;top:20px"></div><div class="round" style="left:380px;top:40px">after</div>
+</div>
+<script>
+const kinds = ['text', 'mask', 'ring', 'clip', 'faded', 'glass', 'round', 'blur', 'shadow', 'mixed', 'nested'];
+const held = { text: 'Text', faded: '<i></i>', nested: '<b></b>', glass: 'glass', round: 'glass' };
+document.querySelector('.row').innerHTML = Array.from({ length: 66 }, (_, k) => kinds[k * 7 % 11]).map((kind) => `<div class="${kind}">${held[kind] || ''}</div>`).join('');
+</script>

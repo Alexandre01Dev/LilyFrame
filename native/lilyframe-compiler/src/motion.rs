@@ -75,7 +75,9 @@ impl TransitionSpec {
                 continue;
             }
             let easing = Easing::parse(&easings[i % easings.len()]).unwrap_or_else(Easing::ease);
-            specs.get_or_insert_with(Vec::new).push(TransitionSpec { property: property.clone(), duration, delay, easing });
+            // (By an old name, it is of the property itself.)
+            let property = crate::old_names::standard(property).map_or_else(|| property.clone(), str::to_string);
+            specs.get_or_insert_with(Vec::new).push(TransitionSpec { property, duration, delay, easing });
         }
         specs
     }
@@ -1315,6 +1317,21 @@ pub const DRIVEN: f64 = 1000.0;
 /// What starts the property of a track that only scripts are told of: nothing drawn reads a custom property, or what
 /// reads it is moved by itself (a box along its path).
 pub const TOLD: char = '\u{2}';
+
+/// Around the number of an element (its `ElementId`) before a property's name: what a transition moves is this element's, one
+/// that an inline svg draws and that has no box of its own (`part_of`).
+pub const PART: char = '\u{5}';
+
+/// The element an inline svg draws that a moved property is of, and the property's name; None for one of a box's own.
+pub fn part_of(property: &str) -> Option<(usize, &str)> {
+    let (element, name) = property.strip_prefix(PART)?.split_once(PART)?;
+    Some((element.parse().ok()?, name))
+}
+
+/// What starts the property of a transition with nothing between its two values (`transition-behavior: allow-discrete`,
+/// CSS Transitions 2 §3): the first of them until halfway, then the other. After another one, the property the element's
+/// transitions name it by.
+pub const FLIPS: char = '\u{4}';
 
 impl Discrete {
     /// The property a track scripts alone are told of is of (`TOLD`); None for one that is drawn.

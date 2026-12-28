@@ -46,3 +46,16 @@ fn the_font_shorthand_puts_the_features_back() {
     let of = |text: &str| page.tree.nodes.iter().find(|n| n.text.as_deref() == Some(text)).unwrap().text_style.unligated;
     assert_eq!(["a", "b", "c", "d"].map(of), [true, false, true, true]);
 }
+
+/// By `font-variant` too, beside its other words, and of an installed font, which has none (Edge 159).
+#[test]
+fn alternates_are_taken_wherever_they_are_said() {
+    let face = |css: &str| {
+        let html = format!("<!DOCTYPE html><style>@font-feature-values Own, Arial {{ @styleset {{ a: 2 }} }} {css}</style><p>links</p>");
+        let page = compile(&html, CompileOptions { best_effort: true, ..CompileOptions::default() });
+        page.elements.iter().flat_map(|e| e.unsupported.clone()).collect::<Vec<_>>()
+    };
+    for said in ["font-variant-alternates: styleset(a)", "font-variant: styleset(a) small-caps", "font-variant: historical-forms"] {
+        assert_eq!(face(&format!("p {{ font-family: Arial; {said} }}")), Vec::<String>::new(), "{said}");
+    }
+}

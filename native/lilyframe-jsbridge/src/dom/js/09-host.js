@@ -11,8 +11,11 @@
 
   const mainDocument = N.main();
   shared.realms.set(mainDocument, makeWrapper);
-  documents.set(mainDocument, { kind: 'html', type: 'text/html', url: 'about:blank' });
+  documents.set(mainDocument, madeBy.state ?? { kind: 'html', type: 'text/html', url: 'about:blank' });
   const documentObject = wrap(mainDocument);
+  pageShown();
+  writers[mainDocument] = ownWriter;
+  if (realmParent) comeHome();
 
   // ---- The nodes nothing reaches any more, freed (the native side's Dom::reclaim). ----
 
@@ -40,7 +43,7 @@
       forget(freed) {
         for (const id of freed) {
           scrollState.delete(id); alreadyStarted.delete(id); layoutCache.delete(id); boxCache.delete(id);
-          computedDeclsCache.delete(id); manualAssigned.delete(id); controls.delete(id);
+          computedDeclsCache.delete(id); manualAssigned.delete(id); controls.delete(id); statedOf.delete(id); customMessages.delete(id); unsettled.delete(id);
           popoverOpen.delete(id); modals.delete(id); dialogs.delete(id); queuedToggles.delete(id); targetElements.delete(id);
           clicking.delete(id); submitting.delete(id); imageRequests.delete(id); dropImage(id); imagesWereNear.delete(id);
           pendingToggles.delete(id); parserInserted.delete(id); streamOpenStyles.delete(id); registered.delete(id);
@@ -73,7 +76,7 @@
   // them), last the subtrees found kept only by their held nodes have their wrappers held weakly (01-core.js), and the
   // engine is asked for a collection once enough nodes wait for one (a later pass frees what it collected).
   function reclaimNodes() {
-    if (!nativeReclaim || realmParent || hostDepth) return;
+    if (!nativeReclaim || realmParent || hostCalls.now) return;
     const realms = [];
     for (const ref of shared.reclaimRealms) {
       const hooks = ref.deref();
@@ -113,6 +116,8 @@
     defined.clear();
   }
   hostProperty = (id, name, value) => {
+    const away = awayPage(id);
+    if (away !== null) { away.hostProperty(id, name, value); return; }
     const h = N.hostId(id);
     if (numberIsNaN(h) || inDocument(id) !== mainDocument) return;
     flushNative();
@@ -130,6 +135,7 @@
         hasSelectedContent = true;
         queueTask(() => { for (let n = N.parent(id); n; n = N.parent(n)) if (isHtml(n, 'select')) { copySelected(n); break; } });
       }
+      if (statedOf.size && statedOf.has(id)) tellStated(id);
       const c = controls.size ? controls.get(id) : undefined;
       if (!c) return;
       if (c.dirty) hostProperty(id, 'value', c.value);
@@ -329,13 +335,21 @@
     proxy = relation === 'same' ? Object.freeze(Object.defineProperties({}, members)) : crossOriginObject('Window', members);
     return (siblings[serial + relation] = proxy);
   }
+  const hostLines = (text) => {
+    const lines = [];
+    for (let from = 0; ;) {
+      const at = S.apply(S.indexOf, text, ['\n', from]);
+      lines[lines.length] = S.apply(S.slice, text, at < 0 ? [from] : [from, at]);
+      if (at < 0) return lines;
+      from = at + 1;
+    }
+  };
   function siblingFrame(key) {
     const found = hostCall('frame.find', key);
     if (typeof found !== 'string' || found === '') return undefined;
-    const nl = S.apply(S.indexOf, found, ['\n']);
-    const rest = S.apply(S.slice, found, [nl + 1]), end = S.apply(S.indexOf, rest, ['\n']);
-    const relation = end < 0 ? rest : S.apply(S.slice, rest, [0, end]);
-    return relation === 'self' ? G : siblingWindow(S.apply(S.slice, found, [0, nl]), relation, end < 0 ? '' : S.apply(S.slice, rest, [end + 1]));
+    // (Its serial, what it is to this page, its address and, for a page of this world, its number.)
+    const [serial, relation, address = '', number] = hostLines(found);
+    return relation === 'self' ? G : windowNumbered(number) ?? siblingWindow(serial, relation, address);
   }
   const frameParent = new Proxy(pageAround, {
     get: (page, k) => typeof k !== 'string' || k in page ? page[k] : siblingFrame(k),
@@ -371,7 +385,7 @@
     return proxy;
   })();
   // The page around as this world reaches it.
-  const parentWindow = () => frameCrossOrigin ? crossOriginParent : frameParent;
+  const parentWindow = () => windowAround(1) ?? (frameCrossOrigin ? crossOriginParent : frameParent);
   // The pages further out (`top` and `parent.parent` in an iframe's iframe) and the iframes of iframes: each reached by the
   // way to it, `up` pages out, then `way`, the serials of the iframes in from there (`frame.far`), which is how the host
   // names who sent a message (__lily_far_message). (`top` was the page around: what a widget two iframes in posted to it
@@ -379,7 +393,7 @@
   const farWindows = { __proto__: null }; // way and relation -> its window
   const windowOut = (up) => {
     const out = up < pageAncestors.length ? up : pageAncestors.length || 1;
-    return out === 1 ? parentWindow() : farWindow(out, '', pageAncestors[out - 1] !== 'null' && pageAncestors[out - 1] === G.location.origin);
+    return out === 1 ? parentWindow() : windowAround(out) ?? farWindow(out, '', pageAncestors[out - 1] !== 'null' && pageAncestors[out - 1] === G.location.origin);
   };
   const topWindow = () => windowOut(pageAncestors.length);
   // `element`: this page's iframe that the way begins in, when it goes in from here.
@@ -408,8 +422,8 @@
     const child = (k) => {
       const found = way === '' && k !== '' ? hostCall('frame.out', up + '\n' + k) : undefined;
       if (typeof found !== 'string' || found === '') return undefined;
-      const nl = S.apply(S.indexOf, found, ['\n']), relation = S.apply(S.slice, found, [nl + 1]);
-      return relation === 'in' ? windowOut(up - 1) : farWindow(up, S.apply(S.slice, found, [0, nl]), relation === 'same');
+      const [serial, relation, number] = hostLines(found);
+      return relation === 'in' ? windowOut(up - 1) : windowNumbered(number) ?? farWindow(up, serial, relation === 'same');
     };
     const members = {
       window: self, self, frames: self, parent: { get: around }, top: { get: () => frameWorld ? topWindow() : G },
@@ -481,11 +495,11 @@
     scroll: (x, y) => scrollWindow(x, y, false), scrollTo: (x, y) => scrollWindow(x, y, false), scrollBy: (x, y) => scrollWindow(x, y, true),
     moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
     EventTarget, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, FocusEvent, ErrorEvent, PromiseRejectionEvent,
-    MessageEvent, HashChangeEvent, PopStateEvent, StorageEvent, ProgressEvent, SubmitEvent, ToggleEvent, CommandEvent, PageTransitionEvent,
+    MessageEvent, HashChangeEvent, PopStateEvent, StorageEvent, ProgressEvent, SubmitEvent, ToggleEvent, CommandEvent, PageTransitionEvent, PageRevealEvent, PageSwapEvent,
     Node, Element, CharacterData, Text, CDATASection, Comment, ProcessingInstruction, DocumentType, DocumentFragment, ShadowRoot, Attr,
     Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap,
     HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, SVGElement, SVGGraphicsElement,
-    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection, DataTransfer,
+    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, CustomStateSet, ValidityState, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection, DataTransfer,
     DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, DOMQuad, WebKitCSSMatrix: DOMMatrix,
     SVGAnimatedString, SVGTransform, SVGTransformList, SVGLength, SVGPointList, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, SVGRect: DOMRect, DOMParser, XMLSerializer, NodeFilter, NodeIterator, TreeWalker,
     Range, StaticRange, AbstractRange,
@@ -525,16 +539,16 @@
     });
   }
   // (An iframe's world's parent and top: the page around it, from its load on; this world's own until then.)
-  if (!realmParent) {
-    for (const name of ['parent', 'top']) {
-      let own;
-      Object.defineProperty(G, name, {
-        get: () => own !== undefined ? own : !frameWorld ? G : name === 'top' ? topWindow() : parentWindow(),
-        set: (v) => { own = v; },
-        configurable: true, enumerable: false,
-      });
-    }
+  // (Those of an iframe's page that is gone are null, and it is closed.)
+  for (const name of ['parent', 'top']) {
+    let own;
+    Object.defineProperty(G, name, {
+      get: () => own !== undefined ? own : ownHooks.dead ? null : realmParent ? (name === 'top' ? realmParent.top : realmParent) : !frameWorld ? G : name === 'top' ? topWindow() : parentWindow(),
+      set: (v) => { own = v; },
+      configurable: true, enumerable: false,
+    });
   }
+  Object.defineProperty(G, 'closed', { get: () => ownHooks.dead === true, configurable: true, enumerable: false });
   for (const name of Object.keys(G)) {
     const d = Object.getOwnPropertyDescriptor(G, name);
     if (d && d.enumerable && typeof d.value === 'function' && /^(HTML|SVG)|Event$/.test(name)) Object.defineProperty(G, name, { ...d, enumerable: false });
@@ -555,7 +569,7 @@
     [consoleObject, 'console'], [CSS, 'CSS']]) {
     if (!Object.isFrozen(object)) Object.defineProperty(object, Symbol.toStringTag, { value: tag, configurable: true });
   }
-  Object.defineProperty(G, 'origin', { get: () => new URL(currentURL()).origin, configurable: true });
+  Object.defineProperty(G, 'origin', { get: () => ownOrigin(), configurable: true });
   Object.defineProperty(G, 'length', { get: () => N.elements(mainDocument, 1, 'iframe').length, configurable: true });
   Object.defineProperty(G, 'event', { get: () => currentEvent, set(v) { Object.defineProperty(G, 'event', { value: v, writable: true, configurable: true }); }, configurable: true });
   // A window's inner size is whole, as Edge 159 has a zoomed page's: to the nearest, but truncated where a CSS pixel is
@@ -1453,6 +1467,7 @@
   // (`put`: the address and the text the element had when it was put in, for one that runs later: what a script makes of them
   // since is not run.)
   function runScriptElement(id, module, nested, put) {
+    if (scriptless(N.owner(id))) return false;
     const previous = currentScript;
     currentScript = module || shadowRoots.has(N.root(id)) ? null : wrap(id);
     let code, name, asked, foreign = false;
@@ -1593,8 +1608,9 @@
       if (old === null && ((local === 'src' && ns === null && isHtml(e, 'script')) || (local === 'href' && (ns === null || ns === XLINK_NS) && isSvg(e, 'script'))) && !alreadyStarted.has(e) && !parserInserted.has(e) && isConnected(e)) connectedSteps(e);
       if (ns === null && local === 'value' && isHtml(e, 'input')) {
         if (controls.get(e)?.kept !== undefined) controls.get(e).kept = undefined;
-        hostProperty(e, 'value', inputValue(e));
+        hostProperty(e, 'value', fieldText(e));
       }
+      if (ns === null && local === 'type') forgetShown(e);
       if (ns === null && (local === 'min' || local === 'max' || local === 'step') && isSlider(e)) sliderChanged(e, local, old);
     };
   }
@@ -1986,7 +2002,7 @@
       }
       const kids = childIds(c);
       for (const k of kids) N.remove(k);
-      N.setRecording(false);
+      if (!movesRecorded) N.setRecording(false);
       N.insert(parent, c, 0);
       N.setRecording(true);
       if (registered.size) queueChildList(parent, [c], [], N.prev(c), 0);
@@ -2005,6 +2021,7 @@
         for (const k of kids) N.insert(c, k, 0);
         // Its text, put in after it as the parser does (observers see it).
         if (registered.size && kids.length) queueChildList(c, kids, [], 0, 0);
+        if (c === scriptOpen) continue;
         parserInserted.add(c);
         const kind = scriptKind(c);
         if (kind === 'importmap') { addImportMap(N.string(c, 4)); continue; }
@@ -2060,7 +2077,7 @@
     const previous = connectedSteps;
     connectedSteps = (id) => {
       previous(id);
-      if (treeRead && Number.isNaN(N.hostId(id))) parseInsertedByScript.push(id);
+      if (treeRead && !movesRecorded && Number.isNaN(N.hostId(id))) parseInsertedByScript.push(id);
     };
   }
   // document.write while the page is read (HTML's document.write() steps): the text parsed in at the insertion point,
@@ -2075,6 +2092,8 @@
   let scriptDepth = 0;
   documentWrite = (doc, text) => {
     if (doc !== mainDocument || !parsing || !currentScript) {
+      const writer = doc === mainDocument && !canWriteOwn() ? null : writerOf(doc);
+      if (writer !== null) { writer.write(text); return; }
       if (doc === mainDocument && !parsing) hostCall('console', ['warn', 'document.write after the page was read is ignored.']);
       return;
     }
@@ -2582,7 +2601,9 @@
   }
   // What of a text the control's maxlength lets the user put in place of start..end.
   function fittingText(id, start, end, text) {
-    const el = wrap(id), most = inputType(id) === 'number' ? -1 : el.maxLength;
+    // (A number field takes the characters of a number alone, as Blink's.)
+    if (isHtml(id, 'input') && inputType(id) === 'number') return text.replace(/[^-+.\deE]/g, '');
+    const el = wrap(id), most = el.maxLength;
     const room = Math.max(0, most - (el.value.length - (end - start)));
     if (most < 0 || text.length <= room) return text;
     return text.slice(0, room > 0 && isHigh(text.charCodeAt(room - 1)) ? room - 1 : room);
@@ -2595,9 +2616,9 @@
     if (fits === '' && start === end) return true;
     if (data === text) data = fits;
     text = fits;
-    const v = el.value;
+    const v = fieldText(id);
     const selected = selectionOf(id).slice(0, 2);
-    el.value = v.slice(0, start) + text + v.slice(end);
+    writeValue(id, v.slice(0, start) + text + v.slice(end));
     const caret = start + text.length;
     selectInField(id, caret, caret);
     showTyped(id);
@@ -2630,21 +2651,22 @@
     }
     h.undone = [];
     h.open = true;
-    h.value = el.value;
+    h.value = fieldText(el[ID]);
     // (Made something else of it, as a type's own rules or an input method do: it cannot be put back.)
     if (h.value !== was.slice(0, at) + text + was.slice(at + old.length)) fieldEdits.delete(el);
   }
   // Ctrl+Z, Ctrl+Y there: nothing is asked when there is nothing to undo, as in Blink.
   function undoField(id, back) {
-    const el = wrap(id), h = fieldEdits.get(el), v = el.value;
+    const el = wrap(id), h = fieldEdits.get(el), v = fieldText(id);
     if (!h || h.value !== v || !(back ? h.done : h.undone).length) return true;
     if (!beforeInput(id, back ? 'historyUndo' : 'historyRedo')) return true;
-    if (el.value !== v) return true;
+    if (fieldText(id) !== v) return true;
     const edit = (back ? h.done : h.undone).pop();
     (back ? h.undone : h.done).push(edit);
     h.open = false;
     const { at, old, text, selected } = edit;
-    el.value = h.value = back ? v.slice(0, at) + old + v.slice(at + text.length) : v.slice(0, at) + text + v.slice(at + old.length);
+    h.value = back ? v.slice(0, at) + old + v.slice(at + text.length) : v.slice(0, at) + text + v.slice(at + old.length);
+    writeValue(id, h.value);
     if (back) selectInField(id, ...selected);
     else selectInField(id, at + text.length, at + text.length);
     showTyped(id);
@@ -2731,13 +2753,13 @@
     }
     if (['inserttext', 'delete', 'forwarddelete', 'undo', 'redo'].includes(command)) {
       if (!editable(id)) return false;
-      const el = wrap(id), before = commanded;
+      const v = fieldText(id), before = commanded;
       let [s, e] = selectionOf(id);
       commanded = true;
       try {
         if (command === 'undo' || command === 'redo') return undoField(id, command === 'undo');
         if (command === 'inserttext') return editText(id, s, e, String(value ?? ''), 'insertText', String(value ?? ''));
-        if (s === e) { if (command === 'delete') s = Math.max(0, s - charBefore(el.value, s)); else e = Math.min(el.value.length, e + charAfter(el.value, e)); }
+        if (s === e) { if (command === 'delete') s = Math.max(0, s - charBefore(v, s)); else e = Math.min(v.length, e + charAfter(v, e)); }
         return s === e || editText(id, s, e, '', command === 'delete' ? 'deleteContentBackward' : 'deleteContentForward');
       } finally { commanded = before; }
     }
@@ -2747,9 +2769,8 @@
     if (!clipboardWriteAllowed()) return false;
     let selected = null, after = null;
     if (editable(id)) {
-      const el = wrap(id);
       const [s, e] = selectionOf(id);
-      selected = el.value.slice(s, e);
+      selected = fieldText(id).slice(s, e);
       if (command === 'cut') after = () => editText(id, s, e, '', 'deleteByCut');
     } else {
       selected = selectedText();
@@ -2857,7 +2878,7 @@
     if (host && editingKey(host, i)) return true;
     if (editable(id)) {
       const el = wrap(id);
-      const v = el.value;
+      const v = fieldText(id);
       const [s, e, direction] = selectionOf(id);
       // (On macOS what the pointer selected has no direction: an arrow moves the end on its side.)
       // (Option and the left arrow alone go from its end.)
@@ -3021,6 +3042,8 @@
     reorderParseInserted();
     for (const host of declaredHosts.splice(0)) N.resend(host);
     updateTarget();
+    // (To what a script asked before it was read, or the page's own address.)
+    goToFragment();
     const read = () => {
       currentScript = null;
       reportTitle();
@@ -3030,6 +3053,8 @@
     };
     if (readStopped) return read();
     readyState = 'interactive';
+    // (Another page left its pictures for a view transition to this one: `revealPage`.)
+    if (hostCall('vt.arrives', '') === '1') { arriving = true; wantFrame(); }
     timePage('domInteractive');
     const run = (id, module) => {
       if (readStopped) return;
@@ -3096,6 +3121,24 @@
     else comingScripts.push({ name: value, ordered: false, run: readOn });
   }
 
+  function ownMutations() {
+    if (selectPopup && (selectPopup.panel && !selectPopup.panel.isConnected || !canPick(selectPopup.id))) closeSelectPopup();
+    // (What changed may have given an animation another place along its scroll, or its first: known once it is laid out,
+    // so asked again after.)
+    if (movedPage || N.version() !== lastFlushedDomVersion || hostRecords.length) { movedPage = !movedPage; driveAnimations(true); }
+    flushNative();
+    tellDefined();
+    flushAnimationRecords();
+    flushCanvases();
+    if (mediaApi) mediaApi.place();
+    if (hostRecords.length) layoutChanged();
+    // (After: where the caret is lays nothing out.)
+    flushSelection();
+    const out = '[' + hostRecords.join(',') + ']';
+    hostRecords.length = 0;
+    reclaimNodes();
+    return out;
+  }
   let hostLoaded = false;
   const hostFunctions = {
     // An iframe of this page shows another document (its element); this page's own part of a step through the history of the
@@ -3125,6 +3168,9 @@
       clock = 0;
       if (m.liveClock) runClock();
     },
+    // This realm's page, an iframe's empty one that something was put in, is the host's to show from now on
+    // (08695-written.js).
+    __lily_attach(text) { return attachPage(JSON.parse(text)); },
     __lily_load(text) {
       if (!workerOptions) Object.defineProperty(G, 'location', { configurable: false });
       const m = JSON.parse(text);
@@ -3152,7 +3198,7 @@
       for (const c of childIds(mainDocument)) N.remove(c);
       N.setRecording(true);
       // The host's records are the main realm's (an iframe's realm leaves them).
-      if (!realmMain) N.takeRecords();
+      if (!realmParent) N.takeRecords();
       lastFlushedDomVersion = -1;
       hostRecords.length = 0;
       invalidateLayoutCache();
@@ -3171,6 +3217,15 @@
         pageFocus = !frameWorld;
         frameCrossOrigin = frameWorld && !!m.crossOrigin;
         if (typeof m.referrer === 'string') pageReferrer = m.referrer;
+        if (typeof m.status === 'number') pageStatus = m.status;
+        sharesWorld = m.family === true && !realmParent;
+        if (Array.isArray(m.pages)) pagesAround = m.pages;
+        if (m.scriptless === true) scriptlessDocuments.add(mainDocument);
+        const around = pageOut(1);
+        if (around !== null) {
+          Object.defineProperty(G, 'frameElement', { get: () => ownHooks.dead ? null : around.elementOf(ownPage), configurable: true, enumerable: false });
+          around.frameCame(+m.element, ownPage);
+        }
         if (Array.isArray(m.ancestors)) pageAncestors = m.ancestors.filter((o) => typeof o === 'string');
         // (An opaque origin's page: no storage, no cookies, no caches. Its `caches` (0868-cache-storage.js) is
         // replaced by what Chromium gives it, a SecurityError to read, as it is in Chromium.)
@@ -3242,6 +3297,8 @@
       // The focus among the pages in pages: given to this one or taken (`pageFocus`); Tab that comes into it, or that one of
       // its iframes lets go on.
       if (m.type === 'pagefocus') { givePageFocus(m.on === true); checkpoint(); return ''; }
+      // (The host takes the pointer back: Escape where another page has the keys, its window left.)
+      if (m.type === 'pointerunlock') { releasePointerLock(false); checkpoint(); return ''; }
       if (m.type === 'tab') { focusNext(m.back === true, m.entering === true); checkpoint(); return ''; }
       // 'active': what has the focus (a key's target), the body when nothing has.
       const target = m.target === 'window' ? G : m.target === 'document' ? documentObject
@@ -3262,6 +3319,7 @@
           else if (isHtml(id, 'select')) { const o = optionsOf(id).find((x) => wrap(x).value === String(init.value)); if (o) setOptionSelected(o, true, true); }
         }
         if (init.checked !== undefined && isHtml(id, 'input')) setCheckedness(id, !!init.checked, true);
+        if (m.type === 'change') changedByUser(id);
         fireEvent(target, new G.InputEvent('input', { bubbles: true, composed: true, data: init.data ?? null, inputType: init.inputType || 'insertText' }));
         if (m.type === 'change') fireEvent(target, new Event('change', { bubbles: true }));
         checkpoint();
@@ -3302,8 +3360,8 @@
     __lily_frame_step(text) { setFrameStep(+text); return ''; },
     // The page's clock now, before a script runs outside a pump (an event, a message of the main process).
     __lily_clock(text) { setClock(+text || 0); return ''; },
-    __lily_pump(text) { invalidateLayoutCache(); return pump(+text || 0); },
-    __lily_next() { return nextDue(); },
+    __lily_pump(text) { invalidateLayoutCache(); return toldDue = pump(+text || 0); },
+    __lily_next() { return toldDue = nextDue(); },
     __lily_net_close() { netCloseRealm(); return ''; },
     __lily_awaits() { return String(netAwaited()); },
     __lily_pty(text) { deliverPty(text); return ''; },
@@ -3358,21 +3416,8 @@
       return '';
     },
     __lily_mutations() {
-      if (selectPopup && (selectPopup.panel && !selectPopup.panel.isConnected || !canPick(selectPopup.id))) closeSelectPopup();
-      // (What changed may have given an animation another place along its scroll, or its first: known once it is laid out,
-      // so asked again after.)
-      if (movedPage || N.version() !== lastFlushedDomVersion || hostRecords.length) { movedPage = !movedPage; driveAnimations(true); }
-      flushNative();
-      tellDefined();
-      flushAnimationRecords();
-      flushCanvases();
-      if (mediaApi) mediaApi.place();
-      if (hostRecords.length) layoutChanged();
-      // (After: where the caret is lays nothing out.)
-      flushSelection();
-      const out = '[' + hostRecords.join(',') + ']';
-      hostRecords.length = 0;
-      reclaimNodes();
+      const out = ownMutations();
+      tellBlankFrames();
       return out;
     },
     // The host scrolled the window or a box ([host id or null for the window, x, y]): what the user scrolled, or where
@@ -3418,6 +3463,8 @@
       if (hidden === pageHidden) return;
       pageHidden = hidden;
       restTimers();
+      // (No frame would come for it.)
+      if (hidden && activeTransition) skipTransition(activeTransition, aborted('InvalidStateError', 'aborted because of invalid state. The page is hidden'));
       if (hidden) releasePointerLock(false);
       else if (frameDue !== null && frameDue <= clock) frameDue = nextFrame();
       childRealms.each((r) => { if (r.__lily_visibility) r.__lily_visibility(hidden ? 'hidden' : 'visible'); });
@@ -3426,6 +3473,16 @@
     // The page is asked to go (`asked`), or goes: its last events (07-window.js).
     __lily_leave(text) { if (text === 'asked') askedToGo(); else lastEvents(); return ''; },
   };
+  for (const name of Object.keys(hostFunctions)) hostFunctions[name] = pageEntry(hostFunctions[name]);
+  // For an iframe's page of this origin to be made in this world: its document, and what the world's pages share (the
+  // engine's lilyjs_new_page). A page gone.
+  hostFunctions.__lily_new_page = () => {
+    const doc = N.createDocument();
+    N.setHtmlDocument(doc, true);
+    return [doc, shared];
+  };
+  hostFunctions.__lily_document = () => mainDocument;
+  hostFunctions.__lily_gone = () => { pageDies(); return ''; };
   hostFunctions.__lily_resolve = resolveModule;
   hostFunctions.__lily_module_source = moduleSources;
   // Where the host reads a module's source (moduleSources's first `script.load`), for an engine that asks the host

@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>blurs</title>
+<!-- filter and backdrop-filter, from a small blur to a wide one. -->
+<style>
+body { margin: 0; background: #fff; font: 14px "Segoe UI" }
+.row { display: flex; gap: 40px; padding: 34px 40px }
+.row > div { width: 90px; height: 70px; flex: none }
+.of { background: linear-gradient(90deg, #c00 50%, #06c 50%); color: #fff }
+.behind { position: relative; background: repeating-linear-gradient(45deg, #e33 0 9px, #fff 9px 18px, #36c 18px 27px) }
+.behind i { position: absolute; inset: 11px 13px; border: 1px solid #0008 }
+</style>
+<body>
+<script>
+const row = (kind, all) => `<div class="row">${all.map((style) => kind === 'of' ? `<div class="of" style="${style}">Aa</div>` : `<div class="behind"><i style="${style}"></i></div>`).join('')}</div>`;
+document.write(row('of', [2, 5, 6, 9, 12, 20, 40].map((by) => `filter:blur(${by}px)`)),
+  row('behind', ['blur(4px)', 'blur(8px)', 'blur(20px)', 'blur(20px);border-radius:14px', 'blur(12px) saturate(1.8)', 'blur(40px);border-radius:50%', 'blur(12px) brightness(.6);border-radius:8px;background:#fff6'].map((f) => 'backdrop-filter:' + f)),
+  row('of', ['drop-shadow(0 4px 4px #000)', 'drop-shadow(8px 12px 12px #000c)', 'drop-shadow(8px 12px 30px #06c)', 'blur(8px) drop-shadow(10px 10px 8px #000a)', 'blur(10px) invert(1)', 'grayscale(1) blur(14px)', 'blur(16px);border-radius:50%'].map((f) => 'filter:' + f)));
+</script>

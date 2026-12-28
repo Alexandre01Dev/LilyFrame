@@ -195,6 +195,7 @@
   let workersDue = (_now) => Infinity;
   let sendNative = null, closeNative = null;
   function nextDue() {
+    if (ownHooks.dead) return '';
     let due = tasks.length || portsPending() || rejectionsPending() ? clock : Infinity;
     childRealms.each((r) => {
       let d = Infinity;
@@ -229,6 +230,7 @@
   // Runs what is due by the host's clock: tasks in order, timers by due time, a frame when one is due; up to the host's
   // turn (pumpSlice), at least one of them.
   function pump(now) {
+    if (ownHooks.dead) return '';
     pumpTurns++;
     setClock(now);
     netPoll();
@@ -319,6 +321,7 @@
     const time = frameDue;
     lastFrame = time;
     frameDue = null;
+    if (fragmentOwed) runTask(() => goToFragment(false));
     if (focusOwed && focusOwed === focused) runTask(() => showFocused(focused, false));
     if (autofocused && autofocused.size) runTask(flushAutofocus);
     const scrolls = pendingScrolls.size > 0;
@@ -326,8 +329,16 @@
     if (scrolls) driveAnimations(false);
     // HTML's "update animations and send events" (0867-animations.js).
     updateAnimations(time + PAGE_TIME_OFFSET);
-    const callbacks = [...frameCallbacks];
-    frameCallbacks.clear();
+    if (!revealed) {
+      revealed = true;
+      revealPage();
+    }
+    // (Those asked for wait while a view transition shows the page as it was.)
+    let held = false;
+    if (activeTransition) runTask(() => { held = stepViewTransition(); });
+    const callbacks = held ? [] : [...frameCallbacks];
+    if (!held) frameCallbacks.clear();
+    else if (frameCallbacks.size) wantFrame();
     for (const [, cb] of callbacks) runTask(() => cb(time + PAGE_TIME_OFFSET));
     if (renderingWanted) {
       renderingWanted = false;
@@ -335,6 +346,9 @@
     }
     // The animations played or paused before it ready with its time, as Blink's PendingAnimations::Update.
     commitPendingAnimations();
+  }
+  function wantFrame() {
+    if (frameDue === null) frameDue = nextFrame();
   }
   function requestAnimationFrame(callback) {
     if (typeof callback !== 'function') throw new TypeError("Failed to execute 'requestAnimationFrame': parameter 1 is not of type 'FrameRequestCallback'.");
@@ -559,6 +573,8 @@
   // transfer list names arrive as the event's `ports`, as an Electron preload hands a page its MessagePorts.)
   function postMessage(message, targetOrigin, transfer) {
     postMessageArity(arguments.length, 'Window');
+    const from = callerPage();
+    if (from !== null) { postedByPage(from, message, targetOrigin, transfer); return; }
     const options = typeof targetOrigin === 'object' && targetOrigin !== null ? targetOrigin : { targetOrigin, transfer };
     const origin = options.targetOrigin === undefined ? '/' : String(options.targetOrigin);
     if (origin !== '*' && origin !== '/' && origin !== ownOrigin()) {
@@ -2275,7 +2291,8 @@
   const mainState = () => documents.get(N.main());
   const currentURL = () => mainState().url;
   // What the host says of where the page came from and what is around it (09-host.js, `__lily_load`).
-  let pageReferrer = '', pageAncestors = [], ancestorList = null;
+  // (`pageStatus`: the HTTP status of the answer it came in; 0, not told.)
+  let pageReferrer = '', pageAncestors = [], ancestorList = null, pageStatus = 0;
   // What a document at `url` made in the page of the window `around` is told of it: its address (about:blank's), or its
   // origin alone (a srcdoc's), as Chromium says them.
   function referrerWithin(around, url) {
@@ -2298,12 +2315,13 @@
   // it goes, each document's before those of its iframes, in Chromium's order (measured, chrome-headless-shell
   // 152.0.7977.30; HTML's own has the innermost first). None of them was fired before: a page that says on its way out what
   // its user did, or keeps what they wrote, did neither.
-  const LAST_EVENTS = { __proto__: null, beforeunload: true, pagehide: true, visibilitychange: true, unload: true };
+  const LAST_EVENTS = { __proto__: null, beforeunload: true, pageswap: true, pagehide: true, visibilitychange: true, unload: true };
   // (The host is told of the first listener of one, in this realm or an iframe's: it ends a page without any at once.)
   let hearsLeaving = false;
   // (And of the first of `animationiteration`, on anything: what an animation that draws nothing is woken for.)
   let hearsIterations = false;
   listenersChanged = (target, type) => {
+    if (type === 'pagereveal' && target === G) wantFrame();
     if (!hearsIterations && (type === 'animationiteration' || type === 'webkitAnimationIteration')) { hearsIterations = true; hostCall('page.iterations', ''); }
     if (hearsLeaving || LAST_EVENTS[type] !== true || (target !== G && target !== documentObject)) return;
     hearsLeaving = true;
@@ -2326,6 +2344,7 @@
     if (gone) return;
     gone = true;
     if (hearsLeaving) {
+      if (hears('pageswap')) runTask(() => fireEvent(G, new PageSwapEvent('pageswap', { viewTransition: leavingTransition() }), true));
       runTask(() => fireEvent(G, new PageTransitionEvent('pagehide', { persisted: false, bubbles: true, cancelable: true }), true));
       if (!pageHidden) {
         pageHidden = true;
@@ -2362,8 +2381,12 @@
     // (HTML's "navigate to a javascript: URL": run in this page, in a task of its own.)
     if (isScriptAddress(target.href)) { queueTask(() => runScriptAddress(target.href)); return; }
     const current = new URL(currentURL());
-    if (!windowForm && !how.post && target.href.split('#')[0] === current.href.split('#')[0] && target.hash !== '') {
+    // (`#` alone too: the top of this page.)
+    if (!windowForm && !how.post && target.href.includes('#') && target.href.split('#')[0] === current.href.split('#')[0]) {
       const oldURL = current.href;
+      keepPlace();
+      // (Its own address again is no step of the history.)
+      replace ||= oldURL === target.href;
       if (replace) sessionHistory[historyIndex] = { url: target.href, state: null };
       else {
         sessionHistory.splice(historyIndex + 1);
@@ -2373,16 +2396,17 @@
       setURL(target.href);
       updateTarget();
       if (hostGoes) hostCall('history', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}');
+      goToFragment();
       if (oldURL !== target.href) queueTask(() => fireEvent(G, new HashChangeEvent('hashchange', { oldURL, newURL: target.href })));
       return;
     }
     // An iframe's page: the host's to carry on. Before its `load` is over it leaves no step in the history (but on the
     // user's gesture), nor does its own address again.
-    if (shownInFrame(target.href) && (frameWorld && hostGoes || realmParent && shared.sendDocument)) {
+    if (shownInFrame(target.href) && (frameWorld && hostGoes || unshown() && shared.sendDocument)) {
       askedToGo();
       if (gone) return;
       const asked = { ...how, replace: replace || target.href === current.href && !how.post || (!loadOver && !transientActivation()) };
-      if (realmParent) shared.sendDocument(mainDocument, target.href, asked);
+      if (unshown()) shared.sendDocument(mainDocument, target.href, asked);
       else if (askToGo(OWN_PAGE, target.href, asked) === 'goes') stopReading();
       return;
     }
@@ -2425,22 +2449,42 @@
     }
     navigate(href, false, { policy: policyToGo(id) });
   };
-  // :target follows the URL's fragment.
-  let targetElement = 0;
+  // :target follows the URL's fragment: the element of that id, else the `<a>` of that name, by the fragment as it is
+  // written, then percent-decoded. `#` and `#top` lead to the top of the page, when nothing has that name.
+  let targetElement = 0, targetIsTop = false;
   function updateTarget() {
-    if (targetElement) N.setState(targetElement, STATE_TARGET, false);
+    if (targetElement) { N.setState(targetElement, STATE_TARGET, false); setStated(targetElement, 'target', false); }
     targetElement = 0;
-    const hash = new URL(currentURL()).hash;
-    if (!hash) return;
-    let id;
-    try { id = decodeURIComponent(hash.slice(1)); } catch { id = hash.slice(1); }
-    const e = N.elements(N.main(), 3, id)[0] || N.elements(N.main(), 0, '').find((x) => isHtml(x, 'a') && N.getAttr(x, 'name') === id);
+    const url = currentURL(), at = url.indexOf('#');
+    targetIsTop = at >= 0 && at === url.length - 1;
+    if (at < 0 || targetIsTop) return;
+    const named = (id) => N.elements(N.main(), 3, id)[0] || N.elements(N.main(), 0, '').find((x) => isHtml(x, 'a') && N.getAttr(x, 'name') === id);
+    const raw = url.slice(at + 1);
+    let id = raw, e = named(raw);
+    if (!e) {
+      try { id = decodeURIComponent(raw); } catch { /* as it is written */ }
+      if (id !== raw) e = named(id);
+    }
+    targetIsTop = !e && asciiLower(id) === 'top';
     if (e) {
       targetElement = e;
       N.setState(e, STATE_TARGET, true);
+      setStated(e, 'target', true);
       revealAncestors(e);
     }
   }
+  // The page scrolled to what its fragment leads to, at once, as that element's scrollIntoView() does it (HTML's "scroll to
+  // the fragment"); nowhere for one that leads to nothing. A page not laid out yet (an iframe's scripts, as it is read) goes
+  // there at its next frame.
+  let fragmentOwed = false;
+  function goToFragment(again = true) {
+    fragmentOwed = false;
+    if (again && targetElement && layoutCacheOn && layoutOf(documentElementOf(N.main()))?.none) { fragmentOwed = true; queueRenderingStep(); }
+    else if (targetElement) scrollIntoViewOf(targetElement, 'start', 'nearest');
+    else if (targetIsTop) scrollWindow(0, 0, false);
+  }
+  // Where the window is scrolled, kept with the step of the history it leaves: it comes back there with it.
+  function keepPlace() { sessionHistory[historyIndex].place = [windowScroll.x, windowScroll.y]; }
   // What hides the element a fragment leads to is opened (HTML's ancestor revealing algorithm): what is hidden until found,
   // itself or around it, told first by a beforematch, and the closed details it is in.
   function revealAncestors(e) {
@@ -2479,10 +2523,11 @@
     set search(v) { const u = new URL(currentURL()); u.search = v; navigate(u.href, false); }
     get hash() { return new URL(currentURL()).hash; }
     set hash(v) {
-      const u = new URL(currentURL());
+      const u = new URL(currentURL()), was = u.hash;
       v = `${v}`.replace(/^#/, '');
       u.hash = v;
-      navigate(u.href, false);
+      // (The one it has: nothing, not even a scroll. None: `#`, the top of the page.)
+      if (u.hash !== was) navigate(u.hash ? u.href : u.href.split('#')[0] + '#', false);
     }
     // (The origins of the pages around this one, the nearest first: a game or a player asks them whose page shows it.)
     get ancestorOrigins() {
@@ -2493,7 +2538,7 @@
     replace(url) { navigate(url, true); }
     reload() {
       if (gone) return;
-      if (realmParent && shared.sendDocument && shared.sendDocument(mainDocument, currentURL(), { reload: true })) return;
+      if (unshown() && shared.sendDocument && shared.sendDocument(mainDocument, currentURL(), { reload: true })) return;
       askedToGo();
       const goes = frameWorld && hostGoes ? askToGo(OWN_PAGE, currentURL(), { reload: true }) === 'goes' : hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}') === 'goes';
       if (goes) stopReading();
@@ -2532,6 +2577,7 @@
         throw fail('SecurityError', `A history state with the URL '${u.href}' cannot be created in a document with the URL '${cur.href}'.`);
       newURL = u.href;
     }
+    keepPlace();
     if (replace) sessionHistory[historyIndex] = { url: newURL, state };
     else {
       sessionHistory.splice(historyIndex + 1);
@@ -2543,11 +2589,15 @@
   }
   function traverse(index) {
     const oldURL = currentURL();
+    keepPlace();
     historyIndex = index;
     const entry = sessionHistory[index];
     setURL(entry.url);
     updateTarget();
     fireEvent(G, new PopStateEvent('popstate', { state: entry.state }));
+    // (The window where it was at that step, wherever its popstate scrolled it; a page that sees to it itself is left alone.)
+    // (Nor does one whose popstate went to another step.)
+    if (mainState().scrollRestoration !== 'manual' && historyIndex === index) { if (entry.place) scrollWindow(...entry.place, false); else goToFragment(); }
     if (oldURL.split('#')[0] === entry.url.split('#')[0] && oldURL !== entry.url) fireEvent(G, new HashChangeEvent('hashchange', { oldURL, newURL: entry.url }));
     hostCall('history', JSON.stringify({ url: entry.url, replace: true }));
   }
@@ -3064,9 +3114,10 @@
   function getComputedStyle(element, pseudo) {
     const id = idOf(element);
     if (id === undefined || N.kind(id) !== 1) throw new TypeError("Failed to execute 'getComputedStyle': parameter 1 is not of type 'Element'.");
-    // (A second argument that does not start with a colon is ignored: the element's own, CSSOM §7.2.)
+    // (A second argument that does not start with a colon is ignored: the element's own, CSSOM §7.2. What is between its
+    // parentheses is a name of the page's: `::view-transition-old(Hero)`.)
     pseudo = pseudo === undefined || pseudo === null ? '' : String(pseudo).trim();
-    return computedStyle(id, pseudo[0] === ':' ? pseudo.replace(/^::?/, '').toLowerCase() || ':' : '');
+    return computedStyle(id, pseudo[0] === ':' ? pseudo.replace(/^::?/, '').replace(/^[^(]*/, (name) => name.toLowerCase()) || ':' : '');
   }
   const CSS = {
     escape(value) {
@@ -3093,9 +3144,9 @@
       if (typeof asked === 'boolean') return asked;
       if (!pair) {
         const m = /^\(?\s*([a-z-]+)\s*:\s*(.+?)\s*\)?$/i.exec(String(property));
-        return !!m && (CSS_KNOWN.has(m[1].toLowerCase()) || m[1].startsWith('--'));
+        return !!m && (CSS_DRAWN.has(m[1].toLowerCase()) || m[1].startsWith('--'));
       }
-      return CSS_KNOWN.has(String(property).toLowerCase()) || String(property).startsWith('--');
+      return CSS_DRAWN.has(String(property).toLowerCase()) || String(property).startsWith('--');
     },
     registerProperty() {},
   };
@@ -3172,6 +3223,12 @@
   const CSSStyleRule = ruleClass('CSSStyleRule', CSSGroupingRule, {
     get selectorText() { return rulePrelude(this); },
     get style() { return ruleStyle(this); },
+    get cssText() {
+      const body = ruleBody(this);
+      if (body.includes('{')) return ruleState.get(this).text;
+      const said = ruleStyle(this).cssText;
+      return `${rulePrelude(this)} { ${said}${said && ' '}}`;
+    },
     // (Nested rules: what the body holds in braces of its own, after the last declaration before it.)
     get cssRules() {
       const s = ruleState.get(this);
@@ -3555,7 +3612,7 @@
       name: currentURL(), entryType: 'navigation', startTime: 0, duration: since('loadEventEnd'), initiatorType: 'navigation', nextHopProtocol: '',
       workerStart: 0, redirectStart: 0, redirectEnd: 0, fetchStart: 0, domainLookupStart: 0, domainLookupEnd: 0, connectStart: 0, secureConnectionStart: 0,
       connectEnd: 0, requestStart: 0, responseStart: 0, responseEnd: 0, transferSize: 0, encodedBodySize: 0, decodedBodySize: 0, serverTiming: [],
-      unloadEventStart: 0, unloadEventEnd: 0,
+      unloadEventStart: 0, unloadEventEnd: 0, responseStatus: pageStatus,
     };
     for (const moment of Object.keys(pageTiming)) entry[moment] = since(moment);
     return Object.assign(entry, { type: 'navigate', redirectCount: 0, activationStart: 0, toJSON() { const { toJSON, ...kept } = this; return kept; } });

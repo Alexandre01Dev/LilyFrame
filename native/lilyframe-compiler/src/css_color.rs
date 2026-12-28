@@ -57,6 +57,8 @@ pub(crate) fn spelled(value: &str, own: u32) -> Option<String> {
     let alpha = if c.alpha == Some(1.0) { String::new() } else { format!(" / {}", one(c.alpha)) };
     Some(match c.space.as_str() {
         space @ ("lab" | "lch" | "oklab" | "oklch") => format!("{space}({x} {y} {z}{alpha})"),
+        // (Of a grey alone: `hsl(from gray h s l)`.)
+        space @ ("hsl" | "hwb") => format!("{space}({x} {y}% {z}%{alpha})"),
         space => format!("color({space} {x} {y} {z}{alpha})"),
     })
 }

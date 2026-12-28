@@ -153,10 +153,9 @@ fn a_mix_blend_mode_makes_a_layer_with_its_mode_not_inherited() {
     assert_eq!(node(&page, "b").blend, 6);
     assert_eq!(node(&page, "c").blend, 15);
     assert_eq!(node(&page, "d").blend, 0);
-    // plus-lighter is reported as not drawn, a screen in its place (a glow on black was a black square); a word that is no
-    // mode is invalid (laid over as usual).
-    assert_eq!(node(&page, "e").blend, 2);
-    assert!(page.elements.iter().any(|e| e.not_drawn.iter().any(|n| n == "mix-blend-mode")));
+    // (plus-lighter, after the modes of the shader: the two added.) A word that is no mode is invalid (laid over as usual).
+    assert_eq!(node(&page, "e").blend, 16);
+    assert!(!page.elements.iter().any(|e| e.not_drawn.iter().any(|n| n == "mix-blend-mode")));
     assert_eq!(node(&page, "f").blend, 0);
 }
 

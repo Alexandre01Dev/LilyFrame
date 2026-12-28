@@ -1,0 +1,5 @@
+import graphic.angle.{open};
+
+fun initialize(): Result<String, String> {
+    return open();
+}

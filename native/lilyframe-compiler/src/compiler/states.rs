@@ -237,9 +237,12 @@ impl Compilation {
     /// An element computed again: what is under it is built again too when what it inherits changed, or when it became
     /// a query container or stopped being one (what is under it asks its @container rules of it, or of none now).
     pub(super) fn recomputed(&mut self, element: ElementId, now: &Computed) {
-        let pass = self.pass.as_mut().unwrap();
-        if !pass.before.get(&element).is_some_and(|before| inherits_same(before, now) && before.container_type == now.container_type) {
-            pass.inherit_changed.insert(element);
+        let pass = self.pass.as_ref().unwrap();
+        let before = pass.before.get(&element).filter(|before| inherits_but_custom(before, now) && before.container_type == now.container_type);
+        let custom = before.map(|before| before.custom.clone());
+        // (Of the custom properties, those something under it reads: `unread.rs`.)
+        if !custom.is_some_and(|was| was == now.custom || self.custom_unread(element, &was, &now.custom)) {
+            self.pass.as_mut().unwrap().inherit_changed.insert(element);
         }
     }
 
@@ -290,9 +293,12 @@ impl Compilation {
 
     /// Restyles the page for these states (nodes of the page; a text leaf or a generated box stands for its element);
     /// returns how many nodes changed, and adds them to `patched`.
-    fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool, patched: &mut HashSet<NodeId>) -> usize {
+    /// (`drawn`: the elements an inline svg draws that are hovered and pressed, which have no node, over those of the nodes.)
+    fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool, drawn: [Option<ElementId>; 2], patched: &mut HashSet<NodeId>) -> usize {
         let focus = self.element_of_node(focused);
-        let next: PageState = (self.element_of_node(hovered), self.element_of_node(active), focus, focus.is_some() && focus_visible);
+        let drawn = drawn.map(|e| e.filter(|&e| e < self.dom.nodes.len() && self.in_document(e)));
+        let next: PageState =
+            (drawn[0].or_else(|| self.element_of_node(hovered)), drawn[1].or_else(|| self.element_of_node(active)), focus, focus.is_some() && focus_visible);
         if next == self.page_state {
             return 0;
         }
@@ -322,9 +328,9 @@ impl Compilation {
         // The elements some rule naming a state applies to differently now.
         let mut restyled = HashSet::new();
         for &element in &region {
-            if !self.node_of.contains_key(&element) {
-                continue;
-            }
+            // (One an inline svg draws: its picture is drawn again.)
+            let shown = if self.node_of.contains_key(&element) { Some(element) } else { self.picture_of(element) };
+            let Some(shown) = shown.filter(|_| !self.dom[element].is_text()) else { continue };
             if !self.state_rules.contains_key(&element) {
                 let rules = self.cascade.state_rules_for(&self.dom, element);
                 self.state_rules.insert(element, rules);
@@ -334,7 +340,7 @@ impl Compilation {
                 let was = self.cascade.state_rule_matches(rule, &self.dom, element);
                 set_states(next);
                 if self.cascade.state_rule_matches(rule, &self.dom, element) != was {
-                    restyled.insert(element);
+                    restyled.insert(shown);
                     break;
                 }
             }
@@ -387,7 +393,12 @@ impl Compilation {
             let Some(element) = self.element_of_node(Some(moment.node)) else { continue };
             // (Its own, or those of the pseudo-element whose box the node is.)
             let key = (element, self.pseudo_of_node(element, moment.node));
-            let (list, over) = (list_of(moment.animations), list_of(moment.transitions));
+            // (Those of what an svg draws, each its own element's.)
+            let (parts, own): (Vec<_>, Vec<_>) = moment.transitions.into_iter().partition(|(property, _)| property.starts_with(crate::motion::PART));
+            if self.move_in_svg(element, parts) {
+                restyled.insert(element);
+            }
+            let (list, over) = (list_of(moment.animations), list_of(own));
             let old = self.animated.get(&key);
             let same = |old: Option<&Vec<crate::css_parser::Declaration>>, new: &Vec<crate::css_parser::Declaration>| old.map_or(new.is_empty(), |old| old == new);
             if same(old, &list) && same(self.moving_over.get(&key), &over) {
@@ -939,6 +950,10 @@ impl Compilation {
             // (Its parent's are kept: it has a child that is an element.)
             let Some(c) = self.computed.remove(&e) else { continue };
             self.taken.keep(e, c.takes);
+            // (Of one that moves and holds no text, no box says its text's colour.)
+            if c.motion.as_ref().is_some_and(|m| m.transition_durations.is_some()) && self.dom[e].children.is_empty() {
+                self.untold_colours.insert(e, c.color);
+            }
             let parent = self.dom[e].parent.and_then(|p| self.computed.get(&p));
             if parent.is_some_and(|p| p.font_family == c.font_family && p.lang == c.lang) {
                 self.own_fonts.remove(&e);
@@ -1087,10 +1102,12 @@ impl Compilation {
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
-            if o.outline != f.outline || o.border_sides != f.border_sides || o.border_image != f.border_image || o.fixed != f.fixed || o.z_index != f.z_index || o.no_pointer != f.no_pointer || o.page_look != f.page_look || o.app_region != f.app_region {
+            if o.outline != f.outline || o.border_sides != f.border_sides || o.border_image != f.border_image || o.fixed != f.fixed || o.z_index != f.z_index || (o.no_pointer, o.buried) != (f.no_pointer, f.buried) || o.page_look != f.page_look || o.app_region != f.app_region {
+                let buried = f.buried;
                 let (outline, sides, picture, fixed, z, no_pointer, page_look, app_region) = (f.outline.clone(), f.border_sides.clone(), f.border_image.clone(), f.fixed, f.z_index, f.no_pointer, f.page_look, f.app_region);
                 let o = &mut self.tree[old];
                 (o.outline, o.border_sides, o.border_image, o.fixed, o.z_index, o.no_pointer, o.page_look, o.app_region) = (outline, sides, picture, fixed, z, no_pointer, page_look, app_region);
+                o.buried = buried;
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
@@ -1130,6 +1147,17 @@ impl Compilation {
             // Its filter (a state changing it: img:hover { filter: none }), at once (filter transitions are not run).
             if self.tree[old].text_overflow != self.tree[fresh].text_overflow {
                 self.tree[old].text_overflow = self.tree[fresh].text_overflow;
+                changed = true;
+            }
+            // (Written only where it says something else: what a node says rarely is made for it at the first write.)
+            if self.tree[old].transitions != self.tree[fresh].transitions {
+                self.tree[old].transitions = self.tree[fresh].transitions;
+            }
+            if self.tree[old].fit != self.tree[fresh].fit {
+                self.tree[old].fit = self.tree[fresh].fit.clone();
+            }
+            if self.tree[old].gap_rules != self.tree[fresh].gap_rules {
+                self.tree[old].gap_rules = self.tree[fresh].gap_rules.clone();
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
@@ -1359,15 +1387,15 @@ pub(super) fn outer_kind(n: &Node) -> u32 {
     }
 }
 
-/// Whether what an element's children take from it is the same: what they inherit (all that `Computed::inherit` takes),
-/// and the box they are in.
-fn inherits_same(a: &Computed, b: &Computed) -> bool {
+/// Whether what an element's children take from it is the same: what they inherit (all that `Computed::inherit` takes, but
+/// for the custom properties: `Compilation::custom_unread`), and the box they are in.
+fn inherits_but_custom(a: &Computed, b: &Computed) -> bool {
     // The colour and the style of the line drawn under, over or through the text of what is in the element.
     let decoration = |c: &Computed| {
         if c.own_lines() != [false; 3] {
-            (c.decoration_color.unwrap_or(c.color), c.decoration_style.clone())
+            (c.line_rgba(), c.decoration_style.clone(), c.decoration_inset.clone())
         } else {
-            (c.decoration_inherited_rgba, c.decoration_inherited_style.clone())
+            (c.decoration_inherited_rgba, c.decoration_inherited_style.clone(), None)
         }
     };
     let in_text_clip = |c: &Computed| c.in_text_clip || c.background_clip.as_deref() == Some("text");
@@ -1383,9 +1411,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.direction == b.direction
         && a.writing_mode == b.writing_mode
         && a.white_space == b.white_space
-        // (an Rc compares its pointers first: a layer shared is equal at once)
         && a.text_other == b.text_other
-        && a.custom == b.custom
         && a.color == b.color
         && a.visible == b.visible
         && (a.skipped, a.skips_contents()) == (b.skipped, b.skips_contents())
@@ -1401,6 +1427,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.list_style_image == b.list_style_image
         && a.font_size_keyword == b.font_size_keyword
         && a.font_size_absolute == b.font_size_absolute
+        && a.anchor_scopes == b.anchor_scopes
         && (a.math_depth, a.math_compact, a.math_shift_compact) == (b.math_depth, b.math_compact, b.math_shift_compact)
         && a.lang == b.lang
         && a.color_canvas_text == b.color_canvas_text
@@ -1566,6 +1593,11 @@ impl CompiledPage {
         self.with_question(|c| c.resolved_style(element, pseudo, used, only))?
     }
 
+    /// Several properties of an element at once (`Compilation::resolved_each`).
+    pub(super) fn resolved_each(&mut self, element: ElementId, names: &[&str]) -> Option<Vec<String>> {
+        self.with_question(|c| c.resolved_each(element, names))?
+    }
+
     /// A custom property of an element, or of its pseudo-element, as `getComputedStyle` gives it; None without one.
     pub fn resolved_custom(&mut self, element: ElementId, pseudo: Option<&str>, name: &str) -> Option<String> {
         self.with_question(|c| c.resolved_custom(element, pseudo, name))?
@@ -1590,9 +1622,33 @@ impl CompiledPage {
     /// on, `focused` the node with the focus, `focus_visible` when the keyboard gave it): how many nodes changed, and
     /// which.
     pub fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool) -> (usize, HashSet<NodeId>) {
+        self.apply_states_drawn(hovered, active, focused, focus_visible, [None; 2])
+    }
+
+    /// As `apply_states`, where what is hovered or pressed is an element an inline svg draws (`drawn_in_svg`).
+    pub fn apply_states_drawn(
+        &mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool, drawn: [Option<ElementId>; 2],
+    ) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
-        let count = self.with_compilation("states", |c| c.apply_states(hovered, active, focused, focus_visible, &mut patched)).unwrap_or(0);
+        let count = self.with_compilation("states", |c| c.apply_states(hovered, active, focused, focus_visible, drawn, &mut patched)).unwrap_or(0);
         self.viewport_restyled(count, patched)
+    }
+
+    /// The cursor over an element an inline svg draws: `Cursor::keyword`, 0 for `auto`.
+    pub fn cursor_in_svg(&mut self, element: ElementId) -> u8 {
+        let found = self.with_question(|c| {
+            let state = crate::selector::state();
+            set_states(c.page_state);
+            let found = c.with_resolved(element, None, |_, c, _| c.cursor.as_ref().map_or(0, |cursor| cursor.keyword as u8));
+            crate::selector::set_state(state);
+            found
+        });
+        found.flatten().flatten().unwrap_or(0)
+    }
+
+    /// The elements the picture of an inline svg draws, one an element of its markup, in their order there.
+    pub fn drawn_in_svg(&mut self, node: NodeId) -> Vec<ElementId> {
+        self.with_question(|c| c.element_of_node(Some(node)).map(|svg| c.drawn_in_svg(svg))).flatten().unwrap_or_default()
     }
 
     /// The page after its scripts changed attributes of its elements (by their ids in its DOM; the value, None when the

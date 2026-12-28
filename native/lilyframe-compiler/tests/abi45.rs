@@ -176,6 +176,32 @@ fn stacking_contexts_the_core_does_not_see_are_marked() {
     assert!(!marked(&p, "hd"));
 }
 
+/// An inline box is painted in its turn, over a positioned box before it, for what applies to it alone (Edge 159, asked by
+/// `elementFromPoint`): a `will-change: transform`, a perspective and a containment do not.
+#[test]
+fn an_inline_box_is_a_context_for_what_applies_to_it() {
+    for (declarations, expected) in [
+        ("opacity: .5", true),
+        ("filter: blur(0)", true),
+        ("isolation: isolate", true),
+        ("mix-blend-mode: multiply", true),
+        ("clip-path: inset(0)", true),
+        ("view-transition-name: a", true),
+        ("will-change: opacity", true),
+        ("will-change: transform, filter", true),
+        ("will-change: transform", false),
+        ("will-change: perspective", false),
+        ("will-change: rotate, mask, isolation", false),
+        ("perspective: 100px", false),
+        ("transform-style: preserve-3d", false),
+        ("transform: rotate(1deg)", false),
+        ("contain: paint", false),
+    ] {
+        let p = page(&format!("#a {{ {declarations} }}"), "<p>x <a id=a>y</a> z</p>");
+        assert_eq!(marked(&p, "a"), expected, "{declarations}");
+    }
+}
+
 /// A flex or grid item with an integer z-index is a stacking context, positioned or not (CSS Flexbox 1 §4.3, CSS Grid 1
 /// §9.5), so it is painted at its z-index: Lunar Client's launch button keeps its label (`z-index: 1`, a static flex
 /// item) over its absolutely positioned gradient, which covered it. A static block's z-index applies to nothing.

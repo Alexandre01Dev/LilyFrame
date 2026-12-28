@@ -1,0 +1,18 @@
+{
+    "id": "server/02-contract",
+    "folder": "notes",
+    "after": "server/01-answer",
+    "order": [
+        "notes.lily",
+        "server.flet",
+        "screen.fletx",
+        "page.fletx",
+        "project.pad",
+        "index.html",
+        "notes.css"
+    ],
+    "run": {
+        "froglet": "node ../LilyFrame/packages/lilyframe/rest/generate.mjs notes.lily . api\nfrog build --role client --platform web -o web\ncp ../LilyFrame/packages/lilyframe/browser.js web/\nfrog run --role server",
+        "on": "macOS, Linux"
+    }
+}

@@ -1,0 +1,36 @@
+role client
+include std.dom;
+import api.{Draft, Note, Summary};
+import apiClient.{NotesApi};
+import lilyframe.browser.{browserRest};
+import lilyframe.views.{resource, textAction, SubmitButton, ActionStatus};
+
+const server = NotesApi(browserRest);
+
+fun keep(text: String): Future<Note> { return server.add(Draft(text: text)); }
+fun read(): Future<Summary> { return server.summary(); }
+fun saved(note: Note): String { return "La note ${note.id} est sur le serveur."; }
+fun failed(e: Error): String { return "Pas gardée : écrivez de 1 à 200 lettres."; }
+
+export fun App(): Node {
+    const summary = resource<Summary>(read);
+    const save = textAction<Note>("text", keep, saved, failed, summary.refresh);
+
+    fun total(): String {
+        const now = summary.value();
+        if (now == null) { return "On demande au serveur…"; }
+        if (now.count == 0) { return "Aucune note pour l’instant."; }
+        return "Notes : ${now.count}. La dernière : ${now.last}";
+    }
+
+    return <main>
+        <h1>Carnet</h1>
+        <p>{total() as String}</p>
+        <form onSubmit={save.submit}>
+            <label for="text">Une nouvelle note</label>
+            <input id="text" maxlength="200" autocomplete="off"/>
+            <SubmitButton action={save} label="Garder" working="On garde…"/>
+        </form>
+        <ActionStatus action={save}/>
+    </main>;
+}

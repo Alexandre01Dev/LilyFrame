@@ -329,6 +329,7 @@ impl EmbeddedInspector {
             frame_ms: if input.frame_ms.is_finite() { input.frame_ms.max(0.0) } else { 0.0 },
             fps: self.frames.len() as f64,
             memory_mb: 0.0,
+            performance: None,
         };
         let asked = std::mem::take(&mut self.asked);
         out.answered = asked.len();
@@ -424,7 +425,7 @@ impl EmbeddedInspector {
         }
         self.page.refresh(document);
         let info =
-            HostInfo { host: String::new(), title: String::new(), url: String::new(), frame_ms: 0.0, fps: 0.0, memory_mb: 0.0 };
+            HostInfo { host: String::new(), title: String::new(), url: String::new(), frame_ms: 0.0, fps: 0.0, memory_mb: 0.0, performance: None };
         let t = DocumentTarget { document, page: &mut self.page, bounds, zoom, info, frames: self.frame_count };
         let taken = self.inspector.pick_document_pointer(&t, x, y, press);
         self.send_events();

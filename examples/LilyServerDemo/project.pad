@@ -1,0 +1,26 @@
+project lilyserverdemo {
+    include std
+    dependencies {
+        lilyframe { path = "../../packages/lilyframe" }
+    }
+    extensions = ["package:lilyframe"]
+    features {
+        lilyframe.server = []
+        lilyframe.client = []
+    }
+    import std.platforms
+    import lilyframe.roles
+    role device
+    family screens = [client, device]
+    family backend = [server, device]
+    variant dev
+    variant prod
+    sources = "src"
+    entrypoints {
+        server = "src/service.flet"
+        client = "src/page.fletx"
+        device = "src/device.fletx"
+    }
+    capability net "127.0.0.1"
+    capability fs-read "web"
+}

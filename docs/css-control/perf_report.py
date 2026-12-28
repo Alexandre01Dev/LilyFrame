@@ -56,7 +56,7 @@ a(f"## {'The work of the page alone' if still else 'Drawing'}: {N_DRAW} boxes of
 if edge_effects and still: edge_effects = {}
 a('| effect | processor, µs a box | processor, ms a frame | of a core | graphics card, ms a frame | memory, MB more | graphics memory, MB more | ms between two frames |' + (' Edge: processor, µs a box | Edge: graphics card, ms a frame |' if edge_effects else '')); a('|---|' + '---:|' * (9 if edge_effects else 7))
 for e in dear + [effects['nothing']]: a(f"| {e['name']} | {say(e['cpu'])}{' ±' if e['noisy'] else ''} | {say(e['total'])} | {say(e['core'], ' %')} | {say(e['gpu'])} | {say(e['ram'])} | {say(e['gmem'])} | {say(e['ms'])} |" + (f" {say(e['edge'])} | {say(e['edgegpu'])} |" if edge_effects else ''))
-if edge_effects: a('\nEdge runs here without a window (headless): what its drawing takes is only a hint, not a comparison.')
+if edge_effects and not raw.get('window'): a('\nEdge runs here without a window (headless): what its drawing takes is only a hint, not a comparison.')
 a(f"\n## Style and layout: a rule given to {N_STYLE} boxes and taken away\n\nThe time of the property's rule less that of a rule that says nothing ({blank:.1f} µs a box here, {eblank:.1f} in Edge). Those that cost more than 3 µs a box, or four times what they do in Edge.\n")
 a('| property | value | here, µs a box | Edge, µs a box | times Edge | memory in the engine, bytes a box |\n|---|---|---:|---:|---:|---:|')
 top = [p for p in sorted(props, key=lambda p: -p['here']) if p['here'] > 3 or p['flag']]

@@ -165,6 +165,7 @@ pub mod prop {
     /// its insets and sizes read from an anchor, its fallbacks (flips, and @position-try rules). Skipped by older readers (the insets' fallbacks
     /// stay).
     pub const ANCHOR: u16 = 61;
+    pub const GAP_RULES: u16 = 76;
     /// A text leaf's underline offset (text-underline-offset) when not auto: how far under the baseline its underline
     /// is drawn, an f32 in CSS pixels. Skipped by older readers (the underline then where auto puts it).
     pub const UNDERLINE_OFFSET: u16 = 62;
@@ -196,6 +197,12 @@ pub mod prop {
     /// After TEXT_STYLE: what its lines broken at a soft hyphen end with (`node::TextStyle::hyphen`), a string. Skipped by
     /// older readers (the font's hyphen then). 73 is left for another change under way.
     pub const HYPHEN: u16 = 74;
+    /// After TEXT_STYLE: the line along its glyphs' outlines (`node::TextStroke`): its width (an f32), its colour (u32), a byte (1:
+    /// under the glyphs). Skipped by older readers (none then).
+    pub const TEXT_STROKE: u16 = 77;
+    /// After TEXT_STYLE: what its decoration lines lose at their ends (`node::TextInset`): eight f32, two bytes. Skipped by older
+    /// readers (nothing then).
+    pub const TEXT_INSET: u16 = 78;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -272,6 +279,9 @@ const FLAG_PAGE_LOOK: u32 = 64;
 const FLAG_APP_REGION_DRAG: u32 = 128;
 /// `app-region: no-drag`: a press on its box does not, inside a drag region.
 const FLAG_APP_REGION_NO_DRAG: u32 = 256;
+/// Of an inline svg the pointer does not reach, whatever what it draws says (`Node::buried`); a reader without it ignores the
+/// bit.
+const FLAG_BURIED: u32 = 512;
 
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
 pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8> {
@@ -320,6 +330,20 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         }
         if let Some(thickness) = n.text_style.decoration_thickness {
             add(prop::DECORATION_THICKNESS, &|b| b.f32(thickness as f32));
+        }
+        if let Some(inset) = n.text_style.inset.as_deref() {
+            add(prop::TEXT_INSET, &|b| {
+                inset.cut.iter().flatten().flatten().for_each(|part| b.f32(*part));
+                b.u8(inset.up);
+                b.u8(u8::from(inset.each));
+            });
+        }
+        if let Some(stroke) = n.text_style.stroke.as_deref() {
+            add(prop::TEXT_STROKE, &|b| {
+                b.f32(stroke.width);
+                b.u32(stroke.rgba);
+                b.u8(u8::from(stroke.under));
+            });
         }
         if let Some(hyphen) = n.text_style.hyphen.as_deref() {
             add(prop::HYPHEN, &|b| b.str(Some(hyphen)));
@@ -543,6 +567,10 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     if let Some(anchor) = n.anchor.as_deref() {
         add(prop::ANCHOR, &|b| b.raw(&anchor.to_bytes()));
     }
+    // GAP_RULES (76): the rules in its gaps (`gap_rules::GapRules::to_bytes`).
+    if let Some(rules) = n.gap_rules.as_deref() {
+        add(prop::GAP_RULES, &|b| b.raw(&rules.to_bytes()));
+    }
     // BORDER_SHAPE (60): its stroke's width and colour, then its shape as CLIP_PATH's.
     if let Some(shape) = n.border_shape.as_deref() {
         add(prop::BORDER_SHAPE, &|b| {
@@ -678,6 +706,7 @@ fn flags_of(n: &crate::node::Node) -> u32 {
         | bit(n.page_look, FLAG_PAGE_LOOK)
         | bit(n.app_region == crate::node::APP_REGION_DRAG, FLAG_APP_REGION_DRAG)
         | bit(n.app_region == crate::node::APP_REGION_NO_DRAG, FLAG_APP_REGION_NO_DRAG)
+        | bit(n.buried, FLAG_BURIED)
 }
 
 /// TEXT_SHADOW's body: how many shadows, then each (offset, standard deviation, colour).
@@ -799,9 +828,9 @@ fn write_gauge(b: &mut Writer, g: &crate::node::Gauge) {
 }
 
 /// Whether a node has a CHOICE: a list box, option, checkbox, radio button or drop-down list, or any other disabled
-/// control.
+/// control (a file input's button, which is a box in one).
 fn has_choice(n: &crate::node::Node) -> bool {
-    n.disabled && n.control != crate::node::Control::None
+    n.disabled && (n.control != crate::node::Control::None || n.name.as_deref() == Some("::file-selector-button"))
         || matches!(
             n.control,
             crate::node::Control::ListBox

@@ -1,0 +1,150 @@
+role client
+include std.dom;
+include std.json as json;
+include "index.html" as shell;
+import lilyframe.browser.{browserRest};
+import lilyframe.crud.client.{client};
+import lilyframe.forms.{Fields, Pages};
+import lilyframe.ssr.client.{hydrate};
+import model.{Account, NoteDraft, Note, NotePage, writeDraft, writeAccount, readNote, readPage};
+
+const api = client<NoteDraft, Note, NotePage>("/notes", browserRest, writeDraft, readNote, readPage);
+const cursor = Pages(5);
+var pending = false;
+var ticket = 0;
+var editing: Note? = null;
+var previousDraft = "";
+fun el(id: String): Element { return document.getElementById(id) as Element; }
+fun say(value: String) { el("status").textContent = value; }
+fun button(id: String, fn: fun(): Void) {
+    el(id).addEventListener("click", fun(e: Event) { e.preventDefault(); fn(); });
+}
+async fun account(op: String) {
+    if (pending) { return; }
+    var body = "{}";
+    if (op != "logout") {
+        const name = el("name").value.trim();
+        const password = el("password").value;
+        const checks = Fields();
+        checks.check("name", name != "", "Enter your username.");
+        checks.check("password", password.length >= 12, "Use at least 12 characters.");
+        el("name-error").textContent = checks.message("name");
+        el("password-error").textContent = checks.message("password");
+        if (!checks.valid()) { return; }
+        body = writeAccount(Account(name: name, password: password));
+    }
+    pending = true;
+    try {
+        const reply = await browserRest("POST", "/session/" + op, body);
+        if (reply.status == 200) { send("lily-reload", ""); return; }
+        say(if (reply.status == 429) "Try again later." else "Unable to sign in or register with those details.");
+    } catch (fault: Error) { say("Unable to reach the service."); }
+    pending = false;
+}
+
+fun navigate(page: NotePage) {
+    cursor.next = page.next;
+    el("back").disabled = cursor.current() == 0;
+    el("more").disabled = cursor.next == 0;
+}
+
+fun beginEdit(item: Note) {
+    if (pending) { return; }
+    if (editing == null) { previousDraft = el("text").value; }
+    editing = item;
+    el("text").value = item.text;
+    el("text").focus();
+    el("save").textContent = "Save";
+    el("cancel").hidden = false;
+    say("Editing note #" + str(item.id));
+}
+fun finishEdit() {
+    editing = null;
+    el("text").value = previousDraft;
+    el("save").textContent = "Add";
+    el("cancel").hidden = true;
+}
+
+fun bindRow(item: Note) {
+    button("edit" + str(item.id), fun() { beginEdit(item); });
+    button("check" + str(item.id), fun() { change("update", item).detach(); });
+    button("remove" + str(item.id), fun() { change("delete", item).detach(); });
+}
+fun Row(item: Note): Node {
+    return <li id={"row" + str(item.id)}>
+        <button id={"check" + str(item.id)}>{if (item.done) "Undo" else "Done"}</button>
+        <span class={if (item.done) "done" else ""}>{item.text}</span>
+        <button id={"edit" + str(item.id)}>Edit</button>
+        <button id={"remove" + str(item.id)}>Delete</button>
+    </li>;
+}
+async fun reload() {
+    if (pending) { return; }
+    ticket += 1;
+    const generation = ticket;
+    try {
+        const page = await api.page(cursor.current(), cursor.limit);
+        if (ticket != generation || pending) { return; }
+        if (page.items.length == 0 && cursor.current() != 0) { cursor.back(); reload().detach(); return; }
+        navigate(page);
+        el("rows").textContent = "";
+        for (item in page.items) {
+            el("rows").append(<Row item={item}/>);
+            bindRow(item);
+        }
+    } catch (fault: Error) {
+        if (ticket == generation) { say("Refresh failed. Sign in again if your session expired."); }
+    }
+}
+
+async fun change(op: String, item: Note?) {
+    if (pending) { return; }
+    ticket += 1;
+    pending = true;
+    el("save").disabled = true;
+    el("cancel").disabled = true;
+    const draft = el("text").value;
+    try {
+        if (item == null) {
+            await api.create(NoteDraft(text: draft, done: false));
+            if (el("text").value == draft) { el("text").value = ""; }
+        } else if (op == "edit") {
+            await api.update(item.id, item.revision, NoteDraft(text: draft, done: item.done));
+            if (el("text").value != draft) { previousDraft = el("text").value; }
+            finishEdit();
+        } else if (op == "delete") {
+            el("row" + str(item.id)).hidden = true;
+            await api.remove(item.id, item.revision);
+        } else {
+            el("check" + str(item.id)).textContent = if (item.done) "Done" else "Undo";
+            await api.update(item.id, item.revision, NoteDraft(text: item.text, done: !item.done));
+        }
+        say(if (op == "delete") "Deleted." else "Saved.");
+    } catch (fault: Error) {
+        if (item != null && op == "delete") { el("row" + str(item.id)).hidden = false; }
+        if (item != null && op == "update") { el("check" + str(item.id)).textContent = if (item.done) "Undo" else "Done"; }
+        if (fault.code == "LILY_INVALID_INPUT") { say("Enter 1 to 200 characters."); }
+        else { say(if (fault.code == "LILY_HTTP_409") "Changed in another window. Review and retry." else "Could not save your changes."); }
+    }
+    el("save").disabled = false;
+    el("cancel").disabled = false;
+    pending = false;
+    reload().detach();
+}
+
+if (document.getElementById("board") == null) {
+    el("login").addEventListener("submit", fun(e: Event) { e.preventDefault(); account("login").detach(); });
+    button("signup", fun() { account("new").detach(); });
+} else {
+    const initial = hydrate<NotePage>("board", readPage);
+    cursor.limit = json.decode<Int>(el("notebook").getAttribute("data-size") ?? "5");
+    navigate(initial);
+    for (item in initial.items) { bindRow(item); }
+    button("signout", fun() { account("logout").detach(); });
+    el("editor").addEventListener("submit", fun(e: Event) { e.preventDefault(); change("edit", editing).detach(); });
+    button("cancel", fun() { finishEdit(); say(""); });
+    button("more", fun() { if (!pending) { cursor.forward(); reload().detach(); } });
+    button("back", fun() { if (!pending) { cursor.back(); reload().detach(); } });
+    window.addEventListener("lily-change", fun(e: Event) { reload().detach(); });
+    send("lily-watch", "/events");
+}

@@ -71,7 +71,7 @@ impl Compilation {
                 image.source = if wide {
                     from.source
                 } else {
-                    Some(cased.trim().to_string()).filter(|v| is_picture(v))
+                    Some(super::between::most_of(cased.trim()).to_string()).filter(|v| is_picture(v))
                 };
                 wide || value == "none" || image.source.is_some()
             }

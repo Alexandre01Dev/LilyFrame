@@ -8,7 +8,7 @@ use lilyframe_host::draw::Rect;
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::number_map::IdMap;
 use lilyframe_host::scrollbar::Textures;
-use lilyframe_host::view::{Glyph, Host, ImageTexture, LateSvg};
+use lilyframe_host::view::{Glyph, Host, ImageTexture, LateSvg, SharedTexture};
 
 use crate::engine::{Engine, c};
 
@@ -52,7 +52,11 @@ pub struct EngineHost<'a> {
     unsmoothed: bool,
     pub textures: HashMap<String, u32>,
     /// Those of `textures` that are another device's, by their key: the handle each was opened by (`shared_texture`).
+    #[cfg(not(target_os = "macos"))]
     shared: HashMap<String, u64>,
+    /// The canvases' pictures that ANGLE drew (`shared_texture`): in none of `textures`.
+    #[cfg(target_os = "macos")]
+    surfaces: crate::canvas_surfaces::Surfaces,
     pub images: ImageStore,
     pub texture_bytes: usize,
     /// The web view module, when the project turned it on: the iframes it shows.
@@ -69,14 +73,16 @@ pub struct EngineHost<'a> {
     /// The faces the engine did not load, each said once (`font`).
     not_loaded: std::collections::HashSet<String>,
     /// Whether a picture that changes at each frame (a gauge's svg) is written into the texture of the one it was, in place
-    /// of a texture made and one deleted a frame: for a page host (`--view-out`), whose frames `rewrites` tells apart.
+    /// of a texture made and one deleted a frame, and drawn on another thread: for a page host (`--view-out`), whose frames
+    /// `rewrites` tells apart, and for every window on Windows.
     pub reuses_textures: bool,
     /// How many textures were written over: the same draw list after one is another picture (main.rs `picture_key`).
     pub rewrites: u64,
     /// The frames begun (`begin_frame`).
     frame: u64,
-    /// The size of each image's texture, and the textures let go of that the next pictures of their size take.
-    sizes: HashMap<u32, (u32, u32)>,
+    /// The size of each image's texture and what is known of its tiles, and the textures let go of that the next pictures
+    /// of their size take.
+    sizes: HashMap<u32, Written>,
     spares: Vec<Spare>,
     /// The videos' textures by key, with their size, and the pass that draws a decoder's picture into them (made at the
     /// first one; None inside where it cannot be: Metal).
@@ -86,17 +92,23 @@ pub struct EngineHost<'a> {
     planes: Option<Option<crate::media::gl::Planes>>,
 }
 
+/// What was written in an image's texture: its size, and the hashes of its tiles where they were given (`images::tiles`).
+struct Written {
+    size: (u32, u32),
+    tiles: Vec<u64>,
+}
+
 /// A texture no image shows any more, since when, and in which frame.
 struct Spare {
     texture: u32,
-    size: (u32, u32),
+    of: Written,
     since: std::time::Instant,
     frame: u64,
 }
 
-/// How many spares are kept, of how many pixels each at most, and for how long.
+/// How many spares are kept, of how many pixels in all, and for how long.
 const SPARES: usize = 6;
-const SPARE_PIXELS: u64 = 1024 * 1024;
+const SPARE_PIXELS: u64 = 6 * 1024 * 1024;
 const SPARE_FOR: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// What an image's upload changes of its host, the image store borrowed apart.
@@ -105,7 +117,7 @@ struct Uploads<'a> {
     window: i32,
     bytes: &'a mut usize,
     spares: &'a mut Vec<Spare>,
-    sizes: &'a mut HashMap<u32, (u32, u32)>,
+    sizes: &'a mut HashMap<u32, Written>,
     rewrites: &'a mut u64,
     frame: u64,
     reuses: bool,
@@ -113,11 +125,13 @@ struct Uploads<'a> {
 
 impl Uploads<'_> {
     /// An image's pixels, in the texture of one let go of or in a new one.
-    fn put(&mut self, w: u32, h: u32, rgba: &[u8]) -> u32 {
-        if let Some(texture) = spare_for(self.spares, (w, h), self.frame) {
-            if write_over(self.e, texture, (w, h), rgba) {
+    /// (`tiles`: its tiles' hashes, or none. Of a texture whose tiles are known, those that changed are written alone.)
+    fn put(&mut self, w: u32, h: u32, rgba: &[u8], tiles: Vec<u64>) -> u32 {
+        if let Some((texture, before)) = spare_for(self.spares, (w, h), self.frame) {
+            let parts = lilyframe_host::images::tiles::changed(w, h, &before, &tiles);
+            if parts.is_some_and(|parts| write_parts(self.e, texture, (w, h), rgba, &parts)) || write_over(self.e, texture, (w, h), rgba) {
                 *self.rewrites += 1;
-                self.sizes.insert(texture, (w, h));
+                self.sizes.insert(texture, Written { size: (w, h), tiles });
                 return texture;
             }
             // SAFETY: a texture this host uploaded, which nothing shows.
@@ -128,7 +142,7 @@ impl Uploads<'_> {
         let texture = EngineHost::upload_pixels(self.e, self.window, self.bytes, self.reuses, w, h, rgba);
         // (One reduced to what the GPU takes is not of its picture's size: no other is written over it.)
         if self.reuses && texture != 0 && w.max(h) <= MOST_TEXELS {
-            self.sizes.insert(texture, (w, h));
+            self.sizes.insert(texture, Written { size: (w, h), tiles });
         }
         texture
     }
@@ -166,9 +180,24 @@ fn within_texture_limit(width: u32, height: u32, rgba: &[u8], most: u32) -> (u32
 
 /// The spare a picture of `size` made in frame `frame` takes: one let go of in an earlier frame (the picture the last one
 /// showed may still be on its way to the screen: the oldest first).
-fn spare_for(spares: &mut Vec<Spare>, size: (u32, u32), frame: u64) -> Option<u32> {
-    let at = spares.iter().position(|s| s.size == size && s.frame < frame)?;
-    Some(spares.remove(at).texture)
+fn spare_for(spares: &mut Vec<Spare>, size: (u32, u32), frame: u64) -> Option<(u32, Vec<u64>)> {
+    let at = spares.iter().position(|s| s.of.size == size && s.frame < frame)?;
+    let spare = spares.remove(at);
+    Some((spare.texture, spare.of.tiles))
+}
+
+/// Writes the `parts` of `rgba`, a picture of `size`, over the same ones of the texture `texture`, of that size; false where
+/// it cannot be done (what is written of it before is written again with the rest).
+fn write_parts(e: &Engine, texture: u32, (width, height): (u32, u32), rgba: &[u8], parts: &[lilyframe_host::images::tiles::Part]) -> bool {
+    let Some(write) = e.optional.engine_rewrite_texture_part else { return false };
+    let row = width as usize * 4;
+    parts.iter().all(|&(x, y, w, h)| {
+        let from = y as usize * row + x as usize * 4;
+        let within = w > 0 && h > 0 && x + w <= width && y + h <= height && from + (h as usize - 1) * row + w as usize * 4 <= rgba.len();
+        // SAFETY: the engine's export on its thread, which looks whether the part is within the texture; the rows it reads
+        // are within `rgba`, which lives through the call.
+        within && unsafe { write(texture, x as i32, y as i32, w as i32, h as i32, rgba[from..].as_ptr(), row as i32) } == 0
+    })
 }
 
 /// Writes `rgba` over the texture `texture`, of the same size; false where it cannot be done (no OpenGL context current).
@@ -210,13 +239,43 @@ fn write_over(e: &Engine, texture: u32, (width, height): (u32, u32), rgba: &[u8]
 const SHARES: &str = "LILYFRAME_WEBGL_SHARES";
 
 /// Has this process's canvases give their WebGL pictures as textures, where the engine opens another device's.
-pub fn share_canvases(e: &Engine) {
-    if cfg!(windows) && e.optional.engine_open_shared_texture.is_some() && std::env::var_os("FROGLIGHT_WEBGL_COPIES").is_none() {
+pub fn share_canvases(e: &Engine, window: i32) {
+    if std::env::var_os("FROGLIGHT_WEBGL_COPIES").is_some() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let opens = crate::canvas_surfaces::opens(e, window);
+    #[cfg(not(target_os = "macos"))]
+    let (opens, _) = (cfg!(windows) && e.optional.engine_open_shared_texture.is_some(), window);
+    if opens {
         // (Numbers from the system's generator, as each `RandomState` is made of.)
         let random = || std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8);
-        // SAFETY: Windows's variables are read and written under a lock of its own, from any thread.
+        // SAFETY: Windows's variables, and macOS's, are read and written under a lock of the system's, from any thread.
         unsafe { std::env::set_var(SHARES, format!("{:016x}{:016x}", random(), random())) };
     }
+}
+
+/// Has the pages' WebGL draw with the engine's graphics device, where it can be lent (Direct3D 11), and not with one of
+/// its own; on the engine's thread, before the first page. (FROGLIGHT_WEBGL_DEVICE=own: one of its own.)
+pub fn lend_graphics(e: &Engine) {
+    #[cfg(all(windows, feature = "webgl"))]
+    if let (Some(lend), Some(enter), Some(leave), Some(back)) =
+        (e.optional.engine_lend_graphics, e.optional.engine_guest_enter, e.optional.engine_guest_leave, e.optional.engine_graphics_back)
+        && std::env::var_os("FROGLIGHT_WEBGL_DEVICE").is_none_or(|v| v != "own")
+    {
+        // SAFETY: the engine's exports, which is never unloaded, on the thread it draws on.
+        unsafe { lilyframe_host::webgl_device::set_lender(lilyframe_host::webgl_device::Lender { lend, enter, leave, back }) };
+    }
+    #[cfg(not(all(windows, feature = "webgl")))]
+    let _ = e;
+}
+
+/// Whether the engine's graphics device is in the hands of a page's WebGL: it cannot be let go of.
+pub fn graphics_are_lent() -> bool {
+    #[cfg(all(windows, feature = "webgl"))]
+    return lilyframe_host::webgl_device::is_lent();
+    #[cfg(not(all(windows, feature = "webgl")))]
+    false
 }
 
 fn no_shared_canvases() {
@@ -285,7 +344,10 @@ impl<'a> EngineHost<'a> {
             grayscale_surface: crate::win_polish::glass_requested() || crate::app::window_effect().is_some(),
             unsmoothed: false,
             textures: HashMap::new(),
+            #[cfg(not(target_os = "macos"))]
             shared: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            surfaces: Default::default(),
             images,
             texture_bytes: 0,
             webviews: None,
@@ -313,7 +375,10 @@ impl<'a> EngineHost<'a> {
         drop(self.images.take_textures());
         drop(self.images.take_dropped());
         self.textures.clear();
+        #[cfg(not(target_os = "macos"))]
         self.shared.clear();
+        #[cfg(target_os = "macos")]
+        self.surfaces.forget();
         self.texture_bytes = 0;
         self.sizes.clear();
         self.spares.clear();
@@ -340,6 +405,20 @@ impl<'a> EngineHost<'a> {
         }
     }
 
+    /// The page at rest: no picture comes to take the spare textures.
+    pub fn trim_spares(&mut self) {
+        self.drop_spares(None);
+    }
+
+    /// A frame was given to the graphics card (`render_swap_buffers`).
+    pub fn frame_sent(&mut self) {
+        #[cfg(target_os = "macos")]
+        for texture in self.surfaces.frame_sent() {
+            // SAFETY: a texture this host made, that no frame draws.
+            unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
+    }
+
     /// Deletes the spare textures kept for longer than `kept` (all of them without it).
     fn drop_spares(&mut self, kept: Option<std::time::Duration>) {
         let (e, window) = (self.e, self.window);
@@ -355,14 +434,15 @@ impl<'a> EngineHost<'a> {
 
     /// An image's texture drawn from no more: kept a moment for the next picture of its size, or deleted.
     fn let_go(&mut self, texture: u32) {
-        let size = self.sizes.remove(&texture);
-        if let Some(size) = size.filter(|s| self.reuses_textures && u64::from(s.0) * u64::from(s.1) <= SPARE_PIXELS) {
-            if self.spares.len() >= SPARES {
+        let pixels = |of: &Written| u64::from(of.size.0) * u64::from(of.size.1);
+        let of = self.sizes.remove(&texture);
+        if let Some(of) = of.filter(|of| self.reuses_textures && pixels(of) <= SPARE_PIXELS) {
+            while self.spares.len() >= SPARES || self.spares.iter().map(|s| pixels(&s.of)).sum::<u64>() + pixels(&of) > SPARE_PIXELS {
                 let oldest = self.spares.remove(0);
                 // SAFETY: as below.
                 unsafe { (self.e.texture_delete)(oldest.texture, self.window) };
             }
-            self.spares.push(Spare { texture, size, since: std::time::Instant::now(), frame: self.frame });
+            self.spares.push(Spare { texture, of, since: std::time::Instant::now(), frame: self.frame });
             return;
         }
         // SAFETY: a texture this host uploaded, drawn from no more.
@@ -436,10 +516,11 @@ impl<'a> EngineHost<'a> {
         }
         if handle >= 0 && self.font_reporter != FontReporter::Snapshot && physical <= PRECACHE_ASCII_UP_TO
             && !self.fonts_by_file.contains_key(file)
-            && (!cfg!(target_os = "macos") || std::env::var_os("FROGLIGHT_PRECACHE_ASCII").is_some_and(|v| v == "1"))
+            && (!cfg!(any(target_os = "macos", windows)) || std::env::var_os("FROGLIGHT_PRECACHE_ASCII").is_some_and(|v| v == "1"))
         {
-            // On macOS every new face (including symbol fonts) otherwise rasterizes
-            // 95 characters before presenting. Populate the atlas on actual draws.
+            // On macOS and Windows every new face (including symbol fonts) otherwise rasterizes
+            // 95 characters before presenting (8 ms of a page's first picture on Windows, most of them at a pen's whole
+            // pixel, where a text rarely has them). Populate the atlas on actual draws.
             // A launch preview only needs its visible glyphs. It may include whole icon fonts.
             // Warm the first size only. During zoom rasterize additional sizes on demand.
             // FrogUI's CacheCommonCharacters: ASCII rasterized up front, only at a text size (UIFontCache.Get): a
@@ -780,6 +861,8 @@ impl Textures for EngineHost<'_> {
         if let Some((texture, _)) = self.films.remove(key) {
             crate::media::gl::delete(texture);
         }
+        #[cfg(target_os = "macos")]
+        self.surfaces.leave(key, true);
         if let Some(old) = self.textures.remove(key)
             && old != 0
         {
@@ -789,6 +872,9 @@ impl Textures for EngineHost<'_> {
     }
 
     fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        #[cfg(target_os = "macos")]
+        let foreign = self.surfaces.leave(key, true);
+        #[cfg(not(target_os = "macos"))]
         let foreign = self.shared.remove(key).is_some();
         // (Direct3D: over the ones it shows, where a texture made and one deleted a frame cost 1.5 ms of a canvas of 610 px.)
         #[cfg(windows)]
@@ -921,7 +1007,34 @@ impl EngineHost<'_> {
 }
 
 impl Host for EngineHost<'_> {
-    fn shared_texture(&mut self, key: &str, width: u32, height: u32, handle: u64, changed: bool) -> u32 {
+    #[cfg(target_os = "macos")]
+    fn shared_texture(&mut self, key: &str, width: u32, height: u32, given: &SharedTexture, changed: bool) -> u32 {
+        // (Its pixels, when it was shown by them before.)
+        if let Some(old) = self.textures.remove(key) {
+            // SAFETY: a texture this host made; the draw list being made no longer uses it.
+            unsafe { (self.e.texture_delete)(old, self.window) };
+        }
+        let (e, size) = (self.e, (width, height));
+        let Some(texture) = self.surfaces.show(key, size, given, || crate::canvas_surfaces::open(e, given.handle, size)) else {
+            // (Its pixels from the next one on.)
+            no_shared_canvases();
+            return 0;
+        };
+        if changed {
+            // (The same texture, another picture: the frame is drawn, as `upload` says.)
+            self.rewrites += 1;
+            if let Some(wait) = self.e.optional.engine_wait_shared_event {
+                // SAFETY: the engine's export on its thread; an event that lives as long as the process, and that reaches
+                // the value whatever happens (graphic-angle's `event.rs`).
+                unsafe { wait(given.ready.0 as *mut std::ffi::c_void, given.ready.1) };
+            }
+        }
+        texture
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn shared_texture(&mut self, key: &str, width: u32, height: u32, given: &SharedTexture, changed: bool) -> u32 {
+        let handle = given.handle;
         if changed {
             // (The same texture, another picture: the frame is drawn, as `upload` says.)
             self.rewrites += 1;
@@ -1144,7 +1257,7 @@ impl Host for EngineHost<'_> {
             if trace_uploads() {
                 eprintln!("upload: image {w}x{h} shown {:.0}x{:.0} {}", shown.0, shown.1, key.chars().take(120).collect::<String>());
             }
-            uploads.put(w, h, rgba)
+            uploads.put(w, h, rgba, Vec::new())
         });
         // The textures of raster images no longer drawn (another size of the image took their place), last drawn at an
         // earlier frame.
@@ -1222,11 +1335,11 @@ impl Host for EngineHost<'_> {
             frame: self.frame,
             reuses: true,
         };
-        self.images.svg_late(want, flying, before, &mut |w, h, rgba| {
+        self.images.svg_late(want, flying, before, &mut |w, h, rgba, tiles| {
             if trace_uploads() {
                 eprintln!("upload: image {w}x{h} drawn late");
             }
-            uploads.put(w, h, rgba)
+            uploads.put(w, h, rgba, tiles)
         })
     }
 
@@ -1579,7 +1692,7 @@ mod collection_face_tests {
 
 #[cfg(test)]
 mod spare_tests {
-    use super::{BAND_BYTES, Spare, bands, spare_for, within_texture_limit};
+    use super::{BAND_BYTES, Spare, Written, bands, spare_for, within_texture_limit};
 
     /// A picture takes the texture of one of its size, let go of before this frame: the one the last frame shows is not
     /// written over in the frame that lets it go.
@@ -1610,12 +1723,12 @@ mod spare_tests {
 
     #[test]
     fn a_picture_takes_a_texture_let_go_of_in_an_earlier_frame() {
-        let spare = |texture, size, frame| Spare { texture, size, since: std::time::Instant::now(), frame };
+        let spare = |texture, size, frame| Spare { texture, of: Written { size, tiles: vec![u64::from(texture)] }, since: std::time::Instant::now(), frame };
         let mut spares = vec![spare(1, (80, 80), 4), spare(2, (572, 572), 5), spare(3, (572, 572), 6)];
         assert_eq!(spare_for(&mut spares, (80, 40), 6), None);
-        assert_eq!(spare_for(&mut spares, (572, 572), 6), Some(2));
+        assert_eq!(spare_for(&mut spares, (572, 572), 6), Some((2, vec![2])), "with what is written in it");
         assert_eq!(spare_for(&mut spares, (572, 572), 6), None, "let go of in this frame");
-        assert_eq!(spare_for(&mut spares, (572, 572), 7), Some(3));
+        assert_eq!(spare_for(&mut spares, (572, 572), 7), Some((3, vec![3])));
         assert_eq!(spares.len(), 1);
     }
 }

@@ -698,7 +698,10 @@
     $('#s-nodes').innerHTML = `<b>${group(s.domNodes || s.pageNodes)}</b> nodes`;
     $('#s-items').innerHTML = `<b>${group(s.items)}</b> draws`;
     $('#s-layers').innerHTML = `<b>${s.layers}</b> layers · <b>${s.masks}</b> masks`;
-    $('#s-memory').innerHTML = s.memoryMb ? `<b>${group(s.memoryMb)}</b> MB` : '';
+    // (The memory its process reserved, then the graphics memory it uses.)
+    const graphics = s.performance && s.performance.graphics;
+    $('#s-memory').innerHTML = s.memoryMb ? `<b>${group(s.memoryMb)}</b>${graphics ? ` + <b>${group(graphics / 1048576)}</b>` : ''} MB` : '';
+    $('#s-memory').title = graphics ? 'Reserved memory + graphics memory' : 'Reserved memory';
     placeInks();
   }
 
@@ -779,6 +782,9 @@
   // program shows it. The list is drawn again only when it changed: an open list stays under the pointer.
   let pagesText = '';
   let pageLate = 0; // (said only when the page's process is long to answer)
+  // The program asks for a panel (a browser's Performance command).
+  on('show', (m) => showView(m.view));
+
   on('pages', (m) => {
     const several = m.pages.length > 1 || (m.pages.length === 1 && m.pages[0].id !== m.current);
     $('#page-bar').style.display = several ? '' : 'none';

@@ -1,0 +1,149 @@
+[width='40' height='20']: 40x20
+[width='40' height='20'] in the page: 40x20
+[width='40' height='20' viewBox='0 0 20 10']: 40x20
+[width='40' height='20' viewBox='0 0 20 10'] in the page: 40x20
+[viewBox='0 0 20 20']: 150x150
+[viewBox='0 0 20 20'] in the page: 150x150
+[viewBox='0 0 20 10']: 300x150
+[viewBox='0 0 20 10'] in the page: 300x150
+[viewBox='0 0 10 20']: 75x150
+[viewBox='0 0 10 20'] in the page: 75x150
+[viewBox='0 0 100 10']: 300x30
+[viewBox='0 0 100 10'] in the page: 300x30
+[viewBox='0,0,20,10']: 300x150
+[viewBox='0,0,20,10'] in the page: 300x150
+[width='40' viewBox='0 0 20 10']: 40x20
+[width='40' viewBox='0 0 20 10'] in the page: 40x20
+[height='40' viewBox='0 0 20 10']: 80x40
+[height='40' viewBox='0 0 20 10'] in the page: 80x40
+[]: 300x150
+[] in the page: 300x150
+[width='100%' height='100%' viewBox='0 0 20 10']: 300x150
+[width='100%' height='100%' viewBox='0 0 20 10'] in the page: 300x150
+[width='100%' height='50%']: 300x150
+[width='100%' height='50%'] in the page: 300x150
+[width='40' height='100%']: 40x150
+[width='40' height='100%'] in the page: 40x150
+[width='40']: 40x150
+[width='40'] in the page: 40x150
+[height='40']: 300x40
+[height='40'] in the page: 300x40
+[width='40.4' height='20.5']: 40x21
+[width='40.4' height='20.5'] in the page: 40x21
+[width='0.4' height='0.6']: 0x1
+[width='0.4' height='0.6'] in the page: 0x1
+[width='0' height='20']: 0x20
+[width='0' height='20'] in the page: 0x20
+[width='-4' height='20']: 0x20
+[width='-4' height='20'] in the page: 0x20
+[width='2em' height='1rem']: 32x16
+[width='2em' height='1rem'] in the page: 32x16
+[width='1in' height='1cm']: 96x38
+[width='1in' height='1cm'] in the page: 96x38
+[width='abc' height='20']: 300x20
+[width='abc' height='20'] in the page: 300x20
+[width='auto' height='20']: 300x20
+[width='auto' height='20'] in the page: 300x20
+[viewBox='0 0 0 10']: 300x150
+[viewBox='0 0 0 10'] in the page: 300x150
+[width='33.3' viewBox='0 0 20 10']: 33x17
+[width='33.3' viewBox='0 0 20 10'] in the page: 33x17
+[width='2em' height='2em' style='font-size:10px']: 20x20
+[width='2em' height='2em' style='font-size:10px'] in the page: 20x20
+declared: 40x20 | 255,0,0,255
+comment: 40x20 | 255,0,0,255
+doctype: 40x20 | 255,0,0,255
+marked: 40x20 | 255,0,0,255
+prefixed: 40x20 | 255,0,0,255
+none: EncodingError
+empty: EncodingError
+base64: 40x20 | 255,0,0,255
+charset: 40x20 | 255,0,0,255
+utf8: 40x20 | 255,0,0,255
+upper: 40x20 | 255,0,0,255
+as xml: EncodingError
+as png: EncodingError
+blob: 40x20 | 255,0,0,255
+blob with a charset: 40x20 | 255,0,0,255
+blob of no type: EncodingError
+blob as xml: EncodingError
+2x: 20x10 | 0,0,40,20 whole 0,0,40,20
+red on 300x150: 0,0,40,20 whole 0,0,40,20
+red on 100x100: 0,0,40,20 whole 0,0,40,20
+red on 64x32: 0,0,40,20 whole 0,0,40,20
+boxed on 300x150: 0,0,300,150 whole 0,0,300,150
+boxed on 100x100: 0,0,100,50 whole 0,0,100,50
+boxed on 64x32: 0,0,64,32 whole 0,0,64,32
+bare on 300x150: 0,0,300,150 whole 0,0,300,150
+bare on 100x100: 0,0,100,100 whole 0,0,100,100
+bare on 64x32: 0,0,64,32 whole 0,0,64,32
+half on 300x150: 0,0,150,75 whole 0,0,150,75
+half on 100x100: 0,0,50,50 whole 0,0,50,50
+half on 64x32: 0,0,32,16 whole 0,0,32,16
+wide on 300x150: 0,0,7,150 whole 0,0,7,150
+wide on 100x100: 0,0,7,100 whole 0,0,7,100
+wide on 64x32: 0,0,7,32 whole 0,0,7,32
+high on 300x150: 0,0,300,7 whole 0,0,300,7
+high on 100x100: 0,0,100,7 whole 0,0,100,7
+high on 64x32: 0,0,64,7 whole 0,0,64,7
+boxed in a box, and a part of it: 10,10,50,50 whole 10,10,50,50 | 0,0,40,40 whole 0,0,40,40
+bare in a box, and a part of it: 10,10,50,50 whole 10,10,50,50 | 0,0,40,40 whole 0,0,40,40
+half in a box, and a part of it: 10,10,30,30 whole 10,10,30,30 | 0,0,40,40 whole 0,0,40,40
+a view box stretched: 0,0,16,32 whole 0,0,16,32 | 0,0,100,50 whole 0,0,100,50 | 0,0,100,100 whole 0,0,100,100
+a square view box : 3,0,9,6 whole 3,0,9,6 | 3,0,9,12 whole 3,0,9,12
+a square view box preserveAspectRatio='none': 0,0,12,6 whole 0,0,12,6 | 0,0,12,12 whole 0,0,12,12
+a square view box preserveAspectRatio='xMinYMin slice': 0,0,12,6 whole 0,0,12,6 | 0,0,12,12 whole 0,0,12,12
+a view box of any ratio: 0,0,6,6 whole 0,0,6,6
+at 2.5,2.5,10,10: . . 40 ff ff ff ff ff ff ff ff ff 80 . . . | . . 40 ff ff ff ff ff ff ff ff ff 80 . . .
+at 2.25,2,10,10: . . 90 ff ff ff ff ff ff ff ff ff 40 . . . | . . ff ff ff ff ff ff ff ff ff ff . . . .
+at 2.75,2,10,10: . . 10 ff ff ff ff ff ff ff ff ff bf . . . | . . ff ff ff ff ff ff ff ff ff ff . . . .
+at 2,2,9.5,9.5: . . ff ff ff ff ff ff ff ff ff 80 . . . . | . . ff ff ff ff ff ff ff ff ff 80 . . . .
+at 2,2,9.25,9: . . ff ff ff ff ff ff ff ff ff 40 . . . . | . . ff ff ff ff ff ff ff ff ff . . . . .
+a part within, a part past it: . . ff ff ff ff ff ff ff ff ff ff ff . . . | . . . . 40 ff ff ff ff ff ff ff . . . . | . . . . 40 ff ff ff ff ff ff ff . . . .
+scaled, moved: . . ff ff ff ff ff ff ff . . . . . . . | . . ff ff ff ff 80 . . . . . . . . .
+7.5 by 4.5: ff ff ff ff ff ff ff 80 . . . . ; ff ff ff ff 80 . . . . . . . | ff ff ff ff ff ff ff ff ff ff . . ; ff ff ff ff ff ff ff ff ff ff . . | ff ff ff ff ff ff ff ff ff ff . . ; ff ff ff ff ff ff ff ff ff ff . . | ff ff ff ff ff ff ff ff ff 60 . . ; ff ff ff ff ff ff ff ff ff ff . .
+nothing of [width='0' height='7']: none whole none | null
+nothing of [width='.4' height='7']: none whole none | null
+stripes its size: 0000ffff 0000ffff 00ff00ff 0000ffff 80007fff 80007fff 0000ffff ffff00ff . . . . . . . . . . . . . . . .
+stripes double: 0000ffff 0000ffff 0000ffff 0000ffff 00ff00ff 00ff00ff 0000ffff 0000ffff 0000ffff ff0000ff ff0000ff 0000ffff 0000ffff 0000ffff ffff00ff ffff00ff . . . . . . . .
+stripes triple: 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 00ff00ff 00ff00ff 00ff00ff 0000ffff 0000ffff 0000ffff 0000ffff 80007fff ff0000ff ff0000ff 80007fff 0000ffff 0000ffff 0000ffff 0000ffff ffff00ff ffff00ff ffff00ff
+stripes scaled 2: 0000ffff 0000ffff 0000ffff 0000ffff 00ff00ff 00ff00ff 0000ffff 0000ffff 0000ffff ff0000ff ff0000ff 0000ffff 0000ffff 0000ffff ffff00ff ffff00ff . . . . . . . .
+stripes scaled 3: 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 00ff00ff 00ff00ff 00ff00ff 0000ffff 0000ffff 0000ffff 0000ffff 80007fff ff0000ff ff0000ff 80007fff 0000ffff 0000ffff 0000ffff 0000ffff ffff00ff ffff00ff ffff00ff
+stripes not smoothed: 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 00ff00ff 00ff00ff 00ff00ff 0000ffff 0000ffff 0000ffff 0000ffff 80007fff ff0000ff ff0000ff 80007fff 0000ffff 0000ffff 0000ffff 0000ffff ffff00ff ffff00ff ffff00ff
+stripes part: 00ff00ff 00ff00ff 00ff00ff 00ff00ff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff ff0000ff ff0000ff ff0000ff ff0000ff 0000ffff 0000ffff . . . . . . . .
+stripes half a pixel right: 0000ff40 0000ffff 00807fff 00807fff 0000ffff ff0000ff 0000ffff 80807fff 92926d70 . . . . . . . . . . . . . . .
+stripes mirrored: ffff00ff ffff00ff ffff00ff 0000ffff 0000ffff 0000ffff 0000ffff 80007fff ff0000ff ff0000ff 80007fff 0000ffff 0000ffff 0000ffff 0000ffff 00ff00ff 00ff00ff 00ff00ff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff
+stripes a quarter turned: 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff . . . . . . . . . . . .
+stripes eleven wide: 0000ffff 0000ffff 0040bfff 00ff00ff 0020dfff 0000ffff d0002fff 90006fff 0000ffff 60609fff ffff00ff . . . . . . . . . . . . .
+ten thousand times: 0,0,20,20 whole 0,0,20,20 | 0000ffff 0000ffff 0000ffff | 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff
+a disc, with an alpha, cut out: . . . . 0080ff04 0085ff45 0088ff7e 0087ff80 0087ff80 0087ff80 0087ff80 0087ff80 0087ff80 0088ff7e 0087ff44 0055ff03 . . . . | ffffffff ffffffff c5e3ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff bfe1ffff c5e3ffff ffffffff ffffffff | ffffffff ffffffff ffffff8b ffffff7f ffffff7f ffffff7f ffffff7f ffffff7f ffffff7f ffffff7f . . . . . . . . . .
+clipped, turned: 5,5,15,15 whole 5,5,15,15 | 6,6,34,34 | . . . . . . . . . . . . . part ff ff ff ff ff ff ff ff ff ff ff ff part . . . . . . . . . . . . .
+nothing drawn: 00ff00ff 00ff00ff
+inside: png: ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f ff00007f
+inside: svg: 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff
+inside: style: 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff 00ff00ff
+inside: use: 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff 0000ffff
+inside: currentColor: 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff 000000ff
+inside: gradient: f80006ff ec0014ff df001fff d3002dff c50039ff b90047ff ac0052ff a00060ff 92006cff 86007aff 790085ff 6d0093ff 5f009fff 5300adff 4600b8ff 3a00c6ff 2c00d2ff 2000e0ff 1300ebff 0700f9ff
+pattern: 0000ffff 0000ffff 00ff00ff 0000ffff 80007fff 80007fff 0000ffff ffff00ff 0000ffff 0000ffff 00ff00ff 0000ffff 80007fff 80007fff 0000ffff ffff00ff 0000ffff 0000ffff 00ff00ff 0000ffff 80007fff 80007fff 0000ffff ffff00ff
+pattern boxed: 0,0,300,150 whole 0,0,300,150
+pattern bare: 0,0,300,300 whole 0,0,300,300
+pattern of 7.5 by 4.4: 0,0,8,4 whole 0,0,8,4
+bitmap its size: 8x4 | 0000ffff 0000ffff 00ff00ff 0000ffff 80007fff 80007fff 0000ffff ffff00ff
+bitmap double: 16x8 | 0000ffff 0000ffff 0000ffff 0000ffff 00ff00ff 00ff00ff 0000ffff 0000ffff 0000ffff ff0000ff ff0000ff 0000ffff 0000ffff 0000ffff ffff00ff ffff00ff
+bitmap one side: 16x8 | 0000ffff 0000ffff 0000ffff 0000ffff 00ff00ff 00ff00ff 0000ffff 0000ffff 0000ffff ff0000ff ff0000ff 0000ffff 0000ffff 0000ffff ffff00ff ffff00ff
+bitmap the other: 4x2 | 0000ffff 007f80ff 7f0080ff 7f7f80ff
+bitmap part: 4x4 | 00ff00ff 0000ffff 80007fff 80007fff
+bitmap part of a size: 4x3 | 0000ffff 00ab54ff 00ab54ff 0000ffff
+bitmap past it: 12x8 | . . . . . . . . . . . .
+bitmap upside down: 4x4 | . . . .
+bitmap 7.5 by 4.4: 8x4 | ff0000ff ff0000ff ff0000ff ff0000ff ff0000ff ff0000ff ff0000ff ff0000ff
+bitmap of no size: InvalidStateError
+bitmap of no size, one side: InvalidStateError
+bitmap of one side: InvalidStateError
+bitmap of a side of 0: InvalidStateError
+bitmap blob: InvalidStateError
+offscreen: 255,0,0,255
+read back: data: data:image/png;base64,
+read back: blob: data:image/png;base64,
+read back: foreignObject: data:image/png;base64,

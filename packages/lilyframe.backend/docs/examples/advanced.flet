@@ -1,0 +1,12 @@
+role server
+import lilyframe.backend.{adapter};
+
+const version = adapter("version");
+print(version);
+if (version != "1") { throw Error("ABI_MISMATCH", "Check the native driver version."); }
+try {
+    print(adapter("optionalProbe"));
+} catch (fault: Error) {
+    if (fault.code != "LILY_UNSUPPORTED") { throw fault; }
+    print("Optional adapter unavailable");
+}

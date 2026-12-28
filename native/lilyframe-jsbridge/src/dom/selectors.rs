@@ -55,9 +55,13 @@ enum Pseudo {
     Checked,
     /// `:open`: a details or a dialog element that is (Selectors 4 §11.2).
     Open,
+    /// `:active-view-transition`: the root element while a view transition of the page is on.
+    Transition,
     Empty,
     State(u16),
     NotState(u16),
+    /// A word of the states scripts say it is in (`Dom::stated`).
+    Stated(String),
     Disabled(bool),
     Link,
     Required(bool),
@@ -560,7 +564,11 @@ impl<'a> Parser<'a> {
                 self.ident()?;
                 Pseudo::Never
             }
-            "host" | "host-context" | "state" => {
+            "state" => {
+                let own = self.ident()?;
+                Pseudo::Stated(format!("state({})", own.replace([' ', '\t', '\n', '\r', '\u{c}'], "\u{1}")))
+            }
+            "host" | "host-context" => {
                 self.skip_parens_inside()?;
                 Pseudo::Never
             }
@@ -683,9 +691,12 @@ fn simple_pseudo(name: &str) -> R<Pseudo> {
         "hover" => Pseudo::State(HOVER),
         "active" => Pseudo::State(ACTIVE),
         "target" => Pseudo::State(TARGET),
+        // (Said of each field as such a selector is asked: 03-html.js's `tellFields`.)
+        "user-valid" | "user-invalid" | "valid" | "invalid" | "in-range" | "out-of-range" => Pseudo::Stated(name.into()),
         "indeterminate" => Pseudo::State(INDETERMINATE),
         "popover-open" => Pseudo::State(POPOVER_OPEN),
         "modal" => Pseudo::State(MODAL),
+        "active-view-transition" => Pseudo::Transition,
         "fullscreen" | "-webkit-full-screen" => Pseudo::State(FULLSCREEN),
         "open" => Pseudo::Open,
         "defined" => Pseudo::Defined,
@@ -693,14 +704,14 @@ fn simple_pseudo(name: &str) -> R<Pseudo> {
         "enabled" => Pseudo::Disabled(false),
         "link" | "any-link" | "-webkit-any-link" => Pseudo::Link,
         "visited" | "target-within" | "current" | "past" | "future" | "playing" | "paused"
-        | "user-invalid" | "user-valid" | "autofill" | "-webkit-autofill" | "picture-in-picture"
+        | "autofill" | "-webkit-autofill" | "picture-in-picture"
         | "closed" | "host" | "blank" | "local-link" => Pseudo::Never,
         "required" => Pseudo::Required(true),
         "optional" => Pseudo::Required(false),
         "read-write" => Pseudo::ReadWrite(true),
         "read-only" => Pseudo::ReadWrite(false),
         "placeholder-shown" => Pseudo::PlaceholderShown,
-        "default" | "valid" | "invalid" | "in-range" | "out-of-range" => Pseudo::NotState(0),
+        "default" => Pseudo::NotState(0),
         _ => return Err(()),
     })
 }
@@ -988,7 +999,9 @@ fn matches_pseudo(dom: &Dom, p: &Pseudo, id: Id, scope: Id) -> bool {
         }
         Pseudo::Empty => dom.children(id).all(|c| !matches!(dom.kind(c), ELEMENT | TEXT | CDATA) || (dom.kind(c) != ELEMENT && dom.data(c).is_empty())),
         // (A list's is that its options show: `Pseudo::Open`.)
-        Pseudo::State(s) => flags & s != 0 && (*s != MODAL || dom.local_name(id) != "select"),
+        Pseudo::State(s) => flags & s != 0 && (*s != MODAL || !matches!(dom.local_name(id), "select" | "html")),
+        // (The root element's.)
+        Pseudo::Transition => flags & MODAL != 0 && dom.local_name(id) == "html",
         Pseudo::Open => {
             dom.node(id).ns == NS_HTML && match dom.local_name(id) {
                 "details" | "dialog" => dom.get_attr(id, "open").is_some(),
@@ -1064,6 +1077,7 @@ fn matches_pseudo(dom: &Dom, p: &Pseudo, id: Id, scope: Id) -> bool {
             }
             false
         }
+        Pseudo::Stated(word) => dom.stated.get(&id).is_some_and(|all| all.split(' ').any(|one| one == word)),
         Pseudo::Never => false,
     }
 }

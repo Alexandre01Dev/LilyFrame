@@ -137,7 +137,7 @@ function locate(target) {
  * can, ready, why, evidence, then }`.
  *
  * - `engine`: electron, tauri, webview2, chrome-launcher, cef, nwjs, qtwebengine, chromium, none.
- * - `can`: LilyFrame can run it unbound (now or once its backend is built); `ready`: its backend is in this checkout.
+ * - `can`: LilyFrame can run it unbound (now or once its backend is built); `ready`: the launcher has a usable entry point for this target.
  */
 function detect(target) {
   const where = locate(target);
@@ -159,6 +159,7 @@ function detect(target) {
       flavor: extra.flavor || null,
       version: extra.version || null,
       backend,
+      ...(extra.appDir ? { appDir: extra.appDir } : {}),
       can: !!backend,
       ready: !!(b && b.ready && extra.ready !== false),
       why: extra.why,
@@ -182,7 +183,15 @@ function detect(target) {
       const m = scan(main, ['Electron/']);
       if (m.size) note('marker: Electron/ in the main executable');
     }
-    return verdict('electron', { backend: 'unbound-electron', version, why: 'an Electron app: its main process and its windows are what unbound-electron runs' });
+    const appDir = [path.join(dir, 'resources', 'app'), path.join(dir, 'Resources', 'app'), dir].find((folder) => {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8'));
+        const entry = path.resolve(folder, pkg.main || 'index.js');
+        return [entry, entry + '.js'].some((p) => exists(p) && fs.statSync(p).isFile());
+      } catch { return false; }
+    });
+    return verdict('electron', { backend: 'unbound-electron', version, appDir, ready: !!appDir,
+      why: appDir ? 'an unpacked Electron app with a main script' : 'prepare an unpacked resources/app with package.json and its main script first' });
   }
 
   // ---- NW.js. ----
@@ -250,7 +259,7 @@ function detect(target) {
   }
   if (tauri) {
     return verdict('tauri', {
-      backend: 'unbound-tauri',
+      backend: 'unbound-tauri', ready: false,
       flavor: mainPe ? 'WebView2' : 'WKWebView / WebKitGTK',
       why: 'a Tauri app: tauri-runtime-froglight runs it once it is rebuilt with it' + (mainPe ? '; as it is, it would need the WebView2 shim' : ''),
     });
@@ -274,11 +283,18 @@ function detect(target) {
   if (flags.length && browser.length) {
     note(`markers: ${[...flags, ...browser].join(', ')}`);
     const cdp = flags.some((f) => f.startsWith('--remote-debugging'));
+    let executable = false;
+    if (main) {
+      try {
+        fs.accessSync(main, fs.constants.X_OK);
+        executable = process.platform === 'win32' ? /[.]exe$/i.test(main) : !/[.]exe$/i.test(main);
+      } catch {}
+    }
     return verdict('chrome-launcher', {
       backend: 'unbound-chromium',
       flavor: cdp ? 'drives the browser over CDP' : 'opens a page with --app',
-      ready: !cdp,
-      why: `it starts the installed Chrome or Edge${cdp ? ' and drives it over the DevTools protocol, which unbound-chromium answers only in part (its next slice)' : ' with --app'}: unbound-chromium stands in for that browser`,
+      ready: !cdp && executable,
+      why: !executable ? 'provide an executable launcher for this platform' : `it starts the installed Chrome or Edge${cdp ? ' and drives it over the DevTools protocol, which unbound-chromium answers only in part (its next slice)' : ' with --app'}: unbound-chromium stands in for that browser`,
     });
   }
 
@@ -288,7 +304,7 @@ function detect(target) {
 /** The verdict as a few lines for a person. */
 function describe(v) {
   const lines = [];
-  const state = !v.can ? 'cannot be unbound' : v.ready ? 'can be unbound now' : 'can be unbound once its backend is built';
+  const state = !v.can ? 'cannot be unbound' : v.ready ? 'can be unbound now' : 'needs preparation or backend support';
   lines.push(`${v.target}: ${v.engine}${v.flavor ? ` (${v.flavor})` : ''}${v.version ? ` ${v.version}` : ''} — ${state}`);
   if (v.backend) lines.push(`  backend: ${v.backend}`);
   lines.push(`  why: ${v.why}`);

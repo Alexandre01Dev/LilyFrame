@@ -1,0 +1,56 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Code, Run, Care, Recap, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The same screen becomes a Mac app. It can speak to your server, carry one with it, or do without any server at all.</Lead>
+        <p>
+            This lesson reads an example that is already in your copy of LilyFrame, <code>examples/LilyServerDemo</code>. It is the little
+            notebook of the second lesson, with one more role: <code>device</code>.
+        </p>
+        <Example id="server/06-desktop"/>
+        <Shot src="examples/server/06-desktop/output/device.png" alt="The app in its own window, drawn by LilyFrame: One quick note, a field, a button, and: 0 notes on this device">
+            Drawn by LilyFrame, with no server and no network.
+        </Shot>
+
+        <h2>Three ways to deliver it</h2>
+        <table>
+            <thead><tr><th>Command</th><th>What you give</th><th>Where the notes are</th></tr></thead>
+            <tbody>
+                <tr><td><code>bash desktop.sh direct</code></td><td>one app, drawn by LilyFrame</td><td>in the app itself: the screen calls the same functions, without a request</td></tr>
+                <tr><td><code>bash desktop.sh embedded</code></td><td>one app that carries its server</td><td>in a server that starts and stops with the window</td></tr>
+                <tr><td><code>bash desktop.sh split</code></td><td>an app, and a server elsewhere</td><td>on the server, for all those who use it</td></tr>
+            </tbody>
+        </table>
+        <p>
+            The last two show the page in the Mac's own web view. <code>desktop.sh</code> runs on a Mac with an Apple chip. For the first one,
+            say where FrogLight is: <code>FROGLIGHT=/path/to/froglight bash desktop.sh direct</code>.
+        </p>
+
+        <h2>One function, two versions</h2>
+        <Excerpt id="server/06-desktop" file="notes.flet" lines="12-34"/>
+        <p>
+            In the browser, <code>submitNote</code> sends the note and waits. In the app, it writes it straight away. They have the same
+            name and the same types, so the screen does not know which one it calls. The rules are
+            in <code>domain.flet</code>, which the server and the app share.
+        </p>
+        <Excerpt id="server/06-desktop" file="project.pad" lines="13-23"/>
+        <p>
+            <code>screens</code> and <code>backend</code> are families: the screen is for the page and the app, the rules are for the server and the
+            app.
+        </p>
+        <Care>
+            In this example, the notes of the app are in memory and leave with it. To keep them, write them in a file, as
+            in <Xref page="learn/19-files">real files</Xref>.
+        </Care>
+
+        <Recap>
+            <ul>
+                <li>A new way to deliver is a new role, not a new project.</li>
+                <li>Two functions with one name let the screen stay the same everywhere.</li>
+                <li>You choose where the server lives when you build, not when you write.</li>
+            </ul>
+        </Recap>
+        <p>And for everybody else, <Xref page="server/07-online">put the server online</Xref>.</p>
+    </Page>;
+}

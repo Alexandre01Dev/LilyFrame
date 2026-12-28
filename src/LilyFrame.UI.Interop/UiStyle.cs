@@ -1159,7 +1159,7 @@ public readonly record struct UiEdges
 /// Rust validates the style of every node of a batch's final tree as L5 does, and refuses the batch with
 /// <see cref="UiDocumentStatus.InvalidStyle"/> otherwise: every number is finite; grow, shrink, border,
 /// padding, gaps and every size are nonnegative (margins and insets may be negative); <see cref="AspectRatio"/>
-/// is 0 (none) or positive; <see cref="AlignItems"/> is not <see cref="UiAlign.Auto"/>.
+/// is 0 (none), positive, or negative for a natural ratio; <see cref="AlignItems"/> is not <see cref="UiAlign.Auto"/>.
 /// </remarks>
 [StructLayout(LayoutKind.Sequential)]
 public record struct UiStyle
@@ -1192,7 +1192,7 @@ public record struct UiStyle
     public double Grow;
     /// <summary>Flex shrink factor.</summary>
     public double Shrink;
-    /// <summary>Preferred width / height; 0 means none.</summary>
+    /// <summary>Preferred width / height. Zero means none. A negative value encodes the natural content-box ratio by magnitude.</summary>
     public double AspectRatio;
     /// <summary>Flex basis.</summary>
     public UiLength Basis;

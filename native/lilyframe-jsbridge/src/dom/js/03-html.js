@@ -148,14 +148,32 @@
     'scroll-padding-block-start scroll-padding-inline-end scroll-padding-inline-start text-autospace text-justify text-spacing-trim ' +
     'text-wrap-mode text-wrap-style ' +
     // (And those it came to draw since: `'animationTimeline' in style` is how a page asks.)
-    'anchor-name animation-range animation-range-end animation-range-start animation-timeline border-shape column-height column-wrap ' +
+    'anchor-name anchor-scope position-try-order animation-range animation-range-end animation-range-start animation-timeline border-shape column-height column-wrap ' +
     'corner-block-end-shape corner-block-start-shape corner-bottom-left-shape corner-bottom-right-shape corner-bottom-shape ' +
     'corner-end-end-shape corner-end-start-shape corner-inline-end-shape corner-inline-start-shape corner-left-shape ' +
     'corner-right-shape corner-shape corner-start-end-shape corner-start-start-shape corner-top-left-shape corner-top-right-shape ' +
     'corner-top-shape interpolate-size position-anchor position-area position-try position-try-fallbacks position-visibility ' +
     'scroll-marker-group scroll-timeline scroll-timeline-axis scroll-timeline-name text-box text-box-edge text-box-trim ' +
-    'timeline-scope view-timeline view-timeline-axis view-timeline-inset view-timeline-name').split(' ');
-  const CSS_KNOWN = new Set(CSS_PROPERTIES);
+    'timeline-scope view-timeline view-timeline-axis view-timeline-inset view-timeline-name ' +
+    'buffered-rendering color-rendering column-rule-break column-rule-inset column-rule-inset-cap column-rule-inset-cap-end ' +
+    'column-rule-inset-cap-start column-rule-inset-end column-rule-inset-junction column-rule-inset-junction-end ' +
+    'column-rule-inset-junction-start column-rule-inset-start column-rule-visibility-items dynamic-range-limit ' +
+    'flex-line-count math-shift overlay page page-orientation row-rule row-rule-break row-rule-color row-rule-inset ' +
+    'row-rule-inset-cap row-rule-inset-cap-end row-rule-inset-cap-start row-rule-inset-end row-rule-inset-junction ' +
+    'row-rule-inset-junction-end row-rule-inset-junction-start row-rule-inset-start row-rule-style ' +
+    'row-rule-visibility-items row-rule-width ruby-overhang rule rule-break rule-color rule-inset rule-inset-cap ' +
+    'rule-inset-end rule-inset-junction rule-inset-start rule-overlap rule-style rule-visibility-items rule-width size ' +
+    'speak text-decoration-inset text-fit view-transition-class view-transition-group').split(' ');
+  // Those a browser has and this engine draws nothing of: kept and read back as any other, but not said to be there
+  // (`in`, `CSS.supports`: the compiler's supported.txt), so that a page keeps what it has for a browser without them.
+  const CSS_KEPT = (
+    'animation-trigger caret-animation caret-shape font-language-override frame-sizing interactivity ' +
+    'interest-delay interest-delay-end interest-delay-start margin-trim page-margin-safety reading-flow ' +
+    'reading-order scroll-axis-lock scroll-initial-target scroll-target-group timeline-trigger ' +
+    'timeline-trigger-activation-range timeline-trigger-activation-range-end timeline-trigger-activation-range-start ' +
+    'timeline-trigger-active-range timeline-trigger-active-range-end timeline-trigger-active-range-start ' +
+    'timeline-trigger-name timeline-trigger-source trigger-scope view-transition-scope window-drag').split(' ');
+  const CSS_DRAWN = new Set(CSS_PROPERTIES), CSS_KNOWN = new Set([...CSS_PROPERTIES, ...CSS_KEPT]);
   const camel = (p) => p.replace(/^-webkit-/, 'webkit-').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const dashed = (p) => (p.startsWith('--') ? p : p.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()).replace(/^webkit-/, '-webkit-'));
 
@@ -206,9 +224,31 @@
     '-webkit-column-break-after': { column: 'always' }, '-webkit-column-break-before': { column: 'always' } };
   const standardName = (name) => RENAMED.get(name)?.name ?? name;
   const propertyName = (property) => (property.startsWith('--') ? property : standardName(property.toLowerCase()));
+  // Those with a value of their own in a style, next to the new name's (its computed value is one).
+  const OWN_NAMES = new Set(['-webkit-box-decoration-break', '-webkit-text-orientation', '-webkit-writing-mode']);
+  const isRenamed = (name) => RENAMED.has(name) && !OWN_NAMES.has(name);
+  const declaredName = (property) => { const name = property.startsWith('--') ? property : property.toLowerCase(); return isRenamed(name) ? standardName(name) : name; };
+  // What a script names a property by, found once (it writes the same few at each frame of an animation): its name here, the old
+  // name it is said by, whether it is one of its page's own, and whether there is none of that name.
+  const namedBy = new Map();
+  function namedAs(property) {
+    const known = namedBy.get(property);
+    if (known) return known;
+    const custom = property.startsWith('--'), old = custom ? '' : property.toLowerCase(), name = declaredName(property);
+    const found = { custom, old, name, by: !custom && old !== name, unknown: !custom && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name) };
+    if (namedBy.size < 2048) namedBy.set(property, found);
+    return found;
+  }
+  // Shorthands of old that say less than the property they are of: their value is not read as its.
+  const READ_APART = new Set(['after', 'before', 'inside'].flatMap((at) => [`page-break-${at}`, `-webkit-column-break-${at}`]));
+  // A declaration by an old name: drawn by the new one, read back from what was written (the last two, for `css.read`).
+  const renamed = (old, said, value, important) => [standardName(old), value, important, old, said];
+  const asWritten = (decls) => (decls.some((d) => d.length > 3) ? decls.map((d) => (d.length > 3 ? [d[3], d[4], d[2]] : d)) : decls);
+  // Those the host gives (`css.read`), to be a style's own.
+  const taken = (list) => list.map((d) => (isRenamed(d[0]) ? renamed(d[0], d[1], renamedValue(d[0], d[1]) ?? d[1], d[2]) : d));
   function renamedValue(old, value) {
     const rule = RENAMED.get(old)?.rule;
-    if (!rule || /^(?:inherit|initial|unset|revert|revert-layer)$/i.test(value) || value.includes('var(')) return value;
+    if (!rule || /^(?:inherit|initial|unset|revert|revert-layer|revert-rule)$/i.test(value) || /(?:^|[\s,(])(?:var|env|attr|if|--[\w-]+)\(/i.test(value)) return value;
     const each = (change) => splitValue(value, ',').map((part) => change(part.trim())).join(', ');
     const parts = (text) => splitValue(text, ' ').map((part) => part.trim()).filter(Boolean);
     const word = value.toLowerCase();
@@ -217,7 +257,7 @@
       case 'twice': { const all = splitValue(value, ',').map((part) => part.trim()), part = all.pop(); return [...all, parts(part).length === 1 && /^(?:[-+.\d]|calc\()/i.test(part) ? `${part} ${part}` : part].join(', '); }
       case 'slash': return !value.includes('/') && parts(value).length === 2 ? parts(value).join(' / ') : value;
       case 'box': return each((part) => (/^(?:content|padding|border)$/i.test(part) ? `${part}-box` : part));
-      case 'pixels': return /^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(value) ? `${value}px` : value;
+      case 'pixels': return /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(value) ? `${value}px` : /^calc\([-+*/().\d\s]*\)$/i.test(value) ? `calc(1px * (${value.slice(5, -1)}))` : value;
       case 'turned': return word === 'sideways-right' ? 'sideways' : word === 'vertical-right' ? 'mixed' : value;
       default: // page, column, avoid
         if (word === 'auto' || word === 'avoid') return value;
@@ -259,7 +299,9 @@
         value = value.slice(0, m.index).trim();
       }
       if (value === '' && !name.startsWith('--')) continue;
-      if (RENAMED.has(name)) {
+      let old = null, said = value;
+      if (isRenamed(name)) {
+        old = name;
         value = renamedValue(name, value);
         name = standardName(name);
         if (value === null) continue;
@@ -268,13 +310,14 @@
       value = endedValue(value);
       if (refusedValue(name, value)) continue;
       const k = out.findIndex((d) => d[0] === name);
+      if (k >= 0 && out[k][2] && !important) continue;
       if (k >= 0) out.splice(k, 1);
-      out.push([name, value, important]);
+      out.push(old ? renamed(old, endedValue(said), value, important) : [name, value, important]);
     }
     return out;
   }
   // A value as a browser writes it back, where that is not what was written: its numbers in six digits, a `stroke-dasharray`'s
-  // commas, the sides and the corners of an `inset()` said once. (Only what is read: the page is drawn with what was written.)
+  // commas, the sides and the corners of an `inset()` said once. (For a host that does not say: `css.read`.)
   const LONG_NUMBER = /\d\.\d{3,}|\d{5,}\.\d|\d[eE][-+]?\d/;
   const SHAPED = new Set(['clip-path', 'offset-path', 'shape-outside', 'object-view-box']);
   function readBack(name, value) {
@@ -302,20 +345,118 @@
     }
     return said;
   }
+  // ---- A style read back. ----
+  // The page is drawn from what was written; what a script reads of it is as a browser keeps it (CSSOM §6.7): each value in
+  // one writing, a shorthand by its longhands (the compiler's written.rs, asked by `css.read`). What says itself already, a
+  // length, a keyword, a move, is read here.
+  let shorthands;
+  // Each shorthand's longhands; none for a host that does not say.
+  function shorthandTable() {
+    if (!shorthands) {
+      const lines = hostCall('css.shorthands', '');
+      shorthands = new Map(typeof lines === 'string' ? lines.split('\n').map((line) => { const [name, ...of] = line.split(' '); return [name, of]; }) : []);
+    }
+    return shorthands;
+  }
+  const longhandsOf = (name) => shorthandTable().get(name) ?? [name];
+  // Whether two properties say something of the same one.
+  function overlaps(a, b) {
+    if (a === b) return true;
+    const of = shorthandTable().get(a), other = shorthandTable().get(b);
+    return of ? (other ? of.some((x) => other.includes(x)) : of.includes(b)) : other ? other.includes(a) : false;
+  }
+  const PLAIN_LENGTHS = new Set(('left top right bottom width height min-width min-height max-width max-height margin-top margin-right margin-bottom margin-left ' +
+    'padding-top padding-right padding-bottom padding-left font-size letter-spacing flex-basis row-gap column-gap stroke-dashoffset').split(' '));
+  const PLAIN_NUMBERS = new Set('opacity z-index order flex-grow flex-shrink line-height'.split(' '));
+  const PLAIN_WORDS = new Set('display visibility position pointer-events cursor box-sizing float overflow-x overflow-y user-select will-change'.split(' '));
+  const PLAIN_NUMBER = '(?:0|-?[1-9]\\d{0,5}|-?(?!0\\.0000)(?:0|[1-9]\\d{0,5})\\.\\d{0,8}[1-9])';
+  const PLAIN_LENGTH = `${PLAIN_NUMBER}(?:px|%|em|rem|vw|vh)`;
+  const IS_LENGTH = new RegExp(`^${PLAIN_LENGTH}$`), IS_NUMBER = new RegExp(`^${PLAIN_NUMBER}$`), IS_WORD = /^(?:none|block|flex|grid|inline|inline-block|inline-flex|contents|hidden|visible|absolute|relative|fixed|static|sticky|auto|all|default|pointer|text|move|grab|grabbing|border-box|content-box|left|right|scroll|clip|transform|opacity)$/;
+  const PLAIN_MOVE = `(?:translate(?:3d|X|Y|Z)?\\(${PLAIN_LENGTH}(?:, ${PLAIN_LENGTH})*\\)|scale(?:X|Y)?\\(${PLAIN_NUMBER}(?:, ${PLAIN_NUMBER})?\\)|rotate\\(${PLAIN_NUMBER}deg\\))`;
+  const IS_MOVE = new RegExp(`^${PLAIN_MOVE}(?: ${PLAIN_MOVE})*$`);
+  const PLAIN_COLORS = new Set('color background-color border-top-color border-right-color border-bottom-color border-left-color outline-color'.split(' '));
+  const PLAIN_LEVEL = '(?:\\d|[1-9]\\d|1\\d\\d|2[0-4]\\d|25[0-5])';
+  const IS_COLOR = new RegExp(`^(?:rgb\\(${PLAIN_LEVEL}, ${PLAIN_LEVEL}, ${PLAIN_LEVEL}\\)|black|white|red|green|blue|gray|yellow|orange|transparent)$`);
+  // A number of six digits at most, as a browser writes it (a script's have all of theirs: `0.4123711340206186`).
+  const shortened = (value) => (value.includes('.') ? value.replace(/\d*\.\d+/g, (number) => (+number >= 1e-4 ? String(+(+number).toPrecision(6)) : number)) : value);
+  // How a value is read back, where that is seen from it; null where the host is asked.
+  function plainOf(name, value) {
+    if (name.startsWith('--')) return value;
+    const said = shortened(value);
+    if (PLAIN_LENGTHS.has(name)) return IS_LENGTH.test(said) || said === 'auto' ? said : null;
+    if (PLAIN_NUMBERS.has(name)) return IS_NUMBER.test(said) ? said : null;
+    if (PLAIN_COLORS.has(name)) return IS_COLOR.test(said) ? said : null;
+    if (name === 'transform') return said === 'none' || IS_MOVE.test(said) ? said : null;
+    if (name === 'margin' || name === 'padding') {
+      const sides = said.split(' ');
+      if (sides.length > 4 || !sides.every((side) => IS_LENGTH.test(side))) return null;
+      if (sides.length === 4 && sides[3] === sides[1]) sides.pop();
+      if (sides.length === 3 && sides[2] === sides[0]) sides.pop();
+      if (sides.length === 2 && sides[1] === sides[0]) sides.pop();
+      return sides.join(' ');
+    }
+    return PLAIN_WORDS.has(name) && IS_WORD.test(said) ? said : null;
+  }
+  // The same of a whole style: what a shorthand may say together with others is not (`top`, `right`, `bottom` and `left`).
+  const IN_GROUPS = /^(?:top|margin(?:-top)?|padding(?:-top)?|row-gap|overflow-x|flex-grow|border-top-color)$/;
+  function plainStyle(decls) {
+    let groups = false, text = '';
+    for (const d of decls) {
+      const said = d.length > 3 ? null : plainOf(d[0], d[1]);
+      if (said === null) return null;
+      if (IN_GROUPS.test(d[0])) groups = true;
+      text += `${text && ' '}${d[0]}: ${said}${d[2] ? ' !important' : ''};`;
+    }
+    return !groups || decls.length < 2 ? text : null;
+  }
+  // What the host says of a style, kept as long as it says the same: its text, its longhands, its properties asked for.
+  function styleSaid(s) {
+    if (s.said && s.said.of === s.decls && s.said.count === s.version) return s.said;
+    const all = hostJson('css.read', hostStringify({ d: asWritten(s.decls) }));
+    const text = all ? all.t : serializeDeclarations(s.decls.map(([k, v, imp]) => [k, readBack(k, v), imp]));
+    return s.said = { of: s.decls, count: s.version, text, list: all?.l, values: new Map() };
+  }
+  function propertySaid(s, name) {
+    const said = styleSaid(s);
+    let one = said.values.get(name);
+    if (!one) said.values.set(name, one = hostJson('css.read', hostStringify({ d: asWritten(s.decls), p: name })) ?? ['', false]);
+    return one;
+  }
+  // The property `name` of a style: its value and whether it is important, or null when nothing says it.
+  function propertyOf(s, asked) {
+    const name = declaredName(asked), d = s.decls.find((x) => x[0] === name);
+    if (name.startsWith('--')) return d ? [d[1], d[2]] : null;
+    const others = s.decls.length > (d ? 1 : 0) && s.decls.some((x) => x !== d && (x[0] === 'all' || overlaps(x[0], name)));
+    if (!others) {
+      if (!d) return null;
+      const said = d.length < 4 ? plainOf(name, d[1]) : null;
+      if (said !== null) return [said, d[2]];
+    }
+    return styleSaid(s).list ? propertySaid(s, READ_APART.has(asked) ? asked : name) : d ? [readBack(name, d[1]), d[2]] : null;
+  }
+  // Its longhands, in their order: names, values, importance.
+  function longhandList(s) {
+    const table = s.decls.length ? shorthandTable() : null;
+    return s.decls.some((d) => table.has(d[0])) ? styleSaid(s).list ?? s.decls : s.decls;
+  }
   const serializeDeclarations = (decls) => decls.map(([k, v, imp]) => `${k}: ${v}${imp ? ' !important' : ''};`).join(' ');
 
+  const NONE = Object.freeze([]);
   const styleState = new WeakMap(); // declaration -> { element, text, decls, computed }
   class CSSStyleDeclaration {
     constructor() { throw new TypeError('Illegal constructor'); }
-    get cssText() { return serializeDeclarations(declarations(this).map(([k, v, imp]) => [k, readBack(k, v), imp])); }
+    get cssText() {
+      const decls = declarations(this), s = styleState.get(this);
+      return s.computed ? serializeDeclarations(decls) : plainStyle(decls) ?? styleSaid(s).text;
+    }
     set cssText(v) {
       const s = styleState.get(this);
       if (s.readOnly) throw fail('NoModificationAllowedError', 'The declaration is read-only.');
       s.decls = parseDeclarations(v === null ? '' : String(v));
       writeStyle(this);
     }
-    get length() { return declarations(this).length; }
-    item(index) { const d = declarations(this)[index >>> 0]; return d ? d[0] : ''; }
+    get length() { return declarationList(this).length; }
+    item(index) { const d = declarationList(this)[index >>> 0]; return d ? d[0] : ''; }
     getPropertyValue(property) {
       const name = propertyName(String(property));
       const { value } = styleState.get(this);
@@ -323,43 +464,55 @@
         const said = value(name);
         return OLD_WORDS[property]?.[said] ?? said;
       }
-      const d = declarations(this).find((x) => x[0] === name);
-      return d ? readBack(name, d[1]) : '';
+      declarations(this);
+      return propertyOf(styleState.get(this), String(property))?.[0] ?? '';
     }
     getPropertyPriority(property) {
       if (styleState.get(this).readOnly) return '';
-      const name = propertyName(String(property));
-      const d = declarations(this).find((x) => x[0] === name);
-      return d && d[2] ? 'important' : '';
+      declarations(this);
+      property = String(property);
+      return propertyOf(styleState.get(this), property.startsWith('--') ? property : property.toLowerCase())?.[1] ? 'important' : '';
     }
     setProperty(property, value, priority = '') {
       const s = styleState.get(this);
       if (s.readOnly) throw fail('NoModificationAllowedError', 'The declaration is read-only.');
       property = String(property);
-      const custom = property.startsWith('--');
-      const old = custom ? '' : property.toLowerCase();
-      const name = custom ? property : standardName(old);
-      if (!custom && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name)) return;
-      value = value === null || value === undefined ? '' : String(value).trim();
-      if (value === '') return void this.removeProperty(property);
+      const { custom, old, name, by, unknown } = namedAs(property);
+      if (unknown) return;
+      // (A custom property may be empty: written with a space alone.)
+      const given = value === null || value === undefined ? '' : String(value);
+      value = given.trim();
+      if (value === '' && (given === '' || !custom)) return void this.removeProperty(property);
       priority = String(priority);
       if (priority !== '' && priority.toLowerCase() !== 'important') return;
-      if (old !== name && !custom) value = renamedValue(old, value);
+      const said = value;
+      if (by) value = renamedValue(old, value);
       let norm = value === null ? null : normalizeValue(name, value);
       if (norm === null) return;
       norm = endedValue(norm);
       if (refusedValue(name, norm)) return;
-      const imp = priority !== '';
+      const imp = priority !== '', one = by ? renamed(old, endedValue(said), norm, imp) : [name, norm, imp];
       const decls = declarations(this);
       let k = -1;
       for (let i = 0; i < decls.length; i++) {
         if (decls[i][0] === name) { k = i; break; }
       }
-      if (k >= 0) {
-        if (decls[k][1] === norm && decls[k][2] === imp) return;
-        decls[k] = [name, norm, imp];
+      // (One that says something of the same after it, or as important as it is not: each longhand by itself, for the cascade.)
+      // (Written again among the same ones: found once.)
+      const alone = custom || decls.length === (k >= 0 ? 1 : 0) || k >= 0 && s.alone?.of === decls && s.alone.names.has(name);
+      const others = alone ? NONE : decls.filter((d, i) => i !== k && overlaps(d[0], name));
+      if (!others.length && !alone) {
+        if (s.alone?.of !== decls) s.alone = { of: decls, names: new Set() };
+        s.alone.names.add(name);
+      } else if (k < 0 && others.length) s.alone = undefined;
+      if (others.length && (k >= 0 || others.some((d) => d[2] !== imp))) {
+        const list = taken(styleSaid(s).list ?? decls).filter((d) => d[1] !== ''), at = list.findIndex((d) => d[0] === name);
+        s.decls = at < 0 ? [...list, one] : list.map((d, i) => (i === at ? one : d));
+      } else if (k >= 0) {
+        if (decls[k][1] === norm && decls[k][2] === imp && decls[k][3] === one[3] && decls[k][4] === one[4]) return;
+        decls[k] = one;
       } else {
-        decls.push([name, norm, imp]);
+        decls.push(one);
       }
       writeStyle(this);
       // A lone surrogate is kept by the JS string, not by the attribute (U+FFFD there, wtf8.rs): read back from it.
@@ -368,28 +521,31 @@
     removeProperty(property) {
       const s = styleState.get(this);
       if (s.readOnly) throw fail('NoModificationAllowedError', 'The declaration is read-only.');
-      const name = propertyName(String(property));
+      const name = declaredName(String(property));
       const decls = declarations(this);
       const k = decls.findIndex((x) => x[0] === name);
-      if (k < 0) return '';
-      const old = decls[k][1];
-      s.decls = decls.filter((_, i) => i !== k);
+      const others = decls.length > (k >= 0 ? 1 : 0) && !name.startsWith('--') && decls.some((d, i) => i !== k && overlaps(d[0], name));
+      if (k < 0 && !others) return '';
+      const old = propertyOf(s, name)?.[0] ?? '';
+      // (A longhand of a shorthand written: the others are left.)
+      const gone = others ? longhandsOf(name) : null, list = others ? styleSaid(s).list : null;
+      s.decls = list ? taken(list).filter((d) => !gone.includes(d[0])) : decls.filter((_, i) => i !== k);
       writeStyle(this);
       return old;
     }
     get parentRule() { return null; }
     get cssFloat() { return this.getPropertyValue('float'); }
     set cssFloat(v) { this.setProperty('float', v); }
-    *[Symbol.iterator]() { for (const d of declarations(this)) yield d[0]; }
+    *[Symbol.iterator]() { for (const d of declarationList(this)) yield d[0]; }
   }
   // What a browser keeps of a value set by script: numbers alone are only for unitless properties.
-  const UNITLESS = new Set(['opacity', 'z-index', 'flex', 'flex-grow', 'flex-shrink', 'order', 'line-height', 'font-weight', 'zoom',
+  const UNITLESS = new Set(['opacity', 'z-index', 'flex', 'flex-line-count', 'reading-order', 'flex-grow', 'flex-shrink', 'order', 'line-height', 'font-weight', 'zoom',
     'orphans', 'widows', 'column-count', 'fill-opacity', 'stroke-opacity', 'stop-opacity', 'flood-opacity', 'stroke-miterlimit',
     'animation-iteration-count', 'tab-size', 'hyphenate-limit-chars', 'scale', 'line-clamp', '-webkit-line-clamp', 'grid-row', 'grid-column', 'grid-row-start',
     'grid-row-end', 'grid-column-start', 'grid-column-end', 'grid-area', 'math-depth', 'shape-image-threshold', 'aspect-ratio',
     'animation', 'baseline-shift', 'border-image', 'border-image-outset', 'border-image-slice', 'border-image-width', 'columns', 'cx', 'cy',
     'font-size-adjust', 'initial-letter', 'r', 'rx', 'ry', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-width', 'x', 'y',
-    '-webkit-box-flex', '-webkit-box-ordinal-group', '-webkit-mask-box-image-outset', '-webkit-mask-box-image-slice', '-webkit-mask-box-image-width']);
+    '-webkit-box-flex', '-webkit-box-ordinal-group', '-webkit-border-image', '-webkit-mask-box-image', '-webkit-mask-box-image-outset', '-webkit-mask-box-image-slice', '-webkit-mask-box-image-width']);
   // (Bound now: a page replacing String.prototype.isWellFormed later changes nothing here.)
   const wellFormed = typeof String.prototype.isWellFormed === 'function'
     ? Function.prototype.call.bind(String.prototype.isWellFormed)
@@ -419,7 +575,7 @@
   }
   for (const [old, { name }] of RENAMED) {
     const script = old.startsWith('-epub-') ? old.slice(1).replace(/-([a-z])/g, (_, c) => c.toUpperCase()) : camel(old);
-    for (const written of [old, script, old.startsWith('-') ? script[0].toUpperCase() + script.slice(1) : script]) CSS_NAMES.set(written, name);
+    for (const written of [old, script, old.startsWith('-') ? script[0].toUpperCase() + script.slice(1) : script]) CSS_NAMES.set(written, OWN_NAMES.has(old) ? old : name);
   }
   const INDEX = /^(0|[1-9]\d*)$/;
   const styleHandler = {
@@ -427,7 +583,7 @@
       if (typeof k === 'string' && !(k in t)) {
         const p = CSS_NAMES.get(k);
         if (p) return CSSStyleDeclaration.prototype.getPropertyValue.call(r, p);
-        if (INDEX.test(k)) return declarations(declarationOfTarget.get(t))[k]?.[0];
+        if (INDEX.test(k)) return declarationList(declarationOfTarget.get(t))[k]?.[0];
       }
       return Reflect.get(t, k, r);
     },
@@ -466,14 +622,48 @@
     }
     return s.decls;
   }
+  function declarationList(decl) {
+    const decls = declarations(decl), s = styleState.get(decl);
+    return s.computed ? decls : longhandList(s);
+  }
+  // The elements whose attribute has what a script wrote, not yet as it is read: said anew before it is (`settleStyle`).
+  // Nothing of it is looked at when it is written: an animation writes a hundred of them at each frame, and reads none.
+  const unsettled = new Map(); // element -> its style's state
+  const MOST_UNSETTLED = 16384;
+  function sayAnew(id, s, of = s) {
+    unsettled.delete(id);
+    s.waits = false;
+    const plain = plainStyle(of.decls);
+    if (plain === s.text) return;
+    // (The element of that number is another since.)
+    if (N.getAttrNS(id, '', 'style') !== s.text) return;
+    const { text, list } = plain === null ? styleSaid(of) : { text: plain, list: NONE };
+    if (!list || text === s.text) return;
+    N.setAttrNS(id, '', '\u0001:style', text);
+    s.text = text;
+  }
+  settleStyle = (id) => { const s = unsettled.size && unsettled.get(id); if (s) sayAnew(id, s); };
+  settleStyles = () => { for (const [id, s] of unsettled) sayAnew(id, s); };
   function writeStyle(decl) {
     const s = styleState.get(decl);
-    if (!s.element) return;
+    if (!s.element) {
+      s.version = (s.version ?? 0) + 1;
+      return;
+    }
     const text = serializeDeclarations(s.decls);
+    // (What an observer is told it said before is as it was read.)
+    const heard = observesOldValues();
+    if (heard && s.waits && !s.plain) sayAnew(s.element, s, { decls: parseDeclarations(s.text) });
     s.text = text;
     s.dirty = false;
+    s.version = (s.version ?? 0) + 1;
     s.writing = true;
     try { setA(s.element, 'style', text); } finally { s.writing = false; }
+    s.plain = heard && plainStyle(s.decls) === text;
+    if (s.waits) return;
+    if (unsettled.size >= MOST_UNSETTLED) settleStyles();
+    s.waits = true;
+    unsettled.set(s.element, s);
   }
   // (By the element's wrapper, which each declaration holds: `pins`, perNode.)
   const styles = new WeakMap();
@@ -602,8 +792,10 @@
   });
   shorthand('background', (v) => {
     const layers = Object.fromEntries(['image', 'repeat', 'attachment', 'position', 'size', 'origin', 'clip'].map((p) => [p, splitValue(v(`background-${p}`), ',')]));
-    return layers.image.map((image, i) => present(i === layers.image.length - 1 && v('background-color'), image, layers.repeat[i], layers.attachment[i],
-      `${layers.position[i]} / ${layers.size[i]}`, layers.origin[i], layers.clip[i])).join(', ');
+    // (A list shorter than the pictures' goes on from its start.)
+    const of = (part, i) => layers[part][i % layers[part].length];
+    return layers.image.map((image, i) => present(i === layers.image.length - 1 && v('background-color'), image, of('repeat', i), of('attachment', i),
+      `${of('position', i)} / ${of('size', i)}`, of('origin', i), of('clip', i))).join(', ');
   });
   shorthand('background-position-x background-position-y', (v, name) => splitValue(v('background-position'), ',')
     .map((p) => splitValue(p, ' ')[name.endsWith('x') ? 0 : 1] ?? '50%').join(', '));
@@ -653,6 +845,12 @@
     try { return `url("${new URL(address, documentBaseURL(N.owner(id))).href}")`; } catch { return whole; }
   }) : value);
   function resolvedStyle(id, pseudo) {
+    const own = ownResolvedStyle(id, pseudo);
+    // (Of the page the element is in now: `getComputedStyle` of one of another page of this world.)
+    const of = () => layoutPage(id)?.resolvedStyle(id, pseudo) ?? own;
+    return { readOnly: true, computed: () => of().computed(), value: (name) => of().value(name) };
+  }
+  function ownResolvedStyle(id, pseudo) {
     const ask = (name) => { const h = N.hostId(id); return numberIsNaN(h) ? undefined : hostJson('computed', `${h}\t${pseudo}\t${name}`); };
     // The values known since the last change; `own`: a host that does not resolve them, whose answers are these declarations.
     const kept = () => {
@@ -927,18 +1125,66 @@
     set(v) { setA(this[ID], 'spellcheck', v ? 'true' : 'false'); },
     enumerable: true, configurable: true,
   });
+  // The states an element is in that no attribute tells, in words, for `:state()` and `:user-valid`: kept by the tree for the
+  // selectors scripts ask, told to the host for the style sheets'. By element: a set of them.
+  const statedOf = new Map();
+  let fieldChanges = 0; // How many times something of a field changed that no change of the document says (`tellFields`).
+  function setStated(id, word, on) {
+    fieldChanges++;
+    const words = statedOf.get(id);
+    if ((words?.has(word) ?? false) === on) return;
+    if (!words) statedOf.set(id, new Set([word]));
+    else if (on) words.add(word);
+    else if (words.delete(word) && !words.size) statedOf.delete(id);
+    N.setAttrNS(id, '', '\u0002:states', [...(statedOf.get(id) ?? [])].join(' '));
+    tellStated(id);
+  }
+  const tellStated = (id) => { hostProperty(id, 'states', statedOf.has(id) ? [...statedOf.get(id)].join(' ') : null); };
+  // A field its user has changed, or whose form was to be sent (`:user-valid`, `:user-invalid`): so until its form is reset.
+  const isField = (id) => isHtml(id, 'input') || isHtml(id, 'select') || isHtml(id, 'textarea');
+  function changedByUser(id) { if (isField(id)) setStated(id, 'user', true); }
+  // The states a custom element says it is in (`ElementInternals.states`), each a word (its spaces are written U+0001).
+  const customStates = new WeakMap(); // CustomStateSet -> [its element, its names]
+  let makingStates = false;
+  class CustomStateSet {
+    constructor() { if (!makingStates) throw new TypeError('Illegal constructor'); }
+    get size() { return customStates.get(this)[1].size; }
+    has(name) { return customStates.get(this)[1].has(String(name)); }
+    add(name) {
+      const [id, names] = customStates.get(this);
+      name = String(name);
+      names.add(name);
+      setStated(id, stateWord(name), true);
+    }
+    delete(name) {
+      const [id, names] = customStates.get(this);
+      name = String(name);
+      if (!names.delete(name)) return false;
+      setStated(id, stateWord(name), false);
+      return true;
+    }
+    clear() { for (const name of [...customStates.get(this)[1]]) this.delete(name); }
+    forEach(callback, thisArg) { for (const name of customStates.get(this)[1]) callback.call(thisArg, name, name, this); }
+    entries() { return customStates.get(this)[1].entries(); }
+    keys() { return this.values(); }
+    values() { return customStates.get(this)[1].values(); }
+    [Symbol.iterator]() { return this.values(); }
+  }
+  const stateWord = (name) => `state(${name.replace(/[\t\n\f\r ]/g, '\u0001')})`;
+  function statesFor(id) {
+    makingStates = true;
+    try { const states = new CustomStateSet(); customStates.set(states, [id, new Set()]); return states; } finally { makingStates = false; }
+  }
   const internals = new WeakMap(); // element's wrapper -> its ElementInternals
   function attachInternals(id) {
     if (internals.has(wrap(id))) throw fail('NotSupportedError', 'ElementInternals were already attached.');
-    const states = new Set();
     const i = {
       get shadowRoot() { const sr = shadowOf.get(id); return sr ? wrap(sr) : null; },
       get form() { return wrap(formOwner(id)); },
       setFormValue() {}, setValidity() {}, checkValidity: () => true, reportValidity: () => true,
       get validity() { return validityOf(id); }, validationMessage: '', willValidate: false,
       get labels() { return staticList([]); },
-      states: { add: (s) => states.add(s), delete: (s) => states.delete(s), has: (s) => states.has(s), clear: () => states.clear(),
-        get size() { return states.size; }, [Symbol.iterator]: () => states.values() },
+      states: statesFor(id),
     };
     perNode(internals, id, () => i);
     return i;
@@ -1095,7 +1341,7 @@
       if (!numberIsNaN(h)) hostCall('focus', (edited ? by === 'tab' : ring) ? `${h} visible` : String(h));
       // (Tab selects what an input holds; the caret of a text area, or of what a script or a press focuses, is where it was.)
       if (isTextField(id)) {
-        if (by === 'tab' && isHtml(id, 'input')) selectInField(id, 0, inputValue(id).length, 'none', SELECT);
+        if (by === 'tab' && isHtml(id, 'input')) selectInField(id, 0, fieldText(id).length, 'none', SELECT);
         else showSelection(id);
         // (Told each time, moved or not.)
         tellSelection(id, MOVED);
@@ -1139,6 +1385,8 @@
   // The caret of the field the user types in, or moves it in with a key (`moved`), is brought in view by the host once the
   // page is laid out with it: no layout is made for it at each letter.
   function showTyped(id, moved = false) {
+    // (A length is asked of what the user wrote alone, not of what a command did.)
+    if (id && !moved && !commanded && (getA(id, 'minlength') !== null || getA(id, 'maxlength') !== null)) setStated(id, 'typed', true);
     if (id && id === focused && !commanded && inDocument(id) === N.main()) hostCall('field.show', moved ? 'moved' : 'typed');
   }
   // What has the focus once it is given to `id`: itself, or what its shadow tree leaves it to; 0 where nothing takes it.
@@ -1231,6 +1479,7 @@
   function commitSlid() {
     const { id, from } = slid;
     slid = null;
+    changedByUser(id);
     if (inputValue(id) !== from) fireSimple(id, 'change', { bubbles: true });
   }
   function commitTyped(id) {
@@ -1238,6 +1487,8 @@
     if (!typing || typing.id !== id) return;
     const { from } = typing;
     typing = null;
+    // (Whatever it says now, the same as before too.)
+    changedByUser(id);
     if (wrap(id).value !== from) fireSimple(id, 'change', { bubbles: true });
   }
   function fireFocus(id, type, related) {
@@ -1328,7 +1579,7 @@
       case 'text': case 'search': case 'tel': case 'password': return v.replace(/[\r\n]/g, '');
       case 'url': return v.replace(/[\r\n]/g, '').trim();
       case 'email': return v.replace(/[\r\n]/g, '').split(',').map((s) => s.trim()).join(',');
-      case 'number': return /^-?(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
+      case 'number': return /^-?(\d+(?:\.\d+)?|\.\d+)(e[-+]?\d+)?$/i.test(v) && Number.isFinite(+v) ? v : '';
       case 'range': return sliderText(id, v);
       case 'color': return /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : '#000000';
       case 'date': return /^\d{4,}-\d\d-\d\d$/.test(v) ? v : '';
@@ -1357,13 +1608,38 @@
     if (mode === 'value') {
       const c = control(id);
       const old = inputValue(id);
+      forgetShown(id);
+      fieldChanges++;
       c.value = sanitize(type, v, id);
       c.dirty = true;
+      if (statedOf.size) setStated(id, 'typed', false);
       if (old !== c.value) caretToEnd(id, c.value.length);
       if (!fromUser) hostProperty(id, 'value', c.value);
     } else if (mode === 'default' || mode === 'default/on') setA(id, 'value', v);
-    else if (v === '') control(id).files = [];
+    else if (v === '') setFiles(id, []);
     else throw fail('InvalidStateError', 'A file input may only be cleared.');
+  }
+  // What the user writes in a text control. A number field shows what is no number yet (`-`, `1e`) for its user to go on from,
+  // its value none meanwhile (`validity.badInput`).
+  function writeValue(id, text) {
+    if (!isHtml(id, 'input') || inputType(id) !== 'number') { wrap(id).value = text; return; }
+    const kept = text.replace(/^\+(?=[\d.])/, '');
+    setInputValue(id, kept);
+    if (kept === '' || control(id).value !== '') return;
+    control(id).shown = kept;
+    setStated(id, 'bad', true);
+    hostProperty(id, 'value', kept);
+  }
+  function forgetShown(id) {
+    const c = controls.get(id);
+    if (c?.shown === undefined) return;
+    c.shown = undefined;
+    setStated(id, 'bad', false);
+  }
+  function setFiles(id, files) {
+    control(id).files = files;
+    fieldChanges++;
+    setStated(id, 'chosen', files?.length > 0);
   }
   function checkedness(id) {
     const c = controls.get(id);
@@ -1376,6 +1652,7 @@
   }
   function setCheckedness(id, on, fromUser) {
     const c = control(id);
+    fieldChanges++;
     c.checked = !!on;
     c.checkedDirty = true;
     N.setState(id, STATE_CHECKED_DIRTY, true);
@@ -1432,6 +1709,7 @@
   function setSelectedState(option, on, notify) {
     const c = control(option);
     choices++;
+    fieldChanges++;
     const was = c.selectedDirty ? c.selected : getA(option, 'selected') !== null;
     c.selected = !!on;
     c.selectedDirty = true;
@@ -1462,19 +1740,106 @@
   let hostImageReady = () => {};
   // Something the window's `load` may wait for came, or is awaited no more (09-host.js).
   let loadMayCome = () => {};
+  // ---- What is wrong with a field (HTML §4.10.21): judged by the function the style sheets ask (`N.judge`, src/fields.rs). ----
+  const VALIDITY = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort', 'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError'];
+  const NOT_JUDGED = 1 << 15, HAS_RANGE = 1 << 14, OUT_OF_RANGE = 1 << 5 | 1 << 6, WRONG = (1 << VALIDITY.length) - 1;
+  const customMessages = new Map(); // field -> the message a script gave it (setCustomValidity)
+  // The flags of a field, and what its user is told in `language`.
+  function judged(id, language = '') {
+    const tag = N.ns(id) === 1 ? localNameOf(id) : '', at = (name) => getA(id, name) ?? '\u0002', has = (name) => getA(id, name) !== null;
+    const kind = tag === 'input' ? inputType(id) : tag === 'button' ? (activatesForm(id) ? 'submit' : 'button') : '', states = statedOf.get(id);
+    let value = tag === 'textarea' ? textareaValue(id) : tag === 'input' && kind !== 'file' ? inputValue(id) : '', least = at('min');
+    let marks = (has('required') ? 'r' : '') + (has('multiple') ? 'm' : '') + (has('readonly') ? 'o' : '') + (isDisabledControl(id) ? 'd' : '') + (states?.has('typed') ? 't' : '') + (states?.has('bad') ? 'b' : '') + (customMessages.has(id) ? 'u' : '');
+    if (kind === 'file' ? control(id).files?.length : (kind === 'checkbox' || kind === 'radio') && checkedness(id)) marks += 'c';
+    if (kind === 'radio' && getA(id, 'name')) {
+      const group = radioGroup(id);
+      marks += 'n' + (group.some((e) => getA(e, 'required') !== null) ? 'g' : '') + (group.some(checkedness) ? 'k' : '');
+    }
+    if (tag === 'select') {
+      const options = optionsOf(id), chosen = options.filter(optionSelected);
+      if (chosen.length) marks += 'c' + (chosen.length === 1 && chosen[0] === options[0] ? 'f' : '') + (N.parent(chosen[0]) === id ? 'w' : '');
+      value = chosen.length ? wrap(chosen[0]).value : '';
+      least = getA(id, 'size') ?? '';
+    }
+    for (let e = N.parent(id); e; e = N.parent(e)) if (isHtml(e, 'datalist')) { marks += 'l'; break; }
+    const parts = [tag, kind, marks, value, at('value'), least, at('max'), at('step'), at('pattern'), at('minlength'), at('maxlength'), language];
+    const [flags, told] = N.judge(parts.map((part) => (part.includes('\u0001') ? part.replaceAll('\u0001', ' ') : part)).join('\u0001')).split('\u0001');
+    return [+flags, told];
+  }
+  // (A button of a type that is none sends its form.)
+  const activatesForm = (id) => !['reset', 'button'].includes(asciiLower(getA(id, 'type') ?? (commands(id) ? 'button' : 'submit')));
+  const isRight = ([flags]) => (flags & NOT_JUDGED) !== 0 || (flags & WRONG) === 0;
+  const validityOwners = new WeakMap(), validities = new WeakMap(); // ValidityState -> its field; a field's wrapper -> its own
+  let makingValidity = false;
+  class ValidityState { constructor() { if (!makingValidity) throw new TypeError('Illegal constructor'); } }
+  VALIDITY.concat('valid').forEach((name, bit) => Object.defineProperty(ValidityState.prototype, name, {
+    get() { const [flags] = judged(validityOwners.get(this)); return name === 'valid' ? (flags & WRONG) === 0 : (flags & 1 << bit) !== 0; }, enumerable: true, configurable: true,
+  }));
   function validityOf(id) {
-    void id;
-    return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
-      rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
+    const known = validities.get(wrap(id));
+    if (known) return known;
+    makingValidity = true;
+    try { const state = new ValidityState(); validityOwners.set(state, id); return perNode(validities, id, () => state); } finally { makingValidity = false; }
+  }
+  // Whether a field is right; else it hears `invalid`, and goes with the `unheard` where nothing refused that.
+  function checkField(id, unheard) {
+    if (isRight(judged(id))) return true;
+    if (fireEvent(wrap(id), new Event('invalid', { cancelable: true }))) unheard?.push(id);
+    return false;
+  }
+  // All of a form's (one that a page takes out of it meanwhile hears nothing).
+  function checkForm(form, unheard) {
+    let right = true;
+    for (const e of [...formElements(form)]) if (formOwner(e) === form && !checkField(e, unheard)) right = false;
+    return right;
+  }
+  // The first of those wrong that can take the focus does. (Chromium shows what is wrong in a bubble under it.)
+  function reportFields(unheard) {
+    const at = unheard.find((e) => isFocusable(e) && isRendered(e));
+    if (at) focusElement(at);
+  }
+  // `:valid`, `:in-range` and their like in a selector scripts ask: what each field and each form is now, in words (`Dom::stated`).
+  // (Not of a class or an attribute that has the word: `.is-invalid`, `[aria-invalid]`.)
+  const ASKS_FIELDS = /:(?:user-)?(?:in)?valid(?![\w-])|:(?:in|out-of)-range(?![\w-])/i;
+  // Said once for as long as neither the document nor a field changes; and of the one field `matches()` asks of, itself alone
+  // (`alone`: a selector of nothing around it).
+  const toldFields = { top: 0, version: -1, changes: -1 };
+  const sayStates = (id, words) => N.setAttrNS(id, '', '\u0002:states', [...(statedOf.get(id) ?? []), ...words].join(' '));
+  // Whether a field is right, said in its words; undefined for one that is not judged.
+  function tellField(id) {
+    const [flags] = judged(id);
+    if (flags & NOT_JUDGED) { sayStates(id, NONE); return undefined; }
+    const is = flags & WRONG ? 'invalid' : 'valid';
+    sayStates(id, [is, ...(statedOf.get(id)?.has('user') ? [`user-${is}`] : []), ...(flags & HAS_RANGE ? [flags & OUT_OF_RANGE ? 'out-of-range' : 'in-range'] : [])]);
+    return is === 'valid';
+  }
+  function tellFields(root, selector, alone = false) {
+    if (!ASKS_FIELDS.test(selector)) return selector;
+    const top = N.root(root), version = N.version();
+    if (toldFields.top === top && toldFields.version === version && toldFields.changes === fieldChanges) return selector;
+    if (alone && !/[\s>+~]|:has\(/i.test(selector.trim())) {
+      if (['input', 'select', 'textarea', 'button'].some((tag) => isHtml(root, tag))) { tellField(root); return selector; }
+      if (!isHtml(root, 'form') && !isHtml(root, 'fieldset')) return selector;
+    }
+    const all = (tag) => (isHtml(top, tag) ? [top, ...N.elements(top, 1, tag)] : N.elements(top, 1, tag)), wrong = [];
+    for (const tag of ['input', 'select', 'textarea', 'button']) for (const id of all(tag)) if (tellField(id) === false) wrong.push(id);
+    const forms = new Set(wrong.map((e) => formOwner(e)));
+    for (const id of all('form')) sayStates(id, [forms.has(id) ? 'invalid' : 'valid']);
+    for (const id of all('fieldset')) sayStates(id, [wrong.some((e) => N.contains(id, e)) ? 'invalid' : 'valid']);
+    Object.assign(toldFields, { top, version, changes: fieldChanges });
+    return selector;
   }
   // Form controls' resets (form.reset()) and clones (cloning steps).
   function resetControl(id) {
     controls.delete(id);
+    fieldChanges++;
+    if (statedOf.size) for (const word of ['user', 'typed', 'chosen', 'bad']) setStated(id, word, false);
     N.setState(id, STATE_CHECKED_DIRTY | STATE_CHECKED, false);
     choices++;
   }
-  cloningHooked = () => controls.size > 0 || alreadyStarted.size > 0;
+  cloningHooked = () => controls.size > 0 || alreadyStarted.size > 0 || statedOf.size > 0;
   cloningSteps = (from, to) => {
+    if (statedOf.get(from)?.has('user')) setStated(to, 'user', true);
     const c = controls.get(from);
     if (c) {
       const { selection, ...copied } = c;
@@ -1538,7 +1903,8 @@
             } else if (beforeGroup) setCheckedness(beforeGroup, true, false);
             else if (!before) setCheckedness(id, false, false);
           },
-          run() {
+          run(event) {
+            if (event && eventTrusted.has(event)) changedByUser(id);
             if (!isConnected(id)) return;
             if (type === 'radio' && before) return;
             fireSimple(id, 'input', { bubbles: true, composed: true });
@@ -1615,7 +1981,12 @@
   function submitForm(form, submitter) {
     if (!form || submitting.has(form) || !isConnected(form)) return;
     submitting.add(form);
+    for (const e of formElements(form)) changedByUser(e);
     try {
+      if (getA(form, 'novalidate') === null && (!submitter || getA(submitter, 'formnovalidate') === null)) {
+        const unheard = [];
+        if (!checkForm(form, unheard)) return void reportFields(unheard);
+      }
       const event = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: submitter ? wrap(submitter) : null });
       if (!fireEvent(wrap(form), event)) return;
       const method = asciiLower(getA(submitter, 'formmethod') ?? getA(form, 'method') ?? 'get');
@@ -1781,7 +2152,7 @@
   //   decodes (src/image: decode.rs, the host's own decoder), its bytes asked for when a canvas first draws it, `from`
   //   'bytes' (kept with the record: a Blob's, captured as the request started, or a download the host keeps no copy
   //   of), 'data' (its URL parsed again), 'fetch' (the host's file) or 'kept' (the host's copy of a download, `key`).
-  //   'svg': an SVG (the host shows it, a canvas gets no pixels of it). 'unknown': an image the bridge cannot read
+  //   'svg': an SVG (svgRecord), `from` as a raster's. 'unknown': an image the bridge cannot read
   //   (another origin without 'net', a host that tells nothing but that it has the file): it loads, sized 0 x 0, and a
   //   canvas draws nothing of it, tainted all the same. `shown`: the host was given its bytes (image.put).
   // The img's own state, by id and forgotten with its node (09-host.js) as its pending request and its naturals are:
@@ -1808,8 +2179,32 @@
   // The size as it shows, orientation and format of an image's bytes (a Uint8Array, or base64), natively; null for
   // what the bridge does not decode (an SVG, no image).
   const imageInfoOf = (source) => (typeof N.imageInfo === 'function' && source !== null && source !== undefined ? N.imageInfo(source) : null);
-  // Whether the page's own bytes (a Blob's, a data: URL's) are an SVG's text.
-  const looksLikeSvg = (bytes) => /<svg[\s>/]/i.test(String.fromCharCode.apply(null, bytes.subarray(0, 4096)));
+  // An SVG image's sides as its root says them, [width, height, ratio], -1 where it says none (src/image/svg.rs), of its bytes
+  // or their base64, natively; null for what is no SVG.
+  const svgSidesOf = (source) => (typeof N.svgInfo === 'function' && source !== null && source !== undefined ? N.svgInfo(source) : null);
+  // The size of an SVG image where nothing says another, `w` by `h` being the default object size (CSS Images 3 §5.3): an img's
+  // 300 by 150, or the canvas that draws it.
+  function svgSizeIn(width, height, ratio, w, h) {
+    if (width >= 0) return [width, height >= 0 ? height : ratio > 0 ? width / ratio : h];
+    if (height >= 0) return [ratio > 0 ? height * ratio : w, height];
+    return !(ratio > 0) ? [w, h] : w / h > ratio ? [h * ratio, h] : [w, w / ratio];
+  }
+  // The record of an SVG image: `sides`, svgSidesOf's, when its bytes were read (its size is then Edge 159's: whole pixels);
+  // null, the size the host told, until a canvas draws it. `n`: its number, by which its drawings are kept (0864-canvas.js).
+  let svgRecordCount = 0;
+  function svgRecord(rec, sides) {
+    rec.kind = 'svg';
+    rec.n = ++svgRecordCount;
+    rec.sides = sides;
+    if (sides) {
+      const size = svgSizeIn(sides[0], sides[1], sides[2], 300, 150);
+      rec.w = Math.round(size[0]);
+      rec.h = Math.round(size[1]);
+    }
+    return rec;
+  }
+  // Whether a Blob is typed as an SVG image: Blink takes one by its type alone, whatever its text.
+  const isSvgType = (type) => /^image\/svg\+xml\s*(?:;|$)/i.test(type);
   // How an img asks for its image, by its `crossorigin` attribute (null for none): `no-cors`, `cors`, or `cors+` with the
   // user's cookies. What CORS let the page read is not what it was only let show: each has its own request and record.
   const imageMode = (crossOrigin) => (crossOrigin === null ? 'no-cors' : String(crossOrigin).toLowerCase() === 'use-credentials' ? 'cors+' : 'cors');
@@ -1873,7 +2268,7 @@
   // host: what was shown of it stays shown (its FIFO lets it go). `record`: blobData's { bytes, type }.
   function putBlobImage(url, record) {
     if (!record || !record.length || record.length > MAX_REMOTE_IMAGE_BYTES) return;
-    if (record.type !== 'image/svg+xml' && !imageInfoOf(record.bytes)) return;
+    if (!isSvgType(record.type) && !imageInfoOf(record.bytes)) return;
     putHostImage(url, record.bytes);
   }
   function rememberRemoteImage(key, value) {
@@ -1919,15 +2314,16 @@
             })();
             chunks.length = 0;
             // (Its size as it shows from its bytes, natively: the bytes of another origin go through no built-in a
-            // page may replace; the host's answer for what the bridge does not decode, an SVG.)
-            const info = imageInfoOf(out);
+            // page may replace.)
+            const info = imageInfoOf(out), sides = info ? null : svgSidesOf(out);
             const sz = putHostImage(rawSrc, out);
             // (The host keeps a copy: a canvas asks it for its bytes; when it keeps none, the record does. `cors`: with
             // 'net' the realm reads another origin's answers as its fetch does (076-net.js), so an img with a
             // crossorigin attribute leaves a canvas clean.)
             const rec = info && sz ? { url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: rawSrc, held: 0, shown: true, cors: true }
               : info ? { url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes: out, held: out.length, shown: false, cors: true }
-              : sz ? { url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true } : null;
+              : sz ? svgRecord({ url: href, w: sz[0], h: sz[1], from: 'kept', key: rawSrc, held: 0, shown: true, cors: true }, sides)
+              : sides ? svgRecord({ url: href, from: 'bytes', bytes: out, held: out.length, shown: false, cors: true }, sides) : null;
             remoteImageCache.set(rawSrc, rec);
             resolve(rec);
           },
@@ -1948,18 +2344,18 @@
     return pending;
   }
   // The image at `href` (absolute; `raw`, the URL as written, names the host's own copy of a Blob's bytes), as a
-  // record, or null when there is none. `blob`: a blob: URL's bytes, captured as the request started. `crossOrigin`:
-  // the img's crossorigin attribute, null for none.
+  // record, or null when there is none. `blob`: a blob: URL's bytes and type, captured as the request started.
+  // `crossOrigin`: the img's crossorigin attribute, null for none.
   function imageRecordAt(href, raw, doc, blob, crossOrigin = null) {
     const known = imageResources.get(imageName(href, crossOrigin));
     if (known) return rememberImage(known);
     if (href.startsWith('blob:')) {
       if (!blob) return null;
-      const info = imageInfoOf(blob);
-      const sz = putHostImage(raw, blob);
-      if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes: blob, held: blob.length, shown: !!sz });
-      if (sz || looksLikeSvg(blob)) return rememberImage({ url: href, kind: 'svg', w: sz ? sz[0] : 0, h: sz ? sz[1] : 0, held: 0, shown: !!sz });
-      return null;
+      const { bytes } = blob, info = imageInfoOf(bytes), sides = info || !isSvgType(blob.type) ? null : svgSidesOf(bytes);
+      if (!info && !sides) return null;
+      const sz = putHostImage(raw, bytes);
+      if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: !!sz });
+      return rememberImage(svgRecord({ url: href, from: 'bytes', bytes, held: bytes.length, shown: !!sz }, sides));
     }
     if (href.startsWith('data:')) {
       // Its bytes sniffed whatever type it says (Blink's decoders know a format by its signature); an SVG only by its type.
@@ -1967,8 +2363,8 @@
       if (body === null) return null;
       const info = imageInfoOf(body);
       if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'data', held: 0 });
-      if (/^data:\s*image\/svg\+xml\s*[;,]/i.test(href)) return rememberImage({ url: href, kind: 'svg', w: 0, h: 0, held: 0 });
-      return null;
+      const sides = /^data:\s*image\/svg\+xml\s*[;,]/i.test(href) ? svgSidesOf(body) : null;
+      return sides ? rememberImage(svgRecord({ url: href, from: 'data', held: 0 }, sides)) : null;
     }
     // Another origin's, without 'net': the host's, when it fetches the web for the page (otherOriginImage).
     const origin = originOfAddress(href);
@@ -1988,8 +2384,8 @@
       if (fetched === null) return null;
       const info = imageInfoOf(fetched.source);
       if (info) return rememberImage({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'fetch', held: 0 });
-      if (/image\/svg\+xml/i.test(fetched.type)) return rememberImage({ url: href, kind: 'svg', w: 0, h: 0, held: 0 });
-      return null;
+      const sides = /image\/svg\+xml/i.test(fetched.type) ? svgSidesOf(fetched.source) : null;
+      return sides ? rememberImage(svgRecord({ url: href, from: 'fetch', held: 0 }, sides)) : null;
     }
     return { url: href, kind: 'unknown', w: 0, h: 0, held: 0 };
   }
@@ -2011,12 +2407,9 @@
     if (typeof answer === 'string' && answer !== '') try { size = JSON.parse(answer); } catch { size = null; }
     if (!Array.isArray(size) || size.length < 2) return undefined;
     const [w, h, svg, may, passing] = size, readable = may === undefined ? own : may === 1;
-    const rec = { url: href, name: imageName(href, crossOrigin), asked, kind: svg ? 'svg' : 'raster', w: w | 0, h: h | 0, held: 0, cors: !own && readable, tainted: !readable };
-    if (!svg) {
-      rec.from = own && readable ? 'fetch' : 'kept';
-      rec.key = href + '\n' + imageMode(crossOrigin);
-      rec.crossOrigin = crossOrigin;
-    }
+    const rec = { url: href, name: imageName(href, crossOrigin), asked, kind: 'raster', w: w | 0, h: h | 0, held: 0, cors: !own && readable, tainted: !readable,
+      from: own && readable ? 'fetch' : 'kept', key: href + '\n' + imageMode(crossOrigin), crossOrigin };
+    if (svg) svgRecord(rec, null);
     if (passing) rec.holders = new Set();
     return rememberImage(rec);
   }
@@ -2072,9 +2465,8 @@
     if (fetched === null) return null;
     const cors = crossOrigin !== null && fetched.response === 'cors', opaque = fetched.response === 'opaque';
     if (Array.isArray(kept) && kept.length >= 2) {
-      const w = kept[0], h = kept[1];
-      return remember(kept[2] ? { url: href, kind: 'svg', w, h, held: 0, shown: true, cors, tainted: !cors }
-        : { url: href, kind: 'raster', w, h, from: 'kept', key: href + (opaque ? '\nno-cors' : '\ncors'), held: 0, shown: true, cors, tainted: !cors });
+      const rec = { url: href, kind: 'raster', w: kept[0], h: kept[1], from: 'kept', key: href + (opaque ? '\nno-cors' : '\ncors'), held: 0, shown: true, cors, tainted: !cors };
+      return remember(kept[2] ? svgRecord(rec, null) : rec);
     }
     const bytes = fetched.source;
     if (!fetched.given && typeof bytes !== 'string' || !bytes.length) return unknown;
@@ -2082,7 +2474,7 @@
     const sz = putHostImage(raw, bytes);
     if (info && sz) return remember({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors });
     if (info) return remember({ url: href, kind: 'raster', w: info[0], h: info[1], from: 'bytes', bytes, held: bytes.length, shown: false, cors, tainted: !cors });
-    if (sz) return remember({ url: href, kind: 'svg', w: sz[0], h: sz[1], held: 0, shown: true, cors, tainted: !cors });
+    if (sz) return remember(svgRecord({ url: href, w: sz[0], h: sz[1], from: 'kept', key: raw, held: 0, shown: true, cors, tainted: !cors }, svgSidesOf(bytes)));
     return null;
   }
   // A data: URL's payload as N.imageInfo and N.imageDecode take it (base64 as it is, other text as its bytes), or null.
@@ -2399,9 +2791,9 @@
   }
   function blobAt(href) {
     const record = href.startsWith('blob:') && blobURLs.has(href) ? blobData.get(blobURLs.get(href)) : null;
-    return record ? record.bytes : null;
+    return record ? { bytes: record.bytes, type: record.type } : null;
   }
-  // The request `n` of an img of `doc`, for the image at `href` (none for ''), `blob` its bytes when it is a blob's.
+  // The request `n` of an img of `doc`, for the image at `href` (none for ''), `blob` its bytes and type when it is a blob's.
   function askImage(id, n, doc, state, href, blob, pin = liveWrapper(id)) {
     const { raw } = state;
     // (The img's wrapper, held until the request ends: an image script made and let go of, `new Image()` given a src,
@@ -2611,6 +3003,7 @@
   });
   iface('HTMLEmbedElement', 'embed', (c) => reflect(c, 'src:u type width height align name'));
   iface('HTMLObjectElement', 'object', (c) => {
+    validated(c);
     reflect(c, 'data:u type name useMap:s:usemap width height align archive code declare:b hspace:n standby vspace:n codeBase:u:codebase codeType:s:codetype border');
     Object.defineProperties(c.prototype, {
       form: { get() { return wrap(formOwner(this[ID])); }, configurable: true },
@@ -3284,8 +3677,8 @@
         } else submitForm(this[ID], 0);
       },
       reset() { resetForm(this[ID]); },
-      checkValidity() { return true; },
-      reportValidity() { return true; },
+      checkValidity() { return checkForm(this[ID]); },
+      reportValidity() { const unheard = [], right = checkForm(this[ID], unheard); reportFields(unheard); return right; },
     });
   });
   iface('HTMLLabelElement', 'label', (c) => {
@@ -3300,16 +3693,27 @@
     Object.defineProperties(c.prototype, {
       form: { get() { return wrap(formOwner(this[ID])); }, configurable: true },
       labels: { get() { return labelsOf(this[ID]); }, configurable: true },
+    });
+    validated(c);
+  };
+  function validated(c) {
+    Object.defineProperties(c.prototype, {
       validity: { get() { return validityOf(this[ID]); }, configurable: true },
-      validationMessage: { get() { return control(this[ID]).customValidity || ''; }, configurable: true },
-      willValidate: { get() { return !isDisabledControl(this[ID]); }, configurable: true },
+      validationMessage: { get() { const [flags, told] = judged(this[ID], pageLanguages[0]); return flags & NOT_JUDGED ? '' : customMessages.get(this[ID]) ?? told; }, configurable: true },
+      willValidate: { get() { return (judged(this[ID])[0] & NOT_JUDGED) === 0; }, configurable: true },
     });
     Object.assign(c.prototype, {
-      checkValidity() { return true; },
-      reportValidity() { return true; },
-      setCustomValidity(m) { control(this[ID]).customValidity = String(m); },
+      checkValidity() { return checkField(this[ID]); },
+      reportValidity() { const unheard = [], right = checkField(this[ID], unheard); reportFields(unheard); return right; },
+      setCustomValidity(message) {
+        if (arguments.length === 0) throw new TypeError(`Failed to execute 'setCustomValidity' on '${this.constructor.name}': 1 argument required, but only 0 present.`);
+        message = String(message);
+        if (message) customMessages.set(this[ID], message);
+        else customMessages.delete(this[ID]);
+        setStated(this[ID], 'custom', message !== '');
+      },
     });
-  };
+  }
   iface('HTMLInputElement', 'input', (c) => {
     reflect(c, 'accept alt autocomplete defaultChecked:b:checked dirName:s:dirname disabled:b formAction:u:formaction formNoValidate:b:formnovalidate ' +
       'formTarget:s:formtarget height:n max maxLength:l:maxlength min minLength:l:minlength multiple:b name pattern placeholder readOnly:b:readonly ' +
@@ -3338,7 +3742,7 @@
         enumerable: true, configurable: true,
       },
       valueAsDate: { get() { const n = this.valueAsNumber; return ['date', 'month', 'week', 'time'].includes(this.type) && !Number.isNaN(n) ? new Date(n) : null; }, set(d) { this.value = d ? d.toISOString().slice(0, 10) : ''; }, configurable: true },
-      files: { get() { return inputType(this[ID]) === 'file' ? control(this[ID]).files || [] : null; }, set(v) { if (inputType(this[ID]) === 'file') control(this[ID]).files = v; }, configurable: true },
+      files: { get() { return inputType(this[ID]) === 'file' ? control(this[ID]).files || [] : null; }, set(v) { if (inputType(this[ID]) === 'file') setFiles(this[ID], v); }, configurable: true },
       list: { get() { const l = getA(this[ID], 'list'); if (!l) return null; const e = N.elements(N.root(this[ID]), 3, l)[0]; return e && isHtml(e, 'datalist') ? wrap(e) : null; }, configurable: true },
       ...Object.fromEntries(['selectionStart', 'selectionEnd', 'selectionDirection'].map((name, i) => [name, {
         // (None in an address or a number, though the user selects in one.)
@@ -3354,7 +3758,7 @@
       }])),
     });
     Object.assign(c.prototype, {
-      select() { if (isTextField(this[ID])) selectInField(this[ID], 0, inputValue(this[ID]).length, 'none', SELECT); },
+      select() { if (isTextField(this[ID])) selectInField(this[ID], 0, fieldText(this[ID]).length, 'none', SELECT); },
       setSelectionRange(start, end, direction = 'none') {
         if (!SELECTABLE_INPUTS.has(inputType(this[ID]))) throw noSelection(this[ID], "Failed to execute 'setSelectionRange' on");
         selectByScript(this[ID], start, end, direction);
@@ -3383,7 +3787,7 @@
   const isTextField = (id) => isElementId(id) && (isHtml(id, 'textarea') || (isHtml(id, 'input') && TEXT_INPUTS.has(inputType(id))));
   const SELECTABLE_INPUTS = new Set(['text', 'search', 'tel', 'url', 'password']);
   const noSelection = (id, what) => fail('InvalidStateError', `${what} 'HTMLInputElement': The input element's type ('${inputType(id)}') does not support selection.`);
-  const fieldText = (id) => (isHtml(id, 'textarea') ? textareaValue(id) : inputValue(id));
+  const fieldText = (id) => (isHtml(id, 'textarea') ? textareaValue(id) : controls.get(id)?.shown ?? inputValue(id));
   // A text control's selection: [start, end, direction]. At its start until something moves it: only a value a script
   // sets, or what is typed, takes the caret to its end.
   function selectionOf(id) {
@@ -3572,7 +3976,7 @@
       defaultValue: { get() { return N.string(this[ID], 4); }, set(v) { this.textContent = v; }, enumerable: true, configurable: true },
       value: {
         get() { return textareaValue(this[ID]); },
-        set(v) { const s = control(this[ID]), old = textareaValue(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; hostProperty(this[ID], 'value', s.value); if (old !== s.value) caretToEnd(this[ID], s.value.length); },
+        set(v) { const s = control(this[ID]), old = textareaValue(this[ID]); s.value = (v === null ? '' : String(v)).replace(/\r\n?/g, '\n'); s.dirty = true; fieldChanges++; if (statedOf.size) setStated(this[ID], 'typed', false); hostProperty(this[ID], 'value', s.value); if (old !== s.value) caretToEnd(this[ID], s.value.length); },
         enumerable: true, configurable: true,
       },
       textLength: { get() { return textareaValue(this[ID]).length; }, configurable: true },

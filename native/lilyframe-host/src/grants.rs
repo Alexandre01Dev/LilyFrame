@@ -143,6 +143,16 @@ impl Grants {
         Grants::default()
     }
 
+    /// Whether the page has a power beyond a web page's: it then shares its world with none of its iframes, however much
+    /// they are of its origin (`family.rs`), as they would reach it through `parent` and an iframe inherits none (C3, audit
+    /// 2026-11-25). Not one: the memory its scripts may use (theirs too, `frame_lines`), the network, and `plugin` where
+    /// no library was loaded as one (`libraries`: it is then the channel of an Electron page's preload, which no script of
+    /// the page has). A grant added here is one until this says otherwise.
+    pub fn powers(&self, libraries: bool) -> bool {
+        let common = Grants { scripts_memory: self.scripts_memory.clone(), net: self.net.clone(), plugin: self.plugin && !libraries, ..Grants::default() };
+        *self != common
+    }
+
     /// Whether nothing is granted.
     pub fn is_empty(&self) -> bool {
         *self == Grants::default()
@@ -614,6 +624,13 @@ mod tests {
         assert!(Grants::parse_option("fs-read").is_err(), "fs-read without its folders");
         assert!(Grants::parse_option("fs").is_err(), "fs without its folders");
         assert!(Grants::parse_option("everything").is_err());
+        // Each is a power that keeps the page's iframes out of its world, but what an Electron page's preload alone has.
+        for one in ["pty", "node", "clipboard-read", "clipboard-write", "trusted-bytecode", "open-external", "froglet-native"] {
+            assert!(Grants::parse_option(one).unwrap().powers(false), "{one}");
+        }
+        assert!(g.powers(false) && r.powers(false));
+        let (plugin, net) = (Grants { plugin: true, ..Grants::none() }, Grants { net: Some(vec!["*".into()]), scripts_memory: Some("384M".into()), ..Grants::none() });
+        assert_eq!([plugin.powers(true), plugin.powers(false), net.powers(true), Grants::none().powers(true)], [true, false, false, false]);
         assert!(Grants::parse_option(r"fs=\\server\share").is_err(), "a share");
         assert!(Grants::parse_option(&format!("fs={}", a.join("missing").display())).is_err());
     }

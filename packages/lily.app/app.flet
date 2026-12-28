@@ -25,6 +25,16 @@ import lily.app.strings.{LocaleFile, Strings, checkStrings, emitStrings};
 import lily.app.generate.{emitModel, emitView, emitTheme, importedNames};
 import lily.app.plugins.{PluginDecl, CommandDecl, readPlugin, merge};
 
+/// Read the version of the Lily app tool.
+///
+/// **Failure behavior**
+///
+/// The value is compiled into the tool. No filesystem lookup is performed.
+///
+/// @example
+/// ```froglet
+/// version();
+/// ```
 export fun version(): String {
     return "0.1.0";
 }
@@ -303,6 +313,16 @@ fun themeOf(app: AppDecl, diags: List<Diag>, notes: List<String>): List<Palette>
     return palettes;
 }
 
+/// Run the lily check or generation command and return its process status.
+///
+/// **Failure behavior**
+///
+/// Returns 2 on usage errors, 1 for reported validation errors and 0 on success. File operations also require the project filesystem grant.
+///
+/// @example
+/// ```froglet
+/// main(["check"]);
+/// ```
 export fun main(args: List<String>): Int {
     Options o = options(args);
     List<Diag> diags = [];

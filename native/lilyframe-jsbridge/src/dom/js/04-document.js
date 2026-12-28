@@ -34,7 +34,7 @@
   // what its own markup says, a `<base>` least of all), and its base URL as it was then, which no `<base>` there changes
   // later. Its realm asks the one that made it as it starts: the document's wrapper maker is still the other's, and no page
   // has reached the functions used here.
-  makeWrapper.pageMade = (doc) => ({ __proto__: null, base: documents.get(doc)?.base, origin: ownOrigin(), opaque: ofNoOrigin() });
+  makeWrapper.pageMade = (doc) => ({ __proto__: null, base: documents.get(doc)?.base, origin: ownOrigin(), opaque: ofNoOrigin(), state: documents.get(doc), take: (id) => takeState(id) });
   const madeBy = (realmParent && shared.makerOf(N.main())?.pageMade?.(N.main())) || { __proto__: null, base: undefined, origin: null, opaque: false };
   function documentElementOf(doc) {
     for (let c = N.first(doc); c; c = N.next(c)) if (N.kind(c) === 1) return c;
@@ -421,9 +421,10 @@
     get currentScript() { return this[ID] === N.main() ? currentScript : null; }
     open() {
       if (documents.get(this[ID])?.kind === 'xml') throw fail('InvalidStateError', 'open() is for HTML documents.');
+      writerOf(this[ID])?.open();
       return this;
     }
-    close() {}
+    close() { writerOf(this[ID])?.close(); }
     write(...text) { documentWrite(this[ID], text.join('')); }
     writeln(...text) { documentWrite(this[ID], text.join('') + '\n'); }
     get defaultView() { return this[ID] === N.main() ? G : null; }
@@ -455,7 +456,9 @@
       forceLayout();
       const h = hostCall('hit', JSON.stringify([+x, +y]));
       const n = h ? pointerTarget(N.byHostId(+h)) : 0;
-      return n ? wrap(n) : null;
+      if (n) return wrap(n);
+      // (On nothing in its window: the page itself, Edge 159.)
+      return +x >= 0 && +y >= 0 && +x < G.innerWidth && +y < G.innerHeight && this[ID] === mainDocument ? this.documentElement : null;
     }
     elementsFromPoint(x, y) {
       const e = this.elementFromPoint(x, y);
@@ -479,6 +482,7 @@
     getAnimations() { return animationsOf(this[ID], false, true); }
     get timeline() { return documentTimeline(this[ID]); }
     startViewTransition(callbackOptions = undefined) { return startViewTransition(callbackOptions); }
+    get activeViewTransition() { return activeTransition && this[ID] === N.main() ? activeTransition.transition : null; }
     get onreadystatechange() { return handlerOf(this, 'readystatechange'); }
     set onreadystatechange(v) { setHandler(this, 'readystatechange', v); }
     get onvisibilitychange() { return handlerOf(this, 'visibilitychange'); }
@@ -709,6 +713,7 @@
     serializeToString(root) {
       if (root instanceof Attr) return '';
       requireNode(root, 'serializeToString');
+      settleStyles();
       return serializeXml(idOf(root), true);
     }
   }

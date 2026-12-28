@@ -1,0 +1,9 @@
+project guide {
+    include std
+    startup = "main.flet"
+    dependencies {
+        engine.shader { path = "../../packages/engine.shader" }
+    }
+    capabilities ffi
+    native engine { osx-arm64 = "native/libengine.dylib" }
+}

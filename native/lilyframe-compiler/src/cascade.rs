@@ -667,7 +667,7 @@ pub struct ContainerBox {
 
 /// What an @container rule's condition is kept as among a rule's conditions: this mark, its container's name (empty
 /// for any), this mark again, then its query.
-const CONTAINER_MARK: char = '\u{1}';
+pub(crate) const CONTAINER_MARK: char = '\u{1}';
 
 pub struct Cascade {
     /// The style sheets of the page's shadow trees.
@@ -761,6 +761,10 @@ pub struct Cascade {
     scroll_parts: Option<(usize, bool)>,
     /// The custom properties its rules and keyframes read (`reads_custom`), for as many of both.
     custom_read: Option<((usize, usize), HashMap<String, u32>)>,
+    /// `readers_of`, once asked: of how many rules and keyframes.
+    custom_readers: Option<((usize, usize), HashMap<String, Rc<Invalidation>>)>,
+    /// `forces_a_transform_or_an_opacity`, once asked: of how many rules.
+    forced: Option<(usize, bool)>,
     /// Whether a rule styles a first line (`has_first_line`), for as many rules.
     first_line: Option<(usize, bool)>,
     /// What a change of each reaches, found once asked.
@@ -782,6 +786,8 @@ pub struct Cascade {
     pub registered: HashMap<String, Rc<crate::registered::Registered>>,
     /// Its @function rules (CSS Mixins 1), None without one.
     pub(crate) functions: Option<Rc<crate::compiler::Functions>>,
+    /// Its @view-transition rules, in their order (`reuse::Other::Navigates`).
+    navigates: Vec<(Rc<[String]>, Option<String>)>,
     /// Whether what was made of the rules is forgotten already for the sheet being added.
     rules_added: bool,
     /// The same, listed once asked for.
@@ -1459,6 +1465,7 @@ fn compound_features(compound: &selector::Compound, out: &mut Vec<(u8, selector:
             Simple::Attribute(a) => out.push((3, selector::intern(&a.name.to_ascii_lowercase()))),
             Simple::Pseudo(p) if p.name == "has" => {}
             Simple::Pseudo(p) if p.name == "part" => out.push((3, selector::intern("part"))),
+            Simple::Pseudo(p) if p.name.starts_with("active-view-transition") => out.push((3, selector::intern(selector::VIEW_TRANSITION))),
             Simple::Pseudo(p) => {
                 out.push((4, selector::intern(&p.name)));
                 if let Some(list) = &p.selectors {
@@ -1579,7 +1586,8 @@ fn precedence(a: &Found, b: &Found) -> Ordering {
 ///
 /// A property's `revert-layer` rolls its cascade back to the layers under its own: it is dropped, and with it each
 /// declaration of that property it outranks in the same origin, importance and layer. `revert` rolls back to the
-/// origin under its own: each it outranks in the same origin goes. Both of the `all` shorthand do so for every property
+/// origin under its own: each it outranks in the same origin goes. `revert-rule` (Cascade 6 §6.3) rolls back its own rule, or its
+/// style attribute: each of that one's it outranks goes. All of the `all` shorthand do so for every property
 /// but `direction`, `unicode-bidi` and the custom ones; its other values (`initial`, `inherit`, `unset`) stand for
 /// each property declared for the element and the inherited ones, at its place. What is left falls to the lower
 /// declarations, which come first (Kassina's `all: revert-layer` under `[data-kx]` in its `lf-page` layer: a div a
@@ -1595,14 +1603,16 @@ fn resolved(found: Vec<Found>) -> (Vec<Cascaded>, Vec<String>) {
     let mut keep = vec![true; n];
     for i in (0..n).rev() {
         let kind = wide(&found[i].value.declaration);
-        if !keep[i] || !matches!(kind, Some("revert" | "revert-layer")) {
+        if !keep[i] || !matches!(kind, Some("revert" | "revert-layer" | "revert-rule")) {
             continue;
         }
         keep[i] = false;
         let property = found[i].value.declaration.property.to_ascii_lowercase();
         let user_agent = |f: &Found| f.rank == 0 || f.rank == 5;
         for j in 0..i {
-            let same = if kind == Some("revert-layer") {
+            let same = if kind == Some("revert-rule") {
+                found[j].order == found[i].order && user_agent(&found[j]) == user_agent(&found[i])
+            } else if kind == Some("revert-layer") {
                 found[j].rank == found[i].rank && compare_layers(&found[j].layer, &found[i].layer) == Ordering::Equal
             } else {
                 user_agent(&found[j]) == user_agent(&found[i])
@@ -1669,13 +1679,13 @@ fn wide(d: &Declaration) -> Option<&'static str> {
     WIDE.iter().find(|w| v.eq_ignore_ascii_case(w)).copied()
 }
 
-/// Whether a declaration takes others' place (`resolved`): `revert`, `revert-layer`, the `all` shorthand.
+/// Whether a declaration takes others' place (`resolved`): `revert`, `revert-layer`, `revert-rule`, the `all` shorthand.
 fn resets(d: &Declaration) -> bool {
-    matches!(wide(d), Some("revert" | "revert-layer")) || d.property.eq_ignore_ascii_case("all")
+    matches!(wide(d), Some("revert" | "revert-layer" | "revert-rule")) || d.property.eq_ignore_ascii_case("all")
 }
 
 /// The CSS-wide keywords as `resolved` reads them.
-const WIDE: &[&str] = &["revert-layer", "revert", "initial", "inherit", "unset"];
+const WIDE: &[&str] = &["revert-layer", "revert-rule", "revert", "initial", "inherit", "unset"];
 
 /// Inherited properties the compiler's list leaves to their own code: `all: initial` sets them too.
 const ALSO_INHERITED: &[&str] = &["color", "visibility", "cursor", "font-variant", "text-shadow", "list-style-type", "list-style-position", "quotes"];
@@ -1763,6 +1773,8 @@ impl Cascade {
             has_names: None,
             scroll_parts: None,
             custom_read: None,
+            forced: None,
+            custom_readers: None,
             first_line: None,
             invalidation_cache: Default::default(),
             subject_cache: Default::default(),
@@ -1772,6 +1784,7 @@ impl Cascade {
             keyframes: HashMap::default(),
             registered: HashMap::default(),
             functions: None,
+            navigates: Vec::new(),
             registered_names: Default::default(),
             rules_added: false,
             starting: Vec::new(),
@@ -2077,16 +2090,8 @@ impl Cascade {
                     self.flatten(rules, origin, sheet, &direct_rules(&path), Some(&full), unknown);
                 }
                 Rule::Block { name, prelude, rules } if name == "container" => {
-                    // CSS Conditional 5 §3: `[<name>]? <condition>`, answered per element against its nearest
-                    // container of that name (`container_holds`).
-                    let prelude = prelude.trim();
-                    let (container, query) = match prelude.split_once(|ch: char| ch.is_whitespace() || ch == '(') {
-                        _ if prelude.starts_with('(') || prelude.starts_with("not") || prelude.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("style(")) => ("", prelude),
-                        Some((n, _)) => (n, prelude[n.len()..].trim()),
-                        None => (prelude, ""),
-                    };
                     self.container_rules = true;
-                    let condition = format!("{CONTAINER_MARK}{container}{CONTAINER_MARK}{}", lowered_query(query));
+                    let condition = container_condition(&prelude);
                     self.with_condition(Some(&condition), |c| c.flatten(rules, origin, sheet, layer, layer_name, unknown));
                 }
                 // (A shadow tree's are not kept: they would be matched in every tree.)
@@ -2124,6 +2129,15 @@ impl Cascade {
                     }
                 }
                 Rule::At { name, prelude } if name == "import" => self.import(&prelude, origin, layer_name),
+                Rule::Property { name, descriptors } if name == crate::css_parser::VIEW_TRANSITION_RULE => {
+                    let value = |name: &str| descriptors.iter().rev().find(|d| d.property.eq_ignore_ascii_case(name)).map(|d| d.value.trim());
+                    // (Of the document alone.)
+                    if self.adding == DOCUMENT_SHEETS {
+                        let types = value("types").filter(|types| !types.eq_ignore_ascii_case("none")).unwrap_or("").to_string();
+                        let auto = value("navigation").is_some_and(|v| v.eq_ignore_ascii_case("auto"));
+                        self.add_other(reuse::Other::Navigates(self.conditions.clone(), auto.then_some(types)));
+                    }
+                }
                 Rule::Property { name, descriptors } => {
                     let pairs: Vec<(String, String)> = descriptors.iter().map(|d| (d.property.to_ascii_lowercase(), d.value.clone())).collect();
                     if let Some((name, registered)) = crate::registered::register(&name, &pairs) {
@@ -2135,7 +2149,7 @@ impl Cascade {
                 Rule::CounterStyle { name, descriptors } => self.add_counter_style(&name, &descriptors),
                 // (A shadow tree's are its own: not kept. Names are compared as the values naming them are kept.)
                 Rule::PositionTry { name, declarations } => {
-                    let name = name.trim().to_lowercase();
+                    let name = name.trim().to_string();
                     if self.adding == DOCUMENT_SHEETS && name.starts_with("--") {
                         self.add_other(reuse::Other::PositionTry(name, Rc::new(declarations)));
                     }
@@ -2398,6 +2412,8 @@ impl Cascade {
         self.has_names = None;
         self.scroll_parts = None;
         self.custom_read = None;
+        self.forced = None;
+        self.custom_readers = None;
         self.first_line = None;
         self.invalidation_cache = Default::default();
         self.subject_cache = Default::default();
@@ -2742,6 +2758,13 @@ impl Cascade {
         }
     }
 
+    /// The types of the view transition a navigation from this page, or to it, has (`@view-transition { navigation: auto }`,
+    /// CSS View Transitions 2 §2.2): the last rule's whose conditions hold; None without one.
+    pub fn navigation_transition(&self) -> Option<&str> {
+        let there = |conditions: &[String]| conditions.iter().all(|query| query.starts_with(CONTAINER_MARK) || self.evaluate(query) != Some(false));
+        self.navigates.iter().rev().find(|(conditions, _)| there(conditions)).and_then(|(_, types)| types.as_deref())
+    }
+
     /// Whether the page has @starting-style rules.
     pub fn has_starting_style(&self) -> bool {
         !self.starting.is_empty()
@@ -2775,11 +2798,9 @@ impl Cascade {
 
     /// Whether an @container rule asks a `style()`: any element is then a container (CSS Conditional 5 §3.3).
     pub fn asks_styles(&self) -> bool {
-        self.container_rules
-            && *self.contained_styles.get_or_init(|| {
-                let asks = |c: &String| c.starts_with(CONTAINER_MARK) && c.contains("style(");
-                self.entries.iter().any(|e| e.contained && e.conditions.iter().any(asks))
-            })
+        let asks = |c: &String| c.starts_with(CONTAINER_MARK) && c.contains("style(");
+        self.container_rules && *self.contained_styles.get_or_init(|| self.entries.iter().any(|e| e.contained && e.conditions.iter().any(asks)))
+            || self.functions.as_ref().is_some_and(|all| all.values().flatten().any(|f| f.queries().any(asks)))
     }
 
     /// Whether each @container condition among `conditions` holds for `element`, or for a pseudo-element of it
@@ -3259,6 +3280,68 @@ impl Cascade {
             self.custom_read = Some((of, times));
         }
         self.custom_read.as_ref().and_then(|(_, times)| times.get(name)).copied().unwrap_or(0)
+    }
+
+    /// The elements a declaration that reads a custom property may be for: those the subjects of its rules may be, all of them
+    /// for a keyframe's or a function's, and for a subject that names nothing.
+    pub fn readers_of(&mut self, name: &str) -> Rc<Invalidation> {
+        let of = (self.entries.len(), self.keyframes_journal.len());
+        if self.custom_readers.as_ref().is_none_or(|(at, _)| *at != of) {
+            self.custom_readers = Some((of, HashMap::default()));
+        }
+        if let Some(known) = self.custom_readers.as_ref().and_then(|(_, known)| known.get(name)) {
+            return known.clone();
+        }
+        let mut names = HashSet::default();
+        let mut reads = |value: &str| {
+            names.clear();
+            value.contains(name) && {
+                names_read(value, &mut names);
+                names.contains(name)
+            }
+        };
+        let mut readers = Invalidation::default();
+        let elsewhere = self.keyframes.values().flatten().flat_map(|(_, ds)| ds.iter().map(|d| d.value.as_str()));
+        let functions = self.functions.iter().flat_map(|f| f.values().flatten()).flat_map(|f| f.values());
+        readers.all = elsewhere.chain(functions).any(&mut reads);
+        for entry in self.entries.iter() {
+            if !readers.all && entry.declarations.iter().any(|d| reads(&d.value)) {
+                match entry.selector.compounds.last() {
+                    Some(subject) => readers.add(&keys_of(subject)),
+                    None => readers.all = true,
+                }
+            }
+        }
+        let readers = Rc::new(readers);
+        self.custom_readers.as_mut().expect("made above").1.insert(name.to_string(), readers.clone());
+        readers
+    }
+
+    /// Whether a rule's selector names this attribute, in a `:has()` too, or may in its `@scope`.
+    pub fn names_attribute(&mut self, name: &str) -> bool {
+        let _ = self.invalidation(&[]);
+        self.invalidation_index.as_ref().is_some_and(|index| index[2].get_key_value(name).is_some())
+            || self.has_may_see(&[(3, name.to_string())])
+            || self.entries.iter().any(|e| e.scoped.is_some())
+    }
+
+    /// Whether a rule gives a transformation, or an opacity other than 1, with `!important`: above an element's own style, and
+    /// perhaps with the value it has. (`none`, as the browser's own sheet gives a full-screen element, is no transformation.)
+    pub fn forces_a_transform_or_an_opacity(&mut self) -> bool {
+        let count = self.entries.len();
+        match self.forced {
+            Some((of, forced)) if of == count => forced,
+            _ => {
+                let forces = |d: &Declaration| {
+                    d.important
+                        && matches!(d.property.as_str(), "transform" | "-webkit-transform" | "opacity" | "-webkit-opacity")
+                        && !matches!(d.value.trim(), "none" | "1" | "initial" | "unset" | "revert")
+                };
+                let forced = self.entries.iter().any(|e| e.declarations.iter().any(|d| forces(d)));
+                self.forced = Some((count, forced));
+                forced
+            }
+        }
     }
 
     /// Whether a rule is for the parts of a scroll container (`::scroll-button()`, `::scroll-marker-group`,
@@ -3876,6 +3959,18 @@ fn axes_asked(query: &str) -> u8 {
     }
 }
 
+/// What an @container rule asks (CSS Conditional 5 §3: `[<name>]? <condition>`), among the conditions of the rules in it:
+/// answered per element against its nearest container of that name (`Cascade::container_holds`).
+pub(crate) fn container_condition(prelude: &str) -> String {
+    let prelude = prelude.trim();
+    let (container, query) = match prelude.split_once(|ch: char| ch.is_whitespace() || ch == '(') {
+        _ if prelude.starts_with('(') || prelude.starts_with("not") || prelude.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("style(")) => ("", prelude),
+        Some((n, _)) => (n, prelude[n.len()..].trim()),
+        None => (prelude, ""),
+    };
+    format!("{CONTAINER_MARK}{container}{CONTAINER_MARK}{}", lowered_query(query))
+}
+
 /// An @container query in lower case, but what its `style()`s hold: a custom property's name and its value are as they
 /// are written.
 fn lowered_query(query: &str) -> String {
@@ -4292,7 +4387,15 @@ fn supports_parts(text: &str) -> Option<(Vec<String>, Vec<String>)> {
     Some((parts, joins))
 }
 
-/// One part of an @supports condition: `selector()`, `font-tech()`, `font-format()`, a nested condition, or a
+/// The rules this engine reads, as Chromium answers of them (it says nothing of `@charset`, which is no rule).
+const AT_RULES: &[&str] = &[
+    "container", "counter-style", "font-face", "font-feature-values", "font-palette-values", "function", "import", "keyframes", "-webkit-keyframes", "layer", "media", "namespace", "page",
+    "position-try", "property", "scope", "starting-style", "supports", "view-transition", "annotation", "character-variant", "ornaments", "styleset", "stylistic", "swash", "top-left-corner",
+    "top-left", "top-center", "top-right", "top-right-corner", "bottom-left-corner", "bottom-left", "bottom-center", "bottom-right", "bottom-right-corner", "left-top", "left-middle", "left-bottom",
+    "right-top", "right-middle", "right-bottom",
+];
+
+/// One part of an @supports condition: `selector()`, `at-rule()`, `font-tech()`, `font-format()`, a nested condition, or a
 /// declaration.
 fn supports_part(part: &str, nesting: usize) -> Result<bool, TooDeep> {
     let p = part.trim();
@@ -4301,7 +4404,13 @@ fn supports_part(part: &str, nesting: usize) -> Result<bool, TooDeep> {
         // (Not closed where the condition ends: `(selector(a`.)
         let inside = &p["selector(".len()..];
         let inside = inside.strip_suffix(')').unwrap_or(inside);
-        return Ok(!inside.is_empty() && selector::parse(inside, false).is_ok());
+        // (`&` is the rule around, or the page's root: a compound of its own, whatever it is.)
+        let whole = if inside.contains('&') { inside.replace('&', ":where(*)") } else { String::new() };
+        return Ok(!inside.is_empty() && selector::parse(if whole.is_empty() { inside } else { &whole }, false).is_ok());
+    }
+    // A rule by its name (CSS Conditional 5 §2.3), those of a rule's own among them.
+    if let Some(name) = lower.strip_prefix("at-rule(").and_then(|v| v.strip_suffix(')')) {
+        return Ok(name.trim().strip_prefix('@').is_some_and(|name| AT_RULES.contains(&name)));
     }
     // What a font's file and its tables may be, as Chromium answers (CSS Conditional 5 §2).
     if let Some(format) = lower.strip_prefix("font-format(").and_then(|v| v.strip_suffix(')')) {
@@ -5077,6 +5186,8 @@ mod tests {
         assert_eq!(c.evaluate("not all and (monochrome)"), Some(true));
         assert!(supports("(display: grid) and (not (display: inline-grid))") == false);
         assert!(supports("selector(:is(a))"));
+        assert!(supports("selector(&)") && supports("selector(& > a)") && supports("selector(:has(&))") && !supports("selector(> &)"));
+        assert!(supports("at-rule(@media)") && supports("at-rule( @STARTING-STYLE )") && !supports("at-rule(media)") && !supports("at-rule(@document)"));
         assert!(supports("selector(é)") && supports("(selector(é") && supports("(selector(aé"));
         assert!(!supports("selector()") && !supports("(selector("));
     }
@@ -5402,12 +5513,12 @@ mod tests {
         let text = c.entries[5].source().to_string();
         assert_eq!(text, format!("{long}: .r5"));
         // A rule the compiler cannot evaluate names its sheet and its selectors.
-        let dom = parse("<input type=file required id=p>", false);
+        let dom = parse("<input id=p>", false);
         let mut c = Cascade::new(media, None);
-        c.add("input:valid { color: red }", Origin::Author, "b.css", None, None);
+        c.add("input:blank { color: red }", Origin::Author, "b.css", None, None);
         let mut pseudo = Vec::new();
         c.cascade(&dom, dom.find_by_id(DOCUMENT, "p").unwrap(), None, &mut pseudo);
-        assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: input:valid)")), "{:?}", c.unsupported);
+        assert!(c.unsupported.iter().any(|u| u.ends_with("(b.css: input:blank)")), "{:?}", c.unsupported);
     }
 
     /// The cache of matched rules keeps a rule's place and a declaration's index (`matched_rules`). Should it name a
@@ -5594,6 +5705,29 @@ mod tests {
         assert!(!v.contains_key("margin") && !v.contains_key("margin-top"), "{v:?}");
         let v = last_values("@layer a { div { display: grid } } div { display: revert }", "<!doctype html><div>x</div>", None);
         assert_eq!(v.get("display").map(String::as_str), Some("block"), "{v:?}");
+    }
+
+    /// `revert-rule` rolls back to the rule under its own, through any origin of the page's, with what its own rule says of the
+    /// property whether important or not (Edge 159's answers).
+    #[test]
+    fn revert_rule_rolls_back_its_own_rule() {
+        let color = |css: &str, inline: Option<&str>| last_values(css, "<!doctype html><div>x</div>", inline).get("color").cloned();
+        for (css, inline, value) in [
+            ("div { color: red } div { color: blue; color: revert-rule }", None, Some("red")),
+            ("div { color: red } div { color: revert-rule } div { color: revert-rule }", None, Some("red")),
+            ("div { color: revert-rule }", None, None),
+            ("div { color: red }", Some("color: blue; color: revert-rule"), Some("red")),
+            ("@layer a { div { color: red } } @layer b { div { color: revert-rule } }", None, Some("red")),
+            ("div { color: red } div { color: blue !important; color: revert-rule !important }", None, Some("red")),
+            ("div { color: red } div { color: blue; color: revert-rule !important }", None, Some("red")),
+            ("div { color: red } div { color: blue !important; color: revert-rule }", None, Some("blue")),
+            ("div { color: red } div { color: blue; all: revert-rule }", None, Some("red")),
+            ("div, p { color: red } div, p { color: blue; color: revert-rule }", None, Some("red")),
+        ] {
+            assert_eq!(color(css, inline).as_deref(), value, "{css} {inline:?}");
+        }
+        let v = last_values("div { --a: 1 } div { --a: 2; --a: revert-rule; display: revert-rule }", "<!doctype html><div>x</div>", None);
+        assert_eq!((v.get("--a").map(String::as_str), v.get("display").map(String::as_str)), (Some("1"), Some("block")), "{v:?}");
     }
 
     /// A reset of one pseudo-element's declarations (`.reset :after { all: revert }`) leaves the other's, and none of

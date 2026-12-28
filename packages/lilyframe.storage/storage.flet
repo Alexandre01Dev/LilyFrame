@@ -1,0 +1,16 @@
+role server
+import lilyframe.backend.{adapter};
+
+/// Mount owner-scoped POST /files/ and GET, HEAD and DELETE /files/{id} before starting the edge.
+///
+/// **Failure behavior**
+///
+/// Invalid bounds or an empty directory raise LILY_INVALID_INPUT. File setup can raise LILY_BACKEND. Uploads can return 401, 413 or 415. Inaccessible files return 404.
+///
+/// @example
+/// ```froglet
+/// attachments("data/files", 8388608);
+/// ```
+export fun attachments(directory: String, maxBytes: Int = 8388608) {
+    adapter("files", directory, str(maxBytes));
+}

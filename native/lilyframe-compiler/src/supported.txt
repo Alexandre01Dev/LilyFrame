@@ -16,10 +16,10 @@
 -webkit-background-clip|2,|||border-box content-box padding-box text||
 -webkit-background-origin|1,|||border border-box content content-box padding padding-box||
 -webkit-background-size -webkit-mask-size background-size mask-size|2,|cpz||auto contain cover||
--webkit-border-after -webkit-border-before -webkit-border-end -webkit-border-start rule|1|kpz||dashed dotted double groove hidden inset medium none outset ridge solid thick thin||
--webkit-border-after-color -webkit-border-before-color -webkit-border-end-color -webkit-border-start-color -webkit-column-rule-color -webkit-tap-highlight-color -webkit-text-emphasis-color -webkit-text-fill-color -webkit-text-stroke-color background-color border-block-end-color border-block-start-color border-bottom-color border-inline-end-color border-inline-start-color border-left-color border-right-color border-top-color color column-rule-color flood-color lighting-color outline-color stop-color text-decoration-color text-emphasis-color|1|k||||
--webkit-border-after-style -webkit-border-before-style -webkit-border-end-style -webkit-border-start-style -webkit-column-rule-style border-block-end-style border-block-start-style border-bottom-style border-inline-end-style border-inline-start-style border-left-style border-right-style border-top-style column-rule-style|1|||dashed dotted double groove hidden inset none outset ridge solid||
--webkit-border-after-width -webkit-border-before-width -webkit-border-end-width -webkit-border-start-width -webkit-column-rule-width -webkit-text-stroke-width border-block-end-width border-block-start-width border-bottom-width border-inline-end-width border-inline-start-width border-left-width border-right-width border-top-width column-rule-width outline-width|1|pz||medium thick thin||
+-webkit-border-after -webkit-border-before -webkit-border-end -webkit-border-start|1|kpz||dashed dotted double groove hidden inset medium none outset ridge solid thick thin||
+-webkit-border-after-color -webkit-border-before-color -webkit-border-end-color -webkit-border-start-color -webkit-tap-highlight-color -webkit-text-emphasis-color -webkit-text-fill-color -webkit-text-stroke-color background-color border-block-end-color border-block-start-color border-bottom-color border-inline-end-color border-inline-start-color border-left-color border-right-color border-top-color color flood-color lighting-color outline-color stop-color text-decoration-color text-emphasis-color|1|k||||
+-webkit-border-after-style -webkit-border-before-style -webkit-border-end-style -webkit-border-start-style border-block-end-style border-block-start-style border-bottom-style border-inline-end-style border-inline-start-style border-left-style border-right-style border-top-style|1|||dashed dotted double groove hidden inset none outset ridge solid||
+-webkit-border-after-width -webkit-border-before-width -webkit-border-end-width -webkit-border-start-width -webkit-text-stroke-width border-block-end-width border-block-start-width border-bottom-width border-inline-end-width border-inline-start-width border-left-width border-right-width border-top-width outline-width|1|pz||medium thick thin||
 -webkit-border-bottom-left-radius -webkit-border-bottom-right-radius -webkit-border-top-left-radius border-bottom-left-radius border-bottom-right-radius border-top-left-radius padding-block padding-inline|2|cpz||||
 -webkit-border-horizontal-spacing -webkit-border-vertical-spacing|1|pz||||
 -webkit-border-image border-image|10/|chiuz|p|none repeat round space stretch|auto fill|-webkit-cross-fade -webkit-gradient -webkit-image-set -webkit-linear-gradient -webkit-radial-gradient -webkit-repeating-linear-gradient -webkit-repeating-radial-gradient conic-gradient cross-fade image-set linear-gradient radial-gradient repeating-conic-gradient repeating-linear-gradient repeating-radial-gradient url
@@ -40,7 +40,7 @@
 -webkit-column-break-inside page-break-inside|1|||auto avoid||
 -webkit-column-count column-count|1|i||auto||
 -webkit-column-gap column-gap grid-column-gap grid-row-gap row-gap|1|cpz||normal||
--webkit-column-rule border border-block border-block-end border-block-start border-bottom border-inline border-inline-end border-inline-start border-left border-right border-top column-rule|3|kpz||dashed dotted double groove hidden inset medium none outset ridge solid thick thin||
+border border-block border-block-end border-block-start border-bottom border-inline border-inline-end border-inline-start border-left border-right border-top|3|kpz||dashed dotted double groove hidden inset medium none outset ridge solid thick thin||
 -webkit-column-span column-span text-combine-upright|1|||all none||
 -webkit-column-width column-width|1|pz||auto||
 -webkit-columns columns|3/|ipz||auto||
@@ -106,6 +106,8 @@
 accent-color caret-color|1|k||auto||
 alignment-baseline|1|||alphabetic auto baseline central hanging ideographic mathematical middle||
 anchor-name|1|v||none||
+anchor-scope|1,|v||all none||
+position-try-order|1|||most-block-size most-height most-inline-size most-width normal||
 animation-composition|1,|||accumulate add replace||
 aspect-ratio|3/|hiuz||auto||
 background|11,/|CPckpz||border-area border-box bottom center content-box fixed left local no-repeat none padding-box repeat repeat-x repeat-y right round scroll space text top|auto|-webkit-cross-fade -webkit-gradient -webkit-image-set -webkit-linear-gradient -webkit-radial-gradient -webkit-repeating-linear-gradient -webkit-repeating-radial-gradient conic-gradient cross-fade image-set linear-gradient radial-gradient repeating-conic-gradient repeating-linear-gradient repeating-radial-gradient url
@@ -221,7 +223,7 @@ mask-mode|1,|||alpha luminance match-source||
 mask-origin|1|||border-box content-box fill-box padding-box stroke-box view-box||
 mask-type|1|||alpha luminance||
 math-shift math-style|1|||normal||
-mix-blend-mode|1|||color color-burn color-dodge darken difference exclusion hard-light hue lighten luminosity multiply normal overlay saturation screen soft-light||
+mix-blend-mode|1|||color color-burn color-dodge darken difference exclusion hard-light hue lighten luminosity multiply normal overlay plus-lighter saturation screen soft-light||
 object-fit|1|||contain cover fill none scale-down||
 offset|8/|CPcpz|d|auto border-box bottom center content-box fill-box left none normal padding-box right stroke-box top view-box|reverse|path ray url
 offset-anchor|4|CPcpz||auto bottom center left right top||
@@ -287,6 +289,7 @@ text-align-last|1|||auto center end justify left right start||
 text-anchor|1|||end middle start||
 text-autospace|1|||no-autospace normal||
 text-decoration|5|CPckpz||auto blink dashed dotted double from-font grammar-error line-through none overline solid spelling-error underline wavy||
+text-decoration-inset|2|CPcpz||auto||
 text-decoration-line|4|||blink grammar-error line-through none overline spelling-error underline||
 text-decoration-skip-ink|1|||all auto none||
 text-decoration-style|1|||dashed dotted double solid wavy||
@@ -335,3 +338,16 @@ view-timeline-inset|2,|CPcpz||auto||
 timeline-scope|1,|v||all none||
 column-height|1|pz||auto||
 column-wrap|1|||auto nowrap wrap||
+view-transition-name|1|vw||||
+view-transition-class|99|vw||||
+view-transition-group|1|vw||||
+-webkit-column-rule column-rule row-rule rule|3,|kpz||dashed dotted double groove hidden inset medium none outset ridge solid thick thin||repeat
+-webkit-column-rule-color column-rule-color row-rule-color rule-color|1,|k||||repeat
+-webkit-column-rule-style column-rule-style row-rule-style rule-style|1,|||dashed dotted double groove hidden inset none outset ridge solid||repeat
+-webkit-column-rule-width column-rule-width row-rule-width rule-width|1,|pz||medium thick thin||repeat
+column-rule-break row-rule-break rule-break|1|||intersection none normal||
+column-rule-visibility-items row-rule-visibility-items rule-visibility-items|1|||all around between normal||
+rule-overlap|1|||column-over-row row-over-column||
+column-rule-inset row-rule-inset rule-inset|4,/|CPcpz||overlap-join||
+column-rule-inset-cap column-rule-inset-junction row-rule-inset-cap row-rule-inset-junction rule-inset-cap rule-inset-junction|2|CPcpz||overlap-join||
+column-rule-inset-start column-rule-inset-end row-rule-inset-start row-rule-inset-end rule-inset-start rule-inset-end column-rule-inset-cap-start column-rule-inset-cap-end column-rule-inset-junction-start column-rule-inset-junction-end row-rule-inset-cap-start row-rule-inset-cap-end row-rule-inset-junction-start row-rule-inset-junction-end|1|CPcpz||overlap-join||

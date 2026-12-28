@@ -1,0 +1,10 @@
+project lilyframe.deploy {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Launch a configured web service"
+    include std
+    dependencies {
+        lilyframe { path = "../lilyframe" }
+        lilyframe.backend { path = "../lilyframe.backend" }
+    }
+}

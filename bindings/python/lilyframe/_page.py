@@ -225,7 +225,12 @@ class Page(View):
 
     def _result(self, number: int, timeout: float) -> Any:
         self._ours()
-        answer = self._text("result", number, min(max(int(timeout * 1000), 0), 0xFFFFFFFF))
+        try:
+            answer = self._text("result", number, min(max(int(timeout * 1000), 0), 0xFFFFFFFF))
+        except Error as error:
+            if error.status in (Status.TIMEOUT, Status.BUSY) and hasattr(self._lib, "lfe_view_abandon"):
+                self._call("abandon", number)
+            raise
         self._hear()
         return json.loads(answer or "null")
 

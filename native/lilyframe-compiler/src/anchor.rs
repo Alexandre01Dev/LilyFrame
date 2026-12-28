@@ -116,15 +116,19 @@ pub struct AnchorSpec {
     pub fallbacks: Vec<u8>,
     /// The @position-try rules among them, made when the element's node is built (`compiler::finish::position_tries`).
     pub tries: Vec<AnchorTry>,
-    /// `position-try-fallbacks` as declared: the @position-try rule each names, its flips. Never in its record.
+    /// `position-try-order`: 0 normal, 1 most-width, 2 most-height; 3 most-inline-size and 4 most-block-size, one of the two others
+    /// once the element's node is built.
+    pub order: u8,
+    /// `position-try-fallbacks` as declared: the @position-try rule each names, or the `position-area` it is (`is_area`), and its
+    /// flips ([`FLIP_START`] and its like among them). Never in its record.
     pub declared: Vec<(Option<String>, u8)>,
     /// `position-area`, its keywords as written: made rules and self-alignment when the element's node is built
     /// (`compiler::finish::position_area`), never in its record.
     pub area: Option<String>,
     /// That area as the core lays the box out in it.
     pub zone: Option<AnchorZone>,
-    /// `position-visibility` as the core's record has it: 1 without `anchors-visible`, 2 with `no-overflow` (0 is the initial
-    /// `anchors-visible`); 4 on an anchor that is not visible (`visibility`), set when the element's node is built.
+    /// `position-visibility` as the core's record has it: 1 without `anchor-visible`, 2 with `no-overflow`, 8 with `anchor-valid`
+    /// (0 is the initial `anchor-visible`; 8 only where the box reads its default anchor); 4 on an anchor that is not visible (`visibility`), set when the element's node is built.
     pub visibility: u8,
 }
 
@@ -150,6 +154,57 @@ impl AnchorZone {
 /// Among a fallback's flips: they are of an @position-try rule.
 pub const TRY: u8 = 0x80;
 
+/// Flips the core does not make, made of the others or of the box's own values as its fallbacks are (`position_fallbacks`): across
+/// the diagonal from the start corner, and along the axes x and y.
+pub const FLIP_START: u8 = 4;
+pub const FLIP_X: u8 = 8;
+pub const FLIP_Y: u8 = 16;
+
+/// Whether what a fallback names is a `position-area`, not an @position-try rule.
+pub fn is_area(name: &str) -> bool {
+    !name.starts_with("--")
+}
+
+/// A `position-area` across the diagonal of the start corner: of the top left one and the bottom right one (`main`), or of the
+/// two others.
+pub fn turned_area(value: &str, main: bool) -> String {
+    let turned = |word: &str| -> String {
+        let (span, word) = word.strip_prefix("span-").map_or(("", word), |rest| ("span-", rest));
+        let sides = if main { [("left", "top"), ("right", "bottom")] } else { [("left", "bottom"), ("right", "top")] };
+        for (x, y) in sides.into_iter().chain([("x-", "y-"), ("inline-", "block-")]) {
+            for (from, to) in [(x, y), (y, x)] {
+                if let Some(rest) = word.strip_prefix(from) {
+                    return format!("{span}{to}{rest}");
+                }
+            }
+        }
+        format!("{span}{word}")
+    };
+    // (Of two of either axis, the first is the block axis's.)
+    value.split_whitespace().rev().map(turned).collect::<Vec<_>>().join(" ")
+}
+
+/// A property of [`anchored_property`] across that diagonal: an inset, a margin, a size.
+fn turned_property(property: u8, main: bool) -> u8 {
+    let side = |at: u8| if main { at ^ 1 } else { 3 - at };
+    match property {
+        0..=3 => side(property),
+        6..=9 => 6 + side(property - 6),
+        _ => property ^ 1,
+    }
+}
+
+/// What a rule or a term reads of an anchor, across it.
+fn turned_along(along: f64, size: bool, main: bool) -> f64 {
+    match (along < LOGICAL, size) {
+        (true, true) => 1.0 - along,
+        (true, false) if !main => 1.0 - along,
+        // (`block` for `inline`: the edges are of their flow.)
+        (false, true) => LOGICAL + f64::from((along - LOGICAL) as u8 ^ 1),
+        _ => along,
+    }
+}
+
 /// What a box is laid out with under an @position-try rule: its whole anchor positioning, and what else differs from its
 /// own style.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -166,7 +221,83 @@ pub struct AnchorTry {
     pub zone: Option<AnchorZone>,
 }
 
+/// An `anchor-scope` around an element, or its own (CSS Anchor Positioning 1 §2.3): the names it keeps in its element, None for
+/// `all`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnchorScope {
+    pub names: Option<Vec<String>>,
+    pub of: crate::html::ElementId,
+}
+
+/// `anchor-scope`, lowercased: none, `all` or its names; None when it is invalid.
+pub fn scope(value: &str) -> Option<Option<Option<Vec<String>>>> {
+    Some(match value {
+        "none" => None,
+        "all" => Some(None),
+        _ => {
+            let names: Vec<String> = value.split(',').map(|name| name.trim().to_string()).collect();
+            if !names.iter().all(|name| dashed(name)) {
+                return None;
+            }
+            Some(Some(names))
+        }
+    })
+}
+
+/// The name an anchor in these scopes, the innermost last, is known by, and those that look for it with it: a scope's names are its
+/// own (`--a@12`, which no page can write).
+fn scoped(name: &mut String, scopes: &[AnchorScope]) {
+    if let Some(scope) = scopes.iter().rev().find(|scope| scope.names.as_ref().is_none_or(|names| names.contains(name))) {
+        name.push('@');
+        name.push_str(&scope.of.to_string());
+    }
+}
+
 impl AnchorSpec {
+    /// Its names as the scopes it is in have them, its element's own among them (for those it looks for too: Edge 159).
+    pub fn in_scopes(&mut self, scopes: &[AnchorScope]) {
+        self.names.iter_mut().for_each(|name| scoped(name, scopes));
+        let rules = |rules: &mut Vec<AnchorRule>| rules.iter_mut().filter_map(|rule| rule.name.as_mut()).for_each(|name| scoped(name, scopes));
+        let formulas = |formulas: &mut Vec<AnchorFormula>| {
+            for term in formulas.iter_mut().flat_map(|formula| &mut formula.terms) {
+                if let AnchorTerm::Anchor { name: Some(name), .. } = term {
+                    scoped(name, scopes);
+                }
+            }
+        };
+        self.target.iter_mut().for_each(|name| scoped(name, scopes));
+        rules(&mut self.rules);
+        formulas(&mut self.formulas);
+        for tried in &mut self.tries {
+            tried.target.iter_mut().for_each(|name| scoped(name, scopes));
+            rules(&mut tried.rules);
+            formulas(&mut tried.formulas);
+        }
+    }
+
+    /// Its values across the diagonal of the start corner (`flip-start`), before they are resolved.
+    pub fn turn(&mut self, main: bool) {
+        for rule in &mut self.rules {
+            // (A rule's 6 and 7 are the axes it is centered in.)
+            (rule.along, rule.property) = (turned_along(rule.along, matches!(rule.property, 4 | 5), main), if rule.property > 5 { rule.property ^ 1 } else { turned_property(rule.property, main) });
+        }
+        for formula in &mut self.formulas {
+            formula.property = turned_property(formula.property, main);
+            for term in &mut formula.terms {
+                if let AnchorTerm::Anchor { size, along, .. } = term {
+                    *along = turned_along(*along, *size, main);
+                }
+            }
+        }
+        self.area = self.area.as_deref().map(|area| turned_area(area, main));
+    }
+
+    /// Whether it reads its default anchor (Edge 159: `anchor-valid` asks for that one alone).
+    pub fn reads_default(&self) -> bool {
+        let named = |term: &AnchorTerm| matches!(term, AnchorTerm::Anchor { name: None, .. });
+        self.area.is_some() || self.zone.is_some() || self.rules.iter().any(|rule| rule.name.is_none()) || self.formulas.iter().any(|formula| formula.terms.iter().any(named))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.names.is_empty() && !self.places()
     }
@@ -185,7 +316,7 @@ impl AnchorSpec {
     /// Whether anchors place its box: by its own rules, by those of a fallback, or by a default anchor alone (the scrollable
     /// containing block).
     pub fn places(&self) -> bool {
-        !self.rules.is_empty() || !self.formulas.is_empty() || !self.tries.is_empty() || self.target.is_some() || self.visibility & 2 != 0
+        !self.rules.is_empty() || !self.formulas.is_empty() || !self.tries.is_empty() || self.target.is_some() || self.visibility & (2 | 8) != 0
     }
 
     /// Its record's body: lines of text (`n <names>`, `t <name>`, `r <property> <name or -> <along> <offset>`,
@@ -213,6 +344,9 @@ impl AnchorSpec {
         }
         if !self.fallbacks.is_empty() {
             s += &format!("f {}\n", self.fallbacks.iter().map(u8::to_string).collect::<Vec<_>>().join(" "));
+        }
+        if self.order != 0 {
+            s += &format!("o {}\n", self.order);
         }
         for t in &self.tries {
             s += &format!("y {} {} {}\n", t.target.as_deref().unwrap_or("-"), t.alignment[0], t.alignment[1]);
@@ -281,7 +415,8 @@ impl AnchorSpec {
                     };
                     spec.tries.last_mut()?.lengths.push((property, length));
                 }
-                "v" => spec.visibility = words.next()?.parse().ok().filter(|v| (1..=7).contains(v))?,
+                "v" => spec.visibility = words.next()?.parse().ok().filter(|v| (1..=15).contains(v))?,
+                "o" => spec.order = words.next()?.parse().ok().filter(|o| (1..=2).contains(o))?,
                 "f" => spec.fallbacks = words.map(|w| w.parse().ok()).collect::<Option<Vec<u8>>>()?,
                 _ => return None,
             }
@@ -292,7 +427,12 @@ impl AnchorSpec {
 
 /// Whether a property names an anchor, or where its element goes around one.
 pub fn names_one(property: &str) -> bool {
-    matches!(property, "anchor-name" | "position-anchor" | "position-area" | "position-try-fallbacks" | "position-try" | "position-visibility")
+    matches!(property, "anchor-name" | "position-anchor" | "position-area" | "position-try-fallbacks" | "position-try-order" | "position-try" | "position-visibility")
+}
+
+/// `position-try-order`'s keywords ([`AnchorSpec::order`]).
+fn order(word: &str) -> Option<u8> {
+    ["normal", "most-width", "most-height", "most-inline-size", "most-block-size"].iter().position(|w| *w == word).map(|at| at as u8)
 }
 
 /// Gives `to` what `from` has of one of these properties ([`names_one`]).
@@ -301,8 +441,10 @@ pub fn copy(property: &str, from: &AnchorSpec, to: &mut AnchorSpec) {
         "anchor-name" => to.names = from.names.clone(),
         "position-anchor" => to.target = from.target.clone(),
         "position-area" => to.area = from.area.clone(),
-        "position-visibility" => to.visibility = from.visibility & 3,
-        _ => to.declared = from.declared.clone(),
+        "position-visibility" => to.visibility = from.visibility & 11,
+        "position-try-order" => to.order = from.order,
+        "position-try-fallbacks" => to.declared = from.declared.clone(),
+        _ => (to.declared, to.order) = (from.declared.clone(), from.order),
     }
 }
 
@@ -331,8 +473,9 @@ pub fn anchored_property(property: &str) -> Option<u8> {
 pub enum Anchored {
     Names(Vec<String>),
     Target(Option<String>),
-    /// Each @position-try rule's name, and its flips.
-    Fallbacks(Vec<(Option<String>, u8)>),
+    /// Each @position-try rule's name, and its flips; with `position-try`'s order.
+    Fallbacks(Vec<(Option<String>, u8)>, Option<u8>),
+    Order(u8),
     /// `position-area`'s keywords, none for `none`.
     Area(Option<String>),
     /// `position-visibility` ([`AnchorSpec::visibility`]).
@@ -379,36 +522,58 @@ pub fn declaration(property: &str, value: &str) -> Option<Anchored> {
             "none" => Some(Anchored::Area(None)),
             v => area(v, Flow::default(), Flow::default()).map(|_| Anchored::Area(Some(v.split_whitespace().collect::<Vec<_>>().join(" ")))),
         },
-        // (Not `anchors-valid`, which Chromium 152 refuses.)
+        // (Not `anchors-valid`, which Edge 159 refuses.)
+        "position-visibility" if value == "always" => Some(Anchored::Visibility(1)),
         "position-visibility" => {
-            let mut words: Vec<&str> = value.split_whitespace().collect();
-            words.sort_unstable();
-            Some(Anchored::Visibility(match words[..] {
-                ["anchors-visible"] => 0,
-                ["always"] => 1,
-                ["anchors-visible", "no-overflow"] => 2,
-                ["no-overflow"] => 3,
-                _ => return None,
-            }))
+            let (mut said, mut words) = (0u8, value.split_whitespace().peekable());
+            words.peek()?;
+            for word in words {
+                let bit = match word {
+                    "anchor-visible" | "anchors-visible" => 1,
+                    "no-overflow" => 2,
+                    "anchor-valid" => 8,
+                    _ => return None,
+                };
+                if said & bit != 0 {
+                    return None;
+                }
+                said |= bit;
+            }
+            // (Kept as what it does without: `ANCHOR_UNSEEN_SHOWS`.)
+            Some(Anchored::Visibility(said ^ 1))
         }
+        "position-try-order" => order(value).map(Anchored::Order),
         "position-try-fallbacks" | "position-try" => {
+            let whole = property == "position-try";
+            // (The shorthand's order is before its first place.)
+            let first = value.split_ascii_whitespace().next().filter(|_| whole).and_then(order);
+            let value = first.map_or(value, |_| value.split_once(char::is_whitespace).map_or("none", |(_, rest)| rest.trim()));
+            let first = whole.then_some(first.unwrap_or(0));
             if value == "none" {
-                return Some(Anchored::Fallbacks(Vec::new()));
+                return Some(Anchored::Fallbacks(Vec::new(), first));
             }
             let mut out = Vec::new();
             for option in value.split(',') {
+                if area(option, Flow::default(), Flow::default()).is_some() {
+                    out.push((Some(option.split_whitespace().collect::<Vec<_>>().join(" ")), 0));
+                    continue;
+                }
                 let (mut flips, mut name) = (0u8, None);
                 for w in option.split_whitespace() {
+                    // (In their order: one before `flip-start` flips the other axis of what that gives.)
+                    if w == "flip-start" {
+                        flips = flips >> 1 & (1 | FLIP_X) | (flips & (1 | FLIP_X)) << 1 | flips & FLIP_START;
+                    }
                     flips |= match w {
                         "flip-block" => 1,
                         "flip-inline" => 2,
-                        "flip-start" => 4,
+                        "flip-start" => FLIP_START,
+                        "flip-x" => FLIP_X,
+                        "flip-y" => FLIP_Y,
                         w if dashed(w) && name.is_none() => {
                             name = Some(w.to_string());
                             0
                         }
-                        // position-try's order keyword.
-                        "normal" | "most-width" | "most-height" | "most-block-size" | "most-inline-size" if property == "position-try" => 0,
                         _ => return None,
                     };
                 }
@@ -416,7 +581,7 @@ pub fn declaration(property: &str, value: &str) -> Option<Anchored> {
                     out.push((name, flips));
                 }
             }
-            Some(Anchored::Fallbacks(out))
+            Some(Anchored::Fallbacks(out, first))
         }
         _ => {
             let p = anchored_property(property)?;
@@ -447,6 +612,11 @@ impl Flow {
             inline_reversed: (writing_mode == "sideways-lr") != (direction == "rtl"),
             block_reversed: matches!(writing_mode, "vertical-rl" | "sideways-rl"),
         }
+    }
+
+    /// Whether its start corner is on the diagonal of the top left one.
+    pub fn corner_is_main(self) -> bool {
+        self.reversed(0) == self.reversed(1)
     }
 
     /// Whether the axis x (0) or y (1) runs to the left or up.
@@ -877,17 +1047,40 @@ mod tests {
         assert_eq!(r.along, 0.0);
         assert!(matches!(declaration("top", "anchor(left)"), Some(Anchored::Invalid)));
         assert!(declaration("top", "anchor(bottom) + 4px").is_none());
-        let Some(Anchored::Fallbacks(f)) = declaration("position-try-fallbacks", "flip-block, flip-block flip-inline") else { panic!() };
+        let Some(Anchored::Fallbacks(f, _)) = declaration("position-try-fallbacks", "flip-block, flip-block flip-inline") else { panic!() };
         assert_eq!(f, vec![(None, 1), (None, 3)]);
-        let Some(Anchored::Fallbacks(f)) = declaration("position-try", "most-width --a flip-block, --b") else { panic!() };
+        let Some(Anchored::Fallbacks(f, _)) = declaration("position-try", "most-width --a flip-block, --b") else { panic!() };
         assert_eq!(f, vec![(Some("--a".into()), 1), (Some("--b".into()), 0)]);
         assert!(declaration("position-try-fallbacks", "--a --b").is_none());
+        for (value, places, order) in [("most-width --a, --b", 2, 1), ("most-block-size flip-block", 1, 4), ("--a", 1, 0), ("most-height none", 0, 2), ("none", 0, 0)] {
+            let Some(Anchored::Fallbacks(f, Some(of))) = declaration("position-try", value) else { panic!("{value}") };
+            assert_eq!((f.len(), of), (places, order), "{value}");
+        }
+        assert!(declaration("position-try", "--a most-width").is_none() && declaration("position-try-fallbacks", "most-width --a").is_none());
         let Some(Anchored::Formula(formula)) = declaration("max-width", "max(anchor-size(--a, 10% - 1px), 4px)") else { panic!() };
         let tried = AnchorTry { target: None, rules: vec![r.clone()], formulas: vec![formula.clone()], lengths: vec![(0, None), (6, Some([1.5, 20.0]))], alignment: [2, 0], zone: Some(AnchorZone { tracks: [7, 1], autos: 5, ways: 9 }) };
         let mut spec = AnchorSpec { names: vec!["--a".into()], target: Some("--b".into()), rules: vec![r], formulas: vec![formula], fallbacks: vec![1, TRY | 2], tries: vec![tried], ..AnchorSpec::default() };
         assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()), Some(spec.clone()));
         spec.tries.clear();
         assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()), None);
+    }
+
+    /// The names an element is an anchor by and looks for are those of the innermost scope that keeps them.
+    #[test]
+    fn names_are_of_the_scope_they_are_in() {
+        assert_eq!(scope("none"), Some(None));
+        assert_eq!(scope("all"), Some(Some(None)));
+        assert_eq!(scope("--a, --b"), Some(Some(Some(vec!["--a".into(), "--b".into()]))));
+        assert!(["--a --b", "all, --a", "a", ""].iter().all(|wrong| scope(wrong).is_none()));
+        let of = |names: Option<&[&str]>, of| AnchorScope { names: names.map(|n| n.iter().map(|n| n.to_string()).collect()), of };
+        let scopes = [of(None, 3), of(Some(&["--a"]), 7)];
+        let Some(Anchored::Formula(formula)) = declaration("width", "max(anchor-size(--b width), 5px)") else { panic!() };
+        let Some(Anchored::Rule(rule, _)) = declaration("left", "anchor(--a right)") else { panic!() };
+        let mut spec = AnchorSpec { names: vec!["--a".into(), "--b".into()], target: Some("--a".into()), rules: vec![rule], formulas: vec![formula], ..Default::default() };
+        spec.in_scopes(&scopes);
+        assert_eq!((spec.names[0].as_str(), spec.names[1].as_str(), spec.target.as_deref(), spec.rules[0].name.as_deref()), ("--a@7", "--b@3", Some("--a@7"), Some("--a@7")));
+        assert_eq!(spec.formulas[0].names().collect::<Vec<_>>(), ["--b@3"]);
+        assert_eq!(AnchorSpec::from_bytes(&spec.to_bytes()).as_ref(), Some(&spec), "in its record");
     }
 
     /// What no rule says is a formula, in postfix order: `min()` and its like, a percentage, a fallback that reads an anchor.

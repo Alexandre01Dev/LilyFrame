@@ -769,7 +769,9 @@ app's own (a menu, a new tab) stays in its window: it is small, and a process is
   ([the CSS control page](css-control.md#how-the-memory-is-counted)).
 - WebGL's pictures reach the page by the GPU: ANGLE draws a context into a keyed-mutex texture (`graphic-angle`'s
   `shared_win.rs`) that the engine opens (`engine_open_shared_texture`), where every frame was read back and sent again:
-  animejs.com's page took 18 ms a frame, 7 now. `FROGLIGHT_WEBGL_COPIES=1` reads them back as before.
+  animejs.com's page took 18 ms a frame, 7 now. `FROGLIGHT_WEBGL_COPIES=1` reads them back as before. A window on
+  macOS does the same with IOSurfaces (`canvas_surfaces.rs`), its Metal queue waiting for ANGLE's; a page host, which
+  draws with OpenGL there, reads them back.
 - A page computes no frame while its window has not taken the last one (`ViewOut::room_in`): they share one surface.
 - `processus off` (`FROGLIGHT_SWITCHES`) and `UNBOUND_ELECTRON_VIEWS=inprocess` draw the pages in the window.
 
@@ -990,9 +992,9 @@ and a page whose iframe is of another origin, `localhost` on the same server (`c
 between it and its page are LilyFrame's, and work in plain FrogLight without unbound-electron; only the frame tree, its
 events and the network are the Electron layer's.
 - LilyFrame (`lilyframe_host::frames` and the JS bridge, any host):
-  - each iframe's page runs in a JS world of its own. The host tells that world whether its page is of another origin
-    than the page around it (`crossOrigin` in `__lily_load`): an opaque origin (a `sandbox` without
-    `allow-same-origin`) or another origin;
+  - an iframe's page of another origin than the page around it runs in a JS world of its own (one of the same origin is a
+    realm of its page's world, `family.rs`). The host tells it that it is (`crossOrigin` in `__lily_load`): an opaque origin (a
+    `sandbox` without `allow-same-origin`) or another origin;
   - the two sides reach each other only as HTML's cross-origin `WindowProxy` and `Location` (`086-frames.js`,
     `09-host.js`; Blink's `v8_cross_origin_property_support.cc` and `binding_security.cc`): `window`, `self`,
     `frames`, `top`, `parent`, `length`, `closed`, `opener`, `location` (set, and `replace`, only), `postMessage`,

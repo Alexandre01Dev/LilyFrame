@@ -26,6 +26,7 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use crate::dom::ffi::{self as dom, DomWorld};
+use crate::fields::v8_judge;
 use crate::{LFJS_BAD_BYTECODE, LFJS_EXCEPTION, LFJS_INTERRUPTED, LFJS_NO_FUNCTION, LFJS_OK, Lfjs, LfjsHost, stack_left, too_little_stack};
 
 mod preload;
@@ -44,11 +45,18 @@ pub struct World {
     realm_tags: Vec<RealmTag>,
     /// What the main realm is (0 the page's; a worker's world: REALM_WORKER, workers.rs).
     main_kind: i32,
+    /// The page the host is in (`lilyjs_enter_page`), or whose script asks it something: 0 the world's own, else the realm
+    /// of an iframe's page of the same origin that lives here too (`lilyjs_new_page`). What the host calls runs in it, and
+    /// `lilyjs_user` is its.
+    page: i32,
     /// The host entries each realm's DOM registered (`__lily_entries`), by realm id (0 the main one): what lilyjs_call
     /// and the module loader call, never a global of that name (lilyjs.c's).
     entries: Vec<Option<v8::Global<v8::Object>>>,
     /// The native DOMs of the workers' realms (freed with the world).
     realm_doms: Vec<*mut DomWorld>,
+    /// What each realm's DOM functions were made with, by realm id - 1 (`own_dom`: the main one's): they point into these.
+    page_doms: Vec<Option<Box<PageDom>>>,
+    own_dom: Option<Box<PageDom>>,
     /// The realm whose script is in the host call in progress (lilyjs_calling_realm): (id, kind).
     calling: (i32, i32),
     /// Modules by their realm and name (what `__lily_resolve` gave: a worker's realm never gets another realm's module),
@@ -136,6 +144,38 @@ struct RealmTag {
     dom: *mut DomWorld,
     /// Let go (`release_realm_call`): its global's identity hash, what its code that still runs is known by.
     released: Option<std::num::NonZeroI32>,
+    /// The page it is of: itself when it is an iframe's page the host shows (`lilyjs_new_page`), else the one that made it.
+    page: i32,
+    /// That page's document (0: the world's own), and what the host's callback is given for it (null: the world's).
+    root: u32,
+    user: *mut c_void,
+}
+
+/// What a realm's DOM functions are made with (`install_dom`): the DOM, and the document of the page they are of (0: the
+/// world's own).
+struct PageDom {
+    dom: *mut DomWorld,
+    root: u32,
+}
+
+/// The document of the current realm's page (`RealmTag::root`).
+fn root_of(scope: &v8::PinScope) -> u32 {
+    let w = world(scope);
+    if w.realms.is_empty() {
+        return 0;
+    }
+    let (id, _, _) = current_realm(scope);
+    w.realm_tags.get((id - 1) as usize).map_or(0, |t| t.root)
+}
+
+/// The page realm `id` is of.
+fn page_of_realm(w: &World, id: i32) -> i32 {
+    w.realm_tags.get((id - 1) as usize).map_or(0, |t| t.page)
+}
+
+/// What the host's callback is given for page `page`.
+fn user_of(w: &World, page: i32) -> *mut c_void {
+    w.realm_tags.get((page - 1) as usize).map(|t| t.user).filter(|u| !u.is_null()).unwrap_or(w.user)
 }
 
 /// The current context's realm: (id, kind, its own DOM or null); 0 for the main one, found by the context's identity.
@@ -152,7 +192,7 @@ fn current_realm(scope: &v8::PinScope) -> (i32, i32, *mut DomWorld) {
         if let Some(r) = r
             && v8::Local::new(scope, r) == current
         {
-            let t = w.realm_tags.get(i).copied().unwrap_or(RealmTag { kind: 1, dom: std::ptr::null_mut(), released: None });
+            let t = w.realm_tags.get(i).copied().unwrap_or(RealmTag { kind: 1, dom: std::ptr::null_mut(), released: None, page: 0, root: 0, user: std::ptr::null_mut() });
             return (i as i32 + 1, t.kind, t.dom);
         }
     }
@@ -312,10 +352,16 @@ fn family_in_use(isolate: &mut v8::Isolate, w: &World) -> usize {
     family.in_use()
 }
 
+/// The limit the world is held to: its family's, which an iframe's page of the same origin raises while it is there
+/// (memory.rs's `join`), a worker's of that page as well; without a family, its own. 0 for none.
+fn limit_of(w: &World) -> usize {
+    if w.memory_limit == 0 { 0 } else { w.family.as_ref().map_or(w.memory_limit, |f| f.limit()) }
+}
+
 /// Whether the world is over its limit, after a full collection and the tasks it posted (the collected objects'
 /// reservations given back by src/wasm.js's FinalizationRegistry) if it seemed so.
 fn over_limit(isolate: &mut v8::Isolate, w: &World) -> bool {
-    let limit = w.memory_limit;
+    let limit = limit_of(w);
     if limit == 0 || family_in_use(isolate, w) <= limit {
         return false;
     }
@@ -345,7 +391,7 @@ fn check_memory(w: &mut World) {
     if w.depth == 0 || w.locker.is_none() {
         return;
     }
-    let limit = w.memory_limit;
+    let limit = limit_of(w);
     if limit == 0 {
         return;
     }
@@ -368,7 +414,7 @@ unsafe extern "C" fn turn_interrupt(_isolate: v8::UnsafeRawIsolatePtr, data: *mu
     let Some(host) = w.host.filter(|_| w.depth > 0 && w.locker.is_some()) else { return };
     const OP: &[u8] = b"held.turn";
     let (result, calling) = (w.result.take(), std::mem::replace(&mut w.calling, (0, w.main_kind)));
-    let (user, me) = (w.user, w as *mut World as *mut Lfjs);
+    let (user, me) = (user_of(w, w.page), w as *mut World as *mut Lfjs);
     w.in_host += 1;
     // SAFETY: the host's callback, as `host_call` calls it.
     unsafe { host(user, me, OP.as_ptr().cast(), OP.len(), c"".as_ptr(), 0) };
@@ -800,15 +846,17 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     let saved = w.result.take();
     let saved_calling = w.calling;
     w.calling = (id, kind);
+    let page = page_of_realm(w, id);
+    let saved_page = std::mem::replace(&mut w.page, page);
     w.in_host += 1;
     let status = match w.host {
-        // SAFETY: the host's callback, with its user pointer and this world, the strings valid for the call.
-        Some(host) => unsafe { host(w.user, w as *mut World as *mut Lfjs, op.as_ptr().cast(), op.len(), arg.as_ptr().cast(), arg.len()) },
+        // SAFETY: the host's callback, with its page's user pointer and this world, the strings valid for the call.
+        Some(host) => unsafe { host(user_of(w, w.page), w as *mut World as *mut Lfjs, op.as_ptr().cast(), op.len(), arg.as_ptr().cast(), arg.len()) },
         None => 1,
     };
     let w = world(scope);
     w.in_host -= 1;
-    w.calling = saved_calling;
+    (w.calling, w.page) = (saved_calling, saved_page);
     let result = std::mem::replace(&mut w.result, saved);
     let bytes = w.result_bytes.take();
     w.body = None;
@@ -883,9 +931,12 @@ fn entries_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _
 
 /// The realm id the next realm made takes, its tag set on its context.
 fn tag_realm(scope: &v8::PinScope, realm: v8::Local<v8::Context>, kind: i32, dom: *mut DomWorld) -> i32 {
+    let (made_by, _, _) = current_realm(scope);
     let w = world(scope);
+    let page = page_of_realm(w, made_by);
+    let root = w.realm_tags.get((page - 1) as usize).map_or(0, |t| t.root);
     w.realms.push(Some(v8::Global::new(scope, realm)));
-    w.realm_tags.push(RealmTag { kind, dom, released: None });
+    w.realm_tags.push(RealmTag { kind, dom, released: None, page, root, user: std::ptr::null_mut() });
     w.realms.len() as i32
 }
 
@@ -900,6 +951,12 @@ fn release_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgume
     if id == 0 || w.realm_tags.get(id - 1).is_none_or(|t| t.kind != crate::trust::REALM_FRAME) {
         return;
     }
+    release_realm(scope, id);
+}
+
+/// Realm `id` (not the main one) let go by the bridge: `release_realm_call`, `lilyjs_free_page`.
+fn release_realm(scope: &mut v8::PinScope, id: usize) {
+    let w = world(scope);
     let Some(Some(context)) = w.realms.get(id - 1) else { return };
     let context = v8::Local::new(scope, context);
     w.realm_tags[id - 1].released = Some(context.global(scope).get_identity_hash());
@@ -1165,20 +1222,46 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
         throw_error(scope, "this world has no DOM for a realm");
         return;
     }
-    let main = args.get(0);
-    let parent = args.get(1);
-    let shared = args.get(2);
+    let (main, parent, shared) = (v8::Local::new(scope, args.get(0)), v8::Local::new(scope, args.get(1)), v8::Local::new(scope, args.get(2)));
     let secure = args.length() > 3 && args.get(3).boolean_value(scope);
+    let Some((id, global)) = make_realm(scope, None, main, parent, shared, secure) else { return }; // its exception goes on to the caller
+    // [its global, its host entries] (lilyjs.c's).
+    let entries = entries_of(scope, id);
+    let number = v8::Integer::new(scope, id);
+    let pair = v8::Array::new_with_elements(scope, &[global.into(), entries, number.into()]);
+    rv.set(pair.into());
+}
+
+/// A realm of the world's DOM made and its script run in it: an iframe's window that a page's script makes (`page` None),
+/// or an iframe's page of the same origin, which the host shows (`page`: what its callback is given for it; its document
+/// `main` is that page's). Its id and its global; None with an exception pending.
+fn make_realm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    page: Option<*mut c_void>,
+    main: v8::Local<'s, v8::Value>,
+    parent: v8::Local<'s, v8::Value>,
+    shared: v8::Local<'s, v8::Value>,
+    secure: bool,
+) -> Option<(i32, v8::Local<'s, v8::Object>)> {
     let token = scope.get_current_context().get_security_token(scope);
     let realm = v8::Context::new(scope, Default::default());
     realm.set_security_token(token);
-    let id = tag_realm(scope, realm, crate::trust::REALM_FRAME, std::ptr::null_mut());
+    let id = tag_realm(scope, realm, if page.is_some() { crate::trust::REALM_MAIN } else { crate::trust::REALM_FRAME }, std::ptr::null_mut());
+    if let Some(user) = page {
+        let root = main.uint32_value(scope).unwrap_or(0);
+        page_shown(world(scope), id, root, user);
+    }
     let global = realm.global(scope);
     {
         let scope = &mut v8::ContextScope::new(scope, realm);
         install_globals(scope, false);
         install_dom(scope);
         let g = realm.global(scope);
+        if page.is_some() {
+            let k = utf8(scope, b"__lily_realm_page");
+            let number = v8::Integer::new(scope, id);
+            g.set(scope, k.into(), number.into());
+        }
         let k = utf8(scope, b"__lily_realm_main");
         g.set(scope, k.into(), main);
         let k = utf8(scope, b"__lily_realm_parent");
@@ -1190,14 +1273,86 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
         let secure = v8::Boolean::new(scope, secure);
         g.set(scope, k.into(), secure.into());
         let (source, _) = source_text(scope, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1], Some(crate::code_cache::EVERY));
-        if evaluate(scope, source, "lily-dom.js", false, Some(crate::code_cache::EVERY)).is_none() {
-            return; // its exception goes on to the caller
+        evaluate(scope, source, "lily-dom.js", false, Some(crate::code_cache::EVERY))?;
+    }
+    Some((id, global))
+}
+
+/// Realm `id` is an iframe's page the host shows from now on, of document `root`, its host's callback given `user`.
+fn page_shown(w: &mut World, id: i32, root: u32, user: *mut c_void) {
+    if let Some(t) = w.realm_tags.get_mut((id - 1) as usize) {
+        (t.kind, t.page, t.root, t.user) = (crate::trust::REALM_MAIN, id, root, user);
+        unsafe { dom::lfdom_page(w.dom, root, 1) };
+        // (What its DOM's functions were made with follows it: `install_dom`.)
+        if let Some(Some(given)) = w.page_doms.get_mut((id - 1) as usize) {
+            given.root = root;
         }
     }
-    // [its global, its host entries] (lilyjs.c's).
-    let entries = entries_of(scope, id);
-    let pair = v8::Array::new_with_elements(scope, &[global.into(), entries]);
-    rv.set(pair.into());
+}
+
+/// An iframe's page of the world's origin, in this world: a realm of its own that the host enters (`lilyjs_enter_page`)
+/// and shows as it does the world's page, its callback given `user`. `realm`: 0 to make one, its document asked of the
+/// world's DOM (`__lily_new_page`: [the document, the DOM's shared state]); else that of an iframe's window a page's script
+/// made (`make_realm`), which the host shows from now on. Its number, 0 when it cannot be made.
+pub unsafe fn lilyjs_new_page(js: *mut Lfjs, user: *mut c_void, realm: c_int) -> c_int {
+    let mut made = 0;
+    let own = unsafe { &mut *(js as *mut World) };
+    let page = std::mem::replace(&mut own.page, 0);
+    entry(js, |w, tc| {
+        if realm > 0 {
+            let known = w.realms.get((realm - 1) as usize).is_some_and(Option::is_some);
+            if known && w.realm_tags[(realm - 1) as usize].kind == crate::trust::REALM_FRAME
+                && let Some(root) = realm_document(tc, realm)
+            {
+                page_shown(w, realm, root, user);
+                made = realm;
+            }
+            return LFJS_OK;
+        }
+        let Some(seed) = global_function(tc, "__lily_new_page") else { return LFJS_NO_FUNCTION };
+        let undefined = v8::undefined(tc);
+        let Some(pair) = seed.call(tc, undefined.into(), &[]).and_then(|p| v8::Local::<v8::Array>::try_from(p).ok()) else { return take_exception(w, tc) };
+        let (Some(document), Some(shared)) = (pair.get_index(tc, 0), pair.get_index(tc, 1)) else { return LFJS_EXCEPTION };
+        match make_realm(tc, Some(user), document, undefined.into(), shared, false) {
+            Some((id, _)) => made = id,
+            None => return take_exception(w, tc),
+        }
+        LFJS_OK
+    });
+    unsafe { (*(js as *mut World)).page = page };
+    made
+}
+
+/// The document realm `id` was made with, as its DOM says it (`__lily_document`).
+fn realm_document(scope: &mut v8::PinScope, id: i32) -> Option<u32> {
+    let entries = world(scope).entries.get(id as usize)?.as_ref()?;
+    let entries = v8::Local::new(scope, entries);
+    let k = utf8(scope, b"__lily_document");
+    let f = v8::Local::<v8::Function>::try_from(entries.get(scope, k.into())?).ok()?;
+    let undefined = v8::undefined(scope);
+    f.call(scope, undefined.into(), &[])?.uint32_value(scope).filter(|&d| d != 0)
+}
+
+/// The page the host's next calls are for (0 the world's own); the one it was in.
+pub unsafe fn lilyjs_enter_page(js: *mut Lfjs, page: c_int) -> c_int {
+    let w = unsafe { &mut *(js as *mut World) };
+    std::mem::replace(&mut w.page, page)
+}
+
+/// An iframe's page let go (never the world's own): its realm, which goes once no script holds it, and its document.
+pub unsafe fn lilyjs_free_page(js: *mut Lfjs, page: c_int) {
+    let root = unsafe { &*(js as *mut World) }.realm_tags.get((page - 1) as usize).filter(|t| t.page == page).map(|t| t.root);
+    let Some(root) = root else { return };
+    unsafe { (*(js as *mut World)).page = 0 };
+    entry(js, |w, tc| {
+        release_realm(tc, page as usize);
+        unsafe { dom::lfdom_page(w.dom, root, 0) };
+        LFJS_OK
+    });
+    let w = unsafe { &mut *(js as *mut World) };
+    let t = &mut w.realm_tags[(page - 1) as usize];
+    // (Its code that runs on asks the world's own page.)
+    (t.kind, t.page, t.user) = (crate::trust::REALM_FRAME, 0, std::ptr::null_mut());
 }
 
 /// The globals a realm's DOM takes (and deletes). (A worker is a world of its own on a thread of its own, made by the
@@ -1351,7 +1506,7 @@ fn install_wasm(scope: &mut v8::PinScope) {
 
 /// The bytes the world may still take (none past its limit); None for a world without a limit.
 fn room_of(isolate: &mut v8::Isolate, w: &World) -> Option<usize> {
-    (w.memory_limit > 0).then(|| w.memory_limit.saturating_sub(family_in_use(isolate, w)))
+    (w.memory_limit > 0).then(|| limit_of(w).saturating_sub(family_in_use(isolate, w)))
 }
 
 /// prepare(bytes, validateOnly): a copy of the BufferSource's bytes made ready under the world's bounds (src/wasm.rs):
@@ -1852,6 +2007,40 @@ fn image_decode_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgumen
     rv.set_bool(crate::image::decode_into(bytes, in_base64, out));
 }
 
+/// __dom.svgInfo(source), as dombind.c's: an SVG image's [width, height, ratio] as its root says them, -1 where it says none
+/// (src/image/svg.rs: `info`), or null for what is no SVG.
+fn svg_info_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Some(source) = ImageSource::of(scope, args.get(0)) else { return rv.set_null() };
+    let (bytes, in_base64) = source.bytes();
+    match crate::image::svg::info(bytes, in_base64) {
+        Some(found) => {
+            let items: Vec<v8::Local<v8::Value>> = found.iter().map(|&x| v8::Number::new(scope, x).into()).collect();
+            rv.set(v8::Array::new_with_elements(scope, &items).into());
+        }
+        None => rv.set_null(),
+    }
+}
+
+/// __dom.svgDraw(source, spec, out), as dombind.c's: an area of an SVG image into `out`, a Uint8ClampedArray of its pixels
+/// (src/image/svg.rs: `draw_into`); true, or false with `out` as it was.
+fn svg_draw_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let (Some(spec), Some(out)) = (canvas_view(scope, args.get(1), true), canvas_view(scope, args.get(2), false)) else { return rv.set_bool(false) };
+    let Some(source) = ImageSource::of(scope, args.get(0)) else { return rv.set_bool(false) };
+    let (bytes, in_base64) = source.bytes();
+    if canvas_overlap(out, spec) || canvas_overlap(out, (bytes.as_ptr() as *mut u8, bytes.len())) || spec.0 as usize % 8 != 0 {
+        return rv.set_bool(false);
+    }
+    // SAFETY: the views' own bytes, alive while they are (arguments of this call), the pixels apart from the others (checked
+    // above), the numbers aligned; nothing runs meanwhile.
+    let (spec, out) = unsafe {
+        (
+            if spec.1 == 0 { &[][..] } else { std::slice::from_raw_parts(spec.0 as *const f64, spec.1 / 8) },
+            if out.1 == 0 { &mut [][..] } else { std::slice::from_raw_parts_mut(out.0, out.1) },
+        )
+    };
+    rv.set_bool(crate::image::svg::draw_into(bytes, in_base64, spec, out));
+}
+
 /// A typed array's own bytes for a canvas's natives: the view's data and length, None when it is not a typed array of
 /// `bytes` per element, or is shared or detached.
 fn canvas_view(scope: &mut v8::PinScope, v: v8::Local<v8::Value>, f64s: bool) -> Option<(*mut u8, usize)> {
@@ -2261,15 +2450,17 @@ fn host_text(scope: &v8::PinScope, op: &str, arg: &[u8]) -> Option<String> {
     let saved = w.result.take();
     let saved_calling = w.calling;
     w.calling = (id, kind);
+    let page = page_of_realm(w, id);
+    let saved_page = std::mem::replace(&mut w.page, page);
     w.in_host += 1;
     let status = match w.host {
         // SAFETY: as in host_call.
-        Some(host) => unsafe { host(w.user, w as *mut World as *mut Lfjs, op.as_ptr().cast(), op.len(), arg.as_ptr().cast(), arg.len()) },
+        Some(host) => unsafe { host(user_of(w, w.page), w as *mut World as *mut Lfjs, op.as_ptr().cast(), op.len(), arg.as_ptr().cast(), arg.len()) },
         None => 1,
     };
     let w = world(scope);
     w.in_host -= 1;
-    w.calling = saved_calling;
+    (w.calling, w.page) = (saved_calling, saved_page);
     let result = std::mem::replace(&mut w.result, saved);
     if status == 0 { result } else { None }
 }
@@ -2587,9 +2778,9 @@ link!(parent, first, last, prev, next, owner, kind, ns, root, index, child_count
 /// (`install_dom`) instead of looking for its realm's. A page with an iframe looked for it at each of the thousands of
 /// calls of a turn.
 macro_rules! quick {
-    ($($name:ident, $slow:ident, $fast:ident, ($($id:ident)?), $ret:ty, $kind:ident, $set:ident, $call:path);* $(;)?) => {
+    ($($name:ident, $slow:ident, $fast:ident, ($($id:ident)?), $ret:ty, $kind:ident, $set:ident, $given:ident, $call:path);* $(;)?) => {
         $(fn $slow(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
-            let Some(dom) = dom_given(args.data()) else { return };
+            let Some(dom) = $given(args.data()) else { return };
             $(let $id = u(scope, &args, 0);)?
             let _ = &scope;
             // SAFETY: the DOM the function was made with, which lives as long as its world.
@@ -2598,16 +2789,16 @@ macro_rules! quick {
 
         extern "C" fn $fast(_: v8::Local<v8::Object>, $($id: u32,)? options: *const v8::fast_api::FastApiCallbackOptions) -> $ret {
             // SAFETY: V8 gives the options of the call, valid for its time; the DOM, as above. Nothing here touches V8's heap.
-            match dom_given(unsafe { (*options).data }) {
+            match $given(unsafe { (*options).data }) {
                 Some(dom) => unsafe { $call(dom $(, $id)?) },
                 None => <$ret>::default(),
             }
         })*
 
         /// Puts these functions on `object`, over `dom`.
-        fn install_quick(scope: &mut v8::PinScope, object: v8::Local<v8::Object>, dom: *mut DomWorld) {
+        fn install_quick(scope: &mut v8::PinScope, object: v8::Local<v8::Object>, dom: *const PageDom) {
             use v8::fast_api::{CFunction, CFunctionInfo, CTypeInfo, Int64Representation, Type};
-            let data: v8::Local<v8::Value> = v8::External::new(scope, dom.cast()).into();
+            let data: v8::Local<v8::Value> = v8::External::new(scope, dom.cast_mut().cast()).into();
             $({
                 const FAST: &[CFunction] = &[CFunction::new(
                     $fast as *const c_void,
@@ -2634,29 +2825,47 @@ macro_rules! quick {
 
 /// The DOM a function was made with (`install_quick`).
 fn dom_given(data: v8::Local<v8::Value>) -> Option<*mut DomWorld> {
-    let dom = v8::Local::<v8::External>::try_from(data).ok()?.value().cast::<DomWorld>();
-    (!dom.is_null()).then_some(dom)
+    // SAFETY: the realm's own (`World::page_doms`), which lives as long as its world.
+    page_given(data).map(|page| unsafe { (*page).dom })
+}
+
+/// The DOM and the page a function was made with.
+fn page_given(data: v8::Local<v8::Value>) -> Option<*const PageDom> {
+    let page = v8::Local::<v8::External>::try_from(data).ok()?.value().cast::<PageDom>().cast_const();
+    (!page.is_null()).then_some(page)
+}
+
+unsafe fn page_main(page: *const PageDom) -> u32 {
+    // SAFETY: as `dom_given`.
+    let (dom, root) = unsafe { ((*page).dom, (*page).root) };
+    if root != 0 { root } else { unsafe { dom::lfdom_main(dom) } }
+}
+
+unsafe fn page_host_id(page: *const PageDom, id: u32) -> f64 {
+    // SAFETY: as `dom_given`.
+    unsafe { dom::lfdom_host_id((*page).dom, (*page).root, id) }
 }
 
 quick! {
-    parent, parent_slow, parent_fast, (id), u32, Uint32, set_uint32, dom::lfdom_parent;
-    first, first_slow, first_fast, (id), u32, Uint32, set_uint32, dom::lfdom_first;
-    last, last_slow, last_fast, (id), u32, Uint32, set_uint32, dom::lfdom_last;
-    prev, prev_slow, prev_fast, (id), u32, Uint32, set_uint32, dom::lfdom_prev;
-    next, next_slow, next_fast, (id), u32, Uint32, set_uint32, dom::lfdom_next;
-    owner, owner_slow, owner_fast, (id), u32, Uint32, set_uint32, dom::lfdom_owner;
-    kind, kind_slow, kind_fast, (id), u32, Uint32, set_uint32, dom::lfdom_kind;
-    ns, ns_slow, ns_fast, (id), u32, Uint32, set_uint32, dom::lfdom_ns;
-    nameKey, name_key_slow, name_key_fast, (id), u32, Uint32, set_uint32, dom::lfdom_name_key;
-    root, root_slow, root_fast, (id), u32, Uint32, set_uint32, dom::lfdom_root;
-    main, main_slow, main_fast, (), u32, Uint32, set_uint32, dom::lfdom_main;
-    hostId, host_id_slow, host_id_fast, (id), f64, Float64, set_double, dom::lfdom_host_id;
-    version, version_slow, version_fast, (), f64, Float64, set_double, dom::lfdom_version;
-    moved, moved_slow, moved_fast, (id), f64, Float64, set_double, dom::lfdom_moved;
+    parent, parent_slow, parent_fast, (id), u32, Uint32, set_uint32, dom_given, dom::lfdom_parent;
+    first, first_slow, first_fast, (id), u32, Uint32, set_uint32, dom_given, dom::lfdom_first;
+    last, last_slow, last_fast, (id), u32, Uint32, set_uint32, dom_given, dom::lfdom_last;
+    prev, prev_slow, prev_fast, (id), u32, Uint32, set_uint32, dom_given, dom::lfdom_prev;
+    next, next_slow, next_fast, (id), u32, Uint32, set_uint32, dom_given, dom::lfdom_next;
+    owner, owner_slow, owner_fast, (id), u32, Uint32, set_uint32, dom_given, dom::lfdom_owner;
+    kind, kind_slow, kind_fast, (id), u32, Uint32, set_uint32, dom_given, dom::lfdom_kind;
+    ns, ns_slow, ns_fast, (id), u32, Uint32, set_uint32, dom_given, dom::lfdom_ns;
+    nameKey, name_key_slow, name_key_fast, (id), u32, Uint32, set_uint32, dom_given, dom::lfdom_name_key;
+    root, root_slow, root_fast, (id), u32, Uint32, set_uint32, dom_given, dom::lfdom_root;
+    main, main_slow, main_fast, (), u32, Uint32, set_uint32, page_given, page_main;
+    hostId, host_id_slow, host_id_fast, (id), f64, Float64, set_double, page_given, page_host_id;
+    version, version_slow, version_fast, (), f64, Float64, set_double, dom_given, dom::lfdom_version;
+    moved, moved_slow, moved_fast, (id), f64, Float64, set_double, dom_given, dom::lfdom_moved;
 }
 
 fn main_fn(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
-    rv.set_uint32(unsafe { dom::lfdom_main(dom_of(scope)) });
+    let root = root_of(scope);
+    rv.set_uint32(if root != 0 { root } else { unsafe { dom::lfdom_main(dom_of(scope)) } });
 }
 
 fn contains(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
@@ -2889,17 +3098,17 @@ fn set_quirks(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: 
 
 fn set_host_id(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
     let (id, host) = (u(scope, &args, 0), f64_arg(scope, &args, 1));
-    unsafe { dom::lfdom_set_host_id(dom_of(scope), id, host) };
+    unsafe { dom::lfdom_set_host_id(dom_of(scope), root_of(scope), id, host) };
 }
 
 fn host_id(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let id = u(scope, &args, 0);
-    rv.set_double(unsafe { dom::lfdom_host_id(dom_of(scope), id) });
+    rv.set_double(unsafe { dom::lfdom_host_id(dom_of(scope), root_of(scope), id) });
 }
 
 fn by_host_id(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let host = f64_arg(scope, &args, 0);
-    rv.set_uint32(unsafe { dom::lfdom_by_host_id(dom_of(scope), host) });
+    rv.set_uint32(unsafe { dom::lfdom_by_host_id(dom_of(scope), root_of(scope), host) });
 }
 
 fn set_recording(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
@@ -2909,8 +3118,12 @@ fn set_recording(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, 
 
 fn take_records(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let mut n = 0usize;
-    let p = unsafe { dom::lfdom_take_records(dom_of(scope), &mut n) };
+    let p = unsafe { dom::lfdom_take_records(dom_of(scope), root_of(scope), &mut n) };
     rv.set(string_of(scope, p, n).into());
+}
+
+fn waiting(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    rv.set_bool(unsafe { dom::lfdom_waiting(dom_of(scope), root_of(scope)) } != 0);
 }
 
 fn version(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
@@ -3212,18 +3425,32 @@ fn install_dom(scope: &mut v8::PinScope) {
         "getAttr" => get_attr, "getAttrNS" => get_attr_ns, "setAttr" => set_attr, "setAttrNS" => set_attr_ns,
         "removeAttr" => remove_attr, "removeAttrNS" => remove_attr_ns, "createElement" => create_element,
         "createText" => create_text, "createFragment" => create_fragment, "createDocument" => create_document,
+        "svgInfo" => svg_info_call, "svgDraw" => svg_draw_call,
         "createDoctype" => create_doctype, "insert" => insert, "remove" => remove, "clone" => clone, "adopt" => adopt,
         "parseFragment" => parse_fragment, "streamOpen" => stream_open, "streamWrite" => stream_write,
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
-        "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version, "fieldName" => field_name,
+        "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "waiting" => waiting, "version" => version, "fieldName" => field_name,
+        "judge" => v8_judge,
         "userAgent" => user_agent, "hold" => hold, "unhold" => unhold, "promote" => promote, "promoted" => promoted, "held" => held,
         "weakWrappers" => weak_wrappers, "collect" => collect, "keep" => keep, "reclaim" => reclaim, "elements" => elements, "idb" => idb, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm,
         "imageInfo" => image_info_call, "imageDecode" => image_decode_call, "imageRoom" => wasm_room,
         "canvasFill" => canvas_fill_call, "canvasImage" => canvas_image_call, "canvasText" => canvas_text_call, "cssColor" => css_color_call, "webgl" => webgl_call, "webglSetup" => webgl_setup, "mediaSetup" => media_setup);
     let dom = dom_of(scope);
     if !dom.is_null() {
-        install_quick(scope, object, dom);
+        let given = Box::new(PageDom { dom, root: root_of(scope) });
+        install_quick(scope, object, &*given);
+        let (id, _, _) = current_realm(scope);
+        let w = world(scope);
+        if id == 0 {
+            w.own_dom = Some(given);
+        } else {
+            let at = (id - 1) as usize;
+            if w.page_doms.len() <= at {
+                w.page_doms.resize_with(at + 1, || None);
+            }
+            w.page_doms[at] = Some(given);
+        }
     }
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
@@ -3481,6 +3708,9 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         main_kind: 0,
         entries: Vec::new(),
         realm_doms: Vec::new(),
+        page_doms: Vec::new(),
+        own_dom: None,
+        page: 0,
         calling: (0, 0),
         modules: HashMap::new(),
         module_names: HashMap::new(),
@@ -3967,7 +4197,8 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
             break 'run LFJS_INTERRUPTED;
         }
         v8::scope!(let hs, isolate);
-        let context = v8::Local::new(hs, w.context.as_ref().unwrap());
+        let own = w.realms.get((w.page - 1) as usize).and_then(Option::as_ref);
+        let context = v8::Local::new(hs, own.or(w.context.as_ref()).unwrap());
         let scope = &mut v8::ContextScope::new(hs, context);
         v8::tc_scope!(let tc, scope);
         let w = world(tc);
@@ -4207,9 +4438,14 @@ pub unsafe fn lilyjs_ask_turn(js: *mut Lfjs) {
     w.watchdog.handle.request_interrupt(turn_interrupt, js.cast());
 }
 
-/// The user pointer given to lilyjs_new (the bridge's World), as lilyjs.c's.
+/// The user pointer given for the page the host is in (the bridge's World: lilyjs_new's, lilyjs_new_page's), as lilyjs.c's.
 pub unsafe fn lilyjs_user(js: *mut Lfjs) -> *mut c_void {
-    if js.is_null() { std::ptr::null_mut() } else { unsafe { (*(js as *mut World)).user } }
+    if js.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: a live world.
+    let w = unsafe { &*(js as *const World) };
+    user_of(w, w.page)
 }
 
 pub unsafe fn lilyjs_set_dom_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usize) {}

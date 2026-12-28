@@ -758,7 +758,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let line = strut.and_then(|strut| strut.metrics).map_or(0.0, |metrics| metrics.height);
         let raised = style.initial_letter.map_or(0.0, |letter| (f64::from(letter.size_64ths) / 64.0).ceil() - f64::from(letter.sink));
         let from = self.floats.y + top;
-        let indent = strut.map_or(0.0, |strut| strut.indent.resolve(inner_width));
+        let indent = strut.map_or(0.0, |strut| strut.indent.lines(inner_width)[0]);
         let left = if style.float == Float::Right { content_left } else { content_left + indent };
         let placed = self.lay_out_float(child, depth, ((inner_width - indent).max(0.0), inner_height), left, top)?;
         let mut below = 0.0;

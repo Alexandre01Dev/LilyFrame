@@ -18,6 +18,15 @@ fun diag(code: String, message: String, why: String, help: String, file: String,
 }
 
 /// The lines of a text, without their line ends.
+///
+/// **Failure behavior**
+///
+/// An empty line is still a source location. Keep indices aligned with the original input.
+///
+/// @example
+/// ```froglet
+/// lines("header\nbody");
+/// ```
 export fun lines(text: String): List<String> {
     List<String> out = [];
     String rest = text.replace("\r\n", "\n");
@@ -44,6 +53,15 @@ fun waiver(all: List<String>, index: Int, code: String): Bool {
 }
 
 /// "24px" -> 24, "2.5px" -> 2; -1 for anything else (percentages, auto, var()).
+///
+/// **Failure behavior**
+///
+/// Unrecognized units or malformed pixel counts return -1.
+///
+/// @example
+/// ```froglet
+/// pixels("24px");
+/// ```
 export fun pixels(value: String): Int {
     String v = value.trim();
     if (!v.endsWith("px")) {
@@ -79,6 +97,15 @@ class Target {
 }
 
 /// Fitts's law over a `.moss` file.
+///
+/// **Failure behavior**
+///
+/// Findings are appended to diagnostics. Review their severity and source locations.
+///
+/// @example
+/// ```froglet
+/// lintMoss("page.moss", sheet, diagnostics);
+/// ```
 export fun lintMoss(file: String, text: String, diags: List<Diag>) {
     List<String> all = lines(text);
     Int depth = 0;
@@ -190,6 +217,15 @@ fun opensBefore(line: String, decl: String): Int {
 }
 
 /// Von Restorff over a `.fletx` file: more than one primary button in a component.
+///
+/// **Failure behavior**
+///
+/// Findings are accumulated rather than thrown. Full semantic checks still require compilation.
+///
+/// @example
+/// ```froglet
+/// lintFletx("page.fletx", page, diagnostics);
+/// ```
 export fun lintFletx(file: String, text: String, diags: List<Diag>) {
     List<String> all = lines(text);
     String component = "";

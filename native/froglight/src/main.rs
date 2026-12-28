@@ -27,6 +27,9 @@ macro_rules! println {
 mod app;
 mod aot;
 mod aot_scripts;
+mod package;
+#[path = "../../lilyframe-jsbridge/src/image/deflate.rs"]
+mod page_deflate;
 // (The attribute below is cpuprof's: a module added above it must not take it, or FrogLight stops building elsewhere.)
 mod batch;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -61,6 +64,7 @@ mod memmap;
 mod memory_budget;
 mod moving_rest;
 mod order;
+mod performance;
 #[cfg(target_os = "macos")]
 mod no_window;
 #[cfg(target_os = "macos")]
@@ -73,7 +77,9 @@ mod resident;
 #[allow(dead_code)]
 mod private_dir;
 mod proc_server;
+mod pointer_hold;
 mod screen;
+mod screen_room;
 mod pwserve;
 mod pwtest;
 mod snapshot;
@@ -87,6 +93,8 @@ mod android;
 mod frames_out;
 #[cfg(any(target_os = "macos", windows))]
 mod first_screen;
+#[cfg(test)]
+mod test_host;
 #[cfg(any(target_os = "macos", windows))]
 mod held_page;
 #[cfg(any(target_os = "macos", windows))]
@@ -95,6 +103,8 @@ mod kept_picture;
 mod view_out;
 #[cfg(target_os = "macos")]
 mod view_surface;
+#[cfg(target_os = "macos")]
+mod canvas_surfaces;
 #[cfg(windows)]
 #[path = "view_surface_win.rs"]
 mod view_surface;
@@ -465,6 +475,12 @@ struct Args {
     watch: bool,
     launch: launch::Options,
     build: Option<String>,
+    package: Option<package::Mode>,
+    lite: bool,
+    auto_profile: bool,
+    min_runtime: Option<String>,
+    with_js: bool,
+    with_angle: bool,
     /// `--watch-capture <shot.bmp>`: after each change brought up, the window captured there.
     watch_capture: Option<String>,
     /// `--fletvm <runner library>` (else FROGLIGHT_FLETVM): a Froglet page's logic run from its bytecode
@@ -1318,6 +1334,12 @@ fn parse() -> Result<Args, String> {
         watch: false,
         launch: launch::Options::default(),
         build: None,
+        package: None,
+        lite: false,
+        auto_profile: false,
+        min_runtime: None,
+        with_js: false,
+        with_angle: false,
         watch_capture: None,
         fletvm: std::env::var("FROGLIGHT_FLETVM").ok().filter(|p| !p.trim().is_empty()),
         fletvm_only: false,
@@ -1436,6 +1458,14 @@ fn parse() -> Result<Args, String> {
             "--compiled" => a.launch.set(&value(&mut i)?, launch::Mode::Compiled)?,
             "--runtime" => a.launch.set(&value(&mut i)?, launch::Mode::Runtime)?,
             "--prepare" => a.launch.prepare = true,
+            "--shared" => package::select(&mut a.package, package::Mode::Shared)?,
+            "--standalone" => package::select(&mut a.package, package::Mode::Standalone)?,
+            "--lite" => a.lite = true,
+            "--auto" => a.auto_profile = true,
+            "--min-runtime" => a.min_runtime = Some(value(&mut i)?),
+            "--modular" => package::select(&mut a.package, package::Mode::Modular)?,
+            "--with-js" => a.with_js = true,
+            "--with-angle" => a.with_angle = true,
             "--build" => {
                 a.build = Some(value(&mut i)?);
                 a.launch.prepare = true;
@@ -1767,6 +1797,25 @@ fn parse() -> Result<Args, String> {
         }
         i += 1;
     }
+    if a.package.is_some() && a.build.is_none() {
+        return Err("select a destination with --build".into());
+    }
+    if a.min_runtime.is_some() && (a.package != Some(package::Mode::Shared)
+        || !a.build.as_deref().is_some_and(|s| s.to_ascii_lowercase().ends_with(".exe"))) {
+        return Err("--min-runtime X.Y.Z requires --shared --build MyApp.exe".into());
+    }
+    if a.auto_profile && (a.lite || !matches!(a.package, Some(package::Mode::Shared | package::Mode::Modular))) {
+        return Err("--auto needs --shared or --modular, without --lite".into());
+    }
+    if a.lite && (a.package.is_none() || a.with_js || a.with_angle) {
+        return Err("--lite requires a packaging mode and excludes JS and ANGLE".into());
+    }
+    if (a.with_js || a.with_angle) && a.package != Some(package::Mode::Modular) {
+        return Err("--with-js and --with-angle require --modular".into());
+    }
+    if a.bundle.is_none() && a.site.is_none() && !a.launch.prepare {
+        a.bundle = package::default_bundle();
+    }
     let _ = SCRIPTED_ARGUMENTS.set(scripted);
     // An Electron window's page is an Electron renderer: the network as Chromium gives it (`--net` says otherwise).
     if a.electron.is_some() && a.net.is_none() {
@@ -1926,6 +1975,26 @@ fn froglight_main() {
     if raw.get(1).map(String::as_str) == Some("--scalpel-proc") {
         proc_server::run();
     }
+    if let Some(result) = package::open_lite(&raw[1..]) {
+        match result {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("froglight: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if raw.get(1).map(String::as_str) == Some("--check-shared") {
+        let result = match &raw[2..] {
+            [file] => aot::Application::check_shared(std::path::Path::new(file)),
+            _ => Err("usage: froglight --check-shared app.lfb".into()),
+        };
+        if let Err(e) = result {
+            eprintln!("froglight: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if raw.get(1).map(String::as_str) == Some("--diff") {
         let (Some(a), Some(b)) = (raw.get(2), raw.get(3)) else {
             eprintln!("froglight --diff a b [--diff-out d.bmp] [--rows y0,y1]");
@@ -1958,7 +2027,10 @@ fn froglight_main() {
                 "       an app: froglight --site <folder> --page <page> --app --grant froglet-native[,system][,project][,unbound] [--project-frog <frog>] [--unbound-launcher <bin/unbound-electron.js> [--unbound-node <node>]]"
             );
             eprintln!("       --prepare | --live <html,styling,render|all> --compiled <parts> --runtime <parts>");
-            eprintln!("       --site dist --build app.lfb   |   froglight app.lfb");
+            eprintln!("       --site dist [--shared | --modular | --standalone] [--auto | --lite] --build <app.lfb | directory | executable>");
+            eprintln!("       --check-shared app.lfb   |   froglight app.lfb");
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            eprintln!("       --site dist --app --shared --auto [--min-runtime X.Y.Z] --build MyApp.exe");
             std::process::exit(64);
         }
     };
@@ -2232,6 +2304,37 @@ fn give_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_
     view.pointer(host, Pointer { kind: PointerKind::Move, x: at.0, y: at.1, button: 0, notches: 0.0, shift: false });
 }
 
+/// How far the hand went since this was last asked, to the page that has the pointer locked (`pointer_hold`), held at `at`.
+fn give_held_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, hold: &mut pointer_hold::PointerHold, at: (f32, f32), mods: i32) {
+    let Some(by) = hold.take() else { return };
+    if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+        lilyframe_host::session::held_move(w, s, view, at, by, mods);
+    }
+}
+
+/// A button with the pointer held: the page's alone. (The view ends what a press before the lock began.)
+#[allow(clippy::too_many_arguments)]
+fn give_held_button(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, kind: PointerKind, at: (f32, f32), button: u32, mods: i32) {
+    script_input(world, scripts, view, Input::Button(kind, at, button, mods));
+    if kind == PointerKind::Up {
+        view.pointer(host, Pointer { kind, x: at.0, y: at.1, button, notches: 0.0, shift: mods & keys::MOD_SHIFT != 0 });
+    }
+}
+
+/// Escape with the pointer held: to the scripts of what has the keys, whose lock it ends, then to whatever else has one.
+fn give_held_escape(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, mods: i32) {
+    script_input(world, scripts, view, Input::Key(keys::ESCAPE, keys::PRESS, mods, None, true));
+    if view.holds_pointer() {
+        end_pointer_lock(world, scripts, view);
+    }
+}
+
+fn end_pointer_lock(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View) {
+    if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+        lilyframe_host::session::end_pointer_lock(w, s, view);
+    }
+}
+
 /// The page asked to go elsewhere (`location`): a page of the same site (another one, the same with another query, the
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
@@ -2489,13 +2592,14 @@ fn prepare_page(args: &Args) -> Result<(), String> {
     page.view.prepare_plan(w as f64, h as f64).map_err(|e| format!("paint order: {e:?}"))?;
     store.check()?;
     if let (Some(archive), Some(output)) = (build, args.build.as_deref()) {
-        if let Some(dom) = page.dom.as_ref() && lilyframe_host::froglet::script_of(&dom.document)?.is_none() {
+        if !args.lite && args.package != Some(package::Mode::Standalone)
+            && let Some(dom) = page.dom.as_ref() && lilyframe_host::froglet::script_of(&dom.document)?.is_none() {
             match aot_scripts::prepare(dom, site, &args.page) {
                 Ok(n) => eprintln!("froglight: {n} scripts prepared for the local bridge"),
                 Err(e) => eprintln!("froglight: JS preparation unavailable ({e}), retaining the scripts"),
             }
         }
-        return archive.write(std::path::Path::new(output), site, &args.page, args.app, (w,h), &page);
+        return package::publish(args, &archive, site, (w, h), &page, std::path::Path::new(output));
     }
     println!("froglight: prepared {} at {w}x{h} ({} nodes)", args.page, page.view.page.nodes.len());
     Ok(())
@@ -2827,6 +2931,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     }
     let prepared_context = e.optional.prepare_context();
     trace("graphics device asked for");
+    #[cfg(windows)]
+    if std::env::var_os("FROGLIGHT_NOT_AHEAD").is_none() {
+        sys::load_ahead();
+    }
     // A packaged app may start one renderer before it knows the first BrowserWindow's
     // URL and bounds. Only start the engine here. Do not connect, open a page or
     // create a window until the parent adopts this child via its private stdin.
@@ -3590,6 +3698,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         (e.window_set_resize_callback)(Some(on_resize));
     }
+    // (Windows: shown to the system alone until its first picture is in it, cloaked: into a window not shown yet, the first
+    // one never reached the screen, and a second was made for it.)
+    #[cfg(windows)]
+    let cloaked = show_at_first_frame && std::env::var_os("FROGLIGHT_NOT_CLOAKED").is_none() && win_polish::cloak(main_hwnd, true);
+    #[cfg(windows)]
+    if cloaked {
+        unsafe { (e.window_show)(window) };
+        trace("window shown, cloaked");
+    }
     let api = unsafe {
         let p = (e.render_api_version)();
         if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
@@ -3695,8 +3812,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     lilyframe_host::set_screen_scale(f64::from(scale));
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
-    host.reuses_textures = args.view_out.is_some();
-    host::share_canvases(e);
+    // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
+    host.reuses_textures = args.view_out.is_some() || cfg!(windows);
+    host::share_canvases(e, window);
+    host::lend_graphics(e);
     // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
     host.images.set_site(opened.site.clone());
     let mut view = opened.view;
@@ -3920,6 +4039,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let memory = memory_budget_start(&args);
     let mut memory_updated = Instant::now() - Duration::from_secs(1);
     let mut pointer = (0f32, 0f32);
+    // The system's pointer while a page has it locked. (Not a page host's: its view's window has the system's.)
+    let mut pointer_hold = pointer_hold::PointerHold::default();
+    let holds_pointers = args.view_out.is_none();
+    let hands_off = capture.is_some() || args.hidden;
     let mut cursor_shown = CursorShape::Default;
     // `cursor: none`'s transparent cursor once made (null: the engine could not make one).
     let mut hidden_cursor: Option<*mut std::ffi::c_void> = None;
@@ -3928,6 +4051,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // When the last frame began, and when the one that shows what the scripts made of news taken since is due (`news`).
     let mut frame_begun = last_frame;
     let mut owed: Option<Instant> = None;
+    // The screen's room for another picture, and whether the last one made is still to be drawn for want of it.
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut screen_room = screen_room::ScreenRoom::default();
+    let mut undrawn = false;
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
     // The scripts' garbage of a page seen, given back in small steps: when the next one is, if some is left.
@@ -4036,6 +4163,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // FROGLIGHT_STATS=<folder>: the window's frames, drops, GPU and JS heaps, written there every two seconds for
     // unbound-electron's scalpel (window_stats.rs).
     let mut window_stats = window_stats::WindowStats::from_env(started);
+    // What the inspector's Performance panel is told, while the inspector attends the page.
+    let mut watch: Option<performance::Watch> = None;
     // The system's web view shown beside the pages, when the main process asks for it (`webview`).
     let mut system_view: Option<webview::SystemView> = None;
     // FROGLIGHT_CAPTURE_EACH: every frame captured once the steps reach FROGLIGHT_CAPTURE_FROM (frame_shots.rs).
@@ -4123,6 +4252,25 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             break;
         }
+        // A page's script locked the pointer, or let go of it, since the events were last read: the system's held for it,
+        // or given back; and taken back from it as soon as the window is not the user's.
+        if holds_pointers
+            && let Some(mut w) = pointer_hold::EngineWindow::of(e, window, hands_off.then(|| view.pointer_place()))
+        {
+            let turned = pointer_hold.turn(view.holds_pointer(), Instant::now(), &mut w);
+            if turned != pointer_hold::Turn::Same && std::env::var_os("FROG_TRACE_POINTER").is_some() {
+                eprintln!("pointer hold: {turned:?}");
+            }
+            match turned {
+                pointer_hold::Turn::Took if hands_off => pointer = view.pointer_place(),
+                pointer_hold::Turn::Lost => {
+                    if of_page!(end_pointer_lock(&mut world, &mut scripts, &mut view)).is_none() {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
         // A still-hidden native window with its final geometry needs no
         // decoration change between the empty layout and its first content.
         // Keep events queued until the order-in, at most these two turns.
@@ -4179,7 +4327,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 let t_scripts = Instant::now();
                 list.clear();
-                host.images.begin_frame();
+                host.begin_frame();
                 let s = inspector.begin_page(&mut list);
                 if s != 1.0 {
                     host.set_scale(scale * s);
@@ -4225,7 +4373,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 {
                     shots.take(e, fw, fh, 1_000_000 + live);
                 }
+                #[cfg(windows)]
+                screen_room::takes();
                 unsafe { (e.render_swap_buffers)(window) };
+                host.frame_sent();
                 // The black box: a live resize frame and its phases (a slow size is a slow frame).
                 {
                     use lilyframe_host::blackbox as bb;
@@ -4408,6 +4559,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     let _ = snapshot::save(l, &p);
                 }
                 view.trim_idle(&mut host);
+                host.trim_spares();
                 if let Some(s) = scripts.as_mut() {
                     s.trim_idle();
                 }
@@ -4507,6 +4659,37 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if moved && !matches!(ev, Event::Move(..)) {
                 moved = false;
                 give_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point(pointer), held_mods);
+            }
+            // The pointer held for the page that locked it: its movement, its presses are that page's, whatever is where it
+            // was left (the inspector, a title bar, another view), and nothing else of the view follows them.
+            if pointer_hold.held() {
+                if !matches!(ev, Event::Move(..)) {
+                    give_held_move(&mut world, &mut scripts, &mut view, &mut pointer_hold, inspector.page_point(pointer), held_mods);
+                }
+                let taken = match ev {
+                    Event::Move(x, y) => {
+                        pointer_hold.moved_to(x, y);
+                        true
+                    }
+                    Event::Button(button, action, mods) => {
+                        held_mods = mods;
+                        let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
+                        give_held_button(&mut world, &mut scripts, &mut view, &mut host, kind, inspector.page_point(pointer), button as u32, mods);
+                        true
+                    }
+                    // Escape gives it back, whatever has the keys; the page hears of that alone.
+                    Event::Key(keys::ESCAPE, keys::PRESS, mods) => {
+                        held_mods = mods;
+                        give_held_escape(&mut world, &mut scripts, &mut view, mods);
+                        true
+                    }
+                    Event::Leave => true,
+                    _ => false,
+                };
+                if taken {
+                    index += 1;
+                    continue;
+                }
             }
             match ev {
                 Event::Key(key, action, mods) => {
@@ -4778,7 +4961,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                                     index += 1;
                                 }
                                 Event::Move(mx, my)
-                                    if matches!(events.get(index + 2), Some(&Event::Precise(_, _, np, nm)) if np == phase && nm == momentum) =>
+                                    if !pointer_hold.held() && matches!(events.get(index + 2), Some(&Event::Precise(_, _, np, nm)) if np == phase && nm == momentum) =>
                                 {
                                     pointer = (mx as f32, my as f32);
                                     moved = true;
@@ -4877,6 +5060,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if moved {
             give_move(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point(pointer), held_mods);
         }
+        give_held_move(&mut world, &mut scripts, &mut view, &mut pointer_hold, inspector.page_point(pointer), held_mods);
         });
         if heard.is_none() {
             continue;
@@ -5013,7 +5197,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 Some(w) => w.heap_stats(),
                 None => None,
             };
-            let (resident, footprint) = sys::memory();
+            // (What the page has in RAM, as the system's own task manager says it. Windows's private bytes count what is asked
+            // for and never written too: the graphics driver's pools are 140 MB of a page's 490, 7 of them in RAM.)
+            let (resident, footprint) = (sys::memory().0, sys::private_working_set());
             if let Err(err) = stats.write(now, (win_w, win_h, scale), &gpu, (footprint, resident), js.as_deref()) {
                 eprintln!("froglight: FROGLIGHT_STATS {}: {err}", stats.file().display());
             }
@@ -5135,9 +5321,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let blind = false;
         let view_wake = view.wake_at().filter(|_| !blind);
         owed = owed.filter(|_| !blind);
+        let timer = script_wake.is_some_and(|t| now >= t);
         let due = view_wake.is_some_and(|t| now >= t)
-            || script_wake.is_some_and(|t| now >= t)
             || owed.is_some_and(|t| now >= t)
+            || undrawn && screen_room.free_within(Duration::ZERO)
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
@@ -5146,7 +5333,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || hot.is_some()
             // (The window's buttons hovered, pressed or left: drawn at once, not on the next heartbeat.)
             || app_chrome.buttons_changed(e, window, &view);
-        let woken = news || due;
+        let woken = news || timer || due;
         // A scripted step runs on a frame: one is asked for once its wait is over, and the loop woken then (a quiet page
         // left it to the heartbeat, up to 5 s late once trimmed, and a timing made of steps measured the heartbeat).
         // (A last `--wait`, no step after it: the end of the scenario, what is captured or measured then, waits for it.)
@@ -5207,18 +5394,37 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 || dirty
                 || settle > 0
                 || splash_wake.is_some_and(|t| now >= t)
-                || view.animating()
-                || host.images.moving()
+                // (What moves, a frame being owed: with that frame.)
+                || (view.animating() || host.images.moving()) && owed.is_none_or(|t| now >= t)
                 || host.webviews.as_ref().is_some_and(|w| w.animating())
                 || woken
                 || step_due
         };
-        // News for the page's scripts (an answer of the network, a worker's message) and nothing else to draw for, before
-        // the screen takes another frame: their turn now, and the frame at the screen's time, as a browser runs its tasks
-        // between two renderings. (A frame for each answer: a page that asks for its files one after the other waited for a
-        // layout and a picture before each.)
-        if news && !due && !dirty && settle == 0 && !step_due && splash.is_none() && !hidden_window && !unseen
-            && now < frame_begun + frame_step
+        // News for the page's scripts (an answer of the network, a worker's message), or a timer of theirs, and nothing else
+        // to draw for, before the screen takes another frame: their turn now, and the frame at the screen's time, as a
+        // browser runs its tasks between two renderings. (A frame for each answer: a page that asks for its files one after
+        // the other waited for a layout and a picture before each. A frame for each timer: a chat given 200 messages in two
+        // seconds made more pictures than the screen takes, and a letter typed meanwhile waited with them.) That time is the
+        // beat of the page's animation frames, for what they change to be drawn as they run.
+        let beat = next_beat(scripts.as_ref(), frame_begun, frame_step);
+        // (A frame the screen took only after that beat leaves them some room all the same: each frame then ended past the
+        // next one's time, and a page's timers waited for a frame each, 62 of them a second in place of a thousand, one run
+        // in three. Not what waits for the beat itself, the page's animation frames.)
+        let beat = match scripts.as_ref() {
+            Some(s) if !s.wakes_on_a_beat() => beat.max(last_frame + frame_step / 4),
+            _ => beat,
+        };
+        // (The screen has not taken the last picture yet, Windows: the next one is made once it has room for it, which wakes
+        // the loop. Made before, it is made again then: three for one that is seen, on a page that moves.)
+        #[cfg(windows)]
+        let full = capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always && !step_due
+            && view_out.is_none() && !hidden_window && !unseen
+            && slow_presents.since_last(now) < SlowPresents::GAP && !screen_room.free_within(Duration::ZERO);
+        #[cfg(not(windows))]
+        let full = false;
+        // (An animation frame waits for its picture.)
+        let of_frame = full && scripts.as_ref().is_some_and(|s| s.wakes_on_a_beat());
+        if (news || timer && !of_frame) && (full || !due && !dirty && settle == 0 && now < beat) && !step_due && splash.is_none() && !hidden_window && !unseen
             && capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always
             && view.scroll_going_on().is_none()
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
@@ -5226,13 +5432,33 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if of_page!(s.frame(w, &mut view)).is_none() {
                 continue;
             }
-            owed.get_or_insert(frame_begun + frame_step);
+            owed.get_or_insert(beat);
+            #[cfg(windows)]
+            {
+                frame_owed |= dirty;
+            }
             let took = ms_since(now, Instant::now());
             times.scripts += took;
             if took >= BUSY_FRAME_MS {
                 quiet_since = Instant::now();
                 moving_rest.worked(quiet_since);
             }
+            // (Timers of no delay, each asking for the next: a turn each millisecond, not a core spent on them.)
+            let waiting = Instant::now();
+            if scripts.as_ref().is_some_and(|s| !s.io_pending() && s.next_wake().is_some_and(|t| t <= waiting)) {
+                wait_for_input_for(e, Duration::from_millis(1));
+                times.waited += ms_since(waiting, Instant::now());
+            }
+            continue;
+        }
+        #[cfg(windows)]
+        if full && (asked || heartbeat) {
+            // (What came asks for a frame still: this turn alone knew of it.)
+            frame_owed |= dirty;
+            let waiting = Instant::now();
+            let until = script_wake.filter(|_| !of_frame).map_or(SlowPresents::GAP, |t| t.saturating_duration_since(waiting).min(SlowPresents::GAP));
+            screen_room.wait_with_input(until.as_millis().max(1) as u32);
+            times.waited += ms_since(waiting, Instant::now());
             continue;
         }
         let want = asked || heartbeat;
@@ -5285,6 +5511,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 // What the next frame rebuilds anyway: shadows, script startup sources, V8/QuickJS garbage, VBO/layer targets,
                 // Metal spare drawables/retired resources, and malloc free pages.
                 view.trim_idle(&mut host);
+                host.trim_spares();
                 if let Some(s) = scripts.as_mut() {
                     s.trim_idle();
                 }
@@ -5363,7 +5590,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // (Out of sight for a while: no graphics device either, which the driver keeps some 40 MB for. The
             // window shows the page's last picture when it is chosen again, until its next frame: a tenth of a second.)
             #[cfg(windows)]
-            if unseen && trimmed && !graphics_away && !view.playing() && switches::on(switches::GRAPHICS) && unseen_for(graphics_rest) {
+            // (Not while a page's WebGL draws with it.)
+            if unseen && trimmed && !graphics_away && !view.playing() && switches::on(switches::GRAPHICS) && unseen_for(graphics_rest)
+                && !host::graphics_are_lent()
+            {
                 let (Some(suspend), Some(_)) = (e.optional.engine_suspend_graphics, e.optional.engine_resume_graphics) else {
                     graphics_rest = Duration::from_secs(u64::from(u32::MAX));
                     continue;
@@ -5373,6 +5603,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 renderer.release(e);
                 // SAFETY: the engine's export on the loop's thread, nothing being drawn.
                 graphics_away = unsafe { suspend() } != 0;
+                if graphics_away {
+                    screen_room.forget();
+                }
                 graphics_rest = if graphics_away { graphics_rest } else { Duration::from_secs(u64::from(u32::MAX)) };
                 shown = None;
                 sys::trim();
@@ -5398,7 +5631,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // (The window's stats are written on time while it rests.)
             let until = window_stats.as_ref().map_or(until, |s| until.min(s.until_due(now)));
             let waiting = Instant::now();
-            wait_for_input_for(e, until.clamp(Duration::from_micros(300), Duration::from_secs(5)));
+            let until = until.clamp(Duration::from_micros(300), Duration::from_secs(5));
+            // (A picture waits for the screen: drawn as soon as it has room.)
+            #[cfg(windows)]
+            let waited = undrawn && screen_room.wait_with_input(until.as_millis().max(1) as u32);
+            #[cfg(not(windows))]
+            let waited = false;
+            if !waited {
+                wait_for_input_for(e, until);
+            }
             times.waited += ms_since(waiting, Instant::now());
             continue;
         }
@@ -5446,6 +5687,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         settle = settle.saturating_sub(1);
         (frame_begun, owed) = (now, None);
+        // Soon after a picture, the screen may have no room for this one: asked while it is made (screen_room.rs).
+        let may_wait = slow_presents.since_last(now) < SlowPresents::GAP && !unseen && !hidden_window;
+        #[cfg(any(target_os = "macos", windows))]
+        let may_wait = may_wait && view_out.is_none();
+        if may_wait {
+            #[cfg(windows)]
+            screen_room.ask_chain(e, window);
+            #[cfg(not(windows))]
+            screen_room.ask(unsafe { (e.window_get_glfw_handle)(window) }.cast(), e.optional.window_post_empty_event);
+        }
         // (Out of sight, nothing moves: a page with an animation, woken by its timers, never came to rest there.)
         if !unseen && (view.animating() || host.images.moving()) {
             quiet_since = now;
@@ -5603,6 +5854,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 steps_done += 1;
                 // Each step goes as the user's input would: to the page's DOM first, then to the view.
                 match step {
+                    // (The pointer held for a page: a click where it is, a move of the hand, Escape.)
+                    Step::Click(..) if pointer_hold.held() => {
+                        for kind in [PointerKind::Down, PointerKind::Up] {
+                            give_held_button(&mut world, &mut scripts, &mut view, &mut host, kind, inspector.page_point(pointer), 0, 0);
+                        }
+                        println!("click: the pointer is held");
+                    }
+                    Step::Move(x, y) if pointer_hold.held() => {
+                        pointer_hold.moved_to(x.into(), y.into());
+                        give_held_move(&mut world, &mut scripts, &mut view, &mut pointer_hold, inspector.page_point(pointer), 0);
+                    }
+                    Step::Key(keys::ESCAPE, mods) if pointer_hold.held() => give_held_escape(&mut world, &mut scripts, &mut view, mods),
                     Step::Click(x, y) if inspector.scripted_click(&mut host, &view, (x, y)) => println!("click: the inspector"),
                     Step::Click(x, y) if view_pages.as_mut().is_some_and(|v| v.click(&mut host, (x, y), 0)) => {
                         println!("click: the page of view {}", view_pages.as_ref().and_then(|v| v.focused()).unwrap_or(0));
@@ -5879,6 +6142,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(not(any(target_os = "macos", windows)))]
         let drawn_first = false;
         if let Some(w) = world.as_mut() {
+            // (Its iframes' scripts start after the page's own, and have their turn before it is drawn.)
+            if scripts.is_none() && lilyframe_host::scripts::JsWorld::runs_host_scripts(&*w) {
+                view.frames_follow_scripts();
+            }
             match scripts.as_mut() {
                 Some(s) => {
                     let events = view.take_css_events();
@@ -6049,7 +6316,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if blind {
             last_frame = Instant::now();
             skipped += 1;
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             continue;
         }
         // (A frame of the host's begins: the raster images' textures drawn in it are kept, N5.)
@@ -6138,8 +6405,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             v.frame(&mut host, &mut list, scale / zoom);
         }
         // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
-        if inspector.attends() {
+        if !inspector.attends() {
+            watch = None;
+        } else {
             let (_, footprint) = sys::memory();
+            if watch.is_none() && window_stats.is_none() && !trace_times {
+                // (Nobody counted them from zero until now: all the time since the page's start is not its first frame's.)
+                times = FrameTimes::default();
+            }
+            let told = watch.get_or_insert_with(performance::Watch::new).told(Instant::now(), || performance::Held {
+                images: host.images.texture_bytes,
+                layers: renderer.target_stats().1,
+                script: world.as_mut().and_then(|w| w.heap_used()),
+            });
             let info = inspector::HostInfo {
                 host: "FrogLight".into(),
                 title: view.document_title.clone().unwrap_or_default(),
@@ -6147,6 +6425,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 frame_ms: frame_started.elapsed().as_secs_f64() * 1000.0,
                 fps: 0.0,
                 memory_mb: footprint as f64 / 1048576.0,
+                performance: Some(told),
             };
             let page_scripts = match (scripts.as_mut(), world.as_mut()) {
                 (Some(s), Some(w)) => Some((s, w as &mut dyn lilyframe_host::scripts::JsWorld)),
@@ -6229,7 +6508,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             last_frame = Instant::now();
             skipped += 1;
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             continue;
         }
         let drawn_anyway = capture.is_some()
@@ -6255,7 +6534,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             settle = settle.max(1);
             skipped += 1;
             last_frame = Instant::now();
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             continue;
         }
         // FROGLIGHT_DUMP_LIST=<file>: when `<file>.ask` is there, this frame's draw list written to `<file>` (to see what
@@ -6268,10 +6547,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         if target.is_none() && !drawn_anyway && shown == Some(picture) {
+            undrawn = false;
             last_frame = Instant::now();
             skipped += 1;
             unchanged_frames += 1;
-            frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
             if !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
                 eprintln!("frame {}: the picture on screen, not drawn again", view.frames);
             }
@@ -6300,6 +6580,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             continue;
         }
+        // No room for it on the screen: drawing would wait for some, the scripts and the input too. The page goes on, its
+        // next beat makes a picture again, and there is one drawn as soon as there is room.
+        if may_wait && target.is_none() && !drawn_anyway && splash.is_none() && !screen_room.free_within(Duration::from_millis(1))
+            && slow_presents.since_last(Instant::now()) < SlowPresents::GAP
+        {
+            undrawn = true;
+            owed = Some(next_beat(scripts.as_ref(), frame_begun, frame_step));
+            last_frame = Instant::now();
+            skipped += 1;
+            frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
+            continue;
+        }
         // FROGLIGHT_TRACE_CHANGES=1: what a presented frame changed of the last one's list (a page that repaints at rest).
         if trace_changes {
             if let Some(before) = &presented_list {
@@ -6321,7 +6613,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 None => {
                     last_frame = Instant::now();
                     skipped += 1;
-                    frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, None);
+                    frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
                     continue;
                 }
             },
@@ -6719,18 +7011,22 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let present_started = Instant::now();
         // (A page host's frame is in its surface: its own window shows nothing.)
         if out_fbo.is_none() {
+            #[cfg(windows)]
+            screen_room::takes();
             unsafe { (e.render_swap_buffers)(window) };
+            host.frame_sent();
             #[cfg(target_os = "macos")]
             if let Some(r) = window_rest.as_mut() {
                 r.drawn(Instant::now());
             }
         }
         presented_frames += 1;
+        undrawn = false;
         if slow_presents.presented(Instant::now()) {
             spares_due = true;
         }
         lilyframe_host::blackbox::complete(lilyframe_host::blackbox::host(), c"present", ms_since(present_started, Instant::now()));
-        frame_done(&mut times, &mut window_stats, trace_times, view.frames, started, input_started, Some(ms_since(present_started, Instant::now())));
+        frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, Some(ms_since(present_started, Instant::now())));
         if presented_frames == 1 {
             trace("first frame presented");
         }
@@ -6752,13 +7048,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             );
             #[cfg(not(target_os = "macos"))]
             let shown_directly = false;
+            #[cfg(windows)]
+            let shown_directly = shown_directly || cloaked && win_polish::cloak(main_hwnd, false);
             if !shown_directly {
                 unsafe { (e.window_show)(window) };
             }
             trace("first show requested");
             // (Windows: what was presented into a hidden window may never reach the screen; the next frame is drawn
             // again, whatever its picture.)
-            if cfg!(windows) {
+            if cfg!(windows) && !shown_directly {
                 shown = None;
             }
             // (Applied at the next poll: woken for it.)
@@ -6836,11 +7134,12 @@ struct FrameTimes {
     draw: f64,
 }
 
-/// A frame done (`present`: None for one not drawn): told to FROGLIGHT_STATS's file and FROGLIGHT_TRACE_TIMES's line, its
+/// A frame done (`present`: None for one not drawn): told to FROGLIGHT_STATS's file, to the inspector's Performance panel
+/// (`watch`) and to FROGLIGHT_TRACE_TIMES's line, its
 /// times then counted from zero again.
 fn frame_done(
     times: &mut FrameTimes,
-    stats: &mut Option<window_stats::WindowStats>,
+    (stats, watch): (&mut Option<window_stats::WindowStats>, &mut Option<performance::Watch>),
     trace: bool,
     frame: u64,
     started: Instant,
@@ -6850,14 +7149,20 @@ fn frame_done(
     // The black box: the frame from its input to its present (or to the decision not to draw it), less nothing: a
     // frame longer than FROG_TRACE_HITCH_MS has the engine write a report, its phases above naming what was slow.
     lilyframe_host::blackbox::complete(lilyframe_host::blackbox::FRAME, c"frame", ms_since(frame_start, Instant::now()));
-    if let Some(s) = stats.as_mut() {
+    if stats.is_some() || watch.is_some() {
         let t = &*times;
         let sample = window_stats::Frame { number: frame, events: t.events, input: t.input, steps: t.steps, scripts: t.scripts, view: t.view, draw: t.draw, present };
-        s.frame(&sample, Instant::now());
+        let now = Instant::now();
+        if let Some(s) = stats.as_mut() {
+            s.frame(&sample, now);
+        }
+        if let Some(w) = watch.as_mut() {
+            w.frame(&sample, now);
+        }
     }
     if trace {
         times.report(frame, started, present);
-    } else if stats.is_some() {
+    } else if stats.is_some() || watch.is_some() {
         *times = FrameTimes::default();
     }
 }
@@ -7012,6 +7317,12 @@ fn view_sizes(view_out: &Option<view_out::ViewOut>) -> Option<(i32, i32, i32, i3
     let l = view_out.as_ref()?.laid_out().filter(|l| l.width > 0.0 && l.height > 0.0 && l.scale > 0.0)?;
     let (fb_w, fb_h) = l.pixels();
     Some((fb_w, fb_h, (fb_w as f32 / l.scale).round() as i32, (fb_h as f32 / l.scale).round() as i32))
+}
+
+/// When the frame after one begun at `begun` is due: at the next beat of the page's animation frames, a step of the
+/// screen later for a page without them.
+fn next_beat(scripts: Option<&lilyframe_host::scripts::Scripts>, begun: Instant, step: Duration) -> Instant {
+    scripts.and_then(|s| s.beat_after(begun)).unwrap_or(begun + step)
 }
 
 /// The time between two frames of the screen the window is on: its rate on macOS (120 a second on a ProMotion display),

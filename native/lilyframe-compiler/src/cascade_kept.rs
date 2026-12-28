@@ -294,6 +294,8 @@ impl Reads {
                 read.popover = true;
             }
             "part" => there("part", &[]),
+            // (None while a page is opened.)
+            "active-view-transition" | "active-view-transition-type" => {}
             "empty" => read.empty = true,
             "popover-open" | "modal" | "fullscreen" | "-webkit-full-screen" | "defined" => read.popover = true,
             "read-only" | "read-write" => {

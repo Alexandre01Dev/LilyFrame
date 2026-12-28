@@ -1,0 +1,56 @@
+include std.dom;
+import site.{Page, Lead, Excerpt, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Four packages keep records in SQLite, PostgreSQL or MySQL, give them to the page, and never let one person see the rows of another.</Lead>
+        <p>The lesson is <Xref page="server/03-database">Keep the notes</Xref>. Three lines are enough for a table and its five addresses:</p>
+        <Excerpt id="server/04-accounts" file="server.flet" lines="10-18" mark="10-12,18"/>
+        <h2>lilyframe.orm</h2>
+        <p><code>repository</code> ties a record to a table. Each row has besides a number, a revision and an owner.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>repository&lt;I, T&gt;(db, table, fields, encode, decode, capacity = 128, ttl = 5000): Repository&lt;I, T&gt;</code></td><td>the table, made if it is missing; the last two keep recent rows in memory, how many and for how many milliseconds</td></tr>
+                <tr><td><code>create(owner, draft): T</code></td><td>a new row, with its number</td></tr>
+                <tr><td><code>get(owner, id): T</code></td><td>one row; <code>LILY_NOT_FOUND</code> when it is not there, or is somebody else’s</td></tr>
+                <tr><td><code>update(owner, id, revision, draft): T</code></td><td>the changed row; <code>LILY_CONFLICT</code> when somebody changed it before</td></tr>
+                <tr><td><code>remove(owner, id, revision): T</code></td><td>the row that has just been deleted</td></tr>
+                <tr><td><code>page(owner, after, limit, field, value): String</code></td><td>some rows in JSON, after a number, filtered on a column if you name one</td></tr>
+            </tbody>
+        </table>
+        <h2>lilyframe.crud</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>collection(service, path, repo, guard, read, write, changed)</code></td><td>opens the five addresses of a table; <code>changed</code> is called after each change, with the owner and <code>create</code>, <code>update</code> or <code>delete</code></td></tr>
+                <tr><td><code>client&lt;I, T, P&gt;(path, send, encode, read, readPage)</code></td><td>in the page, from <code>lilyframe.crud.client</code>: <code>create</code>, <code>get</code>, <code>update</code>, <code>remove</code>, <code>page</code></td></tr>
+            </tbody>
+        </table>
+        <p>The guard has to leave a name in <code>{"ctx.state[\"user\"]"}</code>, as <code>authenticated</code> does. A page of rows has 25 at first, 100 at most, or what <code>LILY_PAGE_LIMIT</code> says.</p>
+        <h2>lilyframe.database</h2>
+        <p>For what a table does not say: a sum, a change of columns, two writings that go together. Write one <code>Database()</code> for the whole program.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>field(name: String, kind: String, reference: String = "")</code></td><td>a column: <code>String</code>, <code>Int</code>, <code>Bool</code> or <code>Float</code>; <code>reference</code> names the table that it points to</td></tr>
+                <tr><td><code>query(Statement(sql, values)): String</code></td><td>asks in SQL, and answers a list in JSON; the values go apart, never inside the text</td></tr>
+                <tr><td><code>transaction(statements)</code></td><td>all of them, or none</td></tr>
+                <tr><td><code>migrate(version, statements)</code></td><td>a change of the tables, made once and remembered by its name</td></tr>
+                <tr><td><code>now(): Int, pageLimit(): Int, close()</code></td><td>the time in milliseconds, the largest page, and the end</td></tr>
+            </tbody>
+        </table>
+        <Code text={"db.migrate(\"addColour\", [Statement(sql: \"ALTER TABLE jars ADD colour TEXT\", values: List<String>())]);\nconst rows = db.query(Statement(sql: \"SELECT COUNT(*) AS n FROM notes WHERE done = ?\", values: [\"1\"]));"}/>
+        <Care>The place of a value is <code>?</code> with SQLite and MySQL, and <code>$1</code>, <code>$2</code> with PostgreSQL.</Care>
+        <h2>lilyframe.cache</h2>
+        <p>A small memory for what is long to work out, in one program. Give each person keys of their own.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>Cache(capacity: Int, ttl: Int, clock: fun(): Int)</code></td><td>how many texts, for how many milliseconds, and the clock that counts them; with 0, nothing is kept</td></tr>
+                <tr><td><code>get(key: String): String?, put(key: String, value: String)</code></td><td>reads and writes; the one unused for longest leaves first</td></tr>
+                <tr><td><code>forget(key: String), clear()</code></td><td>takes one away, or all of them</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

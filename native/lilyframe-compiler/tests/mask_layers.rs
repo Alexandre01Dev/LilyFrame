@@ -42,3 +42,24 @@ fn each_mask_layer_carries_its_boxes_and_its_composite() {
     assert_eq!((fades.size.as_str(), fades.repeat.as_str()), ("auto", "repeat"));
     assert_eq!(page.tree[node("icon")].mask.as_deref().map(|m| (m.size.as_str(), m.position.as_str())), Some(("contain", "center")));
 }
+
+/// A gradient read once for its text (`known.rs`) is still each element's own where it says so: in its colour, its font's
+/// lengths, its zoom.
+#[test]
+fn a_gradient_of_an_elements_own_values_is_read_for_each() {
+    let page = "<!doctype html><style>
+      div { width: 100px; height: 50px; mask-image: linear-gradient(currentcolor 1em, #000 calc(10px + 5%)) }
+      p { mask-image: linear-gradient(90deg, #000 calc(4px * 2), transparent) }
+    </style><div id=a style='color: #112233; font-size: 10px'></div><div id=b style='color: #445566; font-size: 20px'></div>
+    <p id=c></p><p id=d></p><p id=e style='zoom: 2'></p>";
+    let page = compile(page, CompileOptions { best_effort: true, viewport_width: 400.0, viewport_height: 300.0, ..CompileOptions::default() });
+    let order = page.tree.descendants_and_self(page.root.expect("compiled"));
+    let mask = |id: &str| {
+        let node = *order.iter().find(|&&n| page.tree[n].name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"));
+        page.tree[node].mask.as_deref().expect("a mask").address.to_string()
+    };
+    for (id, says) in [("a", ["#112233ff", "10px"]), ("b", ["#445566ff", "20px"]), ("c", ["#000000ff", "8px"]), ("d", ["#000000ff", "8px"]), ("e", ["#000000ff", "16px"])] {
+        let mask = mask(id);
+        assert!(says.iter().all(|s| mask.contains(s)), "{id}: {mask}");
+    }
+}

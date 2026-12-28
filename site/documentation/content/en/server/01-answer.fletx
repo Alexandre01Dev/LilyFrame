@@ -1,0 +1,61 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Code, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page asks a question, and a program on your computer answers it. Both are written here, in one folder.</Lead>
+        <Example id="server/01-answer"/>
+        <p>Open <code>http://127.0.0.1:8787</code> in a browser. The count goes up at each question, because it lives in the server:</p>
+        <Shot src="examples/server/01-answer/output/page.png" alt="The page in a browser: Hello from the server. Questions so far: 2. A button says Ask again"/>
+
+        <h2>One folder, two programs</h2>
+        <Excerpt id="server/01-answer" file="project.pad" mark="7,9,10"/>
+        <p>
+            <code>import lilyframe.roles</code> gives the project two roles, <code>client</code> and <code>server</code>. In the block
+            called <code>entrypoints</code>, each one has the file it starts from. The last two lines are permissions: this server may
+            listen on your computer, and read the folder <code>web</code>.
+        </p>
+        <p>
+            A package that wants the network has to be allowed once. That is what <code>frog install --allow-capability net</code> does,
+            and frog writes your answer in <code>frog.lock</code>.
+        </p>
+
+        <h2>The server</h2>
+        <Excerpt id="server/01-answer" file="server.flet"/>
+        <p>
+            <code>app.get</code> says what to answer at an address. Its second argument says who may ask: <code>publicAccess</code> is
+            everybody, and you have to write it. There is no address that is open because somebody forgot.
+        </p>
+        <p>
+            <code>asset</code> gives one file at one address. The server reads those four when it starts, and nothing that a visitor
+            types ever becomes the name of a file.
+        </p>
+
+        <h2>The page</h2>
+        <p>
+            <code>browserGet</code> asks the server that gave the page. It answers with a status and a text. While it waits, the
+            page stays alive. <code>browser.js</code> does the asking: it is copied beside the page, and <code>index.html</code> loads it first.
+        </p>
+        <Care>
+            When you change the page, build it again and start the server again: it read the files when it started.
+        </Care>
+
+        <h2>When something is wrong</h2>
+        <p><strong>The page says that the server does not answer.</strong> The server has stopped, or another program has the port 8787. The terminal says which.</p>
+        <p><strong>File cannot be read.</strong> The folder <code>web</code> is not there yet: build the page before you start the server.</p>
+
+        <Recap>
+            <ul>
+                <li>Two roles make two programs from one project.</li>
+                <li>An address of the server always says who may ask.</li>
+                <li>The page asks with <code>browserGet</code>, and goes on living while it waits.</li>
+            </ul>
+            <Try>Add an address <code>/time</code> that answers with the number of questions only, and show it under the first line.</Try>
+            <Answer>
+                <p>In the server: <code>{"app.get(\"/time\", publicAccess, fun(ctx: Context): Reply { return textReply(str(asked)); });"}</code>. In the page, a second <code>state</code>, given by <code>{"browserGet(\"/time\")"}</code>.</p>
+            </Answer>
+        </Recap>
+        <p>A text is enough to say hello. For a note, <Xref page="server/02-contract">both sides had better agree on its shape</Xref>.</p>
+        <Folder id="server/01-answer"/>
+    </Page>;
+}

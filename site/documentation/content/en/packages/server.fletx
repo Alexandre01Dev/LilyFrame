@@ -1,0 +1,110 @@
+include std.dom;
+import site.{Page, Lead, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>What a page and its server share: the roles, the addresses, the contracts, and what a screen needs to ask and to wait.</Lead>
+        <p>To learn it step by step, begin with <Xref page="server/index">a page and its server</Xref>. This page is for looking up a name.</p>
+        <h2>Which package for what</h2>
+        <table>
+            <thead><tr><th>Package</th><th>What it is for</th></tr></thead>
+            <tbody>
+                <tr><td><code>lilyframe</code></td><td>the roles, the server, the contracts, the screen</td></tr>
+                <tr><td><code>lilyframe.database</code>, <code>lilyframe.orm</code>, <code>lilyframe.crud</code>, <code>lilyframe.cache</code></td><td><Xref page="packages/server-data">data that stays</Xref></td></tr>
+                <tr><td><code>lilyframe.auth</code>, <code>lilyframe.realtime</code>, <code>lilyframe.websocket</code>, <code>lilyframe.storage</code></td><td><Xref page="packages/server-accounts">accounts, news and files</Xref></td></tr>
+                <tr><td><code>lilyframe.ssr</code>, <code>lilyframe.forms</code></td><td><Xref page="packages/server-pages">pages written by the server, and forms</Xref></td></tr>
+                <tr><td><code>lilyframe.rest</code>, <code>lilyframe.http</code>, <code>lilyframe.openapi</code></td><td>other services, further down</td></tr>
+                <tr><td><code>lilyframe.backend</code>, <code>lilyframe.deploy</code></td><td>the native module, and <Xref page="server/07-online">going online</Xref></td></tr>
+            </tbody>
+        </table>
+        <h2>The project</h2>
+        <p>With a copy of LilyFrame beside your folder. The two <code>features</code> are only for those who like to write <code>server fun</code> rather than <code>@server</code>; a file asks for the word with <code>use lilyframe.server;</code>.</p>
+        <Code file="project.pad" text={"project notes {\n    include std\n    dependencies {\n        lilyframe { path = \"../LilyFrame/packages/lilyframe\" }\n    }\n    import std.platforms\n    import lilyframe.roles\n    extensions = [\"package:lilyframe\"]\n    features { lilyframe.server = []; lilyframe.client = [] }\n    entrypoints { client = \"page.fletx\"; server = \"server.flet\" }\n    capability net \"127.0.0.1\"\n}"}/>
+        <p><code>include lilyframe;</code> gives each role what is its own. A page imports <code>lilyframe.browser</code> and <code>lilyframe.views</code> besides.</p>
+        <h2>The server</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>LilyServer(origin: String = "", bodyLimit: Int = 65536)</code></td><td>a server; <code>origin</code> is the only site that may send it a form, <code>bodyLimit</code> the longest body it reads (413 beyond)</td></tr>
+                <tr><td><code>get(path, guard, handle)</code></td><td>answers a GET; <code>guard</code> says who may ask</td></tr>
+                <tr><td><code>post(path, guard, handle)</code></td><td>the same for a POST</td></tr>
+                <tr><td><code>route(method, path, guard, handle)</code></td><td>the same for any method; two addresses of one shape are refused, <code>LILY_DUPLICATE</code></td></tr>
+                <tr><td><code>before(filter: fun(Context): Reply?)</code></td><td>a function called before each guard; if it returns an answer, that one goes out</td></tr>
+                <tr><td><code>after(observe: fun(Context, Reply): Void)</code></td><td>a function that sees each answer before it goes, to add a header for instance</td></tr>
+                <tr><td><code>listen(port: Int, address: String = "127.0.0.1")</code></td><td>starts to listen; port 0 takes a free one</td></tr>
+                <tr><td><code>stop()</code></td><td>stops listening</td></tr>
+                <tr><td><code>onFailure, missing</code></td><td>what to do with an error of yours, and what to answer at an unknown address</td></tr>
+                <tr><td><code>asset(service, path, mediaType, content)</code></td><td>gives one text file at one address, to everybody</td></tr>
+            </tbody>
+        </table>
+        <h3>The question</h3>
+        <p><code>Context</code> holds <code>method</code>, <code>path</code>, <code>body</code>, <code>headers</code>, <code>params</code> (the parts of the address in braces), <code>query</code> and <code>state</code>, where a guard leaves what it has found, <code>user</code> above all. <code>header(name)</code> reads a header in any case.</p>
+        <h3>The answer</h3>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>textReply(text: String, status: Int = 200): Reply</code></td><td>plain text</td></tr>
+                <tr><td><code>htmlReply(markup: String, status: Int = 200): Reply</code></td><td>a page; pass what people wrote through <code>htmlText</code> first</td></tr>
+                <tr><td><code>jsonReply(encoded: String, status: Int = 200): Reply</code></td><td>JSON that is written already</td></tr>
+                <tr><td><code>problem(status: Int, code: String): Reply</code></td><td>an error with a code of your choice; nothing else of the error goes out</td></tr>
+                <tr><td><code>Reply.header(name: String, value: String): Reply</code></td><td>adds a header, and returns the answer</td></tr>
+                <tr><td><code>publicAccess(ctx: Context): Reply?</code></td><td>the guard that lets everybody in</td></tr>
+                <tr><td><code>htmlText(value: String): String</code></td><td>makes a text safe inside a page</td></tr>
+                <tr><td><code>jsonType(value: String): Bool, restInt(value: String): Int</code></td><td>reads a type of content, and a whole number of an address</td></tr>
+            </tbody>
+        </table>
+        <h2>The contracts</h2>
+        <p><code>rest/generate.mjs</code> reads a <code>.lily</code> file and writes three modules. A <code>class</code> holds one line for each operation:</p>
+        <Code file="notes.lily" text={"record Note { id: Int, text: String }\n\nclass NotesApi {\n    http get \"/notes/{id}\" find(id: Int): Note;\n}"}/>
+        <Code text={"node ../LilyFrame/packages/lilyframe/rest/generate.mjs notes.lily . api"}/>
+        <p>By hand, a contract is a record: <code>Action</code> for what changes something, <code>Loader</code> for what is only read. Each one carries its address and the functions that turn its types into text and back.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>expose(service, spec: Action, guard, handle)</code></td><td>opens an action; a body that cannot be read is a 400</td></tr>
+                <tr><td><code>exposeChecked(service, spec: Action, guard, checkInput, handle)</code></td><td>the same, with a second guard that sees the typed input</td></tr>
+                <tr><td><code>provide(service, spec: Loader, guard, read)</code></td><td>opens a reading</td></tr>
+                <tr><td><code>invoke(spec: Action, input, post): Future</code></td><td>in the page, calls an action</td></tr>
+                <tr><td><code>load(spec: Loader, get): Future</code></td><td>in the page, calls a reading</td></tr>
+            </tbody>
+        </table>
+        <h2>In the page</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>browserGet(path: String): Future&lt;Answer&gt;</code></td><td>asks the server that gave the page; <code>Answer</code> holds a <code>status</code> and a <code>body</code>, and the status 0 means that no answer came</td></tr>
+                <tr><td><code>browserPost(path: String, body: String): Future&lt;Answer&gt;</code></td><td>sends JSON to it</td></tr>
+                <tr><td><code>browserRest(method: String, path: String, body: String): Future&lt;Answer&gt;</code></td><td>the same for any method; it is what a generated client takes</td></tr>
+                <tr><td><code>remoteRest(service: String)</code></td><td>the same for another site, named beforehand by <code>lilyActions.connect</code> in a script of the page; HTTPS only</td></tr>
+                <tr><td><code>checkedAnswer(reply: Answer): String</code></td><td>the body, or an error: <code>LILY_NETWORK</code>, <code>LILY_HTTP_404</code>…</td></tr>
+            </tbody>
+        </table>
+        <h3>lilyframe.views</h3>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>resource&lt;T&gt;(fetch: fun(): Future&lt;T&gt;): Resource&lt;T&gt;</code></td><td>asks at once and keeps the last answer: <code>value()</code>, <code>pending()</code>, <code>error()</code>, <code>refresh()</code>, <code>close()</code></td></tr>
+                <tr><td><code>formAction&lt;I, O&gt;(read, send, saved, failed, initial, working): FormAction</code></td><td>a form: what it reads, where it sends it, what it says then; <code>submit</code>, <code>pending()</code>, <code>message()</code>, <code>close()</code></td></tr>
+                <tr><td><code>textAction&lt;O&gt;(id, send, saved, failed, refresh, initial, working): FormAction</code></td><td>the same for one field, emptied once its text is safe</td></tr>
+                <tr><td><code>SubmitButton(action, label, working)</code></td><td>a button that waits while the form is on its way</td></tr>
+                <tr><td><code>ActionStatus(action)</code></td><td>the message of the form, which a screen reader says aloud</td></tr>
+            </tbody>
+        </table>
+        <Care>A component that disappears while it waits calls <code>close()</code>: the answer that comes later is then ignored. What the server had begun is done all the same.</Care>
+        <h2>Other services</h2>
+        <p>A description in the OpenAPI 3 format gives a typed client. The fourth word is the name of its class:</p>
+        <Code text={"node ../LilyFrame/packages/lilyframe/rest/generate.mjs stock.openapi.json . stock Stock"}/>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lilyframe.http: connect(name: String, origin: String)</code></td><td>from the server, a line to one other server. HTTPS, or HTTP on this computer; answers of 4 MiB at most; a redirection is refused</td></tr>
+                <tr><td><code>lilyframe.rest: RequestPath(path)</code></td><td>an address with its questions: <code>query(key, value)</code> adds one and encodes it, <code>url()</code> gives the whole</td></tr>
+                <tr><td><code>lilyframe.openapi: Description(title)</code></td><td>describes your collections for others: <code>collection(name, path, fields)</code>, then <code>encode()</code></td></tr>
+            </tbody>
+        </table>
+        <h2>The native module</h2>
+        <p>The database, the accounts, the files, the WebSocket and HTTPS use drivers in Go. <code>lilyframe.backend/build.sh</code> puts those that you name into one library, on macOS and Linux:</p>
+        <Code text={"bash ../LilyFrame/packages/lilyframe.backend/build.sh build orm auth deploy storage websocket http"}/>
+        <p>The server of the first two lessons needs none of it.</p>
+    </Page>;
+}

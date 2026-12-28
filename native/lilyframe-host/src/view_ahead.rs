@@ -136,7 +136,7 @@ impl View {
                 list.clear();
                 // (Not its shadows: they are made as it comes.)
                 (list.blur_budget, list.stand_ins, list.pixel_scale) = (0, 0, shown.pixel_scale);
-                self.paint_fill(host, &mut list, &commands[k], owners[k], rect, scale, commands);
+                self.paint_fill(host, &mut list, &commands[k], owners[k], rect, scale, None, commands);
             }
             list.clear();
             (self.ahead.list, self.images_decoding) = (list, decoding);

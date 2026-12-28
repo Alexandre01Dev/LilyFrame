@@ -1,0 +1,18 @@
+role server
+include std.json as json;
+import lilyframe.http.{connect};
+import lilyframe.{Answer, checkedAnswer};
+
+record Item { name: String }
+
+async fun item(send: fun(String, String, String): Future<Answer>): Item? {
+    const reply = await send("GET", "/items/42", "");
+    if (reply.status == 404) { return null; }
+    return json.decode<Item>(checkedAnswer(reply));
+}
+async fun fixture(method: String, path: String, body: String): Answer {
+    return Answer(status: 404, body: "");
+}
+fun catalog(): fun(String, String, String): Future<Answer> {
+    return connect("catalog", "https://api.example.org");
+}

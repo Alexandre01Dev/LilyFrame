@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use lilyframe_compiler::compiler::{compile_dom, CompileOptions, CompiledPage, DomChanges, UsedBox};
-use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT};
+use lilyframe_compiler::html::{Dom, Element, ElementId, DOCUMENT, VIEW_TRANSITION_TREE};
 use lilyframe_compiler::node::{NodeId, Tree};
 use lilyframe_compiler::record::{node_records, record};
 use lilyframe_compiler::site::{AskedAs, asking, decode_text, desktop_options, page_options, platform_faces, site_options, viewport_root_in};
@@ -34,6 +34,8 @@ pub struct LiveStates {
     whole: bool,
     /// How the last change's places were found (`LF_TRACE_LIVE`).
     how: &'static str,
+    /// The nodes the last change in place gave another transformation or group opacity alone (`Restructured::light`).
+    light: HashSet<NodeId>,
     /// The elements asleep (`sleep`), each with its children as they were in the page's copy of the DOM, out of it while
     /// it sleeps, and the width and height it was laid out at.
     asleep: HashMap<ElementId, (Vec<(ElementId, std::sync::Arc<lilyframe_compiler::html::Element>)>, f64, f64)>,
@@ -121,6 +123,14 @@ pub enum DomRestructured {
     Tree(TreeChange),
 }
 
+/// What a script's animation changes of a node (`LiveStates::light_of`).
+pub(crate) struct LightChange<'a> {
+    /// As its style holds it (`style::Style::transform`).
+    pub transform: [f64; 10],
+    pub source: Option<&'a lilyframe_compiler::compiler::transform::TransformSource>,
+    pub group_opacity: Option<f64>,
+}
+
 /// Why a page whose tree changed cannot be shown in place, which compiling it again says better.
 const FLATTENED: &str = "the page nests deeper than the core lays out under an element whose effect flattening would lose";
 const MOVED: &str = "a node kept under another parent, or before a sibling it was after";
@@ -170,6 +180,7 @@ impl LiveStates {
             epoch,
             whole: whole_by_default(),
             how: "",
+            light: HashSet::new(),
             asleep: HashMap::new(),
             held: Default::default(),
             held_above: HashSet::new(),
@@ -241,9 +252,30 @@ impl LiveStates {
         record(&self.page.tree, node, &self.at.places)
     }
 
+    /// The transformation, its functions and the group opacity of a node the last change gave these alone; None for any
+    /// other. (Its record says the same, and all the rest, which did not change: made and read, it was half of what an
+    /// animated box cost.)
+    pub(crate) fn light_of(&self, node: NodeId) -> Option<LightChange<'_>> {
+        self.light.contains(&node).then(|| {
+            let n = &self.page.tree[node];
+            let t = &n.style.transform;
+            LightChange { transform: [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh], source: n.transform_source.as_deref(), group_opacity: n.group_opacity }
+        })
+    }
+
+    /// What the last change gave so is on the page: the next names its own.
+    pub(crate) fn light_shown(&mut self) {
+        self.light.clear();
+    }
+
     /// The page restyled for these states (nodes by their place: the one under the pointer, the pressed one, the
     /// focused one and whether the keyboard focused it); the records of the nodes that changed.
     pub fn apply(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>) -> Restyled {
+        self.apply_drawn(hover, active, focus, [None; 2])
+    }
+
+    /// As `apply`, where what is hovered or pressed is an element an inline svg draws (`drawn`).
+    pub fn apply_drawn(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>, drawn: [Option<ElementId>; 2]) -> Restyled {
         if self.deferred.is_some() && focus.is_none() {
             // No author state selectors or interactive elements. The UA
             // focus-visible rule still applies if the host requests focus.
@@ -255,8 +287,21 @@ impl LiveStates {
         let node = |i: Option<usize>| i.and_then(|i| self.at.nodes.get(i).copied());
         let (hovered, pressed, focused) = (node(hover), node(active), node(focus.map(|f| f.0)));
         let before = self.page.restructured();
-        let (_, patched) = self.page.apply_states(hovered, pressed, focused, focus.is_some_and(|f| f.1));
+        let (_, patched) = self.page.apply_states_drawn(hovered, pressed, focused, focus.is_some_and(|f| f.1), drawn);
         self.restyled(before, patched)
+    }
+
+    /// The elements the picture of the inline svg at a place draws (`CompiledPage::drawn_in_svg`).
+    pub fn drawn_in_svg(&mut self, node: usize) -> Vec<ElementId> {
+        if self.resume().is_err() {
+            return Vec::new();
+        }
+        self.at.nodes.get(node).copied().map_or_else(Vec::new, |id| self.page.drawn_in_svg(id))
+    }
+
+    /// The cursor over an element an inline svg draws (`CompiledPage::cursor_in_svg`).
+    pub fn cursor_in_svg(&mut self, element: ElementId) -> u8 {
+        if self.resume().is_err() { 0 } else { self.page.cursor_in_svg(element) }
     }
 
     /// Why the page is refused: a restyle, or a compilation of its scripts' changes, went past the selectors' matching
@@ -337,6 +382,11 @@ impl LiveStates {
     pub fn take_changes(&mut self) -> Vec<(usize, String, String, String)> {
         let taken = self.page.take_changes();
         taken.into_iter().filter_map(|c| Some((self.at.place(c.node)?, c.property, c.before, c.after))).collect()
+    }
+
+    /// The transitions of an element an inline svg draws (`CompiledPage::transitions_in_svg`).
+    pub fn transitions_in_svg(&self, element: ElementId) -> Option<Vec<lilyframe_compiler::motion::TransitionSpec>> {
+        self.page.transitions_in_svg(element)
     }
 
     /// A script's keyframes compiled for an element (`node`, its node's place) as its `@keyframes` would be
@@ -785,6 +835,7 @@ impl LiveStates {
     fn patched_in_place(&mut self, r: &lilyframe_compiler::compiler::Restructured) -> Result<DomRestructured, &'static str> {
         self.page.take_reparented();
         self.how = "in place";
+        self.light.clone_from(&r.light);
         let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, &r.patched);
         if refused.is_some() { Err(FLATTENED) } else { Ok(DomRestructured::InPlace(self.records(patched))) }
     }
@@ -1025,6 +1076,34 @@ impl LiveStates {
     pub fn resolved_style(&mut self, element: ElementId, pseudo: Option<&str>, used: Option<&UsedBox>, only: Option<&str>) -> Option<Vec<(&'static str, String)>> {
         self.resume().ok()?;
         self.page.resolved_style(element, pseudo, used, only)
+    }
+
+    /// The elements a view transition may show apart, with their nodes' places (`CompiledPage::view_transitions`).
+    pub fn view_transitions(&mut self) -> Vec<(ElementId, usize)> {
+        if self.resume().is_err() {
+            return Vec::new();
+        }
+        self.page.view_transitions().into_iter().filter_map(|(e, n)| Some((e, self.at.place(n)?))).collect()
+    }
+
+    /// The types of the transition a navigation from the page, or to it, has.
+    pub fn navigation_transition(&self) -> Option<String> {
+        self.page.navigation_transition()
+    }
+
+    /// What one of them is shown by.
+    pub fn view_transition_of(&mut self, element: ElementId) -> Option<lilyframe_compiler::compiler::view_transition::Named> {
+        self.page.view_transition_of(element)
+    }
+
+    /// The group each of these is in, among them (`CompiledPage::containing_groups`).
+    pub fn containing_groups(&self, elements: &[(ElementId, &lilyframe_compiler::compiler::view_transition::Named)]) -> Vec<Option<usize>> {
+        self.page.containing_groups(elements)
+    }
+
+    /// How a transition's picture is fitted in the box at this place, as a background's size and position.
+    pub fn picture_fit(&self, place: usize) -> Option<&(String, String)> {
+        self.page.tree[*self.at.nodes.get(place)?].fit.as_deref()
     }
 
     /// Whether an animation of the page goes along something else than the clock (`CompiledPage::names_timeline`).
@@ -2257,11 +2336,12 @@ impl LiveSite {
         let bundle = self.bundle(page, &dom);
         if let (Some(cache), Ok(b)) = (archive, &bundle) {
             let picture = b.write_page();
+            let inputs = b.dom.as_ref().filter(|_| eligible && static_records(b)).and_then(|d| Some((d, self.prepared_inputs(&dom, &d.document, &picture)?)));
+            // (A page that is compiled again as it opens has no use for its records, ten times its HTML or more: read, checked
+            // and thrown away at each opening. Its root alone keeps the file one of the format.)
+            let picture = if inputs.is_some() { picture } else { Bundle { meta: b.meta.clone(), faces: b.faces.clone(), nodes: b.nodes[..1].to_vec(), ..Bundle::default() }.write_page() };
             cache.save(crate::prepared::Part::Page, &[], &picture);
-            if eligible && let Some(script_dom) = &b.dom
-                && let Some(mut data) = self.prepared_inputs(&dom, &script_dom.document, &picture)
-                && static_records(b)
-            {
+            if let Some((script_dom, mut data)) = inputs {
                 data.extend_from_slice(&ratio.to_le_bytes());
                 data.extend_from_slice(&(script_dom.map.len() as u32).to_le_bytes());
                 for (id, place) in &script_dom.map {
@@ -2954,6 +3034,32 @@ impl LiveSite {
                     self.changes.note_previous(e, lilyframe_compiler::compiler::DEFINED, None);
                     return true;
                 }
+                // (A view transition of the page is on, of these types: `:active-view-transition`.)
+                if name == "viewTransition" {
+                    use lilyframe_compiler::selector::VIEW_TRANSITION;
+                    let before = self.dom[e].attr(VIEW_TRANSITION).map(str::to_string);
+                    if let crate::record::PropValue::Text(types) = value {
+                        self.dom.el(e).set_attr(VIEW_TRANSITION, types.clone());
+                    } else {
+                        self.dom.el(e).remove_attr(VIEW_TRANSITION);
+                    }
+                    self.changes.attributes.insert(e);
+                    self.changes.note_previous(e, VIEW_TRANSITION, before.as_deref());
+                    return true;
+                }
+                // (The states its scripts say it is in: `:target`, `:state()`.)
+                if name == "states" {
+                    use lilyframe_compiler::selector::STATES;
+                    let before = self.dom[e].attr(STATES).map(str::to_string);
+                    if let crate::record::PropValue::Text(states) = value {
+                        self.dom.el(e).set_attr(STATES, states.clone());
+                    } else {
+                        self.dom.el(e).remove_attr(STATES);
+                    }
+                    self.changes.attributes.insert(e);
+                    self.changes.note_previous(e, STATES, before.as_deref());
+                    return true;
+                }
                 self.changes.attributes.insert(e);
                 // Noted as the attribute the compiler reads it from, with its value before (a textarea's value, its
                 // text): what a rule naming it can reach is restyled, no more (`[value]`, `:checked`, `:empty`). Monaco
@@ -3112,6 +3218,77 @@ impl LiveSite {
             }
             _ => false,
         }
+    }
+
+    /// The boxes of a view transition of the page put under its root element, beside its own, in place of those there; None:
+    /// taken out. They are in a tree of their own (`VIEW_TRANSITION_TREE`), and the scripts' side knows nothing of them.
+    pub fn show_view_transition(&mut self, boxes: Option<&crate::view::transition::TransitionBox>) {
+        let Some(root) = self.dom.elements(DOCUMENT).next() else { return };
+        let old = self.dom[root].children.iter().copied().find(|&c| self.dom[c].tree == VIEW_TRANSITION_TREE);
+        if old.is_none() && boxes.is_none() {
+            return;
+        }
+        self.note_children(root);
+        if let Some(old) = old {
+            self.dom.detach(old);
+            self.detached.push(old);
+        }
+        if let Some(boxes) = boxes {
+            let made = self.transition_box(boxes);
+            // (Over all there is, the page's own top layer too.)
+            self.dom.el(made).top_layer = u32::MAX / 4;
+            self.dom.insert_before(root, made, None);
+        }
+        self.changes.note_children(root, None);
+    }
+
+    /// The boxes changed: what they are given, where they are the same ones; whether they were.
+    pub fn move_view_transition(&mut self, boxes: &crate::view::transition::TransitionBox) -> bool {
+        let Some(root) = self.dom.elements(DOCUMENT).next() else { return false };
+        let Some(old) = self.dom[root].children.iter().copied().find(|&c| self.dom[c].tree == VIEW_TRANSITION_TREE) else { return false };
+        let mut pairs = vec![(old, boxes)];
+        let mut at = 0;
+        while let Some(&(element, one)) = pairs.get(at) {
+            let children = &self.dom[element].children;
+            if children.len() != one.children.len() || self.dom[element].attr("id") != Some(one.id.as_str()) {
+                return false;
+            }
+            pairs.extend(children.iter().copied().zip(&one.children));
+            at += 1;
+        }
+        for (element, one) in pairs {
+            for (name, value) in one.attributes() {
+                if self.dom[element].attr(name) != Some(value.as_str()) {
+                    let before = self.dom[element].attr(name).map(str::to_string);
+                    self.dom.el(element).set_attr(name, value);
+                    self.changes.attributes.insert(element);
+                    self.changes.note_previous(element, name, before.as_deref());
+                }
+            }
+        }
+        true
+    }
+
+    /// The box of a transition that is this pseudo-element (without its colons).
+    pub fn transition_element(&self, pseudo: &str) -> Option<ElementId> {
+        let root = self.dom.elements(DOCUMENT).next()?;
+        let boxes = self.dom[root].children.iter().copied().find(|&c| self.dom[c].tree == VIEW_TRANSITION_TREE)?;
+        let is_it = |&e: &ElementId| self.dom[e].attr("id").and_then(|id| id.strip_prefix("::")) == Some(pseudo);
+        self.dom.descendants_and_self(boxes).into_iter().find(is_it)
+    }
+
+    fn transition_box(&mut self, one: &crate::view::transition::TransitionBox) -> ElementId {
+        let mut element = Element::new(if one.picture.is_some() { "canvas" } else { "div" });
+        element.tree = VIEW_TRANSITION_TREE;
+        for (name, value) in one.attributes() {
+            element.set_attr(name, value);
+        }
+        let made = self.dom.create(element);
+        for child in &one.children {
+            let child = self.transition_box(child);
+            self.dom.insert_before(made, child, None);
+        }
+        made
     }
 
     /// The DOM element the JS bridge knows by `id`.
@@ -4263,6 +4440,26 @@ mod tests {
             assert!(!live.dom()[element].has_attr("indeterminate"));
             assert!(live.dom()[element].has_attr("checked"));
         }
+    }
+
+    /// The states scripts say an element is in are no attribute of its page, and restyle what a rule asks of them alone.
+    #[test]
+    fn a_state_scripts_tell_restyles_what_names_it() {
+        let html = "<!doctype html><style>i{color:red} i:hover{margin:1px} #a:target ~ i{color:blue} p:state(on){margin:5px}</style><p id=a>x</p><i id=b>y</i>";
+        let mut live = LiveSite::from_html(desktop_options(800.0, 600.0), String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let of = |live: &LiveSite, id: &str| live.dom().find_by_id(DOCUMENT, id).unwrap();
+        let (a, b) = (of(&live, "a"), of(&live, "b"));
+        let id = live.js_id(a).unwrap();
+        let mut states = live.compile().unwrap().live.expect("a page with :hover has states");
+        let colour = |states: &mut LiveStates| states.resolved_style(b, None, None, Some("color")).unwrap().remove(0).1;
+        assert_eq!(colour(&mut states), "rgb(255, 0, 0)");
+        for (told, seen) in [(r#""target""#, "rgb(0, 0, 255)"), (r#""user""#, "rgb(255, 0, 0)"), (r#""user target""#, "rgb(0, 0, 255)"), ("null", "rgb(255, 0, 0)")] {
+            live.apply(&record_of(&format!(r#"{{"o":"prop","i":{id},"n":"states","v":{told}}}"#)));
+            let (touched, changes) = (live.take_touched(), live.take_changes());
+            assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
+            assert_eq!(colour(&mut states), seen, "{told}");
+        }
+        assert!(!live.dom()[a].has_attr(lilyframe_compiler::selector::STATES));
     }
 
     /// The records that change an element's children note whether it was empty before the batch's first of them

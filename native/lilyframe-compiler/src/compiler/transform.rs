@@ -333,7 +333,7 @@ impl Primitive {
     }
 
     /// Whether what it draws depends on the box's size (a percentage; Blink's `BoxSizeDependencies`).
-    fn depends_on_size(&self) -> bool {
+    pub(super) fn depends_on_size(&self) -> bool {
         matches!(*self, Primitive::Translate(x, y, _) if x.fraction != 0.0 || y.fraction != 0.0)
     }
 

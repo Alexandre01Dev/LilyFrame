@@ -33,6 +33,7 @@
     // use an old index as a reference to a different option.
     if (!option || !canPick(id) || selectOf(option) !== id || !canChoose(option) || optionSelected(option)) return;
     setOptionSelected(option, true, false);
+    changedByUser(id);
     fireSimple(id, 'input', { bubbles: true, composed: true });
     fireSimple(id, 'change', { bubbles: true });
   }
@@ -300,6 +301,7 @@
     let changed = false;
     rows.forEach((o, i) => { if (chosen(o, i) !== was[i]) { setSelectedState(o, !was[i], true); changed = true; } });
     if (!changed) return;
+    changedByUser(list);
     fireSimple(list, 'input', { bubbles: true, composed: true });
     fireSimple(list, 'change', { bubbles: true });
   }

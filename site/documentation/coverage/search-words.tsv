@@ -43,3 +43,14 @@ embed | c api | lfe_view | library	embed/first
 unity | godot | unreal | avalonia	embed/index	
 how it works | internals | rendering	inside/index	
 comment ça marche | moteur	inside/index	fr
+server | backend | back end | full stack | fullstack | lilyframework | lilyframe work	server/index	
+api | rest | openapi | swagger | contract | endpoint | rpc	server/02-contract	
+sqlite | postgres | postgresql | mysql | sql | orm	server/03-database	
+login | sign in | sign up | password | account | session | auth	server/04-accounts	
+live | real time | realtime | server sent events | sse | websocket server | push	server/05-live	
+deploy | deployment | https | tls | certificate | backup | hosting	server/07-online	
+serveur | un seul projet	server/index	fr
+base de données	server/03-database	fr
+compte | mot de passe | connexion | inscription	server/04-accounts	fr
+temps réel | en direct	server/05-live	fr
+mettre en ligne | hébergement | certificat | sauvegarde	server/07-online	fr

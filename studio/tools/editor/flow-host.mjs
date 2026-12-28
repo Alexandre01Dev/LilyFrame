@@ -364,4 +364,15 @@ export function until(when, now = new Date()) {
     return next - now;
 }
 
+// A long delay can take several host timers. Keep the original deadline.
+export function atDeadline(ms, action, now = Date.now, later = setTimeout) {
+    const end = now() + ms;
+    function wait() {
+        const left = end - now();
+        if (left > 0) { later(wait, Math.min(left, 2 ** 31 - 1)); }
+        else { action(); }
+    }
+    wait();
+}
+
 export const isFile = (path) => existsSync(path);

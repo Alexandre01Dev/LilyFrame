@@ -2303,6 +2303,7 @@ fn inline_content_lays_out_and_paints_without_allocating() {
         paragraph(&mut operations, 0, font, &mut text, index % 2 == 0);
         // And an inline box with padding and a background around "ij", whose fragments are painted.
         let mut boxed = inline_level(Style::default());
+        boxed.layout.position = flex::Position::Static;
         boxed.layout.padding = padding(Length::Points(2.0));
         boxed.rgba = 0xff00_00ff;
         operations.push(insert(Some(at), boxed));
@@ -8123,6 +8124,7 @@ fn contents_nodes_in_lines_put_their_children_on_the_line() {
     let mut boxed = Style::default();
     boxed.layout.display = Display::Block;
     boxed.layout.inline = true;
+    boxed.layout.position = flex::Position::Static;
     let first = inline(&mut text, "ab ");
     let second = inline(&mut text, "cd ");
     let third = inline(&mut text, "ef");
@@ -13159,7 +13161,7 @@ fn an_initial_letter_lowers_and_indents_its_lines() {
     let paragraph = |indent: f64| {
         let mut block = static_block(200.0, 0.0);
         block.layout.height = Length::Auto;
-        let indent = crate::text::TextIndent { px: indent, percent: 0.0 };
+        let indent = crate::text::TextIndent { px: indent, ..crate::text::TextIndent::NONE };
         block.strut = Some(Strut { font, style: TextStyle { indent, ..SET } });
         block
     };
@@ -13560,7 +13562,7 @@ fn line_clamp_accounts_for_alignment_and_indent() {
         (64.0, TextAlign::Center, 0.0, "abcd…", 48.0),
         (40.0, TextAlign::Start, 8.0, "ab…", 24.0),
     ] {
-        let indent = TextIndent { px: indent, percent: 0.0 };
+        let indent = TextIndent { px: indent, ..TextIndent::NONE };
         let style = TextStyle { align, indent, ..SET };
         let list = painted_clamp(width, 1, Length::Auto, style, true, &["abcd", "e"]);
         let marker = list.glyphs.iter().position(|g| g.character == '…').unwrap();
@@ -26696,6 +26698,9 @@ mod chosen_beside_floats;
 /// Thousands of boxes in one inline box.
 mod many_in_inline_boxes;
 
+/// Inline boxes painted out of the flow.
+mod lifted_inline_boxes;
+
 /// What no layout can take up any more taken out of the layout's pools.
 mod compaction;
 
@@ -27304,6 +27309,24 @@ fn cached_runs_paint_what_the_block_holds_now() {
         assert_eq!(a.3, b.3, "glyphs counted alike");
     }
     assert_eq!(moved.glyphs, recoloured.glyphs);
+    // By parts of a pixel, and along the line: as if they were set there (what a sum loses aside), and not set again.
+    for (step, left) in [(1, 0.3), (2, 7.25), (3, 1.0 / 3.0)] {
+        let mut aside = Style::default();
+        aside.layout.margin.left = Length::Points(left);
+        aside.layout.height = Length::Auto;
+        apply(&mut document, &[patch(ids[2], fields::MARGIN, aside)], "");
+        let (kept, width) = (document.display_list(), texts(&moved)[0].1.width);
+        document.run_cache.get_mut().clear();
+        let anew = document.display_list();
+        assert_eq!(kept.commands.len(), anew.commands.len(), "step {step}");
+        for (k, a) in texts(&kept).iter().zip(texts(&anew)) {
+            assert!((k.1.x - a.1.x).abs() < 1e-9 && (k.1.y - a.1.y).abs() < 1e-9 && k.1.width == a.1.width && k.3 == a.3, "step {step}: {k:?} {a:?}");
+        }
+        assert!(kept.glyphs.iter().zip(&anew.glyphs).all(|(k, a)| (k.x - a.x).abs() < 1e-9 && k.character == a.character), "step {step}");
+        let first = texts(&kept)[0].1;
+        // (Places are laid out in 64ths of a pixel.)
+        assert!((first.x - left).abs() <= 1.0 / 64.0 && (first.width - width).abs() < 1e-9, "step {step}: at {} for {left}, {} wide for {width}", first.x, first.width);
+    }
 }
 
 
@@ -27800,10 +27823,12 @@ fn white_space_collapses_after_a_marker() {
                     leaf.text.as_mut().unwrap().style.white_space = wrap;
                     leaf
                 };
+                let mut in_flow = inline_level(Style::default());
+                in_flow.layout.position = flex::Position::Static;
                 let operations = [
                     insert(None, block),
                     insert(Some(0), marker),
-                    insert(Some(0), inline_level(Style::default())),
+                    insert(Some(0), in_flow),
                     insert(Some(2), leaf(boxed)),
                     insert(Some(0), leaf(" ef")),
                 ];
@@ -27941,6 +27966,7 @@ fn a_first_line_of_its_own_style_is_laid_out_and_painted() {
     line.strut = Some(Strut { font, style: tall });
     let boxed = |size: TextStyle, edge: f64| {
         let mut style = Style { rgba: 0x0000_ffff, ..Style::default() };
+        style.layout.position = flex::Position::Static;
         style.layout.padding = EdgeLengths { left: Length::Points(edge), right: Length::Points(edge), ..padding(Length::Points(0.0)) };
         style.strut = Some(Strut { font, style: size });
         style

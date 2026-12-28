@@ -25,13 +25,17 @@ test.after(() => {
   for (const d of made) fs.rmSync(d, { recursive: true, force: true });
 });
 
-test('an Electron app is unbound-electron\'s, now', () => {
+test('an Electron archive requires preparation', () => {
   const v = detect(app({ 'MyApp.exe': 'MZ', 'resources/app.asar': 'x', version: '33.2.1\n', 'chrome_100_percent.pak': '' }));
   assert.equal(v.engine, 'electron');
   assert.equal(v.backend, 'unbound-electron');
   assert.equal(v.version, '33.2.1');
   assert.equal(v.can, true);
-  assert.equal(v.ready, true);
+  assert.equal(v.ready, false);
+  const unpacked = detect(app({ 'resources/app/package.json': '{}', 'resources/app/index.js': '' }));
+  assert.equal(unpacked.ready, true);
+  assert.equal(unpacked.appDir, path.join(unpacked.dir, 'resources', 'app'));
+  assert.equal(detect(app({ 'resources/app/package.json': '{}' })).ready, false);
 });
 
 test('NW.js and CEF can be unbound once their backends are built', () => {
@@ -62,12 +66,13 @@ test('a WebView2 app is the shim\'s; a Tauri app is unbound-tauri\'s', () => {
   assert.equal(tauri.engine, 'tauri');
   assert.equal(tauri.backend, 'unbound-tauri');
   assert.equal(tauri.can, true);
+  assert.equal(tauri.ready, false);
 });
 
 test('an app that starts Chrome with --app is unbound-chromium\'s; with CDP, not yet ready', () => {
   const launcher = detect(app({ 'main.js': "spawn(process.env.CHROME_PATH || 'chrome.exe', ['--app=' + url])" }));
   assert.equal(launcher.engine, 'chrome-launcher');
-  assert.deepEqual([launcher.can, launcher.ready, launcher.backend], [true, true, 'unbound-chromium']);
+  assert.deepEqual([launcher.can, launcher.ready, launcher.backend], [true, false, 'unbound-chromium']);
   const cdp = detect(app({ 'run.py': "eel.start('index.html')\nargs = ['--app=x', '--remote-debugging-port=9222']" }));
   assert.equal(cdp.engine, 'chrome-launcher');
   assert.equal(cdp.ready, false);
@@ -116,10 +121,10 @@ test('unbound asks unbound-detect first, and attempts nothing it cannot run', ()
   } finally {
     process.stderr.write = write;
   }
-  assert.deepEqual(codes, [1, 2, 0]);
+  assert.deepEqual(codes, [1, 2, 2]);
   const text = lines.join('');
   assert.match(text, /qtwebengine — cannot be unbound/);
   assert.match(text, /unbound: not attempted/);
-  assert.match(text, /cef-shim is not built yet/);
-  assert.match(text, /electron — can be unbound now/);
+  assert.match(text, /cef-shim cannot start/);
+  assert.match(text, /electron — needs preparation/);
 });

@@ -22,9 +22,8 @@ const COME = 1.9
 /** The lily pads on their way from where they were to where they are. */
 export const drift = (was, now, k) => now.map((p, i) => was[i] ? { ...p, x: mix(was[i].x, p.x, k), z: mix(was[i].z, p.z, k), turn: swing(was[i].turn, p.turn, k) } : p)
 
-/** `page`: the pane that the interface lies on. `rig`: the window. `old`: what the old computer shows while nobody plays. `leave()`: asked when one goes.
- *  `loose`: this window tells the mouse's movements but does not hold the system's pointer (FrogLight, 28 December): the page hides it, and at an edge the head goes on turning. */
-export function yours({ world, t, lang, calm, page, canvas, rig, old = null, loose = false, leave }) {
+/** `page`: the pane that the interface lies on. `rig`: the window. `old`: what the old computer shows while nobody plays. `leave()`: asked when one goes. */
+export function yours({ world, t, lang, calm, page, canvas, rig, old = null, leave }) {
   const words = strings[lang].game, hud = huds.adventure({ ...t, names: LAMPS.map(l => words.names[l.who]) }), e = hud.e; e.classList.add('yours')
   e.querySelector('.task p').insertAdjacentHTML('afterend', `<p class="tide">${words.until} <b></b></p>`)
   e.insertAdjacentHTML('beforeend', `<button type="button" class="prompt" hidden><kbd>E</kbd><span></span></button><ul class="caps" aria-hidden="true">${['M10 4v12M5 9l5-5 5 5', 'M16 10H4M9 5l-5 5 5 5', 'M10 16V4M5 11l5 5 5-5', 'M4 10h12M11 5l5 5-5 5'].map(d => `<li><svg viewBox="0 0 20 20"><path d="${d}"/></svg></li>`).join('')}</ul><i class="thumb"></i><button type="button" class="pocket" aria-label="${strings[lang].pocket}">${art('phone')}</button><button type="button" class="leave"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4 4l10 10M14 4L4 14"/></svg><kbd>${t.escape}</kbd><span>${t.leave}</span><span class="rest">${t.rest}</span></button><ol class="letters" aria-live="polite"></ol><section class="result" hidden><h2></h2><p></p><div></div><button type="button" class="button main"></button></section><section class="result pause" hidden><h2>${t.rest}</h2><button type="button" class="button main">${t.resume}</button><button type="button" class="button">${t.leave}</button></section>`); page.append(e)
@@ -52,7 +51,7 @@ export function yours({ world, t, lang, calm, page, canvas, rig, old = null, loo
     blink() { if (!calm) canvas.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 700, easing: 'ease-out' }) },
   }
   // ---- what one takes out or sits down at. The phone, the old computer and the laptop show the same page, the marsh's; what one does there is done in the game too
-  const { picture } = world, stand = canvas.parentNode, free = () => { if (!locked()) return; if (loose) grab(false); else document.exitPointerLock() }; let phone = null, seat = null, marsh = null, mine = [], alive = false
+  const { picture } = world, stand = canvas.parentNode, free = () => { if (locked()) document.exitPointerLock() }; let phone = null, seat = null, marsh = null, mine = [], alive = false
   // the middle of the picture: a dot; a ring when the hand can do something, which fills while it does (on the world, so that it stays there when the interface leans)
   const mid = Object.assign(document.createElement('i'), { className: 'mid', hidden: true, innerHTML: '<svg viewBox="-20 -20 40 40"><circle r="15"/><circle class="part" r="15" pathLength="1"/></svg>' }); stand.append(mid)
   const sat = v => { e.classList.toggle('seated', v); if (!on) return; if (v) { phone.out = false; free() } else { back(); take() } }
@@ -89,9 +88,8 @@ export function yours({ world, t, lang, calm, page, canvas, rig, old = null, loo
 
   // ---- the mouse, taken as long as one plays: it turns the head. Escape gives it back, and the game waits. Where it cannot be taken, it looks around while it is held
   let mouse = false, tries = 0, lost = -1e9, turned = 0, spun = 0
-  let mine_ = false, at = null; const grab = v => { mine_ = v; at = null; changed() }
-  const locked = () => loose ? mine_ : !!canvas.requestPointerLock && document.pointerLockElement === canvas
-  const take = () => { if (mouse && on && !play.over && !phone.out && !seat.on && !shows.on && !locked() && (loose || canvas.requestPointerLock)) try { if (loose) return grab(true); canvas.requestPointerLock()?.catch?.(() => {}) } catch { tries = 2 } }
+  const locked = () => !!canvas.requestPointerLock && document.pointerLockElement === canvas
+  const take = () => { if (mouse && on && !play.over && !phone.out && !seat.on && !shows.on && !locked() && canvas.requestPointerLock) try { canvas.requestPointerLock()?.catch?.(() => {}) } catch { tries = 2 } }
   const wait = v => { if (halt === v) return; halt = v; pause.hidden = !v; e.classList.toggle('waits', v); rig.classList.toggle('waits', v); if (v) { still(); if (rig.contains(document.activeElement)) pause.querySelector('button').focus({ preventScroll: true }) } else back() }
   const changed = () => {
     const l = locked(); if (l && !on) return free(); e.classList.toggle('locked', l); rig.classList.toggle('taken', l)
@@ -101,7 +99,7 @@ export function yours({ world, t, lang, calm, page, canvas, rig, old = null, loo
   // (a browser refuses it for a second after Escape: asked once more)
   document.addEventListener('pointerlockerror', () => { if (tries++ === 0) setTimeout(() => { if (!halt) take() }, 1400) })
   addEventListener('pointerdown', ev => { mouse = ev.pointerType === 'mouse' }, true); addEventListener('keydown', () => { if (!on) mouse = false }, true)
-  addEventListener('mousemove', ev => { let { movementX: x, movementY: y } = ev; if (loose) { [x, y] = at ? [ev.clientX - at[0], ev.clientY - at[1]] : [0, 0]; at = [ev.clientX, ev.clientY] } if (!on || halt || way < 1 || play.over || !locked() || abs(x) + abs(y) > 600) return; play.heading += x * .0023; play.look = clamp(play.look - y * .0023, -1.2, 1.2) })
+  addEventListener('mousemove', ev => { const { movementX: x, movementY: y } = ev; if (!on || halt || way < 1 || play.over || !locked() || abs(x) + abs(y) > 600) return; play.heading += x * .0023; play.look = clamp(play.look - y * .0023, -1.2, 1.2) })
   addEventListener('wheel', ev => { if (!on || !(locked() || ((phone.out || seat.on || shows.on) && rig.contains(ev.target)))) return; ev.preventDefault(); if (phone.out) return phone.scroll(ev.deltaY); if (seat.on) return; if (ev.timeStamp - spun < 160) return; turned += ev.deltaY; if (abs(turned) > 30) { play.next(turned > 0 ? 1 : -1); turned = 0; spun = ev.timeStamp } }, { passive: false })
   const [resume, quit] = pause.querySelectorAll('button'); resume.addEventListener('click', () => { wait(false); tries = 0; take() }); quit.addEventListener('click', () => leave())
 
@@ -110,7 +108,7 @@ export function yours({ world, t, lang, calm, page, canvas, rig, old = null, loo
     const a = document.activeElement; if (on && ev.metaKey) still(); if (!on || ev.metaKey || ev.ctrlKey || ev.altKey || (a && a !== document.body && !rig.contains(a))) return
     if (ev.code === 'KeyC') { if (!thin && way === 1 && !play.over) { ev.preventDefault(); if (!ev.repeat) shows.toggle() } return }
     // (a browser gives the mouse for a key or a click, but not for Escape: the game waits for one)
-    if (ev.code === 'Escape' && shows.on) { ev.preventDefault(); if (ev.repeat) return; if (shows.open) return shows.fold(); const m = mouse; if (!loose) mouse = false; shows.set(false); mouse = m; if (!loose && m && tries < 2 && canvas.requestPointerLock && !phone.out && !seat.on) wait(true); return }
+    if (ev.code === 'Escape' && shows.on) { ev.preventDefault(); if (ev.repeat) return; if (shows.open) return shows.fold(); const m = mouse; mouse = false; shows.set(false); mouse = m; if (m && tries < 2 && canvas.requestPointerLock && !phone.out && !seat.on) wait(true); return }
     if (seat.on && !/^Key[FG]$/.test(ev.code)) { if (/^(Escape|KeyE|KeyS|ArrowDown)$/.test(ev.code)) { ev.preventDefault(); if (!ev.repeat) seat.leave() } return }
     if (ev.code === 'Escape') { ev.preventDefault(); if (phone.out) { phone.out = false; return } if (locked()) return free(); return performance.now() - lost < 300 ? undefined : leave() } if (halt) return; if (a?.matches?.('button') && /^(Enter|Space)$/.test(ev.code)) return
     const { code } = ev; if (!/^(Arrow\w+|Space|Enter|Shift\w+|Key[WASDEFGMT]|Digit[1-5])$/.test(code)) return; ev.preventDefault(); play.keys.add(code); caps[code in WALK ? WALK[code] : ARROWS.indexOf(code)]?.classList.add('down'); if (ev.repeat) return
@@ -121,7 +119,7 @@ export function yours({ world, t, lang, calm, page, canvas, rig, old = null, loo
   addEventListener('keyup', ev => { if (ev.key === 'Meta') still(); play?.keys.delete(ev.code); caps[ev.code in WALK ? WALK[ev.code] : ARROWS.indexOf(ev.code)]?.classList.remove('down') }); addEventListener('blur', still)
   const fingers = new Map
   canvas.addEventListener('pointerdown', ev => {
-    if (!on || ev.button) return; ev.preventDefault(); if (locked()) return act(); if (seat.on && ev.pointerType !== 'touch') return; wait(false); back(); canvas.setPointerCapture(ev.pointerId); const touch = ev.pointerType === 'touch', held = !touch && !phone.out && !shows.on && (loose || canvas.requestPointerLock) && tries < 2; if (held) take(); const r = canvas.getBoundingClientRect(), walk = touch && ev.clientX - r.left < r.width * .45 && ![...fingers.values()].some(f => f.walk)
+    if (!on || ev.button) return; ev.preventDefault(); if (locked()) return act(); if (seat.on && ev.pointerType !== 'touch') return; wait(false); back(); canvas.setPointerCapture(ev.pointerId); const touch = ev.pointerType === 'touch', held = !touch && !phone.out && !shows.on && canvas.requestPointerLock && tries < 2; if (held) take(); const r = canvas.getBoundingClientRect(), walk = touch && ev.clientX - r.left < r.width * .45 && ![...fingers.values()].some(f => f.walk)
     fingers.set(ev.pointerId, { walk, touch, held, x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, far: 0, at: ev.timeStamp }); e.classList.toggle('by-thumb', touch)
     if (walk) { const k = r.width / rig.offsetWidth; thumb.style.left = (ev.clientX - r.left) / k + 'px'; thumb.style.top = (ev.clientY - r.top) / k + 'px'; thumb.classList.add('here') }
   })
@@ -150,7 +148,7 @@ export function yours({ world, t, lang, calm, page, canvas, rig, old = null, loo
     },
     step(s, W, H, narrow) {
       count++; thin = narrow; way = min(1, way + s / COME); let shown = play; if (!halt && alive) { seat.step(s, play); phone.step(s, play) }
-      if (way === 1) { if (!halt) { if (mine_ && at) play.heading += s * 2.2 * ((at[0] > innerWidth - 30) - (at[0] < 30)); turn_(s) } if (play.again) { play.again = false; again() } shown = seat.view(play) }
+      if (way === 1) { if (!halt) turn_(s); if (play.again) { play.again = false; again() } shown = seat.view(play) }
       else { play.time += s; const k = soft(way), far = hypot(...play.eye.map((v, i) => v - from.eye[i])); shown = Object.assign(Object.create(play), { eye: play.eye.map((v, i) => mix(from.eye[i], v, k) + (i === 1 ? sin(k * PI) * min(9, far * .14) : 0)), turn: swing(from.turn, play.turn, k), nod: mix(from.nod, play.nod, k) - sin(k * PI) * min(.25, far * .004), zoom: mix(from.zoom, 1, k), held: null, glow: play.glow * k, water: mix(WATER, play.water, k), lamps: from.lamps.map((v, i) => mix(v, play.lamps[i], k)), pads: drift(from.pads, play.pads, k) }) }
       const none = way < 1 || halt || !!play.over || phone.out || seat.on || shows.on; if (mid.hidden !== none) mid.hidden = none
       last = shown; world.eye = shown.eye; world.picture.draw(shown)

@@ -1,0 +1,16 @@
+project guide {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lilyframe { path = "../../packages/lilyframe" }
+        lilyframe.auth { path = "../../packages/lilyframe.auth" }
+        lilyframe.backend { path = "../../packages/lilyframe.backend" }
+        lilyframe.crud { path = "../../packages/lilyframe.crud" }
+        lilyframe.database { path = "../../packages/lilyframe.database" }
+        lilyframe.orm { path = "../../packages/lilyframe.orm" }
+    }
+    import lilyframe.roles
+    capability net "127.0.0.1"
+    capabilities ffi
+    native lilykit { osx-arm64 = "build/liblilykit.dylib", linux-x64 = "build/liblilykit.so", linux-arm64 = "build/liblilykit.so" }
+}

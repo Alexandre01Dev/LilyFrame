@@ -284,7 +284,7 @@ impl<'a> Reader<'a> {
             "part" if !nested && !argument.is_empty() => {}
             "nth-child" | "nth-last-child" => {}
             _ if nested => return None,
-            "nth-of-type" | "nth-last-of-type" | "lang" => {}
+            "nth-of-type" | "nth-last-of-type" | "lang" | "active-view-transition-type" => {}
             "dir" if matches!(argument, "ltr" | "rtl") => {}
             _ if AT_REST.contains(&name) || (argument.is_empty() && STRUCTURAL.contains(&name)) => {}
             _ => return None,

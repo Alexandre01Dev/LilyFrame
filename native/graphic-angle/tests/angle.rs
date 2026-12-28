@@ -71,6 +71,63 @@ fn a_context_draws_into_a_shared_surface() {
         assert!(s.read(&mut px));
         assert_eq!(&px[0..4], &[0, 255, 0, 255]);
         assert!(!s.io_surface().is_null());
+        // The same without glFinish: the event says when the picture is whole, each one after the last.
+        let mut last = 0;
+        for shade in [255u8, 0, 128] {
+            // SAFETY: as above.
+            unsafe {
+                let mut fb = 0;
+                (gl.GenFramebuffers)(1, &mut fb);
+                (gl.BindFramebuffer)(0x8D40, fb);
+                (gl.FramebufferTexture2D)(0x8D40, 0x8CE0, 0x0DE1, s.texture(), 0);
+                (gl.ClearColor)(f32::from(shade) / 255.0, 0.0, 0.0, 1.0);
+                (gl.Clear)(0x4000);
+                (gl.DeleteFramebuffers)(1, &fb);
+            }
+            let Some(drawn) = c.send() else {
+                eprintln!("skipped: no shared event in this ANGLE");
+                break;
+            };
+            assert!(drawn.event() != 0 && drawn.value() > last);
+            last = drawn.value();
+            assert!(drawn.wait(5_000), "never drawn");
+            assert!(s.read(&mut px));
+            assert_eq!(&px[0..4], &[shade, 0, 0, 255]);
+        }
+        // Whoever shows it says so, and may keep it past its maker.
+        #[link(name = "IOSurface", kind = "framework")]
+        unsafe extern "C" {
+            fn IOSurfaceIncrementUseCount(s: *mut std::ffi::c_void);
+            fn IOSurfaceDecrementUseCount(s: *mut std::ffi::c_void);
+            fn IOSurfaceGetWidth(s: *mut std::ffi::c_void) -> usize;
+        }
+        // (Metal says so too, until its command buffer is over, a moment after the event.)
+        let soon = |what: &dyn Fn() -> bool| (0..500).any(|_| what() || { std::thread::sleep(std::time::Duration::from_millis(10)); false });
+        let raw = s.io_surface();
+        assert!(soon(&|| !s.in_use()));
+        // SAFETY: a live surface, then one `Kept` keeps alive.
+        unsafe {
+            IOSurfaceIncrementUseCount(raw);
+            assert!(s.in_use());
+            IOSurfaceDecrementUseCount(raw);
+            assert!(!s.in_use());
+            let name = s.name();
+            let kept = Kept::find(name).expect("a surface that lives");
+            IOSurfaceIncrementUseCount(kept.io_surface());
+            assert!(s.in_use());
+            IOSurfaceDecrementUseCount(kept.io_surface());
+            assert!(Kept::find((name.0, name.1 + 1)).is_none());
+            drop(s);
+            assert_eq!(IOSurfaceGetWidth(kept.io_surface()), 4);
+            assert!(Kept::find(name).is_some());
+            drop(kept);
+            // Gone, and its number given to another, as the system does at once: not taken for it. (One that was drawn stays
+            // with its context until that draws elsewhere.)
+            let gone = SharedSurface::new(&c, 4, 2).expect("a shared surface").name();
+            assert!(Kept::find(gone).is_none());
+            let other = SharedSurface::new(&c, 4, 2).expect("a shared surface");
+            assert!(other.name().1 != gone.1 && Kept::find((other.name().0, gone.1)).is_none());
+        }
     }
     // A second context of the same display, then the first made current again.
     let c2 = Context::new(d, Options { major: 2, strict: true, robust: true }).expect("a second context");

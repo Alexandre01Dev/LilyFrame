@@ -34,6 +34,7 @@ use crate::json::{self, Json};
 use crate::scripts::JsWorld;
 use crate::session::LiveScripts;
 use crate::switches;
+use crate::view::transition::Leaving;
 use crate::view::{CursorShape, Host, View, ViewOptions};
 use crate::view_link::{self, Frame, Input, Layout, Region};
 
@@ -500,6 +501,8 @@ pub struct ViewPage {
     told_hidden: bool,
     /// When the next step of its scripts' garbage comes (`LiveScripts::trim_step`); None: none is under way.
     trims_at: Option<Instant>,
+    /// The images of the page before it, while a view transition shows what that one did, and when they go at the latest.
+    before: Option<(ImageStore, Instant)>,
 }
 
 impl ViewPage {
@@ -686,7 +689,23 @@ pub struct ViewPages {
     /// The screen the window is on, as its views' pages see it at 100 % (`View::screen`, CSS pixels; `ViewPage::see`); None
     /// until the window says it (their viewports stand for it).
     screen: Option<[f32; 6]>,
+    /// What the pages dropped a moment ago showed, for the ones that take their places in their views (`leave_page_for`).
+    leaving: Vec<Departed>,
 }
+
+/// The pictures of a page that was left, with its images, its place and until when they are kept.
+struct Departed {
+    id: u64,
+    pictures: Leaving,
+    images: ImageStore,
+    /// How zoomed it was, and where the corner of its view is.
+    zoom: f32,
+    corner: (f32, f32),
+    until: Instant,
+}
+
+/// How long a page's pictures wait for the one that takes its place (Chromium's `kViewTransitionTimeout`).
+const DEPARTED_FOR: Duration = Duration::from_secs(4);
 
 impl ViewPages {
     /// The views' pages of a window whose pages' worlds `worlds` makes (None: their scripts do not run), granted what the
@@ -727,6 +746,61 @@ impl ViewPages {
             left: Vec::new(),
             loose: Vec::new(),
             screen: None,
+            leaving: Vec::new(),
+        }
+    }
+
+    /// The page at `i` dropped, in the middle of another page's opening or before it: its images given back, or kept with the
+    /// pictures of what it showed when its rules give its navigations a view transition.
+    fn give_back(&mut self, host: &mut dyn Host, mut page: ViewPage) {
+        if let Some((images, _)) = page.before.take() {
+            host.drop_images(images);
+        }
+        let stays = page.session.scripts().is_some_and(|s| s.stays);
+        let asks = page.seen() && !stays && page.view.page.live_mut().is_some_and(|live| live.navigation_transition().is_some());
+        if asks {
+            let (zoom, scale, bounds) = (page.view.zoom(), self.scale, page.place.bounds);
+            let (left, top) = page.offset();
+            let bounds = if zoom == 1.0 { bounds } else { Rect::new((bounds.x - left) / zoom, (bounds.y - top) / zoom, bounds.w / zoom, bounds.h / zoom) };
+            host.page_zoom(zoom);
+            let swapped = host.swap_images(&mut page.images);
+            let pictures = page.view.leave_with_pictures(host, bounds, scale * zoom);
+            if swapped {
+                host.swap_images(&mut page.images);
+            }
+            host.page_zoom(1.0);
+            if let Some(pictures) = pictures {
+                self.forget_left(host, page.id);
+                self.leaving.push(Departed { id: page.id, pictures, images: page.images, zoom, corner: (left, top), until: Instant::now() + DEPARTED_FOR });
+                return;
+            }
+        }
+        host.drop_images(page.images);
+    }
+
+    /// The pictures of the pages before let go, once no page takes their place, or the view transition from them is over.
+    fn let_go_of_left(&mut self, host: &mut dyn Host, now: Instant) {
+        while let Some(at) = self.leaving.iter().position(|l| l.until <= now) {
+            host.drop_images(self.leaving.remove(at).images);
+        }
+        for page in &mut self.pages {
+            if page.before.as_ref().is_some_and(|(_, until)| *until <= now || !page.view.shows_left()) {
+                if page.view.shows_left() && !page.view.shows_transition() {
+                    page.view.end_view_transition();
+                }
+                if !page.view.shows_left()
+                    && let Some((images, _)) = page.before.take()
+                {
+                    host.drop_images(images);
+                }
+            }
+        }
+    }
+
+    /// The pictures kept of the page before in view `id`, given back.
+    fn forget_left(&mut self, host: &mut dyn Host, id: u64) {
+        if let Some(at) = self.leaving.iter().position(|l| l.id == id) {
+            host.drop_images(self.leaving.remove(at).images);
         }
     }
 
@@ -1284,7 +1358,7 @@ impl ViewPages {
                     if cmd.get("leave").and_then(Json::boolean) == Some(true) {
                         self.leave_page(id);
                     }
-                    self.drop_page(host, id);
+                    self.drop_for(host, id, true);
                 }
             }
             "viewLayout" => {
@@ -1357,7 +1431,7 @@ impl ViewPages {
             Some(i) => {
                 let old = self.pages.remove(i);
                 let place = old.place;
-                host.drop_images(old.images);
+                self.give_back(host, old);
                 place
             }
             None => self.order.iter().find(|p| !p.plain && p.id == id).copied().unwrap_or(Placement {
@@ -1409,8 +1483,17 @@ impl ViewPages {
         if let Some(code) = preload.filter(|_| !failed) {
             session = session.with_preload("unbound-electron-preload.js", code);
         }
-        let mut opened = ViewPage { id, view, session, images, place, linked, loaded: false, title: None, size, given_at: (0.0, 0.0), rests_at: None, laid_at: (0.0, 0.0), laid_in: 0.0, ever_seen: false, told_hidden: false, trims_at: None };
+        let mut opened = ViewPage { id, view, session, images, place, linked, loaded: false, title: None, size, given_at: (0.0, 0.0), rests_at: None, laid_at: (0.0, 0.0), laid_in: 0.0, ever_seen: false, told_hidden: false, trims_at: None, before: None };
         opened.set_zoom(zoom, self.screen);
+        if let Some(at) = self.leaving.iter().position(|l| l.id == id) {
+            let left = self.leaving.remove(at);
+            // (Led by its scripts' side: a page that has none shows at once.)
+            if opened.session.has_world() && opened.view.arrive(left.pictures) {
+                opened.before = Some((left.images, Instant::now() + DEPARTED_FOR));
+            } else {
+                host.drop_images(left.images);
+            }
+        }
         opened.failed();
         self.pages.push(opened);
         self.settle = 3;
@@ -1420,6 +1503,12 @@ impl ViewPages {
     /// View `id`'s page gone (its link closed, its images given back); one in a page host is no longer shown here
     /// (its link closed: the page host goes on, for the window its view is in now).
     pub fn drop_page(&mut self, host: &mut dyn Host, id: u64) {
+        self.drop_for(host, id, false);
+    }
+
+    /// `drop_page`, another page about to take its place in its view or not (`next`): what it showed is then kept a moment
+    /// for a view transition between them.
+    fn drop_for(&mut self, host: &mut dyn Host, id: u64, next: bool) {
         if self.remove_remote(id) {
             self.forget(id);
             self.settle = 3;
@@ -1427,10 +1516,18 @@ impl ViewPages {
         }
         let Some(i) = self.pages.iter().position(|p| p.id == id) else { return };
         let page = self.pages.remove(i);
-        if page.linked {
+        // (Its pictures taken while it has its link: its images are of its own site.)
+        let linked = page.linked;
+        if next {
+            as_page(linked, id, || self.give_back(host, page));
+        } else {
+            page.before.into_iter().for_each(|(images, _)| host.drop_images(images));
+            host.drop_images(page.images);
+            self.forget_left(host, id);
+        }
+        if linked {
             crate::electron::drop_page(id);
         }
-        host.drop_images(page.images);
         lilyframe_compiler::site::forget_page_faces(id);
         self.forget(id);
         self.settle = 3;
@@ -1524,6 +1621,7 @@ impl ViewPages {
     /// The pages' turn before a frame: each page's scripts (its messages, timers, the pointer's last move), started after
     /// its first frame; what each was asked by its main process (`focus`, `destroy`), its title, where it asked to go.
     pub fn before_frame(&mut self, host: &mut dyn Host) {
+        self.let_go_of_left(host, Instant::now());
         let mut gone = Vec::new();
         let mut focus = Vec::new();
         let mut given = Vec::new();
@@ -1697,6 +1795,12 @@ impl ViewPages {
                     list.pop_layer();
                 }
                 drawn += 1;
+            } else if place.visible
+                && !composited
+                && let Some(left) = self.leaving.iter().find(|l| l.id == place.id)
+            {
+                // (Between two pages: what the first showed.)
+                left.pictures.draw(list, left.zoom, left.corner);
             }
         }
         self.order = order;
@@ -1794,7 +1898,7 @@ impl ViewPages {
     }
 
     fn of_pages_wake(&self) -> Option<Instant> {
-        self.pages.iter().flat_map(|p| [p.view.wake_at().filter(|_| p.laid_out()), p.session.next_wake(), p.rests_at.map(|(at, _)| at), p.trims_at]).flatten().min()
+        self.pages.iter().flat_map(|p| [p.view.wake_at().filter(|_| p.laid_out()), p.session.next_wake(), p.rests_at.map(|(at, _)| at), p.trims_at, p.before.as_ref().filter(|_| !p.view.shows_transition()).map(|(_, until)| *until)]).flatten().chain(self.leaving.iter().map(|l| l.until)).min()
     }
 
     /// Each turn of the window's loop, a frame drawn or not: the pages drawn here that nobody sees give back what they can
@@ -1802,6 +1906,7 @@ impl ViewPages {
     /// pages' scripts goes in short steps. (The window's own page was the only one that rested: every tab kept all it had
     /// ever made for as long as the window was open, where a page host of its own gives it back.)
     pub fn rest(&mut self, host: &mut dyn Host, now: Instant) {
+        self.let_go_of_left(host, now);
         for page in &mut self.pages {
             // (Its scripts told so, once it has been seen: a page being opened is not a hidden one. Never told, a tab left with
             // an animation went on with it, its frames paced by no screen: thousands a second, on the window's thread.)

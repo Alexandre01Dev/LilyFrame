@@ -248,6 +248,28 @@ impl Compilation {
         Some(self.tree.add_node(node))
     }
 
+    /// The box of what a `<details>` holds (`::details-content`): a block, empty and closed upon itself when it is not `open`.
+    pub(super) fn details_box(&mut self, element: ElementId, c: &Computed, open: bool) -> Option<NodeId> {
+        let declarations: Vec<Rc<Declaration>> = self.pseudo_of.get(&element)?.iter().filter(|p| p.0 == "details-content").map(|p| p.1.declaration.clone()).collect();
+        (self.current_element, self.of_pseudo) = (Some(element), true);
+        let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
+        let mut p = Computed::inherit(c);
+        p.display = if open { "block" } else { "flow-root" }.into();
+        let expanded = self.expand_shared(declarations, &mut sink);
+        let before = std::mem::replace(&mut self.uses_viewport, false);
+        self.apply_declarations(&mut p, c, &expanded, &mut sink, &mut not_drawn, false);
+        if self.uses_viewport && self.options.states {
+            self.viewport_elements.insert(element);
+        }
+        self.uses_viewport |= before;
+        self.follow_scheme(element, &p);
+        if p.display == "none" {
+            return None;
+        }
+        let node = self.pseudo_box("details-content", &mut p, c, &mut sink, &mut not_drawn);
+        Some(self.tree.add_node(node))
+    }
+
     /// The node of a pseudo-element's box, of the values `p` over its element's `c`.
     pub(super) fn pseudo_box(&mut self, which: &str, p: &mut Computed, c: &Computed, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>) -> Node {
         // Its opacity, and a filter's opacity(), as an element's (build.rs): one picture faded as a whole on its node, its
@@ -859,6 +881,16 @@ impl Compilation {
             }
             this.marker_line(node, c, &p, inside)
         };
+        // A gradient has no size of its own: half the font's ascent (Blink's `LayoutListMarkerImage::DefaultSize`).
+        if content.is_none()
+            && let Some(address) = c.list_style_image.clone().filter(|address| crate::gradient::is_gradient(address))
+        {
+            let side = ascent(self) / 2.0;
+            let node = self.image_marker(&address, (side, side), 7.0, inside, rtl, p.group_opacity());
+            self.turn_marker(node, &p, true);
+            let node = boxed(self, node, !inside);
+            return Some(Marker { node: Some(node), spaced: !inside, line, tall: false, values: p });
+        }
         // An image (list-style-image, 1cd87641), at its natural size on the baseline, 7 px before the content edge outside,
         // 7 px before the text inside (Edge 158); its type's marker while its size is not known.
         if content.is_none()

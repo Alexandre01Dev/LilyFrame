@@ -34,6 +34,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod bands;
+mod blend;
 pub mod color;
 mod css_transform;
 mod ink;
@@ -41,14 +42,18 @@ mod ink;
 mod dwrite;
 /// An HTML glyph as FrogEngine-CPP rasterises it and its coverage tables, for a host drawing without the engine.
 #[cfg(windows)]
-pub use dwrite::{LcdMask, coverage_rows, lcd_glyph};
+pub use dwrite::{LcdMask, coverage_rows, lcd_glyph, outline};
 mod filter;
 mod fonts;
 mod gradient;
+mod hit;
+mod marks;
 mod pattern;
 mod stroke;
 mod text;
 mod truetype;
+
+pub use hit::{part_at, part_count, Parts};
 
 pub use fonts::register_face;
 
@@ -812,7 +817,13 @@ fn rules(root: &Element) -> Vec<Rule> {
     rules
 }
 
-const PAINT_PROPERTIES: [&str; 35] = [
+const PAINT_PROPERTIES: [&str; 41] = [
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "paint-order",
+    "vector-effect",
+    "pointer-events",
     "fill",
     "fill-opacity",
     "fill-rule",
@@ -909,6 +920,37 @@ struct Paint {
     miter_limit: f64,
     dash_array: String,
     dash_offset: f64,
+    /// `marker-start`, `marker-mid`, `marker-end` as written.
+    markers: [Option<Arc<str>>; 3],
+    /// `paint-order`: the fill (0), the stroke (1) and the markers (2) as they come, the last on top.
+    order: [u8; 3],
+    /// `vector-effect: non-scaling-stroke` (not inherited): the stroke in the page's pixels, whatever transforms the shape.
+    fixed_stroke: bool,
+    /// In a marker, the fill and the stroke of the shape it is on (`context-fill`, `context-stroke`).
+    context: Option<Arc<[String; 2]>>,
+    pointer: hit::Pointer,
+}
+
+/// `paint-order`'s value: what it names first, then the others in their usual order; None for what is none.
+fn paint_order(value: &str) -> Option<[u8; 3]> {
+    const NAMES: [&str; 3] = ["fill", "stroke", "markers"];
+    if value == "normal" {
+        return Some([0, 1, 2]);
+    }
+    let mut order: Vec<u8> = Vec::with_capacity(3);
+    for word in value.split_ascii_whitespace() {
+        let k = NAMES.iter().position(|n| *n == word)? as u8;
+        if order.contains(&k) {
+            return None;
+        }
+        order.push(k);
+    }
+    for k in 0..3 {
+        if !order.contains(&k) {
+            order.push(k);
+        }
+    }
+    order.try_into().ok()
 }
 
 impl Paint {
@@ -937,6 +979,21 @@ impl Paint {
             miter_limit: 4.0,
             dash_array: String::new(),
             dash_offset: 0.0,
+            markers: [None, None, None],
+            order: [0, 1, 2],
+            fixed_stroke: false,
+            context: None,
+            pointer: hit::Pointer::AUTO,
+        }
+    }
+
+    /// A fill or a stroke as it is here: `context-fill` and `context-stroke` are those of the shape a marker is on.
+    fn in_context(&self, value: &str) -> String {
+        let of = |k: usize| self.context.as_ref().map_or_else(|| "none".to_string(), |context| context[k].clone());
+        match value.trim() {
+            "context-fill" => of(0),
+            "context-stroke" => of(1),
+            other => other.to_string(),
         }
     }
 
@@ -983,6 +1040,14 @@ impl Paint {
             miter_limit: number(get(p, "stroke-miterlimit")).filter(|m| *m >= 1.0).unwrap_or(self.miter_limit),
             dash_array: get(p, "stroke-dasharray").filter(|&d| d != "inherit").map_or_else(|| self.dash_array.clone(), str::to_string),
             dash_offset: get(p, "stroke-dashoffset").and_then(|d| length(Some(d))).unwrap_or(self.dash_offset),
+            markers: std::array::from_fn(|k| {
+                let said = get(p, ["marker-start", "marker-mid", "marker-end"][k]).or_else(|| get(p, "marker")).map(str::trim);
+                said.filter(|&m| m != "inherit").map_or_else(|| self.markers[k].clone(), |m| (m != "none").then(|| m.into()))
+            }),
+            order: get(p, "paint-order").and_then(|o| paint_order(o.trim())).unwrap_or(self.order),
+            fixed_stroke: get(p, "vector-effect").map(str::trim) == Some("non-scaling-stroke"),
+            context: self.context.clone(),
+            pointer: get(p, "pointer-events").and_then(hit::Pointer::of).unwrap_or(self.pointer),
         }
     }
 }
@@ -1005,6 +1070,80 @@ pub fn natural_size(svg: &str) -> Option<(f64, f64)> {
         _ if r >= 2.0 => (300.0, 300.0 / r),
         _ => (150.0 * r, 150.0),
     })
+}
+
+/// What an SVG's root says of its size as an image's (CSS Images 3 §5.1), as Edge 159 reads it: its width and its height in
+/// CSS pixels where they are lengths (a percentage, `auto` and a word are none; a negative one is 0), and its view box's
+/// ratio (none with `preserveAspectRatio="none"`, which fits any box).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sides {
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub ratio: Option<f64>,
+}
+
+/// The sides of an SVG; None for what is no SVG.
+pub fn sides(svg: &str) -> Option<Sides> {
+    let root = load(svg)?;
+    // (Its own fonts': what its page's say is not known to it.)
+    let style = root.attr("style").map(declarations).unwrap_or_default();
+    let said = style.iter().find(|(name, _)| name == "font-size").map(|(_, value)| value.as_str());
+    let em = said.or(root.attr("font-size")).and_then(|size| absolute_length(size, 16.0)).unwrap_or(16.0);
+    let side = |name: &str| root.attr(name).and_then(|value| absolute_length(value, em)).map(|v| v.max(0.0));
+    let stretched = root.attr("preserveAspectRatio").is_some_and(|p| p.trim().starts_with("none"));
+    let ratio = view_box(&root).filter(|b| !stretched && b[2] > 0.0 && b[3] > 0.0).map(|b| b[2] / b[3]);
+    Some(Sides { width: side("width"), height: side("height"), ratio })
+}
+
+impl Sides {
+    /// The size of the image where nothing says another, `width` by `height` being the default object size (§5.3): a page's
+    /// img has 300 by 150, a canvas that draws it its own.
+    pub fn size_in(&self, width: f64, height: f64) -> (f64, f64) {
+        match (self.width, self.height, self.ratio) {
+            (Some(w), Some(h), _) => (w, h),
+            (Some(w), None, ratio) => (w, ratio.map_or(height, |r| w / r)),
+            (None, Some(h), ratio) => (ratio.map_or(width, |r| h * r), h),
+            (None, None, Some(r)) if width / height > r => (height * r, height),
+            (None, None, Some(r)) => (width, width / r),
+            (None, None, None) => (width, height),
+        }
+    }
+}
+
+/// A length of the root's in CSS pixels, `em` its font's size; None for a percentage and what is no length. (Those of the
+/// window are 0 in an image, which has none: Edge 159.)
+fn absolute_length(text: &str, em: f64) -> Option<f64> {
+    let text = text.trim();
+    // (Its number, up to its unit: the `e` of `4e1` is the number's, that of `4em` its unit's.)
+    let digits = |from: usize| text[from..].bytes().take_while(u8::is_ascii_digit).count();
+    let mut end = usize::from(text.starts_with(['+', '-']));
+    end += digits(end);
+    if text[end..].starts_with('.') {
+        end += 1 + digits(end + 1);
+    }
+    if text[end..].starts_with(['e', 'E']) {
+        let from = end + 1 + usize::from(text[end + 1..].starts_with(['+', '-']));
+        if digits(from) > 0 {
+            end = from + digits(from);
+        }
+    }
+    let number = parse_float(&text[..end])?;
+    let unit = match text[end..].to_ascii_lowercase().as_str() {
+        "" | "px" => 1.0,
+        "em" | "rem" => em,
+        // (The initial font's, Times New Roman.)
+        "ex" => em * 0.448,
+        "ch" => em * 0.5,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "q" => 96.0 / 101.6,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        "vw" | "vh" | "vmin" | "vmax" => 0.0,
+        _ => return None,
+    };
+    Some(number * unit)
 }
 
 /// The size an SVG with no width or no height of its own takes as a background or a mask in an area of `width` by
@@ -1187,6 +1326,15 @@ fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>) -> Option
     let ids = ids(root);
     let mut context = Context::new(root, &rules, &ids, (width as usize, height as usize), rows, drawing.serial);
     (context.msaa, context.auto_msaa) = (msaa, auto_msaa);
+    // (An image's: of the size it says it has.)
+    let (across, down) = match area {
+        Some(a) => (a[2] - a[0], a[3] - a[1]),
+        None if viewport_width > 0.0 && viewport_height > 0.0 => (viewport_width, viewport_height),
+        None => (length(root.attr("width")).unwrap_or(b[2]), length(root.attr("height")).unwrap_or(b[3])),
+    };
+    if across > 0.0 && down > 0.0 {
+        context.pixels = ((w / across) as f32, (h / down) as f32);
+    }
     context.draw(root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let spent = (context.instanced.get(), context.painted.get());
     Some((canvas.rgba, spent))
@@ -1201,6 +1349,8 @@ struct Context<'a> {
     root: &'a Element,
     /// The picture's size in pixels, and the rows of it drawn (`bands`).
     size: (usize, usize),
+    /// How many of them a CSS pixel is, across and down.
+    pixels: (f32, f32),
     band: std::ops::Range<usize>,
     /// Which drawing this is (`bands::Drawing::serial`).
     drawing: u64,
@@ -1249,6 +1399,16 @@ fn is_unrendered(name: &str) -> bool {
     )
 }
 
+/// Whether an element of a `switch` may be shown: `requiredExtensions` names none but those a browser has, and `systemLanguage`
+/// English or French, the languages this engine speaks to its user in.
+fn conditions_hold(e: &Element) -> bool {
+    let extensions = e.attr("requiredExtensions").is_none_or(|names| {
+        !names.trim().is_empty() && names.split_ascii_whitespace().all(|n| matches!(n, "http://www.w3.org/1999/xhtml" | "http://www.w3.org/1998/Math/MathML"))
+    });
+    let speaks = |tag: &str| matches!(tag.trim().split('-').next().map(str::to_ascii_lowercase).as_deref(), Some("en" | "fr"));
+    extensions && e.attr("systemLanguage").is_none_or(|tags| tags.split(',').any(speaks))
+}
+
 fn is_container(name: &str) -> bool {
     matches!(name, "svg" | "g" | "a" | "switch")
 }
@@ -1269,6 +1429,7 @@ impl<'a> Context<'a> {
             text_paints: Default::default(),
             root,
             size,
+            pixels: (1.0, 1.0),
             drawing,
             band,
             msaa: false,
@@ -1403,6 +1564,10 @@ impl Context<'_> {
         // Group opacity: a layer faded as a whole when the element paints more than once (Skia folds the alpha of a
         // layer holding a single draw into that draw, as the inherited opacity does).
         let opacity = number(get(&p, "opacity")).unwrap_or(1.0).clamp(0.0, 1.0);
+        if let Some(mode) = get(&p, "mix-blend-mode").and_then(blend::Mode::of) {
+            self.draw_blended(e, &p, inherited, &paint, &local, canvas, viewport, depth, clip, opacity, mode);
+            return;
+        }
         // A filter: the content drawn in a layer, filtered, then clipped, masked and faded.
         if let Some(filter) = get(&p, "filter").filter(|v| v.trim() != "none") {
             let mut faded = paint.clone();
@@ -1427,6 +1592,27 @@ impl Context<'_> {
         self.draw_content(e, &paint, &local, canvas, viewport, depth, clip);
     }
 
+    /// An element with a `mix-blend-mode` (Compositing 1 §5): drawn in a layer, which is mixed with what is under it here.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_blended(
+        &self, e: &Element, p: &[(String, String)], inherited: &Paint, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, depth: u32, clip: Option<&Mask>, opacity: f64, mode: blend::Mode,
+    ) {
+        if !self.allocate(canvas.width * canvas.height()) {
+            return;
+        }
+        let mut faded = paint.clone();
+        faded.opacity = inherited.opacity;
+        let mut layer = self.canvas(canvas.width, canvas.height());
+        let filter = get(p, "filter").filter(|v| v.trim() != "none");
+        if !filter.is_some_and(|filter| {
+            self.filtered(filter, e, local, viewport, &mut layer, 1.0, None, depth, &mut |inner| self.draw_content(e, &faded, local, inner, viewport, depth, None))
+        }) {
+            self.draw_content(e, &faded, local, &mut layer, viewport, depth, None);
+        }
+        canvas.composite_as(&layer, opacity, clip, Some(mode));
+    }
+
     /// How many times an element paints (0, 1, or 2 for more): each shape's fill and stroke, each text's, through
     /// groups and uses.
     fn paints(&self, e: &Element, paint: &Paint, depth: u32) -> u32 {
@@ -1435,7 +1621,7 @@ impl Context<'_> {
         }
         let name = e.name.as_str();
         if is_container(name) {
-            return self.children_paints(&e.children, paint, depth).min(2);
+            return self.children_paints(self.shown(e), paint, depth).min(2);
         }
         if name == "use" {
             let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
@@ -1454,7 +1640,16 @@ impl Context<'_> {
         }
         let fills = name != "line" && solid(&paint.fill, &paint.color).is_some() || paint.fill.trim().starts_with("url(");
         let strokes = paint.stroke_width > 0.0 && (solid(&paint.stroke, &paint.color).is_some() || paint.stroke.trim().starts_with("url("));
-        u32::from(fills) + u32::from(strokes)
+        u32::from(fills) + u32::from(strokes) + 2 * u32::from(paint.markers.iter().any(Option::is_some))
+    }
+
+    /// What a container shows of what it holds: all of it, and of a `switch` its first child whose conditions hold (SVG 2 §5.9).
+    fn shown<'e>(&self, e: &'e Element) -> &'e [Element] {
+        if e.name != "switch" {
+            return &e.children;
+        }
+        let first = e.children.iter().position(|child| !matches!(child.name.as_str(), "title" | "desc" | "metadata" | "style") && conditions_hold(child));
+        first.map_or(&[], |k| &e.children[k..=k])
     }
 
     /// How many times `children` paint (`paints`), counted until two.
@@ -1504,7 +1699,7 @@ impl Context<'_> {
                 return;
             }
             self.drawn_depth.set(self.drawn_depth.get() + 1);
-            for child in &e.children {
+            for child in self.shown(e) {
                 self.draw(child, paint, local, canvas, viewport, depth, clip);
             }
             self.drawn_depth.set(self.drawn_depth.get() - 1);
@@ -1562,6 +1757,19 @@ impl Context<'_> {
         canvas.analytic = true;
         canvas.paint(&contours, false, &Source::Pattern(shader), paint.opacity, clip);
         canvas.analytic = false;
+    }
+
+    /// Where an `image` is, in its user space (its picture's own size where it says none).
+    fn image_area(&self, e: &Element, viewport: V2) -> Option<[f32; 4]> {
+        let natural = || {
+            let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).filter(|h| !h.is_empty())?;
+            match IMAGES.with(|r| r.borrow().as_ref().and_then(|r| r(href)))? {
+                Picture::Pixels(w, h, _) => Some((w as f64, h as f64)),
+                Picture::Svg(text) => natural_size(&text),
+            }
+        };
+        let [x, y, w, h] = image_box(e, viewport, None).or_else(|| image_box(e, viewport, natural()))?;
+        Some([x as f32, y as f32, (x + w) as f32, (y + h) as f32])
     }
 
     /// The pixels `image` samples for `picture` covering `across` by `down` pixels of the canvas: another SVG drawn at that
@@ -1643,6 +1851,13 @@ impl Context<'_> {
         let (fit, inner_viewport, cut) = self.viewport_of(e, &properties(e, self.rules), viewport)?;
         let inner = fit.then(local);
         let Some(rect) = cut else { return Some((inner, inner_viewport, None)) };
+        Some((inner, inner_viewport, self.cut_to(&rect, local, canvas, clip)?))
+    }
+
+    /// What a box of `local`'s units (its corners in turn, the first the least) cuts, within `clip`: Some(None) when that is
+    /// nothing on the canvas; None when no more may be drawn.
+    #[inline(never)]
+    fn cut_to(&self, rect: &[V2; 4], local: &M, canvas: &mut Canvas, clip: Option<&Mask>) -> Option<Option<Mask>> {
         let contour: Vec<Vec<V2>> = vec![rect.iter().map(|&c| local.apply(c)).collect()];
         // An upright box around the whole canvas cuts nothing.
         let (from, to) = (contour[0][0], contour[0][2]);
@@ -1653,7 +1868,7 @@ impl Context<'_> {
             && from.x.max(to.x) >= canvas.width as f32
             && from.y.max(to.y) >= canvas.height() as f32
         {
-            return Some((inner, inner_viewport, None));
+            return Some(None);
         }
         // The clip rasterized, taken from MAX_PAINTED as a fill (the audit of 2026-11-26, E-1-ter: an svg in each instance
         // of a fan, 215 s at 512 px).
@@ -1672,7 +1887,7 @@ impl Context<'_> {
             Some(o) => mask.intersect(o),
             None => mask,
         };
-        Some((inner, inner_viewport, Some(own)))
+        Some(Some(own))
     }
 
     /// Draws a shape's fill and stroke. Out of `draw_content`, whose frame every group level keeps.
@@ -1682,83 +1897,121 @@ impl Context<'_> {
             return;
         }
         let name = e.name.as_str();
-        let Some(shape) = shape(e, &properties(e, self.rules), viewport, local.stretch()) else { return };
+        let p = properties(e, self.rules);
+        let Some(shape) = shape(e, &p, viewport, local.stretch()) else { return };
         // A rect, a circle or an ellipse is drawn with the analytic coverage (Blink's drawRect, drawRRect, drawOval), a dashed
         // stroke excepted (a path).
         let analytic = matches!(name, "rect" | "circle" | "ellipse");
         let dashed = !stroke::dash_array(&paint.dash_array, paint.font_size).is_empty();
         let bbox = points_bbox(&shape);
-        let scale = ((local.m11 * local.m22 - local.m12 * local.m21).abs() as f64).sqrt();
-        if name != "line"
-            && let Some(fill) = self.source(&paint.fill, paint, bbox, local, viewport)
-        {
-            let contours: Vec<Vec<V2>> =
-                shape.iter().map(|(points, _)| points.iter().map(|&p| local.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
-            if !self.paint_charge(&contours, canvas.width, canvas.height()) {
-                return;
-            }
-            canvas.analytic = analytic;
-            canvas.paint(&contours, paint.even_odd, &fill, paint.fill_opacity * paint.opacity, clip);
-            canvas.analytic = false;
-        }
-        if paint.stroke_width > 0.0
-            && let Some(stroke) = self.source(&paint.stroke, paint, bbox, local, viewport)
-        {
-            let outline = if self.legacy_stroke {
-                // The first stroker (the form controls): butt caps, round joins, widened on the canvas.
-                let half = (paint.stroke_width * scale / 2.0) as f32;
-                let mut outline: Vec<Vec<V2>> = Vec::new();
-                for (points, closed) in &shape {
-                    let device: Vec<V2> = points.iter().map(|&p| local.apply(p)).collect();
-                    let n = device.len();
-                    let segments = if *closed { n } else { n.saturating_sub(1) };
-                    for i in 0..segments {
-                        outline.push(clockwise(segment(device[i], device[(i + 1) % n], half)));
+        for turn in paint.order {
+            let drawn = match turn {
+                0 => name == "line" || self.fill_shape(&shape, analytic, bbox, paint, local, canvas, viewport, clip),
+                1 => self.stroke_shape(e, &shape, analytic && !dashed, bbox, paint, local, canvas, viewport, clip),
+                _ => {
+                    if paint.markers.iter().any(Option::is_some) {
+                        self.draw_markers(e, &p, paint, local, canvas, viewport, clip);
                     }
-                    // Round joins between the segments.
-                    let (from, to) = if *closed { (0, n) } else { (1, n.saturating_sub(1)) };
-                    for &point in device.iter().take(to).skip(from) {
-                        outline.push(clockwise(disc(point, half)));
-                    }
+                    true
                 }
-                outline
-            } else {
-                let mut dashes = stroke::dash_array(&paint.dash_array, paint.font_size);
-                let mut dash_offset = paint.dash_offset as f32;
-                // (Its author's own measure of its length, which its dashes are in (SVG 2 §9.6.1): a line drawn little by little
-                // by a script has a `pathLength` of 1 or 1000, whatever it is long.)
-                if !dashes.is_empty()
-                    && let Some(said) = length(e.attr("pathLength")).filter(|&l| l > 0.0 && l.is_finite())
-                {
-                    let ratio = stroke::long(&shape) / said as f32;
-                    dashes.iter_mut().for_each(|d| *d *= ratio);
-                    dash_offset *= ratio;
-                }
-                let style = stroke::Style {
-                    width: paint.stroke_width as f32,
-                    cap: paint.cap,
-                    join: paint.join,
-                    miter_limit: paint.miter_limit as f32,
-                    dashes: &dashes,
-                    dash_offset,
-                    pixel: if scale > 0.0 { (1.0 / scale) as f32 } else { 1.0 },
-                };
-                stroke::outline(&shape, &style).into_iter().map(|c| c.into_iter().map(|p| local.apply(p)).collect()).collect()
             };
-            if !self.paint_charge(&outline, canvas.width, canvas.height()) {
+            if !drawn {
                 return;
             }
-            canvas.analytic = analytic && !dashed;
-            canvas.paint(&outline, false, &stroke, paint.stroke_opacity * paint.opacity, clip);
-            canvas.analytic = false;
         }
+    }
+
+    /// False when no more may be drawn (`paint_charge`).
+    #[allow(clippy::too_many_arguments)]
+    fn fill_shape(&self, shape: &Shape, analytic: bool, bbox: Option<[f32; 4]>, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, clip: Option<&Mask>) -> bool {
+        let Some(fill) = self.source(&paint.fill, paint, bbox, local, viewport) else { return true };
+        let contours: Vec<Vec<V2>> = shape.iter().map(|(points, _)| points.iter().map(|&p| local.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
+        if !self.paint_charge(&contours, canvas.width, canvas.height()) {
+            return false;
+        }
+        canvas.analytic = analytic;
+        canvas.paint(&contours, paint.even_odd, &fill, paint.fill_opacity * paint.opacity, clip);
+        canvas.analytic = false;
+        true
+    }
+
+    /// False when no more may be drawn (`paint_charge`).
+    #[allow(clippy::too_many_arguments)]
+    fn stroke_shape(&self, e: &Element, shape: &Shape, analytic: bool, bbox: Option<[f32; 4]>, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, clip: Option<&Mask>) -> bool {
+        if paint.stroke_width <= 0.0 {
+            return true;
+        }
+        let Some(stroke) = self.source(&paint.stroke, paint, bbox, local, viewport) else { return true };
+        let outline = self.stroke_outline(e, shape, paint, local);
+        if !self.paint_charge(&outline, canvas.width, canvas.height()) {
+            return false;
+        }
+        canvas.analytic = analytic;
+        canvas.paint(&outline, false, &stroke, paint.stroke_opacity * paint.opacity, clip);
+        canvas.analytic = false;
+        true
+    }
+
+    /// A shape's stroke on the canvas: what it covers.
+    fn stroke_outline(&self, e: &Element, shape: &Shape, paint: &Paint, local: &M) -> Vec<Vec<V2>> {
+        let scale = ((local.m11 * local.m22 - local.m12 * local.m21).abs() as f64).sqrt();
+        if self.legacy_stroke {
+            // The first stroker (the form controls): butt caps, round joins, widened on the canvas.
+            let half = (paint.stroke_width * scale / 2.0) as f32;
+            let mut outline: Vec<Vec<V2>> = Vec::new();
+            for (points, closed) in shape {
+                let device: Vec<V2> = points.iter().map(|&p| local.apply(p)).collect();
+                let n = device.len();
+                let segments = if *closed { n } else { n.saturating_sub(1) };
+                for i in 0..segments {
+                    outline.push(clockwise(segment(device[i], device[(i + 1) % n], half)));
+                }
+                // Round joins between the segments.
+                let (from, to) = if *closed { (0, n) } else { (1, n.saturating_sub(1)) };
+                for &point in device.iter().take(to).skip(from) {
+                    outline.push(clockwise(disc(point, half)));
+                }
+            }
+            return outline;
+        }
+        // (`non-scaling-stroke`: widened in the page's pixels, SVG 2 §8.13, then taken to the canvas's.)
+        let mut shape = std::borrow::Cow::Borrowed(shape);
+        let (mut to_canvas, mut pixel) = (*local, if scale > 0.0 { (1.0 / scale) as f32 } else { 1.0 });
+        if paint.fixed_stroke {
+            let (across, down) = self.pixels;
+            let page = local.then(&M::scale(1.0 / across, 1.0 / down));
+            shape = std::borrow::Cow::Owned(shape.iter().map(|(points, closed)| (points.iter().map(|&p| page.apply(p)).collect(), *closed)).collect());
+            (to_canvas, pixel) = (M::scale(across, down), 1.0 / across.max(down));
+        }
+        let mut dashes = stroke::dash_array(&paint.dash_array, paint.font_size);
+        let mut dash_offset = paint.dash_offset as f32;
+        // (Its author's own measure of its length, which its dashes are in (SVG 2 §9.6.1): a line drawn little by little
+        // by a script has a `pathLength` of 1 or 1000, whatever it is long.)
+        if !dashes.is_empty()
+            && let Some(said) = length(e.attr("pathLength")).filter(|&l| l > 0.0 && l.is_finite())
+        {
+            let ratio = stroke::long(&shape) / said as f32;
+            dashes.iter_mut().for_each(|d| *d *= ratio);
+            dash_offset *= ratio;
+        }
+        let style = stroke::Style {
+            width: paint.stroke_width as f32,
+            cap: paint.cap,
+            join: paint.join,
+            miter_limit: paint.miter_limit as f32,
+            dashes: &dashes,
+            dash_offset,
+            pixel,
+        };
+        stroke::outline(&shape, &style).into_iter().map(|c| c.into_iter().map(|p| to_canvas.apply(p)).collect()).collect()
     }
 
     /// A fill or stroke for an element whose box is `bbox` (its user space) drawn in `local`; None for none. A url names a
     /// gradient (with no stop it paints nothing); else, or when the gradient cannot paint this element (objectBoundingBox
     /// on a box with no width or height), the fallback colour after the url, else nothing (as Chromium).
     fn source(&self, value: &str, paint: &Paint, bbox: Option<[f32; 4]>, local: &M, viewport: V2) -> Option<Source> {
-        let value = value.trim();
+        let context = if value.trim().starts_with("context-") { Some(paint.in_context(value)) } else { None };
+        let value = context.as_deref().unwrap_or(value).trim();
         if let Some((id, fallback)) = url_reference(value) {
             let fallback = || if fallback.is_empty() { None } else { solid(fallback, &paint.color).map(Source::Solid) };
             if let Some(&g) = self.ids.get(id)
@@ -1804,7 +2057,7 @@ impl Context<'_> {
         })
     }
 
-    /// What a mask, a pattern or a clip path inherits: its own ancestors' paint, not that of the element it is on (CSS
+    /// What a mask, a pattern, a marker or a clip path inherits: its own ancestors' paint, not that of the element it is on (CSS
     /// Masking 1 §7.1, SVG 2 §13.2; stripe.com's sign-in button, its words cut out by a mask, inherits the page's font
     /// and was in Times). Its ancestors' opacity is not its own.
     fn inherited_by(&self, resource: &Element) -> Paint {
@@ -1814,7 +2067,7 @@ impl Context<'_> {
             while let Some((e, around)) = walk.pop() {
                 let own = Paint { opacity: 1.0, ..around.with(&properties(e, self.rules)) };
                 for child in e.children.iter().filter(|c| !c.children.is_empty()) {
-                    if matches!(child.name.as_str(), "mask" | "pattern" | "clipPath") {
+                    if matches!(child.name.as_str(), "mask" | "pattern" | "clipPath" | "marker") {
                         paints.insert(child as *const Element, own.clone());
                     }
                     walk.push((child, own.clone()));
@@ -2490,7 +2743,7 @@ struct Canvas {
 
 impl Canvas {
     fn new(width: usize, height: usize) -> Canvas {
-        Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height), auto_msaa: false, analytic: false }
+        Canvas { width, rgba: clear_pixels(width * height * 4), raster: Raster::new(width, height), auto_msaa: false, analytic: false }
     }
 
     fn height(&self) -> usize {
@@ -2499,6 +2752,11 @@ impl Canvas {
 
     /// A layer's pixels composited over these at `opacity`, within `clip` when there is one.
     fn composite(&mut self, layer: &Canvas, opacity: f64, clip: Option<&Mask>) {
+        self.composite_as(layer, opacity, clip, None);
+    }
+
+    /// `composite`, its colours first mixed with those under them.
+    fn composite_as(&mut self, layer: &Canvas, opacity: f64, clip: Option<&Mask>, mode: Option<blend::Mode>) {
         let band = layer.raster.band.start * self.width..layer.raster.band.end * self.width;
         for (i, px) in (band.start..).zip(&layer.rgba.as_chunks::<4>().0[band]) {
             if px[3] == 0 {
@@ -2509,7 +2767,10 @@ impl Canvas {
                 source *= m.at(i % self.width, i / self.width) as f64;
             }
             if source > 0.0 {
-                blend(&mut self.rgba[i * 4..i * 4 + 4], px[0] as f64, px[1] as f64, px[2] as f64, source);
+                let under = &mut self.rgba[i * 4..i * 4 + 4];
+                let over = [px[0] as f64, px[1] as f64, px[2] as f64];
+                let [r, g, b] = mode.map_or(over, |mode| mode.mixed(over, under));
+                blend(under, r, g, b, source);
             }
         }
     }
@@ -3021,6 +3282,30 @@ impl Raster {
     }
 }
 
+thread_local! {
+    /// The pixels of a picture no longer needed, for the next this thread draws of that size (`recycle`).
+    static SPENT: std::cell::Cell<Option<Vec<u8>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pixels no longer needed, kept by this thread for the next picture of that size: one as large as a window, drawn again
+/// at each frame, spent half its time on memory the system had just taken back, given clear a page at a time.
+pub fn recycle(rgba: Vec<u8>) {
+    SPENT.set(Some(rgba));
+}
+
+fn clear_pixels(len: usize) -> Vec<u8> {
+    match SPENT.take() {
+        Some(mut rgba) if rgba.len() == len => {
+            rgba.fill(0);
+            rgba
+        }
+        other => {
+            SPENT.set(other);
+            vec![0; len]
+        }
+    }
+}
+
 /// The image with its fully transparent pixels given the colour of their visible neighbours (two pixels deep): a GPU
 /// filtering the image mixes those colours at the edges, and black ones would draw a dark fringe there (the C#
 /// `LilyImageData.Bled`).
@@ -3029,70 +3314,100 @@ pub fn bleed(width: usize, height: usize, rgba: &mut [u8]) {
         return;
     }
     let stride = width * 4;
-    // Whether each pixel of a row is seen (a byte a pixel, one more at each end that is not): its alpha, in the second
-    // pass its colour too (one the first pass coloured).
-    let seen = |row: &[u8], out: &mut [u8], pass: usize| {
-        let pixels = row.as_chunks::<4>().0;
-        if pass == 0 {
-            for (s, p) in out[1..=width].iter_mut().zip(pixels) {
-                *s = u8::from(p[3] != 0);
-            }
-        } else {
-            for (s, p) in out[1..=width].iter_mut().zip(pixels) {
-                *s = u8::from(u32::from_ne_bytes(*p) != 0);
-            }
-        }
-    };
-    let (mut above, mut here, mut below) = (vec![0u8; width + 2], vec![0u8; width + 2], vec![0u8; width + 2]);
+    let mut rows = [SeenRow::new(width), SeenRow::new(width), SeenRow::new(width)];
     let mut around = vec![0u8; width + 2];
     // The pixels to colour: not seen, beside one that is.
     let mut edge = vec![0u8; width];
     for pass in 0..2 {
         let mut changed = false;
-        above.fill(0);
-        seen(&rgba[..stride], &mut here, pass);
+        rows[0].clear();
+        rows[1].look(&rgba[..stride], pass);
         for y in 0..height {
             if y + 1 < height {
-                seen(&rgba[(y + 1) * stride..(y + 2) * stride], &mut below, pass);
+                rows[2].look(&rgba[(y + 1) * stride..(y + 2) * stride], pass);
             } else {
-                below.fill(0);
+                rows[2].clear();
             }
-            for (((a, &p), &q), &r) in around.iter_mut().zip(&above).zip(&here).zip(&below) {
-                *a = p | q | r;
-            }
-            let beside = around[..width].iter().zip(&around[1..=width]).zip(&around[2..]);
-            for ((e, &h), ((&a, &b), &c)) in edge.iter_mut().zip(&here[1..=width]).zip(beside) {
-                *e = (h ^ 1) & (a | b | c);
-            }
-            // (A pixel coloured here was not seen in this pass, and those read are: the picture is changed in place.)
-            for (at, eight) in edge.chunks(8).enumerate() {
-                if eight.iter().fold(0, |any, e| any | e) == 0 {
-                    continue;
+            // (Of a line across a window, most of each row has nothing near.)
+            let near = rows.iter().filter(|r| !r.at.is_empty()).map(|r| &r.at);
+            let near = near.fold(width..0, |all, at| all.start.min(at.start)..all.end.max(at.end));
+            if !near.is_empty() {
+                let span = near.start.saturating_sub(1)..(near.end + 1).min(width);
+                let [above, here, below] = &rows;
+                let wide = span.start..span.end + 2;
+                for (((a, &p), &q), &r) in around[wide.clone()].iter_mut().zip(&above.seen[wide.clone()]).zip(&here.seen[wide.clone()]).zip(&below.seen[wide]) {
+                    *a = p | q | r;
                 }
-                for x in (at * 8..at * 8 + eight.len()).filter(|&x| edge[x] != 0) {
-                    let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-                    for (row, ny) in [(&above, y.wrapping_sub(1)), (&here, y), (&below, y + 1)] {
-                        for (px, &near) in row[x..x + 3].iter().enumerate() {
-                            if near == 0 {
-                                continue;
-                            }
-                            let p = ny * stride + (x + px - 1) * 4;
-                            r += u32::from(rgba[p]);
-                            g += u32::from(rgba[p + 1]);
-                            b += u32::from(rgba[p + 2]);
-                            n += 1;
-                        }
+                let beside = around[span.clone()].iter().zip(&around[span.start + 1..]).zip(&around[span.start + 2..]);
+                for ((e, &h), ((&a, &b), &c)) in edge[span.clone()].iter_mut().zip(&here.seen[span.start + 1..]).zip(beside) {
+                    *e = (h ^ 1) & (a | b | c);
+                }
+                // (A pixel coloured here was not seen in this pass, and those read are: the picture is changed in place.)
+                for (at, eight) in edge[span.clone()].chunks(8).enumerate() {
+                    if eight.iter().fold(0, |any, e| any | e) == 0 {
+                        continue;
                     }
-                    let p = y * stride + x * 4;
-                    (rgba[p], rgba[p + 1], rgba[p + 2]) = ((r / n) as u8, (g / n) as u8, (b / n) as u8);
-                    changed = true;
+                    let from = span.start + at * 8;
+                    for x in (from..from + eight.len()).filter(|&x| edge[x] != 0) {
+                        let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                        for (row, ny) in [(above, y.wrapping_sub(1)), (here, y), (below, y + 1)] {
+                            for (px, &near) in row.seen[x..x + 3].iter().enumerate() {
+                                if near == 0 {
+                                    continue;
+                                }
+                                let p = ny * stride + (x + px - 1) * 4;
+                                r += u32::from(rgba[p]);
+                                g += u32::from(rgba[p + 1]);
+                                b += u32::from(rgba[p + 2]);
+                                n += 1;
+                            }
+                        }
+                        let p = y * stride + x * 4;
+                        (rgba[p], rgba[p + 1], rgba[p + 2]) = ((r / n) as u8, (g / n) as u8, (b / n) as u8);
+                        changed = true;
+                    }
                 }
             }
-            std::mem::swap(&mut above, &mut here);
-            std::mem::swap(&mut here, &mut below);
+            rows.rotate_left(1);
         }
         if !changed {
             break;
+        }
+    }
+}
+
+/// Which pixels of a row are seen (`bleed`).
+struct SeenRow {
+    /// A byte a pixel, one more at each end that is not: its alpha, in the second pass its colour too (one the first pass
+    /// coloured).
+    seen: Vec<u8>,
+    /// Where those that are may be: nothing is seen out of it.
+    at: std::ops::Range<usize>,
+}
+
+impl SeenRow {
+    /// The pixels looked at together.
+    const PIECE: usize = 64;
+
+    fn new(width: usize) -> SeenRow {
+        SeenRow { seen: vec![0; width + 2], at: 0..0 }
+    }
+
+    fn clear(&mut self) {
+        self.seen[self.at.start + 1..self.at.end + 1].fill(0);
+        self.at = 0..0;
+    }
+
+    fn look(&mut self, row: &[u8], pass: usize) {
+        self.clear();
+        let holds = |piece: &[u8]| piece.iter().fold(0, |any, b| any | b) != 0;
+        let mut pieces = row.chunks(Self::PIECE * 4);
+        let Some(first) = pieces.position(holds) else { return };
+        let last = pieces.rposition(holds).map_or(first, |i| first + 1 + i);
+        self.at = first * Self::PIECE..((last + 1) * Self::PIECE).min(row.len() / 4);
+        let pixels = &row.as_chunks::<4>().0[self.at.clone()];
+        for (s, p) in self.seen[self.at.start + 1..].iter_mut().zip(pixels) {
+            *s = if pass == 0 { u8::from(p[3] != 0) } else { u8::from(u32::from_ne_bytes(*p) != 0) };
         }
     }
 }
@@ -3233,9 +3548,62 @@ impl Path {
     }
 }
 
+/// The outline of a character of a font's file at `size` pixels an em, as a path's data from its pen on the baseline, y down.
+pub fn outline_in_file(path: &str, size: f32, character: u32) -> Option<String> {
+    use std::fmt::Write;
+    let font = fonts::font(path)?;
+    let glyph = font.metrics.glyph(character)?;
+    let scale = size / font.metrics.em as f32;
+    let mut data = String::new();
+    for contour in font.outline(glyph).iter().filter(|contour| contour.len() > 1) {
+        // (From a point on the curve, or between two off it; two off it in a row have one on it between them.)
+        let at = |i: usize| contour[i % contour.len()];
+        let between = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let start = (0..contour.len()).find(|&i| at(i).2);
+        let (from, first) = start.map_or_else(|| (0, between((at(0).0, at(0).1), (at(contour.len() - 1).0, at(contour.len() - 1).1))), |i| (i + 1, (at(i).0, at(i).1)));
+        let point = |(x, y): (f32, f32)| format!("{} {}", x * scale, -y * scale);
+        let _ = write!(data, "M{}", point(first));
+        let mut control: Option<(f32, f32)> = None;
+        for i in from..from + contour.len() - usize::from(start.is_some()) {
+            let (x, y, on) = at(i);
+            match (control, on) {
+                (None, true) => _ = write!(data, "L{}", point((x, y))),
+                (Some(c), true) => {
+                    _ = write!(data, "Q{} {}", point(c), point((x, y)));
+                    control = None;
+                }
+                (None, false) => control = Some((x, y)),
+                (Some(c), false) => {
+                    _ = write!(data, "Q{} {}", point(c), point(between(c, (x, y))));
+                    control = Some((x, y));
+                }
+            }
+        }
+        if let Some(c) = control {
+            let _ = write!(data, "Q{} {}", point(c), point(first));
+        }
+        data.push('Z');
+    }
+    Some(data)
+}
+
+/// How far a path goes: left, top, right, bottom; None for one that draws nothing.
+pub fn path_reach(data: &str) -> Option<[f32; 4]> {
+    let parts = parse_path(data, 1.0);
+    let mut points = parts.iter().flat_map(|(points, _)| points).peekable();
+    points.peek()?;
+    Some(points.fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |[l, t, r, b], p| [l.min(p.x), t.min(p.y), r.max(p.x), b.max(p.y)]))
+}
+
 /// An SVG path's `d` flattened into polylines, and whether each subpath was closed (FrogUI's SvgPathParser: curves in 16
 /// segments, arcs in 6 a quarter turn, or more where a unit covers `scale` pixels and that would show).
 fn parse_path(data: &str, scale: f32) -> Vec<(Vec<V2>, bool)> {
+    parse_path_marked(data, scale, None)
+}
+
+/// `parse_path`, with where each of its segments ends (`marks::vertices`): a subpath and a point of it, one past them all where it
+/// is closed.
+fn parse_path_marked(data: &str, scale: f32, mut ends: Option<&mut Vec<(usize, usize)>>) -> Vec<(Vec<V2>, bool)> {
     let mut path = Path { paths: Vec::new(), current: None, start: V2::default() };
     let mut cursor = V2::default();
     let mut last_control = V2::default();
@@ -3326,12 +3694,22 @@ fn parse_path(data: &str, scale: f32) -> Vec<(Vec<V2>, bool)> {
                     if let Some(i) = path.current {
                         path.paths[i].1 = true;
                         cursor = path.start;
+                        if let Some(ends) = ends.as_deref_mut() {
+                            ends.push((i, usize::MAX));
+                        }
                     }
                     // A following command opens a new subpath.
                     path.current = None;
                 }
                 // An unknown command: stop rather than misread the rest.
                 _ => return path.paths,
+            }
+            if let (Some(ends), Some(i)) = (ends.as_deref_mut(), path.current) {
+                // (Opened by a segment without a move, after a `z`: from where that one was.)
+                if ends.last().is_none_or(|end| end.0 != i) && path.paths[i].0.len() > 1 {
+                    ends.push((i, 0));
+                }
+                ends.push((i, path.paths[i].0.len() - 1));
             }
             last_command = if kind == b'L' && command.to_ascii_uppercase() == b'M' { b'M' } else { kind };
             if kind == b'Z' || !tokens.peek_is_number() {
@@ -3405,21 +3783,45 @@ fn f(v: f64) -> String {
 /// A checkbox or radio button as SVG in CSS pixels, as Edge 158 draws it on Windows (state 0 at rest, 1 under the
 /// pointer, 2 pressed): 13 by 13 at its default size; a checkbox a 1 px border with 2 px corners (#767676, #4F4F4F under
 /// the pointer, #8D8D8D pressed) on white, checked the accent colour filled (#0075FF, #005CC8, #3793FF) with Chromium's
-/// white check mark; a radio button the same colours on a circle, checked a ring of the accent with a dot of a quarter
-/// of the size; disabled #F8F8F8 within #D1D1D1. A box of another size is drawn at it, as Chromium does.
+/// white check mark; a radio button the same colours on a circle, checked a ring of the accent with a dot of three tenths
+/// of the size across its middle (Edge 159; a quarter in 158); disabled #F8F8F8 within #D1D1D1 on
+/// white, what is under it showing through. A box of another size is drawn at it, as Chromium does.
 pub fn toggle_svg(radio: bool, checked: bool, state: u8, disabled: bool, width: f32, height: f32) -> String {
     styled_toggle_svg(radio, checked, state, disabled, width, height, None, false, false)
 }
 
-/// The browser chooses a contrasting mark for a light accent. Disabled controls
+/// Whether a control of this accent is drawn in the dark scheme: its page's (`dark`), or the other one where the accent
+/// tells too little from what is beside it (`light`, `#3b3b3b` in the dark one) and tells more there (Edge 159: a contrast of
+/// 3 at least).
+pub fn accent_in_dark(accent: u32, dark: bool, light: u32) -> bool {
+    let channel = |rgba: u32, shift: u32| {
+        let v = ((rgba >> shift) & 255) as f64 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let luminance = |rgba: u32| 0.2126 * channel(rgba, 24) + 0.7152 * channel(rgba, 16) + 0.0722 * channel(rgba, 8);
+    let contrast = |other: u32| {
+        let (a, b) = (luminance(accent) + 0.05, luminance(other) + 0.05);
+        a.max(b) / a.min(b)
+    };
+    let (on_light, on_dark) = (contrast(light), contrast(0x3B3B3BFF));
+    if dark { on_dark >= 3.0 || on_dark >= on_light } else { on_light < 3.0 && on_light < on_dark }
+}
+
+/// The browser chooses the scheme an accent tells best in (`accent_in_dark`). Disabled controls
 /// retain their system palette even if the form has its own accent.
 #[allow(clippy::too_many_arguments)]
 pub fn styled_toggle_svg(
     radio: bool, checked: bool, state: u8, disabled: bool, width: f32, height: f32, accent: Option<u32>, dark: bool, mixed: bool,
 ) -> String {
-    let grey = if dark { "#757575" } else { "#d1d1d1" };
+    let dark = match accent {
+        Some(accent) if !disabled && (checked || mixed) => accent_in_dark(accent, dark, 0xFFFFFFFF),
+        _ => dark,
+    };
+    // (Disabled, light: a face the page shows through, and what goes over it.)
+    let grey = if dark { "#757575" } else { "#7676764d" };
     let border = match (disabled, dark, state) {
-        (true, _, _) => grey,
+        (true, true, _) => "#626262",
+        (true, ..) => grey,
         (_, true, 1) => "#acacac",
         (_, true, 2) => "#6e6e6e",
         (_, true, _) => "#858585",
@@ -3427,7 +3829,8 @@ pub fn styled_toggle_svg(
         (_, false, 1) => "#4f4f4f",
         _ => "#767676",
     };
-    let face = if dark { "#3b3b3b" } else if disabled { "#f8f8f8" } else { "#ffffff" };
+    let through = disabled && !dark;
+    let face = if dark { "#3b3b3b" } else if through { "none" } else { "#ffffff" };
     let colour = accent.unwrap_or(match (dark, state) {
         (true, 1) => 0xC2E7FFFF,
         (true, 2) => 0x7FC1FFFF,
@@ -3436,12 +3839,7 @@ pub fn styled_toggle_svg(
         (_, 1) => 0x005CC8FF,
         _ => 0x0075FFFF,
     });
-    let channel = |shift: u32| {
-        let v = ((colour >> shift) & 255) as f64 / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    let luminance = 0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8);
-    let mark = if disabled { face } else if luminance > 0.30 { "#3b3b3b" } else { "#ffffff" };
+    let mark = if dark { "#3b3b3b" } else if through { "#ffffff9b" } else { "#ffffff" };
     let accent = if disabled {
         grey.to_string()
     } else if colour & 255 == 255 {
@@ -3462,7 +3860,7 @@ pub fn styled_toggle_svg(
                 f(r),
                 f(cx),
                 f(cy),
-                f(size * 0.25)
+                f(size * 0.3)
             )
         } else {
             format!("<circle cx='{}' cy='{}' r='{}' fill='{face}' stroke='{border}' stroke-width='1'/>", f(cx), f(cy), f(r))
@@ -3497,8 +3895,13 @@ pub fn styled_toggle_svg(
             f(size - 1.0)
         )
     };
+    let under = match (through, radio) {
+        (false, _) => String::new(),
+        (true, true) => format!("<circle cx='{}' cy='{}' r='{}' fill='#f5f5f5ad'/>", f(width / 2.0), f(height / 2.0), f(size / 2.0)),
+        (true, false) => format!("<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='#f5f5f5ad'/>", f(x0), f(y0), f(size), f(size)),
+    };
     format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' data-lily-stroke='legacy' width='{}' height='{}' viewBox='0 0 {} {}'>{shape}</svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' data-lily-stroke='legacy' width='{}' height='{}' viewBox='0 0 {} {}'>{under}{shape}</svg>",
         f(width),
         f(height),
         f(width),
@@ -3544,6 +3947,55 @@ mod tests {
         assert_eq!(natural_size("<svg viewBox='0 0 40 10'></svg>"), Some((300.0, 75.0)));
         assert_eq!(natural_size("<svg viewBox='0 0 10 10' width='30px'></svg>"), Some((30.0, 30.0)));
         assert_eq!(natural_size("<html/>"), None);
+    }
+
+    /// Each root, and the size an img of it has in Edge 159 (`naturalWidth` and `naturalHeight`, whole pixels).
+    #[test]
+    fn an_images_sides_are_those_edge_reads() {
+        for (root, natural) in [
+            ("width='40' height='20'", (40, 20)),
+            ("width='40' height='20' viewBox='0 0 10 10'", (40, 20)),
+            ("viewBox='0 0 20 20'", (150, 150)),
+            ("viewBox='0 0 20 10'", (300, 150)),
+            ("viewBox='0 0 10 20'", (75, 150)),
+            ("viewBox='0,0,100,10'", (300, 30)),
+            ("width='40' viewBox='0 0 20 10'", (40, 20)),
+            ("height='40' viewBox='0 0 20 10'", (80, 40)),
+            ("", (300, 150)),
+            ("width='100%' height='100%' viewBox='0 0 20 10'", (300, 150)),
+            ("width='100%' height='50%'", (300, 150)),
+            ("width='40' height='100%'", (40, 150)),
+            ("width='40'", (40, 150)),
+            ("height='40'", (300, 40)),
+            ("width='40.4' height='20.5'", (40, 21)),
+            ("width='.4' height='.6'", (0, 1)),
+            ("width='0' height='20'", (0, 20)),
+            ("width='-4' height='20'", (0, 20)),
+            ("width='2em' height='1em'", (32, 16)),
+            ("width='2ex' height='1rem'", (14, 16)),
+            ("width='1in' height='1cm'", (96, 38)),
+            ("width='10mm' height='10pt'", (38, 13)),
+            ("width='2pc' height='20Q'", (32, 19)),
+            ("width='4e1' height='+20'", (40, 20)),
+            ("width=' 40 ' height='20px'", (40, 20)),
+            ("width='abc' height='20'", (300, 20)),
+            ("width='auto' height='20'", (300, 20)),
+            ("width='10vw' height='20'", (0, 20)),
+            ("viewBox='0 0 0 10'", (300, 150)),
+            ("viewBox='0 0 -4 10'", (300, 150)),
+            ("viewBox='1 2 3'", (300, 150)),
+            ("width='33.3' viewBox='0 0 20 10'", (33, 17)),
+            ("width='2em' height='2em' font-size='10'", (20, 20)),
+            ("width='2em' height='2em' style='fill:red;font-size:10px'", (20, 20)),
+            ("viewBox='0 0 10 10' preserveAspectRatio='none'", (300, 150)),
+        ] {
+            let (w, h) = sides(&format!("<svg xmlns='http://www.w3.org/2000/svg' {root}/>")).unwrap().size_in(300.0, 150.0);
+            assert_eq!((w.round() as u32, h.round() as u32), natural, "{root}");
+        }
+        assert_eq!(sides("<html/>"), None);
+        // In another default size: a canvas's.
+        let boxed = sides("<svg viewBox='0 0 20 10'/>").unwrap();
+        assert_eq!((boxed.size_in(100.0, 100.0), boxed.size_in(400.0, 50.0)), ((100.0, 50.0), (100.0, 50.0)));
     }
 
     #[test]
@@ -3741,6 +4193,15 @@ mod tests {
         assert_eq!(pixel(&render(&yellow, 20, 20).unwrap(), 20, 4, 4), [255, 204, 68, 255]);
         assert_eq!(draw(0xFFCC44FF, true, true), draw(0x06715EFF, true, true));
         assert_ne!(draw(0xFFCC44FF, true, true), draw(0xFFCC44FF, true, false));
+        // Disabled, light: what is under it shows through, the same greys as before on white.
+        let on = |rgba: [u8; 4], under: f64| rgba.map(|c| (f64::from(c) * f64::from(rgba[3]) / 255.0 + under * (1.0 - f64::from(rgba[3]) / 255.0)).round() as i32)[0];
+        let near = |got: i32, wanted: i32| assert!((got - wanted).abs() <= 1, "{got}, not {wanted}");
+        for (radio, checked, at, white, black) in [(false, false, 10, 0xF8, 166), (true, false, 10, 0xF8, 166), (false, true, 4, 0xD1, 152), (true, true, 10, 0xD1, 152)] {
+            let drawn = render(&styled_toggle_svg(radio, checked, 0, true, 20.0, 20.0, None, false, false), 20, 20).unwrap();
+            let middle = pixel(&drawn, 20, at, at);
+            near(on(middle, 255.0), white);
+            near(on(middle, 0.0), black);
+        }
     }
 
     #[test]
@@ -4073,6 +4534,19 @@ mod tests {
             bleed_plainly(width, height, &mut plainly);
             bleed(width, height, &mut rgba);
             assert!(rgba == plainly, "{width} by {height}, round {round}");
+        }
+        // A few pixels far from each other.
+        for round in 0..60 {
+            let (width, height) = (1 + (random() % 400) as usize, 1 + (random() % 40) as usize);
+            let mut rgba = vec![0u8; width * height * 4];
+            for _ in 0..random() % 7 {
+                let at = (random() % (width * height) as u64) as usize * 4;
+                rgba[at..at + 4].copy_from_slice(&(random() as u32 | 0x0100_0000).to_le_bytes());
+            }
+            let mut plainly = rgba.clone();
+            bleed_plainly(width, height, &mut plainly);
+            bleed(width, height, &mut rgba);
+            assert!(rgba == plainly, "{width} by {height}, round {round} of a few");
         }
     }
 

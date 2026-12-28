@@ -232,6 +232,144 @@ fn peak_counters() -> (usize, usize) {
     (0, 0)
 }
 
+/// The graphics memory this process uses, asked of the system by the adapter it is on (Windows: `IDXGIAdapter3::
+/// QueryVideoMemoryInfo`, a card's own memory and the computer's it takes). None where there is no such count: on macOS it is
+/// in the footprint already.
+#[derive(Debug)]
+pub struct Graphics {
+    #[cfg(windows)]
+    adapters: Vec<dxgi::Adapter>,
+}
+
+impl Graphics {
+    pub fn new() -> Option<Graphics> {
+        #[cfg(windows)]
+        {
+            let adapters = dxgi::adapters();
+            (!adapters.is_empty()).then_some(Graphics { adapters })
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
+    /// In bytes. (Of the adapter it uses the most: a virtual screen's adapter stands for the card that draws for it, and says
+    /// the same use again; added up, three of them made 444 MB of 155.)
+    pub fn used(&self) -> Option<u64> {
+        #[cfg(windows)]
+        {
+            self.adapters.iter().filter_map(dxgi::Adapter::used).max()
+        }
+        #[cfg(not(windows))]
+        None
+    }
+}
+
+/// The three calls of DXGI that say it, by their places in its interfaces (dxgi.h, dxgi1_4.h): the library is there with
+/// Direct3D, and is not linked.
+#[cfg(windows)]
+mod dxgi {
+    use std::ffi::{c_char, c_void};
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    const FACTORY1: Guid = Guid(0x770a_ae78, 0xf26f, 0x4dba, [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87]);
+    const ADAPTER3: Guid = Guid(0x6459_67a4, 0x1392, 0x4310, [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd]);
+
+    /// DXGI_QUERY_VIDEO_MEMORY_INFO.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Video {
+        budget: u64,
+        current: u64,
+        available: u64,
+        reserved: u64,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    /// An `IDXGIAdapter3`.
+    #[derive(Debug)]
+    pub struct Adapter(*mut c_void);
+
+    /// The method at a place of a COM object's table.
+    ///
+    /// # Safety
+    /// `object` is a live COM object whose interface has a method of the type `F` at `at`.
+    unsafe fn method<F: Copy>(object: *mut c_void, at: usize) -> F {
+        // SAFETY: a COM object starts with the address of its table, an array of functions.
+        unsafe { std::mem::transmute_copy(&*(*object.cast::<*const *const c_void>()).add(at)) }
+    }
+
+    /// # Safety
+    /// `object` is a live COM object, let go here.
+    unsafe fn release(object: *mut c_void) {
+        // SAFETY: IUnknown::Release is every interface's method 2.
+        unsafe { method::<unsafe extern "system" fn(*mut c_void) -> u32>(object, 2)(object) };
+    }
+
+    impl Drop for Adapter {
+        fn drop(&mut self) {
+            // SAFETY: the reference QueryInterface gave, given back once.
+            unsafe { release(self.0) };
+        }
+    }
+
+    impl Adapter {
+        pub fn used(&self) -> Option<u64> {
+            type Query = unsafe extern "system" fn(*mut c_void, u32, u32, *mut Video) -> i32;
+            // (The card's own memory, then the computer's that it takes.)
+            [0u32, 1].into_iter().try_fold(0, |all, group| {
+                let mut said = Video::default();
+                // SAFETY: IDXGIAdapter3::QueryVideoMemoryInfo is method 14; it writes a `Video`.
+                let ok = unsafe { method::<Query>(self.0, 14)(self.0, 0, group, &mut said) } >= 0;
+                ok.then_some(all + said.current)
+            })
+        }
+    }
+
+    /// The machine's adapters; none when DXGI is not in the process (the CPU renderer) or is older than Windows 10's.
+    pub fn adapters() -> Vec<Adapter> {
+        type Create = unsafe extern "system" fn(*const Guid, *mut *mut c_void) -> i32;
+        type Enum = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
+        type Ask = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32;
+        let name: Vec<u16> = "dxgi.dll\0".encode_utf16().collect();
+        let mut out = Vec::new();
+        // SAFETY: CreateDXGIFactory1 by its name, of the type dxgi.h gives; IDXGIFactory::EnumAdapters is method 7 and
+        // IUnknown::QueryInterface method 0. Each object is let go once, those kept by `Adapter`.
+        unsafe {
+            let module = GetModuleHandleW(name.as_ptr());
+            if module.is_null() {
+                return out;
+            }
+            let create = GetProcAddress(module, c"CreateDXGIFactory1".as_ptr());
+            if create.is_null() {
+                return out;
+            }
+            let mut factory = std::ptr::null_mut();
+            if std::mem::transmute::<*mut c_void, Create>(create)(&FACTORY1, &mut factory) < 0 || factory.is_null() {
+                return out;
+            }
+            for k in 0..8 {
+                let mut adapter = std::ptr::null_mut();
+                if method::<Enum>(factory, 7)(factory, k, &mut adapter) < 0 || adapter.is_null() {
+                    break;
+                }
+                let mut newer = std::ptr::null_mut();
+                if method::<Ask>(adapter, 0)(adapter, &ADAPTER3, &mut newer) >= 0 && !newer.is_null() {
+                    out.push(Adapter(newer));
+                }
+                release(adapter);
+            }
+            release(factory);
+        }
+        out
+    }
+}
+
 /// The modules mapped in the process, largest first (name, bytes).
 pub fn modules() -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
@@ -340,6 +478,56 @@ pub fn is_minimized(window: *mut std::ffi::c_void) -> bool {
     }
     // SAFETY: a window's handle, only asked about (0 for one that is none).
     unsafe { IsIconic(window) != 0 }
+}
+
+/// What the page's first texts and the window's first showing have the system load, loaded on a thread of its own while the
+/// driver makes the graphics device, which the loop's thread waits for some 100 ms (AMD, 2026-12): DirectWrite with its
+/// fonts, the text services a window that takes the focus calls.
+#[cfg(windows)]
+pub fn load_ahead() {
+    use std::ffi::c_void;
+    type Create = unsafe extern "system" fn(u32, *const [u8; 16], *mut *mut c_void) -> i32;
+    type Fonts = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, i32) -> i32;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+    }
+    const FROM_SYSTEM32: u32 = 0x800;
+    // SAFETY: NUL-terminated names, the system's own libraries.
+    let load = |name: &str| unsafe { LoadLibraryExW(name.encode_utf16().chain(Some(0)).collect::<Vec<u16>>().as_ptr(), std::ptr::null_mut(), FROM_SYSTEM32) };
+    let work = move || {
+        let dwrite = load("dwrite.dll");
+        if !dwrite.is_null() {
+            // IDWriteFactory. (The process's shared one, which it keeps: whoever asks for it next is given this one.)
+            const FACTORY: [u8; 16] = [0x5a, 0xee, 0x59, 0xb8, 0x38, 0xd8, 0x5b, 0x4b, 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48];
+            // SAFETY: DWriteCreateFactory's own signature, then its factory's fourth method, GetSystemFontCollection; what
+            // both give is kept for the process's life.
+            unsafe {
+                let create = GetProcAddress(dwrite, c"DWriteCreateFactory".as_ptr().cast());
+                let (mut factory, mut fonts) = (std::ptr::null_mut(), std::ptr::null_mut());
+                if !create.is_null() && std::mem::transmute::<*mut c_void, Create>(create)(0, &FACTORY, &mut factory) >= 0 && !factory.is_null() {
+                    let methods = *factory.cast::<*const *mut c_void>();
+                    std::mem::transmute::<*mut c_void, Fonts>(*methods.add(3))(factory, &mut fonts, 0);
+                }
+            }
+        }
+        for name in ["textinputframework.dll", "coreuicomponents.dll", "wintypes.dll", "dcomp.dll"] {
+            load(name);
+        }
+    };
+    let _ = std::thread::Builder::new().name("load ahead".into()).spawn(work);
+}
+
+/// `wait_for_input`, ended by `handle` too: whether it was (a wait that takes what it signals).
+#[cfg(windows)]
+pub fn wait_for_input_or(ms: u32, handle: *mut std::ffi::c_void) -> bool {
+    const QS_ALLINPUT: u32 = 0x04FF;
+    const MWMO_INPUTAVAILABLE: u32 = 0x0004;
+    let mut handles = vec![handle];
+    handles.extend(crate::resident::handles());
+    // SAFETY: live handles, as many as said.
+    unsafe { win::MsgWaitForMultipleObjectsEx(handles.len() as u32, handles.as_ptr(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == 0 }
 }
 
 /// Sleeps until a window message arrives for this thread or `ms` pass (or, resident, another FrogLight signals it).

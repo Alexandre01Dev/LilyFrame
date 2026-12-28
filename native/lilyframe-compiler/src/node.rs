@@ -177,8 +177,33 @@ pub struct TextStyle {
     pub decoration_thickness: Option<f64>,
     /// Its emphasis marks, drawn by the host (a box's strut has them for the boxes on its lines).
     pub emphasis: Option<Box<Emphasis>>,
+    /// What its lines lose at their ends (`text-decoration-inset`); None for nothing.
+    pub inset: Option<Box<TextInset>>,
+    /// The line along its glyphs' outlines (`-webkit-text-stroke`), drawn by the host; None for none.
+    pub stroke: Option<Box<TextStroke>>,
     /// What its lines broken at a soft hyphen end with (`hyphenate-character`), None for auto: the font's hyphen.
     pub hyphen: Option<Box<str>>,
+}
+
+/// What the lines under, over and through a text lose (or gain, below 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextInset {
+    /// Those on the first of its own lines, then those on the last: on the left and on the right, each in CSS pixels and a share of
+    /// the width of all the lines of the box they are of.
+    pub cut: [[[f32; 2]; 2]; 2],
+    /// How many boxes up that one is.
+    pub up: u8,
+    /// They are of the first and of the last text of that box on each of its lines.
+    pub each: bool,
+}
+
+/// A text's stroke: how wide it is (CSS pixels, half on each side of the outline), its colour, and whether the glyphs' fill is
+/// over it (`paint-order`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStroke {
+    pub width: f32,
+    pub rgba: u32,
+    pub under: bool,
 }
 
 /// A value most of its owners have at its first value (`none`): they hold nothing then, the others a box of it.
@@ -442,6 +467,8 @@ impl TextStyle {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        inset: None,
+        stroke: None,
         hyphen: None,
     };
 
@@ -922,6 +949,8 @@ pub const MASK_ADD: u8 = 0;
 pub const MASK_SUBTRACT: u8 = 1;
 pub const MASK_INTERSECT: u8 = 2;
 pub const MASK_EXCLUDE: u8 = 3;
+/// With one of them: the layer's picture masks by its light (`mask-mode: luminance`), not by its alpha alone.
+pub const MASK_LUMINANCE: u8 = 0x80;
 
 /// A picture (`LilyImage`): an image element's, or a background.
 #[derive(Clone, Debug, PartialEq)]
@@ -1057,6 +1086,8 @@ pub struct Node {
     /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): hit-testing passes through it to
     /// what is under it (its children may still be targets).
     pub no_pointer: bool,
+    /// Of an inline svg: nor is anything it draws, whatever that says (`inert`, hidden, cut to nothing).
+    pub buried: bool,
     /// What few nodes have; none, as every member at its first value.
     rare: Apart<Rare>,
 }
@@ -1155,6 +1186,8 @@ pub struct Rare {
     /// An element's border-shape of one shape (CSS Borders 4 §7): its background and what it holds drawn through the
     /// shape and its stroke, its border the stroke (BORDER_SHAPE), its border radii ignored; a stacking context.
     pub border_shape: Option<Box<crate::clip_path::BorderShape>>,
+    /// The rules in its gaps (GAP_RULES), but plain ones between columns, which are the core's.
+    pub gap_rules: Option<Box<crate::gap_rules::GapRules>>,
     /// Its anchor positioning (ANCHOR), which the host resolves once the page is laid out.
     pub anchor: Option<Box<crate::anchor::AnchorSpec>>,
     /// An element's backdrop-filter (Filter Effects 2 §3): what is under its border box drawn through it first, in its
@@ -1164,6 +1197,10 @@ pub struct Rare {
     /// place among them, twice the order its element was opened in, one more for the element than for its backdrop; 0
     /// for the others. `Tree::placed` puts it, whatever holds it here, last under the page's top.
     pub top_layer: u32,
+    /// Whether it has a `view-transition-name`: a view transition of the page shows it apart (`LiveStates::view_transitions`).
+    pub transitions: bool,
+    /// Of a box that shows a view transition's picture: its size there and its place, as a background's (`object_fit`).
+    pub fit: Option<Box<(String, String)>>,
     /// An element's mix-blend-mode: 0 normal, else the bundle's BLEND byte; drawn, with all it holds, as one picture
     /// blended with what is under it, a stacking context (the C# `LilyNode.Blend`).
     pub blend: u8,
@@ -1318,9 +1355,12 @@ impl Rare {
         filter: None,
         clip_path: None,
         border_shape: None,
+        gap_rules: None,
         anchor: None,
         backdrop: None,
         top_layer: 0,
+        transitions: false,
+        fit: None,
         blend: 0,
         scrollbar: None,
         text_overflow: false,
@@ -1374,6 +1414,7 @@ impl Node {
             fixed: false,
             selectable: true,
             no_pointer: false,
+            buried: false,
             rare: Apart(None),
         }
     }
@@ -1420,6 +1461,8 @@ pub const BACKGROUND_CLIP_PADDING_BOX: u8 = 1;
 pub const BACKGROUND_CLIP_CONTENT_BOX: u8 = 2;
 /// Its text (background-clip: text, 3fd9d1de): seen only through the glyphs of its text and its descendants'.
 pub const BACKGROUND_CLIP_TEXT: u8 = 3;
+/// What its border covers (CSS Backgrounds 4, border-area): its widths and lines, whatever their colours.
+pub const BACKGROUND_CLIP_BORDER_AREA: u8 = 4;
 
 /// The nodes a compilation makes.
 /// Corners as a node keeps them (`Node::radii_percent`): None for none.

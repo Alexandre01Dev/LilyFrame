@@ -286,6 +286,10 @@ LFE_API uint32_t lfe_view_call(lfe_view view, const char *function, const char *
 LFE_API uint32_t lfe_view_result(lfe_view view, uint32_t call, uint32_t milliseconds, char *json, uint32_t capacity,
                                  uint32_t *length);
 
+/* Gives up a call's result, even if it is already waiting. Idempotent. Does not stop the page's function.
+ * After a final timeout: lfe_view_abandon(view, call). Keep the number instead if the result will be read later. */
+LFE_API uint32_t lfe_view_abandon(lfe_view view, uint32_t call);
+
 /* A function of the application's that the page calls by its name. It runs inside the page's turn, on that thread (it must
  * not wait for another that is inside this library), and answers through `reply` before it returns; without an answer it
  * answers null. `arguments` is a JSON array and ends with a NUL, which `length` does not count. Views may be set and called

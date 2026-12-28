@@ -391,6 +391,7 @@ struct RunSource<'a, S: LayoutSource> {
     first: Option<(Option<LineMetrics>, Em)>,
     /// It holds annotations (`Pass::annotated_run`).
     annotated: bool,
+    later_indents: [f64; 2],
     /// An inline box of it has its edges on each of its lines (`Pass::cloned_run`).
     clones: bool,
     /// The blocks in its inline boxes are laid out among floats, their clearance with them (`float::RunFlow`).
@@ -480,6 +481,10 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
 
     fn annotated(&self) -> bool {
         self.annotated
+    }
+
+    fn later_indents(&self) -> [f64; 2] {
+        self.later_indents
     }
 
     fn clones(&self) -> bool {
@@ -1827,9 +1832,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // (An initial letter before it was indented in its place, with room for the line's own indent; not in a max-content
             // size, which counts both.)
             Some(strut) if lettered && width == INFINITY => 2.0 * strut.indent.resolve(width),
-            Some(strut) if starts && !lettered => strut.indent.resolve(width),
+            Some(strut) if starts && !lettered => strut.indent.lines(width)[0],
+            // (Not the container's first line: as one no forced break is before.)
+            Some(strut) if !starts => strut.indent.lines(width)[2],
             _ => 0.0,
         };
+        let later_indents = strut.map_or([0.0; 2], |strut| {
+            let [_, forced, soft] = strut.indent.lines(width);
+            [forced, soft]
+        });
         let rtl = self.style(container).text_direction == crate::flex::Direction::Rtl;
         let first_line = dressed.map(|node| self.first_line_font(node, mode));
         let ws = &mut *self.ws;
@@ -1840,6 +1851,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             slot: &ws.inline_slot,
             mode,
             annotated: self.annotated_run,
+            later_indents,
             clones: self.cloned_run,
             around: floats.is_some() && self.run_flow.around == Some(true),
             hollow: strut.is_some_and(|strut| strut.hollow),
@@ -2072,7 +2084,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let mode = self.line_mode(container);
             let (indent, first) = match measurer.and_then(|measurer| measurer.strut(NodeId(self.source_of(container)))) {
                 Some(strut) if let (true, _, dressed) = self.starts_content(container, run.first) => {
-                    (strut.indent.resolve(f64::INFINITY), dressed.map(|node| self.first_line_font(node, mode)))
+                    (strut.indent.lines(f64::INFINITY)[0], dressed.map(|node| self.first_line_font(node, mode)))
                 }
                 _ => (0.0, None),
             };
@@ -2085,6 +2097,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 mode,
                 // (Their widths need nothing of it.)
                 annotated: false,
+                later_indents: [0.0; 2],
                 clones: self.cloned_run,
                 around: false,
                 hollow: false,

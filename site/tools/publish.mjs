@@ -13,7 +13,7 @@ globalThis.location ??= { search: '' } // (nav/pages.js reads ?plan in the addre
 const { PAGES } = await import('../nav/pages.js')
 const entries = asked.length ? asked : [...new Set(Object.values(PAGES).filter(p => p.ready && !/^docs\//.test(p.url) && !/^https?:/.test(p.url)).map(p => p.url.endsWith('/') ? p.url + 'index.html' : p.url))]
 const TEXT = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.json', '.webmanifest'])
-const NEVER = /(^|\/)(NOTES|JOIN|README|ENGINE|HOW-TO-WRITE|PERFORMANCE)\.md$|\.(md|py|sh|pad|lock|map)$|(^|\/)(overview|all|accueil|monde|relief|home-next|tests?|critic|tools)\//
+const NEVER = /(^|\/)(NOTES|JOIN|README|ENGINE|HOW-TO-WRITE|PERFORMANCE)\.md$|\.(md|py|sh|pad|lock|map)$|(^|\/)(overview|all|accueil|monde|relief|home-next|critic|tools)\/|\/tests?\/|^tests\/make\// // (tests/ at the top is a page of the site: Test your app)
 // Folders whose files are named piece by piece in the code: all of it goes with the page.
 const WHOLE = [/^home\/share\.jpg$/, /^home\/pond\/apps\//, /^home\/sections\/(froglet|embed\/live)\/app\//, /^home\/sections\/froglet\/froglet\.(js|css)$/, /^home\/sections\/game\/pc\/trial-all\/[^/]+\.(js|css|jpg)$/, /^create\/app\/(en|fr)\//, /^home\/sections\/ai\/apps\//, /^home\/sections\/studio\/alder-mill\//, /^home\/sections\/game\/pc\/trial-all\/hud\//, /^computer\/(memory|turn|motion|night|set)\/(set|shots)\//, /^computer\/soon\/shelf\//]
 const PRIVATE = [/192\.168\.\d+/, /forge\.home/, /\/Users\/(?!nour\b)[a-z]+/i /* (Nour lives in the site's stories) */, /localhost:(?!8125'\])\d{4}/, /BEGIN [A-Z ]*PRIVATE KEY/]

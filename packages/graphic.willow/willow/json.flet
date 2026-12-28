@@ -4,19 +4,43 @@ import graphic.willow.bytes.{Bytes};
 
 /// A value of the text. What it is not, it says with nothing: 0, "", false, no items.
 export class Json {
+    /// String payload for a text value.
     var text: String = "";
+    /// Numeric payload for a number.
     var float: Float;
     /// The number cut towards 0. A larger one than 2 to the 53 is 9007199254740991, with its sign.
     var int: Int = 0;
+    /// Boolean payload for a Boolean value.
     var bool: Bool = false;
+    /// Child values in source order.
     var items: List<Json> = [];
+    /// Object keys aligned with child values.
     var names: List<String> = [];
 
+    /// Initialize `Json`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An empty value is not a parsed document. Check the value kind before accessing children.
+    ///
+    /// @example
+    /// ```froglet
+    /// Json();
+    /// ```
     init() {
         this.float = 0.0;
     }
 
     /// The member of an object: the last one of that name.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing property returns null. Check the kind before using the result.
+    ///
+    /// @example
+    /// ```froglet
+    /// root.get("nodes");
+    /// ```
     fun get(name: String): Json? {
         for (i in 0..this.names.length) {
             const at = this.names.length - 1 - i;
@@ -27,16 +51,45 @@ export class Json {
         return null;
     }
 
+    /// Check whether a JSON property is available.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An absent name yields false.
+    ///
+    /// @example
+    /// ```froglet
+    /// root.has("meshes");
+    /// ```
     fun has(name: String): Bool {
         return this.names.contains(name);
     }
 
+    /// Read a JSON array element by zero-based index.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An out-of-range element returns null. Check before accessing its fields.
+    ///
+    /// @example
+    /// ```froglet
+    /// nodes.at(0);
+    /// ```
     fun at(index: Int): Json? {
         return if (index < 0 || index >= this.items.length) null else this.items[index];
     }
 }
 
 /// The value written in `length` bytes from `start`, or null when they are not one JSON value.
+///
+/// **Failure behavior**
+///
+/// Malformed, oversized or excessively deep input can yield null. Keep the requested byte range in bounds.
+///
+/// @example
+/// ```froglet
+/// readJson(bytes, 0, bytes.length());
+/// ```
 export fun readJson(bytes: Bytes, start: Int, length: Int): Json? {
     if (length > 33554432) {
         return null;

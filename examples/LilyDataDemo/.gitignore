@@ -1,0 +1,6 @@
+/.frog/
+/build/
+/web/
+/data/
+/src/assets.flet
+/tests/__pycache__/

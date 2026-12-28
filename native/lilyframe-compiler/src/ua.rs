@@ -128,9 +128,11 @@ input[type="file" i] { appearance: none; overflow: clip; text-overflow: ellipsis
 input[type="file" i]::file-selector-button {
   font-family: Arial; font-weight: normal; font-style: normal; line-height: normal;
   letter-spacing: normal; word-spacing: normal; text-transform: none;
-  color: CanvasText; background-color: light-dark(#efefef, #6b6b6b);
+  appearance: button; color: CanvasText; background-color: light-dark(#efefef, #6b6b6b);
   box-sizing: border-box; border: 2px outset currentColor; padding-block: 1px; padding-inline: 6px; margin-inline-end: 4px;
 }
+input[type="file" i]:disabled::file-selector-button { color: light-dark(rgba(16, 16, 16, 0.3), rgba(255, 255, 255, 0.3));
+  background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(19, 1, 1, 0.3)); border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(195, 195, 195, 0.3)); }
 input[type="date" i], input[type="datetime-local" i], input[type="month" i], input[type="time" i], input[type="week" i] { font-family: monospace; padding: 0; padding-inline-start: 1px; white-space: pre; cursor: default; }
 select { display: inline-block; box-sizing: border-box; align-items: center; padding: 0; border: 1px solid light-dark(#767676, #858585); background-color: light-dark(#ffffff, #3b3b3b); white-space: pre; }
 select:is([multiple], [size]:not([size="0"], [size="1"])) { align-items: flex-start; border-radius: 2px; vertical-align: text-bottom; overflow-x: hidden; overflow-y: scroll; white-space: nowrap; }
@@ -141,7 +143,7 @@ optgroup, option { display: block; line-height: normal; white-space: nowrap; }
 optgroup { font-weight: bold; }
 optgroup:disabled { color: light-dark(#6d6d6d, #aaaaaa); }
 option { font-weight: normal; align-items: center; gap: 0.5em; padding-block: 0 1px; padding-inline: 2px; min-inline-size: 24px; min-block-size: 24px; }
-select:is([multiple], [size]:not([size="0"], [size="1"])) option { align-items: normal; gap: normal; min-inline-size: auto; min-block-size: 1.2em; }
+select:is([multiple], [size]:not([size="0"], [size="1"])) option { align-items: normal; gap: normal; min-inline-size: auto; min-block-size: calc(1.2em + 0.0078125px); }
 select:is([multiple], [size]:not([size="0"], [size="1"])) option:disabled { color: light-dark(#6d6d6d, #aaaaaa); }
 select:is([multiple], [size]:not([size="0"], [size="1"])) option:checked { color: light-dark(#ffffff, #101010); background-color: light-dark(#767676, #c3c3c3); }
 select:is([multiple], [size]:not([size="0"], [size="1"])) optgroup > option { padding-inline-start: 20px; }

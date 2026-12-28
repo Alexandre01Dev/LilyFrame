@@ -264,8 +264,10 @@ impl Compilation {
 
     /// Nothing kept of an element's moments: it goes, or its box does.
     pub(super) fn forget_moments(&mut self, element: ElementId) {
+        self.drawn_by_svg.remove(&element);
         self.base_selects.remove(&element);
         self.displayed.remove(&element);
+        self.untold_colours.remove(&element);
         if !self.registered_was.is_empty() {
             (0..3).for_each(|which| drop(self.registered_was.remove(&(element, which))));
         }
@@ -384,7 +386,7 @@ pub(super) fn of_whole_border(c: &Computed, name: &str) -> bool {
 /// Whether the host moves a property by itself in what it is part of (the place along a path, of a transformation), and
 /// knows not what it is: scripts are told what is between its values (`motion::TOLD`).
 pub(super) fn is_told(property: &str) -> bool {
-    matches!(property, "offset-anchor" | "offset-distance" | "offset-path" | "offset-position" | "offset-rotate")
+    matches!(property, "offset-anchor" | "offset-distance" | "offset-path" | "offset-position" | "offset-rotate" | "transform-origin")
 }
 
 /// Whether a property is a colour the host moves by itself, but for some (`apart`).

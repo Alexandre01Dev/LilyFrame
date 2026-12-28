@@ -9,7 +9,7 @@ namespace LilyFrame.UI.Interop.Tests;
 /// <summary>
 /// The retained document against the actual L5 engine: every shared <c>flex.json</c> fixture goes through the C#
 /// style record and the document ABI, and the committed scene must match <see cref="LayoutEngine"/> on the same
-/// tree. A seeded random test does the same for generated trees and mutation batches.
+/// tree. Seeded batches check definite flex boxes against L5, and the full style set against a fresh tree.
 /// </summary>
 [Collection(NativeLifetimeCollection.NAME)]
 public sealed class DocumentLayoutOracleTests
@@ -40,14 +40,16 @@ public sealed class DocumentLayoutOracleTests
         AssertSameMembers<JustifyContent, UiJustifyContent>(uiOnly: 4);
         // Normal (document ABI 24), LastBaseline (28) and the Safe flag (48) are the UI's only.
         AssertSameMembers<Align, UiAlign>(uiOnly: 3);
-        // Baseline, LastBaseline and the Safe flag (document ABI 48) are the UI's only.
-        AssertSameMembers<AlignContent, UiAlignContent>(uiOnly: 3);
+        // The UI adds Baseline, LastBaseline, Safe (document ABI 48) and Unsafe (52).
+        AssertSameMembers<AlignContent, UiAlignContent>(uiOnly: 4);
+        Assert.Equal(0x200u, (uint)UiAlignContent.Unsafe);
         // Fixed (document ABI 19) is the UI's only.
         AssertSameMembers<Position, UiPosition>(uiOnly: 2);
         AssertSameMembers<Overflow, UiOverflow>();
         AssertSameMembers<BoxSizing, UiBoxSizing>();
-        // The size keywords (document ABI 23), calc() (41), min(), max() and clamp() (51) are the UI's only.
-        AssertSameMembers<LengthUnit, UiLengthUnit>(uiOnly: 8);
+        // The UI adds size keywords (23), calc() (41), min/max/clamp (51) and calc-size() (52).
+        AssertSameMembers<LengthUnit, UiLengthUnit>(uiOnly: 9);
+        Assert.Equal(11u, (uint)UiLengthUnit.Size);
         AssertSameMembers<MeasureMode, UiMeasureMode>();
         Assert.Equal(ToUi(new LayoutStyle(), 0), UiStyle.Initial);
     }
@@ -98,10 +100,32 @@ public sealed class DocumentLayoutOracleTests
         }
     }
 
-    [Fact]
-    public void RandomTreesAndBatchesMatchL5AfterEveryCommit()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RandomTreesAndBatchesMatchTheirOracleAfterEveryCommit(bool sharedWithL5)
     {
         Random random = new(0x5eed_1ab5);
+        // Keep the entire original distribution against a fresh document. Compare the same moves and
+        // patches with L5 on definite flex boxes too. Intrinsic sizing has since diverged from L5.
+        UiStyle NextStyle(bool root)
+        {
+            UiStyle style = RandomStyle(random, root);
+            if (!sharedWithL5)
+            {
+                return style;
+            }
+            return style with
+            {
+                Width = root ? style.Width : UiLength.Points(40 + style.Width.Value),
+                Height = root ? style.Height : UiLength.Points(40 + style.Height.Value),
+                Display = UiDisplay.Flex,
+                Position = UiPosition.Relative,
+                Basis = UiLength.Auto,
+                MinWidth = UiLength.Zero,
+                MinHeight = UiLength.Zero,
+            };
+        }
         int compared = 0;
         for (int tree = 0; tree < 12; tree++)
         {
@@ -112,12 +136,12 @@ public sealed class DocumentLayoutOracleTests
             UiSceneItem[] scene = new UiSceneItem[256];
 
             // Build: a root and up to 40 descendants under random earlier nodes.
-            List<UiOperation> build = [UiOperation.Insert(UiNodeRef.None, model.Add(-1, RandomStyle(random, true)))];
+            List<UiOperation> build = [UiOperation.Insert(UiNodeRef.None, model.Add(-1, NextStyle(true)))];
             int count = random.Next(1, 40);
             for (int i = 1; i <= count; i++)
             {
                 int parent = random.Next(i);
-                UiStyle style = model.Add(parent, RandomStyle(random, false));
+                UiStyle style = model.Add(parent, NextStyle(false));
                 build.Add(UiOperation.Insert(UiNodeRef.Inserted(parent), style));
             }
             Assert.Equal(UiDocumentStatus.Ok,
@@ -144,7 +168,7 @@ public sealed class DocumentLayoutOracleTests
                         }
                         continue;
                     }
-                    UiStyle style = RandomStyle(random, node == 0);
+                    UiStyle style = NextStyle(node == 0);
                     var fields = (UiStyleFields)((uint)random.NextInt64(1, 1L << 29) & (uint)UiStyleFields.All);
                     operations.Add(UiOperation.Patch(UiNodeRef.Existing(model.Id(node)), fields, style));
                     model.Patch(node, fields, style);
@@ -160,14 +184,16 @@ public sealed class DocumentLayoutOracleTests
                 compared++;
                 Assert.Equal(UiDocumentStatus.Ok, document.ReadScene(scene, out UiSceneInfo info));
                 (LayoutNode root, int[] preorder) = model.BuildL5();
-                LayoutRect[] l5 = Absolute(LayoutEngine.Calculate(root)).ToArray();
-                Assert.Equal(preorder.Length, l5.Length);
+                LayoutRect[] expected = sharedWithL5
+                    ? Absolute(LayoutEngine.Calculate(root)).ToArray()
+                    : model.Rebuild(preorder);
+                Assert.Equal(preorder.Length, expected.Length);
                 Assert.Equal(preorder.Length, (int)info.ItemCount);
                 for (int i = 0; i < preorder.Length; i++)
                 {
                     Assert.Equal(model.Id(preorder[i]), scene[i].Id);
                     AssertClose($"tree {tree}, state {compared}, node {preorder[i]}",
-                        [l5[i].X, l5[i].Y, l5[i].Width, l5[i].Height], scene[i]);
+                        [expected[i].X, expected[i].Y, expected[i].Width, expected[i].Height], scene[i]);
                 }
             }
         }
@@ -424,6 +450,27 @@ public sealed class DocumentLayoutOracleTests
             UiStyle kept = UiOperation.Patch(UiNodeRef.None, UiStyleFields.All & ~fields, style).Style;
             // The two masks are disjoint and every member belongs to exactly one, so a bitwise merge is exact.
             _styles[node] = Merge(masked, kept);
+        }
+
+        public LayoutRect[] Rebuild(int[] preorder)
+        {
+            using RustUiDocument fresh = new(RustUiDocumentTests.Library);
+            int[] indices = new int[Count];
+            UiOperation[] operations = new UiOperation[Count];
+            for (int i = 0; i < Count; i++)
+            {
+                int node = preorder[i];
+                indices[node] = i;
+                int parent = _parents[node];
+                operations[i] = UiOperation.Insert(parent < 0 ? UiNodeRef.None : UiNodeRef.Inserted(indices[parent]),
+                    _styles[node]);
+            }
+            UiSceneItem[] items = new UiSceneItem[Count];
+            Assert.Equal(UiDocumentStatus.Ok, fresh.Apply(0, operations, new UiNodeId[Count],
+                new UiSceneCommand[Count * 2], out _));
+            Assert.Equal(UiDocumentStatus.Ok, fresh.ReadScene(items, out UiSceneInfo info));
+            Assert.Equal((uint)Count, info.ItemCount);
+            return items.Select(item => new LayoutRect(item.X, item.Y, item.Width, item.Height)).ToArray();
         }
 
         public (LayoutNode Root, int[] Preorder) BuildL5()

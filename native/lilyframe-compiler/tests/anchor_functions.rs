@@ -113,6 +113,42 @@ fn a_position_try_rule_makes_an_option() {
     assert!(a("@position-try --t { left: 1px } #a { position-try-fallbacks: --t }").tries.is_empty());
 }
 
+/// A `position-area` among the fallbacks is a rule of that area alone; `flip-x` and `flip-y` are the flips of the axes there, and
+/// `flip-start` the box's own values across the diagonal (CSS Anchor Positioning 1 §5.1; Edge 159).
+#[test]
+fn areas_and_every_flip_are_options() {
+    use lilyframe_compiler::anchor::TRY;
+    let a = |css: &str| {
+        let p = compiled(&format!("#a {{ position: absolute; position-anchor: --b; {css} }}"));
+        let n = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a");
+        n.anchor.as_deref().cloned().unwrap_or_default()
+    };
+    let spec = a("position-area: bottom; position-try-fallbacks: top, span-all left, flip-x, flip-y, flip-x flip-inline");
+    assert_eq!(spec.fallbacks, [TRY, TRY, 2, 1, 0]);
+    assert_eq!(spec.tries.iter().map(|t| t.zone.unwrap().tracks).collect::<Vec<_>>(), [[7, 1], [1, 7]]);
+    let spec = a("top: anchor(bottom); left: anchor(left); width: 20px; margin-top: 4px; position-try-fallbacks: flip-start, flip-start flip-inline");
+    assert_eq!(spec.fallbacks, [TRY, TRY | 2]);
+    let turned = &spec.tries[0];
+    assert_eq!(turned.rules.iter().map(|r| (r.property, r.along)).collect::<Vec<_>>(), [(0, 1.0), (1, 0.0)]);
+    assert_eq!(turned.lengths, [(4, None), (5, Some([20.0, 0.0])), (6, Some([4.0, 0.0])), (7, Some([0.0, 0.0]))]);
+    let spec = a("position-area: bottom span-right; position-try-fallbacks: flip-start");
+    assert_eq!((spec.zone.unwrap().tracks, spec.tries[0].zone.unwrap().tracks), ([6, 4], [4, 6]));
+    // Of a rule's, whatever the case of its name; a flip before it is of the other axis after.
+    let spec = a("top: 0; position-area: bottom; position-try-fallbacks: --celC flip-start, flip-block flip-start } @position-try --celC { position-area: top span-left; margin-top: 4px");
+    assert_eq!(spec.fallbacks, [TRY, TRY | 2]);
+    assert_eq!((spec.tries[0].zone.unwrap().tracks, spec.tries[0].lengths.last()), ([1, 3], Some(&(6, Some([4.0, 0.0])))));
+    for refused in ["top bottom", "top flip-x", "--a --b", "flip-x flip-x", "none, top"] {
+        assert!(!supports_declaration("position-try-fallbacks", refused), "{refused}");
+    }
+    // What shows a box: `anchor-valid` asks for its default anchor, where it reads it.
+    let shown = |css: &str| a(css).visibility;
+    assert_eq!(shown("position-area: top; position-visibility: anchor-valid"), 1 | 8);
+    assert_eq!(shown("position-area: top; position-visibility: anchor-valid anchor-visible no-overflow"), 2 | 8);
+    assert_eq!(shown("left: 3px; position-visibility: anchor-valid"), 1);
+    assert_eq!(shown("position-area: top; position-visibility: anchors-visible"), 0);
+    assert!(!supports_declaration("position-visibility", "anchors-valid"));
+}
+
 /// `position-area` on an absolute box with a default anchor: its insets start at the area's edges, those on the anchor
 /// rules, and `normal` alignment goes toward the anchor (Chromium 158, WPT css-anchor-position
 /// `position-area-align-justify`). Without a default anchor, or on a box in flow, it does nothing.

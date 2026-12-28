@@ -277,7 +277,10 @@ Evidence:
   through the Rust API and through the C ABI.
 - `DocumentLayoutOracleTests` (C#): every fixture goes through `UiStyle` and the ABI, and the scene is compared with the
   actual `LayoutEngine` (tolerance 1e-5, as in L5's tests) and with the fixture; then 12 random trees take 25 random
-  batches each, compared with `LayoutEngine` after every commit.
+  batches each. Definite flex boxes are compared with `LayoutEngine` after every commit. The same 312 states
+  with the full style distribution are checked against fresh documents built in tree order from the model.
+  The UI now follows the browser for intrinsic sizing where L5 differs. For a measured item of width 10 and
+  basis 50% in a row of indefinite width, the test checks a row of 10 and a child of 5 (L5 gives a row of 100).
 - ABI tests, on both sides: version mismatch (0, 1, 3 and `UINT32_MAX` refused at creation, nothing written), malformed
   style records (every enumeration, units, reserved words, auto with a value, masks), values L5 refuses, buffers too
   small. Workspace tests (`flex/tests.rs`): exact invalidation, the computed set of an incremental layout, eras, zero
@@ -1823,7 +1826,9 @@ a size the anchor's border box's, taken as the `width` or `height` property woul
 minimum or a maximum size) is a formula (entry 8, terms in postfix order), which the host's own resolution does not read; a rule whose anchor is not found
 keeps the style's value (the declaration's fallback). With fallbacks, the box is laid out in its own rules, then in
 each flip of them, until its margin box stays in its inset-modified containing block; with none that fits, in its own.
-Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout).
+Absolute boxes placed earlier in the same containing block are anchors for the later ones (chains in one layout); they are
+placed in tree order, whichever box they are right in (Chromium 152, probed), but in a table, a row group or a row, whose
+own children go first.
 A box whose default anchor is found in a scroll container's padding box, or in the root's, has all the in-flow content as
 its containing block (`Pass::scrollable_block`). With a `position-area` (entry 6), its containing block is that area: its
 percentages, margins and insets are of it, `normal` aligns it toward its anchor, and a box larger than its area is moved

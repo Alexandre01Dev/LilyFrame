@@ -633,26 +633,49 @@ pub unsafe extern "C" fn lfdom_set_quirks(w: *mut DomWorld, doc: u32, mode: u32)
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfdom_set_host_id(w: *mut DomWorld, id: u32, host: f64) {
-    world!(w).dom.set_host_id(id, host as i64);
+pub unsafe extern "C" fn lfdom_set_host_id(w: *mut DomWorld, page: u32, id: u32, host: f64) {
+    world!(w).dom.set_host_id(page, id, host as i64);
 }
 }
 
-/// The host's id of a node (NaN when the host never saw it).
+/// The host's id of a node in the page of document `page` (0: the world's own), NaN when that host never saw it.
 ///
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfdom_host_id(w: *mut DomWorld, id: u32) -> f64 {
-    world!(w).dom.host_id_of(id).map_or(f64::NAN, |h| h as f64)
+pub unsafe extern "C" fn lfdom_host_id(w: *mut DomWorld, page: u32, id: u32) -> f64 {
+    world!(w).dom.host_id_of(page, id).map_or(f64::NAN, |h| h as f64)
 }
 
 entries! {
 /// # Safety
 /// `w` came from `lfdom_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfdom_by_host_id(w: *mut DomWorld, host: f64) -> u32 {
-    world!(w).dom.node_of_host_id(host as i64)
+pub unsafe extern "C" fn lfdom_by_host_id(w: *mut DomWorld, page: u32, host: f64) -> u32 {
+    world!(w).dom.node_of_host_id(page, host as i64)
+}
+
+/// Whether the page of document `page` (0: the world's own) has records its host has not taken.
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_waiting(w: *mut DomWorld, page: u32) -> u32 {
+    world!(w).dom.records_wait(page) as u32
+}
+
+/// Document `doc` is shown by a host page of its own from now on (`Dom::add_page`), or no more (`on` 0).
+///
+/// # Safety
+/// `w` came from `lfdom_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_page(w: *mut DomWorld, doc: u32, on: u32) {
+    let w = world!(w);
+    if on == 0 {
+        w.dom.drop_page(doc);
+    } else if valid(w, doc) {
+        w.dom.add_page(doc);
+    }
 }
 
 /// Whether changes to the host's document are recorded (off while the page's own nodes are put in).
@@ -667,9 +690,9 @@ pub unsafe extern "C" fn lfdom_set_recording(w: *mut DomWorld, on: u32) {
 /// # Safety
 /// `w` came from `lfdom_new`; `length` is writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfdom_take_records(w: *mut DomWorld, length: *mut usize) -> *const c_char {
+pub unsafe extern "C" fn lfdom_take_records(w: *mut DomWorld, page: u32, length: *mut usize) -> *const c_char {
     let w = world!(w);
-    let records = w.dom.take_records();
+    let records = w.dom.take_records(page);
     out_text(w, &records, length)
 }
 }
@@ -694,6 +717,18 @@ pub unsafe extern "C" fn lfdom_moved(w: *mut DomWorld, elements: u32) -> f64 {
         2 => dom.elements_moved + dom.fields_changed,
         _ => dom.elements_moved,
     }) as f64
+}
+
+entries! {
+/// What is wrong with a field (`fields::judge`), in a text of the world's own.
+///
+/// # Safety
+/// `w` came from `lfdom_new`; `field` points to `n` bytes; `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_judge(w: *mut DomWorld, field: *const c_char, n: usize, length: *mut usize) -> *const c_char {
+    let told = crate::fields::judge(&unsafe { s(field, n) });
+    out_text(world!(w), &told, length)
+}
 }
 
 /// Whether some form's field may have this name (`Dom::field_name`).

@@ -1,0 +1,20 @@
+[package]
+name = "froglight-lite"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "FrogLight static HTML/CSS desktop runtime, without the JS bridge or FrogEngine."
+
+[dependencies]
+lilyframe_compiler = { path = "../lilyframe-compiler" }
+lilyframe_host = { path = "../lilyframe-host", default-features = false }
+lilyframe_ui = { path = "../lilyframe-ui" }
+lilyframe_svg = { path = "../lilyframe-svg" }
+lilyframe_truetype = { path = "../lilyframe-truetype" }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

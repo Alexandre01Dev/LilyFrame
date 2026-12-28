@@ -1,0 +1,8 @@
+role server
+include lilyframe;
+import lilyframe.auth.{authenticated, validSession};
+import lilyframe.realtime.{Topic};
+
+const feed = Topic(validSession);
+fun watch(app: LilyServer) { feed.listen(app, "/events", authenticated); }
+fun updated(owner: String) { feed.publish(owner, "update"); }

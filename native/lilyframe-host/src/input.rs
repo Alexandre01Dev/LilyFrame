@@ -369,6 +369,7 @@ impl View {
         let local = (e.x - self.bounds.x, e.y - self.bounds.y);
         if e.kind == PointerKind::Up && e.button == 0 {
             self.states_active = None;
+            self.states_drawn[1] = None;
         }
         // Where the page's cursor is worked out again from when what is under the pointer changes (`update_cursor`),
         // whatever the event: Chromium's last known mouse position. None over what has a cursor of its own (a bar, a
@@ -403,6 +404,7 @@ impl View {
         self.states_at = Some(local);
         if e.kind == PointerKind::Down && e.button == 0 && self.options.states {
             self.states_active = self.deepest_at(local.0, local.1);
+            self.states_drawn[1] = self.drawn_element_at(self.states_active, local.0, local.1);
         }
         // Over an iframe showing a page of ours (or pressed in one): its page's.
         if self.iframe_pointer(host, &e, local) {
@@ -655,7 +657,8 @@ impl View {
                 self.doc.text_changed(&self.page, label);
             }
         }
-        if let Some(href) = self.page.nodes[n].href.clone()
+        // (A page's scripts go there themselves, as its DOM's click has it, or not when it was cancelled: 07-window.js.)
+        if let Some(href) = self.page.nodes[n].href.clone().filter(|_| !self.scripted)
             && let Some(id) = href.strip_prefix('#')
         {
             self.scroll_to_id(&percent_decode(id));
@@ -709,7 +712,15 @@ impl View {
         })
     }
 
-    fn cursor_for(&self, over: Option<usize>, p: (f32, f32)) -> CursorShape {
+    /// The cursor at a point of the window, `over` the node there that reacts to the pointer.
+    fn cursor_for(&mut self, over: Option<usize>, p: (f32, f32)) -> CursorShape {
+        match self.drawn_cursor_at(p.0 - self.bounds.x, p.1 - self.bounds.y) {
+            Some(keyword) => CursorShape::Keyword(keyword),
+            None => self.box_cursor_for(over, p),
+        }
+    }
+
+    fn box_cursor_for(&self, over: Option<usize>, p: (f32, f32)) -> CursorShape {
         // The core resolves the cursor from every box, painted or not, and works `auto` out as a browser does: VS
         // Code says `text` over the whole surface of its editor, not only over the glyphs, and the host has no node
         // of its own for a box that paints nothing. Its answer wins whenever the page named a cursor (anything but

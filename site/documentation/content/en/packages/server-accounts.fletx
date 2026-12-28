@@ -1,0 +1,58 @@
+include std.dom;
+import site.{Page, Lead, Excerpt, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Who is there, what has just changed, and the files that people leave: four packages that all start from the same session.</Lead>
+        <h2>lilyframe.auth</h2>
+        <p>Open the database first, then call <code>accounts(app)</code>. The lesson is <Xref page="server/04-accounts">Everyone has their own</Xref>.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>accounts(service: LilyServer)</code></td><td>adds the addresses below, and the tables they need</td></tr>
+                <tr><td><code>authenticated(ctx: Context): Reply?</code></td><td>the guard: 401 without a session; otherwise the name is in <code>{"ctx.state[\"user\"]"}</code></td></tr>
+                <tr><td><code>validSession(owner: String, cookie: String): Bool</code></td><td>checks again that a session is still that person’s; the news use it</td></tr>
+            </tbody>
+        </table>
+        <table>
+            <thead><tr><th>Address</th><th>Body</th><th>Answers</th></tr></thead>
+            <tbody>
+                <tr><td><code>POST /session/new</code></td><td><code>name</code>, <code>password</code></td><td>200 and the cookie; 400 for a name or a password that does not fit; 401 when sign-up is closed; 409 for a name that is taken</td></tr>
+                <tr><td><code>POST /session/login</code></td><td><code>name</code>, <code>password</code></td><td>200 and the cookie; 401; 429 after too many tries</td></tr>
+                <tr><td><code>POST /session/logout</code></td><td><code>{"{}"}</code></td><td>200, and the session is over</td></tr>
+                <tr><td><code>GET /session</code></td><td></td><td>the name, or 401</td></tr>
+            </tbody>
+        </table>
+        <h2>lilyframe.realtime</h2>
+        <p>News from the server to the open windows of one person. The lesson is <Xref page="server/05-live">Two windows that agree</Xref>. In the page, <code>live.js</code> comes after <code>browser.js</code>.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>Topic(valid: fun(String, String): Bool)</code></td><td>a line of news; <code>valid</code> is asked before each one goes out</td></tr>
+                <tr><td><code>listen(service, path, guard)</code></td><td>opens the address that the page watches</td></tr>
+                <tr><td><code>publish(owner: String, message: String)</code></td><td>tells all the windows of that person</td></tr>
+            </tbody>
+        </table>
+        <h2>lilyframe.websocket</h2>
+        <p>The same news through a WebSocket, for a program that expects one. It only goes from the server to the page, and it needs <code>serve(app)</code>.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>sockets()</code></td><td>opens <code>/socket</code>, after <code>accounts</code> and before <code>serve</code></td></tr>
+                <tr><td><code>notify(owner: String, change: String)</code></td><td>sends a word to that person; a window that is too slow is let go</td></tr>
+            </tbody>
+        </table>
+        <h2>lilyframe.storage</h2>
+        <p>Files that belong to one person. They pass through without being held whole in memory, and need <code>serve(app)</code> as well.</p>
+        <Code text={"accounts(app);\nattachments(\"data/files\", 8388608);\nserve(app);"}/>
+        <table>
+            <thead><tr><th>Address</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>POST /files/</code></td><td>keeps the body, of the type <code>application/octet-stream</code>, and answers its number and its size; 413 beyond the size that you gave, 8 MiB at first</td></tr>
+                <tr><td><code>GET /files/&lt;id&gt;</code></td><td>gives it back, whole or in part</td></tr>
+                <tr><td><code>HEAD</code>, <code>DELETE</code></td><td>its size, and its end</td></tr>
+            </tbody>
+        </table>
+        <Care>Somebody else’s file answers 404, as one that does not exist. The name and the kind of the file are not kept: put them in a record of yours, with its number.</Care>
+    </Page>;
+}

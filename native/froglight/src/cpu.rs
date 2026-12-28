@@ -2268,6 +2268,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                 frame_ms: frame_started.elapsed().as_secs_f64() * 1000.0,
                 fps: 0.0,
                 memory_mb: footprint as f64 / 1048576.0,
+                performance: None,
             };
             let page_scripts = match (scripts.as_mut(), world.as_mut()) {
                 (Some(s), Some(w)) => Some((s, w as &mut dyn lilyframe_host::scripts::JsWorld)),

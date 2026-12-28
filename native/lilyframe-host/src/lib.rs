@@ -34,6 +34,7 @@ mod dates;
 pub mod document;
 pub mod external;
 pub mod failed;
+pub mod family;
 pub mod draw;
 pub mod electron;
 pub mod ffi;
@@ -77,6 +78,7 @@ mod planes;
 #[cfg(test)]
 mod planes_tests;
 pub mod plugins;
+mod pointer_lock;
 pub mod project;
 pub mod pty;
 pub mod raster;
@@ -97,6 +99,8 @@ mod slider;
 pub mod style;
 pub mod svg;
 pub mod svg_motion;
+mod svg_pointer;
+mod text_stroke;
 #[cfg(test)]
 mod test_host;
 pub mod text_lines;
@@ -104,6 +108,11 @@ pub mod trace;
 pub mod truetype;
 pub mod video;
 pub mod view;
+/// The graphics device a program's engine lends to its pages' WebGL (`graphic_angle::Lender`).
+#[cfg(all(windows, feature = "webgl"))]
+pub mod webgl_device {
+    pub use lilyframe_webgl::graphic::{Lender, is_lent, set_lender};
+}
 mod web_name;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.

@@ -24,7 +24,7 @@ const FILES: &[(&str, &str)] = &[
 const TAKERS: &[&str] = &[
     "copyPixels", "pixelWords", "fillWords", "copyRows", "protoOf", "sourceOf", "blend", "encodeBitmap", "makeImageBitmap", "showFrame", "show",
     "showCanvas", "postFrame", "canvasPixels", "if", // (`if (px)`)
-    "binaryOfView", "nativeBase64", "hostCallBytes", "canvasFill", "canvasImage", "image", "imageDecode", "native",
+    "binaryOfView", "nativeBase64", "hostCallBytes", "canvasFill", "canvasImage", "image", "imageDecode", "svgDraw", "native",
 ];
 
 /// What makes pixels, or gives those there are.

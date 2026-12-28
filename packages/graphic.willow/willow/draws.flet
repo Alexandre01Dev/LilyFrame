@@ -3,25 +3,49 @@
 import graphic.shader.{Shader, Texture, Vec3, Vec4};
 import graphic.willow.form.{Form};
 
-export enum Mix { Solid, Over, Add }
+/// Compositing mode for a draw submission.
+export enum Mix {
+    /// Replace the destination with the surface color.
+    Solid,
+    /// Composite the source over the destination with alpha.
+    Over,
+    /// Accumulate the source contribution.
+    Add
+}
 
 /// One form drawn with one shader. It is used again for the next frame: read it, do not keep it.
 export class Draw {
+    /// Geometry supplied to the renderer.
     var form: Form;
+    /// Program and uniform values for this draw.
     var shader: Shader;
     /// From the thing to the world.
     var model: Any;
+    /// Instance count for the draw.
     var instances: Int = 1;
+    /// How to combine the surface with the destination.
     var mix: Mix;
     /// False for what is transparent. Depth is always tested.
     var writesDepth: Bool = true;
+    /// Whether to draw back faces too.
     var twoSided: Bool = false;
     /// Where it comes in the list: the number of its program, and how far it is from the eye, squared.
     var program: Int = 0;
+    /// Depth used to order submissions.
     var far: Float;
     /// For the host: what it keeps with this draw from one frame to the next.
     var kept: Any? = null;
 
+    /// Initialize `Draw`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use a model matrix compatible with the renderer and its maths backend.
+    ///
+    /// @example
+    /// ```froglet
+    /// Draw(form, shader, maths.matrix());
+    /// ```
     init(form: Form, shader: Shader, model: Any) {
         this.form = form;
         this.shader = shader;
@@ -36,31 +60,60 @@ export class Draw {
 export class Shade {
     /// False when no sun of the frame makes a shadow: nothing to draw then.
     var isOn: Bool = false;
+    /// Shadow map edge length in pixels.
     var side: Int = 1024;
     /// From the world to that picture, with depth from -1 to 1.
     var camera: Any;
+    /// Geometry submitted to the shadow pass.
     var draws: List<Draw> = [];
     /// For who reads the picture: a place of the world gives its x, its y and its depth there, each from 0 to 1.
     var sides: List<Vec4> = [];
     /// How large a point of it is, in the world.
     var grain: Float;
+    /// Texture holding the shadow result.
     var map: Texture? = null;
 
+    /// Initialize `Shade`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Prepare the shadow camera before using its map.
+    ///
+    /// @example
+    /// ```froglet
+    /// Shade(maths.matrix());
+    /// ```
     init(camera: Any) {
         this.camera = camera;
         this.grain = 0.0;
     }
 }
 
+/// Camera, shading and draw submissions for one render pass.
 export class Frame {
+    /// Render width in pixels.
     var width: Int = 0;
+    /// Render height in pixels.
     var height: Int = 0;
     /// From the world to the picture, with depth from -1 to 1.
     var camera: Any;
+    /// Camera position for shading.
     var eye: Vec3;
+    /// Ordered submissions for the color pass.
     var draws: List<Draw> = [];
+    /// Shadow pass associated with this frame.
     var shade: Shade;
 
+    /// Initialize `Frame`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Pass separate matrices to avoid overwriting the camera when preparing the sun.
+    ///
+    /// @example
+    /// ```froglet
+    /// Frame(maths.matrix(), maths.matrix());
+    /// ```
     init(camera: Any, sun: Any) {
         this.camera = camera;
         this.shade = Shade(sun);

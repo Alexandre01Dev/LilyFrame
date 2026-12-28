@@ -542,7 +542,7 @@ impl DrawList {
 
     /// The blend mode a LayerBegin was pushed with (0 normal).
     pub fn blend_of(item: &Item) -> BlendMode {
-        if item.kind == ItemKind::LayerBegin { item.uv.x.clamp(0.0, 15.0) as BlendMode } else { 0 }
+        if item.kind == ItemKind::LayerBegin { item.uv.x.clamp(0.0, 16.0) as BlendMode } else { 0 }
     }
 
     /// `push_isolated_layer` whose picture is turned as a whole: what it holds is drawn flat, its clips and their corners
@@ -1000,6 +1000,82 @@ impl DrawList {
         self.has_blends |= page.has_blends;
         (self.dash_budget, self.corner_budget, self.mask_budget) = (page.dash_budget, page.corner_budget, page.mask_budget);
         (self.small_mask_budget, self.blur_budget, self.stand_ins) = (page.small_mask_budget, page.blur_budget, page.stand_ins);
+    }
+
+    /// An empty list for a part of the page this one is of, drawn as it is drawn here (`append_drawn` puts it back).
+    pub(crate) fn beside(&self) -> DrawList {
+        DrawList { pixel_scale: self.pixel_scale, ..self.for_zoomed() }
+    }
+
+    /// What is left of the frame's budgets after a list drawn out of them (`for_zoomed`).
+    pub(crate) fn takes_budgets(&mut self, page: &DrawList) {
+        (self.dash_budget, self.corner_budget, self.mask_budget) = (page.dash_budget, page.corner_budget, page.mask_budget);
+        (self.small_mask_budget, self.blur_budget, self.stand_ins) = (page.small_mask_budget, page.blur_budget, page.stand_ins);
+    }
+
+    /// Adds what `page` draws, a list of its own closed already, through `map` and the matrix in force: a picture of
+    /// something kept, or drawn elsewhere, in the box that shows it (`view_transition`). In the clip in force.
+    pub fn append_drawn(&mut self, page: &DrawList, map: [f32; 6]) {
+        let [a, b, c, d, e, f] = map;
+        let budgets = self.for_zoomed();
+        if !self.has_matrix() && (b, c) == (0.0, 0.0) && a == d && a > 0.0 {
+            self.append_zoomed(page.clone(), a, (e, f));
+            return self.takes_budgets(&budgets);
+        }
+        self.reach(Some(Default::default()));
+        let whole = self.tilt(self.matrix_now()).copied();
+        let map = if self.current_matrix >= 0 { multiply(&map, &self.matrices[self.current_matrix as usize]) } else { map };
+        let base = |n: usize| n as u32;
+        // (The map itself first: what no matrix of the page's own moves goes through it.)
+        let (clips, matrices, filters, shapes, items) =
+            (self.clips.len() as i32, base(self.matrices.len()) + 1, base(self.filters.len()), base(self.shapes.len()), base(self.items.len()));
+        let around = usize::try_from(self.current).ok().map(|at| (self.clips[at], self.clip_rounds[at]));
+        self.matrices.push(map);
+        if let Some(around) = &whole {
+            // (Seen in depth: the pictures of a transition lie flat on the plane they are on.)
+            let [a, b, c, d, e, f] = [a, b, c, d, e, f].map(f64::from);
+            self.tilts.push((matrices, composed(around, &[[a, c, e], [b, d, f], [0.0, 0.0, 1.0]])));
+        }
+        let moved = |r: Rect| -> Rect {
+            let p = |x: f32, y: f32| (map[0] * x + map[2] * y + map[4], map[1] * x + map[3] * y + map[5]);
+            let corners = [p(r.x, r.y), p(r.right(), r.y), p(r.right(), r.bottom()), p(r.x, r.bottom())];
+            let least = |k: fn(&(f32, f32)) -> f32| corners.iter().map(k).fold(f32::INFINITY, f32::min);
+            let most = |k: fn(&(f32, f32)) -> f32| corners.iter().map(k).fold(f32::NEG_INFINITY, f32::max);
+            let (x, y) = (least(|c| c.0), least(|c| c.1));
+            Rect::new(x, y, most(|c| c.0) - x, most(|c| c.1) - y)
+        };
+        for clip in &page.clips {
+            let clip = moved(*clip);
+            self.clips.push(around.map_or(clip, |(a, _)| clip.intersect(&a)));
+            self.clip_rounds.push(around.map_or(ClipRound::default(), |(_, outer)| outer));
+        }
+        self.matrices.extend(page.matrices.iter().map(|m| multiply(m, &map)));
+        self.filters.extend(page.filters.iter().cloned());
+        self.shapes.extend(page.shapes.iter().copied());
+        self.items.extend(page.items.iter().map(|item| {
+            let mut out = Item { clip: if item.clip < 0 { self.current } else { item.clip + clips }, matrix: item.matrix + matrices, ..*item };
+            if DrawList::plane_of(item) != 0 {
+                out.uv.y = (DrawList::plane_of(item) + matrices) as f32;
+            }
+            match item.kind {
+                ItemKind::Shape => out.texture = item.texture + shapes,
+                ItemKind::LayerBegin if item.texture != 0 => out.texture = item.texture + filters,
+                ItemKind::Backdrop => {
+                    out.texture = item.texture + filters;
+                    if item.uv.x >= 1.0 {
+                        out.uv.x = item.uv.x + shapes as f32;
+                    }
+                }
+                _ => {}
+            }
+            out
+        }));
+        if self.track_owners {
+            self.owner_marks.extend(page.owner_marks.iter().map(|m| OwnerMark { item: m.item + items, ..*m }));
+        }
+        self.has_layers |= page.has_layers;
+        self.has_backdrops |= page.has_backdrops;
+        self.has_blends |= page.has_blends;
     }
 
     /// An empty list for a page to be added by `append_zoomed`: drawn by the same renderer, out of the same budgets.
@@ -1533,10 +1609,54 @@ impl DrawList {
     }
 
     pub fn image(&mut self, texture: u32, rect: Rect, uv: Rect, tint: u32) {
+        if self.image_as_shape(texture, rect, uv, tint) {
+            return;
+        }
         if let Some(item) = self.push(ItemKind::Image, rect, tint) {
             item.texture = texture;
             item.uv = uv;
         }
+    }
+
+    /// A picture that fills the rounded box it is clipped to, where the renderer does not cut that clip itself (a matrix turns
+    /// the box): one shape of the box's corners that shows the picture (`cut_shape`), no mask. Whether it was drawn so.
+    /// (A ring of 90 turned bars, each a gradient in rounded corners, opened 90 masks a frame, two targets each: 5 of the 11%
+    /// of the graphics card a page took. Past the frame's masks, the corners were drawn square.)
+    fn image_as_shape(&mut self, texture: u32, rect: Rect, uv: Rect, tint: u32) -> bool {
+        const SLACK: f32 = 0.01;
+        if !self.cut_shapes || self.masking || self.current_matrix < 0 {
+            return false;
+        }
+        let covers = |a: &Rect, b: &Rect| a.x <= b.x + SLACK && a.y <= b.y + SLACK && a.right() >= b.right() - SLACK && a.bottom() >= b.bottom() - SLACK;
+        // (The plain clips of its own space around it, `slanted`: they cut nothing of it.)
+        let mut found = None;
+        for (level, l) in self.rounded.iter().enumerate().rev() {
+            if l.matrix != self.current_matrix {
+                break;
+            }
+            if l.radii.iter().any(|&r| r > 0.0) {
+                found = (covers(&rect, &l.rect) && !(l.shader && !self.is_turned())).then_some(level);
+                break;
+            }
+            if !covers(&l.rect, &rect) {
+                break;
+            }
+        }
+        let Some(level) = found else { return false };
+        let mut l = self.rounded.remove(level);
+        let (rx, ry) = match l.radii_y {
+            Some(ry) => (l.radii, ry),
+            None => {
+                let r = fit_corners(l.radii, l.rect.w, l.rect.h);
+                (r, r)
+            }
+        };
+        // (Its own mask, when what is before it needed one, is closed as a clip's that is no more: opened again for what
+        // needs it after.)
+        self.cut_shape_xy(l.rect, tint, rx, ry, [0.0; 4], Rect::default(), Some((texture, rect, uv)));
+        l.open = self.open.contains(&Some(l.id));
+        self.rounded.insert(level, l);
+        true
     }
 
     /// `image`, of a texture premultiplied by its alpha (another process's picture, `view_pages.rs`): laid over what is under
@@ -2378,6 +2498,37 @@ mod tests {
         // Kept when the list is cleared, as the renderer's switches are.
         list.clear();
         assert_eq!(list.pixel_scale, 2.0);
+    }
+
+    #[test]
+    fn a_picture_that_fills_a_turned_rounded_box_is_one_shape_without_a_mask() {
+        let (bar, uv) = (Rect::new(10.0, 10.0, 6.0, 26.0), Rect::new(0.0, 0.0, 1.0, 1.0));
+        let drawn = |turn: [f32; 6], picture: Rect, able: bool| {
+            let mut list = DrawList::new();
+            (list.round_shapes, list.cut_shapes, list.round_clips) = (able, able, able);
+            list.push_matrix(turn);
+            let rounded = list.push_rounded_clip(bar, [3.0; 4], 1.0);
+            list.push_clip(bar);
+            list.image(7, picture, uv, 0xFFFF_FF80);
+            list.pop_clip();
+            list.pop_rounded_clip(rounded);
+            list.pop_matrix();
+            list.close_masks();
+            let shape = list.shapes.last().copied();
+            (list.items.iter().map(|i| (i.kind, i.rgba)).collect::<Vec<_>>(), shape)
+        };
+        let turned = [0.8, 0.6, -0.6, 0.8, 100.0, 50.0];
+        let (items, shape) = drawn(turned, bar, true);
+        assert_eq!(items, [(ItemKind::Shape, 0xFFFF_FF80)]);
+        let shape = shape.unwrap();
+        assert_eq!((shape.image, shape.image_rect, shape.image_uv, shape.rx, shape.ry), (7, bar, uv, [3.0; 4], [3.0; 4]));
+        // A picture that leaves some of the box bare, or a renderer without those shapes: through the mask, as before.
+        for (picture, able) in [(Rect::new(10.0, 10.0, 6.0, 20.0), true), (bar, false)] {
+            let (items, _) = drawn(turned, picture, able);
+            assert!(items.iter().any(|i| i.0 == ItemKind::LayerMask) && items.iter().any(|i| i.0 == ItemKind::Image), "{items:?}");
+        }
+        // Not turned, the renderer cuts the clip: the picture alone.
+        assert_eq!(drawn([1.0, 0.0, 0.0, 1.0, 100.0, 50.0], bar, true).0, [(ItemKind::Image, 0xFFFF_FF80)]);
     }
 
     #[test]

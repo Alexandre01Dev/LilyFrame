@@ -196,7 +196,7 @@ mod tests {
         let mut opened = opened.unwrap();
         let mut list = DrawList::new();
         let bounds = Rect::new(0.0, 0.0, w as f32, h as f32);
-        let filled = opened.view.frame_filling(&mut crate::inspector::tests::host::FakeHost, &mut list, bounds, 1.0, filling(bounds.h)).unwrap();
+        let filled = opened.view.frame_filling(&mut crate::test_host::FakeHost, &mut list, bounds, 1.0, filling(bounds.h)).unwrap();
         assert_eq!(list.items.is_empty(), !filled, "{name}: drawn only when it is shown");
         let dom = opened.live.as_ref().unwrap().dom();
         let text = dom.nodes.iter().filter(|e| e.tag == "#text").map(|e| e.text.as_deref().unwrap_or_default().len()).sum();

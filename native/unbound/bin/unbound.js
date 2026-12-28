@@ -11,7 +11,6 @@
 // - unbound-tauri: a Tauri binary cannot change its runtime: it is said how to rebuild it.
 // Nothing is attempted for a backend still to be built, or an app that cannot be unbound.
 
-const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { detect, describe } = require('../lib/detect.cjs');
@@ -34,13 +33,13 @@ function main(argv) {
     return 1;
   }
   if (!v.ready) {
-    process.stderr.write(`unbound: ${v.backend} is not built yet: not attempted.\n`);
+    process.stderr.write(`unbound: ${v.backend} cannot start this target yet: not attempted.\n`);
     return 2;
   }
   const args = rest.slice(1);
   switch (v.backend) {
     case 'unbound-electron': {
-      const app = fs.existsSync(path.join(v.dir, 'resources', 'app', 'package.json')) ? path.join(v.dir, 'resources', 'app') : v.dir;
+      const app = v.appDir;
       return run(process.execPath, [path.join(ROOT, 'unbound-electron', 'bin', 'unbound-electron.js'), app, ...args]);
     }
     case 'unbound-chromium': {
@@ -61,7 +60,14 @@ function main(argv) {
 }
 
 function run(exe, args, env = process.env) {
-  const child = spawn(exe, args, { stdio: 'inherit', env });
+  const failed = (err) => {
+    process.stderr.write(`unbound: cannot start ${exe}: ${err.code || err.message}\n`);
+    process.exitCode = 2;
+  };
+  let child;
+  try { child = spawn(exe, args, { stdio: 'inherit', env }); }
+  catch (err) { failed(err); return 2; }
+  child.once('error', failed);
   child.on('exit', (code, signal) => process.exit(code == null ? (signal ? 1 : 0) : code));
   return null;
 }

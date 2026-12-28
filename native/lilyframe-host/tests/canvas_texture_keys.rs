@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use lilyframe_host::draw::{DrawList, ItemKind, Rect};
 use lilyframe_host::scrollbar::Textures;
-use lilyframe_host::view::{Glyph, Host, ImageTexture, View, ViewOptions};
+use lilyframe_host::view::{Glyph, Host, ImageTexture, SharedTexture, View, ViewOptions};
 
 /// A host as FrogLight's: textures kept by key, made again by `replace_texture`, given back by `forget_texture`; each
 /// texture's pixels kept.
@@ -19,6 +19,8 @@ struct KeyedHost {
     by_key: HashMap<String, u32>,
     pixels: HashMap<u32, Vec<u8>>,
     next: u32,
+    /// What `shared_texture` was asked: the handle, what to wait for, and whether it was drawn into since.
+    shared: Vec<(u64, (u64, u64), bool)>,
 }
 
 impl KeyedHost {
@@ -53,6 +55,10 @@ impl Textures for KeyedHost {
 }
 
 impl Host for KeyedHost {
+    fn shared_texture(&mut self, _: &str, _: u32, _: u32, texture: &SharedTexture, changed: bool) -> u32 {
+        self.shared.push((texture.handle, texture.ready, changed));
+        1000 + texture.handle as u32
+    }
     fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
         (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
     }
@@ -133,4 +139,41 @@ fn a_canvas_shows_its_own_pixels_beside_another_documents_canvas_of_the_same_id(
     }
     page.view.forget_canvas(7);
     assert_eq!((host.canvas_textures(), page.view.canvases.len()), (1, 1), "the canvases taken out kept nothing");
+}
+
+/// A canvas whose picture is on the graphics card: the host is asked for its texture at each frame, told once of each
+/// picture drawn in it, and what keeps it alive goes with the picture; pixels take its place, and it theirs.
+#[test]
+fn a_canvas_shows_the_texture_it_was_given() {
+    let base = std::env::temp_dir().join(format!("lilyframe-host-canvas-shared-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let _site = Site(base.clone());
+    std::fs::write(
+        base.join("index.html"),
+        r#"<!doctype html><html><body style="margin:0"><canvas id="c" width="2" height="1" style="display:block;width:40px;height:20px"></canvas></body></html>"#,
+    )
+    .unwrap();
+    let mut page = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    let node = page.view.page.nodes.iter().position(|n| n.name.as_deref() == Some("c")).expect("the canvas's node");
+    let memory = std::sync::Arc::new(());
+    let given = |handle: u64, value: u64| SharedTexture { handle, name: handle, ready: (9, value), kept: Some(memory.clone()) };
+    let mut host = KeyedHost::default();
+    let drawn = |view: &mut View, host: &mut KeyedHost| {
+        let mut list = DrawList::new();
+        view.frame(host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+        list.items.iter().filter(|i| i.kind == ItemKind::Image).map(|i| i.texture).collect::<Vec<u32>>()
+    };
+    page.view.set_canvas_texture(20, Some(node), 2, 1, given(5, 1));
+    assert_eq!(drawn(&mut page.view, &mut host), [1005]);
+    page.view.set_canvas_texture(20, Some(node), 2, 1, given(6, 2));
+    assert_eq!(drawn(&mut page.view, &mut host), [1006]);
+    page.view.set_canvas_texture(20, Some(node), 2, 1, given(6, 3));
+    assert_eq!(drawn(&mut page.view, &mut host), [1006]);
+    assert_eq!(host.shared.iter().filter(|s| s.2).collect::<Vec<_>>(), [&(5, (9, 1), true), &(6, (9, 2), true), &(6, (9, 3), true)]);
+    assert_eq!(std::sync::Arc::strong_count(&memory), 2, "the last picture alone is kept");
+    let green = [0u8, 255, 0, 255].repeat(2);
+    page.view.set_canvas(20, Some(node), 2, 1, green.clone());
+    assert_eq!(canvas_drawn(&mut page.view, &mut host), green);
+    assert_eq!(std::sync::Arc::strong_count(&memory), 1);
 }

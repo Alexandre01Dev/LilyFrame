@@ -2,7 +2,7 @@
 'use strict';
 // unbound-detect <app folder | executable | .app>… [--json]: which web engine each app embeds, and whether LilyFrame
 // can run it unbound, with which backend, or why not (lib/detect.cjs). Exit code 0 when every app can be unbound now,
-// 2 when one can only once its backend is built, 1 when one cannot.
+// 2 when preparation or backend support is required, 1 when one cannot.
 
 const { detect, describe } = require('../lib/detect.cjs');
 

@@ -6,7 +6,7 @@
 //!   scroll and the focus stay.
 //! - **reopen**: a page without scripts whose file changed. The same, its file read again (`live::Reopen`).
 //! - **reload**: a page with JavaScript whose HTML or scripts changed. A fresh page and a fresh JS world in the same
-//!   window; the scroll and what was typed in its fields (by `id`, else by rank) is put back.
+//!   window; the scroll and the values of fields with an unambiguous `id` are put back.
 //!
 //! A page whose logic is Froglet keeps its logic: its style is brought up to date, and a change to its markup or its
 //! logic is reported as needing a restart (its logic is native code, loaded once; reloading it comes with the VM).
@@ -225,11 +225,10 @@ pub fn decide(files: &[String], scripts: bool, froglet: bool, bytecode: bool) ->
     (if scripts { Kind::Reload } else { Kind::Reopen }, Vec::new())
 }
 
-/// What the page had that a new compilation loses: its fields' text, by the node's name (its `id`; else its rank among the
-/// fields), and the scroll.
+/// Only nonempty field names unique in both pages identify the same field across a reload.
 pub struct Kept {
     scroll: f32,
-    fields: Vec<(Option<String>, usize, Vec<char>)>,
+    fields: Vec<(String, Vec<char>)>,
 }
 
 impl Kept {
@@ -239,15 +238,29 @@ impl Kept {
     }
 }
 
+fn unique_names<'a>(nodes: impl Iterator<Item = (usize, &'a str)>) -> HashMap<String, Option<usize>> {
+    let mut names = HashMap::new();
+    for (node, name) in nodes {
+        if !name.is_empty() {
+            names.entry(name.to_owned()).and_modify(|entry| *entry = None).or_insert(Some(node));
+        }
+    }
+    names
+}
+
+fn field_names(view: &View) -> HashMap<String, Option<usize>> {
+    unique_names(view.fields.keys().filter_map(|&node| Some((node, view.page.nodes.get(node)?.name.as_deref()?))))
+}
+
 pub fn keep(view: &View) -> Kept {
-    let mut nodes: Vec<usize> = view.fields.keys().copied().collect();
-    nodes.sort_unstable();
-    let fields = nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(rank, n)| {
-            let f = &view.fields[n];
-            (!f.value.is_empty()).then(|| (view.page.nodes.get(*n).and_then(|node| node.name.as_deref().map(str::to_string)), rank, f.value.clone()))
+    // Count names even for empty fields: a duplicate must never become unique just because it has no text yet.
+    let mut named: Vec<_> = field_names(view).into_iter().filter_map(|(name, node)| Some((node?, name))).collect();
+    named.sort_unstable_by_key(|&(node, _)| node);
+    let fields = named
+        .into_iter()
+        .filter_map(|(node, name)| {
+            let value = &view.fields[&node].value;
+            (!value.is_empty()).then(|| (name, value.clone()))
         })
         .collect();
     Kept { scroll: view.scroll_y(), fields }
@@ -259,15 +272,10 @@ pub fn restore(view: &mut View, kept: &Kept, scroll: bool) -> usize {
     if scroll && (view.scroll_y() - kept.scroll).abs() > 0.5 {
         view.set_scroll_y(kept.scroll);
     }
-    let mut nodes: Vec<usize> = view.fields.keys().copied().collect();
-    nodes.sort_unstable();
+    let names = field_names(view);
     let mut restored = 0;
-    for (name, rank, value) in &kept.fields {
-        let target = match name {
-            Some(name) => nodes.iter().copied().find(|&n| view.page.nodes.get(n).and_then(|node| node.name.as_deref()) == Some(name.as_str())),
-            None => nodes.get(*rank).copied(),
-        };
-        let Some(n) = target else { continue };
+    for (name, value) in &kept.fields {
+        let Some(&Some(n)) = names.get(name) else { continue };
         let Some(f) = view.fields.get_mut(&n) else { continue };
         let put_back = f.value.is_empty();
         if put_back {
@@ -377,6 +385,15 @@ fn json_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_name_unique_before_and_after_a_reload_identifies_a_field() {
+        let old = unique_names(["stable", "gone", "old-twin", "old-twin", "new-twin", ""].into_iter().enumerate());
+        let new = unique_names(["added", "stable", "old-twin", "new-twin", "new-twin", ""].into_iter().enumerate());
+        let restored: Vec<_> = old.iter().filter_map(|(name, &source)| Some((source?, new.get(name).copied().flatten()?))).collect();
+        assert_eq!(restored, [(0, 1)]);
+        assert!(!old.contains_key("") && !new.contains_key(""));
+    }
 
     #[test]
     fn a_style_sheet_restyles_every_page() {

@@ -44,7 +44,7 @@ function heading(id, title) {
 const p = (a,b) => make('p',article,t(a,b))
 const hint = (a,b) => make('aside',article,t(a,b))
 function link(url, label, cls='') {
-  const a = make('a',article,label+' →')
+  const a = make('a',article,label)
   a.href = url
   a.className = 'jump '+cls
 }

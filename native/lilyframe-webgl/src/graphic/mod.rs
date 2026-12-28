@@ -61,6 +61,19 @@ pub fn owner() -> *const std::ffi::c_void {
     std::ptr::null()
 }
 
+/// The graphics device of the program's engine lent to WebGL's contexts (`graphic_angle::set_lender`), from the engine's
+/// thread, before the first of them.
+///
+/// # Safety
+/// As `graphic_angle::set_lender`.
+#[cfg(windows)]
+pub unsafe fn set_lender(lender: graphic_angle::Lender) -> bool {
+    // SAFETY: as the caller says.
+    unsafe { graphic_angle::set_lender(lender) }
+}
+#[cfg(windows)]
+pub use graphic_angle::{Lender, is_lent};
+
 /// Goes by the ANGLE another library of this process holds (its `owner()`), from before the first context; false when
 /// it cannot (graphic_angle::adopt).
 ///
@@ -294,9 +307,9 @@ pub trait Executor {
     fn default_framebuffer(&self) -> Name;
     /// The drawing buffer, as RGBA rows from the top, straight alpha when `unpremultiply`, into `out` (w * h * 4).
     fn present(&mut self, out: &mut [u8], unpremultiply: bool) -> bool;
-    /// The same in a texture another graphics device of the process opens by the handle given, the first row at the top:
-    /// None where there is none, or it could not be.
-    fn present_shared(&mut self, _unpremultiply: bool) -> Option<u64> {
+    /// The same in a texture another graphics device of the process opens, the first row at the top: None where there is
+    /// none, or it could not be.
+    fn present_shared(&mut self, _unpremultiply: bool) -> Option<crate::shared::Texture> {
         None
     }
     /// The drawing buffer cleared to its defaults, the page's state untouched (after a present that does not keep it).

@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>CSS check: a page arrived at</title><style>
+@view-transition { navigation: auto; types: arrive } @media (min-width: 90000px) { @view-transition { navigation: none } }
+body { margin: 0; background: #efe } .hero { position: absolute; left: 340px; top: 240px; width: 220px; height: 80px; background: navy; view-transition-name: hero }
+html:active-view-transition-type(arrive) .hero { outline: 3px solid red }
+::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 4s; animation-timing-function: linear }
+</style><body><div class="hero"></div><script>
+// What a page that takes another's place says of the view transition between them: `window.arrived`, cases and values.
+const said = JSON.parse(sessionStorage.said || '[]'), put = (name, value) => said.push([name, String(value)]), root = document.documentElement, of = (box, property) => getComputedStyle(root, `::view-transition-${box}`)[property];
+addEventListener('pagereveal', async (e) => {
+  const v = e.viewTransition; put('pagereveal', v ? [...v.types].join(' ') : 'no transition'); put('ready state', document.readyState); if (!v) { window.arrived = JSON.stringify(said); return; }
+  put('the active one', document.activeViewTransition === v); put('the page by its type', getComputedStyle(document.querySelector('.hero')).outlineWidth);
+  try { await v.updateCallbackDone; put('updated', true); await v.ready; put('ready', true); } catch (x) { put('ready', x.name); window.arrived = JSON.stringify(said); return; }
+  const all = document.getAnimations(); for (const a of all) { a.pause(); a.currentTime = 0; }
+  put('the group at first', ['transform', 'width', 'height'].map((p) => of('group(hero)', p)).join(' ')); put('the one that left', of('group(only-there)', 'transform')); put('its new picture', of('new(only-there)', 'width')); put('its old picture', of('old(only-there)', 'opacity'));
+  for (const a of all) a.currentTime = 2000; put('halfway', ['transform', 'width', 'height'].map((p) => of('group(hero)', p)).join(' ')); put('the old picture halfway', of('old(hero)', 'opacity')); put('the new picture halfway', of('new(hero)', 'opacity'));
+  put('its animations', [...new Set(all.map((a) => a.effect.pseudoElement))].sort().join(' ')); for (const a of all) a.finish(); await v.finished; put('finished', document.activeViewTransition === null);
+  window.arrived = JSON.stringify(said); if (location.search === '?say') fetch('/said', { method: 'POST', body: window.arrived });
+});
+</script></body></html>

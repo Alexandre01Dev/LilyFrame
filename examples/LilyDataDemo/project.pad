@@ -1,0 +1,32 @@
+project lilydata {
+    include std
+    import std.platforms
+    import lilyframe.roles
+    extensions = ["package:lilyframe"]
+    features { lilyframe.server = []; lilyframe.client = [] }
+    variant dev
+    variant prod
+    sources = "src"
+    entrypoints { server = "src/service.flet"; client = "src/page.fletx" }
+    dependencies {
+        lilyframe { path = "../../packages/lilyframe" }
+        lilyframe.backend { path = "../../packages/lilyframe.backend" }
+        lilyframe.database { path = "../../packages/lilyframe.database" }
+        lilyframe.cache { path = "../../packages/lilyframe.cache" }
+        lilyframe.orm { path = "../../packages/lilyframe.orm" }
+        lilyframe.auth { path = "../../packages/lilyframe.auth" }
+        lilyframe.crud { path = "../../packages/lilyframe.crud" }
+        lilyframe.realtime { path = "../../packages/lilyframe.realtime" }
+        lilyframe.storage { path = "../../packages/lilyframe.storage" }
+        lilyframe.ssr { path = "../../packages/lilyframe.ssr" }
+        lilyframe.forms { path = "../../packages/lilyframe.forms" }
+        lilyframe.http { path = "../../packages/lilyframe.http" }
+        lilyframe.deploy { path = "../../packages/lilyframe.deploy" }
+        lilyframe.openapi { path = "../../packages/lilyframe.openapi" }
+        lilyframe.websocket { path = "../../packages/lilyframe.websocket" }
+        lilyframe.rest { path = "../../packages/lilyframe.rest" }
+    }
+    capability net "127.0.0.1"
+    capabilities ffi, net
+    native lilykit { osx-arm64 = "build/liblilykit.dylib", linux-x64 = "build/liblilykit.so", linux-arm64 = "build/liblilykit.so" }
+}

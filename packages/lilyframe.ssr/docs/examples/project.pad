@@ -1,0 +1,8 @@
+project guide {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lilyframe.ssr { path = "../../packages/lilyframe.ssr" }
+    }
+    role server
+}

@@ -147,7 +147,7 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             // Over an iframe showing a page of ours, the wheel is that page's: a browser gives the page around it none
             // of it, and the view hands it to the frame (its scripts, then its scrolling; the page around it scrolls when
             // the frame cannot). Given to this page first, VS Code took it and an extension's README never scrolled.
-            if node.is_some_and(|n| view.native_frame(n)) {
+            if !view.pointer_lock && node.is_some_and(|n| view.native_frame(n)) {
                 return false;
             }
             // Shift turns the wheel sideways, as Chromium does; a gesture that is sideways already keeps its own.
@@ -180,6 +180,17 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             s.text_input(w, view, &c.to_string())
         }
     }
+}
+
+/// The pointer that a page locked (`View::holds_pointer`), held at a point of the window, went that far: its movement
+/// alone, the page's scripts hear it as a move. (Nothing else of the page follows it.)
+pub fn held_move(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, at: (f32, f32), by: (f64, f64), mods: i32) {
+    crate::pointer_lock::moved(w, s, view, at, by, mods);
+}
+
+/// The host takes the pointer back from the page that locked it: Escape (which the page is not given), the window left.
+pub fn end_pointer_lock(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View) {
+    crate::pointer_lock::ended(w, s, view);
 }
 
 /// Gives the page's scripts what an input method did, as `script_input` the rest; true when the page took it.
@@ -341,7 +352,7 @@ impl LiveScripts {
 
     /// `Scripts::reads_page`, once they started.
     pub fn reads_page(&self) -> bool {
-        self.scripts.as_ref().is_some_and(Scripts::reads_page)
+        self.scripts.as_ref().is_some_and(|s| s.reads_page())
     }
 
     /// `Scripts::visibility_changed`, once they started: whether they were told.
@@ -394,6 +405,9 @@ impl LiveScripts {
             view.take_field_inputs();
             return;
         };
+        if self.scripts.is_none() && w.runs_host_scripts() {
+            view.frames_follow_scripts();
+        }
         match self.scripts.as_mut() {
             Some(s) => {
                 if let Some((at, mods)) = self.pending_move.take() {
@@ -630,26 +644,26 @@ impl LiveScripts {
 
     /// When the scripts want their next turn (a timer), and whether their shells have output coming.
     pub fn next_wake(&self) -> Option<Instant> {
-        self.scripts.as_ref().and_then(Scripts::next_wake)
+        self.scripts.as_ref().and_then(|s| s.next_wake())
     }
 
     pub fn io_pending(&self) -> bool {
-        self.scripts.as_ref().is_some_and(Scripts::io_pending)
+        self.scripts.as_ref().is_some_and(|s| s.io_pending())
     }
 
     /// Where the page asked to go since the last call.
     pub fn take_navigation(&mut self) -> Option<String> {
-        self.scripts.as_mut().and_then(Scripts::take_navigation)
+        self.scripts.as_mut().and_then(|s| s.take_navigation())
     }
 
     /// The addresses the page asked to open outside the app (on a gesture or with `open-external`, `external::allowed`).
     pub fn take_opened(&mut self) -> Vec<String> {
-        self.scripts.as_mut().map(Scripts::take_opened).unwrap_or_default()
+        self.scripts.as_mut().map(|s| s.take_opened()).unwrap_or_default()
     }
 
     /// The site's folder, for a page compiled from one.
     pub fn site_root(&self) -> Option<String> {
-        self.scripts.as_ref().and_then(Scripts::site_root)
+        self.scripts.as_ref().and_then(|s| s.site_root())
     }
 
     /// The page's scripts, once started.

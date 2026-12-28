@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>clips</title>
+<!-- clip-path on boxes moved, scaled and turned, and an svg's markers, dashes and text along a path. -->
+<style>
+body { margin: 0; background: #fff; font: 12px "Segoe UI" }
+.row { position: relative; height: 150px; border-bottom: 1px solid #ccc }
+.box { position: absolute; width: 100px; height: 90px; background: #e33; transform-origin: 0 0 }
+.box i { position: absolute; left: 10px; top: 60px; width: 120px; height: 50px; background: #36c }
+svg { display: block; width: 1000px; height: 300px }
+</style>
+<div class="row"></div><div class="row"></div>
+<svg viewBox="0 0 1000 300">
+<marker id="head" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto"><path d="M0 0L6 3L0 6z" fill="#c00"/></marker>
+<path d="M40 250C200 20 400 20 460 250" fill="none" stroke="#06c" stroke-width="4" marker-end="url(#head)"/>
+<path id="way" d="M540 250C700 40 860 40 960 250" fill="none" stroke="#0a5" stroke-width="3" stroke-dasharray="14 8"/>
+<text font-size="22" fill="#222"><textPath href="#way" startOffset="8%">Words that follow a path</textPath></text>
+</svg>
+<script>
+const [first, second] = document.querySelectorAll('.row');
+const box = (k, style) => `<div class="box" style="${style}"><i></i>${k + 1}</div>`, five = [0, 1, 2, 3, 4];
+first.innerHTML = five.map((k) => box(k, `transform:translate(${20 + k * 200}px,20px) scale(${1 - k * .1});clip-path:inset(-60px -60px ${4 + k}px)`)).join('');
+second.innerHTML = five.map((k) => box(k, `transform:translate(${20 + k * 200}px,20px) rotate(${k * 6}deg);clip-path:${['inset(10px)', 'circle(40%)', 'ellipse(45px 25px)', 'polygon(50% 0, 100% 50%, 50% 100%, 0 50%)', 'inset(6px round 14px)'][k]}`)).join('');
+</script>

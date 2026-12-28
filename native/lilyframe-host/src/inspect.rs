@@ -74,6 +74,9 @@ pub struct HostInfo {
     pub fps: f64,
     /// The process's private memory, in MB (0: unknown).
     pub memory_mb: f64,
+    /// What the Performance panel is told beside (docs/inspector.md, "Performance"), as `stats` says it; None where the host
+    /// measures none of it.
+    pub performance: Option<std::rc::Rc<Json>>,
 }
 
 /// What a batch of requests acts on.
@@ -1699,7 +1702,7 @@ impl Inspector {
             kinds = count.into_iter().map(|(k, v)| (k.to_string(), n(v as f64))).collect();
         }
         let dom_nodes = dom_of(&t.scripts, &t.live, t.view).map_or(0, |d| d.nodes.len());
-        obj(vec![
+        let mut fields = vec![
             ("frameMs", n(t.info.frame_ms)),
             ("fps", n(t.info.fps)),
             ("memoryMb", n(t.info.memory_mb)),
@@ -1714,7 +1717,11 @@ impl Inspector {
             ("matrices", n(matrices as f64)),
             ("changes", n(self.changes.len() as f64)),
             ("requests", n(self.net.len() as f64)),
-        ])
+        ];
+        if let Some(performance) = t.info.performance.as_deref() {
+            fields.push(("performance", performance.clone()));
+        }
+        obj(fields)
     }
 
     fn eval(&mut self, t: &mut Target, code: &str) -> Result<Json, String> {

@@ -155,18 +155,25 @@ export class Flows {
     }
 
     /// Writes what runs the flows elsewhere beside the published site: the programs, this host and a small server.
-    async publish(folder) {
+    async prepare() {
         const flows = this.services.read().flows.filter((f) => this.names().includes(f.name) && (f.when === "page" || until(String(f.when ?? "")) !== null));
-        if (flows.length === 0) { return { folder: "", files: [], needs: [], problems: [] }; }
-        const to = `${folder}-server`, written = [];
-        const put = (path, act) => { mkdirSync(dirname(join(to, path)), { recursive: true }); act(join(to, path)); written.push(`${basename(to)}/${path}`); };
-        const list = {}, ready = new Map();
+        const ready = new Map();
         // All of them compile, or none is written: half a server would answer some pages only.
         for (const f of flows) {
             const built = await this.module(f.name, {}, []);
             if (!built.out) { return { folder: "", files: [], needs: [], problems: built.problems }; }
             ready.set(f.name, built);
         }
+        return { flows, ready, problems: [] };
+    }
+
+    async publish(folder, prepared = null) {
+        const plan = prepared ?? await this.prepare();
+        if (!plan.ready) { return plan; }
+        const { flows, ready } = plan;
+        if (flows.length === 0) { return { folder: "", files: [], needs: [], problems: [] }; }
+        const to = `${folder}-server`, written = [], list = {};
+        const put = (path, act) => { mkdirSync(dirname(join(to, path)), { recursive: true }); act(join(to, path)); written.push(`${basename(to)}/${path}`); };
         for (const f of flows) {
             const built = ready.get(f.name);
             for (const file of [`${f.name}.js`, "froglet-vm.js"]) { put(`flows/${f.name}/${file}`, (at) => copyFileSync(join(built.out, file), at)); }

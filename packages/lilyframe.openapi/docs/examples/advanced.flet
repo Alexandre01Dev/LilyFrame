@@ -1,0 +1,16 @@
+role server
+import lilyframe.database.{field};
+import lilyframe.openapi.{Description};
+
+const spec = Description("Planning");
+const projects = [field("name", "String")];
+const tasks = [field("projectId", "Int", "projects"), field("done", "Bool")];
+spec.collection("Project", "/projects", projects);
+spec.collection("Task", "/tasks", tasks);
+try {
+    spec.collection("Task", "/tasks", tasks);
+} catch (fault: Error) {
+    if (fault.code != "LILY_DUPLICATE") { throw fault; }
+    print(fault.code);
+}
+print(spec.encode());

@@ -1,0 +1,40 @@
+role server
+use lilyframe.server;
+include lilyframe;
+import lilyframe.openapi.{Description};
+import lilyframe.database.{Database, field};
+import lilyframe.orm.{repository};
+import lilyframe.auth.{accounts, authenticated, validSession};
+import lilyframe.crud.{collection};
+import lilyframe.realtime.{Topic};
+import lilyframe.deploy.{serve};
+import lilyframe.storage.{attachments};
+import lilyframe.websocket.{sockets, notify};
+import markup.{board, login};
+import assets.{assets};
+import model.{readPage, NoteDraft, Note, writeNote, readNote, writeDraft, readDraft};
+
+const db = Database();
+const app = LilyServer("", 16384);
+accounts(app);
+attachments("data/files");
+sockets();
+const fields = [field("text", "String"), field("done", "Bool")];
+const spec = Description("Field notes");
+spec.collection("Note", "/notes", fields);
+const contractText = spec.encode();
+app.get("/openapi.json", publicAccess, fun(ctx: Context): Reply { return jsonReply(contractText); });
+const notes = repository<NoteDraft, Note>(db, "notes", fields, writeDraft, readNote);
+const feed = Topic(validSession);
+feed.listen(app, "/events", authenticated);
+server fun changed(owner: String, action: String) { feed.publish(owner, action); notify(owner, action); }
+collection(app, "/notes", notes, authenticated, readDraft, writeNote, changed);
+app.get("/health", publicAccess, fun(ctx: Context): Reply { return jsonReply("{\"ok\":true}"); });
+assets(app);
+app.get("/", publicAccess, fun(ctx: Context): Reply {
+    if (authenticated(ctx) != null) { return htmlReply(login()); }
+    const owner = ctx.state["user"];
+    const size = if (notes.maxPageSize < 5) notes.maxPageSize else 5;
+    return htmlReply(board(owner, readPage(notes.page(owner, 0, size, "", "null")), size));
+});
+serve(app);

@@ -2,6 +2,16 @@
 /// package's root, where `lily.app.*` resolves as it does for the package's own tests.
 include lily.app.lower as lower;
 
+/// Compiler entry point for the app construct. Pass just the construct and its source filename. Application code can call lily.app.lower.lowered directly.
+///
+/// **Failure behavior**
+///
+/// Invalid declarations return diagnostics beginning with ! and one-based source positions. Check the returned text before treating it as generated Froglet. Projects must allow the lowering-code feature.
+///
+/// @example
+/// ```froglet
+/// lowerApp("app Notes { roles { editor } }", "notes.flet");
+/// ```
 export fun lowerApp(text: String, file: String): String {
     return lower.lowered(text, file);
 }

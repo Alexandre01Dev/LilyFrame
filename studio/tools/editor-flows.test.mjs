@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { Steps, query, runFlow, sendMail, until, withCharacters } from "./editor/flow-host.mjs";
+import { atDeadline, Steps, query, runFlow, sendMail, until, withCharacters } from "./editor/flow-host.mjs";
 
 const work = mkdtempSync(join(tmpdir(), "lily-flows-"));
 const open = [];
@@ -146,6 +146,20 @@ export function call(name, a, b) {
     assert.match((await runFlow({ module, name: "go", input: "loop", steps, wait: 300 })).trouble, /no end after/);
 });
 
+test("a 30-day flow waits beyond the first timer", () => {
+    let now = 0, calls = 0;
+    const queue = [];
+    atDeadline(until("every 720h"), () => calls++, () => now, (fn, delay) => queue.push({ fn, delay }));
+    const tick = () => { const { fn, delay } = queue.shift(); now += delay; fn(); };
+    tick();
+    assert.equal(calls, 0);
+    assert.equal(now, 2 ** 31 - 1);
+    tick();
+    assert.equal(now, 2592000000);
+    assert.equal(calls, 1);
+    assert.equal(queue.length, 0);
+});
+
 test("when a flow runs next", () => {
     const now = new Date(2026, 0, 5, 7, 0, 0);
     assert.equal(until("every 10m", now), 600000);
@@ -252,13 +266,16 @@ test("a real project: tried in the editor, answered in the preview, published", 
             assert.equal((await fetch(`${at}/%2e%2e/dist-server/flows.json`)).status, 404);
         } finally { server.kill(); }
 
-        // One flow that does not compile: the site is published, no half of a server is, and the reason is told.
-        rmSync(join(folder, "dist-server"), { recursive: true });
+        // Preserve the last working pair if a flow fails to compile.
+        const firstPage = made.files.find((f) => f.path.endsWith(".html")).path;
+        const oldServer = readFileSync(join(folder, "dist-server/flows/order/order.js"));
+        put("dist/" + firstPage, "prior site");
         put("src/flows/order.flet", "export fun order(input: String): String { return 3; }\n");
         const half = await ask("POST", "publish", {});
-        assert.ok(half.folder.endsWith("dist"));
+        assert.equal(half.folder, "");
         assert.equal(half.server.folder, "");
         assert.equal(half.problems.find((p) => p.level === "error").path, "src/flows/order.flet");
-        assert.ok(!existsSync(join(folder, "dist-server")));
+        assert.equal(readFileSync(join(folder, "dist", firstPage), "utf8"), "prior site");
+        assert.deepEqual(readFileSync(join(folder, "dist-server/flows/order/order.js")), oldServer);
     } finally { await s.close(); }
 });

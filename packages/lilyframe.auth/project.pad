@@ -1,0 +1,11 @@
+project lilyframe.auth {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Password accounts and expiring sessions"
+    include std
+    dependencies {
+        lilyframe.backend { path = "../lilyframe.backend" }
+        lilyframe { path = "../lilyframe" }
+        lilyframe.database { path = "../lilyframe.database" }
+    }
+}

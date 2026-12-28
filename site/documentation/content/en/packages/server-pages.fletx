@@ -1,0 +1,35 @@
+include std.dom;
+import site.{Page, Lead, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The server can write the page with its first notes already in it. The page then takes over without asking for them again.</Lead>
+        <h2>lilyframe.ssr</h2>
+        <p>On the server, <code>island</code> writes a piece of the page and the data it was made from. <code>renderPage</code> puts it in your <code>index.html</code>, where the comment <code>{"<!--lily-body-->"}</code> stands.</p>
+        <Code file="server.flet" text={"import lilyframe.ssr.{island, escape, renderPage};\n\nfun row(note: Note): String { return \"<li>\" + escape(note.text) + \"</li>\"; }\nfun rows(page: Page): String { return \"<ul>\" + page.items.map(row).join(\"\") + \"</ul>\"; }\n\napp.get(\"/\", authenticated, fun(ctx: Context): Reply {\n    const first = readPage(notes.page(ctx.state[\"user\"], 0, 25, \"\", \"null\"));\n    return htmlReply(renderPage(shell, island<Page>(\"board\", first, writePage, rows)));\n});"}/>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>escape(value: String): String</code></td><td>makes a text safe between two tags or in an attribute</td></tr>
+                <tr><td><code>island&lt;T&gt;(name, data: T, encode, render): String</code></td><td>the piece called <code>name</code>, with its data beside it</td></tr>
+                <tr><td><code>renderPage(template: String, content: String): String</code></td><td>the page around it; <code>LILY_TEMPLATE</code> when the comment is missing</td></tr>
+                <tr><td><code>hydrate&lt;T&gt;(name: String, read: fun(String): T): T</code></td><td>in the page, from <code>lilyframe.ssr.client</code>: the same data, without a question</td></tr>
+            </tbody>
+        </table>
+        <p><code>writePage</code> turns the record into JSON. Write it in <code>model.flet</code>, beside the record and <code>readPage</code>: Froglet asks for the two in one file.</p>
+        <Care><code>island</code> writes your HTML as you give it. Every word that comes from a person goes through <code>escape</code>.</Care>
+        <p>A whole page made this way, with its list, its changes and its news, is in <code>examples/LilyDataDemo</code>.</p>
+        <h2>lilyframe.forms</h2>
+        <p><code>Fields</code> keeps what is wrong in a form with several fields. The server checks again: this is only to help the reader.</p>
+        <Code text={"const checks = Fields();\nchecks.check(\"name\", name != \"\", \"Write your name.\");\nchecks.check(\"password\", password.length >= 12, \"12 letters or more.\");\nif (!checks.valid()) { return; }"}/>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>Fields.check(key: String, valid: Bool, message: String)</code></td><td>notes a mistake, or takes it away</td></tr>
+                <tr><td><code>Fields.message(key: String): String, Fields.valid(): Bool</code></td><td>what to show beside a field, and whether all is well</td></tr>
+                <tr><td><code>Pages(limit: Int)</code></td><td>the way through a long list: set <code>next</code> from each answer, then <code>forward()</code>, <code>back()</code> and <code>current()</code></td></tr>
+            </tbody>
+        </table>
+        <p>To write a form that sends itself and says how it went, see <Xref page="packages/server">lilyframe.views</Xref>.</p>
+    </Page>;
+}

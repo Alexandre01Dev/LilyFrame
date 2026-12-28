@@ -1,0 +1,8 @@
+project lilyframe.backend {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Native bindings for optional server adapters"
+    include std
+    capabilities ffi
+    native lilykit
+}

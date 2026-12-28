@@ -1,0 +1,26 @@
+role server
+include std.json as json;
+include lilyframe;
+import lilyframe.database.{Database, field};
+import lilyframe.orm.{repository};
+import lilyframe.auth.{authenticated};
+import lilyframe.crud.{collection};
+
+record Draft { title: String, done: Bool }
+record Task { id: Int, revision: Int, title: String, done: Bool }
+
+fun read(raw: String): Draft {
+    const d = json.decode<Draft>(raw);
+    if (d.title.trim() == "") { throw Error("LILY_INVALID_INPUT", "Enter a title."); }
+    return Draft(title: d.title.trim(), done: d.done);
+}
+fun encode(d: Draft): String { return json.encode<Draft>(d); }
+fun decode(raw: String): Task { return json.decode<Task>(raw); }
+fun write(task: Task): String { return json.encode<Task>(task); }
+fun changed(owner: String, verb: String) { print(verb); }
+
+fun mount(app: LilyServer, db: Database) {
+    const columns = [field("title", "String"), field("done", "Bool")];
+    const tasks = repository<Draft, Task>(db, "tasks", columns, encode, decode);
+    collection(app, "/tasks", tasks, authenticated, read, write, changed);
+}

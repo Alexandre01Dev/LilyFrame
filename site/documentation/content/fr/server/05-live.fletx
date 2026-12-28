@@ -1,0 +1,55 @@
+// from: 77894709
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Pair, Code, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Écrivez une note dans une fenêtre, et elle apparaît dans l’autre. Le serveur dit que quelque chose a changé, et chaque fenêtre redemande la liste.</Lead>
+        <Example id="server/05-live"/>
+        <Pair>
+            <Shot src="examples/server/05-live/output/page.fr.png" alt="La fenêtre où les notes ont été écrites, avec deux notes dans sa liste">Ici, on a écrit deux notes.</Shot>
+            <Shot src="examples/server/05-live/output/other.fr.png" alt="La deuxième fenêtre, avec les deux mêmes notes">Personne n’a touché à celle-ci.</Shot>
+        </Pair>
+
+        <p>
+            <code>lilyframe.realtime</code> est un nouveau paquet, qui veut le réseau : la première commande l’autorise, une fois.
+        </p>
+
+        <h2>Le serveur le dit</h2>
+        <Excerpt id="server/05-live" file="server.flet" lines="15-23"/>
+        <p>
+            <code>changed</code> était vide jusqu’ici. <code>collection</code> l’appelle après chaque changement, une fois la note en sûreté dans la
+            base. <code>news.publish</code> prévient alors toutes les fenêtres ouvertes de cette personne, et de personne d’autre.
+        </p>
+
+        <h2>La page écoute</h2>
+        <Excerpt id="server/05-live" file="list.fletx" lines="33-34"/>
+        <p>
+            <code>lily-watch</code> ouvre la ligne, <code>lily-change</code> arrive à chaque nouvelle. La page n’essaie pas de deviner ce qui a
+            changé : elle redemande la liste, et montre ce que le serveur a.
+        </p>
+        <p>
+            Si le réseau part et revient, le navigateur rouvre la ligne tout seul, et la page redemande la liste. Ce qui a été manqué
+            entre-temps est là.
+        </p>
+        <Care>
+            Les nouvelles ne sont pas gardées, et restent dans un seul serveur. Ce qui compte est dans la base. Si vous lancez plusieurs
+            serveurs côte à côte, les fenêtres de l’un n’entendent pas les changements faits sur un autre.
+        </Care>
+
+        <Recap>
+            <ul>
+                <li>La nouvelle dit que quelque chose a changé, la base dit quoi.</li>
+                <li>Seules les fenêtres de la même personne l’entendent, et leur session est vérifiée à chaque fois.</li>
+                <li>Une ligne coupée revient toute seule.</li>
+            </ul>
+            <Try>Cochez une note dans une fenêtre, et regardez l’autre. Puis sortez dans la première.</Try>
+            <Answer><p>La coche suit aussitôt. Une fois que vous êtes sorti, la deuxième fenêtre n’entend plus rien : elles partagent la même session.</p></Answer>
+        </Recap>
+        <p>
+            Un <Xref page="packages/server-accounts">WebSocket</Xref> fait la même chose là où il en faut un. Ensuite, le carnet sort du
+            navigateur et reçoit <Xref page="server/06-desktop">une fenêtre à lui</Xref>.
+        </p>
+        <Folder id="server/05-live"/>
+    </Page>;
+}

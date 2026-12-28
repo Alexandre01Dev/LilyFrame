@@ -11,8 +11,9 @@
 //! list as SVG 2 has it (§13.5.4: both repeated to their lowest common length, each length moving); anything else
 //! switches halfway (discrete). Several animations of one property: the last one in animation-name wins.
 //!
-//! What it does not do: transitions inside an inline svg (its elements have no styles that change, the image is
-//! drawn from the page's markup), and an element added later by a script starts its animations with the page's.
+//! What it does not do: an element added later by a script starts its animations with the page's. (The transitions of
+//! an inline svg's elements are not played here: the view runs them, by declarations of the moment that the compiler
+//! writes in the markup, `motion::part_of`.)
 
 use crate::json::Json;
 use lilyframe_compiler::compiler::svg_values;

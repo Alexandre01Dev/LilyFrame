@@ -1,0 +1,110 @@
+role client
+include std.dom;
+include std.json as json;
+import lilyframe.{Answer, actionPath};
+
+Map<Int, fun(Result<Answer, Error>): Void> waiting = {};
+Map<Int, Int> timers = {};
+var serial = 0;
+
+fun receive(e: Event) {
+    const data = e.data ?? "";
+    const first = data.indexOf(" ");
+    if (first < 1) { return; }
+    const rest = data.substring(first + 1);
+    const second = rest.indexOf(" ");
+    if (second < 1) { return; }
+    const id = json.decode<Int>(data.substring(0, first));
+    const status = json.decode<Int>(rest.substring(0, second));
+    const complete = waiting.get(id);
+    if (complete == null) { return; }
+    clearTimeout(timers[id]);
+    timers.remove(id);
+    waiting.remove(id);
+    complete(Ok(Answer(status: status, body: rest.substring(second + 1))));
+}
+
+/// Each reply completes only the request with its ID, even when requests finish out of order.
+fun request(channel: String, path: String, body: String): Future<Answer> {
+    const split = path.indexOf("?");
+    var route = path;
+    if (split > 0 && channel.startsWith("lily-rest:")) {
+        actionPath(path.substring(0, split));
+        if (path.contains(" ") || path.contains("\n") || path.contains("\r") || path.contains("#")) {
+            throw Error("LILY_PATH", "Encode the query values first.");
+        }
+    } else { route = actionPath(path); }
+    if (serial == 0) { window.addEventListener("lily-answer", receive); }
+    serial += 1;
+    const id = serial;
+    return Future.from(fun(complete: fun(Result<Answer, Error>): Void) {
+        waiting[id] = complete;
+        // Release the callback even if the host did not install the transport.
+        timers[id] = setTimeout(fun() {
+            if (waiting.containsKey(id)) {
+                waiting.remove(id);
+                timers.remove(id);
+                complete(Ok(Answer(status: 0, body: "")));
+            }
+        }, 16000);
+        send(channel, "${id} ${route} ${body}");
+    });
+}
+
+/// Submit a same-origin action through the browser bridge.
+///
+/// **Failure behavior**
+///
+/// Invalid paths raise LILY_PATH. Timeout or transport failure yields status zero.
+///
+/// @example
+/// ```froglet
+/// await browserPost("/actions/save", body);
+/// ```
+export fun browserPost(path: String, body: String): Future<Answer> {
+    return request("lily-action", path, body);
+}
+
+/// Read a same-origin loader through the browser bridge.
+///
+/// **Failure behavior**
+///
+/// An invalid loader path raises LILY_PATH. No answer within 16 seconds becomes status zero.
+///
+/// @example
+/// ```froglet
+/// await browserGet("/data/summary");
+/// ```
+export fun browserGet(path: String): Future<Answer> {
+    return request("lily-loader", path, "");
+}
+
+/// Use the current origin unless an explicit named service was registered by the host.
+///
+/// **Failure behavior**
+///
+/// Malformed paths can raise LILY_PATH. Unsupported requests or a missing bridge end with status zero. Check non-2xx answers explicitly.
+///
+/// @example
+/// ```froglet
+/// await browserRest("GET", "/notes?limit=5", "");
+/// ```
+export fun browserRest(method: String, path: String, body: String): Future<Answer> {
+    return request("lily-rest:local:" + method, path, body);
+}
+
+/// Create a browser transport bound to one named external service.
+///
+/// **Failure behavior**
+///
+/// The returned transport produces status zero for an unknown service or failed browser request. Register its HTTPS origin first.
+///
+/// @example
+/// ```froglet
+/// remoteRest("catalog");
+/// ```
+export fun remoteRest(service: String): fun(String, String, String): Future<Answer> {
+    return fun(method: String, path: String, body: String): Future<Answer> {
+        return request("lily-rest:" + service + ":" + method, path, body);
+    };
+}

@@ -13,6 +13,7 @@
 typedef struct DomWorld DomWorld;
 
 DomWorld *lilyjs_dom_of(JSContext *ctx);
+uint32_t lilyjs_root_of(JSContext *ctx);
 int lilyjs_past_budget(JSContext *ctx);
 
 /* A native query that stopped at the scripts' budget (dom/selectors.rs): the script is interrupted, not answered. */
@@ -59,14 +60,16 @@ void lfdom_stream_free(DomWorld *w, uint32_t handle);
 void lfdom_stream_no_shadow_hosts(DomWorld *w, uint32_t handle, const char *names, size_t n);
 uint32_t lfdom_template_host(DomWorld *w, uint32_t fragment);
 void lfdom_set_quirks(DomWorld *w, uint32_t doc, uint32_t mode);
-void lfdom_set_host_id(DomWorld *w, uint32_t id, double host);
-double lfdom_host_id(DomWorld *w, uint32_t id);
-uint32_t lfdom_by_host_id(DomWorld *w, double host);
+void lfdom_set_host_id(DomWorld *w, uint32_t page, uint32_t id, double host);
+double lfdom_host_id(DomWorld *w, uint32_t page, uint32_t id);
+uint32_t lfdom_by_host_id(DomWorld *w, uint32_t page, double host);
 void lfdom_set_recording(DomWorld *w, uint32_t on);
-const char *lfdom_take_records(DomWorld *w, size_t *length);
+const char *lfdom_take_records(DomWorld *w, uint32_t page, size_t *length);
 double lfdom_version(DomWorld *w);
+uint32_t lfdom_waiting(DomWorld *w, uint32_t page);
 double lfdom_moved(DomWorld *w, uint32_t elements);
 uint32_t lfdom_field_name(DomWorld *w, const char *name, size_t n);
+const char *lfdom_judge(DomWorld *w, const char *field, size_t n, size_t *length);
 const char *lfdom_user_agent(DomWorld *w, size_t *length);
 uint32_t lfdom_hold(DomWorld *w, uint32_t id);
 void lfdom_unhold(DomWorld *w, uint32_t id);
@@ -102,6 +105,11 @@ void lfimage_done(void);
  * its pixels as they show into out (1, else 0 and out untouched). */
 uint32_t lfimage_info(const uint8_t *source, size_t length, uint32_t base64, uint32_t *out);
 uint32_t lfimage_decode(const uint8_t *source, size_t length, uint32_t base64, uint8_t *out, size_t out_length);
+/* An SVG image's (src/image/svg.rs): 1 and its width, height and ratio in out (three numbers, -1 for none), else 0; 1 and
+ * the pixels of the area spec says in out, else 0. */
+uint32_t lfimage_svg_info(const uint8_t *source, size_t length, uint32_t base64, double *out);
+uint32_t lfimage_svg_draw(const uint8_t *source, size_t length, uint32_t base64, const double *spec, size_t spec_length, uint8_t *out,
+                          size_t out_length);
 int64_t lfcanvas_color(const uint8_t *text, size_t len);
 uint32_t lfcanvas_fill(uint8_t *px, size_t px_len, uint32_t w, const double *path, size_t path_len, const double *spec, size_t spec_len,
                        const uint8_t *clip, size_t clip_len);
@@ -118,6 +126,8 @@ const uint8_t *lfwebgl_source(size_t *length);
 const uint8_t *lfmedia_source(size_t *length); /* src/media.rs, ends with a NUL */
 
 #define W lilyjs_dom_of(ctx)
+/* The document of the page this realm is of (0: the world's own). */
+#define PAGE lilyjs_root_of(ctx)
 
 /* src/panics.rs: how many of the functions above panicked in this process, and whether one did under this call. */
 extern volatile uint32_t lfjs_panics;
@@ -177,7 +187,7 @@ LINKFN(parent) LINKFN(first) LINKFN(last) LINKFN(prev) LINKFN(next) LINKFN(owner
 LINKFN(index) LINKFN(child_count) LINKFN(template_content) LINKFN(quirks) LINKFN(inert) LINKFN(inert_of) LINKFN(brings)
 LINKFN(name_key)
 
-FN(main) { (void)this_val; (void)argc; (void)argv; return JS_NewUint32(ctx, lfdom_main(W)); }
+FN(main) { (void)this_val; (void)argc; (void)argv; uint32_t page = PAGE; return JS_NewUint32(ctx, page ? page : lfdom_main(W)); }
 FN(contains) { (void)this_val; return JS_NewBool(ctx, lfdom_contains(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
 FN(compare) { (void)this_val; return JS_NewUint32(ctx, lfdom_compare(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
 FN(child_at) { (void)this_val; return JS_NewUint32(ctx, lfdom_child_at(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1))); }
@@ -474,11 +484,11 @@ FN(set_host_id)
     double h = 0;
     if (argc > 1)
         JS_ToFloat64(ctx, &h, argv[1]);
-    lfdom_set_host_id(W, u(ctx, argc, argv, 0), h);
+    lfdom_set_host_id(W, PAGE, u(ctx, argc, argv, 0), h);
     return JS_UNDEFINED;
 }
 
-FN(host_id) { (void)this_val; return JS_NewFloat64(ctx, lfdom_host_id(W, u(ctx, argc, argv, 0))); }
+FN(host_id) { (void)this_val; return JS_NewFloat64(ctx, lfdom_host_id(W, PAGE, u(ctx, argc, argv, 0))); }
 
 FN(by_host_id)
 {
@@ -486,7 +496,7 @@ FN(by_host_id)
     double h = 0;
     if (argc > 0)
         JS_ToFloat64(ctx, &h, argv[0]);
-    return JS_NewUint32(ctx, lfdom_by_host_id(W, h));
+    return JS_NewUint32(ctx, lfdom_by_host_id(W, PAGE, h));
 }
 
 FN(set_recording) { (void)this_val; lfdom_set_recording(W, argc > 0 && JS_ToBool(ctx, argv[0])); return JS_UNDEFINED; }
@@ -497,10 +507,11 @@ FN(take_records)
     (void)argc;
     (void)argv;
     size_t n = 0;
-    const char *p = lfdom_take_records(W, &n);
+    const char *p = lfdom_take_records(W, PAGE, &n);
     return JS_NewStringLen(ctx, p, n);
 }
 
+FN(waiting) { (void)this_val; (void)argc; (void)argv; return JS_NewBool(ctx, lfdom_waiting(W, PAGE) != 0); }
 FN(version) { (void)this_val; (void)argc; (void)argv; return JS_NewFloat64(ctx, lfdom_version(W)); }
 FN(field_name)
 {
@@ -511,6 +522,19 @@ FN(field_name)
     uint32_t r = lfdom_field_name(W, name.p, name.n);
     sfree(ctx, &name);
     return JS_NewBool(ctx, r);
+}
+
+/* What is wrong with a field, from what 03-html.js says of it (src/fields.rs). */
+FN(judge)
+{
+    (void)this_val;
+    str field;
+    if (sarg(ctx, argc, argv, 0, &field))
+        return JS_EXCEPTION;
+    size_t n = 0;
+    const char *p = lfdom_judge(W, field.p, field.n, &n);
+    sfree(ctx, &field);
+    return JS_NewStringLen(ctx, p, n);
 }
 
 FN(moved) { (void)this_val; return JS_NewFloat64(ctx, lfdom_moved(W, u(ctx, argc, argv, 0))); }
@@ -1118,6 +1142,56 @@ FN(canvasImage)
 }
 
 /*
+ * __dom.svgInfo(source): an SVG image's [width, height, ratio] as its root says them, -1 where it says none (src/image/svg.rs:
+ * info), or null for what is no SVG. source: as imageInfo's.
+ */
+FN(svgInfo)
+{
+    (void)this_val;
+    image_source s;
+    if (argc < 1 || image_source_of(ctx, argv[0], &s) != 0)
+        return JS_NULL;
+    double found[3] = {0, 0, 0};
+    uint32_t ok = lfimage_svg_info(s.p, s.n, s.text != NULL, found);
+    if (s.text != NULL)
+        JS_FreeCString(ctx, s.text);
+    if (!ok)
+        return JS_NULL;
+    JSValue result = JS_NewArray(ctx);
+    if (JS_IsException(result))
+        return result;
+    for (uint32_t i = 0; i < 3; i++) {
+        if (JS_DefinePropertyValueUint32(ctx, result, i, JS_NewFloat64(ctx, found[i]), JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, result);
+            return JS_EXCEPTION;
+        }
+    }
+    return result;
+}
+
+/*
+ * __dom.svgDraw(source, spec, out): the area of an SVG image that spec (a Float64Array) says into out, a Uint8ClampedArray of
+ * its pixels (src/image/svg.rs: draw_into); true, or false with out as it was. source: as imageInfo's.
+ */
+FN(svgDraw)
+{
+    (void)this_val;
+    uint8_t *spec, *out;
+    size_t sn, on;
+    image_source s;
+    if (argc < 3 || canvas_view(ctx, argv[1], 1, &spec, &sn) || canvas_view(ctx, argv[2], 0, &out, &on) || canvas_overlap(out, on, spec, sn) ||
+        image_source_of(ctx, argv[0], &s) != 0)
+        return JS_FALSE;
+    uint32_t ok = 0;
+    uintptr_t s0 = (uintptr_t)s.p, o0 = (uintptr_t)out;
+    if (on == 0 || s.n == 0 || !(s0 < o0 + on && o0 < s0 + s.n))
+        ok = lfimage_svg_draw(s.p, s.n, s.text != NULL, (const double *)spec, sn / 8, out, on);
+    if (s.text != NULL)
+        JS_FreeCString(ctx, s.text);
+    return JS_NewBool(ctx, ok != 0);
+}
+
+/*
  * __dom.canvasText(spec, outline, out): a text's metrics, then its outline when `outline`, into the Float64Array `out`
  * (src/canvas_text.rs: lfcanvas_text); how many numbers, -(how many) when `out` is too short, 0 when none (`spec` not a
  * string, or longer than 4 MiB).
@@ -1435,9 +1509,11 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("keep", 1, js_keep),
     JS_CFUNC_DEF("reclaim", 0, js_reclaim),
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
+    JS_CFUNC_DEF("waiting", 0, js_waiting),
     JS_CFUNC_DEF("version", 0, js_version),
     JS_CFUNC_DEF("moved", 1, js_moved),
     JS_CFUNC_DEF("fieldName", 1, js_field_name),
+    JS_CFUNC_DEF("judge", 1, js_judge),
     JS_CFUNC_DEF("userAgent", 0, js_user_agent),
     JS_CFUNC_DEF("elements", 3, js_elements),
     JS_CFUNC_DEF("idb", 2, js_idb),
@@ -1445,6 +1521,8 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("image", 6, js_image),
     JS_CFUNC_DEF("imageInfo", 1, js_imageInfo),
     JS_CFUNC_DEF("imageDecode", 2, js_imageDecode),
+    JS_CFUNC_DEF("svgInfo", 1, js_svgInfo),
+    JS_CFUNC_DEF("svgDraw", 3, js_svgDraw),
     JS_CFUNC_DEF("imageRoom", 0, js_imageRoom),
     JS_CFUNC_DEF("canvasFill", 5, js_canvasFill),
     JS_CFUNC_DEF("canvasText", 3, js_canvasText),

@@ -127,7 +127,7 @@ public enum UiDocumentStatus : uint
     /// <summary>Internal tree corruption was detected.</summary>
     InvalidTree = 3,
     /// <summary>
-    /// A final style value is one L5 refuses: non-finite, negative where it must not be, a negative aspect ratio,
+    /// A final style value is non-finite, negative where a nonnegative value is required,
     /// or <see cref="UiAlign.Auto"/> as <see cref="UiStyle.AlignItems"/>. <see cref="UiBatchResult.ErrorNode"/>
     /// names the node.
     /// </summary>

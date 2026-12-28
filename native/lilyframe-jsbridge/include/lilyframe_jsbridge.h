@@ -44,6 +44,10 @@
  *   script.load  src -> the file's text, or nothing (it fails)
  *   fetch        {url, method, headers, body} -> {status, statusText, headers, body}, or nothing (a network error)
  *   focus        id; active -> the focused node's id, or nothing
+ *   page.wake    another page of the world left this one changes or a task: its turn is now
+ *   frame.open   id: the iframe's page of this origin has no script and its window is wanted now (lfjs_new_page, within)
+ *   frame.blank  "id realm mode": the iframe's empty page has something in it: shown from now on, in that realm
+ *                (lfjs_new_page, then __lily_attach with what __lily_load takes and "number"; the realm's clock is answered)
  */
 #ifndef LILYFRAME_JSBRIDGE_H
 #define LILYFRAME_JSBRIDGE_H
@@ -146,6 +150,19 @@ int lfjs_use_angle(const void *owner);
  */
 uint64_t lfjs_port_hub(lfjs *js);
 lfjs *lfjs_new_in_port_hub(lfjs_host host, void *user, size_t memory_limit, size_t stack_size, uint32_t flags, uint64_t hub);
+/*
+ * An iframe's page of the origin of the page of world js, in that same world: the two reach each other's objects, as HTML's
+ * similar-origin window agent has them. The host alone tells which pages are of one origin. lfjs_new_page makes one (realm 0)
+ * or takes the realm a "frame.blank" operation named; host and user are the page's own. Its number is the answer, 0 when none
+ * can be made (an engine without realms, too little stack: the page then gets a world of its own).
+ * Every other function called with js is for the page last entered by lfjs_enter_page (0 the world's own), which answers the
+ * one that was. lfjs_free_page lets one go, outside any entry; lfjs_free frees the world with those left.
+ * __lily_load then says "family":true; of an iframe's page, "pages" (the numbers in this world of the pages around it, the
+ * nearest first, -1 for one of another world) and "element" (its iframe's id in the nearest).
+ */
+int lfjs_new_page(lfjs *js, lfjs_host host, void *user, int realm);
+int lfjs_enter_page(lfjs *js, int page);
+void lfjs_free_page(lfjs *js, int page);
 void lfjs_set_budget(lfjs *js, uint32_t milliseconds);
 int lfjs_eval(lfjs *js, const char *code, size_t length, const char *filename, int module);
 int lfjs_call(lfjs *js, const char *name, const char *arg, size_t length);

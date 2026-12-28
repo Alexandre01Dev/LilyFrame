@@ -48,6 +48,10 @@
   let execClipboard = () => false;
   // What follows a change to an attribute: observers' records, the element's own steps, custom elements' callback.
   let attributeSteps = () => {};
+  // A style a script wrote is in the page as it wrote it, and says itself anew only once its attribute is read: before that,
+  // of one element, or of all of them (03-html.js).
+  let settleStyle = () => {}, settleStyles = () => {};
+  const settleFor = (selectors) => { if (typeof selectors !== 'string' || selectors.includes('style')) settleStyles(); };
   function changedAttribute(e, local, ns, old, value) {
     queueAttribute(e, local, ns, old);
     attributeSteps(e, local, ns, old, value);
@@ -103,7 +107,7 @@
     changedAttribute(e, local, ns, old, null);
     return attr || null;
   }
-  let observing = () => false;
+  let observing = () => false, observesOldValues = () => false;
 
   // Converting nodes and strings into a node (ParentNode and ChildNode methods).
   function convertNodes(nodes, doc) {
@@ -138,13 +142,15 @@
     }
     querySelector(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'querySelector': 1 argument required, but only 0 present.");
-      const r = N.query(this[ID], String(selectors), false);
+      settleFor(selectors);
+      const r = N.query(this[ID], tellFields(this[ID], String(selectors)), false);
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return wrap(r[0] || 0);
     }
     querySelectorAll(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'querySelectorAll': 1 argument required, but only 0 present.");
-      const r = N.query(this[ID], String(selectors), true);
+      settleFor(selectors);
+      const r = N.query(this[ID], tellFields(this[ID], String(selectors)), true);
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return staticList(r);
     }
@@ -292,15 +298,19 @@
     get slot() { return N.getAttr(this[ID], 'slot') ?? ''; }
     set slot(v) { setAttributeValue(this[ID], 'slot', v); }
     hasAttributes() { return N.attrCount(this[ID]) > 0; }
-    get attributes() { return namedMapOf(this[ID]); }
+    get attributes() { settleStyle(this[ID]); return namedMapOf(this[ID]); }
     getAttributeNames() {
       const e = this[ID];
       const out = [];
       for (let i = 0, n = N.attrCount(e); i < n; i++) out.push(N.attrAt(e, i, 4));
       return out;
     }
-    getAttribute(qualifiedName) { return N.getAttr(this[ID], String(qualifiedName)); }
-    getAttributeNS(namespace, localName) { return N.getAttrNS(this[ID], namespace || '', String(localName)); }
+    getAttribute(qualifiedName) {
+      qualifiedName = String(qualifiedName);
+      if (qualifiedName.length === 5) settleStyle(this[ID]);
+      return N.getAttr(this[ID], qualifiedName);
+    }
+    getAttributeNS(namespace, localName) { settleStyle(this[ID]); return N.getAttrNS(this[ID], namespace || '', String(localName)); }
     setAttribute(qualifiedName, value) {
       qualifiedName = String(qualifiedName);
       if (!validAttributeName(qualifiedName)) throw fail('InvalidCharacterError', `'${qualifiedName}' is not a valid attribute name.`);
@@ -335,6 +345,7 @@
     hasAttributeNS(namespace, localName) { return N.getAttrNS(this[ID], namespace || '', String(localName)) !== null; }
     getAttributeNode(qualifiedName) {
       const e = this[ID];
+      settleStyle(e);
       let qn = String(qualifiedName);
       if (htmlInHtml(e)) qn = asciiLower(qn);
       const i = findQualified(e, qn);
@@ -342,6 +353,7 @@
     }
     getAttributeNodeNS(namespace, localName) {
       const e = this[ID];
+      settleStyle(e);
       namespace = namespace || null;
       const count = N.attrCount(e);
       for (let i = 0; i < count; i++) if ((N.attrAt(e, i, 0) || null) === namespace && N.attrAt(e, i, 2) === String(localName)) return attrFor(e, i);
@@ -363,13 +375,15 @@
     }
     closest(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'closest': 1 argument required, but only 0 present.");
-      const r = N.closest(this[ID], String(selectors));
+      settleFor(selectors);
+      const r = N.closest(this[ID], tellFields(this[ID], String(selectors)));
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return wrap(r);
     }
     matches(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'matches': 1 argument required, but only 0 present.");
-      const r = N.matches(this[ID], String(selectors));
+      settleFor(selectors);
+      const r = N.matches(this[ID], tellFields(this[ID], String(selectors), true));
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return r;
     }
@@ -396,7 +410,7 @@
     }
     get innerHTML() { return serializeChildren(this[ID]); }
     set innerHTML(html) { setInnerHTML(this[ID], html); }
-    get outerHTML() { return N.string(this[ID], 6); }
+    get outerHTML() { settleStyles(); return N.string(this[ID], 6); }
     set outerHTML(html) {
       const id = this[ID];
       const parent = N.parent(id);
@@ -507,6 +521,8 @@
   const scrollState = new Map();
   const finite = (v) => (Number.isFinite(+v) ? +v : 0);
   function scrollTo(id, left, top) {
+    const away = layoutPage(id);
+    if (away !== null) { away.scrollTo(id, left, top); return; }
     if (scrollsViewport(id)) { scrollWindow(left, top, false); return; }
     // How far it scrolls is the layout's: what the page changed is laid out first.
     forceLayout();
@@ -551,14 +567,37 @@
   // Element.scrollIntoView (CSSOM View, "scroll an element into view"): each box that scrolls around the element,
   // innermost first, then the window, scrolled so that it shows it as block and inline ask ('start', 'center', 'end',
   // 'nearest'). The host's boxes are where they show, the window's and the boxes' scroll counted (as `box` and `layout`
-  // answer): the element followed as each box around it scrolls.
+  // answer): the element followed as each box around it scrolls. With its scroll-margin around it, in the scroll-padding of
+  // each scrollport (CSS Scroll Snap 1); one without a box scrolls nothing.
   function scrollIntoViewOf(id, block, inline) {
-    if (N.kind(id) !== 1 || !isConnected(id)) return;
-    bringIntoView(id, flatParent(id), boxOf(id), block, inline);
+    if (N.kind(id) !== 1 || !isConnected(id) || layoutOf(id)?.none) return;
+    let area = boxOf(id);
+    // (Not for what takes the focus, asked at every focus: it is most often in view already.)
+    const spaced = block !== 'shown';
+    if (spaced) {
+      const [top, right, bottom, left] = scrollSides(id, 'scroll-margin', 0, 0);
+      area = { x: area.x - left, y: area.y - top, width: area.width + left + right, height: area.height + top + bottom };
+    }
+    bringIntoView(id, flatParent(id), area, block, inline, spaced);
+  }
+  // An element's scroll-margin or scroll-padding, in pixels: top, right, bottom, left. (A percentage is of the scrollport, of
+  // `width` and `height`; `auto` is none.)
+  function scrollSides(id, name, width, height) {
+    const style = resolvedStyle(id, '');
+    return ['top', 'right', 'bottom', 'left'].map((side, i) => {
+      const v = style.value(`${name}-${side}`), n = parseFloat(v) || 0;
+      return v.endsWith('%') ? n * (i % 2 ? width : height) / 100 : n;
+    });
   }
   // The same for `area`, where it shows, a part of the element (a caret): `around`, the first box that may scroll to it.
   // 'shown', of what takes the focus: in the middle when none of it is in view, else as 'nearest' (Blink's).
-  function bringIntoView(id, around, area, block, inline) {
+  function bringIntoView(id, around, area, block, inline, spaced = false) {
+    // What of a scrollport is left inside its box's scroll-padding.
+    const inside = (p, [left, top, right, bottom], sx, sy) => {
+      if (!spaced || !p) return [left, top, right, bottom];
+      const pad = scrollSides(p, 'scroll-padding', (right - left) / sx, (bottom - top) / sy);
+      return [left + pad[3] * sx, top + pad[0] * sy, right - pad[1] * sx, bottom - pad[2] * sy];
+    };
     const delta = (start, size, portStart, portSize, how) => {
       const end = start + size, portEnd = portStart + portSize;
       if (how === 'start') return start - portStart;
@@ -579,7 +618,7 @@
       const s = scrollState.get(p) || { left: l.scrollX, top: l.scrollY };
       // Its scrollport where it is drawn; what it scrolls is in its own units (a box drawn at half its size scrolls
       // twice as far as the element moves on the screen).
-      const { port: [left, top, right, bottom], scale: [sx, sy] } = drawnPort(l);
+      const { port, scale: [sx, sy] } = drawnPort(l), [left, top, right, bottom] = inside(p, port, sx, sy);
       const dx = delta(x, area.width, left, right - left, inline);
       const dy = delta(y, area.height, top, bottom - top, block);
       // A box drawn flat, or so small that the distance in its units is not a number, is left where it is.
@@ -590,7 +629,8 @@
       y -= (now.top - s.top) * sy;
     }
     if (fixed) return;
-    const dx = delta(x, area.width, 0, viewport[0], inline), dy = delta(y, area.height, 0, viewport[1], block);
+    const [left, top, right, bottom] = inside(documentElementOf(N.main()), [0, 0, viewport[0], viewport[1]], 1, 1);
+    const dx = delta(x, area.width, left, right - left, inline), dy = delta(y, area.height, top, bottom - top, block);
     if (dx || dy) scrollWindow(windowScroll.x + dx, windowScroll.y + dy, false);
   }
 
@@ -657,6 +697,7 @@
   const alreadyStarted = new Set();
   function serializeChildren(id, options) {
     void options;
+    settleStyles();
     return N.string(id, 5);
   }
 
@@ -677,6 +718,8 @@
     if (computedDeclsCache.size) computedDeclsCache.clear();
   }
   function layoutOf(id) {
+    const away = layoutPage(id);
+    if (away !== null) return away.layoutOf(id);
     const h = N.hostId(id);
     if (numberIsNaN(h)) return null;
     forceLayout();
@@ -721,6 +764,8 @@
     return { port: [left, top, left + l.clientWidth * sx, top + l.clientHeight * sy], scale: [sx, sy] };
   }
   function boxOf(id) {
+    const away = layoutPage(id);
+    if (away !== null) return away.boxOf(id);
     const h = N.hostId(id);
     if (numberIsNaN(h)) return new DOMRect(0, 0, 0, 0);
     forceLayout();
@@ -738,6 +783,8 @@
   // An element's boxes where they show: one for each line an inline element is on (from the host's lines; an older host's: its
   // border box), none for an element without a box.
   function rectsOf(id) {
+    const away = layoutPage(id);
+    if (away !== null) return away.rectsOf(id);
     const h = N.hostId(id);
     if (numberIsNaN(h)) return [];
     forceLayout();

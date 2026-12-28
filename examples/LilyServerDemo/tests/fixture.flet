@@ -1,0 +1,47 @@
+role server
+include lilyframe;
+import api.{NoteInput, Note, Summary};
+import contract.{saveNote, summary};
+
+const api = LilyServer("http://notes.example", 512);
+var writes = 0;
+var failures = 0;
+api.onFailure = fun(ctx: Context, fault: Error) { failures += 1; };
+api.before(fun(ctx: Context): Reply? {
+    if (ctx.header("x-stop") == "yes") { return problem(429, "slow_down"); }
+    ctx.state["scope"] = ctx.header("x-test-scope") ?? "read";
+    return null;
+});
+api.after(fun(ctx: Context, result: Reply) { result.header("X-Observed", "yes"); });
+
+// A deterministic scope for this fixture only. Applications resolve it from an authenticated identity.
+fun allowed(ctx: Context): Reply? {
+    if (ctx.state["scope"] != "write") { return problem(403, "read_only"); }
+    return null;
+}
+
+fun add(ctx: Context, input: NoteInput): Note {
+    if (input.text == "fail") { throw Error("TEST", "PRIVATE_DETAIL"); }
+    writes += 1;
+    return Note(id: writes, text: input.text);
+}
+
+fun checkNote(ctx: Context, input: NoteInput): Reply? {
+    if (input.text == "reserved") { return problem(409, "reserved"); }
+    return null;
+}
+
+exposeChecked(api, saveNote(), allowed, checkNote, add);
+provide(api, summary(), publicAccess, fun(ctx: Context): Summary { return Summary(count: writes); });
+api.get("/probe/{name}", publicAccess, fun(ctx: Context): Reply {
+    return htmlReply(htmlText(ctx.params["name"]) + " / " + htmlText(ctx.query.get("value") ?? ""));
+});
+api.get("/failures", publicAccess, fun(ctx: Context): Reply { return textReply(str(failures)); });
+api.route("PATCH", "/edit", allowed, fun(ctx: Context): Reply { return textReply(ctx.body, 202); });
+var duplicate = false;
+try {
+    expose(api, saveNote(), publicAccess, add);
+} catch (fault: Error) { duplicate = fault.code == "LILY_DUPLICATE"; }
+if (!duplicate) { panic("A duplicate public route replaced a guarded one."); }
+api.listen(0);
+print(api.http.url);

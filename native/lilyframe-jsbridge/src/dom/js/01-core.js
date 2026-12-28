@@ -9,6 +9,10 @@
   const realmParent = globalThis.__lily_realm_parent;
   // The world's DOM state an iframe's realm shares with its parent's, given by the engine (never a global a page reads).
   const realmShared = globalThis.__lily_realm_shared;
+  // The number of the world's page this realm is, one its host shows: 0 its own, else an iframe's of the same origin
+  // (0869-pages.js).
+  const realmPage = globalThis.__lily_realm_page ?? 0;
+  const shared = realmShared || { wrappers: new Map() };
   const newRealm = globalThis.__lily_new_realm;
   // An iframe's realm let go by the engine once its page is gone (086-frames.js's retire): freed when nothing holds it.
   const releaseRealm = typeof globalThis.__lily_release_realm === 'function' ? globalThis.__lily_release_realm : null;
@@ -43,7 +47,7 @@
   const nativeErrorWhere = globalThis.__lily_error_where;
   // LFJS_CONSOLE_DETAIL: the console's detailed text for developers (07-window.js), told by the engine to every realm.
   const consoleDetail = globalThis.__lily_console_detail === true;
-  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_new_realm', '__lily_release_realm',
+  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_realm_page', '__lily_new_realm', '__lily_release_realm',
     '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary', '__lily_base64', '__lily_utf8', '__lily_from_utf8', '__lily_time_zone', '__lily_value_kind',
     '__lily_error_where', '__lily_console_detail']) delete globalThis[k];
   // A worker's scope keeps the engine's own globals and a worker's (0865-workers.js): those the engine had, noted now.
@@ -72,25 +76,25 @@
   // A value the web's APIs take as a string (WebIDL's DOMString), converted with String as the DOM started.
   const hostText = (v) => hostStringOf(v);
   const hostString = (s) => hostStringify(typeof s === 'string' ? s : '' + (s === undefined || s === null ? '' : typeof s === 'object' || typeof s === 'function' ? '' : s));
-  // (Counted while one runs: the native side frees nodes only when no script of this realm is under way, the host
-  // having called no entry of the page from inside a host call: `reclaimNodes`, 09-host.js.)
-  let hostDepth = 0;
+  // (Counted while one runs: the native side frees nodes only when no script of the world is under way, the host
+  // having called no entry of a page from inside a host call: `reclaimNodes`, 09-host.js.)
+  const hostCalls = shared.hostCalls || (shared.hostCalls = { __proto__: null, now: 0 });
   const hostCall = (op, arg) => {
-    hostDepth++;
+    hostCalls.now++;
     try {
       return host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : hostStringify(arg));
     } finally {
-      hostDepth--;
+      hostCalls.now--;
     }
   };
   // An operation whose argument is `head`, then a typed array's bytes as they are, never made text (`__lily_host`'s third
   // argument: a canvas's pixels, 09-host.js).
   const hostCallBytes = (op, head, bytes) => {
-    hostDepth++;
+    hostCalls.now++;
     try {
       return host(op, head, bytes);
     } finally {
-      hostDepth--;
+      hostCalls.now--;
     }
   };
   const hostJson = (op, arg) => {
@@ -381,7 +385,6 @@
   const ID = Symbol.for('lily.node');
   // (Given to an iframe's realm by the engine, __lily_new_realm's third argument: no global holds it, a page's script
   // cannot reach the world's wrappers, its trusted events or its realms' hooks.)
-  const shared = (realmParent && realmShared) || { wrappers: new Map() };
   const wrappers = shared.wrappers;
   let allowConstruct = 0;
   const idOf = (node) => (node !== null && typeof node === 'object' ? node[ID] : undefined);
@@ -793,11 +796,15 @@
 
   // ---- EventTarget (events.js fills dispatch in). ----
 
+  // What stands for an iframe's window (`contentWindow`, 0863-goes.js) -> the window it stands for now: its listeners are that
+  // one's.
+  const standIns = shared.standIns || (shared.standIns = new WeakMap());
+  const eventTargetOf = (t) => (t !== null && typeof t === 'object' ? standIns.get(t)?.() ?? t : t);
   class EventTarget {
     constructor() {}
-    addEventListener(type, callback, options) { addListener(this, type, callback, options); }
-    removeEventListener(type, callback, options) { removeListener(this, type, callback, options); }
-    dispatchEvent(event) { return dispatchFromScript(this, event); }
+    addEventListener(type, callback, options) { addListener(eventTargetOf(this), type, callback, options); }
+    removeEventListener(type, callback, options) { removeListener(eventTargetOf(this), type, callback, options); }
+    dispatchEvent(event) { return dispatchFromScript(eventTargetOf(this), event); }
   }
 
   // ---- Node. ----
@@ -1251,6 +1258,7 @@
     if (N.kind(id) === 9) return;
     if (old === doc) return;
     const brings = N.adopt(id, doc);
+    if (worldPages.count > 1) pageCrossed(id, old, doc);
     rangesAdopted(old);
     if (brings & (BRINGS_IMG | BRINGS_PICTURE)) picturesBrought(id, brings, old);
     if (brings & BRINGS_MEDIA) mediaBrought(id);
@@ -1271,6 +1279,7 @@
   }
   function cloneId(id, deep, owner) {
     const k = N.kind(id);
+    if (deep) settleStyles(); else settleStyle(id);
     const copy = N.clone(id, deep ? 1 : 0, owner);
     if (k === 9) {
       const d = documents.get(id) || { kind: 'html', type: 'text/html', url: 'about:blank' };

@@ -1069,6 +1069,22 @@ impl Context {
         }
     }
 
+    /// Whether the context uses object `id`: it is bound, or something that is there holds it. (A program in use and the
+    /// shaders of one are as good deleted, as WebGL keeps them.)
+    fn in_use(&self, id: u32, kind: Kind) -> bool {
+        match kind {
+            Kind::Program | Kind::VertexShader | Kind::FragmentShader | Kind::Sync => false,
+            Kind::Texture => self.units.iter().any(|u| [u.t2d, u.cube, u.t3d, u.t2da].contains(&id)) || self.held(id, kind),
+            Kind::Buffer => self.buffers.values().any(|b| *b == id) || self.held(id, kind),
+            Kind::Renderbuffer => self.renderbuffer == id || self.held(id, kind),
+            Kind::Framebuffer => self.draw_fb == id || self.read_fb == id,
+            Kind::VertexArray => self.vao == id,
+            Kind::Sampler => self.units.iter().any(|u| u.sampler == id),
+            Kind::TransformFeedback => self.tf == id,
+            Kind::Query => self.queries.values().any(|q| *q == id),
+        }
+    }
+
     /// Deleted object `id` forgotten at once when nothing holds it, its bytes given back to the page (the executor
     /// freed it when it was deleted, or frees it now that nothing holds it); then the deleted ones it alone held (a
     /// framebuffer's texture, a vertex array's buffer, a program's shader).
@@ -1210,6 +1226,10 @@ impl Context {
             }
             deleteObject => {
                 let kind = kind_of(a.u(0)).ok_or(INVALID_ENUM)?;
+                // (1: the page names it no more, nothing says it is to go: false where something still uses it.)
+                if a.u(2) == 1 && self.in_use(a.u(1), kind) {
+                    return Ok(Ret::Bool(false));
+                }
                 self.delete(kind, a.u(1), b)?;
                 Ret::Undefined
             }
@@ -3920,7 +3940,7 @@ impl Context {
         let unpremultiply = self.attrs.premultiplied && self.attrs.alpha;
         let Some(e) = self.exec.as_mut() else { return false };
         // (By the GPU alone, where the program that shows it says it can.)
-        let shared = read && shown && crate::shared::wanted() && e.present_shared(unpremultiply).is_some_and(|handle| crate::shared::mark(out, handle));
+        let shared = read && shown && crate::shared::wanted() && e.present_shared(unpremultiply).is_some_and(|texture| crate::shared::mark(out, texture));
         let ok = shared || read && e.present(out, unpremultiply);
         if mode != 0 && read {
             self.dirty = false;

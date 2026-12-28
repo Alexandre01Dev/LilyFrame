@@ -1,0 +1,10 @@
+project lilyframe.orm {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Map typed records to tables with owner and revision checks"
+    include std
+    dependencies {
+        lilyframe.database { path = "../lilyframe.database" }
+        lilyframe.cache { path = "../lilyframe.cache" }
+    }
+}

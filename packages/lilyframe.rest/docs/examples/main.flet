@@ -1,0 +1,6 @@
+import lilyframe.rest.{RequestPath};
+
+const target = RequestPath("/notes");
+target.query("field", "title");
+target.query("value", "\"red & blue\"");
+print(target.url());

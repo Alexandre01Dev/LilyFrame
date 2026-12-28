@@ -24,6 +24,7 @@ pub mod image;
 pub mod canvas2d;
 /// What the V8 bridge checks and changes in a WebAssembly module before compiling it (its size, its memories' maximum).
 pub mod wasm;
+mod fields;
 mod json;
 mod panics;
 pub mod latin1;
@@ -61,76 +62,36 @@ pub const LFJS_INTERRUPTED: c_int = 2;
 pub const LFJS_NO_FUNCTION: c_int = 3;
 pub const LFJS_DOM: u32 = 1;
 
-/// The emulated DOM, run first in a world created with `LFJS_DOM`: its JavaScript surface (src/dom/js, one scope) over
-/// the native DOM (src/dom, reached through `__dom`). QuickJS's has the Intl of 015-intl.js (QuickJS has none; V8 has
-/// ICU's).
-///
-/// (Before its end, in the build of this crate's own tests alone: src/tests/hooks.js.)
+#[cfg(any(test, not(feature = "compact-dom")))]
+include!("dom_source.rs");
+
+/// The emulated DOM, run first in a world created with `LFJS_DOM`. Only the crate's tests install extra hooks.
 #[cfg(test)]
-macro_rules! test_hooks {
-    () => {
-        include_str!("tests/hooks.js")
-    };
+pub static DOM_SOURCE: &str = dom_source!(cfg!(target_os = "macos"), include_str!("tests/hooks.js"));
+#[cfg(all(not(test), not(feature = "compact-dom")))]
+pub static DOM_SOURCE: &str = dom_source!(cfg!(target_os = "macos"), "");
+
+/// The C ABI and V8 borrow this NUL-terminated source for the lifetime of the process.
+#[cfg(all(not(test), feature = "compact-dom"))]
+pub static DOM_SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(unpack_dom);
+
+#[cfg(feature = "compact-dom")]
+fn unpack_dom() -> String {
+    let len: usize = include!(concat!(env!("OUT_DIR"), "/dom.len"));
+    // Keep the header and the DEFLATE stream together for the launcher's feature scan.
+    #[used]
+    static BLOCK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dom.deflate"));
+    let packed = &BLOCK[b"LFJS_DOM_v1\0".len() + 8..];
+    let bytes = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, len).expect("embedded DOM");
+    assert!(bytes.len() == len && bytes.last() == Some(&0));
+    String::from_utf8(bytes).expect("embedded DOM is UTF-8")
 }
-#[cfg(not(test))]
-macro_rules! test_hooks {
-    () => {
-        ""
-    };
+
+#[cfg(all(test, feature = "compact-dom"))]
+#[test]
+fn compact_dom_matches_the_production_script_byte_for_byte() {
+    assert!(unpack_dom() == dom_source!(cfg!(target_os = "macos"), ""));
 }
-macro_rules! dom_source {
-    ($($intl:tt)*) => {
-        concat!(
-            include_str!("dom/js/01-core.js"),
-            $($intl)*
-            include_str!("dom/js/02-element.js"),
-            "const OLD_NAMES = `",
-            include_str!("../../lilyframe-compiler/src/old_names.txt"),
-            "`;\n",
-            include_str!("dom/js/03-html.js"),
-            include_str!("dom/js/04-document.js"),
-            include_str!("dom/js/05-events.js"),
-            include_str!("dom/js/06-observers.js"),
-            // The machine the bridge was built for, as navigator says it (a page's scripts pick their keys and fonts by it).
-            "  const lilyMacintosh = ",
-            cfg!(target_os = "macos"),
-            ";\n",
-            include_str!("dom/js/07-window.js"),
-            include_str!("dom/js/075-streams.js"),
-            include_str!("dom/js/076-crypto.js"),
-            include_str!("dom/js/076-net.js"),
-            include_str!("dom/js/08-range.js"),
-            include_str!("dom/js/085-insertion.js"),
-            include_str!("dom/js/086-frames.js"),
-            include_str!("dom/js/0861-geometry.js"),
-            include_str!("dom/js/0862-svg-geometry.js"),
-            include_str!("dom/js/0863-goes.js"),
-            include_str!("dom/js/0864-canvas.js"),
-            include_str!("dom/js/0865-workers.js"),
-            include_str!("dom/js/0866-indexeddb.js"),
-            include_str!("dom/js/0867-animations.js"),
-            include_str!("dom/js/0868-cache-storage.js"),
-            include_str!("dom/js/087-observable.js"),
-            include_str!("dom/js/088-xpath.js"),
-            include_str!("dom/js/089-opaque-range.js"),
-            include_str!("dom/js/0895-select.js"),
-            include_str!("dom/js/0896-top-layer.js"),
-            include_str!("dom/js/0897-editing.js"),
-            include_str!("dom/js/0898-composition.js"),
-            include_str!("dom/js/0898-fullscreen.js"),
-            include_str!("dom/js/0899-fonts.js"),
-            include_str!("dom/js/0899-formatting.js"),
-            include_str!("dom/js/09-host.js"),
-            test_hooks!(),
-            include_str!("dom/js/99-end.js"),
-            "\0"
-        )
-    };
-}
-#[cfg(any(lfjs_quickjs, feature = "hermes"))]
-pub static DOM_SOURCE: &str = dom_source!(include_str!("dom/js/015-intl.js"),);
-#[cfg(any(feature = "v8", feature = "jsc"))]
-pub static DOM_SOURCE: &str = dom_source!();
 
 // The engine's side: lilyjs.c (QuickJS) or v8world.rs (V8), the same functions.
 #[cfg(feature = "v8")]
@@ -179,6 +140,9 @@ unsafe extern "C" {
     fn lilyjs_run_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int;
     fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32;
     fn lilyjs_user(js: *mut Lfjs) -> *mut c_void;
+    fn lilyjs_new_page(js: *mut Lfjs, user: *mut c_void, realm: c_int) -> c_int;
+    fn lilyjs_enter_page(js: *mut Lfjs, page: c_int) -> c_int;
+    fn lilyjs_free_page(js: *mut Lfjs, page: c_int);
     fn lilyjs_set_dom_bytecode(js: *mut Lfjs, data: *const u8, length: usize);
     fn lilyjs_install_dom(js: *mut Lfjs, dom: *mut c_void);
     fn lilyjs_dom(js: *mut Lfjs) -> *mut c_void;
@@ -678,8 +642,31 @@ unsafe fn free_world(js: *mut Lfjs) {
     // What the bridge keeps for the world is keyed by its id, never reused, and let go before the engine's world: a
     // world made on another thread meanwhile may get this address, never this one's grants, keys or jobs (the
     // integration's F3-e). The World itself goes last: the engine's host calls, while its world goes, still reach it.
+    if !js.is_null() {
+        unsafe { lilyjs_enter_page(js, 0) };
+    }
     let world = world::World::take(js);
+    // (Its iframes' pages that the host has not let go before it.)
+    let pages: Vec<*mut world::World> = unsafe { world.as_ref() }.map(|w| w.pages.take().into_iter().map(|(_, p)| p).collect()).unwrap_or_default();
+    for &page in &pages {
+        let_go(unsafe { &*page });
+    }
     if let Some(w) = unsafe { world.as_ref() } {
+        let_go(w);
+    }
+    unsafe { lilyjs_free(js) };
+    for page in pages {
+        world::World::release(page);
+    }
+    world::World::release(world);
+}
+
+/// What the bridge keeps for a page let go: its workers, its ports, its keys. Once: a page that left before its world does.
+fn let_go(w: &world::World) {
+    if w.left.replace(true) {
+        return;
+    }
+    {
         // Its workers stopped, on their threads (workers.rs), and its own ports closed.
         workers::release(w);
         if let Some(ports) = w.slot_if_made::<ports::Ports>() {
@@ -700,8 +687,99 @@ unsafe fn free_world(js: *mut Lfjs) {
             v8world::release_wasm_transit(hub, w.id, last_page);
         }
     }
-    unsafe { lilyjs_free(js) };
-    world::World::release(world);
+}
+
+/// An iframe's page of the origin of world `js`'s page, in that same world: its window and its page's reach each other's
+/// objects, as HTML's similar-origin window agent has them. The host tells which pages are of one origin; one of another
+/// origin gets a world of its own (`lfjs_new_in_port_hub`). `host` and `user` are this page's own, as `lfjs_new`'s; it is
+/// granted nothing until `lfjs_set_capabilities`, and shares its page's ports, memory limit and stack. `realm`: 0, or what a
+/// `frame.blank` operation named: an iframe's empty page that the page around it wrote in, which the host shows from now on.
+///
+/// Every other function called with `js` is for the page last entered (`lfjs_enter_page`): its number is the answer, 0 when
+/// no page can be made here (an engine without realms: the page then gets a world of its own).
+///
+/// # Safety
+/// `js` is a live world of `LFJS_DOM`, outside any entry of its scripts but a host call; `host` stays callable, with `user`,
+/// until `lfjs_free_page`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_new_page(js: *mut Lfjs, host: LfjsHost, user: *mut c_void, realm: c_int) -> c_int {
+    if js.is_null() || too_little_stack() {
+        return 0;
+    }
+    let was = unsafe { lilyjs_enter_page(js, 0) };
+    let Some(first) = world::World::of(js) else { return 0 };
+    let world = world::World::new(host, user);
+    // SAFETY: just made.
+    let w = unsafe { &*world };
+    w.first.set(first);
+    w.limits.set(first.limits.get());
+    *w.memory.borrow_mut() = first.memory.borrow().clone();
+    let hub = first.slot::<ports::Ports>().hub.clone();
+    ports::register(&hub);
+    hub.join_page();
+    w.put_slot(ports::Ports::shared(hub));
+    world::World::register(world, js);
+    let page = unsafe { lilyjs_new_page(js, world.cast(), realm) };
+    if page == 0 {
+        let_go(w);
+        world::World::release(world);
+    } else {
+        first.pages.borrow_mut().push((page, world));
+        share_memory(js, first, true);
+    }
+    unsafe { lilyjs_enter_page(js, was) };
+    page
+}
+
+/// A page comes in the world of page `first`, or goes from it: the memory its scripts may use comes and goes with it, as
+/// when each page was a world of its own. (All of a page's iframes had the 64 MB of the page alone: a dozen of them, and its
+/// workers did not start, its pictures did not come, a word of it nowhere.)
+fn share_memory(js: *mut Lfjs, first: &world::World, comes: bool) {
+    let family = first.memory.borrow().clone();
+    let limit = family.join(first.limits.get().0, comes);
+    if limit > 0 {
+        // SAFETY: a live world, on its thread.
+        unsafe { lilyjs_set_memory_limit(js, limit) };
+    }
+}
+
+/// The page of world `js` the next calls are for (`lfjs_new_page`'s number, 0 the world's own); the one they were for.
+///
+/// # Safety
+/// `js` is a live world, `page` one of its pages.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_enter_page(js: *mut Lfjs, page: c_int) -> c_int {
+    if js.is_null() { 0 } else { unsafe { lilyjs_enter_page(js, page) } }
+}
+
+/// A page of world `js` gone (navigated away, its iframe taken out): its workers, ports and keys, its window once no script
+/// holds it. The world's own (0) may go before the others: it runs nothing any more, and is freed with the world.
+///
+/// # Safety
+/// `js` is a live world, outside any entry; `page` is not used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_free_page(js: *mut Lfjs, page: c_int) {
+    if js.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        lilyjs_enter_page(js, 0);
+        let Some(first) = world::World::of(js) else { return };
+        lilyjs_enter_page(js, page);
+        lilyjs_call(js, c"__lily_gone".as_ptr(), c"".as_ptr(), 0);
+        lilyjs_enter_page(js, 0);
+        if page == 0 {
+            let_go(first);
+            return;
+        }
+        let at = first.pages.borrow().iter().position(|(p, _)| *p == page);
+        let Some(at) = at else { return };
+        let (_, world) = first.pages.borrow_mut().remove(at);
+        let_go(&*world);
+        lilyjs_free_page(js, page);
+        world::World::release(world);
+        share_memory(js, first, false);
+    }));
 }
 
 /// What the host grants the world's scripts beyond the DOM (caps.rs: the network now; storage, crypto, the GPU, audio
@@ -821,10 +899,17 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
         if !dom.is_null() {
             let text = if arg.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, length) } };
             let idb::LoadSaid { href, network, no_web_security, opaque } = std::str::from_utf8(text).map(idb::load_said).unwrap_or_default();
+            let first = world::World::of(js).and_then(world::World::beside);
             // (An opaque origin's page, as the host says it: no origin's storage, whatever its address, as if opaque.)
-            unsafe { (*dom).idb.host_loaded(if opaque { None } else { href.as_deref() }) };
+            if first.is_none() {
+                unsafe { (*dom).idb.host_loaded(if opaque { None } else { href.as_deref() }) };
+            }
             // A page from the web whose network is its app's: as the host says it (trust.rs's `navigate`).
-            if let Some(w) = world::World::of(js) {
+            if let (Some(w), Some(first)) = (world::World::of(js), first) {
+                // (An iframe's page in its page's world is of its origin, whatever its address: a srcdoc's has none.)
+                w.network_page.set(first.network_page.get());
+                w.web_origin.borrow_mut().clone_from(&first.web_origin.borrow());
+            } else if let Some(w) = world::World::of(js) {
                 // (And no `storage` capability at all, whatever the host declared: a second guard beside the origin
                 // pinned with none, so that no later code reading the capability alone gives such a page a storage.)
                 if opaque && w.withdraw("storage") {
@@ -867,8 +952,10 @@ fn entered(js: *mut Lfjs, f: impl FnOnce() -> c_int) -> c_int {
     // (Counted as entered before its workers are served: a host that enters the world again while it answers one of
     // their requests is inside an entry, and serves no other request there. The security audit of 2026-11-25, W5 and
     // its mutant X1.)
-    let outermost = w.entries.get() == 0;
-    w.entries.set(w.entries.get() + 1);
+    // (Of all the world's pages: one entered while another's script asks the host something is inside that entry.)
+    let all = w.beside().unwrap_or(w);
+    let outermost = all.entries.get() == 0;
+    all.entries.set(all.entries.get() + 1);
     if outermost {
         workers::serve(w, js);
     }
@@ -876,7 +963,7 @@ fn entered(js: *mut Lfjs, f: impl FnOnce() -> c_int) -> c_int {
     if outermost {
         workers::serve(w, js);
     }
-    w.entries.set(w.entries.get() - 1);
+    all.entries.set(all.entries.get() - 1);
     status
 }
 

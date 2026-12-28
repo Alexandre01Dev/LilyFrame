@@ -20,3 +20,9 @@ record = []
 lilyframe_svg = { path = "../lilyframe-svg" }
 # Taffy 0.15.0 (MIT) at 1abd8ee, vendored in ../vendor/taffy with only the features the comparison builds: no other crate.
 taffy = { path = "../vendor/taffy", optional = true, default-features = false, features = ["std", "flexbox", "block_layout", "content_size"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

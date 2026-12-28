@@ -1,0 +1,18 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "Sample catalog", "version": "1.0.0"},
+  "paths": {
+    "/items/{id}": {
+      "get": {
+        "operationId": "getItem",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {
+          "200": {"description": "Found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Item"}}}}
+        }
+      }
+    }
+  },
+  "components": {"schemas": {
+    "Item": {"type": "object", "required": ["title", "active"], "properties": {"title": {"type": "string"}, "active": {"type": "boolean"}}}
+  }}
+}

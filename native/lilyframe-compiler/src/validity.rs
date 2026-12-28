@@ -94,7 +94,7 @@ const OTHER_PROPERTIES: &[&str] = &[
     "grid-column-start", "grid-column-end", "grid-area", "place-items", "place-content", "place-self", "transform",
     "contain", "visibility", "white-space", "word-break", "overflow-wrap", "vertical-align", "font", "font-weight",
     "scrollbar-width", "scrollbar-gutter", "content-visibility", "box-shadow", "font-family",
-    "font-stretch", "text-transform", "line-break", "hyphens", "hyphenate-limit-chars", "hyphenate-character", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse",
+    "font-stretch", "text-transform", "text-decoration-inset", "line-break", "hyphens", "hyphenate-limit-chars", "hyphenate-character", "text-wrap", "text-wrap-mode", "text-wrap-style", "white-space-collapse",
     "zoom", "columns", "column-count", "column-width", "container", "container-name", "container-type",
     "list-style-position", "box-decoration-break", "shape-outside", "-webkit-box-sizing", "animation",
     "animation-name", "animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count",
@@ -193,7 +193,7 @@ const SIZE_PROPERTIES: &[&str] = &[
     "min-inline-size", "min-block-size", "max-inline-size", "max-block-size",
 ];
 
-pub const WIDE_KEYWORDS: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer"];
+pub const WIDE_KEYWORDS: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer", "revert-rule"];
 
 pub(crate) const LENGTH_UNITS: &[&str] = &[
     "px", "em", "rem", "%", "vw", "vh", "vmin", "vmax", "ch", "ex", "cm", "mm", "in", "pt", "pc", "q", "fr", "lh",
@@ -322,6 +322,10 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if matches!(property, "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try" | "position-visibility") {
         return crate::anchor::declaration(property, value).is_some();
     }
+    // (Its words apart.)
+    if property == "text-indent" && let Some((length, 1..)) = crate::compiler::indent_words(value) {
+        return is_valid(property, &length);
+    }
     if value.contains("anchor") && calls_unresolved(value) {
         // (A shorthand of four sides: each as its own; `apply` splits it so.)
         if matches!(property, "inset" | "margin") {
@@ -329,6 +333,11 @@ pub fn is_valid(property: &str, value: &str) -> bool {
             let own = |at: usize| if property == "margin" { ["margin-top", "margin-right", "margin-bottom", "margin-left"][at] } else { ["top", "right", "bottom", "left"][at] };
             let side = |at: usize| sides.get(at).or_else(|| sides.get(at.wrapping_sub(2))).unwrap_or(&sides[0]);
             return (1..=4).contains(&sides.len()) && (0..4).all(|at| is_valid(own(at), side(at)));
+        }
+        // (The two of an axis, whichever sides those are in its element's flow.)
+        if let Some(own) = [("inset-block", "top"), ("inset-inline", "left"), ("margin-block", "margin-top"), ("margin-inline", "margin-left")].iter().find(|(both, _)| *both == property) {
+            let sides = crate::values::words(value);
+            return (1..=2).contains(&sides.len()) && sides.iter().all(|side| is_valid(own.1, side));
         }
         return matches!(crate::anchor::declaration(property, value), Some(crate::anchor::Anchored::Rule(..) | crate::anchor::Anchored::Formula(_) | crate::anchor::Anchored::Invalid));
     }
