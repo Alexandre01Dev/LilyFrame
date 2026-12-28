@@ -20,7 +20,7 @@ const under = (e, what, f) => { let was = null; const tell = n => { if (n !== wa
 
 export const huds = {
   adventure(t) {
-    const e = from(`<section class="hud adventure">${compass(t, true)}<div class="chart"><div><canvas width="312" height="264"></canvas>${LAMPS.map(() => '<i></i>').join('')}${art('me')}</div></div><div class="task"><p>${t.task}</p><div><ol>${LAMPS.map((_, i) => `<li data-lamp="${i}">${art('lantern')}<span>${t.names[i]}</span></li>`).join('')}</ol><b><span class="count">0</span>/5</b></div></div>
+    const e = from(`<section class="hud adventure">${compass(t, true)}<div class="chart"><div><canvas width="312" height="264"></canvas>${LAMPS.map(() => '<i></i>').join('')}${art('me')}</div></div><div class="task"><p>${t.task}</p><div><ol>${LAMPS.map((_, i) => `<li data-lamp="${i}">${art('lantern')}<span>${t.names[i]}</span></li>`).join('')}</ol><b><span>0</span>/5</b></div></div>
       <div class="aim"><i><svg viewBox="-20 -20 40 40"><circle r="15"/><circle class="part" r="15" pathLength="1"/></svg>${art('lantern')}</i><p></p></div>
       <div class="life"><div>${art('lotus')}<b>100</b></div><span><i></i><em>${t.health}</em></span></div><ol class="bag">${KINDS.map((n, i) => `<li class="${i ? '' : 'held'}">${art(n)}<small></small><span>${t.objects[i]}<em>${t.uses[i]}</em></span></li>`).join('')}</ol><i class="hurt"></i></section>`)
     const $ = s => e.querySelector(s), aim = $('.aim'), dots = [...e.querySelectorAll('.task li')], part = $('.part'), items = [...e.querySelectorAll('.bag li')], chart = $('.chart'), marks = [...chart.querySelectorAll('i')], me = chart.querySelector('img'); ground($('.chart canvas')); marks.forEach((m, i) => { m.style.left = (LAMPS[i].x + .5) / 52 * 100 + '%'; m.style.top = (LAMPS[i].z + .5) / 44 * 100 + '%' })
@@ -31,7 +31,7 @@ export const huds = {
       stand() { const d = self.last; if (!d) return; me.style.left = clamp(d.eye[0] / 52 * 100, 1, 99).toFixed(2) + '%'; me.style.top = clamp(d.eye[2] / 44 * 100, 1, 99).toFixed(2) + '%'; me.style.rotate = d.turn.toFixed(3) + 'rad'; marks.forEach((m, i) => m.classList.toggle('lit', d.lamps[i] > .5)) },
       /** Shows one lamp on the map, or all those that are dark (-1). */
       call(n) { marks.forEach((m, i) => { m.classList.remove('called'); void m.offsetWidth; m.classList.toggle('called', i === n || (n === -1 && !m.classList.contains('lit'))) }) }, draw(d) {
-      turnCompass($('.compass'), d); const lit = d.lamps.filter(v => v > .5).length; dots.forEach((n, i) => n.classList.toggle('lit', d.lamps[i] > .5)); say($('.count'), String(lit))
+      turnCompass($('.compass'), d); const lit = d.lamps.filter(v => v > .5).length; dots.forEach((n, i) => n.classList.toggle('lit', d.lamps[i] > .5)); say($('.task b span'), String(lit))
       say($('.life b'), String(round(this.health))); $('.life i').style.transform = `scaleX(${(this.health / 100).toFixed(3)})`; const bag = d.bag ?? { orange: this.oranges }; items.forEach((li, i) => { const n = bag[KINDS[i]] ?? 1; say(li.querySelector('small'), n > 1 ? String(n) : ''); li.classList.toggle('none', !n) })
       this.last = d; if (this.open) this.stand()
       // (`goal`: when one plays, the lamp to go to; else it is the flight's, the first one)

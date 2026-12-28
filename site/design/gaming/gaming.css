@@ -41,6 +41,15 @@
 .tag{position:absolute;left:8px;top:-58px;padding:0;color:#EAF6F4;font-weight:500;font-size:25px;opacity:0;transition:opacity .4s;pointer-events:none}[data-view=over] .tag{opacity:1;transition-delay:.9s}
 .t0{left:auto;right:8px;top:auto;bottom:-62px}.t1{transform:translateZ(var(--gap,190px))}.t2{transform:translateZ(calc(var(--gap,190px)*2))}
 
+/* for a moment, one piece of the interface and its lines: the rest steps back */
+.peek{position:absolute;inset:0;transform:translateZ(calc(var(--gap,0px) + 2px));transform-style:preserve-3d;pointer-events:none}.peek svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;fill:none;stroke:var(--sun);stroke-width:2.5;opacity:0;transition:opacity .3s}.peek path{stroke-dasharray:1;stroke-dashoffset:1}.peek circle{fill:var(--sun);stroke:none}
+.peeks .peek svg{opacity:1}.peeks .peek path{stroke-dashoffset:0;transition:stroke-dashoffset .4s .25s cubic-bezier(.3,.8,.3,1)}
+.world canvas{transition:opacity .6s}.peeks .world canvas{opacity:.52}.peeks .pane.page .hud.on>:not(.pointed):not(.hurt){opacity:.22}.peeks .peek rect{transform-box:fill-box;transform-origin:50% 50%;animation:pointed .45s cubic-bezier(.2,.8,.3,1)}@keyframes pointed{0%{opacity:0;transform:scale(1.14,1.22)}}
+.read{position:absolute;padding:18px 24px 20px;border-radius:18px;background:#0B171C;box-shadow:0 0 0 1.5px #ffffff24,0 26px 60px #000a;font:400 var(--letter)/1.42 JB,monospace;transform:translateZ(38px);opacity:0;transition:opacity .3s}.read[hidden]{display:none}.peeks .read{opacity:1;transition-delay:.3s}
+.read pre{width:var(--wide);margin:0;font:inherit;font-variant-ligatures:none;color:#DDEBE8}.read pre+b+pre{margin-top:.8em;padding-top:.8em;border-top:1.5px solid #ffffff1c}.read>b{position:absolute;right:22px;top:16px;font:400 .84em/1.4 Fira,sans-serif;color:var(--faint)}.read pre+b+pre+b{top:auto;bottom:18px}
+.read span{display:block;white-space:pre}.read pre b{font-weight:400;color:#8FD9C4}.read q{quotes:none;color:#FFD98A}.read q::before,.read q::after{content:none}.read var{font-style:normal;color:#FF9DB8}.read i{display:inline-block;width:.78em;height:.78em;margin-right:.42em;border-radius:3px;vertical-align:-.04em;box-shadow:0 0 0 1px #fff5}
+.read span span{display:inline}.peeks .read pre>span{animation:said .3s calc(.34s + var(--i)*45ms) both cubic-bezier(.2,.8,.3,1)}@keyframes said{0%{opacity:0;transform:translateX(-10px)}}.read .new{border-radius:4px;animation:fresh 1.1s ease-out}@keyframes fresh{0%,45%{background:var(--sun);color:#2C2012;box-shadow:0 0 0 2px var(--sun)}}
+
 /* on the plain ground */
 .gaming>section{padding:clamp(64px,6.4vw,104px) var(--side)}.gaming>section>div>h2+p,.end h2+p{margin-top:18px;font-size:19px;max-width:620px}
 :is(.engines,.same)>div:first-child{display:grid;grid-template-columns:1.2fr 1fr;gap:18px 60px;align-items:end}:is(.engines,.same)>div:first-child p{margin:0 0 6px!important}.gaming>.same{padding-bottom:clamp(20px,2.6vw,40px)}
@@ -60,6 +69,7 @@
   .top>div,.value>div,.inside>div,.overlay>div{width:100%}.top>div>p:not(.ways),.value>div>p,.overlay>div>p,.inside>div>p{font-size:16.5px;line-height:1.42}.top .ways{gap:8px}.top .button{font-size:16px;padding-inline:13px}
   .stage{background:radial-gradient(ellipse 90% 34% at 50% 30%,#123B44,#07161B00);perspective:1100px}
   .lines{gap:0;margin-top:0}.lines li,.inside .lines li{padding:7px 12px 8px;margin:0 -12px}.lines h3{font-size:14px;margin:0}.lines code{font-size:12.2px}.inside .lines{margin-top:0;gap:2px}.inside .lines h3{font-size:17px;margin:0}.inside .lines p{font-size:15px;line-height:1.36;margin-bottom:3px}.inside .lines code{font-size:11.6px;white-space:normal}
+  .read{padding:11px 14px 12px;border-radius:13px;line-height:1.34}.read>b{right:13px;top:9px}.read pre+b+pre{margin-top:.55em;padding-top:.55em}.read pre+b+pre+b{bottom:10px}.peek svg{stroke-width:2}
   .note{width:270px;right:6%;top:12%;padding:14px}.stats{display:none}.timer{top:47%;left:6%;padding:10px 14px}.timer b{font-size:32px}.tag{font-size:21px;top:-40px}.t0{top:auto;bottom:-46px}
   :is(.engines,.same,.wait)>div:first-child{grid-template-columns:1fr;gap:14px}.wait h2{grid-row:auto}.end{grid-template-columns:1fr;gap:34px}.end img{border-radius:16px}.five{grid-template-columns:1fr;gap:30px;margin-top:30px}.five li{grid-template-columns:1fr auto;gap:2px 14px;padding:14px 0}.five li code{grid-column:1/-1;grid-row:2;font-size:14.5px}.five figure .life{zoom:1}.clocks{height:270px;margin-top:28px}.clocks b{right:26px;font-size:16px}.clocks b:nth-of-type(2){background:#06161B;padding:2px 8px;right:18px;bottom:104px}
 }
