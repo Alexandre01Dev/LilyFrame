@@ -4,18 +4,13 @@
 import { choice } from '../../design/choice/choice.js'
 import { near, seen, stage as table } from '../../design/stage/stage.js'
 import { slab, lathe, join, move, turnX, mul, sweep, round } from '../../home/pond/solid.js'
+import { icons } from '../icons.js'
 import { mail } from '../words.js'
 import { orders } from './apps.js'
 import { chat } from './chat.js'
 import { till } from './till.js'
 const { min, max, cos, sin, PI, round: whole } = Math, part = (mesh, look, at = [0, 0, 0], box) => ({ mesh, ...look, at, box }), LIE = turnX(-PI / 2)
 const BLACK = { colour: '#0B0E11', skin: [.16, 0, .9, 0] }, SHELL = { colour: '#B9BFC1', skin: [.42, .45, .15, 0] }, FRONT = { colour: '#30373B', skin: [.5, .2, .15, 0] }, DARK = { colour: '#1D2327', skin: [.6, .1, .1, 0] }, STEEL = { colour: '#D3D6D4', skin: [.25, 1, 0, 0] }
-// the three programs as one finds them on a computer: a parcel, a conversation, a receipt
-const ICON = {
-  'in-house': '<rect width="40" height="40" rx="10" fill="#2C7480"/><path d="M8 16l4-6h16l4 6z" fill="#E8B77C"/><path d="M8 16h24v14a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2z" fill="#C98F55"/><path d="M17.500 10h5l1 6v5h-7v-5z" fill="#F6E7CF"/>',
-  electron: '<rect width="40" height="40" rx="10" fill="#3A66DB"/><path d="M12 9h16a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-9l-6 5v-5h-1a4 4 0 0 1-4-4v-8a4 4 0 0 1 4-4z" fill="#fff"/><g fill="#3A66DB"><circle cx="14.500" cy="17" r="1.900"/><circle cx="20" cy="17" r="1.900"/><circle cx="25.500" cy="17" r="1.900"/></g>',
-  sell: '<rect width="40" height="40" rx="10" fill="#A8492F"/><path d="M11 8h18v24l-3-2.200-3 2.200-3-2.200-3 2.200-3-2.200-3 2.200z" fill="#FFF6E4"/><path d="M15 14h10M15 18.500h6" stroke="#C9A98A" stroke-width="2" stroke-linecap="round"/><path d="M19 24h6" stroke="#A8492F" stroke-width="3" stroke-linecap="round"/>',
-}
 const STAY = 16 // how long a case is there at least, in seconds: the time to read its words
 const LAMP = '#6FE39A', TOP = 118, FACE = 66, BUTTON = [-246, 64] // the height of the case, where its front is, where its power button is
 const keys = (cols, w, h, gap) => { const l = []; for (let r = 0; r < 5; r++) for (let i = 0; i < cols; i++) { if (r === 4 && i > 2 && i < cols - 4) { if (i === 3) l.push([slab((cols - 7) * (w + gap) - gap, h, 5, 3, 1.2, 3), move(((3 + cols - 5) / 2 - (cols - 1) / 2) * (w + gap), (2 - r) * (h + gap), 0)]); continue } l.push([slab(w, h, 5, 3, 1.2, 3), move((i - (cols - 1) / 2) * (w + gap), (2 - r) * (h + gap), 0)]) } return join(l) }
@@ -44,7 +39,7 @@ function portable() {
 }
 
 export function pcs(root, { lang, calm, t }) {
-  root.insertAdjacentHTML('beforeend', `<div class="pcs-room" aria-hidden="true"><i></i></div><div class="cases" role="radiogroup" aria-label="${t.which}">${t.cases.map((c, i) => `<button type="button" role="radio" data-v="${c.id}" aria-checked="${!i}"><svg viewBox="0 0 40 40" aria-hidden="true">${ICON[c.id]}</svg><span>${c.name}</span></button>`).join('')}</div><div class="pcs-things"></div><p class="pcs-note">${t.drawn}</p><p class="pcs-said" aria-live="polite"></p>`)
+  root.insertAdjacentHTML('beforeend', `<div class="pcs-room" aria-hidden="true"><i></i></div>${icons(t.cases.map(c => [c.id, c.name]), t.cases[0].id, t.which)}<div class="pcs-things"></div><p class="pcs-note">${t.drawn}</p><p class="pcs-said" aria-live="polite"></p>`)
   const $ = q => root.querySelector(q), all = q => [...root.querySelectorAll(q)], small = () => root.clientWidth < 760, under = () => root.clientWidth < 1200, stage = table($('.pcs-things'), { calm }), pick = $('.cases'), write = $('.ways .first')
   // mine: a hand is on the computers, the story waits; chosen: this case plays once and stays; reading: someone is on the words; seen: the computers are in view
   let mine = false, chosen = false, reading = false, inView = false, clock = 1.4, age = 0, begun = false, now = -1, rest = false, mix = 1, from = ['#BFD8CE', '#A9C9D2']
