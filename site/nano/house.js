@@ -1,0 +1,18 @@
+// One house, on three screens: a watch, a panel on the wall, a large screen. The page is the same, its sheet keeps what fits; the living room is
+// the one of the thermostat above.
+import { gadget } from '../design/ecrans/gadgets.js'
+import { seen, stage as table } from '../design/stage/stage.js'
+import { slab, lathe, join, move, turnX, mul } from '../home/pond/solid.js'
+import { shade } from '../home/pond/apps/tools.js'
+const { min, PI } = Math, part = (mesh, look, at = [0, 0, 0], box) => ({ mesh, ...look, at, box }), BLACK = { colour: '#0B0E11', skin: [.16, 0, .9, 0] }, STEEL = { colour: '#D8D2C8', skin: [.27, 1, 0, 0] }, CREAM = { colour: '#EFE9DD', skin: [.42, 0, .35, 0] }, DARK = { colour: '#2A3238', skin: [.4, .4, .2, 0] }
+const WARM = [[16, '#2C6FB0'], [19, '#2F9AA8'], [21, '#E0A040'], [23.5, '#E8693C']], DEEP = [[16, '#16386B'], [19, '#13505F'], [21, '#8A4A22'], [23.5, '#8C2B2B']], PLAN = [19, 19.5, 19, 20, 21, 22.5, 22]
+const panel = () => ({ page: [420, 300], tall: 330, wide: 400, lens: 2000, screen: { w: 336, h: 240, r: 14, y: 178, z: 0, lean: .12 }, body: [part(slab(346, 250, 8, 19, 3), BLACK, [0, 0, -5], [346, 250]), part(slab(384, 288, 30, 34, 10), CREAM, [0, 0, -21], [384, 288])], around: [{ mesh: slab(250, 20, 104, 10, 6), ...STEEL, at: move(0, 10, -34) }, { mesh: slab(150, 90, 14, 10, 5), ...STEEL, at: mul(move(0, 58, -56), turnX(.2)) }] })
+const large = () => ({ page: [1024, 600], tall: 520, wide: 730, lens: 2700, screen: { w: 676, h: 396, r: 12, y: 306, z: 0, lean: .05 }, body: [part(slab(690, 410, 8, 18, 3), BLACK, [0, 0, -5], [690, 410]), part(slab(706, 426, 24, 24, 9), STEEL, [0, 0, -18], [706, 426]), part(slab(420, 220, 26, 18, 8), DARK, [0, -20, -40])], around: [{ mesh: join([-120, 120].map(x => [lathe([[13, 60], [13, -60]], 32), mul(move(x, 58, -44), turnX(-PI / 2))])), ...STEEL }, { mesh: slab(430, 14, 150, 9, 5), ...DARK, at: move(0, 7, -44) }] })
+export function house(root, { t, calm }) {
+  const stage = table(root, { calm }), w = t.house, rooms = [21.5, 20, 18, 23], devs = [{ ...gadget('watch', [200, 244, 0, 52]), page: [200, 244] }, panel(), large()]
+  const els = devs.map((d, i) => { const e = document.createElement('section'); e.className = 'house'; e.setAttribute('role', 'img'); e.setAttribute('aria-label', t.sizes.rows[i][0]); e.innerHTML = `<header><b>${w.name}</b><span>${w.out}</span></header><ul>${w.rooms.map(r => `<li><b>${r}</b><strong></strong></li>`).join('')}</ul><div class="week"><b>${w.plan}</b><ol>${w.week.map((n, j) => `<li style="--h:${(PLAN[j] - 16) / 8};--hue:${shade(WARM, PLAN[j])}"><em>${Math.round(PLAN[j])}°</em><i></i>${n}</li>`).join('')}</ol></div>`; return e })
+  const show = () => { for (const e of els) e.querySelectorAll('ul li').forEach((l, i) => { l.style.setProperty('--hue', shade(WARM, rooms[i])); l.style.setProperty('--deep', shade(DEEP, rooms[i])); l.lastChild.textContent = t.degrees(rooms[i]).replace(/[.,]0/, '') }) }; show()
+  const narrow = W => W < 760, k = (W, H) => min((W - 60) / 1500, (H - 50) / 516, 1.1), third = i => (W, H) => narrow(W) ? [{ x: W * .2, foot: H - 20, c: min(W / 390, 1.2) * .42 }, { x: W * .66, foot: H - 16, c: min(W / 390, 1.2) * .62 }, { x: W / 2, foot: H * .53, c: min((W - 30) / 740, H * .5 / 520) }][i] : { x: [.13, .39, .755][i] * W, foot: H - [26, 34, 40][i], c: k(W, H) * [.92, 1.06, 1.02][i] }
+  stage.set(devs.map((dev, i) => ({ dev, el: els[i], yaw: [.3, .1, -.09][i], at: third(i), glow: () => shade(WARM, rooms[0]) }))); seen(root, v => v ? stage.resume() : stage.pause()); if (calm) stage.draw()
+  return { set(v) { rooms[0] = v; show(); stage.wake() } }
+}
