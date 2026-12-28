@@ -2544,7 +2544,13 @@ fn prepare_page(args: &Args) -> Result<(), String> {
         options.page_scrollbar = false;
     }
     let _scope = lilyframe_host::prepared::enter(Some(store.clone()));
-    let mut page = open_page(site, &args.page, (w, h), args.app, true, (args.overlay_color, args.overlay_symbol_color), options, None)?;
+    // A bundle is the application its page's manifest says, `--app` said or not.
+    let app = args.app
+        || build.is_some()
+            && lilyframe_host::prepared::during_open(None, || lilyframe_host::live::LiveSite::open(site, &args.page, w as f64, h as f64))?
+                .app_manifest()
+                .is_some_and(|manifest| manifest.has_its_window());
+    let mut page = open_page(site, &args.page, (w, h), app, true, (args.overlay_color, args.overlay_symbol_color), options, None)?;
     page.view.use_prepared_plan(store.clone());
     page.view.prepare_plan(w as f64, h as f64).map_err(|e| format!("paint order: {e:?}"))?;
     store.check()?;
@@ -2555,7 +2561,7 @@ fn prepare_page(args: &Args) -> Result<(), String> {
                 Err(e) => eprintln!("froglight: JS preparation unavailable ({e}), retaining the scripts"),
             }
         }
-        return archive.write(std::path::Path::new(output), site, &args.page, args.app, (w,h), &page);
+        return archive.write(std::path::Path::new(output), site, &args.page, app, (w,h), &page);
     }
     println!("froglight: prepared {} at {w}x{h} ({} nodes)", args.page, page.view.page.nodes.len());
     Ok(())

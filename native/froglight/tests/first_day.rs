@@ -347,3 +347,38 @@ fn the_browsers_focus_line_leaves_when_the_page_has_its_own() {
         }
     });
 }
+
+/// A bundle is the application its page's manifest says, its name and its title bar with it, `--app` said or not as it is built;
+/// a page whose manifest asks for a browser's tab, or that has none, is a page.
+#[test]
+fn a_bundle_is_the_application_its_manifest_says() {
+    let page = "<!doctype html><link rel=manifest href=app.json><p id=p style='height: env(titlebar-area-height, 7px)'></p><script>console.log('PROBE', p.offsetHeight)</script>";
+    let bundles = Site::new("app-made", &[]);
+    for (name, manifest, app) in [
+        ("window", "{\"name\":\"Pond notes\",\"display\":\"standalone\",\"display_override\":[\"window-controls-overlay\"]}", true),
+        ("tab", "{\"name\":\"Pond notes\",\"display\":\"browser\"}", false),
+        ("silent", "{\"name\":\"Pond notes\"}", false),
+    ] {
+        let site = Site::new(&format!("app-{name}"), &[("index.html", page), ("app.json", manifest)]);
+        let bundle = bundles.path().join(format!("{name}.lfb")).to_string_lossy().into_owned();
+        let Some(build) = froglight(&["--site", &site.path().to_string_lossy(), "--build", &bundle], &[]) else { return };
+        said(build);
+        let text = said(froglight(&[&bundle, "--exit-after", "2", "--wait", "300"], &[]).unwrap());
+        assert_eq!(text.contains("app Pond notes (dev.froglight.pond-notes); name taken"), app, "{name}: {text}");
+        assert_eq!(!text.contains("PROBE 7\n"), app, "{name}: {text}");
+    }
+}
+
+/// The inspector opened in a bundle is the inspector: its page has the name of the application's.
+#[test]
+fn the_inspector_opens_in_a_bundle() {
+    let site = Site::new("inspected", &[("index.html", "<!doctype html><style>body { margin: 0; background: #f00 }</style>")]);
+    let (bundle, shot) = (site.path().join("app.lfb"), site.path().join("shot.bmp"));
+    let (bundle, shot_at) = (bundle.to_string_lossy(), shot.to_string_lossy());
+    let Some(build) = froglight(&["--site", &site.path().to_string_lossy(), "--size", "900x600", "--build", &bundle], &[]) else { return };
+    said(build);
+    let text = said(froglight(&[&bundle, "--inspector", "keys", "--wait", "300", "--key", "F12", "--wait", "1500", "--shot", &shot_at, "--exit-after", "4"], &[]).unwrap());
+    let (red, white) = (pixels(&shot, [255, 0, 0]), pixels(&shot, [255, 255, 255]));
+    let whole = std::fs::metadata(&shot).unwrap().len() as usize / 4;
+    assert!(red > whole / 10 && red < whole * 6 / 10 && white < whole / 10, "{red} red and {white} white of {whole}: {text}");
+}

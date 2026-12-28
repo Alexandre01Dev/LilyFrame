@@ -1962,7 +1962,7 @@ impl LiveSite {
         let (page, rest) = page.find(['?', '#']).map_or((page, ""), |i| page.split_at(i));
         let (options, file) = site_options(folder, page, desktop_options(width, height));
         let root = lilyframe_compiler::site::full_path(folder);
-        let dom = crate::prepared::page_document(page, options.xhtml, options.scripting, || {
+        let dom = crate::prepared::page_document(&root, page, options.xhtml, options.scripting, || {
             read_document(&root, &file)
         })?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
@@ -2225,6 +2225,7 @@ impl LiveSite {
         if self.compiles == 0 && self.frame.is_none() && self.changes.is_empty() && self.dom.touched.is_empty()
             && let Some(cache) = crate::prepared::archive()
             && cache.stage() == crate::prepared::Stage::Packed
+            && cache.of_site(&self.root)
             && let Some(bundle) = self.open_prepared(cache)
         {
             return Ok(bundle);

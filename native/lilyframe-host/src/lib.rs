@@ -117,6 +117,7 @@ pub use lilyframe_compiler::fallback as font_fallback;
 pub use lilyframe_compiler::html::{TopEnd, top_of};
 pub use lilyframe_compiler::site::late_fonts;
 pub use lilyframe_compiler::prepared;
+pub use lilyframe_compiler::site::full_path;
 /// A page's files whose names are gone, read as the others are.
 pub use lilyframe_compiler::held as held_files;
 pub use lilyframe_compiler::cascade::kept;

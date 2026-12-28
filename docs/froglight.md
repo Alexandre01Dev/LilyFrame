@@ -415,7 +415,9 @@ froglight dashboard.lfb --size 900x600
 Use a dedicated distribution folder. The builder reads one local HTML entry point and writes a
 versioned application section after its LFB page picture. The result can be moved away from the
 site. It needs a compatible FrogLight runtime and graphics engine. A JavaScript application also
-needs its bridge. Choose the app's usual window size for the first command.
+needs its bridge. Choose the app's usual window size for the first command. `--app` may be left out when the page's
+manifest asks for a window of its own (`display`, `display_override`): the bundle then opens as that
+application, with its name, its icon and its title bar.
 
 The bundle holds the parsed DOM, linked and embedded style rules, selector programs, inline
 declarations, the initial node records and a paint plan. It can reuse the node records directly

@@ -374,11 +374,16 @@ struct Packed {
     parts: Table,
     hits: [AtomicUsize; 11],
     failed: std::sync::atomic::AtomicBool,
+    /// The folder its files were put in, once they are (`mount`).
+    root: std::sync::OnceLock<String>,
 }
 
 impl Store for Packed {
     fn stage(&self) -> Stage {
         Stage::Packed
+    }
+    fn of_site(&self, root: &str) -> bool {
+        self.root.get().is_none_or(|own| own == root)
     }
     fn enabled(&self, _: Part) -> bool {
         true
@@ -689,7 +694,7 @@ impl Application {
         picture[12..16].fill(0);
         picture.extend_from_slice(END);
         parts.put(kind(Part::Page), &[], Cow::Owned(picture))?;
-        let data = Arc::new(Packed { parts, hits: Default::default(), failed: Default::default() });
+        let data = Arc::new(Packed { parts, hits: Default::default(), failed: Default::default(), root: Default::default() });
         Ok((Self { page: page.to_owned(), app, size, data, root: PathBuf::new(), native: None }, files))
     }
 
@@ -699,6 +704,7 @@ impl Application {
             return Err("cannot create private site for bundle".into());
         }
         self.root = dir;
+        let _ = self.data.root.set(lilyframe_host::full_path(&self.site()));
         for (name, data) in files {
             let name = std::str::from_utf8(name).map_err(|_| "invalid resource")?;
             let dest = self.root.join(name);
