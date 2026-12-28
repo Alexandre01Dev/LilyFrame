@@ -1,0 +1,44 @@
+role client
+include std.dom;
+import model.{Account, writeAccount};
+import list.{Notes};
+import lilyframe.browser.{browserRest};
+
+export fun App(): Node {
+    state inside = false;
+    state problem = "";
+
+    async fun look() {
+        inside = (await browserRest("GET", "/session", "")).status == 200;
+    }
+    async fun enter(way: String) {
+        const name = document.getElementById("name").value.trim();
+        const password = document.getElementById("password").value;
+        const answer = await browserRest("POST", "/session/" + way,
+            writeAccount(Account(name: name, password: password)));
+        inside = answer.status == 200;
+        problem = if (inside) "" else "That name and this password do not go together.";
+    }
+    async fun leave() {
+        await browserRest("POST", "/session/logout", "{}");
+        inside = false;
+    }
+    fun signIn(e: Event) { e.preventDefault(); enter("login").detach(); }
+
+    look().detach();
+    return <main>
+        <h1>Notes</h1>
+        {if (inside) <div>
+            <Notes/>
+            <button class="small" onClick={() -> leave().detach()}>Sign out</button>
+        </div> else <form onSubmit={signIn}>
+            <label for="name">Your name</label>
+            <input id="name" autocomplete="username"/>
+            <label for="password">A password of 12 letters or more</label>
+            <input id="password" type="password" autocomplete="current-password"/>
+            <button>Sign in</button>
+            <button type="button" class="small" onClick={() -> enter("new").detach()}>Create an account</button>
+            <p role="alert">{problem}</p>
+        </form>}
+    </main>;
+}

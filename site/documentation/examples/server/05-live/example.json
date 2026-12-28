@@ -1,0 +1,21 @@
+{
+    "id": "server/05-live",
+    "folder": "notes",
+    "after": "server/04-accounts",
+    "order": [
+        "server.flet",
+        "list.fletx",
+        "index.html",
+        "files.flet",
+        "project.pad",
+        "screen.fletx",
+        "model.flet",
+        "row.fletx",
+        "page.fletx",
+        "notes.css"
+    ],
+    "run": {
+        "froglet": "frog install --allow-capability net\nfrog build --role client --platform web -o web\ncp ../LilyFrame/packages/lilyframe/browser.js ../LilyFrame/packages/lilyframe.realtime/live.js web/\nLILY_SIGNUP=1 LILY_DEV_HTTP=1 frog run --role server",
+        "on": "macOS, Linux"
+    }
+}

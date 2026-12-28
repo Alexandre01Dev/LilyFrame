@@ -1,0 +1,60 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Code, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Three lines change in the server, and each person has their own notes. The others cannot read them, even by guessing their number.</Lead>
+        <Example id="server/04-accounts"/>
+        <Shot src="examples/server/04-accounts/output/page.png" alt="The page in a browser: a name, a password, and two buttons, Sign in and Create an account"/>
+
+        <h2>Three lines</h2>
+        <Excerpt id="server/04-accounts" file="server.flet" mark="5,17,18"/>
+        <p>
+            <code>accounts(app)</code> adds the addresses to sign up, sign in and sign out. <code>authenticated</code> takes the place
+            of <code>me</code>: it reads the session and says whose notes these are. Without a session, the answer is 401, and your code is
+            not called.
+        </p>
+        <p>
+            Create the account <code>lily</code>, write a note, sign out, then create <code>mint</code>. Mint's list is empty. If Mint asks
+            for <code>/notes/1</code>, the answer is 404, the same as for a note that never existed.
+        </p>
+
+        <h2>What is kept, and how</h2>
+        <ul>
+            <li>The password is never kept. What is written in the database is an Argon2id hash with its own salt.</li>
+            <li>The session is a random number in a cookie that the scripts of the page cannot read, and that other sites cannot
+                send. The database has only a hash of it.</li>
+            <li>After too many wrong passwords for one name, the answer is 429 for a while.</li>
+            <li>A session lasts twelve hours. <code>LILY_SESSION_TTL=2h</code> changes that.</li>
+        </ul>
+
+        <h2>The two words before the command</h2>
+        <p>
+            <code>LILY_SIGNUP=1</code> lets visitors create an account. Leave it out once your accounts are there: nobody else can then come
+            in. <code>LILY_DEV_HTTP=1</code> allows the cookie on your own computer, where there is no HTTPS yet.
+        </p>
+        <Care>
+            Nothing here sends mail: somebody who forgets their password cannot get another one by themselves. Decide how you will
+            help them before you invite people.
+        </Care>
+
+        <h2>In the page</h2>
+        <Excerpt id="server/04-accounts" file="screen.fletx" lines="7-28"/>
+        <p>
+            The list has moved to <code>list.fletx</code>, unchanged, and the screen shows it once somebody is in. A name begins with a
+            letter and has 48 characters at most. A password has 12 or more.
+        </p>
+
+        <Recap>
+            <ul>
+                <li>A guard stands before each address: <code>publicAccess</code>, <code>authenticated</code>, or one of yours.</li>
+                <li>The owner of a note comes from the session, never from what the page says.</li>
+                <li>Somebody else's note is answered as a note that does not exist.</li>
+            </ul>
+            <Try>Write a guard that lets only <code>lily</code> read the address <code>/count</code>.</Try>
+            <Answer><p>Call <code>authenticated(ctx)</code> first and return its answer when there is one. Then compare <code>{"ctx.state[\"user\"]"}</code> with <code>{"\"lily\""}</code>, and return <code>{"problem(403, \"not_yours\")"}</code> for the others.</p></Answer>
+        </Recap>
+        <p>Open the page in two windows and add a note in one. The other knows nothing, <Xref page="server/05-live">yet</Xref>.</p>
+        <Folder id="server/04-accounts"/>
+    </Page>;
+}

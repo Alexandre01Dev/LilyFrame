@@ -1,0 +1,47 @@
+role client
+include std.dom;
+import model.{Draft, Note, Page, writeDraft, readNote, readPage};
+import row.{Row};
+import lilyframe.browser.{browserRest};
+import lilyframe.crud.client.{client};
+import lilyframe.views.{resource, textAction, SubmitButton, ActionStatus};
+
+const notes = client<Draft, Note, Page>("/notes", browserRest, writeDraft, readNote, readPage);
+
+fun read(): Future<Page> { return notes.page(0, 50); }
+fun keep(text: String): Future<Note> { return notes.create(Draft(text: text, done: false)); }
+fun saved(note: Note): String { return "C’est gardé."; }
+fun failed(e: Error): String { return "Pas gardée : écrivez de 1 à 200 lettres."; }
+
+export fun App(): Node {
+    const list = resource<Page>(read);
+    const save = textAction<Note>("text", keep, saved, failed, list.refresh);
+    state problem = "";
+
+    async fun apply(note: Note, remove: Bool) {
+        problem = "";
+        try {
+            if (remove) { await notes.remove(note.id, note.revision); }
+            else { await notes.update(note.id, note.revision, Draft(text: note.text, done: !note.done)); }
+        } catch (e: Error) {
+            problem = "Cette note a changé ailleurs. La revoici.";
+        }
+        list.refresh();
+    }
+    fun change(note: Note, remove: Bool) { apply(note, remove).detach(); }
+
+    derived items = list.value()?.items ?? List<Note>();
+    return <main>
+        <h1>Carnet</h1>
+        <form onSubmit={save.submit}>
+            <label for="text">Une nouvelle note</label>
+            <input id="text" maxlength="200" autocomplete="off"/>
+            <SubmitButton action={save} label="Garder" working="On garde…"/>
+        </form>
+        <ActionStatus action={save}/>
+        <ul>
+            {for (note in items) key(note.id) <Row note={note} change={change}/>}
+        </ul>
+        <p role="alert">{problem}</p>
+    </main>;
+}

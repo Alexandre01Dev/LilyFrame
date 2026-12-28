@@ -1,0 +1,71 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Code, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The notes go into a database, and the page shows them as a list that one can tick and delete. The whole API of that list is one line.</Lead>
+        <Example id="server/03-database"/>
+        <Shot src="examples/server/03-database/output/page.png" alt="The page in a browser: two notes, the first one ticked, each with a Delete button"/>
+        <p>
+            Stop the server, start it again and load the page: the notes are still there. They are in <code>data/app.sqlite</code>, a
+            file beside your project.
+        </p>
+
+        <h2>The module that speaks to the database</h2>
+        <p>
+            The first command builds <code>build/liblilykit</code>, a small library in Go that holds the drivers. It is built once, and
+            again when you ask for another part of it. <code>project.pad</code> allows that file and no other:
+        </p>
+        <Excerpt id="server/03-database" file="project.pad" lines="17-23"/>
+
+        <h2>A table, and its addresses</h2>
+        <Excerpt id="server/03-database" file="server.flet"/>
+        <p>
+            <code>repository</code> makes the table <code>notes</code> with the columns that you give, and adds
+            an <code>id</code>, a <code>revision</code> and an owner. <code>collection</code> opens it to the page:
+        </p>
+        <table>
+            <thead><tr><th>The page asks</th><th>It gets</th></tr></thead>
+            <tbody>
+                <tr><td><code>GET /notes?after=0&amp;limit=50</code></td><td>a page of notes, and where the next one starts</td></tr>
+                <tr><td><code>GET /notes/1</code></td><td>one note</td></tr>
+                <tr><td><code>POST /notes</code></td><td>the new note, with its number</td></tr>
+                <tr><td><code>PUT /notes/1?revision=1</code></td><td>the changed note, whose revision is now 2</td></tr>
+                <tr><td><code>DELETE /notes/1?revision=2</code></td><td>the note that was deleted</td></tr>
+            </tbody>
+        </table>
+        <p>
+            In <code>server.flet</code>, <code>me</code> says whose notes these are. For now, everybody is the same person.
+        </p>
+
+        <h2>The page</h2>
+        <Excerpt id="server/03-database" file="screen.fletx" lines="9-14"/>
+        <p>
+            <code>client</code> gives the page <code>create</code>, <code>get</code>, <code>update</code>, <code>remove</code> and <code>page</code>, with
+            your own types. The records are in <code>model.flet</code>, read by both programs, as is the check on the length.
+        </p>
+        <Care>
+            Two people can change one note at the same moment. The page says which revision it saw, and the server refuses a
+            change made from an older one (409). Nobody writes over the work of somebody else without knowing it.
+        </Care>
+
+        <h2>Another database</h2>
+        <p>
+            <code>LILY_DRIVER</code> chooses it when the server starts: <code>sqlite3</code>, <code>postgres</code> or <code>mysql</code>. And the
+            word <code>LILY_DSN</code> says where it is. The code does not change.
+        </p>
+        <Code text={"LILY_DRIVER=postgres LILY_DSN=\"postgres://notes@localhost/notes\" frog run --role server"}/>
+
+        <Recap>
+            <ul>
+                <li><code>repository</code> keeps your records, <code>collection</code> gives them to the page.</li>
+                <li>A change says which revision it starts from.</li>
+                <li>The database is chosen when the server starts, not in the code.</li>
+            </ul>
+            <Try>Show only the notes that are not done.</Try>
+            <Answer><p>Ask the server for them: <code>/notes?field=done&amp;value=false</code>. It filters on any column that you gave to <code>repository</code>.</p></Answer>
+        </Recap>
+        <p>Everybody is still the same person. <Xref page="server/04-accounts">Give each one an account</Xref>.</p>
+        <Folder id="server/03-database"/>
+    </Page>;
+}

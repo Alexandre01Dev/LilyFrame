@@ -1,0 +1,62 @@
+// from: 2f01f39d
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Code, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page pose une question, et un programme de votre ordinateur lui répond. Les deux sont écrits ici, dans un seul dossier.</Lead>
+        <Example id="server/01-answer"/>
+        <p>Ouvrez <code>http://127.0.0.1:8787</code> dans un navigateur. Le nombre monte à chaque question, parce qu’il vit dans le serveur :</p>
+        <Shot src="examples/server/01-answer/output/page.fr.png" alt="La page dans un navigateur : Bonjour du serveur. Questions reçues : 2. Un bouton dit Redemander"/>
+
+        <h2>Un dossier, deux programmes</h2>
+        <Excerpt id="server/01-answer" file="project.pad" mark="7,9,10"/>
+        <p>
+            <code>import lilyframe.roles</code> donne deux rôles au projet, <code>client</code> et <code>server</code>. Dans le bloc
+            appelé <code>entrypoints</code>, chacun a le fichier par lequel il commence. Les deux dernières lignes sont des permissions : ce
+            serveur a le droit d’écouter sur votre ordinateur, et de lire le dossier <code>web</code>.
+        </p>
+        <p>
+            Un paquet qui veut le réseau doit être autorisé une fois. C’est ce que fait <code>frog install --allow-capability net</code>,
+            et frog note votre réponse dans <code>frog.lock</code>.
+        </p>
+
+        <h2>Le serveur</h2>
+        <Excerpt id="server/01-answer" file="server.flet"/>
+        <p>
+            <code>app.get</code> dit quoi répondre à une adresse. Son deuxième argument dit qui peut demander : <code>publicAccess</code>, c’est
+            tout le monde, et il faut l’écrire. Aucune adresse n’est ouverte parce que quelqu’un a oublié.
+        </p>
+        <p>
+            <code>asset</code> donne un fichier à une adresse. Le serveur lit ces quatre-là au démarrage, et rien de ce que tape un
+            visiteur ne devient jamais le nom d’un fichier.
+        </p>
+
+        <h2>La page</h2>
+        <p>
+            <code>browserGet</code> interroge le serveur qui a donné la page. Il répond par un état et un texte. Pendant l’attente, la
+            page continue de vivre. C’est <code>browser.js</code> qui pose la question : on le copie à côté de la page, et <code>index.html</code> le charge en premier.
+        </p>
+        <Care>
+            Quand vous changez la page, construisez-la de nouveau, puis relancez le serveur : il a lu les fichiers en démarrant.
+        </Care>
+
+        <h2>Quand quelque chose ne va pas</h2>
+        <p><strong>La page dit que le serveur ne répond pas.</strong> Le serveur s’est arrêté, ou un autre programme occupe le port 8787. Le terminal dit lequel des deux.</p>
+        <p><strong>File cannot be read.</strong> Le dossier <code>web</code> n’est pas encore là : construisez la page avant de lancer le serveur.</p>
+
+        <Recap>
+            <ul>
+                <li>Deux rôles font deux programmes à partir d’un seul projet.</li>
+                <li>Une adresse du serveur dit toujours qui peut demander.</li>
+                <li>La page demande avec <code>browserGet</code>, et continue de vivre pendant qu’elle attend.</li>
+            </ul>
+            <Try>Ajoutez une adresse <code>/time</code> qui répond seulement par le nombre de questions, et montrez-le sous la première ligne.</Try>
+            <Answer>
+                <p>Dans le serveur : <code>{"app.get(\"/time\", publicAccess, fun(ctx: Context): Reply { return textReply(str(asked)); });"}</code>. Dans la page, un deuxième <code>state</code>, donné par <code>{"browserGet(\"/time\")"}</code>.</p>
+            </Answer>
+        </Recap>
+        <p>Un texte suffit pour dire bonjour. Pour une note, <Xref page="server/02-contract">mieux vaut que les deux côtés s’accordent sur sa forme</Xref>.</p>
+        <Folder id="server/01-answer"/>
+    </Page>;
+}

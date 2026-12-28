@@ -1,0 +1,70 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Code, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>You write the questions and the answers once, in a short file. The page and the server receive the same types from it, and a mistake shows before anybody opens the page.</Lead>
+        <Example id="server/02-contract"/>
+        <Shot src="examples/server/02-contract/output/page.png" alt="The page in a browser: one note, the last one is Water the lily, and under the button: Note 1 is on the server"/>
+
+        <h2>The contract</h2>
+        <Excerpt id="server/02-contract" file="notes.lily"/>
+        <p>
+            Three shapes and three operations. <code>find</code> takes its <code>id</code> from the address, <code>add</code> takes a
+            draft from the page. The contract holds no code, no password and no address of a computer.
+        </p>
+        <p>The first command turns it into three files. Do not edit them, change the contract and write them again:</p>
+        <table>
+            <thead><tr><th>File</th><th>What it holds</th></tr></thead>
+            <tbody>
+                <tr><td><code>api.flet</code></td><td>the records, and their passage to JSON and back</td></tr>
+                <tr><td><code>apiClient.flet</code></td><td>the class <code>NotesApi</code>, for the page</td></tr>
+                <tr><td><code>apiServer.flet</code></td><td><code>bindSummary</code>, <code>bindFind</code> and <code>bindAdd</code>, for the server</td></tr>
+            </tbody>
+        </table>
+        <p>
+            A record of a contract holds texts, whole numbers and booleans. For lists, the <Xref page="server/03-database">next
+            lesson</Xref> has something better.
+        </p>
+
+        <h2>On the server</h2>
+        <Excerpt id="server/02-contract" file="server.flet" lines="7-29"/>
+        <p>
+            Each operation is a function of yours. It receives a <code>Draft</code>, never a text to take apart. When it
+            returns <code>null</code>, the visitor gets a 404. With <code>LILY_INVALID_INPUT</code>, they get a 400. Any other
+            error becomes a 500, and its details stay in the server.
+        </p>
+        <p>
+            <code>LilyServer("http://127.0.0.1:8787")</code> gives the address of the page: a form sent from another site is refused.
+        </p>
+
+        <h2>In the page</h2>
+        <Excerpt id="server/02-contract" file="screen.fletx" lines="8-17"/>
+        <ul>
+            <li><code>resource</code> asks as soon as the screen is there, keeps the last answer, and asks again
+                with <code>refresh</code>. If two answers cross, the older one is dropped.</li>
+            <li><code>textAction</code> sends what is in a field, once at a time. It empties the field when the note is safe, and
+                keeps what the reader has typed in the meantime.</li>
+        </ul>
+        <Care>
+            The page checks the length to help the reader. The server checks it again, because anybody can write to a server
+            without opening the page.
+        </Care>
+
+        <Recap>
+            <ul>
+                <li>The contract is the only place where the shape of a note is written.</li>
+                <li>A wrong type is an error of the compiler, on whichever side it is.</li>
+                <li>The server has the last word on what it accepts.</li>
+            </ul>
+            <Try>Ask for the note 1 with <code>{"server.find(\"1\")"}</code> in the page, and build it.</Try>
+            <Answer><p>It does not compile: <code>find</code> takes an <code>Int</code>, and <code>{"\"1\""}</code> is a text.</p></Answer>
+        </Recap>
+        <p>
+            Your API already has a description in the OpenAPI format? The same command reads it and writes the client:
+            see <Xref page="packages/server">the packages of the server</Xref>. Next, stop the server and start it again: the notes are
+            gone. <Xref page="server/03-database">Let us keep them</Xref>.
+        </p>
+        <Folder id="server/02-contract"/>
+    </Page>;
+}

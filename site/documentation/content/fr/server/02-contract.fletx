@@ -1,0 +1,71 @@
+// from: 466ee360
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Code, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Vous écrivez les questions et les réponses une seule fois, dans un petit fichier. La page et le serveur en reçoivent les mêmes types, et une faute se voit avant que quelqu’un ouvre la page.</Lead>
+        <Example id="server/02-contract"/>
+        <Shot src="examples/server/02-contract/output/page.fr.png" alt="La page dans un navigateur : une note, la dernière est Arroser le nénuphar, et sous le bouton : La note 1 est sur le serveur"/>
+
+        <h2>Le contrat</h2>
+        <Excerpt id="server/02-contract" file="notes.lily"/>
+        <p>
+            Trois formes et trois opérations. <code>find</code> prend son <code>id</code> dans l’adresse, <code>add</code> prend un brouillon qui
+            vient de la page. Le contrat ne contient ni code, ni mot de passe, ni adresse d’un ordinateur.
+        </p>
+        <p>La première commande en fait trois fichiers. Ne les modifiez pas : changez le contrat, puis écrivez-les de nouveau.</p>
+        <table>
+            <thead><tr><th>Fichier</th><th>Ce qu’il contient</th></tr></thead>
+            <tbody>
+                <tr><td><code>api.flet</code></td><td>les records, et leur passage en JSON, dans les deux sens</td></tr>
+                <tr><td><code>apiClient.flet</code></td><td>la classe <code>NotesApi</code>, pour la page</td></tr>
+                <tr><td><code>apiServer.flet</code></td><td><code>bindSummary</code>, <code>bindFind</code> et <code>bindAdd</code>, pour le serveur</td></tr>
+            </tbody>
+        </table>
+        <p>
+            Un record du contrat contient des textes, des nombres entiers et des booléens. Pour les listes,
+            la <Xref page="server/03-database">leçon suivante</Xref> a mieux.
+        </p>
+
+        <h2>Dans le serveur</h2>
+        <Excerpt id="server/02-contract" file="server.flet" lines="7-29"/>
+        <p>
+            Chaque opération est une fonction à vous. Elle reçoit un <code>Draft</code>, jamais un texte à découper. Quand elle
+            rend <code>null</code>, le visiteur reçoit une erreur 404. Avec <code>LILY_INVALID_INPUT</code>, il reçoit une erreur 400. Toute autre
+            erreur devient une 500, et ses détails restent dans le serveur.
+        </p>
+        <p>
+            <code>LilyServer("http://127.0.0.1:8787")</code> donne l’adresse de la page : un formulaire envoyé depuis un autre site est refusé.
+        </p>
+
+        <h2>Dans la page</h2>
+        <Excerpt id="server/02-contract" file="screen.fletx" lines="8-17"/>
+        <ul>
+            <li><code>resource</code> demande dès que l’écran est là, garde la dernière réponse, et redemande
+                avec <code>refresh</code>. Si deux réponses se croisent, la plus ancienne est laissée de côté.</li>
+            <li><code>textAction</code> envoie ce qui est dans un champ, une seule fois à la fois. Il vide le champ quand la note est en
+                sûreté, et garde ce que le lecteur a tapé entre-temps.</li>
+        </ul>
+        <Care>
+            La page vérifie la longueur pour aider le lecteur. Le serveur la vérifie encore, parce que n’importe qui peut écrire à un
+            serveur sans ouvrir la page.
+        </Care>
+
+        <Recap>
+            <ul>
+                <li>Le contrat est le seul endroit où la forme d’une note est écrite.</li>
+                <li>Un mauvais type est une erreur du compilateur, de quelque côté qu’il soit.</li>
+                <li>Le serveur a le dernier mot sur ce qu’il accepte.</li>
+            </ul>
+            <Try>Demandez la note 1 avec <code>{"server.find(\"1\")"}</code> dans la page, et construisez-la.</Try>
+            <Answer><p>Elle ne se compile pas : <code>find</code> prend un <code>Int</code>, et <code>{"\"1\""}</code> est un texte.</p></Answer>
+        </Recap>
+        <p>
+            Votre API a déjà une description au format OpenAPI ? La même commande la lit et écrit le client :
+            voyez <Xref page="packages/server">les paquets du serveur</Xref>. Ensuite, arrêtez le serveur et relancez-le : les notes ont
+            disparu. <Xref page="server/03-database">Gardons-les</Xref>.
+        </p>
+        <Folder id="server/02-contract"/>
+    </Page>;
+}

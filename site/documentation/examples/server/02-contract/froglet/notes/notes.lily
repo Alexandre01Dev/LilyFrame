@@ -1,0 +1,9 @@
+record Draft { text: String }
+record Note { id: Int, text: String }
+record Summary { count: Int, last: String }
+
+class NotesApi {
+    http get "/summary" summary(): Summary;
+    http get "/notes/{id}" find(id: Int): Note;
+    http post "/notes" add(draft: Draft): Note;
+}

@@ -1,0 +1,36 @@
+// from: 6e5b0b14
+include std.dom;
+import site.{Page, Lead, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Le serveur peut écrire la page avec ses premières notes déjà dedans. La page prend ensuite la suite, sans les redemander.</Lead>
+        <h2>lilyframe.ssr</h2>
+        <p>Dans le serveur, <code>island</code> écrit un morceau de la page et les données dont il est fait. <code>renderPage</code> le met dans votre <code>index.html</code>, à la place du commentaire <code>{"<!--lily-body-->"}</code>.</p>
+        <Code file="server.flet" text={"import lilyframe.ssr.{island, escape, renderPage};\n\nfun row(note: Note): String { return \"<li>\" + escape(note.text) + \"</li>\"; }\nfun rows(page: Page): String { return \"<ul>\" + page.items.map(row).join(\"\") + \"</ul>\"; }\n\napp.get(\"/\", authenticated, fun(ctx: Context): Reply {\n    const first = readPage(notes.page(ctx.state[\"user\"], 0, 25, \"\", \"null\"));\n    return htmlReply(renderPage(shell, island<Page>(\"board\", first, writePage, rows)));\n});"}/>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>escape(value: String): String</code></td><td>rend un texte sûr entre deux balises ou dans un attribut</td></tr>
+                <tr><td><code>island&lt;T&gt;(name, data: T, encode, render): String</code></td><td>le morceau appelé <code>name</code>, avec ses données à côté</td></tr>
+                <tr><td><code>renderPage(template: String, content: String): String</code></td><td>la page autour ; <code>LILY_TEMPLATE</code> si le commentaire manque</td></tr>
+                <tr><td><code>hydrate&lt;T&gt;(name: String, read: fun(String): T): T</code></td><td>dans la page, depuis <code>lilyframe.ssr.client</code> : les mêmes données, sans poser de question</td></tr>
+            </tbody>
+        </table>
+        <p><code>writePage</code> met le record en JSON. Écrivez-la dans <code>model.flet</code>, à côté du record et de <code>readPage</code> : Froglet les veut dans le même fichier.</p>
+        <Care><code>island</code> écrit votre HTML tel que vous le donnez. Chaque mot qui vient d’une personne passe par <code>escape</code>.</Care>
+        <p>Une page entière faite ainsi, avec sa liste, ses changements et ses nouvelles, est dans <code>examples/LilyDataDemo</code>.</p>
+        <h2>lilyframe.forms</h2>
+        <p><code>Fields</code> retient ce qui ne va pas dans un formulaire à plusieurs champs. Le serveur vérifie encore : ceci ne sert qu’à aider le lecteur.</p>
+        <Code text={"const checks = Fields();\nchecks.check(\"name\", name != \"\", \"Write your name.\");\nchecks.check(\"password\", password.length >= 12, \"12 letters or more.\");\nif (!checks.valid()) { return; }"}/>
+        <table>
+            <thead><tr><th>Signature</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>Fields.check(key: String, valid: Bool, message: String)</code></td><td>note une faute, ou l’enlève</td></tr>
+                <tr><td><code>Fields.message(key: String): String, Fields.valid(): Bool</code></td><td>ce qu’il faut montrer à côté d’un champ, et si tout va bien</td></tr>
+                <tr><td><code>Pages(limit: Int)</code></td><td>le chemin dans une longue liste : donnez <code>next</code> à chaque réponse, puis <code>forward()</code>, <code>back()</code> et <code>current()</code></td></tr>
+            </tbody>
+        </table>
+        <p>Pour un formulaire qui s’envoie et dit comment cela s’est passé, voyez <Xref page="packages/server">lilyframe.views</Xref>.</p>
+    </Page>;
+}

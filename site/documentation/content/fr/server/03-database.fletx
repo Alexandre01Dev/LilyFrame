@@ -1,0 +1,74 @@
+// from: ad5f7595
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Shot, Code, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Les notes vont dans une base de données, et la page les montre en liste, à cocher et à effacer. Toute l’API de cette liste tient en une ligne.</Lead>
+        <Example id="server/03-database"/>
+        <Shot src="examples/server/03-database/output/page.fr.png" alt="La page dans un navigateur : deux notes, la première est cochée, chacune a un bouton Effacer"/>
+        <p>
+            Arrêtez le serveur, relancez-le et rechargez la page : les notes sont encore là. Elles sont dans <code>data/app.sqlite</code>, un
+            fichier à côté de votre projet.
+        </p>
+
+        <h2>Le module qui parle à la base</h2>
+        <p>
+            La première commande construit <code>build/liblilykit</code>, une petite bibliothèque en Go qui contient les pilotes. On la
+            construit une fois, puis de nouveau quand on lui demande une partie de plus. <code>project.pad</code> autorise ce fichier, et aucun
+            autre :
+        </p>
+        <Excerpt id="server/03-database" file="project.pad" lines="17-23"/>
+
+        <h2>Une table, et ses adresses</h2>
+        <Excerpt id="server/03-database" file="server.flet"/>
+        <p>
+            <code>repository</code> crée la table <code>notes</code> avec les colonnes que vous donnez, et
+            ajoute un <code>id</code>, une <code>revision</code> et un propriétaire. <code>collection</code> l’ouvre à la page :
+        </p>
+        <table>
+            <thead><tr><th>La page demande</th><th>Elle reçoit</th></tr></thead>
+            <tbody>
+                <tr><td><code>GET /notes?after=0&amp;limit=50</code></td><td>une page de notes, et le début de la suivante</td></tr>
+                <tr><td><code>GET /notes/1</code></td><td>une note</td></tr>
+                <tr><td><code>POST /notes</code></td><td>la nouvelle note, avec son numéro</td></tr>
+                <tr><td><code>PUT /notes/1?revision=1</code></td><td>la note changée, dont la révision est maintenant 2</td></tr>
+                <tr><td><code>DELETE /notes/1?revision=2</code></td><td>la note effacée</td></tr>
+            </tbody>
+        </table>
+        <p>
+            Dans <code>server.flet</code>, <code>me</code> dit à qui sont ces notes. Pour l’instant, tout le monde est la même personne.
+        </p>
+
+        <h2>La page</h2>
+        <Excerpt id="server/03-database" file="screen.fletx" lines="9-14"/>
+        <p>
+            <code>client</code> donne à la page <code>create</code>, <code>get</code>, <code>update</code>, <code>remove</code> et <code>page</code>, avec
+            vos propres types. Les records sont dans <code>model.flet</code>, que lisent les deux programmes, comme la vérification de la
+            longueur.
+        </p>
+        <Care>
+            Deux personnes peuvent changer une note au même moment. La page dit quelle révision elle a vue, et le serveur refuse un
+            changement parti d’une plus ancienne (409). Personne n’écrase le travail d’un autre sans le savoir.
+        </Care>
+
+        <h2>Une autre base</h2>
+        <p>
+            <code>LILY_DRIVER</code> la choisit au démarrage du serveur : <code>sqlite3</code>, <code>postgres</code> ou <code>mysql</code>. Et le
+            mot <code>LILY_DSN</code> dit où elle est. Le code ne change pas.
+        </p>
+        <Code text={"LILY_DRIVER=postgres LILY_DSN=\"postgres://notes@localhost/notes\" frog run --role server"}/>
+
+        <Recap>
+            <ul>
+                <li><code>repository</code> garde vos records, <code>collection</code> les donne à la page.</li>
+                <li>Un changement dit de quelle révision il part.</li>
+                <li>La base se choisit au démarrage du serveur, pas dans le code.</li>
+            </ul>
+            <Try>Ne montrez que les notes qui ne sont pas faites.</Try>
+            <Answer><p>Demandez-les au serveur : <code>/notes?field=done&amp;value=false</code>. Il filtre sur toute colonne donnée à <code>repository</code>.</p></Answer>
+        </Recap>
+        <p>Tout le monde est encore la même personne. <Xref page="server/04-accounts">Donnez un compte à chacun</Xref>.</p>
+        <Folder id="server/03-database"/>
+    </Page>;
+}

@@ -1,0 +1,74 @@
+// from: 1d0aaecb
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Code, Run, Care, Folder, Recap, Try, Answer, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Votre serveur devient un programme que vous lancez sur une machine à vous, derrière HTTPS. Vous apprenez aussi à copier ses données, et à les remettre.</Lead>
+        <Example id="server/07-online"/>
+
+        <h2>Une ligne change</h2>
+        <Excerpt id="server/07-online" file="server.flet" lines="19-24"/>
+        <p>
+            <code>serve(app)</code> prend la place de <code>app.listen(8787)</code>. L’adresse, le certificat et l’origine viennent maintenant de
+            l’extérieur, au démarrage du serveur.
+        </p>
+        <p>
+            <code>frog build --role server</code> fait <code>notes-server</code>. Il n’a besoin ni de frog, ni de Node, ni de Go. Gardez les dossiers <code>web</code> et <code>build</code> à
+            côté de lui, et construisez-le dans le dossier où il restera : la permission de charger <code>liblilykit</code> nomme cet endroit.
+        </p>
+
+        <h2>Le lancer derrière HTTPS</h2>
+        <Run command={"LILY_ADDR=0.0.0.0:443 \\\n" + "LILY_CERT=/etc/notes/fullchain.pem LILY_KEY=/etc/notes/key.pem \\\n" + "LILY_PUBLIC_ORIGIN=https://notes.example.org \\\n" + "./notes-server"} on="macOS, Linux"/>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce qu’il dit</th><th>Sans lui</th></tr></thead>
+            <tbody>
+                <tr><td><code>LILY_ADDR</code></td><td>l’adresse et le port où écouter</td><td><code>127.0.0.1:8787</code></td></tr>
+                <tr><td><code>LILY_CERT</code>, <code>LILY_KEY</code></td><td>les fichiers du certificat</td><td>du simple HTTP, sur votre ordinateur seulement, avec <code>LILY_DEV_HTTP=1</code></td></tr>
+                <tr><td><code>LILY_PUBLIC_ORIGIN</code></td><td>l’adresse exacte que les gens tapent</td><td>l’adresse où il écoute</td></tr>
+                <tr><td><code>LILY_DSN</code></td><td>où est la base de données</td><td><code>data/app.sqlite</code></td></tr>
+                <tr><td><code>LILY_SIGNUP=1</code></td><td>les visiteurs peuvent créer un compte</td><td>ils ne peuvent pas</td></tr>
+                <tr><td><code>LILY_SESSION_TTL</code></td><td>combien de temps dure une session</td><td><code>12h</code></td></tr>
+            </tbody>
+        </table>
+        <p>
+            Sans certificat, le serveur refuse d’écouter au-delà de votre ordinateur. Aucun mot de passe ne voyage en clair parce qu’on a
+            oublié un réglage.
+        </p>
+        <p>
+            Un autre programme, devant le vôtre, a déjà le certificat ? Qu’il transmette le nom du site, qu’il laisse ouvertes
+            les réponses de <code>/events</code>, et gardez votre serveur sur <code>127.0.0.1</code>.
+        </p>
+
+        <h2>Copier les données, les remettre</h2>
+        <p>Arrêtez d’abord le serveur. La copie va dans un nouveau dossier, et elle est vérifiée :</p>
+        <Run command={"python3 -I ../LilyFrame/packages/lilyframe.deploy/snapshot.py backup data copie-de-lundi\n" + "python3 -I ../LilyFrame/packages/lilyframe.deploy/snapshot.py restore copie-de-lundi data-retour"}/>
+        <p>
+            Après un retour, tout le monde entre de nouveau : les anciennes sessions ne valent plus. Ceci est pour SQLite et les fichiers
+            qui vont avec. PostgreSQL et MySQL ont leurs propres outils.
+        </p>
+        <Care>
+            Essayez le retour un jour où tout va bien. Une copie que personne n’a jamais remise n’est qu’un espoir.
+        </Care>
+
+        <h2>Changer de version</h2>
+        <p>
+            Le carnet complet du dépôt, <code>examples/LilyDataDemo</code>, vient avec <code>release.sh</code>. Il garde chaque version dans son
+            dossier, l’essaie sur une base vide, et la rend courante seulement après. Si cela tourne mal, <code>rollback</code> revient à la
+            précédente. Les données ne bougent pas : préparez vos changements de colonnes pour que les deux versions sachent les lire.
+        </p>
+
+        <Recap>
+            <ul>
+                <li>Un programme, deux dossiers, et des réglages donnés au démarrage.</li>
+                <li>Aucun mot de passe sans HTTPS, sauf sur votre propre ordinateur.</li>
+                <li>Une copie est bonne quand on l’a remise une fois.</li>
+            </ul>
+        </Recap>
+        <p>
+            Le carnet est complet. Pour chaque paquet, ses fonctions et ce qu’elles refusent, voyez <Xref page="packages/server">les paquets du
+            serveur</Xref>.
+        </p>
+        <Folder id="server/07-online"/>
+    </Page>;
+}

@@ -1,0 +1,12 @@
+role backend
+import api.{NoteInput, Note};
+import contract.{validated};
+
+export class Notes {
+    var items: List<Note> = [];
+    fun add(input: NoteInput): Note {
+        const item = Note(id: this.items.length + 1, text: validated(input).text);
+        this.items.add(item);
+        return item;
+    }
+}

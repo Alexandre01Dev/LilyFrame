@@ -1,0 +1,12 @@
+role server
+include lilyframe;
+include std.fs as fs;
+
+export fun files(app: LilyServer) {
+    const types = {"html": "text/html", "css": "text/css", "js": "text/javascript"};
+    for (name in ["index.html", "notes.css", "notes.js", "browser.js"]) {
+        const type = types[name.substring(name.indexOf(".") + 1)];
+        const address = if (name == "index.html") "/" else "/" + name;
+        asset(app, address, "${type}; charset=utf-8", fs.readText("web/" + name));
+    }
+}

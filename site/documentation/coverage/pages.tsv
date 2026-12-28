@@ -37,6 +37,14 @@ learn/27-web	all	The same project, on the web	Go further	Can it be a website too
 learn/28-embed	all	Inside your own program	Go further	Can my C, C# or Python program show it?
 learn/29-draw	all	Draw it yourself	Go further	What if no element does what I want?
 learn/30-journal	all	The pond journal	Go further	What does a finished application hold?
+server/index	all	A page and its server		Can one project hold the page, the server and the app?
+server/01-answer	all	A server that answers	The notebook, step by step	How does my page ask something of a server?
+server/02-contract	all	The same types on both sides	The notebook, step by step	How do the page and the server agree on a shape?
+server/03-database	all	Keep the notes	The notebook, step by step	How do I keep a list in a database?
+server/04-accounts	all	Everyone has their own	The notebook, step by step	How do I add accounts and passwords?
+server/05-live	all	Two windows that agree	The notebook, step by step	How does a page learn that something changed?
+server/06-desktop	all	A window of its own	The notebook, step by step	Can the same screen be a desktop app?
+server/07-online	all	Put it online	The notebook, step by step	How do I put my server online, and back it up?
 guides/index	all	One task, one page
 guides/compilation	all	From HTML and CSS to a native window	Start from what you have
 guides/frameworks	all	With your framework	Start from what you have	Does my framework work here?
@@ -125,6 +133,10 @@ packages/app-overlays	all	lily.app, menus and dialogs	A large application
 packages/app-theme	all	lily.app, colours and contrast	A large application
 packages/app-plugins	all	lily.app, plugins and roles	A large application
 packages/workspace	all	lily.workspace, panels to move	A large application
+packages/server	all	The server, the contracts, the screen	A page and its server	
+packages/server-data	all	Data that stays	A page and its server	
+packages/server-accounts	all	Accounts, news and files	A page and its server	
+packages/server-pages	all	Pages written by the server	A page and its server	
 packages/webgl	all	lilyframe.webgl	Draw in 3D
 packages/graphic	all	lilyframe.graphic	Draw in 3D
 packages/willow	all	graphic.willow and lilyframe.willow	Draw in 3D

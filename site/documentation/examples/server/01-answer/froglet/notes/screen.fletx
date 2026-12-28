@@ -1,0 +1,21 @@
+role client
+include std.dom;
+import lilyframe.browser.{browserGet};
+
+export fun App(): Node {
+    state words = "Asking the server…";
+
+    async fun ask() {
+        const answer = await browserGet("/hello");
+        words = if (answer.status == 200) answer.body else "The server does not answer.";
+    }
+
+    fun again() { ask().detach(); }
+    again();
+    return <main>
+        <h1>Notes</h1>
+        <p>{words}</p>
+        <button onClick={again}>Ask again</button>
+    </main>;
+}
+

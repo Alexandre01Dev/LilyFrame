@@ -1,0 +1,14 @@
+project notes {
+    include std
+    dependencies {
+        lilyframe { path = "../LilyFrame/packages/lilyframe" }
+    }
+    import std.platforms
+    import lilyframe.roles
+    entrypoints {
+        client = "page.fletx"
+        server = "server.flet"
+    }
+    capability net "127.0.0.1"
+    capability fs-read "web"
+}

@@ -1,0 +1,21 @@
+{
+    "id": "server/07-online",
+    "folder": "notes",
+    "after": "server/05-live",
+    "order": [
+        "server.flet",
+        "project.pad",
+        "list.fletx",
+        "index.html",
+        "files.flet",
+        "screen.fletx",
+        "model.flet",
+        "row.fletx",
+        "page.fletx",
+        "notes.css"
+    ],
+    "run": {
+        "froglet": "bash ../LilyFrame/packages/lilyframe.backend/build.sh build orm auth deploy\nfrog build --role client --platform web -o web\ncp ../LilyFrame/packages/lilyframe/browser.js ../LilyFrame/packages/lilyframe.realtime/live.js web/\nfrog build --role server -o notes-server",
+        "on": "macOS, Linux"
+    }
+}
