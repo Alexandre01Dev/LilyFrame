@@ -20,8 +20,16 @@ enum Kind {
     Part,
     /// Whole numbers, no less than this one.
     Whole(f64),
-    /// A font's weight.
+    /// Numbers no less than this one.
+    Least(f64),
+    /// A font's weight, kept in quarters.
     Weight,
+    /// A thickness that is drawn, in whole pixels of the screen: one at least when there is any (a border's, an outline's), or
+    /// not (a rule's between columns).
+    Line,
+    Rule,
+    /// A distance in whole pixels of the screen, towards none.
+    Step,
 }
 
 /// The properties that move part by part, in the order of their names.
@@ -30,28 +38,40 @@ const MOVING: &[(&str, Kind)] = &[
     ("-webkit-text-stroke-color", Kind::Any),
     ("accent-color", Kind::Any),
     ("background-color", Kind::Any),
+    ("baseline-shift", Kind::Any),
     ("border-bottom-color", Kind::Any),
     ("border-bottom-left-radius", Kind::Positive),
     ("border-bottom-right-radius", Kind::Positive),
+    ("border-bottom-width", Kind::Line),
     ("border-image-outset", Kind::Positive),
     ("border-image-slice", Kind::Positive),
     ("border-image-width", Kind::Positive),
     ("border-left-color", Kind::Any),
+    ("border-left-width", Kind::Line),
     ("border-right-color", Kind::Any),
+    ("border-right-width", Kind::Line),
     ("border-spacing", Kind::Positive),
     ("border-top-color", Kind::Any),
     ("border-top-left-radius", Kind::Positive),
     ("border-top-right-radius", Kind::Positive),
+    ("border-top-width", Kind::Line),
     ("bottom", Kind::Any),
     ("caret-color", Kind::Any),
     ("color", Kind::Any),
     ("column-count", Kind::Whole(1.0)),
     ("column-gap", Kind::Positive),
+    ("column-height", Kind::Positive),
     ("column-rule-color", Kind::Any),
-    ("column-rule-width", Kind::Positive),
+    ("column-rule-inset-cap-end", Kind::Any),
+    ("column-rule-inset-cap-start", Kind::Any),
+    ("column-rule-inset-junction-end", Kind::Any),
+    ("column-rule-inset-junction-start", Kind::Any),
+    ("column-rule-width", Kind::Rule),
     ("column-width", Kind::Positive),
     ("contain-intrinsic-height", Kind::Positive),
     ("contain-intrinsic-width", Kind::Positive),
+    ("cx", Kind::Any),
+    ("cy", Kind::Any),
     ("fill", Kind::Any),
     ("fill-opacity", Kind::Part),
     ("flex-basis", Kind::Positive),
@@ -59,12 +79,15 @@ const MOVING: &[(&str, Kind)] = &[
     ("flex-shrink", Kind::Positive),
     ("flood-color", Kind::Any),
     ("flood-opacity", Kind::Part),
+    ("font-size", Kind::Positive),
     ("font-size-adjust", Kind::Positive),
-    ("font-stretch", Kind::Positive),
+    ("font-stretch", Kind::Weight),
     ("font-style", Kind::Any),
     ("font-variation-settings", Kind::Any),
     ("font-weight", Kind::Weight),
     ("height", Kind::Positive),
+    ("interest-delay-end", Kind::Positive),
+    ("interest-delay-start", Kind::Positive),
     ("left", Kind::Any),
     ("letter-spacing", Kind::Any),
     ("lighting-color", Kind::Any),
@@ -84,16 +107,26 @@ const MOVING: &[(&str, Kind)] = &[
     ("order", Kind::Whole(f64::NEG_INFINITY)),
     ("orphans", Kind::Whole(1.0)),
     ("outline-color", Kind::Any),
-    ("outline-offset", Kind::Any),
-    ("outline-width", Kind::Positive),
+    ("outline-offset", Kind::Step),
+    ("outline-width", Kind::Line),
     ("padding-bottom", Kind::Positive),
     ("padding-left", Kind::Positive),
     ("padding-right", Kind::Positive),
     ("padding-top", Kind::Positive),
     ("perspective", Kind::Positive),
     ("perspective-origin", Kind::Any),
+    ("r", Kind::Positive),
+    ("reading-order", Kind::Whole(f64::NEG_INFINITY)),
     ("right", Kind::Any),
     ("row-gap", Kind::Positive),
+    ("row-rule-color", Kind::Any),
+    ("row-rule-inset-cap-end", Kind::Any),
+    ("row-rule-inset-cap-start", Kind::Any),
+    ("row-rule-inset-junction-end", Kind::Any),
+    ("row-rule-inset-junction-start", Kind::Any),
+    ("row-rule-width", Kind::Rule),
+    ("rx", Kind::Positive),
+    ("ry", Kind::Positive),
     ("scrollbar-color", Kind::Any),
     ("shape-image-threshold", Kind::Part),
     ("shape-margin", Kind::Positive),
@@ -101,21 +134,25 @@ const MOVING: &[(&str, Kind)] = &[
     ("stop-opacity", Kind::Part),
     ("stroke", Kind::Any),
     ("stroke-dashoffset", Kind::Any),
-    ("stroke-miterlimit", Kind::Positive),
+    ("stroke-miterlimit", Kind::Least(1.0)),
     ("stroke-opacity", Kind::Part),
     ("stroke-width", Kind::Positive),
     ("tab-size", Kind::Positive),
     ("text-decoration-color", Kind::Any),
+    ("text-decoration-inset", Kind::Any),
     ("text-decoration-thickness", Kind::Positive),
     ("text-emphasis-color", Kind::Any),
     ("text-indent", Kind::Any),
     ("text-size-adjust", Kind::Positive),
     ("text-underline-offset", Kind::Any),
     ("top", Kind::Any),
+    ("transform-origin", Kind::Any),
     ("vertical-align", Kind::Any),
     ("widows", Kind::Whole(1.0)),
     ("width", Kind::Positive),
     ("word-spacing", Kind::Any),
+    ("x", Kind::Any),
+    ("y", Kind::Any),
     ("z-index", Kind::Whole(f64::NEG_INFINITY)),
     ("zoom", Kind::Positive),
 ];
@@ -132,14 +169,19 @@ const MOVING_APART: &[&str] = &[
     "background-position-x",
     "background-position-y",
     "background-size",
+    "border-image-source",
     "clip-path",
     "content-visibility",
     "display",
+    "dynamic-range-limit",
     "filter",
+    "font-palette",
     "grid-template-columns",
     "grid-template-rows",
+    "list-style-image",
     "mask-position",
     "mask-size",
+    "object-view-box",
     "offset-path",
     "offset-rotate",
     "shape-outside",
@@ -166,7 +208,21 @@ pub fn between(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
         _ if property.starts_with("--") => between_registered(from, to, p),
         "filter" | "backdrop-filter" => filters(from, to, p),
         "text-shadow" => shadows(from, to, p),
-        "clip-path" | "shape-outside" | "offset-path" => shape(from, to, p),
+        "clip-path" | "shape-outside" | "offset-path" | "object-view-box" => shape(from, to, p),
+        // (Two pictures through one another: what draws it shows the most of the two, `most_of`.)
+        "border-image-source" | "list-style-image" => {
+            let is_picture = |v: &str| v.ends_with(')') && !v.starts_with("cross-fade(");
+            (is_picture(from) && is_picture(to) && from != to).then(|| format!("cross-fade({from} {}%, {to})", css_number((1.0 - p).clamp(0.0, 1.0) * 100.0)))
+        }
+        "font-palette" | "dynamic-range-limit" => {
+            let start = if property == "font-palette" { "palette-mix(in oklab" } else { "dynamic-range-limit-mix(" };
+            let start = if start.ends_with('(') { start.to_string() } else { format!("{start}, ") };
+            let p = p.clamp(0.0, 1.0) * 100.0;
+            (from != to).then(|| format!("{start}{from} {}%, {to} {}%)", css_number(100.0 - p), css_number(p)))
+        }
+        "column-rule-width" | "row-rule-width" => gap_values(from, to, p, Kind::Rule),
+        "column-rule-color" | "row-rule-color" => gap_values(from, to, p, Kind::Any),
+        "border-image-outset" | "border-image-slice" | "border-image-width" => around(from, to, p),
         "background-position" | "background-position-x" | "background-position-y" | "background-size" | "mask-position" | "mask-size" => layers(from, to, p, property.ends_with("size")),
         "stroke-dasharray" => dashes(from, to, p),
         "aspect-ratio" => ratio(from, to, p),
@@ -178,19 +234,22 @@ pub fn between(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
         }
         // (Along the path and from it: one turn does not become the other.)
         "offset-rotate" => {
-            let turn = |v: &str| match v.strip_prefix("auto") {
-                Some("") => (true, "0deg".to_string()),
-                Some(angle) => (true, angle.trim().to_string()),
-                None => (false, v.to_string()),
+            let turn = |v: &str| {
+                let angle = |rest: &str| if rest.trim().is_empty() { "0deg".to_string() } else { rest.trim().to_string() };
+                match (v.strip_prefix("auto"), v.strip_prefix("reverse")) {
+                    (Some(rest), _) => (true, angle(rest)),
+                    (_, Some(rest)) => {
+                        let turned = angle(rest).strip_suffix("deg").and_then(crate::number::parse_double).map(|a| format!("{}deg", css_number(a + 180.0)));
+                        (true, turned.unwrap_or_else(|| "180deg".into()))
+                    }
+                    _ => (false, v.to_string()),
+                }
             };
             let ((along, a), (other, b)) = (turn(from), turn(to));
-            let (along, angle) = if along == other {
-                (along, write_lists(&mix_lists(&parse(&a), &parse(&b), p)?, Kind::Any)?)
-            } else if p < 0.5 {
-                (along, a)
-            } else {
-                (other, b)
-            };
+            if along != other {
+                return None;
+            }
+            let angle = write_lists(&mix_lists(&parse(&a), &parse(&b), p)?, Kind::Any)?;
             Some(if along { format!("auto {angle}") } else { angle })
         }
         "grid-template-columns" | "grid-template-rows" => crate::motion::mix_tracks(from, to, p),
@@ -204,21 +263,168 @@ pub fn between(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
             write_lists(&mix_lists(&parse(&from), &parse(&to), p)?, Kind::Any)
         }
         _ if is_sizing(property) && (keyword_size(from).is_some() || keyword_size(to).is_some()) => sizes(from, to, p),
+        _ if (is_sizing(property) || property == "flex-basis") && (from.starts_with("calc-size(") || to.starts_with("calc-size(")) => sizes_of_a_length(from, to, p),
         _ => {
             let kind = MOVING[MOVING.binary_search_by_key(&property, |&(name, _)| name).ok()?].1;
             // (`normal` spacing is none: Blink's length types.)
             let plain = |v: &str| {
-                let mut lists = parse(if v == "normal" && matches!(property, "word-spacing" | "letter-spacing") { "0px" } else { v });
-                // (One spacing is both.)
-                if property == "border-spacing" && let [list] = &mut lists[..] && let [both] = &list[..] {
+                let mut lists = parse(match (v, property) {
+                    ("normal", "word-spacing" | "letter-spacing") => "0px",
+                    ("normal", "interest-delay-start") => "0.25s",
+                    ("normal", "interest-delay-end") => "0.15s",
+                    _ => v,
+                });
+                // (One spacing is both, one radius too.)
+                let of_two = property == "border-spacing" || property.ends_with("-radius") || property == "text-decoration-inset";
+                if of_two && let [list] = &mut lists[..] && let [both] = &list[..] {
                     let other = both.clone();
                     list.push(other);
                 }
                 lists
             };
-            write_lists(&mix_lists(&plain(from), &plain(to), p)?, kind)
+            // (A number of spaces is no length.)
+            if property == "tab-size" && matches!((&parse(from)[0][..], &parse(to)[0][..]), ([Part::Number(_)], [Part::Length(_)]) | ([Part::Length(_)], [Part::Number(_)])) {
+                return None;
+            }
+            let (mut a, mut b) = (plain(from), plain(to));
+            // (A place of three, and one that says no depth.)
+            if property == "transform-origin" && a[0].len() != b[0].len() {
+                for place in [&mut a[0], &mut b[0]] {
+                    place.resize(3, Part::Length(Length::ZERO));
+                }
+            }
+            let mut mixed = mix_lists(&a, &b, p)?;
+            // (Two alike are said once.)
+            if (property.ends_with("-radius") || property == "text-decoration-inset") && let [list] = &mut mixed[..] && list.len() == 2 && list[0] == list[1] {
+                list.pop();
+            }
+            write_lists(&mixed, kind)
         }
     }
+}
+
+/// Whether two computed values have others between them, as a transition asks: not where all of it changes halfway, nor where a
+/// part of a list does (Edge 159: the whole then does).
+pub(super) fn alike(property: &str, from: &str, to: &str) -> bool {
+    if property.ends_with("-size") && matches!(property, "background-size" | "mask-size") {
+        let two = |mut list: Vec<Part>| {
+            if list.len() == 1 && !matches!(&list[0], Part::Text(word) if word != "auto") {
+                list.push(Part::Text("auto".into()));
+            }
+            list
+        };
+        let (a, b): (Vec<_>, Vec<_>) = (parse(from).into_iter().map(two).collect(), parse(to).into_iter().map(two).collect());
+        let Some(count) = least_common_multiple(a.len(), b.len()) else { return false };
+        return (0..count).all(|i| mix_list(&a[i % a.len()], &b[i % b.len()], 0.5).is_some());
+    }
+    match (between(property, from, to, 0.25), between(property, from, to, 0.75)) {
+        (Some(early), Some(late)) => early != from || late != to,
+        _ => false,
+    }
+}
+
+/// `between` of a property of an element an inline svg draws: its geometry as the svg's own animations move it.
+pub fn between_in_svg(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
+    if super::svg_values::OWN_PROPERTIES.contains(&property) {
+        return super::svg_values::between(property, from, to, p);
+    }
+    // (The opacity of a box is the host's to move; here it is a number as another.)
+    between(if property == "opacity" { "fill-opacity" } else { property }, from, to, p)
+}
+
+/// A place in a box of this size (`transform-origin`, `perspective-origin`), its percentages in pixels.
+pub fn place_in(value: &str, size: [f64; 2]) -> String {
+    let mut lists = parse(value);
+    if let [list] = &mut lists[..] {
+        for (part, size) in list.iter_mut().zip(size) {
+            if let Some(length) = match part {
+                // (`calc(0% + 2px)`.)
+                Part::Text(text) => compiled_length(text),
+                _ => length_of(part),
+            } {
+                *part = Part::Length(Length { points: length.points + length.fraction * size, fraction: 0.0 });
+            }
+        }
+    }
+    write_lists(&lists, Kind::Any).unwrap_or_else(|| value.to_string())
+}
+
+/// The picture or the palette there is the most of in a mix of two (`between`), for what draws one alone.
+pub(super) fn most_of(value: &str) -> &str {
+    let inside = |start: &str| value.strip_prefix(start).and_then(|rest| rest.strip_suffix(')'));
+    let Some(inside) = inside("cross-fade(").or_else(|| inside("palette-mix(in oklab,")) else { return value };
+    let parts: Vec<&str> = crate::motion::top_level(inside, ',').into_iter().map(str::trim).collect();
+    let [first, second] = parts[..] else { return value };
+    let split = |part: &str| -> (usize, Option<f64>) {
+        match part.rsplit_once(' ').and_then(|(name, share)| Some((name.len(), crate::number::parse_double(share.strip_suffix('%')?)?))) {
+            Some((end, share)) => (end, Some(share)),
+            None => (part.len(), None),
+        }
+    };
+    let ((a, share), (b, other)) = (split(first), split(second));
+    if share.or(other.map(|o| 100.0 - o)).unwrap_or(50.0) > 50.0 { &first[..a] } else { &second[..b] }
+}
+
+/// The values of the gaps of an axis (CSS Gap Decorations 1): both lists again and again until they are as long; those of a
+/// `repeat(auto, …)` with one in the same place.
+fn gap_values(from: &str, to: &str, p: f64, kind: Kind) -> Option<String> {
+    // (Before the automatic one, its own, after it.)
+    let read = |v: &str| -> Option<[Option<Vec<Part>>; 3]> {
+        let (mut parts, mut now): ([Option<Vec<Part>>; 3], Vec<Part>) = (Default::default(), Vec::new());
+        for one in crate::motion::top_level(v, ',') {
+            let one = one.trim();
+            let Some((times, values)) = one.strip_prefix("repeat(").and_then(|r| r.strip_suffix(')')).and_then(|r| r.split_once(',')) else {
+                now.push(part(one));
+                continue;
+            };
+            let values: Vec<Part> = crate::motion::top_level(values, ',').into_iter().map(|v| part(v.trim())).collect();
+            if times.trim() == "auto" {
+                (parts[0], parts[1]) = (Some(std::mem::take(&mut now)), Some(values));
+            } else {
+                (0..times.trim().parse::<usize>().ok()?.min(1000)).for_each(|_| now.extend_from_slice(&values));
+            }
+        }
+        parts[2] = Some(now);
+        Some(parts)
+    };
+    let (a, b) = (read(from)?, read(to)?);
+    if a[1].is_some() != b[1].is_some() {
+        return None;
+    }
+    let mixed = |a: &Option<Vec<Part>>, b: &Option<Vec<Part>>, alone: bool| -> Option<String> {
+        let (a, b) = (a.as_deref().unwrap_or_default(), b.as_deref().unwrap_or_default());
+        if a.is_empty() && b.is_empty() {
+            return Some(String::new());
+        }
+        let count = if alone { least_common_multiple(a.len(), b.len())? } else { (a.len() == b.len()).then_some(a.len())? };
+        let one = |i: usize| write_part(&mix_part(&a[i % a.len()], &b[i % b.len()], p)?, kind);
+        Some((0..count).map(one).collect::<Option<Vec<_>>>()?.join(", "))
+    };
+    if a[1].is_none() {
+        return mixed(&a[2], &b[2], true);
+    }
+    let (first, own, last) = (mixed(&a[0], &b[0], false)?, mixed(&a[1], &b[1], true)?, mixed(&a[2], &b[2], false)?);
+    Some([first, format!("repeat(auto, {own})"), last].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", "))
+}
+
+/// The four sides of a border's picture, each its own; with or without what fills its middle.
+fn around(from: &str, to: &str, p: f64) -> Option<String> {
+    let read = |v: &str| -> Option<(Vec<Part>, bool)> {
+        let mut list = parse(v).into_iter().next()?;
+        let fills = matches!(list.last(), Some(Part::Text(word)) if word == "fill");
+        if fills {
+            list.pop();
+        }
+        Some((four(&list)?, fills))
+    };
+    let ((a, fills), (b, other)) = (read(from)?, read(to)?);
+    // (A number of the border's own is no length.)
+    let same = |(a, b): (&Part, &Part)| matches!(a, Part::Number(_)) == matches!(b, Part::Number(_));
+    if fills != other || !a.iter().zip(&b).all(same) {
+        return None;
+    }
+    let sides = write_four(&mix_list(&a, &b, p)?, Kind::Positive)?;
+    Some(if fills { format!("{sides} fill") } else { sides })
 }
 
 /// The sizes of a box, which a keyword may give (CSS Values 5 §10.4).
@@ -263,6 +469,31 @@ fn sizes(from: &str, to: &str, p: f64) -> Option<String> {
     }
     let percent = if percent == 0.0 { String::new() } else { format!(" + {}%", css_number(percent)) };
     Some(format!("calc-size({keyword}, size * {} + {}px{percent})", css_number(times), css_number(points)))
+}
+
+/// Between two sizes one of which is a calculation from a length (`calc-size(10px, size * 2)`), as Edge 159 writes it.
+fn sizes_of_a_length(from: &str, to: &str, p: f64) -> Option<String> {
+    // (How many times its basis, then pixels and a percentage.)
+    let of = |value: &str| -> Option<(Option<String>, [f64; 3])> {
+        let length = |text: &str| match &parse(text)[..] {
+            [one] if one.len() == 1 => length_of(&one[0]),
+            _ => None,
+        };
+        let Some(inside) = value.strip_prefix("calc-size(").and_then(|v| v.strip_suffix(')')) else {
+            let length = length(value)?;
+            return Some((None, [0.0, length.points, length.fraction * 100.0]));
+        };
+        let (basis, sum) = inside.split_once(',')?;
+        length(basis.trim())?;
+        let at = |size: &str| length(&format!("calc({})", sum.trim().replace("size", size)));
+        let (none, one) = (at("0px")?, at("1px")?);
+        Some((Some(basis.trim().to_string()), [one.points - none.points, none.points, none.fraction * 100.0]))
+    };
+    let ((a, from), (b, to)) = (of(from)?, of(to)?);
+    let basis = a.clone().or(b.clone()).filter(|basis| a.as_ref().is_none_or(|a| a == basis) && b.as_ref().is_none_or(|b| b == basis))?;
+    let [times, points, percent] = std::array::from_fn(|i| lerp(from[i], to[i], p));
+    let percent = if percent == 0.0 { String::new() } else { format!("{}% + ", css_number(percent)) };
+    Some(format!("calc-size({basis}, {percent}{}px + ({} * size))", css_number(points), css_number(times)))
 }
 
 /// The value of a registered custom property between two computed ones; None where they do not interpolate.
@@ -386,7 +617,16 @@ fn mix_part(a: &Part, b: &Part, p: f64) -> Option<Part> {
     Some(match (a, b) {
         (Part::Number(a), Part::Number(b)) => Part::Number(lerp(*a, *b, p)),
         (Part::Percent(a), Part::Percent(b)) => Part::Percent(lerp(*a, *b, p)),
-        (Part::Number(_) | Part::Length(_) | Part::Percent(_), Part::Number(_) | Part::Length(_) | Part::Percent(_)) => Part::Length(mix_length(length_of(a)?, length_of(b)?, p)),
+        (Part::Number(_) | Part::Length(_) | Part::Percent(_), Part::Number(_) | Part::Length(_) | Part::Percent(_)) => {
+            let mixed = mix_length(length_of(a)?, length_of(b)?, p);
+            // (A percentage is still one when there is nothing of it left.)
+            let of_percent = matches!(a, Part::Percent(_)) || matches!(b, Part::Percent(_));
+            match (of_percent, mixed.points == 0.0, mixed.fraction == 0.0) {
+                (true, true, _) => Part::Percent(mixed.fraction * 100.0),
+                (true, false, true) => Part::Text(format!("calc(0% + {}px)", css_number(mixed.points))),
+                _ => Part::Length(mixed),
+            }
+        }
         (Part::Unit(a, unit), Part::Unit(b, other)) if unit == other => Part::Unit(lerp(*a, *b, p), unit.clone()),
         (Part::Color(a), Part::Color(b)) => Part::Color(mix(*a, *b, p)),
         (Part::Color(_) | Part::Wide(_), Part::Color(_) | Part::Wide(_)) => Part::Wide(mix_wide(wide_of(a)?, wide_of(b)?, p)),
@@ -425,21 +665,30 @@ fn mix_lists(a: &[Vec<Part>], b: &[Vec<Part>], p: f64) -> Option<Vec<Vec<Part>>>
 }
 
 fn write_part(part: &Part, kind: Kind) -> Option<String> {
-    let least = if matches!(kind, Kind::Any) { f64::NEG_INFINITY } else { 0.0 };
+    let least = if matches!(kind, Kind::Any | Kind::Step) { f64::NEG_INFINITY } else { 0.0 };
+    // (In whole pixels of the screen: what is a hair under one is it.)
+    let stepped = |points: f64| {
+        let scale = f64::from(lilyframe_truetype::screen_scale());
+        let whole = (points.abs() * scale + 1e-6).floor();
+        (if whole < 1.0 && points > 0.0 && matches!(kind, Kind::Line) { 1.0 } else { whole }) / scale * points.signum()
+    };
     Some(match part {
         Part::Number(n) => css_number(match kind {
-            Kind::Any => *n,
-            Kind::Positive => n.max(0.0),
+            Kind::Any | Kind::Step => *n,
+            Kind::Positive | Kind::Line | Kind::Rule => n.max(0.0),
+            Kind::Least(least) => n.max(least),
             Kind::Part => n.clamp(0.0, 1.0),
             // (A half goes up, `RoundHalfTowardsPositiveInfinity`.)
             Kind::Whole(least) => (n + 0.5).floor().max(least),
-            Kind::Weight => n.clamp(1.0, 1000.0),
+            Kind::Weight => (n.clamp(1.0, 1000.0) * 4.0).floor() / 4.0,
         }),
         Part::Length(l) => {
             // (A `calc()` keeps what it says: what reads it clamps it.)
+            let l = if l.fraction == 0.0 && matches!(kind, Kind::Line | Kind::Rule | Kind::Step) { &Length { points: stepped(l.points), fraction: 0.0 } } else { l };
             let l = if l.points == 0.0 || l.fraction == 0.0 { Length { points: l.points.max(least), fraction: l.fraction.max(least) } } else { *l };
             points_and_percent(l.points, l.fraction * 100.0)
         }
+        Part::Percent(n) if kind == Kind::Weight => format!("{}%", css_number((n.max(0.0) * 4.0).floor() / 4.0)),
         Part::Percent(n) => format!("{}%", css_number(n.max(least))),
         Part::Unit(n, unit) => format!("{}{unit}", css_number(n.max(least))),
         Part::Color(c) => css_color(*c),
@@ -533,6 +782,13 @@ fn shadows(from: &str, to: &str, p: f64) -> Option<String> {
     Some(if out.is_empty() { "none".into() } else { out.join(", ") })
 }
 
+/// Whether two `box-shadow`s have values between them: each pair inside, or each outside (the host mixes them, one that
+/// has no other with none).
+pub(super) fn shadows_alike(from: &str, to: &str) -> bool {
+    let inside = |v: &str| parse(v).iter().map(|one| one.iter().any(|part| matches!(part, Part::Text(word) if word == "inset"))).collect::<Vec<_>>();
+    from == "none" || to == "none" || inside(from).iter().zip(&inside(to)).all(|(a, b)| a == b)
+}
+
 /// Lists of a background's or a mask's sizes or positions, repeated until both are as long (Web Animations 1's
 /// "repeatable list"); a layer whose sizes do not interpolate (`cover`, `auto` and a length) changes halfway by itself.
 fn layers(from: &str, to: &str, p: f64, sizes: bool) -> Option<String> {
@@ -551,7 +807,12 @@ fn layers(from: &str, to: &str, p: f64, sizes: bool) -> Option<String> {
         }
         let each = |x: &Part, y: &Part| mix_part(x, y, p).or_else(|| sizes.then(|| if p < 0.5 { x.clone() } else { y.clone() }));
         let mixed = if x.len() == y.len() { x.iter().zip(&y).map(|(x, y)| each(x, y)).collect::<Option<Vec<_>>>() } else { None };
-        write_list(&mixed.or_else(|| sizes.then(|| if p < 0.5 { x } else { y }))?, kind)
+        let mut mixed = mixed.or_else(|| sizes.then(|| if p < 0.5 { x } else { y }))?;
+        // (Of a size both ways its own, one says it.)
+        if sizes && mixed.len() == 2 && mixed.iter().all(|part| matches!(part, Part::Text(word) if word == "auto")) {
+            mixed.pop();
+        }
+        write_list(&mixed, kind)
     };
     Some((0..count).map(one).collect::<Option<Vec<_>>>()?.join(", "))
 }
@@ -784,9 +1045,32 @@ mod tests {
             ("display", "block", "none", 0.99, Some("block")),
             ("display", "block", "none", 1.0, Some("none")),
             ("display", "flex", "block", 0.7, None),
+            ("border-top-width", "3px", "5px", 0.499, Some("3px")),
+            ("border-top-width", "1px", "0px", 0.75, Some("1px")),
+            ("column-rule-width", "1px", "0px", 0.25, Some("0px")),
+            ("column-rule-width", "1px, 2px", "5px, 10px, 20px", 0.25, Some("2px, 4px, 5px, 2px, 3px, 6px")),
+            ("column-rule-width", "repeat(auto, 2px)", "repeat(auto, 6px)", 0.501, Some("repeat(auto, 4px)")),
+            ("column-rule-width", "1px", "repeat(auto, 6px)", 0.5, None),
+            ("outline-offset", "0px", "-5px", 0.5, Some("-2px")),
+            ("border-top-left-radius", "0px", "24% 10px", 0.25, Some("6% 2.5px")),
+            ("border-image-slice", "1 fill", "5 9 fill", 0.25, Some("2 3 fill")),
+            ("border-image-slice", "1 fill", "5", 0.25, None),
+            ("left", "0%", "10px", 0.25, Some("calc(0% + 2.5px)")),
+            ("offset-rotate", "reverse 10deg", "auto 48deg", 0.25, Some("auto 154.5deg")),
+            ("offset-rotate", "auto 0deg", "48deg", 0.25, None),
+            ("list-style-image", "url(\"a\")", "url(\"b\")", 0.25, Some("cross-fade(url(\"a\") 75%, url(\"b\"))")),
+            ("max-width", "0px", "calc-size(10px, 2 * size)", 0.25, Some("calc-size(10px, 0px + (0.5 * size))")),
+            ("font-stretch", "75%", "76%", 0.499, Some("75.25%")),
         ] {
             assert_eq!(between(property, from, to, p).as_deref(), told, "{property}: {from} to {to} at {p}");
         }
+    }
+
+    #[test]
+    fn a_transition_is_of_the_whole_value() {
+        assert!(!alike("background-size", "auto", "100px") && !alike("background-size", "10px", "10px 20px") && alike("background-size", "10px 10px", "20px 20px, 1px 1px"));
+        assert!(!alike("grid-template-columns", "auto", "max-content") && alike("width", "0px", "10px"));
+        assert_eq!(["cross-fade(url(\"a\") 75%, url(\"b\"))", "cross-fade(url(\"a\") 49.9%, url(\"b\"))", "palette-mix(in oklab, dark 75%, light 25%)", "url(\"a\")"].map(most_of), ["url(\"a\")", "url(\"b\")", "dark", "url(\"a\")"]);
     }
 
     #[test]

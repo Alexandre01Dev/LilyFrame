@@ -460,6 +460,8 @@ pub struct Rare {
     /// Its border-shape (BORDER_SHAPE, CSS Borders 4 §7): drawn, with all it holds, as one picture through the shape and
     /// its stroke (unless a clip-path's shape cuts it), its border the shape's stroke; a stacking context.
     pub border_shape: Option<Box<lilyframe_compiler::clip_path::BorderShape>>,
+    /// The rules in its gaps (GAP_RULES), drawn over its background.
+    pub gap_rules: Option<Box<lilyframe_compiler::gap_rules::GapRules>>,
     /// Its anchor positioning (ANCHOR): the view resolves its rules into its insets and sizes once laid out.
     pub anchor: Option<Box<lilyframe_compiler::anchor::AnchorSpec>>,
     /// Its backdrop-filter (BACKDROP): what is under its border box, filtered, the first thing in its layer; a stacking
@@ -546,6 +548,7 @@ impl Rare {
         mask_layers: Vec::new(),
         clip_path: None,
         border_shape: None,
+        gap_rules: None,
         anchor: None,
         backdrop: None,
         blend: 0,
@@ -1291,6 +1294,7 @@ impl Node {
                 self.clip_path = Some(Box::new(ClipPath { kind, even_odd, values, path }));
             }
             prop::BORDER_SHAPE => self.border_shape = Some(Box::new(border_shape_of(bytes)?)),
+            prop::GAP_RULES => self.gap_rules = Some(Box::new(lilyframe_compiler::gap_rules::GapRules::from_bytes(bytes)?)),
             prop::ANCHOR => self.anchor = Some(Box::new(lilyframe_compiler::anchor::AnchorSpec::from_bytes(bytes)?)),
             prop::BACKDROP => {
                 let opacity = f64::from(r.f32()?);
@@ -1576,6 +1580,7 @@ impl Node {
             prop::MASK_LAYERS => self.mask_layers = from.mask_layers.clone(),
             prop::CLIP_PATH => self.clip_path = from.clip_path.clone(),
             prop::BORDER_SHAPE => self.border_shape = from.border_shape.clone(),
+            prop::GAP_RULES => self.gap_rules = from.gap_rules.clone(),
             prop::ANCHOR => self.anchor = from.anchor.clone(),
             prop::BACKDROP => self.backdrop = from.backdrop.clone(),
             prop::BLEND => self.blend = from.blend,
@@ -1692,6 +1697,7 @@ impl Node {
         check(prop::BACKGROUND_BOXES, self.background_boxes == other.background_boxes);
         check(prop::CLIP_PATH, self.clip_path == other.clip_path);
         check(prop::BORDER_SHAPE, self.border_shape == other.border_shape);
+        check(prop::GAP_RULES, self.gap_rules == other.gap_rules);
         check(prop::ANCHOR, self.anchor == other.anchor);
         check(prop::BACKDROP, self.backdrop == other.backdrop);
         check(prop::BLEND, self.blend == other.blend);
@@ -1715,7 +1721,7 @@ impl Node {
         self.group_opacity.is_some()
             || self.filter.is_some()
             || self.clip_path.is_some()
-            || self.border_shape.is_some()
+            || self.border_shape.as_deref().is_some_and(|shape| !shape.is_corners())
             || self.backdrop.is_some()
             || self.blend != 0
             || self.masks_all()
@@ -3043,7 +3049,7 @@ fn border_shape_of(bytes: &[u8]) -> Option<lilyframe_compiler::clip_path::Border
     let (width, rgba) = (f64::from(f32_at(0)?), u32_at(4)?);
     let boxes = [*bytes.get(8)?, *bytes.get(9)?];
     let borders = [f64::from(f32_at(10)?), f64::from(f32_at(14)?), f64::from(f32_at(18)?), f64::from(f32_at(22)?)];
-    if !width.is_finite() || borders.iter().any(|b| !b.is_finite()) || boxes.iter().any(|&b| b > 3) {
+    if !width.is_finite() || borders.iter().any(|b| !b.is_finite()) || boxes.iter().any(|&b| b > lilyframe_compiler::clip_path::shape_box::CORNERS) {
         return None;
     }
     let (inner, outer_at) = if *bytes.get(26)? == 1 {
@@ -3113,6 +3119,20 @@ mod node_size_tests {
         let read = filter_steps(&mut Reader::new(&bytes)).unwrap();
         let depth = FilterOp { rgba: 0x8080_80FF, ..FilterOp::depth(4.0, 5.0, 1.0, 1.0) };
         assert_eq!(read.ops, [FilterOp::blur(3.0), FilterOp::drop_shadow(1.0, 2.0, 3.0, 0x1122_33FF), depth, FilterOp::apart(12)]);
+    }
+
+    /// Corners given a shape are read back with their boxes: a page with one opens.
+    #[test]
+    fn the_corners_of_a_box_are_read_back() {
+        use lilyframe_compiler::clip_path::{shape_box, BorderShape, ClipLength, ClipPath, CORNERS};
+        let shape = ClipPath { kind: CORNERS, even_odd: false, values: vec![ClipLength::new(26.0, 0.0); 12], path: None };
+        let corners = BorderShape { shape, inner: None, boxes: [shape_box::CORNERS, shape_box::BORDER], borders: [8.0; 4], width: 0.0, rgba: 0x1122_33FF };
+        let mut node = lilyframe_compiler::node::Node::new(lilyframe_compiler::ui::UiStyle::initial());
+        node.border_shape = Some(Box::new(corners.clone()));
+        let mut tree = lilyframe_compiler::node::Tree::default();
+        let id = tree.add_node(node);
+        let read = Node::from_record(&lilyframe_compiler::record::node_records(&tree, id)[0].1).expect("a record");
+        assert_eq!(read.border_shape.as_deref(), Some(&corners));
     }
 
 }

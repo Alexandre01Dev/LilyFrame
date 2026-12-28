@@ -711,6 +711,7 @@
     serializeToString(root) {
       if (root instanceof Attr) return '';
       requireNode(root, 'serializeToString');
+      settleStyles();
       return serializeXml(idOf(root), true);
     }
   }

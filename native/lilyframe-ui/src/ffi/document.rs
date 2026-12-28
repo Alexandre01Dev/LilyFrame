@@ -1109,6 +1109,22 @@ impl UiDocumentHandle {
         }
     }
 
+    /// Asks a node (its document, slot and generation) its tracks from the next batch on (`UiDocument::tell_tracks`): whether
+    /// that batch lays it out for it.
+    pub fn tell_tracks(&mut self, (document, slot, generation): (u64, u32, u32), asked: bool) -> bool {
+        let node = NodeId::from_parts(document, slot, generation);
+        !self.busy.get() && !self.state.get_mut().poisoned && self.state.get_mut().document.tell_tracks(node, asked)
+    }
+
+    /// What it told of them (`UiDocument::told_tracks`).
+    pub fn told_tracks(&mut self, (document, slot, generation): (u64, u32, u32)) -> Option<crate::flex::Told> {
+        let node = NodeId::from_parts(document, slot, generation);
+        if self.busy.get() || self.state.get_mut().poisoned {
+            return None;
+        }
+        self.state.get_mut().document.told_tracks(node).cloned()
+    }
+
     #[cfg(test)]
     pub(crate) fn state_mut(&mut self) -> &mut DocumentState {
         self.state.get_mut()

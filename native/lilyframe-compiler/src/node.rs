@@ -922,6 +922,8 @@ pub const MASK_ADD: u8 = 0;
 pub const MASK_SUBTRACT: u8 = 1;
 pub const MASK_INTERSECT: u8 = 2;
 pub const MASK_EXCLUDE: u8 = 3;
+/// With one of them: the layer's picture masks by its light (`mask-mode: luminance`), not by its alpha alone.
+pub const MASK_LUMINANCE: u8 = 0x80;
 
 /// A picture (`LilyImage`): an image element's, or a background.
 #[derive(Clone, Debug, PartialEq)]
@@ -1155,6 +1157,8 @@ pub struct Rare {
     /// An element's border-shape of one shape (CSS Borders 4 §7): its background and what it holds drawn through the
     /// shape and its stroke, its border the stroke (BORDER_SHAPE), its border radii ignored; a stacking context.
     pub border_shape: Option<Box<crate::clip_path::BorderShape>>,
+    /// The rules in its gaps (GAP_RULES), but plain ones between columns, which are the core's.
+    pub gap_rules: Option<Box<crate::gap_rules::GapRules>>,
     /// Its anchor positioning (ANCHOR), which the host resolves once the page is laid out.
     pub anchor: Option<Box<crate::anchor::AnchorSpec>>,
     /// An element's backdrop-filter (Filter Effects 2 §3): what is under its border box drawn through it first, in its
@@ -1322,6 +1326,7 @@ impl Rare {
         filter: None,
         clip_path: None,
         border_shape: None,
+        gap_rules: None,
         anchor: None,
         backdrop: None,
         top_layer: 0,

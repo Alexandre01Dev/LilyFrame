@@ -48,6 +48,10 @@
   let execClipboard = () => false;
   // What follows a change to an attribute: observers' records, the element's own steps, custom elements' callback.
   let attributeSteps = () => {};
+  // A style a script wrote is in the page as it wrote it, and says itself anew only once its attribute is read: before that,
+  // of one element, or of all of them (03-html.js).
+  let settleStyle = () => {}, settleStyles = () => {};
+  const settleFor = (selectors) => { if (typeof selectors !== 'string' || selectors.includes('style')) settleStyles(); };
   function changedAttribute(e, local, ns, old, value) {
     queueAttribute(e, local, ns, old);
     attributeSteps(e, local, ns, old, value);
@@ -138,12 +142,14 @@
     }
     querySelector(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'querySelector': 1 argument required, but only 0 present.");
+      settleFor(selectors);
       const r = N.query(this[ID], String(selectors), false);
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return wrap(r[0] || 0);
     }
     querySelectorAll(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'querySelectorAll': 1 argument required, but only 0 present.");
+      settleFor(selectors);
       const r = N.query(this[ID], String(selectors), true);
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return staticList(r);
@@ -292,15 +298,19 @@
     get slot() { return N.getAttr(this[ID], 'slot') ?? ''; }
     set slot(v) { setAttributeValue(this[ID], 'slot', v); }
     hasAttributes() { return N.attrCount(this[ID]) > 0; }
-    get attributes() { return namedMapOf(this[ID]); }
+    get attributes() { settleStyle(this[ID]); return namedMapOf(this[ID]); }
     getAttributeNames() {
       const e = this[ID];
       const out = [];
       for (let i = 0, n = N.attrCount(e); i < n; i++) out.push(N.attrAt(e, i, 4));
       return out;
     }
-    getAttribute(qualifiedName) { return N.getAttr(this[ID], String(qualifiedName)); }
-    getAttributeNS(namespace, localName) { return N.getAttrNS(this[ID], namespace || '', String(localName)); }
+    getAttribute(qualifiedName) {
+      qualifiedName = String(qualifiedName);
+      if (qualifiedName.length === 5) settleStyle(this[ID]);
+      return N.getAttr(this[ID], qualifiedName);
+    }
+    getAttributeNS(namespace, localName) { settleStyle(this[ID]); return N.getAttrNS(this[ID], namespace || '', String(localName)); }
     setAttribute(qualifiedName, value) {
       qualifiedName = String(qualifiedName);
       if (!validAttributeName(qualifiedName)) throw fail('InvalidCharacterError', `'${qualifiedName}' is not a valid attribute name.`);
@@ -335,6 +345,7 @@
     hasAttributeNS(namespace, localName) { return N.getAttrNS(this[ID], namespace || '', String(localName)) !== null; }
     getAttributeNode(qualifiedName) {
       const e = this[ID];
+      settleStyle(e);
       let qn = String(qualifiedName);
       if (htmlInHtml(e)) qn = asciiLower(qn);
       const i = findQualified(e, qn);
@@ -342,6 +353,7 @@
     }
     getAttributeNodeNS(namespace, localName) {
       const e = this[ID];
+      settleStyle(e);
       namespace = namespace || null;
       const count = N.attrCount(e);
       for (let i = 0; i < count; i++) if ((N.attrAt(e, i, 0) || null) === namespace && N.attrAt(e, i, 2) === String(localName)) return attrFor(e, i);
@@ -363,12 +375,14 @@
     }
     closest(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'closest': 1 argument required, but only 0 present.");
+      settleFor(selectors);
       const r = N.closest(this[ID], String(selectors));
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return wrap(r);
     }
     matches(selectors) {
       if (arguments.length === 0) throw new TypeError("Failed to execute 'matches': 1 argument required, but only 0 present.");
+      settleFor(selectors);
       const r = N.matches(this[ID], String(selectors));
       if (r === null) throw fail('SyntaxError', `'${selectors}' is not a valid selector.`);
       return r;
@@ -396,7 +410,7 @@
     }
     get innerHTML() { return serializeChildren(this[ID]); }
     set innerHTML(html) { setInnerHTML(this[ID], html); }
-    get outerHTML() { return N.string(this[ID], 6); }
+    get outerHTML() { settleStyles(); return N.string(this[ID], 6); }
     set outerHTML(html) {
       const id = this[ID];
       const parent = N.parent(id);
@@ -683,6 +697,7 @@
   const alreadyStarted = new Set();
   function serializeChildren(id, options) {
     void options;
+    settleStyles();
     return N.string(id, 5);
   }
 

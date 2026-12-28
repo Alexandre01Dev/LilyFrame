@@ -426,6 +426,10 @@ impl Default for Dom {
     }
 }
 
+/// The prefix by which the scripts' side writes an attribute as it is read back, the host having it as it was written
+/// (a `style`: 03-html.js, `settleStyle`).
+const AS_READ: &str = "\u{1}";
+
 impl Dom {
     pub fn new() -> Dom {
         let mut dom = Dom {
@@ -870,7 +874,15 @@ impl Dom {
         self.set_attr_uri(id, ns, 0, prefix, local, value)
     }
 
+    /// With `AS_READ` for a prefix, the attribute there only says otherwise what it said: nothing is told of it.
     pub fn set_attr_uri(&mut self, id: Id, ns: u8, uri: u32, prefix: &str, local: &str, value: &str) {
+        if prefix == AS_READ {
+            let place = self.attrs(id).iter().position(|a| a.ns == ns && self.atoms.get(a.local) == local);
+            if let Some(i) = place {
+                self.attrs_mut(id)[i].value = value.into();
+            }
+            return;
+        }
         let (local_atom, prefix_atom) = (self.atoms.intern(local), self.atoms.intern(prefix));
         let existing = self.attrs(id).iter().position(|a| a.ns == ns && a.uri == uri && a.local == local_atom);
         if existing.is_some_and(|i| self.attrs(id)[i].prefix == prefix_atom && *self.attrs(id)[i].value == *value) {

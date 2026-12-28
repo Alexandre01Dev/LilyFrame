@@ -59,9 +59,9 @@ pub struct Sheets {
     /// What the cache of computed values asks of them, once asked (`MatchedKey`).
     pub(crate) plain: std::cell::OnceCell<bool>,
     pub(crate) insets: std::cell::OnceCell<bool>,
-    /// Those a transition may move by declarations of the moment, once asked (`compiler::changes`), by what the page has
-    /// (`PageMoves`).
-    movable: [std::cell::OnceCell<Option<Movable>>; 4],
+    /// Those a transition may move by declarations of the moment, once asked (`compiler::changes`), for a page that has this
+    /// (`PageMoves`): the last one that asked.
+    movable: std::cell::RefCell<Option<(PageMoves, Option<Movable>)>>,
 }
 
 impl Sheets {
@@ -92,6 +92,18 @@ impl PartialEq for Sheets {
             && self.reverts == other.reverts
             && self.list.iter().zip(&other.list).all(|(a, b)| Rc::ptr_eq(&a.declaration, &b.declaration))
     }
+}
+
+/// What was found for a page of this kind, or `find`'s.
+fn kept_for<T: Clone>(kept: &std::cell::RefCell<Option<(PageMoves, T)>>, page: PageMoves, find: impl FnOnce() -> T) -> T {
+    if let Some((of, found)) = kept.borrow().as_ref()
+        && *of == page
+    {
+        return found.clone();
+    }
+    let found = find();
+    *kept.borrow_mut() = Some((page, found.clone()));
+    found
 }
 
 fn identity<'a>(declarations: impl Iterator<Item = &'a Rc<Declaration>>) -> u64 {
@@ -126,7 +138,7 @@ impl Own {
     /// Those a transition may move by declarations of the moment, HTML's and SVG's presentational ones (`hints`) first.
     pub(crate) fn movable(&self, hints: &[Declaration], page: PageMoves) -> Option<Movable> {
         if self.all.is_none() && !hints.iter().any(|d| is_movable(d, page)) {
-            return self.sheets.movable[usize::from(page)].get_or_init(|| movable(self.sheets.iter().map(|c| &c.declaration), page)).clone();
+            return kept_for(&self.sheets.movable, page, || movable(self.sheets.iter().map(|c| &c.declaration), page));
         }
         let hints: Vec<Rc<Declaration>> = hints.iter().filter(|d| is_movable(d, page)).cloned().map(Rc::new).collect();
         movable(hints.iter().chain(self.iter().map(|c| &c.declaration)), page)
@@ -150,7 +162,7 @@ pub struct Generated {
     /// Whether one is of a pseudo-element the element's own values read: its selection, its scrollbars.
     pub(crate) read_by_element: bool,
     /// Those of `::before` and of `::after` a transition may move by declarations of the moment, once asked.
-    movable: [std::cell::OnceCell<[Option<Movable>; 2]>; 4],
+    movable: std::cell::RefCell<Option<(PageMoves, [Option<Movable>; 2])>>,
 }
 
 /// One list, shared by all that keep it (a page styled with Tailwind has a hundred for each of its elements).
@@ -167,7 +179,8 @@ impl Generated {
     /// Those of `::before` (0) or `::after` (1) a transition may move by declarations of the moment.
     pub(crate) fn movable(&self, which: usize, page: PageMoves) -> Option<Movable> {
         let of = |name: &str| movable(self.list.iter().filter(|(of, _)| *of == name).map(|(_, c)| &c.declaration), page);
-        self.movable[usize::from(page)].get_or_init(|| [of("before"), of("after")])[which].clone()
+        let [before, after] = kept_for(&self.movable, page, || [of("before"), of("after")]);
+        if which == 0 { before } else { after }
     }
 }
 

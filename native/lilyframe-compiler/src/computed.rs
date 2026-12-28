@@ -489,6 +489,8 @@ pub struct RareComputed {
     pub shape_threshold: f32,
     /// A border-shape of one shape (not inherited): its background, border and content drawn through it (CSS Borders 4 §7).
     pub border_shape: Option<std::rc::Rc<crate::clip_path::BorderShape>>,
+    /// Whether something says of the rules in its gaps (`gap_rules`).
+    pub gap_rules: bool,
     /// corner-shape (not inherited): each corner's superellipse parameter K, top-left first, clockwise (CSS Borders 4
     /// §6; 1 is round, the initial value).
     pub corner_shape: [f64; 4],
@@ -534,6 +536,8 @@ pub struct RareComputed {
     pub mask_origin: Option<String>,
     pub mask_clip: Option<String>,
     pub mask_composite: Option<String>,
+    /// `mask-mode`, when a layer of it is of its light.
+    pub mask_mode: Option<String>,
     /// border-image's five values (not inherited; None: all initial).
     pub border_image: Option<Rc<BorderImageValues>>,
 }
@@ -806,6 +810,7 @@ impl RareComputed {
             shape_threshold: 0.0,
             object_view_box: None,
             border_shape: None,
+            gap_rules: false,
             corner_shape: [1.0; 4],
             container_type: 0,
             anchor: None,
@@ -834,6 +839,7 @@ impl RareComputed {
             mask_origin: None,
             mask_clip: None,
             mask_composite: None,
+            mask_mode: None,
             border_image: None,
         }
     };

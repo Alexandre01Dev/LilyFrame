@@ -12,6 +12,8 @@ use crate::html::{ElementId, VIEW_TRANSITION_TREE};
 pub const GIVEN: &str = "-lilyframe-given";
 /// A group's, with the values it has at the start of its own animation: those of what the page showed before.
 pub const FROM: &str = "-lilyframe-from";
+/// A group's, with its element's borders (`Compilation::pseudo_computed`).
+pub const FRAME: &str = "-lilyframe-frame";
 
 /// What the browser's sheet gives a box of each kind, whatever it shows (CSS View Transitions 1, §4): a group, the box of two
 /// pictures, a picture. (Each goes on as the box it is in does.)
@@ -23,11 +25,17 @@ pub const PICTURE: &str = "display: block; position: absolute; inset-block-start
     animation-duration: inherit; animation-delay: inherit; animation-fill-mode: inherit; animation-timing-function: inherit; \
     animation-iteration-count: inherit; animation-direction: inherit; animation-play-state: inherit";
 
+/// The box of the groups in another's (`view-transition-group`, CSS View Transitions 2 §4): over what this one shows, its border
+/// as wide as the element's own and clear, its corners the element's: what clips it clips as the element did.
+pub const CHILDREN: &str = "display: block; position: absolute; inset: 0; border-style: solid; border-color: transparent; \
+    animation-duration: inherit; animation-fill-mode: inherit; animation-play-state: inherit";
+
 /// What a box there is none of (`::view-transition-old(gone)`) would have, for what asks its style.
 pub(super) fn of_none(pseudo: &str) -> Option<Vec<Declaration>> {
     let given = match pseudo.split('(').next()? {
         "view-transition" => "display: block; position: absolute; inset: 0",
         "view-transition-group" => GROUP,
+        "view-transition-group-children" => CHILDREN,
         "view-transition-image-pair" | "view-transition-old" | "view-transition-new" => {
             let own = if pseudo.starts_with("view-transition-image-pair") { PAIR } else { PICTURE };
             // (From a group's.)
@@ -40,6 +48,8 @@ pub(super) fn of_none(pseudo: &str) -> Option<Vec<Declaration>> {
 
 /// The animation of a group: its name, before the group's.
 pub const GROUP_ANIMATION: &str = "-ua-view-transition-group-anim-";
+/// That of the box of the groups in it.
+pub const CHILDREN_ANIMATION: &str = "-ua-view-transition-group-children-anim-";
 const LIGHTER: &str = "-ua-mix-blend-mode-plus-lighter";
 
 /// The rules of an `@keyframes`: each its offsets and its declarations.
@@ -66,11 +76,16 @@ impl Compilation {
             // (Given to its box as it is: `view_transition_hints`.)
             LIGHTER => only("from, to", ""),
             _ => {
-                let of = name.strip_prefix(GROUP_ANIMATION)?;
+                let (of, kind) = match name.strip_prefix(CHILDREN_ANIMATION) {
+                    Some(of) => (of, "::view-transition-group-children("),
+                    None => (name.strip_prefix(GROUP_ANIMATION)?, "::view-transition-group("),
+                };
                 let root = self.root_element?;
                 let boxes = self.dom[root].children.iter().rev().find(|&&c| self.dom[c].tree == VIEW_TRANSITION_TREE)?;
-                let named = |id: &&ElementId| self.dom[**id].attr("name") == Some(of);
-                only("from", self.dom[*boxes].children.iter().find(named).and_then(|&group| self.dom[group].attr(FROM))?)
+                // (A group may be in another's.)
+                let is_it = |id: &ElementId| self.dom[*id].attr("id").and_then(|id| id.strip_prefix(kind)).and_then(|id| id.strip_suffix(')')) == Some(of);
+                let group = self.dom.descendants_and_self(*boxes).into_iter().find(is_it)?;
+                only("from", self.dom[group].attr(FROM)?)
             }
         }
     }
@@ -89,9 +104,20 @@ pub struct Named {
     /// What its group takes of its style, as declarations, its `backdrop-filter` apart: the group's own animation moves it.
     pub style: String,
     pub backdrop: String,
+    /// Which group its own is in (`view-transition-group`); the widths of its borders, and its corners as declarations, for the
+    /// box of the groups in it.
+    pub group: String,
+    pub borders: String,
+    pub corners: String,
 }
 
 impl super::CompiledPage {
+    /// The types of the transition a navigation from this page or to it has, None when it has none
+    /// (`Cascade::navigation_transition`).
+    pub fn navigation_transition(&self) -> Option<String> {
+        self.compilation.as_ref()?.cascade.navigation_transition().map(str::to_string)
+    }
+
     /// The elements a transition may show apart, in the order of the tree: the root element, and those with a
     /// `view-transition-name`.
     pub fn view_transitions(&self) -> Vec<(ElementId, crate::node::NodeId)> {
@@ -128,6 +154,42 @@ impl super::CompiledPage {
             }
         }
         let backdrop = Some(read("backdrop-filter")).filter(|b| !b.is_empty()).unwrap_or_else(|| "none".into());
-        Some(Named { name, classes, style, backdrop })
+        let group = Some(read("view-transition-group")).filter(|g| !g.is_empty()).unwrap_or_else(|| "normal".into());
+        let borders = ["top", "right", "bottom", "left"].map(|side| read(&format!("border-{side}-width"))).join(" ");
+        let mut corners = String::new();
+        for corner in ["top-left", "top-right", "bottom-right", "bottom-left"] {
+            for (property, initial) in [(format!("border-{corner}-radius"), "0px"), (format!("corner-{corner}-shape"), "superellipse(1)")] {
+                let value = read(&property);
+                if !value.is_empty() && value != initial {
+                    corners.push_str(&format!("; {property}: {value}"));
+                }
+            }
+        }
+        Some(Named { name, classes, style, backdrop, group, borders, corners })
+    }
+
+    /// The name of the group each of these is in, by the elements it is in: one of their own places; None for the transition
+    /// itself. (`normal` and `contain`: the nearest that is not itself `normal`; `nearest`: the nearest shown apart; a name: that
+    /// one's, the transition itself where none around it has it, Edge 159.)
+    pub fn containing_groups(&self, elements: &[(ElementId, &Named)]) -> Vec<Option<usize>> {
+        if elements.iter().all(|(_, named)| named.group == "normal") {
+            return vec![None; elements.len()];
+        }
+        let within = |(element, named): &(ElementId, &Named)| {
+            let mut at = self.dom[*element].parent;
+            while let Some(e) = at {
+                at = self.dom[e].parent;
+                let Some(k) = elements.iter().position(|(id, _)| *id == e) else { continue };
+                let other = elements[k].1;
+                match named.group.as_str() {
+                    "nearest" => return Some(k),
+                    "normal" | "contain" if other.group != "normal" => return Some(k),
+                    name if name == other.name => return Some(k),
+                    _ => {}
+                }
+            }
+            None
+        };
+        elements.iter().map(within).collect()
     }
 }

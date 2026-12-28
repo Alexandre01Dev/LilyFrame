@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 /// An element's box as laid out, what the used values are read from. Edges are left, top, right, bottom.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct UsedBox {
     /// The border box's width and height.
     pub size: [f64; 2],
@@ -32,6 +32,8 @@ pub struct UsedBox {
     pub insets: Option<[f64; 4]>,
     /// The content box of the box around it, which a relatively positioned box's percentages are of.
     pub container: [f64; 2],
+    /// A grid's columns, then its rows.
+    pub tracks: Option<Box<[super::LaidTracks; 2]>>,
 }
 
 impl UsedBox {
@@ -47,6 +49,10 @@ impl UsedBox {
             inline: self.inline,
             insets: self.insets.map(edges),
             container: self.container.map(|v| v * r),
+            tracks: self.tracks.clone().map(|mut both| {
+                both.iter_mut().flat_map(|axis| &mut axis.sizes).for_each(|size| *size *= r);
+                both
+            }),
         }
     }
 }
@@ -184,24 +190,7 @@ impl Compilation {
             if let Some((_, zoom)) = told.iter_mut().find(|(name, _)| *name == "zoom") {
                 *zoom = css_number((f64::from(c.zoom) / f64::from(parent.zoom) * 1e6).round() / 1e6);
             }
-            // What is told as it was written is told with its calculations done, as any computed value is.
-            for (name, value) in &mut told {
-                // (But for an svg's length of a number a calculation gives, `without_unit`.)
-                if value.starts_with("calc(") && matches!(*name, "cx" | "cy" | "r" | "rx" | "ry" | "x" | "y" | "baseline-shift") || name.starts_with("stroke-") && value.contains("calc(") {
-                    continue;
-                }
-                if let std::borrow::Cow::Owned(done) = crate::values::plain_math(value) {
-                    *value = done;
-                }
-            }
-            for (name, value) in &mut told {
-                if let Some(said) = said_otherwise(name, value) {
-                    *value = said;
-                }
-                if let Some(said) = six_digits(value) {
-                    *value = said;
-                }
-            }
+            write_last(&mut told);
             told
         })
         .map(Option::unwrap_or_default)
@@ -220,7 +209,7 @@ impl Compilation {
     /// `f` on the computed values of the element (or of its pseudo-element) and of what it inherits from. An element
     /// without computed values of its own (in a `display: none`, in the head) has them computed for the question, and
     /// nothing of it kept: the next restyle must find the page as it left it. Some(None) for no such pseudo-element.
-    fn with_resolved<T>(&mut self, element: ElementId, pseudo: Option<&str>, f: impl FnOnce(&mut Self, &Computed, &Computed) -> T) -> Option<Option<T>> {
+    pub(super) fn with_resolved<T>(&mut self, element: ElementId, pseudo: Option<&str>, f: impl FnOnce(&mut Self, &Computed, &Computed) -> T) -> Option<Option<T>> {
         if !self.in_document(element) {
             return None;
         }
@@ -244,13 +233,15 @@ impl Compilation {
                 )
             })
             .collect();
-        let held = (self.uses_viewport, self.current_element, self.root_font_size, std::mem::take(&mut self.warnings));
+        let held = (self.uses_viewport, (self.current_element, self.of_pseudo), self.root_font_size, std::mem::take(&mut self.warnings));
         let (mut sink, mut not_drawn) = (HashSet::new(), HashSet::new());
         for &e in absent.iter().rev() {
             if let Some(parent) = self.inherited_from(e) {
                 self.compute(e, &parent, &mut sink, &mut not_drawn);
             }
         }
+        // (A pseudo-element's own container may be its element.)
+        (self.current_element, self.of_pseudo) = (Some(element), pseudo.is_some());
         let out = match (self.computed.get(&element).cloned(), self.inherited_from(element)) {
             (Some(c), Some(parent)) => Some(match pseudo {
                 None => Some(f(self, &c, &parent)),
@@ -285,7 +276,7 @@ impl Compilation {
                 }
             }
         }
-        (self.uses_viewport, self.current_element, self.root_font_size, self.warnings) = held;
+        (self.uses_viewport, (self.current_element, self.of_pseudo), self.root_font_size, self.warnings) = held;
         super::states::set_states((None, None, None, false));
         out
     }
@@ -311,7 +302,10 @@ impl Compilation {
         ) || name.starts_with("-webkit-");
         let mut p = Computed::inherit(c);
         if let Some(given) = super::view_transition::of_none(name) {
-            let given: Vec<_> = given.into_iter().map(Rc::new).collect();
+            let mut given: Vec<_> = given.into_iter().map(Rc::new).collect();
+            // (Of a group that is there, with no other in it.)
+            let frame = self.dom[element].attr(super::view_transition::FRAME).filter(|_| name.starts_with("view-transition-group-children"));
+            given.extend(frame.into_iter().flat_map(crate::css_parser::parse_declarations).map(Rc::new));
             self.apply_declarations(&mut p, c, &given, &mut HashSet::new(), &mut HashSet::new(), false);
             return Some(p);
         }
@@ -335,6 +329,10 @@ impl Compilation {
     /// The element's declarations (or its pseudo-element's) in the order they apply, shorthands of `font` and of the
     /// logical borders split: what `compute` applies.
     pub(super) fn declared_list(&mut self, element: ElementId, pseudo: Option<&str>) -> Vec<Rc<Declaration>> {
+        if let Some((_, list)) = self.listed.as_ref().filter(|(of, _)| super::moments::moved(element, pseudo) == Some(*of)) {
+            let list = list.to_vec();
+            return self.as_applied(list);
+        }
         let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style") };
         let (own, of_pseudo) = self.cascade.cascade_shared(&self.dom, element, inline);
         let ordered: Vec<Rc<Declaration>> = match pseudo {
@@ -361,6 +359,11 @@ impl Compilation {
             ordered.extend(self.last_word.iter().filter(|(whose, _)| *whose == of).map(|(_, d)| d.clone()));
             ordered.extend(self.moving_over.get(&of).into_iter().flatten().cloned().map(Rc::new));
         }
+        self.as_applied(ordered)
+    }
+
+    /// Declarations as `compute` applies them: the shorthands of `font` and of the logical borders split.
+    fn as_applied(&mut self, ordered: Vec<Rc<Declaration>>) -> Vec<Rc<Declaration>> {
         // (`font` says font-variant too, which the text has no use for: small-caps or normal.)
         let mut with_variant = Vec::with_capacity(ordered.len());
         for d in ordered {
@@ -464,6 +467,21 @@ impl Compilation {
                 let list = self.declared_list(element, pseudo);
                 self.declared(&list, $names, c).map(|(_, value)| value)
             }};
+        }
+        if let Some(laid) = used.and_then(|used| used.tracks.as_deref()) {
+            match name {
+                "grid-template-columns" => return Some(super::tracks::laid_tracks(value, &laid[0])),
+                "grid-template-rows" => return Some(super::tracks::laid_tracks(value, &laid[1])),
+                // (Its rows, then its columns, before the rest.)
+                "grid" => {
+                    let mut parts = crate::motion::top_level(value, '/').into_iter().map(|part| part.trim().to_string()).collect::<Vec<_>>();
+                    if parts.len() > 2 {
+                        (parts[0], parts[1]) = (super::tracks::laid_tracks(&parts[0], &laid[1]), super::tracks::laid_tracks(&parts[1], &laid[0]));
+                    }
+                    return Some(parts.join(" / "));
+                }
+                _ => {}
+            }
         }
         let bounded = |value: &str| ["min(", "max(", "clamp("].iter().any(|f| value.contains(f)) && value.contains('%');
         match name {
@@ -835,13 +853,17 @@ impl Compilation {
         {
             images.resize(top_level(&v, ',').len().max(images.len()), "none".into());
         }
+        // (A transition's list of places makes as many layers, before its pictures are there.)
+        if let Some(over) = super::moments::moved(element, pseudo).and_then(|key| self.moving_over.get(&key)) {
+            let most = over.iter().filter(|d| d.property.starts_with("background-position-")).map(|d| top_level(&d.value, ',').len()).max();
+            images.resize(images.len().max(most.unwrap_or(0)), "none".into());
+        }
         let layers = images.len().max(1);
         let moving = super::moments::moved(element, pseudo).is_some_and(|key| {
-            let given = self.animated.get(&key).into_iter().chain(self.moving_over.get(&key)).flatten();
-            given.into_iter().any(|d| d.property.starts_with("background-"))
+            self.animated.get(&key).into_iter().flatten().any(|d| d.property.starts_with("background-"))
         });
         let each = |list: &Option<Vec<String>>, one: &str, write: &dyn Fn(&str) -> String| -> String {
-            // (As many as are declared, whatever pictures there are; one to a picture on the way from a value to another.)
+            // (As many as are declared, whatever pictures there are; one to a picture while an animation moves them.)
             let list: &[String] = list.as_deref().unwrap_or(&[]);
             let list = if moving { &list[..list.len().min(layers)] } else { list };
             if list.is_empty() { write(one) } else { list.iter().map(|v| write(v)).collect::<Vec<_>>().join(", ") }
@@ -1497,6 +1519,28 @@ fn six_digits(value: &str) -> Option<String> {
     (copied > 0).then(|| out + &value[copied..])
 }
 
+/// Told values in a browser's own writing, the last thing done of them.
+pub(super) fn write_last(told: &mut Vec<(&'static str, String)>) {
+    // What is told as it was written is told with its calculations done, as any computed value is.
+    for (name, value) in &mut *told {
+        // (But for an svg's length of a number a calculation gives, `without_unit`.)
+        if value.starts_with("calc(") && matches!(*name, "cx" | "cy" | "r" | "rx" | "ry" | "x" | "y" | "baseline-shift") || name.starts_with("stroke-") && value.contains("calc(") {
+            continue;
+        }
+        if let std::borrow::Cow::Owned(done) = crate::values::plain_math(value) {
+            *value = done;
+        }
+    }
+    for (name, value) in &mut *told {
+        if let Some(said) = said_otherwise(name, value) {
+            *value = said;
+        }
+        if let Some(said) = six_digits(value) {
+            *value = said;
+        }
+    }
+}
+
 /// What Edge 159 says otherwise than it was written, of the few properties whose value is kept as text: the shorter of two
 /// ways, the word another one is of.
 fn said_otherwise(name: &str, value: &str) -> Option<String> {
@@ -1745,7 +1789,7 @@ pub(super) fn border_image_part(name: &str, value: &str) -> Option<String> {
     (!parts[at].is_empty()).then(|| parts[at].join(" "))
 }
 
-fn fill_repeat(value: &str) -> String {
+pub(super) fn fill_repeat(value: &str) -> String {
     match value.split_whitespace().collect::<Vec<_>>().as_slice() {
         ["repeat", "no-repeat"] => "repeat-x".into(),
         ["no-repeat", "repeat"] => "repeat-y".into(),
@@ -1827,7 +1871,7 @@ pub(super) fn place(value: &str) -> String {
     }
 }
 
-fn ratio(value: &str) -> String {
+pub(super) fn ratio(value: &str) -> String {
     let text = lower_invariant(value);
     let words = words(&text);
     let numbers = words.iter().filter(|w| **w != "/" && **w != "auto").count();
@@ -1884,7 +1928,7 @@ fn time(value: &str) -> String {
     }
 }
 
-fn easing(value: &str) -> String {
+pub(super) fn easing(value: &str) -> String {
     let written = lower_invariant(value.trim());
     if matches!(written.as_str(), "linear" | "ease" | "ease-in" | "ease-out" | "ease-in-out") {
         return written;
@@ -1922,7 +1966,7 @@ fn content(value: &str, color: u32) -> String {
 }
 
 /// A CSS identifier, written without quotes.
-fn identifier(name: &str) -> bool {
+pub(super) fn identifier(name: &str) -> bool {
     if name.starts_with("--") {
         return false;
     }
@@ -1932,7 +1976,7 @@ fn identifier(name: &str) -> bool {
 }
 
 /// A CSS string: double quotes, its quotes and backslashes escaped.
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {
@@ -1949,7 +1993,7 @@ fn quoted(text: &str) -> String {
     out
 }
 
-fn unquoted(text: &str) -> String {
+pub(super) fn unquoted(text: &str) -> String {
     let mut out = String::new();
     super::pseudo::read_string(text, 0, &mut out);
     out
@@ -2096,7 +2140,7 @@ fn inset_shape(shape: &str) -> Option<String> {
 
 /// An `inset()` with its sides said once, and its corners (a `rect()`'s and an `xywh()`'s too), as Chromium writes both what
 /// was written and what is computed: `inset(1px 2px 1px 2px round 4px 4px)` is `inset(1px 2px round 4px)`.
-fn inset_sides(shape: &str) -> Option<String> {
+pub(super) fn inset_sides(shape: &str) -> Option<String> {
     let (name, inside) = shape.strip_suffix(')')?.split_once('(')?;
     if !matches!(name, "inset" | "rect" | "xywh") {
         return None;

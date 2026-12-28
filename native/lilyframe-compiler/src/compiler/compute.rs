@@ -495,6 +495,8 @@ impl Compilation {
         // What shows nothing, left out: a lottie animation keeps every layer of its film in its svg, all but a few
         // `display: none` (180 elements of 263), and writes the others' attributes at each frame.
         let mut undrawn: std::collections::HashSet<ElementId> = std::collections::HashSet::new();
+        // Those with transitions, with their geometry.
+        let mut moving: Vec<(ElementId, Vec<(String, String)>)> = Vec::new();
         while let Some(e) = walk.pop() {
             if svg_name(&self.dom[e].tag) == "foreignObject" {
                 if let Some(held) = self.foreign_picture(e).or_else(|| self.foreign_box(e, svg, c)) {
@@ -520,7 +522,7 @@ impl Compilation {
             walk.extend(self.dom[e].children.iter().copied());
             // (Its rules known and none naming what is read below: nothing to resolve.)
             let named = |p: &str| {
-                p.starts_with("--") || SVG_PAGE_PROPERTIES.contains(&p) || svg_values::OWN_PROPERTIES.contains(&p) || p.starts_with("animation") || p.eq_ignore_ascii_case("all")
+                p.starts_with("--") || SVG_PAGE_PROPERTIES.contains(&p) || svg_values::OWN_PROPERTIES.contains(&p) || p.starts_with("animation") || p.contains("transition") || p.eq_ignore_ascii_case("all")
             };
             let declared = self.cascade.may_declare(e, named).then(|| self.cascade.cascade_shared(&self.dom, e, None).0);
             let cascaded = declared.as_deref().unwrap_or_default();
@@ -559,6 +561,22 @@ impl Compilation {
             if !parts.is_empty() {
                 page_styles.insert(e, parts.join(";"));
             }
+            // Its transitions: what they move as it is drawn, compared once all of it is known; what they give it now.
+            let own_transition = self.dom[e].attr("style").is_some_and(|s| s.contains("transition"));
+            if self.options.states && (own_transition || cascaded.iter().any(|d| d.declaration.property.contains("transition"))) {
+                let mut geometry: Vec<(String, String)> = Vec::new();
+                for property in svg_values::OWN_PROPERTIES {
+                    if !svg_values::is_of(property, &self.dom[e].tag) || matches!(property, "transform-origin" | "transform-box") {
+                        continue;
+                    }
+                    let own = self.dom[e].attr("style").and_then(|own| svg_motion::last_declaration(own, property));
+                    let said: Vec<String> = own.into_iter().chain(cascaded.iter().rev().filter(|d| d.declaration.property == property).map(|d| d.declaration.value.trim().to_string())).collect();
+                    let value = said.iter().find_map(|value| self.svg_own_value(property, &resolved(value, custom), units));
+                    let value = value.or_else(|| self.dom[e].attr(property).and_then(|value| svg_values::of_attribute(property, value)));
+                    geometry.push((property.to_string(), value.unwrap_or_else(|| svg_values::initial(property).to_string())));
+                }
+                moving.push((e, geometry));
+            }
             // Its CSS animations of SVG properties, which the host plays on the markup (`svg_motion`; its own style's
             // too, which the page's rules lose to). (Its ancestors' page styles are known: they were walked first.)
             let own = self.dom[e].attr("style").filter(|s| s.contains("animation")).map(str::to_string);
@@ -583,6 +601,19 @@ impl Compilation {
                 // (A style written right before it, where the host puts the values of each moment.)
                 page_styles.entry(e).or_default();
                 page_motion.insert(e, motion);
+            }
+        }
+        for (e, geometry) in moving {
+            self.changed_in_svg(e, svg, geometry);
+            // (Over all of its own.)
+            if let Some(over) = self.moving_over.get(&(e, 0)) {
+                let over = over.iter().map(|d| format!("{}:{}", d.property, d.value)).collect::<Vec<_>>().join(";");
+                page_styles.entry(e).or_default();
+                let own = own_styles.entry(e).or_default();
+                if !own.is_empty() {
+                    own.push(';');
+                }
+                own.push_str(&over);
             }
         }
         let custom = PageValues { custom: &own_custom, root: &own_custom, layers: &layers, dark, functions: functions.as_ref(), media, asked: &asked };
@@ -1323,6 +1354,7 @@ impl Compilation {
         let list = |l: &Option<String>| l.as_deref().map(|l| split_top_level(l, ',')).unwrap_or_default();
         let (sizes, positions, repeats) = (list(&c.mask_size), list(&c.mask_position), list(&c.mask_repeat));
         let (origins, clips, composites) = (list(&c.mask_origin), list(&c.mask_clip), list(&c.mask_composite));
+        let modes = list(&c.mask_mode);
         let pick = |list: &[String], i: usize, initial: &str| if list.is_empty() { initial.to_string() } else { list[i % list.len()].trim().to_string() };
         let boxed = |b: String| match b.as_str() {
             "padding-box" | "padding" => BACKGROUND_CLIP_PADDING_BOX,
@@ -1353,6 +1385,13 @@ impl Compilation {
                 "exclude" => node::MASK_EXCLUDE,
                 _ => node::MASK_ADD,
             };
+            if modes.get(i % modes.len().max(1)).is_some_and(|mode| mode.trim() == "luminance") {
+                if crate::gradient::is_gradient(&image.address) {
+                    image.address = crate::gradient::luminance(&image.address);
+                } else {
+                    image.composite |= node::MASK_LUMINANCE;
+                }
+            }
             image.under = below.take().map(Box::new);
             below = Some(image);
         }

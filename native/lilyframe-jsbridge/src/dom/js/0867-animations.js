@@ -488,7 +488,7 @@
   }
   const PSEUDO_ELEMENTS = new Set(['::before', '::after', '::marker', '::placeholder', '::selection', '::first-letter', '::first-line', '::backdrop',
     '::file-selector-button', '::view-transition', '::scroll-marker', '::scroll-marker-group']);
-  const VIEW_TRANSITION_PSEUDO = /^::view-transition-(group|image-pair|old|new)\(/;
+  const VIEW_TRANSITION_PSEUDO = /^::view-transition-(group|group-children|image-pair|old|new)\(/;
   function pseudoSelector(v, ctx) {
     if (v === null || v === undefined) return null;
     let s = hostText(v);
@@ -1615,19 +1615,7 @@
         update = u;
       }
     }
-    constructTransition = true;
-    let transition, typeSet;
-    try {
-      transition = new ViewTransition();
-      typeSet = new ViewTransitionTypeSet();
-    } finally {
-      constructTransition = false;
-    }
-    for (const type of types) typesOf(typeSet).add(type);
-    // Its step: `ask` (the pictures of what the page shows), `update` (the page changes), `seen` (where its elements are now),
-    // `run` (its boxes show). `over`: nothing of it shows any more.
-    const v = { transition, updateCallbackDone: newPromise(), ready: newPromise(), finished: newPromise(), types: typeSet, update, called: false, over: false, step: 'ask', waits: 0, waited: 0 };
-    viewTransitions.set(transition, v);
+    const v = newTransition(update, types);
     if (activeTransition) skipTransition(activeTransition, aborted('AbortError', 'skipped. New ViewTransition started'));
     if (pageHidden) skipTransition(v, aborted('InvalidStateError', 'aborted because of invalid state. The page is hidden'));
     else if (hostCall('vt.ask', '') !== '1') skipTransition(v, aborted('AbortError', 'skipped'));
@@ -1636,10 +1624,59 @@
       tellTransition(v);
       wantFrame();
     }
-    return transition;
+    return v.transition;
   }
 
   let activeTransition = null;
+  // A page that takes another's place with a view transition (CSS View Transitions 2 §3, `@view-transition { navigation: auto }`
+  // in both): what that one showed is there already, and its transition goes on from where its elements are now. Its first
+  // frame says so to the page (`pagereveal`).
+  let revealed = false, arriving = false;
+  const hears = (type) => (listeners.get(G) || []).some((l) => l.type === type);
+  function newTransition(update, types) {
+    constructTransition = true;
+    let transition, typeSet;
+    try {
+      transition = new ViewTransition();
+      typeSet = new ViewTransitionTypeSet();
+    } finally { constructTransition = false; }
+    for (const type of types) typesOf(typeSet).add(type);
+    // Its step: `ask` (the pictures of what the page shows), `update` (the page changes), `seen` (where its elements are now),
+    // `run` (its boxes show). `over`: nothing of it shows any more.
+    const v = { transition, updateCallbackDone: newPromise(), ready: newPromise(), finished: newPromise(), types: typeSet, update, called: false, over: false, step: 'ask', waits: 0, waited: 0 };
+    viewTransitions.set(transition, v);
+    return v;
+  }
+  // The transition from a page to the next, its update done, by the types the host says after a `+`; null where it says none.
+  function crossing(step) {
+    const said = hostCall(step, '');
+    if (typeof said !== 'string' || said[0] !== '+') return null;
+    const v = newTransition(null, said.slice(1).split(/\s+/).filter(Boolean));
+    v.called = true;
+    return v;
+  }
+  function revealPage() {
+    const v = arriving ? crossing('vt.arrived') : null;
+    if (v) {
+      v.updateCallbackDone.resolve(undefined);
+      v.step = 'seen';
+      activeTransition = v;
+      tellTransition(v);
+    }
+    if (hears('pagereveal')) runTask(() => fireEvent(G, new PageRevealEvent('pagereveal', { viewTransition: v && v.transition }), true));
+    if (v && !v.over) {
+      hostCall('vt.changed', '');
+      wantFrame();
+    }
+  }
+  // The one a page that is left has, for `pageswap` to hear of: it may be skipped, and what it names is then no matter.
+  function leavingTransition() {
+    const v = pageHidden ? null : crossing('vt.leaves');
+    if (!v) return null;
+    v.leaves = true;
+    v.updateCallbackDone.resolve(undefined);
+    return v.transition;
+  }
   const aborted = (name, why) => new DOMException(`Transition was ${why}`, name);
   // (Chromium's: an update that takes longer has its transition skipped.)
   const UPDATE_TIMEOUT = 4000;
@@ -1689,6 +1726,7 @@
   }
   function skipTransition(v, reason) {
     if (v.over) return;
+    if (v.leaves) hostCall('vt.stay', '');
     endTransition(v);
     if (!v.ready.settled) {
       v.ready.settled = true;

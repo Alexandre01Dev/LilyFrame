@@ -2652,7 +2652,11 @@ impl View {
             {
                 continue;
             }
-            let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+            // (An element an inline svg draws has transitions of its own.)
+            let specs = match lilyframe_compiler::motion::part_of(&property) {
+                Some((element, _)) => self.page.live_mut().and_then(|live| live.transitions_in_svg(element)),
+                None => self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone()),
+            };
             self.transitions.intercept_declared(now, n, specs.as_deref(), &property, &before, &after);
         }
         any
@@ -5683,7 +5687,7 @@ impl View {
         let mut planes: Vec<(usize, usize, u32)> = Vec::new();
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
         // For each clip pushed, whether it is a rounded one (its corners' mask opened as what is drawn reaches them).
-        let mut clip_masks: Vec<bool> = Vec::new();
+        let mut clip_masks: Vec<ClipMask> = Vec::new();
         // How many layers each open box pushed (two for a clip-path: its mask layer, then the box inside it).
         let mut layer_pushes: Vec<usize> = Vec::new();
         // Magnified by a pinch, the host draws the list that much larger: text and images are made for the pixels they
@@ -5691,18 +5695,15 @@ impl View {
         let scale = pixel_scale * self.pinch.raster_scale();
         let first_matrix = list.matrices.len();
         // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
-        // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
+        // (and the window's own box, the scrollbar) stays (`Aside`).
         let sideways = if self.holds_scroll() { round(self.scroll_x * scale) / scale } else { 0.0 };
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
-        let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
-        // (The clips that stay where they are, the window's own and the one an iframe's page is drawn in, each with one that
-        // moves with the page: a box or a field's text brought in from the right was cut to nothing by them.)
-        let mut around: Vec<(i32, i32)> = Vec::new();
+        let mut aside = Aside { by: sideways, first: (first_item, first_clip), ..Aside::default() };
         if sideways != 0.0 {
-            around.extend(list.move_clip(sideways));
+            aside.around.extend(list.move_clip(sideways));
         }
         self.box_geometry.clear();
-        self.begin_apart(list, bounds);
+        self.begin_apart(list, bounds, &mut aside);
         // Each scrolling box's bars where its clip closes for the last time: over the positioned boxes it clips too.
         let mut clip_commands = std::mem::take(&mut self.clip_commands);
         clip_commands.clear();
@@ -5720,9 +5721,9 @@ impl View {
                             layers -= 1;
                         }
                     }
-                    self.turn_apart(list, faded, true, matrices, bounds);
+                    self.turn_apart(list, faded, true, matrices, bounds, &mut aside);
                 } else {
-                    self.turn_apart(list, faded, false, matrices, bounds);
+                    self.turn_apart(list, faded, false, matrices, bounds, &mut aside);
                     let node = &self.page.nodes[faded];
                     if !node.has_effects() {
                         // (What blends in it, two pictures of a view transition too, blends in a picture of its own.)
@@ -5734,7 +5735,8 @@ impl View {
                         continue;
                     }
                     let (alpha, filter, blend) = (node.group_opacity.unwrap_or(1.0) as f32, node.filter.clone(), node.blend);
-                    let (shape, backdrop, border_shape) = (node.clip_path.clone(), node.backdrop.clone(), node.border_shape.clone());
+                    let (shape, backdrop) = (node.clip_path.clone(), node.backdrop.clone());
+                    let border_shape = node.border_shape.clone().filter(|shape| !shape.is_corners());
                     let laid = self.settled_box(faded).map(|b| {
                         Rect::new(bounds.x + b.x as f32, bounds.y + b.y as f32 + self.shift(Some(faded)), b.width as f32, b.height as f32)
                     });
@@ -5823,7 +5825,7 @@ impl View {
                         && sideways != 0.0
                         && self.is_fixed(n)
                     {
-                        still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                        aside.still.push((items_before, list.items.len(), clips_before, list.clips.len()));
                     }
                     close_clip(list, &mut clip_masks);
                     clips -= 1;
@@ -5879,8 +5881,12 @@ impl View {
                 legend_gap = Some(if matrices == 0 { snap(gap, scale) } else { gap });
             }
             // A list item's marker keeps its place between pixels (a circle's ring stroked about its square's edge, as
-            // Chromium).
-            let marker = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.name.as_deref() == Some("::marker")));
+            // Chromium), but one that is a gradient, a picture as another.
+            let marker = owner.is_some_and(|n| {
+                self.page.nodes.get(n).is_some_and(|node| {
+                    node.name.as_deref() == Some("::marker") && !node.background.as_ref().is_some_and(|b| lilyframe_compiler::gradient::is_gradient(&b.address))
+                })
+            });
             if (step.clip || matches!(c.kind, core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_COLUMN_RULE)) && matrices == 0 && !marker {
                 let raw = rect;
                 rect = snap(rect, scale);
@@ -5897,7 +5903,7 @@ impl View {
             }
             let windows = sideways != 0.0 && owner.is_none_or(|n| n == self.page.root());
             let fixed_here = windows || sideways != 0.0 && owner.is_some_and(|n| self.is_fixed(n));
-            list.clip_for(&around, fixed_here);
+            list.clip_for(&aside.around, fixed_here);
             let (items_before, clips_before) = (list.items.len(), list.clips.len());
             // A clip far from all that shows (a row of a list scrolled away, its picture's rounded corners): nothing it
             // holds can be seen, all passed over to where it closes. (As `shown`, a margin kept for the pictures about
@@ -5920,15 +5926,15 @@ impl View {
                 continue;
             }
             if step.clip {
-                let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
+                let masked = self.push_clip_shaped(host, list, c, owner, rect, matrices == 0, scale);
                 clip_masks.push(masked);
                 clip_commands.push(step.command);
                 clips += 1;
                 if fixed_here {
-                    still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                    aside.still.push((items_before, list.items.len(), clips_before, list.clips.len()));
                 }
                 if windows {
-                    around.extend(list.move_clip(sideways));
+                    aside.around.extend(list.move_clip(sideways));
                 }
                 continue;
             }
@@ -5952,7 +5958,26 @@ impl View {
                         self.note_ahead(step.command, owner, rect, |view| view.clip_of(&walk, &clip_commands));
                     }
                 }
-                core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, view, &commands),
+                // The corners of a corner-shape: the box's shadows, then its background and its picture seen through them.
+                core::PAINT_FILL if owner.is_some_and(|n| self.has_shaped_corners(n)) => {
+                    if let Some((n, shape)) = owner.and_then(|n| Some((n, self.page.nodes[n].border_shape.clone()?))) {
+                        self.paint_shape_shadows(host, list, n, &shape, rect, scale, false);
+                        list.push_mask_layer();
+                        self.paint_border_shape(host, list, &shape, rect, scale, false);
+                        list.begin_masked_content();
+                        list.push_isolated_layer(1.0, None);
+                        self.paint_fill(host, list, c, owner, rect, scale, view, &commands);
+                        list.pop_layer();
+                        list.pop_layer();
+                    }
+                }
+                core::PAINT_FILL => {
+                    self.paint_fill(host, list, c, owner, rect, scale, view, &commands);
+                    if let Some(n) = owner.filter(|&n| self.page.nodes[n].gap_rules.as_deref().is_some_and(|rules| rules.gap.is_none())) {
+                        let whole = Rect::new(bounds.x + c.rect.x, bounds.y + c.rect.y + dy, c.rect.width, c.rect.height);
+                        self.paint_gap_rules(list, n, whole, matrices == 0, scale, view);
+                    }
+                }
                 // A border-shape's border: the shape's stroke instead of the box's sides (CSS Borders 4 §7.2).
                 core::PAINT_BORDER if owner.is_some_and(|n| self.page.nodes[n].border_shape.is_some()) => {
                     if let Some(shape) = owner.and_then(|n| self.page.nodes[n].border_shape.clone()) {
@@ -5995,7 +6020,16 @@ impl View {
                     }
                 }
                 // A rule between two columns (document ABI 44), right after its container's background and border.
-                core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect, view),
+                // (Those of a list, or with rows: all of them at the first.)
+                core::PAINT_COLUMN_RULE if owner.is_some_and(|n| self.page.nodes[n].gap_rules.is_some()) => {
+                    let of_it = |k: usize| commands.get(k).is_some_and(|o| o.kind == c.kind && o.node == c.node);
+                    if let Some(n) = owner.filter(|_| step.command == 0 || !of_it(step.command - 1)) {
+                        let (dx, dy) = (bounds.x, bounds.y + dy);
+                        let plain: Vec<Rect> = (step.command..).take_while(|&k| of_it(k)).map(|k| &commands[k].rect).map(|r| Rect::new(dx + r.x, dy + r.y, r.width, r.height)).collect();
+                        self.paint_gaps_of_columns(list, n, &plain, matrices == 0, scale, view);
+                    }
+                }
+                core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect, true, view),
                 // Its outline, where Chromium paints it (document ABI 43): `rect` is its border box as drawn.
                 core::PAINT_OUTLINE => {
                     if let Some(n) = owner {
@@ -6003,7 +6037,7 @@ impl View {
                     }
                 }
                 core::PAINT_PUSH_CLIP => {
-                    let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
+                    let masked = self.push_clip_shaped(host, list, c, owner, rect, matrices == 0, scale);
                     clip_masks.push(masked);
                     clip_commands.push(step.command);
                     clips += 1;
@@ -6021,10 +6055,10 @@ impl View {
                 _ => {}
             }
             if fixed_here {
-                still.push((items_before, list.items.len(), clips_before, list.clips.len()));
+                aside.still.push((items_before, list.items.len(), clips_before, list.clips.len()));
             }
             if windows && c.kind == core::PAINT_PUSH_CLIP {
-                around.extend(list.move_clip(sideways));
+                aside.around.extend(list.move_clip(sideways));
             }
         }
         for _ in 0..clips {
@@ -6038,25 +6072,25 @@ impl View {
             list.pop_layer();
         }
         list.close_masks();
-        self.end_apart(list);
+        self.end_apart(list, &mut aside);
         self.ready_ahead(host, list, &owners, &commands, scale);
         self.doc.paint = commands;
         self.plan = Some(Plan { valid: true, revision, order, owners, kinds, raw_kinds, steps, clip_steps });
         list.mark_owner(None);
         self.mark_held(list, self.editing);
-        list.clip_for(&around, false);
+        list.clip_for(&aside.around, false);
         self.paint_caret(list, scale);
         self.mark_held(list, None);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
-        list.clip_for(&around, true);
+        list.clip_for(&aside.around, true);
         self.paint_scrollbar(host, list, scale);
-        list.clip_for(&around, false);
+        list.clip_for(&aside.around, false);
         let (bar_items_end, bar_clips_end) = (list.items.len(), list.clips.len());
         if let Some(h) = self.hold.as_mut() {
             h.bar = (bar_items, bar_items_end);
         }
         if sideways != 0.0 {
-            still.push((bar_items, bar_items_end, bar_clips, bar_clips_end));
+            aside.still.push((bar_items, bar_items_end, bar_clips, bar_clips_end));
         }
         self.paint_outlines(list, scale);
         // A page without states of its own: the host's ring on what the keyboard focused.
@@ -6086,67 +6120,12 @@ impl View {
         // An open date picker over everything.
         self.mark_held(list, None);
         let (picker_items, picker_clips) = (list.items.len(), list.clips.len());
-        list.clip_for(&around, true);
+        list.clip_for(&aside.around, true);
         self.paint_date_picker(host, list, scale);
         if sideways != 0.0 {
             // (It is where it shows: it keeps to the window.)
-            still.push((picker_items, list.items.len(), picker_clips, list.clips.len()));
-            // Everything drawn moves left but what stays (its ranges, in order).
-            let (mut item, mut clip) = (first_item, first_clip);
-            let mut shifted_shape = vec![false; list.shapes.len()];
-            let mut shifted_matrix = vec![false; list.matrices.len()];
-            let mut move_items = |list: &mut DrawList, shifted_shape: &mut [bool], to: usize, from: &mut usize| {
-                for i in &mut list.items[*from..to] {
-                    // What is drawn through a matrix, by its matrix (once).
-                    if let Some(at) = (i.matrix as usize).checked_sub(1) {
-                        if shifted_matrix.get(at) == Some(&false) {
-                            shifted_matrix[at] = true;
-                            crate::draw::move_matrices(&mut list.matrices, &mut list.tilts, at..at + 1, (-sideways, 0.0));
-                        }
-                        continue;
-                    }
-                    i.rect.x -= sideways;
-                    if i.kind == crate::draw::ItemKind::Shape
-                        && let Some(s) = (i.texture as usize).checked_sub(1)
-                        && s < shifted_shape.len()
-                        && !shifted_shape[s]
-                    {
-                        shifted_shape[s] = true;
-                        let shape = &mut list.shapes[s];
-                        if shape.cut != [0.0; 4] {
-                            shape.cut[0] -= sideways;
-                        }
-                        if !shape.image_rect.is_empty() {
-                            shape.image_rect.x -= sideways;
-                        }
-                        if !shape.part.is_empty() {
-                            shape.part.x -= sideways;
-                        }
-                    }
-                }
-                *from = to;
-            };
-            let move_clips = |list: &mut DrawList, from: usize, to: usize| {
-                for k in from..to {
-                    list.clips[k].x -= sideways;
-                    if let Some(raw) = list.raw_clips.as_mut() {
-                        raw[k].0.x -= sideways;
-                    }
-                    if let Some(round) = list.clip_rounds.get_mut(k) && round.is_round() {
-                        round.rect.x -= sideways;
-                    }
-                }
-            };
-            for &(i0, i1, c0, c1) in &still {
-                move_items(list, &mut shifted_shape, i0, &mut item);
-                item = i1;
-                move_clips(list, clip, c0);
-                clip = c1;
-            }
-            let end = list.items.len();
-            move_items(list, &mut shifted_shape, end, &mut item);
-            let clip_end = list.clips.len();
-            move_clips(list, clip, clip_end);
+            aside.still.push((picker_items, list.items.len(), picker_clips, list.clips.len()));
+            std::mem::take(&mut aside).moved(list);
         }
         // Magnified by a pinch: what the page drew moves by the part shown's corner (the host draws the list the
         // magnification larger, from the window's corner), what is drawn through a matrix by its matrix; the window's
@@ -6457,6 +6436,29 @@ impl View {
             return None;
         }
         oval((c.radii, c.radii_y))
+    }
+
+    /// Whether the corners of `n` are those of a `corner-shape`.
+    fn has_shaped_corners(&self, n: usize) -> bool {
+        self.page.nodes[n].border_shape.as_deref().is_some_and(|shape| shape.is_corners())
+    }
+
+    /// `push_clip_rounded`, or the inside of a box's corners where a `corner-shape` gives them.
+    #[allow(clippy::too_many_arguments)]
+    fn push_clip_shaped(&mut self, host: &mut dyn Host, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect, straight: bool, scale: f32) -> ClipMask {
+        let Some(n) = owner.filter(|&n| self.has_shaped_corners(n)) else {
+            return if self.push_clip_rounded(list, c, owner, rect, straight, scale) { ClipMask::Rounded } else { ClipMask::None };
+        };
+        let node = &self.page.nodes[n];
+        let Some(shape) = node.border_shape.clone() else { return ClipMask::None };
+        let [left, top, right, bottom] = node.style.border().map(|w| w as f32);
+        let border = Rect::new(rect.x - left, rect.y - top, rect.w + left + right, rect.h + top + bottom);
+        list.push_clip(rect);
+        list.push_mask_layer();
+        self.paint_shape(host, list, border, border, (border.w, border.h), scale, 0xFFFF_FFFF, &|w, h, view| shape.inner_svg(w, h, Some(view)));
+        list.begin_masked_content();
+        list.push_isolated_layer(1.0, None);
+        ClipMask::Shaped
     }
 
     /// Pushes a clip command's clip (its padding box `rect`), its corners rounded when it has any (on whole device
@@ -7058,6 +7060,108 @@ impl View {
         )
     }
 
+    /// The rules in the gaps of the grid or the flex box `n` (`gap_rules`), its border box at `border`, over its background. Its
+    /// tracks are asked of the core the first time: they show from the next frame on.
+    fn paint_gap_rules(&mut self, list: &mut DrawList, n: usize, border: Rect, snaps: bool, scale: f32, view: Option<Rect>) {
+        let Some(rules) = self.page.nodes[n].gap_rules.clone() else { return };
+        let Some(told) = self.doc.told_tracks(n) else {
+            self.doc.tell_tracks(n, true);
+            self.wake_now();
+            return;
+        };
+        let (vertical, _, _) = self.page.nodes[n].style.axes();
+        let inside = self.content_box(border, n);
+        let drawn = match told.flex {
+            None => rules.of_grid(&told.axes, &told.items.iter().map(|item| item.lines).collect::<Vec<_>>()),
+            Some([rows, ..]) => {
+                let mut gaps = vec![Vec::new(); told.axes[1].len()];
+                for (k, gaps) in gaps.iter_mut().enumerate() {
+                    let line: Vec<_> = told.items.iter().filter(|item| item.lines[1][0] as usize == k).collect();
+                    for pair in line.windows(2) {
+                        // (Back from the box of the one that follows, its margin left out: Edge's place for it.)
+                        gaps.push(if pair[1].along[0] >= pair[0].along[1] {
+                            [pair[0].along[1] + pair[1].margins[0], pair[1].along[0] + pair[1].margins[0]]
+                        } else {
+                            [pair[1].along[1] - pair[1].margins[1], pair[0].along[0] - pair[1].margins[1]]
+                        });
+                    }
+                }
+                let length = f64::from(if rows != vertical { inside.w } else { inside.h });
+                rules.of_flex(&told.axes[1], &gaps, length, rows)
+            }
+        };
+        // (What scrolls in it takes its rules along, and is cut at its padding.)
+        let scrolls = self.page.nodes[n].style.clips();
+        if scrolls {
+            let b = self.page.nodes[n].style.border().map(|v| v as f32);
+            list.push_clip(Rect::new(border.x + b[0], border.y + b[1], border.w - b[0] - b[2], border.h - b[1] - b[3]));
+        }
+        let by = scrolls.then(|| self.doc.read_box(n)).flatten().map_or((0.0, 0.0), |(b, _)| (b.scroll_x as f32, b.scroll_y as f32));
+        self.paint_rules(list, n, Rect::new(inside.x - by.0, inside.y - by.1, inside.w, inside.h), &drawn, snaps, scale, view);
+        if scrolls {
+            list.pop_clip();
+        }
+    }
+
+    /// The rules of a list between the columns of `n`, or its rows', where the core has its plain ones (`plain`).
+    fn paint_gaps_of_columns(&mut self, list: &mut DrawList, n: usize, plain: &[Rect], snaps: bool, scale: f32, view: Option<Rect>) {
+        let Some(rules) = self.page.nodes[n].gap_rules.clone() else { return };
+        let Some((laid, _)) = self.doc.read_box(n) else { return };
+        let (vertical, back, rows_back) = self.page.nodes[n].style.axes();
+        // (The content box: where the page draws it, from where its box is laid out.)
+        let border = Rect::new(laid.x as f32 + self.bounds.x, laid.y as f32 + self.bounds.y + self.shift(Some(n)), laid.width as f32, laid.height as f32);
+        let inside = self.content_box(border, n);
+        let (along, across) = if vertical { (inside.h, inside.w) } else { (inside.w, inside.h) };
+        // Each rule as its middle along the lines and where it is down the box.
+        let read = |r: &Rect| {
+            let (middle, from, to) = if vertical { (r.y + r.h / 2.0 - inside.y, r.x - inside.x, r.right() - inside.x) } else { (r.x + r.w / 2.0 - inside.x, r.y - inside.y, r.bottom() - inside.y) };
+            let middle = if back { along - middle } else { middle };
+            let (from, to) = if vertical && rows_back { (across - to, across - from) } else { (from, to) };
+            (f64::from(middle), [f64::from(from), f64::from(to)])
+        };
+        let mut rows: Vec<([f64; 2], usize)> = Vec::new();
+        let mut middles: Vec<f64> = Vec::new();
+        for (middle, row) in plain.iter().map(read) {
+            match rows.last_mut().filter(|last| last.0 == row) {
+                Some(last) => last.1 += 1,
+                None => rows.push((row, 1)),
+            }
+            if rows.len() == 1 {
+                middles.push(middle);
+            }
+        }
+        let Some(&first) = middles.first() else { return };
+        // (The ones past the last column with something in it: as far apart as the others.)
+        let gap = rules.gap.unwrap_or(0.0);
+        let pitch = middles.get(1).map_or(first + gap / 2.0, |second| second - first);
+        let count = ((f64::from(along) + gap) / pitch).round().clamp(1.0, 1000.0) as usize - 1;
+        let gaps: Vec<[f64; 2]> = (0..count.max(middles.len())).map(|k| first + k as f64 * pitch).map(|m| [m, m]).collect();
+        let drawn = rules.of_columns(&rows, &gaps, f64::from(along));
+        self.paint_rules(list, n, inside, &drawn, snaps, scale, view);
+    }
+
+    /// Rules (`gap_rules::Drawn`) in the content box `inside` of `n`, from where its lines and its blocks start.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_rules(&self, list: &mut DrawList, n: usize, inside: Rect, drawn: &[lilyframe_compiler::gap_rules::Drawn], snaps: bool, scale: f32, view: Option<Rect>) {
+        let (vertical, back, rows_back) = self.page.nodes[n].style.axes();
+        let (along, across) = if vertical { (inside.h, inside.w) } else { (inside.w, inside.h) };
+        for rule in drawn {
+            let half = (rule.width / 2.0) as f32;
+            let (middle, from, to) = (rule.middle as f32, rule.along[0] as f32, rule.along[1] as f32);
+            let (mut lines, mut blocks) = if rule.columns { ([middle - half, middle + half], [from, to]) } else { ([from, to], [middle - half, middle + half]) };
+            if back {
+                lines = [along - lines[1], along - lines[0]];
+            }
+            if rows_back {
+                blocks = [across - blocks[1], across - blocks[0]];
+            }
+            let [xs, ys] = if vertical { [blocks, lines] } else { [lines, blocks] };
+            let rect = Rect::new(inside.x + xs[0], inside.y + ys[0], xs[1] - xs[0], ys[1] - ys[0]);
+            let rect = if snaps { snap(rect, scale) } else { rect };
+            paint_column_rule(list, rule.rgba, u64::from(rule.style), rect, rule.columns != vertical, view);
+        }
+    }
+
     /// An element's border-image: its picture's parts (`border_image::parts`) over the border box `rect`, whose border is
     /// `border` wide (left, top, right, bottom).
     fn paint_border_image(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, border: [f32; 4], scale: f32) {
@@ -7342,6 +7446,12 @@ impl View {
             .map(|(i, image)| {
                 let [origin, clip, composite] = of(i);
                 image.origin = origin;
+                if composite & lilyframe_compiler::node::MASK_LUMINANCE != 0
+                    && let Some((w, h)) = host.image_size(&image.address)
+                {
+                    image.address = light_of(&image.address, w, h);
+                }
+                let composite = composite & !lilyframe_compiler::node::MASK_LUMINANCE;
                 // One colour, over all of its clip box (its size its box's, repeated or its box holding the clip's).
                 let covers = matches!(image.size.as_str(), "auto" | "auto auto" | "cover" | "contain" | "100% 100%") && (image.repeat == "repeat" || origin <= clip);
                 let plain = (covers && lilyframe_compiler::gradient::is_gradient(&image.address))
@@ -10099,8 +10209,108 @@ fn oval((rx, ry): (Corners, Corners)) -> Option<(Corners, Corners)> {
 }
 
 /// Pops the clip pushed last (a rounded one's mask closed with it: `DrawList::pop_rounded_clip`).
-fn close_clip(list: &mut DrawList, rounded: &mut Vec<bool>) {
-    list.pop_rounded_clip(rounded.pop().unwrap_or(false));
+fn close_clip(list: &mut DrawList, masks: &mut Vec<ClipMask>) {
+    let mask = masks.pop().unwrap_or(ClipMask::None);
+    if mask == ClipMask::Shaped {
+        list.pop_layer();
+        list.pop_layer();
+    }
+    list.pop_rounded_clip(mask == ClipMask::Rounded);
+}
+
+/// A list drawn for a page scrolled sideways, on its way: what it draws moves left once it is drawn (`by`, on whole device
+/// pixels), from its first item and clip on, but what stays where it is in the window (what is fixed there, the window's own
+/// box, its bars): the ranges of their items and clips, in order.
+#[derive(Default)]
+pub(crate) struct Aside {
+    pub by: f32,
+    pub first: (usize, usize),
+    pub still: Vec<(usize, usize, usize, usize)>,
+    /// The clips that stay where they are, the window's own and the one an iframe's page is drawn in, each with one that moves
+    /// with the page: a box or a field's text brought in from the right was cut to nothing by them.
+    pub around: Vec<(i32, i32)>,
+}
+
+impl Aside {
+    /// The list drawn: moved.
+    pub fn moved(self, list: &mut DrawList) {
+        if self.by == 0.0 {
+            return;
+        }
+        let Aside { by: sideways, first: (mut item, mut clip), still, .. } = self;
+        let mut shifted_shape = vec![false; list.shapes.len()];
+        let mut shifted_matrix = vec![false; list.matrices.len()];
+        let mut move_items = |list: &mut DrawList, shifted_shape: &mut [bool], to: usize, from: &mut usize| {
+            for i in &mut list.items[*from..to] {
+                // What is drawn through a matrix, by its matrix (once).
+                if let Some(at) = (i.matrix as usize).checked_sub(1) {
+                    if shifted_matrix.get(at) == Some(&false) {
+                        shifted_matrix[at] = true;
+                        crate::draw::move_matrices(&mut list.matrices, &mut list.tilts, at..at + 1, (-sideways, 0.0));
+                    }
+                    continue;
+                }
+                i.rect.x -= sideways;
+                if i.kind == crate::draw::ItemKind::Shape
+                    && let Some(s) = (i.texture as usize).checked_sub(1)
+                    && s < shifted_shape.len()
+                    && !shifted_shape[s]
+                {
+                    shifted_shape[s] = true;
+                    let shape = &mut list.shapes[s];
+                    if shape.cut != [0.0; 4] {
+                        shape.cut[0] -= sideways;
+                    }
+                    if !shape.image_rect.is_empty() {
+                        shape.image_rect.x -= sideways;
+                    }
+                    if !shape.part.is_empty() {
+                        shape.part.x -= sideways;
+                    }
+                }
+            }
+            *from = to;
+        };
+        let move_clips = |list: &mut DrawList, from: usize, to: usize| {
+            for k in from..to {
+                list.clips[k].x -= sideways;
+                if let Some(raw) = list.raw_clips.as_mut() {
+                    raw[k].0.x -= sideways;
+                }
+                if let Some(round) = list.clip_rounds.get_mut(k) && round.is_round() {
+                    round.rect.x -= sideways;
+                }
+            }
+        };
+        for &(i0, i1, c0, c1) in &still {
+            move_items(list, &mut shifted_shape, i0, &mut item);
+            item = i1;
+            move_clips(list, clip, c0);
+            clip = c1;
+        }
+        let end = list.items.len();
+        move_items(list, &mut shifted_shape, end, &mut item);
+        let clip_end = list.clips.len();
+        move_clips(list, clip, clip_end);
+    }
+}
+
+/// What a clip pushed is closed with: nothing more, the mask of its round corners, or that of its corners' shape.
+#[derive(Clone, Copy, PartialEq)]
+enum ClipMask {
+    None,
+    Rounded,
+    Shaped,
+}
+
+/// The address of a picture whose alpha is the light of the one at `address`, `w` by `h`, times its alpha (`mask-mode:
+/// luminance`): an svg of the page's own, which shows any picture the page may.
+fn light_of(address: &str, w: u32, h: u32) -> String {
+    let href = address.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\" preserveAspectRatio=\"none\"><filter id=\"l\" x=\"0\" y=\"0\" width=\"1\" height=\"1\" color-interpolation-filters=\"sRGB\"><feColorMatrix type=\"luminanceToAlpha\" result=\"l\"/><feComposite in=\"l\" in2=\"SourceGraphic\" operator=\"in\"/></filter><image filter=\"url(#l)\" width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\" href=\"{href}\"/></svg>"
+    );
+    format!("data:image/svg+xml,{}", lilyframe_compiler::compiler::escape_data_string(&svg))
 }
 
 /// A rule between two columns (`PAINT_COLUMN_RULE`, document ABI 44): `rect` the rule, `rgba` its colour, `style` its
@@ -10109,7 +10319,8 @@ fn close_clip(list: &mut DrawList, rounded: &mut Vec<bool>) {
 /// `ComputedStyle::CollapsedBorderStyle` in core/style/computed_style.h @158.0.8127.100). None or hidden, transparent,
 /// empty or out of any float: nothing (the C# host's `PaintColumnRule`). Dashed or dotted, what reaches `view` (security
 /// audit E1: a rule as tall as its multicol container, which the core lets be 1e9 px).
-pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect: Rect, view: Option<Rect>) {
+/// `upright`: it runs down the page; else across it, drawn as a top side.
+pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect: Rect, upright: bool, view: Option<Rect>) {
     use crate::page::{BorderLine, BorderSide};
     let finite = rect.x.is_finite() && rect.y.is_finite() && rect.w.is_finite() && rect.h.is_finite();
     if rgba & 0xFF == 0 || !finite || rect.w <= 0.0 || rect.h <= 0.0 {
@@ -10128,7 +10339,8 @@ pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect
         7 | 8 => side(BorderLine::TwoTone, light, dark),
         _ => return,
     };
-    paint::border_sides(list, rect, [0.0, 0.0, 0.0, rect.w], &[left; 4], view);
+    let widths = if upright { [0.0, 0.0, 0.0, rect.w] } else { [rect.h, 0.0, 0.0, 0.0] };
+    paint::border_sides(list, rect, widths, &[left; 4], view);
 }
 
 /// A run of a right-to-left line that passes its block's left content edge, against the cut (that edge plus the

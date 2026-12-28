@@ -271,11 +271,12 @@ impl Compilation {
         self.set_aside.retain(|(_, c)| c.media() == media && c.ratio_styled() == ratio);
         let again = self.set_aside.iter().position(|(s, _)| s.is_of(&inputs));
         // (Of those that changed: a megabyte of style sheets read again at each rule a script adds would be felt.)
-        if !(self.sizes_page && self.wide_page) {
+        if !(self.sizes_page && self.wide_page && self.flips_page) {
             let known = seed.as_ref().map(|seed| seed.borrow());
             for css in inputs.iter().map(|i| &i.css).filter(|css| known.as_ref().is_none_or(|seed| !seed.holds_text(css))) {
                 self.sizes_page |= super::compute::moves_sizes(css);
                 self.wide_page |= crate::css_color::is_wide(css);
+                self.flips_page |= super::changes::brings_flips(css);
             }
         }
         let reused = again.is_some();
@@ -584,6 +585,7 @@ impl Compilation {
         let mut r = if restyled.is_empty() {
             Restructured { in_place: true, ..Restructured::default() }
         } else {
+            self.note_styles_before(changes);
             self.rebuild_reconciling(restyled.clone())?
         };
         r.restyled = restyled.len();

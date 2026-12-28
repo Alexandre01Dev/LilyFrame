@@ -12,10 +12,11 @@ use std::rc::Rc;
 use lilyframe_compiler::motion::{
     field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
     mix_length, mix_tracks, Animation, Direction, Discrete, Easing, Fill, Keyframe, KeyframeFont, ScriptEffect, ScriptKeyframe, ScriptTiming,
-    TransitionSpec, BORDER_OF_TEXT, FILL_OF_TEXT, TOLD,
+    TransitionSpec, BORDER_OF_TEXT, FILL_OF_TEXT, FLIPS, TOLD,
 };
 use lilyframe_compiler::compiler::transform::{Factors, TransformSource};
 use lilyframe_compiler::compiler::{between, covers};
+use lilyframe_compiler::motion::{part_of, PART};
 use lilyframe_compiler::ui::{UiLength, UiLengthUnit, UiTransform};
 
 use crate::page::{Page, TextStyle};
@@ -57,6 +58,14 @@ impl CssEvent {
     /// An animation's (an `AnimationEvent`) rather than a transition's (a `TransitionEvent`).
     pub fn is_animation(&self) -> bool {
         self.kind.starts_with("animation")
+    }
+}
+
+/// `between` of what a transition by declarations moves: a box's, or an element's that an inline svg draws.
+fn between_named(property: &str, from: &str, to: &str, p: f64) -> Option<String> {
+    match part_of(property) {
+        Some((_, name)) => lilyframe_compiler::compiler::between_in_svg(name, from, to, p),
+        None => between(property, from, to, p),
     }
 }
 
@@ -485,6 +494,8 @@ struct Running {
     tracks: Option<Box<[String; 3]>>,
     // A property moved by declarations of the moment (`DECLARED`): its computed values as text, the same way.
     texts: Option<Box<[String; 3]>>,
+    /// Nothing is between its two texts: what the element's transitions name it by (`lilyframe_compiler::motion::FLIPS`).
+    flips: Option<Box<str>>,
     // As the page's scripts see it (CSS Transitions 2, a `CSSTransition`): its uid (`t<uid>`, shared by the runnings of
     // one transition: an element's text leaves, the colours an opacity folds into), the time it began (its generation:
     // the transitions of one style change share it), its time as a script set it (Web Animations: its rate, its time
@@ -561,6 +572,11 @@ impl Running {
         Some(mix_tracks(&lists[0], &lists[1], p).unwrap_or_else(|| lists[(p >= 0.5) as usize].clone()))
     }
 
+    /// Whether it is of an element an inline svg draws, not of the node's own (`motion::part_of`).
+    fn is_of_a_part(&self) -> bool {
+        self.kind == DECLARED && self.properties[0].starts_with(PART)
+    }
+
     /// The value it gives its property now, when it moves it by declarations (`DECLARED`).
     fn text_at(&self, progress: f64) -> Option<String> {
         let texts = self.texts.as_deref()?;
@@ -569,7 +585,8 @@ impl Running {
             return end(1);
         }
         let p = self.easing.at(progress);
-        between(&self.properties[0], &texts[0], &texts[1], p).or_else(|| end(usize::from(p >= 0.5)))
+        let mixed = if self.flips.is_some() { None } else { between_named(&self.properties[0], &texts[0], &texts[1], p) };
+        mixed.or_else(|| end(usize::from(p >= 0.5)))
     }
 
     /// Its transformation's maps now, for a box that leaves its plane (`Node::factors`); None: it is not one of a
@@ -678,15 +695,18 @@ impl Transitions {
     /// drawn) and after (CSS Transitions 1 §3). A transition of it starts from the one to the other where the element's
     /// name it for longer than 0 with their delay and both have values between them; one running to `after` already goes
     /// on; one going back to where it started is shortened (§3.1). Its value of each moment is a declaration of its
-    /// element (`declarations_wanted`).
+    /// element (`declarations_wanted`). One that is `allow-discrete` needs none between (`FLIPS`).
     pub fn intercept_declared(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, property: &str, before: &str, after: &str) {
         let told = property.starts_with(TOLD);
-        let property = property.trim_start_matches(TOLD);
+        let (property, flips) = match property.strip_prefix(FLIPS).and_then(|p| p.split_once(FLIPS)) {
+            Some((property, named)) => (property, Some(named)),
+            None => (property.trim_start_matches(TOLD), None),
+        };
         let old = self.running.of(node).find(|(_, r)| r.kind == DECLARED && r.node == node && r.properties[0] == property).map(|(at, _)| at);
         if old.is_some_and(|i| self.running[i].texts.as_ref().is_some_and(|t| t[1] == after)) {
             return;
         }
-        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| covers(s, property));
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| flips.map_or_else(|| covers(s, part_of(property).map_or(property, |(_, name)| name)), |named| s.property == named));
         // (Where the running one is now, not where the frame before drew it.)
         let from = match old {
             Some(i) => self.running[i].text_at(self.running[i].progress(now)).unwrap_or_else(|| before.to_string()),
@@ -705,11 +725,17 @@ impl Transitions {
             reversing_start = texts[1].clone();
         }
         self.remove_where(now, node, |r| r.kind == DECLARED && r.properties[0] == property);
-        let Some(spec) = spec.filter(|_| duration + delay > 0.0 && from != after && between(property, &from, after, 0.5).is_some()) else { return };
+        let Some(spec) = spec.filter(|_| duration + delay > 0.0 && (from != after || flips.is_some()) && (flips.is_some() || between_named(property, &from, after, 0.5).is_some())) else { return };
+        if property.starts_with("border-") && property.ends_with("-width") {
+            // The host's own of a border's thickness, begun as its line came, is this one: scripts, told of it already or
+            // not, hear of no end.
+            let own: Vec<usize> = self.running.of(node).rev().filter(|(_, r)| r.node == node && lengths_of(property).contains(&r.kind)).map(|(at, _)| at).collect();
+            own.into_iter().for_each(|at| drop(self.running.remove(at)));
+        }
         let spec = TransitionSpec { property: property.to_string(), ..spec.clone() };
         self.begin(now, node, DECLARED, NONE, NONE, (duration, delay, shortening, NONE), &spec, node);
         if let Some(r) = self.running.last_mut() {
-            (r.texts, r.told) = (Some(Box::new([from, after.to_string(), reversing_start])), told);
+            (r.texts, r.told, r.flips) = (Some(Box::new([from, after.to_string(), reversing_start])), told, flips.map(Box::from));
         }
     }
 
@@ -719,13 +745,20 @@ impl Transitions {
         self.running.of(node).any(|(_, r)| r.kind == DECLARED && r.node == node && r.properties[0].ends_with("-radius"))
     }
 
-    /// The colours a transition moves by declarations for this node (`mask_bit`): they are then not the host's to move.
+    /// The colours and other fields a transition moves by declarations for this node (`mask_bit`): they are then not the host's to
+    /// move.
     fn declares_colours(&self, node: usize) -> u64 {
         self.running.of(node).filter(|(_, r)| r.kind == DECLARED && r.node == node).fold(0, |all, (_, r)| {
             all | match r.properties[0].as_str() {
                 "color" => mask_bit(TEXT),
                 "background-color" => mask_bit(RGBA),
+                "outline-color" => mask_bit(OUTLINE),
+                "grid-template-columns" => mask_bit(COLUMNS),
+                "grid-template-rows" => mask_bit(ROWS),
+                // (What says where it is on a path, switched halfway: its transformation is what that makes it.)
+                property if property.starts_with("offset-") && r.flips.is_some() => mask_bit(TRANSFORM),
                 property if is_side_colour(property) => mask_bit(BORDER),
+                property if property.starts_with("border-") && property.ends_with("-width") => lengths_of(property).iter().fold(0, |all, &kind| all | mask_bit(kind)),
                 _ => 0,
             }
         })
@@ -767,7 +800,11 @@ impl Transitions {
         };
         let declared = self.running.of(node).map(|(_, r)| r).find(|r| r.kind == DECLARED && r.node == node && !r.cancelled && r.properties[0] == property);
         if let Some(r) = declared {
-            return r.text_at(r.progress(now));
+            let text = r.text_at(r.progress(now));
+            return match size {
+                Some(size) if matches!(property, "transform-origin" | "perspective-origin") => text.map(|text| lilyframe_compiler::compiler::place_in(&text, size)),
+                _ => text,
+            };
         }
         // (What says where a box is on its path is not known but by those.)
         if property.starts_with("offset-") {
@@ -917,11 +954,13 @@ impl Transitions {
     ) -> Values {
         let mut shown = *target;
         let Some(specs) = specs.filter(|s| !s.is_empty()) else {
-            self.remove_where(now, node, |r| is_text(r.kind) == leaf_kinds && !matches!(r.kind, VISIBILITY | SHADOW | OUTLINE));
+            self.remove_where(now, node, |r| is_text(r.kind) == leaf_kinds && !matches!(r.kind, VISIBILITY | SHADOW | OUTLINE) && !r.is_of_a_part());
             return shown;
         };
         // (Those the after-change style no longer names end, §3.)
-        self.remove_where(now, node, |r| r.kind == DECLARED && !specs.iter().any(|s| covers(s, &r.properties[0])));
+        self.remove_where(now, node, |r| {
+            r.kind == DECLARED && !r.is_of_a_part() && !specs.iter().any(|s| r.flips.as_deref().map_or_else(|| covers(s, &r.properties[0]), |named| s.property == named))
+        });
         let corners = self.declares_corners(node);
         let colours = self.declares_colours(event_target);
         for kind in KINDS {
@@ -1087,6 +1126,7 @@ impl Transitions {
             shadows: None,
             tracks: None,
             texts: None,
+            flips: None,
             uid,
             generation: now,
             rate: 1.0,
@@ -1196,6 +1236,10 @@ impl Transitions {
         if self.is_masked(node, kind) {
             return None;
         }
+        if self.declares_colours(node) & mask_bit(kind) != 0 {
+            self.remove(now, node, kind);
+            return None;
+        }
         let old = self.find(node, kind);
         if let Some(i) = old
             && self.running[i].tracks.as_ref().is_some_and(|l| l[1] == after)
@@ -1205,7 +1249,9 @@ impl Transitions {
         }
         let names = [if axis == 0 { "grid-template-columns" } else { "grid-template-rows" }, "grid-template", "grid"];
         let spec = specs.unwrap_or(&[]).iter().rev().find(|s| names.iter().any(|&p| s.covers(p)));
-        let interpolable = before != after && !(self.still && old.is_none()) && mix_tracks(before, after, 0.5).is_some();
+        // (Not where all there is between is one, then the other.)
+        let moves = || mix_tracks(before, after, 0.25).is_some_and(|early| early != before) || mix_tracks(before, after, 0.75).is_some_and(|late| late != after);
+        let interpolable = before != after && !(self.still && old.is_none()) && moves();
         let (Some(spec), true) = (spec, interpolable) else {
             self.remove(now, node, kind);
             return None;
@@ -1246,6 +1292,10 @@ impl Transitions {
     /// `after`. One running to `after` already goes on; one going back to where it started is shortened (§3.1).
     pub fn intercept_outline(&mut self, now: f64, node: usize, specs: Option<&[TransitionSpec]>, before: u32, after: u32) -> Option<u32> {
         let old = self.find(node, OUTLINE);
+        if self.declares_colours(node) & mask_bit(OUTLINE) != 0 {
+            self.remove(now, node, OUTLINE);
+            return None;
+        }
         let (from, to) = (Value { rgba: before, ..NONE }, Value { rgba: after, ..NONE });
         if let Some(i) = old
             && self.running[i].to == to
@@ -2907,6 +2957,25 @@ mod tests {
         // Read by something drawn, it asks for each.
         t.intercept_declared(600.0, 0, Some(&[spec("--u")]), "--u", "1px", "3px");
         assert_eq!((t.active(), t.next_report()), (true, None));
+    }
+
+    /// A border whose line comes halfway (`allow-discrete`): its thickness moves by declarations, not by the host too, whose own
+    /// transition of it ended this one for the scripts.
+    #[test]
+    fn a_border_that_gets_a_line_has_one_transition_of_its_thickness() {
+        let spec = TransitionSpec { property: "border-top".into(), duration: 400.0, delay: 0.0, easing: Easing::linear() };
+        let page = page(None);
+        let current = Values::of(&page.nodes[0].style, 0);
+        let mut target = current;
+        target.lengths[usize::from(length::BORDER_TOP_WIDTH - length::WIDTH)] = UiLength::Points(5.0);
+        let mut t = Transitions::default();
+        let specs = Some(std::slice::from_ref(&spec));
+        t.intercept(0.0, 0, specs, &current, &target, (None, None));
+        t.intercept_declared(0.0, 0, specs, "border-top-width", "3px", "5px");
+        t.intercept(10.0, 0, specs, &current, &target, (None, None));
+        assert_eq!(t.computed_value(200.0, 0, "border-top-width", None).as_deref(), Some("4px"));
+        let told: Vec<_> = t.events.take().into_iter().map(|e| (e.kind, e.name)).collect();
+        assert_eq!(told, [("transitionrun", "border-top-width".to_string())]);
     }
 
     #[test]

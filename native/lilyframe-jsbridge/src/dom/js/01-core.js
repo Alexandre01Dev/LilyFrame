@@ -1279,6 +1279,7 @@
   }
   function cloneId(id, deep, owner) {
     const k = N.kind(id);
+    if (deep) settleStyles(); else settleStyle(id);
     const copy = N.clone(id, deep ? 1 : 0, owner);
     if (k === 9) {
       const d = documents.get(id) || { kind: 'html', type: 'text/html', url: 'about:blank' };

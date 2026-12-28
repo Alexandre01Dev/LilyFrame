@@ -35,6 +35,7 @@ mod dictionary;
 mod hyphenate;
 pub mod filter;
 pub mod ffi;
+pub mod gap_rules;
 pub mod gradient;
 mod gradient_grammar;
 pub mod held;

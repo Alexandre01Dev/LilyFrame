@@ -2,6 +2,7 @@
 //! which chooses among several, and a call of the page's own `@function` (CSS Mixins 1). Edge 159's answers, probed.
 
 use super::apply::{closing, expand, has_substitution, holds_address, spend, Declared, Expansion, Outside, Reader};
+use crate::cascade::{container_condition, CONTAINER_MARK};
 use crate::computed::{CustomProperties, CustomValue, CustomValues, Taint};
 use crate::css_parser::{Rule, SCOPING_ROOT};
 use crate::number::parse_double;
@@ -17,7 +18,8 @@ pub(crate) struct Function {
     parameters: Vec<Parameter>,
     returns: Syntax,
     body: Vec<Said>,
-    /// The media queries of the rules around it: it is there only where each holds.
+    /// The media queries of the rules around it: it is there only where each holds. (An @container rule around it asks
+    /// nothing: Edge 159.)
     conditions: Rc<[String]>,
     pub layer: Rc<[i32]>,
     /// What a call costs of what a pass may substitute, whatever it gives (`apply::spend`).
@@ -75,7 +77,17 @@ impl Function {
         let mut body = Vec::new();
         said(rules, &Rc::from([]), &mut body);
         let cost = 64 + body.iter().map(|s| s.value.len()).sum::<usize>();
-        Some((name.to_string(), Function { parameters, returns, body, conditions: conditions.clone(), layer: layer.clone(), cost }))
+        let conditions = if conditions.iter().any(|c| c.starts_with(CONTAINER_MARK)) {
+            conditions.iter().filter(|c| !c.starts_with(CONTAINER_MARK)).cloned().collect()
+        } else {
+            conditions.clone()
+        };
+        Some((name.to_string(), Function { parameters, returns, body, conditions, layer: layer.clone(), cost }))
+    }
+
+    /// What the conditional rules in it ask.
+    pub fn queries(&self) -> impl Iterator<Item = &String> {
+        self.body.iter().flat_map(|s| s.conditions.iter())
     }
 
     /// Its values as written, and its parameters' defaults.
@@ -94,6 +106,9 @@ fn said(rules: &[Rule], conditions: &Rc<[String]>, into: &mut Vec<Said>) {
             }
             Rule::Block { name, prelude, rules } if name == "media" => {
                 said(rules, &conditions.iter().cloned().chain([prelude.clone()]).collect(), into);
+            }
+            Rule::Block { name, prelude, rules } if name == "container" => {
+                said(rules, &conditions.iter().cloned().chain([container_condition(prelude)]).collect(), into);
             }
             Rule::Block { name, prelude, rules } if name == "supports" && crate::cascade::supports(prelude) => said(rules, conditions, into),
             _ => {}
@@ -406,7 +421,10 @@ pub(super) fn called(name: &str, inside: &str, custom: &CustomProperties, depth:
         env(Outside::Function);
         return None;
     };
-    let mut there = |f: &Rc<Function>| f.conditions.iter().all(|query| env(Outside::Media(query)).is_some());
+    let holds = |query: &String, env: &mut Reader| {
+        env(if query.starts_with(CONTAINER_MARK) { Outside::Container(query) } else { Outside::Media(query) }).is_some()
+    };
+    let mut there = |f: &Rc<Function>| f.conditions.iter().all(|query| holds(query, env));
     let function = functions.get(name)?.iter().rev().find(|f| there(f))?.clone();
     let given = if inside.trim().is_empty() { Vec::new() } else { parts(inside, b',') };
     if given.len() > function.parameters.len() || spend(function.cost) {
@@ -437,7 +455,7 @@ pub(super) fn called(name: &str, inside: &str, custom: &CustomProperties, depth:
     }
     let mut result = None;
     for said in &function.body {
-        if !said.conditions.iter().all(|query| env(Outside::Media(query)).is_some()) {
+        if !said.conditions.iter().all(|query| holds(query, env)) {
             continue;
         }
         if &*said.name == RESULT {

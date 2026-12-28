@@ -37,6 +37,7 @@ mod math;
 pub(crate) mod multicol;
 mod shape;
 mod table;
+pub(crate) mod told;
 
 use float::FloatSpace;
 
@@ -1009,6 +1010,8 @@ pub(crate) struct Workspace {
     /// the painter draws each fragment's background and border (step 2c).
     box_fragments: Vec<multicol::BoxFragments>,
     fragment_runs: Vec<multicol::FragmentRun>,
+    /// The containers asked for their tracks (`told`), with what they told: kept from a layout to the next.
+    telling: Vec<told::Telling>,
     /// The runs of fragments this pass may still keep (`multicol::run_budget`).
     pub(crate) runs_left: usize,
     /// The painter's tables of the era of the committed layout once it ended (`CommittedEra`).
@@ -7150,10 +7153,33 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut container_baseline: Option<(f64, f64)> = None;
         let mut container_last: Option<(f64, f64)> = None;
         let areas = if row { self.open_row_areas(child_count) } else { None };
+        let telling = self.ws.tells(self.source_of(node));
+        let mut told: (Vec<[f64; 2]>, Vec<told::ToldItem>) = Default::default();
         for line in line_base..line_base + line_count {
             let candidate = self.place_line(line, (node, &style), &frame, line_cursor, result_base)?;
             if let Some(areas) = areas {
                 self.keep_line_area(areas, line, &frame, line_cursor);
+            }
+            if telling {
+                let FlexLine { start, count, cross_size: across, .. } = self.ws.lines[line];
+                let from = if cross_reverse { cross_size - line_cursor - across } else { line_cursor };
+                let at = told.0.len() as u32;
+                told.0.push([from, from + across]);
+                for position in start as usize..(start + count) as usize {
+                    let item = self.ws.items[self.ws.line_items[position] as usize];
+                    let placed = self.ws.results[result_base + item.index as usize];
+                    if placed == NONE {
+                        continue;
+                    }
+                    let placed = &self.ws.records[placed as usize];
+                    let along = if row {
+                        [placed.x - item.margins.left - frame.origin_x, placed.x + placed.width + item.margins.right - frame.origin_x]
+                    } else {
+                        [placed.y - item.margins.top - frame.origin_y, placed.y + placed.height + item.margins.bottom - frame.origin_y]
+                    };
+                    let margins = if row { [item.margins.left, item.margins.right] } else { [item.margins.top, item.margins.bottom] };
+                    told.1.push(told::ToldItem { lines: [[0; 2], [at, at + 1]], along, margins });
+                }
             }
             if let Some(candidate) = candidate {
                 if container_baseline.is_none_or(|best| if row { candidate.top < best.0 } else { cross_reverse }) {
@@ -7187,6 +7213,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let final_width = if row { outer_main } else { outer_cross };
         let final_height = if row { outer_cross } else { outer_main };
+        if telling {
+            self.tell_flex(node, (final_width, final_height), told.0, told.1, [row, reverse, cross_reverse]);
+        }
         self.position_absolute(
             node,
             depth,

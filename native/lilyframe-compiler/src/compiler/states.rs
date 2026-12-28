@@ -390,7 +390,12 @@ impl Compilation {
             let Some(element) = self.element_of_node(Some(moment.node)) else { continue };
             // (Its own, or those of the pseudo-element whose box the node is.)
             let key = (element, self.pseudo_of_node(element, moment.node));
-            let (list, over) = (list_of(moment.animations), list_of(moment.transitions));
+            // (Those of what an svg draws, each its own element's.)
+            let (parts, own): (Vec<_>, Vec<_>) = moment.transitions.into_iter().partition(|(property, _)| property.starts_with(crate::motion::PART));
+            if self.move_in_svg(element, parts) {
+                restyled.insert(element);
+            }
+            let (list, over) = (list_of(moment.animations), list_of(own));
             let old = self.animated.get(&key);
             let same = |old: Option<&Vec<crate::css_parser::Declaration>>, new: &Vec<crate::css_parser::Declaration>| old.map_or(new.is_empty(), |old| old == new);
             if same(old, &list) && same(self.moving_over.get(&key), &over) {
@@ -942,6 +947,10 @@ impl Compilation {
             // (Its parent's are kept: it has a child that is an element.)
             let Some(c) = self.computed.remove(&e) else { continue };
             self.taken.keep(e, c.takes);
+            // (Of one that moves and holds no text, no box says its text's colour.)
+            if c.motion.as_ref().is_some_and(|m| m.transition_durations.is_some()) && self.dom[e].children.is_empty() {
+                self.untold_colours.insert(e, c.color);
+            }
             let parent = self.dom[e].parent.and_then(|p| self.computed.get(&p));
             if parent.is_some_and(|p| p.font_family == c.font_family && p.lang == c.lang) {
                 self.own_fonts.remove(&e);
@@ -1141,6 +1150,10 @@ impl Compilation {
             }
             if self.tree[old].fit != self.tree[fresh].fit {
                 self.tree[old].fit = self.tree[fresh].fit.clone();
+            }
+            if self.tree[old].gap_rules != self.tree[fresh].gap_rules {
+                self.tree[old].gap_rules = self.tree[fresh].gap_rules.clone();
+                changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             if o.filter != f.filter || o.background_clip != f.background_clip || o.clip_path != f.clip_path || o.border_shape != f.border_shape || o.backdrop != f.backdrop || o.blend != f.blend {

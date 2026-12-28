@@ -278,6 +278,8 @@
   eventInterface('FormDataEvent', Event, { formData: null });
   const ToggleEvent = eventInterface('ToggleEvent', Event, { oldState: '', newState: '', source: null });
   const PageTransitionEvent = eventInterface('PageTransitionEvent', Event, { persisted: false });
+  const PageRevealEvent = eventInterface('PageRevealEvent', Event, { viewTransition: null });
+  const PageSwapEvent = eventInterface('PageSwapEvent', Event, { activation: null, viewTransition: null });
   const BeforeUnloadEvent = eventInterface('BeforeUnloadEvent', Event, {});
   eventInterface('CloseEvent', Event, { wasClean: false, code: 0, reason: '' });
   eventInterface('ClipboardEvent', Event, { clipboardData: null });

@@ -154,8 +154,26 @@
     'corner-right-shape corner-shape corner-start-end-shape corner-start-start-shape corner-top-left-shape corner-top-right-shape ' +
     'corner-top-shape interpolate-size position-anchor position-area position-try position-try-fallbacks position-visibility ' +
     'scroll-marker-group scroll-timeline scroll-timeline-axis scroll-timeline-name text-box text-box-edge text-box-trim ' +
-    'timeline-scope view-timeline view-timeline-axis view-timeline-inset view-timeline-name').split(' ');
-  const CSS_KNOWN = new Set(CSS_PROPERTIES);
+    'timeline-scope view-timeline view-timeline-axis view-timeline-inset view-timeline-name ' +
+    'buffered-rendering color-rendering column-rule-break column-rule-inset column-rule-inset-cap column-rule-inset-cap-end ' +
+    'column-rule-inset-cap-start column-rule-inset-end column-rule-inset-junction column-rule-inset-junction-end ' +
+    'column-rule-inset-junction-start column-rule-inset-start column-rule-visibility-items dynamic-range-limit ' +
+    'flex-line-count math-shift overlay page page-orientation row-rule row-rule-break row-rule-color row-rule-inset ' +
+    'row-rule-inset-cap row-rule-inset-cap-end row-rule-inset-cap-start row-rule-inset-end row-rule-inset-junction ' +
+    'row-rule-inset-junction-end row-rule-inset-junction-start row-rule-inset-start row-rule-style ' +
+    'row-rule-visibility-items row-rule-width ruby-overhang rule rule-break rule-color rule-inset rule-inset-cap ' +
+    'rule-inset-end rule-inset-junction rule-inset-start rule-overlap rule-style rule-visibility-items rule-width size ' +
+    'speak text-fit view-transition-class view-transition-group').split(' ');
+  // Those a browser has and this engine draws nothing of: kept and read back as any other, but not said to be there
+  // (`in`, `CSS.supports`: the compiler's supported.txt), so that a page keeps what it has for a browser without them.
+  const CSS_KEPT = (
+    'anchor-scope animation-trigger caret-animation caret-shape font-language-override frame-sizing interactivity ' +
+    'interest-delay interest-delay-end interest-delay-start margin-trim page-margin-safety position-try-order reading-flow ' +
+    'reading-order scroll-axis-lock scroll-initial-target scroll-target-group text-decoration-inset timeline-trigger ' +
+    'timeline-trigger-activation-range timeline-trigger-activation-range-end timeline-trigger-activation-range-start ' +
+    'timeline-trigger-active-range timeline-trigger-active-range-end timeline-trigger-active-range-start ' +
+    'timeline-trigger-name timeline-trigger-source trigger-scope view-transition-scope window-drag').split(' ');
+  const CSS_DRAWN = new Set(CSS_PROPERTIES), CSS_KNOWN = new Set([...CSS_PROPERTIES, ...CSS_KEPT]);
   const camel = (p) => p.replace(/^-webkit-/, 'webkit-').replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const dashed = (p) => (p.startsWith('--') ? p : p.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()).replace(/^webkit-/, '-webkit-'));
 
@@ -206,9 +224,20 @@
     '-webkit-column-break-after': { column: 'always' }, '-webkit-column-break-before': { column: 'always' } };
   const standardName = (name) => RENAMED.get(name)?.name ?? name;
   const propertyName = (property) => (property.startsWith('--') ? property : standardName(property.toLowerCase()));
+  // Those with a value of their own in a style, next to the new name's (its computed value is one).
+  const OWN_NAMES = new Set(['-webkit-box-decoration-break', '-webkit-text-orientation', '-webkit-writing-mode']);
+  const isRenamed = (name) => RENAMED.has(name) && !OWN_NAMES.has(name);
+  const declaredName = (property) => { const name = property.startsWith('--') ? property : property.toLowerCase(); return isRenamed(name) ? standardName(name) : name; };
+  // Shorthands of old that say less than the property they are of: their value is not read as its.
+  const READ_APART = new Set(['after', 'before', 'inside'].flatMap((at) => [`page-break-${at}`, `-webkit-column-break-${at}`]));
+  // A declaration by an old name: drawn by the new one, read back from what was written (the last two, for `css.read`).
+  const renamed = (old, said, value, important) => [standardName(old), value, important, old, said];
+  const asWritten = (decls) => (decls.some((d) => d.length > 3) ? decls.map((d) => (d.length > 3 ? [d[3], d[4], d[2]] : d)) : decls);
+  // Those the host gives (`css.read`), to be a style's own.
+  const taken = (list) => list.map((d) => (isRenamed(d[0]) ? renamed(d[0], d[1], renamedValue(d[0], d[1]) ?? d[1], d[2]) : d));
   function renamedValue(old, value) {
     const rule = RENAMED.get(old)?.rule;
-    if (!rule || /^(?:inherit|initial|unset|revert|revert-layer)$/i.test(value) || value.includes('var(')) return value;
+    if (!rule || /^(?:inherit|initial|unset|revert|revert-layer)$/i.test(value) || /(?:^|[\s,(])(?:var|env|attr|if|--[\w-]+)\(/i.test(value)) return value;
     const each = (change) => splitValue(value, ',').map((part) => change(part.trim())).join(', ');
     const parts = (text) => splitValue(text, ' ').map((part) => part.trim()).filter(Boolean);
     const word = value.toLowerCase();
@@ -217,7 +246,7 @@
       case 'twice': { const all = splitValue(value, ',').map((part) => part.trim()), part = all.pop(); return [...all, parts(part).length === 1 && /^(?:[-+.\d]|calc\()/i.test(part) ? `${part} ${part}` : part].join(', '); }
       case 'slash': return !value.includes('/') && parts(value).length === 2 ? parts(value).join(' / ') : value;
       case 'box': return each((part) => (/^(?:content|padding|border)$/i.test(part) ? `${part}-box` : part));
-      case 'pixels': return /^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(value) ? `${value}px` : value;
+      case 'pixels': return /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(value) ? `${value}px` : /^calc\([-+*/().\d\s]*\)$/i.test(value) ? `calc(1px * (${value.slice(5, -1)}))` : value;
       case 'turned': return word === 'sideways-right' ? 'sideways' : word === 'vertical-right' ? 'mixed' : value;
       default: // page, column, avoid
         if (word === 'auto' || word === 'avoid') return value;
@@ -259,7 +288,9 @@
         value = value.slice(0, m.index).trim();
       }
       if (value === '' && !name.startsWith('--')) continue;
-      if (RENAMED.has(name)) {
+      let old = null, said = value;
+      if (isRenamed(name)) {
+        old = name;
         value = renamedValue(name, value);
         name = standardName(name);
         if (value === null) continue;
@@ -268,13 +299,14 @@
       value = endedValue(value);
       if (refusedValue(name, value)) continue;
       const k = out.findIndex((d) => d[0] === name);
+      if (k >= 0 && out[k][2] && !important) continue;
       if (k >= 0) out.splice(k, 1);
-      out.push([name, value, important]);
+      out.push(old ? renamed(old, endedValue(said), value, important) : [name, value, important]);
     }
     return out;
   }
   // A value as a browser writes it back, where that is not what was written: its numbers in six digits, a `stroke-dasharray`'s
-  // commas, the sides and the corners of an `inset()` said once. (Only what is read: the page is drawn with what was written.)
+  // commas, the sides and the corners of an `inset()` said once. (For a host that does not say: `css.read`.)
   const LONG_NUMBER = /\d\.\d{3,}|\d{5,}\.\d|\d[eE][-+]?\d/;
   const SHAPED = new Set(['clip-path', 'offset-path', 'shape-outside', 'object-view-box']);
   function readBack(name, value) {
@@ -302,20 +334,91 @@
     }
     return said;
   }
+  // ---- A style read back. ----
+  // The page is drawn from what was written; what a script reads of it is as a browser keeps it (CSSOM §6.7): each value in
+  // one writing, a shorthand by its longhands (the compiler's written.rs, asked by `css.read`). What says itself already, a
+  // length, a keyword, a move, is read here.
+  let shorthands;
+  // Each shorthand's longhands; none for a host that does not say.
+  function shorthandTable() {
+    if (!shorthands) {
+      const lines = hostCall('css.shorthands', '');
+      shorthands = new Map(typeof lines === 'string' ? lines.split('\n').map((line) => { const [name, ...of] = line.split(' '); return [name, of]; }) : []);
+    }
+    return shorthands;
+  }
+  const longhandsOf = (name) => shorthandTable().get(name) ?? [name];
+  // Whether two properties say something of the same one.
+  function overlaps(a, b) {
+    if (a === b) return true;
+    const of = shorthandTable().get(a), other = shorthandTable().get(b);
+    return of ? (other ? of.some((x) => other.includes(x)) : of.includes(b)) : other ? other.includes(a) : false;
+  }
+  const PLAIN_LENGTHS = new Set(('left top right bottom width height min-width min-height max-width max-height margin-top margin-right margin-bottom margin-left ' +
+    'padding-top padding-right padding-bottom padding-left font-size letter-spacing flex-basis row-gap column-gap stroke-dashoffset').split(' '));
+  const PLAIN_NUMBERS = new Set('opacity z-index order flex-grow flex-shrink line-height'.split(' '));
+  const PLAIN_WORDS = new Set('display visibility position pointer-events cursor box-sizing float overflow-x overflow-y user-select will-change'.split(' '));
+  const PLAIN_NUMBER = '(?:0|-?[1-9]\\d{0,5}|-?(?:0|[1-9]\\d{0,2})\\.\\d{0,2}[1-9])';
+  const PLAIN_LENGTH = `${PLAIN_NUMBER}(?:px|%|em|rem|vw|vh)`;
+  const IS_LENGTH = new RegExp(`^${PLAIN_LENGTH}$`), IS_NUMBER = new RegExp(`^${PLAIN_NUMBER}$`), IS_WORD = /^(?:none|block|flex|grid|inline|inline-block|inline-flex|contents|hidden|visible|absolute|relative|fixed|static|sticky|auto|all|default|pointer|text|move|grab|grabbing|border-box|content-box|left|right|scroll|clip|transform|opacity)$/;
+  const PLAIN_MOVE = `(?:translate(?:3d|X|Y|Z)?\\(${PLAIN_LENGTH}(?:, ${PLAIN_LENGTH})*\\)|scale(?:X|Y)?\\(${PLAIN_NUMBER}(?:, ${PLAIN_NUMBER})?\\)|rotate\\(${PLAIN_NUMBER}deg\\))`;
+  const IS_MOVE = new RegExp(`^${PLAIN_MOVE}(?: ${PLAIN_MOVE})*$`);
+  // Whether a value is read back as it was written.
+  const isPlain = (name, value) => name.startsWith('--') || (PLAIN_LENGTHS.has(name) ? IS_LENGTH.test(value) || value === 'auto' : PLAIN_NUMBERS.has(name) ? IS_NUMBER.test(value)
+    : name === 'transform' ? value === 'none' || IS_MOVE.test(value) : PLAIN_WORDS.has(name) && IS_WORD.test(value));
+  // Whether a whole style is: what a shorthand may say together with others is not (`top`, `right`, `bottom` and `left`).
+  const IN_GROUPS = /^(?:top|margin-top|padding-top|row-gap|overflow-x|flex-grow)$/;
+  function allPlain(decls) {
+    let groups = false;
+    for (const d of decls) {
+      if (d.length > 3 || !isPlain(d[0], d[1])) return false;
+      if (IN_GROUPS.test(d[0])) groups = true;
+    }
+    return !groups || decls.length < 2;
+  }
+  // What the host says of a style, kept as long as it says the same: its text, its longhands, its properties asked for.
+  function styleSaid(s) {
+    if (s.said && s.said.of === s.decls && s.said.count === s.version) return s.said;
+    const all = hostJson('css.read', hostStringify({ d: asWritten(s.decls) }));
+    const text = all ? all.t : serializeDeclarations(s.decls.map(([k, v, imp]) => [k, readBack(k, v), imp]));
+    return s.said = { of: s.decls, count: s.version, text, list: all?.l, values: new Map() };
+  }
+  function propertySaid(s, name) {
+    const said = styleSaid(s);
+    let one = said.values.get(name);
+    if (!one) said.values.set(name, one = hostJson('css.read', hostStringify({ d: asWritten(s.decls), p: name })) ?? ['', false]);
+    return one;
+  }
+  // The property `name` of a style: its value and whether it is important, or null when nothing says it.
+  function propertyOf(s, asked) {
+    const name = declaredName(asked), d = s.decls.find((x) => x[0] === name);
+    if (name.startsWith('--')) return d ? [d[1], d[2]] : null;
+    const others = s.decls.length > (d ? 1 : 0) && s.decls.some((x) => x !== d && (x[0] === 'all' || overlaps(x[0], name)));
+    if (!others && (!d || d.length < 4 && isPlain(name, d[1]))) return d ? [d[1], d[2]] : null;
+    return styleSaid(s).list ? propertySaid(s, READ_APART.has(asked) ? asked : name) : d ? [readBack(name, d[1]), d[2]] : null;
+  }
+  // Its longhands, in their order: names, values, importance.
+  function longhandList(s) {
+    const table = s.decls.length ? shorthandTable() : null;
+    return s.decls.some((d) => table.has(d[0])) ? styleSaid(s).list ?? s.decls : s.decls;
+  }
   const serializeDeclarations = (decls) => decls.map(([k, v, imp]) => `${k}: ${v}${imp ? ' !important' : ''};`).join(' ');
 
   const styleState = new WeakMap(); // declaration -> { element, text, decls, computed }
   class CSSStyleDeclaration {
     constructor() { throw new TypeError('Illegal constructor'); }
-    get cssText() { return serializeDeclarations(declarations(this).map(([k, v, imp]) => [k, readBack(k, v), imp])); }
+    get cssText() {
+      const decls = declarations(this), s = styleState.get(this);
+      return s.computed || allPlain(decls) ? serializeDeclarations(decls) : styleSaid(s).text;
+    }
     set cssText(v) {
       const s = styleState.get(this);
       if (s.readOnly) throw fail('NoModificationAllowedError', 'The declaration is read-only.');
       s.decls = parseDeclarations(v === null ? '' : String(v));
       writeStyle(this);
     }
-    get length() { return declarations(this).length; }
-    item(index) { const d = declarations(this)[index >>> 0]; return d ? d[0] : ''; }
+    get length() { return declarationList(this).length; }
+    item(index) { const d = declarationList(this)[index >>> 0]; return d ? d[0] : ''; }
     getPropertyValue(property) {
       const name = propertyName(String(property));
       const { value } = styleState.get(this);
@@ -323,14 +426,14 @@
         const said = value(name);
         return OLD_WORDS[property]?.[said] ?? said;
       }
-      const d = declarations(this).find((x) => x[0] === name);
-      return d ? readBack(name, d[1]) : '';
+      declarations(this);
+      return propertyOf(styleState.get(this), String(property))?.[0] ?? '';
     }
     getPropertyPriority(property) {
       if (styleState.get(this).readOnly) return '';
-      const name = propertyName(String(property));
-      const d = declarations(this).find((x) => x[0] === name);
-      return d && d[2] ? 'important' : '';
+      declarations(this);
+      property = String(property);
+      return propertyOf(styleState.get(this), property.startsWith('--') ? property : property.toLowerCase())?.[1] ? 'important' : '';
     }
     setProperty(property, value, priority = '') {
       const s = styleState.get(this);
@@ -338,28 +441,36 @@
       property = String(property);
       const custom = property.startsWith('--');
       const old = custom ? '' : property.toLowerCase();
-      const name = custom ? property : standardName(old);
+      const name = declaredName(property);
       if (!custom && !CSS_KNOWN.has(name) && !/^-(webkit|moz|ms|o)-/.test(name)) return;
-      value = value === null || value === undefined ? '' : String(value).trim();
-      if (value === '') return void this.removeProperty(property);
+      // (A custom property may be empty: written with a space alone.)
+      value = value === null || value === undefined ? '' : String(value);
+      if (value === '' || !custom && value.trim() === '') return void this.removeProperty(property);
+      value = value.trim();
       priority = String(priority);
       if (priority !== '' && priority.toLowerCase() !== 'important') return;
-      if (old !== name && !custom) value = renamedValue(old, value);
+      const said = value, by = old !== name && !custom;
+      if (by) value = renamedValue(old, value);
       let norm = value === null ? null : normalizeValue(name, value);
       if (norm === null) return;
       norm = endedValue(norm);
       if (refusedValue(name, norm)) return;
-      const imp = priority !== '';
+      const imp = priority !== '', one = by ? renamed(old, endedValue(said), norm, imp) : [name, norm, imp];
       const decls = declarations(this);
       let k = -1;
       for (let i = 0; i < decls.length; i++) {
         if (decls[i][0] === name) { k = i; break; }
       }
-      if (k >= 0) {
-        if (decls[k][1] === norm && decls[k][2] === imp) return;
-        decls[k] = [name, norm, imp];
+      // (One that says something of the same after it, or as important as it is not: each longhand by itself, for the cascade.)
+      const others = decls.length > (k >= 0 ? 1 : 0) && !custom ? decls.filter((d, i) => i !== k && overlaps(d[0], name)) : [];
+      if (others.length && (k >= 0 || others.some((d) => d[2] !== imp))) {
+        const list = taken(styleSaid(s).list ?? decls).filter((d) => d[1] !== ''), at = list.findIndex((d) => d[0] === name);
+        s.decls = at < 0 ? [...list, one] : list.map((d, i) => (i === at ? one : d));
+      } else if (k >= 0) {
+        if (decls[k][1] === norm && decls[k][2] === imp && decls[k][3] === one[3] && decls[k][4] === one[4]) return;
+        decls[k] = one;
       } else {
-        decls.push([name, norm, imp]);
+        decls.push(one);
       }
       writeStyle(this);
       // A lone surrogate is kept by the JS string, not by the attribute (U+FFFD there, wtf8.rs): read back from it.
@@ -368,28 +479,31 @@
     removeProperty(property) {
       const s = styleState.get(this);
       if (s.readOnly) throw fail('NoModificationAllowedError', 'The declaration is read-only.');
-      const name = propertyName(String(property));
+      const name = declaredName(String(property));
       const decls = declarations(this);
       const k = decls.findIndex((x) => x[0] === name);
-      if (k < 0) return '';
-      const old = decls[k][1];
-      s.decls = decls.filter((_, i) => i !== k);
+      const others = decls.length > (k >= 0 ? 1 : 0) && !name.startsWith('--') && decls.some((d, i) => i !== k && overlaps(d[0], name));
+      if (k < 0 && !others) return '';
+      const old = propertyOf(s, name)?.[0] ?? '';
+      // (A longhand of a shorthand written: the others are left.)
+      const gone = others ? longhandsOf(name) : null, list = others ? styleSaid(s).list : null;
+      s.decls = list ? taken(list).filter((d) => !gone.includes(d[0])) : decls.filter((_, i) => i !== k);
       writeStyle(this);
       return old;
     }
     get parentRule() { return null; }
     get cssFloat() { return this.getPropertyValue('float'); }
     set cssFloat(v) { this.setProperty('float', v); }
-    *[Symbol.iterator]() { for (const d of declarations(this)) yield d[0]; }
+    *[Symbol.iterator]() { for (const d of declarationList(this)) yield d[0]; }
   }
   // What a browser keeps of a value set by script: numbers alone are only for unitless properties.
-  const UNITLESS = new Set(['opacity', 'z-index', 'flex', 'flex-grow', 'flex-shrink', 'order', 'line-height', 'font-weight', 'zoom',
+  const UNITLESS = new Set(['opacity', 'z-index', 'flex', 'flex-line-count', 'reading-order', 'flex-grow', 'flex-shrink', 'order', 'line-height', 'font-weight', 'zoom',
     'orphans', 'widows', 'column-count', 'fill-opacity', 'stroke-opacity', 'stop-opacity', 'flood-opacity', 'stroke-miterlimit',
     'animation-iteration-count', 'tab-size', 'hyphenate-limit-chars', 'scale', 'line-clamp', '-webkit-line-clamp', 'grid-row', 'grid-column', 'grid-row-start',
     'grid-row-end', 'grid-column-start', 'grid-column-end', 'grid-area', 'math-depth', 'shape-image-threshold', 'aspect-ratio',
     'animation', 'baseline-shift', 'border-image', 'border-image-outset', 'border-image-slice', 'border-image-width', 'columns', 'cx', 'cy',
     'font-size-adjust', 'initial-letter', 'r', 'rx', 'ry', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-width', 'x', 'y',
-    '-webkit-box-flex', '-webkit-box-ordinal-group', '-webkit-mask-box-image-outset', '-webkit-mask-box-image-slice', '-webkit-mask-box-image-width']);
+    '-webkit-box-flex', '-webkit-box-ordinal-group', '-webkit-border-image', '-webkit-mask-box-image', '-webkit-mask-box-image-outset', '-webkit-mask-box-image-slice', '-webkit-mask-box-image-width']);
   // (Bound now: a page replacing String.prototype.isWellFormed later changes nothing here.)
   const wellFormed = typeof String.prototype.isWellFormed === 'function'
     ? Function.prototype.call.bind(String.prototype.isWellFormed)
@@ -419,7 +533,7 @@
   }
   for (const [old, { name }] of RENAMED) {
     const script = old.startsWith('-epub-') ? old.slice(1).replace(/-([a-z])/g, (_, c) => c.toUpperCase()) : camel(old);
-    for (const written of [old, script, old.startsWith('-') ? script[0].toUpperCase() + script.slice(1) : script]) CSS_NAMES.set(written, name);
+    for (const written of [old, script, old.startsWith('-') ? script[0].toUpperCase() + script.slice(1) : script]) CSS_NAMES.set(written, OWN_NAMES.has(old) ? old : name);
   }
   const INDEX = /^(0|[1-9]\d*)$/;
   const styleHandler = {
@@ -427,7 +541,7 @@
       if (typeof k === 'string' && !(k in t)) {
         const p = CSS_NAMES.get(k);
         if (p) return CSSStyleDeclaration.prototype.getPropertyValue.call(r, p);
-        if (INDEX.test(k)) return declarations(declarationOfTarget.get(t))[k]?.[0];
+        if (INDEX.test(k)) return declarationList(declarationOfTarget.get(t))[k]?.[0];
       }
       return Reflect.get(t, k, r);
     },
@@ -466,14 +580,43 @@
     }
     return s.decls;
   }
+  function declarationList(decl) {
+    const decls = declarations(decl), s = styleState.get(decl);
+    return s.computed ? decls : longhandList(s);
+  }
+  // The elements whose attribute has what a script wrote, not yet as it is read: said anew before it is (`settleStyle`).
+  const unsettled = new Map(); // element -> its style's state
+  const MOST_UNSETTLED = 4096;
+  function sayAnew(id, s, of = s) {
+    unsettled.delete(id);
+    // (The element of that number is another since.)
+    if (N.getAttrNS(id, '', 'style') !== s.text) return;
+    const { text, list } = styleSaid(of);
+    if (!list || text === s.text) return;
+    N.setAttrNS(id, '', '\u0001:style', text);
+    s.text = text;
+  }
+  settleStyle = (id) => { const s = unsettled.size && unsettled.get(id); if (s) sayAnew(id, s); };
+  settleStyles = () => { for (const [id, s] of unsettled) sayAnew(id, s); };
   function writeStyle(decl) {
     const s = styleState.get(decl);
-    if (!s.element) return;
+    if (!s.element) {
+      s.version = (s.version ?? 0) + 1;
+      return;
+    }
     const text = serializeDeclarations(s.decls);
+    // (What an observer is told it said before is as it was read.)
+    if (unsettled.size && observing() && unsettled.get(s.element) === s) sayAnew(s.element, s, { decls: parseDeclarations(s.text) });
     s.text = text;
     s.dirty = false;
+    s.version = (s.version ?? 0) + 1;
     s.writing = true;
     try { setA(s.element, 'style', text); } finally { s.writing = false; }
+    if (allPlain(s.decls)) unsettled.delete(s.element);
+    else {
+      if (unsettled.size >= MOST_UNSETTLED) settleStyles();
+      unsettled.set(s.element, s);
+    }
   }
   // (By the element's wrapper, which each declaration holds: `pins`, perNode.)
   const styles = new WeakMap();
@@ -602,8 +745,10 @@
   });
   shorthand('background', (v) => {
     const layers = Object.fromEntries(['image', 'repeat', 'attachment', 'position', 'size', 'origin', 'clip'].map((p) => [p, splitValue(v(`background-${p}`), ',')]));
-    return layers.image.map((image, i) => present(i === layers.image.length - 1 && v('background-color'), image, layers.repeat[i], layers.attachment[i],
-      `${layers.position[i]} / ${layers.size[i]}`, layers.origin[i], layers.clip[i])).join(', ');
+    // (A list shorter than the pictures' goes on from its start.)
+    const of = (part, i) => layers[part][i % layers[part].length];
+    return layers.image.map((image, i) => present(i === layers.image.length - 1 && v('background-color'), image, of('repeat', i), of('attachment', i),
+      `${of('position', i)} / ${of('size', i)}`, of('origin', i), of('clip', i))).join(', ');
   });
   shorthand('background-position-x background-position-y', (v, name) => splitValue(v('background-position'), ',')
     .map((p) => splitValue(p, ' ')[name.endsWith('x') ? 0 : 1] ?? '50%').join(', '));

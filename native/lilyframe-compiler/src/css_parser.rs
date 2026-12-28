@@ -235,6 +235,8 @@ fn at_rule(s: &str, i: &mut usize, depth: usize, budget: &mut Budget) -> Option<
         "counter-style" => Rule::CounterStyle { name: prelude, descriptors: descriptors(s, i) },
         "position-try" => Rule::PositionTry { name: prelude, declarations: descriptors(s, i) },
         "property" => Rule::Property { name: prelude, descriptors: descriptors(s, i) },
+        // (Its descriptors under a name no custom property has: CSS View Transitions 2 §2.2.)
+        "view-transition" if prelude.trim().is_empty() => Rule::Property { name: VIEW_TRANSITION_RULE.into(), descriptors: descriptors(s, i) },
         // (Its declarations, and its conditional rules with theirs: CSS Mixins 1 §2.)
         "function" if depth + 1 < MAX_NESTING => {
             let end = block_end(s, *i);
@@ -250,6 +252,9 @@ fn at_rule(s: &str, i: &mut usize, depth: usize, budget: &mut Budget) -> Option<
         }
     })
 }
+
+/// The name an @view-transition rule is kept under, among the @property rules.
+pub const VIEW_TRANSITION_RULE: &str = "@view-transition";
 
 /// What the descriptors of an @font-feature-values rule start with, before the kind of alternates each names.
 pub const FEATURE_VALUES: &str = "-lily-feature-";

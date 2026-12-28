@@ -165,6 +165,7 @@ pub mod prop {
     /// its insets and sizes read from an anchor, its fallbacks (flips, and @position-try rules). Skipped by older readers (the insets' fallbacks
     /// stay).
     pub const ANCHOR: u16 = 61;
+    pub const GAP_RULES: u16 = 76;
     /// A text leaf's underline offset (text-underline-offset) when not auto: how far under the baseline its underline
     /// is drawn, an f32 in CSS pixels. Skipped by older readers (the underline then where auto puts it).
     pub const UNDERLINE_OFFSET: u16 = 62;
@@ -542,6 +543,10 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
     // ANCHOR (61): its anchor positioning, as text lines.
     if let Some(anchor) = n.anchor.as_deref() {
         add(prop::ANCHOR, &|b| b.raw(&anchor.to_bytes()));
+    }
+    // GAP_RULES (76): the rules in its gaps (`gap_rules::GapRules::to_bytes`).
+    if let Some(rules) = n.gap_rules.as_deref() {
+        add(prop::GAP_RULES, &|b| b.raw(&rules.to_bytes()));
     }
     // BORDER_SHAPE (60): its stroke's width and colour, then its shape as CLIP_PATH's.
     if let Some(shape) = n.border_shape.as_deref() {

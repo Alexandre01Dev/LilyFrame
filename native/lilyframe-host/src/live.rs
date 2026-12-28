@@ -366,6 +366,11 @@ impl LiveStates {
         taken.into_iter().filter_map(|c| Some((self.at.place(c.node)?, c.property, c.before, c.after))).collect()
     }
 
+    /// The transitions of an element an inline svg draws (`CompiledPage::transitions_in_svg`).
+    pub fn transitions_in_svg(&self, element: ElementId) -> Option<Vec<lilyframe_compiler::motion::TransitionSpec>> {
+        self.page.transitions_in_svg(element)
+    }
+
     /// A script's keyframes compiled for an element (`node`, its node's place) as its `@keyframes` would be
     /// (`CompiledPage::script_effect`).
     pub fn script_effect(
@@ -1063,9 +1068,19 @@ impl LiveStates {
         self.page.view_transitions().into_iter().filter_map(|(e, n)| Some((e, self.at.place(n)?))).collect()
     }
 
+    /// The types of the transition a navigation from the page, or to it, has.
+    pub fn navigation_transition(&self) -> Option<String> {
+        self.page.navigation_transition()
+    }
+
     /// What one of them is shown by.
     pub fn view_transition_of(&mut self, element: ElementId) -> Option<lilyframe_compiler::compiler::view_transition::Named> {
         self.page.view_transition_of(element)
+    }
+
+    /// The group each of these is in, among them (`CompiledPage::containing_groups`).
+    pub fn containing_groups(&self, elements: &[(ElementId, &lilyframe_compiler::compiler::view_transition::Named)]) -> Vec<Option<usize>> {
+        self.page.containing_groups(elements)
     }
 
     /// How a transition's picture is fitted in the box at this place, as a background's size and position.

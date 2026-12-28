@@ -870,7 +870,7 @@ impl Compilation {
     /// `substitute`, with what the value holds of the attributes.
     fn substitute_any(&mut self, value: &str, custom: &CustomProperties, depth: i32, x: &mut Expansion) -> Option<(String, Taint)> {
         let (area, width) = (self.options.titlebar_area, self.viewport_width);
-        let (mut sized, mut attributes, mut siblings, mut follows_scheme) = (false, false, false, false);
+        let (mut sized, mut attributes, mut siblings, mut follows_scheme, mut contained) = (false, false, false, false, false);
         let (dom, element, xhtml) = (&self.dom, self.current_element, self.options.xhtml);
         x.functions = self.cascade.functions.clone();
         let result = substitute_in(value, custom, depth, x, &mut |from| match from {
@@ -892,6 +892,7 @@ impl Compilation {
                     sized = true;
                     follows_scheme |= query.contains("scheme");
                 }
+                contained |= matches!(other, Outside::Container(_));
                 self.of_the_page(other)
             }
         });
@@ -906,6 +907,11 @@ impl Compilation {
         // both: the element is restyled with the viewport.
         if sized {
             self.uses_viewport = true;
+        }
+        // (With its container too, as what is sized in its units.)
+        if contained {
+            self.uses_viewport = true;
+            self.container_units.extend(self.current_element);
         }
         result
     }
@@ -936,6 +942,10 @@ impl Compilation {
         };
         let told = match from {
             Outside::Media(query) => (self.cascade.evaluate(query) == Some(true)).then(String::new),
+            Outside::Container(query) => {
+                let element = self.current_element?;
+                self.cascade.container_holds(&self.dom, element, self.of_pseudo, std::slice::from_ref(query)).then(String::new)
+            }
             Outside::Length(number, unit) => pixels(number, unit).map(|px| format!("{}px", crate::values::format(px))),
             Outside::Typed(name, value) => self.cascade.registered.get(name).and_then(|r| {
                 let lengths = crate::values::replace_unit_numbers(value, &mut |n, unit| Some(format!("{}px", crate::values::format(pixels(number(n)?, unit)?))));
@@ -2444,6 +2454,8 @@ pub(super) enum Outside<'a> {
     Siblings(usize),
     /// A media query: something where it holds.
     Media(&'a str),
+    /// What an @container rule asks (`cascade::container_condition`): something where it holds for the element.
+    Container(&'a String),
     /// A length in one of its units: in pixels, where its size is known.
     Length(f64, &'a str),
     /// A value of the registered custom property of this name, computed; None for another, or a value of another type.

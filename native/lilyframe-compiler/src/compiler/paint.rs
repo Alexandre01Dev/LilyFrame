@@ -22,8 +22,15 @@ pub const PAINT: &[&str] = &[
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "accent-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
     "mask-position", "mask-repeat", "mask-origin", "-webkit-mask-origin", "mask-clip", "-webkit-mask-clip", "mask-composite",
-    "-webkit-mask-composite", "-webkit-text-fill-color", "text-overflow", "unicode-bidi",
+    "-webkit-mask-composite", "mask-mode", "-webkit-text-fill-color", "text-overflow", "unicode-bidi",
     // Multi-column layout (document ABI 44), applied here for their keywords and colour (see `apply_multicol`).
+    "rule", "rule-width", "rule-style", "rule-color", "rule-break", "rule-visibility-items", "rule-overlap", "row-rule", "row-rule-width",
+    "row-rule-style", "row-rule-color", "row-rule-break", "column-rule-break", "row-rule-visibility-items", "column-rule-visibility-items",
+    "rule-inset", "rule-inset-cap", "rule-inset-junction", "rule-inset-start", "rule-inset-end", "row-rule-inset", "row-rule-inset-cap",
+    "row-rule-inset-junction", "row-rule-inset-start", "row-rule-inset-end", "row-rule-inset-cap-start", "row-rule-inset-cap-end",
+    "row-rule-inset-junction-start", "row-rule-inset-junction-end", "column-rule-inset", "column-rule-inset-cap", "column-rule-inset-junction",
+    "column-rule-inset-start", "column-rule-inset-end", "column-rule-inset-cap-start", "column-rule-inset-cap-end",
+    "column-rule-inset-junction-start", "column-rule-inset-junction-end",
     "columns", "column-count", "column-width", "column-fill", "column-span", "column-rule", "column-rule-width",
     "column-rule-style", "column-rule-color", "break-before", "break-after", "break-inside", "page-break-before",
     "page-break-after", "page-break-inside",
@@ -809,7 +816,10 @@ impl Compilation {
                     } else if t.starts_with("url(") {
                         image = true;
                         c.list_style_image = url(&token, not_drawn);
-                    } else if t.contains("gradient(") || t.starts_with("image-set(") {
+                    } else if t.contains("gradient(") {
+                        image = true;
+                        c.list_style_image = self.layer_image(&token, c, not_drawn).map(|image| image.address);
+                    } else if t.starts_with("image-set(") {
                         // (Not drawn as a marker: the counter's style is, as without a picture.)
                         not_drawn.insert(format!("list-style: {t}"));
                     } else if t != "none" || ty.is_none() {
@@ -828,11 +838,15 @@ impl Compilation {
                 c.list_markers = c.list_style_type != "none" || image;
             }
             "list-style-image" => {
-                // Inherited: the marker's picture (marker), none or a url().
+                // (On its way from a picture to another: the one there is the most of.)
+                let (cased, value) = (super::between::most_of(cased), super::between::most_of(value));
+                // Inherited: the marker's picture (marker), none, a url() or a gradient, kept as its address.
                 c.list_style_image = if wide {
                     if inherit || value == "unset" { parent.list_style_image.clone() } else { None }
                 } else if value == "none" {
                     None
+                } else if value.contains("gradient(") {
+                    self.layer_image(cased, c, not_drawn).map(|image| image.address)
                 } else {
                     url(cased, not_drawn)
                 };
@@ -1033,6 +1047,10 @@ impl Compilation {
             "mask-repeat" | "-webkit-mask-repeat" => {
                 c.mask_repeat = if wide { None } else { Some(value.trim().to_string()) };
             }
+            "mask-mode" => {
+                let luminous = !wide && value.split(',').any(|w| w.trim() == "luminance");
+                c.mask_mode = luminous.then(|| value.trim().to_string());
+            }
             "mask-origin" | "-webkit-mask-origin" | "mask-clip" | "-webkit-mask-clip" | "mask-composite" | "-webkit-mask-composite" => {
                 // (The boxes by their first names.)
                 let words: Vec<&str> = if wide { Vec::new() } else { value.split(',').map(|w| first_box(w.trim()).unwrap_or(w.trim())).collect() };
@@ -1054,14 +1072,14 @@ impl Compilation {
             }
             "mask" | "-webkit-mask" => {
                 (c.mask_image, c.mask_size, c.mask_position, c.mask_repeat) = (None, None, None, None);
-                (c.mask_origin, c.mask_clip, c.mask_composite) = (None, None, None);
+                (c.mask_origin, c.mask_clip, c.mask_composite, c.mask_mode) = (None, None, None, None);
                 if wide || value == "none" {
                     return;
                 }
                 // A layer at a time: its picture, its position, size and repeat as a background layer's, its boxes (one
-                // for both, or its origin and then its clip) and how it is put with the ones under it. (Its mode is left
-                // out: its alpha, always.)
+                // for both, or its origin and then its clip), how it is put with the ones under it and by what it masks.
                 let mut lists: [Vec<String>; 7] = Default::default();
+                let mut modes: Vec<&str> = Vec::new();
                 for written in split_top_level(cased, ',') {
                     let picture = tokens(&written).into_iter().find(|t| {
                         let lower = t.to_ascii_lowercase();
@@ -1091,6 +1109,8 @@ impl Compilation {
                             t => !matches!(t, "none" | "alpha" | "luminance" | "match-source") && (!t.contains('(') || crate::values::MATH_FUNCTIONS.iter().any(|f| t.starts_with(f))),
                         })
                         .collect();
+                    let luminous = tokens(&written).iter().any(|t| t.eq_ignore_ascii_case("luminance"));
+                    modes.push(if luminous { "luminance" } else { "match-source" });
                     let (position, size, repeat) = layer(&words.join(" "));
                     let clip = boxes.last().cloned().unwrap_or_else(|| "border-box".into());
                     let origin = boxes.into_iter().find(|b| b != "no-clip").unwrap_or_else(|| "border-box".into());
@@ -1105,6 +1125,7 @@ impl Compilation {
                 let image = image.filter(|_| pictured);
                 (c.mask_image, c.mask_size, c.mask_position, c.mask_repeat) = (image, size, position, repeat);
                 (c.mask_origin, c.mask_clip, c.mask_composite) = (origin, clip, composite);
+                c.mask_mode = modes.contains(&"luminance").then(|| modes.join(","));
             }
             "clip-path" => {
                 // A shape that leaves nothing (inset(50%) or more across, a polygon of no area): nothing of the box
@@ -1255,10 +1276,14 @@ impl Compilation {
             "columns" | "column-count" | "column-width" | "column-fill" | "column-span" | "column-rule" | "column-rule-width"
             | "column-rule-style" | "column-rule-color" | "break-before" | "break-after" | "break-inside" | "page-break-before"
             | "page-break-after" | "page-break-inside" | "column-height" | "column-wrap" | "box-decoration-break" => {
-                if !self.apply_multicol(c, parent, property, value) {
+                let rules = property.starts_with("column-rule");
+                c.gap_rules |= rules;
+                // (A list of rules is read whole, once the box is made: `gap_rules_of`.)
+                if !self.apply_multicol(c, parent, property, value) && !rules {
                     self.invalid(property, value);
                 }
             }
+            name if name.starts_with("rule") || name.starts_with("row-rule") || name.starts_with("column-rule-") => c.gap_rules = true,
             "unicode-bidi" => {
                 // Not inherited: what an inline box opens for the bidi algorithm from its start edge to its end edge,
                 // in its direction (document ABI 41, text_flags bits 4 to 6, sent by finish on an inline box). Blink's

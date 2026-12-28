@@ -165,8 +165,11 @@ pub(super) fn part_of(short: &str, long: &str, value: &str) -> Option<String> {
         let told: Vec<String> = top_level(value, ',')
             .iter()
             .map(|line| match repeated(line) {
-                // (`repeat(2, 10px solid)`: each part is.)
-                Some((times, line)) => format!("repeat({times}, {})", Some(one(line)).filter(|w| !w.is_empty()).unwrap_or_else(|| "currentcolor".into())),
+                // (`repeat(2, 10px solid, 1px)`: each part of each is.)
+                Some((times, lines)) => {
+                    let of_each = |line: &str| Some(one(line)).filter(|w| !w.is_empty()).unwrap_or_else(|| "currentcolor".into());
+                    format!("repeat({times}, {})", top_level(lines, ',').into_iter().map(of_each).collect::<Vec<_>>().join(", "))
+                }
                 None => one(line),
             })
             .collect();
@@ -406,6 +409,11 @@ pub(super) fn written(name: &str, value: String) -> String {
 
 fn pair(a: String, b: String) -> String {
     if a == b { a } else { format!("{a} {b}") }
+}
+
+/// `offset` from its longhands' values.
+pub fn offset_of(of: &mut dyn FnMut(&str) -> String) -> String {
+    together("offset", of)
 }
 
 /// A shorthand's value from its longhands', `of` telling each.

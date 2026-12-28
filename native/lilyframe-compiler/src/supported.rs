@@ -10,7 +10,7 @@
 //! - `alone`, `beside`: the kinds (`kind`) of a value's only part, and those it takes among others only;
 //! - `words`, `words beside`: its keywords, the same way; `functions`: those at its top level.
 //!
-//! The properties Chromium has and this engine draws nothing of (groups of a view transition in one another, gap decorations...) are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
+//! The properties Chromium has and this engine draws nothing of are left out of it: a page that asks is told no, and keeps what it has for a browser without them.
 
 //! What the table lacks of a property it has is asked of Chromium's own grammar (`grammar::takes`): a value it keeps is one
 //! this engine does something with, unless `NOT_DONE` names it. (WPT's values are not all there are: `opacity: 3%`, `content:
@@ -39,8 +39,6 @@ const NOT_DONE: &[(&str, &[&str])] = &[
     // Containers of a scroll's state contain nothing.
     ("container-type", &[]),
     ("container", &["scroll-state", "anchored"]),
-    // Lists of rules, one a gap.
-    ("rule column-rule column-rule-width column-rule-style column-rule-color -webkit-column-rule -webkit-column-rule-width -webkit-column-rule-style -webkit-column-rule-color", &[]),
     // The core sizes no flex basis so; a line of flex boxes has no first baseline.
     ("flex-basis -webkit-flex-basis flex -webkit-flex", &["calc-size("]),
     ("align-content -webkit-align-content place-content", &["first"]),
@@ -342,6 +340,10 @@ mod tests {
             ("view-transition-name", "a"),
             ("view-transition-name", "match-element"),
             ("view-transition-class", "a b"),
+            ("view-transition-group", "nearest"),
+            ("rule", "2px solid red"),
+            ("row-rule-inset", "2px 10% / overlap-join"),
+            ("mask-mode", "luminance"),
             ("filter", "-unbound-depth(1px 1px)"),
             ("filter", "blur(1px) -unbound-depth(-0.3em 0 0.5 1) drop-shadow(0 1px 2px red)"),
             ("filter", "-unbound-layer(12)"),
@@ -431,7 +433,6 @@ mod tests {
             ("view-transition-name", "auto"),
             ("view-transition-name", "a b"),
             ("view-transition-class", "a none"),
-            ("view-transition-group", "nearest"),
             ("text-box", "trim-both cap"),
             ("text-box-edge", "ideographic"),
             ("interpolate-size", "always"),

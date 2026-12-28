@@ -5,7 +5,8 @@ mod apply;
 mod base_select;
 mod between;
 mod changes;
-pub use between::between;
+pub use between::{between, between_in_svg, place_in};
+pub use told::offset_of;
 pub(crate) use resolved::words;
 pub use paint::radius_of;
 pub(crate) use build::{is_list_box, line_width, selected_option};
@@ -53,11 +54,16 @@ pub mod spatial;
 mod states;
 mod structure;
 mod taken;
+mod tracks;
 mod told;
 mod text_case;
 mod text_items;
 
 pub use containers::CONTAINER_ROUNDS;
+pub use compute::escape_data_string;
+pub mod written;
+mod written_values;
+pub use tracks::LaidTracks;
 pub use resolved::UsedBox;
 pub use lazy_images::LazyImages;
 pub use structure::{DomChanges, Restructured, ASLEEP, DEFINED, REFUSED};
@@ -640,6 +646,12 @@ pub struct Compilation {
     /// Whether the page has colours that are not of the old notations (`Computed::wide`), and how many elements a change
     /// of the page has given others to by declarations.
     pub(crate) wide_page: bool,
+    /// The page's sheets have a transition that flips (`changes::brings_flips`): all that its elements declare is kept.
+    pub(crate) flips_page: bool,
+    /// Of each element an inline svg draws that has transitions: what they move as it was last drawn, and the transitions.
+    pub(crate) drawn_by_svg: HashMap<ElementId, (Vec<(String, String)>, Vec<crate::motion::TransitionSpec>)>,
+    /// Those of an svg that a transition gives something at this moment (`moving_over`), by the svg.
+    pub(crate) moved_in_svg: HashMap<ElementId, Vec<ElementId>>,
     /// Whether it may move sizes between a keyword and a length (`interpolate-size`, `calc-size()`).
     pub(crate) sizes_page: bool,
     pub(crate) colours_declared: usize,
@@ -652,6 +664,11 @@ pub struct Compilation {
     pub(crate) momentary: bool,
     /// The declaration of an element whose computed value is being read as if it won over all of its own.
     pub(crate) last_word: Option<(moments::Moved, Rc<crate::css_parser::Declaration>)>,
+    /// The text's colour of the elements with transitions that hold nothing, whose values are not kept (`trim`), for a
+    /// transition of it to start from (`drawn_colour`).
+    pub(crate) untold_colours: HashMap<ElementId, u32>,
+    /// All an element declared before a change, while its values of then are read (`changes::flipped`).
+    pub(crate) listed: Option<(moments::Moved, Movable)>,
     pub(crate) holds_visibility: bool,
     /// How many changes added or took out boxes.
     pub(crate) restructured: u32,
@@ -904,6 +921,7 @@ impl Compilation {
         crate::site::mark(|| "page's sheets there".into());
         let sizes_page = inputs.iter().any(|i| compute::moves_sizes(&i.css));
         let wide_page = inputs.iter().any(|i| crate::css_color::is_wide(&i.css));
+        let flips_page = inputs.iter().any(|i| changes::brings_flips(&i.css));
         cascade.add_all(inputs, options.cascade_seed.as_deref());
         crate::sheets_ahead::end();
         // LF_TRACE_SHEETS=1: how long a page's sheets took as it opened (those of a change: `reload_sheets`).
@@ -980,12 +998,17 @@ impl Compilation {
             registered_was: HashMap::new(),
             moved_by_script: light::Moving::default(),
             wide_page,
+            flips_page,
+            drawn_by_svg: HashMap::new(),
+            moved_in_svg: HashMap::new(),
             sizes_page,
             colours_declared: 0,
             pseudo_moves: HashSet::new(),
             changes: Vec::new(),
             momentary: false,
             last_word: None,
+            listed: None,
+            untold_colours: HashMap::new(),
             holds_visibility: false,
             restructured: 0,
             reparented: Vec::new(),

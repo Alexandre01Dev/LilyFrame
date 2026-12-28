@@ -299,3 +299,137 @@ fn a_side_starts_from_what_was_drawn_where_its_transition_comes_with_it() {
     assert_eq!(started("#c { border: 2px solid lime; border-top-color: red } #c:hover { border-top-color: blue; transition: border-top-color 1s }"), [moved]);
     assert_eq!(started("#c { border: 2px solid red } #c:hover { border-top-color: blue; transition: border-top-color 1s }"), [moved]);
 }
+
+/// What has nothing between its values moves halfway where its transition is `allow-discrete` (CSS Transitions 2 §3): told
+/// with what the host is to call it; not without that, not a property no transition is of, and what has values between them
+/// as ever.
+#[test]
+fn a_value_with_nothing_between_flips_halfway_where_its_transition_lets_it() {
+    use lilyframe_compiler::motion::FLIPS;
+    let changes = |css: &str| {
+        let mut p = page(css, "");
+        let (_, over) = found(&p, "");
+        assert!(p.take_changes().is_empty());
+        p.apply_states(Some(over), None, None, false);
+        // (What its host has something to show of.)
+        let moves = |c: &lilyframe_compiler::compiler::Change| c.property.starts_with(FLIPS) || between(&c.property, &c.before, &c.after, 0.5).is_some();
+        let mut all: Vec<String> = p.take_changes().into_iter().filter(moves).map(|c| format!("{} {} > {}", c.property, c.before, c.after)).collect();
+        all.sort();
+        all
+    };
+    let flips = |name: &str, spec: &str| format!("{FLIPS}{name}{FLIPS}{spec}");
+    assert_eq!(changes("#c { transition: 1s allow-discrete; text-align: left } #c:hover { text-align: center }"), [format!("{} left > center", flips("text-align", "all"))]);
+    assert_eq!(
+        changes("#c { transition: overflow 1s allow-discrete; overflow: hidden } #c:hover { overflow: scroll }"),
+        [format!("{} hidden > scroll", flips("overflow-x", "overflow")), format!("{} hidden > scroll", flips("overflow-y", "overflow"))]
+    );
+    for none in [
+        "#c { transition: 1s; text-align: left } #c:hover { text-align: center }",
+        "#c { transition: 0s allow-discrete; text-align: left } #c:hover { text-align: center }",
+        "#c { transition: color 1s allow-discrete; text-align: left } #c:hover { text-align: center }",
+        "#c { transition: 1s allow-discrete; writing-mode: horizontal-tb } #c:hover { writing-mode: vertical-rl }",
+        "#c { transition: 1s allow-discrete; columns: auto } #c:hover { column-count: 1 }",
+    ] {
+        assert!(changes(none).is_empty(), "{none}: {:?}", changes(none));
+    }
+    assert_eq!(changes("#c { transition: 1s allow-discrete; filter: blur(1px) } #c:hover { filter: blur(3px) }"), ["filter blur(1px) > blur(3px)"]);
+}
+
+/// The first colour of a page in one of the notations with a space of their own, that a change brings: its transition starts
+/// from the colour there was, on an element that holds no text too.
+#[test]
+fn a_transition_to_the_first_wide_color_of_a_page_starts_from_the_color_before() {
+    let mut p = page("#c { color: rgb(0, 128, 0); transition: color 10s linear } #c b { display: block }", "<b></b>");
+    let (element, _) = found(&p, "");
+    p.restyle_attributes(&[(element, "style".into(), Some("color: oklch(0.7 0.2 50)".into()))]).expect("in place");
+    let changes: Vec<_> = p.take_changes().into_iter().map(|c| c.before).collect();
+    assert!(!changes.is_empty() && changes.iter().all(|before| !before.contains("0, 0, 0")), "{changes:?}");
+    // One that no box says, once the page has another too.
+    let mut p = page("#c { outline-color: rgb(0, 100, 0); transition: outline-color 10s linear } #c b { display: block }", "<b></b>");
+    let (element, _) = found(&p, "");
+    let (inner, _) = found(&p, "b");
+    p.restyle_attributes(&[(inner, "style".into(), Some("color: lab(50 30 40)".into()))]).expect("in place");
+    p.restyle_attributes(&[(element, "style".into(), Some("outline-color: oklch(0.7 0.2 50)".into()))]).expect("in place");
+    let changes: Vec<_> = p.take_changes().into_iter().map(|c| (c.property, c.before)).collect();
+    assert_eq!(changes, [("outline-color".to_string(), "rgb(0, 100, 0)".to_string())]);
+}
+
+/// A transition that flips, which a script's own style gives an element: from what it declared before, on a page without any.
+#[test]
+fn a_flip_that_a_script_brings_starts_from_what_was_there() {
+    use lilyframe_compiler::motion::FLIPS;
+    let mut p = page("#c { text-align: left }", "x");
+    let (element, _) = found(&p, "");
+    p.restyle_attributes(&[(element, "style".into(), Some("transition: 1s allow-discrete; text-align: center".into()))]).expect("in place");
+    let changes: Vec<_> = p.take_changes().into_iter().filter(|c| c.property.starts_with(FLIPS) && c.property.contains("text-align")).map(|c| (c.before, c.after)).collect();
+    assert_eq!(changes, [("left".to_string(), "center".to_string())]);
+}
+
+/// An element an inline svg draws has transitions too, in its svg's picture: what a script or a state changes of it is told as its
+/// svg's, under its own name; what they give it at a moment is drawn over all of its own, and goes with them.
+#[test]
+fn what_an_inline_svg_draws_has_transitions() {
+    use lilyframe_compiler::motion::{part_of, PART};
+    let css = "#c rect { fill: rgb(1, 2, 3); cx: 0px; transition: fill 10s linear, transform 1s } #c circle { fill: rgb(9, 9, 9) } svg { display: block }";
+    let mut p = page(css, "<svg width=20 height=20><g><rect width=10 height=10 /></g><circle r=5 /></svg>");
+    let of = |p: &CompiledPage, tag: &str| (0..p.dom.nodes.len()).find(|&e| p.dom[e].tag.as_str() == tag).unwrap();
+    let (rect, circle, svg) = (of(&p, "rect"), of(&p, "circle"), found(&p, "svg").1);
+    let mut change = |p: &mut CompiledPage, element: ElementId, style: &str| {
+        p.restyle_attributes(&[(element, "style".into(), Some(style.into()))]).expect("in place");
+        p.take_changes().into_iter().map(|c| (c.node, c.property, c.before, c.after)).collect::<Vec<_>>()
+    };
+    let fill = format!("{PART}{rect}{PART}fill");
+    assert_eq!(part_of(&fill), Some((rect, "fill")));
+    let told = change(&mut p, rect, "fill: oklch(0.7 0.1 200)");
+    assert_eq!(told, [(svg, fill.clone(), "rgb(1, 2, 3)".to_string(), "oklch(0.7 0.1 200)".to_string())]);
+    assert_eq!(p.transitions_in_svg(rect).map(|specs| specs.len()), Some(2));
+    assert_eq!(change(&mut p, circle, "fill: red"), [], "without a transition, at once");
+    let read = |address: &str| [("%28", "("), ("%29", ")"), ("%2C", ","), ("%20", " "), ("%3A", ":"), ("%3B", ";")].iter().fold(address.to_string(), |text, (from, to)| text.replace(from, to));
+    let picture = |p: &CompiledPage| p.tree[svg].image.as_ref().map(|i| read(&i.address)).unwrap_or_default();
+    let moment = |p: &mut CompiledPage, transitions: Vec<(String, String)>| p.animate_declarations(vec![Moment { node: svg, transitions, ..Default::default() }]);
+    moment(&mut p, vec![(fill, "rgb(50, 60, 70)".into())]);
+    assert!(picture(&p).contains(";fill:rgb(50, 60, 70)"), "{}", picture(&p));
+    assert_eq!(p.resolved_style(rect, None, None, Some("fill")).unwrap()[0].1, "rgb(50, 60, 70)");
+    assert_eq!(p.take_changes().len(), 0, "a moment is no change");
+    moment(&mut p, Vec::new());
+    assert!(!picture(&p).contains("rgb(50"), "{}", picture(&p));
+    let told = change(&mut p, rect, "fill: oklch(0.7 0.1 200); transform: rotate(90deg)");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].1.ends_with("transform"));
+}
+
+/// What a transition is of and flips, where a name or a list hides it (Edge 159): not what an old name that is a property of its
+/// own names, nor an animation's own steps; the images of a shorthand and a border's thickness, though no line shows it yet.
+#[test]
+fn what_flips_is_what_the_transition_names() {
+    use lilyframe_compiler::motion::FLIPS;
+    let changed = |style: &str, to: &str| {
+        let mut p = page(&format!("#c {{ {style} }}"), "x");
+        let (element, _) = found(&p, "");
+        p.restyle_attributes(&[(element, "style".into(), Some(to.into()))]).expect("in place");
+        p.take_changes().into_iter().map(|c| (c.property.strip_prefix(FLIPS).and_then(|p| p.split_once(FLIPS)).map_or(c.property.clone(), |(name, _)| format!("{name} flips")), c.before, c.after)).collect::<Vec<_>>()
+    };
+    let one = |name: &str, before: &str, after: &str| vec![(name.to_string(), before.to_string(), after.to_string())];
+    assert_eq!(changed("math-depth: 1", "transition: math-depth 1s allow-discrete; math-depth: 6"), one("math-depth flips", "1", "6"));
+    assert_eq!(changed("math-depth: 1", "transition: math-depth 1s; math-depth: 6"), []);
+    assert_eq!(changed("box-decoration-break: clone", "transition: -webkit-box-decoration-break 1s allow-discrete; box-decoration-break: slice"), []);
+    assert_eq!(changed("box-sizing: border-box", "transition: -webkit-box-sizing 1s allow-discrete; box-sizing: content-box"), one("box-sizing flips", "border-box", "content-box"));
+    let border = changed("border-top: red", "transition: border-top 1s allow-discrete; border-top: thick double red");
+    assert_eq!(border, [("border-top-width".into(), "3px".into(), "5px".into()), ("border-top-style flips".to_string(), "none".to_string(), "double".to_string())]);
+    let background = changed("background: 0", "transition: background 1s allow-discrete; background: linear-gradient(red, blue), linear-gradient(red, blue)");
+    assert!(background.iter().any(|(name, before, _)| name == "background-image flips" && before == "none"), "{background:?}");
+    assert_eq!(between("background-size", "auto", "auto, auto", 0.25).as_deref(), Some("auto, auto"));
+    assert_eq!(between("math-depth", "0", "8", 0.25).as_deref(), Some("2"), "an animation's");
+}
+
+/// A transition's places are of as many layers as its list, before its pictures are there.
+#[test]
+fn a_background_has_a_layer_for_each_of_the_places_a_transition_gives() {
+    let mut p = page("#c { background: 0 }", "x");
+    let (element, node) = found(&p, "");
+    let given = [("background-image", "none"), ("background-position-x", "0%, 0%")].map(|(name, value)| (name.to_string(), value.to_string())).to_vec();
+    p.animate_declarations(vec![Moment { node, transitions: given, ..Default::default() }]);
+    assert_eq!(p.resolved_style(element, None, None, Some("background-image")).unwrap()[0].1, "none, none");
+    p.animate_declarations(vec![Moment { node, ..Default::default() }]);
+    assert_eq!(p.resolved_style(element, None, None, Some("background-image")).unwrap()[0].1, "none");
+}

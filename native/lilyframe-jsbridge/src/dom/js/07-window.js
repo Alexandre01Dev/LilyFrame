@@ -329,6 +329,10 @@
     if (scrolls) driveAnimations(false);
     // HTML's "update animations and send events" (0867-animations.js).
     updateAnimations(time + PAGE_TIME_OFFSET);
+    if (!revealed) {
+      revealed = true;
+      revealPage();
+    }
     // (Those asked for wait while a view transition shows the page as it was.)
     let held = false;
     if (activeTransition) runTask(() => { held = stepViewTransition(); });
@@ -2311,12 +2315,13 @@
   // it goes, each document's before those of its iframes, in Chromium's order (measured, chrome-headless-shell
   // 152.0.7977.30; HTML's own has the innermost first). None of them was fired before: a page that says on its way out what
   // its user did, or keeps what they wrote, did neither.
-  const LAST_EVENTS = { __proto__: null, beforeunload: true, pagehide: true, visibilitychange: true, unload: true };
+  const LAST_EVENTS = { __proto__: null, beforeunload: true, pageswap: true, pagehide: true, visibilitychange: true, unload: true };
   // (The host is told of the first listener of one, in this realm or an iframe's: it ends a page without any at once.)
   let hearsLeaving = false;
   // (And of the first of `animationiteration`, on anything: what an animation that draws nothing is woken for.)
   let hearsIterations = false;
   listenersChanged = (target, type) => {
+    if (type === 'pagereveal' && target === G) wantFrame();
     if (!hearsIterations && (type === 'animationiteration' || type === 'webkitAnimationIteration')) { hearsIterations = true; hostCall('page.iterations', ''); }
     if (hearsLeaving || LAST_EVENTS[type] !== true || (target !== G && target !== documentObject)) return;
     hearsLeaving = true;
@@ -2339,6 +2344,7 @@
     if (gone) return;
     gone = true;
     if (hearsLeaving) {
+      if (hears('pageswap')) runTask(() => fireEvent(G, new PageSwapEvent('pageswap', { viewTransition: leavingTransition() }), true));
       runTask(() => fireEvent(G, new PageTransitionEvent('pagehide', { persisted: false, bubbles: true, cancelable: true }), true));
       if (!pageHidden) {
         pageHidden = true;
@@ -3137,9 +3143,9 @@
       if (typeof asked === 'boolean') return asked;
       if (!pair) {
         const m = /^\(?\s*([a-z-]+)\s*:\s*(.+?)\s*\)?$/i.exec(String(property));
-        return !!m && (CSS_KNOWN.has(m[1].toLowerCase()) || m[1].startsWith('--'));
+        return !!m && (CSS_DRAWN.has(m[1].toLowerCase()) || m[1].startsWith('--'));
       }
-      return CSS_KNOWN.has(String(property).toLowerCase()) || String(property).startsWith('--');
+      return CSS_DRAWN.has(String(property).toLowerCase()) || String(property).startsWith('--');
     },
     registerProperty() {},
   };
@@ -3216,6 +3222,12 @@
   const CSSStyleRule = ruleClass('CSSStyleRule', CSSGroupingRule, {
     get selectorText() { return rulePrelude(this); },
     get style() { return ruleStyle(this); },
+    get cssText() {
+      const body = ruleBody(this);
+      if (body.includes('{')) return ruleState.get(this).text;
+      const said = ruleStyle(this).cssText;
+      return `${rulePrelude(this)} { ${said}${said && ' '}}`;
+    },
     // (Nested rules: what the body holds in braces of its own, after the last declaration before it.)
     get cssRules() {
       const s = ruleState.get(this);

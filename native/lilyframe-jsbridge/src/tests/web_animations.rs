@@ -551,7 +551,7 @@ fn a_view_transition_is_led_to_its_end() {
     w.eval("updated()");
     w.call("__lily_pump", "68");
     assert_eq!(w.eval("seen.slice(3).join(' | ')"), "done | ready | later");
-    assert_eq!(steps(&w), "ask,changed,show");
+    assert_eq!(steps(&w), "arrives,ask,changed,show");
     // The animation of one of its boxes goes to the host by the box's name, its letters as they are.
     let sent = records(&w);
     assert!(sent.iter().any(|r| r.contains(r#""k":"set""#) && r.contains(r#""p":"::view-transition-new(Hero)""#)), "{sent:?}");
@@ -566,6 +566,41 @@ fn a_view_transition_is_led_to_its_end() {
     w.call("__lily_pump", "6317");
     assert_eq!(w.eval("seen.slice(6).join() + document.documentElement.matches(':active-view-transition')"), "finished nullfalse");
     assert!(steps(&w).ends_with("step,end"), "{}", steps(&w));
+}
+
+/// A page that took another's place, whose pictures its host has (CSS View Transitions 2 §3): told so by `pagereveal`, before
+/// any frame of its scripts, its transition on from where its elements are now; without one, told that there is none.
+#[test]
+fn a_page_arrived_at_is_led_through_the_transition_to_it() {
+    let page = r#"window.seen = []; addEventListener('pagereveal', (e) => { const v = e.viewTransition; seen.push(v ? [...v.types].join(' ') : 'none'); if (v) { seen.push(document.activeViewTransition === v); v.updateCallbackDone.then(() => seen.push('updated')); v.ready.then(() => seen.push('ready')); v.finished.then(() => seen.push('finished')); } }); requestAnimationFrame(() => seen.push('a frame'));"#;
+    for (from, seen, asked) in [(Some("next deep"), "next deep | true | updated | ready | a frame | finished", "arrives,arrived,changed,show,step,end"), (None, "none | a frame", "arrives")] {
+        let mut w = World::new();
+        (w.host.view_transition_from, w.host.view_transition) = (from, from.map(|_| ["ready", "over"]));
+        w.call("__lily_load", &PAGE.replace("var early = document.getElementById('label');", page));
+        w.call("__lily_run", "");
+        for now in [17, 34, 51, 68] {
+            w.call("__lily_pump", &now.to_string());
+        }
+        assert_eq!(w.eval("seen.join(' | ')"), seen);
+        let steps: Vec<&str> = w.host.asked.iter().filter_map(|(op, _)| op.strip_prefix("vt.")).filter(|op| *op != "state").collect();
+        assert_eq!(steps.join(","), asked);
+    }
+}
+
+/// A page that is left for another of its site hears of the transition between them (`pageswap`), by the types its own rule gives
+/// it, before it is hidden; it may skip it: its host is told to stay.
+#[test]
+fn a_page_that_is_left_hears_of_the_transition_from_it() {
+    for (from, skips, seen, stays) in [(Some("gone away"), "", "gone away | hidden", 0), (Some("gone away"), "v.skipTransition()", "gone away | hidden", 1), (None, "", "none | hidden", 0)] {
+        let mut w = World::new();
+        w.host.view_transition_from = from;
+        let page = format!("window.seen = []; addEventListener('pageswap', (e) => {{ const v = e.viewTransition; seen.push(v ? [...v.types].join(' ') : 'none'); if (v) {{ v.ready.catch(() => {{}}); {skips}; }} }}); addEventListener('pagehide', () => seen.push('hidden'));");
+        w.call("__lily_load", &PAGE.replace("var early = document.getElementById('label');", &page));
+        w.call("__lily_run", "");
+        w.call("__lily_leave", "");
+        assert_eq!(w.eval("seen.join(' | ')"), seen);
+        assert_eq!(w.host.asked.iter().filter(|(op, _)| op == "vt.stay").count(), stays);
+    }
 }
 
 /// One skipped, by its page, by another one begun, by what the host says or as its page is hidden, never waits: its callback runs,
