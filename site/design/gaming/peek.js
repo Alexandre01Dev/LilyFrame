@@ -1,9 +1,9 @@
 // For a moment, in each flight, one piece of the interface is pointed at, and its lines are read beside it while the game goes on.
-// (codes.js reads the pieces in the same way, all at once, for whoever plays.) Nothing here is written by hand: the HTML is the element's own, at this very instant (what is long is folded: …), and the CSS is what huds.css says of it.
+// (codes.js reads the pieces in the same way, for whoever plays.) Nothing here is written by hand: the HTML is the element's own, at this very instant (what is long is folded: …), and the CSS is what huds.css says of it.
 const { min, max, exp, round } = Math, clamp = (v, a, b) => max(a, min(b, v)), safe = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 
 /** Each flight: `on` the piece; `from`, `to` on the flight's own clock; `wide` how many letters a line may have (the card itself stands on the other side of the picture);
- *  `label` how far above the piece its own title is; `html` where the lines begin (the piece itself, else), `one` the kinds of which only the first is opened out; `fold` what stays closed, and what one reads in it all the same;
+ *  `label` how far above the piece its own title is; `html` where the lines begin (the piece itself, else), `one` the kinds of which only the first is opened out (`kinds`: the first of each class); `fold` what stays closed, and what one reads in it all the same;
  *  `css` the rules and what is told of each. `small`: what is not the same on a phone; `short`: when the picture is so low there that not all of it has room. */
 const PEEKS = {
   // the lamp is lit in the game, and so is its line
@@ -11,7 +11,7 @@ const PEEKS = {
   // the speed, as it runs
   flight: { on: '.tape.left', from: 5.2, to: 8.2, wide: 34, runs: true, label: 34, fold: { div: '' }, css: [['.tape>b', ['border', 'border-radius', 'background', 'font-size']]], small: { on: '.tape.left>b', label: 0, css: [['.tape>b', ['border', 'background', 'font-size']]] }, short: { css: [['.tape>b', ['border']]] } },
   // one friend passes another: a number changes, the sheet does the movement
-  race: { on: '.table', from: 4.2, to: 7.2, wide: 38, style: ['--n'], fold: { li: 'span' }, css: [['.table li', ['transform', 'transition']]], small: { html: 'ol' }, short: { html: 'li', css: [['.table li', ['transition']]] } },
+  race: { on: '.table', from: 4.2, to: 7.2, wide: 38, style: ['--n'], fold: { li: 'span' }, css: [['.table li', ['transform', 'transition']]], small: { html: 'ol' }, short: { html: 'li', shut: true, css: [['.table li', ['transition']]] } },
   // another island is chosen: another face, another name
   board: { on: '.unit', from: 6.2, to: 9.2, wide: 38, fold: { ul: '' }, css: [['.unit', ['display', 'grid-template-columns', 'gap', 'padding']]], small: { on: '.name', wide: 30, css: [['.board .name', ['padding', 'border-radius', 'background', 'font-weight']]] }, short: { css: [['.board .name', ['background']]] } },
 }
@@ -23,11 +23,11 @@ let asked = null; export const sheet = () => asked ??= fetch(new URL('huds.css',
 const long = l => l.reduce((n, [k, s]) => n + (k === 'i' ? 2 : s.length), 0)
 /** The element as it stands in the page. */
 export const html = (e, how, depth = 0) => {
-  const pad = ['', '  '.repeat(depth)], tag = e.localName, open = [['', '<'], ['b', tag]], kept = [...e.classList].filter(c => !PASSING.test(c) || c === how.keep).join(' '), own = (how.style ?? []).map(p => [p, e.style.getPropertyValue(p).trim()]).filter(p => p[1])
-  if (kept) open.push(['', ' class='], ['q', `"${kept}"`]); own.forEach(([p, v], i) => open.push(...(i ? [] : [['', ' style=']]), ['q', `${i ? '; ' : '"'}${p}: `], ['var', v], ...(i < own.length - 1 ? [] : [['q', '"']]))); if (e.matches('.own')) return []; if (tag === 'img') { open.push(['', ' src='], ['q', `"…/${e.getAttribute('src').split('/').pop()}"`], ['', '>']); return [[pad, ...open]] } open.push(['', '>'])
-  const close = [['', '</'], ['b', tag], ['', '>']], shut = depth && Object.keys(how.fold ?? {}).find(q => e.matches(q)), text = (how.fold ?? {})[shut], word = text && e.querySelector(text)?.textContent
+  const pad = ['', '  '.repeat(depth)], tag = e.localName, open = [['', '<'], ['b', tag]], kept = [...e.classList].filter(c => !PASSING.test(c) || how.keep?.split(' ').includes(c)).join(' '), own = (how.style ?? []).map(p => [p, e.style.getPropertyValue(p).trim()]).filter(p => p[1])
+  if (kept) open.push(['', ' class='], ['q', `"${kept}"`]); own.forEach(([p, v], i) => open.push(...(i ? [] : [['', ' style=']]), ['q', `${i ? '; ' : '"'}${p}: `], ['var', v], ...(i < own.length - 1 ? [] : [['q', '"']]))); if (tag === 'img') { open.push(['', ' src='], ['q', `"…/${e.getAttribute('src').split('/').pop()}"`], ['', '>']); return [[pad, ...open]] } open.push(['', '>'])
+  const close = [['', '</'], ['b', tag], ['', '>']], shut = (depth || how.shut) && Object.keys(how.fold ?? {}).find(q => e.matches(q)), text = (how.fold ?? {})[shut], word = text && e.querySelector(text)?.textContent
   if (shut) return [[pad, ...open, ...(word ? [['', '… '], ['var', word], ['', ' …']] : e.firstChild ? [['', '…']] : []), ...close]]
-  const inside = [], seen = []; for (const n of e.childNodes) { if (n.nodeType === 3) { const s = n.data.trim(); if (s) inside.push([[['', pad[1] + '  '], ['var', s]]]) } else if (n.nodeType === 1) { if ((how.one ?? []).includes(n.localName)) { if (seen.includes(n.localName)) { if (seen.at(-1) !== '…') { seen.push('…'); inside.push([[['', pad[1] + '  …']]]) } continue } seen.push(n.localName) } inside.push(html(n, how, depth + 1)) } }
+  const inside = [], seen = []; for (const n of e.childNodes) { if (n.nodeType === 3) { const s = n.data.trim(), room = max(12, how.wide - pad[1].length - 2); if (s) inside.push([[['', pad[1] + '  '], ['var', s.length > room ? s.slice(0, room - 1).trimEnd() + '…' : n.nextSibling && /\s$/.test(n.data) ? s + ' ' : s]]]) } else if (n.nodeType === 1) { const kind = n.localName + (how.kinds ? n.className : ''); if ((how.one ?? []).includes(n.localName)) { if (seen.includes(kind)) { if (seen.at(-1) !== '…') { seen.push('…'); inside.push([[['', pad[1] + '  …']]]) } continue } seen.push(kind) } inside.push(html(n, how, depth + 1)) } }
   const flat = [pad, ...open, ...inside.flatMap(l => l.length === 1 ? l[0].slice(1) : [['', ' '.repeat(99)]]), ...close]; if (!seen.length && long(flat) <= how.wide) return [flat]
   return [[pad, ...open], ...inside.flat(), [pad, ...close]]
 }
@@ -52,7 +52,7 @@ export const reader = pre => { let was = []; return (lines, first = false, quiet
 /** `made`: the four interfaces. `step(d)` after each picture; `pace`: how fast the game goes, 1 or a little less. */
 export const peeks = ({ rig, made, ready }) => {
   const layer = Object.assign(document.createElement('div'), { className: 'peek', innerHTML: '<svg><rect/><path pathLength="1"/><circle r="5"/></svg><div class="read" hidden><pre></pre><b>HTML</b><pre></pre><b>CSS</b></div>' }); rig.append(layer)
-  const card = layer.querySelector('.read'), [tags, sheetOf] = layer.querySelectorAll('pre'), path = layer.querySelector('path'), dot = layer.querySelector('circle'), ring = layer.querySelector('rect'); const tell = reader(tags); let text = null, now = null, done = null, gone = 0, box = null
+  const card = layer.querySelector('.read'), [tags, sheetOf] = layer.querySelectorAll('pre'), path = layer.querySelector('path'), dot = layer.querySelector('circle'), ring = layer.querySelector('rect'); const tell = reader(tags); let hover = -1e9; card.addEventListener('pointermove', () => { hover = performance.now() }); card.addEventListener('pointerleave', () => { hover = -1e9 }); let text = null, now = null, done = null, gone = 0, box = null
   sheet().then(s => { text = s; ready() })
   /** Where the piece is in the picture: an interface moves its pieces with a translation, or not at all. */
   const where = e => { const m = /translate\(([-\d.]+)px,\s*([-\d.]+)px/.exec(e.style.transform); const up = now.how.label ?? 0; let x = 0, y = 0; for (let n = e; n && !n.matches('.hud'); n = n.offsetParent) { x += n.offsetLeft; y += n.offsetTop } return [x + (m ? +m[1] : 0), y + (m ? +m[2] : 0) - up, e.offsetWidth, e.offsetHeight + up] }
@@ -72,7 +72,7 @@ export const peeks = ({ rig, made, ready }) => {
      *  `calm`: nothing moves in the page: the lines of its one picture stay. */
     step(d) {
       const p = PEEKS[d.scene]; self.pace += ((now ? .6 : 1) - self.pace) * (1 - exp(-d.s * 5)); if (!p) return self.stop()
-      if (now && (!d.ok || d.scene !== now.scene || (d.clock > p.to && !d.over && !d.calm) || d.W !== box.W || d.H !== box.H)) { self.stop(); if (!d.calm) return }
+      if (now && (!d.ok || d.scene !== now.scene || (d.clock > p.to && !d.over && !d.calm && performance.now() - hover > 7000) || d.W !== box.W || d.H !== box.H)) { self.stop(); if (!d.calm) return }
       if (now) { read(false); if (d.narrow && now.scene === 'board') line(); return }
       if (d.calm) { if (text && d.ok) { open(d.scene, d); if (box) { box.W = d.W; box.H = d.H } } return }
       if (done && (d.scene !== done || d.clock < p.from)) done = null; if (!text || done || !d.ok || !d.free || d.clock < p.from || d.clock > p.from + .5) return; done = d.scene; open(d.scene, d); if (box) { box.W = d.W; box.H = d.H }

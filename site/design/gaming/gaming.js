@@ -69,7 +69,7 @@ const frame = s => {
   if (me.on) { time += s; me.step(s, W, H, narrow); return }
   const real = s; s *= peek.pace
   // (the pointer is on the interface: this flight stays, a moment before its end)
-  time += s; clock += s; count++; const f = FLIGHTS[scene]; if (view.is === 'top' && held()) clock = min(clock, max(clock - s, f.time - .3)); if (view.is === 'top' && !calm && clock > f.time) return fly(ORDER[(ORDER.indexOf(scene) + 1) % 4]), frame(0)
+  time += s; clock += s; count++; const f = FLIGHTS[scene]; if (view.is === 'top' && held()) clock = min(clock, max(clock - s, f.time - .3)); if (!calm && peek.on && scene === 'adventure') clock = min(clock, PHONE[0] - .3) /* (the card first, then the phone) */; if (view.is === 'top' && !calm && clock > f.time) return fly(ORDER[(ORDER.indexOf(scene) + 1) % 4]), frame(0)
   way = min(1, way + s / GO); const k = soft(way), now = f.at(clock); let c = now
   if (from) { const old = from.at ?? FLIGHTS[from.scene].at(from.clock += s), far = Math.hypot(...old.eye.map((v, i) => v - now.eye[i])); c = { eye: old.eye.map((v, i) => mix(v, now.eye[i], k) + (i === 1 ? sin(k * PI) * min(14, far * .16) : 0)), turn: swing(old.turn, now.turn, k), nod: mix(old.nod, now.nod, k) - sin(k * PI) * min(.3, far * .004), zoom: mix(old.zoom, now.zoom, k) }; if (way === 1) from = null }
   const heading = c.turn; camera = c; const asked = want ?? (from && way < .5 ? lamps : f.lamps?.(clock)) ?? [1, 1, 1, 1, 1], goal = asked.map((v, i) => i === hand.lamp ? 1 - (v > .5) : v); lamps = lamps.map((v, i) => clamp(v + clamp(goal[i] - v, -s * (i === hand.lamp ? 4 : 1.4), s * (i === hand.lamp ? 4 : 1.4)), 0, 1)); if (calm) lamps = goal.slice()
@@ -107,7 +107,7 @@ let out = -1e9 // (when one left: the second click of two is not for the game)
 /** What the pointer is on: the interface, one of its lamps, the game itself; and when it last moved there. */
 const hand = { on: false, game: false, lamp: -1, step: -1, note: false, at: 0 }, held = () => hand.on && performance.now() - hand.at < 7000
 rig.addEventListener('dragstart', e => e.preventDefault())
-let press = null; rig.addEventListener('pointerdown', e => { if (!e.button && !me.on) press = { x: e.clientX, y: e.clientY, id: e.pointerId, turn: turn.v, far: 0, bare: e.target === canvas || e.target.matches('.board'), room: max(120, SW * (POSES[view.is].x - .5)) } })
+let press = null; rig.addEventListener('pointerdown', e => { if (!e.button && !me.on) press = { x: e.clientX, y: e.clientY, id: e.pointerId, turn: turn.v, far: 0, bare: e.target === canvas || !!e.target.closest('.board,.read'), room: max(120, SW * (POSES[view.is].x - .5)) } })
 addEventListener('pointermove', e => {
   if (!press) return; const dx = e.clientX - press.x; press.far = max(press.far, Math.hypot(dx, e.clientY - press.y)); if (!press.on && abs(dx) < 6) return; if (!press.on) { press.on = true; rig.setPointerCapture(press.id); stage.classList.add('held') }
   const comes = !narrow && open() ? clamp(-dx / press.room, 0, 1) : 0; pull.set(comes); turn.v = comes ? press.turn * (1 - comes) : clamp(press.turn + dx * .0052, -1.6, 1.6); turn.d = 0; if (e.pointerType === 'mouse') lean.v = .1 * Math.tanh(-(e.clientY - press.y) / H * 3) * (1 - comes); if (comes > .97) begin(); else if (calm) pose(0)

@@ -30,7 +30,7 @@ export async function server(main, words, lang, calm) {
 <p class="build"><code>${BUILD.all}</code></p><p class="how">${t.build}</p></div>
 <div class="proof"><figure class="file"><figcaption>keep.flet</figcaption><pre><code>${code('...')}${blocks.map(b => `<span class="mine" data-of="${whose(b)}"><span>${b.map(code).join('')}</span></span>`).join('')}</code></pre></figure>
 <div class="refuse"><p>${t.refuse}</p><code>${code('import tables.{table};')}</code><code class="says">error FLET4129: A file marked 'role server' cannot be used by role client. Check the entry and imports.</code></div></div></section>
-<section class="web-rest" id="rest"><div class="say"><h2>${t.rest}</h2></div><ul>${t.lines.map(([l, says]) => `<li><code>${code(l)}</code><p>${says}</p></li>`).join('')}</ul></section>`
+<section class="web-rest" id="rest"><div class="say"><h2>${t.rest}</h2></div><ul>${t.lines.map(([l, says]) => `<li><code>${code(l)}</code><p>${says}</p></li>`).join('')}</ul><p class="ways"><a class="link" href="${document.documentElement.dataset.root ?? '../../'}docs/${lang}/server/index.html">${t.lessons}</a></p></section>`
   relay(box.querySelector('.web-live'), words, calm); roles(box.querySelector('.web-roles'), t.does, calm)
   const rest = box.querySelector('.web-rest'); if (calm) rest.classList.add('here'); else new IntersectionObserver((l, eye) => { if (l.some(e => e.isIntersecting)) { eye.disconnect(); rest.classList.add('here') } }, { threshold: .35 }).observe(rest)
 }
