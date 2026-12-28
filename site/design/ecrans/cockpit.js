@@ -31,7 +31,7 @@ const COVER = '<svg viewBox="0 0 64 64" aria-hidden="true"><path fill="#F78BB6" 
 export default {
   id: 'cockpit', glow: '#38C6D6', name: { en: 'Car', fr: 'Voiture' },
   words: {
-    en: { streets: ['Lily Quay', 'Reed Street', 'Willow Lane', 'Mill Bridge'], to: 'Reed Pond', song: 'Blue Hour', by: 'Evening', left: 'km left' },
+    en: { streets: ['Lily Quay', 'Reed Street', 'Willow Lane', 'Mill Bridge'], to: 'Reed Pond', song: 'Blue Hour', by: 'Evening', left: 'left' },
     fr: { streets: ['Quai des Nénuphars', 'Rue des Roseaux', 'Allée des Saules', 'Pont du Moulin'], to: 'Étang aux roseaux', song: 'Blue Hour', by: 'Soirée', left: 'd’autonomie' },
   },
   html: t => `<canvas></canvas><i class="dusk"></i><div class="speed"><b>50</b><span>km/h</span><i class="limit">50</i></div><div class="range"><i class="bar"><u></u></i><b>312 km</b><span>${t.left}</span></div>
