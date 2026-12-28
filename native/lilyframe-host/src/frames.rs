@@ -1409,10 +1409,12 @@ impl View {
     /// the painting order), started the first time it is seen.
     pub(crate) fn paint_iframe(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, scale: f32) {
         let content = snap(self.content_box(border, n), scale);
+        let visible = self.page.nodes[n].visibility[0] == lilyframe_compiler::node::VISIBLE;
         // (A page drawn to be held, its scripts running: its iframes as they were last drawn, nothing of them run.)
         if self.hold.is_some() {
             if let Some(view) = self.iframes.get_mut(&n).and_then(|f| f.view.as_mut())
                 && view.frames > 0
+                && visible
                 && content.w > 0.0
                 && content.h > 0.0
             {
@@ -1457,10 +1459,10 @@ impl View {
         // (None for one told nothing of the page around it: `withholds`.)
         let place = (!self.withholds(&f)).then_some(place);
         self.place_frame(n, &mut f, place);
-        // Out of the view (scrolled away), or empty: not drawn.
+        // Out of the view (scrolled away), empty or hidden: not drawn.
         let here = Rect::new(content.x - left, content.y, content.w, content.h);
         let seen = here.intersect(&self.bounds);
-        f.drawn = content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0;
+        f.drawn = visible && content.w > 0.0 && content.h > 0.0 && seen.w > 0.0 && seen.h > 0.0;
         let apart = self.framed.0.apart.get();
         if f.drawn && apart {
             // (Its turn is before the page's next frame: started then, if it is to be.)

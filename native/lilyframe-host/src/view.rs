@@ -6565,6 +6565,15 @@ impl View {
         view: Option<Rect>,
         commands: &[core::PaintCommand],
     ) {
+        // `visibility: hidden`, as drawn: nothing of the box. (Its compiler fades its colours out; what the host draws itself
+        // has none it knows: an iframe's page, a canvas's picture, a player, a checkbox, a gauge stayed on the screen.)
+        if let Some(n) = owner.filter(|&n| self.page.nodes[n].visibility[0] != lilyframe_compiler::node::VISIBLE) {
+            // (Its page goes on, unseen.)
+            if self.native_frame(n) {
+                self.paint_iframe(host, list, n, rect, scale);
+            }
+            return;
+        }
         if c.rgba == FILL_MARKER && owner.is_some_and(|n| {
             let node = &self.page.nodes[n];
             node.tag.is_none() && node.name.as_deref() == Some("#broken-image-icon")
@@ -7259,6 +7268,9 @@ impl View {
         view: Option<Rect>,
     ) {
         let [left, top, right, bottom] = c.border;
+        if owner.is_some_and(|n| self.page.nodes[n].visibility[0] != lilyframe_compiler::node::VISIBLE) {
+            return;
+        }
         if let Some(n) = owner {
             let node = &self.page.nodes[n];
             if node.control == Control::Select && !node.page_look {
@@ -11011,6 +11023,55 @@ mod anchor_tests {
         assert!(shown.0 > none.0 + 10 && !shown.2, "{} {}", shown.0, none.0);
         assert_eq!(frame(&mut view, 50.0), hidden);
         assert!(frame(&mut open("position-visibility: always"), 50.0).0 > hidden.0 + 10);
+    }
+
+    /// `visibility: hidden`, an element's own or the box's around it, leaves nothing of it drawn, what the host draws itself
+    /// included: a site's tabs, each a hidden box with its iframe, were all seen at once.
+    #[test]
+    fn a_hidden_element_draws_nothing_whatever_it_is() {
+        let drawn = |element: &str, around: &str, style: &str| {
+            let page = format!(
+                "<!doctype html><html><head><style>body {{ margin: 0 }} #r {{ height: 200px; {around} }} #r > * {{ width: 120px; height: 60px; {style} }}</style></head>\
+                 <body><div id=r>{element}</div></body></html>"
+            );
+            let name = format!("{element}{around}{style}").bytes().fold(0u64, |h, b| h.wrapping_mul(31) + u64::from(b));
+            let dir = std::env::temp_dir().join(format!("lf-hidden-{}-{name:x}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.html"), page).unwrap();
+            let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap().view;
+            view.lay_out_as_shown(400.0, 300.0).unwrap();
+            let mut list = crate::draw::DrawList::new();
+            // (An iframe's page is there from the second frame on.)
+            for _ in 0..4 {
+                list.clear();
+                view.frame(&mut crate::test_host::FakeHost, &mut list, crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+            }
+            std::fs::remove_dir_all(&dir).ok();
+            list.items.len()
+        };
+        let nothing = drawn("", "", "");
+        for element in [
+            "<iframe srcdoc='<body style=background:red>in'></iframe>",
+            "<audio controls></audio>",
+            "<video style=background:red></video>",
+            "<input type=checkbox checked>",
+            "<input type=radio checked>",
+            "<input type=range>",
+            "<input type=color>",
+            "<input type=date>",
+            "<input type=file>",
+            "<input value=field>",
+            "<progress value=.5></progress>",
+            "<meter value=.5></meter>",
+            "<select><option>one</select>",
+            "<button>go</button>",
+            "<div style='background: linear-gradient(red, blue); border: 3px dashed red; box-shadow: 0 0 9px red; outline: 2px solid'>text</div>",
+        ] {
+            assert!(drawn(element, "", "") > nothing, "{element} draws something");
+            assert_eq!(drawn(element, "", "visibility: hidden"), nothing, "{element} hidden");
+            assert_eq!(drawn(element, "visibility: hidden", ""), nothing, "{element} in a hidden box");
+            assert!(drawn(element, "visibility: hidden", "visibility: visible") > nothing, "{element} shown in a hidden box");
+        }
     }
 
     /// A box anchored in an inline box is placed from that box's padding edges, and reads an absolute anchor only when it is

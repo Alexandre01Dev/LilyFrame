@@ -1102,6 +1102,7 @@ impl Compilation {
             (face.control_dark, face.disabled) = (dark, disabled);
         }
         face.name = Some(shared_name("::file-selector-button"));
+        face.visibility = [crate::node::visibility_code(label.shows_contents(), label.collapsed); 2];
         face.background = backdrop.map(Box::new);
         face.shadows = shadows_of(&label);
         self.own_line(&mut face, &label);
@@ -1160,6 +1161,7 @@ impl Compilation {
             ..UiStyle::initial()
         });
         indicator.name = Some(shared_name("::-webkit-calendar-picker-indicator"));
+        indicator.visibility = [crate::node::visibility_code(c.shows_contents(), c.collapsed); 2];
         indicator.image = (!disabled && square >= 1.0).then(|| {
             let icon = if clock { crate::dates::CLOCK_ICON } else { crate::dates::CALENDAR_ICON };
             let mut image = Image::new(icon);
