@@ -4,7 +4,7 @@
 // browser.cjs, else in one of its own.
 const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
-const { CONTROL_PAGE: page, CONTROL_READ: read, CONTROL_OUT: out, CONTROL_LIMIT: limit, CONTROL_BROWSER: live, CONTROL_PROFILE: profile } = process.env;
+const { CONTROL_PAGE: page, CONTROL_READ: read, CONTROL_OUT: out, CONTROL_LIMIT: limit, CONTROL_BROWSER: live, CONTROL_PROFILE: profile, CONTROL_PHOTOS: photos } = process.env;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 app.setPath('userData', profile);
 async function open() {
@@ -32,5 +32,12 @@ app.whenReady().then(async () => {
   }
   console.log(said ? `read after ${Date.now() - start} ms` : 'nothing came');
   if (said) fs.writeFileSync(out, String(said));
+  // (CONTROL_PHOTOS: how far down the page is scrolled for each photograph, photo-<that>.png beside CONTROL_OUT.)
+  for (const y of said && photos ? photos.split(',') : []) {
+    await contents.executeJavaScript(`scrollTo(0, ${y}); [scrollY, devicePixelRatio].join(' ')`);
+    await sleep(400);
+    const to = require('node:path').join(require('node:path').dirname(out), `photo-${y}.png`);
+    console.log(require('node:child_process').execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', require('node:path').join(__dirname, 'photo.ps1'), '-Of', String(process.pid), '-To', to], { encoding: 'utf8' }).trim());
+  }
   app.exit(said ? 0 : 1);
 }).catch((error) => { console.log(error.stack); app.exit(1); });

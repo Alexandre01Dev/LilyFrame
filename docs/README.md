@@ -15,6 +15,7 @@ The map of the repository is in the [README](../README.md). This page lists the 
   - [layout speed against Taffy](rust-ui-layout-speed.md);
   - [fidelity against Edge](fidelity.md);
   - [the CSS control page](css-control.md): every property and value against Edge, what each costs in time and memory.
+  - [what we take of CSS](css-support.md), beside Chrome, Safari and Firefox: every entry of MDN's table.
 
 ## Hosts and applications
 

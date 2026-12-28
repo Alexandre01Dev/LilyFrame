@@ -6,7 +6,7 @@ The build is the folder that holds froglight.exe (with Engine.dll and lilyframe_
 CSS_CONTROL_BUILD; without either, the one unbound-electron finds by itself. unbound-electron is looked for in the
 repositories around this folder, or is UNBOUND_ELECTRON. The page opens in Unbound Browser when its sources are there too
 (or UNBOUND_BROWSER_LIVE names its browser.cjs), else in a window of its own."""
-import functools, http.server, os, shutil, subprocess, sys, tempfile, threading
+import functools, glob, http.server, json, os, shutil, subprocess, sys, tempfile, threading
 HERE = os.path.dirname(os.path.abspath(__file__)); OUT = os.environ.get('CSS_CONTROL_OUT') or os.path.join(tempfile.gettempdir(), 'css-control')
 def found(name, *tails):
     # Named outright, or in one of the folders above.
@@ -46,10 +46,28 @@ def site():
 def check(build):
     address, end = site(); files = []
     try:
-        for name, hash, read, limit in (('tables', '', 'window.resultat || null', 180), ('generator', '#vite', 'window.generateur || null', 420), ('families', '#vite,g:zzz', 'window.familles || null', 200)):
+        for name, hash, read, limit in (('tables', '', 'window.resultat || null', 180), ('generator', '#vite', 'window.generateur || null', 420), ('families', '#vite,g:zzz', 'window.familles || null', 200), ('known', '#known', 'window.connus || null', 300), ('written', '#written', 'window.ecrits || null', 300)):
             process = start(address + hash, name, read, limit, build); wait(process, limit + 60); file = os.path.join(OUT, name, 'result.json')
             if not os.path.exists(file): raise SystemExit(f'{name}: nothing came (see {os.path.dirname(file)})')
             print(name, 'read', flush=True); files.append(file)
+        # Between two documents: the page that is arrived at says what it saw, counted with the known ones.
+        process = start(address.replace('index.html', 'leaves.html'), 'arrived', 'window.arrived || null', 40, build); wait(process, 100); said = os.path.join(OUT, 'arrived', 'result.json')
+        with open(os.path.join(HERE, 'edge-known.js'), encoding='utf-8') as f: text = f.read()
+        edge = json.loads(text[text.index('= ') + 2:].rstrip().rstrip(';')); edge = {c.split('|', 1)[1]: v for c, v in zip(edge['cas'], edge['valeurs']) if c.startswith('Between two documents|')}
+        here = dict(json.load(open(said, encoding='utf-8'))) if os.path.exists(said) else {}; known = json.load(open(files[3], encoding='utf-8'))
+        for name, value in edge.items():
+            good = here.get(name) == value; known['bilan']['bon' if good else 'trou'] += 1
+            if not good: known['faux'].append(['Between two documents', name, here.get(name, '(nothing)'), value])
+        json.dump(known, open(files[3], 'w', encoding='utf-8')); print('arrived read', flush=True)
+        # The names it knows, for features.py.
+        process = start(address.replace('index.html', 'names.html'), 'names', 'window.names || null', 40, build); wait(process, 100); print('names read', flush=True)
+        # What scripts are told of fields and forms (not CSS: counted by itself).
+        process = start(address.replace('index.html', 'forms.html'), 'forms', 'window.forms || null', 60, build); wait(process, 120); said = os.path.join(OUT, 'forms', 'result.json')
+        if os.path.exists(said): forms = json.load(open(said, encoding='utf-8')); print('forms', forms['right'], 'right of', forms['asked'], flush=True)
+        # What is drawn: photographed as it is scrolled, then compared with Edge's picture.
+        import drawn; folder = os.path.join(OUT, 'drawn'); process = start(address.replace('index.html', 'drawn.html'), 'drawn', "document.readyState === 'complete' ? JSON.stringify(window.cellules) : null", 60, build, {'CONTROL_PHOTOS': ','.join(str(y) for y in range(0, 4080, 480))}); wait(process, 150)
+        if not glob.glob(os.path.join(folder, 'photo-*.png')): raise SystemExit(f'drawn: no photograph came (see {folder})')
+        result = drawn.compare(folder, json.load(open(os.path.join(folder, 'result.json'), encoding='utf-8'))); files.append(os.path.join(folder, 'compared.json')); json.dump(result, open(files[-1], 'w', encoding='utf-8')); print('drawn', result['bilan'], flush=True)
     finally: end()
     subprocess.run([sys.executable, os.path.join(HERE, 'remaining.py'), *files], env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, check=True)
 if __name__ == '__main__':

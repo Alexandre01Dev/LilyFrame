@@ -13,20 +13,28 @@ open its `index.html` in any browser to see what that browser does differently f
 - **Performance**: what a box with each effect, and each property's rule, takes of the processor and of the graphics card.
 - **Memory**: what each element, effect and property holds, to the byte.
 
-`reste.md` lists the holes left, `performance.md` and `memory.md` the measures as text.
+Beside it, [`forms.html`](css-control/forms.html) asks what scripts are told of a wrong field, and
+[`drawn.html`](css-control/drawn.html) what is drawn, compared by its picture.
+
+`reste.md` lists the holes left, `performance.md` and `memory.md` the measures as text. What Chrome, Safari and Firefox have
+of all this, and we have not, is in [css-support.md](css-support.md).
 
 ## Doing it again
 
 Windows, with Python and Node; `froglight.exe` is any build of it. From the folder of the page:
 
 ```powershell
-py reference.py                                # what Edge says: edge.js, edge-gen.js, edge-fam.js
+py reference.py                                # what Edge says: the files edge*.js
 py ours.py check <folder of a build>           # the whole page in our browser, 1 minute; then reste.md
 py performance.py quick                        # 5 minutes, one run; `py performance.py`: 15, three runs and Edge's drawing
 py memory.py <froglight.exe> all 3             # 15 minutes, no window; 3 pages at once
 py memory_edge.py <froglight.exe>              # 20 minutes: the same pages in Edge and here, by what the process of the page holds
 py performance.py 2 window                     # 30 minutes: Edge in a window too, to compare its drawing
+py features.py                                 # after `ours.py check`: features.json, every feature and where its answer comes from
+py support.py <data.json> <folder of a build> ../css-support.md    # 10 seconds: the comparison with Chrome, Safari and Firefox
 ```
+
+`data.json` is that of the npm package `@mdn/browser-compat-data`; `support.py` reads `features.json`, made just before it.
 
 `ours.py` says at its top how it finds the build and `unbound-electron`. `performance.py` waits until nothing is being built:
 its figures are worth nothing otherwise.

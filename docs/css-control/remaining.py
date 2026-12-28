@@ -1,7 +1,7 @@
 # Writes reste.md: what our engine still answers otherwise than Edge, from the last run of the control page.
-#   python remaining.py <tables json> <generator json> <families json>
+#   python remaining.py <tables json> <generator json> <families json> <known json> <written json> <drawn json>
 import collections, json, sys, time
-tables, gen, fam = (json.load(open(p, encoding='utf-8')) for p in sys.argv[1:4])
+tables, gen, fam, known, written, drawn = (json.load(open(p, encoding='utf-8')) for p in sys.argv[1:7])
 # Why a property's hole is one, where it is known.
 WHY = {}
 out = []; w = out.append
@@ -12,7 +12,10 @@ w('| part of the page | cases Edge takes | right | holes |\n|---|---:|---:|---:|
 w(f"| tables | {b['bon'] + b['trou'] + b['absent']} | {b['bon']} | {b['trou'] + b['absent']} |")
 bad = B['trou'] + B['refuse'] + B['absent']; ok = B['bon'] + B['ecrit']
 w(f"| generator | {ok + bad} | {ok} ({B['ecrit']} the same color written otherwise) | {bad} |")
-w(f"| units, selectors, rules, cascade, animated values | {f['bon'] + f['ecrit'] + f['trou']} | {f['bon'] + f['ecrit']} | {f['trou']} |\n")
+w(f"| units, selectors, rules, cascade, animated values | {f['bon'] + f['ecrit'] + f['trou']} | {f['bon'] + f['ecrit']} | {f['trou']} |")
+MORE = (('flips, tracks, pseudo-elements, functions, view transitions', known), ('a style read back', written), ('what is drawn, by its picture', drawn))
+for name, part in MORE: w(f"| {name} | {part['bilan']['bon'] + part['bilan']['trou']} | {part['bilan']['bon']} | {part['bilan']['trou']} |")
+w('')
 w(f"The generator tries {sum(B.values())} values: Edge refuses {sum(B.values()) - ok - bad} of them, and our engine takes {B['trop']} of those.\n")
 rows = {p: r for p, r in gen['props'].items() if r['compte']['trou'] + r['compte']['refuse'] + r['compte']['absent'] + r['compte']['trop']}
 cell = lambda s: '`' + str(s).replace('|', '\\|').replace('`', "'")[:110] + '`' if str(s) else '(nothing)'
@@ -31,14 +34,30 @@ for test, note in FAM:
     those = [c for c in left if test(c[0], c[1])]; left = [c for c in left if c not in those]
     if those: w(f'- {note}'); [w(f'  - `{c[1]}`: {cell(c[2])} here, {cell(c[3])} in Edge') for c in those]
 for c in left: w(f'- `{c[1]}`: {cell(c[2])} here, {cell(c[3])} in Edge')
-w('\n## Known, and not seen by the page\n')
-for l in ['`getComputedStyle(grid).gridTemplateColumns` gives the tracks as written (`1fr 2fr`); Edge gives them laid out (`100px 200px`). Needs the layout\'s sizes from the core.',
- 'The width and the height of a pseudo-element (`::before`, `::picker(select)`) are read as written (`auto`, `fit-content`), not as laid out.',
- 'A script that reads back what it wrote in `element.style`, or the `style` attribute, gets its own words (`#ff0000`, `RED`, `calc(1px * 2 + 10%)`); Edge writes them anew (`rgb(255, 0, 0)`, `red`, `calc(10% + 2px)`).',
- 'Told right but not drawn: gap decorations (`rule-*`, `row-rule-*`), `mask-mode: luminance`, a gradient as `list-style-image`.',
- '`corner-shape` with `overflow: hidden` and a border: what the box holds goes over the inside of the border at its corners.',
- '`transition-behavior: allow-discrete` moves `display` alone; the other properties that switch halfway change at once.',
- 'The first color of the new notations (`oklch()`...) that a script brings to a page without any starts its transition from black on an element that holds no text.',
- '`@container` inside `@function` is ignored.',
- 'A view transition is for a change within a page. Between two documents (`@view-transition { navigation: auto }`), the new page opens at once; no group is put in another (`view-transition-group: nearest`); one asked for in a page scrolled sideways or magnified by a pinch is skipped, its change made at once.']: w(f'- {l}')
-open(sys.argv[4] if len(sys.argv) > 4 else 'reste.md', 'w', encoding='utf-8', newline='\n').write('\n'.join(out) + '\n'); print(len(out), 'lines;', bad, 'of the generator,', f['trou'], 'of the families')
+# Why a case of these is a hole, where that is known: by the start of its family and name.
+REASONS = {
+    ('Transitions that flip', 'margin-block: 12px to 10px auto'): "Edge gives the margin of its last layout there: the same change reads `12px`, `auto` or `0px` by what is beside the box, and `0px` once the style is still. Here it is what the box has.",
+    ('Transitions that flip', 'margin-inline: 12px to 10px auto'): "The same.",
+    ('Corners', 'transformed'): "The corners are alike; the stripes of the gradient in them are not: Edge works out a turned gradient at each pixel of the screen (jagged edges), here it is a picture that is turned (smooth ones). It would take gradients drawn by the graphics card.",
+}
+for name, part in MORE:
+    if part['faux']:
+        w(f"\n## {name[0].upper() + name[1:]}: {part['bilan']['trou']} cases\n")
+        for c in part['faux'][:400]: w(f'- `{c[0]}`, `{c[1]}`: {cell(c[2])} here' + (f', {cell(c[3])} in Edge' if c[3] else '') + (f'. {REASONS[c[0], c[1]]}' if (c[0], c[1]) in REASONS else ''))
+# What no case counts, said here so that nobody takes the count for all of CSS.
+import os
+HERE = os.path.dirname(os.path.abspath(__file__))
+def kept_only():
+    # The properties the engine keeps and reads back, and does nothing with (features.py: `drawn` false).
+    path = os.path.join(HERE, 'features.json')
+    return [p['name'] for p in json.load(open(path, encoding='utf-8'))['properties'] if p['in_edge'] and not p['drawn']] if os.path.exists(path) else []
+KEPT = kept_only()
+if KEPT: w(f'\n## Read, no effect: {len(KEPT)} properties\n\nThe page counts what is read back of them, which is right. They are not supported: nothing is laid out, drawn or done by them.\n\n' + ', '.join(f'`{p}`' for p in KEPT) + '\n')
+KNOWN = [
+    "These states are read in a style sheet and no element is ever in them; the page asks none of them of an element that is in one: `:playing`, `:paused`, `:muted`, `:seeking`, `:buffering`, `:stalled`, `:volume-locked`, `:picture-in-picture`, `:autofill`, `:current`, `:past`, `:future`, `:window-inactive`.",
+    "Edge knows these names and our engine does not: `:-webkit-any()`, `:interest-source`, `:interest-target`, `:target-after`, `:target-before`, `:target-current`, `:xr-overlay`, `::search-text`, and the function `random()`.",
+    "`revert-rule` of a longhand whose shorthand is in the same rule: the shorthand's value stays (Edge rolls it back too).",
+    "Forms: what a custom element says of its validity (`ElementInternals.setValidity()`) is taken and not judged; the bubble Edge shows under a wrong field is not drawn; a comma typed as a number's point (French) is refused.",
+]
+if KNOWN: w('\n## Known, and not seen by the page\n'); [w('- ' + line) for line in KNOWN]
+open(sys.argv[7] if len(sys.argv) > 7 else 'reste.md', 'w', encoding='utf-8', newline='\n').write('\n'.join(out) + '\n'); print(len(out), 'lines;', bad, 'of the generator,', f['trou'], 'of the families,', ', '.join(f"{p['bilan']['trou']} of {n}" for n, p in MORE))

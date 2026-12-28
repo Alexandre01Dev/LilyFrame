@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What this browser takes of CSS</title>
+<style>
+#up { --up: 7 } #box { --up: 3; --n: 7; width: 100px }
+@function --f() { result: 7 }
+#in-style { order: 1 } @container style(--n: 7) { #in-style { order: 7 } }
+#in-nested { order: 1 } @media all { @media all { #in-nested { order: 7 } } }
+</style>
+<div id="up"><div id="box" data-n="7"><i id="in-style"></i><i id="in-nested"></i></div></div>
+<pre id="said"></pre>
+<script src="support-questions.js"></script>
+<script>
+// Asks this browser each question of support-questions.js (support-questions.cjs says what the kinds are). `window.support`:
+// a text, one character a question: 1 yes, 0 no, 2 kept and read
+// back, but the browser itself says that it does nothing with it, ? the question failed. support.html#say: sent to the server of the page.
+const box = document.getElementById('box'), sheet = document.head.appendChild(document.createElement('style'));
+const kept = (rule, words) => {
+  sheet.textContent = rule;
+  const rules = [...sheet.sheet.cssRules];
+  return rules.length === 1 && rules[0].cssText.toLowerCase().includes(words.toLowerCase());
+};
+const known = (media) => matchMedia(media).matches || matchMedia(`not all and ${media}`).matches || matchMedia(`(not ${media})`).matches;
+const computed = (style, property) => {
+  const at = { '@style': 'in-style', '@nested': 'in-nested' }[style];
+  if (at) return getComputedStyle(document.getElementById(at)).getPropertyValue(property);
+  box.setAttribute('style', style);
+  const value = getComputedStyle(box).getPropertyValue(property);
+  box.removeAttribute('style');
+  return value;
+};
+// (Our engine's `CSS.supports` says no of what it reads and does nothing with; a browser that takes a value keeps it.)
+const readBack = (property, ...values) => values.some((v) => {
+  box.style.setProperty(property, v);
+  const is = box.style.length > 0 || (v === 'initial' && getComputedStyle(box).getPropertyValue(property) !== '');
+  box.removeAttribute('style');
+  return is;
+});
+const KINDS = {
+  p: (property, ...values) => values.some((v) => CSS.supports(property, v)),
+  s: (selector, not) => CSS.supports(`selector(${selector})`) && !(not && CSS.supports(`selector(${not})`)),
+  r: kept, m: known, c: (text) => CSS.supports(text),
+  v: (style, property, value) => computed(style, property) === value,
+  e: (name) => computed(`margin-left: env(${name}, 7.5px)`, 'margin-left') !== '7.5px',
+};
+const answers = QUESTIONS.map(([, kind, ...q]) => { try { return KINDS[kind](...q) ? '1' : kind === 'p' && readBack(...q) ? '2' : '0'; } catch { return '?'; } }).join('');
+sheet.remove();
+window.support = JSON.stringify({ agent: navigator.userAgent, answers });
+document.getElementById('said').textContent = `${QUESTIONS.length} questions: ${answers.replace(/[^1]/g, '').length} yes, ${answers.replace(/[^0]/g, '').length} no`;
+if (location.hash === '#say') fetch('/', { method: 'POST', body: window.support });
+</script>
