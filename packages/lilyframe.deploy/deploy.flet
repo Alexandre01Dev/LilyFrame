@@ -3,6 +3,15 @@ include lilyframe.server;
 import lilyframe.backend.{adapter};
 
 /// Start after registering the routes. The optional edge handles certificate files and streaming uploads.
+///
+/// **Failure behavior**
+///
+/// LILY_DENIED rejects plaintext on a non-loopback listener. LILY_INVALID_INPUT covers incompatible TLS and development settings. Bind and certificate failures may raise LILY_BACKEND.
+///
+/// @example
+/// ```froglet
+/// serve(app, "127.0.0.1:0");
+/// ```
 export fun serve(service: LilyServer, address: String = "127.0.0.1:8787") {
     service.listen(0);
     service.origin = adapter("serve", service.http.url, address);

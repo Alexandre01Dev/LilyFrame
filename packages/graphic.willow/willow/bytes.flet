@@ -4,21 +4,61 @@ import std.math.{pow};
 /// The bytes of a file. A host that has them in an array of its own extends it, and gives the numbers of a mesh
 /// without a copy in Froglet.
 export class Bytes {
+    /// Underlying integer list for the default byte reader.
     var list: List<Int>;
 
+    /// Initialize `Bytes`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Keep values within byte range. Bounds failures occur when reading.
+    ///
+    /// @example
+    /// ```froglet
+    /// Bytes([71, 76, 66]);
+    /// ```
     init(list: List<Int>) {
         this.list = list;
     }
 
+    /// Count bytes in the backing list.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An empty buffer reports zero.
+    ///
+    /// @example
+    /// ```froglet
+    /// bytes.length();
+    /// ```
     fun length(): Int {
         return this.list.length;
     }
 
+    /// Read one byte by zero-based offset.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An index outside the byte list causes an indexed access error.
+    ///
+    /// @example
+    /// ```froglet
+    /// bytes.at(0);
+    /// ```
     fun at(index: Int): Int {
         return this.list[index];
     }
 
     /// Text in UTF-8.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Keep the slice inside the buffer. Malformed UTF-8 is handled by the host decoder.
+    ///
+    /// @example
+    /// ```froglet
+    /// bytes.text(0, 12);
+    /// ```
     fun text(start: Int, length: Int): String {
         List<UInt8> bytes = [];
         for (i in start..start + length) {
@@ -28,6 +68,15 @@ export class Bytes {
     }
 
     /// `count` numbers of 32 bits, one after the other: a List<Float>, or the host's own array.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Every float consumes four bytes. A truncated range can cause an indexed access error.
+    ///
+    /// @example
+    /// ```froglet
+    /// bytes.floats(12, 3);
+    /// ```
     fun floats(start: Int, count: Int): Any {
         List<Float> out = [];
         for (i in 0..count) {
@@ -42,6 +91,15 @@ fun byteOf(value: Int): UInt8 {
 }
 
 /// The number of 32 bits at a place. What is infinite or no number at all is 0: it may not reach a matrix.
+///
+/// **Failure behavior**
+///
+/// Ensure four bytes are available at the requested offset before decoding.
+///
+/// @example
+/// ```froglet
+/// floatAt(bytes, 16);
+/// ```
 export fun floatAt(bytes: Bytes, at: Int): Float {
     const high = bytes.at(at + 3);
     const third = bytes.at(at + 2);

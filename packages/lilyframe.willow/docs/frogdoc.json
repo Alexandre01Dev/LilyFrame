@@ -12,6 +12,14 @@
     {
       "path": "setup.md",
       "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Compose an orbiting product preview"
     }
   ],
   "api": "api.json",
@@ -19,6 +27,10 @@
     {
       "path": "examples/main.fletx",
       "title": "Compose scene nodes"
+    },
+    {
+      "path": "examples/advanced.fletx",
+      "title": "Compose an orbiting product preview"
     },
     {
       "path": "examples/project.pad",

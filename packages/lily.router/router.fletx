@@ -43,9 +43,29 @@ import lily.router.paths.{Pattern, Params, compile, matches, rank, splitAddress,
     toInt, fill, params};
 
 /// A route: an address pattern and what to show there.
-export record Route { pattern: String, view: fun(Match): Node }
+export record Route { pattern: String,
+    ///
+    /// **Failure behavior**
+    ///
+    /// Call only on a matching destination. The renderer is application code and can throw.
+    ///
+    /// @example
+    /// ```froglet
+    /// noteRoute.view(destination);
+    /// ```
+    view: fun(Match): Node
+}
 
 /// A route for `pattern`, shown by `view`.
+///
+/// **Failure behavior**
+///
+/// Pattern checking happens when the route is registered.
+///
+/// @example
+/// ```froglet
+/// route("/notes/{id:int}", showNote);
+/// ```
 export fun route(pattern: String, view: fun(Match): Node): Route {
     return Route(pattern: pattern, view: view);
 }
@@ -79,10 +99,29 @@ export enum Outcome {
 export record Table { patterns: List<Pattern>, guards: List<fun(Match): Decision> }
 
 /// The most redirects one navigation follows.
+///
+/// **Failure behavior**
+///
+/// The current bound is eight. A further redirect yields Outcome.Loop.
+///
+/// @example
+/// ```froglet
+/// maxRedirects();
+/// ```
 export fun maxRedirects(): Int {
     return 8;
 }
 
+/// Create an independent empty routing table.
+///
+/// **Failure behavior**
+///
+/// With no patterns, every address resolves to NotFound.
+///
+/// @example
+/// ```froglet
+/// table();
+/// ```
 export fun table(): Table {
     List<Pattern> patterns = [];
     List<fun(Match): Decision> guards = [];
@@ -91,6 +130,15 @@ export fun table(): Table {
 
 /// Adds a route's pattern; answers why it cannot be read ("" when it can). A pattern that cannot be read keeps its
 /// place (the routes after it keep their index) and matches nothing.
+///
+/// **Failure behavior**
+///
+/// Check the returned string. An invalid pattern reserves its index but cannot match.
+///
+/// @example
+/// ```froglet
+/// addPattern(routes, "/notes/{id:int}");
+/// ```
 export fun addPattern(t: Table, source: String): String {
     Pattern p = compile(source);
     t.patterns.add(p);
@@ -98,11 +146,29 @@ export fun addPattern(t: Table, source: String): String {
 }
 
 /// Adds a guard, asked after those added before it.
+///
+/// **Failure behavior**
+///
+/// Earlier guards can prevent this callback from running. A thrown error propagates.
+///
+/// @example
+/// ```froglet
+/// addGuard(routes, requireLogin);
+/// ```
 export fun addGuard(t: Table, guard: fun(Match): Decision) {
     t.guards.add(guard);
 }
 
 /// The route that fits `address` best, with what it takes; `route` is -1 when none fits.
+///
+/// **Failure behavior**
+///
+/// A miss sets route to -1. Check it before indexing a list of views.
+///
+/// @example
+/// ```froglet
+/// find(routes, "/notes/7?tab=history");
+/// ```
 export fun find(t: Table, address: String): Match {
     var parts = splitAddress(address);
     String path = normalize(parts.path);
@@ -127,6 +193,15 @@ export fun find(t: Table, address: String): Match {
 }
 
 /// The first answer of the guards that is not `Allow`, or `Allow`.
+///
+/// **Failure behavior**
+///
+/// Handle Block and Redirect explicitly. This call does not follow redirects.
+///
+/// @example
+/// ```froglet
+/// ask(routes, destination);
+/// ```
 export fun ask(t: Table, m: Match): Decision {
     for (guard in t.guards) {
         Decision d = guard(m);
@@ -154,6 +229,15 @@ fun redirectOf(d: Decision): String {
 }
 
 /// Where a navigation to `address` comes to, the guards asked and their redirects followed.
+///
+/// **Failure behavior**
+///
+/// Handle NotFound, Blocked and Loop as distinct outcomes. Guard exceptions propagate.
+///
+/// @example
+/// ```froglet
+/// resolve(routes, "/private");
+/// ```
 export fun resolve(t: Table, address: String): Outcome {
     String at = address;
     for (step in 0..(maxRedirects() + 1)) {
@@ -176,6 +260,15 @@ export fun resolve(t: Table, address: String): Outcome {
 
 /// An outcome in a line, for tests and logs: "show /reservations/{id:int} /reservations/42", "not found /nope",
 /// "blocked", "loop /login".
+///
+/// **Failure behavior**
+///
+/// Use the actual outcome to branch. The label is for diagnostics.
+///
+/// @example
+/// ```froglet
+/// describe(resolve(routes, "/notes/7"));
+/// ```
 export fun describe(o: Outcome): String {
     return match (o) {
         Outcome.Show(m) => "show " + m.pattern + " " + m.address,
@@ -188,21 +281,57 @@ export fun describe(o: Outcome): String {
 // ------------------------------------------------------------------------------------------------- reading a match
 
 /// The value `name` took in the path ("" when the route has no such parameter).
+///
+/// **Failure behavior**
+///
+/// A missing parameter returns an empty string.
+///
+/// @example
+/// ```froglet
+/// param(destination, "slug");
+/// ```
 export fun param(m: Match, name: String): String {
     return get(m.params, name) ?? "";
 }
 
 /// The number `name` took in the path (a `{name:int}` parameter); 0 when it is not a number.
+///
+/// **Failure behavior**
+///
+/// Missing or malformed values become zero. Match an integer segment first.
+///
+/// @example
+/// ```froglet
+/// intParam(destination, "id");
+/// ```
 export fun intParam(m: Match, name: String): Int {
     return toInt(param(m, name));
 }
 
 /// The first value of `name` in the address's query, or null.
+///
+/// **Failure behavior**
+///
+/// A missing key returns null. A present key may have an empty value.
+///
+/// @example
+/// ```froglet
+/// query(destination, "tab");
+/// ```
 export fun query(m: Match, name: String): String? {
     return get(m.query, name);
 }
 
 /// The address a pattern gives with these values, each encoded: pathFor("/reservations/{id:int}", ["id"], ["42"]).
+///
+/// **Failure behavior**
+///
+/// Supply paired names and values. Missing substitutions produce empty segments. Invalid patterns pass through unchanged.
+///
+/// @example
+/// ```froglet
+/// pathFor("/notes/{id}", ["id"], ["7"]);
+/// ```
 export fun pathFor(pattern: String, names: List<String>, values: List<String>): String {
     return fill(pattern, params(names, values));
 }
@@ -248,6 +377,15 @@ fun replaceSetup(next: Setup) {
 }
 
 /// Where the next [`startRouter`] keeps the address: `Mode.Hash` unless this says otherwise.
+///
+/// **Failure behavior**
+///
+/// Choose a mode before startup. Path mode requires the host to serve deep links.
+///
+/// @example
+/// ```froglet
+/// routerMode(Mode.Memory);
+/// ```
 export fun routerMode(mode: Mode) {
     replaceSetup(Setup(table: setup[0].table, views: setup[0].views, mode: mode));
 }
@@ -255,6 +393,15 @@ export fun routerMode(mode: Mode) {
 /// Starts the router on these routes and shows the route of the current address. The mode is [`routerMode`]'s
 /// (`Hash` by default); guards added before stay. A pattern that cannot be read is reported on the console and
 /// matches nothing.
+///
+/// **Failure behavior**
+///
+/// Malformed patterns are logged and cannot match. Register initial guards before startup.
+///
+/// @example
+/// ```froglet
+/// startRouter([route("/", home), route("/notes/{id:int}", showNote)]);
+/// ```
 export fun startRouter(routes: List<Route>) {
     Mode mode = setup[0].mode;
     List<Pattern> patterns = [];
@@ -278,26 +425,71 @@ export fun startRouter(routes: List<Route>) {
 }
 
 /// Adds a guard, asked before every navigation after those added before it.
+///
+/// **Failure behavior**
+///
+/// The first decision other than Allow wins. Cyclic redirects are bounded.
+///
+/// @example
+/// ```froglet
+/// guard(requireLogin);
+/// ```
 export fun guard(check: fun(Match): Decision) {
     addGuard(setup[0].table, check);
 }
 
 /// Calls `listener` after each navigation, with where it went (a route of -1 when no route has the address).
+///
+/// **Failure behavior**
+///
+/// Listeners can receive a match with route -1. Register once to avoid duplicate updates.
+///
+/// @example
+/// ```froglet
+/// onNavigated(updateTitle);
+/// ```
 export fun onNavigated(listener: fun(Match): Void) {
     listened.add(listener);
 }
 
 /// Goes to `address` ("/reservations/42?tab=lines"), as a new step of the history.
+///
+/// **Failure behavior**
+///
+/// Guards can block or redirect navigation. A missing route goes to the fallback view.
+///
+/// @example
+/// ```froglet
+/// go("/notes/7");
+/// ```
 export fun go(address: String) {
     navigate(address, 0);
 }
 
 /// Goes to `address` in place of the current step of the history.
+///
+/// **Failure behavior**
+///
+/// Guards still apply. The previous address at this step is replaced on success.
+///
+/// @example
+/// ```froglet
+/// replace("/login");
+/// ```
 export fun replace(address: String) {
     navigate(address, 1);
 }
 
 /// Goes back one step, as the browser's Back.
+///
+/// **Failure behavior**
+///
+/// At the first memory entry this has no effect. Browser history can leave the app.
+///
+/// @example
+/// ```froglet
+/// back();
+/// ```
 export fun back() {
     if (setup[0].mode != Mode.Memory) {
         history.back();
@@ -311,6 +503,15 @@ export fun back() {
 
 /// Where the router is: the current match, or null before [`startRouter`]. A hole or an effect that reads it follows
 /// the navigations.
+///
+/// **Failure behavior**
+///
+/// Before startup there may be no match. Check for null before reading it.
+///
+/// @example
+/// ```froglet
+/// current();
+/// ```
 export fun current(): Match? {
     Int seen = revision();
     if (seen < 0 || shown.length == 0) {
@@ -320,12 +521,30 @@ export fun current(): Match? {
 }
 
 /// The current path ("/" before [`startRouter`]); followed as [`current`] is.
+///
+/// **Failure behavior**
+///
+/// With no current match this returns "/". Use current to distinguish that state.
+///
+/// @example
+/// ```froglet
+/// currentPath();
+/// ```
 export fun currentPath(): String {
     Match? m = current();
     return if (m == null) "/" else m.path;
 }
 
 /// What a link to `address` writes in its `href`: "#/x" in `Hash` and `Memory` modes, "/x" in `Path` mode.
+///
+/// **Failure behavior**
+///
+/// This formats the address without resolving it. The resulting link can lead to a missing route.
+///
+/// @example
+/// ```froglet
+/// hrefOf("/notes/7");
+/// ```
 export fun hrefOf(address: String): String {
     String clean = if (address.startsWith("/")) address else "/" + address;
     return if (setup[0].mode == Mode.Path) clean else "#" + clean;
@@ -434,6 +653,15 @@ fun commit(m: Match, asked: String, how: Int) {
 // ------------------------------------------------------------------------------------------------------ the views
 
 /// The current route's view; `notFound` when no route has the address.
+///
+/// **Failure behavior**
+///
+/// Provide a fallback that can render before the first match and on unknown paths.
+///
+/// @example
+/// ```froglet
+/// RouterView(notFound);
+/// ```
 export fun RouterView(notFound: fun(): Node): Node {
     return <div class="lily-router">{currentView(notFound)}</div>;
 }
@@ -449,6 +677,15 @@ fun currentView(notFound: fun(): Node): Node {
 /// A link to `to` that navigates without reloading the page; with Ctrl, Cmd, Shift, Alt or another button than the
 /// main one, it is left to the browser (a new tab). It carries aria-current="page" while its address is the current
 /// path, for styles.
+///
+/// **Failure behavior**
+///
+/// The target is resolved on navigation. Its guards may block or redirect the click.
+///
+/// @example
+/// ```froglet
+/// RouteLink("/notes/7", children);
+/// ```
 export fun RouteLink(to: String, children: List<Node>): Node {
     return <a href={hrefOf(to)} aria-current={currentMark(to)} onClick={fun(e: Event) {
         if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button != 0) {

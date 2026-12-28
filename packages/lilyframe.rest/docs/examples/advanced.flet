@@ -1,0 +1,12 @@
+import lilyframe.rest.{RequestPath};
+
+fun page(after: Int): String {
+    const target = RequestPath("/notes");
+    target.query("field", "title");
+    target.query("value", "\"C++ & tea\"");
+    target.query("after", str(after));
+    target.query("limit", "10");
+    return target.url();
+}
+print(page(0));
+print(page(37));

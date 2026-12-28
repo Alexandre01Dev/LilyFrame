@@ -26,3 +26,5 @@ db.close();
 Map required String, Int, Bool and Float fields. Register a parent before using field("parentId", "Int", "parents"). The mapper creates missing tables. Apply schema changes with a named database migration. A page returns items and a next cursor. Zero marks the end.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

@@ -12,6 +12,14 @@
     {
       "path": "setup.md",
       "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Keep validation and page history in sync"
     }
   ],
   "api": "api.json",
@@ -19,6 +27,10 @@
     {
       "path": "examples/main.flet",
       "title": "Validate a field and advance a cursor"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Keep validation and page history in sync"
     },
     {
       "path": "examples/project.pad",

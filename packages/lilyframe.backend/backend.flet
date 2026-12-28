@@ -4,6 +4,15 @@ extern "lilykit" {
 }
 
 /// One UTF-8 reply per call. No database or host pointers cross the boundary.
+///
+/// **Failure behavior**
+///
+/// Missing operations raise LILY_UNSUPPORTED. Native faults become LILY_ errors, including LILY_BACKEND for internal failures. Loading the native file requires a matching grant.
+///
+/// @example
+/// ```froglet
+/// adapter("version");
+/// ```
 export fun adapter(operation: String, key: String = "", payload: String = ""): String {
     const reply = lily_call(operation, key, payload);
     if (!reply.startsWith("+")) { throw Error("LILY_" + reply, "Operation failed: " + operation); }

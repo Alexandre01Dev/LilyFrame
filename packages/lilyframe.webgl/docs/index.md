@@ -16,3 +16,5 @@ if (context != null) {
 Supply the graphic_angle and lilyframe_webgl native files, grant ffi and provide ANGLE for the target. openContext takes width, height, version and an optional depth flag.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

@@ -12,6 +12,14 @@
     {
       "path": "setup.md",
       "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Compose ownership and role rules"
     }
   ],
   "api": "api.json",
@@ -19,6 +27,10 @@
     {
       "path": "examples/main.flet",
       "title": "Check a role in a view"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Compose ownership and role rules"
     },
     {
       "path": "examples/project.pad",

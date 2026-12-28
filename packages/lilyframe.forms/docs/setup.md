@@ -1,6 +1,6 @@
 # Project setup
 
-Place the two example files in a project folder such as examples/guide beside a sibling packages directory at the repository root. The paths in this example refer to local packages. Adjust them if your workspace uses another layout.
+Place the three files from the examples directory in a project folder such as examples/guide beside a sibling packages directory at the repository root. The paths in this example refer to local packages. Adjust them if your workspace uses another layout.
 
 [Local manifest](examples/project.pad)
 
@@ -24,4 +24,4 @@ frog check --no-fix main.flet
 
 Validate again on the server. Keep one Pages object per list and reset it when changing owner or filters.
 
-[Return to the guide](index.md)
+[First example](index.md) · [Function reference](reference.md) · [Advanced tutorial](advanced.md)

@@ -9,6 +9,15 @@
 /// registry (and canon.i18n builds for the web): one source of CLDR's rules, every language it knows.
 
 /// "zero", "one", "two", "few", "many" or "other".
+///
+/// **Failure behavior**
+///
+/// An unrecognized locale falls back to the default plural rule.
+///
+/// @example
+/// ```froglet
+/// category("en", 2);
+/// ```
 export fun category(locale: String, n: Int): String {
     Int abs = if (n < 0) -n else n;
     String language = locale;
@@ -62,6 +71,15 @@ export fun category(locale: String, n: Int): String {
 }
 
 /// The categories a language uses, "other" last: what a plural message of that language must cover.
+///
+/// **Failure behavior**
+///
+/// An unrecognized locale uses the default one and other categories.
+///
+/// @example
+/// ```froglet
+/// categories("en");
+/// ```
 export fun categories(locale: String): List<String> {
     String language = locale;
     Int dash = locale.indexOf("-");

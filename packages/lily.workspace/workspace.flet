@@ -1,9 +1,27 @@
 /// Shared source of lily.workspace. Hosts supply their own views and permissions.
 export record Panel {
-    id: String, slot: String, title: String, command: String, permission: String
+    /// Stable panel identifier.
+    id: String,
+    /// Workspace slot where this panel appears.
+    slot: String,
+    /// Title displayed to the user.
+    title: String,
+    /// Command invoked to open the panel.
+    command: String,
+    /// Permission required for visibility.
+    permission: String
 }
 
 /// User preferences are an ordering hint, never permission to add a panel.
+///
+/// **Failure behavior**
+///
+/// Unknown or repeated preferences are ignored. Remaining available ids are appended.
+///
+/// @example
+/// ```froglet
+/// ordered("logs,files", ["files", "logs", "preview"]);
+/// ```
 export fun ordered(raw: String, available: List<String>): List<String> {
     List<String> result = [];
     var source = raw + ",";
@@ -30,11 +48,33 @@ fun validId(value: String): Bool {
 
 /// Only identifiers travel between applications. Hosts bind commands locally.
 export class Registry {
+    /// Accepted placement names.
     var slots: List<String> = [];
+    /// Panels registered in insertion order.
     var entries: List<Panel> = [];
+    /// Initialize `Registry`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Only configured slots accept panels. Check the registration result for unknown slots.
+    ///
+    /// @example
+    /// ```froglet
+    /// Registry(["left", "right"]);
+    /// ```
     init(slots: List<String>) {
         for (slot in slots) { if (validId(slot) && !this.slots.contains(slot)) { this.slots.add(slot); } }
     }
+    /// Add a panel under an owner-qualified identifier.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Returns false for invalid ids, unknown slots, blank or oversized titles and duplicate owner and panel pairs.
+    ///
+    /// @example
+    /// ```froglet
+    /// panels.register("editor", inspector);
+    /// ```
     fun register(owner: String, item: Panel): Bool {
         if (!validId(owner) || !validId(item.id) || !this.slots.contains(item.slot) ||
             item.title.trim() == "" || item.title.length > 120 || !validId(item.command) ||
@@ -45,11 +85,31 @@ export class Registry {
             command: item.command, permission: item.permission));
         return true;
     }
+    /// Remove all contributions from the named owner.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An unknown owner leaves the registry unchanged.
+    ///
+    /// @example
+    /// ```froglet
+    /// panels.remove("editor");
+    /// ```
     fun remove(owner: String) {
         List<Panel> kept = [];
         for (row in this.entries) { if (!row.id.startsWith(owner + ":")) { kept.add(row); } }
         this.entries = kept;
     }
+    /// Filter a slot by grants and apply the user's preferred order.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Missing grants exclude the corresponding panels. Unknown slots yield an empty list.
+    ///
+    /// @example
+    /// ```froglet
+    /// panels.visible("left", ["project.read"], "editor:files");
+    /// ```
     fun visible(slot: String, grants: List<String>, preference: String): List<Panel> {
         List<String> ids = [];
         for (row in this.entries) {
@@ -64,6 +124,15 @@ export class Registry {
 }
 
 /// Keep both panes usable. Below twice the minimum they share the remaining area.
+///
+/// **Failure behavior**
+///
+/// A nonpositive extent gives zero. Excessive minimum sizes split the available space in half.
+///
+/// @example
+/// ```froglet
+/// splitPosition(900, 20, 160);
+/// ```
 export fun splitPosition(extent: Int, requested: Int, minimum: Int): Int {
     if (extent <= 0) { return 0; }
     var low = if (minimum < 0) 0 else if (minimum > extent / 2) extent / 2 else minimum;
@@ -73,6 +142,15 @@ export fun splitPosition(extent: Int, requested: Int, minimum: Int): Int {
 }
 
 /// Use the nearest outer quarter. The host can reserve a tab strip above it.
+///
+/// **Failure behavior**
+///
+/// Use positive dimensions. Points outside the edge bands target the center.
+///
+/// @example
+/// ```froglet
+/// dropZone(10.0, 60.0, 320.0, 180.0);
+/// ```
 export fun dropZone(x: Float, y: Float, w: Float, h: Float): String {
     if (w <= 0.0 || h <= 0.0) { return "center"; }
     var fx = x / w;

@@ -14,3 +14,5 @@ print(tabs.join(", "));
 Pass a comma-separated order and an authorized list to ordered. Unknown or repeated entries are skipped. The result also includes new panels. splitPosition and dropZone support interactive docking.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

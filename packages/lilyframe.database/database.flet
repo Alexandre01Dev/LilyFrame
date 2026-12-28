@@ -1,33 +1,148 @@
 include std.json as json;
 import lilyframe.backend.{adapter};
 
-export record Statement { sql: String, values: List<String> }
-export record Column { name: String, type: String, reference: String }
+/// Parameterized SQL and its ordered bindings.
+export record Statement {
+    /// SQL with placeholders appropriate to the selected driver.
+    sql: String,
+    /// Bindings in placeholder order.
+    values: List<String>
+}
+/// A column definition used during model registration.
+export record Column {
+    /// Column identifier.
+    name: String,
+    /// Froglet scalar type name.
+    type: String,
+    /// Referenced parent table, empty for a scalar.
+    reference: String
+}
 
+/// Describe a required column, optionally referring to an earlier table by integer id.
+///
+/// **Failure behavior**
+///
+/// Construction accepts strings. Registration rejects an invalid name, scalar type or reference with LILY_INVALID_INPUT.
+///
+/// @example
+/// ```froglet
+/// field("authorId", "Int", "authors");
+/// ```
 export fun field(name: String, kind: String, reference: String = ""): Column {
     return Column(name: name, type: kind, reference: reference);
 }
 
 /// The process chooses its database once from LILY_DRIVER and LILY_DSN.
 export class Database {
+    /// Name of the selected database driver.
     var driver: String;
+    /// Initialize `Database`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing native driver stops loading. Driver or connection failures can report LILY_BACKEND. Close the pool when finished.
+    ///
+    /// @example
+    /// ```froglet
+    /// Database();
+    /// ```
     init() { this.driver = adapter("open"); }
+    /// Release the process database pool after all users finish.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A second close is harmless. A driver close failure surfaces as LILY_BACKEND.
+    ///
+    /// @example
+    /// ```froglet
+    /// db.close();
+    /// ```
     fun close() { adapter("close"); }
+    /// Read Unix time in milliseconds for expiry calculations.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An unavailable clock operation reports LILY_UNSUPPORTED. The value follows wall time and can move backwards.
+    ///
+    /// @example
+    /// ```froglet
+    /// db.now();
+    /// ```
     fun now(): Int { return json.decode<Int>(adapter("clock")); }
 
+    /// Bind string parameters and return a JSON array with one object per row.
+    ///
+    /// **Failure behavior**
+    ///
+    /// SQL errors, driver timeouts and scan failures surface as LILY_BACKEND. PostgreSQL uses numbered markers starting at $1.
+    ///
+    /// @example
+    /// ```froglet
+    /// db.query(Statement(sql: "SELECT ? AS title", values: ["Sample"]));
+    /// ```
     fun query(statement: Statement): String {
         return adapter("query", "", json.encode<Statement>(statement));
     }
+    /// Execute ordered statements on a single transaction.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An empty batch raises LILY_INVALID_INPUT. A failed statement aborts the transaction and reports LILY_BACKEND. MySQL may commit DDL implicitly.
+    ///
+    /// @example
+    /// ```froglet
+    /// db.transaction([debit, credit]);
+    /// ```
     fun transaction(statements: List<Statement>) {
         adapter("transaction", "", json.encode<List<Statement>>(statements));
     }
+    /// Apply a named migration once and record completion in lily_versions.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Invalid version names and empty batches raise LILY_INVALID_INPUT. Database errors raise LILY_BACKEND. An already applied version is skipped.
+    ///
+    /// @example
+    /// ```froglet
+    /// db.migrate("addStatusV2", [addStatus]);
+    /// ```
     fun migrate(version: String, statements: List<Statement>) {
         adapter("migrate", version, json.encode<List<Statement>>(statements));
     }
+    /// Read the maximum page size from LILY_PAGE_LIMIT.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Missing, malformed or out-of-range settings fall back to 100.
+    ///
+    /// @example
+    /// ```froglet
+    /// db.pageLimit();
+    /// ```
     fun pageLimit(): Int { return json.decode<Int>(adapter("pageLimit")); }
+    /// Register an ORM schema and create its table if needed.
+    ///
+    /// **Failure behavior**
+    ///
+    /// LILY_INVALID_INPUT covers duplicate or reserved columns, unknown types and unresolved references. Missing columns on an existing table can cause LILY_BACKEND. Apply a migration first.
+    ///
+    /// @example
+    /// ```froglet
+    /// db.register("tasks", [field("title", "String")]);
+    /// ```
     fun register(table: String, fields: List<Column>) {
         adapter("map", table, json.encode<List<Column>>(fields));
     }
+    /// Send an owner-scoped operation and a JSON member fragment to the mapper.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Expect LILY_INVALID_INPUT for an unknown model or bad argument, LILY_NOT_FOUND for a missing row, LILY_CONFLICT for stale revisions and LILY_BACKEND for driver errors.
+    ///
+    /// @example
+    /// ```froglet
+    /// db.execute("get", "tasks", "ada", "\"id\":1");
+    /// ```
     fun execute(op: String, table: String, owner: String, argument: String): String {
         return adapter(op, table, "{\"owner\":" + json.quote(owner) + "," + argument + "}");
     }

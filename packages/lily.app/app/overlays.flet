@@ -19,8 +19,11 @@ import lily.app.access.{Access, Rule, allows, describe, nobody};
 
 /// Why a window could not be opened or an address read; `Fine` when it could. (The web build has no Result yet.)
 export enum AppError {
+    /// Operation completed without a stack error.
     Fine,
+    /// No overlay with the supplied name exists.
     UnknownOverlay(String),
+    /// The named section is absent from the requested overlay.
     UnknownSection(String, String),
     /// The rule of the window or the section refuses the person: what was asked, and the rule.
     Denied(String, String),
@@ -28,6 +31,16 @@ export enum AppError {
     NoSuchAddress(String)
 }
 
+/// Render the result of an overlay operation for a person.
+///
+/// **Failure behavior**
+///
+/// The Fine variant represents success. Use isFine for branching instead of comparing text.
+///
+/// @example
+/// ```froglet
+/// describeError(result);
+/// ```
 export fun describeError(error: AppError): String {
     return match (error) {
         AppError.Fine => "",
@@ -39,8 +52,27 @@ export fun describeError(error: AppError): String {
 }
 
 /// The four kinds of window.
-export enum OverlayKind { Sheet, Dialog, Drawer, Palette }
+export enum OverlayKind {
+    /// Window with navigable sections.
+    Sheet,
+    /// Prompt that can return a result.
+    Dialog,
+    /// Panel alongside the workspace.
+    Drawer,
+    /// Searchable list of available commands.
+    Palette
+}
 
+/// Convert an overlay kind to its declaration spelling.
+///
+/// **Failure behavior**
+///
+/// The enum determines the name. Parse external values before constructing it.
+///
+/// @example
+/// ```froglet
+/// kindName(OverlayKind.Sheet);
+/// ```
 export fun kindName(kind: OverlayKind): String {
     return match (kind) {
         OverlayKind.Sheet => "sheet",
@@ -51,27 +83,110 @@ export fun kindName(kind: OverlayKind): String {
 }
 
 /// A section of a sheet: its name, its address segment, the key of its title, and who may see it.
-export record SectionDef { name: String, slug: String, titleKey: String, rule: Rule }
+export record SectionDef {
+    /// Name used by the section dispatcher.
+    name: String,
+    /// Path segment for deep links.
+    slug: String,
+    /// Translation key for the visible title.
+    titleKey: String,
+    /// Condition for showing and opening the section.
+    rule: Rule
+}
 
 /// A window an app declares; `address` is "" when it has none.
-export record OverlayDef { name: String, kind: OverlayKind, address: String, titleKey: String, rule: Rule, sections: List<SectionDef> }
+export record OverlayDef {
+    /// Identifier used when opening the overlay.
+    name: String,
+    /// Window style and interaction model.
+    kind: OverlayKind,
+    /// Base address for links, empty for an unaddressed window.
+    address: String,
+    /// Translation key for the window title.
+    titleKey: String,
+    /// Condition for opening this overlay.
+    rule: Rule,
+    /// Sections available on a sheet.
+    sections: List<SectionDef>
+}
 
 /// An open window: what it is, its current section, the element to focus when it closes, what a dialog was opened
 /// with, and what to call with the value it closes with.
-export record Entry { overlay: OverlayDef, section: String, returnFocus: String, payload: String, onClose: fun(String): Void }
+export record Entry {
+    /// Definition of the open window.
+    overlay: OverlayDef,
+    /// Selected section name.
+    section: String,
+    /// DOM id to focus after closing.
+    returnFocus: String,
+    /// Input supplied by the opener.
+    payload: String,
+    /// Deliver the result to the code that opened this window.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A callback may throw. Normally closeTop invokes it exactly once for the removed entry.
+    ///
+    /// @example
+    /// ```froglet
+    /// entry.onClose("accepted");
+    /// ```
+    onClose: fun(String): Void
+}
 
 /// The windows above the workspace, the top one last.
-export record Stack { overlays: List<OverlayDef>, entries: List<Entry>, who: List<Access>, versions: List<Int>, base: String }
+export record Stack {
+    /// Definitions the host can open.
+    overlays: List<OverlayDef>,
+    /// Open windows in stacking order.
+    entries: List<Entry>,
+    /// Single mutable slot containing current access.
+    who: List<Access>,
+    /// Change counter used by reactive views.
+    versions: List<Int>,
+    /// Address to display when no window supplies one.
+    base: String
+}
 
+/// Describe a named overlay section and its access rule.
+///
+/// **Failure behavior**
+///
+/// Construction does not check uniqueness. Validate section names and slugs before declaration.
+///
+/// @example
+/// ```froglet
+/// section("Account", "account", "settings.account", everyone());
+/// ```
 export fun section(name: String, slug: String, titleKey: String, rule: Rule): SectionDef {
     return SectionDef(name: name, slug: slug, titleKey: titleKey, rule: rule);
 }
 
+/// Build an overlay definition before adding sections or registering it.
+///
+/// **Failure behavior**
+///
+/// Address and name conflicts belong to declaration validation. This creates a definition only.
+///
+/// @example
+/// ```froglet
+/// overlay("Settings", OverlayKind.Sheet, "/settings", "settings.title", everyone());
+/// ```
 export fun overlay(name: String, kind: OverlayKind, address: String, titleKey: String, rule: Rule): OverlayDef {
     List<SectionDef> none = [];
     return OverlayDef(name: name, kind: kind, address: address, titleKey: titleKey, rule: rule, sections: none);
 }
 
+/// Create an overlay stack for the supplied identity.
+///
+/// **Failure behavior**
+///
+/// The initial stack has no windows. Check isEmpty before top.
+///
+/// @example
+/// ```froglet
+/// newStack(nobody());
+/// ```
 export fun newStack(who: Access): Stack {
     List<OverlayDef> overlays = [];
     List<Entry> entries = [];
@@ -81,15 +196,43 @@ export fun newStack(who: Access): Stack {
 }
 
 /// Declares a window.
+///
+/// **Failure behavior**
+///
+/// Ensure names and addresses are unique before registering definitions.
+///
+/// @example
+/// ```froglet
+/// declare(stack, settings);
+/// ```
 export fun declare(stack: Stack, def: OverlayDef) {
     stack.overlays.add(def);
 }
 
+/// Read the active access context from a stack.
+///
+/// **Failure behavior**
+///
+/// An anonymous stack returns the anonymous Access value, not a missing value.
+///
+/// @example
+/// ```froglet
+/// who(stack);
+/// ```
 export fun who(stack: Stack): Access {
     return stack.who[0];
 }
 
 /// Another person signs in: every window closes (what they may see is not what the last one could).
+///
+/// **Failure behavior**
+///
+/// Existing windows close as the identity changes. Their result callbacks can run.
+///
+/// @example
+/// ```froglet
+/// signIn(stack, access("ada", ["editor"]));
+/// ```
 export fun signIn(stack: Stack, person: Access) {
     closeAll(stack);
     stack.who[0] = person;
@@ -97,6 +240,15 @@ export fun signIn(stack: Stack, person: Access) {
 }
 
 /// Bumped at each change, for a view that redraws when it moves.
+///
+/// **Failure behavior**
+///
+/// The number tracks mutations within this stack only. Do not compare versions across independent stacks.
+///
+/// @example
+/// ```froglet
+/// version(stack);
+/// ```
 export fun version(stack: Stack): Int {
     return stack.versions[0];
 }
@@ -105,19 +257,58 @@ fun bump(stack: Stack) {
     stack.versions[0] = stack.versions[0] + 1;
 }
 
+/// Check whether there is a top entry to read.
+///
+/// **Failure behavior**
+///
+/// Returns true for a new stack or after all windows close.
+///
+/// @example
+/// ```froglet
+/// isEmpty(stack);
+/// ```
 export fun isEmpty(stack: Stack): Bool {
     return stack.entries.length == 0;
 }
 
+/// Count currently open windows.
+///
+/// **Failure behavior**
+///
+/// An empty stack has depth zero.
+///
+/// @example
+/// ```froglet
+/// depth(stack);
+/// ```
 export fun depth(stack: Stack): Int {
     return stack.entries.length;
 }
 
 /// The window on top; check [`isEmpty`] first.
+///
+/// **Failure behavior**
+///
+/// Reading an empty stack can cause an index error. Check isEmpty first.
+///
+/// @example
+/// ```froglet
+/// top(stack);
+/// ```
 export fun top(stack: Stack): Entry {
     return stack.entries[stack.entries.length - 1];
 }
 
+/// Check whether a window operation succeeded.
+///
+/// **Failure behavior**
+///
+/// Any error variant yields false. Keep the result if you need to explain the rejection.
+///
+/// @example
+/// ```froglet
+/// isFine(openWindow(stack, "Settings", "", "toolbar"));
+/// ```
 export fun isFine(error: AppError): Bool {
     return match (error) {
         AppError.Fine => true,
@@ -126,6 +317,15 @@ export fun isFine(error: AppError): Bool {
 }
 
 /// The place of the window named `name` among the declared ones, -1 when there is none.
+///
+/// **Failure behavior**
+///
+/// An unknown overlay returns -1. Check before indexing the definitions.
+///
+/// @example
+/// ```froglet
+/// find(stack, "Settings");
+/// ```
 export fun find(stack: Stack, name: String): Int {
     for (i in 0..stack.overlays.length) {
         if (stack.overlays[i].name == name) {
@@ -138,6 +338,16 @@ export fun find(stack: Stack, name: String): Int {
 /// A section chosen for a window, or why none could be.
 record Choice { section: String, error: AppError }
 
+/// Locate a section by name in a definition.
+///
+/// **Failure behavior**
+///
+/// An unknown section returns -1.
+///
+/// @example
+/// ```froglet
+/// sectionIndex(settings, "Account");
+/// ```
 export fun sectionIndex(def: OverlayDef, name: String): Int {
     for (i in 0..def.sections.length) {
         if (def.sections[i].name == name) {
@@ -148,6 +358,15 @@ export fun sectionIndex(def: OverlayDef, name: String): Int {
 }
 
 /// The sections of `def` the person may see, in their declared order: the window's menu.
+///
+/// **Failure behavior**
+///
+/// No permitted sections produces an empty list. Custom predicate errors propagate.
+///
+/// @example
+/// ```froglet
+/// visibleSections(stack, settings);
+/// ```
 export fun visibleSections(stack: Stack, def: OverlayDef): List<SectionDef> {
     List<SectionDef> shown = [];
     for (s in def.sections) {
@@ -159,6 +378,15 @@ export fun visibleSections(stack: Stack, def: OverlayDef): List<SectionDef> {
 }
 
 /// Whether the person may open the window.
+///
+/// **Failure behavior**
+///
+/// Returns false when the applicable rules prevent opening. A custom access predicate may throw.
+///
+/// @example
+/// ```froglet
+/// mayOpen(stack, settings);
+/// ```
 export fun mayOpen(stack: Stack, def: OverlayDef): Bool {
     return allows(def.rule, who(stack));
 }
@@ -167,11 +395,29 @@ fun ignore(value: String): Void {
 }
 
 /// Opens `name` on top, at `section` ("" for its first visible one), remembering the focused element.
+///
+/// **Failure behavior**
+///
+/// Check the AppError for UnknownOverlay, UnknownSection or Denied. Reopening an existing window moves it to the top.
+///
+/// @example
+/// ```froglet
+/// openWindow(stack, "Settings", "Account", "toolbar");
+/// ```
 export fun openWindow(stack: Stack, name: String, section: String, returnFocus: String): AppError {
     return openWith(stack, name, section, returnFocus, "", ignore);
 }
 
 /// Opens a dialog with its message; `onClose` receives the value it closes with ("" when dismissed).
+///
+/// **Failure behavior**
+///
+/// Check the opening result before waiting for a callback. An unknown or denied window cannot provide a new result.
+///
+/// @example
+/// ```froglet
+/// askWindow(stack, "Confirm", "Remove note?", "delete", receive);
+/// ```
 export fun askWindow(stack: Stack, name: String, payload: String, returnFocus: String, onClose: fun(String): Void): AppError {
     return openWith(stack, name, "", returnFocus, payload, onClose);
 }
@@ -231,6 +477,15 @@ fun allowedSection(stack: Stack, def: OverlayDef, section: String): Choice {
 }
 
 /// Moves the top window to another of its sections.
+///
+/// **Failure behavior**
+///
+/// Unknown or denied sections produce an AppError. With no open window the result is Fine.
+///
+/// @example
+/// ```froglet
+/// selectSection(stack, "Account");
+/// ```
 export fun selectSection(stack: Stack, section: String): AppError {
     if (stack.entries.length == 0) {
         return AppError.Fine;
@@ -248,6 +503,15 @@ export fun selectSection(stack: Stack, section: String): AppError {
 
 /// Closes the top window with `result` (what a dialog gives back): its `onClose` runs, and the id of the element to
 /// focus again is returned ("" when nothing was open).
+///
+/// **Failure behavior**
+///
+/// An empty stack returns an empty focus id. Closing can run application callbacks.
+///
+/// @example
+/// ```froglet
+/// closeTop(stack, "accepted");
+/// ```
 export fun closeTop(stack: Stack, result: String): String {
     if (stack.entries.length == 0) {
         return "";
@@ -259,6 +523,15 @@ export fun closeTop(stack: Stack, result: String): String {
 }
 
 /// Closes every window, top first; the element to focus again.
+///
+/// **Failure behavior**
+///
+/// An empty stack needs no work. A result handler can still throw during a close.
+///
+/// @example
+/// ```froglet
+/// closeAll(stack);
+/// ```
 export fun closeAll(stack: Stack): String {
     String focus = "";
     while (stack.entries.length > 0) {
@@ -268,6 +541,15 @@ export fun closeAll(stack: Stack): String {
 }
 
 /// The address of the highest addressed window, with its section's segment; the base when none has one.
+///
+/// **Failure behavior**
+///
+/// Falls back to the stack's base when no visible entry has an address.
+///
+/// @example
+/// ```froglet
+/// address(stack);
+/// ```
 export fun address(stack: Stack): String {
     Int i = stack.entries.length - 1;
     while (i >= 0) {
@@ -286,6 +568,15 @@ export fun address(stack: Stack): String {
 
 /// Rebuilds the stack from an address (a link opened, Back): the windows above go, and the addressed window opens
 /// at the section the address names. The base closes everything.
+///
+/// **Failure behavior**
+///
+/// Check the returned AppError for an unknown path, unrecognized section or permission denial.
+///
+/// @example
+/// ```froglet
+/// restore(stack, "/settings/account");
+/// ```
 export fun restore(stack: Stack, path: String): AppError {
     String clean = if (path.length > 1 && path.endsWith("/")) path.substring(0, path.length - 1) else path;
     if (clean == stack.base || clean == "") {
@@ -327,6 +618,15 @@ export fun restore(stack: Stack, path: String): AppError {
 }
 
 /// The stack as text, bottom first: "Settings/Billing > Confirm".
+///
+/// **Failure behavior**
+///
+/// Treat this diagnostic text as a display value. Persist the address instead.
+///
+/// @example
+/// ```froglet
+/// describeStack(stack);
+/// ```
 export fun describeStack(stack: Stack): String {
     String out = "";
     for (i in 0..stack.entries.length) {
@@ -339,6 +639,15 @@ export fun describeStack(stack: Stack): String {
 /// The element Tab (or Shift+Tab with `backwards`) moves the focus to inside a window whose focusable elements are
 /// `ids`, in order: the focus wraps around and never leaves. From an element outside the window it goes to the first
 /// (the last backwards).
+///
+/// **Failure behavior**
+///
+/// An empty focus list returns an empty string.
+///
+/// @example
+/// ```froglet
+/// nextFocus(["save", "cancel"], "save", false);
+/// ```
 export fun nextFocus(ids: List<String>, current: String, backwards: Bool): String {
     if (ids.length == 0) {
         return "";

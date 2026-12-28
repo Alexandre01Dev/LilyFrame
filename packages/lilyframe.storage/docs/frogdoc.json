@@ -12,6 +12,14 @@
     {
       "path": "setup.md",
       "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Mount private binary attachments beside JSON routes"
     }
   ],
   "api": "api.json",
@@ -19,6 +27,10 @@
     {
       "path": "examples/main.flet",
       "title": "Mount private files"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Mount private binary attachments beside JSON routes"
     },
     {
       "path": "examples/project.pad",

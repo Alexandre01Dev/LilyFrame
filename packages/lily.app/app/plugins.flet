@@ -52,6 +52,7 @@ import lily.app.toml.{Document, TomlEntry, read};
 
 /// A command a plugin adds to the palette: what it opens.
 export class CommandDecl {
+    /// Command identifier.
     var id: String = "";
     /// Its label's text key: `title`, else its id.
     var title: String = "";
@@ -59,33 +60,53 @@ export class CommandDecl {
     var opens: String = "";
     /// What it opens as types ("KassinaReglages" or "Parametres.Notes"), once merged; "" when it is left out.
     var target: String = "";
+    /// Key combination declared by the plugin.
     var shortcut: String = "";
+    /// Source line of the command.
     var line: Int = 0;
 }
 
+/// Parsed identity, entry point, contributions and access requests of a plugin.
 export class PluginDecl {
+    /// Manifest path.
     var file: String = "";
+    /// Directory used to resolve plugin files.
     var folder: String = "";
     /// "plugin" or "module".
     var kind: String = "";
+    /// Plugin identifier.
     var id: String = "";
+    /// Declared plugin version.
     var version: String = "";
+    /// Runtime selected by the manifest.
     var runtime: String = "";
+    /// Entry module name.
     var module: String = "";
+    /// Supported modes.
     var modes: List<String> = [];
+    /// Panels to register.
     var panels: List<String> = [];
+    /// Palette commands.
     var commands: List<CommandDecl> = [];
+    /// Additional windows.
     var overlays: List<OverlayDecl> = [];
     /// The sheet each of `sections` goes into, as written.
     var sheets: List<String> = [];
+    /// Contributed sections.
     var sections: List<SectionDecl> = [];
+    /// Requested network access.
     var net: List<String> = [];
+    /// Requested filesystem access.
     var fs: List<String> = [];
+    /// Requested secret names.
     var secrets: List<String> = [];
+    /// Declared role names.
     var roles: List<String> = [];
+    /// Requested process access.
     var process: List<String> = [];
     /// The keys lily does not read, as "table.key = value" (the value as written).
     var extra: List<String> = [];
+    /// Source line for diagnostics.
     var line: Int = 1;
 }
 
@@ -103,6 +124,15 @@ fun warn(file: String, diags: List<Diag>, code: String, message: String, why: St
 }
 
 /// "kassina.reglages" -> "KassinaReglages"; "Notes" stays. Parts are split at '.', '-' and '_'.
+///
+/// **Failure behavior**
+///
+/// Distinct ids may normalize to similar names. Validate generated identifiers for collisions.
+///
+/// @example
+/// ```froglet
+/// typeNameOf("editor.outline");
+/// ```
 export fun typeNameOf(id: String): String {
     String out = "";
     Bool upper = true;
@@ -184,6 +214,15 @@ fun misplaced(doc: Document, file: String, diags: List<Diag>) {
 }
 
 /// Reads one lily.plugin.toml.
+///
+/// **Failure behavior**
+///
+/// Malformed or unsupported metadata appends diagnostics. Check them before using the declaration.
+///
+/// @example
+/// ```froglet
+/// readPlugin(text, "plugin.toml", "outline", diagnostics);
+/// ```
 export fun readPlugin(text: String, file: String, folder: String, diags: List<Diag>): PluginDecl {
     Document doc = read(text, file, diags);
     var plugin = PluginDecl();
@@ -334,6 +373,15 @@ fun windowOf(app: AppDecl, written: String): Int {
 
 /// Checks each plugin against the app and the others, then adds its windows and sections to the app, so that
 /// lily.app.check sees one app. What is wrong is reported in the plugin's file.
+///
+/// **Failure behavior**
+///
+/// Inspect diagnostics for conflicting declarations before emitting an application model.
+///
+/// @example
+/// ```froglet
+/// merge(app, plugins, diagnostics);
+/// ```
 export fun merge(app: AppDecl, plugins: List<PluginDecl>, diags: List<Diag>) {
     List<String> ids = [];
     List<String> modes = [];

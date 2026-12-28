@@ -19,3 +19,5 @@ async fun item(): String {
 Use a trusted HTTPS origin without a path. Numeric loopback addresses can use HTTP for development. GET, POST, PUT, PATCH and DELETE are available. The response cap is 4 MiB and the timeout is 12 seconds. The native operation waits synchronously even though the function returns a Future.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

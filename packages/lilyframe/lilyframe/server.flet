@@ -5,14 +5,31 @@ import lilyframe.{Action, Loader, actionPath};
 
 /// New for each request. Middleware can attach the authenticated identity or other application data.
 export class Context {
+    /// Incoming HTTP method.
     var method: String;
+    /// Requested route path.
     var path: String;
+    /// Raw request payload.
     var body: String;
+    /// Incoming HTTP headers.
     var headers: Map<String, String>;
+    /// Path parameters captured by the router.
     var params: Map<String, String>;
+    /// Query parameters for this request.
     var query: Map<String, String>;
+    /// Request-local values shared with middleware.
     var state: Map<String, String> = {};
 
+    /// Initialize `Context`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// This wraps an incoming HTTP request. Validate untrusted input before using it.
+    ///
+    /// @example
+    /// ```froglet
+    /// Context(request);
+    /// ```
     init(request: HttpRequest) {
         this.method = request.method;
         this.path = request.path;
@@ -22,46 +39,128 @@ export class Context {
         this.query = request.query as Map<String, String>;
     }
 
+    /// Look up a request header by its lowercase name.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An absent header returns null. Use a default only where absence is allowed.
+    ///
+    /// @example
+    /// ```froglet
+    /// ctx.header("Content-Type");
+    /// ```
     fun header(name: String): String? { return this.headers.get(name.toLower()); }
 }
 
 /// The body is already encoded. The adapter writes it once, after all filters have returned.
 export class Reply {
+    /// HTTP response status.
     var status: Int;
+    /// Response media type.
     var type: String;
+    /// Payload sent to the client.
     var body: String;
+    /// Extra response headers.
     var headers: Map<String, String> = {};
 
+    /// Initialize `Reply`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Choose a status, media type and body that agree. Transport errors can occur when the reply is sent.
+    ///
+    /// @example
+    /// ```froglet
+    /// Reply(200, "text/plain", "Ready");
+    /// ```
     init(status: Int, type: String, body: String) {
         this.status = status;
         this.type = type;
         this.body = body;
     }
 
+    /// Set a response header and return the same reply for chaining.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A repeated map key replaces its earlier value. The transport validates outgoing headers when written.
+    ///
+    /// @example
+    /// ```froglet
+    /// reply.header("Cache-Control", "no-store");
+    /// ```
     fun header(name: String, value: String): Reply {
         this.headers[name] = value;
         return this;
     }
 }
 
+/// Create a UTF-8 plain text reply.
+///
+/// **Failure behavior**
+///
+/// Construction does not validate status codes. Use a valid HTTP status before writing.
+///
+/// @example
+/// ```froglet
+/// textReply("ready", 200);
+/// ```
 export fun textReply(text: String, status: Int = 200): Reply {
     return Reply(status, "text/plain; charset=utf-8", text);
 }
 
+/// Wrap trusted HTML in a UTF-8 response.
+///
+/// **Failure behavior**
+///
+/// The helper passes markup through unchanged. Escape dynamic text before interpolation.
+///
+/// @example
+/// ```froglet
+/// htmlReply("<h1>Notes</h1>");
+/// ```
 export fun htmlReply(markup: String, status: Int = 200): Reply {
     return Reply(status, "text/html; charset=utf-8", markup);
 }
 
+/// Wrap already encoded JSON in a response.
+///
+/// **Failure behavior**
+///
+/// The helper does not parse the supplied JSON. Encode typed data before passing it in.
+///
+/// @example
+/// ```froglet
+/// jsonReply("{\"ok\":true}", 201);
+/// ```
 export fun jsonReply(encoded: String, status: Int = 200): Reply {
     return Reply(status, "application/json; charset=utf-8", encoded);
 }
 
 /// Only application-chosen public codes go into responses. Runtime exceptions remain private.
+///
+/// **Failure behavior**
+///
+/// The code is JSON-quoted. The caller chooses the HTTP error status and public identifier.
+///
+/// @example
+/// ```froglet
+/// problem(404, "not_found");
+/// ```
 export fun problem(status: Int, code: String): Reply {
     return jsonReply("{\"error\":" + json.quote(code) + "}", status);
 }
 
 /// Make public access an explicit decision at each registration.
+///
+/// **Failure behavior**
+///
+/// Always returns null and performs no identity check. Use only on deliberately public routes.
+///
+/// @example
+/// ```froglet
+/// publicAccess(ctx);
+/// ```
 export fun publicAccess(ctx: Context): Reply? { return null; }
 
 fun write(response: HttpResponse, result: Reply) {
@@ -71,6 +170,16 @@ fun write(response: HttpResponse, result: Reply) {
     for (name in result.headers) { response.header(name, result.headers[name]); }
 }
 
+/// Check for application/json while ignoring case and media parameters.
+///
+/// **Failure behavior**
+///
+/// Unsupported media types return false. This checks the media type only, not the body.
+///
+/// @example
+/// ```froglet
+/// jsonType("application/json; charset=utf-8");
+/// ```
 export fun jsonType(value: String): Bool {
     const at = value.indexOf(";");
     const media = if (at < 0) value else value.substring(0, at);
@@ -90,16 +199,53 @@ fun routeShape(path: String): String {
     return shape;
 }
 
+/// HTTP route registry with middleware, observers and request limits.
 export class LilyServer {
+    /// Underlying HTTP server.
     var http: HttpServer;
+    /// Configured origin for request checks.
     var origin: String;
+    /// Maximum accepted request body size.
     var bodyLimit: Int;
+    /// Middleware invoked before dispatch.
     var filters: List<fun(Context): Reply?> = [];
+    /// Callbacks that observe requests.
     var observers: List<fun(Context, Reply): Void> = [];
+    /// Route registrations used for duplicate detection.
     var registered: Set<String>;
+    /// Report an exception caught while serving a request.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Keep the callback non-throwing. The server has already prepared an internal error response.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.onFailure(ctx, fault);
+    /// ```
     var onFailure: fun(Context, Error): Void;
+    /// Build the fallback reply for an unmatched request.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The default handler returns a not-found reply. A custom handler can throw.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.missing(ctx);
+    /// ```
     var missing: fun(Context): Reply;
 
+    /// Initialize `LilyServer`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A nonpositive body limit raises LILY_LIMIT. Binding a port is a separate operation.
+    ///
+    /// @example
+    /// ```froglet
+    /// LilyServer("", 4096);
+    /// ```
     init(origin: String = "", bodyLimit: Int = 65536) {
         if (bodyLimit < 1) { throw Error("LILY_LIMIT", "Expected a positive body limit."); }
         this.onFailure = fun(ctx: Context, fault: Error) {};
@@ -110,9 +256,39 @@ export class LilyServer {
         this.bodyLimit = bodyLimit;
     }
 
+    /// Append a request filter in registration order.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A filter that returns a reply ends dispatch before the guard and route handler.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.before(requireSession);
+    /// ```
     fun before(filter: fun(Context): Reply?) { this.filters.add(filter); }
+    /// Append a response observer that runs before the reply is written.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An exception from an observer takes the failure path. Keep observers predictable.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.after(addHeaders);
+    /// ```
     fun after(observe: fun(Context, Reply): Void) { this.observers.add(observe); }
 
+    /// Run body and origin checks, request filters, the guard and finally the handler.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An oversized body gives 413. A nonmatching supplied origin on a mutation gives 403. Filters and guards may also return early.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.dispatch(ctx, publicAccess, health);
+    /// ```
     fun dispatch(ctx: Context, guard: fun(Context): Reply?, handle: fun(Context): Reply): Reply {
         if (ctx.body.length > this.bodyLimit) { return problem(413, "body_too_large"); }
         if (ctx.method != "GET" && ctx.method != "HEAD") {
@@ -128,6 +304,16 @@ export class LilyServer {
         return handle(ctx);
     }
 
+    /// Dispatch a native HTTP request, notify observers and write the response.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Exceptions are converted to a 500 internal_error reply and reported to onFailure.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.serve(request, response, publicAccess, health);
+    /// ```
     fun serve(request: HttpRequest, response: HttpResponse, guard: fun(Context): Reply?, handle: fun(Context): Reply) {
         const ctx = Context(request);
         try {
@@ -141,6 +327,15 @@ export class LilyServer {
     }
 
     /// The route language and path parameter decoding belong to std.http.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Invalid methods or paths raise LILY_ROUTE. Reusing the method and path shape raises LILY_DUPLICATE even if parameter names differ.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.route("PATCH", "/tasks/{id}", authenticated, patchTask);
+    /// ```
     fun route(method: String, path: String, guard: fun(Context): Reply?, handle: fun(Context): Reply) {
         const verb = method.toUpper();
         if (!["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"].contains(verb) || !path.startsWith("/") || path.contains("?")) {
@@ -154,14 +349,44 @@ export class LilyServer {
         });
     }
 
+    /// Register a guarded GET route.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A malformed path raises LILY_ROUTE and a duplicate GET shape raises LILY_DUPLICATE.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.get("/health", publicAccess, health);
+    /// ```
     fun get(path: String, guard: fun(Context): Reply?, handle: fun(Context): Reply) {
         this.route("GET", path, guard, handle);
     }
 
+    /// Register a guarded POST route.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A malformed path raises LILY_ROUTE and a duplicate POST shape raises LILY_DUPLICATE.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.post("/notes", authenticated, createNote);
+    /// ```
     fun post(path: String, guard: fun(Context): Reply?, handle: fun(Context): Reply) {
         this.route("POST", path, guard, handle);
     }
 
+    /// Install the fallback handler and bind to loopback by default. Port zero selects a free port.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Address, permission and port binding failures come from std.http. Read http.url after a successful bind.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.listen(0);
+    /// ```
     fun listen(port: Int, address: String = "127.0.0.1") {
         this.http.notFound(fun(req: HttpRequest, res: HttpResponse) {
             this.serve(req, res, publicAccess, this.missing);
@@ -169,15 +394,43 @@ export class LilyServer {
         this.http.listen(port, address);
     }
 
+    /// Ask the underlying HTTP listener to stop.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The HTTP host controls shutdown. Stop accepting requests before closing storage.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.stop();
+    /// ```
     fun stop() { this.http.stop(); }
 }
 
 /// Register an action only here. Decode errors are input errors. Exceptions from the application are server errors.
+///
+/// **Failure behavior**
+///
+/// Invalid routes fail at registration. Unsupported request media returns 415. Decode failures return 400.
+///
+/// @example
+/// ```froglet
+/// expose(app, save, authenticated, saveNote);
+/// ```
 export fun expose<I, O>(service: LilyServer, spec: Action<I, O>, guard: fun(Context): Reply?, handle: fun(Context, I): O) {
     exposeChecked(service, spec, guard, fun(ctx: Context, input: I): Reply? { return null; }, handle);
 }
 
 /// The first guard runs before the body is decoded. The second can authorize the specific resource in the typed input.
+///
+/// **Failure behavior**
+///
+/// A decoder failure returns 400. A non-null validation reply ends the request. Handler errors reach the server error hook.
+///
+/// @example
+/// ```froglet
+/// exposeChecked(app, save, authenticated, checkDraft, saveNote);
+/// ```
 export fun exposeChecked<I, O>(service: LilyServer, spec: Action<I, O>, guard: fun(Context): Reply?, checkInput: fun(Context, I): Reply?, handle: fun(Context, I): O) {
     service.post(actionPath(spec.path), guard, fun(ctx: Context): Reply {
         if (!jsonType(ctx.header("content-type") ?? "")) { return problem(415, "expected_json"); }
@@ -197,6 +450,15 @@ export fun exposeChecked<I, O>(service: LilyServer, spec: Action<I, O>, guard: f
 }
 
 /// Serve one explicitly chosen text asset. No path supplied by a visitor ever reaches the filesystem.
+///
+/// **Failure behavior**
+///
+/// Conflicting GET paths raise LILY_DUPLICATE. Supply the intended public content and MIME type.
+///
+/// @example
+/// ```froglet
+/// asset(app, "/about", "text/plain", "Field notes");
+/// ```
 export fun asset(service: LilyServer, path: String, mediaType: String, content: String) {
     service.get(path, publicAccess, fun(ctx: Context): Reply {
         return Reply(200, mediaType, content);
@@ -204,15 +466,43 @@ export fun asset(service: LilyServer, path: String, mediaType: String, content: 
 }
 
 /// Escape untrusted text before interpolating it into server-rendered HTML.
+///
+/// **Failure behavior**
+///
+/// Empty strings remain empty. The result is intended for HTML text context.
+///
+/// @example
+/// ```froglet
+/// htmlText("Tea & toast");
+/// ```
 export fun htmlText(value: String): String { return escapeHtml(value); }
 
 /// Read a typed snapshot. Like an action, a loader needs its own explicit access decision.
+///
+/// **Failure behavior**
+///
+/// Invalid loader paths raise LILY_PATH. Duplicate paths raise LILY_DUPLICATE. A read or encoder error reaches the server failure hook.
+///
+/// @example
+/// ```froglet
+/// provide(app, summary, authenticated, readSummary);
+/// ```
 export fun provide<O>(service: LilyServer, spec: Loader<O>, guard: fun(Context): Reply?, read: fun(Context): O) {
     service.get(actionPath(spec.path), guard, fun(ctx: Context): Reply {
         return jsonReply(spec.encodeOutput(read(ctx)));
     });
 }
 
+/// Decode an integer whose decimal representation must round-trip exactly.
+///
+/// **Failure behavior**
+///
+/// Malformed numbers can fail during JSON decoding. A noncanonical representation raises LILY_INVALID_INPUT.
+///
+/// @example
+/// ```froglet
+/// restInt("42");
+/// ```
 export fun restInt(value: String): Int {
     const n = json.decode<Int>(value);
     if (str(n) != value) { throw Error("LILY_INVALID_INPUT", "Expected an integer."); }

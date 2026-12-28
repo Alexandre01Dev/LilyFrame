@@ -16,3 +16,5 @@ fun preview(): Node {
 Use a Scene to group a camera, lights and shapes. For headless geometry import graphic.willow instead. Attach the returned node to your view and size the canvas through its stylesheet.
 
 [Set up the project](setup.md) · [Read the example](examples/main.fletx)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

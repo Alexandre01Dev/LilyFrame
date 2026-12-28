@@ -20,16 +20,40 @@ fun operation(verb: String, name: String, result: String, params: List<String>, 
 
 /// The same fields used to register the repository define the public write and read models.
 export class Description {
+    /// Title of the API document.
     var title: String;
+    /// Registered operations by path.
     var paths: List<String> = [];
+    /// Named schemas for components.
     var schemas: List<String> = [];
+    /// Operation keys already added to the document.
     var seen: Set<String>;
+    /// Initialize `Description`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An empty description has no operations. Repeated method and path pairs fail when added.
+    ///
+    /// @example
+    /// ```froglet
+    /// Description("Notes");
+    /// ```
     init(title: String) {
         this.title = title;
         this.seen = Set<String>();
         this.schemas.add("\"ApiError\":{\"type\":\"object\",\"required\":[\"error\"],\"properties\":{\"error\":{\"type\":\"string\"}}}");
         this.seen.add("ApiError");
     }
+    /// Append the draft, item, page and five operation definitions for a guarded resource.
+    ///
+    /// **Failure behavior**
+    ///
+    /// LILY_DUPLICATE means a path or generated schema name is taken. Use registered scalar column types and restart with a fresh description after a failed registration.
+    ///
+    /// @example
+    /// ```froglet
+    /// spec.collection("Task", "/tasks", [field("title", "String")]);
+    /// ```
     fun collection(name: String, path: String, fields: List<Column>) {
         for (key in [path, name, name + "Draft", name + "Page"]) {
             if (this.seen.contains(key)) { throw Error("LILY_DUPLICATE", key); }
@@ -63,6 +87,16 @@ export class Description {
         this.paths.add(json.quote(path) + ":{" + list + "," + create + "}");
         this.paths.add(json.quote(path + "/{id}") + ":{" + read + "," + change + "," + remove + "}");
     }
+    /// Serialize the current collection descriptions as OpenAPI 3.0.3 JSON.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Encoding does not validate the contract or check route registration. Validate the output before handing it to a client generator.
+    ///
+    /// @example
+    /// ```froglet
+    /// spec.encode();
+    /// ```
     fun encode(): String {
         const info = "{\"openapi\":\"3.0.3\",\"info\":{\"title\":" + json.quote(this.title) + ",\"version\":\"1.0.0\"},";
         const guard = "\"security\":[{\"session\":[]}],\"components\":{\"securitySchemes\":{\"session\":{\"type\":\"apiKey\",\"in\":\"cookie\",\"name\":\"lily_session\"}},";

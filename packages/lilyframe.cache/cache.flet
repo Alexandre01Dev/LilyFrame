@@ -1,26 +1,83 @@
 /// Bounded, per-instance LRU. The injected clock is in milliseconds. Use a TTL of zero to disable caching.
 export class Cache {
+    /// Cached strings by key.
     var values: Map<String, String> = {};
+    /// Expiry timestamp for each key in milliseconds.
     var until: Map<String, Int> = {};
+    /// Keys in order from least to most recently used.
     var recent: List<String> = [];
+    /// Maximum number of keys.
     var capacity: Int;
+    /// Lifetime in milliseconds after insertion.
     var ttl: Int;
+    /// Read the clock supplied to this cache.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The supplied clock can throw. Use a consistent millisecond time base.
+    ///
+    /// @example
+    /// ```froglet
+    /// cache.clock();
+    /// ```
     var clock: fun(): Int;
+    /// Successful lookups.
     var hits = 0;
+    /// Lookups of missing or expired values.
     var misses = 0;
+    /// Initialize `Cache`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Negative capacity or TTL raises LILY_LIMIT. A zero value disables storage. The clock must report milliseconds.
+    ///
+    /// @example
+    /// ```froglet
+    /// Cache(32, 5000, now);
+    /// ```
     init(capacity: Int, ttl: Int, clock: fun(): Int) {
         if (capacity < 0 || ttl < 0) { throw Error("LILY_LIMIT", "Expected a non-negative cache size and TTL."); }
         this.capacity = capacity;
         this.ttl = ttl;
         this.clock = clock;
     }
+    /// Remove one entry, its expiry and its place in the recency list.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing key is a no-op.
+    ///
+    /// @example
+    /// ```froglet
+    /// cache.forget("ada:42");
+    /// ```
     fun forget(key: String) {
         if (!this.values.containsKey(key)) { return; }
         this.values.remove(key);
         this.until.remove(key);
         this.recent.removeAt(this.recent.indexOf(key));
     }
+    /// Drop all stored values and expiry metadata.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Clearing an empty cache is safe. Hit and miss counters are retained.
+    ///
+    /// @example
+    /// ```froglet
+    /// cache.clear();
+    /// ```
     fun clear() { this.values.clear(); this.until.clear(); this.recent.clear(); }
+    /// Store or replace a value and restart its lifetime.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Zero capacity or TTL disables insertion. At capacity the least recently used entry is evicted. The injected clock may fail.
+    ///
+    /// @example
+    /// ```froglet
+    /// cache.put("ada:42", "draft");
+    /// ```
     fun put(key: String, value: String) {
         if (this.capacity == 0 || this.ttl == 0) { return; }
         this.forget(key);
@@ -29,6 +86,16 @@ export class Cache {
         this.until[key] = this.clock() + this.ttl;
         this.recent.add(key);
     }
+    /// Read a live value and mark it as most recently used.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Missing and expired keys return null. An expiry equal to the current time already counts as a miss.
+    ///
+    /// @example
+    /// ```froglet
+    /// cache.get("ada:42");
+    /// ```
     fun get(key: String): String? {
         if (this.values.containsKey(key)) {
             if (this.until[key] > this.clock()) {

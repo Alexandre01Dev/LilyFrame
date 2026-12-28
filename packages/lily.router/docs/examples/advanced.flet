@@ -1,0 +1,11 @@
+import lily.router.paths.{compile, noParams, matches, splitAddress, parseQuery, fill, get};
+
+const pattern = compile("/notes/{id:int}");
+if (pattern.error != "") { throw Error("PATTERN", pattern.error); }
+const address = splitAddress("/notes/42?tab=edit+history");
+const captured = noParams();
+if (matches(pattern, address.path, captured)) {
+    print(fill(pattern.source, captured));
+    print(get(parseQuery(address.query), "tab") ?? "overview");
+}
+print(matches(pattern, "/notes/draft", noParams()));

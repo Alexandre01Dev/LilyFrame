@@ -4,6 +4,16 @@ include lilyframe;
 include lilyframe.server;
 import lilyframe.backend.{adapter};
 
+/// Read the session cookie and set ctx.state["user"] on success. A null result allows the request.
+///
+/// **Failure behavior**
+///
+/// Returns a 401 reply for a denied session. Other adapter failures propagate to the server error handler.
+///
+/// @example
+/// ```froglet
+/// authenticated(ctx);
+/// ```
 export fun authenticated(ctx: Context): Reply? {
     try {
         ctx.state["user"] = adapter("user", ctx.header("cookie") ?? "");
@@ -28,6 +38,16 @@ fun account(ctx: Context, operation: String): Reply {
     }
 }
 
+/// Register the session table migration, signup, login, logout and current-user routes.
+///
+/// **Failure behavior**
+///
+/// Open the database first. Registration can fail on a migration or duplicate route. Requests can return 400, 401, 403, 409, 415 or 429 depending on input and policy.
+///
+/// @example
+/// ```froglet
+/// accounts(app);
+/// ```
 export fun accounts(service: LilyServer) {
     adapter("accounts");
     service.post("/session/new", publicAccess, fun(ctx: Context): Reply { return account(ctx, "signup"); });
@@ -38,6 +58,16 @@ export fun accounts(service: LilyServer) {
     });
 }
 
+/// Recheck the current identity before delivering a private event.
+///
+/// **Failure behavior**
+///
+/// Returns false for a missing, expired or mismatched session and for a lookup error.
+///
+/// @example
+/// ```froglet
+/// validSession("ada", cookieHeader);
+/// ```
 export fun validSession(owner: String, cookie: String): Bool {
     try { return adapter("user", cookie) == owner; }
     catch (fault: Error) { return false; }

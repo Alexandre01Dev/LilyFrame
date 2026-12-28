@@ -15,3 +15,5 @@ fun tile(): Form {
 Use graphic.willow.form for primitives, then pass the Form to a scene or your renderer. Choose the shape and its dimensions independently of the camera.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

@@ -1,0 +1,12 @@
+import engine.shader.{EngineShader};
+
+fun onePass(shader: EngineShader, submit: fun(): Void) {
+    try {
+        shader.bind();
+        submit();
+    } catch (fault: Error) {
+        shader.close();
+        throw fault;
+    }
+    shader.close();
+}

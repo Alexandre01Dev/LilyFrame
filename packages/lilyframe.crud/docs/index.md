@@ -35,3 +35,5 @@ collection(app, "/tasks", store, authenticated, read, write, changed);
 Register collection after creating the repository and accounts. Read pages with after and limit, and use field and value for a JSON scalar equality filter. PUT and DELETE take a revision query argument. Handle 409 by reading current data. Missing or differently owned records return 404.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

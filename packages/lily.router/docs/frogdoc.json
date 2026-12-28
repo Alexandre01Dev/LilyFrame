@@ -12,6 +12,14 @@
     {
       "path": "setup.md",
       "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Round-trip a typed route and query"
     }
   ],
   "api": "api.json",
@@ -19,6 +27,10 @@
     {
       "path": "examples/main.flet",
       "title": "Build a typed address"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Round-trip a typed route and query"
     },
     {
       "path": "examples/project.pad",

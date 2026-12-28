@@ -12,6 +12,14 @@
     {
       "path": "setup.md",
       "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Render a snapshot and handle template drift"
     }
   ],
   "api": "api.json",
@@ -19,6 +27,10 @@
     {
       "path": "examples/main.flet",
       "title": "Render and hydrate an island"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Render a snapshot and handle template drift"
     },
     {
       "path": "examples/project.pad",

@@ -19,3 +19,5 @@ serve(app, "127.0.0.1:0");
 Use LILY_ADDR for the listen address. Set LILY_CERT and LILY_KEY for TLS and specify the exact external HTTPS origin via LILY_PUBLIC_ORIGIN. A trusted reverse proxy preserves Host and forwards streaming responses and WebSocket upgrades. The release.sh helper stages a local release, checks health, switches versions and supports rollback.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

@@ -2,6 +2,15 @@ role client
 include std.dom;
 
 /// Restore typed state without replacing the initial DOM or repeating the initial request.
+///
+/// **Failure behavior**
+///
+/// A missing data-snapshot raises LILY_TEMPLATE. The element must exist and read must accept its contents. Handle DOM and decoding failures separately.
+///
+/// @example
+/// ```froglet
+/// hydrate<Note>("initial", decodeNote);
+/// ```
 export fun hydrate<T>(name: String, read: fun(String): T): T {
     const node = document.getElementById(name);
     const data = node.getAttribute("data-snapshot");

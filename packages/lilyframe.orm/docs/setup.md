@@ -1,6 +1,6 @@
 # Project setup
 
-Place the two example files in a project folder such as examples/guide beside a sibling packages directory at the repository root. The paths in this example refer to local packages. Adjust them if your workspace uses another layout. The server uses the lilykit C ABI. Supply a compatible native adapter at the manifest path before building. Run the server from its intended private state directory.
+Place the three files from the examples directory in a project folder such as examples/guide beside a sibling packages directory at the repository root. The paths in this example refer to local packages. Adjust them if your workspace uses another layout. The server uses the lilykit C ABI. Supply a compatible native adapter at the manifest path before building. Run the server from its intended private state directory.
 
 [Local manifest](examples/project.pad)
 
@@ -29,4 +29,4 @@ frog check --no-fix --role server main.flet
 
 Derive the owner from a server-side identity. Filter every relationship by the same owner. Reuse the most recent revision and handle conflicts before retrying. Set the cache TTL to zero to see external writes immediately.
 
-[Return to the guide](index.md)
+[First example](index.md) · [Function reference](reference.md) · [Advanced tutorial](advanced.md)

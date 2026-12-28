@@ -17,3 +17,5 @@ db.close();
 Open one Database per process. LILY_DRIVER defaults to sqlite3. The other accepted values are postgres and mysql. Set LILY_DSN in the service environment. A migration records its name in lily_versions. Serialize releases and account for implicit DDL commits in MySQL.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

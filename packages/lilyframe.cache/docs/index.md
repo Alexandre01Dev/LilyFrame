@@ -18,3 +18,5 @@ print(recent.get("ada:42") ?? "miss");
 Call put, get, forget and clear. A miss returns null. A zero capacity or TTL disables storage. The hits and misses counters help observe application behavior.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

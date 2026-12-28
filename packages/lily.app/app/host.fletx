@@ -31,10 +31,60 @@ store {
 /// a style's yes/no variant and `kind` picking an option), how to draw a section of a sheet and the content of a
 /// dialog or a drawer, the text of a key in the current language, and how to open a window by name (the palette).
 export record Views {
+    /// Look up the host style for a slot and its variants.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Choose a slot defined by the active theme. A missing mapping is handled by the supplied callback.
+    ///
+    /// @example
+    /// ```froglet
+    /// views.style("layer", false, "");
+    /// ```
     style: fun(String, Bool, String): Style,
+    /// Render one named sheet section.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Check access before rendering. Unknown names depend on the generated dispatcher.
+    ///
+    /// @example
+    /// ```froglet
+    /// views.section("Settings", "Account");
+    /// ```
     section: fun(String, String): Node,
+    /// Build the body of a dialog or drawer.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An unknown overlay is handled by the application renderer.
+    ///
+    /// @example
+    /// ```froglet
+    /// views.content("Confirm");
+    /// ```
     content: fun(String): Node,
+    /// Translate a key for the current locale.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Fallbacks for missing keys belong to the locale resolver.
+    ///
+    /// @example
+    /// ```froglet
+    /// views.text("settings.title");
+    /// ```
     text: fun(String): String,
+    /// Dispatch a palette selection to the app.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Check the returned Boolean before updating selection. Access checks can deny the request.
+    ///
+    /// @example
+    /// ```froglet
+    /// views.openByName("Settings", "Account");
+    /// ```
     openByName: fun(String, String): Bool,
     /// The commands plugins add to the palette (their label is a text key), shown when what they open may be.
     commands: List<Command>
@@ -43,6 +93,15 @@ export record Views {
 var made = 0;
 
 /// The id of the element that has the focus, giving it one if it has none ("" for none).
+///
+/// **Failure behavior**
+///
+/// No focused element gives an empty string. Store it before changing focus.
+///
+/// @example
+/// ```froglet
+/// focusedId();
+/// ```
 export fun focusedId(): String {
     const active = document.activeElement;
     if (active == null) {
@@ -110,11 +169,30 @@ fun focusTop(stack: Stack) {
     }
 }
 
+/// Generate the DOM id for an overlay window.
+///
+/// **Failure behavior**
+///
+/// Names must be unique within the layer to avoid duplicate DOM ids.
+///
+/// @example
+/// ```froglet
+/// windowId("Settings");
+/// ```
 export fun windowId(name: String): String {
     return "lily-w-" + name;
 }
 
 /// Tells the views that the stack changed, and the browser's history when [`installHistory`] runs.
+///
+/// **Failure behavior**
+///
+/// Refresh does not validate overlay definitions. Check the stack operation first.
+///
+/// @example
+/// ```froglet
+/// refresh(stack);
+/// ```
 export fun refresh(stack: Stack) {
     setShown(version(stack));
     if (historyDepth[0] >= 0 && !following[0] && !pending[0]) {
@@ -165,6 +243,15 @@ fun syncHistory(stack: Stack) {
 /// which any static server serves and a reload keeps), a link to one opens its windows, and Back closes the window on
 /// top. Only in a browser (`platform.isWeb()`): LilyFrame's
 /// host keeps no history yet (its windows close with Escape, ✕ and the scrim, as before).
+///
+/// **Failure behavior**
+///
+/// Use in a browser host with history support. Invalid addresses can fail restoration.
+///
+/// @example
+/// ```froglet
+/// installHistory(stack);
+/// ```
 export fun installHistory(stack: Stack) {
     if (!platform.isWeb()) {
         return;
@@ -223,6 +310,15 @@ fun digits(text: String): Int {
 }
 
 /// After a window opened (or failed to): draws it and focuses it. What failed is logged, and false is returned.
+///
+/// **Failure behavior**
+///
+/// On a stack error this logs the problem and returns false. Skip success effects.
+///
+/// @example
+/// ```froglet
+/// opened(stack, result);
+/// ```
 export fun opened(stack: Stack, result: AppError): Bool {
     String problem = describeError(result);
     if (problem != "") {
@@ -238,6 +334,15 @@ export fun opened(stack: Stack, result: AppError): Bool {
 }
 
 /// Closes the window on top with `result`, and gives the focus back.
+///
+/// **Failure behavior**
+///
+/// An empty stack is ignored. A removed trigger may no longer be focusable.
+///
+/// @example
+/// ```froglet
+/// close(stack, "cancel");
+/// ```
 export fun close(stack: Stack, result: String) {
     if (isEmpty(stack)) {
         return;
@@ -255,6 +360,15 @@ export fun close(stack: Stack, result: String) {
 }
 
 /// Moves the sheet on top to another of its sections, and keeps the focus on its entry in the menu.
+///
+/// **Failure behavior**
+///
+/// Invalid section changes are logged. Focus moves only on success.
+///
+/// @example
+/// ```froglet
+/// select(stack, "Account");
+/// ```
 export fun select(stack: Stack, section: String) {
     String problem = describeError(selectSection(stack, section));
     if (problem != "") {
@@ -267,6 +381,15 @@ export fun select(stack: Stack, section: String) {
 }
 
 /// Rebuilds the stack from an address: a link opened, a step of the history come back to.
+///
+/// **Failure behavior**
+///
+/// Returns false and logs a restore failure. The layer is refreshed even after an error.
+///
+/// @example
+/// ```froglet
+/// follow(stack, "/settings/account");
+/// ```
 export fun follow(stack: Stack, path: String): Bool {
     String problem = describeError(restore(stack, path));
     refresh(stack);
@@ -284,6 +407,15 @@ fun navId(overlay: String, section: String): String {
 }
 
 /// "Ctrl+K", "Meta+K", "Ctrl+Shift+P": whether the key event is that shortcut. Ctrl also matches ⌘ on a Mac.
+///
+/// **Failure behavior**
+///
+/// A different key or modifier combination gives false.
+///
+/// @example
+/// ```froglet
+/// matches(event, "Ctrl+K");
+/// ```
 export fun matches(e: Event, shortcut: String): Bool {
     if (shortcut == "") {
         return false;
@@ -309,6 +441,15 @@ export fun matches(e: Event, shortcut: String): Bool {
 }
 
 /// Listens to the keyboard: Escape, Tab, the palette's shortcut and its arrows.
+///
+/// **Failure behavior**
+///
+/// Register once per host. A missing palette cannot be opened by the shortcut.
+///
+/// @example
+/// ```froglet
+/// installKeys(stack, views, "Search", "Ctrl+K");
+/// ```
 export fun installKeys(stack: Stack, views: Views, palette: String, shortcut: String) {
     document.addEventListener("keydown", fun(e: Event) {
         if (!isEmpty(stack) && e.key == "Escape") {
@@ -355,6 +496,15 @@ export fun installKeys(stack: Stack, views: Views, palette: String, shortcut: St
 export record Command { overlay: String, section: String, label: String }
 
 /// What the person may open, filtered by `query` (every word must appear, case aside).
+///
+/// **Failure behavior**
+///
+/// An unmatched query or insufficient access can leave the list empty.
+///
+/// @example
+/// ```froglet
+/// commands(stack, views, "account");
+/// ```
 export fun commands(stack: Stack, views: Views, query: String): List<Command> {
     List<Command> out = [];
     String wanted = query.trim().toLower();
@@ -419,6 +569,15 @@ fun readField(id: String): String {
 }
 
 /// The layer that holds the windows; put it once, last, in the app's root.
+///
+/// **Failure behavior**
+///
+/// Render inside a DOM host. Failures in app style and content callbacks propagate.
+///
+/// @example
+/// ```froglet
+/// Layer(stack, views);
+/// ```
 export fun Layer(stack: Stack, views: Views): Node {
     return <div class={views.style("layer", false, "")} data-address={shownAddress(stack)}>
         {scrim(stack, views)}

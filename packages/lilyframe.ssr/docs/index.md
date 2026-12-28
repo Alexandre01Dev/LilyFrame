@@ -18,3 +18,5 @@ print(renderPage("<main><!--lily-body--></main>", title));
 Place the lily-body comment in the template. The server supplies a serializer and render callback. In a role client Fletx module import lilyframe.ssr.client.{hydrate} and call hydrate<String>("title", readText) with a JSON decoder. Attach events to the existing nodes.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
+
+[Function reference and errors](reference.md) · [Advanced tutorial](advanced.md)

@@ -5,11 +5,23 @@ import graphic.willow.lit.{Painted, Shaded, Source};
 
 /// The lights that reach the frame, as a shader takes them: the first eight, suns first.
 export class Lights {
+    /// Lights contributing to the current frame.
     var sources: List<Source> = [];
+    /// Base illumination independent of direction.
     var ambient: Vec3;
     /// The shadows of the first light, when it makes some.
     var shade: Shade? = null;
 
+    /// Initialize `Lights`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Configure light sources before expecting direct lighting.
+    ///
+    /// @example
+    /// ```froglet
+    /// Lights();
+    /// ```
     init() {
         this.ambient = Vec3(0.15, 0.15, 0.15);
     }
@@ -28,12 +40,25 @@ export class Lights {
 ///
 /// For the shadows of the scene, that shader also asks `reaches` and gives what it says to `Lit(open: ...)`.
 export class Material {
+    /// Program used to shade the surface.
     var shader: Shader;
+    /// Surface compositing rule.
     var mix: Mix;
+    /// Whether both orientations of a face are visible.
     var twoSided: Bool;
     /// Does a thing drawn with it stand in the way of the sun? What is transparent never does.
     var casts: Bool = true;
 
+    /// Initialize `Material`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Check the shader and geometry layout before drawing. Back faces remain visible with this option.
+    ///
+    /// @example
+    /// ```froglet
+    /// Material(shader, twoSided: true);
+    /// ```
     init(shader: Shader, mix: Mix? = null, twoSided: Bool = false) {
         this.shader = shader;
         this.mix = mix ?? Mix.Solid;
@@ -41,20 +66,50 @@ export class Material {
     }
 
     /// Called once a frame, before the draws are given.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The base hook does nothing. Custom material implementations can propagate their own lighting errors.
+    ///
+    /// @example
+    /// ```froglet
+    /// material.lit(lights);
+    /// ```
     fun lit(lights: Lights) { }
 }
 
 /// The material of a thing that has no shader of its own.
 export class Paint extends Material {
+    /// Shader settings used for this painted surface.
     var look: Painted;
     /// The same look among shadows. Made when a sun has some.
     var shaded: Shaded? = null;
 
+    /// Initialize `Paint`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Keep material factors within the shader's expected range. Textures must be available to the renderer.
+    ///
+    /// @example
+    /// ```froglet
+    /// Paint(roughness: 0.4, metalness: 0.2);
+    /// ```
     init(color: Color? = null, roughness: Float = 0.6, metalness: Float = 0.0, glow: Color? = null, picture: Texture? = null, mix: Mix? = null, twoSided: Bool = false) {
         super(Painted(tone: color ?? Color(1.0, 1.0, 1.0), picture: picture, rough: roughness, metal: metalness, shine: glow ?? Color(0.0, 0.0, 0.0)), mix, twoSided);
         this.look = this.shader as Painted;
     }
 
+    /// Update the paint shader for the current light and shadow state.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Supply current light data on every frame. Missing shadow data selects the unshadowed case.
+    ///
+    /// @example
+    /// ```froglet
+    /// paint.lit(lights);
+    /// ```
     override fun lit(lights: Lights) {
         const look = this.look;
         const shade: Shade? = lights.shade;

@@ -12,6 +12,14 @@
     {
       "path": "setup.md",
       "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Release a shader on either draw path"
     }
   ],
   "api": "api.json",
@@ -19,6 +27,10 @@
     {
       "path": "examples/main.flet",
       "title": "Bind an engine shader"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Release a shader on either draw path"
     },
     {
       "path": "examples/project.pad",

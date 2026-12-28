@@ -51,19 +51,58 @@ fun request(channel: String, path: String, body: String): Future<Answer> {
     });
 }
 
+/// Submit a same-origin action through the browser bridge.
+///
+/// **Failure behavior**
+///
+/// Invalid paths raise LILY_PATH. Timeout or transport failure yields status zero.
+///
+/// @example
+/// ```froglet
+/// await browserPost("/actions/save", body);
+/// ```
 export fun browserPost(path: String, body: String): Future<Answer> {
     return request("lily-action", path, body);
 }
 
+/// Read a same-origin loader through the browser bridge.
+///
+/// **Failure behavior**
+///
+/// An invalid loader path raises LILY_PATH. No answer within 16 seconds becomes status zero.
+///
+/// @example
+/// ```froglet
+/// await browserGet("/data/summary");
+/// ```
 export fun browserGet(path: String): Future<Answer> {
     return request("lily-loader", path, "");
 }
 
 /// Use the current origin unless an explicit named service was registered by the host.
+///
+/// **Failure behavior**
+///
+/// Malformed paths can raise LILY_PATH. Unsupported requests or a missing bridge end with status zero. Check non-2xx answers explicitly.
+///
+/// @example
+/// ```froglet
+/// await browserRest("GET", "/notes?limit=5", "");
+/// ```
 export fun browserRest(method: String, path: String, body: String): Future<Answer> {
     return request("lily-rest:local:" + method, path, body);
 }
 
+/// Create a browser transport bound to one named external service.
+///
+/// **Failure behavior**
+///
+/// The returned transport produces status zero for an unknown service or failed browser request. Register its HTTPS origin first.
+///
+/// @example
+/// ```froglet
+/// remoteRest("catalog");
+/// ```
 export fun remoteRest(service: String): fun(String, String, String): Future<Answer> {
     return fun(method: String, path: String, body: String): Future<Answer> {
         return request("lily-rest:" + service + ":" + method, path, body);

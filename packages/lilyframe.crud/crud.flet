@@ -23,6 +23,15 @@ fun owner(ctx: Context): String {
 }
 
 /// A route is bound explicitly. The guard sets ctx.state["user"] before any row lookup.
+///
+/// **Failure behavior**
+///
+/// Registration rejects invalid or duplicate routes. The guard must supply a user or LILY_SCOPE is raised. Input, missing rows, stale writes and media type errors map to HTTP 400, 404, 409 and 415. A notification failure happens after the commit.
+///
+/// @example
+/// ```froglet
+/// collection(app, "/tasks", tasks, authenticated, readDraft, writeTask, changed);
+/// ```
 export fun collection<I, T>(service: LilyServer, path: String, repo: Repository<I, T>, guard: fun(Context): Reply?, read: fun(String): I, write: fun(T): String, changed: fun(String, String): Void) {
     const root = actionPath(path);
     const item = root + "/{id}";

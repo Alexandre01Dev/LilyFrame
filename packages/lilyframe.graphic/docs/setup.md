@@ -1,6 +1,6 @@
 # Project setup
 
-Place the two example files in a project folder such as examples/guide beside a sibling packages directory at the repository root. The paths in this example refer to local packages. Adjust them if your workspace uses another layout.
+Place the three files from the examples directory in a project folder such as examples/guide beside a sibling packages directory at the repository root. The paths in this example refer to local packages. Adjust them if your workspace uses another layout.
 
 [Local manifest](examples/project.pad)
 
@@ -23,4 +23,4 @@ frog check --no-fix main.fletx
 
 Keep shader and resource selection under application control. Bound display sizes and release resources when changing views.
 
-[Return to the guide](index.md)
+[First example](index.md) · [Function reference](reference.md) · [Advanced tutorial](advanced.md)

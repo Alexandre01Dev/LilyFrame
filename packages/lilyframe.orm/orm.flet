@@ -4,15 +4,77 @@ import lilyframe.cache.{Cache};
 
 /// A table is mapped once. Owner identifiers come from the server's authenticated principal.
 export record Repository<I, T> {
+    /// Insert an owned draft and decode the persisted row with its id and initial revision.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Draft encoding can fail before the write. Invalid column values raise LILY_INVALID_INPUT. A foreign key violation raises LILY_BACKEND.
+    ///
+    /// @example
+    /// ```froglet
+    /// tasks.create("ada", Draft(title: "Plan"));
+    /// ```
     create: fun(String, I): T,
+    /// Look up one item in this owner's cache, then the database.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing row or a different owner gives LILY_NOT_FOUND. A nonexpired local cache hit may predate an external write.
+    ///
+    /// @example
+    /// ```froglet
+    /// tasks.get("ada", 42);
+    /// ```
     get: fun(String, Int): T,
+    /// Replace the row at the expected revision and invalidate the cached copy.
+    ///
+    /// **Failure behavior**
+    ///
+    /// LILY_CONFLICT means the version has changed. Reread before retrying. LILY_NOT_FOUND means no visible row. Invalid draft fields raise LILY_INVALID_INPUT.
+    ///
+    /// @example
+    /// ```froglet
+    /// tasks.update("ada", task.id, task.revision, draft);
+    /// ```
     update: fun(String, Int, Int, I): T,
+    /// Delete the matching revision and return the previous value.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing row raises LILY_NOT_FOUND. A stale revision raises LILY_CONFLICT. Referencing rows can prevent deletion with LILY_BACKEND.
+    ///
+    /// @example
+    /// ```froglet
+    /// tasks.remove("ada", task.id, task.revision);
+    /// ```
     remove: fun(String, Int, Int): T,
+    /// Read a JSON page in id order. Use an empty field and "null" to omit filtering. A zero next cursor ends the list.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A negative cursor, unknown filter, invalid JSON scalar or limit outside 1 through maxPageSize raises LILY_INVALID_INPUT.
+    ///
+    /// @example
+    /// ```froglet
+    /// tasks.page("ada", 0, 10, "done", "true");
+    /// ```
     page: fun(String, Int, Int, String, String): String,
+    /// Largest page the repository can request.
     maxPageSize: Int,
+    /// Local cache of serialized records scoped by owner and id.
     cache: Cache
 }
 
+/// Register a typed repository with a per-owner read cache. Capacity counts items and TTL is in milliseconds.
+///
+/// **Failure behavior**
+///
+/// Negative cache settings raise LILY_LIMIT. Invalid schema declarations raise LILY_INVALID_INPUT and incompatible tables can cause LILY_BACKEND.
+///
+/// @example
+/// ```froglet
+/// repository<Draft, Task>(db, "tasks", fields, encode, decode, 64, 2000);
+/// ```
 export fun repository<I, T>(db: Database, table: String, fields: List<Column>, encode: fun(I): String, decode: fun(String): T, capacity: Int = 128, ttl: Int = 5000): Repository<I, T> {
     const cache = Cache(capacity, ttl, fun(): Int { return db.now(); });
     db.register(table, fields);

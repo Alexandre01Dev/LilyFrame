@@ -1,0 +1,9 @@
+role server
+import lilyframe.websocket.{sockets, notify};
+
+fun mount() { sockets(); }
+fun changed(owner: String, verb: String) {
+    if (verb == "create" || verb == "update" || verb == "delete") {
+        notify(owner, "tasks:refresh");
+    }
+}

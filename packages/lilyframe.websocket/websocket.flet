@@ -1,4 +1,24 @@
 role server
 import lilyframe.backend.{adapter};
+/// Mount the authenticated notification socket at /socket.
+///
+/// **Failure behavior**
+///
+/// A connection with no valid session receives 401. Register once before serve. An unavailable adapter raises LILY_UNSUPPORTED.
+///
+/// @example
+/// ```froglet
+/// sockets();
+/// ```
 export fun sockets() { adapter("sockets"); }
+/// Queue a text update for this owner's local WebSocket subscribers.
+///
+/// **Failure behavior**
+///
+/// No matching subscriber is a no-op. Slow connections are dropped and disconnected clients need to reload current data.
+///
+/// @example
+/// ```froglet
+/// notify("ada", "update");
+/// ```
 export fun notify(owner: String, change: String) { adapter("publish", owner, change); }

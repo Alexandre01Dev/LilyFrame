@@ -13,6 +13,16 @@ export class Channel {
     /// 0: one for each point. 1: one for each instance.
     var each: Int;
 
+    /// Initialize `Channel`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A partial vertex or an attribute size incompatible with the shader can fail at upload or draw time.
+    ///
+    /// @example
+    /// ```froglet
+    /// Channel("position", positions, 3);
+    /// ```
     init(name: String, numbers: Any, size: Int = 3, each: Int = 0) {
         this.name = name;
         this.numbers = numbers;
@@ -21,10 +31,13 @@ export class Channel {
     }
 }
 
+/// Describe vertex channels, optional indices and bounds for one shape.
+///
 /// ```froglet
 /// const form = Form([Channel("position", [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])]);
 /// ```
 export class Form {
+    /// Named streams of vertex or instance data.
     var channels: List<Channel>;
     /// Three for each triangle, which turns counterclockwise seen from its front. Empty: the points in order.
     var indices: List<Int>;
@@ -34,8 +47,19 @@ export class Form {
     var version: Int = 1;
     /// A ball around every point. What is out of view is found with it.
     var center: Vec3;
+    /// Bounding sphere radius used for culling.
     var radius: Float;
 
+    /// Initialize `Form`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The element indices must refer to complete vertices. Incorrect bounds can hide visible objects.
+    ///
+    /// @example
+    /// ```froglet
+    /// Form([positions], [0, 1, 2]);
+    /// ```
     init(channels: List<Channel>, indices: List<Int>? = null, center: Vec3? = null, radius: Float? = null) {
         this.channels = channels;
         this.indices = indices ?? List<Int>();
@@ -46,6 +70,16 @@ export class Form {
         }
     }
 
+    /// Look up the first attribute channel with the given name.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An unknown channel returns null.
+    ///
+    /// @example
+    /// ```froglet
+    /// form.channel("position");
+    /// ```
     fun channel(name: String): Channel? {
         for (each in this.channels) {
             if (each.name == name) {
@@ -56,12 +90,30 @@ export class Form {
     }
 
     /// Says that the numbers are no longer the same.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The call marks the mutation. It cannot repair inconsistent component sizes or invalid indices.
+    ///
+    /// @example
+    /// ```froglet
+    /// form.changed();
+    /// ```
     fun changed() {
         this.version += 1;
         this.measure();
     }
 
     /// The ball around the points. The numbers of a host's array are not read: give `center` and `radius` with them.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Missing, empty or non-list position data cannot supply a measured CPU bound. Provide a radius when needed.
+    ///
+    /// @example
+    /// ```froglet
+    /// form.measure();
+    /// ```
     fun measure() {
         const found = this.channel("position");
         if (found == null) {
@@ -98,6 +150,15 @@ export class Form {
 }
 
 /// `positions` holds three numbers for each point.
+///
+/// **Failure behavior**
+///
+/// Supply complete xyz triples. Partial vertices cannot describe a full point.
+///
+/// @example
+/// ```froglet
+/// points([0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+/// ```
 export fun points(positions: List<Float>): Form {
     const form = Form([Channel("position", positions)]);
     form.isPoints = true;
@@ -105,6 +166,15 @@ export fun points(positions: List<Float>): Form {
 }
 
 /// A flat square of `squares` by `squares`, seen from above. (0, 0) of its uv is the far left.
+///
+/// **Failure behavior**
+///
+/// Use positive dimensions and at least one subdivision. More squares allocate more vertices.
+///
+/// @example
+/// ```froglet
+/// plane(4.0, 2.0, 8);
+/// ```
 export fun plane(width: Float = 1.0, depth: Float = 1.0, squares: Int = 1): Form {
     List<Float> positions = [];
     List<Float> normals = [];
@@ -126,6 +196,15 @@ export fun plane(width: Float = 1.0, depth: Float = 1.0, squares: Int = 1): Form
 }
 
 /// A box with its middle at (0, 0, 0). Each face has the whole of the uv.
+///
+/// **Failure behavior**
+///
+/// Zero dimensions collapse faces. Use positive extents for an ordinary solid.
+///
+/// @example
+/// ```froglet
+/// box(1.0, 0.5, 2.0);
+/// ```
 export fun box(width: Float = 1.0, height: Float = 1.0, depth: Float = 1.0): Form {
     List<Float> positions = [];
     List<Float> normals = [];
@@ -155,6 +234,15 @@ export fun box(width: Float = 1.0, height: Float = 1.0, depth: Float = 1.0): For
 }
 
 /// A ball. `rings` is how many bands it has from top to bottom; there are twice as many around.
+///
+/// **Failure behavior**
+///
+/// Use a positive radius and enough rings for the desired resolution. Dense rings increase geometry allocation.
+///
+/// @example
+/// ```froglet
+/// ball(0.5, 16);
+/// ```
 export fun ball(radius: Float = 0.5, rings: Int = 16): Form {
     List<Float> positions = [];
     List<Float> normals = [];

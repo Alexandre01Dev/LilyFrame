@@ -1,0 +1,16 @@
+role server
+import lilyframe.database.{Database, Statement};
+
+const db = Database();
+const schema = Statement(sql: "CREATE TABLE ledger (id INTEGER PRIMARY KEY, label TEXT)", values: List<String>());
+db.migrate("ledgerV1", [schema]);
+const first = Statement(sql: "INSERT INTO ledger VALUES (1, ?)", values: ["credit"]);
+const duplicate = Statement(sql: "INSERT INTO ledger VALUES (1, ?)", values: ["debit"]);
+try {
+    db.transaction([first, duplicate]);
+} catch (fault: Error) {
+    if (fault.code != "LILY_BACKEND") { db.close(); throw fault; }
+    print(fault.code);
+}
+print(db.query(Statement(sql: "SELECT label FROM ledger ORDER BY id", values: List<String>())));
+db.close();

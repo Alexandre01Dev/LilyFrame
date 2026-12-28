@@ -16,6 +16,15 @@ import lily.app.plugins.{PluginDecl};
 
 /// The Froglet of `app Name { … }` (`text`, from its keyword to its closing brace; `file`, the name of its file), or,
 /// when it is wrong, one line per error: `!line:column: LF2503: message`, counted from 1 in `text`.
+///
+/// **Failure behavior**
+///
+/// Validation failures return diagnostic lines beginning with an exclamation mark. Do not write those lines as a generated model.
+///
+/// @example
+/// ```froglet
+/// lowered("app Demo { }", "app.flet");
+/// ```
 export fun lowered(text: String, file: String): String {
     List<Diag> diags = [];
     // The parser reads an app file: the construct is its body, one line below `use lily.app;`.

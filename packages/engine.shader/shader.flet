@@ -31,8 +31,19 @@ extern "c" fun copyBits(ref to: List<UInt32>, ref from: List<Float32>, bytes: UI
 
 /// A picture the engine holds, given by its number, as `texture_create` returns it.
 export class EngineTexture extends Texture {
+    /// Texture handle allocated by the engine.
     var id: UInt32;
 
+    /// Initialize `EngineTexture`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The handle must refer to a live texture on the active engine device.
+    ///
+    /// @example
+    /// ```froglet
+    /// EngineTexture(textureId);
+    /// ```
     init(id: UInt32) {
         super();
         this.id = id;
@@ -88,19 +99,35 @@ class Numbers extends UniformWriter {
 
 /// A shader with one program, made for one window of the engine.
 export class EngineShader {
+    /// Shader description used to build the program.
     var shader: Shader;
+    /// Native window that owns the rendering context.
     var window: Int32;
     /// The engine's number of the program: 0 once closed.
     var handle: Int32 = 0;
     /// From the world to the picture, and from the thing to the world: 16 numbers each, column after column.
     var camera: List<Float>;
+    /// Model transform applied when drawing.
     var model: List<Float>;
     /// Where the camera is, in the world: three numbers.
     var eye: List<Float>;
+    /// Compiled program handle.
     var program: Program;
+    /// Numeric storage used when sending values to the engine.
     var numbers: Numbers;
+    /// Native upload buffer.
     var buffer: UInt32 = 0;
 
+    /// Initialize `EngineShader`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// EngineShader reports unsupported backends, multiple passes, missing SPIR-V on a backend that needs it and program creation failures. Check the engine log before retrying.
+    ///
+    /// @example
+    /// ```froglet
+    /// EngineShader(groundShader, windowId);
+    /// ```
     init(shader: Shader, window: Int32) {
         this.shader = shader;
         this.window = window;
@@ -138,6 +165,15 @@ export class EngineShader {
     }
 
     /// The shader and its values are what the engine's next draw uses. Call it again after a value has changed.
+    ///
+    /// **Failure behavior**
+    ///
+    /// EngineShader can report a uniform buffer size mismatch or a missing texture slot. Bind only on a live engine window.
+    ///
+    /// @example
+    /// ```froglet
+    /// ground.bind();
+    /// ```
     fun bind() {
         const numbers = this.numbers;
         this.shader.write(numbers, 0);
@@ -166,6 +202,16 @@ export class EngineShader {
         }
     }
 
+    /// Release the native shader resources.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Stop drawing with this instance before releasing the owning window. Do not reuse the released handles.
+    ///
+    /// @example
+    /// ```froglet
+    /// ground.close();
+    /// ```
     fun close() {
         if (this.handle == 0) {
             return;

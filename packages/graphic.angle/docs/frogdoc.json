@@ -12,6 +12,14 @@
     {
       "path": "setup.md",
       "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Choose a renderer with a fallback"
     }
   ],
   "api": "api.json",
@@ -19,6 +27,10 @@
     {
       "path": "examples/main.flet",
       "title": "Initialize the native graphics provider"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Choose a renderer with a fallback"
     },
     {
       "path": "examples/project.pad",
