@@ -5,7 +5,8 @@
 // Arrows or WASD to walk; a press takes the mouse, which looks around, and Escape gives it back; Space to jump, E or a press to act, 1
 // to 5 or the wheel for the bag, F and G to answer.
 import { engine, over } from './lilyframe.js'
-import { World, run } from './dom.js'
+import { World } from './dom.js'
+import logic from './hud/hud.js'
 const FROGS = '../site/home/sections/game/pc/frogs/', HUD = 'home/sections/game/pc/frogs/hud/', FONT = 'home/fonts/FiraSans-Medium.woff2'
 const [{ build }, { Picture }, { Play }, { strings }] = await Promise.all(['world', 'picture', 'play', 'strings'].map((n) => import(`${FROGS}${n}.js`)))
 const q = new URLSearchParams(location.search), t = (strings[q.get('lang')] ?? strings.en).game, { min, max, abs, sqrt } = Math, started = performance.now()
@@ -13,15 +14,16 @@ const canvas = document.querySelector('canvas'), box = document.querySelector('p
 
 // ---- the engine and the HUD's page
 const ART = ['basile', 'frost', 'ines', 'lamp', 'lantern', 'lily', 'lotus', 'me', 'mint', 'net', 'nour', 'orange', 'phone', 'plank', 'theo', 'wave', 'whistle', 'wisp'].map((n) => `${HUD}art/${n}.svg`)
-const files = Object.fromEntries(await Promise.all([FONT, ...ART, ...['hud.html', 'hud.css', 'hud.js', 'alone.js'].map((n) => HUD + n)].map(async (n) => [n, new Uint8Array(await (await fetch('../site/' + n)).arrayBuffer())])))
-const read = (n) => new TextDecoder().decode(files[HUD + n])
-const world = new World((w) => run(w, [read('alone.js'), read('hud.js')])), lf = await engine(q.get('wasm') ?? '../lilyframe_wasm.wasm', world); world.parse = (html, within) => lf.parse(html, within)
+const files = Object.fromEntries(await Promise.all([FONT, ...ART, HUD + 'hud.css', HUD + 'hud.html'].map(async (n) => [n, new Uint8Array(await (await fetch(n.endsWith('.html') ? 'hud/hud.html' : '../site/' + n)).arrayBuffer())])))
+// (Its logic is Froglet's, hud/hud.flet: it is told what changed, and what it sends is for the game.)
+const told = {}, send = (channel, payload) => told[channel]?.(...JSON.parse(payload)); let hears
+const world = new World((of) => { const made = logic({ ...of, globalThis: { froglet: { send } } }); hears = made.hear; made.start() }), lf = await engine(q.get('wasm') ?? '../lilyframe_wasm.wasm', world)
+const tell = (channel, value = null) => { try { hears(channel, JSON.stringify(value)) } catch (e) { console.error(e) } }, page = { set: tell, call: tell, define: (channel, f) => { told[channel] = f } }
 // (The glass over the game is the game's to draw, as in LilyFrame's window: frogs/window.js.)
-files[HUD + 'hud.css'] = new TextEncoder().encode(read('hud.css') + '\n.glass{backdrop-filter:none;border-color:#FFFFFF59}' + (q.has('calm') ? '*,::before,::after{animation:none!important}' : ''))
+files[HUD + 'hud.css'] = new TextEncoder().encode(new TextDecoder().decode(files[HUD + 'hud.css']) + '\n.glass{backdrop-filter:none;border-color:#FFFFFF59}' + (q.has('calm') ? '*,::before,::after{animation:none!important}' : ''))
 for (const n in files) lf.put(n, files[n]); lf.font(files[FONT])
 const density = (w = innerWidth, h = innerHeight) => min(2, devicePixelRatio || 1, sqrt(1.6e6 / (w * h)))
 const first = performance.now(); lf.open(HUD + 'hud.html', innerWidth, innerHeight, density()); lf.whole(q.has('whole')); lf.frame(); lf.frame(); lf.times.shown = performance.now() - first
-const page = world.window.program
 
 // ---- the game, as it is
 const slowly = (work) => new Promise((done) => { const some = () => { const end = performance.now() + 9; let r; do r = work.next(); while (!r.done && performance.now() < end); if (r.done) done(r.value); else setTimeout(some, 1) }; some() })
@@ -44,11 +46,11 @@ const taken = () => document.pointerLockElement === canvas, turn = (dx, dy, k) =
 let asking = false; const lock = () => { if (asking || taken()) return; asking = true; const end = () => { asking = false }; let p; try { p = canvas.requestPointerLock() } catch {} if (p?.then) p.then(end, end); else setTimeout(end, 200) }
 const free = (e, kind = 'move') => lf.pointer(kind, e.clientX, e.clientY, kind === 'move' ? 0 : e.button, mods(e))
 /** The HUD's own under the pointer: a button, a thing of the bag. The rest of it, seen or not (the ring of a blow), lets the pointer through. */
-const under = () => { const e = world.target, own = e?.closest?.('button') ?? e?.closest?.('.bag li'); return own?.connected ? own : null }
+const under = () => { const e = world.target, own = e?.closest?.('button') ?? e?.closest?.('.bag li'); return own?.isConnected ? own : null }
 let held = null
 canvas.addEventListener('pointerdown', (e) => {
   if (taken()) { if (e.button === 0) act(); else if (e.button === 2) play.next(1); return }
-  free(e); free(e, 'down'); const own = under(); if (own) { if (own.tag === 'li') play.take(own.parent.children.indexOf(own)); return } canvas.setPointerCapture(e.pointerId); held = { x: e.clientX, y: e.clientY, far: 0 }; if (e.pointerType !== 'touch') lock()
+  free(e); free(e, 'down'); const own = under(); if (own) { if (own.tag === 'li') play.take(own.parentNode.children.indexOf(own)); return } canvas.setPointerCapture(e.pointerId); held = { x: e.clientX, y: e.clientY, far: 0 }; if (e.pointerType !== 'touch') lock()
 })
 addEventListener('pointermove', (e) => {
   if (taken()) { turn(e.movementX, e.movementY, .0024); return } if (!held) { free(e); return }

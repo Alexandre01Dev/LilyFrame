@@ -1,107 +1,130 @@
-// The page's DOM for its own scripts, kept here and not in the browser's document: what they change is told to the engine
-// (records), what the engine hears (a press) is told to them. Only what the HUD's scripts use, for the trial: the real one is
-// lilyframe-jsbridge's.
-const camel = (n) => n.replace(/-(.)/g, (_, c) => c.toUpperCase()), kebab = (n) => n.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())
+// The page as its Froglet logic sees it (std.dom, Froglet's Docs/froglet/dom.md): a copy of LilyFrame's page, whose changes go back
+// to the engine as its own scripts' do (record.rs). None of it is the browser's DOM. What std.dom has and the HUD does not use is
+// not here.
 
+/** What the engine calls the scripts by. `ready(page)` runs the logic, given the names of a page's (document, window, Element…). */
 export class World {
-  /** `parse(html, within)`: the engine's reader of HTML. `ready(window)`: runs the page's scripts. */
-  constructor(ready) { Object.assign(this, { ready, records: [], nodes: new Map(), last: 0, heard: {}, pressed: null, target: null }) }
+  constructor(ready) { Object.assign(this, { ready, records: [], nodes: new Map(), last: 0, pressed: null, target: null }) }
 
-  // ---- what the engine asks
   call(name, arg) {
     if (name === '__lily_load') this.load(JSON.parse(arg))
-    else if (name === '__lily_run') this.ready(this.window)
+    else if (name === '__lily_run') this.ready(this.page)
     else if (name === '__lily_event') this.event(JSON.parse(arg))
+    else if (name === '__lily_viewport') { const [w, h] = JSON.parse(arg), { window } = this.page; if (w !== window.innerWidth || h !== window.innerHeight) { Object.assign(window, { innerWidth: w, innerHeight: h }); this.window.fire('resize') } }
     return ''
   }
   changed() { return this.records.length > 0 }
-  changes() { const all = this.records; this.records = []; for (const r of all) if (r.style) { r.v = r.style.text(); r.style.told = false; delete r.style } return all }
+  changes() { const all = this.records; this.records = []; for (const r of all) if (r.style) { r.v = r.style.of.attrs.style; r.style.told = false; delete r.style } return all }
 
   load({ document: tree, viewport }) {
-    const make = (n) => { this.last = Math.max(this.last, n.i ?? 0); const e = n.t === undefined ? new Text(this, n.x, n.i) : new Element(this, n.t, n.a, n.i); this.nodes.set(n.i, e); for (const c of n.c ?? []) { const child = make(c); child.parent = e; e.nodes.push(child) } return e }
-    this.root = make(tree); const html = this.root.tag === 'html' ? this.root : this.root.children.find((e) => e.tag === 'html') ?? this.root; html.there = true; this.root.there = true
-    const document = { documentElement: html, get body() { return html.children.find((e) => e.tag === 'body') }, querySelector: (s) => html.querySelector(s), querySelectorAll: (s) => html.querySelectorAll(s), createElement: (tag) => new Element(this, tag), addEventListener: (type, f) => html.addEventListener(type, f), styleSheets: [] }
-    this.window = { document, innerWidth: viewport[0], innerHeight: viewport[1], matchMedia: (q) => ({ get matches() { return innerWidth <= +/max-width: (\d+)px/.exec(q)?.[1] }, addEventListener() {} }) }
+    const make = (n) => { this.last = Math.max(this.last, n.i ?? 0); const e = n.t === undefined ? new Text(this, n.x, n.i) : element(this, n.t, n.a, n.i); for (const c of n.c ?? []) { const child = make(c); child.parentNode = e; e.childNodes.push(child) } return e }
+    this.root = make(tree); this.root.there = true; this.root.known(true); const html = this.root.tag === 'html' ? this.root : this.root.children.find((e) => e.tag === 'html'), listen = (to) => (type, f) => to.addEventListener(type, f)
+    this.window = new Node(this)
+    const document = { documentElement: html, get body() { return html.children.find((e) => e.tag === 'body') }, querySelector: (s) => html.querySelector(s), querySelectorAll: (s) => html.querySelectorAll(s), createElement: (tag) => element(this, tag), createTextNode: (text) => new Text(this, text), addEventListener: listen(html) }
+    this.page = { document, window: { innerWidth: viewport[0], innerHeight: viewport[1], addEventListener: listen(this.window) }, Node, Element, HTMLTemplateElement, Event, Text, DocumentFragment }
+    Node.prototype.ownerDocument = document
   }
 
+  /** A press and a release: a click on what holds both. */
   event({ class: kind, type, target, init }) {
     if (kind !== 'pointer') return // (an animation's turn is told too, a key)
     this.target = this.nodes.get(target) ?? null; if (init.button || !(type === 'down' || type === 'up')) return
     if (type === 'down') { this.pressed = this.target; return }
-    let e = this.target; while (e && this.pressed && !this.pressed.within(e)) e = e.parent; this.pressed = null; if (e) e.fire('click')
+    let e = this.target; while (e && this.pressed && !e.contains(this.pressed)) e = e.parentNode; this.pressed = null; e?.fire('click')
   }
-  id(node) { this.nodes.set(++this.last, node); return this.last }
 }
 
-class Text {
-  constructor(world, data, id) { Object.assign(this, { world, data, id: id ?? world.id(this) }) }
+class Event { constructor(type, target) { Object.assign(this, { type, target, currentTarget: target }) } }
+
+class Node {
+  constructor(world, id = ++world.last) { Object.assign(this, { world, id, parentNode: null, childNodes: [], heard: {} }) }
+  get parentElement() { return this.parentNode instanceof Element ? this.parentNode : null }
+  get isConnected() { let e = this; while (e) { if (e.there) return true; e = e.parentNode } return false }
+  get children() { return this.childNodes.filter((n) => n instanceof Element) }
+  get childElementCount() { return this.children.length }
+  get firstElementChild() { return this.children[0] ?? null }
+  contains(other) { for (let e = other; e; e = e.parentNode) if (e === this) return true; return false }
+  tell(record) { if (this.isConnected) this.world.records.push(record) }
+
+  /** Puts nodes before one of its children, or at the end: a fragment's own, a text for a String. */
+  put(all, before = null) {
+    for (const n of all.flatMap((n) => n instanceof DocumentFragment ? [...n.childNodes] : typeof n === 'string' ? new Text(this.world, n) : n)) {
+      n.remove(); if (this.isConnected) n.known(true); this.childNodes.splice(before ? this.childNodes.indexOf(before) : this.childNodes.length, 0, n); n.parentNode = this
+      this.tell({ o: 'insert', p: this.id, ...(before && { b: before.id }), n: n.json() })
+    }
+  }
+  append(...all) { this.put(all) }
+  prepend(...all) { this.put(all, this.childNodes[0]) }
+  insertBefore(node, before) { this.put([node], before); return node }
+  replaceWith(...all) { const { parentNode } = this; parentNode.put(all, this); this.remove() }
+  replaceChildren(...all) { for (const n of [...this.childNodes]) n.remove(); this.put(all) }
+  remove() { const { parentNode } = this; if (!parentNode) return; parentNode.tell({ o: 'remove', p: parentNode.id, i: this.id }); parentNode.childNodes.splice(parentNode.childNodes.indexOf(this), 1); this.parentNode = null; this.known(false) }
+  /** (The table of nodes, for the engine's events, holds none that is out of the page.) */
+  known(yes) { if (yes) this.world.nodes.set(this.id, this); else this.world.nodes.delete(this.id); for (const n of this.childNodes) n.known(yes) }
+  copied(into, deep) { if (deep) for (const n of this.childNodes) { const c = n.cloneNode(true); c.parentNode = into; into.childNodes.push(c) } return into }
+
+  get textContent() { return this.childNodes.map((n) => n.textContent).join('') }
+  set textContent(v) {
+    for (const n of this.childNodes) { n.parentNode = null; n.known(false) } const t = v === '' ? null : new Text(this.world, v); if (t) t.parentNode = this; this.childNodes = t ? [t] : []; if (this.isConnected) t?.known(true)
+    this.tell({ o: 'text', i: this.id, x: v, ...(t && { t: t.id }) })
+  }
+  querySelectorAll(selector) { const steps = selector.trim().split(/\s+/), out = [], walk = (e) => { for (const c of e.children) { if (c.fits(steps)) out.push(c); walk(c) } }; walk(this); return out }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null }
+
+  addEventListener(type, f) { (this.heard[type] ??= []).push(f) }
+  fire(type) { const event = new Event(type, this); for (let e = this; e; e = e.parentNode) for (const f of [...e.heard[type] ?? []]) { event.currentTarget = e; f(event) } }
+}
+
+class Text extends Node {
+  constructor(world, data, id) { super(world, id); this.data = data }
+  get nodeType() { return 3 } get nodeName() { return '#text' } get textContent() { return this.data }
   json() { return { i: this.id, x: this.data } }
+  cloneNode() { return new Text(this.world, this.data) }
+}
+class DocumentFragment extends Node {
+  get nodeType() { return 11 } get nodeName() { return '#document-fragment' }
+  cloneNode(deep) { return this.copied(new DocumentFragment(this.world), deep) }
 }
 
-class Style {
-  constructor(of) { this.of = of; this.all = new Map(); for (const part of (of.attrs.style ?? '').split(';')) { const at = part.indexOf(':'); if (at > 0) this.all.set(part.slice(0, at).trim(), part.slice(at + 1).trim()) } }
-  text() { return [...this.all].map(([n, v]) => `${n}:${v}`).join(';') }
-  setProperty(name, value) { value = `${value}`; if (this.all.get(name) === value) return; if (value === '') this.all.delete(name); else this.all.set(name, value); this.tell() }
-  removeProperty(name) { if (this.all.delete(name)) this.tell() }
-  // (Said once however many of its lines change, with the last of each.)
-  tell() { const { of } = this; of.attrs.style = this.text(); if (!of.connected || this.told) return; this.told = true; of.world.records.push({ o: 'attr', i: of.id, n: 'style', style: this }) }
-}
+class Element extends Node {
+  constructor(world, tag, attrs = {}, id) { super(world, id); this.tag = tag; this.attrs = { ...attrs } }
+  get nodeType() { return 1 } get nodeName() { return this.tag }
+  json() { return { i: this.id, t: this.tag, a: this.attrs, c: this.childNodes.map((n) => n.json()) } }
+  cloneNode(deep) { return this.copied(element(this.world, this.tag, this.attrs), deep) }
 
-class Element {
-  constructor(world, tag, attrs = {}, id) { Object.assign(this, { world, tag, attrs: { ...attrs }, nodes: [], parent: null, heard: {}, id: id ?? world.id(this) }) }
-  json() { return { i: this.id, t: this.tag, a: this.attrs, c: this.nodes.map((n) => n.json()) } }
-  get connected() { let e = this; while (e) { if (e.there) return true; e = e.parent } return false }
-  get children() { return this.nodes.filter((n) => n instanceof Element) }
-  within(other) { for (let e = this; e; e = e.parent) if (e === other) return true; return false }
-
-  // ---- attributes
-  setAttribute(name, value) { if (this.attrs[name] === (value = `${value}`)) return; this.attrs[name] = value; if (this.connected) this.world.records.push({ o: 'attr', i: this.id, n: name, v: value }) }
-  removeAttribute(name) { if (!(name in this.attrs)) return; delete this.attrs[name]; if (this.connected) this.world.records.push({ o: 'attr', i: this.id, n: name, v: null }) }
+  getAttribute(name) { return this.attrs[name] ?? null }
+  setAttribute(name, value) { if (this.attrs[name] === (value = `${value}`)) return; this.attrs[name] = value; if (name === 'style') this.styles = null; this.tell({ o: 'attr', i: this.id, n: name, v: value }) }
+  removeAttribute(name) { if (!(name in this.attrs)) return; delete this.attrs[name]; this.tell({ o: 'attr', i: this.id, n: name, v: null }) }
+  toggleAttribute(name, on = !(name in this.attrs)) { if (on) this.setAttribute(name, ''); else this.removeAttribute(name); return on }
   get className() { return this.attrs.class ?? '' }
   set className(v) { this.setAttribute('class', v) }
   get hidden() { return 'hidden' in this.attrs }
-  set hidden(on) { if (on) this.setAttribute('hidden', ''); else this.removeAttribute('hidden') }
+  set hidden(on) { this.toggleAttribute('hidden', on) }
   get classList() {
-    const of = this, all = () => of.className.split(/\s+/).filter(Boolean), set = (l) => { of.className = l.join(' ') }
-    return { contains: (c) => all().includes(c), add: (c) => { if (!all().includes(c)) set([...all(), c]) }, remove: (c) => { if (all().includes(c)) set(all().filter((o) => o !== c)) }, toggle(c, on = !all().includes(c)) { this[on ? 'add' : 'remove'](c) } }
+    const all = this.className.split(/\s+/).filter(Boolean), toggle = (c, on = !all.includes(c)) => { if (on !== all.includes(c)) this.className = (on ? [...all, c] : all.filter((o) => o !== c)).join(' '); return on }
+    return { contains: (c) => all.includes(c), add: (c) => { toggle(c, true) }, remove: (c) => { toggle(c, false) }, toggle }
   }
-  get dataset() { return this.data ??= new Proxy({}, { get: (_, n) => this.attrs['data-' + kebab(n)], set: (_, n, v) => { this.setAttribute('data-' + kebab(n), v); return true } }) }
-  get style() { return this.styles ??= new Proxy(new Style(this), { get: (s, n) => n in s ? typeof s[n] === 'function' ? s[n].bind(s) : s[n] : s.all.get(kebab(n)) ?? '', set: (s, n, v) => { if (n === 'told') s.told = v; else s.setProperty(kebab(n), v); return true } }) }
-  get offsetWidth() { return 0 }
+  get style() { return this.styles ??= new Style(this) }
 
-  // ---- the tree
-  put(node, before = null) { node.remove?.(); const at = before ? this.nodes.indexOf(before) : this.nodes.length; this.nodes.splice(at, 0, node); node.parent = this; if (this.connected) this.world.records.push({ o: 'insert', p: this.id, ...(before && { b: before.id }), n: node.json() }) }
-  append(...all) { for (const n of all) this.put(n) }
-  prepend(...all) { for (const n of all.reverse()) this.put(n, this.nodes[0]) }
-  drop(node) { if (this.connected) this.world.records.push({ o: 'remove', p: this.id, i: node.id }); this.nodes.splice(this.nodes.indexOf(node), 1); node.parent = null; const gone = (n) => { this.world.nodes.delete(n.id); n.nodes?.forEach(gone) }; gone(node) }
-  remove() { this.parent?.drop(this) }
-  read(html) { const make = (n) => { if (typeof n === 'string') return new Text(this.world, n); const attrs = {}; for (let i = 0; i < n[1].length; i += 2) attrs[n[1][i]] = n[1][i + 1]; const e = new Element(this.world, n[0], attrs); for (const c of n[2]) { const child = make(c); child.parent = e; e.nodes.push(child) } return e }; return this.world.parse(html, this.tag).map(make) }
-  set innerHTML(html) { for (const n of [...this.nodes]) this.drop(n); this.append(...this.read(html)) }
-  insertAdjacentHTML(_, html) { this.append(...this.read(html)) }
-  get textContent() { return this.nodes.map((n) => n.data ?? n.textContent).join('') }
-  set textContent(v) {
-    v = `${v}`; if (this.nodes.length === 1 && this.nodes[0].data === v) return
-    for (const n of this.nodes) this.world.nodes.delete(n.id); const t = v === '' ? null : new Text(this.world, v); if (t) t.parent = this; this.nodes = t ? [t] : []
-    if (this.connected) this.world.records.push({ o: 'text', i: this.id, x: v, ...(t && { t: t.id }) })
-  }
-
-  // ---- found
   is(simple) {
     const not = /:not\((.*?)\)/.exec(simple); if (not) { if (this.is(not[1])) return false; simple = simple.replace(not[0], '') }
-    for (const [, tag, name, attr, value] of simple.matchAll(/([a-z][\w-]*)|\.([\w-]+)|\[([\w-]+)(?:="(.*?)")?\]/gy)) if (tag ? this.tag !== tag : name ? !this.classList.contains(name) : value === undefined ? !(attr in this.attrs) : this.attrs[attr] !== value) return false
+    for (const [, tag, id, name] of simple.matchAll(/([a-z][\w-]*)|#([\w-]+)|\.([\w-]+)/gy)) if (tag ? this.tag !== tag : id ? this.attrs.id !== id : !this.classList.contains(name)) return false
     return true
   }
-  matches(selector) { const parts = selector.trim().split(/\s+/); if (!this.is(parts.pop())) return false; let e = this.parent; while (parts.length) { while (e && !e.is(parts.at(-1))) e = e.parent; if (!e) return false; parts.pop(); e = e.parent } return true }
-  querySelectorAll(selector) { const out = [], walk = (e) => { for (const c of e.children) { if (c.matches(selector)) out.push(c); walk(c) } }; walk(this); return out }
-  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null }
-  closest(selector) { for (let e = this; e; e = e.parent) if (e.matches(selector)) return e; return null }
-
-  // ---- heard
-  addEventListener(type, f) { (this.heard[type] ??= []).push(f) }
-  fire(type) { const event = { type, target: this }; for (let e = this; e; e = e.parent) for (const f of e.heard[type] ?? []) f.call(e, event) }
-  click() { this.fire('click') }
+  /** Whether a selector's parts, each inside the one before, end at this element. */
+  fits(steps) { let i = steps.length - 1; if (!this.is(steps[i])) return false; for (let e = this.parentElement; i > 0 && e; e = e.parentElement) if (e.is(steps[i - 1])) i--; return i === 0 }
+  closest(selector) { const steps = selector.trim().split(/\s+/); for (let e = this; e; e = e.parentElement) if (e.fits(steps)) return e; return null }
 }
+/** A template's content is copies of its children: the engine shows none of them. */
+class HTMLTemplateElement extends Element { get content() { return this.inside ??= this.copied(new DocumentFragment(this.world), true) } }
+const element = (world, tag, attrs, id) => new (tag === 'template' ? HTMLTemplateElement : Element)(world, tag, attrs, id)
 
-/** Runs the page's script files, in order, with that window for theirs. */
-export function run(window, sources) { for (const code of sources) new Function('window', 'document', 'matchMedia', 'innerWidth', `const program = window.program; let lilyframe = window.lilyframe;${code}`)(window, window.document, window.matchMedia, window.innerWidth) }
-export { camel }
+class Style {
+  constructor(of) { this.of = of; this.all = new Map(); for (const part of (of.attrs.style ?? '').split(';')) { const at = part.indexOf(':'); if (at > 0) this.all.set(part.slice(0, at).trim(), part.slice(at + 1).trim()) } }
+  getPropertyValue(name) { return this.all.get(name) ?? '' }
+  getPropertyPriority() { return '' }
+  setProperty(name, value) {
+    if (value === '') this.all.delete(name); else this.all.set(name, value); const { of } = this; of.attrs.style = [...this.all].map(([n, v]) => `${n}:${v}`).join(';')
+    if (this.told || !of.isConnected) return; this.told = true; of.tell({ o: 'attr', i: of.id, n: 'style', style: this })
+  }
+}

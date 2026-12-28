@@ -1,0 +1,273 @@
+include std.dom;
+include std.json as json;
+include std.math as math;
+
+// The logic of Five Lamps' HUD. hud.html holds its structure, hud.css its look; the game says what changed, one channel a
+// thing (health, place, notify…), and hears back "answer", "again" and "leave".
+//
+// What moves at every picture is written on the piece that moves and not on the page's root: the engine then works out the
+// style of that piece alone.
+
+const TINTS = {lantern: "#FFC24D", orange: "#FF9A3D", plank: "#FFE3A6", net: "#6FE0C0", whistle: "#F78BB6"};
+const FRIENDS = {nour: "#8F80FF", basile: "#2CCDBB", ines: "#FFC42B", theo: "#63A0FF", mint: "#8CEBB4", lily: "#F78BB6"};
+const NOTES = {lamp: "#FFC24D", water: "#2F6BEA", wisp: "#C9F1FF", found: "#FFF1CF"};
+const FACES = {lamp: "lamp", water: "wave", wisp: "wisp"};
+/// How far the glass stays behind the head, in degrees (hud.css: --swing).
+const SWING = 0.65;
+
+fun one(selector: String): Element { return document.querySelector(selector) as Element; }
+/// A copy of a template of the page.
+fun made(id: String): Element { return one("#" + id).content.cloneNode(true).firstElementChild as Element; }
+fun number(j: Json, i: Int): Float { return j.at(i)?.float ?? 0.0; }
+fun word(j: Json, name: String): String { return j.get(name)?.text ?? ""; }
+fun rem(v: Float): String { return v.toFixed(2) + "rem"; }
+fun art(name: String): String { return "art/" + name + ".svg"; }
+
+// ---- the glass: two planes, the nearer one stays behind the most
+fun lean(selector: String, across: Float, down: Float, then: String) {
+    one(selector).style.setProperty("transform", "rotateX(${down.toFixed(3)}deg) rotateY(${across.toFixed(3)}deg)" + then);
+}
+fun head(j: Json) {
+    const across = (number(j, 0) + number(j, 2)) * SWING;
+    const down = (number(j, 1) + number(j, 3)) * SWING;
+    lean(".middle", across * 0.6, down * 0.6, "");
+    lean(".near", across, down, " scale3d(.88, .88, .88)");
+}
+
+// ---- the map: it turns, you stay in the middle
+record Spot { x: Float, z: Float, kind: String, tint: String }
+
+var place = [0.0, 0.0, 0.0];
+var lamps: List<Spot> = [];
+var pads: List<Spot> = [];
+
+fun narrow(): Bool { return window.innerWidth <= 640; }
+/// Half the map, and a metre on it, in rem (hud.css: .map, smaller on a telephone).
+fun half(): Float { return if (narrow()) 4.7 else 5.7; }
+fun metre(): Float { return if (narrow()) 0.3 else 0.4; }
+
+/// The ground's squares of those letters, as one outline.
+fun squares(rows: Json, letters: String): String {
+    List<String> parts = [];
+    for (z, row in rows.items().enumerate()) {
+        const line = row.text;
+        for (x in 0..line.length) { if (letters.contains(line.substring(x, 1))) { parts.add("M${x} ${z}h1v1h-1z"); } }
+    }
+    return parts.join("");
+}
+fun ground(rows: Json) {
+    one(".ground svg").setAttribute("viewBox", "0 0 52 ${rows.length}");
+    one(".stones").setAttribute("d", squares(rows, "s"));
+    one(".boards").setAttribute("d", squares(rows, "p"));
+    one(".land").setAttribute("d", squares(rows, "ghk"));
+}
+
+fun stand() {
+    const ground = "rotate(${(0.0 - place[2]).toFixed(3)}rad) translate(${rem(0.0 - place[0] * metre())}, ${rem(0.0 - place[1] * metre())})";
+    one(".ground").style.setProperty("transform", ground);
+    mark();
+}
+/// Lily pads and lamps, turned with the ground; a dark lamp too far away waits at the edge.
+fun mark() {
+    const box = one(".marks");
+    const s = math.sin(place[2]);
+    const c = math.cos(place[2]);
+    const all = pads[:];
+    for (lamp in lamps) { all.add(lamp); }
+    while (box.childElementCount < all.length) { box.append(document.createElement("i")); }
+    const marks = box.children;
+    for (i, spot in all.enumerate()) {
+        const a = (spot.x - place[0]) * metre();
+        const b = (spot.z - place[1]) * metre();
+        const u = a * c + b * s;
+        const v = b * c - a * s;
+        const far = max(math.abs(u), math.abs(v)) / (half() - 0.95);
+        const k = if (far > 1.0) 1.0 / far else 1.0;
+        const e = marks[i];
+        if (e.dataset.get("kind") != spot.kind) {
+            e.dataset.set("kind", spot.kind);
+            e.className = spot.kind;
+            e.style.setProperty("background", spot.tint);
+        }
+        e.hidden = far > 1.0 && spot.kind != "dark";
+        e.style.setProperty("translate", rem(u * k) + " " + rem(v * k));
+    }
+    const k = (half() - 0.85) / max(math.abs(s), math.abs(c));
+    one(".north").style.setProperty("transform", "translate(${rem(0.0 - s * k)}, ${rem(0.0 - c * k)})");
+}
+fun lit(all: Json) {
+    lamps = List<Spot>();
+    var burning = 0;
+    for (lamp in all.items()) {
+        const on_ = lamp.at(2)?.bool ?? false;
+        if (on_) { burning += 1; }
+        lamps.add(Spot(x: number(lamp, 0), z: number(lamp, 1), kind: if (on_) "lit" else "dark", tint: ""));
+    }
+    const list = one(".lamps");
+    while (list.childElementCount < lamps.length) { list.append(made("lamp")); }
+    for (i, li in list.children.enumerate()) { li.classList.toggle("lit", i < burning); }
+    mark();
+}
+fun float(all: Json) {
+    pads = List<Spot>();
+    const tints = FRIENDS.map((name, tint) -> tint);
+    for (i, pad in all.items().enumerate()) { pads.add(Spot(x: number(pad, 0), z: number(pad, 1), kind: "pad", tint: tints[i])); }
+    mark();
+}
+/// One lamp shown on the map, or all the dark ones (-1).
+fun seek(n: Int) {
+    for (i, e in one(".marks").children.enumerate()) {
+        if (e.className == "dark" && (n < 0 || i - pads.length == n)) {
+            e.classList.add("called");
+            setTimeout(fun() { e.classList.remove("called"); }, 5000);
+        }
+    }
+}
+
+// ---- the bag
+var hand = 0;
+
+fun hold() { for (i, li in one(".bag").children.enumerate()) { li.classList.toggle("on", i == hand); } }
+fun fill(all: Json) {
+    const bag = one(".bag");
+    for (i, thing in all.items().enumerate()) {
+        const kind = thing.at(0)?.text ?? "";
+        const count = thing.at(1)?.int ?? 0;
+        if (bag.childElementCount <= i) {
+            const li = made("thing");
+            li.classList.add(kind);
+            li.style.setProperty("--own", TINTS.get(kind, ""));
+            li.querySelector("img").setAttribute("src", art(kind));
+            bag.append(li);
+        }
+        const li = bag.children[i];
+        li.classList.toggle("none", count == 0);
+        li.querySelector("span").textContent = thing.at(2)?.text ?? "";
+        li.querySelector("b").textContent = str(count);
+        li.querySelector("b").hidden = count < 2;
+    }
+    hold();
+}
+
+// ---- the messages: they push the others down, and leave by themselves
+fun leave(li: Element) {
+    li.classList.add("leaves");
+    setTimeout(fun() { li.remove(); }, 320);
+}
+fun answer(li: Element, id: String, n: Int) {
+    if (li.classList.contains("leaves")) { return; }
+    send("answer", "[${json.quote(id)},${n}]");
+    leave(li);
+}
+fun notify(note: Json) {
+    const kind = word(note, "kind");
+    const who = word(note, "who");
+    const what = word(note, "what");
+    const id = word(note, "id");
+    const li = made("note");
+    const article = li.firstElementChild as Element;
+    article.classList.toggle("dark", kind == "water");
+    article.style.setProperty("--tint", FRIENDS.get(who, NOTES.get(kind, "")));
+    li.querySelector("img").setAttribute("src", art(if (who != "") who else if (what != "") what else FACES.get(kind, "")));
+    li.querySelector("b").textContent = word(note, "title");
+    li.querySelector("p").textContent = word(note, "text");
+    const answers = note.get("answers")?.items() ?? List<Json>();
+    if (answers.length > 0) {
+        li.classList.add("asks");
+        li.dataset.set("id", id);
+        const row = made("answers");
+        for (n, text in answers.enumerate()) {
+            const button = made("reply");
+            button.prepend(text.text + " ");
+            button.querySelector("kbd").textContent = if (n == 0) "F" else "G";
+            button.addEventListener("click", fun(e: Event) { answer(li, id, n); });
+            row.append(button);
+        }
+        article.append(row);
+        li.addEventListener("click", fun(e: Event) { leave(li); });
+    }
+    one(".news").prepend(li);
+    for (i, old in document.querySelectorAll(".news li:not(.leaves)").enumerate()) { if (i > 2) { leave(old); } }
+    setTimeout(fun() { leave(li); }, if (answers.length > 0) 14000 else 5200);
+}
+/// Answers the newest question. The button is seen going down, then it is pressed.
+fun pick(n: Int) {
+    const li = document.querySelector(".news .asks:not(.leaves)");
+    if (li == null) { return; }
+    const buttons = li.querySelectorAll("button");
+    if (n >= buttons.length) { return; }
+    buttons[n].classList.add("pressed");
+    setTimeout(fun() { answer(li, li.dataset.get("id") ?? "", n); }, 180);
+}
+
+/// A blow, from so many degrees to the right of where one looks: a new ring, so that its animation starts again.
+fun hurt(from: Json) {
+    if (from.isNull) { return; }
+    const old = one(".hurt");
+    const ring = old.cloneNode(true);
+    ring.classList.add("now");
+    ring.style.setProperty("--from", "${from.int}deg");
+    old.replaceWith(ring);
+}
+
+fun aim(what: Json) {
+    one(".aim").classList.toggle("can", !what.isNull);
+    if (!what.isNull) { one(".aim").style.setProperty("--part", what.get("part")?.text ?? "0"); }
+}
+fun over(end: Json) {
+    const box = one(".over");
+    box.hidden = end.isNull;
+    if (end.isNull) { return; }
+    box.querySelector("h2").textContent = word(end, "title");
+    box.querySelector("p").textContent = word(end, "text");
+    box.querySelector("button").textContent = word(end, "again");
+    const friends = box.querySelector(".friends");
+    friends.replaceChildren();
+    for (who in end.get("friends")?.items() ?? List<Json>()) {
+        const face = made("friend");
+        face.setAttribute("src", art(who.text));
+        friends.append(face);
+    }
+}
+fun seat(words: Json) {
+    const label = if (words.isNull) "" else words.text;
+    document.documentElement.classList.toggle("seat", label != "");
+    one(".back").hidden = label == "";
+    one(".back span").textContent = label;
+}
+
+export fun hear(channel: String, payload: String) {
+    const j = json.parse(payload);
+    match (channel) {
+        "head" => head(j),
+        "place" => { place = [number(j, 0), number(j, 1), number(j, 2)]; stand(); }
+        "health" => { one(".health").style.setProperty("--health", j.text); one(".health b").textContent = j.text; }
+        "water" => { one(".task").style.setProperty("--water", j.text); one(".stones").classList.toggle("under", j.float > 0.5); }
+        "cold" => { one(".frost").style.setProperty("--cold", j.text); }
+        "left" => { one(".task time").textContent = "${j.int / 60}:${if (j.int % 60 < 10) "0" else ""}${j.int % 60}"; }
+        "task" => { one(".task h1").textContent = j.text; }
+        "until" => { one(".task p").textContent = j.text; }
+        "ground" => ground(j),
+        "lamps" => lit(j),
+        "pads" => float(j),
+        "bag" => fill(j),
+        "hand" => { hand = j.int; hold(); }
+        "aim" => aim(j),
+        "notify" => notify(j),
+        "pick" => pick(j.int),
+        "hurt" => hurt(j),
+        "seek" => seek(j.int),
+        "clear" => { one(".news").replaceChildren(); }
+        "over" => over(j),
+        "seat" => seat(j),
+        "side" => { document.documentElement.dataset.set("side", j.text); }
+        _ => {}
+    }
+}
+
+export fun start() {
+    onMessage(hear);
+    window.addEventListener("resize", fun(e: Event) { stand(); });
+    one(".over button").addEventListener("click", fun(e: Event) { send("again", "[]"); });
+    one(".back").addEventListener("click", fun(e: Event) { send("leave", "[]"); });
+}

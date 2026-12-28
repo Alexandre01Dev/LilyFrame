@@ -2,9 +2,10 @@
 
 The page engine compiled to WebAssembly lays out and paints a page of HTML and CSS in memory; the page around it shows that
 picture as a WebGL 2 texture. The browser gives WebAssembly, WebGL and the input. The trial's page is the example game (Five
-Lamps) with its interface, `site/home/sections/game/pc/frogs/hud/`, drawn by LilyFrame. Nothing of the site uses this folder.
+Lamps) with its interface drawn by LilyFrame: the style and the pictures of `site/home/sections/game/pc/frogs/hud/`, its logic
+written in Froglet (`web/hud/hud.flet`). Nothing of the site uses this folder.
 
-Figures: 2026-12-27, Apple M1 Pro, Chromium 158, on a machine busy with other builds (load 30 to 75).
+Figures: 2026-12-27 and 28, Apple M1 Pro, Chromium 158, on a machine busy with other work.
 
 ## Run it
 
@@ -19,6 +20,14 @@ node native/lilyframe-wasm/web/serve.mjs native/lilyframe-wasm/target/lilyframe_
 Then <http://127.0.0.1:8437/web/?stats> (`&lang=fr`, `&still` the game stopped, `&calm` no CSS animation, `&whole` one picture for all, as before the pieces). It needs the game's files
 (branch `design-composants-3665cc` until it is merged).
 
+A press on the game takes the mouse, which then looks around, and Escape gives it back, as on the site.
+
+After a change of `web/hud/hud.flet`, `hud.js` is built again (`FROG` names the frog; one with `--direct-js` writes 29 KB):
+
+```bash
+node native/lilyframe-wasm/web/hud/build.mjs
+```
+
 ## How it is made
 
 - **Target**: `wasm32-unknown-unknown`, no emscripten. `lilyframe-ui`, `-compiler`, `-html`, `-css-color`, `-truetype`, `-svg` and
@@ -31,8 +40,11 @@ Then <http://127.0.0.1:8437/web/?stats> (`&lang=fr`, `&still` the game stopped, 
   pixel replaced by a square root (below), and each clip of a draw list kept as it was pushed (`DrawList::clip_spaces`).
 - **`src/`**: a page opened, given input, laid out, drawn (`page.rs`); its picture in pieces (`pieces.rs`); the exports (`abi.rs`); scripts run by somebody else
   (`world.rs`, the host's `JsWorld`).
-- **`web/`**: `lilyframe.js` loads the engine and sends the changed rectangles to the texture; `dom.js` is the HUD's DOM, kept in
-  JavaScript, whose changes go to the engine as records; `game.js` is the test page.
+- **`web/`**: `lilyframe.js` loads the engine and sends the changed rectangles to the texture; `game.js` is the test page.
+- **`web/hud/`**: the HUD's page. `hud.html` is the site's with the pieces its logic copies as `<template>`s; `hud.flet` is the logic,
+  an ordinary Froglet page script (`std.dom`), and `hud.js` what `frog build --target web` makes of it, given its page by `build.mjs`.
+  The game tells it what changed (`hear(channel, json)`) and hears back `answer`, `again` and `leave`.
+- **`web/dom.js`**: the page as that logic sees it, a copy in JavaScript whose changes go to the engine as records.
 - **The pieces**: what the page draws on one plane seen in depth is painted flat, in a texture of its own, and WebGL lays it down
   through its plane; a large layer that fades is faded by WebGL too. When only the plane or the opacity moves, nothing is painted
   again. A flat piece is painted twice as fine as a screen of one pixel a point, or its letters blur; a busy or a large one is not. What
@@ -47,11 +59,16 @@ A font must be given (`font()`): a web page has none to lend.
   page holds one `canvas`; the browser lays out and paints nothing of it.
 - **Drawn only when something changes**: with its waves stopped, 0 pictures of the HUD in 241 of the game; after a change of
   health, those of its transition, then none. The waves are a CSS animation: as they are, the HUD is drawn at each picture.
-- **Input**: 10 clicks on a message's answers heard out of 10, the key G too, and a press beside the panels goes to the game.
+- **Input**: the answers, the keys F and G, the way back, playing again, a blow, the lamps called on the map, the messages that push
+  each other and leave: all heard. A press at 126 places of the screen: the four on the bag are the bag's, the 122 others turn the
+  view. (A browser without a window does not give the mouse away: that was tried with a stand-in.)
+- **In Froglet or in JavaScript** (`hud.js` and `alone.js` of the site): the same picture to the last pixel, in 13 states, at 1280 and
+  500 pixels wide.
 - **Against the engine without WebAssembly** (1280 x 800, animations stopped, the same glyph drawer): the same boxes and
   colours, the same nine elements under nine points. Letters differ at their edges, by a few levels; on macOS CoreText draws them
   otherwise, and joins "fl", which nothing does here.
-- **Not seen**: Safari, Firefox, a telephone; a sound, a field, a scrolled page.
+- **Not seen**: Safari, Firefox, a telephone; a sound, a field, a scrolled page. `hud.flet` also builds with `frog build --lib`, for
+  LilyFrame's own window; it was not run there.
 
 - **In pieces or in one picture**: the same to the eye. At rest, tilted, cold, in water, with a message: 0.04 to 0.16 of 255 apart on average
   at one pixel a point, under 0.05 % of the values by more than 40.
@@ -59,39 +76,37 @@ A font must be given (`font()`): a web page has none to lend.
 The `small` build (opt-level z): 7.89 MB, 2.80 with gzip -9, **2.07 with brotli 11**. Once loaded it starts in 0.3 s (compiled, page
 opened, first two pictures) and takes 11 to 20 MB of memory.
 
-| A picture of the HUD, 1280 x 663, layout and paint | One picture for all | In pieces | In pieces, planes turned directly |
+| A picture of the HUD, 1280 x 663, layout and paint | One picture for all | In pieces, logic in JavaScript | In pieces, logic in Froglet |
 |---|---|---|---|
-| Standing | 5.1 ms | 5.5 ms | 5.5 ms |
-| Walking (the whole HUD sways) | 25.8 ms, 34 pictures/s | **17 ms, 51 pictures/s** | 10.9 ms, 60 pictures/s |
-| Standing, two pixels a point | 7.6 ms | 7.1 ms | 7.1 ms |
-| Walking, two pixels a point | 39.4 ms, 23 pictures/s | **21 ms, 42 pictures/s** | 14.8 ms, 56 pictures/s |
+| Standing | 5.1 ms | 5.2 ms | 5.2 ms |
+| Walking (the whole HUD sways) | 25.8 ms, 34 pictures/s | 15.8 ms, 56 pictures/s | **9.3 ms, 59 pictures/s** |
+| Standing, two pixels a point | 7.6 ms | 7.7 ms | 7.7 ms |
+| Walking, two pixels a point | 39.4 ms, 23 pictures/s | 20.1 ms, 44 pictures/s | **14 ms, 58 pictures/s** |
 
-Medians, on an M1 Pro busy with other builds (load 45 to 95), in Brave without a window. At two pixels a point the game draws no more
-than 1.6 million pixels, and the HUD is now painted as finely as that and no more: it took 65 ms walking before. `release` (opt-level 3)
-weighed 2.83 MB and was a third faster before the pieces; it was not built again. For comparison, the whole game and its HUD as the browser
+Medians, on an M1 Pro, in Brave without a window. The last two columns were measured in turn, twice, under the same load (6); the first
+the day before, under a load of 45 to 95. What the last one gains is not the language: `hud.flet` writes what moves on the piece that
+moves (the `transform` of the two planes, of the ground), where `hud.js` writes variables of the page's root, for which the engine works
+out the whole page's style again. At two pixels a point the game draws no more than 1.6 million pixels, and the HUD is painted as finely
+as that. `release` (opt-level 3) weighed 2.83 MB and was a third faster before the pieces; it was not built again. For comparison, the whole game and its HUD as the browser
 draws it today weigh 86 KB (brotli, without its fonts and its photograph).
 
 ## What holds it back
 
-1. **The style worked out again at each picture while one walks**: 6 ms of the 11 of layout. `hud.js` writes how far the head turned in
-   variables of the root, and the engine then compiles the whole page again. The last column is the same HUD whose script turns its two
-   planes itself (`transform` of `.middle` and `.near`): tried from outside, not in the HUD's files.
-2. **Its weight.** Nearly half of the code is the HTML and CSS compiler, a fifth the host, a fifth the core.
-3. **What does move is painted**: the waves of the health and of the task, the map: 4 to 6 ms.
-4. **One `hypot` a pixel** in `lilyframe-embed/src/paint/raster.rs` (`seen_at`): WebAssembly has no fused multiply-add and the
+1. **Its weight.** Nearly half of the code is the HTML and CSS compiler, a fifth the host, a fifth the core.
+2. **What does move is painted**: the waves of the health and of the task, the map: 4 to 6 ms.
+3. **One `hypot` a pixel** in `lilyframe-embed/src/paint/raster.rs` (`seen_at`): WebAssembly has no fused multiply-add and the
    library's imitates one. A square root in its place made that paint 38 -> 11 ms, for the same picture. It is in `engine.patch`,
    not in the engine.
-5. **`backdrop-filter`** is taken off the HUD in the test page: what is behind it is the game's, which the engine does not see.
+4. **`backdrop-filter`** is taken off the HUD in the test page: what is behind it is the game's, which the engine does not see.
 
-## The scripts: what is proposed
-
-The HUD's script asks for `querySelector`, `innerHTML`, `classList`, `style.setProperty`, `dataset`, elements made, put and
-removed, clicks, timers and one `matchMedia`. Who runs it, and who keeps its DOM:
+## The scripts: what is done, what is left
 
 | | Added to the page (brotli) | State |
 |---|---|---|
-| **A. The browser runs it**, its DOM in `web/dom.js` | 6 KB with the loader | What this trial does. `dom.js` knows only what the HUD uses |
-| **B. QuickJS in the WebAssembly**, with `lilyframe-jsbridge` | 223 KB for QuickJS alone (measured, `emcc -Oz`), 416 KB for the bridge's JavaScript, its Rust not measured | Not built: any page's script, no JavaScript of the browser's, about a third more weight |
-| **C. Its logic in Froglet**, `frog build --target web` | A few KB (the counter's: 1.2 KB gzipped) | Not built: `logic.js` answered by the engine's own page DOM (`froglet::dom`, already in the `.wasm`), through an adapter to write |
+| **A page's own JavaScript**, run by the browser over `dom.js` | 7.4 KB (and 3.3 for the loader, as below) | The first form of this trial, `7352b8bc` |
+| **QuickJS in the WebAssembly**, with `lilyframe-jsbridge` | 223 KB for QuickJS alone (measured, `emcc -Oz`), 416 KB for the bridge's JavaScript, its Rust not measured | Not built: any page's script, about a third more weight |
+| **The logic in Froglet**, over `dom.js` | 13.4 KB: 10.4 for `hud.js`, 3 for `dom.js` | This one |
+| **The logic in Froglet, over the engine's own page DOM** (`froglet::dom`) | less: no `dom.js` | Left to do. The engine reaches a page's logic by a table of functions (`Library`, `dom_attach`, `dom_dispatch`): `src/` gives it one that calls out to `hud.js`, and a small adapter answers `document` and `Element` by `DomCall`s. No change of the engine but a door in `engine.patch`. It needs a Rust build |
 
-Proposed: **C**, turning the planes directly, and A until then. The HUD would be HTML, CSS and Froglet, with no DOM outside LilyFrame and next to no weight.
+Also left for that build: the engine knows the cursor of every element (`View::cursor`), and `game.js` guesses it from the button under the
+mouse until `abi.rs` tells it; `lf_read` and `parse`, which read HTML for the old script, have no caller any more.
