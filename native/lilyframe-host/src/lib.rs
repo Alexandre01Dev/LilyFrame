@@ -99,6 +99,7 @@ pub mod style;
 pub mod svg;
 pub mod svg_motion;
 mod svg_pointer;
+mod text_stroke;
 #[cfg(test)]
 mod test_host;
 pub mod text_lines;

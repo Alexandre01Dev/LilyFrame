@@ -289,6 +289,7 @@ text-align-last|1|||auto center end justify left right start||
 text-anchor|1|||end middle start||
 text-autospace|1|||no-autospace normal||
 text-decoration|5|CPckpz||auto blink dashed dotted double from-font grammar-error line-through none overline solid spelling-error underline wavy||
+text-decoration-inset|2|CPcpz||auto||
 text-decoration-line|4|||blink grammar-error line-through none overline spelling-error underline||
 text-decoration-skip-ink|1|||all auto none||
 text-decoration-style|1|||dashed dotted double solid wavy||

@@ -197,6 +197,12 @@ pub mod prop {
     /// After TEXT_STYLE: what its lines broken at a soft hyphen end with (`node::TextStyle::hyphen`), a string. Skipped by
     /// older readers (the font's hyphen then). 73 is left for another change under way.
     pub const HYPHEN: u16 = 74;
+    /// After TEXT_STYLE: the line along its glyphs' outlines (`node::TextStroke`): its width (an f32), its colour (u32), a byte (1:
+    /// under the glyphs). Skipped by older readers (none then).
+    pub const TEXT_STROKE: u16 = 77;
+    /// After TEXT_STYLE: what its decoration lines lose at their ends (`node::TextInset`): eight f32, two bytes. Skipped by older
+    /// readers (nothing then).
+    pub const TEXT_INSET: u16 = 78;
 }
 
 /// SCROLLBAR's flags: none drawn, thin, ::-webkit-scrollbar's, then which colours follow (thumb, track, the thumb
@@ -324,6 +330,20 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         }
         if let Some(thickness) = n.text_style.decoration_thickness {
             add(prop::DECORATION_THICKNESS, &|b| b.f32(thickness as f32));
+        }
+        if let Some(inset) = n.text_style.inset.as_deref() {
+            add(prop::TEXT_INSET, &|b| {
+                inset.cut.iter().flatten().flatten().for_each(|part| b.f32(*part));
+                b.u8(inset.up);
+                b.u8(u8::from(inset.each));
+            });
+        }
+        if let Some(stroke) = n.text_style.stroke.as_deref() {
+            add(prop::TEXT_STROKE, &|b| {
+                b.f32(stroke.width);
+                b.u32(stroke.rgba);
+                b.u8(u8::from(stroke.under));
+            });
         }
         if let Some(hyphen) = n.text_style.hyphen.as_deref() {
             add(prop::HYPHEN, &|b| b.str(Some(hyphen)));

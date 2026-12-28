@@ -163,13 +163,13 @@
     'row-rule-inset-junction-end row-rule-inset-junction-start row-rule-inset-start row-rule-style ' +
     'row-rule-visibility-items row-rule-width ruby-overhang rule rule-break rule-color rule-inset rule-inset-cap ' +
     'rule-inset-end rule-inset-junction rule-inset-start rule-overlap rule-style rule-visibility-items rule-width size ' +
-    'speak text-fit view-transition-class view-transition-group').split(' ');
+    'speak text-decoration-inset text-fit view-transition-class view-transition-group').split(' ');
   // Those a browser has and this engine draws nothing of: kept and read back as any other, but not said to be there
   // (`in`, `CSS.supports`: the compiler's supported.txt), so that a page keeps what it has for a browser without them.
   const CSS_KEPT = (
     'animation-trigger caret-animation caret-shape font-language-override frame-sizing interactivity ' +
     'interest-delay interest-delay-end interest-delay-start margin-trim page-margin-safety reading-flow ' +
-    'reading-order scroll-axis-lock scroll-initial-target scroll-target-group text-decoration-inset timeline-trigger ' +
+    'reading-order scroll-axis-lock scroll-initial-target scroll-target-group timeline-trigger ' +
     'timeline-trigger-activation-range timeline-trigger-activation-range-end timeline-trigger-activation-range-start ' +
     'timeline-trigger-active-range timeline-trigger-active-range-end timeline-trigger-active-range-start ' +
     'timeline-trigger-name timeline-trigger-source trigger-scope view-transition-scope window-drag').split(' ');

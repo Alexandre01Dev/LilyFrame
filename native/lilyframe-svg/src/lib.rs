@@ -42,7 +42,7 @@ mod ink;
 mod dwrite;
 /// An HTML glyph as FrogEngine-CPP rasterises it and its coverage tables, for a host drawing without the engine.
 #[cfg(windows)]
-pub use dwrite::{LcdMask, coverage_rows, lcd_glyph};
+pub use dwrite::{LcdMask, coverage_rows, lcd_glyph, outline};
 mod filter;
 mod fonts;
 mod gradient;
@@ -3546,6 +3546,45 @@ impl Path {
         let i = self.current.unwrap_or(0);
         &mut self.paths[i].0
     }
+}
+
+/// The outline of a character of a font's file at `size` pixels an em, as a path's data from its pen on the baseline, y down.
+pub fn outline_in_file(path: &str, size: f32, character: u32) -> Option<String> {
+    use std::fmt::Write;
+    let font = fonts::font(path)?;
+    let glyph = font.metrics.glyph(character)?;
+    let scale = size / font.metrics.em as f32;
+    let mut data = String::new();
+    for contour in font.outline(glyph).iter().filter(|contour| contour.len() > 1) {
+        // (From a point on the curve, or between two off it; two off it in a row have one on it between them.)
+        let at = |i: usize| contour[i % contour.len()];
+        let between = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let start = (0..contour.len()).find(|&i| at(i).2);
+        let (from, first) = start.map_or_else(|| (0, between((at(0).0, at(0).1), (at(contour.len() - 1).0, at(contour.len() - 1).1))), |i| (i + 1, (at(i).0, at(i).1)));
+        let point = |(x, y): (f32, f32)| format!("{} {}", x * scale, -y * scale);
+        let _ = write!(data, "M{}", point(first));
+        let mut control: Option<(f32, f32)> = None;
+        for i in from..from + contour.len() - usize::from(start.is_some()) {
+            let (x, y, on) = at(i);
+            match (control, on) {
+                (None, true) => _ = write!(data, "L{}", point((x, y))),
+                (Some(c), true) => {
+                    _ = write!(data, "Q{} {}", point(c), point((x, y)));
+                    control = None;
+                }
+                (None, false) => control = Some((x, y)),
+                (Some(c), false) => {
+                    _ = write!(data, "Q{} {}", point(c), point(between(c, (x, y))));
+                    control = Some((x, y));
+                }
+            }
+        }
+        if let Some(c) = control {
+            let _ = write!(data, "Q{} {}", point(c), point(first));
+        }
+        data.push('Z');
+    }
+    Some(data)
 }
 
 /// How far a path goes: left, top, right, bottom; None for one that draws nothing.

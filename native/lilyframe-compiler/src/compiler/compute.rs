@@ -1570,6 +1570,8 @@ impl Compilation {
                 "ruby-align" | "ruby-position" | "ruby-overhang" => true,
                 // Its marks, drawn by the host (`emphasis.rs`).
                 "text-emphasis-style" | "text-emphasis-color" | "text-emphasis-position" => true,
+                // Its glyphs' outlines, drawn by the host (`text_stroke.rs`).
+                "-webkit-text-stroke-width" | "-webkit-text-stroke-color" => true,
                 // The baseline of vertical lines (text_flags bits 16 and 17).
                 "text-orientation" | "text-combine-upright" => true,
                 // Which characters may start a line, and the tab stops (text_flags bits 21 to 31).
@@ -1578,7 +1580,7 @@ impl Compilation {
                 // The underline's place, drawn by the host (bundle prop UNDERLINE_OFFSET).
                 "text-underline-offset" => super::build::underline_offset_of(c).is_some(),
                 // The lines' thickness, drawn by the host (bundle prop DECORATION_THICKNESS).
-                "text-decoration-thickness" => super::build::decoration_thickness_of(c).is_some(),
+                "text-decoration-thickness" => value == "from-font" || super::build::decoration_thickness_of(c).is_some(),
                 // How words break (document ABI 41, text_flags; keep-all is normal in the core, as it breaks no CJK).
                 "overflow-wrap" => value == "break-word" || value == "anywhere",
                 // Where words may be hyphenated (`text_leaf_split`).

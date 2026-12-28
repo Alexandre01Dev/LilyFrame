@@ -652,6 +652,8 @@ pub struct Computed {
     /// text (the box that decorates paints them in its colour, CSS Text Decoration 3 §2).
     pub decoration_color: Option<u32>,
     pub decoration_inherited_rgba: u32,
+    /// `text-decoration-inset` as written, of the lines it draws; None for none.
+    pub decoration_inset: Option<Box<str>>,
     /// The style of the lines its ancestors give its text (`decoration_style`).
     pub decoration_inherited_style: Option<String>,
     pub opacity: f64,
@@ -1048,6 +1050,11 @@ impl Computed {
         if self.display == "contents" { [false; 3] } else { [self.underline_own, self.overline_own, self.line_through_own] }
     }
 
+    /// The colour of the lines it draws: its `text-decoration-color`, else its text's, or its stroke's where it has one.
+    pub fn line_rgba(&self) -> u32 {
+        self.decoration_color.or_else(|| crate::compiler::text_stroke_color(self)).unwrap_or(self.color)
+    }
+
     /// The lines on its text: its own, and those of the boxes around it.
     pub fn text_lines(&self) -> [bool; 3] {
         let [under, over, through] = self.own_lines();
@@ -1147,6 +1154,7 @@ impl Computed {
             line_through_inherited: false,
             decoration_color: None,
             decoration_inherited_rgba: 0,
+            decoration_inset: None,
             decoration_inherited_style: None,
             opacity: 1.0,
             group_took: 1.0,
@@ -1270,7 +1278,7 @@ impl Computed {
         c.line_through_inherited = parent.line_through_inherited || own[2];
         c.text_shadows = parent.text_shadows.clone();
         c.decoration_inherited_rgba = if own != [false; 3] {
-            parent.decoration_color.unwrap_or(parent.color)
+            parent.line_rgba()
         } else {
             parent.decoration_inherited_rgba
         };

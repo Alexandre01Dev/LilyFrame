@@ -122,6 +122,16 @@ fn an_underline_in_percent_is_of_the_font_size() {
     assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
 }
 
+/// `from-font`: as thick as the font says its underline is, a tenth of its size where that is not known.
+#[test]
+fn a_line_as_thick_as_its_font_says() {
+    let p = page("p { font: 20px Arial } u { text-decoration-thickness: from-font }", "<p><u>lined</u></p>");
+    let share = lilyframe_compiler::site::underline_thickness("arial");
+    assert_eq!(text(&p, "lined").text_style.decoration_thickness, share.map(|share| share * 20.0));
+    assert!(cfg!(not(windows)) || share.is_some_and(|share| (share - 150.0 / 2048.0).abs() < 1e-9), "{share:?}");
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
+}
+
 #[test]
 fn a_font_size_of_zero_is_sent_as_it_is() {
     let p = page("div { font-size: 0 } span { font-size: 14px }", "<div>gone <span>kept</span></div>");

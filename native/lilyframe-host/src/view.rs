@@ -900,6 +900,10 @@ pub struct View {
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
+    pub(crate) strokes: crate::text_stroke::Strokes,
+    /// Whether the text being drawn is the first of its element's lines, and the last; and how wide the lines of the box its
+    /// decoration is of are together (`TextInset`).
+    line_ends: ([bool; 2], f32),
     /// The texts each background cut to them is seen through (`paint_text_mask`), by its element, and the list they were
     /// found in: the frame, where the list is and how long, and which reading of it.
     clip_texts: ((u64, usize, usize, u64), HashMap<usize, Vec<(usize, usize)>>),
@@ -1604,7 +1608,7 @@ impl View {
             least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
             refocus: _, focus_watch: _, caret_shown: _, reveal_caret: _, hold: _, scrollports: _, clip_commands: _, planes: _, turned: _, plane_places: _, lately_found: _, dark_bars: _,
-            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
+            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, strokes: _, line_ends: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
             native_gutter: _, rest_look: _, cursor_key: _, cursor_generation: _,
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
@@ -2246,6 +2250,8 @@ impl View {
             page_bar: false,
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
+            strokes: Default::default(),
+            line_ends: ([true; 2], 0.0),
             clip_texts: Default::default(),
             shadow_textures: crate::shadow::Cache::default(),
             media_nodes,
@@ -6048,6 +6054,22 @@ impl View {
                     if let Some(clip) = clip {
                         list.push_clip(clip);
                     }
+                    if let Some((n, inset)) = owner.and_then(|n| Some((n, *self.page.nodes[n].text_style.inset.as_deref()?))) {
+                        let is_text = |c: &&core::PaintCommand| c.kind == core::PAINT_TEXT && c.font_size > 0.0;
+                        // The first of its own text's lines and the last; with `each`, those of the box's on every line.
+                        let of = std::iter::successors(Some(n), |&n| self.page.nodes[n].parent).nth(usize::from(inset.up)).unwrap_or(n);
+                        let within = of..=self.page.subtree_end(of);
+                        let on_it = |found: &core::PaintCommand| (found.baseline - c.baseline).abs() < 1.0 && self.doc.node_of(found.node).is_some_and(|n| within.contains(&n));
+                        let same = |found: Option<&core::PaintCommand>| found.is_some_and(|found| if inset.each { on_it(found) } else { found.node == c.node });
+                        let ends = [!same(commands[..step.command].iter().rev().find(is_text)), !same(commands[step.command + 1..].iter().find(is_text))];
+                        // (How wide the box's lines are together, or that one, where a share of it is cut.)
+                        let mut whole = 0.0;
+                        if inset.cut.iter().flatten().any(|part| part[1] != 0.0) {
+                            let of_it = |c: &&core::PaintCommand| if inset.each { on_it(c) } else { self.doc.node_of(c.node).is_some_and(|n| within.contains(&n)) };
+                            whole = commands.iter().filter(is_text).filter(of_it).map(|c| c.rect.width).sum();
+                        }
+                        self.line_ends = (ends, whole);
+                    }
                     self.paint_glyphs(host, list, c, owner, dy, step.command, false);
                     if clip.is_some() {
                         list.pop_clip();
@@ -6375,25 +6397,7 @@ impl View {
         let svg = svg(f64::from(size.0), f64::from(size.1), (view_x, view_y, f64::from(width) / kx, f64::from(height) / ky));
         let key = format!("clip-path:{width}x{height}:{svg}");
         let (w, h) = (width as u32, height as u32);
-        let texture = host.texture(&key, w, h, &mut || {
-            let factor = if u64::from(w) * u64::from(h) <= 1_000_000 { 2 } else { 1 };
-            let Some(fine) = crate::svg::render(&svg, w * factor, h * factor) else { return Vec::new() };
-            if factor == 1 {
-                return fine;
-            }
-            // Each 2 × 2 averaged (its alpha; white stays white).
-            let stride = (w * factor * 4) as usize;
-            let mut rgba = vec![0u8; (w * h * 4) as usize];
-            for y in 0..h as usize {
-                for x in 0..w as usize {
-                    let at = 2 * y * stride + 2 * x * 4 + 3;
-                    let sum = u32::from(fine[at]) + u32::from(fine[at + 4]) + u32::from(fine[at + stride]) + u32::from(fine[at + stride + 4]);
-                    let o = (y * w as usize + x) * 4;
-                    rgba[o..o + 4].copy_from_slice(&[255, 255, 255, ((sum + 2) / 4) as u8]);
-                }
-            }
-            rgba
-        });
+        let texture = host.texture(&key, w, h, &mut || white_raster(&svg, w, h));
         if !self.clip_textures.contains(&key) {
             self.clip_textures.push_back(key);
             while self.clip_textures.len() > KEPT {
@@ -8570,7 +8574,12 @@ impl View {
             crate::draw::round_half_up_on(self.bounds.y + c.baseline + dy + mty, self.doc.screen() as f32) - mty + field_dy
         };
         let rgba = if mask { 0xFFFF_FFFF } else { self.doc.text_rgba(c) };
-        if !mask && rgba & 0xFF == 1 && self.clip_text_only(owner) {
+        // The line along its outlines, of a mask as well (a background cut to the text is behind that too: Edge 159).
+        let mut stroke = owner.and_then(|n| self.page.nodes[n].text_style.stroke.as_deref().copied());
+        if let Some(stroke) = stroke.as_mut().filter(|_| mask) {
+            stroke.rgba = rgba;
+        }
+        if !mask && rgba & 0xFF == 1 && stroke.is_none() && self.clip_text_only(owner) {
             return;
         }
         let current = !mask && self.selection.is_command_current(index, self.doc.paint_read(), (self.bounds.x, self.bounds.y));
@@ -8730,6 +8739,14 @@ impl View {
             }
         }
         host.smooth_text(true);
+        let strokes = stroke.map_or_else(Vec::new, |stroke| {
+            let shown = glyphs[..glyph_index].iter().filter(|g| !g.upright() && hidden_before.is_none_or(|cut| self.bounds.x + g.x >= cut - 0.01));
+            let placed: Vec<(u32, f32)> = shown.map(|g| (g.codepoint, self.bounds.x + g.x + field_dx + mtx)).collect();
+            let scale = self.doc.screen() as f32 * turned_scale;
+            let mut quads = self.stroke_quads(host, &file, size, &placed, baseline + mty, stroke.width, scale);
+            quads.iter_mut().for_each(|(_, r)| (r.x, r.y) = (r.x - mtx, r.y - mty));
+            quads
+        });
         let mut lines: Vec<Rect> = Vec::new();
         let mut line_rgba = rgba;
         // Dotted, dashed, wavy or double lines (text_lines, the C# host's LilyTextLines): drawn after the glyphs; a
@@ -8753,7 +8770,15 @@ impl View {
                 None => exact.floor().max(1.0),
             };
             let ascent = round(self.doc.ascent_of(c.font) as f32);
-            let x = round(self.bounds.x + c.rect.x);
+            // (Less what its ends lose, on the text's first line and on its last: `text-decoration-inset`.)
+            let lost = t.inset.as_deref().map_or([0.0; 2], |inset| {
+                let ([first, last], whole) = self.line_ends;
+                let cut = |line: usize, side: usize| inset.cut[line][side][0] + inset.cut[line][side][1] * whole;
+                [0, 1].map(|side| if first { cut(0, side) } else { 0.0 } + if last { cut(1, side) } else { 0.0 })
+            });
+            let origin = round(self.bounds.x + c.rect.x);
+            let x = origin + lost[0];
+            let width = c.rect.width - lost[0] - lost[1];
             // In the decorating box's colour (text-decoration-color), else the text's.
             if t.decoration_rgba != 0 {
                 line_rgba = t.decoration_rgba;
@@ -8765,19 +8790,22 @@ impl View {
                 Some(offset) => round(baseline + offset),
                 None => baseline + (exact / 2.0).ceil().max(1.0),
             };
-            let (over, through) = (baseline - ascent - thickness, round(baseline - ascent / 3.0 - exact / 2.0));
+            // (Half a pixel is down: Edge 159, lines of 1 to 8 px.)
+            let (over, through) = (baseline - ascent - thickness, (baseline - ascent / 3.0 - exact / 2.0 + 0.5).floor());
             if t.decoration_style == crate::text_lines::SOLID {
                 if t.underline {
-                    skipping_ink(&mut lines, x, c.rect.width, under, thickness, inks);
+                    skipping_ink(&mut lines, x, width, under, thickness, inks);
                 }
                 if t.overline {
-                    skipping_ink(&mut lines, x, c.rect.width, over, thickness, inks);
+                    skipping_ink(&mut lines, x, width, over, thickness, inks);
                 }
                 if t.line_through {
-                    lines.push(Rect::new(x, through, c.rect.width, thickness));
+                    lines.push(Rect::new(x, through, width, thickness));
                 }
             } else {
-                let line = crate::text_lines::Line { x, width: c.rect.width, thickness, exact, style: t.decoration_style, rgba: line_rgba };
+                // (Made of the thickness given, to whole pixels, else of the size's own.)
+                let exact = if t.decoration_thickness.is_some() { thickness } else { exact };
+                let line = crate::text_lines::Line { x, origin, width, thickness, exact, style: t.decoration_style, rgba: line_rgba };
                 styled = Some((line, t.underline.then_some(under), t.overline.then_some(over), t.line_through.then_some(through)));
             }
         }
@@ -8788,9 +8816,17 @@ impl View {
         if let Some(shadow) = shadow.as_ref() {
             text_shadows(list, shadow, blurred, silhouette.as_deref(), &quads, &lines);
         }
+        // (Its stroke, over them or under them, casts no shadow: Edge 159.)
+        let stroke = |list: &mut DrawList, under: bool| {
+            if let Some(stroke) = stroke.as_ref().filter(|stroke| stroke.under == under) {
+                crate::text_stroke::draw(list, &strokes, stroke.rgba);
+            }
+        };
+        stroke(list, true);
         for &(t, r, uv, rgba, color) in &quads {
             glyph_quad(list, t, r, uv, rgba, color, true);
         }
+        stroke(list, false);
         if !upright.is_empty() {
             let face = face.as_str();
             let lines_of = self.doc.font_face_of(c.font);
@@ -10070,6 +10106,26 @@ fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
         Some((w.parse().ok()?, h.parse().ok()?))
     };
     matches!((size(a), size(b)), (Some(x), Some(y)) if (x.0 - y.0).abs() <= 1 && (x.1 - y.1).abs() <= 1)
+}
+
+/// A white svg drawn `w` by `h` pixels: at twice that where it is not large, each 2 × 2 averaged (its alpha; white stays white).
+pub(crate) fn white_raster(svg: &str, w: u32, h: u32) -> Vec<u8> {
+    let factor = if u64::from(w) * u64::from(h) <= 1_000_000 { 2 } else { 1 };
+    let Some(fine) = crate::svg::render(svg, w * factor, h * factor) else { return Vec::new() };
+    if factor == 1 {
+        return fine;
+    }
+    let stride = (w * factor * 4) as usize;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let at = 2 * y * stride + 2 * x * 4 + 3;
+            let sum = u32::from(fine[at]) + u32::from(fine[at + 4]) + u32::from(fine[at + stride]) + u32::from(fine[at + stride + 4]);
+            let o = (y * w as usize + x) * 4;
+            rgba[o..o + 4].copy_from_slice(&[255, 255, 255, ((sum + 2) / 4) as u8]);
+        }
+    }
+    rgba
 }
 
 /// A text's shadows under it, from its glyphs' quads and its lines (a blurred one from its `silhouette` where there is one).

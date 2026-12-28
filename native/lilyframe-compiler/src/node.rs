@@ -177,8 +177,33 @@ pub struct TextStyle {
     pub decoration_thickness: Option<f64>,
     /// Its emphasis marks, drawn by the host (a box's strut has them for the boxes on its lines).
     pub emphasis: Option<Box<Emphasis>>,
+    /// What its lines lose at their ends (`text-decoration-inset`); None for nothing.
+    pub inset: Option<Box<TextInset>>,
+    /// The line along its glyphs' outlines (`-webkit-text-stroke`), drawn by the host; None for none.
+    pub stroke: Option<Box<TextStroke>>,
     /// What its lines broken at a soft hyphen end with (`hyphenate-character`), None for auto: the font's hyphen.
     pub hyphen: Option<Box<str>>,
+}
+
+/// What the lines under, over and through a text lose (or gain, below 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextInset {
+    /// Those on the first of its own lines, then those on the last: on the left and on the right, each in CSS pixels and a share of
+    /// the width of all the lines of the box they are of.
+    pub cut: [[[f32; 2]; 2]; 2],
+    /// How many boxes up that one is.
+    pub up: u8,
+    /// They are of the first and of the last text of that box on each of its lines.
+    pub each: bool,
+}
+
+/// A text's stroke: how wide it is (CSS pixels, half on each side of the outline), its colour, and whether the glyphs' fill is
+/// over it (`paint-order`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStroke {
+    pub width: f32,
+    pub rgba: u32,
+    pub under: bool,
 }
 
 /// A value most of its owners have at its first value (`none`): they hold nothing then, the others a box of it.
@@ -442,6 +467,8 @@ impl TextStyle {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        inset: None,
+        stroke: None,
         hyphen: None,
     };
 

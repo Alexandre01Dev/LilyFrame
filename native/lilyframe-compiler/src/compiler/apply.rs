@@ -471,6 +471,10 @@ impl Compilation {
             self.apply_emphasis(c, parent, &property, &value, &cased);
             return;
         }
+        if property.starts_with("-webkit-text-stroke") {
+            self.apply_text_stroke(c, parent, &property, &value);
+            return;
+        }
         if property.starts_with("offset") {
             self.apply_offset(c, parent, &property, &value, &cased);
             return;
@@ -1951,7 +1955,7 @@ impl Compilation {
             "ruby-overhang" if matches!(value, "auto" | "none" | "spaces") => text(c, property, value, &["auto"]),
             // Inherited: how far under the baseline an underline is drawn (`build::underline_offset_of`), auto not recorded.
             "text-underline-offset" => text(c, property, value, &["auto"]),
-            // Its lines' thickness (`build::decoration_thickness_of`), auto and from-font not recorded: kept beside the
+            // Its lines' thickness (`build::decoration_thickness_of`), auto not recorded: kept beside the
             // offset (not inherited in CSS, but the lines are the decorating box's, which its text reads: a percentage is
             // of that box's font size).
             "text-decoration-thickness" => {
@@ -1964,8 +1968,19 @@ impl Compilation {
                 };
                 match super::build::font_length(value, c).filter(|_| value.contains('%')) {
                     Some(px) => text(c, property, &format!("{px}px"), &[]),
-                    None => text(c, property, value, &["auto", "from-font"]),
+                    None => text(c, property, value, &["auto"]),
                 }
+            }
+            // What the lines it draws lose at their ends (`text_stroke::inset_lines`), 0 not recorded.
+            "text-decoration-inset" => {
+                let value = if value.contains('(') { resolve_math(&self.resolve_units(value, c.font_size, self.root_font_size, c)) } else { value.to_string() };
+                c.decoration_inset = match value.as_str() {
+                    "inherit" => parent.decoration_inset.clone(),
+                    "0" | "0px" => None,
+                    wide if WIDE_KEYWORDS.contains(&wide) => None,
+                    said => Some(said.into()),
+                };
+                true
             }
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break"
             | "text-wrap-style" => {

@@ -36,6 +36,10 @@ pub struct TextStyle {
     pub decoration_thickness: Option<f32>,
     /// Its emphasis marks (bundle prop EMPHASIS), drawn by the host; None for none.
     pub emphasis: Option<Box<lilyframe_compiler::node::Emphasis>>,
+    /// What its lines lose at their ends (bundle prop TEXT_INSET); None for nothing.
+    pub inset: Option<Box<lilyframe_compiler::node::TextInset>>,
+    /// The line along its glyphs' outlines (bundle prop TEXT_STROKE); None for none.
+    pub stroke: Option<Box<lilyframe_compiler::node::TextStroke>>,
     /// What its lines broken at a soft hyphen end with (bundle prop HYPHEN); None for the font's hyphen.
     pub hyphen: Option<Box<str>>,
     /// The face, as the page's face resolver names it; empty for the page's own font.
@@ -63,6 +67,8 @@ impl TextStyle {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        inset: None,
+        stroke: None,
         hyphen: None,
         face: String::new(),
     };
@@ -732,6 +738,8 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         underline_offset: None,
         decoration_thickness: None,
         emphasis: None,
+        inset: None,
+        stroke: None,
         hyphen: None,
         face: r.str()?,
     })
@@ -1372,6 +1380,18 @@ impl Node {
             // After TEXT_STYLE too: where its underline goes.
             prop::UNDERLINE_OFFSET => self.text_style.underline_offset = Some(r.f32()?),
             prop::DECORATION_THICKNESS => self.text_style.decoration_thickness = Some(r.f32()?),
+            prop::TEXT_INSET => {
+                let mut inset = lilyframe_compiler::node::TextInset::default();
+                for part in inset.cut.iter_mut().flatten().flatten() {
+                    *part = r.f32()?;
+                }
+                (inset.up, inset.each) = (r.u8()?, r.u8()? != 0);
+                self.text_style.inset = Some(Box::new(inset));
+            }
+            prop::TEXT_STROKE => {
+                let (width, rgba, under) = (r.f32()?, r.u32()?, r.u8()? & 1 != 0);
+                self.text_style.stroke = Some(Box::new(lilyframe_compiler::node::TextStroke { width, rgba, under }));
+            }
             prop::HYPHEN => self.text_style.hyphen = Some(r.str()?.into()),
             prop::EMPHASIS => {
                 let flags = r.u8()?;
@@ -2683,6 +2703,8 @@ impl Page {
                     line_through: current.text_style.line_through,
                     decoration_rgba: current.text_style.decoration_rgba,
                     shadow: current.text_style.shadow.clone(),
+                    stroke: current.text_style.stroke.clone(),
+                    inset: current.text_style.inset.clone(),
                     underline_offset: current.text_style.underline_offset,
                     decoration_thickness: current.text_style.decoration_thickness,
                     ..(*value.text_style).clone()
@@ -2692,6 +2714,8 @@ impl Page {
             let recoloured = colour_only
                 && (value.text_style.rgba != current.text_style.rgba
                     || value.text_style.shadow != current.text_style.shadow
+                    || value.text_style.stroke != current.text_style.stroke
+                    || value.text_style.inset != current.text_style.inset
                     || value.text_style.decoration_rgba != current.text_style.decoration_rgba);
             let text = text && !colour_only;
             let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);

@@ -1393,9 +1393,9 @@ fn inherits_but_custom(a: &Computed, b: &Computed) -> bool {
     // The colour and the style of the line drawn under, over or through the text of what is in the element.
     let decoration = |c: &Computed| {
         if c.own_lines() != [false; 3] {
-            (c.decoration_color.unwrap_or(c.color), c.decoration_style.clone())
+            (c.line_rgba(), c.decoration_style.clone(), c.decoration_inset.clone())
         } else {
-            (c.decoration_inherited_rgba, c.decoration_inherited_style.clone())
+            (c.decoration_inherited_rgba, c.decoration_inherited_style.clone(), None)
         }
     };
     let in_text_clip = |c: &Computed| c.in_text_clip || c.background_clip.as_deref() == Some("text");

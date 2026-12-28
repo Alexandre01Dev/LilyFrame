@@ -401,6 +401,8 @@ mod tests {
             ("text-indent", "each-line 10% hanging"),
             ("position-try-fallbacks", "top, span-left bottom, flip-x flip-start, --a flip-y"),
             ("position-visibility", "anchor-valid no-overflow"),
+            ("text-decoration-inset", "calc(1px + 1em) -3px"),
+            ("-webkit-text-stroke", "2px red"),
         ] {
             if !declaration(property, value) {
                 wrong.push(format!("{property}: {value}"));

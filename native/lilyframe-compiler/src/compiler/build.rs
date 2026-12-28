@@ -1438,6 +1438,7 @@ impl Compilation {
             }
         }
         self.tree.add(node, &children);
+        self.inset_lines(node, &c);
         node
     }
 
@@ -1823,8 +1824,9 @@ impl Compilation {
         // `font-display`.)
         let mut color = fade(c.text_fill_color.unwrap_or(c.color), if c.shows_contents() && !unseen { c.group_opacity() } else { 0.0 });
         // Transparent text over a background clipped to it: the core paints no transparent text, and its glyphs are the
-        // background's mask. An alpha of 1 (of 255) has the core place them; the view paints them only as the mask.
-        if color & 0xFF == 0 && c.shows_contents() && (c.in_text_clip || c.background_clip.as_deref() == Some("text")) {
+        // background's mask. An alpha of 1 (of 255) has the core place them; the view paints them only as the mask. The same for
+        // glyphs that show nothing with lines under them, or a stroke, that do.
+        if color & 0xFF == 0 && c.shows_contents() && (c.in_text_clip || c.background_clip.as_deref() == Some("text") || super::text_stroke::line_color(c).is_some() || decoration_of(c).0 & 0xFF != 0) {
             color |= 1;
         }
         let leaf = UiStyle {
@@ -1867,8 +1869,10 @@ impl Compilation {
             shadow: text_shadow_of(c),
             decoration_style,
             underline_offset: if underline { underline_offset_of(c) } else { None },
-            decoration_thickness: if underline || overline || line_through { decoration_thickness_of(c) } else { None },
+            decoration_thickness: if underline || overline || line_through { self.decoration_thickness_in(c) } else { None },
             emphasis: self.emphasis_of(c),
+            inset: None,
+            stroke: super::text_stroke::text_stroke_of(c, if c.shows_contents() && !unseen { c.group_opacity() } else { 0.0 }),
             hyphen: c.text_other.get("hyphenate-character").and_then(|value| crate::hyphenate::character(value)).flatten().map(Into::into),
         };
         let make = |part: &str, part_face: Option<String>, small: bool| -> Node {
@@ -3108,7 +3112,7 @@ fn decoration_of(c: &Computed) -> (u32, u8) {
     if c.text_lines() == [false; 3] {
         return (0, 0);
     }
-    let lines = fade(if own_lines { c.decoration_color.unwrap_or(c.color) } else { c.decoration_inherited_rgba }, if c.shows_contents() { c.group_opacity() } else { 0.0 });
+    let lines = fade(if own_lines { c.line_rgba() } else { c.decoration_inherited_rgba }, if c.shows_contents() { c.group_opacity() } else { 0.0 });
     let line_style = if own_lines { c.decoration_style.as_deref() } else { c.decoration_inherited_style.as_deref() };
     let decoration_style = match line_style {
         Some("double") => 1,
@@ -4846,8 +4850,9 @@ pub(crate) fn underline_offset_of(c: &Computed) -> Option<f64> {
     font_length(c.text_other.get("text-underline-offset")?, c)
 }
 
-/// The element's `text-decoration-thickness` in pixels, None for auto or from-font (no entry recorded) or a value the
-/// host cannot take: its lines drawn that thick, as Edge draws them (Kassina's 6px links).
+/// The element's `text-decoration-thickness` in pixels, None for auto (no entry recorded), from-font
+/// (`Compilation::decoration_thickness_in`) or a value the host cannot take: its lines drawn that thick, as Edge draws them
+/// (Kassina's 6px links).
 pub(crate) fn decoration_thickness_of(c: &Computed) -> Option<f64> {
     font_length(c.text_other.get("text-decoration-thickness")?, c).filter(|v| *v >= 0.0)
 }
