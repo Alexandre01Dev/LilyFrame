@@ -2,7 +2,7 @@
 export const strings = {
   en: {
     page: 'LilyFrame Nano', about: 'A prototype: a page in HTML and CSS, drawn by LilyFrame on a computer, then shown by a tiny program made for a small chip.', stage: 'Prototype',
-    title: 'Your app, down to your wrist.', lead: 'The screen of a watch or a thermostat is often rewritten separately, with other tools and another team. We want it to come out of the same project as your app.',
+    title: 'What if your web pages fitted everywhere?', lead: 'On a watch, on a thermostat, on a machine. Their screens are often rewritten separately, with other tools and another team. We want them to come out of the same project as your app, in HTML and CSS.',
     device: 'The round screen of a thermostat', ring: 'Temperature of the living room', degrees: v => `${v.toFixed(1)}°`, less: 'Half a degree less', more: 'Half a degree more', again: 'Watch it draw again', failed: 'This browser cannot run the prototype.',
     facts: [['1,154 bytes', 'its program, built for the ESP32\u2011C3'], ['126\u00a0KB', 'its pictures, prepared in advance'], ['3,840 bytes', 'the memory it draws with']], sent: 'just sent to the screen', bytes: n => `${n.toLocaleString('en')} bytes`,
     true: 'This is the chip’s own program, in C, running here in your browser.',
@@ -13,7 +13,7 @@ export const strings = {
   },
   fr: {
     page: 'LilyFrame Nano', about: 'Un prototype\u00a0: une page en HTML et CSS, dessinée par LilyFrame sur un ordinateur, puis affichée par un tout petit programme fait pour une petite puce.', stage: 'Prototype',
-    title: 'Votre app, jusqu’au poignet.', lead: 'L’écran d’une montre ou d’un thermostat est souvent réécrit à part, avec d’autres outils et une autre équipe. Nous voulons qu’il sorte du même projet que votre app.',
+    title: 'Et si vos pages web tenaient partout ?', lead: 'Sur une montre, sur un thermostat, sur une machine. Leurs écrans sont souvent réécrits à part, avec d’autres outils et une autre équipe. Nous voulons qu’ils sortent du même projet que votre app, en HTML et CSS.',
     device: 'L’écran rond d’un thermostat', ring: 'Température du salon', degrees: v => `${v.toFixed(1).replace('.', ',')}°`, less: 'Un demi-degré de moins', more: 'Un demi-degré de plus', again: 'Revoir le dessin', failed: 'Ce navigateur ne peut pas lancer le prototype.',
     facts: [['1\u202f154 octets', 'son programme, compilé pour l’ESP32\u2011C3'], ['126\u00a0Ko', 'ses images, préparées d’avance'], ['3\u202f840 octets', 'la mémoire qui lui sert à dessiner']], sent: 'envoyés à l’écran à l’instant', bytes: n => `${n.toLocaleString('fr')} octets`,
     true: 'C’est le vrai programme de la puce, en C, qui tourne ici dans votre navigateur.',
