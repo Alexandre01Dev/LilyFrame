@@ -111,7 +111,7 @@ fun note(): String {
         else if (rival() == "tauri") tr(fr: "Tauri 2.12, avec les processus de WebKit que macOS lance pour lui.", en: "Tauri 2.12, with the WebKit processes that macOS starts for it.")
         else tr(fr: "CEF 127, de 2024.", en: "CEF 127, of 2024.");
     const ours8 = if (ours() == "unbound") tr(fr: "LilyFrame Unbound avec V8. ", en: "LilyFrame Unbound with V8. ") else "";
-    return tr(fr: "Le même petit chat des deux côtés, le 27 décembre 2026, Mac M1 Pro, macOS 27, fenêtre ouverte, dix secondes au repos, cinq essais. ", en: "The same small chat on both sides, 27 December 2026, M1 Pro Mac, macOS 27, window open, ten seconds at rest, five runs. ") + ours8 + by;
+    return tr(fr: "Le même petit chat des deux côtés, le 28 décembre 2026, Mac M1 Pro, macOS 27, fenêtre ouverte, dix secondes au repos, cinq essais. ", en: "The same small chat on both sides, 28 December 2026, M1 Pro Mac, macOS 27, window open, ten seconds at rest, five runs. ") + ours8 + by;
 }
 
 /// One sentence for those who do not see the ropes, after a choice.

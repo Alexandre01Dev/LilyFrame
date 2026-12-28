@@ -108,7 +108,7 @@ export fun Ship(): Node {
             <p class={s.shipLead(broad: roomy(), snug: snug())}>{lead()}</p>
         </div>
         {sides}
-        <p class={s.shipNote}>{tr(fr: "Le même petit chat sur macOS, le 27 décembre 2026 : le dossier à livrer, sur le disque. Deux fois plus de carton, c’est deux fois plus de Mo.", en: "The same small chat on macOS, 27 December 2026: the folder you ship, on disk. Twice the cardboard is twice the megabytes.")}</p>
+        <p class={s.shipNote}>{tr(fr: "Le même petit chat sur macOS, le 28 décembre 2026 : le dossier à livrer, sur le disque. Deux fois plus de carton, c’est deux fois plus de Mo.", en: "The same small chat on macOS, 28 December 2026: the folder you ship, on disk. Twice the cardboard is twice the megabytes.")}</p>
         <p class={s.shipAloud} aria-live="polite">{if (asked) told(ours()) + " " + told(rival()) else ""}</p>
     </section>;
     // only a choice makes a parcel slide: a window that changes size does not

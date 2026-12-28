@@ -10,8 +10,8 @@ const T = {
   en: {
     size: 'What your visitor receives', sizeLead: 'The same small counter, written with each of them. The shorter the bar, the less your visitor has to load.', bytes: 'bytes',
     names: { lily: 'LilyFrame<small>in .fletx</small>', vue: 'Vue<small>3.5.48</small>', svelte: 'Svelte<small>5.63.0</small>', react: 'React and React DOM<small>19.3.1</small>' },
-    rank: 'Almost half of Vue and Svelte, and five times less than React.',
-    how: 'On this counter: every file served, compressed with gzip level 9. 27 December 2026, Vue and React the day before.',
+    rank: 'Ten times less than Vue or Svelte, and thirty times less than React.',
+    how: 'On this counter: every file served, compressed with gzip level 9. LilyFrame on 28 December 2026, the others on the 26th and 27th.',
     code: 'One project', codeLead: 'What you see here comes from this code. The same code makes the app and the page.', app: 'The app, running', file: 'File', whole: 'The whole file', part: 'Just the extract', lost: 'The file did not answer. Reload the page to read it.',
     tied: 'Thin lines tie the code to what it draws in the app.',
     build: 'This command turns it into a site: one page, one style sheet and two JavaScript files, which any file host can serve.',
@@ -22,8 +22,8 @@ const T = {
   fr: {
     size: 'Ce que votre visiteur reçoit', sizeLead: 'Le même petit compteur, écrit avec chacun d’eux. Plus la barre est courte, moins votre visiteur a de choses à charger.', bytes: 'octets',
     names: { lily: 'LilyFrame<small>en .fletx</small>', vue: 'Vue<small>3.5.48</small>', svelte: 'Svelte<small>5.63.0</small>', react: 'React et React DOM<small>19.3.1</small>' },
-    rank: 'Presque deux fois moins que Vue et Svelte, et cinq fois moins que React.',
-    how: 'Sur ce compteur : tous les fichiers livrés, compressés en gzip niveau 9. 27 décembre 2026, Vue et React la veille.',
+    rank: 'Dix fois moins que Vue et Svelte, et trente fois moins que React.',
+    how: 'Sur ce compteur : tous les fichiers livrés, compressés en gzip niveau 9. LilyFrame le 28 décembre 2026, les autres le 26 et le 27.',
     code: 'Un seul projet', codeLead: 'Ce que vous voyez ici vient de ce code. Le même code sert à l’app et à la page.', app: 'L’app, en marche', file: 'Fichier', whole: 'Tout le fichier', part: 'Juste l’extrait', lost: 'Le fichier n’a pas répondu. Rechargez la page pour le lire.',
     tied: 'Des traits fins relient le code à ce qu’il dessine dans l’app.',
     build: 'Cette commande en fait un site : une page, une feuille de style et deux fichiers JavaScript, que tout hébergeur de fichiers sait servir.',

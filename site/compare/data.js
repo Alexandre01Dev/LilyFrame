@@ -1,15 +1,15 @@
 // The figures of the page Compare, with how each one was measured. Nothing here is estimated.
 // Memory: MB of 1,048,576 bytes. Disk: MB of a million bytes. They never share a scale.
-/** The same small chat, macOS: M1 Pro Mac, 16 GB, macOS 27, 27 December 2026, a page of 480 x 360, window open, ten seconds at rest, five runs, the middle one,
+/** The same small chat, macOS: M1 Pro Mac, 16 GB, macOS 27, 28 December 2026, a page of 480 x 360, window open, ten seconds at rest, five runs, the middle one,
  *  all in the same series. Tauri 2.12 with the three processes of WebKit that macOS starts for it. CEF is CEF 127, of 2024, the one OBS ships. */
 export const CHAT = {
-  froglet: { memory: 28.8, disk: 26.4, processes: 1 }, unbound: { memory: 33.3, disk: 76.6, processes: 1 },
-  electron: { memory: 94.1, disk: 300.7, processes: 4 }, tauri: { memory: 66.3, disk: 3.2, processes: 4 }, cef: { memory: 150.9, disk: 271.9, processes: 6 },
+  froglet: { memory: 29.1, disk: 18.4, processes: 1 }, unbound: { memory: 30.1, disk: 67.5, processes: 1 },
+  electron: { memory: 94.4, disk: 300.9, processes: 4 }, tauri: { memory: 60.7, disk: 3.2, processes: 4 }, cef: { memory: 151.4, disk: 271.9, processes: 6 },
 }
 /** What LilyFrame wins, against the opponent that was chosen. Tauri is smaller on disk, and everyone knows it: its figure is shown, with our answer as large beside it. */
 export const wins = (key, ours, rival) => CHAT[ours][key] < CHAT[rival][key]
-/** The same small counter as a web page: every file served, gzip level 9, headers left out. 27 December 2026, Vue and React the day before. In bytes. */
-export const WEB = { lily: 12700, vue: 23009, svelte: 23765, react: 69419 }
+/** The same small counter as a web page: every file served, gzip level 9, headers left out. LilyFrame 28 December 2026, Svelte the day before, Vue and React on the 26th. In bytes. */
+export const WEB = { lily: 2291, vue: 23009, svelte: 23765, react: 69419 }
 export const NAMES = { froglet: 'LilyFrame', unbound: 'LilyFrame Unbound', quickjs: 'LilyFrame', electron: 'Electron', tauri: 'Tauri', cef: 'CEF 127' }
 
 const HARD = '\u00a0', UNIT = { en: 'MB', fr: 'Mo' }

@@ -7,11 +7,11 @@ import kit.{tr};
 export record Weighed { name: String, memory: Float, disk: Float, processes: Int }
 
 export fun weighed(app: String): Weighed {
-    if (app == "froglet") { return Weighed(name: "LilyFrame", memory: 28.8, disk: 26.4, processes: 1); }
-    if (app == "unbound") { return Weighed(name: "LilyFrame Unbound", memory: 33.3, disk: 76.6, processes: 1); }
-    if (app == "electron") { return Weighed(name: "Electron", memory: 94.1, disk: 300.7, processes: 4); }
-    if (app == "tauri") { return Weighed(name: "Tauri", memory: 66.3, disk: 3.2, processes: 4); }
-    return Weighed(name: "CEF 127", memory: 150.9, disk: 271.9, processes: 6);
+    if (app == "froglet") { return Weighed(name: "LilyFrame", memory: 29.1, disk: 18.4, processes: 1); }
+    if (app == "unbound") { return Weighed(name: "LilyFrame Unbound", memory: 30.1, disk: 67.5, processes: 1); }
+    if (app == "electron") { return Weighed(name: "Electron", memory: 94.4, disk: 300.9, processes: 4); }
+    if (app == "tauri") { return Weighed(name: "Tauri", memory: 60.7, disk: 3.2, processes: 4); }
+    return Weighed(name: "CEF 127", memory: 151.4, disk: 271.9, processes: 6);
 }
 
 /// One decimal at most: std.math does not work in a page yet (GAPS.md).
