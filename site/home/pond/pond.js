@@ -10,8 +10,8 @@ import { PICTURES, STANDS } from './still/devices.js'
 const { min, max, round } = Math, clamp = (v, a, b) => max(a, min(b, v)), pause = ms => new Promise(r => setTimeout(r, ms))
 
 export const strings = {
-  en: { title: 'One app. <br>Every screen.', text: 'Write your interface once in HTML and CSS. LilyFrame compiles it and draws it with its own engine, from phones to desktops.', learn: 'Learn', weigh: 'See what it weighs', open: n => `Open ${n}`, apps: 'Six applications that run' },
-  fr: { title: 'Une app. <br>Tous vos écrans.', text: 'Écrivez votre interface une seule fois en HTML et CSS. LilyFrame la compile et la dessine avec son propre moteur, du téléphone à l’ordinateur.', learn: 'Apprendre', weigh: 'Voir ce que ça pèse', open: n => `Ouvrir ${n}`, apps: 'Six applications qui marchent' },
+  en: { title: 'One app. <br>Every screen.', text: 'Keep your HTML and your CSS. LilyFrame draws them with its own engine, with no Chromium inside. Windows, macOS, iOS, Android and the web: it is the same app.', learn: 'Change a page', weigh: 'See what it weighs', open: n => `Open ${n}`, apps: 'Six applications that run' },
+  fr: { title: 'Une app. <br>Tous vos écrans.', text: 'Gardez votre HTML et votre CSS. LilyFrame les dessine avec son propre moteur, sans embarquer Chromium. Windows, macOS, iOS, Android et le web : c’est la même app.', learn: 'Modifier une page', weigh: 'Voir ce que ça pèse', open: n => `Ouvrir ${n}`, apps: 'Six applications qui marchent' },
 }
 /** The places in the row, before the applications are there: size, how near the water's edge they stand, their colour and their corners. */
 const ROW = [[200, 290, 1, '#FFE6AE', 9], [160, 256, 0, '#FFB534', 40], [252, 252, 1, '#17B26A', 26], [212, 228, 0, '#FF8C6B', 26], [268, 226, 1, '#16C1C6', 26], [262, 228, 0, '#22154B', 22]]

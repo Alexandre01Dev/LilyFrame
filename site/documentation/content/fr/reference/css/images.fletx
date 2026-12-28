@@ -1,0 +1,40 @@
+// from: 2636d546
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une image a rarement la forme de la boîte qui la reçoit. Ces propriétés disent comment elle remplit la boîte, quelle partie on voit et comment elle est tournée.</Lead>
+        <Example id="reference/css/images"/>
+        <p>Élargissez ou rétrécissez les trois cadres dans <code>img</code>, ou écrivez une autre <code>object-position</code>.</p>
+        <h2>Remplir la boîte</h2>
+        <h3><code>object-fit</code></h3>
+        <p>Ajuste un <code>&lt;img&gt;</code> ou un <code>&lt;video&gt;</code> à la largeur et à la hauteur données.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>fill</code></td><td>Étirée à la taille de la boîte.</td></tr>
+            <tr><td><code>cover</code></td><td>Remplit la boîte, garde sa forme, coupe le reste.</td></tr>
+            <tr><td><code>contain</code></td><td>Entière, garde sa forme, laisse de la place de deux côtés.</td></tr>
+            <tr><td><code>none</code></td><td>À sa propre taille.</td></tr>
+            <tr><td><code>scale-down</code></td><td>Sa taille, ou plus petite pour tenir.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>fill</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>object-position</code></h3>
+        <p>Dit quelle partie reste quand l’image est coupée, ou où elle se pose quand elle ne remplit pas : <code>left</code>, <code>right top</code>, <code>70% 20%</code>.</p>
+        <p>Valeur de départ : <code>50% 50%</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>object-view-box</code></h3>
+        <p>Ne montre qu’une partie de l’image, comme si on l’avait recadrée : <code>object-view-box: inset(0 50% 0 0)</code> garde la moitié gauche.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h2>Les photos tournées</h2>
+        <h3><code>image-orientation</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>from-image</code></td><td>Une photo de téléphone est tournée comme son fichier l’indique.</td></tr>
+            <tr><td><code>none</code></td><td>Telle que les points sont rangés.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>from-image</code>. Les enfants en héritent.</p>
+        <h2>La netteté</h2>
+        <h3><code>image-rendering</code></h3>
+        <p>Les images sont dessinées lissées. Pour des carrés nets, comme dans le pixel art, enregistrez l’image à la taille où on la montre, ou dessinez-la avec des rectangles en <Xref page="reference/css/svg">SVG</Xref>.</p>
+        <p>Valeur de départ : <code>auto</code>. Les enfants en héritent.</p>
+        <p>La taille de la boîte elle-même, avec <code>aspect-ratio</code>, est sur <Xref page="reference/css/box">tailles, marges et espaces</Xref>.</p>
+    </Page>;
+}

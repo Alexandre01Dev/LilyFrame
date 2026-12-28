@@ -1,0 +1,91 @@
+// from: 2594d0f2
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Xref, InFroglet, Run, InHtml, Shot, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une addition partagée entre amis, et un petit fichier qui s’en sert comme une personne : il clique, il écrit, il regarde. Il va trouver un centime perdu, et vous allez le remettre.</Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/16-tests"/></div>
+        <p>Ajoutez un ami, appuyez sur <em>Nouvelle addition</em> et tapez un montant. Vous venez de tester cette fenêtre à la main. Le jour où elle aura vingt boutons, vous ne le referez pas après chaque changement. Un programme, si.</p>
+        <p>Les tests de cette leçon tournent dans FrogLight : gardez votre terminal ouvert.</p>
+
+        <h2>Un test qui regarde</h2>
+        <Example id="learn/16-tests/1-look"/>
+        <p><code>bill.test.flet</code> contient un test. Il a un nom, que vous serez content de lire le jour où il échouera, et deux lignes qui disent la même sorte de chose : voici ce que je m’attends à voir.</p>
+        <ul>
+            <li><code>page.locator("li")</code> trouve des éléments, avec les sélecteurs de CSS. Il doit y avoir trois lignes.</li>
+            <li><code>page.locator("#together")</code> trouve celui qui porte cet <code>id</code>. Son texte doit être <em>30.00</em>.</li>
+        </ul>
+        <InHtml><p>Dans cet onglet, le fichier est <code>bill.test.js</code>, avec les parenthèses que JavaScript demande. FrogLight lit les deux.</p></InHtml>
+        <p>Construisez la page, puis appelez FrogLight une fois de plus, avec le test :</p>
+        <InFroglet><Run command="froglight --site out --size 360x480 --hidden --test bill/bill.test.flet" output="learn/16-tests/output/look.fr.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site bill --size 360x480 --hidden --test bill/bill.test.js" output="learn/16-tests/output/look.html.fr.txt"/></InHtml>
+        <p><code>--hidden</code> laisse la fenêtre hors de votre chemin. Le mot <code>ok</code> et la dernière ligne sont tout ce qu’il faut lire.</p>
+        <p><strong>À vous.</strong> Écrivez <code>toHaveCount(4)</code> et relancez. Un test que l’on n’a jamais vu échouer ne prouve pas grand-chose : il regarde peut-être dans le vide.</p>
+
+        <h2>Un test qui joue</h2>
+        <Example id="learn/16-tests/2-play"/>
+        <p>Deux autres tests se servent de leurs mains. <code>click()</code> appuie au milieu du bouton, <code>fill("10")</code> clique dans le champ et écrit. LilyFrame les reçoit comme s’ils venaient d’une souris et d’un clavier.</p>
+        <p>Chaque test commence sur une page que l’on vient d’ouvrir. L’ami ajouté par le deuxième est reparti quand le troisième commence : vous pouvez les écrire dans n’importe quel ordre.</p>
+        <InFroglet><Run command="froglight --site out --size 360x480 --hidden --test bill/bill.test.flet" output="learn/16-tests/output/fail.fr.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site bill --size 360x480 --hidden --test bill/bill.test.js" output="learn/16-tests/output/fail.html.fr.txt"/></InHtml>
+        <p>L’un d’eux a échoué.</p>
+
+        <h2>Lire l’échec</h2>
+        <p>Après <code>ÉCHEC</code> viennent le nom du test, le fichier et sa ligne, ce que vous attendiez, et après <code>obtenu</code>, ce qui était là. Il attendait <em>10.00</em>, il a obtenu <em>9.99</em>.</p>
+        <p>Il y a aussi une image. FrogLight l’a prise à cet instant, et l’a laissée à côté du test :</p>
+        <Shot src="examples/learn/16-tests/output/fail.fr.png" alt="L’addition pour 10 : Lily, Mint et Moss paient chacun 3.33, et ensemble 9.99"/>
+        <p>Trois fois 3,33 font 9,99. Dix ne se partage pas en trois, et un centime est tombé sous la table. Avec 30, personne ne pouvait le voir : voilà pourquoi on teste avec des nombres qui ne tombent pas juste.</p>
+
+        <h2>Réparer</h2>
+        <Example id="learn/16-tests/3-repair"/>
+        <p>La règle est seule dans son fichier : il n’y a qu’un endroit où chercher. <code>cents % friends</code> dit combien de centimes restent, et les premiers amis en paient un de plus. Tapez 10 dans la fenêtre : Lily paie 3,34. Elle dit que cela ne la dérange pas.</p>
+        <InFroglet><Run command="froglight --site out --size 360x480 --hidden --test bill/bill.test.flet" output="learn/16-tests/output/pass.fr.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site bill --size 360x480 --hidden --test bill/bill.test.js" output="learn/16-tests/output/pass.html.fr.txt"/></InHtml>
+        <p>Gardez le test. Si quelqu’un raccourcit cette règle l’an prochain, il sera là.</p>
+        <p><strong>À vous.</strong> Dans <code>share</code>, écrivez <code>&lt;=</code> à la place de <code>&lt;</code>. La page s’ouvre toujours. Lancez les tests : tous les trois disent non, pour un seul signe.</p>
+
+        <h2>Quoi tester, et où</h2>
+        <table>
+            <thead><tr><th>Ce que vous voulez savoir</th><th>Comment</th></tr></thead>
+            <tbody>
+                <tr><td>qu’une règle est juste, avec vingt nombres différents</td><td><code>frog test</code>, sans page, comme à la <Xref page="learn/14-modules">leçon 14</Xref></td></tr>
+                <tr><td>que le bouton appelle la règle, et que l’écran dit la réponse</td><td><code>froglight --test</code></td></tr>
+                <tr><td>que rien n’a bougé à l’écran</td><td><code>expect(page).toHaveScreenshot("bill.png")</code>, qui compare deux images</td></tr>
+            </tbody>
+        </table>
+        <p>Dans un test, vous n’avez pas à attendre. Quand ce que vous espérez n’est pas encore là, il regarde encore avant d’abandonner. Une page qui va chercher ses données, comme à la <Xref page="learn/15-data">leçon 15</Xref>, se teste donc comme celle-ci. Tous les verbes sont dans <Xref page="reference/tests">la référence des tests</Xref>.</p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>L’addition, sa règle et ses trois tests.</p>
+        <Folder id="learn/16-tests"/>
+
+        <Recap>
+            <ul>
+                <li>Un test trouve un élément, agit dessus, et dit ce qu’il attend.</li>
+                <li>Son nom est une phrase, et il a échoué au moins une fois sous vos yeux.</li>
+                <li>Un échec donne une ligne, deux valeurs et une image.</li>
+                <li>FrogLight se termine par une erreur quand un test échoue. Une machine peut ainsi les lancer <Xref page="froglight/ci">à chaque changement</Xref>.</li>
+            </ul>
+            <Try>Moss et Mint s’en vont. Écrivez le test qui dit que Lily paie tout.</Try>
+            <Answer>
+                <Change file="bill/bill.test.flet" text={"+test(\"le dernier ami paie tout\") {\n" +
+                    "+    page.locator(\"#less\").click();\n" +
+                    "+    page.locator(\"#less\").click();\n" +
+                    "+    expect(page.locator(\"li\")).toHaveCount(1);\n" +
+                    "+    expect(page.locator(\"li\")).toContainText(\"30.00\");\n" +
+                    "+}"}/>
+                <p><code>toHaveText</code> veut tout le texte de la ligne, nom compris. <code>toContainText</code> se contente d’une partie.</p>
+            </Answer>
+            <Try>Que dit l’addition quand quelqu’un tape <em>dix</em> en lettres ? Écrivez d’abord le test, puis lancez-le.</Try>
+            <Answer>
+                <Change file="bill/bill.test.flet" text={"+test(\"un mot n’est pas un prix\") {\n" +
+                    "+    page.locator(\"#new\").click();\n" +
+                    "+    page.locator(\"#total\").fill(\"dix\");\n" +
+                    "+    expect(page.locator(\"#together\")).toHaveText(\"0.00\");\n" +
+                    "+}"}/>
+                <p>Il passe : <code>whole</code> s’arrête à la première lettre, et ne trouve aucun nombre. C’est maintenant écrit, et ce n’est plus de la chance.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

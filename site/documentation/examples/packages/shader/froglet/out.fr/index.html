@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Pluie</title>
+<style>
+body { margin: 0; background: #0b2a33; color: #e8f4ef;
+    font: 16px system-ui, sans-serif }
+canvas { display: block; width: 100vw; height: 100vh }
+nav { position: fixed; left: 16px; bottom: 14px;
+    display: flex; gap: 8px }
+button { font: inherit; color: inherit; cursor: pointer;
+    background: #17454c; border: 1px solid #3d7a78;
+    border-radius: 8px; padding: 6px 14px }
+</style><link rel="modulepreload" href="froglet-vm.js">
+</head>
+<body>
+<canvas id="pond">Des gouttes de pluie font des ronds sur une mare</canvas>
+<nav>
+    <button id="drizzle">Bruine</button>
+    <button id="rain">Pluie</button>
+    <button id="storm">Orage</button>
+</nav>
+<script type="module" src="./notes.js"></script>
+</body>
+</html>

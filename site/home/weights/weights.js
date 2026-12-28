@@ -9,73 +9,112 @@ import { perf } from '../../computer/perf/perf.js'
 import { flower } from '../flora.js'
 const { min, max, sin, hypot, exp, round, PI } = Math
 
-/** What was measured: a line for each measure. `scale` is what the bottom of the pond stands for. A choice of system, or of
- *  processor and graphics card, appears by itself as soon as two lines differ by it. */
-export const MEASURES = [
-  { what: 'memory', system: 'windows', lily: 41.5, electron: 157.1, scale: 200 },
-  { what: 'disk', system: 'windows', lily: 33.7, electron: 375.1, scale: 400 },
-]
-export const strings = {
-  en: { title: 'The same page, weighed twice.', lead: 'LilyFrame can compile your HTML and CSS before you ship. Its own engine lays out text and draws buttons without bundling Chromium.', why: 'How compilation works', what: 'What is weighed', memory: 'In memory', disk: 'On disk', unit: 'MB', more: 'See the measurements', hold: (n, v) => `The weight of ${n}, ${v}. Enter picks it up or lets it go, the arrows move it.`,
-    system: 'System', windows: 'Windows', macos: 'macOS', linux: 'Linux', draws: 'Drawn by', gpu: 'Graphics card', cpu: 'Processor',
-    notes: { memory: 'Lift a weight to compare private memory. A one-line app on Windows 11, after ten seconds at rest, all windows hidden. One run with QuickJS and one with Electron.', disk: 'Files shipped with the same app on Windows x64, using QuickJS or Electron 45.6.1. A system web view can take less disk space.' } },
-  fr: { title: 'La même page, pesée deux fois.', lead: 'LilyFrame peut compiler votre HTML et votre CSS avant la livraison. Son propre moteur place le texte et dessine les boutons sans embarquer Chromium.', why: 'Comment ça se compile', what: 'Ce qu’on pèse', memory: 'En mémoire', disk: 'Sur le disque', unit: 'Mo', more: 'Voir les mesures', hold: (n, v) => `Le poids de ${n}, ${v}. Entrée le prend ou le lâche, les flèches le déplacent.`,
-    system: 'Système', windows: 'Windows', macos: 'macOS', linux: 'Linux', draws: 'Dessiné par', gpu: 'Carte graphique', cpu: 'Processeur',
-    notes: { memory: 'Soulevez un poids pour comparer la mémoire privée. Une page d’une ligne sous Windows 11, après dix secondes au repos, fenêtres masquées. Un essai avec QuickJS et un avec Electron.', disk: 'Dossier à livrer pour la même page sous Windows x64, avec QuickJS ou Electron 45.6.1. Une vue web du système peut prendre encore moins de place.' } },
+/** What was weighed, in MB: the memory, the graphics in it when they were counted apart, the folder to ship. macOS: this very chat, 27 December 2026, all in one series of five
+ *  runs (measures/results/chat-memory.json). Tauri with the three processes of WebKit that macOS starts for it (29.3 without them). CEF: the 127 of OBS, 2024. Windows: a
+ *  "Hello World!" page, 6 December 2026. `scale` is what the bottom of the pond stands for. An opponent without a figure is offered as coming. */
+export const WEIGHED = {
+  macos: { scale: 150, froglet: { memory: 28.8, graphics: 7.5, disk: 26.4 }, unbound: { memory: 33.3, graphics: 7.5, disk: 76.6 }, electron: { memory: 94.1, graphics: 6.9, disk: 300.7 }, tauri: { memory: 66.3, graphics: 8.2, disk: 3.2 }, cef: { memory: 150.9, graphics: 7.5, disk: 271.9 } },
+  windows: { scale: 150, quickjs: { memory: 41.5, disk: 33.7 }, electron: { memory: 157.1, disk: 375.1 } },
 }
-const NAMES = ['LilyFrame', 'Electron']
+/** From left to right. `?ours=right` shows the other order, to compare the two. */
+const LEFT = new URLSearchParams(location.search).get('ours') !== 'right', SIDES = LEFT ? ['ours', 'rival'] : ['rival', 'ours']
+const OURS = ['froglet', 'unbound', 'quickjs'], RIVALS = ['electron', 'tauri', 'cef']
+export const strings = {
+  en: { title: 'A featherweight engine, made\u00a0to\u00a0measure.', same: 'The same page, weighed twice.', unit: 'MB', graphics: v => `${v}<i> of it</i> for graphics`, disk: v => `${v} on disk`, boxed: ['<i>, engine included</i>', '<i>, engine not included</i>'], less: 'less', more: 'See the measurements', hold: (n, v) => `The weight of ${n}, ${v}. Enter picks it up or lets it go, the arrows move it.`,
+    system: 'System', unbound: 'See LilyFrame Unbound', windows: 'Windows', macos: 'macOS',
+    lead: { electron: ['Electron ships the whole of Chromium.', 'LilyFrame draws with its own engine.'], tauri: ['Tauri borrows the web engine of each system.', 'Ours is the same everywhere.'], cef: ['CEF ships the whole of Chromium.', 'LilyFrame draws with its own engine.'] }, side: { ours: 'LilyFrame', rival: LEFT ? 'Compared with' : 'Today' }, soon: 'coming soon', soonAll: l => `${l.join(' and ')}: coming soon.`,
+    names: { froglet: ['LilyFrame', 'Without JavaScript'], unbound: ['LilyFrame Unbound', 'With JavaScript'], quickjs: ['LilyFrame', 'With JavaScript'], electron: ['Electron', 'Electron'], tauri: ['Tauri', 'Tauri'], cef: ['CEF 127', 'CEF'] },
+    notes: { macos: { cef: 'CEF\u00a0127, from 2024, the one of OBS.', electron: 'Electron\u00a044, taken from an installed app.', tauri: 'Tauri\u00a02.12 draws with WebView2 on Windows, WebKit elsewhere: a page can change from one to the other.', all: 'The weight is the memory of the app and its processes. 27\u00a0December\u00a02026, M1\u00a0Pro Mac, macOS\u00a027, at rest, five runs.' }, windows: { all: 'The same “Hello World!” page on both sides. 6\u00a0December\u00a02026, Windows\u00a011, windows hidden, one run.' } } },
+  fr: { title: 'Un moteur poids\u00a0plume fait\u00a0sur\u00a0mesure.', same: 'La même page, pesée deux fois.', unit: 'Mo', graphics: v => `<i>dont </i>${v} de graphismes`, disk: v => `${v} sur le disque`, boxed: ['<i>, moteur compris</i>', '<i>, moteur non compris</i>'], less: 'de moins', more: 'Voir les mesures', hold: (n, v) => `Le poids ${n === 'Electron' ? 'd’' : 'de '}${n}, ${v}. Entrée le prend ou le lâche, les flèches le déplacent.`,
+    system: 'Système', unbound: 'Voir LilyFrame Unbound', windows: 'Windows', macos: 'macOS',
+    lead: { electron: ['Electron embarque Chromium en entier.', 'LilyFrame dessine avec son propre moteur.'], tauri: ['Tauri emprunte le moteur web de chaque système.', 'Le nôtre est le même partout.'], cef: ['CEF embarque Chromium en entier.', 'LilyFrame dessine avec son propre moteur.'] }, side: { ours: 'LilyFrame', rival: LEFT ? 'Comparé à' : 'Aujourd’hui' }, soon: 'bientôt', soonAll: l => `${l.join(' et ')}\u00a0: bientôt.`,
+    names: { froglet: ['LilyFrame', 'Sans JavaScript'], unbound: ['LilyFrame Unbound', 'Avec JavaScript'], quickjs: ['LilyFrame', 'Avec JavaScript'], electron: ['Electron', 'Electron'], tauri: ['Tauri', 'Tauri'], cef: ['CEF 127', 'CEF'] },
+    notes: { macos: { cef: 'CEF\u00a0127, de 2024, celui d’OBS.', electron: 'Electron\u00a044, repris d’une app installée.', tauri: 'Tauri\u00a02.12 dessine avec WebView2 sous Windows et WebKit ailleurs\u00a0: une page peut changer de l’un à l’autre.', all: 'Le poids, c’est la mémoire de l’app et de ses processus. 27\u00a0décembre\u00a02026, Mac M1\u00a0Pro, macOS\u00a027, au repos, cinq essais.' }, windows: { all: 'La même page «\u00a0Hello World!\u00a0» des deux côtés. 6\u00a0décembre\u00a02026, Windows\u00a011, fenêtres masquées, un essai.' } } },
+}
 
 /** `water`: 'calm' (a gradient and a few shafts) or 'lit' (the net of light, the stems and their leaves). */
 export function weights(root, { lang = document.documentElement.lang, water: look = 'lit' } = {}) {
-  const t = strings[lang] ?? strings.en, number = v => v.toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' ' + t.unit, calm = matchMedia('(prefers-reduced-motion: reduce)').matches, whats = [...new Set(MEASURES.map(m => m.what))]
-  root.classList.add('weights'); root.innerHTML = `<div class="pool"><svg class="lotus" width="1" height="1" aria-hidden="true">${flower(66, 'wl')}</svg><div class="small-chat"></div><div class="small-chat"></div>${NAMES.map(n => `<p class="tag" aria-hidden="true"><b></b><span>${n}</span></p>`).join('')}${NAMES.map((_, i) => `<button type="button" class="hold" data-i="${i}"></button>`).join('')}</div>
-  <div class="words"><h2>${t.title}</h2><p class="lead">${t.lead}</p><div class="choices"></div><p class="note"></p><div class="explain"><a class="more" href="../site/${lang}/guides/compilation.html">${t.why}</a><a href="../site/${lang}/measures.html">${t.more}</a></div></div><p class="aloud" aria-live="polite"></p>`
-  const $ = s => root.querySelector(s), $$ = s => [...root.querySelectorAll(s)], pool = $('.pool'), tags = $$('.tag'), holds = $$('.hold'), views = $$('.small-chat'), lotus = $('.lotus'), chosen = { what: whats[0] }
-  const scene = new Scene({ calm }), { world, water, rafts, irons } = scene, p = { root, pool, scene, views, lotus, lang, t, look, over: -1 }; let W = 0, H = 0, small = false, y0 = 0, seen = false, shows = null, live = false; scene.flat = true; water.calm = 0
+  const t = strings[lang] ?? strings.en, number = v => v.toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' ' + t.unit, calm = matchMedia('(prefers-reduced-motion: reduce)').matches
+  root.classList.add('weights'); root.innerHTML = `<div class="words"><h2>${t.title}</h2><p class="lead"></p><div class="choices"></div><p class="note"></p><p class="explain"><a href="../compare/?lang=${lang}">${t.more}</a></p></div>
+  ${SIDES.map(k => `<div class="picker" data-side="${k}"><p id="weigh-${k}">${t.side[k]}</p><div class="choice" role="radiogroup" aria-labelledby="weigh-${k}"></div></div>`).join('')}<div class="pool"><svg class="lotus" width="1" height="1" aria-hidden="true">${flower(66, 'wl')}</svg><div class="small-chat"></div><div class="small-chat"></div>${[0, 1].map(() => `<p class="tag" aria-hidden="true"><b></b><span></span><small></small><small></small><small class="thin"></small></p>`).join('')}<p class="less" aria-hidden="true"><b></b><span>${t.less}</span></p><svg class="link" aria-hidden="true"><path/><path/><path/><circle r="4"/><circle r="4"/></svg>${[0, 1].map((_, i) => `<button type="button" class="hold" data-i="${i}"></button>`).join('')}</div><p class="aloud" aria-live="polite"></p>`
+  const $ = s => root.querySelector(s), $$ = s => [...root.querySelectorAll(s)], pool = $('.pool'), tags = $$('.tag'), holds = $$('.hold'), views = $$('.small-chat'), lotus = $('.lotus'), link = $('.link'), less = $('.less'), chosen = { system: 'macos', ours: 'froglet', rival: 'electron' }
+  const scene = new Scene({ calm }), { world, water, rafts, irons } = scene, p = { root, sides: SIDES, pool, scene, views, lotus, lang, t, look, over: -1 }; let W = 0, H = 0, small = false, y0 = 0, seen = false, shows = null, live = false; scene.flat = true; water.calm = 0
 
   // ---- what is weighed
-  const measure = () => MEASURES.find(m => Object.keys(chosen).every(k => m[k] === undefined || m[k] === chosen[k])) ?? MEASURES[0]
-  const choices = () => { // one row of buttons for each thing that differs between the measures
-    const rows = ['what', 'system', 'draws'].map(k => [k, [...new Set(MEASURES.filter(m => k === 'what' || m.what === chosen.what).map(m => m[k]).filter(Boolean))]]).filter(([k, v]) => v.length > 1); for (const [k, v] of rows) if (!v.includes(chosen[k])) chosen[k] = v[0]
-    $('.choices').innerHTML = rows.map(([k, v]) => `<div class="choice" role="radiogroup" aria-label="${t[k]}">${v.map(x => `<button type="button" role="radio" data-k="${k}" data-v="${x}" aria-checked="${chosen[k] === x}" tabindex="${chosen[k] === x ? 0 : -1}">${t[x]}</button>`).join('')}</div>`).join('') }
-  const choose = (k, v, focus) => { chosen[k] = v; choices(); if (focus) $(`[data-k=${k}][data-v=${v}]`)?.focus(); tell(); wake() }
-  const tell = () => { const m = measure(), v = [m.lily, m.electron]; scene.weigh(v, m.scale); $('.note').textContent = t.notes[m.what]; $('.aloud').textContent = NAMES.map((n, i) => `${n}, ${number(v[i])}`).join('. '); holds.forEach((b, i) => b.setAttribute('aria-label', t.hold(NAMES[i], number(v[i])))) }
-  $('.choices').addEventListener('click', e => { const b = e.target.closest('button'); if (b) choose(b.dataset.k, b.dataset.v) })
-  $('.choices').addEventListener('keydown', e => { const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key], b = e.target.closest('button'); if (!d || !b) return; e.preventDefault(); const l = [...b.parentNode.children]; const o = l[(l.indexOf(b) + d + l.length) % l.length]; choose(o.dataset.k, o.dataset.v, true) })
+  const weighed = () => WEIGHED[chosen.system]
+  const choices = () => { // who draws on each side; then the system
+    const m = weighed(); if (!m[chosen.ours]) chosen.ours = OURS.find(k => m[k]); if (!m[chosen.rival]) chosen.rival = RIVALS.find(k => m[k])
+    const row = (k, list, words, open = () => true) => list.map(x => { const on = chosen[k] === x; return `<button type="button" role="radio" data-k="${k}" data-v="${x}" aria-checked="${on}" tabindex="${on ? 0 : -1}"${open(x) ? '' : ` disabled title="${t.soon}"`}>${words(x)}</button>` }).join('')
+    $('[data-side=ours] .choice').innerHTML = row('ours', ['froglet', m.unbound ? 'unbound' : 'quickjs'], k => t.names[k][1], k => !!m[k]); $('[data-side=rival] .choice').innerHTML = row('rival', RIVALS, k => t.names[k][1], k => !!m[k])
+    $('.choices').innerHTML = `<div class="choice" role="radiogroup" aria-label="${t.system}">${row('system', Object.keys(WEIGHED), x => t[x])}</div>${chosen.ours === 'unbound' ? `<a href="../computer/page/?lang=${lang}">${t.unbound}</a>` : ''}` }
+  // One click, one movement: on the side that changes the number goes, the weight winds up behind its window, and the new one comes down.
+  let turned = 0; const sides = () => SIDES.map(k => chosen[k]), hung = [null, null]
+  const choose = (k, v, focus) => { if (chosen[k] === v && !focus) return; chosen[k] = v; choices(); if (focus) $(`[data-k=${k}][data-v=${v}]`)?.focus(); tell()
+    const now = sides(), moves = now.map((n, i) => hung[i] !== chosen.system + n); moves.forEach((m, i) => { if (m) scene.away[i] = true }); clearTimeout(turned); show(); wake()
+    turned = setTimeout(() => { hang(); scene.away.fill(false); if (calm) settle(); else { draw(); wake() } }, calm ? 160 : 320) }
+  /** What is said in words, at once. */
+  const tell = () => { const m = weighed(), now = sides(), v = now.map(k => m[k].memory), names = now.map(k => t.names[k][0]), note = t.notes[chosen.system], gap = Math.floor(Math.abs(v[1] - v[0]) + 1e-6) + '\u00a0' + t.unit
+    $('.lead').innerHTML = [t.same, ...t.lead[chosen.rival]].map(l => `<span>${l}</span>`).join(' '); $('.note').innerHTML = [note.all, note[chosen.rival], RIVALS.some(k => !m[k]) && t.soonAll(RIVALS.filter(k => !m[k]).map(k => t.names[k][1]))].filter(Boolean).join(' '); $('.aloud').textContent = names.map((n, i) => `${n}, ${number(v[i])}`).join('. ') + `. ${names[v[0] > v[1] ? 1 : 0]}, ${gap} ${t.less}.`; holds.forEach((b, i) => b.setAttribute('aria-label', t.hold(names[i], number(v[i])))) }
+  /** What hangs in the pond, and what is written beside it. */
+  const hang = () => { const m = weighed(), now = sides(), v = now.map(k => m[k].memory), gap = Math.floor(Math.abs(v[1] - v[0]) + 1e-6) + '\u00a0' + t.unit, light = v[0] > v[1] ? 1 : 0; now.forEach((k, i) => { hung[i] = chosen.system + k }); scene.weigh(v, m.scale); root.dataset.system = chosen.system; less.firstChild.textContent = gap; less.classList.toggle('back', light === 1)
+    const [a, b] = SIDES.indexOf('ours') ? [m[now[1]], m[now[0]]] : [m[now[0]], m[now[1]]], answered = chosen.rival === 'tauri', speaks = k => a[k] && b[k] && (a[k] <= b[k] || k === 'disk' && answered) // ours, theirs; the note answers for Tauri's disk
+    tags.forEach((e, i) => { const w = m[now[i]], [, name, graphics, disk, thin] = e.children; name.textContent = t.names[now[i]][0]; graphics.innerHTML = speaks('graphics') ? t.graphics(number(w.graphics)) : ''; disk.innerHTML = speaks('disk') ? t.disk(number(w.disk)) + (answered ? t.boxed[+(SIDES[i] === 'rival')] : '') : ''; thin.textContent = i === light ? `${gap} ${t.less}` : ''; e.long = 0 }) }
+  const show = () => { const told = [0, 1].map(i => scene.told(i)); tags.forEach((e, i) => e.classList.toggle('away', !told[i])); less.classList.toggle('away', !told[0] || !told[1]) }
+  for (const box of [...$$('.picker'), $('.choices')]) {
+  box.addEventListener('click', e => { const b = e.target.closest('button'); if (b && !b.disabled) choose(b.dataset.k, b.dataset.v) })
+  box.addEventListener('keydown', e => { const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key], b = e.target.closest('button'); if (!d || !b) return; e.preventDefault(); const l = [...b.parentNode.children].filter(x => !x.disabled); const o = l[(l.indexOf(b) + d + l.length) % l.length]; choose(o.dataset.k, o.dataset.v, true) })
+  }
 
   // ---- the place
   const place = () => {
-    W = p.W = pool.clientWidth; H = p.H = pool.clientHeight; small = p.small = W < 861; y0 = p.y0 = small ? 220 : 322
-    // Reserve room for the flower and leave both title bars reachable.
-    const inset = min(.27, max(.22, .41 - 86 / W))
-    scene.place({ W, H, y0, room: small ? .62 : 1, windows: views.map(v => [v.offsetWidth, v.offsetHeight]), homes: small ? [inset, 1 - inset] : [.572, .815], sides: small ? [-30, W + 30] : [W * .43, W], margin: small ? 40 : 58 }); shows?.place()
+    W = p.W = pool.clientWidth; H = p.H = pool.clientHeight; small = p.small = W < 861; y0 = p.y0 = small ? 190 : min(322, H - 346); root.style.setProperty('--line', y0 + 'px')
+    const homes = small ? [.235, .78] : [.541, .857]
+    $$('.picker').forEach((e, i) => { e.style.left = small ? '' : (W * homes[i]).toFixed(1) + 'px' }); scene.place({ W, H, y0, room: small ? .62 : 1, windows: views.map(v => [v.offsetWidth, v.offsetHeight]), homes, small, sides: small ? [-30, W + 30] : [W * .42, W], top: small ? 8 : 100, margin: small ? 38 : min(180, max(36, H - y0 - 322)) }); shows?.place()
+  }
+
+  // ---- the string from a window to the other, and what hangs from it: how much less the lighter one weighs, the point on its side
+  const tie = () => {
+    const P = scene.line; if (!P) return; let d = `M${P[0][0].toFixed(1)} ${P[0][1].toFixed(1)}`; for (let j = 1; j < P.length - 1; j++) d += `Q${P[j][0].toFixed(1)} ${P[j][1].toFixed(1)} ${((P[j][0] + P[j + 1][0]) / 2).toFixed(1)} ${((P[j][1] + P[j + 1][1]) / 2).toFixed(1)}`; d += `L${P.at(-1)[0].toFixed(1)} ${P.at(-1)[1].toFixed(1)}`
+    for (const e of link.querySelectorAll('path')) e.setAttribute('d', d); [P[0], P.at(-1)].forEach((q, i) => { const e = link.querySelectorAll('circle')[i]; e.setAttribute('cx', q[0].toFixed(1)); e.setAttribute('cy', q[1].toFixed(1)) })
+    const m = P.length >> 1, a = Math.atan2(P[m + 2][1] - P[m - 2][1], P[m + 2][0] - P[m - 2][0]); less.style.transform = `translate(${P[m][0].toFixed(1)}px,${P[m][1].toFixed(1)}px) rotate(${max(-.087, min(.087, a * .6)).toFixed(3)}rad)`
   }
 
   // ---- the picture: the water, the ropes and the irons are the painter's; the numbers and what one can hold are elements, in both
   const draw = at_once => {
-    shows?.draw()
-    irons.forEach((w, i) => { const e = tags[i], s = w.size; const say = number(w.mb); if (e.firstChild.textContent !== say) e.firstChild.textContent = say; const wide = e.wide = e.wide && e.long === e.firstChild.textContent.length ? e.wide : (e.long = e.firstChild.textContent.length, e.offsetWidth), Y = w.y - (small ? 24 : 36), far = s * .56 + (small ? 10 : 20), free = X => X + wide < W - 8 && X > (small ? 8 : W * .43) && !rafts.some(r => X < r.box[2] + 6 && X + wide > r.box[0] - 6 && Y < r.box[3] + 4 && Y + 74 > r.box[1]), sides = [w.x + far, w.x - far - wide], side = sides[e.left = free(sides[e.left ?? 0]) ? e.left ?? 0 : free(sides[1 - (e.left ?? 0)]) ? 1 - (e.left ?? 0) : sides[0] + wide > W - 8 ? 1 : 0], k = e.at && !calm && !at_once ? .22 : 1; e.at = [(e.at?.[0] ?? side) + (side - (e.at?.[0] ?? side)) * k, (e.at?.[1] ?? Y) + (Y - (e.at?.[1] ?? Y)) * k]; e.style.transform = `translate(${e.at[0].toFixed(1)}px,${e.at[1].toFixed(1)}px)`; const z = max(s * 1.06, 48) / 100; holds[i].style.transform = `translate(${w.x.toFixed(1)}px,${w.y.toFixed(1)}px) rotate(${w.a.toFixed(3)}rad) scale(${z.toFixed(3)}) translate(-50px,-62px)` })
+    shows?.draw(); tie(); show()
+    // where each number stands: beside its weight, on the side that has the room; the lower one makes way when the two weights are close
+    const to = irons.map((w, i) => {
+      const e = tags[i], say = number(w.mb); if (e.firstChild.textContent !== say) e.firstChild.textContent = say
+      if (!e.wide || e.long !== say.length) { e.long = say.length; e.wide = e.offsetWidth; e.tall = e.offsetHeight }
+      const wide = e.wide, Y = w.y - (small ? 24 : 36), far = w.size * .56 + (small ? 10 : 20), sides = [w.x + far, w.x - far - wide], was = e.left ?? 0
+      const free = X => X + wide < W - 8 && X > (small ? 8 : W * .42) && !rafts.some(r => X < r.box[2] + 6 && X + wide > r.box[0] - 6 && Y < r.box[3] - 6 && Y + 74 > r.box[1])
+      e.left = free(sides[was]) ? was : free(sides[1 - was]) ? 1 - was : sides[0] + wide > W - 8 ? 1 : 0
+      return [sides[e.left], Y]
+    }), low = to[1][1] >= to[0][1] ? 1 : 0, [x0, y0_] = to[1 - low], [x1] = to[low]
+    if (x1 < x0 + tags[1 - low].wide + 12 && x0 < x1 + tags[low].wide + 12) to[low][1] = max(to[low][1], y0_ + tags[1 - low].tall + 14)
+    irons.forEach((w, i) => { const e = tags[i], k = e.at && !calm && !at_once ? .22 : 1, was = e.at ?? to[i]; e.at = was.map((v, j) => v + (to[i][j] - v) * k); e.style.transform = `translate(${e.at[0].toFixed(1)}px,${e.at[1].toFixed(1)}px)`
+      const z = max(w.size * 1.06, 48) / 100; holds[i].style.transform = `translate(${w.x.toFixed(1)}px,${w.y.toFixed(1)}px) rotate(${w.a.toFixed(3)}rad) scale(${z.toFixed(3)}) translate(-50px,-62px)` })
   }
 
   // ---- the hand
-  const where = e => { const r = pool.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }, reach = ([x, y]) => [max(small ? 0 : W * .43, min(W, x)), max(-150, min(H, y))]
-  const grip = (el, s, e) => { if (e.button) return; const [x, y] = where(e); el.setPointerCapture(e.pointerId); e.preventDefault(); const inside = s.holds(x, y, 14); world.take(s, inside ? x : s.x, inside ? y : s.y); [world.hand.x, world.hand.y] = reach([x, y]); world.hand.id = e.pointerId; wake() }
-  const follow = e => { if (world.hand?.id === e.pointerId) { [world.hand.x, world.hand.y] = reach(where(e)); wake() } }, free = e => { if (world.hand?.id === e.pointerId) { world.let(); wake() } }
+  const where = e => { const r = pool.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }, reach = ([x, y]) => [max(small ? 0 : W * .42, min(W, x)), max(world.top + (world.hand?.above ?? 0), min(H, y))]
+  const grip = (el, s, e) => { if (e.button) return; const [x, y] = where(e); el.setPointerCapture(e.pointerId); e.preventDefault(); const inside = s.holds(x, y, 14); world.take(s, inside ? x : s.x, inside ? y : s.y).above = (inside ? y : s.y) - s.box[1] + (s.over ?? 0); root.classList.add('holding'); [world.hand.x, world.hand.y] = reach([x, y]); world.hand.id = e.pointerId; wake() }
+  const follow = e => { if (world.hand?.id === e.pointerId) { [world.hand.x, world.hand.y] = reach(where(e)); wake() } }, free = e => { if (world.hand?.id === e.pointerId) { world.let(); root.classList.remove('holding'); wake() } }
   const listen = (el, s) => { el.addEventListener('pointerdown', e => grip(el, s(), e)); el.addEventListener('pointermove', follow); for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(n, free) }
   holds.forEach((b, i) => { listen(b, () => irons[i]); b.addEventListener('pointerenter', () => { p.over = i; wake() }); b.addEventListener('pointerleave', () => { if (p.over === i) p.over = -1; wake() })
-    b.addEventListener('keydown', e => { const w = irons[i], mine = world.hand?.s === w, d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (mine) world.let(); else world.take(w, w.x, w.y) } else if (e.key === 'Escape' && mine) world.let(); else if (d) { e.preventDefault(); if (!mine) world.take(w, w.x, w.y); const h = world.hand; [h.x, h.y] = reach([h.x + d[0] * 34, h.y + d[1] * 34]) } else return; wake() }); b.addEventListener('blur', () => { if (world.hand?.s === irons[i] && world.hand.id === undefined) world.let() }) })
+    b.addEventListener('keydown', e => { const w = irons[i], mine = world.hand?.s === w, d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (mine) world.let(); else world.take(w, w.x, w.y) } else if (e.key === 'Escape' && mine) world.let(); else if (d) { e.preventDefault(); if (!mine) world.take(w, w.x, w.y).above = w.y - w.box[1] + w.over; const h = world.hand; [h.x, h.y] = reach([h.x + d[0] * 34, h.y + d[1] * 34]) } else return; wake() }); b.addEventListener('blur', () => { if (world.hand?.s === irons[i] && world.hand.id === undefined) world.let() }) })
   views.forEach((v, i) => v.addEventListener('pointerdown', e => { const bar = e.target.closest('.bar'); if (bar) grip(bar, rafts[i], e) })); for (const v of views) { v.addEventListener('pointermove', follow); for (const n of ['pointerup', 'pointercancel']) v.addEventListener(n, free) }
 
   // ---- the loop. Still: it runs while something moves, and stops by itself. Moving: the page's own loop calls it (perf.js)
   let last = 0, rest = 0, frame = 0, quiet = 0; const talk = chat(views, lang, { calm })
-  const pass = dt => { rest += dt; let n = 0; while (rest >= 1 / RATE && n++ < 14) { scene.step(1 / RATE); rest -= 1 / RATE } if (n >= 14) rest = 0; if (live) scene.hang(1 / 60); draw() }
+  const pass = dt => { rest += dt; let n = 0; while (rest >= 1 / RATE && n++ < 14) { scene.step(1 / RATE); rest -= 1 / RATE } if (n >= 14) rest = 0; if (live) scene.hang(1 / 60); scene.sway(1 / 60); draw() }
   const turn = now => { frame = 0; if (live || !seen) return; const dt = min(.05, (now - last) / 1000 || 0); last = now; pass(dt); quiet = scene.quiet(dt) ? quiet + dt : 0; if (quiet < .4) frame = requestAnimationFrame(turn); else shows.moving?.(false) }
   const wake = () => { quiet = 0; if (live) stage?.ask(); else if (seen && !frame && !document.hidden) { shows.moving?.(true); last = performance.now(); frame = requestAnimationFrame(turn) } }
   /** With less movement asked for: where things end, at once. */
-  const settle = () => { scene.rest(); place(); draw(true) }
+  const settle = () => { scene.rest(); place(); for (let i = 0; i < 240; i++) scene.sway(1 / 60); draw(true) }
   /** Changes the look of the water. */
   const wear = v => { p.look = v; shows.wear(v); draw(); wake() }
-  choices(); tell(); place(); shows = still(p); if (calm) settle(); else { scene.live(.4); draw(true) }
+  choices(); tell(); hang(); place(); shows = still(p); if (calm) settle(); else { scene.live(.4); draw(true) }
   document.fonts?.ready.then(() => { for (const e of tags) e.wide = 0; draw(true) })
   new ResizeObserver(() => { if (pool.clientWidth !== W || pool.clientHeight !== H) { place(); if (calm) settle(); else { draw(true); wake() } } }).observe(pool)
 

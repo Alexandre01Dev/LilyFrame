@@ -1,0 +1,37 @@
+include std.dom;
+include "records.css" as css;
+import bar.{Bar};
+import music.{discs, isLoved, loved};
+import shelf.{Shelf};
+
+export fun App(): Node {
+    state address = location.hash;
+    derived all = address != "#/loved";
+    window.addEventListener("hashchange", fun(e: Event) {
+        address = location.hash;
+    });
+
+    return <div class={css.room}>
+        <header>
+            <h1>Records</h1>
+            <nav>
+                <a href="#/" aria-current={all}>All</a>
+                <a href="#/loved" aria-current={!all}>Loved <b>
+                    {loved().length}</b></a>
+            </nav>
+        </header>
+        <main>
+            {if (all) <Shelf discs={discs()}/> else <Loved/>}
+        </main>
+        <Bar/>
+    </div>;
+}
+
+fun Loved(): Node {
+    derived mine = discs().filter(d -> isLoved(d.id)).toList();
+    return <section>
+        <p hidden={mine.length > 0}>
+            Nothing here yet. Press a heart.</p>
+        <Shelf discs={mine}/>
+    </section>;
+}

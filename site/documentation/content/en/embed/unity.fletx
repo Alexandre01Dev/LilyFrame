@@ -1,0 +1,17 @@
+include std.dom;
+import site.{Page, Lead, Shot, Xref, Yet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A health bar, a menu or a whole screen written as a page, in a Unity game.</Lead>
+        <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion">
+            A page as the library draws it.
+        </Shot>
+
+        <h2>Unity</h2>
+        <p>The Unity package: <Yet/>. It will put a page in a Canvas or on an object of your scene, bound to your game's own objects: values, functions, styles, the mouse and the keyboard.</p>
+
+        <h2>Today</h2>
+        <p>A game that owns its textures can use the C interface now: see <Xref page="embed/own-engine">your own engine</Xref>. The page itself is written the same way for every engine, so what you write now will stay: <Xref page="embed/values">values</Xref>, <Xref page="embed/calls">functions</Xref>.</p>
+    </Page>;
+}

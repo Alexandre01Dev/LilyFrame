@@ -1,0 +1,50 @@
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>An <code>.lfb</code> file is your page already compiled, with what it needs beside it. One command makes it, and FrogLight opens it.</Lead>
+        <Example id="froglight/bundle"/>
+        <p>For the steps with a whole application, see <Xref page="learn/25-one-file">lesson 25</Xref>.</p>
+
+        <h2>Make one</h2>
+        <Run command={"froglight --site notes --app --size 640x220 --build notes.lfb"}/>
+        <Run command={"froglight notes.lfb"}/>
+        <p>FrogLight says what went in:</p>
+        <Code text={"froglight: built notes.lfb (137739 bytes, 2 assets, 143 selectors, 3 sheets, 5 metric sets, 10 raster bytes)"}/>
+
+        <h2>What is inside</h2>
+        <table>
+            <thead><tr><th>Part</th><th>What it holds</th></tr></thead>
+            <tbody>
+                <tr><td>The page</td><td>its elements, style rules and layout, already read and computed</td></tr>
+                <tr><td>Pictures</td><td>decoded at the size asked for</td></tr>
+                <tr><td>Scripts</td><td><code>.js</code>, <code>.mjs</code>, <code>.cjs</code>, <code>.wasm</code></td></tr>
+                <tr><td>Assets</td><td>the manifest (<code>.webmanifest</code>), pictures, fonts, sound and video</td></tr>
+                <tr><td>Froglet</td><td>the native library of a program built for the machine</td></tr>
+                <tr><td>Window</td><td>the name of the page, the size, and <code>--app</code> when you asked for it</td></tr>
+            </tbody>
+        </table>
+        <p><strong>Stays out:</strong> folders whose name starts with a dot, <code>node_modules</code>, <code>target</code>, <code>tests</code>, <code>test</code>, <code>obj</code>, files with <code>.test.</code> or <code>.spec.</code> in their name, links, and other kinds of files.</p>
+        <Care>A <code>.json</code> or <code>.txt</code> file is not packed. Data that a script reads while it runs goes into a <code>.js</code> file.</Care>
+        <p>One page goes in. A file holds 256 MB at most, and each part 96 MB at most. The sources of scripts can be read in it.</p>
+
+        <h2>How it is read back</h2>
+        <p>The file starts with <code>LFBUNDLE</code>, then its version, 15, then the mark of an application, <code>LFA1</code>. Then come sections, a four letter name, a length and the bytes: <code>META</code>, <code>FACE</code>, <code>NODE</code>, <code>IMGS</code> and <code>LAOT</code>. A check of every byte comes before the closing <code>END</code>.</p>
+        <p>FrogLight reads it all first, unpacks the files into a private folder of its own, and removes that folder when it closes. A file never gives itself a permission: <code>--grant</code> is typed by whoever opens it.</p>
+
+        <h2>What makes it invalid</h2>
+        <table>
+            <thead><tr><th>The terminal says</th><th>Why</th></tr></thead>
+            <tbody>
+                <tr><td><code>froglight: invalid compiled application header</code></td><td>the file was cut short, or built by another version of FrogLight</td></tr>
+                <tr><td><code>froglight: corrupt compiled application</code></td><td>some bytes changed on the way</td></tr>
+                <tr><td><code>froglight: no.lfb: not a LilyFrame bundle</code></td><td>this is another kind of file</td></tr>
+                <tr><td><code>froglight: nothing.lfb: No such file or directory (os error 2)</code></td><td>the path is wrong</td></tr>
+            </tbody>
+        </table>
+        <p>Hand over the file together with the FrogLight that built it, and build again after you update FrogLight.</p>
+        <p>While building, <code>--build expects an output with extension .lfb</code> asks for that ending, and <code>output exists and is not an application bundle</code> means that the name is taken by another file, which stays as it is.</p>
+        <p>The check finds damage. It does not say who made the file: send it by a way that you both trust.</p>
+    </Page>;
+}

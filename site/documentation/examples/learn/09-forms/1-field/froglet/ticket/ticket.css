@@ -1,0 +1,58 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#0c3440, #e3f2f3);
+  --field: light-dark(#ffffff, #12404d);
+  --sea: light-dark(#0d7388, #ffd45a);
+  font: 16px/1.4 system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  background: light-dark(#d8ebee, #08232b);
+  color: var(--ink);
+}
+h1, p { margin: 0; }
+main { max-width: 440px; margin: 0 auto; padding: 20px; }
+
+.ticket {
+  padding: 20px 24px;
+  border-radius: 18px;
+  background:
+  radial-gradient(circle at 0 113px, #0000 11px, #ffd45a 12px)
+    left / 51% 100% no-repeat,
+  radial-gradient(circle at 100% 113px, #0000 11px, #ffd45a 12px)
+    right / 51% 100% no-repeat;
+  color: #3a2a00;
+}
+h1 { font-size: 15px; font-weight: 600; }
+.who {
+  overflow: hidden;
+  margin: 4px 0 22px;
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 46px;
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stub {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 14px;
+  border-top: 2px dashed #3a2a0055;
+}
+
+input, button {
+  outline: 3px solid transparent;
+  outline-offset: 2px;
+}
+form { display: grid; gap: 14px; margin-top: 18px; }
+label { display: grid; gap: 6px; font-weight: 600; }
+input {
+  padding: 12px 14px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background: var(--field);
+  color: inherit;
+  font: 17px/1.4 system-ui, sans-serif;
+}
+:focus-visible { outline-color: var(--sea); }

@@ -1,0 +1,117 @@
+// from: f5a27744
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Xref, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page demande des données avec <code>fetch</code>, et lit la réponse quand elle arrive. Les fichiers de son dossier lui sont ouverts ; toute autre adresse est ouverte par la personne qui lance l’application.</Lead>
+        <Example id="reference/web/fetch"/>
+        <p>Appuyez sur le bouton. Changez ensuite un nombre dans <code>pond.json</code>, ou le nom du fichier dans <code>notes.js</code>, et regardez ce que dit la fenêtre.</p>
+
+        <h2>Lire une réponse</h2>
+        <p><code>fetch</code> donne une <Term id="promise">promesse</Term>. La réponse a un statut, des en-têtes et un corps que l’on lit une fois : <code>json()</code>, <code>text()</code>, <code>blob()</code> ou <code>arrayBuffer()</code>. Un statut comme 404 reste une réponse : testez <code>answer.ok</code>.</p>
+
+        <h2>Envoyer quelque chose</h2>
+        <Code type="js" text={"const answer = await fetch(\"https://pond.example/notes\", {\n" +
+            "  method: \"POST\",\n" +
+            "  headers: { \"content-type\": \"application/json\" },\n" +
+            "  body: JSON.stringify({ text: \"Arroser les nénuphars\" }),\n" +
+            "});"}/>
+        <p>Le corps peut aussi être un <code>URLSearchParams</code>, un <code>FormData</code> ou un <code>Blob</code>. Voyez <Xref page="reference/web/forms">les champs et leurs contrôles</Xref> pour les formulaires.</p>
+
+        <h2>Renoncer au bout d’un moment</h2>
+        <Code type="js" text={"const answer = await fetch(\"pond.json\", {\n" +
+            "  signal: AbortSignal.timeout(5000),\n" +
+            "});"}/>
+
+        <h2>Ouvrir une adresse</h2>
+        <p>Pour une autre adresse que le dossier de la page, lancez l’application avec la <Term id="permission">permission</Term> du réseau. Nommez les adresses dont vous vous servez.</p>
+        <Run command="froglight --site notes --net https://pond.example"/>
+        <p>Un serveur sur cet ordinateur se désigne par son port : <code>--net-local 8747</code>. Sans la permission, <code>fetch</code> échoue avec un <code>TypeError</code> dont le message nomme la permission qui manque. Une requête vers une autre adresse n’emporte aucun cookie : envoyez dans un en-tête ce que le serveur attend. Tous les noms sont dans <Xref page="reference/permissions">les permissions</Xref>, et la marche à suivre dans <Xref page="guides/network">se servir du réseau</Xref>.</p>
+
+        <h2>Les interfaces</h2>
+
+        <h3><code>Response</code></h3>
+        <p>Ce que <code>fetch</code> donne. Vous pouvez aussi en créer une, pour remplir un cache ou répondre à votre propre code.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>status</code>, <code>statusText</code>, <code>ok</code></td><td>Le numéro, ses mots, et <code>true</code> de 200 à 299.</td></tr>
+                <tr><td><code>headers</code>, <code>url</code>, <code>type</code>, <code>redirected</code></td><td>Ce que le serveur a dit, l’adresse finale, et la façon dont la réponse est venue.</td></tr>
+                <tr><td><code>json</code>, <code>text</code>, <code>blob</code>, <code>arrayBuffer</code>, <code>bytes</code>, <code>formData</code></td><td>Lisent tout le corps, une seule fois.</td></tr>
+                <tr><td><code>body</code>, <code>bodyUsed</code></td><td>Le corps sous forme de <Xref page="reference/web/streams">flux</Xref>, et s’il a été lu.</td></tr>
+                <tr><td><code>clone</code></td><td>Une seconde copie, pour lire le corps deux fois.</td></tr>
+                <tr><td><code>Response.json</code>, <code>Response.error</code>, <code>Response.redirect</code></td><td>Fabriquent une réponse en JSON, en échec ou en redirection.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>Request</code></h3>
+        <p>Une requête écrite en entier, pour <code>fetch</code> ou pour un cache : <code>new Request(url, options)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>url</code>, <code>method</code>, <code>headers</code></td><td>Où elle va, comment, et avec quoi.</td></tr>
+                <tr><td><code>signal</code>, <code>redirect</code>, <code>mode</code>, <code>credentials</code>, <code>cache</code>, <code>keepalive</code>, <code>referrer</code>, <code>referrerPolicy</code>, <code>destination</code></td><td>Les réglages avec lesquels elle a été faite.</td></tr>
+                <tr><td><code>body</code>, <code>bodyUsed</code>, <code>json</code>, <code>text</code>, <code>blob</code>, <code>arrayBuffer</code>, <code>bytes</code>, <code>formData</code>, <code>clone</code></td><td>Son corps, lu comme celui d’une réponse.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>Headers</code></h3>
+        <p>Les en-têtes d’une requête ou d’une réponse. Les noms ignorent les majuscules.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>get</code>, <code>has</code></td><td>Lisent un en-tête, ou disent s’il est là.</td></tr>
+                <tr><td><code>set</code>, <code>append</code>, <code>delete</code></td><td>Écrivent, ajoutent à côté, retirent.</td></tr>
+                <tr><td><code>getSetCookie</code></td><td>Les lignes <code>set-cookie</code>, une par une.</td></tr>
+                <tr><td><code>forEach</code>, <code>entries</code>, <code>keys</code>, <code>values</code></td><td>Les parcourent tous.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>AbortController</code></h3>
+        <p>Il arrête une requête, ou tout ce qui accepte un <code>signal</code>. On le crée avec <code>new AbortController()</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>signal</code></td><td>Ce que vous donnez à <code>fetch</code>.</td></tr>
+                <tr><td><code>abort</code></td><td>L’arrête. La promesse échoue avec <code>AbortError</code>, ou avec la raison que vous donnez.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>AbortSignal</code></h3>
+        <p>Le signal lui-même, pris à un contrôleur ou obtenu tout prêt.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>aborted</code>, <code>reason</code></td><td>S’il a été arrêté, et pourquoi.</td></tr>
+                <tr><td><code>throwIfAborted</code>, <code>onabort</code></td><td>Arrêtent votre propre fonction, ou vous préviennent.</td></tr>
+                <tr><td><code>AbortSignal.timeout</code>, <code>AbortSignal.any</code>, <code>AbortSignal.abort</code></td><td>Un signal qui s’arrête après un délai, dès que l’un de plusieurs s’arrête, ou tout de suite.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>XMLHttpRequest</code></h3>
+        <p>La façon plus ancienne de faire une requête. Elle convient au code qui l’emploie déjà, ou qui suit la progression d’un envoi : <code>new XMLHttpRequest()</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>open</code>, <code>send</code>, <code>abort</code></td><td>Préparent, envoient, arrêtent.</td></tr>
+                <tr><td><code>setRequestHeader</code>, <code>overrideMimeType</code>, <code>responseType</code>, <code>timeout</code></td><td>Les réglages, avant l’envoi.</td></tr>
+                <tr><td><code>readyState</code>, <code>status</code>, <code>statusText</code>, <code>onreadystatechange</code></td><td>Où elle en est.</td></tr>
+                <tr><td><code>response</code>, <code>responseText</code>, <code>responseXML</code>, <code>responseURL</code></td><td>Ce qui est revenu.</td></tr>
+                <tr><td><code>getResponseHeader</code>, <code>getAllResponseHeaders</code></td><td>Les en-têtes de la réponse.</td></tr>
+                <tr><td><code>upload</code></td><td>Un objet qui suit la progression de ce qui part.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>XMLHttpRequestEventTarget</code></h3>
+        <p>Ce que partagent <code>XMLHttpRequest</code> et son <code>upload</code> : les événements d’un transfert.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>onloadstart</code>, <code>onprogress</code>, <code>onload</code>, <code>onloadend</code></td><td>Il commence, il avance, il réussit, il est fini.</td></tr>
+                <tr><td><code>onerror</code>, <code>onabort</code>, <code>ontimeout</code></td><td>Il échoue, est arrêté, ou dure trop.</td></tr>
+            </tbody>
+        </table>
+        <p>Pour envoyer un dernier petit message sans attendre, il y a <code>navigator.sendBeacon(url, data)</code>. Un serveur qui envoie des événements les uns après les autres se lit par <code>answer.body</code>, ligne après ligne. Pour une connexion ouverte dans les deux sens, voyez <Xref page="reference/web/sockets">les sockets</Xref>.</p>
+    </Page>;
+}

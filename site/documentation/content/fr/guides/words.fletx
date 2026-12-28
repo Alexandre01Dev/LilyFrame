@@ -1,0 +1,68 @@
+// from: 4c4e7050
+include std.dom;
+import site.{Page, Lead, Margin, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Vous connaissez l’idée, sous un autre nom. Trouvez votre mot à gauche, et lisez le nôtre à droite.</Lead>
+
+        <h2>L’application</h2>
+        <table>
+            <thead><tr><th>Vous dites</th><th>D’où cela vient</th><th>Ici</th></tr></thead>
+            <tbody>
+                <tr><td>le processus de rendu</td><td>Electron</td><td>la page, dans une fenêtre de FrogLight</td></tr>
+                <tr><td>le processus principal</td><td>Electron</td><td>rien à écrire ; un <Xref page="reference/host/node">programme Node</Xref> quand il en faut un</td></tr>
+                <tr><td>le preload, <code>contextBridge</code></td><td>Electron</td><td><code>window.lilyframe</code></td></tr>
+                <tr><td><code>ipcRenderer.invoke</code></td><td>Electron</td><td>un appel direct</td></tr>
+                <tr><td><code>invoke</code> et les commandes</td><td>Tauri</td><td>une fonction, ou un <Xref page="reference/host/plugins">greffon</Xref></td></tr>
+                <tr><td>un fichier de capacités</td><td>Tauri</td><td><code>--grant</code>, sur la ligne qui démarre</td></tr>
+                <tr><td>un « sidecar »</td><td>Tauri</td><td>un programme lancé par <code>lilyframe.node</code>, ou un greffon</td></tr>
+                <tr><td><code>BrowserWindow</code></td><td>Electron</td><td>une fenêtre, et <code>window.open</code> pour une autre</td></tr>
+                <tr><td>la vue web</td><td>Tauri</td><td>FrogLight</td></tr>
+                <tr><td>l’installeur, <code>app.asar</code></td><td>Electron</td><td>un <Xref page="guides/release">fichier <code>.lfb</code></Xref>, puis <Xref page="guides/package">ce que vous donnez</Xref></td></tr>
+                <tr><td>les DevTools</td><td>le web</td><td><Xref page="froglight/inspector">l’inspecteur</Xref></td></tr>
+                <tr><td>un serveur de développement qui recharge</td><td>le web</td><td><code>froglight --watch</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>L’écran</h2>
+        <table>
+            <thead><tr><th>Vous dites</th><th>D’où cela vient</th><th>Ici</th></tr></thead>
+            <tbody>
+                <tr><td>un composant</td><td>React, Vue</td><td>un <code>fun</code> qui rend un <code>Node</code>, dans un <code>.fletx</code></td></tr>
+                <tr><td>JSX</td><td>React</td><td>les mêmes balises, en <Xref page="guides/froglet">Froglet</Xref></td></tr>
+                <tr><td><code>useState</code></td><td>React</td><td><code>state</code></td></tr>
+                <tr><td>une valeur calculée à partir de l’état</td><td>React, Vue</td><td><code>derived</code></td></tr>
+                <tr><td>les props</td><td>React</td><td>les paramètres de la fonction</td></tr>
+                <tr><td><code>key</code></td><td>React, Vue</td><td><code>key(…)</code> après un <code>for</code></td></tr>
+                <tr><td><code>map</code> dans le JSX</td><td>React</td><td><code>for (x in liste)</code> dans le balisage</td></tr>
+                <tr><td><code>condition &amp;&amp; &lt;p></code></td><td>React</td><td><code>if (condition) &lt;p></code></td></tr>
+                <tr><td>un module CSS</td><td>React</td><td><code>include "notes.css" as css;</code></td></tr>
+                <tr><td>un « store »</td><td>plusieurs bibliothèques</td><td><Xref page="learn/13-share">un état partagé</Xref></td></tr>
+                <tr><td>un routeur</td><td>plusieurs bibliothèques</td><td><Xref page="learn/12-screens">des écrans</Xref>, ou <Xref page="packages/router">le paquet routeur</Xref></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Fichiers et réglages</h2>
+        <table>
+            <thead><tr><th>Vous dites</th><th>D’où cela vient</th><th>Ici</th></tr></thead>
+            <tbody>
+                <tr><td><code>package.json</code>, <code>tauri.conf.json</code></td><td>Electron, Tauri</td><td>le <Xref page="reference/host/manifest">manifeste</Xref> pour le nom et l’icône ; <code>project.pad</code> pour un projet Froglet</td></tr>
+                <tr><td>le dossier <code>userData</code></td><td>Electron</td><td>un dossier que vous donnez avec <code>--grant</code></td></tr>
+                <tr><td>un magasin de réglages</td><td>plusieurs bibliothèques</td><td><code>localStorage</code>, ou un fichier</td></tr>
+                <tr><td>une variable d’environnement côté interface</td><td>Vite et d’autres</td><td>une valeur écrite dans les fichiers avant de livrer : jamais de secret là</td></tr>
+            </tbody>
+        </table>
+
+        <h2>La plateforme web</h2>
+        <p>Les noms du web gardent leur nom : <code>document</code>, <code>querySelector</code>, <code>addEventListener</code>, <code>fetch</code>, <code>localStorage</code>, <code>Worker</code>, <code>canvas</code>, <code>@media</code>. Leurs pages sont dans <Xref page="reference/web/index">la référence</Xref>.</p>
+        <p>Ce que l’ordinateur ajoute est sous <code>window.lilyframe</code>, et nulle part ailleurs.</p>
+
+        <h2>Deux mots à nous</h2>
+        <p><strong>FrogLight</strong> est le programme qui ouvre vos pages dans une fenêtre. <strong>frog</strong> est l’outil du langage Froglet : il vérifie et compile vos écrans. Une page en HTML et JavaScript n’a pas besoin de <code>frog</code>.</p>
+        <Margin kind="react">
+            <p>La fonction d’un écran tourne une fois, quand il est fabriqué. Il n’y a pas de règle sur l’ordre des « hooks » : <code>state</code> change ce qui se voit, à sa place.</p>
+        </Margin>
+        <p>D’autres mots sont dans <Xref page="glossary">le glossaire</Xref>.</p>
+    </Page>;
+}

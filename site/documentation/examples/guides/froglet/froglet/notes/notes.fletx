@@ -1,0 +1,50 @@
+include std.dom;
+include "notes.css" as css;
+
+record Task { name: String, done: Bool }
+
+export fun App(): Node {
+    state tasks: List<Task> = [
+        Task(name: "Water the lilies", done: false)];
+    var typed = "";
+
+    fun add(): Void {
+        if (typed == "") { return; }
+        const next = tasks[:];
+        next.add(Task(name: typed, done: false));
+        tasks = next;
+    }
+
+    fun flip(name: String): Void {
+        tasks = tasks.map(fun(t: Task): Task {
+            return if (t.name == name) t with { done: !t.done } else t;
+        });
+    }
+
+    return <main>
+        <h1>{left(tasks)} to do</h1>
+        <div class={css.row}>
+            <input aria-label="New task"
+                onInput={fun(e: Event) {
+                    typed = e.target.value;
+                }}/>
+            <button onClick={fun(e: Event) {
+                add();
+            }}>Add</button>
+        </div>
+        <ul>
+            {for (t in tasks) key(t.name)
+                <li class={if (t.done) "done" else ""}
+                    onClick={fun(e: Event) {
+                        flip(t.name);
+                    }}>{t.name}</li>}
+        </ul>
+    </main>;
+}
+
+/// How many are not done.
+fun left(tasks: List<Task>): Int {
+    return tasks.filter(fun(t: Task): Bool {
+        return !t.done;
+    }).length;
+}

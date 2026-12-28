@@ -1,0 +1,18 @@
+{
+    "id": "guides/from-tauri",
+    "folder": "notes",
+    "run": {
+        "on": "macOS, Windows",
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --size 520x220",
+        "html": "froglight --site notes --size 520x220"
+    },
+    "window": {
+        "height": 200
+    },
+    "order": [
+        "notes.fletx",
+        "notes.js",
+        "index.html",
+        "notes.css"
+    ]
+}

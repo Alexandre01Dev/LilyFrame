@@ -1,0 +1,99 @@
+include std.dom;
+include std.ui;
+include "notes.css" as css;
+import lily.router.{Route, Match, Decision, route, startRouter,
+    guard, go, back, param, intParam, query, currentPath,
+    RouterView, RouteLink, Mode, routerMode};
+
+store {
+    name: String = ""
+}
+
+fun Home(): Node {
+    return <section>
+        <h1>Notebook</h1>
+        <p>Open a note, or read the help.</p>
+    </section>;
+}
+
+fun Notes(): Node {
+    return <section>
+        <h1>Notes</h1>
+        <ul>
+            <li><RouteLink to="/notes/1">The pond</RouteLink></li>
+            <li><RouteLink to="/notes/2?big=yes">Lily pads,
+                in big letters</RouteLink></li>
+        </ul>
+    </section>;
+}
+
+fun Note(id: Int, big: Bool): Node {
+    return <section>
+        <h1>Note {id}</h1>
+        <p class={if (big) css.big else css.plain}>
+            Nine pads, shared in three.</p>
+        <button onClick={fun(e: Event) { back(); }}>Back</button>
+    </section>;
+}
+
+fun Help(path: String): Node {
+    return <section>
+        <h1>Help</h1>
+        <p>Page: {if (path == "") "contents" else path}</p>
+    </section>;
+}
+
+fun SignIn(next: String): Node {
+    return <section>
+        <h1>Who is there?</h1>
+        <button onClick={fun(e: Event) {
+            setName("Lily");
+            go(if (next == "") "/notes" else next);
+        }}>I am Lily</button>
+    </section>;
+}
+
+fun Lost(): Node {
+    return <section>
+        <h1>Nothing here</h1>
+        <p>No page at {currentPath()}.</p>
+    </section>;
+}
+
+fun mustSignIn(to: Match): Decision {
+    if (to.path.startsWith("/notes") && name() == "") {
+        return Decision.Redirect("/sign-in?next=" + to.path);
+    }
+    return Decision.Allow;
+}
+
+fun routes(): List<Route> {
+    return [
+        route("/", fun(m: Match): Node { return Home(); }),
+        route("/sign-in", fun(m: Match): Node {
+            return SignIn(query(m, "next") ?? "");
+        }),
+        route("/notes", fun(m: Match): Node { return Notes(); }),
+        route("/notes/{id:int}", fun(m: Match): Node {
+            return Note(intParam(m, "id"), query(m, "big") == "yes");
+        }),
+        route("/help/{*path}", fun(m: Match): Node {
+            return Help(param(m, "path"));
+        })
+    ];
+}
+
+export fun App(): Node {
+    routerMode(Mode.Memory);   // or Mode.Hash, after #
+    guard(mustSignIn);
+    startRouter(routes());
+    return <div>
+        <nav>
+            <RouteLink to="/">Home</RouteLink>
+            <RouteLink to="/notes">Notes</RouteLink>
+            <RouteLink to="/help/start/first">Help</RouteLink>
+            <RouteLink to="/nowhere">Lost link</RouteLink>
+        </nav>
+        <main><RouterView notFound={Lost}/></main>
+    </div>;
+}

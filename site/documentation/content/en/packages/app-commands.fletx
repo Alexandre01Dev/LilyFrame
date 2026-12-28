@@ -1,0 +1,44 @@
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A person finds any window from the keyboard. You declare one palette with its shortcut, and <code>lily.app</code> gives the keys.</Lead>
+        <Window id="packages/app"/>
+        <p>Sign in as Lily, press Ctrl+K (⌘K on a Mac), type <em>look</em> and press Enter.</p>
+
+        <h2>Declare the palette</h2>
+        <p>In <code>app.flet</code>:</p>
+        <Excerpt id="packages/app" file="app.flet" lines="25-27"/>
+        <p>An app has one palette, and it needs a shortcut. It lists every window and every section that the person may open, filtered as they type. Dialogs and the palette itself are not listed. A plugin can add commands to it.</p>
+
+        <h2>What the keys do</h2>
+        <table>
+            <thead><tr><th>Key</th><th>What happens</th></tr></thead>
+            <tbody>
+                <tr><td>the shortcut</td><td>opens the palette, or closes it</td></tr>
+                <tr><td>Escape</td><td>closes the window on top, and gives the focus back</td></tr>
+                <tr><td>Tab, Shift+Tab</td><td>stay inside the window on top</td></tr>
+                <tr><td>↑, ↓</td><td>move in the palette, around at both ends</td></tr>
+                <tr><td>Enter</td><td>opens the chosen command</td></tr>
+            </tbody>
+        </table>
+        <p>A click outside closes the window on top too. In a browser, Back closes it, and a link such as <code>#/settings/look</code> opens it again.</p>
+
+        <h2>The functions of the keyboard</h2>
+        <p><code>lily gen</code> writes <code>startApp()</code>: call it once, before you show <code>&lt;Shell/&gt;</code>. It calls these two.</p>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>installKeys(stack, views, palette: String, shortcut: String)</code></td><td>the keys of the table above</td></tr>
+                <tr><td><code>installHistory(stack)</code></td><td>each window opened is a step of the browser's history; a native host keeps no history yet, and its windows close with Escape, the cross and the outside click</td></tr>
+                <tr><td><code>matches(e: Event, shortcut: String): Bool</code></td><td>whether a key event is <code>"Ctrl+K"</code> or <code>"Ctrl+Shift+P"</code>; Ctrl also takes ⌘</td></tr>
+                <tr><td><code>commands(stack, views, query: String): List&lt;Command&gt;</code></td><td>what the palette shows for a query</td></tr>
+                <tr><td><code>nextFocus(ids, current, backwards): String</code></td><td>the element that Tab goes to inside a window</td></tr>
+                <tr><td><code>focusedId(): String</code></td><td>the element that has the focus, given an id if it has none</td></tr>
+                <tr><td><code>listen(hub, module, receive)</code></td><td>a module hears the host, see <Xref page="packages/app-plugins">plugins</Xref></td></tr>
+            </tbody>
+        </table>
+        <p><code>Command</code> is a record with <code>overlay</code>, <code>section</code> and <code>label</code>.</p>
+    </Page>;
+}

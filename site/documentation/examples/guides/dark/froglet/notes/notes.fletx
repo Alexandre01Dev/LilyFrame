@@ -6,10 +6,10 @@ export fun App(): Node {
     return <main data-look={look}>
         <h1>The pond, day and night</h1>
         <p class="card">Lily ordered five lily pads. One is yours.</p>
-        <select aria-label="Look" onChange={fun(e: Event) { look = e.target.value; }}>
-            <option value="system">Like the system</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-        </select>
+        <div class="pick" role="group" aria-label="Look">
+            <button aria-pressed={look == "system"} onClick={fun(e: Event) { look = "system"; }}>Like the system</button>
+            <button aria-pressed={look == "light"} onClick={fun(e: Event) { look = "light"; }}>Light</button>
+            <button aria-pressed={look == "dark"} onClick={fun(e: Event) { look = "dark"; }}>Dark</button>
+        </div>
     </main>;
 }

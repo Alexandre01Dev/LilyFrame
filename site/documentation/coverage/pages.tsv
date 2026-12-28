@@ -1,32 +1,80 @@
 # The pages of the site, in reading order. A page is written when content/en/<page>.fletx is there; until then its name shows without a link.
 # level: all, or soon for a page about something that cannot be used yet. group: a heading of the menu. question: the reader's own words.
 page	level	title	group	question
-search	all	Search		
-enterprise	all	Enterprise		
-licence	all	The licence		
-measures	all	Measurements		
-learn/index	all	Your first application		
-learn/01-window	all	A page in a window	The page	How do I put my page in a window?
-learn/02-change	all	Change it while it runs	The page	Must I start again at each change?
-learn/03-layout	all	One page, every width	The page	Does my CSS work?
-learn/04-scripts	all	Your HTML and CSS, as they are	The page	Can I keep the HTML that I have?
-learn/05-modules	all	Several files, a long calculation	The page	How do I compute without stopping the page?
-learn/06-identity	all	Its name, its icon, its title bar	The application	How does it become an application?
-learn/07-files	all	Open and save, with permission	The application	How do I open and save a file?
-learn/08-keep	all	Keep what was written	The application	Is my text there tomorrow?
-learn/09-menu	all	A menu, and a second window	The application	How do I add a menu and shortcuts?
-learn/10-node	all	Your Node code, inside	The application	Can I keep my Node code?
-learn/11-one-file	all	One file to hand over	Hand it over	How do I give it to somebody?
-learn/12-inside	all	Look inside	Hand it over	What is it doing, and what does it cost?
-learn/13-froglet	all	A list, a component, a style	A larger application	How do I write a screen that grows?
-learn/14-screens	all	Several screens	A larger application	How do I make several screens?
+search	all	Search
+enterprise	all	Enterprise
+licence	all	The licence
+measures	all	Measurements
+glossary	all	Glossary
+learn/index	all	Your first application
+learn/01-window	all	A page in a window	First steps	How do I put my page in a window?
+learn/02-timer	all	A tea timer, from nothing	First steps	Can I make something real right away?
+learn/03-change	all	Change it while it runs	First steps	Must I start again at each change?
+learn/04-layout	all	One page, every width	The page	Does my CSS work?
+learn/05-scripts	all	Your HTML and CSS, as they are	The page	Can I keep the HTML that I have?
+learn/06-place	all	Put things in their place	The page	How do I line things up?
+learn/07-text	all	Words that read well	The page	How do I choose and load a font?
+learn/08-pictures	all	Colours, light and pictures	The page	How do I draw a page for day and night?
+learn/09-forms	all	A form that answers	The page	How do I ask for something, and check it?
+learn/10-motion	all	Make it move	The page	How do I animate without tiring the eyes?
+learn/11-components	all	A list, a component, a style	A screen that grows	How do I write a screen that grows?
+learn/12-screens	all	Several screens	A screen that grows	How do I make several screens?
+learn/13-share	all	What the screens share	A screen that grows	Where do I keep what several screens need?
+learn/14-modules	all	Several files, a long calculation	A screen that grows	How do I compute without stopping the page?
+learn/15-data	all	Data from elsewhere	A screen that grows	What do I show while it loads, and when it fails?
+learn/16-tests	all	Test your page	A screen that grows	How do I know that it still works?
+learn/17-orders	all	Lily’s order book	A screen that grows	Can I make a whole application alone?
+learn/18-identity	all	Its name, its icon, its title bar	The application	How does it become an application?
+learn/19-files	all	Open and save, with permission	The application	How do I open and save a file?
+learn/20-keep	all	Keep what was written	The application	Is my text there tomorrow?
+learn/21-menu	all	A menu, and a second window	The application	How do I add a menu and shortcuts?
+learn/22-node	all	Your Node code, inside	The application	Can I keep my Node code?
+learn/23-inside	all	Look inside	Look inside	What is it doing, and what does it cost?
+learn/24-light	all	Fast and light	Look inside	What makes a page slow or heavy?
+learn/25-one-file	all	One file to hand over	Hand it over	How do I give it to somebody?
+learn/26-systems	all	One application for each system	Hand it over	What do I give to people on Windows, on a Mac?
+learn/27-web	all	The same project, on the web	Go further	Can it be a website too?
+learn/28-embed	all	Inside your own program	Go further	Can my C, C# or Python program show it?
+learn/29-draw	all	Draw it yourself	Go further	What if no element does what I want?
+learn/30-journal	all	The pond journal	Go further	What does a finished application hold?
+guides/index	all	One task, one page
+guides/compilation	all	From HTML and CSS to a native window	Start from what you have
+guides/frameworks	all	With your framework	Start from what you have	Does my framework work here?
+guides/from-electron	all	From an Electron application	Start from what you have	What changes, and what stays?
+guides/from-tauri	all	From a Tauri application	Start from what you have	How do I bring my commands over?
+guides/from-website	all	From a website	Start from what you have	Can my site become an application?
+guides/dark	all	Light and dark	The page	How do I follow the system?
+guides/every-screen	all	Telephones and small screens	The page	How does my page look on a telephone?
+guides/fonts	all	Fonts	The page	How do I ship my own font?
+guides/icons	all	Icons and SVG	The page	How do I draw sharp icons?
+guides/long-lists	all	A list of ten thousand lines	The page	How do I show a very long list?
+guides/keyboard	all	Keyboard and shortcuts	The page	How do I make everything work without a mouse?
+guides/accessibility	all	A page for everybody	The page	Can a screen reader use my page?
+guides/languages	all	Several languages	The page	How do I translate my application?
+guides/sound-video	all	Sound and video	The page	How do I play a video?
+guides/open-save	all	Open and save files	The application	How does my page reach the user’s files?
+guides/drag-drop	all	Drag and drop	The application	How do I receive a file that somebody drops?
+guides/clipboard	all	Copy and paste	The application	How do I read and write the clipboard?
+guides/title-bar	all	Draw the title bar	The application	Can my page draw its own title bar?
+guides/windows	all	Several windows	The application	How do I open a second window?
+guides/network	all	Use the network	The application	Why is my request refused?
+guides/permissions	all	Permissions	The application	What may a page do, and who decides?
+guides/background	all	A program beside the page	The application	Where do I put long or private work?
+guides/memory	all	Find what takes the memory	Finish it	What takes all this memory?
+guides/picture-of-a-page	all	Take a picture of a page	Finish it	How do I make a picture of my page?
+guides/package	all	Hand over your application	Finish it	What do I send to somebody?
+guides/release	all	Prepare a release	Finish it	What do I check before I send it?
+guides/commands	all	The commands, at a glance	When you need it	What was that command again?
+guides/trouble	all	When something does not work	When you need it	Why is my window empty?
+guides/words	all	The words that you know already	When you need it	What is the name of that here?
+guides/froglet	all	Froglet, what a screen needs	When you need it	Where do I learn the language?
 platforms/index	all	One application, everywhere		Where does my application run?
 platforms/macos	all	On macOS		How do I make a Mac application?
 platforms/windows	all	On Windows		How do I make a Windows application?
 platforms/web	all	On the web		Can the same application be a website?
-platforms/linux	soon	On Linux		When does it run on Linux?
-platforms/iphone	soon	On iPhone and iPad		When does it run on an iPhone?
-platforms/android	soon	On Android		When does it run on Android?
+platforms/linux	all	On Linux		How do I make a Linux application?
+platforms/iphone	all	On iPhone and iPad		How does my page run on an iPhone?
+platforms/android	all	On Android		How do I make an Android application?
 platforms/one-code	all	One code for all		What changes from one system to another?
 platforms/from-here	all	Build for another system		Can I build for Windows on a Mac?
 platforms/inside	all	Inside another program		Can I show a page in my game or my program?
@@ -41,27 +89,144 @@ froglight/ci	all	On a machine that nobody watches	By command	How do I run the te
 froglight/inspector	all	The inspector and its port	Look inside	How do I look inside a running page?
 froglight/program	all	From a program, from an assistant	Look inside	Can another program drive it?
 froglight/options	all	Every option	Look inside	What are all the options?
-guides/index	all	One task, one page		
-guides/compilation	all	From HTML and CSS to a native window		
-guides/open-save	all	Open and save files		How does my page reach the user’s files?
-guides/title-bar	all	Draw the title bar		Can my page draw its own title bar?
-guides/network	all	Use the network		Why is my request refused?
-guides/permissions	all	Permissions		What may a page do, and who decides?
-guides/frameworks	all	With your framework		Does my framework work here?
-guides/dark	all	Light and dark		How do I follow the system?
-guides/every-screen	all	Telephones and small screens		How does my page look on a telephone?
-guides/memory	all	Find what takes the memory		What takes all this memory?
-guides/picture-of-a-page	all	Take a picture of a page		How do I make a picture of my page?
-guides/package	all	Hand over your application		What do I send to somebody?
-ai/index	all	An assistant at work		
-ai/set-up	all	Give it what it needs		
-ai/try	all	Let it try the page		
-ai/see	all	Let it look		
-ai/allow	all	What it may touch		
+froglight/messages	all	Every message of the inspector	Look inside	What can I ask the inspector?
+froglight/environment	all	Environment variables	Look inside	What can I set without an option?
+froglight/bundle	all	The compiled file	Look inside	What is in a .lfb file?
+embed/index	all	LilyFrame in your program
+embed/first	all	A first picture, in C		How do I draw a page from my program?
+embed/values	all	Values, both ways	The idea	How do my program and the page talk?
+embed/calls	all	Functions, both ways	The idea	How does a button call my code?
+embed/drawing	all	Pixels, a surface or a texture	The idea	How do I put it on my screen?
+embed/input	all	Mouse, keyboard and touch	The idea	How does the page hear a click?
+embed/web-pages	all	A page of the web	The idea	Can it show a website?
+embed/threads	all	Threads and frames	The idea	When do I call it?
+embed/small-devices	all	Small devices	The idea	How little memory can it take?
+embed/cpp	all	C and C++	Your language
+embed/csharp	all	C#	Your language
+embed/java	all	Java	Your language
+embed/node	all	Node	Your language
+embed/python	all	Python	Your language
+embed/rust	all	Rust	Your language
+embed/swift	all	Swift	Your language
+embed/froglet	all	Froglet	Your language
+embed/typed	all	Checked names	Your language
+embed/godot	all	Godot	Your engine
+embed/unity	all	Unity	Your engine
+embed/unreal	all	Unreal	Your engine
+embed/avalonia	all	Avalonia	Your engine
+embed/own-engine	all	Your own engine	Your engine
+embed/functions	all	The C functions, one by one	Every function
+embed/types	all	Structures and codes	Every function
+packages/index	all	Packages
+packages/router	all	lily.router, several screens	A large application
+packages/app	all	lily.app, the frame of an application	A large application
+packages/app-commands	all	lily.app, commands and keys	A large application
+packages/app-overlays	all	lily.app, menus and dialogs	A large application
+packages/app-theme	all	lily.app, colours and contrast	A large application
+packages/app-plugins	all	lily.app, plugins and roles	A large application
+packages/workspace	all	lily.workspace, panels to move	A large application
+packages/webgl	all	lilyframe.webgl	Draw in 3D
+packages/graphic	all	lilyframe.graphic	Draw in 3D
+packages/willow	all	graphic.willow and lilyframe.willow	Draw in 3D
+packages/shader	all	engine.shader and graphic.angle	Draw in 3D
+ai/index	all	An assistant at work
+ai/set-up	all	Give it what it needs
+ai/try	all	Let it try the page
+ai/see	all	Let it look
+ai/allow	all	What it may touch
 ai/studio	soon	In LilyFrame Studio
-reference/index	all	Reference		
-reference/native	all	Native rendering API		
-reference/examples	all	Examples		
-reference/permissions	all	Permissions by name		
-reference/host	all	The desktop host		
-reference/tests	all	Page tests		
+reference/index	all	Reference
+reference/css/index	all	CSS, from A to Z	CSS
+reference/css/selectors	all	Selectors	CSS
+reference/css/cascade	all	Which rule wins	CSS
+reference/css/rules	all	At-rules	CSS
+reference/css/units	all	Units, calculations, variables	CSS
+reference/css/colours	all	Colours	CSS
+reference/css/box	all	Sizes, margins and padding	CSS
+reference/css/position	all	Position and layers	CSS
+reference/css/flex	all	Flexible boxes	CSS
+reference/css/grid	all	Grids	CSS
+reference/css/flow	all	Columns, floats and tables	CSS
+reference/css/text	all	Text	CSS
+reference/css/fonts	all	Fonts	CSS
+reference/css/writing	all	Directions of writing	CSS
+reference/css/lists	all	Lists, counters, generated text	CSS
+reference/css/backgrounds	all	Backgrounds and gradients	CSS
+reference/css/borders	all	Borders, corners and shadows	CSS
+reference/css/images	all	Pictures in their box	CSS
+reference/css/effects	all	Filters, masks and blending	CSS
+reference/css/transforms	all	Transforms	CSS
+reference/css/transitions	all	Transitions	CSS
+reference/css/animations	all	Animations	CSS
+reference/css/scroll	all	Scrolling	CSS
+reference/css/pointer	all	Pointer, selection, fields	CSS
+reference/css/anchors	all	Anchors and floating panels	CSS
+reference/css/svg	all	Drawing SVG	CSS
+reference/css/adapt	all	Adapt to the screen and the container	CSS
+reference/html/index	all	HTML, from A to Z	HTML
+reference/html/document	all	The document	HTML
+reference/html/text	all	Text	HTML
+reference/html/structure	all	Structure of a page	HTML
+reference/html/lists-tables	all	Lists and tables	HTML
+reference/html/links	all	Links and addresses	HTML
+reference/html/media	all	Pictures, sound and frames	HTML
+reference/html/forms	all	Forms	HTML
+reference/html/inputs	all	Fields, type by type	HTML
+reference/html/panels	all	Dialogs and panels	HTML
+reference/html/components	all	Templates and your own tags	HTML
+reference/html/attributes	all	Attributes for every element	HTML
+reference/html/aria	all	Roles and names for screen readers	HTML
+reference/web/index	all	Interfaces, from A to Z	JavaScript in the page
+reference/web/dom	all	The tree of the page	JavaScript in the page
+reference/web/changes	all	Change the page	JavaScript in the page
+reference/web/events	all	Events	JavaScript in the page
+reference/web/pointer-keys	all	Mouse, touch and keys	JavaScript in the page
+reference/web/forms	all	Fields and checks	JavaScript in the page
+reference/web/observers	all	Watch the page	JavaScript in the page
+reference/web/time	all	Time and frames	JavaScript in the page
+reference/web/fetch	all	Ask a server	JavaScript in the page
+reference/web/sockets	all	A connection that stays open	JavaScript in the page
+reference/web/streams	all	Streams	JavaScript in the page
+reference/web/storage	all	Keep things	JavaScript in the page
+reference/web/database	all	IndexedDB	JavaScript in the page
+reference/web/workers	all	Workers and messages	JavaScript in the page
+reference/web/files	all	Files and bytes	JavaScript in the page
+reference/web/clipboard	all	Clipboard and drag	JavaScript in the page
+reference/web/canvas	all	Canvas	JavaScript in the page
+reference/web/webgl	all	WebGL	JavaScript in the page
+reference/web/media	all	Sound and video	JavaScript in the page
+reference/web/animations	all	Animations from a script	JavaScript in the page
+reference/web/selection	all	Selection and editing	JavaScript in the page
+reference/web/styles	all	Styles from a script	JavaScript in the page
+reference/web/geometry	all	Places and sizes	JavaScript in the page
+reference/web/window	all	Window, history and frames	JavaScript in the page
+reference/web/text-numbers	all	Addresses, text, languages	JavaScript in the page
+reference/web/crypto	all	Cryptography	JavaScript in the page
+reference/web/wasm	all	WebAssembly	JavaScript in the page
+reference/host	all	The desktop host	The application
+reference/host/fs	all	Files: lilyframe.fs	The application
+reference/host/dialog	all	System dialogs: lilyframe.dialog	The application
+reference/host/menu	all	The menu: lilyframe.menu	The application
+reference/host/node	all	Node programs: lilyframe.node	The application
+reference/host/pty	all	A terminal: lilyframe.pty	The application
+reference/host/plugins	all	Plugins and the file manager	The application
+reference/host/window	all	The window and its title bar	The application
+reference/host/manifest	all	The manifest	The application
+reference/host/froglet	all	Froglet and the page’s script	The application
+reference/permissions	all	Permissions by name	The application
+reference/native	all	Native rendering API	The application
+reference/tests	all	Page tests	The application
+reference/examples	all	Examples	The application
+inside/index	all	How LilyFrame works		What happens between a file and the screen?
+inside/reading	all	Read the HTML	From the file to the screen
+inside/styles	all	Find each element’s style	From the file to the screen
+inside/layout	all	Give each box its place	From the file to the screen
+inside/text	all	Lay out the words	From the file to the screen
+inside/painting	all	From boxes to a picture	From the file to the screen
+inside/screen	all	From the picture to the screen	From the file to the screen
+inside/changes	all	Only what has changed	From the file to the screen
+inside/scripts	all	The script engines	Around the page
+inside/ahead	all	Compiled before it starts	Around the page
+inside/memory	all	Where the memory goes	Around the page
+inside/safety	all	What a page may touch	Around the page
+inside/fidelity	all	How it is compared with browsers	Around the page

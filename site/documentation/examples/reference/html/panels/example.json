@@ -1,0 +1,1 @@
+{"id": "reference/html/panels", "folder": "panels", "order": ["index.html", "ask.js", "style.css"], "run": {"html": "froglight --site panels --size 480x340"}, "window": {"height": 270}}

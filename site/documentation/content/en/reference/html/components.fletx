@@ -1,0 +1,49 @@
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>When a piece of page comes back, write it once. A template keeps its HTML, and a tag of your own draws it wherever you write it.</Lead>
+        <Example id="reference/html/components"/>
+        <p>Add a <code>&lt;frog-card&gt;</code> in the code, with a name in <code>slot="name"</code>. Leave the name out and the card says <em>A guest</em>.</p>
+        <h3 id="el-template"><code>&lt;template&gt;</code></h3>
+        <p>HTML that is read and kept aside: nothing shows and no script runs. A script copies it with <code>content.cloneNode(true)</code>.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>shadowrootmode</code></td><td><code>open</code> or <code>closed</code>: the content becomes the hidden tree of the element that holds it, with no script</td></tr>
+            </tbody>
+        </table>
+        <p>At first: nothing.</p>
+        <h3 id="el-slot"><code>&lt;slot&gt;</code></h3>
+        <p>In a hidden tree, the place where the content written inside your tag appears.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code></td><td>takes the content that says <code>slot="…"</code> with this name. Without it, takes the rest</td></tr>
+            </tbody>
+        </table>
+        <p>At first: nothing of its own (<code>display: contents</code>). Its own content shows when nobody fills it.</p>
+        <h2>A tag of your own</h2>
+        <p>Its name has a hyphen, such as <code>frog-card</code>. <code>customElements.define()</code> ties it to a class that extends <code>HTMLElement</code>.</p>
+        <table>
+            <thead><tr><th>In the class</th><th>When it runs</th></tr></thead>
+            <tbody>
+                <tr><td><code>constructor()</code></td><td>the element is made</td></tr>
+                <tr><td><code>connectedCallback()</code></td><td>it enters the page</td></tr>
+                <tr><td><code>disconnectedCallback()</code></td><td>it leaves the page</td></tr>
+                <tr><td><code>attributeChangedCallback()</code></td><td>an attribute named in <code>static observedAttributes</code> changes</td></tr>
+            </tbody>
+        </table>
+        <h2>The closed tree</h2>
+        <p><code>attachShadow({"{"} mode: "closed" {"}"})</code> gives the element a tree of its own. The styles inside it stay inside, the styles of the page stay out, and from outside <code>element.shadowRoot</code> is <code>null</code>. Keep what <code>attachShadow</code> returns if you need the tree later.</p>
+        <table>
+            <thead><tr><th>Selector</th><th>What it reaches</th></tr></thead>
+            <tbody>
+                <tr><td><code>:host</code></td><td>inside the tree: the element itself</td></tr>
+                <tr><td><code>::slotted(em)</code></td><td>inside the tree: what a slot received</td></tr>
+                <tr><td><code>frog-card::part(title)</code></td><td>from the page: an element of the tree that has <code>part="title"</code></td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

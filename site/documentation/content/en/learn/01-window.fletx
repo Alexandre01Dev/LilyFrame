@@ -39,14 +39,14 @@ export fun App(): Node {
         </ul>
         <p>
             For now the title bar says <em>FrogLight — out</em>. The application gets a name of its own
-            in <Xref page="learn/06-identity">lesson 6</Xref>.
+            in <Xref page="learn/18-identity">lesson 18</Xref>.
         </p>
 
         <h2>What happens</h2>
         <p>
             LilyFrame reads the HTML and the CSS, gives each element its place and draws the page in the window. The
             files come straight from the folder: there is no server to start. After a change in the screen, build it
-            again. <Xref page="learn/02-change">Lesson 2</Xref> shows how to leave that to a program.
+            again. <Xref page="learn/03-change">Lesson 3</Xref> shows how to leave that to a program.
         </p>
 
         <h2>When something is wrong</h2>

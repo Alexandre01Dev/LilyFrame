@@ -1,0 +1,115 @@
+include std.dom;
+import site.{Page, Lead, Example, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A line can run to the right, to the left or downwards. These properties set the direction, and give the small text that reads above characters.</Lead>
+        <Example id="reference/css/writing"/>
+        <p>Change <code>writing-mode</code> to <code>vertical-lr</code>, or <code>direction</code> to <code>rtl</code>.</p>
+
+        <h2>The direction of the lines</h2>
+
+        <h3 id="writing-mode"><code>writing-mode</code></h3>
+        <p>The way the lines run and follow one another.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>horizontal-tb</code></td><td>lines across, one under the other</td></tr>
+                <tr><td><code>vertical-rl</code></td><td>columns, from right to left</td></tr>
+                <tr><td><code>vertical-lr</code></td><td>columns, from left to right</td></tr>
+                <tr><td><code>sideways-rl</code></td><td>the whole line turned a quarter turn to the right</td></tr>
+                <tr><td><code>sideways-lr</code></td><td>turned to the left</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>horizontal-tb</code>. Passes to children: yes.</p>
+        <p>The older values of SVG, <code>lr</code>, <code>rl</code>, <code>tb</code> and their kin, are read too.</p>
+
+        <h3 id="text-orientation"><code>text-orientation</code></h3>
+        <p>In vertical writing, how the letters stand.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>mixed</code></td><td>Latin letters lie on their side, East Asian ones stand</td></tr>
+                <tr><td><code>upright</code></td><td>all stand</td></tr>
+                <tr><td><code>sideways</code></td><td>all lie</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>mixed</code>. Passes to children: yes.</p>
+
+        <h3 id="text-combine-upright"><code>text-combine-upright</code></h3>
+        <p>Sets a few characters side by side in one square of a vertical line, such as a two-digit number.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>all</code></td><td>the whole element in one square</td></tr>
+                <tr><td><code>none</code></td><td>one after the other</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>none</code>. Passes to children: yes.</p>
+
+        <h3 id="direction"><code>direction</code></h3>
+        <p>The side where a line starts. Write <code>dir="rtl"</code> in the HTML for a whole page in Arabic or Hebrew; this property does the same from the style sheet.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>ltr</code></td><td>from left to right</td></tr>
+                <tr><td><code>rtl</code></td><td>from right to left</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>ltr</code>. Passes to children: yes.</p>
+
+        <h3 id="unicode-bidi"><code>unicode-bidi</code></h3>
+        <p>How a piece of text in one direction sits inside a text of the other.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>isolate</code></td><td>kept apart from what is around it</td></tr>
+                <tr><td><code>embed</code></td><td>a level of its own direction</td></tr>
+                <tr><td><code>bidi-override</code></td><td>the order of the letters is forced</td></tr>
+                <tr><td><code>isolate-override</code></td><td>both</td></tr>
+                <tr><td><code>plaintext</code></td><td>the direction comes from the first strong letter</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: no.</p>
+        <p>The properties named <code>inline-start</code> and <code>block-end</code> follow these settings, so that one style sheet serves every direction.</p>
+
+        <h2>Ruby</h2>
+        <p>The <code>&lt;ruby&gt;</code> element puts a reading, in <code>&lt;rt&gt;</code>, above the characters.</p>
+        <Code type="html" text={"<ruby>漢<rt>kan</rt>字<rt>ji</rt></ruby>"}/>
+
+        <h3 id="ruby-position"><code>ruby-position</code></h3>
+        <p>Which side of the text the reading stands on.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>over</code></td><td>above, or to the right of a column</td></tr>
+                <tr><td><code>under</code></td><td>below</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>over</code>. Passes to children: yes.</p>
+
+        <h3 id="ruby-align"><code>ruby-align</code></h3>
+        <p>How the two texts share the width when one is longer.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>space-around</code></td><td>room round each letter</td></tr>
+                <tr><td><code>space-between</code></td><td>letters pushed to the ends</td></tr>
+                <tr><td><code>center</code></td><td>both centred</td></tr>
+                <tr><td><code>start</code></td><td>both start together</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>space-around</code>. Passes to children: yes.</p>
+
+        <h3 id="ruby-overhang"><code>ruby-overhang</code></h3>
+        <p>Whether a long reading may stick out over the neighbouring characters.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>it may</td></tr>
+                <tr><td><code>none</code></td><td>it may not</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: yes.</p>
+    </Page>;
+}

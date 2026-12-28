@@ -1,0 +1,23 @@
+body {
+  margin: 20px;
+  font: 16px/1.4 system-ui, sans-serif;
+  color: #1d3326;
+  background: #f4f7f5;
+}
+body { font-family: system-ui, sans-serif; }
+h2 {
+  margin: 0 0 8px;
+  font-family: Georgia, serif;
+  font-weight: 700;
+  font-size: 38px;
+  line-height: 1.2;
+  font-variant-caps: normal;
+}
+.note { margin: 0 0 14px; font-style: italic; }
+table {
+  margin-left: -2px;
+  border-spacing: 2px;
+  font-variant-numeric: tabular-nums;
+}
+td { padding: 4px 28px 4px 0; }
+td:last-child { text-align: right; }

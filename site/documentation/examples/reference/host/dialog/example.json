@@ -1,0 +1,16 @@
+{
+    "id": "reference/host/dialog",
+    "folder": "notes",
+    "order": [
+        "notes.js",
+        "index.html",
+        "notes.css"
+    ],
+    "run": {
+        "html": "froglight --site notes --app --grant \"fs=$HOME/PondNotes\" --size 640x240",
+        "on": "macOS"
+    },
+    "window": {
+        "height": 236
+    }
+}

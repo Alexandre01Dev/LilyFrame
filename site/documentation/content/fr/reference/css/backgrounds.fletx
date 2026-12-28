@@ -1,0 +1,77 @@
+// from: 0a0188bc
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Le fond est ce qui est peint derrière le contenu d’une boîte : une couleur, des images et des dégradés, empilés autant que vous voulez.</Lead>
+        <Example id="reference/css/backgrounds"/>
+        <p>Dans <code>style.css</code>, changez l’angle de <code>.sunrise</code>, ou l’écart entre les points de <code>.dots</code> : la fenêtre suit.</p>
+        <h2>Couleur et images</h2>
+        <h3><code>background-color</code></h3>
+        <p>Remplit la boîte d’une couleur, sous toutes les images. Toutes les façons d’écrire une couleur sont sur <Xref page="reference/css/colours">la page des couleurs</Xref>.</p>
+        <p>Valeur de départ : <code>transparent</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>background-image</code></h3>
+        <p>Peint une ou plusieurs images. La première de la liste est au-dessus.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>none</code></td><td>Aucune image.</td></tr>
+            <tr><td><code>url(leaf.svg)</code></td><td>Une image du dossier, ou une adresse <code>data:</code>.</td></tr>
+            <tr><td><code>linear-gradient()</code></td><td>Un changement de couleur le long d’une ligne. Voir plus bas.</td></tr>
+            <tr><td><code>radial-gradient()</code></td><td>Autour d’un centre.</td></tr>
+            <tr><td><code>conic-gradient()</code></td><td>En tournant autour d’un centre.</td></tr>
+            <tr><td><code>image-set()</code></td><td>Plusieurs tailles d’une même image : l’écran prend celle qui lui convient.</td></tr>
+            <tr><td><code>light-dark(a, b)</code></td><td>La première image de jour, la seconde de nuit, selon <code>color-scheme</code>.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h2>Les dégradés</h2>
+        <p>Un dégradé est une image que le moteur dessine à la taille de la boîte. Chaque couleur peut avoir sa place, comme <code>red 30%</code>. Deux places pour une couleur, comme <code>red 0 33%</code>, font une bande unie.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>linear-gradient(90deg, a, b)</code></td><td>Le long d’une ligne. Aussi <code>to right</code>, <code>to bottom left</code>.</td></tr>
+            <tr><td><code>radial-gradient(circle at 30% 30%, a, b)</code></td><td>Un cercle ou une <code>ellipse</code>, au centre que vous voulez ; <code>closest-side</code>, <code>farthest-corner</code> donnent sa taille.</td></tr>
+            <tr><td><code>conic-gradient(from 45deg at 50% 50%, a, b)</code></td><td>Autour du centre, comme l’aiguille d’une montre.</td></tr>
+            <tr><td><code>repeating-linear-gradient()</code></td><td>Le même motif, encore et encore : des rayures, du papier ligné.</td></tr>
+            <tr><td><code>repeating-radial-gradient()</code></td><td>Des anneaux.</td></tr>
+            <tr><td><code>repeating-conic-gradient()</code></td><td>Des rayons.</td></tr>
+        </tbody></table>
+        <p>Un nombre entre deux couleurs déplace le milieu du changement. <code>linear-gradient(in oklab, blue, yellow)</code> mélange les couleurs dans un autre espace de couleurs ; <code>in oklch longer hue</code> fait le grand tour de la roue.</p>
+        <h2>Taille et place</h2>
+        <h3><code>background-size</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>auto</code></td><td>La taille de l’image.</td></tr>
+            <tr><td><code>cover</code></td><td>Remplit la boîte et coupe ce qui dépasse.</td></tr>
+            <tr><td><code>contain</code></td><td>Toute l’image, aussi grande que possible.</td></tr>
+            <tr><td><code>40px 20px</code></td><td>Une largeur et une hauteur, en longueurs ou en pourcentages.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>auto</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>background-position</code>, <code>background-position-x</code>, <code>background-position-y</code></h3>
+        <p>Place l’image : <code>center</code>, <code>right 10px bottom 5px</code>, <code>30% 70%</code>. Les deux propriétés longues règlent chacune une direction.</p>
+        <p>Valeur de départ : <code>0% 0%</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>background-repeat</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>repeat</code></td><td>Encore, dans les deux directions.</td></tr>
+            <tr><td><code>repeat-x</code>, <code>repeat-y</code></td><td>Dans une seule direction.</td></tr>
+            <tr><td><code>no-repeat</code></td><td>Une seule fois.</td></tr>
+        </tbody></table>
+        <p>Pour qu’un motif tienne un nombre entier de fois, donnez-lui une part de la boîte : <code>background-size: 25% 50%</code>.</p>
+        <p>Valeur de départ : <code>repeat</code>. Les enfants n’en héritent pas.</p>
+        <h2>Où il commence et s’arrête</h2>
+        <h3><code>background-origin</code>, <code>background-clip</code></h3>
+        <p><code>background-origin</code> dit de quelle boîte part l’image, <code>background-clip</code> où s’arrête la peinture.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>border-box</code></td><td>Jusqu’à l’extérieur de la bordure.</td></tr>
+            <tr><td><code>padding-box</code></td><td>À l’intérieur de la bordure.</td></tr>
+            <tr><td><code>content-box</code></td><td>À l’intérieur de la marge intérieure.</td></tr>
+            <tr><td><code>text</code></td><td>Pour <code>background-clip</code> : la peinture se voit à travers les lettres. Donnez au texte <code>color: transparent</code>.</td></tr>
+        </tbody></table>
+        <p>Une bordure faite d’un dégradé vient de <code>border-image</code>, sur <Xref page="reference/css/borders">la page des bordures</Xref>.</p>
+        <p>Valeur de départ : <code>padding-box</code> pour <code>background-origin</code>, <code>border-box</code> pour <code>background-clip</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>background-attachment</code></h3>
+        <p>Le fond reste attaché à sa boîte (<code>scroll</code>). Pour une image qui défile avec le contenu, mettez-la sur l’élément à l’intérieur de la boîte qui défile ; pour une image qui ne bouge pas, mettez-la sur la boîte qui défile.</p>
+        <p>Valeur de départ : <code>scroll</code>. Les enfants n’en héritent pas.</p>
+        <h2>Tout en une fois</h2>
+        <h3><code>background</code></h3>
+        <p>Règle d’un coup la couleur, les images, les places, les tailles, les répétitions, les boîtes et l’attache. Les couches sont séparées par des virgules, la taille vient après une barre oblique, et la couleur va dans la dernière couche.</p>
+        <h3><code>background-blend-mode</code></h3>
+        <p>Pour mélanger deux images, donnez à celle du dessus son propre élément, ou <code>::before</code>, et posez-lui [<code>mix-blend-mode</code>](reference/css/effects). Le mélange se dessine alors dans toutes les fenêtres.</p>
+    </Page>;
+}

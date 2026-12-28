@@ -1,0 +1,117 @@
+include std.dom;
+import site.{Page, Lead, Example, Yet};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Pictures, videos, sounds and pages inside the page. Their files are those of your folder.</Lead>
+        <Example id="reference/html/media"/>
+        <p>Play the video, then the sound. Change <code>media="(min-width: 500px)"</code> to <code>200px</code> and the blue pond takes the place of the green one.</p>
+        <h3 id="el-img"><code>&lt;img&gt;</code></h3>
+        <p>A picture: PNG, JPEG, GIF, WebP, AVIF or SVG.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>the file</td></tr>
+                <tr><td><code>alt</code></td><td>what the picture says, in words. Empty for a decoration</td></tr>
+                <tr><td><code>width</code>, <code>height</code></td><td>its size, kept for it before the file arrives</td></tr>
+                <tr><td><code>srcset</code>, <code>sizes</code></td><td>other files for other widths and densities</td></tr>
+                <tr><td><code>loading</code></td><td><code>lazy</code> waits until the picture is near the window</td></tr>
+            </tbody>
+        </table>
+        <p>At first: on the line of the text, at its own size. With a file that cannot be read: a small icon and the words of <code>alt</code>.</p>
+        <p>Watch out. To fit a box without stretching, give <code>width</code>, <code>height</code> and <code>object-fit: cover</code>.</p>
+        <h3 id="el-picture"><code>&lt;picture&gt;</code></h3>
+        <p>Offers several files for one picture: the first <code>&lt;source&gt;</code> that suits wins, and the <code>&lt;img&gt;</code> shows it.</p>
+        <p>At first: what its <code>&lt;img&gt;</code> draws.</p>
+        <p>Watch out. The <code>&lt;img&gt;</code> comes last, and is not optional.</p>
+        <h3 id="el-source"><code>&lt;source&gt;</code></h3>
+        <p>One choice, inside <code>&lt;picture&gt;</code>, <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code>.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>srcset</code>, <code>media</code></td><td>in a picture: the file, and when to take it</td></tr>
+                <tr><td><code>src</code>, <code>type</code></td><td>in a video or a sound: the file and its kind</td></tr>
+            </tbody>
+        </table>
+        <p>At first: nothing.</p>
+        <h3 id="el-figure"><code>&lt;figure&gt;</code></h3>
+        <p>A picture, a drawing or some code, with its caption.</p>
+        <p>At first: a block moved in by 40 px on each side.</p>
+        <h3 id="el-figcaption"><code>&lt;figcaption&gt;</code></h3>
+        <p>The caption of a <code>&lt;figure&gt;</code>.</p>
+        <p>At first: a block.</p>
+        <h3 id="el-video"><code>&lt;video&gt;</code></h3>
+        <p>A video, an MP4 or a WebM file of your folder.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>the file</td></tr>
+                <tr><td><code>controls</code></td><td>play, time, sound and full screen</td></tr>
+                <tr><td><code>autoplay</code></td><td>start at once. It takes <code>muted</code> with it</td></tr>
+                <tr><td><code>loop</code>, <code>muted</code></td><td>again and again; without sound</td></tr>
+                <tr><td><code>poster</code></td><td>the picture shown before it plays</td></tr>
+                <tr><td><code>width</code>, <code>height</code></td><td>its size</td></tr>
+            </tbody>
+        </table>
+        <p>At first: its picture kept whole inside its box (<code>object-fit: contain</code>).</p>
+        <p>Watch out. A video plays from your folder. A web address in <code>src</code> does not play: ship the file with the application.</p>
+        <h3 id="el-audio"><code>&lt;audio&gt;</code></h3>
+        <p>A sound.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>the file</td></tr>
+                <tr><td><code>controls</code></td><td>the bar with play and time</td></tr>
+                <tr><td><code>autoplay</code>, <code>loop</code>, <code>muted</code></td><td>as for a video</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a bar with <code>controls</code>, nothing without it.</p>
+        <h3 id="el-track"><code>&lt;track&gt;</code></h3>
+        <p>Subtitles or chapters of a video.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>a WebVTT file</td></tr>
+                <tr><td><code>kind</code></td><td><code>subtitles</code>, <code>captions</code>, <code>chapters</code> and so on</td></tr>
+                <tr><td><code>srclang</code>, <code>label</code></td><td>the language, and its name in a menu</td></tr>
+                <tr><td><code>default</code></td><td>the one to show</td></tr>
+            </tbody>
+        </table>
+        <p>At first: nothing.</p>
+        <p>Watch out. Subtitles read from a file: <Yet/> Today, write them into the pictures of the video, or show your own text beside it from the <code>timeupdate</code> event.</p>
+        <h3 id="el-iframe"><code>&lt;iframe&gt;</code></h3>
+        <p>Another page inside this one.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>a page of your folder</td></tr>
+                <tr><td><code>srcdoc</code></td><td>the HTML itself</td></tr>
+                <tr><td><code>width</code>, <code>height</code></td><td>its size</td></tr>
+                <tr><td><code>loading</code></td><td><code>lazy</code> waits until it is near</td></tr>
+                <tr><td><code>title</code></td><td>what it holds, for a screen reader</td></tr>
+            </tbody>
+        </table>
+        <p>At first: a box with a 2 px border.</p>
+        <p>Watch out. Write <code>border: 0</code> to lose the frame.</p>
+        <h3 id="el-embed"><code>&lt;embed&gt;</code></h3>
+        <p>A file shown in the page, a picture for example.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code>, <code>type</code></td><td>the file and its kind</td></tr>
+                <tr><td><code>width</code>, <code>height</code></td><td>its size</td></tr>
+            </tbody>
+        </table>
+        <p>At first: what the file draws, in the box you give it.</p>
+        <h3 id="el-object"><code>&lt;object&gt;</code></h3>
+        <p>Like <code>&lt;embed&gt;</code>, with something to show when the file fails.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>data</code>, <code>type</code></td><td>the file and its kind</td></tr>
+                <tr><td><code>width</code>, <code>height</code></td><td>its size</td></tr>
+            </tbody>
+        </table>
+        <p>At first: what the file draws. Otherwise what stands inside the element.</p>
+    </Page>;
+}

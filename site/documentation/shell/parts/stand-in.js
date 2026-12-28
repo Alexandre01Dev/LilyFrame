@@ -8,12 +8,14 @@ const files = new Map([["lily.txt", say("Five lily pads.\\nOne is yours.\\n", "C
 const refuse = (name, words) => { throw Object.assign(new Error(words), { name }); };
 const fs = {
 home: () => HOME,
-exists: (path) => files.has(path),
+stat: (path) => (files.has(path) ? { size: files.get(path).length } : refuse("NotFoundError", "there is no file " + path)),
 readFile: (path) => files.get(path) ?? refuse("NotFoundError", "there is no file " + path),
 writeFile: (path, bytes) => { files.set(path, bytes); },
 readdir: (folder) => [...files.keys()].filter((path) => path.startsWith(folder + "/")).map((path) => [path.slice(folder.length + 1), 1]),
 mkdir: () => {},
-unlink: (path) => { files.delete(path); },
+delete: (path) => { files.delete(path); },
+rename: (from, to) => { files.set(to, fs.readFile(from)); files.delete(from); },
+copy: (from, to) => { files.set(to, fs.readFile(from)); },
 };
 const box = (title, inside) => new Promise((answer) => {
 const dialog = document.createElement("dialog");

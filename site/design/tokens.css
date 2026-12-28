@@ -1,0 +1,10 @@
+/* The colours of the kit. A page that has its own base (home.css) takes only these. */
+:root{
+  --ground:#07161B; --ink:#EFF7F2; --text:#D5E6E2; --soft:#A9C6C3; --faint:#8FAFB3;
+  --pink:#F78BB6; --pink-over:#FFA3C6; --pink-down:#E97AA7; --on-pink:#3B0B22;
+  --deep:#17414A; --deep-over:#1F525D; --deep-down:#12353D;
+  --well:#06191FE6; --rim:#CFE9E440; --veil:#CFE9E433;
+  --lagoon:radial-gradient(ellipse at 26% 120%,#2E8C97,#17414A 58%,#12333C);
+  --paper:#F3EAD0; --on-paper:#33270F; --twine:#CDBF9B;
+  --lily:#4FB36B; --iron:#5E7580; --sun:#FFCF5C;
+}

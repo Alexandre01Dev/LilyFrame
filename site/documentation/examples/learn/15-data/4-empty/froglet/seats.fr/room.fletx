@@ -1,0 +1,37 @@
+include std.dom;
+include std.json as json;
+include "seats.css" as css;
+
+export record Room { free: Int, words: String, hours: List<Int> }
+
+// Lit le texte d’un fichier, tel que hall.json.
+export fun read(text: String): Room {
+    return json.decode<Room>(text);
+}
+
+export fun Seats(room: Room): Node {
+    return <div class={css.room}>
+        <p class={css.free}>{room.free}</p>
+        <p>places libres</p>
+        <p>{room.words}</p>
+        <Curve hours={room.hours}/>
+    </div>;
+}
+
+// Les places libres du jour, toutes les deux heures dès 8 h.
+fun Curve(hours: List<Int>): Node {
+    var line = "";
+    for (i in 0..hours.length) {
+        const sign = if (i == 0) "M" else "L";
+        line += "${sign}${i * 50 + 10} ${100 - hours[i] * 5}";
+    }
+    return <svg class={css.curve} viewBox="0 0 320 126"
+        aria-hidden="true">
+        <path class={css.ground} d={line + "V104H10Z"}/>
+        <path class={css.line} d={line}/>
+        <text x="10" y="122">8h</text>
+        <text x="110" y="122">12h</text>
+        <text x="210" y="122">16h</text>
+        <text x="310" y="122">20h</text>
+    </svg>;
+}

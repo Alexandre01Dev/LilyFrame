@@ -1,0 +1,121 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.2 system-ui, sans-serif;
+  --wall: light-dark(#f8b9c6, #b0607a);
+  --plum: light-dark(#7d3150, #45192f);
+  --pane: light-dark(#fff7e3, #ffd987);
+  --brass: #f2bb45;
+}
+body {
+  min-height: 100vh;
+  margin: 0;
+  background: light-dark(#c9eaf2, #14232f);
+  color: light-dark(#5a1f39, #fde3ea);
+}
+h1, p { margin: 0; }
+main {
+  display: grid;
+  justify-items: center;
+  align-content: end;
+  box-sizing: border-box;
+  min-height: 100vh;
+  border-bottom: 12px solid light-dark(#8fbf8a, #1f4434);
+}
+p { order: -1; padding: 6px 0; font-size: 18px; }
+b { font-size: 36px; }
+h1 {
+  width: 292px;
+  padding: 16px 0 14px;
+  background: var(--plum);
+  clip-path: polygon(9% 0, 91% 0, 100% 100%, 0 100%);
+  color: var(--brass);
+  font-size: 22px;
+  text-align: center;
+}
+
+.house {
+  position: relative;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+  width: 268px;
+  background:
+    linear-gradient(var(--plum) 0 0) 142px 0 / 60px 100%
+      no-repeat,
+    var(--wall);
+}
+.cabin {
+  position: absolute;
+  bottom: 0;
+  left: 146px;
+  width: 44px;
+  height: 56px;
+  border: 4px solid var(--brass);
+  border-radius: 8px 8px 2px 2px;
+  background: #fff1c4;
+  transition: transform 0.6s linear;
+}
+[data-floor="1"] { transform: translateY(-68px); }
+[data-floor="2"] { transform: translateY(-136px); }
+[data-floor="3"] { transform: translateY(-204px); }
+[data-floor="4"] { transform: translateY(-272px); }
+.frog {
+  position: absolute;
+  bottom: 0;
+  left: 6px;
+  width: 32px;
+  height: 30px;
+  border-radius: 16px 16px 6px 6px;
+  background: #4fa457;
+}
+.frog::before, .frog::after {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: 0;
+  width: 5px;
+  height: 5px;
+  border: 4px solid #fff;
+  outline: 2px solid #4fa457;
+  border-radius: 50%;
+  background: #17301b;
+}
+.frog::after { left: 19px; }
+
+button {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  margin: 14px 13px;
+  padding: 0;
+  border: 0;
+  outline: 3px solid #0000;
+  outline-offset: 2px;
+  border-radius: 50%;
+  background: var(--plum);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button[aria-pressed="true"] {
+  background: var(--brass);
+  color: #45192f;
+}
+button:focus-visible { outline-color: var(--brass); }
+/* The two windows of a floor. */
+button::before, button::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  left: -188px;
+  width: 32px;
+  height: 44px;
+  border-radius: 16px 16px 0 0;
+  background: var(--pane);
+}
+button::after { left: -132px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cabin { transition: none; }
+}

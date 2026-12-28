@@ -1,0 +1,41 @@
+// A blue-green ground for one object that is being explained. It takes the width it is given.
+tokens {
+    ink: #EFF7F2
+    text: #D5E6E2
+    lagoon: radial-gradient(ellipse at 26% 120%, #2E8C97, #17414A 58%, #12333C)
+}
+
+page { * { box-sizing: border-box } }
+
+style panel-ground { display: grid; align: center; justify: center; overflow: hidden; radius: 18px; background: lagoon; color: ink }
+style panel-soon { padding: 24px; font-weight: 500; font-size: 20px; line-height: 1.3; text-align: center; color: text }
+
+// an object, and the lines of code that make it: each pair is tied to its part by a rule, at the height at of the object.
+// MOSS has no question on the width of a box: whoever puts the panel says when it is narrow, and the code goes below
+style panel-linked {
+    display: grid
+    grid: auto auto
+    column-gap: 100px
+    padding: 20px
+    variant narrow { grid: auto; gap: 12px; padding: 16px 20px 10px }
+}
+style panel-code { display: flex; direction: column }
+style panel-pair {
+    position: relative
+    display: flex
+    direction: column
+    justify: center
+    flex: none
+    height: 0
+    margin-top: var(at)
+    ::before { content: ""; position: absolute; right: calc(100% + 12px); top: -0.75px; width: 80px; border-top: 1.5px solid #EFF7F266 }
+    variant narrow { height: auto; margin: 0; padding: 6px 2px; ::before { display: none } }
+}
+style panel-line { display: block; font: 15px 1.45 JB, monospace; white-space: pre; font-feature-settings: "liga" 0, "calt" 0; variant narrow { font-size: 13.5px } }
+style panel-tag { font-style: normal; color: #FFB3D0 }
+style panel-value { font-weight: 400; color: #FFE9C4 }
+style panel-colour { display: inline-block; width: 0.85em; height: 0.85em; margin-right: 0.45em; radius: 0.25em; vertical-align: -0.08em; background: #292623; shadow: 0 0 0 1.5px #FFFFFF80 }
+
+// ---- the workshop only
+style panel-row { variant roomy { display: grid; grid: 398px minmax(0, 1fr) } }
+style panel-empty { display: grid; height: 190px; variant roomy { height: 312px } }

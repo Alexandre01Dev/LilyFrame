@@ -1,0 +1,57 @@
+// from: 6d88e0c2
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une transformation déplace, tourne, agrandit ou penche une boîte après la mise en page : ses voisines restent à leur place.</Lead>
+        <Example id="reference/css/transforms"/>
+        <p>Changez un angle de la main de cartes, ou survolez la carte verte pour la retourner.</p>
+        <h2>Déplacer, tourner, agrandir</h2>
+        <h3><code>translate</code>, <code>rotate</code>, <code>scale</code></h3>
+        <p>Trois propriétés, une chacune, que l’on change et anime à part. <code>translate: 20px 10px</code>, <code>rotate: 12deg</code> ou <code>rotate: y 45deg</code>, <code>scale: 1.2</code> ou <code>scale: 1.5 0.8</code>.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>transform</code></h3>
+        <p>Une liste de mouvements, où l’ordre compte : <code>rotate(20deg) translate(30px)</code> avance selon l’axe tourné.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>translate()</code>, <code>translateX()</code>, <code>translate3d()</code></td><td>Déplace.</td></tr>
+            <tr><td><code>rotate()</code>, <code>rotateX()</code>, <code>rotate3d()</code></td><td>Tourne, à plat ou en profondeur.</td></tr>
+            <tr><td><code>scale()</code></td><td>Agrandit ou réduit ; <code>scale(-1, 1)</code> fait un miroir.</td></tr>
+            <tr><td><code>skew()</code>, <code>skewX()</code></td><td>Penche.</td></tr>
+            <tr><td><code>matrix()</code>, <code>matrix3d()</code></td><td>Tout cela en nombres.</td></tr>
+            <tr><td><code>perspective(200px)</code></td><td>La profondeur, pour cette boîte.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>transform-origin</code></h3>
+        <p>Le point qui ne bouge pas : <code>bottom center</code>, <code>left top</code>, <code>100% 100%</code>.</p>
+        <p>Valeur de départ : <code>50% 50%</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>transform-box</code></h3>
+        <p>Dit sur quelle boîte sont mesurés les pourcentages : <code>border-box</code>, <code>content-box</code>, ou pour les formes SVG <code>fill-box</code>, <code>stroke-box</code>, <code>view-box</code>.</p>
+        <p>Valeur de départ : <code>view-box</code>. Les enfants n’en héritent pas.</p>
+        <h2>La profondeur</h2>
+        <h3><code>perspective</code>, <code>perspective-origin</code></h3>
+        <p><code>perspective: 600px</code> sur le parent donne de la profondeur à ses enfants : plus le nombre est petit, plus elle est forte. <code>perspective-origin</code> déplace le point d’où l’on regarde.</p>
+        <p>Valeur de départ : <code>none</code>, <code>50% 50%</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>transform-style</code></h3>
+        <p><code>preserve-3d</code> laisse les enfants garder leur profondeur et se croiser ; <code>flat</code> les pose à plat sur le parent.</p>
+        <p>Valeur de départ : <code>flat</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>backface-visibility</code></h3>
+        <p><code>hidden</code> cache une boîte vue de dos : c’est ainsi qu’une carte a deux faces.</p>
+        <p>Valeur de départ : <code>visible</code>. Les enfants n’en héritent pas.</p>
+        <h2>Le long d’un chemin</h2>
+        <p>Une boîte peut suivre une ligne, et une transition ou une animation la fait avancer.</p>
+        <h3><code>offset-path</code>, <code>offset-distance</code></h3>
+        <p><code>offset-path: path("M10 80 C 40 0 110 0 140 80")</code>, <code>circle(40px at 50% 50%)</code> ou <code>ray(90deg)</code> ; <code>offset-distance</code> dit à quel point du chemin : de <code>0%</code> à <code>100%</code>.</p>
+        <p>Valeur de départ : <code>none</code>, <code>0</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>offset-rotate</code>, <code>offset-anchor</code>, <code>offset-position</code></h3>
+        <p><code>offset-rotate: auto</code> tourne la boîte avec le chemin, <code>reverse</code> à l’envers, <code>0deg</code> jamais. <code>offset-anchor</code> est le point de la boîte posé sur la ligne, <code>offset-position</code> le départ d’un <code>ray()</code>.</p>
+        <h3><code>offset</code></h3>
+        <p>Règle les cinq d’un coup : <code>offset: path("…") 60% auto</code>.</p>
+        <h2>Zoom et indices</h2>
+        <h3><code>zoom</code></h3>
+        <p>À la différence de <code>scale</code>, <code>zoom: 1.5</code> prend la place qu’il lui faut : les voisines se poussent.</p>
+        <p>Valeur de départ : <code>1</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>will-change</code></h3>
+        <p>Annonce ce qui va bouger : <code>will-change: transform</code>. Rien ne change à l’écran.</p>
+    </Page>;
+}

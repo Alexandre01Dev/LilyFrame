@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The measured number</title>
+<link rel="icon" href="../../computer/page/pond.svg">
+<link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../sheet.css"><link rel="stylesheet" href="../button/button.css"><link rel="stylesheet" href="number.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<main class="sheet">
+  <section class="piece" id="number">
+    <div class="about">
+      <h2><span lang="fr">Un chiffre mesuré</span><span lang="en">A measured number</span></h2>
+      <p><span lang="fr">Le chiffre, à qui il est, et comment il a été mesuré. Quand il n’y en a pas, des mots le disent à sa place.</span><span lang="en">The number, whose it is, and how it was measured. When there is none, words say so in its place.</span></p>
+    </div>
+    <div class="states">
+      <div class="row">
+        <figure class="state">
+          <p class="measure"><b><span lang="fr">28,6 Mo</span><span lang="en">28.6 MB</span></b><span>LilyFrame</span><small><span lang="fr"><i>dont </i>7,5 Mo de graphismes</span><span lang="en">7.5 MB<i> of it</i> for graphics</span></small><small><span lang="fr">26,4 Mo sur le disque</span><span lang="en">26.4 MB on disk</span></small></p>
+          <figcaption><span lang="fr">Mesuré</span><span lang="en">Measured</span></figcaption>
+        </figure>
+        <figure class="state">
+          <p class="measure absent"><b><span lang="fr">Pas mesuré</span><span lang="en">Not measured</span></b><span>LilyFrame</span><small><span lang="fr">graphismes, sous Windows</span><span lang="en">graphics, on Windows</span></small></p>
+          <figcaption><span lang="fr">Pas mesuré</span><span lang="en">Not measured</span></figcaption>
+        </figure>
+        <figure class="state">
+          <p class="measure absent"><b><span lang="fr">Bientôt</span><span lang="en">Coming soon</span></b><span>Tauri</span></p>
+          <figcaption><span lang="fr">Bientôt</span><span lang="en">Coming soon</span></figcaption>
+        </figure>
+      </div>
+      <div class="pairs">
+        <figure class="state">
+          <div class="pair">
+            <p class="measure"><b><span lang="fr">28,6 Mo</span><span lang="en">28.6 MB</span></b><span>LilyFrame</span><small><span lang="fr"><i>dont </i>7,5 Mo de graphismes</span><span lang="en">7.5 MB<i> of it</i> for graphics</span></small><small><span lang="fr">26,4 Mo sur le disque</span><span lang="en">26.4 MB on disk</span></small></p>
+            <p class="measure"><b><span lang="fr">92,6 Mo</span><span lang="en">92.6 MB</span></b><span>Electron</span><small><span lang="fr"><i>dont </i>6,9 Mo de graphismes</span><span lang="en">6.9 MB<i> of it</i> for graphics</span></small><small><span lang="fr">300,6 Mo sur le disque</span><span lang="en">300.6 MB on disk</span></small></p>
+            <p class="measured"><span lang="fr">Mesuré le 27 décembre 2026 sur un Mac M1 Pro, macOS 27, fenêtre ouverte, dix secondes au repos, cinq essais. Electron 44, repris d’une app installée.</span><span lang="en">Measured on 27 December 2026 on an M1 Pro Mac, macOS 27, window open, ten seconds at rest, five runs. Electron 44, taken from an installed app.</span> <a class="link" href="#number" lang="fr">Voir les mesures</a><a class="link" href="#number" lang="en">See the measurements</a></p>
+          </div>
+          <figcaption><span lang="fr">Deux chiffres et leur note</span><span lang="en">Two numbers and their note</span></figcaption>
+        </figure>
+        <figure class="state">
+          <div class="pair">
+            <p class="measure"><b><span lang="fr">41,5 Mo</span><span lang="en">41.5 MB</span></b><span>LilyFrame</span><small><span lang="fr">graphismes pas mesurés</span><span lang="en">graphics not measured</span></small><small><span lang="fr">33,7 Mo sur le disque</span><span lang="en">33.7 MB on disk</span></small></p>
+            <p class="measure"><b><span lang="fr">157,1 Mo</span><span lang="en">157.1 MB</span></b><span>Electron</span><small><span lang="fr">graphismes pas mesurés</span><span lang="en">graphics not measured</span></small><small><span lang="fr">375,1 Mo sur le disque</span><span lang="en">375.1 MB on disk</span></small></p>
+            <p class="measured"><span lang="fr">Sous Windows, c’est une page « Hello World! » qui a été pesée, pas ce chat. 6 décembre 2026, Windows 11, fenêtres masquées, un essai de chaque côté.</span><span lang="en">On Windows a “Hello World!” page was weighed, not this chat. 6 December 2026, Windows 11, windows hidden, one run on each side.</span> <a class="link" href="#number" lang="fr">Voir les mesures</a><a class="link" href="#number" lang="en">See the measurements</a></p>
+          </div>
+          <figcaption><span lang="fr">La même chose quand une petite ligne manque</span><span lang="en">The same when a small line is missing</span></figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

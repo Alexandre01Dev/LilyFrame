@@ -1,0 +1,92 @@
+// from: 66233f16
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une couleur peut être un nom, un code ou une fonction, et toute propriété qui prend une couleur les prend toutes.</Lead>
+        <Example id="reference/css/colours"/>
+        <p>Changez <code>--leaf</code> dans <code>style.css</code> : tous les carrés en sont tirés.</p>
+
+        <h2>Écrire une couleur</h2>
+        <table>
+            <thead><tr><th>Forme</th><th>Exemple</th><th>Ce que c’est</th></tr></thead>
+            <tbody>
+                <tr><td>Nom</td><td><code>rebeccapurple</code></td><td>l’un des 148 noms de CSS</td></tr>
+                <tr><td>Code hexadécimal</td><td><code>#2f7d55</code></td><td>rouge, vert, bleu ; une quatrième paire donne l’opacité</td></tr>
+                <tr><td><code>rgb()</code></td><td><code>rgb(47 125 85 / 50%)</code></td><td>rouge, vert, bleu, puis l’opacité après la barre</td></tr>
+                <tr><td><code>hsl()</code></td><td><code>hsl(150 45% 34%)</code></td><td>teinte, saturation, clarté</td></tr>
+                <tr><td><code>hwb()</code></td><td><code>hwb(150 18% 51%)</code></td><td>teinte, blanc, noir</td></tr>
+                <tr><td><code>lab()</code>, <code>lch()</code></td><td><code>lch(47% 35 155)</code></td><td>la clarté telle que l’œil la voit</td></tr>
+                <tr><td><code>oklab()</code>, <code>oklch()</code></td><td><code>oklch(52% 0.1 155)</code></td><td>la même chose, plus régulière : on change la teinte et la clarté se maintient</td></tr>
+                <tr><td><code>color()</code></td><td><code>color(display-p3 0.2 0.6 0.4)</code></td><td>une couleur d’un espace plus large, comme <code>display-p3</code> ou <code>rec2020</code></td></tr>
+                <tr><td><code>transparent</code></td><td><code>transparent</code></td><td>entièrement transparent</td></tr>
+                <tr><td><code>currentcolor</code></td><td><code>currentcolor</code></td><td>la couleur du texte de l’élément</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Tirer une couleur d’une autre</h2>
+        <table>
+            <thead><tr><th>Fonction</th><th>Ce qu’elle donne</th></tr></thead>
+            <tbody>
+                <tr><td><code>color-mix(in oklab, red 30%, blue)</code></td><td>un mélange de deux couleurs</td></tr>
+                <tr><td><code>rgb(from var(--leaf) r g b / 40%)</code></td><td>les canaux d’une couleur, pour en changer un ; de même avec <code>hsl()</code>, <code>oklch()</code> et les autres</td></tr>
+                <tr><td><code>light-dark(#1d3326, #e8f0ea)</code></td><td>la première le jour, la seconde la nuit</td></tr>
+                <tr><td><code>contrast-color(var(--leaf))</code></td><td>noir ou blanc, celui qui se lit sur cette couleur</td></tr>
+            </tbody>
+        </table>
+        <Care><code>light-dark()</code> a besoin de <code>color-scheme: light dark</code> sur la page. Voyez <Xref page="guides/dark">Clair et sombre</Xref>.</Care>
+
+        <h2>Les couleurs du système</h2>
+        <p>Ces noms donnent les couleurs qu’utilise le système, et le suivent la nuit : <code>canvas</code>, <code>canvastext</code>, <code>linktext</code>, <code>visitedtext</code>, <code>activetext</code>, <code>buttonface</code>, <code>buttontext</code>, <code>buttonborder</code>, <code>field</code>, <code>fieldtext</code>, <code>highlight</code>, <code>highlighttext</code>, <code>mark</code>, <code>marktext</code>, <code>graytext</code>, <code>accentcolor</code>, <code>accentcolortext</code>, <code>selecteditem</code>, <code>selecteditemtext</code>.</p>
+
+        <h2>Les propriétés</h2>
+
+        <h3 id="color"><code>color</code></h3>
+        <p>La couleur du texte. Les bordures, les soulignements et <code>currentcolor</code> la suivent.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;color&gt;</code></td><td>n’importe laquelle des formes ci-dessus</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>canvastext</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="color-scheme"><code>color-scheme</code></h3>
+        <p>Les allures que la page accepte : de jour, de nuit, ou les deux. Les champs, les barres de défilement et <code>canvas</code> suivent.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>l’allure de jour</td></tr>
+                <tr><td><code>light</code></td><td>l’allure de jour</td></tr>
+                <tr><td><code>dark</code></td><td>l’allure de nuit</td></tr>
+                <tr><td><code>light dark</code></td><td>ce que demande le système</td></tr>
+                <tr><td><code>only light</code></td><td>l’allure de jour, sans assombrissement imposé</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="forced-color-adjust"><code>forced-color-adjust</code></h3>
+        <p>Quand le système impose ses couleurs à une personne qui en a besoin, dit si cet élément les suit.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>il les suit</td></tr>
+                <tr><td><code>none</code></td><td>il garde les siennes, pour un nuancier par exemple</td></tr>
+                <tr><td><code>preserve-parent-color</code></td><td>il garde la couleur de son parent</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="print-color-adjust"><code>print-color-adjust</code></h3>
+        <p>Dit si les fonds et les couleurs peuvent être omis pour économiser l’encre.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>economy</code></td><td>ils peuvent l’être</td></tr>
+                <tr><td><code>exact</code></td><td>imprimés comme à l’écran</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>economy</code>. Passe aux enfants : oui.</p>
+    </Page>;
+}

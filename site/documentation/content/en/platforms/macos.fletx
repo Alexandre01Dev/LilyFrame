@@ -8,6 +8,6 @@ export fun App(): Node {
         <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture notes.bmp"/></InFroglet>
         <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture notes.bmp"/></InHtml>
         <p>Open notes.bmp in Preview. On a Mac with two pixels per point, the picture measures 1440 by 960 pixels. If Terminal cannot find froglight, give the full path of the executable in double quotes.</p>
-        <p>Next, <Xref page="learn/11-one-file">make a single file</Xref> and check <Xref page="guides/package">what goes into the application</Xref>.</p>
+        <p>Next, <Xref page="learn/25-one-file">make a single file</Xref> and check <Xref page="guides/package">what goes into the application</Xref>.</p>
     </Page>;
 }

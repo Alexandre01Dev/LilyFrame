@@ -1,0 +1,42 @@
+// from: 6bb723a5
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Dessinez vos icônes en SVG : ce sont des formes, elles restent nettes à toutes les tailles et sur tous les écrans.</Lead>
+        <Example id="guides/icons"/>
+        <p>Changez <code>64</code> en <code>128</code>, ou le <code>fill</code> dans <code>pad.svg</code>. Rien ne devient flou.</p>
+
+        <h2>Trois façons, une pour chaque besoin</h2>
+        <table>
+            <thead><tr><th>Vous voulez</th><th>Écrivez</th><th>Sa couleur</th></tr></thead>
+            <tbody>
+                <tr><td>une icône à côté de mots</td><td><code>&lt;svg></code> dans l’écran</td><td>suit le texte, avec <code>currentColor</code></td></tr>
+                <tr><td>une image</td><td><code>&lt;img src="pad.svg"></code></td><td>celle écrite dans le fichier</td></tr>
+                <tr><td>une forme en plusieurs couleurs</td><td><code>mask</code> sur un élément vide</td><td>le <code>background</code> de l’élément</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Dans l’écran</h2>
+        <p>Le plus du bouton est écrit à sa place. <code>stroke="currentColor"</code> prend la couleur des mots autour : quand le bouton change de couleur, en thème sombre ou sous le pointeur, l’icône suit sans autre règle.</p>
+        <p>Donnez-lui un <code>viewBox</code>, le carré dans lequel ses coordonnées sont comptées, et une taille en CSS. Le tracé remplit cette taille, quelle qu’elle soit.</p>
+
+        <h2>Dans un fichier</h2>
+        <p>Un fichier convient à un dessin fait dans un autre outil, ou montré par plusieurs écrans. Mettez-le dans le dossier et donnez son nom à <code>src</code>. Écrivez <code>width</code> et <code>height</code>, pour que sa place soit gardée avant qu’il soit lu.</p>
+
+        <h2>En masque</h2>
+        <p>L’étoile est un <code>&lt;span></code> avec une couleur de fond, découpé à la forme du fichier :</p>
+        <Code file="notes/notes.css" text={".star {\n  width: 28px;\n  height: 28px;\n  background: #b4466f;\n  mask: url(\"star.svg\") center / contain no-repeat;\n}"}/>
+        <p>Un seul fichier donne alors une étoile de chaque couleur.</p>
+
+        <h2>Dire ce qu’il veut dire</h2>
+        <p>Un dessin ne dit rien à qui ne le voit pas. À côté de mots, cachez-le avec <code>aria-hidden="true"</code> : les mots suffisent. Seule, une image a besoin d’un <code>alt</code>, et un bouton qui ne contient qu’un dessin a besoin d’un <code>aria-label</code>.</p>
+        <Care>Un fichier SVG ouvert avec <code>&lt;img></code> est une image à part : le CSS de votre page n’entre pas dedans, et <code>currentColor</code> ne vient pas de votre texte. Pour changer la couleur d’un fichier, prenez le masque.</Care>
+        <p>Dessinez toutes vos icônes sur le même carré, comme 24 sur 24, avec la même épaisseur de trait : elles ont alors l’air d’une même famille à toutes les tailles.</p>
+
+        <h2>L’icône de l’application</h2>
+        <p>L’icône que le système montre pour votre application est autre chose : un PNG nommé dans le <Xref page="reference/host/manifest">manifeste</Xref>.</p>
+        <p>Les formes du SVG sont listées avec <Xref page="reference/css/svg">son CSS</Xref>, et les masques avec <Xref page="reference/css/effects">les effets</Xref>.</p>
+    </Page>;
+}

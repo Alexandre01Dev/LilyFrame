@@ -1,4 +1,4 @@
-// from: 3b354507
+// from: 37b8d604
 include std.dom;
 import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
 
@@ -10,6 +10,6 @@ export fun App(): Node {
         <InHtml><p>Prenez notes tel quel. Gardez index.html et notes.css ensemble.</p></InHtml>
         <h2>Vérifiez la première page</h2>
         <p>Indiquez ce dossier à votre serveur web. Ouvrez son adresse dans un navigateur. Dans le panneau Réseau, rechargez la page et vérifiez chaque requête. Si une feuille renvoie 404, comparez son adresse et le nom du fichier, majuscules comprises.</p>
-        <p>Pour une application avec plusieurs adresses, voyez <Xref page="learn/14-screens">la leçon 14</Xref>.</p>
+        <p>Pour une application avec plusieurs adresses, voyez <Xref page="learn/12-screens">la leçon 12</Xref>.</p>
     </Page>;
 }

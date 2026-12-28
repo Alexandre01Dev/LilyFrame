@@ -1,0 +1,88 @@
+// from: 48a93fde
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>window</code> est la fenêtre vue par la page : sa taille, son adresse, son historique.</Lead>
+        <Example id="reference/web/window"/>
+        <p>Appuyez sur <em>Page suivante</em> : la fin de l’adresse change. Appuyez sur <em>Demandez-moi</em> : une boîte s’ouvre dans la page.</p>
+
+        <h2>Connaître la taille</h2>
+        <p><code>innerWidth</code> et <code>innerHeight</code> sont la place de la page, <code>devicePixelRatio</code> le nombre de points d’écran par unité.</p>
+        <Code type="js" text={"addEventListener(\"resize\", () => {\n" +
+            "  console.log(innerWidth, innerHeight);\n" +
+            "});"}/>
+        <p>En Froglet : <code>window.innerWidth</code> et <code>window.addEventListener("resize", …)</code>, voyez <Xref page="learn/05-scripts">la leçon sur les scripts</Xref>.</p>
+
+        <h2>Donner une adresse à chaque écran</h2>
+        <p><code>pushState</code> change l’adresse et ajoute une étape à l’historique, sans rien charger. <code>popstate</code> prévient quand on revient en arrière.</p>
+        <Code type="js" text={"history.pushState({ page: 2 }, \"\", \"#2\");\n" +
+            "addEventListener(\"popstate\", () => {\n" +
+            "  console.log(location.hash);\n" +
+            "});"}/>
+
+        <h2>Poser une question</h2>
+        <p>Utilisez un <code>&lt;dialog></code> : il fait partie de la page, avec vos mots et votre style, comme dans l’exemple.</p>
+        <Care><code>alert</code>, <code>confirm</code> et <code>prompt</code> écrivent leur texte dans le journal et n’ouvrent rien : <code>confirm</code> répond <code>false</code>.</Care>
+
+        <h2>Ouvrir un lien ailleurs</h2>
+        <p><code>open(adresse)</code> confie une adresse <code>http</code>, <code>https</code> ou <code>mailto</code> au système, juste après un clic ou une touche. Voyez <Xref page="reference/permissions">les autorisations</Xref>.</p>
+
+        <h2>Les interfaces</h2>
+        <h3><code>Window</code></h3>
+        <p>L’objet global de la page : <code>window</code>, ou rien du tout, puisque ses membres sont des noms globaux.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>innerWidth</code>, <code>innerHeight</code>, <code>devicePixelRatio</code></td><td>La taille</td></tr>
+                <tr><td><code>scrollX</code>, <code>scrollY</code>, <code>scrollTo(x, y)</code></td><td>Le défilement</td></tr>
+                <tr><td><code>document</code>, <code>location</code>, <code>history</code>, <code>navigator</code></td><td>Les parties</td></tr>
+                <tr><td><code>matchMedia</code>, <code>getComputedStyle</code>, <code>getSelection</code></td><td>Voyez <Xref page="reference/web/styles">les styles</Xref> et <Xref page="reference/web/selection">la sélection</Xref></td></tr>
+                <tr><td><code>setTimeout</code>, <code>requestAnimationFrame</code></td><td>Voyez <Xref page="reference/web/time">le temps</Xref></td></tr>
+                <tr><td><code>open(url)</code></td><td>Hors de l’application</td></tr>
+                <tr><td><code>lilyframe</code></td><td>Le système, voyez <Xref page="reference/host">l’hôte</Xref></td></tr>
+            </tbody>
+        </table>
+        <h3><code>Location</code></h3>
+        <p>L’adresse de la page : <code>location</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>href</code>, <code>pathname</code>, <code>search</code>, <code>hash</code></td><td>Ses morceaux</td></tr>
+                <tr><td><code>protocol</code>, <code>host</code>, <code>origin</code></td><td>D’où elle vient</td></tr>
+                <tr><td><code>assign(url)</code>, <code>replace(url)</code>, <code>reload()</code></td><td>Aller ailleurs</td></tr>
+            </tbody>
+        </table>
+        <h3><code>History</code></h3>
+        <p>Les étapes de cette fenêtre : <code>history</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>pushState</code>, <code>replaceState</code></td><td>Ajouter ou remplacer une étape</td></tr>
+                <tr><td><code>back()</code>, <code>forward()</code>, <code>go(n)</code></td><td>Se déplacer</td></tr>
+                <tr><td><code>state</code>, <code>length</code></td><td>Ce qui a été gardé, et combien</td></tr>
+                <tr><td><code>scrollRestoration</code></td><td><code>auto</code> ou <code>manual</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>WindowControlsOverlay</code></h3>
+        <p><code>navigator.windowControlsOverlay</code>, pour une application qui dessine sa propre barre de titre : voyez <Xref page="guides/title-bar">la barre de titre</Xref>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>visible</code></td><td>Si la page dessine dans la barre</td></tr>
+                <tr><td><code>getTitlebarAreaRect()</code></td><td>La place à côté des boutons de fenêtre</td></tr>
+                <tr><td><code>ongeometrychange</code></td><td>Prévient quand elle change</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Notification</code></h3>
+        <p>Une page le trouve, avec la réponse <code>denied</code> : <code>Notification.permission</code> le dit avant tout essai. Affichez votre message dans la page, dans une boîte ou un <code>popover</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>permission</code></td><td><code>denied</code></td></tr>
+                <tr><td><code>requestPermission()</code></td><td>Répond <code>denied</code></td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

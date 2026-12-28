@@ -9,7 +9,7 @@ export fun App(): Node {
         <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --build notes.lfb"/></InFroglet>
         <InHtml><Run command="froglight --site notes --app --size 720x480 --build notes.lfb"/></InHtml>
         <p>
-            <Xref page="learn/11-one-file">Lesson 11</Xref> makes this file step by step, and says what is in it. What is not in it: FrogLight, and the
+            <Xref page="learn/25-one-file">Lesson 25</Xref> makes this file step by step, and says what is in it. What is not in it: FrogLight, and the
             permissions.
         </p>
 

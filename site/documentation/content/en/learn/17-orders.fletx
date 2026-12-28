@@ -1,0 +1,104 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Xref, InFroglet, Run, InHtml, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Lily makes jam, and her friends order more than she can remember. You are going to build her order book, whole, with everything that the lessons have shown so far.</Lead>
+        <Window id="learn/17-orders"/>
+        <p>Write a name, press a few flavours, add the order: the jars on the shelf fill up. Press <em>It is ready</em>, and they go down. The shelf always says what is left to cook.</p>
+
+        <h2>Say what it does, before you write</h2>
+        <p>Lily was asked three questions, and here is what she said:</p>
+        <ul>
+            <li>What do you look at first? <em>How many jars of each I still have to make.</em></li>
+            <li>What do you do most often? <em>I say that an order is ready.</em></li>
+            <li>What must never happen? <em>An order without a name. I did that once.</em></li>
+        </ul>
+        <p>The first answer gives the shelf, at the top. The second gives a large button on each order. The third gives a check, and one day a test. The six pieces follow, and each one is something that you can open and touch.</p>
+
+        <h2>1. A jar that fills</h2>
+        <Example id="learn/17-orders/1-jar"/>
+        <p>Click on a jar. Begin with what one sees best: when it is beautiful, you want to make the rest.</p>
+        <p>The jam is a very thick line that goes from the bottom to the top. <code>stroke-dasharray</code> draws the beginning of it, as for the circle of the <Xref page="learn/02-timer">tea timer</Xref>, and <code>transition</code> in the style sheet makes the level rise slowly.</p>
+        <p><code>Jar</code> is a component, and each jar has its own <code>count</code>. The colour does not come from the program. The jar says <code>data-kind="2"</code>, and the style sheet knows that this is plum:</p>
+        <Excerpt id="learn/17-orders/1-jar" file="book.css" lines="27-30"/>
+        <p><strong>Your turn.</strong> Lily also makes rhubarb. In <code>book.css</code>, give <code>--jam</code> of the last jar the value <code>#e0809a</code>, and change the name of the pear in <code>book.fletx</code>.</p>
+
+        <h2>2. An order, and a shelf that counts</h2>
+        <Example id="learn/17-orders/2-orders"/>
+        <p>An order is a name and four numbers, one for each flavour. Mint wants two jars of cherry and one of plum: <code>[2, 0, 1, 0]</code>. The coloured dots say the same thing, for the eyes.</p>
+        <p>The orders live in a store, as in <Xref page="learn/13-share">lesson 13</Xref>, because the list shows them and the shelf counts them. The jars have lost their own number. Now they ask <code>toMake</code>, which goes through the orders and adds. Nobody keeps this total anywhere, so nobody can forget to correct it.</p>
+        <InFroglet><p><code>Jar</code> calls <code>toMake</code> itself, in its own braces. That way the jar stays the same one when the number changes, and the level has time to move. If the number came from outside, <code>{"<Jar count={…}/>"}</code>, a new jar would take the place of the old one each time, already full.</p></InFroglet>
+        <p><strong>Your turn.</strong> In <code>orders.fletx</code>, let Moss order five jars of pear. The shelf follows.</p>
+
+        <h2>3. It is ready</h2>
+        <Example id="learn/17-orders/3-ready"/>
+        <p>Press <em>It is ready</em> on the order of Mint. The cherry and the plum go down, the line turns green, and the button now says what comes next.</p>
+        <p>An order has a <code>step</code>: 0 to make, 1 ready, 2 given. <code>advance</code> takes it one further, and that is the only thing that a button ever does here. The three tabs above the list keep the orders that are at one step, or all of them.</p>
+        <p>There is a sentence for an empty list too. Press <em>Ready</em> before anything is ready, and you will see it. <Xref page="learn/15-data">Lesson 15</Xref> said why.</p>
+        <p><strong>Your turn.</strong> Press <em>It is ready</em>, then <em>Hand over</em>, on the three orders. The shelf is empty, and Lily can go for a walk.</p>
+
+        <h2>4. A new order</h2>
+        <Example id="learn/17-orders/4-new"/>
+        <p>To order, one could fill four fields with numbers. It is quicker to press a flavour as many times as one wants jars, and the dots show what has been chosen.</p>
+        <p>Whatever happens in the form stays in the form: the name, the jars, the sentence that says what is missing. Only a whole order leaves it, with <code>add</code>. The rest of the application never sees half an order.</p>
+        <p>The checks are those of <Xref page="learn/09-forms">lesson 9</Xref>. The sentence tells what to do, and not what was wrong: <em>Say who it is for</em>. It stands in <code>role="alert"</code>, so that a screen reader says it at once.</p>
+        <p>Look at the style sheet as well. With more than 640 pixels, the shelf and the form go to the left, and the orders to the right. On a phone, everything is in one column. It is the container query of <Xref page="learn/04-layout">lesson 4</Xref>, and the program knows nothing of it.</p>
+        <p><strong>Your turn.</strong> Press <em>Add the order</em> at once, then with a name and no jar. Which sentence comes first, and which line decides it?</p>
+
+        <h2>5. The orders of this morning</h2>
+        <Example id="learn/17-orders/5-load"/>
+        <p>The orders leave the program and go into a file, <code>orders.json</code>. Change a name in it, and the list follows. Somebody who has never seen the code can now prepare the orders of the day.</p>
+        <InFroglet><p><code>json.decode&lt;List&lt;Order&gt;&gt;</code> makes orders of the text. <code>load.js</code> runs the errand, like the script of lesson 15, without the false slowness.</p></InFroglet>
+        <p>The three states are there: the orders are coming, they are here, they did not come. In the shelf and the form, nothing has changed. They read the store, and do not ask where its values come from.</p>
+        <p><strong>Your turn.</strong> Ask for <code>order.json</code>, without its <em>s</em>. The sentence and the button come up, and the shelf stays at 0.</p>
+
+        <h2>6. Three tests that keep watch</h2>
+        <Example id="learn/17-orders/6-test"/>
+        <p>Remember the three answers of Lily. Each one has become a test: an order is added, an order without a name is refused, a jar that is ready leaves the shelf.</p>
+        <InFroglet><Run command="froglight --site out --size 760x560 --hidden --test book/book.test.flet" output="learn/17-orders/output/pass.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site book --size 760x560 --hidden --test book/book.test.js" output="learn/17-orders/output/pass.html.txt"/></InHtml>
+        <p>You can now change what you like. If you break something that Lily cares about, one of these three lines will say so, with a picture.</p>
+
+        <h2>Make it yours</h2>
+        <p>The book does not have to speak of jam. Keep the files, and change the words:</p>
+        <ul>
+            <li>four colours and four names make a florist, a potter or a bookbinder of it;</li>
+            <li>the steps can say <em>asked</em>, <em>lent</em>, <em>returned</em>;</li>
+            <li>the two colours of <code>body</code> and the one of <code>--ink</code> change the whole mood.</li>
+        </ul>
+        <p>For now, what you add is gone when you close the window. <Xref page="learn/20-keep">Lesson 20</Xref> keeps it in a file, and <Xref page="learn/18-identity">lesson 18</Xref> gives the application its name and its icon.</p>
+
+        <h2>What you have now</h2>
+        <p>An application, with nothing in it that you have not made.</p>
+        <Folder id="learn/17-orders"/>
+
+        <Recap>
+            <ul>
+                <li>You ask what it is for, and the answers become the screen, then the tests.</li>
+                <li>One store holds the orders. The totals are counted from it, and never kept.</li>
+                <li>A form keeps its unfinished business to itself.</li>
+                <li>Each piece could be opened before the next one was begun. <Xref page="learn/30-journal">Lesson 30</Xref> does it again, for a program that you give away.</li>
+            </ul>
+            <Try>On the tab <em>To make</em>, show how many orders are left.</Try>
+            <Answer>
+                <Change file="book/book.fletx" text={"         one -> shown < 0 || one.step == shown).toList();\n" +
+                    "+    derived left = orders().filter(\n" +
+                    "+        one -> one.step == 0).toList().length;"}/>
+                <Change file="book/book.fletx" text={"                 <button aria-pressed={shown == 0}\n" +
+                    "                     onClick={() -> { shown = 0; }}>\n" +
+                    "-                    To make</button>\n" +
+                    "+                    To make {left}</button>"}/>
+                <p>It is counted from the orders, like the shelf. It goes down by itself when one is ready.</p>
+            </Answer>
+            <Try>An order that was handed over does not interest Lily any more. Take it out of <em>All</em>.</Try>
+            <Answer>
+                <Change file="book/book.fletx" text={"     derived some = orders().filter(\n" +
+                    "-        one -> shown < 0 || one.step == shown).toList();\n" +
+                    "+        one -> if (shown < 0) one.step < 2\n" +
+                    "+            else one.step == shown).toList();"}/>
+                <p>The order is still in the store. It is only out of sight, and a tab <em>Given</em> could bring it back.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

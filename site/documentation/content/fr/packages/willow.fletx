@@ -1,0 +1,61 @@
+// from: 56c8f4f8
+include std.dom;
+import site.{Page, Lead, Example, Excerpt};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une scène en 3D écrite avec des balises : une caméra, une lumière, des formes. <code>lilyframe.willow</code> trouve ce qui est hors de vue, fait les ombres et dit ce qui est sous le curseur.</Lead>
+        <Example id="packages/willow"/>
+        <p>Faites glisser pour tourner autour de la grenouille, tournez la molette pour vous approcher. La grenouille est faite de neuf boules, et sa feuille est une boule aplatie.</p>
+
+        <h2>L’ajouter</h2>
+        <p>Trois paquets : la scène, le dessin et les balises.</p>
+        <Excerpt id="packages/willow" file="project.pad"/>
+
+        <h2>Écrire la scène</h2>
+        <Excerpt id="packages/willow" file="main.fletx" lines="20-31"/>
+        <p>Donnez une taille à la <code>Scene</code> dans votre feuille de style. <code>label</code> dit à qui ne la voit pas ce qu’elle montre, et <code>fallback</code> prend sa place sans WebGL2.</p>
+        <p>Pour ce qui bouge à chaque image, gardez un <code>Thing</code> à vous, changez-le dans <code>onFrame</code> et donnez-le à un <code>Group</code> : rien n’est refabriqué. Pour quelques formes, un <code>state</code> est plus simple. Pour qui demande moins de mouvement, la scène dessine une image, et de nouveau quand la souris la tourne.</p>
+
+        <h2>Les balises</h2>
+        <table>
+            <thead><tr><th>Balise</th><th>Ce qu’elle prend</th></tr></thead>
+            <tbody>
+                <tr><td><code>Scene</code></td><td><code>label</code>, <code>className</code>, <code>ambient</code>, <code>onFrame</code>, <code>onDraw</code>, <code>own</code>, <code>fallback</code></td></tr>
+                <tr><td><code>Camera</code></td><td><code>at</code>, <code>look</code>, <code>angle</code>, <code>near</code>, <code>far</code>, <code>orbit</code>, <code>lowest</code></td></tr>
+                <tr><td><code>Light</code></td><td><code>kind</code> (<code>"sun"</code> ou <code>"lamp"</code>), <code>at</code>, <code>color</code>, <code>strength</code>, <code>reach</code>, <code>shadow</code></td></tr>
+                <tr><td><code>Box</code></td><td><code>shape</code> pour sa largeur, sa hauteur et sa profondeur</td></tr>
+                <tr><td><code>Sphere</code></td><td><code>rings</code> pour sa finesse</td></tr>
+                <tr><td><code>Plane</code></td><td>posé à plat ; <code>squares</code> pour le découper pour un shader</td></tr>
+                <tr><td><code>Mesh</code></td><td>n’importe quelle <code>Form</code>, faite une fois et gardée</td></tr>
+                <tr><td><code>Points</code></td><td>des points qu’aucune lumière n’atteint, larges de <code>dot</code> pixels</td></tr>
+                <tr><td><code>Model</code></td><td>un fichier <code>.glb</code>, <code>src</code></td></tr>
+                <tr><td><code>Group</code></td><td>ce qu’il tient bouge avec lui : <code>at</code>, <code>turn</code>, <code>size</code>, <code>thing</code></td></tr>
+                <tr><td><code>Effect</code></td><td>un shader sur toute l’image</td></tr>
+            </tbody>
+        </table>
+        <p>Les formes prennent <code>at</code>, <code>turn</code> (en radians), <code>size</code>, <code>material</code> ou <code>shader</code>. <code>onClick</code>, <code>onHover</code> et <code>onDrag</code> marchent sur les formes, les modèles et les groupes.</p>
+        <p><code>shadow</code> sur un soleil dit jusqu’où, autour de ce que la caméra regarde, il fait des ombres : plus c’est petit, plus elles sont nettes. Ce qui est transparent n’en fait pas, et <code>material.casts = false</code> retire une chose.</p>
+        <p>Un fichier <code>.glb</code> est lu comme s’il pouvait être hostile : 64 Mio au plus, chaque position vérifiée, aucune adresse suivie. Ses animations et ses squelettes sont laissés de côté, et la console le dit.</p>
+        <p>Le <code>host.flet</code> du paquet exporte <code>PageMaths</code> et <code>PageBytes</code> : des matrices et des octets de fichier plus rapides pour une page.</p>
+
+        <h2>La scène seule</h2>
+        <p><code>graphic.willow</code> ne connaît aucune page : un jeu peut s’en servir et dessiner la liste lui-même.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Ce que c’est</th></tr></thead>
+            <tbody>
+                <tr><td><code>Scene</code></td><td><code>root</code>, <code>camera</code>, <code>ambient</code> ; <code>frame(width, height)</code> donne les dessins, <code>under(x, y)</code> ce qui est sous un point</td></tr>
+                <tr><td><code>Thing</code></td><td><code>at</code>, <code>turn</code>, <code>size</code>, <code>isShown</code>, <code>add</code>, <code>leave</code></td></tr>
+                <tr><td><code>Mesh</code>, <code>Light</code>, <code>Camera</code></td><td>les choses de la scène</td></tr>
+                <tr><td><code>Hit</code></td><td><code>mesh</code>, <code>at</code>, <code>far</code></td></tr>
+                <tr><td><code>Form</code>, <code>Channel</code></td><td>des nombres pour chaque point</td></tr>
+                <tr><td><code>box</code>, <code>ball</code>, <code>plane</code>, <code>points</code></td><td>des formes prêtes</td></tr>
+                <tr><td><code>Material</code>, <code>Paint</code>, <code>Lights</code></td><td><code>Paint(color, roughness, metalness, glow, picture, mix, twoSided)</code> ; un <code>Material</code> à vous porte n’importe quel shader</td></tr>
+                <tr><td><code>Draw</code>, <code>Frame</code>, <code>Shade</code>, <code>Mix</code></td><td>ce que dessine un hôte : plein, par-dessus ou ajouté</td></tr>
+                <tr><td><code>Orbit</code></td><td>tourne une caméra autour de ce qu’elle regarde : <code>turn</code>, <code>nearer</code></td></tr>
+                <tr><td><code>Model</code>, <code>readGlb</code>, <code>Image</code></td><td>un <code>.glb</code> lu depuis des <code>Bytes</code></td></tr>
+                <tr><td><code>Json</code>, <code>readJson</code>, <code>Bytes</code>, <code>floatAt</code>, <code>Maths</code></td><td>ce qu’utilisent le lecteur de fichiers et la scène ; un hôte peut donner les siens</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

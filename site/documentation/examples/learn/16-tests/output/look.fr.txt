@@ -1,0 +1,2 @@
+  ok  trois amis partagent 30 (3 ms)
+froglight test: 1 passed, 0 failed, 1 in all, 13 ms

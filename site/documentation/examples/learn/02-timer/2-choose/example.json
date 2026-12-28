@@ -1,0 +1,19 @@
+{
+    "id": "learn/02-timer/2-choose",
+    "folder": "timer",
+    "after": "learn/02-timer/1-dial",
+    "order": [
+        "timer.fletx",
+        "timer.js",
+        "index.html",
+        "timer.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web timer -o out\nfroglight --site out --size 320x420",
+        "html": "froglight --site timer --size 320x420",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 400
+    }
+}

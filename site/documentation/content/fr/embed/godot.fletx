@@ -1,0 +1,35 @@
+// from: a0dc1dcf
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un seul nœud, <code>LilyFrameView</code>, montre une page sur une scène en 2D ou en 3D. Il marche depuis C# et depuis GDScript.</Lead>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion">
+            La page que montre l’exemple Godot, telle que la bibliothèque la dessine.
+        </Shot>
+
+        <h2>Installer</h2>
+        <p>Construisez les bibliothèques et préparez l’extension. Il faut l’édition .NET de Godot 4 (essayée avec Godot 4.8) et .NET 10.</p>
+        <Run command={"bash bindings/build.sh\nbash bindings/godot/pack.sh"} on="macOS"/>
+        <p>Copiez <code>addons/lilyframe</code> depuis <code>bindings/out/godot</code> dans votre projet, et ajoutez cette ligne à votre <code>.csproj</code>, pour que les bibliothèques accompagnent ce que Godot exporte :</p>
+        <Code file="game.csproj" text={"<Import Project=\"addons/lilyframe/LilyFrame.props\" />"}/>
+
+        <h2>Montrer une page</h2>
+        <p>Ajoutez un <code>LilyFrameView</code> à votre scène, nommez-le <code>Hud</code>, donnez-lui une taille, et réglez <em>File</em> sur <code>res://hud/hud.fletx</code>. C’est tout pour l’image. Il prend la souris, la molette, le pavé tactile, les touches et la méthode de saisie.</p>
+
+        <h2>Donner une valeur</h2>
+        <Code file="Main.cs" text={"public override void _Ready()\n{\n    Page hud = GetNode<LilyFrameView>(\"Hud\").Page!;\n    hud.Define(\"use\",\n        (string item) => GD.Print(item));\n    hud.Set(\"health\", 73);\n}"}/>
+        <p>La même chose en GDScript :</p>
+        <Code file="main.gd" text={"@onready var hud = $Hud\n\nfunc _ready() -> void:\n	hud.Define(\"use\", func(item): print(item))\n	hud.SetValue(\"health\", 73)"}/>
+
+        <h2>Recevoir un clic</h2>
+        <p>Définissez les fonctions que la page demande, comme ci-dessus. Un clic sur une case appelle <code>use</code>. Quand la page change une valeur, C# reçoit <code>OnChange&lt;int&gt;("health", …)</code> et GDScript le signal <code>ValueChanged</code>.</p>
+        <p>La page tourne sur le fil principal : vos fonctions peuvent donc utiliser toute la scène. <em>Threaded</em> lui donne un fil de la bibliothèque, pour qu’une page lente ne ralentisse jamais une image ; vos fonctions s’exécutent alors là, où la scène ne peut pas être utilisée.</p>
+
+        <h2>Tout l’exemple</h2>
+        <Excerpt id="embed/godot" file="World.cs"/>
+        <Run command={"bash bindings/run.sh godot hud"} on="macOS"/>
+        <p>Un jeu exporté lit ses pages sur le disque, à côté de l’exécutable. Compilez-les là avec <code>frog embed --release</code>.</p>
+    </Page>;
+}

@@ -15,7 +15,7 @@ import { bend, bends } from './bend.js'
 const FINE = self === top ? 7e6 : 1.5e6, QUICK = self === top ? 2.2e6 : 1e6, DOTS = 5.2e6 // the canvas never has more dots; nor has the machine while the camera moves; nor the page, drawn fine enough to bend
 const AWAY = 150 // how far one stands from the glass, in centimetres: always the same, nothing comes nearer
 const FLAT = [.968, .985] // a page that does not bend is a little smaller than the box of the picture, or the corners of the glass would hide its first tab; less so on the upright machine
-const least = tall => (tall ? 390 : innerWidth < 1200 ? 720 : clamp(innerWidth * .6, 800, 880)), ROOMY = 1.12 // a page is never narrower than that (just under 800, sites that go by 768 have a bar for a large window and no room for it); it has a little more room than its place in the window, so more of a site is seen
+const least = tall => (tall ? 390 : clamp(innerWidth * .6, 864, 900)), ROOMY = 1.12 // a page is never narrower than that (just under 800, sites that go by 768 have a bar for a large window and no room for it); it has a little more room than its place in the window, so more of a site is seen
 
 export function computer({ canvas, screen, place, lang = 'en', tape = 0, drawn = null, tall = false, ask = () => {}, shown: seen = () => {}, other = () => {} }) {
   const stage = canvas.parentElement, calm = matchMedia('(prefers-reduced-motion: reduce)').matches, inside = screen.querySelector('iframe') || screen

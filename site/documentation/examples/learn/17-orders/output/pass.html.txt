@@ -1,0 +1,4 @@
+  ok  a new order comes last (77 ms)
+  ok  nobody orders without a name (87 ms)
+  ok  a jar that is ready leaves the shelf (66 ms)
+froglight test: 3 passed, 0 failed, 3 in all, 231 ms

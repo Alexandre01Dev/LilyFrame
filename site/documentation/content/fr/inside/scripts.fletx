@@ -1,0 +1,25 @@
+// from: fe31aa22
+include std.dom;
+import site.{Page, Lead, Window, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Le script d’une page a besoin d’un moteur pour tourner, et d’un document à qui parler. LilyFrame apporte les deux.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="inside/page"/></div>
+        <Excerpt id="inside/page" file="notes.js"/>
+
+        <h2>Un document à lui</h2>
+        <p><code>document.querySelector</code> répond à partir d’un modèle de la page que le moteur tient pour les scripts. Quand le script le change, le changement part vers les parties qui stylent, placent et dessinent.</p>
+        <p>Un écran en Froglet construit pour le web arrive ici comme un script, lui aussi.</p>
+
+        <h2>Quel moteur</h2>
+        <p>La partie qui relie les scripts à la page est une bibliothèque à part. Construite sans option, elle prend QuickJS, un petit moteur. Elle peut être construite avec V8, le moteur de Chromium et de Node, ou avec JavaScriptCore ou Hermes. Un programme choisit par la bibliothèque qu’il charge : FrogLight lit <code>FROG_JSBRIDGE</code>, ou le paquet que nomme votre projet.</p>
+        <p>Les essais du DOM et des interfaces du web tournent avec V8 et avec QuickJS.</p>
+
+        <h2>Ce que voit un script</h2>
+        <p>La page, les interfaces habituelles du web, et <code>window.lilyframe</code> avec ce qui a été accordé. Voyez <Xref page="inside/safety">ce qu’une page peut toucher</Xref>.</p>
+
+        <h2>Où lire la suite</h2>
+        <p>Le dossier <code>native/lilyframe-jsbridge</code>.</p>
+    </Page>;
+}

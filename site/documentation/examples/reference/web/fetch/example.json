@@ -1,0 +1,17 @@
+{
+    "id": "reference/web/fetch",
+    "folder": "notes",
+    "order": [
+        "notes.js",
+        "pond.json",
+        "index.html",
+        "notes.css"
+    ],
+    "run": {
+        "html": "froglight --site notes --size 720x480",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 190
+    }
+}

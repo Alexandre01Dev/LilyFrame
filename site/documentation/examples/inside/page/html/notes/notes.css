@@ -1,0 +1,7 @@
+body { margin: 24px; font: 16px system-ui, sans-serif;
+  background: #f4f7f5; color: #1f2a22; }
+h1 { font-size: 24px; }
+.note { max-width: 190px; padding-left: 12px;
+  border-left: 4px solid #4f9e4a; }
+button { font: inherit; padding: 6px 14px; border-radius: 8px;
+  border: 1px solid #9bbfa5; background: white; }

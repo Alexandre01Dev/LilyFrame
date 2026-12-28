@@ -47,7 +47,7 @@ export function machine(pond, { lang = 'en', words: t }) {
   // ---- Without the machine: the browser stands on the glass of the picture.
   function stand(first) {
     if (!unbound?.loaded || pc || making) return; const m = upright.matches ? TALL : WIDE, r = picture.getBoundingClientRect(), p = pond.getBoundingClientRect(), k = r.width / m.wide, x = r.left - p.left + m.left * k, y = r.top - p.top + m.up * k
-    const least = upright.matches ? 390 : innerWidth < 1200 ? 720 : Math.min(880, Math.max(800, innerWidth * .6)), w = Math.round(Math.min(1280, Math.max(least, (upright.matches ? 21.6 : 36) * k * 1.12))), h = Math.round(w * m.ratio)
+    const least = upright.matches ? 390 : Math.min(900, Math.max(864, innerWidth * .6)), w = Math.round(Math.min(1280, Math.max(least, (upright.matches ? 21.6 : 36) * k * 1.12))), h = Math.round(w * m.ratio)
     const q = square(m.glass.map(([a, b]) => [x + a * m.fill * k, y - b * m.fill * k])).from
     Object.assign(screen.style, { width: w + 'px', height: h + 'px', transform: `matrix3d(${[q[0] / w, q[1] / w, 0, q[2] / w, q[3] / h, q[4] / h, 0, q[5] / h, 0, 0, 1, 0, q[6], q[7], 0, 1].map(v => +v.toFixed(9)).join()})`, visibility: '' }); frame.style.cssText = ''; screen.className = 'plain'
     if (first && !matchMedia('(prefers-reduced-motion: reduce)').matches) screen.animate([{ opacity: 0 }, { opacity: 1 }], 250)

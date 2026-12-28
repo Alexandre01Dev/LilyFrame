@@ -1,0 +1,89 @@
+// from: fc160788
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Term, Xref, InFroglet, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Aucun élément de HTML n’est une fleur. Un canvas est une feuille vide où vous dessinez ce que vous voulez, point par point. Voici un jardin que l’on plante d’un clic, sous un soleil qui suit votre main.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="learn/29-draw"/></div>
+        <p>Cliquez dans le ciel : une tige sort de terre et la fleur s’ouvre. Promenez la souris d’un côté à l’autre. C’est l’aube, puis midi, puis le soir. Vous allez le faire en quatre morceaux, puis faire un petit pas vers la carte graphique.</p>
+
+        <h2>Une fleur</h2>
+        <Example id="learn/29-draw/1-flower"/>
+        <p>Un <Term id="canvas">canvas</Term> ne sait pas ce qu’est une fleur. Il connaît des lignes, des cercles et des couleurs, et il prend vos ordres l’un après l’autre. <code>ctx</code>, le contexte 2D, est la main qui tient le pinceau.</p>
+        <p>Lisez la fonction <code>flower</code> comme si vous expliquiez à quelqu’un comment la dessiner :</p>
+        <ul>
+            <li><code>translate</code> pose la pointe du pinceau au milieu de la fleur.</li>
+            <li><code>rotate</code> tourne un peu la feuille. <code>ellipse</code> trace un pétale au-dessus du milieu, et <code>fill</code> le peint. Puis la feuille tourne encore, autant de fois qu’il y a de pétales.</li>
+            <li><code>save</code> et <code>restore</code> remettent la feuille comme elle était, pour le suivant qui dessine.</li>
+        </ul>
+        <InFroglet><p>Dans une page, un canvas en 2D se dessine avec un script. L’écran en Froglet contient le canvas, et <code>flowers.js</code> dessine dessus. <code>index.html</code> nomme les deux, l’écran d’abord.</p></InFroglet>
+        <p>Sur la plupart des écrans d’aujourd’hui, un pixel de la page fait deux points de large. Il faut le dire au canvas : <code>canvas.width</code> compte les points, et <code>scale</code> vous laisse continuer à penser en pixels. Sans ces lignes, la fleur est floue.</p>
+        <p><strong>À vous.</strong> Cherchez <code>petals: 9</code>, et écrivez <code>21</code>. Essayez ensuite <code>5</code>.</p>
+
+        <h2>Planter d’un clic</h2>
+        <Example id="learn/29-draw/2-plant"/>
+        <p>Une fois la fleur peinte, le canvas l’a oubliée. Il ne reste que des points. C’est donc le programme qui se souvient : <code>flowers</code> est une liste, et chaque clic y ajoute un endroit, une couleur et un nombre de pétales.</p>
+        <p>Puis <code>draw</code> efface la feuille et repeint toute la liste. Donner sa valeur à <code>canvas.width</code> suffit à l’effacer. C’est beaucoup de travail pour une fleur de plus, semble-t-il, et c’est pourtant la façon habituelle : la liste est la vérité, et l’image se fait à partir d’elle. Vos écrans marchent ainsi depuis la <Xref page="learn/02-timer">leçon 2</Xref>.</p>
+        <InFroglet><p>Les quatre pots sont des boutons de l’écran. Un clic change l’état <code>colour</code>, pour l’anneau blanc, et <code>send("colour", next)</code> prévient le script. Il l’entend dans <code>globalThis.froglet</code>, comme à la <Xref page="learn/22-node">leçon 22</Xref>.</p></InFroglet>
+        <p><strong>À vous.</strong> Dans la fonction <code>draw</code>, écrivez <code>flowers.slice(-3)</code> à la place de <code>flowers</code>. Il ne reste au jardin que les trois dernières fleurs.</p>
+
+        <h2>Les laisser pousser</h2>
+        <Example id="learn/29-draw/3-grow"/>
+        <p>Chaque fleur sait maintenant quand elle est née, <code>born</code>. Quand on la dessine, <code>age</code> va de 0 à 1 en une seconde. La tige prend la première moitié pour monter, et la fleur la seconde pour s’ouvrir.</p>
+        <p><code>requestAnimationFrame</code> demande à LilyFrame de vous appeler avant la prochaine image. À la fin de <code>draw</code>, on redemande si quelque chose pousse encore, et seulement alors. Quand la dernière fleur est ouverte, la page se repose : la <Xref page="learn/24-light">leçon 24</Xref> a dit ce que l’on y gagne.</p>
+        <p><strong>À vous.</strong> Écrivez <code>4000</code> à la place de <code>1000</code>, et plantez trois fleurs d’un coup.</p>
+
+        <h2>La lumière</h2>
+        <Example id="learn/29-draw/4-light"/>
+        <p>Le ciel se peint en premier, derrière tout le reste. <code>createLinearGradient</code> va du haut vers le bas, <code>createRadialGradient</code> fait la lueur autour du soleil.</p>
+        <p><code>noon</code>, « midi », vaut 1 quand le soleil est au milieu, et 0 sur les deux côtés. Les deux couleurs du ciel se calculent à partir de lui. Un seul nombre, et l’heure change.</p>
+        <p>La souris ne dessine rien elle-même. Elle déplace <code>sun</code>, puis demande une image avec <code>again()</code>. Dix mouvements entre deux images font un dessin, et non dix.</p>
+        <p><strong>À vous.</strong> Dans la fonction <code>light</code>, écrivez <code>120</code> à la place de <code>34</code>. Voilà un bien grand soleil.</p>
+
+        <h2>Un petit pas vers la carte graphique</h2>
+        <p>Un canvas en 2D se dessine forme après forme. Pour de l’eau, de la fumée ou mille lumières, on aimerait donner une couleur à chaque point, tous en même temps. C’est ce que fait la carte graphique, à travers WebGL. Cliquez sur l’eau :</p>
+        <Example id="learn/29-draw/5-water"/>
+        <p>Vous écrivez un <Term id="shader">shader</Term>, un petit programme dans un langage à lui, GLSL. La carte l’exécute une fois pour chaque point de l’image. En voici le cœur :</p>
+        <Excerpt id="learn/29-draw/5-water" file="card.flet" lines="23-33" mark="25-27"/>
+        <ul>
+            <li><code>gl_FragCoord</code> est le point qui demande sa couleur.</li>
+            <li><code>stone</code> et <code>age</code> viennent de votre programme : où la pierre est tombée, et depuis combien de temps.</li>
+            <li><code>far</code> est la distance jusqu’au rond, et <code>sin</code> en fait des vagues. Les deux <code>exp</code> les laissent mourir, avec la distance et avec le temps.</li>
+        </ul>
+        <p>Autour de lui, <code>prepare</code> donne le shader à la carte et <code>draw</code> envoie les nombres. Ces lignes sont presque les mêmes dans tous les programmes : vous pouvez les garder.</p>
+        <p><strong>À vous.</strong> Écrivez <code>200.0</code> à la place de <code>70.0</code>, puis <code>20.0</code>. Les vagues se serrent, puis s’écartent.</p>
+        <p>Pour aller plus loin : <Xref page="reference/web/canvas">tout ce qu’un canvas sait dessiner</Xref>, <Xref page="reference/web/webgl">WebGL</Xref>, et <Xref page="packages/graphic">lilyframe.graphic</Xref> pour des scènes en trois dimensions.</p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Un jardin que personne d’autre n’a planté de la même façon.</p>
+        <Folder id="learn/29-draw"/>
+
+        <Recap>
+            <ul>
+                <li>Un canvas prend des ordres et les oublie. Le programme garde la liste, et la redessine.</li>
+                <li>Un dessin net a autant de points que l’écran.</li>
+                <li>On demande une autre image quand quelque chose bouge, et pas autrement.</li>
+                <li>Un shader donne une couleur à chaque point, sur la carte graphique.</li>
+                <li>Avant un canvas, pensez à CSS et à SVG : les pots de la <Xref page="learn/17-orders">leçon 17</Xref> n’en avaient pas besoin, et un lecteur d’écran sait les lire.</li>
+            </ul>
+            <Try>Le soir, les fleurs se ferment. Rendez-les plus petites quand le soleil part sur un côté.</Try>
+            <Answer>
+                <Change file="garden/flowers.js" text={"-  const open = Math.max(0, age * 2 - 1);\n" +
+                    "+  const noon = 1 - Math.abs(sun.x * 2 - 1);\n" +
+                    "+  const open = Math.max(0, age * 2 - 1) * (0.5 + noon / 2);"}/>
+                <p><code>sun</code> était déjà là. Tout ce que l’on dessine peut le lire.</p>
+            </Answer>
+            <Try>La dernière fleur était une erreur. La touche <kbd>Retour arrière</kbd> devrait la reprendre.</Try>
+            <Answer>
+                <Change file="garden/flowers.js" text={"+addEventListener(\"keydown\", (e) => {\n" +
+                    "+  if (e.key === \"Backspace\") {\n" +
+                    "+    flowers.pop();\n" +
+                    "+    again();\n" +
+                    "+  }\n" +
+                    "+});"}/>
+                <p>Rien ne s’efface du canvas. La liste est plus courte, et le jardin se redessine à partir d’elle.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

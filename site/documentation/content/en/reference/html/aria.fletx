@@ -1,0 +1,60 @@
+include std.dom;
+import site.{Page, Lead, Example, Yet, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A screen reader says what each thing is, what it is called and in which state it is. The elements of HTML give all three, when you pick the right one.</Lead>
+        <Example id="reference/html/aria"/>
+        <p>The cross button shows a sign and says <em>Close the pond</em>: the words are in the page, and the style sheet keeps them out of sight.</p>
+        <h2>Roles</h2>
+        <p>The role is what the thing is. LilyFrame gives these, and a test finds them with <code>page.getByRole()</code>. The last column says where a screen reader takes the name from.</p>
+        <table>
+            <thead><tr><th>Element</th><th>Role</th><th>Its name comes from</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;button&gt;</code></td><td><code>button</code></td><td>its words</td></tr>
+                <tr><td><code>&lt;a href&gt;</code></td><td><code>link</code></td><td>its words</td></tr>
+                <tr><td><code>&lt;h1&gt;</code> … <code>&lt;h6&gt;</code></td><td><code>heading</code></td><td>its words</td></tr>
+                <tr><td><code>&lt;img&gt;</code></td><td><code>img</code></td><td><code>alt</code></td></tr>
+                <tr><td><code>&lt;input&gt;</code>, <code>&lt;textarea&gt;</code></td><td><code>textbox</code></td><td>the <code>&lt;label for&gt;</code> of its <code>id</code></td></tr>
+                <tr><td><code>&lt;input type="checkbox"&gt;</code></td><td><code>checkbox</code></td><td>the label beside it</td></tr>
+                <tr><td><code>&lt;input type="radio"&gt;</code></td><td><code>radio</code></td><td>the label beside it</td></tr>
+                <tr><td><code>&lt;input type="range"&gt;</code></td><td><code>slider</code></td><td>the label beside it</td></tr>
+                <tr><td><code>&lt;select&gt;</code></td><td><code>combobox</code></td><td>the label beside it</td></tr>
+                <tr><td><code>&lt;option&gt;</code></td><td><code>option</code></td><td>its words</td></tr>
+                <tr><td><code>&lt;progress&gt;</code></td><td><code>progressbar</code></td><td>the label beside it</td></tr>
+                <tr><td><code>&lt;meter&gt;</code></td><td><code>meter</code></td><td>the label beside it</td></tr>
+                <tr><td><code>&lt;ul&gt;</code>, <code>&lt;ol&gt;</code></td><td><code>list</code></td><td>what it holds</td></tr>
+                <tr><td><code>&lt;li&gt;</code></td><td><code>listitem</code></td><td>its words</td></tr>
+                <tr><td><code>&lt;header&gt;</code></td><td><code>banner</code></td><td>what it holds</td></tr>
+                <tr><td><code>&lt;nav&gt;</code></td><td><code>navigation</code></td><td>what it holds</td></tr>
+                <tr><td><code>&lt;main&gt;</code></td><td><code>main</code></td><td>what it holds</td></tr>
+                <tr><td><code>&lt;footer&gt;</code></td><td><code>contentinfo</code></td><td>what it holds</td></tr>
+                <tr><td><code>&lt;table&gt;</code></td><td><code>table</code></td><td>what it holds</td></tr>
+                <tr><td><code>&lt;tr&gt;</code></td><td><code>row</code></td><td>what it holds</td></tr>
+                <tr><td><code>&lt;td&gt;</code></td><td><code>cell</code></td><td>its words</td></tr>
+                <tr><td><code>&lt;th&gt;</code></td><td><code>columnheader</code></td><td>its words</td></tr>
+                <tr><td><code>&lt;dialog&gt;</code></td><td><code>dialog</code></td><td>what it holds</td></tr>
+            </tbody>
+        </table>
+        <Code file="pond.test.flet" text={"test(\"names\") {\n" +
+            "  expect(page.getByRole(\"heading\", { name: \"The pond\" }))\n" +
+            "    .toHaveCount(1);\n" +
+            "  expect(page.getByRole(\"textbox\", { name: \"Your name\" }))\n" +
+            "    .toHaveCount(1);\n" +
+            "  expect(page.getByRole(\"button\", { name: \"Close the pond\" }))\n" +
+            "    .toHaveCount(1);\n" +
+            "}"}/>
+        <h2>Give a name</h2>
+        <ul>
+            <li>Put words in the button. When only a sign should show, hide the words with a class, as the example does with <code>.sr</code>, and not with <code>display: none</code>.</li>
+            <li>Give each field an <code>id</code> and a <code>&lt;label for&gt;</code> with the same word.</li>
+            <li>Write <code>alt</code> on each picture, and <code>alt=""</code> on a picture that says nothing.</li>
+            <li>Use <code>&lt;button&gt;</code>, <code>&lt;a&gt;</code> and <code>&lt;nav&gt;</code> before <code>role="…"</code>: the element brings its keyboard along with its role.</li>
+        </ul>
+        <p>In a test, reach a box to tick or a radio button by the words beside it, with <code>page.getByText()</code>.</p>
+        <h2>States</h2>
+        <p>A state is said from the element itself: <code>checked</code>, <code>disabled</code>, <code>required</code>, the <code>open</code> of a <code>&lt;details&gt;</code>. Set the property or the attribute, and there is nothing to add.</p>
+        <h2>In a FrogLight window</h2>
+        <p>The system’s screen reader reading a FrogLight window: <Yet/> The roles and names above are what it will be told. The same page built for the web is read today by the screen reader of the browser.</p>
+    </Page>;
+}

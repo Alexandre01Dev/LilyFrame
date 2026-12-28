@@ -1,0 +1,92 @@
+// from: 21b85a5f
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page commence par quelques éléments que personne ne voit. Ils lui donnent son nom, sa langue, son style et son script.</Lead>
+        <Example id="reference/html/document"/>
+        <p>Changez le texte de <code>&lt;title&gt;</code> dans le code ci-dessus, ou la couleur de <code>h1</code> dans <code>&lt;style&gt;</code> : la fenêtre suit.</p>
+        <h3 id="el-html"><code>&lt;html&gt;</code></h3>
+        <p>La racine de la page : tous les autres éléments sont dedans.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>lang</code></td><td>la langue du texte. Elle choisit les guillemets de <code>&lt;q&gt;</code></td></tr>
+                <tr><td><code>dir</code></td><td><code>ltr</code>, <code>rtl</code> ou <code>auto</code> : le sens de l’écriture</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : un bloc, avec une hauteur de ligne <code>normal</code>.</p>
+        <h3 id="el-head"><code>&lt;head&gt;</code></h3>
+        <p>Contient ce qui décrit la page : titre, feuilles de style, scripts.</p>
+        <p>Au départ : rien, tout son contenu est caché.</p>
+        <h3 id="el-title"><code>&lt;title&gt;</code></h3>
+        <p>Le nom de la page. Un script le lit et l’écrit avec <code>document.title</code>, et une fenêtre ouverte avec <code>--app</code> l’affiche dans sa barre de titre.</p>
+        <p>Au départ : rien dans la page.</p>
+        <h3 id="el-meta"><code>&lt;meta&gt;</code></h3>
+        <p>Un renseignement sur la page, pour le moteur.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>charset</code></td><td>l’encodage du fichier, <code>utf-8</code></td></tr>
+                <tr><td><code>name="viewport"</code></td><td>avec <code>content="width=1280"</code>, un téléphone ou une tablette met la page en forme sur 1280 px de large, puis la réduit pour qu’elle tienne</td></tr>
+                <tr><td><code>name="color-scheme"</code></td><td>les thèmes pour lesquels la page est faite, <code>light dark</code></td></tr>
+                <tr><td><code>content</code>, <code>http-equiv</code></td><td>la valeur qui va avec <code>name</code>, ou avec un en-tête de la page</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien.</p>
+        <h3 id="el-link"><code>&lt;link&gt;</code></h3>
+        <p>Apporte un autre fichier à la page, le plus souvent une feuille de style.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>rel="stylesheet"</code></td><td>le fichier est une feuille de style</td></tr>
+                <tr><td><code>href</code></td><td>où se trouve le fichier, vu depuis la page</td></tr>
+                <tr><td><code>media</code></td><td>l’utiliser quand cette condition est vraie, par exemple <code>(max-width: 500px)</code></td></tr>
+                <tr><td><code>disabled</code></td><td>laisser la feuille de côté</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien.</p>
+        <h3 id="el-style"><code>&lt;style&gt;</code></h3>
+        <p>Une feuille de style écrite dans la page.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>media</code></td><td>la condition sous laquelle les règles s’appliquent</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien.</p>
+        <h3 id="el-script"><code>&lt;script&gt;</code></h3>
+        <p>Du JavaScript, dans la page ou dans un fichier.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>src</code></td><td>le fichier du script</td></tr>
+                <tr><td><code>type</code></td><td><code>module</code> pour un script qui utilise <code>import</code>, <code>importmap</code> pour des noms courts de modules</td></tr>
+                <tr><td><code>defer</code></td><td>l’exécuter une fois la page lue</td></tr>
+                <tr><td><code>async</code></td><td>l’exécuter dès que le fichier est arrivé</td></tr>
+                <tr><td><code>nomodule</code></td><td>ignoré, puisque les modules s’exécutent</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien.</p>
+        <p>Attention. Un script placé avant les éléments qu’il cherche ne les trouve pas. Mettez-le à la fin de la page, ou donnez-lui <code>defer</code> ou <code>type="module"</code>.</p>
+        <h3 id="el-noscript"><code>&lt;noscript&gt;</code></h3>
+        <p>Ce qu’il faut montrer quand les scripts ne s’exécutent pas.</p>
+        <p>Au départ : rien tant que les scripts s’exécutent. <code>froglight --scripts off</code> le montre.</p>
+        <h3 id="el-base"><code>&lt;base&gt;</code></h3>
+        <p>Indique à partir d’où se comptent les adresses relatives de la page.</p>
+        <table>
+            <thead><tr><th>Attribut</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>href</code></td><td>le dossier ou l’adresse de départ</td></tr>
+                <tr><td><code>target</code></td><td>où les liens s’ouvrent quand ils ne le disent pas</td></tr>
+            </tbody>
+        </table>
+        <p>Au départ : rien.</p>
+        <p>Attention. Il change toutes les adresses qui le suivent, images et liens compris.</p>
+        <h3 id="el-body"><code>&lt;body&gt;</code></h3>
+        <p>Tout ce que l’on voit.</p>
+        <p>Au départ : un bloc avec une marge de 8 px de chaque côté.</p>
+        <p>Attention. Pour un fond ou une barre qui touche les bords de la fenêtre, écrivez <code>body {"{"} margin: 0; {"}"}</code>.</p>
+    </Page>;
+}

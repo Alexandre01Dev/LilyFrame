@@ -1,0 +1,169 @@
+include std.webgl;
+import sums.{pi, mix, sine, cosine, ease, size, root};
+import shapes.{Shape};
+import solid.{Mesh, Look, Thing, Sight, mul, move, sized, turnX, turnY, pane};
+import devices.{Solid, Held, Rising, solidOf};
+
+// How an open window stands in space: the same eye and the same sizes as site/home/pond/stand.js and design/ecrans/gadgets.js. One and the same eye for the page, which the
+// browser turns, and for the solids around it, which the graphics card draws, so that they fit to the pixel.
+
+/// What an open screen becomes. wide, tall: the room it takes; most: how large at most; yaw: how it stands turned; swing: how far it turns on its
+/// way; lens: how far the eye is; the screen: how wide, how high, its corners, how high its middle stands, how far back, how it leans. fill: how much of the picture it may take in
+/// width, 0 for the usual; stay: how long it stays when it comes by alone.
+export record Device { wide: Float, tall: Float, most: Float, yaw: Float, swing: Float, lens: Float, screen: Float, high: Float, round_: Float, y: Float, z: Float, lean: Float, pitch: Float, afloat: Float, fill: Float, stay: Float }
+
+fun hand(v: Shape, u: Float): Device {
+    return Device(wide: v.wide * u + 40.0, tall: v.high * u + 18.0, most: 1.35, yaw: 0.34, swing: 0.9, lens: 1700.0, screen: v.wide * u, high: v.high * u, round_: v.corner * u, y: v.high * u / 2.0 + 5.0, z: 0.0, lean: 0.0, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 4.6);
+}
+export fun deviceOf(v: Shape): Device {
+    const a = v.wide;
+    const b = v.high;
+    if (v.kind == "iphone") { return hand(v, 1.9); }
+    if (v.kind == "android") { return hand(v, 1.84); }
+    if (v.kind == "tablet") { return hand(v, 1.76); }
+    if (v.kind == "watch") { return Device(wide: 300.0, tall: 376.0, most: 1.5, yaw: 0.44, swing: 0.8, lens: 1500.0, screen: 214.0, high: 214.0 * b / a, round_: v.corner * 214.0 / a, y: 176.0, z: 0.0, lean: 0.0, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 4.6); }
+    if (v.kind == "web") { return Device(wide: a * 1.62 + 40.0, tall: b * 1.62 + 116.0, most: 1.2, yaw: 0.3, swing: 0.7, lens: 2300.0, screen: a * 1.62, high: b * 1.62, round_: v.corner * 1.62, y: 104.0 + b * 0.81, z: 0.0, lean: 0.0, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 4.6); }
+    if (v.kind == "dial") { return Device(wide: 372.0, tall: 392.0, most: 1.3, yaw: 0.42, swing: 0.8, lens: 1500.0, screen: 266.0, high: 266.0, round_: 133.0, y: 208.0, z: 0.0, lean: 0.12, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 7.4); }
+    if (v.kind == "car") { return Device(wide: 1022.0, tall: 419.0, most: 1.24, yaw: 0.1, swing: 0.42, lens: 2900.0, screen: 940.0, high: 271.0, round_: 26.0, y: 269.5, z: 0.0, lean: 0.07, pitch: 0.0, afloat: 0.0, fill: 0.76, stay: 8.2); }
+    if (v.kind == "car-tall") { return Device(wide: 502.0, tall: 520.0, most: 1.24, yaw: 0.1, swing: 0.42, lens: 2900.0, screen: 420.0, high: 372.0, round_: 26.0, y: 320.0, z: 0.0, lean: 0.07, pitch: 0.0, afloat: 0.0, fill: 0.92, stay: 8.2); }
+    return Device(wide: 756.0, tall: 500.0, most: 1.2, yaw: 0.3, swing: 0.5, lens: 2900.0, screen: 624.0, high: 390.0, round_: 6.0, y: 16.0 + 212.0 * cosine(0.2), z: -212.0 * sine(0.2), lean: 0.2, pitch: 0.17, afloat: 418.0, fill: 0.0, stay: 4.6);
+}
+
+const GLASS: Look = Look(128, 128, 128, [0.5, 0.0, 0.0, 0.0]);
+const PANE: Mesh = pane();
+fun edge(v: Float, S: Float, L: Float, g: Float): Float { return if (size(v) > S / 2.0) (if (v < 0.0) -1.0 else 1.0) * (L / 2.0 + (size(v) - S / 2.0) * g) else v * L / S; }
+/// The solids of a device. w, h: the size of its screen now; g: how far its body has grown; u: how far the rest has come.
+fun build(d: Device, s: Solid, Q: Float32Array, w: Float, h: Float, g: Float, u: Float): List<Thing> {
+    var l: List<Thing> = [];
+    if (g > 0.01) {
+        for (p in s.body) {
+            const k: Float = max(0.01, ease(0.3, 1.0, g));
+            const at = if (p.wide > 0.0) mul(mul(Q, move(p.x * w / d.screen, p.y * h / d.high, p.z * g)), sized((w + (p.wide - d.screen) * g) / p.wide, (h + (p.high - d.high) * g) / p.high, g))
+                else mul(mul(Q, move(edge(p.x, d.screen, w, g), edge(p.y, d.high, h, g), p.z * g)), sized(k, k, k));
+            l.add(Thing(p.mesh, p.look, at));
+        }
+    }
+    if (u > 0.004) { for (p in s.around) { l.add(Thing(p.mesh, p.look, p.come(u))); } }
+    return l;
+}
+/// How far from its axis a device reaches, and how high, whatever way it turns.
+fun bounds(d: Device, s: Solid) {
+    var r: Float = 0.0;
+    var top: Float = 0.0;
+    for (one in build(d, s, mul(move(0.0, d.y, d.z), turnX(-d.lean)), d.screen, d.high, 1.0, 1.0)) {
+        const A = one.at;
+        const p = one.mesh.p;
+        for (i in 0..one.mesh.points) {
+            const x = p.get(i * 6);
+            const y = p.get(i * 6 + 1);
+            const z = p.get(i * 6 + 2);
+            const X: Float = A.get(0) * x + A.get(4) * y + A.get(8) * z + A.get(12);
+            const Z: Float = A.get(2) * x + A.get(6) * y + A.get(10) * z + A.get(14);
+            const Y: Float = A.get(1) * x + A.get(5) * y + A.get(9) * z + A.get(13);
+            const l: Float = X * X + Z * Z;
+            r = max(r, l);
+            top = max(top, Y);
+        }
+    }
+    s.reach = root(r);
+    s.top = top;
+}
+
+/// Where a window stands now. css: the place of its page; under: how many of its pixels are still in the water; k: how large a pixel of it is; middle: how high its middle is on the picture;
+/// box: the part of the picture that its device takes; things: the solids.
+export class Stood {
+    var css: String = ""
+    var under: Float = 0.0
+    var wide: Float = 0.0
+    var high: Float = 0.0
+    var middle: Float = 0.0
+    var left: Float = 0.0
+    var top: Float = 0.0
+    var right: Float = 0.0
+    var bottom: Float = 0.0
+    var things: List<Thing> = []
+    var M: Float32Array
+    var T: Float32Array
+    var x: Float = 0.0
+    var foot: Float = 0.0
+    var eye: Float = 0.0
+    var lens: Float = 1.0
+    var near: Float = 0.0
+    var far: Float = 1.0
+    var c: Float = 1.0
+    var grown: Float = 0.0
+    var cut: Float = 0.0
+    init() { this.M = Float32Array(16); this.T = Float32Array(16); }
+    /// How one looks at the solids in this rectangle of the picture, or in the water, whose picture is kept upside down.
+    fun sight(x: Float, y: Float, w: Float, h: Float, water: Bool): Sight {
+        const L = this.lens;
+        const n: Float = (this.far + this.near) / (this.far - this.near);
+        const out: Float = if (water) -1.0 else 1.0;
+        const P = Float32Array([2.0 / w, 0.0, 0.0, 0.0, 0.0, -2.0 / h * out, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -2.0 * x / w - 1.0, (1.0 + 2.0 * y / h) * out, 0.0, 1.0]);
+        const E = Float32Array([1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, -this.x / L, (this.eye - this.foot) / L, -n / L, -1.0 / L, this.x, this.foot, n - 2.0 * this.far * this.near / ((this.far - this.near) * L), 1.0]);
+        const s = Sight();
+        s.M = this.M;
+        s.V = if (water) mul(mul(P, E), sized(1.0, -1.0, 1.0)) else mul(P, E);
+        s.eye = if (water) -this.eye else this.eye;
+        s.lens = L;
+        s.cut = this.cut;
+        s.lamp = [this.T.get(12), this.T.get(13), this.T.get(14)];
+        s.lampSize = [this.wide / 2.0, this.high / 2.0];
+        for (i in 0..3) { for (j in 0..3) { s.lampTurn.set(i * 3 + j, this.T.get(i * 4 + j) / this.c); } }
+        s.shine = this.grown;
+        return s;
+    }
+}
+fun number(v: Float): String { return v.toFixed(9); }
+
+/// o: 0 in the row, 1 open. x, foot: where it stands on the picture; eye: how high the horizon is above its foot; under: how deep it is.
+/// k0, k1: how large a pixel of the page is at both ends; c: the scale of the device; yaw, pitch: how it is turned.
+export fun stand(d: Device, shape: Shape, o: Float, x: Float, foot: Float, eye: Float, under: Float, k0: Float, k1: Float, c: Float, yaw: Float, pitch: Float): Stood {
+    const s = solidOf(shape);
+    if (s.reach == 0.0) { bounds(d, s); }
+    const L: Float = d.lens * max(0.7, c);
+    const g = ease(0.08, 0.72, o);
+    const u = ease(0.28, 1.0, o);
+    const k = mix(k0, k1, o);
+    const wide: Float = shape.wide * k / c;
+    const high: Float = shape.high * k / c;
+    const mid: Float = mix((shape.high * k0 / 2.0 - under) / c, d.y, o) + sine(pi() * o) * 12.0;
+    const tilt: Float = pitch * u;
+    const lift: Float = d.afloat * sine(tilt) * u * c;
+    const M = mul(mul(mul(move(0.0, lift, 0.0), turnY(yaw)), turnX(tilt)), sized(c, c, c));
+    const Q = mul(move(0.0, mid, d.z * o), turnX(-d.lean * o));
+    const T = mul(M, Q);
+    const seen = Float32Array([1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, -x / L, (eye - foot) / L, 0.0, -1.0 / L, x, foot, 0.0, 1.0]);
+    const page = Float32Array([k / c, 0.0, 0.0, 0.0, 0.0, -k / c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -wide / 2.0, high / 2.0, 0.0, 1.0]);
+    const m = mul(mul(seen, T), page);
+    const r = Stood();
+    r.css = "matrix3d(" + number(m.get(0)) + "," + number(m.get(1)) + ",0," + number(m.get(3)) + "," + number(m.get(4)) + "," + number(m.get(5)) + ",0," + number(m.get(7)) + ",0,0,1,0," + number(m.get(12)) + "," + number(m.get(13)) + ",0," + number(m.get(15)) + ")";
+    const wet: Float = (high / 2.0 - mid) * c / k;
+    r.under = if (lift != 0.0) 0.0 else max(0.0, wet);
+    r.wide = shape.wide * k;
+    r.high = shape.high * k;
+    r.middle = foot - mid * c - lift;
+    r.M = M;
+    r.T = T;
+    r.x = x;
+    r.foot = foot;
+    r.eye = eye;
+    r.lens = L;
+    r.c = c;
+    r.grown = g;
+    r.cut = if (d.afloat > 0.0) -100000.0 else 2.5;
+    const R: Float = s.reach * c;
+    const near: Float = L / (L - R);
+    const tall: Float = max(s.top, high) * c + lift;
+    r.near = L - R * 1.1 - 20.0;
+    r.far = L + R * 1.1 + 40.0;
+    r.left = x - R * near - 4.0;
+    r.right = x + R * near + 4.0;
+    r.top = foot - tall * near - 24.0;
+    r.bottom = foot + eye * (near - 1.0) + 14.0;
+    r.things = build(d, s, Q, wide, high, g, u);
+    const glass = Thing(PANE, GLASS, mul(Q, sized(wide / 2.0, high / 2.0, 1.0)));
+    glass.glass = [wide / 2.0, high / 2.0, mix(9.0 / c, d.round_, o)];
+    r.things.add(glass);
+    return r;
+}

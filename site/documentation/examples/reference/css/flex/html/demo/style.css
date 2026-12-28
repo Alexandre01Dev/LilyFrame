@@ -1,0 +1,25 @@
+body {
+  margin: 20px;
+  font: 16px/1.4 system-ui, sans-serif;
+  color: #1d3326;
+  background: #f4f7f5;
+}
+.bar {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  height: 160px;
+  padding: 8px;
+  border-radius: 10px;
+  background: white;
+}
+span {
+  padding: 8px 16px;
+  border-radius: 8px;
+  color: white;
+  background: #2f7d55;
+}
+.tall { align-self: stretch; }
+.grow { flex-grow: 0; }

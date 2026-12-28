@@ -1,0 +1,4 @@
+include std.dom;
+
+/// The same in a browser, which has no folder: it keeps the ink itself.
+export fun keep(ink: String): Void { localStorage.setItem("lotus", ink); }

@@ -1,0 +1,28 @@
+body {
+  margin: 0;
+  background: #f4f7f5;
+  color: #173b36;
+  font: 16px/1.45 system-ui, sans-serif;
+}
+main { padding: 22px 24px; }
+h1 { margin: 0 0 14px; font-size: 22px; line-height: 1.25; }
+ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+button {
+  width: 100%;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: #dff3e4;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+button:focus-visible { outline: 3px solid #b4466f; }
+p { margin: 16px 0 0; }

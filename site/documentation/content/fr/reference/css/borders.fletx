@@ -1,0 +1,70 @@
+// from: 9373006e
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Les bordures, les coins et les ombres dessinent le bord d’une boîte : un trait autour, des coins ronds ou coupés, une ombre douce qui la détache de la page.</Lead>
+        <Example id="reference/css/borders"/>
+        <p>Écrivez <code>bevel</code> ou <code>scoop</code> à la place de <code>squircle</code>, ou changez les nombres d’une ombre.</p>
+        <h2>Le trait</h2>
+        <h3><code>border</code></h3>
+        <p>Règle l’épaisseur, le style et la couleur des quatre côtés : <code>border: 2px solid teal</code>.</p>
+        <h3><code>border-width</code>, <code>border-style</code>, <code>border-color</code></h3>
+        <p>Une valeur pour tous les côtés, ou deux, trois, quatre, en faisant le tour depuis le haut. Une bordure sans style ne se dessine pas.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>solid</code>, <code>dashed</code>, <code>dotted</code></td><td>Un trait, des tirets, des points.</td></tr>
+            <tr><td><code>double</code></td><td>Deux traits.</td></tr>
+            <tr><td><code>groove</code>, <code>ridge</code>, <code>inset</code>, <code>outset</code></td><td>Un relief fait d’une teinte claire et d’une foncée.</td></tr>
+            <tr><td><code>none</code>, <code>hidden</code></td><td>Pas de trait.</td></tr>
+            <tr><td><code>thin</code>, <code>medium</code>, <code>thick</code></td><td>Des épaisseurs, en plus de toute longueur.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>medium</code> pour l’épaisseur, <code>none</code> pour le style, <code>currentcolor</code> pour la couleur. Les enfants n’en héritent pas.</p>
+        <p>Chaque côté a les siennes : <code>border-top</code>, <code>border-right</code>, <code>border-bottom</code>, <code>border-left</code>, et pour chacune les <code>-width</code>, <code>-style</code> et <code>-color</code> : <code>border-top-width</code>, <code>border-top-style</code>, <code>border-top-color</code>, <code>border-right-width</code>, <code>border-right-style</code>, <code>border-right-color</code>, <code>border-bottom-width</code>, <code>border-bottom-style</code>, <code>border-bottom-color</code>, <code>border-left-width</code>, <code>border-left-style</code>, <code>border-left-color</code>.</p>
+        <p>De même, selon le sens de l’écriture : <code>border-block</code>, <code>border-block-start</code>, <code>border-block-end</code>, <code>border-inline</code>, <code>border-inline-start</code>, <code>border-inline-end</code>, avec <code>border-block-width</code>, <code>border-block-style</code>, <code>border-block-color</code>, <code>border-block-start-width</code>, <code>border-block-start-style</code>, <code>border-block-start-color</code>, <code>border-block-end-width</code>, <code>border-block-end-style</code>, <code>border-block-end-color</code>, <code>border-inline-width</code>, <code>border-inline-style</code>, <code>border-inline-color</code>, <code>border-inline-start-width</code>, <code>border-inline-start-style</code>, <code>border-inline-start-color</code>, <code>border-inline-end-width</code>, <code>border-inline-end-style</code>, <code>border-inline-end-color</code>.</p>
+        <h2>Les coins</h2>
+        <h3><code>border-radius</code></h3>
+        <p>Arrondit les coins : <code>12px</code>, <code>50%</code> pour un ovale ou un cercle, quatre valeurs pour les quatre coins, ou <code>60px / 20px</code> pour une courbe large et basse.</p>
+        <p>Chaque coin : <code>border-top-left-radius</code>, <code>border-top-right-radius</code>, <code>border-bottom-right-radius</code>, <code>border-bottom-left-radius</code>, <code>border-start-start-radius</code>, <code>border-start-end-radius</code>, <code>border-end-start-radius</code>, <code>border-end-end-radius</code>.</p>
+        <p>Valeur de départ : <code>0</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>corner-shape</code></h3>
+        <p>Dit quelle courbe remplit le rayon. Il faut un <code>border-radius</code>.</p>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>round</code></td><td>Un quart d’ellipse.</td></tr>
+            <tr><td><code>squircle</code></td><td>Entre rond et carré, comme une icône d’application.</td></tr>
+            <tr><td><code>scoop</code></td><td>Une courbe qui rentre.</td></tr>
+            <tr><td><code>bevel</code></td><td>Une coupe droite.</td></tr>
+            <tr><td><code>notch</code></td><td>Un carré enlevé.</td></tr>
+            <tr><td><code>square</code></td><td>Un coin droit.</td></tr>
+            <tr><td><code>superellipse(2)</code></td><td>Toute courbe intermédiaire, par un nombre.</td></tr>
+        </tbody></table>
+        <p>Valeur de départ : <code>round</code>. Les enfants n’en héritent pas.</p>
+        <p>Par côté et par coin : <code>corner-top-shape</code>, <code>corner-right-shape</code>, <code>corner-bottom-shape</code>, <code>corner-left-shape</code>, <code>corner-block-start-shape</code>, <code>corner-block-end-shape</code>, <code>corner-inline-start-shape</code>, <code>corner-inline-end-shape</code>, <code>corner-top-left-shape</code>, <code>corner-top-right-shape</code>, <code>corner-bottom-right-shape</code>, <code>corner-bottom-left-shape</code>, <code>corner-start-start-shape</code>, <code>corner-start-end-shape</code>, <code>corner-end-start-shape</code>, <code>corner-end-end-shape</code>.</p>
+        <h2>Les ombres et le contour</h2>
+        <h3><code>box-shadow</code></h3>
+        <p><code>box-shadow: 0 6px 16px rgb(0 0 0 / 25%)</code> veut dire : vers la droite, vers le bas, flou, couleur. Un quatrième nombre élargit l’ombre, <code>inset</code> la dessine à l’intérieur, et plusieurs ombres se séparent par des virgules.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>outline</code>, <code>outline-width</code>, <code>outline-style</code>, <code>outline-color</code>, <code>outline-offset</code></h3>
+        <p>Un second trait hors de la bordure, qui ne prend pas de place : rien ne bouge quand il apparaît. <code>outline-offset</code> l’éloigne, et il suit les coins ronds. <code>auto</code> est l’anneau du champ actif.</p>
+        <p>Valeur de départ : <code>none</code>. Les enfants n’en héritent pas.</p>
+        <h2>Une image pour bordure</h2>
+        <h3><code>border-image</code></h3>
+        <p>Découpe une image, ou un dégradé, en neuf morceaux posés autour de la boîte. Il règle d’un coup les cinq propriétés suivantes : <code>border-image: url(frame.svg) 14 round</code>.</p>
+        <h3><code>border-image-source</code>, <code>border-image-slice</code>, <code>border-image-width</code>, <code>border-image-outset</code>, <code>border-image-repeat</code></h3>
+        <table><thead><tr><th>Valeur</th><th>Effet</th></tr></thead><tbody>
+            <tr><td><code>border-image-source</code></td><td>L’image, <code>url()</code> ou un dégradé.</td></tr>
+            <tr><td><code>border-image-slice</code></td><td>Où couper, depuis les bords. <code>fill</code> peint aussi le milieu.</td></tr>
+            <tr><td><code>border-image-width</code></td><td>La largeur du cadre dessiné.</td></tr>
+            <tr><td><code>border-image-outset</code></td><td>De combien il dépasse de la boîte.</td></tr>
+            <tr><td><code>border-image-repeat</code></td><td><code>stretch</code>, <code>repeat</code>, <code>round</code> ou <code>space</code> pour le milieu de chaque côté.</td></tr>
+        </tbody></table>
+        <h3><code>border-shape</code></h3>
+        <p>Donne à la bordure la forme voulue : <code>border-shape: circle()</code>, ou un <code>polygon()</code>, dessiné avec l’épaisseur et la couleur de la bordure.</p>
+        <h2>Lignes coupées et tableaux</h2>
+        <h3><code>box-decoration-break</code></h3>
+        <p>Quand un mot surligné passe sur deux lignes, <code>clone</code> referme le cadre sur chaque ligne, <code>slice</code> le coupe en deux.</p>
+        <p>Valeur de départ : <code>slice</code>. Les enfants n’en héritent pas.</p>
+        <h3><code>border-collapse</code>, <code>border-spacing</code></h3>
+        <p>Dans un tableau, un trait entre les cellules ou deux, et l’espace entre elles : voyez <Xref page="reference/css/flow">colonnes, flottants et tableaux</Xref>.</p>
+    </Page>;
+}

@@ -1,0 +1,2 @@
+found: ANGLE 1.5 (ANGLE 2.1.28223 git hash: a32d31d2f123) from /System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks/WebCore.framework/Versions/A/Frameworks/libANGLE-shared.dylib
+draws with: ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)

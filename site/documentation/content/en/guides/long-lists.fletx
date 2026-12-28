@@ -1,0 +1,36 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Make only the lines that are seen. The list keeps the height of ten thousand lines, so the scrollbar is right, and about ten elements do the work.</Lead>
+        <Example id="guides/long-lists"/>
+        <p>Scroll with the wheel. Then change <code>10000</code> to <code>1000000</code>: there are still ten lines in the page.</p>
+
+        <h2>The idea</h2>
+        <p>Three boxes, one inside the other.</p>
+        <ol>
+            <li>The outer one has a height and <code>overflow: auto</code>. It is the one that scrolls.</li>
+            <li>The middle one is as tall as all the lines together. It is empty space, and it gives the scrollbar its size.</li>
+            <li>The lines are placed in it with <code>position: absolute</code>, each at <code>i * height</code>.</li>
+        </ol>
+        <p>When the box scrolls, the screen divides <code>scrollTop</code> by the height of one line. That gives the first line that is seen, and the screen draws it and the ones after it.</p>
+        <p>In Froglet, <code>state first</code> is what changes, and <code>derived last</code> follows it. <code>key(i)</code> keeps the line that is still seen, so only the new ones are made.</p>
+
+        <h2>Choose the numbers</h2>
+        <p>Every line has the same height, written once in the script and once as <code>line-height</code> in the sheet. Draw at least as many lines as the box can show, plus two: here the box shows seven.</p>
+        <Care>A <code>const</code> computed from a <code>state</code> is computed once, when the screen is made. Write <code>derived</code>, and the value follows. Without it the list stays empty after the first scroll.</Care>
+
+        <h2>Before you do this</h2>
+        <p>A few hundred lines need none of it: write them all, and keep the code short. Do it when the list has thousands of lines, or when each line is heavy.</p>
+        <p>If your lines have different heights, group them: load fifty more when the end comes near, instead of placing each one.</p>
+
+        <h2>Searching in it</h2>
+        <p>The lines that are not made are not in the page. Give your list a search field of its own: filter the data, then set the height and draw again from the top. The same goes for “select all”: work on the data, not on the lines of the screen.</p>
+
+        <h2>See what it costs</h2>
+        <p>Measure with all the lines, then with ten:</p>
+        <Run command={"froglight --site notes --size 520x300 --memory --capture list.bmp"}/>
+        <p>The terminal says what the window holds. <Xref page="guides/memory">Find what takes the memory</Xref> explains the lines, and <Xref page="reference/css/scroll">scrolling</Xref> the properties that shape the box.</p>
+    </Page>;
+}

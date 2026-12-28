@@ -1,0 +1,35 @@
+include std.dom;
+include std.webgl;
+import card.{draw, prepare};
+
+export fun App(): Node {
+    const canvas = <canvas role="img"
+        aria-label="Water. Click to throw a stone."/>;
+    const gl = webgl2(canvas);
+    if (gl == null) { return canvas; }
+    const card = prepare(gl);
+    var x = 0.8;
+    var y = 0.5;
+    var thrown = -1.0;
+
+    // The ring grows for four seconds, then the water rests.
+    fun turn(now: Float): Void {
+        if (thrown < 0.0) { thrown = now; }
+        const age = (now - thrown) / 1000.0;
+        draw(card, x, y, age);
+        if (age < 4.0) { requestAnimationFrame(turn); }
+    }
+    onPixels(canvas, fun(w: Int, h: Int) {
+        canvas.setAttribute("width", str(w));
+        canvas.setAttribute("height", str(h));
+        requestAnimationFrame(turn);
+    });
+    canvas.addEventListener("click", fun(e: Event) {
+        const high = Float(canvas.clientHeight);
+        x = Float(e.clientX) / high;
+        y = 1.0 - Float(e.clientY) / high;
+        thrown = -1.0;
+        requestAnimationFrame(turn);
+    });
+    return canvas;
+}

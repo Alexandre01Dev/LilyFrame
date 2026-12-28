@@ -1,0 +1,50 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Excerpt, Care, Margin, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Your front stays as it is. A command that the page called with <code>invoke</code> becomes a function of the screen, a program beside it, or a library that the page calls.</Lead>
+        <Example id="guides/from-tauri"/>
+        <p>Press Greet. It was the first command of a Tauri project, now a function.</p>
+
+        <h2>A command becomes a function</h2>
+        <Code type="rust" text={"#[tauri::command]\nfn greet(name: &str) -> String {\n    format!(\"Hello, {name}.\")\n}"}/>
+        <Excerpt id="guides/from-tauri" file="notes.js" lines="1-10"/>
+        <p>No name to register, and nothing to wait for: the call is direct. In Froglet, <code>greet</code> is a <code>fun</code> of the screen, above <code>App</code>.</p>
+
+        <h2>Theirs and ours</h2>
+        <table>
+            <thead><tr><th>In Tauri</th><th>Here</th></tr></thead>
+            <tbody>
+                <tr><td><code>tauri.conf.json</code>, the window</td><td><code>--size</code>, and the <Xref page="reference/host/manifest">manifest</Xref></td></tr>
+                <tr><td><code>invoke('name', args)</code></td><td>a function, or a message to a program beside</td></tr>
+                <tr><td>the capability files</td><td><code>--grant</code>, by name: <Xref page="guides/permissions">permissions</Xref></td></tr>
+                <tr><td>the <code>fs</code> plugin</td><td><Xref page="reference/host/fs"><code>lilyframe.fs</code></Xref></td></tr>
+                <tr><td>the <code>dialog</code> plugin</td><td><Xref page="reference/host/dialog"><code>lilyframe.dialog</code></Xref></td></tr>
+                <tr><td>the clipboard plugin</td><td><Xref page="guides/clipboard"><code>navigator.clipboard</code></Xref></td></tr>
+                <tr><td>opening an address</td><td><code>window.open</code> during a click</td></tr>
+                <tr><td>a sidecar</td><td><Xref page="reference/host/node">a Node program</Xref>, or <Xref page="reference/host/plugins">a plugin</Xref></td></tr>
+                <tr><td><code>emit</code> and <code>listen</code></td><td>the events of the page</td></tr>
+                <tr><td><code>tauri build</code></td><td><Xref page="guides/release">a <code>.lfb</code> file</Xref>, then <Xref page="guides/package">what you hand over</Xref></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Where the Rust goes</h2>
+        <p>Sort your commands in three piles.</p>
+        <ul>
+            <li>Small ones, such as formatting or sorting: write them in the screen.</li>
+            <li>Ones that reach files or a dialog: the page does it itself, with the names of the table.</li>
+            <li>Real Rust work: build it as a <Xref page="reference/host/plugins">plugin</Xref>, a library that exports C functions, and call it by name.</li>
+        </ul>
+
+        <h2>Keep your Rust process</h2>
+        <p>An application can keep its commands, its state and its plugins, and draw with FrogLight: the crate <code>tauri-runtime-froglight</code>, in <code>native/unbound-tauri</code> of LilyFrame, takes the place of the web view of the system. It is a change in <code>Cargo.toml</code> and in the builder, then a new build. On Windows.</p>
+        <Code type="rust" text={"type Runtime =\n    tauri_runtime_froglight::FrogRuntime<tauri::EventLoopMessage>;\ntauri::Builder::<Runtime>::new()\n    .invoke_handler(tauri::generate_handler![greet])\n    .run(tauri::generate_context!())"}/>
+        <p>In <code>Cargo.toml</code>, turn off the default features of <code>tauri</code>, keep <code>custom-protocol</code>, and add the crate by its <code>path</code>. A command that names <code>tauri::Wry</code> becomes generic over <code>R: tauri::Runtime</code>.</p>
+        <Care>The runtime serves your built front, not a development server. Build the front first.</Care>
+        <Margin kind="tauri">
+            <p>The permissions move from files of the project to the command that starts the application. Read what yours allow, and give only that.</p>
+        </Margin>
+        <p>The names of both worlds are side by side in <Xref page="guides/words">the words that you know</Xref>.</p>
+    </Page>;
+}

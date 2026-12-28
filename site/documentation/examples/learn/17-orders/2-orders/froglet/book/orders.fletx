@@ -1,0 +1,26 @@
+include std.dom;
+
+// jars holds a number for each flavour, in the order of names.
+export record Order {
+    id: Int, name: String, jars: List<Int>, step: Int
+}
+
+store {
+    flavours: List<String> = [
+        "Cherry", "Apricot", "Plum", "Pear",
+    ]
+    orders: List<Order> = [
+        Order(id: 1, name: "Mint", jars: [2, 0, 1, 0], step: 0),
+        Order(id: 2, name: "Moss", jars: [0, 3, 0, 1], step: 0),
+        Order(id: 3, name: "Dew", jars: [1, 0, 2, 2], step: 0),
+    ]
+}
+
+// The jars of this flavour that are still to make.
+export fun toMake(kind: Int): Int {
+    var all = 0;
+    for (order in orders()) {
+        if (order.step == 0) { all += order.jars[kind]; }
+    }
+    return all;
+}

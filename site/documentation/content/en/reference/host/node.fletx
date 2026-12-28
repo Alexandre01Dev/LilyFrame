@@ -1,0 +1,53 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Care, Shot, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.node</code> starts your Node programs inside the application, and talks with them.</Lead>
+        <Shot src="examples/reference/host/node/output/html.png" alt="A window titled Node, inside the application, with three lines: Hello Lily, You wrote ribbit, End, code 0">
+            The page and its program, after one message and one line of input.
+        </Shot>
+        <Excerpt id="reference/host/node" file="notes.js" lines="10-19"/>
+        <Excerpt id="reference/host/node" file="backend.js"/>
+        <p>For a first application with Node, see <Xref page="learn/22-node">lesson 22</Xref>. All names are on <Xref page="reference/host">the desktop host</Xref>.</p>
+
+        <h2>Give the permission</h2>
+        <Run command={"froglight --site notes --app --grant node"} on="macOS"/>
+        <Care>A Node program can do what you can: files, other programs, the network. Start only your own.</Care>
+
+        <h2>The functions</h2>
+        <table>
+            <thead><tr><th>What you write</th><th>What you get</th></tr></thead>
+            <tbody>
+                <tr><td><code>node.info()</code></td><td><code>{"{"} available: true {"}"}</code></td></tr>
+                <tr><td><code>node.start({"{"} main, args, cwd, env, ipc {"}"})</code></td><td><code>{"{"} id {"}"}</code>. Only <code>main</code> is required</td></tr>
+                <tr><td><code>node.listen(id, handlers)</code></td><td>a function that stops listening</td></tr>
+                <tr><td><code>node.write(id, data)</code></td><td>writes a text or bytes to its input; <code>true</code> when it took them</td></tr>
+                <tr><td><code>node.end(id)</code></td><td>closes its input; <code>true</code> when it took that</td></tr>
+                <tr><td><code>node.send(id, message)</code></td><td>a message for <code>process.on('message')</code>; <code>true</code> when it took it</td></tr>
+                <tr><td><code>node.disconnect(id)</code></td><td>closes the message channel; <code>true</code> when it took that</td></tr>
+                <tr><td><code>node.kill(id)</code></td><td>stops the program</td></tr>
+            </tbody>
+        </table>
+        <p><code>main</code> and <code>cwd</code> are read from the folder of the application, which is also where the program starts when you give no <code>cwd</code>. <code>args</code> is a list of texts. <code>env</code>, when you give it, is the whole environment of the program; without it, the program has that of the application. <code>ipc</code> is <code>true</code> unless you say <code>false</code>.</p>
+
+        <h2>What comes back</h2>
+        <table>
+            <thead><tr><th>Handler</th><th>Receives</th></tr></thead>
+            <tbody>
+                <tr><td><code>onStdout</code></td><td>the text that the program wrote</td></tr>
+                <tr><td><code>onStderr</code></td><td>the text of its errors</td></tr>
+                <tr><td><code>onMessage</code></td><td>the value given to <code>process.send</code></td></tr>
+                <tr><td><code>onDisconnect</code></td><td>nothing: the message channel closed</td></tr>
+                <tr><td><code>onExit</code></td><td>the exit code; 143 after <code>node.kill</code></td></tr>
+            </tbody>
+        </table>
+        <p>A message is any value that JSON can write. The programs of a page stop when the page goes.</p>
+
+        <h2>When something is wrong</h2>
+        <p><strong>The file is not there.</strong> <code>start</code> gives an <code>id</code>, then <code>onStderr</code> receives <code>Error: Cannot find module</code> with the path, and <code>onExit</code> receives 1. Listen right after you start.</p>
+        <p><strong>No <code>main</code>.</strong> <code>start</code> throws:</p>
+        <Code text={"no main: node.start  no main"}/>
+        <p><strong><code>lilyframe.node</code> is <code>undefined</code>.</strong> The application was started without <code>--grant node</code>.</p>
+    </Page>;
+}

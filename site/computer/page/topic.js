@@ -4,8 +4,8 @@ import { mount, options } from './pieces.js'
 const lang = document.documentElement.lang, id = document.body.dataset.section
 const fr = lang === 'fr', names = titles(lang), pos = sections.indexOf(id)
 const root = document.getElementById(id), home = address(null, lang)
-document.title = names[pos] + ' · Unbound'
-document.querySelector('h1').textContent = document.title
+document.title = names[pos] + ' | Unbound'
+document.querySelector('h1').textContent = names[pos]
 bar(document.querySelector('.site-bar'), document.querySelector('.site-foot'), { lang, home: '../../home/' })
 const adjacent = document.querySelector('.topic-links')
 adjacent.ariaLabel = fr ? 'Parcourir Unbound' : 'Explore Unbound'
@@ -13,7 +13,7 @@ for (const n of [pos - 1, pos + 1]) {
   const before = n < pos, label = before ? (fr ? 'Précédent' : 'Previous') : (fr ? 'Suivant' : 'Next')
   const link = document.createElement('a')
   link.href = address(sections[n], lang)
-  link.innerHTML = `<span aria-hidden="true">${before ? '←' : '→'}</span><small>${label}</small>${names[n] ?? 'Unbound'}`
+  link.innerHTML = `<small>${label}</small>${names[n] ?? 'Unbound'}`
   adjacent.append(link)
 }
 try {
@@ -37,6 +37,6 @@ if (guides[id]) {
   const guide = document.createElement('a')
   guide.className = 'topic-guide'
   guide.href = address('docs',lang)+'&topic='+guides[id]
-  guide.textContent = fr ? 'Lire le guide dans la documentation Unbound →' : 'Read the guide in Unbound Docs →'
+  guide.textContent = fr ? 'Lire le guide dans la documentation Unbound' : 'Read the guide in Unbound Docs'
   adjacent.before(guide)
 }

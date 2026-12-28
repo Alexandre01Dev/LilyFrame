@@ -1,0 +1,88 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Term, Xref, InFroglet, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>No element of HTML is a flower. A canvas is an empty sheet on which you draw what you want, dot by dot. Here is a garden that you plant with a click, under a sun that follows your hand.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="learn/29-draw"/></div>
+        <p>Click in the sky: a stem comes out of the ground and the flower opens. Move the mouse from one side to the other. It is dawn, then noon, then evening. You are going to make this in four pieces, then take a small step towards the graphics card.</p>
+
+        <h2>One flower</h2>
+        <Example id="learn/29-draw/1-flower"/>
+        <p>A <Term id="canvas">canvas</Term> does not know what a flower is. It knows lines, circles and colours, and it takes your orders one after the other. <code>ctx</code>, the 2D context, is the hand that holds the brush.</p>
+        <p>Read the function <code>flower</code> as you would tell somebody how to draw it:</p>
+        <ul>
+            <li><code>translate</code> puts the point of the brush in the middle of the flower.</li>
+            <li><code>rotate</code> turns the sheet a little. <code>ellipse</code> draws a petal above the middle, and <code>fill</code> paints it. Then the sheet turns again, as many times as there are petals.</li>
+            <li><code>save</code> and <code>restore</code> put the sheet back as it was, for the next one who draws.</li>
+        </ul>
+        <InFroglet><p>In a page, a canvas in 2D is drawn by a script. The screen in Froglet holds the canvas, and <code>flowers.js</code> draws on it. <code>index.html</code> names both, the screen first.</p></InFroglet>
+        <p>On most screens today, one pixel of the page is two dots wide. A canvas has to be told: <code>canvas.width</code> counts the dots, and <code>scale</code> lets you go on thinking in pixels. Without these lines, the flower is blurred.</p>
+        <p><strong>Your turn.</strong> Look for <code>petals: 9</code>, and write <code>21</code>. Then try <code>5</code>.</p>
+
+        <h2>Plant with a click</h2>
+        <Example id="learn/29-draw/2-plant"/>
+        <p>Once a flower is painted, the canvas has forgotten it. Only dots are left. So the program remembers: <code>flowers</code> is a list, and each click adds a place, a colour and a number of petals to it.</p>
+        <p>Then <code>draw</code> wipes the sheet and paints the whole list again. Setting <code>canvas.width</code> is enough to wipe it. It sounds like a lot of work for one more flower, and it is the usual way: the list is the truth, and the picture is made from it. Your screens have worked like this since <Xref page="learn/02-timer">lesson 2</Xref>.</p>
+        <InFroglet><p>The four pots are buttons of the screen. A click changes the state <code>colour</code>, for the white ring, and <code>send("colour", next)</code> tells the script. It hears it in <code>globalThis.froglet</code>, as in <Xref page="learn/22-node">lesson 22</Xref>.</p></InFroglet>
+        <p><strong>Your turn.</strong> In the function <code>draw</code>, write <code>flowers.slice(-3)</code> in the place of <code>flowers</code>. Only the three last flowers are left in the garden.</p>
+
+        <h2>Let them grow</h2>
+        <Example id="learn/29-draw/3-grow"/>
+        <p>Each flower now knows when it was <code>born</code>. When it is drawn, <code>age</code> goes from 0 to 1 in one second. The stem uses the first half to rise, and the flower the second half to open.</p>
+        <p><code>requestAnimationFrame</code> asks LilyFrame to call you before the next picture. At the end of <code>draw</code>, one asks again if something is still growing, and only then. When the last flower is open, the page rests: <Xref page="learn/24-light">lesson 24</Xref> said what this saves.</p>
+        <p><strong>Your turn.</strong> Write <code>4000</code> in the place of <code>1000</code>, and plant three flowers at once.</p>
+
+        <h2>Light</h2>
+        <Example id="learn/29-draw/4-light"/>
+        <p>The sky is the first thing painted, behind everything else. <code>createLinearGradient</code> goes from the top to the bottom, <code>createRadialGradient</code> makes the glow around the sun.</p>
+        <p><code>noon</code> is 1 when the sun is in the middle, and 0 at the two sides. The two colours of the sky are worked out from it. One number, and the hour changes.</p>
+        <p>The mouse draws nothing itself. It moves <code>sun</code>, then asks for a picture with <code>again()</code>. Ten moves between two pictures make one drawing, not ten.</p>
+        <p><strong>Your turn.</strong> In the function <code>light</code>, write <code>120</code> in the place of <code>34</code>. That is a very large sun.</p>
+
+        <h2>A small step to the graphics card</h2>
+        <p>A canvas in 2D is drawn shape after shape. For water, smoke or a thousand lights, one would like to give a colour to each dot, all at the same time. That is what the graphics card does, through WebGL. Click on the water:</p>
+        <Example id="learn/29-draw/5-water"/>
+        <p>You write a <Term id="shader">shader</Term>, a small program in a language of its own, GLSL. The card runs it once for each dot of the picture. Here is the heart of it:</p>
+        <Excerpt id="learn/29-draw/5-water" file="card.flet" lines="23-33" mark="25-27"/>
+        <ul>
+            <li><code>gl_FragCoord</code> is the dot that asks for its colour.</li>
+            <li><code>stone</code> and <code>age</code> come from your program: where the stone fell, and how long ago.</li>
+            <li><code>far</code> is the distance to the ring, and <code>sin</code> makes waves of it. The two <code>exp</code> let them die, in the distance and in time.</li>
+        </ul>
+        <p>Around it, <code>prepare</code> hands the shader to the card and <code>draw</code> sends the numbers. These lines are nearly the same in every program, so you can keep them.</p>
+        <p><strong>Your turn.</strong> Write <code>200.0</code> in the place of <code>70.0</code>, then <code>20.0</code>. The waves are closer, then wider.</p>
+        <p>To go on from here: <Xref page="reference/web/canvas">all that a canvas can draw</Xref>, <Xref page="reference/web/webgl">WebGL</Xref>, and <Xref page="packages/graphic">lilyframe.graphic</Xref> for scenes in three dimensions.</p>
+
+        <h2>What you have now</h2>
+        <p>A garden that nobody else has planted in the same way.</p>
+        <Folder id="learn/29-draw"/>
+
+        <Recap>
+            <ul>
+                <li>A canvas takes orders and forgets them. The program keeps the list, and draws it again.</li>
+                <li>A sharp drawing has as many dots as the screen.</li>
+                <li>You ask for another picture when something moves, and not otherwise.</li>
+                <li>A shader gives a colour to each dot, on the graphics card.</li>
+                <li>Before a canvas, look at CSS and SVG: the jars of <Xref page="learn/17-orders">lesson 17</Xref> did not need one, and a screen reader can read them.</li>
+            </ul>
+            <Try>Flowers close in the evening. Make them smaller when the sun goes to one side.</Try>
+            <Answer>
+                <Change file="garden/flowers.js" text={"-  const open = Math.max(0, age * 2 - 1);\n" +
+                    "+  const noon = 1 - Math.abs(sun.x * 2 - 1);\n" +
+                    "+  const open = Math.max(0, age * 2 - 1) * (0.5 + noon / 2);"}/>
+                <p><code>sun</code> was there already. Everything that is drawn can read it.</p>
+            </Answer>
+            <Try>The last flower was a mistake. The key <kbd>Backspace</kbd> should take it back.</Try>
+            <Answer>
+                <Change file="garden/flowers.js" text={"+addEventListener(\"keydown\", (e) => {\n" +
+                    "+  if (e.key === \"Backspace\") {\n" +
+                    "+    flowers.pop();\n" +
+                    "+    again();\n" +
+                    "+  }\n" +
+                    "+});"}/>
+                <p>Nothing is erased from the canvas. The list is shorter, and the garden is drawn again from it.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

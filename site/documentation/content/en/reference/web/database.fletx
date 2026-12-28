@@ -1,0 +1,153 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Shot, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>IndexedDB is a database inside the page. It keeps objects, finds them by key or by index, and does its work in transactions.</Lead>
+        <Example id="reference/web/database"/>
+        <Shot src="examples/reference/web/database/output/kept.png" alt="A field and a button, and under them the sighting just kept"/>
+        <p>Each sighting that you keep joins the list. The database is opened once, then each action has its own transaction.</p>
+
+        <h2>Open and prepare</h2>
+        <p><code>indexedDB.open(name, version)</code> asks for the database. <code>onupgradeneeded</code> runs when the version is new: stores and indexes are made there, and nowhere else.</p>
+        <Code type="js" text={"const open = indexedDB.open(\"pond\", 1);\n" +
+            "open.onupgradeneeded = () => {\n" +
+            "  const notes = open.result.createObjectStore(\"notes\", {\n" +
+            "    keyPath: \"id\", autoIncrement: true,\n" +
+            "  });\n" +
+            "  notes.createIndex(\"byName\", \"name\");\n" +
+            "};"}/>
+
+        <h2>Write and find</h2>
+        <p>Each action is a request. It tells you with <code>onsuccess</code> or <code>onerror</code>. A transaction ends by itself when nothing more is asked of it.</p>
+        <Code type="js" text={"const tx = db.transaction(\"notes\", \"readwrite\");\n" +
+            "const notes = tx.objectStore(\"notes\");\n" +
+            "notes.put({ name: \"Lily\" });\n" +
+            "notes.index(\"byName\").getAll(\"Lily\").onsuccess = (e) => {\n" +
+            "  console.log(e.target.result);\n" +
+            "};"}/>
+
+        <h2>Where it is kept</h2>
+        <p>No permission is needed. A database lasts as long as the window. Name your project with <code>--project &lt;folder></code>, and FrogLight keeps the databases in the data folder of your application, for the next start.</p>
+        <Run command="froglight --site notes --project notes"/>
+
+        <h2>The interfaces</h2>
+
+        <h3><code>IDBFactory</code></h3>
+        <p><code>indexedDB</code>, the door to the databases.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>open</code>, <code>deleteDatabase</code></td><td>Open or create, and remove.</td></tr>
+                <tr><td><code>databases</code>, <code>cmp</code></td><td>List them, and compare two keys.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBRequest</code></h3>
+        <p>What each action gives back.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>result</code>, <code>error</code></td><td>The outcome.</td></tr>
+                <tr><td><code>onsuccess</code>, <code>onerror</code></td><td>Be told.</td></tr>
+                <tr><td><code>source</code>, <code>transaction</code>, <code>readyState</code></td><td>Where it comes from, and whether it is done.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBOpenDBRequest</code></h3>
+        <p>The request of <code>open</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>onupgradeneeded</code></td><td>Time to make or change the stores.</td></tr>
+                <tr><td><code>onblocked</code></td><td>Another connection still holds the old version.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBDatabase</code></h3>
+        <p>The open database.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>transaction</code></td><td>Starts one: the stores, then <code>"readonly"</code> or <code>"readwrite"</code>.</td></tr>
+                <tr><td><code>createObjectStore</code>, <code>deleteObjectStore</code></td><td>Only during <code>onupgradeneeded</code>.</td></tr>
+                <tr><td><code>name</code>, <code>version</code>, <code>objectStoreNames</code>, <code>close</code></td><td>What it is, and closing it.</td></tr>
+                <tr><td><code>onversionchange</code>, <code>onclose</code>, <code>onerror</code>, <code>onabort</code></td><td>Told of what happens to it.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBTransaction</code></h3>
+        <p>A group of actions that succeed or fail together.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>objectStore</code></td><td>One of its stores.</td></tr>
+                <tr><td><code>commit</code>, <code>abort</code></td><td>Finish now, or undo.</td></tr>
+                <tr><td><code>oncomplete</code>, <code>onerror</code>, <code>onabort</code></td><td>Its end.</td></tr>
+                <tr><td><code>db</code>, <code>mode</code>, <code>durability</code>, <code>objectStoreNames</code>, <code>error</code></td><td>What it was opened with.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBObjectStore</code></h3>
+        <p>One drawer of objects.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>add</code>, <code>put</code>, <code>delete</code>, <code>clear</code></td><td>Write and remove. <code>add</code> refuses a key already there.</td></tr>
+                <tr><td><code>get</code>, <code>getKey</code>, <code>getAll</code>, <code>getAllKeys</code>, <code>count</code></td><td>Read and count.</td></tr>
+                <tr><td><code>openCursor</code>, <code>openKeyCursor</code></td><td>Go through them one by one.</td></tr>
+                <tr><td><code>createIndex</code>, <code>deleteIndex</code>, <code>index</code>, <code>indexNames</code></td><td>Indexes.</td></tr>
+                <tr><td><code>name</code>, <code>keyPath</code>, <code>autoIncrement</code>, <code>transaction</code></td><td>How it was made.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBIndex</code></h3>
+        <p>Find objects by a property other than the key.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>get</code>, <code>getKey</code>, <code>getAll</code>, <code>getAllKeys</code>, <code>count</code>, <code>openCursor</code>, <code>openKeyCursor</code></td><td>Read through the index.</td></tr>
+                <tr><td><code>name</code>, <code>objectStore</code>, <code>keyPath</code>, <code>unique</code>, <code>multiEntry</code></td><td>How it was made.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBCursor</code></h3>
+        <p>A finger on one record, moved along.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>continue</code>, <code>advance</code>, <code>continuePrimaryKey</code></td><td>Go to the next.</td></tr>
+                <tr><td><code>update</code>, <code>delete</code></td><td>Change or remove the record it is on.</td></tr>
+                <tr><td><code>key</code>, <code>primaryKey</code>, <code>direction</code>, <code>source</code>, <code>request</code></td><td>Where it is.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBCursorWithValue</code></h3>
+        <p>The cursor that <code>openCursor</code> gives.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>The object it is on.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBKeyRange</code></h3>
+        <p>A range of keys, for reading only a part.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>only</code>, <code>lowerBound</code>, <code>upperBound</code>, <code>bound</code></td><td>One key, from a key, up to a key, between two.</td></tr>
+                <tr><td><code>lower</code>, <code>upper</code>, <code>lowerOpen</code>, <code>upperOpen</code>, <code>includes</code></td><td>Its ends, and whether a key is inside.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>DOMStringList</code></h3>
+        <p>The list of names, as <code>objectStoreNames</code> gives it.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item</code>, <code>contains</code></td><td>How many, one of them, whether a name is there.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

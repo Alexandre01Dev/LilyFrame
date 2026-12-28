@@ -1,0 +1,90 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Term, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A shelf of records, and a bar at the bottom that says what is playing. The bar follows you from one screen to the other, because both read the same place.</Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/13-share"/></div>
+        <p>Click a cover, press the heart, then open <em>Loved</em>. Three parts of the window change together, and none of them knows the others. You are going to make it in three pieces.</p>
+
+        <h2>One place for what is playing</h2>
+        <Example id="learn/13-share/1-store"/>
+        <p>Click a cover: the frame goes around it, and the bar gives its name. The shelf is in <code>shelf.fletx</code>, the bar in <code>bar.fletx</code>. What they share is in a third file, <code>music.fletx</code>.</p>
+        <p>In <Xref page="learn/12-screens">lesson 12</Xref> a <Term id="store">store</Term> kept a list of lily pads. This one keeps a list and a number, and gives you two functions for each name:</p>
+        <ul>
+            <li><code>playing()</code> reads the number. The bar reads it to find its record, and the shelf to place the frame.</li>
+            <li><code>setPlaying(4)</code> puts another number in. Everything that has read it is drawn again.</li>
+        </ul>
+        <p>The shelf never speaks to the bar. If you take the bar away tomorrow, the shelf does not change by one letter.</p>
+        <p><strong>Your turn.</strong> In <code>music.fletx</code>, write <code>playing: Int = 4</code>. The window now opens on <em>Warm Stone</em>, on the shelf and in the bar.</p>
+
+        <h2>One rule, used everywhere</h2>
+        <Example id="learn/13-share/2-loved"/>
+        <p>Press the heart in the bar. A small one comes up on the shelf, under the cover.</p>
+        <p>The store has a second value, <code>loved</code>, the numbers of the records that you love. Two functions stand beside it. <code>isLoved</code> answers a question, and <code>love</code> changes the list. The rule is written once, next to the values, and each screen calls it.</p>
+        <p>As in <Xref page="learn/11-components">lesson 11</Xref>, the list is not changed from the inside. <code>filter</code> makes a new one without this record. If the record was not loved, <code>add</code> puts it in. Then <code>setLoved(now)</code> hands the new list over.</p>
+        <p><strong>Your turn.</strong> Take away the line <code>setLoved(now);</code> and press the heart. Nothing moves: the new list was made, and nobody was told. Put the line back.</p>
+
+        <h2>Two screens, one bar</h2>
+        <Example id="learn/13-share/3-screens"/>
+        <p>Open <em>Loved</em>, then press the heart in the bar. The record joins the others, or leaves them, before your eyes.</p>
+        <p>The address chooses the screen, as in lesson 12. Look at where <code>&lt;Bar/&gt;</code> stands: beside <code>main</code>, outside the braces that choose. So the bar stays in place when the screen changes, and does not start again.</p>
+        <p>The number in the tab reads the store too, with <code>loved().length</code>. That makes four places which follow one list.</p>
+        <p><strong>Your turn.</strong> Write <code>derived all = address == "#/";</code>. The window opens on <em>Loved</em>, because at the start there is nothing after the address yet. That is why the lesson asks the other question, whether the address is <em>Loved</em>.</p>
+
+        <h2>Where does a value go?</h2>
+        <table>
+            <thead><tr><th>Who needs it</th><th>Where it goes</th></tr></thead>
+            <tbody>
+                <tr><td>one component</td><td><code>state</code>, inside that component</td></tr>
+                <tr><td>several screens</td><td>a <code>store</code>, in a file of its own</td></tr>
+                <tr><td>anybody, and it can be worked out from the others</td><td><code>derived</code>: you never keep it</td></tr>
+            </tbody>
+        </table>
+        <p>Start with <code>state</code>. Move the value to a store the day a second screen asks for it.</p>
+
+        <h2>When the addresses multiply</h2>
+        <p>Two screens need one <code>if</code>. With a page for each record, the addresses hold a number, and somebody has to read it. <code>lily.router</code>, a package of LilyFrame, does that work:</p>
+        <Example id="learn/13-share/4-router"/>
+        <p>Click a cover: it opens at <code>/records/2</code>. The button <em>Back</em> goes to the shelf, and the bar has not moved.</p>
+        <ul>
+            <li><code>route</code> pairs an address with what it shows. In <code>/records/{"{"}id:int{"}"}</code>, the last part is a whole number, which <code>intParam</code> gives you.</li>
+            <li><code>RouteLink</code> is a link to an address. It says by itself which one is open.</li>
+            <li><code>RouterView</code> is the place where the screen goes. For an address that is not in the list, it shows <code>Lost</code>.</li>
+        </ul>
+        <p>The project names the package, and the way to it: here, a copy of LilyFrame beside your folder.</p>
+        <Excerpt id="learn/13-share/4-router" file="project.pad"/>
+        <p>A window inside a page like this one has no address of its own, so <code>routerMode(Mode.Memory)</code> keeps it in the router. In your application, take this line away: the address then goes after <code>#</code>. The page of <Xref page="packages/router">lily.router</Xref> has the rest, such as a screen that asks for a name first.</p>
+
+        <h2>What you have now</h2>
+        <p>The shelf, its two screens and its bar, in small files that do not know each other.</p>
+        <Folder id="learn/13-share"/>
+
+        <Recap>
+            <ul>
+                <li>A <code>store</code> keeps what several screens read. <code>playing()</code> reads it, <code>setPlaying(…)</code> changes it, and all of them follow.</li>
+                <li>The rules live beside the values. <Xref page="learn/16-tests">Lesson 16</Xref> tests them there.</li>
+                <li>What must not start again stands outside the braces that choose the screen.</li>
+                <li><code>lily.router</code> takes over when the addresses hold numbers and names.</li>
+            </ul>
+            <Try>Beside the heart, add a button that plays the next record. After the last one comes the first.</Try>
+            <Answer>
+                <Change file="records/bar.fletx" text={"-import music.{discs, isLoved, love, playing};\n" +
+                    "+import music.{discs, isLoved, love, playing, setPlaying};"}/>
+                <Change file="records/bar.fletx" text={"         <p><b>{disc.name}</b><span>{disc.by}</span></p>\n" +
+                    "+        <button class={css.heart} aria-label=\"Next\"\n" +
+                    "+            onClick={() -> setPlaying(\n" +
+                    "+                playing() % discs().length + 1)}>›</button>"}/>
+                <p><code>%</code> gives what is left after a division. For record 6 of 6, nothing is left, and 1 is the first.</p>
+            </Answer>
+            <Try>When no record is loved, the tab should say <em>Loved</em> alone, without a 0.</Try>
+            <Answer>
+                <Change file="records/records.fletx" text={"                 <a href=\"#/loved\" aria-current={!all}>Loved <b>\n" +
+                    "-                    {loved().length}</b></a>\n" +
+                    "+                    {if (loved().length > 0)\n" +
+                    "+                        loved().length}</b></a>"}/>
+                <p>An <code>if</code> between braces shows nothing when its answer is no.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

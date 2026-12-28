@@ -1,0 +1,41 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Draw your icons in SVG: they are shapes, so they stay sharp at every size and on every screen.</Lead>
+        <Example id="guides/icons"/>
+        <p>Change <code>64</code> to <code>128</code>, or the <code>fill</code> in <code>pad.svg</code>. Nothing gets blurred.</p>
+
+        <h2>Three ways, one for each need</h2>
+        <table>
+            <thead><tr><th>You want</th><th>Write</th><th>Its colour</th></tr></thead>
+            <tbody>
+                <tr><td>an icon beside words</td><td><code>&lt;svg></code> in the screen</td><td>follows the text, with <code>currentColor</code></td></tr>
+                <tr><td>a picture</td><td><code>&lt;img src="pad.svg"></code></td><td>the one written in the file</td></tr>
+                <tr><td>one shape in several colours</td><td><code>mask</code> on an empty element</td><td>the <code>background</code> of the element</td></tr>
+            </tbody>
+        </table>
+
+        <h2>In the screen</h2>
+        <p>The plus of the button is written where it stands. <code>stroke="currentColor"</code> takes the colour of the words around it: when the button changes colour, in a dark theme or under the pointer, the icon follows without another rule.</p>
+        <p>Give it a <code>viewBox</code>, the square in which its coordinates are counted, and a size in CSS. The path then fills that size, whatever it is.</p>
+
+        <h2>In a file</h2>
+        <p>A file suits a drawing that you make in another tool, or that several screens show. Put it in the folder and give its name to <code>src</code>. Write <code>width</code> and <code>height</code>, so that its place is kept before it is read.</p>
+
+        <h2>As a mask</h2>
+        <p>The star is a <code>&lt;span></code> with a background colour, cut to the shape of the file:</p>
+        <Code file="notes/notes.css" text={".star {\n  width: 28px;\n  height: 28px;\n  background: #b4466f;\n  mask: url(\"star.svg\") center / contain no-repeat;\n}"}/>
+        <p>One file then gives a star of every colour.</p>
+
+        <h2>Say what it means</h2>
+        <p>A drawing says nothing to somebody who does not see it. Beside words, hide it with <code>aria-hidden="true"</code>: the words are enough. Alone, a picture needs an <code>alt</code>, and a button that holds only a drawing needs an <code>aria-label</code>.</p>
+        <Care>An SVG file opened with <code>&lt;img></code> is a picture of its own: the CSS of your page does not reach inside it, and <code>currentColor</code> does not come from your text. To recolour a file, use the mask.</Care>
+        <p>Draw all your icons on the same square, such as 24 by 24, with the same thickness of line: they then look like one family at any size.</p>
+
+        <h2>The icon of the application</h2>
+        <p>The icon that the system shows for your application is another thing: a PNG named in the <Xref page="reference/host/manifest">manifest</Xref>.</p>
+        <p>The shapes of SVG are listed with <Xref page="reference/css/svg">its CSS</Xref>, and masks with <Xref page="reference/css/effects">effects</Xref>.</p>
+    </Page>;
+}

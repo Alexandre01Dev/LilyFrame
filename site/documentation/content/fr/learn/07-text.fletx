@@ -1,0 +1,152 @@
+// from: eef83c11
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Care, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Une recette qui se lit de l’autre bout de la cuisine : un titre qui a une voix, un texte qui respire, et des nombres
+            bien alignés.
+        </Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/07-text"/></div>
+        <p>
+            Appuyez sur <em>+</em> pour un invité de plus : les quantités suivent. Vous allez faire cette page en cinq morceaux,
+            dans un dossier nommé <code>recipe</code>, « recette ». Presque tout est dans la feuille de style.
+        </p>
+
+        <h2>De l’air entre les lignes</h2>
+        <Example id="learn/07-text/1-room"/>
+        <p>
+            Dans <code>font: 17px/1.6</code>, le premier nombre est la taille des lettres. Le second est la hauteur d’une
+            ligne : 1,6 fois cette taille. L’œil trouve alors la ligne suivante sans la chercher.
+        </p>
+        <p>
+            Pour un titre, c’est autre chose. Ses lettres sont grandes et ses lignes peu nombreuses : elles doivent se
+            tenir. D’où <code>line-height: 1</code>. <code>letter-spacing</code> rapproche aussi un peu les lettres, car
+            l’espace entre elles grandit avec leur taille.
+        </p>
+        <p>
+            <strong>À vous.</strong> Dans <code>h1</code>, écrivez <code>1.6</code> à la place de <code>1</code>. Le titre se
+            casse en deux. Plus les lettres sont grandes, plus les lignes sont proches.
+        </p>
+
+        <h2>Une ligne pas trop longue</h2>
+        <Example id="learn/07-text/2-line"/>
+        <p>
+            Cette fenêtre est large, et le texte ne la remplit pas. Au bout d’une ligne, l’œil doit revenir au début de la
+            suivante, et sur un long chemin il se perd. <code>max-width</code> arrête les lignes vers soixante-dix lettres.
+            Un <code>rem</code> est la taille des lettres donnée dans <code>:root</code>, ici 17 pixels. <code>30rem</code> grandit
+            donc avec le texte.
+        </p>
+        <ul>
+            <li><code>margin-inline: auto</code> partage entre les deux côtés la place qui reste.</li>
+            <li><code>text-wrap: balance</code> donne à peu près la même longueur aux lignes d’un titre.</li>
+            <li><code>text-wrap: pretty</code> est pour un paragraphe : il évite un mot tout seul sur la dernière ligne.</li>
+        </ul>
+        <p>
+            <strong>À vous.</strong> Enlevez la ligne <code>max-width: 30rem;</code>, et relisez la recette.
+        </p>
+
+        <h2>Votre propre police</h2>
+        <Example id="learn/07-text/3-font"/>
+        <p>
+            Jusqu’ici, les lettres étaient celles du système. Celles-ci sont de Newsreader, une police faite pour la lecture. Son
+            fichier est dans le dossier, dans <code>fonts</code>, et il va partout où va votre
+            application. <code>@font-face</code> donne un nom au fichier, et l’adresse dans <code>url()</code> part du dossier de
+            la feuille de style. Vous trouverez les fichiers à la fin de cette page, avec tout le reste.
+        </p>
+        <p>
+            Dans <code>font</code>, les noms sont dans l’ordre de vos préférences : Newsreader, puis Georgia, puis n’importe
+            quelle police à empattements, ces petits pieds au bas des lettres. Le fichier contient une seule graisse, 400, et le
+            titre s’en contente pour l’instant.
+        </p>
+        <p>
+            <strong>À vous.</strong> Changez une lettre dans <code>newsreader.woff2</code>. Le fichier est introuvable, la police
+            suivante de la liste prend sa place, et la recette se lit encore.
+        </p>
+
+        <h2>Un fichier par graisse</h2>
+        <Example id="learn/07-text/4-weight"/>
+        <p>
+            Le titre est un peu plus gras, et la ligne du dessous penche. Une graisse, une italique, ce sont d’autres dessins des
+            lettres. Chacune a donc son fichier. Les trois règles donnent le même
+            nom. <code>font-weight</code> et <code>font-style</code> disent à quoi sert chaque fichier : sans rien, c’est le texte
+            ordinaire, de graisse 400.
+        </p>
+        <p>
+            <strong>À vous.</strong> Dans <code>h1</code>, écrivez <code>800</code> à la place de <code>500</code>. Aucun fichier
+            n’a cette graisse. Le plus proche est choisi, ses traits sont épaissis, et les parties fines des lettres se
+            bouchent. Revenez à <code>500</code>. Ne demandez que les graisses que vous avez.
+        </p>
+        <Care>
+            Une police a un auteur et une licence. Celle de Newsreader, l’Open Font License, vous permet de donner la police avec
+            votre application, et demande que son texte reste à côté. C’est le fichier <code>OFL.txt</code>.
+        </Care>
+
+        <h2>Des nombres alignés</h2>
+        <Example id="learn/07-text/5-numbers"/>
+        <p>
+            <code>people</code>, « personnes », est un état, comme à la <Xref page="learn/02-timer">leçon 2</Xref>, et chaque
+            quantité se calcule à partir de lui : <code>{"{150 * people} g"}</code>. Avec une seule
+            personne, <code>disabled</code> endort le premier bouton.
+        </p>
+        <p>
+            La liste est une grille de deux colonnes, comme à la <Xref page="learn/06-place">leçon 6</Xref>. Les quantités sont à
+            droite dans la leur : les unités sont sous les unités. Dans beaucoup de polices, un 1 est plus étroit qu’un
+            8. <code>tabular-nums</code> donne la même largeur à tous les chiffres : les colonnes restent droites, et les mots d’à
+            côté ne tremblent pas quand un nombre change. Pensez-y pour un prix, une heure, un score.
+        </p>
+        <Excerpt id="learn/07-text/5-numbers" file="recipe.css" lines="81-85"/>
+        <p>
+            <strong>À vous.</strong> Dans <code>.list b</code>, enlevez <code>text-align: right;</code>, puis appuyez
+            sur <em>+</em> jusqu’à sept personnes. Il faut un moment pour voir quel nombre est le plus grand.
+        </p>
+
+        <h2>Peu de tailles, peu de graisses</h2>
+        <p>
+            Cette page a quatre tailles : le titre, la ligne du dessous, le texte et la liste. Elle a une police pour la lecture,
+            et celle du système pour les nombres. Quand tout est grand ou gras, rien ne l’est. Pour donner de l’importance à une
+            chose, essayez d’abord de lui donner de la place.
+        </p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>La recette, ses trois fichiers de police et leur licence. Écrivez celle que l’on vous réclame.</p>
+        <Folder id="learn/07-text"/>
+
+        <Recap>
+            <ul>
+                <li><code>font: 17px/1.6</code> donne une taille et de l’air entre les lignes. Un titre en demande moins.</li>
+                <li><code>max-width: 30rem</code> garde des lignes que l’œil peut suivre.</li>
+                <li><code>@font-face</code> donne un nom à un fichier de votre dossier, un fichier par graisse et un pour
+                    l’italique. Le guide <Xref page="guides/fonts">Les polices</Xref> va plus loin.</li>
+                <li><code>tabular-nums</code> donne la même largeur à tous les chiffres. Les autres propriétés sont
+                    dans <Xref page="reference/css/fonts">la référence</Xref>.</li>
+            </ul>
+            <Try>Dans une fenêtre large, le titre pourrait être plus grand. Dans une fenêtre étroite, il doit rester tel quel.</Try>
+            <Answer>
+                <Change file="recipe/recipe.css" text={" h1 {\n" +
+                    "-  font-size: 52px;\n" +
+                    "+  font-size: clamp(52px, 9vw, 80px);"}/>
+                <p>
+                    <code>clamp()</code> prend la plus petite taille, celle que vous aimeriez, et la plus grande. Ici, c’est 9 % de
+                    la largeur de la fenêtre, jamais moins de 52 pixels et jamais plus de 80.
+                </p>
+            </Answer>
+            <Try>Commencez la recette par une grande lettre, haute de deux lignes, comme dans les vieux cahiers de cuisine.</Try>
+            <Answer>
+                <Change file="recipe/recipe.css" text={" main > p { text-wrap: pretty; }\n" +
+                    "+main > p::first-letter {\n" +
+                    "+  float: left;\n" +
+                    "+  margin: 5px 8px 0 0;\n" +
+                    "+  color: light-dark(#a3246f, #f58fc0);\n" +
+                    "+  font-size: 62px;\n" +
+                    "+  line-height: 0.7;\n" +
+                    "+}"}/>
+                <p>
+                    <code>::first-letter</code> est la première lettre du paragraphe : rien ne change dans
+                    l’écran. <code>float: left</code> la met à gauche, et le texte en fait le tour.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

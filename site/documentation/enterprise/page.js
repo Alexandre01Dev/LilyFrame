@@ -3,14 +3,16 @@ const lab = document.querySelector('[data-lab]')
 const lang = document.documentElement.lang, fr = lang === 'fr'
 const t = (a,b) => fr ? a : b
 const items = [
-  [t('Automobile','Automotive'), t('Un habitacle à votre mesure','A cabin that feels like yours'), t('Réglez la température côté conducteur. Le cadran et la lumière de l’habitacle suivent votre geste.', 'Adjust the driver’s temperature. The dial and cabin lighting follow the control.'), 'rendering', t('Découvrir le rendu 3D','Explore 3D rendering')],
-  [t('Navigateur IA','AI browser'), t('Laissez l’agent vérifier la commande','Let the agent check an order'), t('Faites varier le stock du dépôt. Vérifiez la quantité manquante puis relisez le message proposé au client.', 'Adjust the warehouse stock. Check the shortfall, then review the proposed reply to the customer.'), 'coming-soon', t('Voir le prototype Unbound','Explore the Unbound prototype')],
+  [t('Automobile','Automotive'), t('Un habitacle à votre mesure','A cabin that feels like yours'), t('Réglez l’air côté conducteur. Le cadran suit votre geste.', 'Set the air on the driver’s side. The dial follows your hand.'), 'rendering', t('Découvrir le rendu 3D','Explore 3D rendering')],
+  [t('Navigateur IA','AI browser'), t('Laissez l’agent vérifier la commande','Let the agent check an order'), t('Bientôt. Ici, un exemple sans IA. Faites varier le stock du dépôt. Vérifiez la quantité manquante puis relisez le message proposé au client.', 'Coming soon. This example runs without AI. Adjust the warehouse stock. Check the shortfall, then review the proposed reply to the customer.'), 'coming-soon', t('Voir le prototype Unbound','Explore the Unbound prototype')],
   [t('Embarqué','Embedded'), t('Une interface, trois formats','One interface, three displays'),t('Passez d’un grand panneau à un écran de poche. La courbe et la commande restent accessibles, même sur une surface étroite.','Switch from a wide panel to a handheld screen. The chart and control stay within reach on the narrow screen.'),'', t('Intégrer le moteur natif','Embed the native engine')],
   [t('Logiciels','Software'),t('Repérez la mémoire retenue','See what stays in memory'),t('Ouvrez puis fermez un album de travail. Comparez la mémoire conservée avec et sans libération des images.', 'Open and close a project album. Compare memory use when images are retained or released.'),'scalpel', t('Essayer Scalpel','Try Scalpel')]
 ]
-const local = k => '../../computer/page/'+k+'.html?lang='+lang
+// `data-base`: the folder of the whole site, seen from the page that holds this one. Without the documentation, no link goes there.
+const base = lab.dataset.base ?? '../../', docs = !lab.dataset.base
+const local = k => base+'computer/page/'+k+'.html?lang='+lang
 lab.innerHTML = `<div class="cases" role="group" aria-label="${t('Secteur','Sector')}">${items.map(([name],i)=>`<button type="button" data-case="${i}" aria-pressed="false">${name}</button>`).join('')}</div>
-<div class="showroom"><div class="description"><small></small><strong></strong><p></p><a></a></div><div class="display"></div></div>`
+<div class="showroom"><div class="description"><strong></strong><p></p><small></small><a></a></div><div class="display"></div></div>`
 const display = lab.querySelector('.display'), about = lab.querySelector('.description')
 const $ = s=>display.querySelector(s)
 const demo = t('Données simulées','Simulated data')
@@ -23,16 +25,12 @@ const views = [
     <path class="arc" pathLength="100" d="M63.34 215.68 A118 118 0 1 1 256.66 215.68" fill="none" stroke-width="7" stroke-linecap="round"/>
     <g fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"><path d="M138 81h32a6 6 0 1 0-5-9M145 90h33M149 99h10a6 6 0 1 1-5 9"/></g>
     <text x="160" y="185" text-anchor="middle" fill="#f3fcff" font-size="68"></text>
-    <text x="160" y="216" text-anchor="middle" fill="#bad5df" font-size="14" letter-spacing="3">AUTO</text></svg>
-    <label>${t('Température conducteur','Driver temperature')}<input type="range" min="16" max="28" value="21.5" step=".5"></label></div>`
+    <text class="unit" x="160" y="216" text-anchor="middle" fill="#bad5df" font-size="17">${t('Ventilation','Fan')}</text></svg>
+    <label>${t('Ventilation, de 0 à 5','Fan, from 0 to 5')}<input type="range" min="0" max="5" value="3" step="1"></label></div>`
     const input=$('input')
     input.oninput=()=>{
-      const v=Number(input.value), percent=(v-16)/12
-      const color=v<20?'#61dbff':v<23?'#77f1c2':v<25?'#ffd687':'#ff9679'
-      $('.dash').style.setProperty('--air',color)
-      $('text').textContent=v.toLocaleString(lang,{minimumFractionDigits:1})+'°'
-      input.setAttribute('aria-valuetext',$('text').textContent+' C')
-      $('.arc').setAttribute('stroke-dasharray',100*percent+' 100')
+      $('text').textContent=input.value
+      $('.arc').setAttribute('stroke-dasharray',20*input.value+' 100')
     }
     input.oninput()
   },
@@ -59,16 +57,16 @@ const views = [
       about.querySelector('strong').textContent=title
       about.querySelector('p').textContent=copy
       const code=about.querySelector('.code-link')
-      code.textContent=(i===0?t('Reproduire le contrôle en code','Reproduce the check in code'):t('Consulter le guide d’automatisation','Read the automation guide'))+' →'
+      code.textContent=(i===0?t('Reproduire le contrôle en code','Reproduce the check in code'):t('Consulter le guide d’automatisation','Read the automation guide'))
       nav.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)))
       if(i===0){
-        task.innerHTML=`<div class="url">● ● ●　　${t('Achats','Orders')} / 018</div><div class="order"><div>${t('Demande','Requested')}<b>48</b></div><div>${t('En stock','In stock')}<b></b></div><div>${t('Écart','Gap')}<b></b></div></div>
+        task.innerHTML=`<div class="url">${t('Achats','Orders')} / 018</div><div class="order"><div>${t('Demande','Requested')}<b>48</b></div><div>${t('En stock','In stock')}<b></b></div><div>${t('Écart','Gap')}<b></b></div></div>
           <label class="supply">${t('Stock du dépôt','Warehouse stock')}<input type="range" min="0" max="48" step="1" value="36"></label>`
         $('input').oninput=()=>change(0)
       } else if(i===1){
-        task.innerHTML=`<div class="url">● ● ●　　enterprise.html</div><div class="order"><div>Lang<b></b></div><div>H1<b></b></div><div>H2<b></b></div></div>`
+        task.innerHTML=`<div class="url">enterprise.html</div><div class="order"><div>Lang<b></b></div><div>H1<b></b></div><div>H2<b></b></div></div>`
       } else {
-        task.innerHTML=`<div class="url">● ● ●　　Support</div><div class="request"></div>${button('other',t('Autre demande','Switch ticket'))}`
+        task.innerHTML=`<div class="url">Support</div><div class="request"></div>${button('other',t('Autre demande','Switch ticket'))}`
         $('[data-act=other]').onclick=()=>{ticket=1-ticket;change(0)}
       }
       change(0)
@@ -85,13 +83,13 @@ const views = [
         return [
           t('Lisez la structure du document affiché.','Read the structure of the current document.'),
           t(`Images sans attribut alt : ${missing}.`,`Images missing an alt attribute: ${missing}.`),
-          t(`« ${title} » (${language}) · ${h1} H1, ${h2} H2. Images sans alt : ${missing}. À vérifier à la main : pertinence des descriptions et ordre de lecture.`,`“${title}” (${language}) · ${h1} H1, ${h2} H2. Images missing alt: ${missing}. Manually check descriptions and reading order.`)
+          t(`« ${title} » (${language}) : ${h1} H1, ${h2} H2. Images sans alt : ${missing}. À vérifier à la main : pertinence des descriptions et ordre de lecture.`,`“${title}” (${language}) : ${h1} H1, ${h2} H2. Images missing alt: ${missing}. Manually check descriptions and reading order.`)
         ]
       }
       if(type===2){
         const [request,team,reply]=tickets[ticket]
         $('.request').textContent=request
-        return [t('Demande à classer.','Unassigned ticket.'),t('Équipe suggérée · ','Suggested team · ')+team,t('Bonjour, merci pour votre signalement. ','Hello, thank you for the report. ')+reply]
+        return [t('Demande à classer.','Unassigned ticket.'),t('Équipe suggérée : ','Suggested team: ')+team,t('Bonjour, merci pour votre signalement. ','Hello, thank you for the report. ')+reply]
       }
       const [order,available,gap]=numbers
       const supply=$('input')
@@ -101,7 +99,7 @@ const views = [
       const offer=missing===0?t('Bonjour, les 48 capteurs sont disponibles. Souhaitez-vous une livraison en une fois ?','Hello, all 48 sensors are available. Would you like a single shipment?')
         : stock===0?t('Bonjour, les 48 capteurs sont en attente de réapprovisionnement. Souhaitez-vous être prévenu dès leur retour ?','Hello, all 48 sensors are out of stock. Shall we notify you when they return?')
         : t(`Bonjour, nous pouvons livrer ${stock} sur 48 dès maintenant. Souhaitez-vous recevoir le solde de ${missing} au prochain réapprovisionnement ?`,`Hello, we can ship ${stock} of 48 now. Would you like the remaining ${missing} when stock is replenished?`)
-      return [t('Commande 018 · 48 capteurs demandés.','Order 018 · 48 sensors requested.'),t(stock+' en stock. '+missing+' à compléter.',stock+' in stock. '+missing+' outstanding.'),offer]
+      return [t('Commande 018, 48 capteurs demandés.','Order 018, 48 sensors requested.'),t(stock+' en stock. '+missing+' à compléter.',stock+' in stock. '+missing+' outstanding.'),offer]
     }
     function change(next){
       at=next
@@ -127,13 +125,13 @@ const views = [
     select(Math.max(0,agentCases.indexOf(location.hash.slice(1))))
   },
   () => {
-    display.innerHTML=`<div class="device"><div class="monitor"><span>${t('Capteur','Sensor')} A7</span><strong>42 %</strong>
+    display.innerHTML=`<div class="device"><div class="monitor"><span>${t('Capteur','Sensor')} A7</span><strong>48 %</strong>
     <svg viewBox="0 0 300 82" aria-hidden="true"><path fill="#64dbb622" stroke="none" d="M0 64L26 56 48 58 76 24 106 40 122 22 149 45 188 52 222 26 256 38 300 10V82H0Z"/><path fill="none" stroke="#7cf2c3" stroke-width="3" d="M0 64L26 56 48 58 76 24 106 40 122 22 149 45 188 52 222 26 256 38 300 10"/></svg>
-    ${button('details',t('Détails','Details'))}<span hidden role="status">${t('Humidité · min. 36 % · max. 48 %','Humidity · min 36% · max 48%')}</span></div>
+    ${button('details',t('Détails','Details'))}<span hidden role="status">${t('Humidité : de 36 à 48 %','Humidity: 36 to 48%')}</span></div>
     <div class="actions">${[0,1,2].map((n)=>button(n,[t('Panneau','Panel'),t('Tablette','Tablet'),t('Poche','Handheld')][n])).join('')}</div></div>`
     const controls=[...display.querySelectorAll('.actions button')]
     for (const [i,b] of controls.entries()) b.onclick=()=>{
-      $('.monitor').style.width=['100%','76%','52%'][i]
+      $('.monitor').dataset.size=['panel','tablet','pocket'][i]
       controls.forEach(k=>k.setAttribute('aria-pressed',String(k===b)))
     }
     controls[0].click()
@@ -142,13 +140,13 @@ const views = [
   () => {
     const names=[t('Application','App'),t('Images','Images')]
     display.innerHTML=`<div class="memory-demo"><small>${t('Album de travail','Project album')}</small><output></output>
-      <div class="usage"><i></i><i></i></div><div class="legend"><span>${names[0]} · 103</span><span>${names[1]}</span></div>
+      <div class="usage"><i></i><i></i></div><div class="legend"><span>${names[0]} : 103</span><span>${names[1]}</span></div>
       <div class="actions">${button('album','')}${button('free',t('Libérer les images','Release images'))}</div></div>`
     let open=false, images=0
     function update(){
       $('output').textContent=(103+images)+(fr?' Mo':' MB')
       $('.usage i+i').style.width=(images/2)+'%'
-      $('.legend span+span').textContent=names[1]+' · '+images
+      $('.legend span+span').textContent=names[1]+' : '+images
       $('[data-act=album]').textContent=open?t('Fermer l’album','Close album'):t('Ouvrir l’album','Open album')
       $('[data-act=free]').disabled=open||!images
     }
@@ -160,18 +158,19 @@ const views = [
 function show(index) {
   const [name,title,copy,page,label]=items[index]
   for(const b of lab.querySelectorAll('[data-case]'))b.setAttribute('aria-pressed',String(+b.dataset.case===index))
-  about.querySelector('small').textContent=name+'  /  '+(index===1?t('Simulation IA · Prototype','AI simulation · Prototype'):demo)
+  about.querySelector('small').textContent=index===1?t('Simulation, aucun modèle appelé','Simulation, no model is called'):demo
   about.querySelector('strong').textContent=title
   about.querySelector('p').textContent=copy
   const link=about.querySelector('a')
-  link.textContent=label+' →'
+  link.textContent=label
+  link.hidden=!page&&!docs
   link.href=page?local(page):'reference/native.html'
   about.querySelector('.code-link')?.remove()
   if(index===1){
     const code=document.createElement('a')
     code.className='code-link'
     code.href=local('docs')+'&topic=automation'
-    code.textContent=t('Reproduire le contrôle en code','Reproduce the check in code')+' →'
+    code.textContent=t('Reproduire le contrôle en code','Reproduce the check in code')
     about.append(code)
   }
   views[index]()

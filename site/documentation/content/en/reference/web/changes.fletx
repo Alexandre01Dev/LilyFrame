@@ -1,0 +1,113 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A script adds, removes and rewrites what the page holds, and the window is drawn again at once.</Lead>
+        <Example id="reference/web/changes"/>
+        <p>Write a note and press <em>Add</em>. Click a note to cross it out. In <code>notes.js</code>, try <code>list.prepend(item)</code> to add at the top.</p>
+
+        <h2>Add an element</h2>
+        <p>Make it, fill it, put it somewhere. <code>textContent</code> takes your words as they are, so a name with <code>&lt;</code> in it stays a name.</p>
+        <Code type="js" text={"const item = document.createElement(\"li\");\n" +
+            "item.textContent = \"Water the lilies\";\n" +
+            "list.append(item);"}/>
+        <p>In Froglet: <code>list.append(item);</code> after <code>document.createElement("li")</code>, then <code>item.textContent = "…";</code>. See <Xref page="learn/05-scripts">the lesson on scripts</Xref>.</p>
+
+        <h2>Change what is there</h2>
+        <p>A class is the usual way to change a look: the style sheet says what it means, the script only puts it on or takes it off.</p>
+        <Code type="js" text={"item.classList.toggle(\"done\");\n" +
+            "item.setAttribute(\"title\", \"Lily\");\n" +
+            "item.remove();\n" +
+            "list.replaceChildren();"}/>
+        <p>In Froglet: <code>item.classList.toggle("done");</code> and <code>item.remove();</code> are written the same.</p>
+
+        <h2>Put in a piece of markup</h2>
+        <p><code>innerHTML</code> reads markup from text. For text that came from somebody else, <code>setHTML</code> reads it too and leaves out scripts and event attributes.</p>
+        <Code type="js" text={"card.innerHTML = \"<h2>Today</h2>\";\n" +
+            "card.insertAdjacentHTML(\"beforeend\", \"<p>Lily</p>\");\n" +
+            "card.setHTML(textFromSomeone);"}/>
+
+        <h2>Make a tag of your own</h2>
+        <p>A name with a dash becomes a tag with its own behaviour. Its class extends <code>HTMLElement</code>.</p>
+        <Code type="js" text={"class LilyNote extends HTMLElement {\n" +
+            "  connectedCallback() {\n" +
+            "    this.textContent = \"Five lily pads\";\n" +
+            "  }\n" +
+            "}\n" +
+            "customElements.define(\"lily-note\", LilyNote);"}/>
+
+        <h2>The interfaces</h2>
+        <h3><code>DOMTokenList</code></h3>
+        <p>The classes of an element, as a list: <code>element.classList</code>. The same shape serves <code>relList</code> and <code>part</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>add(c)</code>, <code>remove(c)</code></td><td>Put on, take off</td></tr>
+                <tr><td><code>toggle(c)</code></td><td>Switch, and say the new state</td></tr>
+                <tr><td><code>contains(c)</code></td><td>Test</td></tr>
+                <tr><td><code>replace(a, b)</code></td><td>Swap one for another</td></tr>
+                <tr><td><code>length</code>, <code>value</code>, <code>forEach</code></td><td>Read them all</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DOMParser</code></h3>
+        <p>Reads text into a new document, apart from the page: <code>new DOMParser()</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>parseFromString(text, type)</code></td><td><code>text/html</code> or <code>application/xml</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>XMLSerializer</code></h3>
+        <p>The other way round: <code>new XMLSerializer()</code> writes a node back as text.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>serializeToString(node)</code></td><td>The markup of the node</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DOMImplementation</code></h3>
+        <p>Makes whole documents: <code>document.implementation</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>createHTMLDocument(title)</code></td><td>A new HTML page in memory</td></tr>
+                <tr><td><code>createDocument(ns, name)</code></td><td>A new XML document</td></tr>
+                <tr><td><code>createDocumentType(name, pub, sys)</code></td><td>A doctype</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Sanitizer</code></h3>
+        <p>A list of what <code>setHTML</code> keeps: <code>new Sanitizer()</code>, then <code>card.setHTML(text, {"{"} sanitizer {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>allowElement</code>, <code>removeElement</code></td><td>Which tags stay</td></tr>
+                <tr><td><code>allowAttribute</code>, <code>removeAttribute</code></td><td>Which attributes stay</td></tr>
+                <tr><td><code>setComments</code>, <code>setDataAttributes</code></td><td>Keep comments, <code>data-</code></td></tr>
+                <tr><td><code>removeUnsafe()</code></td><td>Drop what can run code</td></tr>
+            </tbody>
+        </table>
+        <h3><code>ShadowRoot</code></h3>
+        <p>A private tree inside an element, with its own styles: <code>element.attachShadow({"{"} mode: "open" {"}"})</code>. A <code>&lt;slot></code> in it shows the children of the element.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>innerHTML</code>, <code>append</code></td><td>Fill it</td></tr>
+                <tr><td><code>querySelector</code></td><td>Search inside</td></tr>
+                <tr><td><code>host</code></td><td>The element that carries it</td></tr>
+                <tr><td><code>adoptedStyleSheets</code></td><td>Sheets given from a script</td></tr>
+            </tbody>
+        </table>
+        <h3><code>CustomElementRegistry</code></h3>
+        <p>The list of your tags: <code>customElements</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>define(name, class)</code></td><td>Declare a tag</td></tr>
+                <tr><td><code>get(name)</code>, <code>getName(class)</code></td><td>Look one up</td></tr>
+                <tr><td><code>whenDefined(name)</code></td><td>Wait for it</td></tr>
+                <tr><td><code>upgrade(node)</code></td><td>Apply now to a tree made before</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

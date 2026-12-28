@@ -1,0 +1,225 @@
+include std.dom;
+import site.{Page, Lead, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Every interface that a script of the page finds, from A to Z, with the page that explains it.</Lead>
+
+        <h2>A to B</h2>
+        <table>
+            <thead><tr><th>Interface</th><th>Page</th></tr></thead>
+            <tbody>
+                <tr><td><Xref page="reference/web/fetch#abortcontroller"><code>{"AbortController"}</code></Xref></td><td>Ask a server</td></tr>
+                <tr><td><Xref page="reference/web/fetch#abortsignal"><code>{"AbortSignal"}</code></Xref></td><td>Ask a server</td></tr>
+                <tr><td><Xref page="reference/web/selection#abstractrange"><code>{"AbstractRange"}</code></Xref></td><td>Selection and editing</td></tr>
+                <tr><td><Xref page="reference/web/animations#animation"><code>{"Animation"}</code></Xref></td><td>Animations from a script</td></tr>
+                <tr><td><Xref page="reference/web/animations#animationeffect"><code>{"AnimationEffect"}</code></Xref></td><td>Animations from a script</td></tr>
+                <tr><td><Xref page="reference/web/animations#animationplaybackevent"><code>{"AnimationPlaybackEvent"}</code></Xref></td><td>Animations from a script</td></tr>
+                <tr><td><Xref page="reference/web/animations#animationtimeline"><code>{"AnimationTimeline"}</code></Xref></td><td>Animations from a script</td></tr>
+                <tr><td><Xref page="reference/web/dom#attr"><code>{"Attr"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/files#blob"><code>{"Blob"}</code></Xref></td><td>Files and bytes</td></tr>
+                <tr><td><Xref page="reference/web/workers#broadcastchannel"><code>{"BroadcastChannel"}</code></Xref></td><td>Workers and messages</td></tr>
+                <tr><td><Xref page="reference/web/streams#bytelengthqueuingstrategy"><code>{"ByteLengthQueuingStrategy"}</code></Xref></td><td>Streams</td></tr>
+            </tbody>
+        </table>
+
+        <h2>C to D</h2>
+        <table>
+            <thead><tr><th>Interface</th><th>Page</th></tr></thead>
+            <tbody>
+                <tr><td><Xref page="reference/web/storage#cache"><code>{"Cache"}</code></Xref></td><td>Keep things</td></tr>
+                <tr><td><Xref page="reference/web/storage#cachestorage"><code>{"CacheStorage"}</code></Xref></td><td>Keep things</td></tr>
+                <tr><td><Xref page="reference/web/canvas#canvasgradient"><code>{"CanvasGradient"}</code></Xref></td><td>Canvas</td></tr>
+                <tr><td><Xref page="reference/web/canvas#canvaspattern"><code>{"CanvasPattern"}</code></Xref></td><td>Canvas</td></tr>
+                <tr><td><Xref page="reference/web/canvas#canvasrenderingcontext2d"><code>{"CanvasRenderingContext2D"}</code></Xref></td><td>Canvas</td></tr>
+                <tr><td><Xref page="reference/web/selection#caretposition"><code>{"CaretPosition"}</code></Xref></td><td>Selection and editing</td></tr>
+                <tr><td><Xref page="reference/web/dom#cdatasection"><code>{"CDATASection"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#characterdata"><code>{"CharacterData"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/clipboard#clipboarditem"><code>{"ClipboardItem"}</code></Xref></td><td>Clipboard and drag</td></tr>
+                <tr><td><Xref page="reference/web/dom#comment"><code>{"Comment"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/streams#countqueuingstrategy"><code>{"CountQueuingStrategy"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/crypto#crypto"><code>{"Crypto"}</code></Xref></td><td>Cryptography</td></tr>
+                <tr><td><Xref page="reference/web/crypto#cryptokey"><code>{"CryptoKey"}</code></Xref></td><td>Cryptography</td></tr>
+                <tr><td><Xref page="reference/web/animations#cssanimation"><code>{"CSSAnimation"}</code></Xref></td><td>Animations from a script</td></tr>
+                <tr><td><Xref page="reference/web/styles#cssrule"><code>{"CSSRule"}</code></Xref></td><td>Styles from a script</td></tr>
+                <tr><td><Xref page="reference/web/styles#cssstyledeclaration"><code>{"CSSStyleDeclaration"}</code></Xref></td><td>Styles from a script</td></tr>
+                <tr><td><Xref page="reference/web/styles#cssstylesheet"><code>{"CSSStyleSheet"}</code></Xref></td><td>Styles from a script</td></tr>
+                <tr><td><Xref page="reference/web/animations#csstransition"><code>{"CSSTransition"}</code></Xref></td><td>Animations from a script</td></tr>
+                <tr><td><Xref page="reference/web/changes#customelementregistry"><code>{"CustomElementRegistry"}</code></Xref></td><td>Change the page</td></tr>
+                <tr><td><Xref page="reference/web/clipboard#datatransfer"><code>{"DataTransfer"}</code></Xref></td><td>Clipboard and drag</td></tr>
+                <tr><td><Xref page="reference/web/workers#dedicatedworkerglobalscope"><code>{"DedicatedWorkerGlobalScope"}</code></Xref></td><td>Workers and messages</td></tr>
+                <tr><td><Xref page="reference/web/dom#document"><code>{"Document"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#documentfragment"><code>{"DocumentFragment"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/animations#documenttimeline"><code>{"DocumentTimeline"}</code></Xref></td><td>Animations from a script</td></tr>
+                <tr><td><Xref page="reference/web/dom#documenttype"><code>{"DocumentType"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/changes#domimplementation"><code>{"DOMImplementation"}</code></Xref></td><td>Change the page</td></tr>
+                <tr><td><Xref page="reference/web/geometry#dommatrix"><code>{"DOMMatrix"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/geometry#dommatrixreadonly"><code>{"DOMMatrixReadOnly"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/changes#domparser"><code>{"DOMParser"}</code></Xref></td><td>Change the page</td></tr>
+                <tr><td><Xref page="reference/web/geometry#dompoint"><code>{"DOMPoint"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/geometry#dompointreadonly"><code>{"DOMPointReadOnly"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/geometry#domquad"><code>{"DOMQuad"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/geometry#domrect"><code>{"DOMRect"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/geometry#domrectreadonly"><code>{"DOMRectReadOnly"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/database#domstringlist"><code>{"DOMStringList"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/dom#domstringmap"><code>{"DOMStringMap"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/changes#domtokenlist"><code>{"DOMTokenList"}</code></Xref></td><td>Change the page</td></tr>
+            </tbody>
+        </table>
+
+        <h2>E to H</h2>
+        <table>
+            <thead><tr><th>Interface</th><th>Page</th></tr></thead>
+            <tbody>
+                <tr><td><Xref page="reference/web/dom#element"><code>{"Element"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/events#event"><code>{"Event"}</code></Xref></td><td>Events</td></tr>
+                <tr><td><Xref page="reference/web/events#eventtarget"><code>{"EventTarget"}</code></Xref></td><td>Events</td></tr>
+                <tr><td><Xref page="reference/web/files#file"><code>{"File"}</code></Xref></td><td>Files and bytes</td></tr>
+                <tr><td><Xref page="reference/web/files#filereader"><code>{"FileReader"}</code></Xref></td><td>Files and bytes</td></tr>
+                <tr><td><Xref page="reference/web/styles#fontface"><code>{"FontFace"}</code></Xref></td><td>Styles from a script</td></tr>
+                <tr><td><Xref page="reference/web/styles#fontfaceset"><code>{"FontFaceSet"}</code></Xref></td><td>Styles from a script</td></tr>
+                <tr><td><Xref page="reference/web/forms#formdata"><code>{"FormData"}</code></Xref></td><td>Fields and checks</td></tr>
+                <tr><td><Xref page="reference/web/fetch#headers"><code>{"Headers"}</code></Xref></td><td>Ask a server</td></tr>
+                <tr><td><Xref page="reference/web/window#history"><code>{"History"}</code></Xref></td><td>Window, history and frames</td></tr>
+                <tr><td><Xref page="reference/web/dom#htmlcollection"><code>{"HTMLCollection"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#htmldocument"><code>{"HTMLDocument"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#htmlelement"><code>{"HTMLElement"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/forms#htmlformcontrolscollection"><code>{"HTMLFormControlsCollection"}</code></Xref></td><td>Fields and checks</td></tr>
+                <tr><td><Xref page="reference/web/forms#htmloptionscollection"><code>{"HTMLOptionsCollection"}</code></Xref></td><td>Fields and checks</td></tr>
+            </tbody>
+        </table>
+
+        <h2>I to M</h2>
+        <table>
+            <thead><tr><th>Interface</th><th>Page</th></tr></thead>
+            <tbody>
+                <tr><td><Xref page="reference/web/database#idbcursor"><code>{"IDBCursor"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/database#idbcursorwithvalue"><code>{"IDBCursorWithValue"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/database#idbdatabase"><code>{"IDBDatabase"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/database#idbfactory"><code>{"IDBFactory"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/database#idbindex"><code>{"IDBIndex"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/database#idbkeyrange"><code>{"IDBKeyRange"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/database#idbobjectstore"><code>{"IDBObjectStore"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/database#idbopendbrequest"><code>{"IDBOpenDBRequest"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/database#idbrequest"><code>{"IDBRequest"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/database#idbtransaction"><code>{"IDBTransaction"}</code></Xref></td><td>IndexedDB</td></tr>
+                <tr><td><Xref page="reference/web/canvas#imagebitmap"><code>{"ImageBitmap"}</code></Xref></td><td>Canvas</td></tr>
+                <tr><td><Xref page="reference/web/canvas#imagedata"><code>{"ImageData"}</code></Xref></td><td>Canvas</td></tr>
+                <tr><td><Xref page="reference/web/observers#intersectionobserver"><code>{"IntersectionObserver"}</code></Xref></td><td>Watch the page</td></tr>
+                <tr><td><Xref page="reference/web/observers#intersectionobserverentry"><code>{"IntersectionObserverEntry"}</code></Xref></td><td>Watch the page</td></tr>
+                <tr><td><Xref page="reference/web/text-numbers#intl"><code>{"Intl"}</code></Xref></td><td>Addresses, text, languages</td></tr>
+                <tr><td><Xref page="reference/web/animations#keyframeeffect"><code>{"KeyframeEffect"}</code></Xref></td><td>Animations from a script</td></tr>
+                <tr><td><Xref page="reference/web/window#location"><code>{"Location"}</code></Xref></td><td>Window, history and frames</td></tr>
+                <tr><td><Xref page="reference/web/dom#mathmlelement"><code>{"MathMLElement"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/media#mediacapabilities"><code>{"MediaCapabilities"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/media#mediadevices"><code>{"MediaDevices"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/media#mediaerror"><code>{"MediaError"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/media#mediametadata"><code>{"MediaMetadata"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/styles#mediaquerylist"><code>{"MediaQueryList"}</code></Xref></td><td>Styles from a script</td></tr>
+                <tr><td><Xref page="reference/web/media#mediasession"><code>{"MediaSession"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/media#mediasource"><code>{"MediaSource"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/workers#messagechannel"><code>{"MessageChannel"}</code></Xref></td><td>Workers and messages</td></tr>
+                <tr><td><Xref page="reference/web/workers#messageport"><code>{"MessagePort"}</code></Xref></td><td>Workers and messages</td></tr>
+                <tr><td><Xref page="reference/web/observers#mutationobserver"><code>{"MutationObserver"}</code></Xref></td><td>Watch the page</td></tr>
+                <tr><td><Xref page="reference/web/observers#mutationrecord"><code>{"MutationRecord"}</code></Xref></td><td>Watch the page</td></tr>
+            </tbody>
+        </table>
+
+        <h2>N to S</h2>
+        <table>
+            <thead><tr><th>Interface</th><th>Page</th></tr></thead>
+            <tbody>
+                <tr><td><Xref page="reference/web/dom#namednodemap"><code>{"NamedNodeMap"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#node"><code>{"Node"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#nodeiterator"><code>{"NodeIterator"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#nodelist"><code>{"NodeList"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/window#notification"><code>{"Notification"}</code></Xref></td><td>Window, history and frames</td></tr>
+                <tr><td><Xref page="reference/web/events#observable"><code>{"Observable"}</code></Xref></td><td>Events</td></tr>
+                <tr><td><Xref page="reference/web/canvas#offscreencanvas"><code>{"OffscreenCanvas"}</code></Xref></td><td>Canvas</td></tr>
+                <tr><td><Xref page="reference/web/canvas#offscreencanvasrenderingcontext2d"><code>{"OffscreenCanvasRenderingContext2D"}</code></Xref></td><td>Canvas</td></tr>
+                <tr><td><Xref page="reference/web/canvas#path2d"><code>{"Path2D"}</code></Xref></td><td>Canvas</td></tr>
+                <tr><td><Xref page="reference/web/observers#performanceobserver"><code>{"PerformanceObserver"}</code></Xref></td><td>Watch the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#processinginstruction"><code>{"ProcessingInstruction"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/forms#radionodelist"><code>{"RadioNodeList"}</code></Xref></td><td>Fields and checks</td></tr>
+                <tr><td><Xref page="reference/web/selection#range"><code>{"Range"}</code></Xref></td><td>Selection and editing</td></tr>
+                <tr><td><Xref page="reference/web/streams#readablebytestreamcontroller"><code>{"ReadableByteStreamController"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/streams#readablestream"><code>{"ReadableStream"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/streams#readablestreambyobreader"><code>{"ReadableStreamBYOBReader"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/streams#readablestreambyobrequest"><code>{"ReadableStreamBYOBRequest"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/streams#readablestreamdefaultcontroller"><code>{"ReadableStreamDefaultController"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/streams#readablestreamdefaultreader"><code>{"ReadableStreamDefaultReader"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/fetch#request"><code>{"Request"}</code></Xref></td><td>Ask a server</td></tr>
+                <tr><td><Xref page="reference/web/observers#resizeobserver"><code>{"ResizeObserver"}</code></Xref></td><td>Watch the page</td></tr>
+                <tr><td><Xref page="reference/web/observers#resizeobserverentry"><code>{"ResizeObserverEntry"}</code></Xref></td><td>Watch the page</td></tr>
+                <tr><td><Xref page="reference/web/fetch#response"><code>{"Response"}</code></Xref></td><td>Ask a server</td></tr>
+                <tr><td><Xref page="reference/web/changes#sanitizer"><code>{"Sanitizer"}</code></Xref></td><td>Change the page</td></tr>
+                <tr><td><Xref page="reference/web/selection#selection"><code>{"Selection"}</code></Xref></td><td>Selection and editing</td></tr>
+                <tr><td><Xref page="reference/web/changes#shadowroot"><code>{"ShadowRoot"}</code></Xref></td><td>Change the page</td></tr>
+                <tr><td><Xref page="reference/web/media#sourcebuffer"><code>{"SourceBuffer"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/media#sourcebufferlist"><code>{"SourceBufferList"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/selection#staticrange"><code>{"StaticRange"}</code></Xref></td><td>Selection and editing</td></tr>
+                <tr><td><Xref page="reference/web/storage#storage"><code>{"Storage"}</code></Xref></td><td>Keep things</td></tr>
+                <tr><td><Xref page="reference/web/styles#stylesheet"><code>{"StyleSheet"}</code></Xref></td><td>Styles from a script</td></tr>
+                <tr><td><Xref page="reference/web/events#subscriber"><code>{"Subscriber"}</code></Xref></td><td>Events</td></tr>
+                <tr><td><Xref page="reference/web/crypto#subtlecrypto"><code>{"SubtleCrypto"}</code></Xref></td><td>Cryptography</td></tr>
+                <tr><td><Xref page="reference/web/geometry#svganimatedstring"><code>{"SVGAnimatedString"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/dom#svgelement"><code>{"SVGElement"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/geometry#svggeometryelement"><code>{"SVGGeometryElement"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/geometry#svggraphicselement"><code>{"SVGGraphicsElement"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/geometry#svglength"><code>{"SVGLength"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/geometry#svgpointlist"><code>{"SVGPointList"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/geometry#svgtransform"><code>{"SVGTransform"}</code></Xref></td><td>Places and sizes</td></tr>
+                <tr><td><Xref page="reference/web/geometry#svgtransformlist"><code>{"SVGTransformList"}</code></Xref></td><td>Places and sizes</td></tr>
+            </tbody>
+        </table>
+
+        <h2>T to Z</h2>
+        <table>
+            <thead><tr><th>Interface</th><th>Page</th></tr></thead>
+            <tbody>
+                <tr><td><Xref page="reference/web/dom#text"><code>{"Text"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/text-numbers#textdecoder"><code>{"TextDecoder"}</code></Xref></td><td>Addresses, text, languages</td></tr>
+                <tr><td><Xref page="reference/web/streams#textdecoderstream"><code>{"TextDecoderStream"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/text-numbers#textencoder"><code>{"TextEncoder"}</code></Xref></td><td>Addresses, text, languages</td></tr>
+                <tr><td><Xref page="reference/web/streams#textencoderstream"><code>{"TextEncoderStream"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/canvas#textmetrics"><code>{"TextMetrics"}</code></Xref></td><td>Canvas</td></tr>
+                <tr><td><Xref page="reference/web/media#texttrack"><code>{"TextTrack"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/media#texttrackcue"><code>{"TextTrackCue"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/media#texttrackcuelist"><code>{"TextTrackCueList"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/media#texttracklist"><code>{"TextTrackList"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/media#timeranges"><code>{"TimeRanges"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/pointer-keys#touch"><code>{"Touch"}</code></Xref></td><td>Mouse, touch and keys</td></tr>
+                <tr><td><Xref page="reference/web/pointer-keys#touchlist"><code>{"TouchList"}</code></Xref></td><td>Mouse, touch and keys</td></tr>
+                <tr><td><Xref page="reference/web/streams#transformstream"><code>{"TransformStream"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/streams#transformstreamdefaultcontroller"><code>{"TransformStreamDefaultController"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/dom#treewalker"><code>{"TreeWalker"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/text-numbers#url"><code>{"URL"}</code></Xref></td><td>Addresses, text, languages</td></tr>
+                <tr><td><Xref page="reference/web/text-numbers#urlsearchparams"><code>{"URLSearchParams"}</code></Xref></td><td>Addresses, text, languages</td></tr>
+                <tr><td><Xref page="reference/web/animations#viewtransition"><code>{"ViewTransition"}</code></Xref></td><td>Animations from a script</td></tr>
+                <tr><td><Xref page="reference/web/animations#viewtransitiontypeset"><code>{"ViewTransitionTypeSet"}</code></Xref></td><td>Animations from a script</td></tr>
+                <tr><td><Xref page="reference/web/media#vttcue"><code>{"VTTCue"}</code></Xref></td><td>Sound and video</td></tr>
+                <tr><td><Xref page="reference/web/wasm#webassembly"><code>{"WebAssembly"}</code></Xref></td><td>WebAssembly</td></tr>
+                <tr><td><Xref page="reference/web/webgl#webgl2renderingcontext"><code>{"WebGL2RenderingContext"}</code></Xref></td><td>WebGL</td></tr>
+                <tr><td><Xref page="reference/web/webgl#webglactiveinfo"><code>{"WebGLActiveInfo"}</code></Xref></td><td>WebGL</td></tr>
+                <tr><td><Xref page="reference/web/webgl#webglrenderingcontext"><code>{"WebGLRenderingContext"}</code></Xref></td><td>WebGL</td></tr>
+                <tr><td><Xref page="reference/web/webgl#webglshaderprecisionformat"><code>{"WebGLShaderPrecisionFormat"}</code></Xref></td><td>WebGL</td></tr>
+                <tr><td><Xref page="reference/web/webgl#webgluniformlocation"><code>{"WebGLUniformLocation"}</code></Xref></td><td>WebGL</td></tr>
+                <tr><td><Xref page="reference/web/sockets#websocket"><code>{"WebSocket"}</code></Xref></td><td>A connection that stays open</td></tr>
+                <tr><td><Xref page="reference/web/window#window"><code>{"Window"}</code></Xref></td><td>Window, history and frames</td></tr>
+                <tr><td><Xref page="reference/web/window#windowcontrolsoverlay"><code>{"WindowControlsOverlay"}</code></Xref></td><td>Window, history and frames</td></tr>
+                <tr><td><Xref page="reference/web/workers#worker"><code>{"Worker"}</code></Xref></td><td>Workers and messages</td></tr>
+                <tr><td><Xref page="reference/web/workers#workerglobalscope"><code>{"WorkerGlobalScope"}</code></Xref></td><td>Workers and messages</td></tr>
+                <tr><td><Xref page="reference/web/streams#writablestream"><code>{"WritableStream"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/streams#writablestreamdefaultcontroller"><code>{"WritableStreamDefaultController"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/streams#writablestreamdefaultwriter"><code>{"WritableStreamDefaultWriter"}</code></Xref></td><td>Streams</td></tr>
+                <tr><td><Xref page="reference/web/dom#xmldocument"><code>{"XMLDocument"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/fetch#xmlhttprequest"><code>{"XMLHttpRequest"}</code></Xref></td><td>Ask a server</td></tr>
+                <tr><td><Xref page="reference/web/fetch#xmlhttprequesteventtarget"><code>{"XMLHttpRequestEventTarget"}</code></Xref></td><td>Ask a server</td></tr>
+                <tr><td><Xref page="reference/web/changes#xmlserializer"><code>{"XMLSerializer"}</code></Xref></td><td>Change the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#xpathevaluator"><code>{"XPathEvaluator"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#xpathexpression"><code>{"XPathExpression"}</code></Xref></td><td>The tree of the page</td></tr>
+                <tr><td><Xref page="reference/web/dom#xpathresult"><code>{"XPathResult"}</code></Xref></td><td>The tree of the page</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

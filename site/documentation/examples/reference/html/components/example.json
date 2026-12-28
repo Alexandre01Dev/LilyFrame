@@ -1,0 +1,1 @@
+{"id": "reference/html/components", "folder": "components", "order": ["index.html", "card.js", "style.css"], "run": {"html": "froglight --site components --size 480x300"}, "window": {"height": 286}}

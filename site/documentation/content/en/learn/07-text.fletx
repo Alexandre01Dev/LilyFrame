@@ -1,0 +1,149 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Care, Xref, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            A recipe that you read from the other end of the kitchen: a title with a voice, a text that breathes, and
+            numbers that stand in line.
+        </Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/07-text"/></div>
+        <p>
+            Press <em>+</em> for one more guest: the amounts follow. You are going to make this page in five pieces, in a
+            folder called <code>recipe</code>. Almost all of it is in the style sheet.
+        </p>
+
+        <h2>Room between the lines</h2>
+        <Example id="learn/07-text/1-room"/>
+        <p>
+            In <code>font: 17px/1.6</code>, the first number is the size of the letters. The second is the height of a line: 1.6
+            times that size. The eye then finds the next line without looking for it.
+        </p>
+        <p>
+            A title is another matter. Its letters are large and its lines few, so they have to hold
+            together: <code>line-height: 1</code>. <code>letter-spacing</code> brings the letters a little closer too, because
+            the room between them grows with their size.
+        </p>
+        <p>
+            <strong>Your turn.</strong> In <code>h1</code>, write <code>1.6</code> in the place of <code>1</code>. The title falls
+            into two pieces. The larger the letters, the closer the lines.
+        </p>
+
+        <h2>A line that is not too long</h2>
+        <Example id="learn/07-text/2-line"/>
+        <p>
+            This window is wide, and the text does not fill it. At the end of a line, the eye has to go back to the start of the
+            next one, and on a long way back it gets lost. <code>max-width</code> stops the lines at about seventy letters.
+            One <code>rem</code> is the size of the letters given in <code>:root</code>, here 17 pixels.
+            So <code>30rem</code> grows with the text.
+        </p>
+        <ul>
+            <li><code>margin-inline: auto</code> shares the room that is left between the two sides.</li>
+            <li><code>text-wrap: balance</code> gives the lines of a title about the same length.</li>
+            <li><code>text-wrap: pretty</code> is for a paragraph: it avoids a word that stands alone on the last line.</li>
+        </ul>
+        <p>
+            <strong>Your turn.</strong> Take away the line <code>max-width: 30rem;</code>, and read the recipe again.
+        </p>
+
+        <h2>A font of your own</h2>
+        <Example id="learn/07-text/3-font"/>
+        <p>
+            Until now the letters were those of the system. These ones are Newsreader, a font made for reading. Its file is in
+            the folder, in <code>fonts</code>, and it goes wherever your application goes. <code>@font-face</code> gives a name
+            to the file, and the address in <code>url()</code> starts from the folder of the style sheet. You will find the
+            files at the end of this page, with all the rest.
+        </p>
+        <p>
+            In <code>font</code>, the names stand in the order of your preferences: Newsreader, then Georgia, then any font with
+            serifs, the small feet of the letters. The file holds one weight, 400, and the title makes do with it for now.
+        </p>
+        <p>
+            <strong>Your turn.</strong> Change a letter in <code>newsreader.woff2</code>. The file is not found, the next font
+            in the list takes its place, and the recipe can still be read.
+        </p>
+
+        <h2>One file for each weight</h2>
+        <Example id="learn/07-text/4-weight"/>
+        <p>
+            The title is a little heavier, and the line under it leans. A weight and a slant are other drawings of the letters,
+            so each has a file of its own. The three rules give the same name. Then <code>font-weight</code> and <code>font-style</code> say
+            which file is for what: with nothing, it is the ordinary text, whose weight is 400.
+        </p>
+        <p>
+            <strong>Your turn.</strong> In <code>h1</code>, write <code>800</code> in the place of <code>500</code>. No file has
+            that weight. The nearest one is taken and its lines are thickened, and the fine strokes of the letters fill
+            up. Go back to <code>500</code>. Ask only for the weights that you have.
+        </p>
+        <Care>
+            A font has an author and a licence. The one of Newsreader, the Open Font License, lets you send the font with your
+            application, and asks that its text stay beside it. This is the file <code>OFL.txt</code>.
+        </Care>
+
+        <h2>Numbers that line up</h2>
+        <Example id="learn/07-text/5-numbers"/>
+        <p>
+            <code>people</code> is a state, as in <Xref page="learn/02-timer">lesson 2</Xref>, and each amount is
+            worked out from it: <code>{"{150 * people} g"}</code>. With one person, <code>disabled</code> puts the first button
+            to sleep.
+        </p>
+        <p>
+            The list is a grid of two columns, as in <Xref page="learn/06-place">lesson 6</Xref>. The amounts are on the right of
+            theirs, so that the units stand under the units. In many fonts, a 1 is narrower than an
+            8. <code>tabular-nums</code> gives all the digits the same width: the columns stay straight, and the words beside
+            them do not tremble when a number changes. Think of it for a price, a time, a score.
+        </p>
+        <Excerpt id="learn/07-text/5-numbers" file="recipe.css" lines="81-85"/>
+        <p>
+            <strong>Your turn.</strong> In <code>.list b</code>, take away <code>text-align: right;</code>, then
+            press <em>+</em> until there are seven people. One needs a moment to see which number is the largest.
+        </p>
+
+        <h2>Few sizes, few weights</h2>
+        <p>
+            This page has four sizes: the title, the line under it, the text, and the list. It has one font for reading, and the
+            system’s for the numbers. When everything is large or heavy, nothing is. To give more place to a thing, first try
+            to give it more room.
+        </p>
+
+        <h2>What you have now</h2>
+        <p>The recipe, its three font files and their licence. Write the one that people ask you for.</p>
+        <Folder id="learn/07-text"/>
+
+        <Recap>
+            <ul>
+                <li><code>font: 17px/1.6</code> gives a size and room between the lines. A title takes less.</li>
+                <li><code>max-width: 30rem</code> keeps lines that the eye can follow.</li>
+                <li><code>@font-face</code> gives a name to a file of your folder, one file for each weight and for the slant.
+                    The guide <Xref page="guides/fonts">Fonts</Xref> goes further.</li>
+                <li><code>tabular-nums</code> gives all the digits the same width. The other properties are
+                    in <Xref page="reference/css/fonts">the reference</Xref>.</li>
+            </ul>
+            <Try>In a wide window, the title could be larger. In a narrow one, it has to stay as it is.</Try>
+            <Answer>
+                <Change file="recipe/recipe.css" text={" h1 {\n" +
+                    "-  font-size: 52px;\n" +
+                    "+  font-size: clamp(52px, 9vw, 80px);"}/>
+                <p>
+                    <code>clamp()</code> takes the smallest size, the one that you would like, and the largest. Here it is 9 % of
+                    the width of the window, never under 52 pixels and never above 80.
+                </p>
+            </Answer>
+            <Try>Start the recipe with a large letter, two lines high, as in old cookery books.</Try>
+            <Answer>
+                <Change file="recipe/recipe.css" text={" main > p { text-wrap: pretty; }\n" +
+                    "+main > p::first-letter {\n" +
+                    "+  float: left;\n" +
+                    "+  margin: 5px 8px 0 0;\n" +
+                    "+  color: light-dark(#a3246f, #f58fc0);\n" +
+                    "+  font-size: 62px;\n" +
+                    "+  line-height: 0.7;\n" +
+                    "+}"}/>
+                <p>
+                    <code>::first-letter</code> is the first letter of the paragraph: nothing changes in the
+                    screen. <code>float: left</code> puts it on the left, and the text goes around it.
+                </p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

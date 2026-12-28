@@ -1,0 +1,44 @@
+include std.dom;
+include "board.moss" as s;
+import kit.{tr};
+
+// The departures of a station, the example of the page about AI. It is a small app of its own: alone on a page, LilyFrame opens it too, and
+// what the page says an assistant is told was read there (check/).
+
+export record Train { hour: String, fr: String, en: String, late: Int, quay: String }
+export fun trains(): List<Train> {
+    return [
+        Train(hour: "14:38", fr: "Ostende", en: "Ostend", late: 0, quay: "3"),
+        Train(hour: "14:41", fr: "Liège", en: "Liège", late: 6, quay: "12"),
+        Train(hour: "14:52", fr: "Namur", en: "Namur", late: 0, quay: "7"),
+        Train(hour: "15:04", fr: "Anvers", en: "Antwerp", late: 0, quay: "4"),
+    ];
+}
+
+/// Which train is followed: the same in every board of the page, so that the lines over a board always fit it.
+store { followed: Bool = false }
+
+/// phone: in one narrow column. ghost: drawn in thin lines, for the eyes only.
+export fun Board(phone: Bool = false, ghost: Bool = false): Node {
+    return <div class={s.board(ghost: ghost)}>
+        <div class={s.boardHead(phone: phone)}><p class={s.boardName(ghost: ghost)} data-seen="name">{tr(fr: "Départs", en: "Departures")}</p><time class={s.boardClock(ghost: ghost)} data-seen="clock">14:32</time></div>
+        <ul class={s.boardList}>{for (t in trains()) key(t.hour) <Row t={t} phone={phone} ghost={ghost}/>}</ul>
+    </div>;
+}
+
+fun Row(t: Train, phone: Bool, ghost: Bool): Node {
+    const first = t.quay == "3";
+    const large = first && !phone;
+    const Hour = <time class={s.boardHour(next: large, phone: phone, ghost: ghost)} data-seen={"hour-" + t.quay}>{t.hour}</time>;
+    const Town = <strong class={s.boardTown(next: large, phone: phone, ghost: ghost)} data-seen={"town-" + t.quay}>{tr(fr: t.fr, en: t.en)}</strong>;
+    const State = <span class={s.boardState(next: first, phone: phone, ghost: ghost)} data-seen={"state-" + t.quay}>{if (t.late > 0) tr(fr: "retard " + str(t.late) + " min", en: str(t.late) + " min late") else tr(fr: "à l’heure", en: "on time")}</span>;
+    const Quay = <b class={s.boardTrack(next: large, phone: phone, ghost: ghost)} data-seen={"track-" + t.quay}>{t.quay}</b>;
+    const Follow = <button type="button" class={s.boardFollow(phone: phone, ghost: ghost)} data-seen={"follow-" + t.quay} aria-pressed={followed()} onClick={fun(e: Event) { setFollowed(!followed()); }}>{if (followed()) tr(fr: "Train suivi", en: "Following") else tr(fr: "Suivre ce train", en: "Follow this train")}</button>;
+    if (phone) {
+        return <li class={s.boardTrain(next: first, phone: true, tall: first, ghost: ghost)} data-seen={"train-" + t.quay}>
+            <div class={s.boardLine}>{Hour}<div class={s.boardWords}>{Town}{State}</div>{Quay}</div>
+            {if (first) Follow}
+        </li>;
+    }
+    return <li class={s.boardTrain(next: first, ghost: ghost)} data-seen={"train-" + t.quay}>{Hour}{Town}{State}{if (first) Follow else <i></i>}{Quay}</li>;
+}

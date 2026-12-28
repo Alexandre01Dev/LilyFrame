@@ -1,0 +1,36 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Excerpt, Shot, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Write a second page in your folder, and call <code>window.open</code> with its name during a click. It opens in a window of its own.</Lead>
+        <Excerpt id="guides/windows" file="notes.js"/>
+        <Shot src="examples/guides/windows/output/html.png" alt="A window titled Pond notes, with one button: Open lily.txt in a window of its own">
+            The first window.
+        </Shot>
+        <Shot src="examples/guides/windows/output/second.png" alt="The second window, titled One note, shows the word lily.txt">
+            The second one, with the name it was given.
+        </Shot>
+        <Run command={"froglight --site notes --app --size 520x200"}/>
+
+        <h2>From a Froglet screen</h2>
+        <p>A screen says <code>send("open", address)</code>, and one short script opens it:</p>
+        <Code file="notes/open.js" text={"window.froglet = {\n  send(channel, address) { window.open(address); },\n};"}/>
+        <Code file="notes/notes.fletx" text={"<button onClick={fun(e: Event) {\n    send(\"open\", \"one.html?name=lily.txt\");\n}}>Open</button>"}/>
+
+        <h2>Hand something over</h2>
+        <p>The second window is a new start of FrogLight on your folder, with the same size and the same permissions. It has its own scripts and its own memory: <code>window.open</code> returns <code>null</code>, and the two do not call each other.</p>
+        <p>So say what it needs in its address. Here, <code>?name=lily.txt</code>, read on the other side:</p>
+        <Excerpt id="guides/windows" file="one.js"/>
+        <p>For more than a few words, write a file in a folder that you granted, and give its name in the address. See <Xref page="reference/host/fs">the files</Xref>.</p>
+        <Care>Call <code>window.open</code> during a click or a key press. Outside one, nothing opens.</Care>
+
+        <h2>Closing</h2>
+        <p>The person closes each window with the buttons of the system, and each one closes on its own. Do not count on the second to be there later, or on the first: keep what matters in a file or in the address.</p>
+
+        <h2>When a window is too much</h2>
+        <p>A question, a preference or the details of a line are often better in the same window: <code>dialog.showModal()</code> puts a box in front of the page, with no second window to find and to close. See <Xref page="reference/html/panels">panels and boxes</Xref>.</p>
+        <p>A web or mail address given to <code>window.open</code> goes to the browser or the mail program of the person. On a telephone there is one window: your second page opens in its place.</p>
+        <p>What <code>window</code> gains on a computer is listed on <Xref page="reference/host/window">the window</Xref>.</p>
+    </Page>;
+}

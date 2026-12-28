@@ -1,0 +1,32 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Excerpt, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Keep the sentences of your screen in one table, one column for each language, and let the screen read from it. A click then changes every word.</Lead>
+        <Example id="guides/languages"/>
+        <p>Press Français. Add a language: one button, and one more set of words.</p>
+
+        <h2>One place for the words</h2>
+        <p>In Froglet, a <code>record</code> lists the sentences, and a function returns them for a language. A sentence that you forget in one language stops the build, because the record asks for all of them.</p>
+        <Excerpt id="guides/languages" file="notes.fletx" lines="4-14"/>
+        <p>In JavaScript, an object with one entry a language does the same.</p>
+        <p>Never cut a sentence in pieces to glue it back with a number in the middle: the order of words changes from a language to another. Write the whole sentence, with a place for the number.</p>
+
+        <h2>Start with the language of the system</h2>
+        <p><code>navigator.language</code> says which language the person has chosen, such as <code>fr-BE</code>. The first two letters are enough to choose. In a Froglet screen, one line of JavaScript in <code>index.html</code>, before the screen, hands it over:</p>
+        <Code file="notes/index.html" text={"<script>\n  document.documentElement.lang =\n    navigator.language.slice(0, 2);\n</script>"}/>
+        <p>The screen already reads <code>lang</code> when it starts. In a page in JavaScript, write <code>let language = navigator.language.slice(0, 2);</code>. Keep a default for the languages that you do not have, and keep the buttons: a person may want another one.</p>
+
+        <h2>Numbers, dates and plurals</h2>
+        <p>Let the system write them:</p>
+        <Code type="js" text={"new Intl.NumberFormat('fr-FR').format(12345.6);  // 12 345,6\nnew Intl.DateTimeFormat('fr-FR', { dateStyle: 'long' })\n  .format(new Date(2026, 2, 5));      // 5 mars 2026\nnew Intl.PluralRules('fr').select(1);  // \"one\""}/>
+        <p>Some languages have more than two plural forms. <code>Intl.PluralRules</code> says which one a number takes.</p>
+        <p>Keep the choice of the person: write it in <code>localStorage</code> when they press a button, and read it before looking at the system.</p>
+
+        <h2>Right to left</h2>
+        <p><code>dir="rtl"</code> on <code>&lt;html></code> turns the page for Arabic or Hebrew. Write <code>margin-inline-start</code> rather than <code>margin-left</code>, and the space moves to the good side on its own.</p>
+        <Care>Put <code>lang</code> on the element that holds the words, as the example does. It is how the text is hyphenated and read aloud.</Care>
+        <p>Leave room: a sentence in one language is often a third longer than in another. More in <Xref page="reference/css/writing">writing direction</Xref> and <Xref page="reference/web/text-numbers">text and numbers</Xref>.</p>
+    </Page>;
+}

@@ -1,0 +1,37 @@
+include std.dom;
+import room.{Room, Seats, read};
+import states.{Waiting};
+
+enum Step { Waiting, Ready }
+
+export fun App(): Node {
+    state step = Step.Waiting;
+    state file = "hall.json";
+    state room = Room(free: 0, words: "", hours: List<Int>());
+
+    fun ask(name: String): Void {
+        file = name;
+        step = Step.Waiting;
+        send("ask", name);
+    }
+    document.addEventListener("came", fun(e: Event) {
+        room = read(e.data ?? "");
+        step = Step.Ready;
+    });
+    setTimeout(() -> ask(file), 0);
+
+    return <main>
+        <nav>
+            <button aria-pressed={file == "hall.json"}
+                onClick={() -> ask("hall.json")}>
+                Hall</button>
+            <button aria-pressed={file == "garden.json"}
+                onClick={() -> ask("garden.json")}>
+                Garden</button>
+        </nav>
+        <section role="status">{match (step) {
+            Step.Waiting => <Waiting/>,
+            Step.Ready => <Seats room={room}/>,
+        }}</section>
+    </main>;
+}

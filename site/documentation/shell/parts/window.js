@@ -3,7 +3,7 @@
 // changes a line. Nothing here touches a page: it is text in, text out, the same in Node and in a browser.
 import { STAND_IN } from "./stand-in.js";
 
-const KINDS = { css: "text/css", js: "text/javascript", mjs: "text/javascript", json: "application/json", svg: "image/svg+xml", html: "text/html", txt: "text/plain", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", ico: "image/x-icon", woff2: "font/woff2" };
+const KINDS = { css: "text/css", js: "text/javascript", mjs: "text/javascript", json: "application/json", svg: "image/svg+xml", html: "text/html", txt: "text/plain", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", ico: "image/x-icon", woff2: "font/woff2", mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", ogg: "audio/ogg", flac: "audio/flac" };
 /** A text as an address. An apostrophe is written as a sign too: the address may stand between two of them. */
 const inline = (kind, text) => `data:${kind};charset=utf-8,${encodeURIComponent(text).replaceAll("'", "%27")}`;
 const kindOf = (name) => KINDS[/\.(\w+)$/.exec(name)?.[1].toLowerCase()] ?? "application/octet-stream";
@@ -38,7 +38,7 @@ export class Folder {
      *  buttons of the window are, as it is in LilyFrame. */
     sheet(name, text = this.texts.get(name)) {
         const inside = text.replace(/@import\s+(?:url\()?["']([^"']+)["']\)?\s*;/g, (all, other) => (this.texts.has(near(other, name)) ? this.sheet(near(other, name)) : all));
-        const placed = this.window.bar === "page" ? inside.replace(/env\(\s*titlebar-area-(x|y|height)\b[^()]*\)/g, (all, what) => ({ x: "76px", y: "0px", height: "44px" })[what]) : inside;
+        const placed = this.window.bar === "page" ? inside.replace(/env\(\s*titlebar-area-(x|y|height|width)\b[^()]*\)/g, (all, what) => ({ x: "76px", y: "0px", height: "44px", width: "calc(100vw - 76px)" })[what]) : inside;
         return placed.replace(/url\((["']?)([^"')]+)\1\)/g, (all, sign, other) => (this.has(near(other, name)) ? `url("${this.address(near(other, name))}")` : all));
     }
     /** A script whose modules are addresses of their own. */
@@ -136,7 +136,8 @@ export function whole(folder, page) {
         // A script that waits for the page is an address of its own here.
         if (asked && (module || /\b(defer|async)\b/i.test(words))) return `<script${module ? ' type="module"' : " defer"} src="${inline("text/javascript", code)}"></script>`;
         return `<script${module ? ' type="module"' : ""}>${close(code, "script")}</script>`;
-    }).replace(/(<(?:img|source|video|audio|image)\b[^>]*?\s(?:src|href|poster)=)(["'])([^"']+)\2/gi, (all, start, sign, name) => (folder.has(near(name, page)) ? `${start}${sign}${folder.address(near(name, page))}${sign}` : all));
+    }).replace(/(<(?:img|source|video|audio|image)\b[^>]*?\s(?:src|href|poster)=)(["'])([^"']+)\2/gi, (all, start, sign, name) => (folder.has(near(name, page)) ? `${start}${sign}${folder.address(near(name, page))}${sign}` : all))
+        .replace(/(\ssrcset=)(["'])([^"']+)\2/gi, (all, start, sign, list) => start + sign + list.split(",").map((one) => { const [name, ...size] = one.trim().split(/\s+/); return [folder.has(near(name, page)) ? folder.address(near(name, page)) : name, ...size].join(" "); }).join(", ") + sign);
     for (const [name, other] of folder.texts) if (/\.m?js$/.test(name)) scripts += other;
     const asks = /\bnew Worker\(|\bfetch\(/.test(scripts);
     const ahead = [KEEPER];

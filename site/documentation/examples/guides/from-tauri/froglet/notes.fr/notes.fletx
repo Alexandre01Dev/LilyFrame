@@ -1,0 +1,26 @@
+include std.dom;
+include "notes.css" as css;
+
+/// La commande en Rust devient une fonction de l’écran.
+fun greet(name: String): String {
+    return "Bonjour, ${name}.";
+}
+
+export fun App(): Node {
+    state said = "";
+    var name = "Lily";
+
+    return <main>
+        <h1>Salutations</h1>
+        <div class={css.row}>
+            <input aria-label="Prénom" value="Lily"
+                onInput={fun(e: Event) {
+                    name = e.target.value;
+                }}/>
+            <button onClick={fun(e: Event) {
+                said = greet(name);
+            }}>Saluer</button>
+        </div>
+        <p role="status">{said}</p>
+    </main>;
+}

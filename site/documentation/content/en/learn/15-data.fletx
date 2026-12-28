@@ -1,0 +1,101 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Xref, InFroglet, Run, InHtml, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Is there a free seat in the library? The numbers come from elsewhere, so they can be late, fail or hold nothing. The window has something to say each time, and the lamp is lit when it knows.</Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/15-data"/></div>
+        <p>Open <em>Garden</em>, then <em>Attic</em>. Now turn on <em>Cut the line</em>, and ask for the <em>Hall</em>. You have seen the four states of a screen that waits for data. You are going to make them one by one.</p>
+
+        <h2>Ask for a file</h2>
+        <Example id="learn/15-data/1-ask"/>
+        <p>The seats are in <code>hall.json</code>. Click on a number there, change it, and the curve follows.</p>
+        <InFroglet>
+            <p>In a page, the network belongs to JavaScript, so a short script does the errand: <code>ask.js</code>. You can copy it as it is.</p>
+            <ul>
+                <li>The screen says <code>send("ask", "hall.json")</code>.</li>
+                <li>The script fetches the file with <code>fetch</code>. The answer is not there yet: <code>await</code> waits for it, while the window goes on living.</li>
+                <li>Then it sends the text to the page, under the name <code>came</code>. The screen listens for that name, and <code>read</code> makes a <code>Room</code> of the text.</li>
+            </ul>
+            <p><code>json.decode&lt;Room&gt;</code>, in <code>room.fletx</code>, compares the text with the record. If <code>free</code> were a word and not a number, it would say so there, and not three screens further.</p>
+        </InFroglet>
+        <InHtml><p><code>fetch</code> asks for the file. The answer is not there yet: <code>await</code> waits for it, while the window goes on living. <code>json()</code> then makes an object of the text.</p></InHtml>
+        <p>A file of your folder needs no network and no permission. That is a good way to begin: you draw the screen first, with a file that you wrote yourself. The day the numbers come from a server, only the address changes.</p>
+        <p><strong>Your turn.</strong> Ask for <code>hal.json</code>, which does not exist. The lamp stays off, and the window says nothing. Whoever looks at it cannot know whether to wait or to leave. The next pieces repair this.</p>
+
+        <h2>While it is on its way</h2>
+        <Example id="learn/15-data/2-wait"/>
+        <p>Click on <em>Garden</em>, then on <em>Hall</em>. Three pale shapes hold the place of the number, the words and the curve. They have the same sizes, so nothing jumps when the answer lands.</p>
+        <p>The lamp costs no line of program. In <code>seats.css</code>, <code>main:has(.free)</code> is true when the number is on the page, and that rule lights it.</p>
+        <p>A file of the folder comes at once, too fast to see anything. The line with <code>wait(1500)</code> plays a server that is far away. Take it out of your own application.</p>
+        <InFroglet><p>The screen is now in one step at a time. An <code>enum</code> is a list of the steps, by name, and <code>match</code> has one line for each. If you add a step and forget its line, frog refuses to build.</p></InFroglet>
+        <p><strong>Your turn.</strong> Write <code>15000</code> in the place of <code>1500</code>, and count. Fifteen seconds are long. With the shapes, one knows at least that something is coming.</p>
+
+        <h2>When it fails</h2>
+        <Example id="learn/15-data/3-fail"/>
+        <p>Turn on <em>Cut the line</em> and click on <em>Garden</em>. The screen says what happened, and offers a way out. Turn the line on again, press <em>Try again</em>, and the garden is there.</p>
+        <p>The switch is a toy for this lesson: it asks for a file that does not exist. A real failure takes the same road. Three things lead to it:</p>
+        <ul>
+            <li>Nobody answers. <code>fetch</code> then throws an error, and <code>catch</code> takes it.</li>
+            <li>Somebody answers that there is nothing at this address. For <code>fetch</code> this is still an answer, so you ask it yourself: <code>answer.ok</code>.</li>
+            <li>It is too long. <code>AbortSignal.timeout(5000)</code> gives up after five seconds.</li>
+        </ul>
+        <p>Say it in the words of the person, never with the number of the error. And keep what they had chosen: here the button of the garden stays pressed, and <em>Try again</em> knows what to ask.</p>
+        <InFroglet><p><strong>Your turn.</strong> Take away the line with <code>answer.ok</code>, cut the line and ask again. The step <em>Failed</em> never comes, because an answer has arrived and nobody has looked at it. Put the line back.</p></InFroglet>
+        <InHtml><p><strong>Your turn.</strong> Write <code>throw new Error("no");</code> as the first line after <code>try {"{"}</code>. Each place fails, and each time the button is there. Take the line away again.</p></InHtml>
+
+        <h2>When there is nothing</h2>
+        <Example id="learn/15-data/4-empty"/>
+        <p>Everything went well, and the attic has no seats to count: its list is empty. Without this step, you would see a number alone above a curve without a line, and look for a fault in your code.</p>
+        <p>An empty screen is often the first that somebody sees, before they have written anything. Tell them why it is empty, and what to do. A little humour is allowed.</p>
+        <p><strong>Your turn.</strong> Moss opens the attic. In <code>attic.json</code>, write <code>2</code> in the place of <code>0</code>, and <code>2, 2, 3, 3, 2, 1, 1</code> between the brackets.</p>
+
+        <h2>From a real server</h2>
+        <p>Give <code>fetch</code> a whole address, and name that address when you open the application:</p>
+        <Run command="froglight --site out --net https://library.example"/>
+        <p>Without <code>--net</code>, the request is refused, and your <em>Try again</em> is already there to say it. The guide <Xref page="guides/network">Use the network</Xref> explains each refusal.</p>
+
+        <h2>What you have now</h2>
+        <p>A screen that is never silent.</p>
+        <Folder id="learn/15-data"/>
+
+        <Recap>
+            <ul>
+                <li><code>fetch</code> asks, and <code>await</code> waits without stopping the window.</li>
+                <li>Four states: it is coming, it is here, it has failed, there is nothing. Draw all four before you call the screen finished.</li>
+                <li>What waits has the shape of what comes.</li>
+                <li>A failure has a sentence and a button. <Xref page="learn/16-tests">Lesson 16</Xref> presses it for you.</li>
+            </ul>
+            <Try>Under the words, say how the day goes: <em>Between 9 and 18 today</em>.</Try>
+            <Answer>
+                <Change file="seats/room.fletx" text={" export fun Seats(room: Room): Node {\n" +
+                    "+    var low = 99;\n" +
+                    "+    var high = 0;\n" +
+                    "+    for (count in room.hours) {\n" +
+                    "+        low = min(low, count);\n" +
+                    "+        high = max(high, count);\n" +
+                    "+    }\n" +
+                    "     return <div class={css.room}>\n" +
+                    "         <p class={css.free}>{room.free}</p>\n" +
+                    "         <p>free seats</p>\n" +
+                    "         <p>{room.words}</p>\n" +
+                    "+        <p>{\"Between \${low} and \${high} today\"}</p>"}/>
+                <p>The file does not hold these two numbers, and does not have to. They are in the list.</p>
+            </Answer>
+            <Try>The hall is slow to count, and the garden is quick. Write <code>{"wait(file === \"hall.json\" ? 3000 : 500)"}</code>, click on <em>Hall</em>, then quickly on <em>Garden</em>. The garden comes, then the hall takes its place, under the wrong button. Repair it.</Try>
+            <Answer>
+                <Change file="seats/ask.js" text={"+let last = \"\";\n" +
+                    " globalThis.froglet = {\n" +
+                    "   async send(channel, file) {\n" +
+                    "+    last = file;\n" +
+                    "     await wait(file === \"hall.json\" ? 3000 : 500);\n" +
+                    "     try {\n" +
+                    "       const answer = await fetch(file, {\n" +
+                    "         signal: AbortSignal.timeout(5000),\n" +
+                    "       });\n" +
+                    "+      if (file !== last) return;"}/>
+                <p>Answers do not come back in the order of the questions. The script remembers the last question, and drops the answer to any other.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

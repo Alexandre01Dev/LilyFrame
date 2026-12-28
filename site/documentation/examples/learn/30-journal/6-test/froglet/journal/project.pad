@@ -1,0 +1,7 @@
+project journal {
+    include std
+
+    capability froglet-native
+    capability env HOME, USERPROFILE
+    capability fs
+}

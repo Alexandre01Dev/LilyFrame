@@ -1,0 +1,17 @@
+include std.dom;
+
+export fun App(): Node {
+    state text = "";
+
+    // What the script reads comes as a message of the document.
+    document.addEventListener("note", fun(e: Event) {
+        text = e.data ?? "";
+    });
+
+    return <main>
+        <button onClick={fun(e: Event) {
+            send("open", "");
+        }}>Open a note</button>
+        <textarea aria-label="Your note" rows="5">{text}</textarea>
+    </main>;
+}

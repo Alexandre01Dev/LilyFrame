@@ -1,0 +1,66 @@
+// from: 39433ce9
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Quand deux règles parlent de la même propriété du même élément, l’une gagne. Cette page dit laquelle, et comment la choisir.</Lead>
+        <Example id="reference/css/cascade"/>
+        <p>Changez l’ordre des règles dans <code>style.css</code>, ou retirez la règle <code>#title</code>.</p>
+
+        <h2>L’ordre du concours</h2>
+        <p>Le premier de ces points qui départage deux règles décide.</p>
+        <ul>
+            <li>Une déclaration avec <code>!important</code> l’emporte sur une sans.</li>
+            <li>Votre feuille de style l’emporte sur celle du navigateur.</li>
+            <li>L’attribut <code>style</code> d’un élément l’emporte sur les règles des feuilles.</li>
+            <li>Entre des couches <code>@layer</code>, la dernière gagne, et les règles hors de toute couche l’emportent sur toutes. Avec <code>!important</code>, c’est l’inverse.</li>
+            <li>Le sélecteur le plus précis gagne : sa spécificité.</li>
+            <li>Dans <code>@scope</code>, la règle dont la racine est la plus proche gagne.</li>
+            <li>Sinon, la règle écrite en dernier gagne.</li>
+        </ul>
+
+        <h2>La spécificité</h2>
+        <p>Comptez les identifiants, puis les classes, puis les balises d’un sélecteur. Le plus grand compte gagne, de gauche à droite.</p>
+        <table>
+            <thead><tr><th>Sélecteur</th><th>Identifiants, classes, balises</th></tr></thead>
+            <tbody>
+                <tr><td><code>p</code></td><td>0, 0, 1</td></tr>
+                <tr><td><code>.note</code></td><td>0, 1, 0</td></tr>
+                <tr><td><code>p.note:hover</code></td><td>0, 2, 1</td></tr>
+                <tr><td><code>#title</code></td><td>1, 0, 0</td></tr>
+                <tr><td><code>:where(#title .note)</code></td><td>0, 0, 0</td></tr>
+            </tbody>
+        </table>
+        <p>Les attributs et les pseudo-classes comptent comme des classes, les pseudo-éléments comme des balises. <code>:is()</code>, <code>:not()</code> et <code>:has()</code> pèsent ce que pèse leur argument le plus précis.</p>
+
+        <h2>Ce qui passe aux enfants</h2>
+        <p>Certaines propriétés descendent aux enfants, comme <code>color</code> et <code>font</code>. D’autres restent sur l’élément, comme <code>border</code> et <code>margin</code>. Chaque propriété de cette référence le dit.</p>
+
+        <h2>Les mots que toute propriété accepte</h2>
+        <table>
+            <thead><tr><th>Valeur</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>inherit</code></td><td>prend la valeur du parent</td></tr>
+                <tr><td><code>initial</code></td><td>revient à la première valeur de la propriété</td></tr>
+                <tr><td><code>unset</code></td><td><code>inherit</code> pour ce qui passe aux enfants, <code>initial</code> pour le reste</td></tr>
+                <tr><td><code>revert</code></td><td>revient à ce que dit le style du navigateur</td></tr>
+                <tr><td><code>revert-layer</code></td><td>revient à ce que dit la couche du dessous</td></tr>
+            </tbody>
+        </table>
+
+        <h3 id="all"><code>all</code></h3>
+        <p>Règle toutes les propriétés d’un coup, sauf <code>direction</code>, <code>unicode-bidi</code> et vos variables. Utile pour repartir de zéro sur un élément.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>initial</code></td><td>chaque propriété à sa première valeur</td></tr>
+                <tr><td><code>unset</code></td><td>les héritées prises au parent, les autres remises à zéro</td></tr>
+                <tr><td><code>revert</code></td><td>retour au style du navigateur</td></tr>
+                <tr><td><code>revert-layer</code></td><td>retour à la couche du dessous</td></tr>
+            </tbody>
+        </table>
+        <p>Passe aux enfants : non.</p>
+        <p>Pour voir quelle règle a gagné sur une page qui tourne, demandez à l’<Xref page="froglight/inspector">inspecteur</Xref>.</p>
+    </Page>;
+}

@@ -1,0 +1,20 @@
+{
+    "id": "learn/08-pictures/5-frog",
+    "folder": "pond",
+    "after": "learn/08-pictures/4-shapes",
+    "order": [
+        "pond.css",
+        "pond.fletx",
+        "index.html"
+    ],
+    "run": {
+        "froglet": "frog build --target web pond -o out\nfroglight --site out --size 380x540",
+        "html": "froglight --site pond --size 380x540",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 540,
+        "light": "light-dark(#23606f, #12133f)",
+        "scheme": true
+    }
+}

@@ -1,0 +1,58 @@
+include std.dom;
+import site.{Page, Lead, Window, Excerpt};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Roles decide who sees what. A plugin adds windows, sections and commands, and passes the same checks as your application.</Lead>
+        <Window id="packages/app"/>
+        <p>Sign in as Mint, then open Settings: the <em>Sharing</em> section is not there. Sign in as Lily: it is. The section <em>Words</em> comes from a plugin.</p>
+
+        <h2>Rules</h2>
+        <p>A window or a section says who may open it, with roles and your own questions:</p>
+        <Excerpt id="packages/app" file="app.flet" lines="21-24"/>
+        <Excerpt id="packages/app" file="src/rules.flet"/>
+        <p>A bare name is a role that the app declares. A name with parentheses is a function of yours that takes an <code>Access</code>. What is refused is left out of menus and of the palette, and a link to it opens nothing. A rule that names a role nobody declared stops the build.</p>
+        <p>These rules decide what the screen shows. A server that keeps the data has to check for itself who asks.</p>
+        <table>
+            <thead><tr><th>Name</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>access(user, roles, subject)</code>, <code>nobody()</code>, <code>about(a, subject)</code></td><td>who asks, and about which object</td></tr>
+                <tr><td><code>Access</code>, <code>hasRole(a, name)</code></td><td>a record: <code>user</code>, <code>roles</code>, <code>subject</code></td></tr>
+                <tr><td><code>role(name)</code>, <code>check(predicate, name)</code>, <code>everyone()</code></td><td>one rule</td></tr>
+                <tr><td><code>allOf(a, b)</code>, <code>anyOf(a, b)</code>, <code>not(a)</code></td><td>rules together</td></tr>
+                <tr><td><code>Rule</code>, <code>RuleExpr</code>, <code>allows(rule, a)</code>, <code>describe(rule)</code></td><td>answer a rule, and write it as text</td></tr>
+            </tbody>
+        </table>
+
+        <h2>A plugin</h2>
+        <p>A plugin is a folder of <code>plugins/</code> with a <code>lily.plugin.toml</code>:</p>
+        <Excerpt id="packages/app" file="plugins/words/lily.plugin.toml"/>
+        <p>Its texts are in its own <code>locales/</code> folder, and its components in the module that <code>module</code> names. It runs as <code>froglet</code>, <code>wasm</code>, <code>data</code> or <code>process</code>, and it lists what it asks for under <code>[permissions]</code>: <code>net</code>, <code>fs</code>, <code>secrets</code>, <code>roles</code>, <code>process</code>. The file is checked by <code>lily gen</code>; your host reads <code>plugins()</code> and grants what it decides. Keys that lily does not read are handed to the host as written.</p>
+
+        <h2>The host and its modules</h2>
+        <p><code>plugins()</code>, <code>send(module, message)</code>, <code>broadcast(message)</code> and <code>listen(module, receive)</code> are written by <code>lily gen</code>. A plugin that wants a window asks with <code>RequestOverlay</code>, and the rule of the window decides.</p>
+        <table>
+            <thead><tr><th>Name</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>PluginInfo</code></td><td>what a plugin declared: id, version, runtime, modes, panels, commands, net, secrets, process, fs, extra</td></tr>
+                <tr><td><code>HostMessage</code></td><td><code>Theme</code>, <code>Locale</code>, <code>Select</code>, <code>Open</code>, <code>Focus</code></td></tr>
+                <tr><td><code>ModuleMessage</code></td><td><code>SelectionChanged</code>, <code>ProposalReady</code>, <code>RunStatus</code>, <code>OpenFile</code>, <code>RequestOverlay</code></td></tr>
+                <tr><td><code>Hub</code>, <code>newHub()</code>, <code>Listener</code>, <code>deliver(hub, plugins, to, message)</code></td><td>who listens, and how a message goes</td></tr>
+                <tr><td><code>request(stack, from, message, focus)</code></td><td>a module asks for a window</td></tr>
+                <tr><td><code>hostWire(message)</code>, <code>moduleWire(payload)</code>, <code>moduleMessage(name, first, second)</code></td><td>a message as JSON, for a module that is a page of its own</td></tr>
+                <tr><td><code>hostMessageName</code>, <code>moduleMessageName</code></td><td>the name of a message</td></tr>
+            </tbody>
+        </table>
+
+        <h2>The reader of plugin files</h2>
+        <table>
+            <thead><tr><th>Name</th><th>What it is</th></tr></thead>
+            <tbody>
+                <tr><td><code>read(text, file, diags): Document</code>, <code>TomlEntry</code></td><td>the part of TOML that a plugin file uses</td></tr>
+                <tr><td><code>readPlugin(text, file, folder, diags): PluginDecl</code></td><td>one plugin file</td></tr>
+                <tr><td><code>merge(app, plugins, diags)</code></td><td>checks them and adds them to the app</td></tr>
+                <tr><td><code>PluginDecl</code>, <code>CommandDecl</code>, <code>typeNameOf(id)</code></td><td>what was read, and the type name of an id</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

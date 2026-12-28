@@ -1,0 +1,90 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#3b1505, #ffe9d6);
+  font: 16px/1.4 system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  background: light-dark(#ffdcb8, #4a1e0d);
+  color: var(--ink);
+}
+h1, p { margin: 0; }
+main {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  min-height: 100vh;
+}
+
+.away, .out { display: grid; margin-bottom: 30px; }
+.away > *, .out > * { grid-area: 1 / 1; }
+
+.away .record { translate: 26px; }
+.out .record, .out .turning { translate: 54px; }
+.out .sleeve { translate: -50px; }
+.sleeve, .record, .turning {
+  transition: translate 0.8s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+@keyframes turn { to { rotate: 1turn; } }
+.record, .turning { animation: turn 2s linear infinite; }
+.record { animation-play-state: paused; }
+
+.sleeve {
+  z-index: 1;
+  width: 208px;
+  height: 208px;
+  border-radius: 6px;
+  background:
+    radial-gradient(circle at 50% 78%,
+      #ffe0a3 52px, #0000 53px),
+    linear-gradient(#0000 78%, #8f1d0c 78%),
+    radial-gradient(circle at 50% 78%,
+      #ffab4a 82px, #ff7a2f 83px 114px, #f0431c 115px);
+  box-shadow: 0 14px 34px #7a250066;
+}
+.record, .turning {
+  display: grid;
+  place-items: center;
+  width: 196px;
+  height: 196px;
+  margin: 6px;
+  border-radius: 50%;
+  background:
+    radial-gradient(#ffe0a3 5px, #f0431c 6px 34px, #0000 35px),
+    conic-gradient(#fff0 8%, #fff3 13%, #fff0 18% 58%,
+      #fff3 63%, #fff0 68%),
+    repeating-radial-gradient(#1c1210 0 2px, #2a1d19 3px 4px);
+}
+.record::after, .turning::after {
+  content: "";
+  width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: #ffe0a3;
+  translate: 0 18px;
+}
+
+h1 { font-size: 30px; letter-spacing: -0.02em; }
+.quiet { opacity: 0; translate: 0 -8px; }
+.now, .quiet { transition: opacity 0.4s, translate 0.4s; }
+.now { transition-delay: 0.5s; }
+button {
+  min-width: 150px;
+  margin-top: 20px;
+  padding: 13px 28px;
+  border: 0;
+  border-radius: 99px;
+  outline: 3px solid transparent;
+  outline-offset: 3px;
+  background: light-dark(#d93510, #ff7a3d);
+  color: light-dark(#ffffff, #3b1505);
+  font: 600 17px/1.3 system-ui, sans-serif;
+  cursor: pointer;
+}
+button:focus-visible { outline-color: var(--ink); }
+
+@media (prefers-reduced-motion: reduce) {
+  .sleeve, .record, .turning { transition: none; }
+  .record, .turning { animation: none; }
+  .quiet { translate: 0; }
+}

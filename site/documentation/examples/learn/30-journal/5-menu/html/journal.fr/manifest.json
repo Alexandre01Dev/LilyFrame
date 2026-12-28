@@ -1,0 +1,8 @@
+{
+  "name": "Le journal de l’étang",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay"],
+  "icons": [
+    { "src": "icon.png", "type": "image/png", "sizes": "256x256" }
+  ]
+}

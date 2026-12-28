@@ -1,0 +1,70 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>crypto</code> draws random numbers, takes the fingerprint of data, encrypts it and signs it.</Lead>
+        <Example id="reference/web/crypto"/>
+        <p>Type another message: its fingerprint changes completely. Then press the button to encrypt it and open it again.</p>
+
+        <h2>Draw a random value</h2>
+        <Code type="js" text={"crypto.randomUUID();\n" +
+            "const bytes = crypto.getRandomValues(new Uint8Array(16));"}/>
+
+        <h2>Choose an algorithm</h2>
+        <p>Every method of <code>crypto.subtle</code> gives a <Term id="promise">promise</Term>. No permission is needed.</p>
+        <table>
+            <thead><tr><th>To</th><th>Use</th></tr></thead>
+            <tbody>
+                <tr><td>Take a fingerprint</td><td><code>SHA-256</code>, <code>SHA-384</code>, <code>SHA-512</code>, <code>SHA-1</code></td></tr>
+                <tr><td>Encrypt with one secret</td><td><code>AES-GCM</code>, <code>AES-CBC</code>, <code>AES-CTR</code></td></tr>
+                <tr><td>Encrypt for a public key</td><td><code>RSA-OAEP</code></td></tr>
+                <tr><td>Sign</td><td><code>ECDSA</code> (P-256, P-384, P-521), <code>RSA-PSS</code>, <code>RSASSA-PKCS1-v1_5</code>, <code>HMAC</code></td></tr>
+                <tr><td>Agree on a key, or make one from another</td><td><code>ECDH</code>, <code>PBKDF2</code>, <code>HKDF</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>Make a key from a password</h2>
+        <Code type="js" text={"const enc = new TextEncoder();\n" +
+            "const base = await crypto.subtle.importKey(\"raw\",\n" +
+            "  enc.encode(password), \"PBKDF2\", false, [\"deriveKey\"]);\n" +
+            "const key = await crypto.subtle.deriveKey(\n" +
+            "  { name: \"PBKDF2\", hash: \"SHA-256\",\n" +
+            "    salt, iterations: 600000 },\n" +
+            "  base, { name: \"AES-GCM\", length: 256 },\n" +
+            "  false, [\"encrypt\", \"decrypt\"]);"}/>
+
+        <h2>The interfaces</h2>
+
+        <h3><code>Crypto</code></h3>
+        <p><code>crypto</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>getRandomValues</code>, <code>randomUUID</code></td><td>Random bytes, and a unique name.</td></tr>
+                <tr><td><code>subtle</code></td><td>The door to the methods below.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>SubtleCrypto</code></h3>
+        <p><code>crypto.subtle</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>digest</code></td><td>The fingerprint.</td></tr>
+                <tr><td><code>generateKey</code>, <code>importKey</code>, <code>exportKey</code></td><td>Make a key, or bring one in and out, as <code>raw</code>, <code>jwk</code>, <code>spki</code> or <code>pkcs8</code>.</td></tr>
+                <tr><td><code>encrypt</code>, <code>decrypt</code>, <code>sign</code>, <code>verify</code></td><td>Use it.</td></tr>
+                <tr><td><code>deriveKey</code>, <code>deriveBits</code>, <code>wrapKey</code>, <code>unwrapKey</code></td><td>Make a key from another, or pack one inside another.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>CryptoKey</code></h3>
+        <p>A key. Its bytes stay hidden unless <code>extractable</code> is <code>true</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>type</code>, <code>extractable</code>, <code>algorithm</code>, <code>usages</code></td><td>Public, private or secret, and what it may do.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

@@ -1,0 +1,236 @@
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A flexible box puts its children in a row or in a column, shares the room between them and lines them up. It is the tool for a bar, a list of cards, or anything to centre.</Lead>
+        <Example id="reference/css/flex"/>
+        <p>Change <code>justify-content</code> to <code>center</code> or <code>flex-end</code>, then <code>flex-direction</code> to <code>column</code>.</p>
+        <p>Start with <code>display: flex</code> on the parent. The properties of this page act on it, or on its children.</p>
+
+        <h2>The row or the column</h2>
+
+        <h3 id="flex-direction"><code>flex-direction</code></h3>
+        <p>The way the children follow one another.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>row</code></td><td>side by side, in the direction of the text</td></tr>
+                <tr><td><code>row-reverse</code></td><td>side by side, the other way</td></tr>
+                <tr><td><code>column</code></td><td>one under the other</td></tr>
+                <tr><td><code>column-reverse</code></td><td>from the bottom up</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>row</code>. Passes to children: no.</p>
+
+        <h3 id="flex-wrap"><code>flex-wrap</code></h3>
+        <p>Whether the children go to a new line when there is no more room.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>nowrap</code></td><td>one line; the children shrink</td></tr>
+                <tr><td><code>wrap</code></td><td>new lines below</td></tr>
+                <tr><td><code>wrap-reverse</code></td><td>new lines above</td></tr>
+                <tr><td><code>balance</code></td><td>new lines, evened out so that none is left alone</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>nowrap</code>. Passes to children: no.</p>
+
+        <h3 id="flex-line-count"><code>flex-line-count</code></h3>
+        <p>With <code>flex-wrap: balance</code>, the fewest lines to make.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>2</code></td><td>at least two lines</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>1</code>. Passes to children: no.</p>
+
+        <h3 id="flex-flow"><code>flex-flow</code></h3>
+        <p><code>flex-direction</code> and <code>flex-wrap</code> in one.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>row wrap</code></td><td>a row that goes to the next line</td></tr>
+                <tr><td><code>column nowrap</code></td><td>a single column</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>row nowrap</code>. Passes to children: no.</p>
+
+        <h2>Share the room</h2>
+
+        <h3 id="flex-grow"><code>flex-grow</code></h3>
+        <p>The share of the free room that a child takes.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>0</code></td><td>keeps its size</td></tr>
+                <tr><td><code>1</code></td><td>takes one share of what is left</td></tr>
+                <tr><td><code>2</code></td><td>takes twice the share of a child that says 1</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0</code>. Passes to children: no.</p>
+
+        <h3 id="flex-shrink"><code>flex-shrink</code></h3>
+        <p>How much a child gives up when there is not enough room.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>1</code></td><td>gives up its share</td></tr>
+                <tr><td><code>0</code></td><td>never shrinks</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>1</code>. Passes to children: no.</p>
+
+        <h3 id="flex-basis"><code>flex-basis</code></h3>
+        <p>The size of the child before the room is shared.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>its <code>width</code> or <code>height</code>, else its content</td></tr>
+                <tr><td><code>content</code></td><td>its content, whatever <code>width</code> says</td></tr>
+                <tr><td><code>200px</code></td><td>starts at this size</td></tr>
+                <tr><td><code>0</code></td><td>starts from nothing: the shares alone give the size</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+
+        <h3 id="flex"><code>flex</code></h3>
+        <p><code>flex-grow</code>, <code>flex-shrink</code> and <code>flex-basis</code> in one.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>1</code></td><td>equal shares of the whole room</td></tr>
+                <tr><td><code>auto</code></td><td>grows and shrinks from its content</td></tr>
+                <tr><td><code>none</code></td><td>keeps its size</td></tr>
+                <tr><td><code>0 0 200px</code></td><td>200px, no more, no less</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0 1 auto</code>. Passes to children: no.</p>
+
+        <h3 id="order"><code>order</code></h3>
+        <p>The place of a child in the row, without moving it in the page. It acts in flex boxes and grids.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>0</code></td><td>the order of the page</td></tr>
+                <tr><td><code>-1</code></td><td>before the others</td></tr>
+                <tr><td><code>1</code></td><td>after the others</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>0</code>. Passes to children: no.</p>
+        <Care><code>order</code> changes what one sees, not the order in which the Tab key and screen readers go.</Care>
+
+        <h2>The room between</h2>
+
+        <h3 id="gap"><code>gap</code>, <code>row-gap</code>, <code>column-gap</code></h3>
+        <p>The room between the children, without any at the edges. <code>gap</code> takes the room between rows, then between columns.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>none here; <code>1em</code> between text columns</td></tr>
+                <tr><td><code>12px</code></td><td>the same both ways</td></tr>
+                <tr><td><code>8px 24px</code></td><td>8px between rows, 24px between columns</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: no.</p>
+
+        <h2>Line up</h2>
+        <p>The main axis goes the way of <code>flex-direction</code>; the cross axis goes across it. <code>justify-</code> is for the main axis of a flex box, <code>align-</code> for the cross axis.</p>
+
+        <h3 id="justify-content"><code>justify-content</code></h3>
+        <p>Where the children stand along the main axis, and where the free room goes. In a grid, it places the columns.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>flex-start</code></td><td>at the start</td></tr>
+                <tr><td><code>center</code></td><td>in the middle</td></tr>
+                <tr><td><code>flex-end</code></td><td>at the end</td></tr>
+                <tr><td><code>space-between</code></td><td>first and last at the edges, the room between</td></tr>
+                <tr><td><code>space-around</code></td><td>the same room around each</td></tr>
+                <tr><td><code>space-evenly</code></td><td>the same room everywhere</td></tr>
+                <tr><td><code>start</code></td><td>at the start of the writing</td></tr>
+                <tr><td><code>left</code></td><td>to the left</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: no.</p>
+
+        <h3 id="align-items"><code>align-items</code></h3>
+        <p>Where the children stand across the box, said once on the parent.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>stretch</code></td><td>they fill the height of the line, unless they have one</td></tr>
+                <tr><td><code>center</code></td><td>in the middle</td></tr>
+                <tr><td><code>flex-start</code></td><td>at the top of a row</td></tr>
+                <tr><td><code>flex-end</code></td><td>at the bottom of a row</td></tr>
+                <tr><td><code>baseline</code></td><td>the text of all on one line</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: no.</p>
+
+        <h3 id="align-self"><code>align-self</code></h3>
+        <p>The same for one child.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>what the parent says</td></tr>
+                <tr><td><code>center</code></td><td>in the middle</td></tr>
+                <tr><td><code>stretch</code></td><td>fills the line</td></tr>
+                <tr><td><code>anchor-center</code></td><td>centred on its <Xref page="reference/css/anchors">anchor</Xref></td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+
+        <h3 id="align-content"><code>align-content</code></h3>
+        <p>Where the lines stand when there are several, or when a box of blocks has more height than it needs.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>center</code></td><td>the lines in the middle</td></tr>
+                <tr><td><code>space-between</code></td><td>the first and last against the edges</td></tr>
+                <tr><td><code>flex-end</code></td><td>all at the end</td></tr>
+                <tr><td><code>stretch</code></td><td>the lines share the height</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: no.</p>
+
+        <h3 id="justify-items"><code>justify-items</code></h3>
+        <p>In a grid, where each child stands across its cell, said on the parent. A flex box does not use it: use <code>justify-content</code>.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>stretch</code></td><td>fills the cell</td></tr>
+                <tr><td><code>center</code></td><td>in the middle of the cell</td></tr>
+                <tr><td><code>start</code></td><td>at the start</td></tr>
+                <tr><td><code>end</code></td><td>at the end</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>legacy</code>. Passes to children: no.</p>
+
+        <h3 id="justify-self"><code>justify-self</code></h3>
+        <p>The same for one child of a grid, or for a block narrower than its parent.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>what the parent says</td></tr>
+                <tr><td><code>center</code></td><td>in the middle</td></tr>
+                <tr><td><code>end</code></td><td>at the end</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>auto</code>. Passes to children: no.</p>
+
+        <h3 id="place-content"><code>place-content</code>, <code>place-items</code>, <code>place-self</code></h3>
+        <p>Each sets the <code>align-</code> property and then the <code>justify-</code> one. One value sets both.</p>
+        <table>
+            <thead><tr><th>Value</th><th>Effect</th></tr></thead>
+            <tbody>
+                <tr><td><code>center</code></td><td>centres both ways</td></tr>
+                <tr><td><code>start end</code></td><td>top, and to the right</td></tr>
+            </tbody>
+        </table>
+        <p>First value: <code>normal</code>. Passes to children: no.</p>
+        <p>To centre one thing in a box: <code>display: flex</code> and <code>place-content: center</code>, with <code>align-items: center</code>.</p>
+        <p><code>safe</code> before a value, such as <code>safe center</code>, keeps the start visible when the content is larger than the box.</p>
+    </Page>;
+}

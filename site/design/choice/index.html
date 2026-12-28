@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The choice</title>
+<link rel="icon" href="../../computer/page/pond.svg">
+<link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../sheet.css"><link rel="stylesheet" href="choice.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'</script>
+</head>
+<body>
+<main class="sheet">
+  <section class="piece" id="choice">
+    <div class="about">
+      <h2><span lang="fr">Le choix</span><span lang="en">The choice</span></h2>
+      <p><span lang="fr">Une réponse parmi quelques mots courts, tous visibles. Il se pose au-dessus de ce qu’il change.</span><span lang="en">One answer among a few short words, all in sight. It stands above what it changes.</span></p>
+    </div>
+    <div class="states">
+      <figure class="state wide">
+        <div class="live">
+          <div class="picker">
+            <p id="choice-ours">LilyFrame</p>
+            <div class="choice" role="radiogroup" aria-labelledby="choice-ours">
+              <button type="button" role="radio" data-v="froglet" aria-checked="true" tabindex="0"><span lang="fr">Sans JavaScript</span><span lang="en">Without JavaScript</span></button>
+              <button type="button" role="radio" data-v="unbound" aria-checked="false" tabindex="-1"><span lang="fr">Avec JavaScript</span><span lang="en">With JavaScript</span></button>
+            </div>
+          </div>
+          <div class="picker">
+            <p id="choice-rival"><span lang="fr">Comparé à</span><span lang="en">Compared with</span></p>
+            <div class="choice" role="radiogroup" aria-labelledby="choice-rival">
+              <button type="button" role="radio" data-v="electron" aria-checked="true" tabindex="0">Electron</button>
+              <button type="button" role="radio" data-v="tauri" aria-checked="false" tabindex="-1" disabled>Tauri <small><span lang="fr">bientôt</span><span lang="en">coming soon</span></small></button>
+              <button type="button" role="radio" data-v="cef" aria-checked="false" tabindex="-1" disabled>CEF <small><span lang="fr">bientôt</span><span lang="en">coming soon</span></small></button>
+            </div>
+          </div>
+          <div class="picker">
+            <p id="choice-system"><span lang="fr">Système</span><span lang="en">System</span></p>
+            <div class="choice" role="radiogroup" aria-labelledby="choice-system">
+              <button type="button" role="radio" data-v="macos" aria-checked="true" tabindex="0">macOS</button>
+              <button type="button" role="radio" data-v="windows" aria-checked="false" tabindex="-1">Windows</button>
+            </div>
+          </div>
+        </div>
+        <figcaption><span lang="fr">Pour de vrai : à la souris, au doigt, ou avec les flèches.</span><span lang="en">The real thing: use the mouse, a finger or the arrow keys.</span></figcaption>
+      </figure>
+      <figure class="state" inert>
+        <div class="choice" role="radiogroup">
+          <button type="button" role="radio" data-v="macos" aria-checked="true" tabindex="-1">macOS</button>
+          <button type="button" role="radio" data-v="windows" aria-checked="false" tabindex="-1">Windows</button>
+        </div>
+        <figcaption><span lang="fr">Choisi, pas choisi</span><span lang="en">Chosen, not chosen</span></figcaption>
+      </figure>
+      <figure class="state" inert>
+        <div class="choice" role="radiogroup">
+          <button type="button" role="radio" data-v="macos" aria-checked="true" tabindex="-1">macOS</button>
+          <button type="button" role="radio" data-v="windows" aria-checked="false" tabindex="-1" data-show="hover">Windows</button>
+        </div>
+        <figcaption><span lang="fr">Souris dessus</span><span lang="en">Mouse over</span></figcaption>
+      </figure>
+      <figure class="state" inert>
+        <div class="choice" role="radiogroup">
+          <button type="button" role="radio" data-v="macos" aria-checked="true" tabindex="-1" data-show="focus">macOS</button>
+          <button type="button" role="radio" data-v="windows" aria-checked="false" tabindex="-1">Windows</button>
+        </div>
+        <figcaption><span lang="fr">Au clavier</span><span lang="en">Keyboard</span></figcaption>
+      </figure>
+      <figure class="state" inert>
+        <div class="choice" role="radiogroup">
+          <button type="button" role="radio" data-v="electron" aria-checked="true" tabindex="-1">Electron</button>
+          <button type="button" role="radio" data-v="tauri" aria-checked="false" tabindex="-1" disabled>Tauri <small><span lang="fr">bientôt</span><span lang="en">coming soon</span></small></button>
+        </div>
+        <figcaption><span lang="fr">Bientôt</span><span lang="en">Coming soon</span></figcaption>
+      </figure>
+    </div>
+  </section>
+</main>
+<script type="module">
+import { choice } from './choice.js'
+for (const e of document.querySelectorAll('.choice')) choice(e)
+</script>
+</body>
+</html>

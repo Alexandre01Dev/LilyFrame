@@ -1,0 +1,60 @@
+// The memory of an app, and the cut that opens in it.
+tokens {
+    night: #07161B
+    ink: #EFF7F2
+    text: #D5E6E2
+    soft: #A9C6C3
+    paper: #F7F1E3
+    paper-low: #EBE2CE
+    on-paper: #23262E
+    sun: #FFCF5C
+}
+page { * { box-sizing: border-box } }
+
+style cut {
+    position: relative; min-height: max(100vh, 660px); overflow: hidden; background: night; color: ink; font: 400 18px 1.5 Fira, sans-serif
+    padding: 98px max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 0
+    variant thin { padding: 92px 18px 0; min-height: 0 }
+}
+style cut-words { position: relative; z-index: 2; max-width: min(560px, 37vw); variant thin { max-width: none } }
+style cut-title { margin: 0; font-weight: 500; font-size: clamp(36px, 4.3vw, 66px); line-height: 1.04; letter-spacing: -0.038em; white-space: nowrap; variant thin { white-space: normal } }
+style cut-lead { margin: 16px 0 0; color: text; font-size: clamp(17px, 1.35vw, 20px); line-height: 1.5 }
+style cut-ways { display: flex; margin: 20px 0 0 }
+
+style cut-figure { position: absolute; left: 0; right: 0; top: 186px; bottom: 0; margin: 0; display: flex; direction: column; variant thin { position: relative; top: 0; height: 530px; margin: 6px -18px 0 } }
+style cut-view { position: relative; flex: 1; overflow: hidden; cursor: ew-resize; user-select: none }
+style cut-drawing { position: absolute; left: 0; top: 0; width: 100%; height: 100% }
+style cut-from { flex: none; margin: 0; padding: 9px max(clamp(18px, 4vw, 60px), calc(50% - 780px)) 11px; color: soft; background: night; font-size: 15px; line-height: 1.35 }
+
+style cut-mark { position: absolute; left: 0; top: 100%; height: 0; border-top: 2px dashed #EFF7F2; pointer-events: none }
+
+// the cut: its slabs come from its foot, the app stands on them
+style cut-open { position: absolute; left: 0; top: 0; bottom: 0; pointer-events: none }
+style cut-inside {
+    position: absolute; left: 0; right: 0; bottom: 0; overflow: hidden; background: night; shadow: 0 0 0 2px #EFF7F2, 0 0 44px 6px #0009
+    variant keyed { shadow: 0 0 0 4px sun, 0 0 44px 6px #0009 }
+}
+style cut-slab {
+    position: absolute; left: 0; right: 0; bottom: 0; display: flex; align: center; justify: space-between; gap: 10px; padding: 0 14px; overflow: hidden; white-space: nowrap; font: 500 16px 1 Fira, sans-serif; border-top: 1px solid #07161B33
+    variant slim { font-size: 15px; padding: 0 11px }
+}
+style cut-size { font-weight: 500; font-variant-numeric: tabular-nums }
+
+style cut-app { position: absolute; left: 0; bottom: 0; width: 340px; padding-bottom: 2px; variant thin { width: 230px } }
+style cut-total { display: flex; align: baseline; gap: 10px; margin: 0 0 9px; white-space: nowrap }
+style cut-sum { font: 500 34px 1 Fira, sans-serif; letter-spacing: -0.03em; font-variant-numeric: tabular-nums }
+style cut-when { color: text; font-size: 18px; line-height: 1 }
+style cut-chat { height: 146px; overflow: hidden; radius: 11px 11px 0 0; background: paper; color: on-paper; font: 400 15px 1.35 Inter, sans-serif }
+style cut-bar { display: flex; align: center; gap: 6px; height: 30px; margin: 0; padding: 0 12px; background: paper-low; color: #6B6353; font: 500 13.5px 1 Inter, sans-serif; variant dark { background: #1B2026; color: #C3CBD4 } }
+style cut-dot { display: block; width: 9px; height: 9px; radius: 50%; background: currentColor; opacity: 0.3 }
+style cut-name { margin-left: 6px }
+style cut-said { margin: 0; padding: 7px 14px; border-bottom: 1px solid #E2D8C2; :last-child { border-bottom: 0 } }
+style cut-who { margin-right: 8px; font-weight: 600 }
+style cut-photos {
+    position: absolute; right: -14px; bottom: 2px; width: 172px; radius: 10px 10px 0 0; overflow: hidden; background: #1B2026; shadow: 0 0 0 1px #FFFFFF24, -8px 0 40px #0008
+    opacity: 0; transform: translateY(46px); transition: transform 300ms cubic-bezier(0.5, 0, 0.9, 0.6), opacity 240ms ease-in
+    variant thin { width: 148px; right: -6px }
+    variant there { opacity: 1; transform: translateY(0); transition: transform 420ms cubic-bezier(0.2, 0.8, 0.3, 1), opacity 200ms ease-out }
+}
+style cut-pictures { display: block; width: 100%; padding: 0 8px 8px }
+style cut-slide { position: absolute; left: 0; bottom: 0; width: 100%; height: 44px; margin: 0; opacity: 0; pointer-events: none }

@@ -1,0 +1,26 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Excerpt, Care, Yet, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>To move things with the mouse or a finger, follow three events: the press, the move and the release. For files that come from outside, give the person a button that opens the system's dialog.</Lead>
+        <Example id="guides/drag-drop"/>
+        <p>Drag <code>Buy lilies</code> to the bottom of the list.</p>
+
+        <h2>Move things inside the page</h2>
+        <p><code>pointerdown</code> says which line is held and where the press was. <code>pointerup</code> says where the pointer is now: the distance divided by the height of a line is the number of places to move. The list is then put in its new order.</p>
+        <Excerpt id="guides/drag-drop" file="notes.js"/>
+        <p>To show the line that follows the pointer, listen to <code>pointermove</code> too and change its <code>transform</code>. Call <code>setPointerCapture</code> at the press, so that the moves keep coming when the pointer leaves the element.</p>
+        <p>On a touch screen, give the lines <code>touch-action: none</code> in the style sheet: without it, the finger scrolls the page. <code>user-select: none</code> keeps a drag from selecting words.</p>
+
+        <h2>Show what is held</h2>
+        <p>While a line is held, give it another colour, as the class <code>held</code> does in the Froglet screen, and a <code>cursor: grab</code> at rest. If the pointer is released above or below the list, keep the line at the first or the last place: a gesture that goes too far should not lose anything. Keep the new order somewhere, such as <code>localStorage</code>, or it is gone when the window closes.</p>
+
+        <h2>Receive files</h2>
+        <p><Yet/> The <code>drop</code> event of HTML, and a file dragged from the desktop onto the window, do not reach the page. Let the person choose the files with a button: the system's dialog gives their paths.</p>
+        <Code file="notes/notes.js" text={"button.onclick = async () => {\n  const chosen = await lily.dialog.showOpenDialog({\n    properties: ['openFile', 'multiSelections'],\n  });\n  for (const path of chosen.filePaths) {\n    const bytes = lily.fs.readFile(path);\n    add(path, bytes);\n  }\n};"}/>
+        <p>The dialog opens during a click or a key only, and the application needs a folder given with <code>--grant "fs=…"</code> to read what is chosen. <Xref page="guides/open-save">Open and save files</Xref> has the whole example, and <Xref page="reference/host/dialog">the dialogs</Xref> their options.</p>
+        <Care>Somebody who cannot drag needs another way to do the same thing: two buttons, Up and Down, or the arrow keys, as on <Xref page="guides/keyboard">the keyboard page</Xref>.</Care>
+        <p>The events of the pointer are on <Xref page="reference/web/pointer-keys">mouse, touch and keys</Xref>.</p>
+    </Page>;
+}

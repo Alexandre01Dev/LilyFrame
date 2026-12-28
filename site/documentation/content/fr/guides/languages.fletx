@@ -1,0 +1,33 @@
+// from: f5003500
+include std.dom;
+import site.{Page, Lead, Example, Code, Excerpt, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Rangez les phrases de votre écran dans un seul tableau, une colonne par langue, et laissez l’écran y lire. Un clic change alors tous les mots.</Lead>
+        <Example id="guides/languages"/>
+        <p>Appuyez sur English. Pour ajouter une langue : un bouton, et un lot de mots de plus.</p>
+
+        <h2>Un seul endroit pour les mots</h2>
+        <p>En Froglet, un <code>record</code> liste les phrases, et une fonction les rend pour une langue. Une phrase oubliée dans une langue arrête la compilation, car le record les demande toutes.</p>
+        <Excerpt id="guides/languages" file="notes.fletx" lines="4-14"/>
+        <p>En JavaScript, un objet avec une entrée par langue fait la même chose.</p>
+        <p>Ne coupez jamais une phrase en morceaux pour la recoller avec un nombre au milieu : l’ordre des mots change d’une langue à l’autre. Écrivez la phrase entière, avec une place pour le nombre.</p>
+
+        <h2>Commencer par la langue du système</h2>
+        <p><code>navigator.language</code> dit la langue que la personne a choisie, comme <code>fr-BE</code>. Les deux premières lettres suffisent pour choisir. Dans un écran Froglet, une ligne de JavaScript dans <code>index.html</code>, avant l’écran, la transmet :</p>
+        <Code file="notes/index.html" text={"<script>\n  document.documentElement.lang =\n    navigator.language.slice(0, 2);\n</script>"}/>
+        <p>L’écran lit déjà <code>lang</code> au départ. Dans une page en JavaScript, écrivez <code>let language = navigator.language.slice(0, 2);</code>. Gardez une langue par défaut pour celles que vous n’avez pas, et gardez les boutons : la personne peut en vouloir une autre.</p>
+
+        <h2>Nombres, dates et pluriels</h2>
+        <p>Laissez le système les écrire :</p>
+        <Code type="js" text={"new Intl.NumberFormat('fr-FR').format(12345.6);  // 12 345,6\nnew Intl.DateTimeFormat('fr-FR', { dateStyle: 'long' })\n  .format(new Date(2026, 2, 5));      // 5 mars 2026\nnew Intl.PluralRules('fr').select(1);  // \"one\""}/>
+        <p>Certaines langues ont plus de deux formes de pluriel. <code>Intl.PluralRules</code> dit laquelle prend un nombre.</p>
+        <p>Gardez le choix de la personne : écrivez-le dans <code>localStorage</code> quand elle appuie sur un bouton, et lisez-le avant de regarder le système.</p>
+
+        <h2>De droite à gauche</h2>
+        <p><code>dir="rtl"</code> sur <code>&lt;html></code> retourne la page pour l’arabe ou l’hébreu. Écrivez <code>margin-inline-start</code> plutôt que <code>margin-left</code>, et l’espace passe du bon côté tout seul.</p>
+        <Care>Mettez <code>lang</code> sur l’élément qui contient les mots, comme le fait l’exemple. C’est ainsi que le texte est coupé en fin de ligne et lu à voix haute.</Care>
+        <p>Laissez de la place : une phrase est souvent un tiers plus longue dans une langue que dans une autre. La suite dans <Xref page="reference/css/writing">le sens de l’écriture</Xref> et <Xref page="reference/web/text-numbers">texte et nombres</Xref>.</p>
+    </Page>;
+}

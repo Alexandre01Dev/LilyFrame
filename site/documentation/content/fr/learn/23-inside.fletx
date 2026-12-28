@@ -1,0 +1,76 @@
+// from: f31468a3
+include std.dom;
+import site.{Page, Lead, Run, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>L’inspecteur montre comment votre page est faite pendant qu’elle tourne : ses éléments, ses styles, et ce qui a dessiné chaque pixel.</Lead>
+        <p>Prenez le carnet de la <Xref page="learn/21-menu">leçon 21</Xref> et ouvrez-le avec un mot de plus :</p>
+        <Run command="froglight --site notes --page notes.html --app --grant froglet-native --size 1280x760 --inspect"/>
+        <p>
+            Vous pouvez aussi l’ouvrir dans une fenêtre qui est déjà là, avec <kbd>F12</kbd>, ou <kbd>⌘ ⌥ I</kbd> sur un Mac
+            et <kbd>Ctrl Maj I</kbd> ailleurs. L’inspecteur parle anglais.
+        </p>
+
+        <h2>Trouver un élément</h2>
+        <p>
+            Faites <kbd>⌘ ⇧ C</kbd> (<kbd>Ctrl Maj C</kbd>), puis cliquez sur quelque chose dans votre page. L’inspecteur y va :
+        </p>
+        <Shot src="examples/learn/23-inside/output/pick.fr.png" alt="Le carnet à gauche, avec le bouton lily.txt entouré de bleu. À droite l’inspecteur, avec ce bouton dans l’arbre et ses styles dessous"/>
+        <p>
+            En haut, l’arbre de la page. Vous reconnaissez votre
+            fichier <code>.fletx</code> : <code>header</code>, <code>main</code>, <code>aside</code>, et le bouton que la boucle a fait. En
+            bas, les règles que suit cet élément, chacune avec le fichier d’où elle vient.
+        </p>
+
+        <h2>Essayer un style</h2>
+        <p>
+            Cliquez sur une ligne d’une règle, tapez une autre valeur et appuyez sur <kbd>Entrée</kbd>. La page suit tout de suite. La
+            case devant la ligne la coupe.
+        </p>
+        <Shot src="examples/learn/23-inside/output/changes.fr.png" alt="Le titre Carnet est plus grand. À droite, la liste des changements a une ligne et un bouton « Undo all »">
+            <em>Changes</em> garde la liste. Vos fichiers ne sont pas touchés : recopiez ce qui vous plaît dans <code>notes.css</code>.
+        </Shot>
+
+        <h2>La voir sur un téléphone</h2>
+        <p>
+            <kbd>⌘ ⇧ M</kbd> (<kbd>Ctrl Maj M</kbd>) donne à la page la taille d’un téléphone, choisi dans une liste, debout ou couché :
+        </p>
+        <Shot src="examples/learn/23-inside/output/phone.fr.png" alt="Le carnet à la taille d’un iPhone 14 Pro, 393 sur 852 : la liste des notes est passée sous le texte"/>
+
+        <h2>Qui a dessiné ce pixel ?</h2>
+        <p>
+            Un trait étrange, une couleur venue de nulle part : ouvrez <em>Paint</em>, appuyez sur <em>Pick a pixel</em> et cliquez
+            dessus. Vous avez ce qui a été dessiné là, du dessus vers le dessous, avec l’élément qui l’a demandé.
+        </p>
+        <Shot src="examples/learn/23-inside/output/paint.fr.png" alt="Trois choses dessinées au même point : une lettre du bouton, le fond du bouton, le fond de la page"/>
+
+        <h2>Ce que contiennent les autres panneaux</h2>
+        <table>
+            <thead><tr><th>Panneau</th><th>Ce qu’il montre</th></tr></thead>
+            <tbody>
+                <tr><td>Console</td><td>ce que la page écrit avec <code>console.log</code>, et ses erreurs</td></tr>
+                <tr><td>Sources</td><td>les fichiers du dossier, à lire</td></tr>
+                <tr><td>Network</td><td>chaque fichier chargé, chaque requête, et ce qui est revenu</td></tr>
+                <tr><td>Performance</td><td>le temps que prend une image, la mémoire, sur la dernière minute</td></tr>
+                <tr><td>Application</td><td>ce qu’une page en JavaScript garde pendant qu’elle tourne</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Quand quelque chose ne va pas</h2>
+        <p>
+            <strong>F12 ne fait rien.</strong> Une application ouverte depuis un fichier <code>.lfb</code> le garde fermé. Pendant que vous
+            travaillez, ouvrez le dossier avec <code>--site</code>.
+        </p>
+        <p>
+            <strong>Il manque des requêtes dans Network.</strong> Il écoute à partir du moment où il est ouvert. Démarrez
+            avec <code>--inspect</code> pour avoir les premières.
+        </p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>
+            Des yeux à l’intérieur. Si votre question est la mémoire, elle a <Xref page="guides/memory">son guide</Xref>.
+            Ensuite, ce qui rend une page <Xref page="learn/24-light">rapide et légère</Xref>.
+        </p>
+    </Page>;
+}

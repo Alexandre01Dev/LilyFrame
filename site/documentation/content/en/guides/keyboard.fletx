@@ -1,0 +1,36 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Use real buttons, links and fields: Tab and Enter then work with nothing to write. Add a few keys of your own for what is faster that way.</Lead>
+        <Example id="guides/keyboard"/>
+        <p>Click in the window, then press the arrows. Enter opens the note that has the pink frame, Escape closes it.</p>
+
+        <h2>What you get for nothing</h2>
+        <p><code>&lt;button></code>, <code>&lt;a href></code>, <code>&lt;input></code>, <code>&lt;textarea></code> and <code>&lt;select></code> take the focus in the order of the page. Tab goes to the next one, Shift and Tab to the one before, Enter presses a button or follows a link.</p>
+        <p>A <code>&lt;div></code> with a click handler has none of this. Where you want a press, write a button, and style it as you like.</p>
+
+        <h2>Show where you are</h2>
+        <p>Without a frame around the focused element, nobody knows where Enter will go. <code>:focus-visible</code> draws it when the keyboard is used:</p>
+        <Code file="notes/notes.css" text={"button:focus-visible { outline: 3px solid #b4466f; }"}/>
+        <p>Never remove an outline without giving another one.</p>
+
+        <h2>Keys of your own</h2>
+        <p>Listen on the window, look at <code>key</code>, and stop the usual action only for the keys that you use:</p>
+        <Code type="js" text={"addEventListener('keydown', (event) => {\n  const command = event.metaKey || event.ctrlKey;\n  if (command && event.key === 's') {\n    event.preventDefault();\n    save();\n  }\n});"}/>
+        <p><code>metaKey</code> is the Command key of a Mac, <code>ctrlKey</code> the Control key elsewhere. Testing both serves everybody.</p>
+        <p><code>element.focus()</code> moves the focus, as the arrows do above.</p>
+        <p>On macOS, put the same commands in the menu bar, with their keys: see <Xref page="reference/host/menu">the menu</Xref>.</p>
+        <p>When a line is removed, give the focus to its neighbour. Otherwise it goes back to the top of the page, and the person has to walk down again.</p>
+
+        <h2>A question in front of the page</h2>
+        <p><code>dialog.showModal()</code> opens a <code>&lt;dialog></code>, puts the focus inside, and Escape closes it. Use it instead of a box of your own.</p>
+        <Care>A shortcut of one letter fires while somebody types. Keep bare letters for moments when no field has the focus, or add Command or Control.</Care>
+
+        <h2>Check it without a mouse</h2>
+        <p>FrogLight can press the keys for you, then take a picture:</p>
+        <Run command={"froglight --site notes --size 520x270 --key tab --key down --key enter --capture keys.bmp"}/>
+        <p>Put your mouse aside and go through every task once. If one cannot be done, a control is missing or is not a control. <Xref page="reference/web/pointer-keys">Mouse, touch and keys</Xref> lists what each event carries.</p>
+    </Page>;
+}

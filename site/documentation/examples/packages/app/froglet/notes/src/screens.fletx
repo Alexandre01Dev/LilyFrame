@@ -1,0 +1,168 @@
+include std.dom;
+include "gen/theme.moss" as ui;
+include "notes.css" as css;
+include gen.strings as t;
+import gen.model.{open, close, signIn, Role, Settings, Confirm,
+    Share, Commands, confirm, answerConfirm};
+
+store {
+    who: String = ""
+    said: String = ""
+    light: String = ""
+}
+
+export fun Top(): Node {
+    return <div class={css.top}>
+        <strong>{t.appTitle()}</strong>
+        <button class={ui.button(ghost: true)} id="palette"
+            onClick={fun(e: Event) { open(Commands()); }}>
+            {t.topCommands()} <span class={ui.kbd}>Ctrl K</span>
+        </button>
+        <Light/>
+    </div>;
+}
+
+/// Where one goes, and who is there.
+export fun Side(): Node {
+    return <div class={css.side}>
+        <button class={ui.navItem} id="settings"
+            onClick={fun(e: Event) { open(Settings.Account); }}>
+            {t.sideSettings()}
+        </button>
+        <button class={ui.navItem} id="share"
+            onClick={fun(e: Event) { open(Share()); }}>
+            {t.sideShare()}
+        </button>
+        <p>{if (who() == "") t.sideNobody() else t.sideSigned(who())}</p>
+        <button class={ui.navItem(selected: who() == "Lily")} id="lily"
+            onClick={fun(e: Event) { enter("Lily", true); }}>
+            {t.sideAsLily()}
+        </button>
+        <button class={ui.navItem(selected: who() == "Mint")} id="mint"
+            onClick={fun(e: Event) { enter("Mint", false); }}>
+            {t.sideAsMint()}
+        </button>
+    </div>;
+}
+
+fun enter(name: String, owns: Bool) {
+    List<Role> roles = [Role.Writer];
+    if (owns) {
+        roles.add(Role.Owner);
+    }
+    signIn(name, roles, "pond");
+    setWho(name);
+}
+
+/// The note, or what is left of it.
+export fun Page(): Node {
+    return <div>
+        {if (said() == t.pageDeleted())
+            <Deleted/>
+        else
+            <Note/>}
+    </div>;
+}
+
+fun Deleted(): Node {
+    return <div class={css.note}>
+        <p role="status">{said()}</p>
+        <button class={ui.button} id="back"
+            onClick={fun(e: Event) { setSaid(""); }}>
+            {t.pageBack()}
+        </button>
+    </div>;
+}
+
+fun askDelete() {
+    open(Confirm(message: t.pageQuestion()), fun(yes: Bool): Void {
+        setSaid(if (yes) t.pageDeleted() else t.pageKept());
+    });
+}
+
+fun Note(): Node {
+    return <div class={css.note}>
+        <h1>{t.pageTitle()}</h1>
+        <p>{t.pageText()}</p>
+        <button class={ui.button} id="delete"
+            onClick={fun(e: Event) { askDelete(); }}>
+            {t.pageDelete()}
+        </button>
+        <p id="said" role="status">{said()}</p>
+    </div>;
+}
+
+fun Light(): Node {
+    return <div class={css.light}>
+        <button class={ui.button(ghost: light() != "light")}
+            id="day" onClick={fun(e: Event) { turn("light"); }}>
+            {t.topDay()}
+        </button>
+        <button class={ui.button(ghost: light() != "dark")}
+            id="night" onClick={fun(e: Event) { turn("dark"); }}>
+            {t.topNight()}
+        </button>
+    </div>;
+}
+
+fun turn(to: String) {
+    setLight(to);
+    document.documentElement.setAttribute("data-theme", to);
+}
+
+export fun Info(): Node {
+    return <div class={css.info}>
+        <h2>{t.infoTitle()}</h2>
+        <p>{t.infoText()}</p>
+        <p>{t.pageLines(3)}</p>
+    </div>;
+}
+
+export fun Foot(): Node {
+    return <span>{t.footHint()}</span>;
+}
+
+export fun SettingsAccount(): Node {
+    return <label class={css.name}>
+        {t.accountName()}
+        <input class={ui.field} id="name" value="Lily"/>
+    </label>;
+}
+
+export fun SettingsLook(): Node {
+    return <p>{t.lookText()}</p>;
+}
+
+export fun SettingsSharing(): Node {
+    return <label class={css.may}>
+        <input type="checkbox"/> {t.sharingText()}
+    </label>;
+}
+
+export fun ConfirmContent(): Node {
+    return <div>
+        <h2 class={ui.windowTitle}>{t.confirm()}</h2>
+        <p>{confirm().message}</p>
+        <div class={ui.actions}>
+            <button class={ui.button} id="cancel"
+                onClick={fun(e: Event) { answerConfirm(false); }}>
+                {t.confirmCancel()}
+            </button>
+            <button class={ui.button(danger: true)} id="yes"
+                onClick={fun(e: Event) { answerConfirm(true); }}>
+                {t.confirmOk()}
+            </button>
+        </div>
+    </div>;
+}
+
+export fun ShareContent(): Node {
+    return <div class={ui.sheetContent}>
+        <h2 class={ui.windowTitle}>{t.share()}</h2>
+        <p>{t.shareText()}</p>
+        <button class={ui.button(primary: true)} id="copy"
+            onClick={fun(e: Event) { close(); }}>
+            {t.shareCopy()}
+        </button>
+    </div>;
+}

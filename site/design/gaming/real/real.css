@@ -1,0 +1,3 @@
+/* The game alone in its window, as FrogLight opens it: the world fills it, and the interface is the page over it. */
+html,body{height:100%;overflow:hidden;background:#07161B}
+.screen{position:absolute;inset:0;overflow:hidden;--side:26px}.screen canvas,.screen .page{position:absolute;left:0;top:0;width:100%;height:100%;display:block}

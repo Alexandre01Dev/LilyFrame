@@ -1,0 +1,19 @@
+include std.dom;
+import room.{Room, Seats, read};
+
+export fun App(): Node {
+    state here = false;
+    state room = Room(free: 0, words: "", hours: List<Int>());
+
+    document.addEventListener("came", fun(e: Event) {
+        room = read(e.data ?? "");
+        here = true;
+    });
+    setTimeout(() -> send("ask", "hall.json"), 0);
+
+    return <main>
+        <section role="status">
+            {if (here) <Seats room={room}/>}
+        </section>
+    </main>;
+}

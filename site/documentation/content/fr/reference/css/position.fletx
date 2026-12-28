@@ -1,0 +1,80 @@
+// from: cfa45ca4
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une boîte se tient d’ordinaire là où la page la met. Ces propriétés la déplacent, l’épinglent dans un coin ou la gardent à l’écran, et disent ce qui passe devant.</Lead>
+        <Example id="reference/css/position"/>
+        <p>Changez <code>top</code>, <code>right</code> ou <code>z-index</code> dans <code>style.css</code> et regardez la pastille et les cartes. Faites défiler la liste : son titre reste.</p>
+
+        <h2>Choisir comment la boîte est placée</h2>
+
+        <h3 id="position"><code>position</code></h3>
+        <p>La façon dont la boîte est placée. Les décalages ci-dessous agissent sur toutes les valeurs sauf <code>static</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>static</code></td><td>à sa place dans la page</td></tr>
+                <tr><td><code>relative</code></td><td>à sa place, puis décalée ; les voisines ne bougent pas</td></tr>
+                <tr><td><code>absolute</code></td><td>retirée de la page, placée par rapport à la boîte positionnée la plus proche autour d’elle</td></tr>
+                <tr><td><code>fixed</code></td><td>placée par rapport à la fenêtre : elle reste quand la page défile</td></tr>
+                <tr><td><code>sticky</code></td><td>défile avec la page, puis reste au décalage que vous donnez</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>static</code>. Passe aux enfants : non.</p>
+        <Care>Une boîte <code>sticky</code> a besoin d’un décalage, comme <code>top: 0</code>, et elle ne reste que dans les limites de son parent.</Care>
+
+        <h2>Les décalages</h2>
+
+        <h3 id="top"><code>top</code>, <code>right</code>, <code>bottom</code>, <code>left</code></h3>
+        <p>La distance à un bord. Avec <code>relative</code>, c’est le décalage ; avec <code>absolute</code> et <code>fixed</code>, la distance au bord de la boîte de référence.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>aucune distance demandée : la boîte reste où elle serait</td></tr>
+                <tr><td><code>&lt;length&gt;</code></td><td>à cette distance du bord</td></tr>
+                <tr><td><code>&lt;percentage&gt;</code></td><td>une part de la boîte de référence</td></tr>
+                <tr><td><code>-10px</code></td><td>une valeur négative dépasse le bord</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="inset"><code>inset</code></h3>
+        <p>Les quatre décalages en un, écrits comme <code>margin</code>. <code>inset: 0</code> recouvre la boîte de référence.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>0</code></td><td>les quatre bords</td></tr>
+                <tr><td><code>10px 20px</code></td><td>haut et bas, puis gauche et droite</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="inset-block"><code>inset-block</code>, <code>inset-inline</code>, <code>inset-block-start</code>, <code>inset-block-end</code>, <code>inset-inline-start</code>, <code>inset-inline-end</code></h3>
+        <p>Les mêmes décalages nommés d’après l’écriture : dans un texte de droite à gauche, <code>inset-inline-start</code> est le bord droit.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>&lt;length&gt;</code></td><td>la distance</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+        <p>Pour attacher une boîte flottante à un autre élément, un menu sous son bouton par exemple, voyez <Xref page="reference/css/anchors">Les ancres et les panneaux flottants</Xref>.</p>
+
+        <h2>Les couches</h2>
+
+        <h3 id="z-index"><code>z-index</code></h3>
+        <p>La boîte qui passe devant quand deux se chevauchent : le plus grand nombre gagne. Il agit sur les boîtes positionnées et sur les éléments d’une boîte flex ou d’une grille.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>dans l’ordre de la page : la dernière est devant</td></tr>
+                <tr><td><code>1</code></td><td>devant les boîtes qui ne disent rien</td></tr>
+                <tr><td><code>-1</code></td><td>derrière le contenu de son parent</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+        <p>Un <code>z-index</code> forme un groupe : ce qui est dedans ne peut pas passer devant ce qui est devant le groupe. <code>isolation: isolate</code> crée un tel groupe exprès, voyez <Xref page="reference/css/effects">Filtres, masques et mélanges</Xref>.</p>
+    </Page>;
+}

@@ -1,0 +1,55 @@
+include std.dom;
+include "records.css" as css;
+import bar.{Bar};
+import lily.router.{Match, Mode, RouteLink, RouterView,
+    back, intParam, route, routerMode, startRouter};
+import music.{discs, find, isLoved, loved, setPlaying};
+import shelf.{Shelf};
+
+export fun App(): Node {
+    routerMode(Mode.Memory);
+    startRouter([
+        route("/", m -> <Shelf discs={discs()}/>),
+        route("/loved", m -> <Loved/>),
+        route("/records/{id:int}",
+            m -> <OneRecord id={intParam(m, "id")}/>),
+    ]);
+
+    return <div class={css.room}>
+        <header>
+            <h1>Disques</h1>
+            <nav>
+                <RouteLink to="/">Tous</RouteLink>
+                <RouteLink to="/loved">Aimés <b>
+                    {loved().length}</b></RouteLink>
+            </nav>
+        </header>
+        <main><RouterView notFound={Lost}/></main>
+        <Bar/>
+    </div>;
+}
+
+fun OneRecord(id: Int): Node {
+    const disc = find(id);
+    if (disc == null) { return <Lost/>; }
+    return <section class={css.one}>
+        <i class={css.art} data-art={disc.art}></i>
+        <h2>{disc.name}</h2>
+        <p>{disc.by}</p>
+        <button onClick={() -> setPlaying(id)}>L’écouter</button>
+        <button onClick={() -> back()}>Retour</button>
+    </section>;
+}
+
+fun Lost(): Node {
+    return <section><p>Ce disque n’est pas ici.</p></section>;
+}
+
+fun Loved(): Node {
+    derived mine = discs().filter(d -> isLoved(d.id)).toList();
+    return <section>
+        <p hidden={mine.length > 0}>
+            Rien encore. Appuyez sur un cœur.</p>
+        <Shelf discs={mine}/>
+    </section>;
+}

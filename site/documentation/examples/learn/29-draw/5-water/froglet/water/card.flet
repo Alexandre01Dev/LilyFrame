@@ -1,0 +1,71 @@
+include std.dom;
+include std.webgl;
+include std.webgl.names as GL;
+
+// One triangle, so large that it covers the window.
+const PLACES = [
+    "#version 300 es",
+    "void main() {",
+    "  float x = gl_VertexID == 1 ? 3.0 : -1.0;",
+    "  float y = gl_VertexID == 2 ? 3.0 : -1.0;",
+    "  gl_Position = vec4(x, y, 0, 1);",
+    "}",
+].join("\n");
+
+// The colour of one dot. The card asks for each of them.
+const COLOURS = [
+    "#version 300 es",
+    "precision highp float;",
+    "uniform vec2 size;",
+    "uniform vec2 stone;",
+    "uniform float age;",
+    "out vec4 colour;",
+    "void main() {",
+    "  vec2 here = gl_FragCoord.xy / size.y;",
+    "  float far = distance(here, stone) - age * 0.4;",
+    "  float ring = sin(far * 70.0) * exp(-abs(far) * 12.0)",
+    "    * exp(-age * 0.9);",
+    "  float calm = sin(here.x * 7.0 + sin(here.y * 9.0))",
+    "    * sin(here.y * 6.0 + sin(here.x * 5.0));",
+    "  vec3 water = mix(vec3(0.02, 0.22, 0.34),",
+    "    vec3(0.10, 0.55, 0.60), here.y + calm * 0.12);",
+    "  colour = vec4(water + ring * 0.4, 1);",
+    "}",
+].join("\n");
+
+export record Card {
+    gl: WebGL2RenderingContext,
+    size: WebGLUniformLocation?,
+    stone: WebGLUniformLocation?,
+    age: WebGLUniformLocation?,
+}
+
+// Hands the two programs to the card.
+export fun prepare(gl: WebGL2RenderingContext): Card {
+    const program = gl.createProgram();
+    fun part(kind: Int, text: String): Void {
+        const made = gl.createShader(kind) ?? panic("No shader.");
+        gl.shaderSource(made, text);
+        gl.compileShader(made);
+        gl.attachShader(program, made);
+    }
+    part(GL.VERTEX_SHADER, PLACES);
+    part(GL.FRAGMENT_SHADER, COLOURS);
+    gl.linkProgram(program);
+    gl.useProgram(program);
+    return Card(gl: gl,
+        size: gl.getUniformLocation(program, "size"),
+        stone: gl.getUniformLocation(program, "stone"),
+        age: gl.getUniformLocation(program, "age"));
+}
+
+export fun draw(card: Card, x: Float, y: Float, age: Float): Void {
+    const gl = card.gl;
+    const w = gl.drawingBufferWidth;
+    const h = gl.drawingBufferHeight;
+    gl.viewport(0, 0, w, h);
+    gl.uniform2f(card.size, Float(w), Float(h));
+    gl.uniform2f(card.stone, x, y);
+    gl.uniform1f(card.age, age);
+    gl.drawArrays(GL.TRIANGLES, 0, 3);
+}

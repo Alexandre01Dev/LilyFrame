@@ -1,23 +1,60 @@
-// from: 82b25583
+// from: 5f662569
 include std.dom;
 import site.{Page, Lead, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead>Un guide répond à une question. Ouvrez celui de la vôtre : il n’y a pas d’ordre.</Lead>
-        <p><Xref page="guides/compilation">Du HTML et du CSS à une fenêtre native</Xref>. Compilez un compteur et vérifiez le résultat avec un clic.</p>
+
+        <h2>Partir de ce que vous avez</h2>
         <ul>
-            <li><Xref page="guides/open-save">Ouvrir et enregistrer des fichiers</Xref>. Ouvrir les fenêtres du système, lire ce qui a été choisi, le réécrire.</li>
-            <li><Xref page="guides/title-bar">Dessiner la barre de titre</Xref>. Enlever la barre du système et mettre un champ de recherche à sa place.</li>
-            <li><Xref page="guides/network">Utiliser le réseau</Xref>. Atteindre une adresse, et lire le message quand elle est refusée.</li>
-            <li><Xref page="guides/permissions">Les permissions</Xref>. Ce que donne chaque nom, et ce qui s’en passe.</li>
+            <li><Xref page="guides/compilation">Du HTML et du CSS à une fenêtre native</Xref>. Compilez un compteur et vérifiez le résultat avec un clic.</li>
             <li><Xref page="guides/frameworks">Avec votre framework</Xref>. Apporter un projet en React ou en Vue, tel qu’il est.</li>
+            <li><Xref page="guides/from-electron">Depuis une application Electron</Xref>. Ce qui reste, ce qui change, et un premier écran porté.</li>
+            <li><Xref page="guides/from-tauri">Depuis une application Tauri</Xref>. Où vont vos commandes.</li>
+            <li><Xref page="guides/from-website">Depuis un site web</Xref>. Ouvrir le dossier de votre site dans une fenêtre à lui.</li>
+        </ul>
+
+        <h2>La page</h2>
+        <ul>
             <li><Xref page="guides/dark">Clair et sombre</Xref>. Deux valeurs par couleur, et un choix pour la personne.</li>
             <li><Xref page="guides/every-screen">Téléphones et petits écrans</Xref>. La taille d’un téléphone, un doigt au lieu d’une souris.</li>
+            <li><Xref page="guides/fonts">Les polices</Xref>. Livrer votre police avec l’application.</li>
+            <li><Xref page="guides/icons">Les icônes et le SVG</Xref>. Des dessins nets à toutes les tailles.</li>
+            <li><Xref page="guides/long-lists">Une liste de dix mille lignes</Xref>. Ne fabriquer que les lignes visibles.</li>
+            <li><Xref page="guides/keyboard">Le clavier et les raccourcis</Xref>. Tout faire sans souris.</li>
+            <li><Xref page="guides/accessibility">Une page pour tous</Xref>. Balises, contraste, texte agrandi, mouvement réduit.</li>
+            <li><Xref page="guides/languages">Plusieurs langues</Xref>. Un tableau de mots, et des nombres écrits pour chaque langue.</li>
+            <li><Xref page="guides/sound-video">Le son et la vidéo</Xref>. Lire un fichier, avec les boutons du système ou les vôtres.</li>
+        </ul>
+
+        <h2>L’application</h2>
+        <ul>
+            <li><Xref page="guides/open-save">Ouvrir et enregistrer des fichiers</Xref>. Ouvrir les fenêtres du système, lire ce qui a été choisi, le réécrire.</li>
+            <li><Xref page="guides/drag-drop">Glisser et déposer</Xref>. Déplacer à la souris ou au doigt, et recevoir des fichiers.</li>
+            <li><Xref page="guides/clipboard">Copier et coller</Xref>. Un bouton qui copie, et un script qui lit.</li>
+            <li><Xref page="guides/title-bar">Dessiner la barre de titre</Xref>. Enlever la barre du système et mettre un champ de recherche à sa place.</li>
+            <li><Xref page="guides/windows">Plusieurs fenêtres</Xref>. Ouvrir une seconde page dans sa fenêtre.</li>
+            <li><Xref page="guides/network">Utiliser le réseau</Xref>. Atteindre une adresse, et lire le message quand elle est refusée.</li>
+            <li><Xref page="guides/permissions">Les permissions</Xref>. Ce que donne chaque nom, et ce qui s’en passe.</li>
+            <li><Xref page="guides/background">Un programme à côté de la page</Xref>. Un worker pour le travail long, un programme pour le travail privé.</li>
+        </ul>
+
+        <h2>La finir</h2>
+        <ul>
             <li><Xref page="guides/memory">Trouver ce qui prend la mémoire</Xref>. Mesurer, changer une chose, mesurer encore.</li>
             <li><Xref page="guides/picture-of-a-page">Prendre une page en photo</Xref>. Photographier une page, et comparer deux images.</li>
             <li><Xref page="guides/package">Donner votre application</Xref>. Quoi envoyer, et que vérifier avant.</li>
+            <li><Xref page="guides/release">Préparer une version</Xref>. Un tour à faire avant d’envoyer.</li>
         </ul>
-        <p>Ils supposent que vous savez ouvrir une page, comme dans la <Xref page="learn/01-window">leçon 1</Xref>. Le reste est dit là où il faut.</p>
+
+        <h2>Au besoin</h2>
+        <ul>
+            <li><Xref page="guides/commands">Les commandes, d’un coup d’œil</Xref>. Les commandes d’une journée de travail.</li>
+            <li><Xref page="guides/trouble">Quand quelque chose ne marche pas</Xref>. Trouver votre message et quoi faire.</li>
+            <li><Xref page="guides/words">Les mots que vous connaissez déjà</Xref>. Electron, Tauri, React et le web, à côté des nôtres.</li>
+            <li><Xref page="guides/froglet">Froglet, ce qu’un écran demande</Xref>. Assez du langage pour écrire un écran.</li>
+        </ul>
+        <p>Les guides supposent que vous savez ouvrir une page, comme dans la <Xref page="learn/01-window">leçon 1</Xref>. Le reste est dit là où il faut.</p>
     </Page>;
 }

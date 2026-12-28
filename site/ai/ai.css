@@ -1,0 +1,15 @@
+/* The page about AI: the places of its sections, and what is there before the app is. The rest is in app/main.css and in the sections themselves. */
+@font-face{font-family:News;src:url(../polices/Newsreader-latin-Medium.woff2);font-weight:500;font-display:swap}
+@font-face{font-family:News;src:url(../polices/Newsreader-latin-Regular.woff2);font-weight:400;font-display:swap}
+html{scroll-behavior:smooth}
+#see{position:relative;min-height:100vh}
+.ai-bar{position:absolute;z-index:20;left:0;right:0;top:0;height:76px;display:flex;align-items:center;gap:10px;padding:0 var(--marge);font:500 22px/1.4 Fira,sans-serif;letter-spacing:-.02em}
+/* (the words of the first screen, at the very place the app gives them: see.moss. The space under them is that of its two buttons) */
+#see [data-still]{position:absolute;inset:0 0 auto;display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:clamp(24px,4vw,70px);align-items:end;padding:92px var(--marge) 0}
+#see h1{font-weight:500;font-size:clamp(33px,4.3vw,66px);line-height:1.04;letter-spacing:-.038em;text-wrap:balance}#see [data-still] p{padding-bottom:70px;max-width:32em;text-wrap:pretty;color:#D5E6E2;font-size:clamp(17px,1.35vw,20px);line-height:1.5}
+@media(max-width:900px){#see [data-still]{grid-template-columns:minmax(0,1fr);gap:16px;padding:92px 18px 0}}
+html[lang=fr] #see [lang=en],html[lang=en] #see [lang=fr]{display:none!important}
+/* their places are kept until they come: nothing jumps */
+#ai:not(.there){min-height:1080px}#studio:not(.there){min-height:1700px}
+#ai,#studio{scroll-margin-top:40px}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}

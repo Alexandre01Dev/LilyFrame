@@ -1,0 +1,53 @@
+body {
+  margin: 0;
+  padding: 20px;
+  font: 15px/1.4 system-ui, sans-serif;
+  background: #f4f7f5;
+  color: #14342c;
+}
+
+/* One line recolours the box and the slider. */
+body {
+  accent-color: #c4508c;
+}
+
+label {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+[type="range"] { flex: 1; margin: 0; }
+[type="checkbox"] { width: 20px; height: 20px; margin: 0; }
+
+textarea {
+  field-sizing: content;
+  box-sizing: border-box;
+  min-width: 180px;
+  max-width: 100%;
+  padding: 10px;
+  font: inherit;
+  caret-color: #c4508c;
+  border: 2px solid #9ccbb8;
+  border-radius: 10px;
+  resize: none;
+}
+
+.once {
+  user-select: all;
+  font-weight: 600;
+}
+
+.tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tiles div {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #d6ece4;
+  user-select: none;
+}

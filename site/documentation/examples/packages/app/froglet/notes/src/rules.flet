@@ -1,0 +1,6 @@
+import lily.app.access.{Access};
+
+/// The note "pond" is Lily's.
+export fun isAuthor(a: Access, note: String): Bool {
+    return note == "pond" && a.user == "Lily";
+}

@@ -1,0 +1,379 @@
+include std.dom;
+include std.webgl;
+include std.webgl.names as GL;
+include std.math as math;
+import sums.{pi, sine, cosine, root, size, power};
+import light.{bodyPlace, bodyLight};
+import tool.{Tool};
+
+// Solids and the light that shows them: what the devices are made of, after site/home/pond/solid.js. A solid is a list of triangles with their normals, in pixels:
+// x to the right, y up, z towards us. Nothing is loaded, everything is made of numbers. The light itself is the site's own, word for word (light.fletx).
+
+// ---- matrices, by columns
+export fun numbers(l: List<Float>): Float32Array { return Float32Array(l); }
+export fun mul(a: Float32Array, b: Float32Array): Float32Array {
+    const r = Float32Array(16);
+    matrixProduct(r, a, b);
+    return r;
+}
+export fun move(x: Float, y: Float, z: Float): Float32Array { return numbers([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 1.0]); }
+export fun sized(x: Float, y: Float, z: Float): Float32Array { return numbers([x, 0.0, 0.0, 0.0, 0.0, y, 0.0, 0.0, 0.0, 0.0, z, 0.0, 0.0, 0.0, 0.0, 1.0]); }
+export fun turnX(a: Float): Float32Array { return numbers([1.0, 0.0, 0.0, 0.0, 0.0, cosine(a), sine(a), 0.0, 0.0, -sine(a), cosine(a), 0.0, 0.0, 0.0, 0.0, 1.0]); }
+export fun turnY(a: Float): Float32Array { return numbers([cosine(a), 0.0, -sine(a), 0.0, 0.0, 1.0, 0.0, 0.0, sine(a), 0.0, cosine(a), 0.0, 0.0, 0.0, 0.0, 1.0]); }
+export fun turnZ(a: Float): Float32Array { return numbers([cosine(a), sine(a), 0.0, 0.0, -sine(a), cosine(a), 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]); }
+
+// ---- shapes
+
+/// Points and triangles. p: six numbers a point, its place and its normal.
+export class Mesh {
+    var p: Float32Array
+    var i: Uint32Array
+    var points: Int = 0
+    var corners: Int = 0
+    /// Where the card keeps it: over the page, and in the water.
+    var above: WebGLVertexArrayObject? = null
+    var under: WebGLVertexArrayObject? = null
+    init() { this.p = Float32Array(1536); this.i = Uint32Array(1536); }
+    fun vertex(x: Float, y: Float, z: Float, u: Float, v: Float, w: Float): Int {
+        const at = this.points * 6;
+        if (at + 6 > this.p.length) { const more = Float32Array(this.p.length * 2); more.setAll(this.p, 0); this.p = more; }
+        const p = this.p;
+        p.set(at, x);
+        p.set(at + 1, y);
+        p.set(at + 2, z);
+        p.set(at + 3, u);
+        p.set(at + 4, v);
+        p.set(at + 5, w);
+        this.points = this.points + 1;
+        return this.points - 1;
+    }
+    fun face(a: Int, b: Int, c: Int) {
+        const at = this.corners;
+        if (at + 3 > this.i.length) { const more = Uint32Array(this.i.length * 2); more.setAll(this.i, 0); this.i = more; }
+        this.i.set(at, a);
+        this.i.set(at + 1, b);
+        this.i.set(at + 2, c);
+        this.corners = at + 3;
+    }
+    /// A strip between two closed lines of k points that begin at a and at b.
+    fun band(a: Int, b: Int, k: Int) {
+        for (j in 0..k) {
+            const u: Int = if (j == k - 1) 0 else j + 1;
+            this.face(a + j, b + j, b + u);
+            this.face(a + j, b + u, a + u);
+        }
+    }
+    /// The same points as another solid, placed by a matrix.
+    fun add(m: Mesh, M: Float32Array) {
+        const b = this.points;
+        const N = normalOf(M);
+        for (k in 0..m.points) {
+            const at = k * 6;
+            const x = m.p.get(at);
+            const y = m.p.get(at + 1);
+            const z = m.p.get(at + 2);
+            const u = m.p.get(at + 3);
+            const v = m.p.get(at + 4);
+            const w = m.p.get(at + 5);
+            const a: Float = N.get(0) * u + N.get(3) * v + N.get(6) * w;
+            const c: Float = N.get(1) * u + N.get(4) * v + N.get(7) * w;
+            const d: Float = N.get(2) * u + N.get(5) * v + N.get(8) * w;
+            const l: Float = max(0.000001, root(a * a + c * c + d * d));
+            this.vertex(M.get(0) * x + M.get(4) * y + M.get(8) * z + M.get(12), M.get(1) * x + M.get(5) * y + M.get(9) * z + M.get(13), M.get(2) * x + M.get(6) * y + M.get(10) * z + M.get(14), a / l, c / l, d / l);
+        }
+        for (k in 0..m.corners / 3) { this.face(m.i.get(k * 3) + b, m.i.get(k * 3 + 1) + b, m.i.get(k * 3 + 2) + b); }
+    }
+}
+/// How normals turn with a matrix: right for any scale.
+fun normalOf(M: Float32Array): Float32Array {
+    const a = M.get(0);
+    const b = M.get(1);
+    const c = M.get(2);
+    const d = M.get(4);
+    const e = M.get(5);
+    const f = M.get(6);
+    const g = M.get(8);
+    const h = M.get(9);
+    const i = M.get(10);
+    const q: Float = a * (e * i - f * h) - d * (b * i - c * h) + g * (b * f - c * e);
+    const k: Float = if (size(q) < 0.000000001) 1.0 else 1.0 / q;
+    return numbers([(e * i - f * h) * k, (f * g - d * i) * k, (d * h - e * g) * k, (h * c - i * b) * k, (i * a - g * c) * k, (g * b - h * a) * k, (b * f - c * e) * k, (c * d - a * f) * k, (a * e - b * d) * k]);
+}
+
+/// The outline of a shape: four numbers a point, its place and its normal.
+export class Line {
+    var v: Float32Array
+    var n: Int = 0
+    init(n: Int) { this.v = Float32Array(n * 4); }
+    fun add(x: Float, y: Float, u: Float, w: Float) {
+        const at = this.n * 4;
+        this.v.set(at, x);
+        this.v.set(at + 1, y);
+        this.v.set(at + 2, u);
+        this.v.set(at + 3, w);
+        this.n = this.n + 1;
+    }
+}
+/// A rectangle with round corners; inside: how far from its edge the line runs.
+fun outline(w: Float, h: Float, r: Float, n: Int, inside: Float): Line {
+    const l = Line(4 * (n + 1));
+    const sx = [1.0, -1.0, -1.0, 1.0];
+    const sy = [1.0, 1.0, -1.0, -1.0];
+    for (c in 0..4) {
+        for (j in 0..n + 1) {
+            const a: Float = (Float(c) + Float(j) / Float(n)) * pi() / 2.0;
+            const u = cosine(a);
+            const v = sine(a);
+            l.add(sx[c] * (w / 2.0 - r) + u * (r - inside), sy[c] * (h / 2.0 - r) + v * (r - inside), u, v);
+        }
+    }
+    return l;
+}
+/// A slab: w by h, d thick, the corners round by r, the edges soft by b. Its middle is at the origin, its face looks at us.
+export fun slab(w: Float, h: Float, d: Float, r: Float, b: Float, n: Int = 10): Mesh {
+    const m = Mesh();
+    const R: Float = max(0.01, min(r, min(w / 2.0, h / 2.0)));
+    const B: Float = max(0.0, min(b, min(d / 2.0, R)));
+    const steps: Int = if (B > 0.0) 6 else 0;
+    const k: Int = 4 * (n + 1);
+    var row = 0;
+    for (s in 0..(steps + 1) * 2) {
+        const back = s > steps;
+        const i: Int = if (back) s - steps - 1 else s;
+        const t: Float = if (steps == 0) 0.0 else Float(i) / Float(steps);
+        const A: Float = (if (steps == 0) 0.0 else if (back) -t else 1.0 - t) * pi() / 2.0;
+        const l = outline(w, h, R, n, B * (1.0 - cosine(A)));
+        const z: Float = (if (back) -1.0 else 1.0) * (d / 2.0 - B) + B * sine(A);
+        for (j in 0..k) { m.vertex(l.v.get(j * 4), l.v.get(j * 4 + 1), z, l.v.get(j * 4 + 2) * cosine(A), l.v.get(j * 4 + 3) * cosine(A), sine(A)); }
+        if (row > 0) { m.band((row - 1) * k, row * k, k); }
+        row = row + 1;
+    }
+    for (back in 0..2) {
+        const side: Float = if (back == 0) 1.0 else -1.0;
+        const c = m.vertex(0.0, 0.0, side * d / 2.0, 0.0, 0.0, side);
+        const l = outline(w, h, R, n, B);
+        for (j in 0..k) { m.vertex(l.v.get(j * 4), l.v.get(j * 4 + 1), side * d / 2.0, 0.0, 0.0, side); }
+        for (j in 0..k) {
+            const a = c + 1 + j;
+            const u = c + 1 + (if (j == k - 1) 0 else j + 1);
+            if (back == 0) { m.face(c, a, u); } else { m.face(c, u, a); }
+        }
+    }
+    return m;
+}
+export fun round(r: Float, n: Int): Line {
+    const l = Line(n);
+    for (i in 0..n) { const a: Float = Float(i) / Float(n) * 2.0 * pi(); l.add(r * cosine(a), r * sine(a), cosine(a), sine(a)); }
+    return l;
+}
+export fun strap(w: Float, t: Float, r: Float): Line { return outline(w, t, r, 5, 0.0); }
+/// Pulls a section along a closed line of k points (three numbers each); its side stays level, or, around, looks away from the middle.
+export fun sweep(section: Line, path: Float32Array, k: Int, around: Bool): Mesh {
+    const m = Mesh();
+    const n = section.n;
+    for (i in 0..k) {
+        const a = (if (i == 0) k - 1 else i - 1) * 3;
+        const b = (if (i == k - 1) 0 else i + 1) * 3;
+        var tx: Float = path.get(b) - path.get(a);
+        var ty: Float = path.get(b + 1) - path.get(a + 1);
+        var tz: Float = path.get(b + 2) - path.get(a + 2);
+        const l: Float = max(0.000001, root(tx * tx + ty * ty + tz * tz));
+        tx = tx / l;
+        ty = ty / l;
+        tz = tz / l;
+        const q: Float = Float(i) / Float(k) * 2.0 * pi();
+        const sx: Float = if (around) cosine(q) else 1.0;
+        const sy: Float = if (around) sine(q) else 0.0;
+        // B = T x s, X = B x T
+        var bx: Float = 0.0 - tz * sy;
+        var by: Float = tz * sx;
+        var bz: Float = tx * sy - ty * sx;
+        const o: Float = max(0.000001, root(bx * bx + by * by + bz * bz));
+        bx = bx / o;
+        by = by / o;
+        bz = bz / o;
+        const xx: Float = by * tz - bz * ty;
+        const xy: Float = bz * tx - bx * tz;
+        const xz: Float = bx * ty - by * tx;
+        for (j in 0..n) {
+            const x = section.v.get(j * 4);
+            const y = section.v.get(j * 4 + 1);
+            const u = section.v.get(j * 4 + 2);
+            const v = section.v.get(j * 4 + 3);
+            m.vertex(path.get(i * 3) + xx * x + bx * y, path.get(i * 3 + 1) + xy * x + by * y, path.get(i * 3 + 2) + xz * x + bz * y, xx * u + bx * v, xy * u + by * v, xz * u + bz * v);
+        }
+        if (i > 0) { m.band(i * n, (i - 1) * n, n); }
+    }
+    m.band(0, (k - 1) * n, n);
+    return m;
+}
+/// Turns a line of points (radius, z, radius, z…) around the z axis.
+export fun lathe(line: List<Float>, n: Int): Mesh {
+    const m = Mesh();
+    for (i in 1..line.length / 2) {
+        const r0 = line[i * 2 - 2];
+        const z0 = line[i * 2 - 1];
+        const r1 = line[i * 2];
+        const z1 = line[i * 2 + 1];
+        const l: Float = max(0.000001, root((r1 - r0) * (r1 - r0) + (z1 - z0) * (z1 - z0)));
+        const nr: Float = (z0 - z1) / l;
+        const nz: Float = (r1 - r0) / l;
+        const from = m.points;
+        for (end in 0..2) {
+            for (j in 0..n) {
+                const a: Float = Float(j) / Float(n) * 2.0 * pi();
+                const r = if (end == 0) r0 else r1;
+                m.vertex(r * cosine(a), r * sine(a), if (end == 0) z0 else z1, nr * cosine(a), nr * sine(a), nz);
+            }
+        }
+        m.band(from, from + n, n);
+    }
+    return m;
+}
+/// A flat part of a round, seen from behind.
+export fun fan(r: Float, from: Float, to: Float): Mesh {
+    const m = Mesh();
+    m.vertex(0.0, 0.0, 0.0, 0.0, 0.0, -1.0);
+    for (k in 0..41) {
+        const a: Float = from + (to - from) * Float(k) / 40.0;
+        m.vertex(r * cosine(a), r * sine(a), 0.0, 0.0, 0.0, -1.0);
+        if (k > 0) { m.face(0, k, k + 1); }
+    }
+    return m;
+}
+export fun placed(m: Mesh, at: Float32Array): Mesh {
+    const r = Mesh();
+    r.add(m, at);
+    return r;
+}
+export fun pane(): Mesh {
+    const m = Mesh();
+    m.vertex(-1.0, -1.0, 0.0, 0.0, 0.0, 1.0);
+    m.vertex(1.0, -1.0, 0.0, 0.0, 0.0, 1.0);
+    m.vertex(1.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+    m.vertex(-1.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+    m.face(0, 1, 2);
+    m.face(0, 2, 3);
+    return m;
+}
+
+// ---- the picture
+
+/// What a solid looks like. base: its colour in the light; skin: how rough, how much metal, lacquer, light of its own.
+export class Look {
+    var base: List<Float>
+    var skin: List<Float>
+    init(r: Int, g: Int, b: Int, skin: List<Float>) {
+        this.base = [power(Float(r) / 255.0, 2.2), power(Float(g) / 255.0, 2.2), power(Float(b) / 255.0, 2.2)];
+        this.skin = skin;
+    }
+}
+/// A solid, where it is now. glass: a screen, half its width, half its height, its corners.
+export class Thing {
+    var mesh: Mesh
+    var look: Look
+    var at: Float32Array
+    var glass: List<Float>? = null
+    init(mesh: Mesh, look: Look, at: Float32Array) { this.mesh = mesh; this.look = look; this.at = at; }
+}
+/// How one looks at the solids. M: the whole device; V: to the picture; the light of the screen on what lies before it: where, how large, how it is turned.
+export class Sight {
+    var M: Float32Array
+    var V: Float32Array
+    var lamp: List<Float>
+    var lampSize: List<Float>
+    var lampTurn: Float32Array
+    var glow: List<Float>
+    var cut: Float = 0.0
+    var lens: Float = 1.0
+    var eye: Float = 0.0
+    var shine: Float = 1.0
+    var dim: Float = 1.0
+    /// In the water the screen itself is painted: where its picture is among the others, and what lies behind it.
+    var picture: List<Float>? = null
+    var ground: List<Float>
+    init() { this.M = Float32Array(16); this.V = Float32Array(16); this.lampTurn = Float32Array(9); this.lamp = [0.0, 0.0, 0.0]; this.lampSize = [1.0, 1.0]; this.glow = [0.0, 0.0, 0.0]; this.ground = [0.0, 0.0, 0.0]; }
+}
+/// Draws solids: over the page, clear where there is nothing and where a screen is; or in the water.
+export class Bench {
+    var gl: WebGL2RenderingContext
+    var wet: Bool
+    var tool: Tool
+    init(gl: WebGL2RenderingContext, wet: Bool) {
+        this.gl = gl;
+        this.wet = wet;
+        // (the pictures of the screens are all on one sheet, and some are clear where a colour changes by itself)
+        const paint = bodyLight().replace("uniform vec2 part;", "uniform vec4 sheet; uniform vec3 ground; uniform vec2 part;");
+        const said = "o = vec4(texture(page, vec2(own.x * .5 + .5, .5 - own.y * .5) * part).rgb * dim, 1.)";
+        this.tool = Tool(gl, bodyPlace(), paint.replace(said, "vec4 t = texture(page, sheet.xy + sheet.zw * vec2(own.x * .5 + .5, .5 - own.y * .5)); o = vec4((t.rgb + ground * (1. - t.a)) * dim, 1.)"));
+    }
+    /// Sends a solid to the card, once.
+    fun load(m: Mesh): WebGLVertexArrayObject? {
+        const known = if (this.wet) m.under else m.above;
+        if (known != null) { return known; }
+        const gl = this.gl;
+        const v = gl.createVertexArray();
+        gl.bindVertexArray(v);
+        gl.bindBuffer(GL.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(GL.ARRAY_BUFFER, m.p.part(0, m.points * 6), GL.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, GL.FLOAT, false, 24, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 3, GL.FLOAT, false, 24, 12);
+        gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(GL.ELEMENT_ARRAY_BUFFER, m.i.part(0, m.corners), GL.STATIC_DRAW);
+        gl.bindVertexArray(null);
+        if (this.wet) { m.under = v; } else { m.above = v; }
+        return v;
+    }
+    /// Is there something solid at this dot of the picture? Right after a drawing only.
+    fun solid(x: Int, y: Int): Bool {
+        const d = Uint8Array(4);
+        this.gl.readPixels(x, this.gl.drawingBufferHeight - y, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, d);
+        return d.get(3) > 90;
+    }
+    fun draw(things: List<Thing>, s: Sight) {
+        const gl = this.gl;
+        const t = this.tool;
+        t.begin();
+        gl.enable(GL.DEPTH_TEST);
+        gl.uniformMatrix4fv(t.at("M"), false, s.M);
+        gl.uniformMatrix4fv(t.at("V"), false, s.V);
+        gl.uniform3f(t.at("glow"), s.glow[0], s.glow[1], s.glow[2]);
+        gl.uniform3f(t.at("lamp"), s.lamp[0], s.lamp[1], s.lamp[2]);
+        gl.uniform2f(t.at("lampSize"), s.lampSize[0], s.lampSize[1]);
+        gl.uniformMatrix3fv(t.at("lampTurn"), false, s.lampTurn);
+        gl.uniform1f(t.at("cut"), s.cut);
+        gl.uniform4f(t.at("disc"), 0.0, 0.0, 0.0, 0.0);
+        gl.uniform1f(t.at("lens"), s.lens);
+        gl.uniform1f(t.at("eye"), s.eye);
+        gl.uniform1f(t.at("dim"), s.dim);
+        gl.uniform1f(t.at("shine"), s.shine);
+        gl.uniform1i(t.at("page"), 0);
+        const picture = s.picture;
+        if (picture != null) {
+            gl.uniform4f(t.at("sheet"), picture[0], picture[1], picture[2], picture[3]);
+            gl.uniform3f(t.at("ground"), s.ground[0], s.ground[1], s.ground[2]);
+        }
+        for (q in things) {
+            const v = this.load(q.mesh);
+            const g = q.glass;
+            const b = q.look.base;
+            const k = q.look.skin;
+            gl.bindVertexArray(v);
+            gl.uniformMatrix4fv(t.at("A"), false, q.at);
+            gl.uniformMatrix3fv(t.at("N"), false, normalOf(mul(s.M, q.at)));
+            gl.uniform3f(t.at("base"), b[0], b[1], b[2]);
+            gl.uniform4f(t.at("skin"), k[0], k[1], k[2], k[3]);
+            if (g != null) { gl.uniform4f(t.at("glass"), g[0], g[1], g[2], if (picture != null) 2.0 else 1.0); } else { gl.uniform4f(t.at("glass"), 0.0, 0.0, 0.0, 0.0); }
+            gl.drawElements(GL.TRIANGLES, q.mesh.corners, GL.UNSIGNED_INT, 0);
+        }
+        gl.bindVertexArray(null);
+        gl.disable(GL.DEPTH_TEST);
+    }
+}
+export fun benchOn(canvas: Element): Bench? {
+    const gl = webgl2(canvas, {"alpha": true, "antialias": true, "premultipliedAlpha": true});
+    if (gl == null) { return null; }
+    return Bench(gl, false);
+}

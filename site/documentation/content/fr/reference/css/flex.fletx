@@ -1,0 +1,237 @@
+// from: 3bcee402
+include std.dom;
+import site.{Page, Lead, Example, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une boîte flexible range ses enfants en ligne ou en colonne, partage la place entre eux et les aligne. C’est l’outil d’une barre, d’une rangée de cartes, ou de tout ce qu’on veut centrer.</Lead>
+        <Example id="reference/css/flex"/>
+        <p>Passez <code>justify-content</code> à <code>center</code> ou <code>flex-end</code>, puis <code>flex-direction</code> à <code>column</code>.</p>
+        <p>Commencez par <code>display: flex</code> sur le parent. Les propriétés de cette page agissent sur lui, ou sur ses enfants.</p>
+
+        <h2>La ligne ou la colonne</h2>
+
+        <h3 id="flex-direction"><code>flex-direction</code></h3>
+        <p>Le sens dans lequel les enfants se suivent.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>row</code></td><td>côte à côte, dans le sens du texte</td></tr>
+                <tr><td><code>row-reverse</code></td><td>côte à côte, dans l’autre sens</td></tr>
+                <tr><td><code>column</code></td><td>l’un sous l’autre</td></tr>
+                <tr><td><code>column-reverse</code></td><td>de bas en haut</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>row</code>. Passe aux enfants : non.</p>
+
+        <h3 id="flex-wrap"><code>flex-wrap</code></h3>
+        <p>Dit si les enfants passent à une nouvelle ligne quand la place manque.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>nowrap</code></td><td>une seule ligne ; les enfants rétrécissent</td></tr>
+                <tr><td><code>wrap</code></td><td>de nouvelles lignes en dessous</td></tr>
+                <tr><td><code>wrap-reverse</code></td><td>de nouvelles lignes au-dessus</td></tr>
+                <tr><td><code>balance</code></td><td>de nouvelles lignes, équilibrées pour qu’aucune ne reste seule</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>nowrap</code>. Passe aux enfants : non.</p>
+
+        <h3 id="flex-line-count"><code>flex-line-count</code></h3>
+        <p>Avec <code>flex-wrap: balance</code>, le nombre de lignes au moins.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>2</code></td><td>au moins deux lignes</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>1</code>. Passe aux enfants : non.</p>
+
+        <h3 id="flex-flow"><code>flex-flow</code></h3>
+        <p><code>flex-direction</code> et <code>flex-wrap</code> en un.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>row wrap</code></td><td>une ligne qui passe à la suivante</td></tr>
+                <tr><td><code>column nowrap</code></td><td>une seule colonne</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>row nowrap</code>. Passe aux enfants : non.</p>
+
+        <h2>Partager la place</h2>
+
+        <h3 id="flex-grow"><code>flex-grow</code></h3>
+        <p>La part de la place libre qu’un enfant prend.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>0</code></td><td>garde sa taille</td></tr>
+                <tr><td><code>1</code></td><td>prend une part de ce qui reste</td></tr>
+                <tr><td><code>2</code></td><td>prend deux fois la part d’un enfant qui dit 1</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+
+        <h3 id="flex-shrink"><code>flex-shrink</code></h3>
+        <p>Ce qu’un enfant cède quand la place manque.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>1</code></td><td>cède sa part</td></tr>
+                <tr><td><code>0</code></td><td>ne rétrécit jamais</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>1</code>. Passe aux enfants : non.</p>
+
+        <h3 id="flex-basis"><code>flex-basis</code></h3>
+        <p>La taille de l’enfant avant le partage de la place.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>sa <code>width</code> ou sa <code>height</code>, sinon son contenu</td></tr>
+                <tr><td><code>content</code></td><td>son contenu, quoi que dise <code>width</code></td></tr>
+                <tr><td><code>200px</code></td><td>part de cette taille</td></tr>
+                <tr><td><code>0</code></td><td>part de rien : les parts seules donnent la taille</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="flex"><code>flex</code></h3>
+        <p><code>flex-grow</code>, <code>flex-shrink</code> et <code>flex-basis</code> en un.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>1</code></td><td>des parts égales de toute la place</td></tr>
+                <tr><td><code>auto</code></td><td>grandit et rétrécit à partir de son contenu</td></tr>
+                <tr><td><code>none</code></td><td>garde sa taille</td></tr>
+                <tr><td><code>0 0 200px</code></td><td>200px, ni plus ni moins</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0 1 auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="order"><code>order</code></h3>
+        <p>La place d’un enfant dans la rangée, sans le déplacer dans la page. Il agit dans les boîtes flex et les grilles.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>0</code></td><td>l’ordre de la page</td></tr>
+                <tr><td><code>-1</code></td><td>avant les autres</td></tr>
+                <tr><td><code>1</code></td><td>après les autres</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+        <Care><code>order</code> change ce qu’on voit, pas l’ordre que suivent la touche Tab et les lecteurs d’écran.</Care>
+
+        <h2>La place entre les éléments</h2>
+
+        <h3 id="gap"><code>gap</code>, <code>row-gap</code>, <code>column-gap</code></h3>
+        <p>La place entre les enfants, sans rien aux bords. <code>gap</code> prend l’écart entre les lignes, puis entre les colonnes.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>normal</code></td><td>aucun ici ; <code>1em</code> entre des colonnes de texte</td></tr>
+                <tr><td><code>12px</code></td><td>le même dans les deux sens</td></tr>
+                <tr><td><code>8px 24px</code></td><td>8px entre les lignes, 24px entre les colonnes</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : non.</p>
+
+        <h2>Aligner</h2>
+        <p>L’axe principal suit <code>flex-direction</code> ; l’axe secondaire le traverse. <code>justify-</code> règle l’axe principal d’une boîte flex, <code>align-</code> l’axe secondaire.</p>
+
+        <h3 id="justify-content"><code>justify-content</code></h3>
+        <p>La place des enfants le long de l’axe principal, et où va la place libre. Dans une grille, il place les colonnes.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>flex-start</code></td><td>au début</td></tr>
+                <tr><td><code>center</code></td><td>au milieu</td></tr>
+                <tr><td><code>flex-end</code></td><td>à la fin</td></tr>
+                <tr><td><code>space-between</code></td><td>le premier et le dernier aux bords, la place entre eux</td></tr>
+                <tr><td><code>space-around</code></td><td>la même place autour de chacun</td></tr>
+                <tr><td><code>space-evenly</code></td><td>la même place partout</td></tr>
+                <tr><td><code>start</code></td><td>au début de l’écriture</td></tr>
+                <tr><td><code>left</code></td><td>à gauche</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : non.</p>
+
+        <h3 id="align-items"><code>align-items</code></h3>
+        <p>La place des enfants en travers de la boîte, dite une fois sur le parent.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>stretch</code></td><td>ils remplissent la hauteur de la ligne, sauf s’ils en ont une</td></tr>
+                <tr><td><code>center</code></td><td>au milieu</td></tr>
+                <tr><td><code>flex-start</code></td><td>en haut d’une ligne</td></tr>
+                <tr><td><code>flex-end</code></td><td>en bas d’une ligne</td></tr>
+                <tr><td><code>baseline</code></td><td>le texte de tous sur une même ligne</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : non.</p>
+
+        <h3 id="align-self"><code>align-self</code></h3>
+        <p>La même chose pour un seul enfant.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>ce que dit le parent</td></tr>
+                <tr><td><code>center</code></td><td>au milieu</td></tr>
+                <tr><td><code>stretch</code></td><td>remplit la ligne</td></tr>
+                <tr><td><code>anchor-center</code></td><td>centré sur son <Xref page="reference/css/anchors">ancre</Xref></td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="align-content"><code>align-content</code></h3>
+        <p>La place des lignes quand il y en a plusieurs, ou quand une boîte de blocs a plus de hauteur qu’il ne lui faut.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>center</code></td><td>les lignes au milieu</td></tr>
+                <tr><td><code>space-between</code></td><td>la première et la dernière contre les bords</td></tr>
+                <tr><td><code>flex-end</code></td><td>toutes à la fin</td></tr>
+                <tr><td><code>stretch</code></td><td>les lignes se partagent la hauteur</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : non.</p>
+
+        <h3 id="justify-items"><code>justify-items</code></h3>
+        <p>Dans une grille, la place de chaque enfant en largeur dans sa case, dite sur le parent. Une boîte flex ne s’en sert pas : utilisez <code>justify-content</code>.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>stretch</code></td><td>remplit la case</td></tr>
+                <tr><td><code>center</code></td><td>au milieu de la case</td></tr>
+                <tr><td><code>start</code></td><td>au début</td></tr>
+                <tr><td><code>end</code></td><td>à la fin</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>legacy</code>. Passe aux enfants : non.</p>
+
+        <h3 id="justify-self"><code>justify-self</code></h3>
+        <p>La même chose pour un seul enfant d’une grille, ou pour un bloc plus étroit que son parent.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>auto</code></td><td>ce que dit le parent</td></tr>
+                <tr><td><code>center</code></td><td>au milieu</td></tr>
+                <tr><td><code>end</code></td><td>à la fin</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>auto</code>. Passe aux enfants : non.</p>
+
+        <h3 id="place-content"><code>place-content</code>, <code>place-items</code>, <code>place-self</code></h3>
+        <p>Chacun règle la propriété <code>align-</code> puis la propriété <code>justify-</code>. Une seule valeur règle les deux.</p>
+        <table>
+            <thead><tr><th>Valeur</th><th>Effet</th></tr></thead>
+            <tbody>
+                <tr><td><code>center</code></td><td>centre dans les deux sens</td></tr>
+                <tr><td><code>start end</code></td><td>en haut, et à droite</td></tr>
+            </tbody>
+        </table>
+        <p>Première valeur : <code>normal</code>. Passe aux enfants : non.</p>
+        <p>Pour centrer un élément dans une boîte : <code>display: flex</code> et <code>place-content: center</code>, avec <code>align-items: center</code>.</p>
+        <p><code>safe</code> devant une valeur, comme <code>safe center</code>, garde le début visible quand le contenu est plus grand que la boîte.</p>
+    </Page>;
+}

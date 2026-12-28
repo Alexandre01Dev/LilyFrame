@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Le carnet de Lily</title>
+  <link rel="stylesheet" href="book.css">
+</head>
+<body>
+  <main class="book">
+    <section class="shelf"></section>
+    <form class="form">
+      <h2>Une commande</h2>
+      <input id="who" aria-label="Pour qui ?"
+        placeholder="Pour qui ?">
+      <div class="pick"></div>
+      <p class="chosen">
+        <span class="dots"></span>
+        <button type="button" class="again">Recommencer</button>
+      </p>
+      <p class="wrong" role="alert"></p>
+      <button class="add">Ajouter</button>
+    </form>
+    <section class="list">
+      <nav>
+        <button value="-1">Tout</button>
+        <button value="0">À faire</button>
+        <button value="1">Prêt</button>
+      </nav>
+      <ul></ul>
+    </section>
+  </main>
+  <script type="module" src="book.js"></script>
+</body>
+</html>

@@ -1,0 +1,90 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Xref, InFroglet, Run, InHtml, Shot, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A bill shared between friends, and a small file that uses it like a person: it clicks, types and looks. It is going to find a missing cent, and you are going to put it back.</Lead>
+        <div style={{"max-width": "376px", "margin": "0 auto"}}><Window id="learn/16-tests"/></div>
+        <p>Add a friend, press <em>New bill</em> and type an amount. You have just tested this window by hand. The day it has twenty buttons, you will not do it again after each change. A program will.</p>
+        <p>The tests of this lesson run in FrogLight, so keep your terminal open.</p>
+
+        <h2>A test that looks</h2>
+        <Example id="learn/16-tests/1-look"/>
+        <p><code>bill.test.flet</code> holds one test. It has a name, which you will be glad to read the day it fails, and two lines that both say the same kind of thing: here is what I expect to see.</p>
+        <ul>
+            <li><code>page.locator("li")</code> finds elements, with the selectors of CSS. There have to be three lines.</li>
+            <li><code>page.locator("#together")</code> finds the one that has this <code>id</code>. Its text has to be <em>30.00</em>.</li>
+        </ul>
+        <InHtml><p>In this tab the file is <code>bill.test.js</code>, with the brackets that JavaScript asks for. FrogLight reads both.</p></InHtml>
+        <p>Build the page, then call FrogLight once more, with the test:</p>
+        <InFroglet><Run command="froglight --site out --size 360x480 --hidden --test bill/bill.test.flet" output="learn/16-tests/output/look.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site bill --size 360x480 --hidden --test bill/bill.test.js" output="learn/16-tests/output/look.html.txt"/></InHtml>
+        <p><code>--hidden</code> keeps the window out of your way. The word <code>ok</code> and the last line are all that you need to read.</p>
+        <p><strong>Your turn.</strong> Write <code>toHaveCount(4)</code> and run it again. A test that you have never seen fail proves little: it may be looking at nothing.</p>
+
+        <h2>A test that plays</h2>
+        <Example id="learn/16-tests/2-play"/>
+        <p>Two more tests use their hands. <code>click()</code> presses in the middle of the button, <code>fill("10")</code> clicks in the field and types. LilyFrame receives them as if they came from a mouse and a keyboard.</p>
+        <p>Each test starts on a page that has just been opened. The friend that the second one adds is gone when the third one begins, so you can write them in any order.</p>
+        <InFroglet><Run command="froglight --site out --size 360x480 --hidden --test bill/bill.test.flet" output="learn/16-tests/output/fail.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site bill --size 360x480 --hidden --test bill/bill.test.js" output="learn/16-tests/output/fail.html.txt"/></InHtml>
+        <p>One of them has failed.</p>
+
+        <h2>Read the failure</h2>
+        <p>The word <code>ÉCHEC</code> is French for a failure. After it come the name of the test, the file with its line, what you expected, and after <code>obtenu</code>, what was there. It expected <em>10.00</em> and it got <em>9.99</em>.</p>
+        <p>There is a picture too. FrogLight took it at that moment, and left it beside the test:</p>
+        <Shot src="examples/learn/16-tests/output/fail.png" alt="The bill for 10: Lily, Mint and Moss each pay 3.33, and together 9.99"/>
+        <p>Three times 3.33 is 9.99. Ten does not divide by three, and a cent has fallen under the table. With 30 nobody could see it, and that is why one tests with numbers that do not fall right.</p>
+
+        <h2>Repair</h2>
+        <Example id="learn/16-tests/3-repair"/>
+        <p>The rule is alone in its file, so there is one place to look. <code>cents % friends</code> says how many cents are left, and the first friends pay one more each. Type 10 in the window: Lily pays 3.34. She says that she does not mind.</p>
+        <InFroglet><Run command="froglight --site out --size 360x480 --hidden --test bill/bill.test.flet" output="learn/16-tests/output/pass.txt"/></InFroglet>
+        <InHtml><Run command="froglight --site bill --size 360x480 --hidden --test bill/bill.test.js" output="learn/16-tests/output/pass.html.txt"/></InHtml>
+        <p>Keep the test. If somebody makes this rule shorter next year, it will be there.</p>
+        <p><strong>Your turn.</strong> In <code>share</code>, write <code>&lt;=</code> in the place of <code>&lt;</code>. The page still opens. Run the tests: all three say no, for one sign.</p>
+
+        <h2>What to test, and where</h2>
+        <table>
+            <thead><tr><th>What you want to know</th><th>How</th></tr></thead>
+            <tbody>
+                <tr><td>that a rule is right, with twenty different numbers</td><td><code>frog test</code>, without a page, as in <Xref page="learn/14-modules">lesson 14</Xref></td></tr>
+                <tr><td>that the button calls the rule, and that the screen says the answer</td><td><code>froglight --test</code></td></tr>
+                <tr><td>that nothing has moved on the screen</td><td><code>expect(page).toHaveScreenshot("bill.png")</code>, which compares two pictures</td></tr>
+            </tbody>
+        </table>
+        <p>You do not have to wait in a test. When what you expect is not there yet, it looks again before it gives up. A page that fetches its data, as in <Xref page="learn/15-data">lesson 15</Xref>, is tested like this one. All the verbs are in <Xref page="reference/tests">the reference of the tests</Xref>.</p>
+
+        <h2>What you have now</h2>
+        <p>The bill, its rule and its three tests.</p>
+        <Folder id="learn/16-tests"/>
+
+        <Recap>
+            <ul>
+                <li>A test finds an element, acts on it, and says what it expects.</li>
+                <li>Its name is a sentence, and it has failed at least once before your eyes.</li>
+                <li>A failure gives a line, two values and a picture.</li>
+                <li>FrogLight ends with an error when a test fails. A machine can thus run them <Xref page="froglight/ci">at each change</Xref>.</li>
+            </ul>
+            <Try>Moss and Mint leave. Write the test that says that Lily pays for everything.</Try>
+            <Answer>
+                <Change file="bill/bill.test.flet" text={"+test(\"the last friend pays for all\") {\n" +
+                    "+    page.locator(\"#less\").click();\n" +
+                    "+    page.locator(\"#less\").click();\n" +
+                    "+    expect(page.locator(\"li\")).toHaveCount(1);\n" +
+                    "+    expect(page.locator(\"li\")).toContainText(\"30.00\");\n" +
+                    "+}"}/>
+                <p><code>toHaveText</code> wants the whole text of the line, with the name. <code>toContainText</code> is happy with a part of it.</p>
+            </Answer>
+            <Try>What does the bill say when somebody types <em>ten</em>? Write the test first, then run it.</Try>
+            <Answer>
+                <Change file="bill/bill.test.flet" text={"+test(\"a word is not a price\") {\n" +
+                    "+    page.locator(\"#new\").click();\n" +
+                    "+    page.locator(\"#total\").fill(\"ten\");\n" +
+                    "+    expect(page.locator(\"#together\")).toHaveText(\"0.00\");\n" +
+                    "+}"}/>
+                <p>It passes: <code>whole</code> stops at the first letter, and finds no number. Now this is written down, and no longer a piece of luck.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

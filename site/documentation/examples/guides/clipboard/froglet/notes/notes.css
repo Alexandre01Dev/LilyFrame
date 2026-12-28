@@ -1,0 +1,36 @@
+body {
+  margin: 0;
+  background: #f4f7f5;
+  color: #173b36;
+  font: 16px/1.45 system-ui, sans-serif;
+}
+main {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px 8px;
+  align-items: center;
+  padding: 22px 24px;
+}
+p { margin: 0; font-weight: 600; }
+button {
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: #173b36;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid #a9c3b9;
+  border-radius: 10px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+input, span { grid-column: 1 / -1; }
+input { order: 1; }
+span { order: 2; min-height: 24px; }

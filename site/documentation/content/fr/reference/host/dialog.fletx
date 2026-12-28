@@ -1,0 +1,45 @@
+// from: f561ef2e
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.dialog</code> affiche les boîtes « Ouvrir » et « Enregistrer » du système. La personne choisit, et la page reçoit le chemin.</Lead>
+        <Example id="reference/host/dialog"/>
+        <Shot src="examples/reference/host/dialog/output/opened.fr.png" alt="La page après un choix : le champ contient le texte de lily.txt, et la ligne sous les boutons dit Ouvert : lily.txt">
+            FrogLight, après le choix d’un fichier.
+        </Shot>
+        <p>Tous les noms de <code>window.lilyframe</code> sont rassemblés sur <Xref page="reference/host">la page du programme hôte</Xref>.</p>
+
+        <h2>Démarrer avec un dossier</h2>
+        <p>Donnez un dossier, pour que <code>lilyframe.fs</code> soit là pour lire ce que la personne choisit :</p>
+        <Run command={"froglight --site notes --app --grant \"fs=$HOME/PondNotes\""} on="macOS"/>
+        <p>Ce que la personne choisit s’ajoute alors à ce que la page peut atteindre, même hors de ce dossier. L’application s’en souvient au démarrage suivant.</p>
+        <Care>Sans aucun <code>--grant fs=</code>, les boîtes s’affichent et donnent un chemin, mais la page n’a pas de <code>lilyframe.fs</code> pour le lire.</Care>
+
+        <h2>Ouvrir</h2>
+        <p><code>dialog.showOpenDialog(options)</code> rend une promesse de <code>{"{"} canceled, filePaths {"}"}</code>. Toutes les options sont facultatives.</p>
+        <table>
+            <thead><tr><th>Option</th><th>Valeur</th></tr></thead>
+            <tbody>
+                <tr><td><code>title</code> ou <code>message</code></td><td>les mots de la boîte</td></tr>
+                <tr><td><code>buttonLabel</code></td><td>les mots de son bouton principal</td></tr>
+                <tr><td><code>defaultPath</code></td><td>le dossier où elle s’ouvre</td></tr>
+                <tr><td><code>properties</code></td><td>une liste : <code>openFile</code>, <code>openDirectory</code>, <code>multiSelections</code>. Des fichiers seulement, si rien n’est dit</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Enregistrer</h2>
+        <p><code>dialog.showSaveDialog(options)</code> rend une promesse de <code>{"{"} canceled, filePath {"}"}</code>. Elle prend <code>title</code>, <code>buttonLabel</code> et <code>defaultPath</code>, qui est un dossier, ou un fichier dont le nom est proposé. La boîte donne un chemin : c’est <code>lilyframe.fs.writeFile</code> qui écrit le fichier.</p>
+
+        <h2>Quand c’est refusé</h2>
+        <p><strong>L’appel ne vient pas d’une personne.</strong> Une boîte ne s’ouvre que pendant un clic ou une frappe ; sinon la promesse est refusée :</p>
+        <Code text={"NotAllowedError: lilyframe.dialog.open: the system's dialogs open on the user's gesture only"}/>
+        <p><strong>Deux boîtes pour un clic.</strong> Chaque clic en ouvre une. Le second appel est refusé avec <code>The system’s dialog was not shown (one a gesture of the user’s)</code>. Demandez la seconde depuis un autre clic.</p>
+        <p><strong><code>lilyframe.dialog</code> est absent.</strong> Sous Linux, il s’appuie sur <code>zenity</code> ou <code>kdialog</code> : installez l’un des deux. Un cadre de la page n’en a pas.</p>
+
+        <h2>Essayer sans la main</h2>
+        <p><code>LILYFRAME_DIALOG_ANSWER</code> répond à la place de la personne. Sa valeur est un chemin, et une valeur vide annule :</p>
+        <Run command={"LILYFRAME_DIALOG_ANSWER=\"$HOME/PondNotes/lily.txt\" froglight --site notes --app --grant \"fs=$HOME/PondNotes\" --click 50,140 --wait 400 --capture opened.bmp"} on="macOS"/>
+    </Page>;
+}

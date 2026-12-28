@@ -1,0 +1,11 @@
+import words.{canal, park, hill};
+
+export record Outing { id: Int, name: String, far: Float, minutes: Int }
+
+store {
+    runs: List<Outing> = [
+        Outing(id: 1, name: canal(), far: 5.2, minutes: 35),
+        Outing(id: 2, name: park(), far: 3.8, minutes: 24),
+        Outing(id: 3, name: hill(), far: 7.4, minutes: 52)
+    ]
+}

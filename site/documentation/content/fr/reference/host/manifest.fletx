@@ -1,0 +1,44 @@
+// from: 01dc07b1
+include std.dom;
+import site.{Page, Lead, Example, Run, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un petit fichier JSON fait d’une page une application : son nom, son icône et sa fenêtre. C’est le manifeste des applications web.</Lead>
+        <Example id="reference/host/manifest"/>
+        <p>La page le relie avec <code>&lt;link rel="manifest" href="manifest.json"></code>, et FrogLight le lit avec <code>--app</code>.</p>
+
+        <h2>Ce qui est lu</h2>
+        <table>
+            <thead><tr><th>Clé</th><th>Ce qu’elle fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code></td><td>le nom de l’application ; <code>short_name</code> à défaut</td></tr>
+                <tr><td><code>display</code></td><td><code>standalone</code> si vous ne dites rien ; <code>fullscreen</code> masque les barres d’un téléphone</td></tr>
+                <tr><td><code>display_override</code></td><td>une liste, essayée dans l’ordre ; <code>window-controls-overlay</code> laisse la page dessiner la barre</td></tr>
+                <tr><td><code>theme_color</code></td><td>la couleur de la barre de titre, tant que la page n’en dit pas une autre avec <code>meta name="theme-color"</code></td></tr>
+                <tr><td><code>icons</code></td><td><code>src</code>, <code>sizes</code>, <code>type</code> et <code>purpose</code> de chacune</td></tr>
+                <tr><td><code>layout_width</code></td><td>sur téléphone et tablette, la largeur à laquelle la page est mise en page, de 200 à 10000</td></tr>
+                <tr><td><code>inspector</code></td><td>ce qui ouvre l’inspecteur : <code>true</code>, <code>"program"</code> ou <code>false</code></td></tr>
+            </tbody>
+        </table>
+        <p><code>layout_width</code> et <code>inspector</code> sont des clés propres à LilyFrame.</p>
+
+        <h2>Les icônes</h2>
+        <p>Une icône est un PNG du dossier, de 1024 pixels de côté au plus et de 4 Mo au plus, sans <code>purpose</code> ou avec le purpose <code>any</code>. Son <code>src</code> est lu à partir du dossier du manifeste, ou du haut de l’application quand il commence par <code>/</code>.</p>
+        <p>La première ligne du terminal dit ce qui a été pris :</p>
+        <Code text={"froglight: app Pond notes (dev.froglight.pond-notes); name taken; icon none"}/>
+        <p><code>--app-name</code>, <code>--app-id</code> et <code>--icon</code> disent autre chose que le manifeste. Voyez <Xref page="learn/18-identity">la leçon 18</Xref>.</p>
+
+        <h2>Demander des permissions dans le projet</h2>
+        <p>Un projet Froglet a un second fichier, <code>froglet.fletproj</code>. Ses lignes disent ce que l’application demande, et <code>--project</code> désigne son dossier.</p>
+        <Code file="froglet.fletproj" text={"capability fs data\n" +
+            "capability node\n" +
+            "capability net https://example.com\n" +
+            "capability scripts memory=384M"}/>
+        <p>Un dossier est lu à partir du dossier du projet. Les noms sont ceux des <Xref page="reference/permissions">permissions</Xref>, sauf <code>system</code>, <code>project</code> et <code>unbound</code>, que seul <code>--grant</code> donne. <code>net</code> donne des adresses web, et <code>scripts</code> une limite de mémoire de 512 Mo au plus.</p>
+        <p>Un projet liste aussi ses paquets : ajoutez celui qui fait tourner les scripts avec <code>frog add lilyframe.jsbridge</code>.</p>
+        <p>Sous Windows, FrogLight interroge la personne une fois, et garde la réponse pour ce dossier et ces lignes. Sur macOS et Linux, donnez les mêmes noms avec <code>--grant</code> : cela marche sur tous les systèmes.</p>
+        <Care>Une ligne dans un fichier ne donne rien à elle seule. Tant que personne n’a dit oui, le terminal affiche <code>the project’s capabilities are not granted</code>.</Care>
+        <p>Les noms offerts à la page sont sur <Xref page="reference/host">la page du programme hôte</Xref>.</p>
+    </Page>;
+}

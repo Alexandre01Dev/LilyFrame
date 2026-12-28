@@ -1,0 +1,59 @@
+include std.dom;
+include "book.css" as css;
+import form.{NewOrder};
+import jar.{Jar};
+import orders.{orders, read};
+import row.{Row};
+
+enum Step { Waiting, Here, Failed }
+
+export fun App(): Node {
+    state shown = -1;
+    derived some = orders().filter(
+        one -> shown < 0 || one.step == shown).toList();
+    state step = Step.Waiting;
+
+    fun load(): Void {
+        step = Step.Waiting;
+        send("load", "orders.json");
+    }
+    document.addEventListener("came", fun(e: Event) {
+        read(e.data ?? "");
+        step = Step.Here;
+    });
+    document.addEventListener("failed", fun(e: Event) {
+        step = Step.Failed;
+    });
+    setTimeout(load, 0);
+
+    return <main class={css.book}>
+        <section class={css.shelf}>
+            {for (kind in 0..4) <Jar kind={kind}/>}
+        </section>
+        <NewOrder/>
+        <section class={css.list}>
+            <nav>
+                <button aria-pressed={shown == -1}
+                    onClick={() -> { shown = -1; }}>
+                    All</button>
+                <button aria-pressed={shown == 0}
+                    onClick={() -> { shown = 0; }}>
+                    To make</button>
+                <button aria-pressed={shown == 1}
+                    onClick={() -> { shown = 1; }}>
+                    Ready</button>
+            </nav>
+            <ul>
+                {for (order in some) key(order.id)
+                    <Row order={order}/>}
+            </ul>
+            {match (step) {
+                Step.Waiting => <p>The orders are coming.</p>,
+                Step.Failed => <p>The orders did not come.
+                    <button onClick={load}>Try again</button></p>,
+                Step.Here => <p hidden={some.length > 0}>
+                    No order here.</p>,
+            }}
+        </section>
+    </main>;
+}

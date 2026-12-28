@@ -1,0 +1,33 @@
+/* Two contents laid one on the other, and the pink line one drags between them. The contents are the page's own: this only cuts them.
+   --cut: where the line is. --grip: how low its handle sits, to be put where it hides nothing one must read. */
+.split{--cut:46%;--grip:86%;position:relative;isolation:isolate}
+.split>:is(.before,.after){position:absolute;inset:0;overflow:hidden;border-radius:inherit}
+.split>.before{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}.split>.after{clip-path:inset(0 0 0 var(--cut))}
+/* the line is a background, so the round corners cut it at both ends; the handle is not cut, it goes half out of the box */
+.split::after{content:"";position:absolute;z-index:1;inset:0;border-radius:inherit;pointer-events:none;background:linear-gradient(var(--pink) 0 0) var(--cut) 0/3px 100% no-repeat}
+.split>.edge{position:absolute;z-index:2;top:0;bottom:0;left:var(--cut);width:44px;margin-left:-22px;cursor:ew-resize;touch-action:none;-webkit-tap-highlight-color:transparent}
+.split>.edge i{position:absolute;left:3px;top:calc(var(--grip) - 19px);width:38px;height:38px;border-radius:50%;background:var(--pink);box-shadow:0 2px 10px #0006;transition:scale .16s cubic-bezier(.2,.8,.3,1),background-color .16s ease-out}
+.split>.edge i::before,.split>.edge i::after{content:"";position:absolute;top:14.5px;width:7px;height:7px;border:solid var(--on-pink);border-width:0 0 2px 2px;rotate:45deg}.split>.edge i::before{left:10px}.split>.edge i::after{right:10px;rotate:225deg}
+.split>.edge:is(:hover,[data-show=hover]) i{scale:1.1;background:var(--pink-over)}
+.split>.edge:is(.held,[data-show=pressed]) i{scale:1.1;background:var(--pink-down)}
+/* the slider the line stands for: the keyboard and screen readers use it, the hand never meets it */
+.split>.slide{position:absolute;left:0;bottom:0;width:100%;height:44px;margin:0;opacity:0;pointer-events:none}
+.split>.slide:focus-visible+.edge i{outline:3px solid var(--sun);outline-offset:3px}
+/* under the box, the name of each side */
+.ages{display:flex;justify-content:space-between;gap:16px;margin-top:14px;font-weight:500;font-size:16.5px;line-height:1.35}
+@media(prefers-reduced-motion:reduce){.split>.edge i{transition:none}}
+
+/* the workshop only */
+#edge .states{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,136px));gap:26px 44px}
+#edge .live{grid-row:1/4}
+#edge .live .split{--grip:88%;height:300px;margin:13px 13px 0;border-radius:16px;box-shadow:0 0 0 12px #1B3840,0 0 0 13.5px #2E5A65}#edge .live :is(.ages,figcaption){margin-inline:13px}#edge .live .ages{margin-top:28px}#edge .live figcaption{margin-top:6px}
+#edge :is(.old,.new){padding:18px 28px}#edge :is(.old,.new) .name{height:34px;line-height:26px}
+#edge .old{background:#10180F;color:#F2B44E;font:400 14px/1.5 JB,monospace;text-shadow:0 0 9px #F2B44E66}#edge .old::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(#0000 0 2px,#0003 2px 4px)}
+#edge .old .name{border-bottom:2px solid}#edge table{width:100%;border-collapse:collapse;table-layout:fixed}#edge :is(th,td){height:52px;padding:0;text-align:left;font-weight:400;white-space:nowrap}#edge th{height:26px;opacity:.8}#edge :is(th,td):first-child{width:17%}#edge :is(th,td):last-child{width:24%;padding-right:9%;text-align:right}#edge .old .low td{background:#F2B44E;color:#10180F;text-shadow:none}
+#edge .new{background:#F4F1E6;color:#173036;font-size:15px;line-height:1.25}#edge .new .name{font-weight:500;font-size:20px;letter-spacing:-.02em}#edge .new ul{display:grid;gap:5px;margin-top:29px}#edge .new li{display:grid;grid-template-columns:minmax(0,1fr) 19% 10% 109px;align-items:center;gap:3%;height:47px;padding:0 12px;border-radius:10px;background:#fff}
+#edge .new li b{display:block;font-weight:500}#edge .new li small{font-size:.86em;color:#5B7378}#edge .new li i{height:8px;border-radius:4px;background:linear-gradient(90deg,#4FB36B calc(var(--full)*100%),#DDE7E2 0)}#edge .new li strong{font-weight:500;font-size:1.15em;text-align:right;font-variant-numeric:tabular-nums}#edge .new li em{justify-self:end;padding:3px 8px;border-radius:7px;background:#DDF1E2;color:#1C5A31;font-style:normal;font-size:.92em;white-space:nowrap}
+#edge .new .low{background:#FFF0D2}#edge .new .low i{background:linear-gradient(90deg,#E08A1E calc(var(--full)*100%),#F3DDB4 0)}#edge .new .low em{background:#F2B44E;color:#3A2405}
+#edge .sample{pointer-events:none}#edge .sample .split{--grip:66%;height:98px;border-radius:12px}
+#edge .sample .before{background:linear-gradient(#F2B44E 0 0) 14px 16px/72px 3px no-repeat,linear-gradient(#F2B44E 0 0) 14px 27px/50px 3px no-repeat,#10180F}#edge .sample .after{background:linear-gradient(#4FB36B 0 0) calc(100% - 14px) 14px/40px 7px no-repeat,linear-gradient(#DDE7E2 0 0) calc(100% - 14px) 27px/40px 7px no-repeat,#F4F1E6}
+@media(max-width:900px){#edge .states{grid-template-columns:repeat(3,minmax(0,1fr));gap:26px 40px}#edge .live{grid-row:auto;grid-column:1/-1}}
+@media(max-width:620px){#edge .states{grid-template-columns:repeat(2,minmax(0,1fr))}#edge .sample{padding-inline:6px}#edge :is(.old,.new){padding-inline:16px}#edge .old{font-size:13px}#edge .new{font-size:13px}#edge .new .name{font-size:18px}#edge .new li{grid-template-columns:minmax(0,1fr) 9% 35%;padding:0 9px}#edge .new li i{display:none}#edge .new li em{padding:3px 6px}}

@@ -1,0 +1,45 @@
+// from: 4e4e0b77
+include std.dom;
+import site.{Page, Lead, Shot, Xref, Install};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Une page à vous, dans un programme à vous. Une bibliothèque la dessine, et votre programme place l’image où il veut.</Lead>
+        <p><code>lilyframe_embed</code> est une bibliothèque native avec une interface en C. Elle prend une page écrite en Froglet et MOSS, ou en HTML, CSS et JavaScript. Elle la met en page, l’exécute et la dessine. Votre programme reçoit une image terminée, et lui transmet la souris, les touches, le texte et la taille.</p>
+        <p>Aucune fenêtre, boîte à outils ou interface graphique n’est supposée. Une application montre l’image dans un composant, un jeu la pose sur un objet de sa scène, un script l’écrit dans un fichier.</p>
+        <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
+        <p>Cette barre de santé et ce sac forment une seule page Froglet avec son style MOSS, dessinée par la bibliothèque pour un programme Python.</p>
+
+        <h2>Commencer</h2>
+        <p><Xref page="embed/first">Une première image, en C</Xref> vous mène d’un dossier vide à une image en cinq minutes environ. Lisez ensuite ce qu’il vous faut :</p>
+        <ul>
+            <li><Xref page="embed/values">Des valeurs, dans les deux sens</Xref> : votre programme et la page partagent des données.</li>
+            <li><Xref page="embed/calls">Des fonctions, dans les deux sens</Xref> : un bouton appelle votre code, votre code appelle la page.</li>
+            <li><Xref page="embed/drawing">Des pixels, une surface ou une texture</Xref> : mettre l’image à l’écran.</li>
+            <li><Xref page="embed/input">Souris, clavier et toucher</Xref>, <Xref page="embed/web-pages">une page du web</Xref>, <Xref page="embed/threads">fils d’exécution et images</Xref>, <Xref page="embed/small-devices">petits appareils</Xref>.</li>
+        </ul>
+
+        <h2>Votre langage</h2>
+        <table>
+            <thead><tr><th>Langage</th><th>Ce que vous ajoutez</th></tr></thead>
+            <tbody>
+                <tr><td><Xref page="embed/cpp">C et C++</Xref></td><td>l’en-tête, et <code>lilyframe.hpp</code> pour le C++</td></tr>
+                <tr><td><Xref page="embed/csharp">C#</Xref></td><td>deux fichiers source, ou une référence de projet</td></tr>
+                <tr><td><Xref page="embed/java">Java</Xref></td><td>les classes du paquet <code>lilyframe</code>, Java 22 ou plus récent</td></tr>
+                <tr><td><Xref page="embed/node">Node</Xref></td><td>un module, pour Node et Deno</td></tr>
+                <tr><td><Xref page="embed/python">Python</Xref></td><td>un dossier, Python 3.9 ou plus récent</td></tr>
+                <tr><td><Xref page="embed/rust">Rust</Xref></td><td>le paquet Cargo <code>lilyframe-embed</code></td></tr>
+                <tr><td><Xref page="embed/swift">Swift</Xref></td><td>un paquet Swift, pour les applications Mac</td></tr>
+                <tr><td><Xref page="embed/froglet">Froglet</Xref></td><td>le paquet <code>lilyframe.embed</code></td></tr>
+            </tbody>
+        </table>
+        <p>Avec <Xref page="embed/typed">des noms vérifiés</Xref>, votre compilateur connaît les valeurs et les fonctions d’une page.</p>
+
+        <h2>Votre moteur</h2>
+        <p><Xref page="embed/godot">Godot</Xref>, <Xref page="embed/unity">Unity</Xref>, <Xref page="embed/unreal">Unreal</Xref>, <Xref page="embed/avalonia">Avalonia</Xref>, et <Xref page="embed/own-engine">votre propre moteur</Xref>.</p>
+
+        <h2>La liste complète</h2>
+        <p><Xref page="embed/functions">Les fonctions C, une par une</Xref> et <Xref page="embed/types">les structures et codes</Xref> nomment tout ce que déclare l’en-tête.</p>
+        <Install/>
+    </Page>;
+}

@@ -1,0 +1,80 @@
+// from: ac2164fb
+include std.dom;
+import site.{Page, Lead, Example, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Ce qu’on a surligné est une sélection. Un script la lit, la déplace et travaille sur le texte qu’elle couvre.</Lead>
+        <Example id="reference/web/selection"/>
+        <p>Appuyez sur <em>Choisir le prénom</em>, puis sur <em>Surligner</em>. Vous pouvez aussi sélectionner des mots avec le pointeur.</p>
+
+        <h2>Lire ce qui est sélectionné</h2>
+        <Code type="js" text={"document.addEventListener(\"selectionchange\", () => {\n" +
+            "  console.log(getSelection().toString());\n" +
+            "});"}/>
+
+        <h2>Sélectionner depuis un script</h2>
+        <p>Une plage dit où commence et finit la sélection : un nœud et une position dedans.</p>
+        <Code type="js" text={"const range = document.createRange();\n" +
+            "range.setStart(text.firstChild, 0);\n" +
+            "range.setEnd(text.firstChild, 4);\n" +
+            "getSelection().removeAllRanges();\n" +
+            "getSelection().addRange(range);"}/>
+
+        <h2>La garder pendant qu’on appuie sur un bouton</h2>
+        <p>Un appui sur un bouton peut lâcher la sélection avant que votre code la lise. Annulez <code>mousedown</code> sur le bouton, comme le fait la barre d’outils d’un éditeur de texte.</p>
+        <Code type="js" text={"button.addEventListener(\"mousedown\",\n" +
+            "  (event) => event.preventDefault());"}/>
+
+        <h2>Laisser écrire</h2>
+        <p><code>contenteditable</code> fait d’un élément un endroit où écrire. <code>document.execCommand("bold")</code> agit sur la sélection qui s’y trouve.</p>
+
+        <h2>Les interfaces</h2>
+        <h3><code>Selection</code></h3>
+        <p>L’unique sélection de la page : <code>getSelection()</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>toString()</code></td><td>Les mots sélectionnés</td></tr>
+                <tr><td><code>anchorNode</code>, <code>focusNode</code>, <code>isCollapsed</code></td><td>Début, fin, et si elle est vide</td></tr>
+                <tr><td><code>getRangeAt(0)</code>, <code>addRange(r)</code></td><td>La lire ou la poser comme plage</td></tr>
+                <tr><td><code>removeAllRanges()</code>, <code>collapse(node, i)</code></td><td>Effacer, ou placer le curseur</td></tr>
+                <tr><td><code>selectAllChildren(node)</code>, <code>extend(node, i)</code></td><td>Sélectionner</td></tr>
+                <tr><td><code>modify("extend", "forward", "word")</code></td><td>L’étendre par mots ou par lignes</td></tr>
+            </tbody>
+        </table>
+        <h3><code>AbstractRange</code></h3>
+        <p>La partie commune des plages : deux bornes.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>startContainer</code>, <code>startOffset</code></td><td>Là où elle commence</td></tr>
+                <tr><td><code>endContainer</code>, <code>endOffset</code></td><td>Là où elle finit</td></tr>
+                <tr><td><code>collapsed</code></td><td>Si les deux se confondent</td></tr>
+            </tbody>
+        </table>
+        <h3><code>Range</code></h3>
+        <p>Un morceau vivant de la page, donné par <code>document.createRange()</code>. Il suit les changements de l’arbre.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>setStart</code>, <code>setEnd</code>, <code>selectNodeContents</code></td><td>La placer</td></tr>
+                <tr><td><code>cloneContents</code>, <code>extractContents</code>, <code>deleteContents</code></td><td>Copier, découper, effacer</td></tr>
+                <tr><td><code>insertNode(n)</code>, <code>surroundContents(n)</code></td><td>Mettre un nœud dedans, ou autour</td></tr>
+                <tr><td><code>getBoundingClientRect()</code>, <code>getClientRects()</code></td><td>Où le texte est dessiné</td></tr>
+                <tr><td><code>compareBoundaryPoints</code>, <code>isPointInRange</code></td><td>Comparer</td></tr>
+            </tbody>
+        </table>
+        <h3><code>StaticRange</code></h3>
+        <p>Une plage qui ne suit pas la page : <code>new StaticRange({"{"}…{"}"})</code>. <code>InputEvent.getTargetRanges()</code> en donne.</p>
+        <h3><code>CaretPosition</code></h3>
+        <p>La position dans le texte sous un point : <code>document.caretPositionFromPoint(x, y)</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>offsetNode</code>, <code>offset</code></td><td>Le nœud de texte et la position dedans</td></tr>
+                <tr><td><code>getClientRect()</code></td><td>Où le curseur serait dessiné</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

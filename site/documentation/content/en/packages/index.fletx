@@ -1,0 +1,32 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A package is a folder of Froglet that your project adds by name: screens with addresses, the frame of a whole application, panels, or 3D.</Lead>
+        <Example id="packages/router"/>
+        <p>That window is an application with five screens. It comes from one package, <code>lily.router</code>, and about a hundred lines of your own.</p>
+
+        <h2>Add one to a project</h2>
+        <p>Put a copy of LilyFrame beside your folder, then name the package and its place in <code>project.pad</code>:</p>
+        <Code file="notes/project.pad" text={"project notes {\n    include std\n    dependencies {\n        lily.router { path = \"../LilyFrame/packages/lily.router\" }\n    }\n}"}/>
+        <p>In your program, <code>import lily.router.{"{"}route, startRouter{"}"};</code> takes the names that you need.</p>
+        <p>A package that calls native code, or reads and writes files, has to be allowed once. <code>frog</code> never does it by itself:</p>
+        <Run command="frog install --allow-capability ffi"/>
+
+        <h2>Choose the one that you need</h2>
+        <table>
+            <thead><tr><th>You want</th><th>Package</th></tr></thead>
+            <tbody>
+                <tr><td>Several screens, each with an address</td><td><Xref page="packages/router">lily.router</Xref></td></tr>
+                <tr><td>A workspace with windows, roles, languages and colours</td><td><Xref page="packages/app">lily.app</Xref></td></tr>
+                <tr><td>Panels that a person orders and resizes</td><td><Xref page="packages/workspace">lily.workspace</Xref></td></tr>
+                <tr><td>WebGL in a native program, without a window</td><td><Xref page="packages/webgl">lilyframe.webgl</Xref></td></tr>
+                <tr><td>Your own drawing on the graphics card of a page</td><td><Xref page="packages/graphic">lilyframe.graphic</Xref></td></tr>
+                <tr><td>A 3D scene written as tags</td><td><Xref page="packages/willow">lilyframe.willow</Xref></td></tr>
+                <tr><td>Shaders in a page or in a game</td><td><Xref page="packages/shader">engine.shader and graphic.angle</Xref></td></tr>
+            </tbody>
+        </table>
+        <p>The packages are separate from the engine: a page without them is a page with HTML, CSS and scripts, as in <Xref page="learn/01-window">lesson 1</Xref>.</p>
+    </Page>;
+}

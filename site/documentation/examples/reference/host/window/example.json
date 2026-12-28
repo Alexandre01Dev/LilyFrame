@@ -1,0 +1,18 @@
+{
+    "id": "reference/host/window",
+    "folder": "notes",
+    "order": [
+        "index.html",
+        "notes.css",
+        "manifest.json",
+        "notes.js"
+    ],
+    "run": {
+        "html": "froglight --site notes --app --size 640x200",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 150,
+        "bar": "page"
+    }
+}

@@ -1,0 +1,82 @@
+// from: ad4d9381
+include std.dom;
+import site.{Page, Lead, Run, Example, Excerpt, Folder, Shot, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>
+            Mettez le calcul dans un fichier à lui, et testez-le là. Puis faites-le par étapes : entre deux étapes, la
+            fenêtre se dessine et répond.
+        </Lead>
+        <Example id="learn/14-modules"/>
+        <p>
+            Pour cette leçon, une petite application à part. Appuyez sur <em>Compter</em> : les barres viennent l’une après
+            l’autre, et les dernières sont les plus lentes.
+        </p>
+
+        <h2>Un fichier, une chose</h2>
+        <p>Trois fichiers de Froglet, et chacun se lit seul :</p>
+        <ul>
+            <li><code>ways.flet</code> contient le calcul. Il ne sait rien d’une page.</li>
+            <li><code>bars.fletx</code> contient le dessin. On lui donne des nombres, et il fait une barre de chacun.</li>
+            <li><code>crossing.fletx</code> est l’écran, et se sert des deux autres.</li>
+        </ul>
+        <p>
+            Dans un fichier, <code>export</code> se met devant ce que les autres peuvent utiliser.
+            Dans un autre, <code>import ways.{"{"}ways{"}"}</code> le prend : d’abord le nom du fichier, sans sa fin, puis les
+            noms que l’on veut. Une fonction qui rend un <code>Node</code> devient une
+            balise, <code>&lt;Bars values={"{"}found{"}"}/&gt;</code>.
+        </p>
+
+        <h2>Le tester sans fenêtre</h2>
+        <p>
+            Puisque <code>ways.flet</code> n’a pas besoin de la page, son test non plus. Dans <code>ways_test.flet</code>,
+            chaque fonction dont le nom commence par <code>test</code> en est un :
+        </p>
+        <Run command="frog test crossing" output="learn/14-modules/output/test.txt"/>
+
+        <h2>Laisser son tour à la fenêtre</h2>
+        <p>
+            Tant qu’une fonction travaille, la page est arrêtée. Si celle-ci faisait les 28 calculs d’affilée, la fenêtre ne
+            montrerait rien avant le dernier.
+        </p>
+        <p>
+            Alors <code>next</code> en fait un, met le nombre dans la liste, et demande qu’on la rappelle
+            avec <code>setTimeout(next, 0)</code>. Avant cet appel, LilyFrame dessine et écoute le clavier et la souris.
+        </p>
+        <p>
+            <code>state found</code> est ce que l’écran suit : donnez-lui une autre valeur, et ce qui s’en sert est
+            redessiné. De là vient aussi le dernier nombre, <code>derived last</code>, sans rien demander. Il faut que la
+            liste soit une autre. C’est pourquoi <code>next</code> en prend une
+            copie, <code>found[:]</code>, avant d’y ajouter un nombre.
+        </p>
+
+        <h2>Quand une seule étape est trop longue</h2>
+        <p>
+            Il lui faut alors un fil d’exécution à elle. Froglet en a, <code>Worker.spawn</code>, dans une application compilée
+            pour la machine. La <Xref page="learn/19-files">leçon 19</Xref> montre comment en faire une. Compilée pour le web,
+            comme ici, la page n’a pas de worker, et frog vous prévient.
+        </p>
+        <Excerpt id="learn/14-worker" file="crossing.fletx" lines="10-20" mark="11,13,15"/>
+        <p>
+            Le calcul tourne à côté. Toutes les 16 millisecondes, la page demande s’il a fini, et prend la réponse
+            avec <code>joinBlocking()</code>, qui n’a plus rien à attendre. (Un <code>await</code> le dirait en une ligne, mais
+            dans une telle page, ce qui le suit ne tourne pas encore.)
+        </p>
+        <Shot src="examples/learn/14-worker/output/counted.fr.png" alt="Quarante-deux barres, les dernières très hautes, et les mots : 42 nénuphars, 433494437 chemins"/>
+
+        <h2>Quand quelque chose ne va pas</h2>
+        <p>
+            <strong>L’autre fichier ne donne pas ce nom.</strong> Il manque le mot <code>export</code>, et frog le dit :
+        </p>
+        <Run command="frog build --target web crossing -o out" output="learn/14-modules/output/not-exported.txt"/>
+        <p>
+            <strong>Vous cherchez un canvas.</strong> Un script y dessine, et la <Xref page="learn/29-draw">leçon 29</Xref> montre comment.
+            Pour des barres comme celles-ci, des éléments et un style suffisent.
+        </p>
+
+        <h2>Ce que vous avez maintenant</h2>
+        <p>Un calcul testé, et une fenêtre qui répond pendant qu’il tourne. Ensuite, les données viennent <Xref page="learn/15-data">d’ailleurs</Xref>.</p>
+        <Folder id="learn/14-modules"/>
+    </Page>;
+}

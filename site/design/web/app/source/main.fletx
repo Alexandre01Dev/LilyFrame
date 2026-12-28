@@ -1,0 +1,20 @@
+include std.dom;
+import lily.router.{Route, Match, route, startRouter, intParam, RouterView};
+import diary.{Diary};
+import outing.{One};
+
+fun routes(): List<Route> {
+    return [
+        route("/", fun(m: Match): Node { return <Diary/>; }),
+        route("/runs/{id:int}", fun(m: Match): Node {
+            return <One id={intParam(m, "id")}/>;
+        })
+    ];
+}
+
+fun Lost(): Node { return <Diary/>; }
+
+export fun App(): Node {
+    startRouter(routes());
+    return <RouterView notFound={Lost}/>;
+}

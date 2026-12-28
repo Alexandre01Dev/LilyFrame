@@ -1,0 +1,4 @@
+  ok  une nouvelle page vient en premier (30 ms)
+  ok  ce que l’on écrit se voit dans la liste (178 ms)
+  ok  seuls les jours qui ont le mot restent (618 ms)
+froglight test: 3 passed, 0 failed, 3 in all, 827 ms

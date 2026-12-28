@@ -1,14 +1,39 @@
 # How to write a page of LilyFrame's documentation
 
-> **Froglet comes first, from lesson 1** (`brief-9.md`, section 6, 24 December, 10:50). The screen of the course is `notes.fletx`, its
+> **Froglet comes first, from lesson 1** (24 December). The screen of the course is `notes.fletx`, its
 > style a plain `notes.css`; the same window in HTML and JavaScript is the second tab. `learn/index` and `learn/01-window` are written in
 > this form, in both languages: copy their shape. Nobody has to redo them.
 
-Read before: `../story.md` (the examples; it wins), `../claims.md` (what may be said), sections 3 and 6 of `../brief-9.md` (how a
-page is written), and your pages in `../notes/documentation.md` (the JavaScript of each lesson, and what has been proved).
+**What this documentation is** (27 December 2026, asked by the owner): complete, easy to follow, interesting and progressive. **It is not a book**, and
+takes nothing of the shape of another language's book: no chapter, no foreword, no appendix, no guessing game. Three kinds of pages:
+
+- **The lessons** (`learn/`). One makes something, and sees it in a window, from the first minute. Each lesson adds one thing to what the reader has already
+  made, takes five to ten minutes, and builds on the lessons before it and on nothing else: a word or a tag that no earlier lesson has shown is
+  explained there, or is a `<Term>`. It opens on the finished window, which runs in the page; the reader changes it, breaks it, repairs it, then
+  learns why it works. It ends with `<Recap>` (three to five things they can do now) and one or two `<Try>` with an `<Answer>`. Lessons 2, 17 and
+  30 are whole applications, that the reader keeps and uses.
+- **The guides** (`guides/`, `platforms/`, `embed/`). One task, one page: somebody arrives from the search with a question, and leaves with it done.
+- **The reference** (`reference/`, `embed/functions`, `froglight/messages`, `packages/`, `inside/`). Everything that LilyFrame has, by name. One page a
+  family: two sentences on what the family is for, one example that runs, then a `<table>` or an `<h3>` a name: what it does, its values, its
+  first value, what surprises. Complete before being long.
+
+**Nothing is forgotten.** `coverage/features.tsv` holds the names that `coverage/inventory.mjs` reads in the engine's sources. Each one stands in
+`<code>` on a page of its family, in both languages. `node coverage/check.mjs --family css-property` lists those that are missing.
+
+**What may be said.** Each fact comes from the sources as they are today (the clone in `~/RiderProjects/LilyFrame`, read only: `native/`, `docs/`,
+`packages/`, `bindings/`, the tests) or from a run. `docs/*.md` is sometimes older than the code: the code wins. No figure without its
+source, its date and its system. We never write where LilyFrame loses, nor belittle it: we say what it does, and how to do the task. A value
+that the engine does not read is left out of the tables, or has the way to do the same thing beside it. Electron, Tauri, WebView2 and
+CEF may be named, with respect. Never "lighter than Electron" about Unbound, never "100 % faithful". The engine is "its own engine": no "Rust engine".
+iPhone, iPad, Android and Linux are systems like the others: no "coming soon" beside them, no state of progress. LilyFrame says "LilyFrame", never
+"we have".
+
+**How it reads.** Plain words, short sentences, one idea each. No small capitals above a title, no middle dot, no arrow in a link or a button, no
+exclamation mark, no em dash, no slogan, no "not only… but", no "simply", "just", "powerful", "seamless". No word alone in colour. Read each page aloud, in both
+languages, and take out what a person would not say. French is written, not translated: « vous », and words that a beginner knows.
 
 The model: `content/en/learn/index.fletx` and `content/en/learn/01-window.fletx`, with their French in `content/fr/learn/`. Open them
-beside this file, and look at them: <http://localhost:8125/lilyframe/site/en/learn/01-window.html>. Change the title in the code there,
+beside this file, and look at them: the page `learn/01-window` of a build of yours. Change the title in the code there,
 then write `css.remidner`: that is what your pages do too, with nothing more to write.
 
 ```
@@ -80,16 +105,16 @@ They are in `shell/site.fletx`, each with a line that says what it is for.
 
 ### Code that one runs
 
-**`<Example id="learn/02-change"/>`** the block of a lesson. It has two tabs, *Froglet* and *HTML and JavaScript*; under them the files of the
+**`<Example id="learn/03-change"/>`** the block of a lesson. It has two tabs, *Froglet* and *HTML and JavaScript*; under them the files of the
 application, then the commands that one types, and beside them its window, which runs. The reader can change the code, on both sides:
 Froglet is compiled in the page, a mistake is said under the files, and the window follows. Only the lines that are new since the
 lesson before are shown, lit; the whole file is one click away. All of it comes from the folder of the example: there is nothing to
 type here, and no `<Run>` above it for the same commands.
 
-**`<Folder id="learn/02-change"/>`** the end of a lesson, "What you have now": all the files of the side that is open, each with its copy
+**`<Folder id="learn/03-change"/>`** the end of a lesson, "What you have now": all the files of the side that is open, each with its copy
 button, and the folder to take away as a .zip.
 
-**`<Window id="learn/02-change"/>`** the window alone, without its code.
+**`<Window id="learn/03-change"/>`** the window alone, without its code.
 
 **`<InFroglet>…</InFroglet>`, `<InHtml>…</InHtml>`** what is seen with one tab only: a command that names `out` on one side and `notes` on the
 other. For commands and code. Prose that has to be written twice is prose that says too much.
@@ -122,11 +147,14 @@ gives it a name and its language; `type="json"` its language alone.
 
 | Component | What for |
 |---|---|
-| `<Xref page="learn/06-identity">lesson 6</Xref>` | a link to another page, or to a section of it, `page="guides/network#ports"`. A page that is not written yet shows its words without the link: link to it all the same |
+| `<Xref page="learn/18-identity">lesson 6</Xref>` | a link to another page, or to a section of it, `page="guides/network#ports"`. A page that is not written yet shows its words without the link: link to it all the same |
 | `<Care>…</Care>` | to keep in mind: what everybody stumbles on, where one meets it. Two a page at most |
 | `<Yet>…</Yet>` | in a sentence, something that does not exist yet. Say in the same line what to do instead |
 | `<Said>…</Said>` | what a person says or asks |
 | `<Aside>…</Aside>` | a small line: where and when something was measured |
+| `<Term id="state">state</Term>` | a word of `coverage/glossary.tsv`, where the page uses it first. Only the ids that are there: ask for another one in your result |
+| `<Margin kind="electron">…</Margin>` | two or three lines for some readers: `electron`, `tauri`, `web`, `react`, `hood` (how it works inside), `froglet`. Its children are `<p>`. One or two a page, never what everybody needs |
+| `<Recap><ul>…</ul><Try>…</Try><Answer><p>…</p></Answer></Recap>` | the end of a lesson. The answer is code or words that were run |
 
 ### Pictures
 
@@ -143,7 +171,7 @@ shows where to look (left, top, width, height). `<Pair>` puts two of them side b
 ## 4. The folder of an example
 
 ```
-examples/learn/02-change/
+examples/learn/03-change/
   example.json        what the page must know
   froglet/            the first tab
     notes/              the application, as the reader has it
@@ -164,7 +192,7 @@ examples/learn/02-change/
 
 ```json
 {
-    "id": "learn/02-change",
+    "id": "learn/03-change",
     "folder": "notes",
     "after": "learn/01-window",
     "run": {
@@ -231,8 +259,8 @@ The reader's own browser draws it. That is said once, on `learn/index`: do not s
 
 - Styles, scripts, modules (`import` between files of the folder), `new Worker("primes.js")`, `fetch` of a file of the folder,
   canvas, pictures and fonts of the folder.
-- `window.lilyframe`, for lessons 7 to 9, is a stand-in (`shell/parts/stand-in.js`): `fs` (`home`, `exists`, `readFile`,
-  `writeFile`, `unlink`) over two notes that live in the page, and `dialog` (`showOpenDialog`, `showSaveDialog`) drawn in the page. It has
+- `window.lilyframe`, for lessons 7 to 9, is a stand-in (`shell/parts/stand-in.js`): `fs` (`home`, `stat`, `readFile`,
+  `writeFile`, `delete`) over two notes that live in the page, and `dialog` (`showOpenDialog`, `showSaveDialog`) drawn in the page. It has
   no `menu`: your code must test it, `if (!lily.menu) return;`, as an application has to on Windows and Linux.
 - `localStorage` lasts as long as the page.
 - No Node, no `<iframe>`, no link from one page of the folder to another: for these, no window; show the picture that LilyFrame drew.
@@ -242,9 +270,9 @@ A window that shows something else than what LilyFrame draws is a fault of the p
 ## 5. Running an example
 
 ```sh
-cd ~/build/lilyframe-site/.work/site
-./run-example learn/02-change                                               # both sides, both languages
-./run-example learn/02-change --also "--color-scheme dark" --name night     # the same, with more words for froglight
+cd <this folder>
+./run-example learn/03-change                                               # both sides, both languages
+./run-example learn/03-change --also "--color-scheme dark" --name night     # the same, with more words for froglight
 ```
 
 It types the commands of `run` in a copy, with the real frog and the real FrogLight, keeps the pictures in `output/` (`froglet.png`, `html.png`,
@@ -254,7 +282,7 @@ pictures.**
 For one command, from the folder of the example (`froglet/` or `html/`):
 
 ```sh
-cd examples/learn/02-change/froglet
+cd examples/learn/03-change/froglet
 ../../../../frog check notes/notes.fletx
 ../../../../froglight --site ../html/notes --click 60,330 --type-text "Records" --wait 300 --capture ../output/after.png
 ```
@@ -263,25 +291,23 @@ cd examples/learn/02-change/froglet
 `.png` of the `.bmp`. `--in fr` takes the files of `notes.fr/`. `LOG=1` before it shows the log. To keep the answer of a command, send it to
 a file of `output/`, then cut what a reader does not need.
 
-- The kit is `ab7d54bc`; the sources to read are LilyFrame's `6908e4bb` (`~/dev/alexandre/lilyframe`, `git show
-  6908e4bb:docs/froglight.md`; read only). When the kit is older than what a page needs, say so in your result and write from the
+- `kit.sh` says which frog and which FrogLight are run. The sources to read are those of `~/RiderProjects/LilyFrame`, read only. When the kit is older than what a page needs, say so in your result and write from the
   tests of the repository.
 - To click and type without a hand: `--click x,y`, `--type-text "words"`, `--key Enter`, `--wait 500`, `--exit-after 5`, in this order of doing;
   for a dialog, `LILYFRAME_DIALOG_ANSWER=/tmp/note.txt`.
 - Never `froglight` without this wrapper: a window would open over the owner's work.
 - Try the mistakes too. The messages of lesson 1 were read on the screen, not imagined.
 
-A fact that is not marked RUN or TEST in `documentation.md`, and that you have not run, is not written.
+A fact that neither the sources nor the tests show, and that you have not run, is not written.
 
 ## 6. Building and looking
 
 ```sh
-zsh ~/build/lilyframe-site/.work/site/build.sh learn/02-change                    # in English
-zsh ~/build/lilyframe-site/.work/site/build.sh --lang en,fr learn/02-change       # both
+OUT=<your own folder> zsh build.sh learn/03-change                    # in English
+OUT=<your own folder> zsh build.sh --lang en,fr learn/03-change       # both
 ```
 
-About ten seconds. It writes `maquettes/site/`, served at `http://localhost:8125/lilyframe/site/en/learn/02-change.html`. A second
-build waits for the first. A page with a fault is not written, and the build says what is wrong, at which line.
+About ten seconds. A second build waits for the first one. Serve the folder that you gave as `OUT`, on a port of your own, and look at it.
 
 Pictures of the page itself, with the shared tool (`…/scratchpad/shot.sh`, one scenario at a time): 1440x900 and 390x844. The
 site is at night by default; for the day, `localStorage.setItem('lilyframe-theme', 'light')` and load it again. For the second tab,
@@ -298,7 +324,7 @@ read it aloud. « vous », « … », and the words of the site: *fenêtre*, *fe
 the text names its buttons as one reads them there.
 
 - Type plain spaces before `: ; ? !` and inside `« »`: the build makes them no-break spaces, in the text and not in code.
-- When the page is finished: `node tools/locales.mjs --done fr --page learn/02-change`. It writes at the top from which English
+- When the page is finished: `node tools/locales.mjs --done fr --page learn/03-change`. It writes at the top from which English
   page it was made; change the English afterwards, and the reader is told until the French has followed.
 - Its title and its question are in `locales/fr.json`, already there. If you want another one, tell the engine.
 
@@ -306,19 +332,18 @@ the text names its buttons as one reads them there.
 
 - [ ] One question, answered in the first screen. The page reads in five to eight minutes.
 - [ ] Froglet's tab is the one that the text follows. Both sides were run, and draw the same window.
-- [ ] Everything on it was run today, or is marked in `documentation.md`. The pictures are LilyFrame's.
+- [ ] Everything on it was run today, or is proved by the tests of the repository. The pictures are LilyFrame's.
 - [ ] On the page, a change in each file is followed by the window, on both tabs.
 - [ ] The notebook, everyday notes, the first names. No pizza, boat, tide, bird or soup, in the code either. The frogs who order lily
-      pads and share them (24 December, wins over `story.md`) are a light wink, now and then, not the subject of each example.
+      pads and share them are a light wink, now and then, not the subject of each example.
 - [ ] The people of the examples are **Lily, Mint, Moss and Dew**, the same in both languages (owner, 24 December). Nour, Basile, Inès and Théo
       are gone. On a page about MOSS or DEW, the languages, only Lily and Mint, so that nobody mixes them up.
-- [ ] No "Saturday 26 December, 19:30, at Nour's" (owner, 24 December): that thread of `story.md` is dropped, with its guests. A date, a day
-      or a time is there only when the lesson needs one.
+- [ ] A date, a day or a time is there only when the page needs one.
 - [ ] **Tried, or coming.** A page never says that something is written and not tried. Either the steps are there, because we ran them or because the
       repository proves that they run (its tests, its recorded runs), or the page says `<Yet/>` ("Coming soon", « Bientôt ») and one or two sentences on
       what it will bring, with no date, no excuse and no steps. What is tried and what is not goes to `PROGRESS.md`. `node data/check.mjs` finds the words
       (`data/jamais.json`), and a build refuses the page.
-- [ ] `claims.md`: no other engine named, no "open source", no figure without its date and its system.
+- [ ] No "open source", no "sandbox", no figure without its date and its system.
 - [ ] What runs on one system only says so in `on`, and nowhere else.
 - [ ] A limit is where the reader meets it, in one line, with what to do instead. No list of what is missing.
 - [ ] Short sentences, plain words. No slogan, no exclamation mark, no em dash, no "not only … but".

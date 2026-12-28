@@ -1,0 +1,23 @@
+@layer lf-page,lf-elements,lf-base,lf-variants.v0,lf-combos;
+:root{--lf-ink:#33270f;--lf-leaf:#2f8f4e;--lf-paper:#ffffff;--lf-sun:#ffd27a;}
+@layer lf-elements{*{box-sizing:border-box;}
+body{margin:0;background:#ffd27a;color:#33270f;font:18px/1.4 system-ui, sans-serif;}}
+@layer lf-base{.moss-add{height:48px;padding:0 18px;background:#33270f;color:#ffd27a;border:0;border-radius:12px;font:inherit;font-weight:600;cursor:pointer;}
+.moss-add:hover{opacity:0.88;}
+.moss-add:focus-visible{outline:3px solid #33270f;outline-offset:3px;}
+.moss-box{flex:none;width:20px;height:20px;margin:2px;cursor:pointer;}
+.moss-box:focus-visible{outline:3px solid #33270f;outline-offset:4px;}
+.moss-field{flex:1;min-width:0;height:48px;padding:0 14px;background:#ffffff;color:#33270f;border:0;border-radius:12px;font:inherit;}
+.moss-field:focus-visible{outline:3px solid #33270f;}
+.moss-form{display:flex;gap:8px;}
+.moss-label{display:flex;align-items:center;gap:14px;min-height:50px;padding:8px 16px;box-sizing:border-box;cursor:pointer;}
+.moss-left{position:sticky;bottom:0;margin:0;padding:4px 0 10px;background:#ffd27a;}
+.moss-list{display:grid;gap:8px;margin:10px 0 0;padding:0;list-style:none;}
+.moss-name{margin:0 0 10px;font-size:28px;line-height:1.15;font-weight:700;letter-spacing:-0.02em;}
+.moss-number{margin-right:6px;font-weight:700;font-size:52px;line-height:1.1;letter-spacing:-0.03em;}
+.moss-page{max-width:520px;margin:0 auto;padding:20px 26px 0;}
+.moss-row{position:relative;display:block;background:#ffffff;border-radius:12px;}
+.moss-row::before{content:"";position:absolute;left:16px;top:13px;width:24px;height:24px;box-sizing:border-box;pointer-events:none;border:2px solid #c9b88f;border-radius:7px;background:#ffffff;}}
+@layer lf-variants.v0{.moss-row-done{background:#ffe7b5;color:#7a5b22;text-decoration:line-through;}
+.moss-row-done::before{border-color:#2f8f4e;background:#2f8f4e;}
+.moss-row-done::after{content:"";position:absolute;left:24px;top:17px;width:7px;height:12px;transform:rotate(42deg);pointer-events:none;border-right:3px solid #ffffff;border-bottom:3px solid #ffffff;}}

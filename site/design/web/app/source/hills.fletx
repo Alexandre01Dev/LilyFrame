@@ -1,0 +1,19 @@
+include std.dom;
+include "look.moss" as s;
+include week as week;
+
+/// One hill for each run, as high as the run is long. next: the one that is being chosen, only an outline.
+export fun Hills(next: fun(): Float): Node {
+    return <svg class={s.hills} viewBox="0 0 400 200" preserveAspectRatio="none" aria-hidden="true">
+        {for (run in week.runs()) key(run.id)
+            <path class={s.hill(far: run.id % 2 == 0)}
+                d={hill(run.id, run.far) + "Z"}/>}
+        <path class={s.next} d={hill(week.runs().length + 1, next())}/>
+    </svg>;
+}
+
+fun hill(at: Int, high: Float): String {
+    const x = Float(at) * 88.0 - 44.0;
+    const top = 204.0 - high * 20.0;
+    return "M" + str(x - 150.0) + ",204C" + str(x - 84.0) + ",204 " + str(x - 60.0) + "," + str(top) + " " + str(x) + "," + str(top) + "S" + str(x + 84.0) + ",204 " + str(x + 150.0) + ",204";
+}

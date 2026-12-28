@@ -7,7 +7,7 @@
 <script type="module">
 import { box } from './box.js'
 const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'; document.documentElement.lang = lang
-const section = document.getElementById("begin"), scene = globalThis.scene = box(section, { lang, to: { docs: "../../../site/" + lang + "/learn/index.html", home: "../../../home/?lang=" + lang } })
+const section = document.getElementById("begin"), scene = globalThis.scene = box(section, { lang, to: { docs: "../../../docs/" + lang + "/learn/index.html", home: "../../../home/?lang=" + lang } })
 new IntersectionObserver(([e]) => e.isIntersecting ? scene.resume() : scene.pause()).observe(section)
 </script>
 </html>

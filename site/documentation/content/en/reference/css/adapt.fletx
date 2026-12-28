@@ -1,0 +1,38 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page can ask how big the window is, how wide its own column is and whether it is day or night, then change.</Lead>
+        <Example id="reference/css/adapt"/>
+        <p>Make the window narrower: the card turns into a column. Change <code>420px</code>, or switch the system between day and night.</p>
+        <h2>The window and the box</h2>
+        <p><code>@media (width &gt; 600px)</code> asks the window, <code>@media (prefers-color-scheme: dark)</code> the system. <code>@container</code> asks the box around. Both are on <Xref page="reference/css/rules">the at-rules page</Xref>.</p>
+        <h3><code>container-type</code>, <code>container-name</code>, <code>container</code></h3>
+        <p><code>container-type: inline-size</code> lets a box be asked for its width; <code>container-name: side</code> names it; <code>container: side / inline-size</code> does both. Inside <code>@container side (width &gt; 300px)</code>, the units <code>cqw</code> and <code>cqh</code> are shares of that box.</p>
+        <p>First value: <code>normal</code>, <code>none</code>. Not passed to the children.</p>
+        <p><code>@container style(--mode: dark)</code> asks a variable of the box around.</p>
+        <h2>Day and night</h2>
+        <h3><code>color-scheme</code></h3>
+        <p><code>light dark</code> says that the page has both looks: the canvas and the fields follow the system, and <code>light-dark(white, black)</code> takes the colour of the moment.</p>
+        <p>First value: <code>normal</code>. Passes to the children.</p>
+        <h3><code>forced-color-adjust</code>, <code>print-color-adjust</code></h3>
+        <p><code>forced-color-adjust: none</code> keeps your colours where the system imposes its own; <code>print-color-adjust: exact</code> keeps the backgrounds on paper.</p>
+        <p>First value: <code>auto</code>, <code>economy</code>. Passes to the children.</p>
+        <h2>Keeping a part apart</h2>
+        <h3><code>contain</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>layout</code>, <code>style</code></td><td>What happens inside does not change the rest.</td></tr>
+            <tr><td><code>paint</code></td><td>Nothing is drawn past the edge.</td></tr>
+            <tr><td><code>size</code>, <code>inline-size</code></td><td>The box is sized without looking at its content.</td></tr>
+            <tr><td><code>content</code>, <code>strict</code></td><td>The first three, or all.</td></tr>
+        </tbody></table>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <h3><code>content-visibility</code></h3>
+        <p><code>hidden</code> keeps a part in the page without drawing it; <code>auto</code> draws it when it comes into view.</p>
+        <p>First value: <code>visible</code>. Not passed to the children.</p>
+        <h3><code>contain-intrinsic-size</code>, <code>contain-intrinsic-width</code>, <code>contain-intrinsic-height</code>, <code>contain-intrinsic-block-size</code>, <code>contain-intrinsic-inline-size</code></h3>
+        <p>The size to give a box whose content is not measured, so that the scroll bar does not jump: <code>contain-intrinsic-size: auto 300px</code>.</p>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+    </Page>;
+}

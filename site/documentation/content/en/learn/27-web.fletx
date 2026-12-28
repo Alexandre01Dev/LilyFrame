@@ -1,0 +1,88 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Change, Folder, Xref, InFroglet, Run, InHtml, Shot, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>LilyFrame is a complete framework. The same project gives the page and the application. Here are the crêpes of Lily, behind an address for everybody, and in a window of their own for those who make them every Sunday.</Lead>
+        <div style={{"max-width": "392px", "margin": "0 auto"}}><Window id="learn/27-web"/></div>
+        <p>Press <em>+</em>: a guest arrives, and the stack grows by two. What you see here is the website, drawn by your own browser. There is a sentence at the bottom that the application does not have.</p>
+
+        <h2>One page, for both</h2>
+        <Example id="learn/27-web/1-page"/>
+        <p>One number, <code>people</code>, is behind everything: the crêpes of the stack, the flour, the eggs. The commands under the code open it in FrogLight, as in every lesson.</p>
+        <InFroglet><p>Now look at the first one. <code>--target web</code> says that frog writes a page for the web. You have been making websites since <Xref page="learn/01-window">lesson 1</Xref>, and opening them in a window.</p></InFroglet>
+        <InHtml><p>The folder <code>crepes</code> is a website already. FrogLight opens it as it is, and a browser does too.</p></InHtml>
+        <p><strong>Your turn.</strong> Lily’s grandmother puts in more butter. Write <code>people * 12</code> in the place of <code>people * 8</code>.</p>
+
+        <h2>Put it on the web</h2>
+        <p>First try it at home, as a visitor will get it. Any program that serves files will do. If you have Python, this one is there already:</p>
+        <InFroglet><Run command="python3 -m http.server 8123 --directory out" on="macOS, Linux"/></InFroglet>
+        <InHtml><Run command="python3 -m http.server 8123 --directory crepes" on="macOS, Linux"/></InHtml>
+        <p>Open <code>http://localhost:8123</code> in your browser. The crêpes are there, with their stack and their buttons.</p>
+        <p>To publish it, copy the whole folder to a place that serves files. Nothing has to run on the server: no program, no database. Three things to look at the first time:</p>
+        <ul>
+            <li><strong>The whole folder goes.</strong> <code>index.html</code> alone would come up without its style and its program.</li>
+            <li><strong>Capital letters count.</strong> On many servers <code>Icon.png</code> and <code>icon.png</code> are two files, even when they are one on your computer.</li>
+            <li><strong>The addresses start from the page.</strong> Write <code>crepes.css</code>, and not <code>/crepes.css</code>: the site then works in a folder of another site too.</li>
+        </ul>
+        <p>The page <Xref page="platforms/web">On the web</Xref> says how to check each file with your browser.</p>
+
+        <h2>Make an application of it</h2>
+        <Example id="learn/27-web/2-both"/>
+        <p>Two things are new, and neither is in the amounts or in the stack.</p>
+        <p><code>manifest.json</code> gives the name and the icon, as in <Xref page="learn/18-identity">lesson 18</Xref>. With <code>--app</code>, the window takes them. The website keeps the same file: it was made for the web first.</p>
+        <p>Then the page asks where it is. <code>matchMedia</code> answers yes to <code>display-mode: standalone</code> in an application, and no in the tab of a browser. The page puts the class <code>app</code> on itself, and one rule of the style sheet hides the invitation from those who have accepted it:</p>
+        <Shot src="examples/learn/27-web/output/app.png" alt="The application: the stack of crêpes, the amounts, and no sentence at the bottom">
+            The application, drawn by LilyFrame. The sentence at the bottom is gone.
+        </Shot>
+        <p><strong>Your turn.</strong> At the end of <code>crepes.css</code>, write <code>.web</code> in the place of <code>.app .web</code>. The window of this page is not an application, so this is how you see here what the other one looks like.</p>
+
+        <h2>What each one adds</h2>
+        <p><strong>The page</strong> has an address to send, which opens at once. The visitor always gets the version that you have published last. It touches nothing on their computer.</p>
+        <p><strong>The application</strong> has an icon in its place, and a window of its own. It opens without a network. With permission, it reaches what a page cannot:</p>
+        <ul>
+            <li>the <Xref page="learn/19-files">files</Xref> of the person, and <Xref page="learn/20-keep">what they wrote yesterday</Xref>;</li>
+            <li>the <Xref page="learn/21-menu">menu of macOS</Xref>, at the top of the screen;</li>
+            <li>your <Xref page="learn/22-node">Node code</Xref>, which runs inside.</li>
+        </ul>
+        <p>Keep one project, and let the page ask before it uses what only the application has. In a script, <code>window.lilyframe</code> exists in LilyFrame and nowhere else:</p>
+        <Change file="crepes/index.html" text={"+    const files = window.lilyframe?.fs;\n" +
+            "+    if (files) { /* open, save */ }"}/>
+        <InFroglet><p>In Froglet, a file can have a second version for the web beside it: <code>files.flet</code> for the machine and <code>files.web.flet</code> for the page. Lesson 19 has both, and frog chooses.</p></InFroglet>
+        <p>Do not make two projects. The day a fault is repaired in one, it stays in the other.</p>
+
+        <h2>What you have now</h2>
+        <p>A folder to publish, and the same folder to open in a window.</p>
+        <Folder id="learn/27-web"/>
+
+        <Recap>
+            <ul>
+                <li>The page and the application are one project. A build serves for both.</li>
+                <li>Publishing is copying a folder to a place that serves files.</li>
+                <li>The page can ask whether it is in an application, and change what it says.</li>
+                <li>What only the application has is asked for politely, with a way out for the web.</li>
+            </ul>
+            <Try>Lily sends an address to a friend who has five guests. An address that ends with <code>#6</code> has to open for six people.</Try>
+            <Answer>
+                <Change file="crepes/crepes.fletx" text={"+// An address that ends with #6 is for six people.\n" +
+                    "+fun asked(): Int {\n" +
+                    "+    for (i in 1..9) {\n" +
+                    "+        if (location.hash == \"#\${i}\") { return i; }\n" +
+                    "+    }\n" +
+                    "+    return 4;\n" +
+                    "+}\n" +
+                    " \n" +
+                    " export fun App(): Node {\n" +
+                    "-    state people = 4;\n" +
+                    "+    state people = asked();"}/>
+                <p>An address is a gift of the web, and FrogLight takes it too: <code>--page "index.html#6"</code>.</p>
+            </Answer>
+            <Try>In the application, the title bar of the window already says <em>Lily’s crêpes</em>. Take the large title away there, and there only.</Try>
+            <Answer>
+                <Change file="crepes/crepes.css" text={"-.app .web { display: none; }\n" +
+                    "+.app .web, .app h1 { display: none; }"}/>
+                <p>The website keeps its title, and needs it: in a tab, it is the first thing that one reads.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

@@ -1,0 +1,16 @@
+include std.dom;
+include "records.css" as css;
+import music.{Disc, playing, setPlaying};
+
+export fun Shelf(discs: List<Disc>): Node {
+    return <ul class={css.shelf}>
+        {for (disc in discs) key(disc.id) <li>
+            <button aria-pressed={playing() == disc.id}
+                onClick={() -> setPlaying(disc.id)}>
+                <i class={css.art} data-art={disc.art}></i>
+                <b>{disc.name}</b>
+                <span>{disc.by}</span>
+            </button>
+        </li>}
+    </ul>;
+}

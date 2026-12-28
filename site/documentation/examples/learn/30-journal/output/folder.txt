@@ -1,0 +1,5 @@
+1.txt	2.txt	3.txt
+rain
+The drops say how the day was.
+
+On this one it rained. Press another drop, and the page changes.

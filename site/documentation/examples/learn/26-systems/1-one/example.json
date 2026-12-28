@@ -1,0 +1,18 @@
+{
+    "id": "learn/26-systems/1-one",
+    "folder": "beat",
+    "order": [
+        "beat.fletx",
+        "beat.css",
+        "beat.js",
+        "index.html"
+    ],
+    "run": {
+        "froglet": "frog build --target web beat -o out\nfroglight --site out --size 360x480",
+        "html": "froglight --site beat --size 360x480",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 480
+    }
+}

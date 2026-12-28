@@ -1,0 +1,35 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt, Care};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lily.workspace</code> keeps the rules of panels that move: in which order, how wide, where a drop lands, and who may see each one.</Lead>
+        <Example id="packages/workspace"/>
+        <p>Drag the green edge, move the pointer over the box, then tick <em>I own this notebook</em>.</p>
+        <p>The package draws nothing and keeps nothing: the look, the storage and the permissions are yours.</p>
+
+        <h2>Add it</h2>
+        <Excerpt id="packages/workspace" file="project.pad"/>
+
+        <h2>Register panels</h2>
+        <Excerpt id="packages/workspace" file="main.fletx" lines="6-16"/>
+        <p><code>register(owner, panel)</code> answers <code>false</code> for an unknown slot, a second panel of the same id, an empty title, or an id with other signs than letters, digits, <code>_ - .</code>. The id of a panel is <code>owner:id</code>, so two parts cannot take each other's names.</p>
+        <p><code>visible(slot, grants, preference)</code> gives the panels of a slot: those without a permission, and those whose permission is in <code>grants</code>. Ask it again when the roles change. <code>remove(owner)</code> takes a part's panels away.</p>
+        <Care>A command is a name that your own list turns into an action. Check the permission again when the command runs.</Care>
+
+        <h2>Resize and drop</h2>
+        <p><code>splitPosition(extent, requested, minimum)</code> keeps both sides usable: never under <code>minimum</code>, and half each when there is no room. <code>dropZone(x, y, w, h)</code> answers <code>left</code>, <code>right</code>, <code>top</code>, <code>bottom</code> or <code>center</code>: the nearest edge within the outer quarter.</p>
+
+        <h2>Every name</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>Panel(id, slot, title, command, permission)</code></td><td>a record of five texts; <code>permission</code> can be <code>""</code></td></tr>
+                <tr><td><code>Registry(slots: List&lt;String&gt;)</code></td><td>with <code>register</code>, <code>remove</code>, <code>visible</code></td></tr>
+                <tr><td><code>ordered(raw: String, available: List&lt;String&gt;): List&lt;String&gt;</code></td><td>the ids of a saved order, commas between them: unknown and repeated ones go, new ones come at the end</td></tr>
+                <tr><td><code>splitPosition(extent: Int, requested: Int, minimum: Int): Int</code></td><td>where a divider goes</td></tr>
+                <tr><td><code>dropZone(x: Float, y: Float, w: Float, h: Float): String</code></td><td>where a drop lands</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

@@ -1,0 +1,118 @@
+include std.dom;
+import site.{Page, Lead, Example, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A script starts an animation, then pauses it, turns it back or waits for its end.</Lead>
+        <Example id="reference/web/animations"/>
+        <p>Press <em>Pause or play</em> and <em>Turn back</em>. Change <code>240px</code> or <code>2000</code> in <code>notes.js</code>.</p>
+
+        <h2>Start one</h2>
+        <p><code>animate</code> takes the steps and the timing. It gives back the animation, which you keep to drive it.</p>
+        <Code type="js" text={"const fade = note.animate(\n" +
+            "  [{ opacity: 0 }, { opacity: 1 }],\n" +
+            "  { duration: 300, fill: \"forwards\" });"}/>
+
+        <h2>Wait for the end</h2>
+        <Code type="js" text={"await fade.finished;\n" +
+            "note.remove();"}/>
+
+        <h2>Find those that run</h2>
+        <p>Animations and transitions written in CSS are objects too.</p>
+        <Code type="js" text={"for (const running of document.getAnimations()) {\n" +
+            "  running.pause();\n" +
+            "}"}/>
+
+        <h2>Change the page with a transition</h2>
+        <p><code>startViewTransition</code> takes the function that changes the page, and fades from the old picture to the new one.</p>
+        <Code type="js" text={"document.startViewTransition(() => {\n" +
+            "  list.append(item);\n" +
+            "});"}/>
+
+        <h2>The interfaces</h2>
+        <h3><code>Animation</code></h3>
+        <p>From <code>element.animate</code>, <code>getAnimations</code> or <code>new Animation(effect)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>play()</code>, <code>pause()</code>, <code>reverse()</code>, <code>cancel()</code>, <code>finish()</code></td><td>Drive it</td></tr>
+                <tr><td><code>currentTime</code>, <code>startTime</code>, <code>playbackRate</code></td><td>Its place and speed</td></tr>
+                <tr><td><code>playState</code></td><td><code>running</code>, <code>paused</code>, <code>finished</code></td></tr>
+                <tr><td><code>finished</code>, <code>ready</code></td><td>Promises</td></tr>
+                <tr><td><code>onfinish</code>, <code>oncancel</code></td><td>Events</td></tr>
+                <tr><td><code>commitStyles()</code></td><td>Write the present state into <code>style</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>CSSAnimation</code></h3>
+        <p>An animation that <code>@keyframes</code> started. It has the members above and <code>animationName</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>animationName</code></td><td>The name in the sheet</td></tr>
+            </tbody>
+        </table>
+        <h3><code>CSSTransition</code></h3>
+        <p>An animation that <code>transition</code> started.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>transitionProperty</code></td><td>The property that moves</td></tr>
+            </tbody>
+        </table>
+        <h3><code>AnimationEffect</code></h3>
+        <p>What an animation does in time: <code>animation.effect</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>getTiming()</code>, <code>getComputedTiming()</code></td><td>Duration, delay, iterations</td></tr>
+                <tr><td><code>updateTiming({"{"} … {"}"})</code></td><td>Change them</td></tr>
+            </tbody>
+        </table>
+        <h3><code>KeyframeEffect</code></h3>
+        <p>The effect with steps on one element: what <code>animate</code> builds, or <code>new KeyframeEffect(element, frames, timing)</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>target</code>, <code>pseudoElement</code></td><td>What moves</td></tr>
+                <tr><td><code>getKeyframes()</code>, <code>setKeyframes(list)</code></td><td>The steps</td></tr>
+                <tr><td><code>composite</code></td><td>How it adds to the style</td></tr>
+            </tbody>
+        </table>
+        <h3><code>AnimationTimeline</code></h3>
+        <p>The clock of animations.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>currentTime</code></td><td>Now</td></tr>
+            </tbody>
+        </table>
+        <h3><code>DocumentTimeline</code></h3>
+        <p>The clock of the page: <code>document.timeline</code>.</p>
+        <h3><code>AnimationPlaybackEvent</code></h3>
+        <p>What <code>finish</code> and <code>cancel</code> events carry.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>currentTime</code>, <code>timelineTime</code></td><td>When</td></tr>
+            </tbody>
+        </table>
+        <h3><code>ViewTransition</code></h3>
+        <p>What <code>document.startViewTransition</code> returns.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>ready</code>, <code>updateCallbackDone</code>, <code>finished</code></td><td>Promises for each step</td></tr>
+                <tr><td><code>skipTransition()</code></td><td>Change at once</td></tr>
+                <tr><td><code>types</code></td><td>Its set of names</td></tr>
+            </tbody>
+        </table>
+        <h3><code>ViewTransitionTypeSet</code></h3>
+        <p>The names of a transition, which the style sheet can select.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>add</code>, <code>delete</code>, <code>has</code>, <code>clear</code>, <code>size</code></td><td>A set</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

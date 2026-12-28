@@ -1,0 +1,35 @@
+// from: ede4b262
+include std.dom;
+import site.{Page, Lead, Example, Code, Care, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Mettez le fichier dans le dossier, écrivez <code>&lt;video></code> ou <code>&lt;audio></code> avec <code>controls</code>, et la personne a la lecture, le temps, le volume et le plein écran.</Lead>
+        <Example id="guides/sound-video"/>
+        <p>Lancez la vidéo, puis le son. Enlevez <code>controls</code> : l’image reste, sans aucun bouton.</p>
+
+        <h2>Les deux balises</h2>
+        <Code file="notes/index.html" text={"<video src=\"pond.mp4\" controls muted loop></video>\n<audio src=\"note.mp3\" controls></audio>"}/>
+        <p>Les fichiers sont ceux de votre dossier. Pour la vidéo, un MP4 avec une image en H.264 et un son en AAC est le choix qui se lit sur tous les systèmes. Pour le son, MP3, M4A, WAV, FLAC et Ogg se lisent.</p>
+        <p>Donnez une taille à la vidéo dans la feuille de style, pour que la page ne saute pas quand le fichier a été lu. <code>object-fit: cover</code> remplit la boîte sans étirer l’image.</p>
+
+        <h2>Vos propres boutons</h2>
+        <p>Laissez <code>controls</code> de côté et appelez l’élément depuis un script :</p>
+        <Code type="js" text={"button.onclick = () => {\n  video.play().catch((error) => console.log(error.name));\n};\nvideo.ontimeupdate = () => {\n  bar.value = video.currentTime / video.duration;\n};"}/>
+        <p><code>play()</code> rend une promesse : elle est refusée quand la page n’a pas le droit de lancer le son toute seule. Partez d’un clic, ou ajoutez <code>muted</code>, dont <code>autoplay</code> a besoin.</p>
+        <p>En Froglet, le même élément est dans l’écran, avec <code>onClick</code> sur votre bouton et un petit script à côté, comme dans la <Xref page="learn/05-scripts">leçon 5</Xref>.</p>
+
+        <h2>Sauter et se souvenir</h2>
+        <p><code>currentTime</code> peut s’écrire : <code>video.currentTime = 30</code> va à la trentième seconde. <code>volume</code> va de 0 à 1, et <code>muted</code> coupe le son sans perdre le niveau. Pour reprendre là où la personne s’est arrêtée, rangez <code>currentTime</code> dans <code>localStorage</code> quand l’événement <code>pause</code> arrive.</p>
+
+        <h2>Les sous-titres</h2>
+        <p>Un <code>&lt;track></code> dans la vidéo montre un fichier de sous-titres, au format WebVTT :</p>
+        <Code type="html" text={"<video src=\"pond.mp4\" controls>\n  <track kind=\"captions\" src=\"pond.vtt\" srclang=\"fr\">\n</video>"}/>
+        <p>Qui n’entend pas, ou se trouve dans une pièce silencieuse, les lit.</p>
+        <Care>Une vidéo donnée par une adresse web dans <code>src</code> ne se lit pas. Livrez le fichier avec votre application, dans son dossier.</Care>
+
+        <h2>La livrer</h2>
+        <p>Les fichiers voyagent dans la version en un seul fichier : la vidéo de cette page a été rouverte après que son dossier eut été déplacé. Ils rendent ce fichier aussi lourd qu’eux, alors compressez-les avant. Voir <Xref page="guides/release">Préparer une version</Xref>.</p>
+        <p>Tous les membres des deux éléments sont dans <Xref page="reference/web/media">le son et la vidéo</Xref>, et les attributs des balises dans <Xref page="reference/html/media">images, son et cadres</Xref>.</p>
+    </Page>;
+}

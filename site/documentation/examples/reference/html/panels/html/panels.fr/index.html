@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<title>Panneaux</title>
+<link rel="stylesheet" href="style.css">
+
+<details name="faq">
+  <summary>Où poussent les nénuphars ?</summary>
+  <p>Dans l’eau calme.</p>
+</details>
+<details name="faq">
+  <summary>Qui les compte ?</summary>
+  <p>Lily.</p>
+</details>
+<p>
+  <button popovertarget="tip">Une astuce</button>
+  <button commandfor="ask" command="show-modal">
+    Offrir un nénuphar</button>
+</p>
+<div id="tip" popover>Cliquez dehors pour me fermer.</div>
+<dialog id="ask" closedby="any">
+  <p>Offrir un nénuphar à Mint ?</p>
+  <form method="dialog">
+    <button value="no">Le garder</button>
+    <button value="yes">L’offrir</button>
+  </form>
+</dialog>
+<p><output id="out"></output></p>
+<script src="ask.js"></script>

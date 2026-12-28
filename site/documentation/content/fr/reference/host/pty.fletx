@@ -1,0 +1,46 @@
+// from: 678b5ed4
+include std.dom;
+import site.{Page, Lead, Run, Code, Care, Shot, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lilyframe.pty</code> ouvre un terminal pour la page : un programme y tourne, vous lisez ce qu’il affiche et vous y tapez.</Lead>
+        <Shot src="examples/reference/host/pty/output/html.fr.png" alt="Une fenêtre intitulée Un terminal : la ligne Nom ? Lily, la ligne Bonjour Lily, puis Fin, code 0">
+            Un shell qui demande un nom, et le reçoit de la page.
+        </Shot>
+        <Excerpt id="reference/host/pty" file="notes.js" lines="4-13"/>
+        <p>Tous les noms sont sur <Xref page="reference/host">la page du programme hôte</Xref>.</p>
+
+        <h2>Donner la permission</h2>
+        <Run command={"froglight --site notes --app --grant pty"} on="macOS"/>
+        <Care>Un terminal lance des programmes avec vos droits, et <code>pty.environment</code> lit votre environnement. Ne donnez <code>pty</code> qu’à une application à qui vous faites confiance comme à vous-même.</Care>
+
+        <h2>Les fonctions</h2>
+        <table>
+            <thead><tr><th>Vous écrivez</th><th>Vous recevez</th></tr></thead>
+            <tbody>
+                <tr><td><code>pty.info()</code></td><td><code>available</code> et <code>shells</code>, une liste de <code>{"{"} name, path, args {"}"}</code> présents sur la machine</td></tr>
+                <tr><td><code>pty.environment()</code></td><td>l’environnement de l’application, sous forme d’objet</td></tr>
+                <tr><td><code>pty.spawn({"{"} file, args, cwd, cols, rows, env {"}"})</code></td><td><code>{"{"} id, pid {"}"}</code></td></tr>
+                <tr><td><code>pty.listen(id, onData, onExit)</code></td><td>une fonction qui arrête l’écoute</td></tr>
+                <tr><td><code>pty.write(id, text)</code></td><td>tape le texte ; <code>'\r'</code> est la touche Entrée</td></tr>
+                <tr><td><code>pty.resize(id, cols, rows)</code></td><td>donne une autre taille au terminal</td></tr>
+                <tr><td><code>pty.kill(id)</code></td><td>arrête le programme</td></tr>
+            </tbody>
+        </table>
+        <p><code>file</code> est le programme à lancer. <code>cols</code> vaut 80 et <code>rows</code> 24 quand vous ne dites rien. Les noms de <code>env</code> s’ajoutent à l’environnement de l’application.</p>
+        <p><code>onData</code> reçoit du texte, avec les codes d’échappement d’un terminal. <code>onExit</code> reçoit le code de sortie, après le dernier texte.</p>
+
+        <h2>Proposer les shells de la machine</h2>
+        <Code file="notes.js" text={"const [first] = lily.pty.info().shells;\n" +
+            "const shell = lily.pty.spawn({\n" +
+            "  file: first.path,\n" +
+            "  args: first.args,\n" +
+            "});"}/>
+
+        <h2>Quand quelque chose ne va pas</h2>
+        <p><strong>Le programme n’est pas là.</strong> <code>spawn</code> lève une erreur, et le message nomme le fichier :</p>
+        <Code text={"/bin/nothing: No such file or directory (os error 2)"}/>
+        <p><strong>L’écran reste vide.</strong> Appelez <code>listen</code> tout de suite après <code>spawn</code>.</p>
+    </Page>;
+}

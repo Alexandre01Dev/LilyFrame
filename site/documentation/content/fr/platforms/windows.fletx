@@ -1,10 +1,10 @@
-// from: 2366de23
+// from: 71c16361
 include std.dom;
 import site.{Page, Lead, Run, Xref};
 
 export fun App(): Node {
     return <Page>
-        <Lead>Préparez un dossier qui peut voyager avec l’application. Reprenez le fichier créé dans <Xref page="learn/11-one-file">la leçon 11</Xref>.</Lead>
+        <Lead>Préparez un dossier qui peut voyager avec l’application. Reprenez le fichier créé dans <Xref page="learn/25-one-file">la leçon 25</Xref>.</Lead>
         <h2>Que mettre dans le dossier ?</h2>
         <ol><li>Prenez la version Windows de FrogLight et laissez ses fichiers à côté de l’exécutable.</li>
         <li>Ajoutez notes.lfb. Ouvrez PowerShell dans ce dossier.</li></ol>

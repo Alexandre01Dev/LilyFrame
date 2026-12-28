@@ -1,0 +1,90 @@
+include std.dom;
+import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Care, Term, Xref, InFroglet, Run, InHtml, Shot, Recap, Try, Answer};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>You have a program that works, and you would like it to have a beautiful screen. You do not have to write it again. It goes on with its work, and a page of yours does the drawing.</Lead>
+        <div style={{"max-width": "336px", "margin": "0 auto"}}><Window id="learn/28-embed"/></div>
+        <p>Press <em>3</em>. The lift goes up, one floor at a time. This lift is a program in Python, and it was there before the hotel:</p>
+        <Excerpt id="learn/28-embed/program" file="lift.py"/>
+        <p>It knows where the lift is, where somebody wants to go, and how to move by one floor. It has no window and no colour. At the end of this lesson, not a line of it will have changed.</p>
+
+        <h2>Draw the screen first</h2>
+        <Example id="learn/28-embed/1-screen"/>
+        <p>Begin without the program. A page is quicker to draw when you see it at each change, and for now it keeps the floor itself.</p>
+        <p>The cabin says <code>data-floor</code>, and four rules of the style sheet put it at its height. The windows are drawn by the buttons, so you can press them too.</p>
+        <p><strong>Your turn.</strong> In <code>hotel.css</code>, paint the hotel. <code>--wall</code> holds its colour by day, then its colour at night.</p>
+
+        <h2>Let your program open it</h2>
+        <p>Beside <code>hotel</code>, make a folder <code>lift</code> with <code>lift.py</code> in it, and add this file:</p>
+        <Excerpt id="learn/28-embed/program/1-open" file="show.py"/>
+        <InFroglet><Run command="python3 lift/show.py out" on="macOS"/></InFroglet>
+        <InHtml><Run command="python3 lift/show.py hotel" on="macOS"/></InHtml>
+        <p>The window is an ordinary one, made with tkinter, which comes with Python. <code>Page</code> is a piece of this window, as a button or a field would be. What one sees in it is your page, and its buttons work already.</p>
+        <p>Python needs one folder for that, <code>lilyframe</code>, beside your program. The page <Xref page="embed/python">Python</Xref> says how to get it. Take the Python of python.org, which has a recent tkinter: the window needs Tk 8.6.11 or later. If the answer is <em>No module named '_tkinter'</em>, another Python was started.</p>
+
+        <h2>Say where the lift is</h2>
+        <Example id="learn/28-embed/2-value"/>
+        <p>The screen does not decide any more. It watches a value called <code>floor</code>, and follows it.</p>
+        <InFroglet><p><code>link.js</code> stands between the two, and hands each new floor to the screen as <code>load.js</code> did in <Xref page="learn/15-data">lesson 15</Xref>. A program can also open a Froglet screen without this file: see <Xref page="embed/values">Values, both ways</Xref>.</p></InFroglet>
+        <InHtml><p>In <code>hotel.js</code>, <code>program.watch</code> calls <code>draw</code> with each new floor.</p></InHtml>
+        <p>In this window there is no program, so <code>pretend.js</code> plays its part, and somebody else is riding. Keep it: you will go on drawing without starting the program each time. When the real one is there, it steps aside.</p>
+        <p>On the other side, <code>show.py</code> gives the value:</p>
+        <Excerpt id="learn/28-embed/program/2-value" file="show.py" mark="3,10-11,13-16,18"/>
+        <p>Every 600 milliseconds, the lift makes a step, and <code>set</code> tells the page. <code>root.after</code> asks tkinter to call <code>tick</code> again, as <code>setTimeout</code> does in a page. <code>page.view</code> is the <Term id="view">view</Term>, the page as your program holds it.</p>
+        <p><strong>Your turn.</strong> Write <code>lift.go(4)</code>, and start the program again.</p>
+
+        <h2>Let a button call your program</h2>
+        <Example id="learn/28-embed/3-button"/>
+        <p>In the program, one line changes:</p>
+        <Change file="lift/show.py" text={" lift = Lift()\n" +
+            "-lift.go(3)\n" +
+            "+page.view.define(\"go\", lift.go)"}/>
+        <p><code>define</code> gives the page a function of yours, under the name <code>go</code>. The page can call that one, and nothing else of your program.</p>
+        <div style={{"max-width": "320px", "margin": "0 auto"}}><Shot src="examples/learn/28-embed/program/output/python.png" alt="A pink hotel under a pale blue sky. The lift is at floor 3, with a frog in it">
+            What the program in Python shows, after a press on 3.
+        </Shot></div>
+        <p>Look at what the button does not do: it does not move the cabin. It asks. The program notes it, moves by one floor, says so, and only then does the cabin follow. So the screen never shows a lift that is somewhere else.</p>
+        <Care>The two sides know each other by two words, <code>floor</code> and <code>go</code>. When the function is missing, the terminal says so: <em>the program has no function go</em>. When the value has another name, nothing does. If the lift stays where it is, read these two words first.</Care>
+        <p><strong>Your turn.</strong> Take the line with <code>define</code> away, start the program, and press <em>2</em>. The sentence is there, and the lift waits. Put the line back.</p>
+
+        <h2>The same screen, from C# and from C</h2>
+        <p>The page stays as it is, to the letter. In your program, two lines speak to it. In C#:</p>
+        <Excerpt id="learn/28-embed/program" file="Show.cs" lines="9-10"/>
+        <p>And in C, where <code>must</code> checks that each call went well:</p>
+        <Excerpt id="learn/28-embed/program" file="show.c" lines="54-55"/>
+        <p>These two programs have no window. They press the button themselves and write a picture in a file: it is the one above, dot for dot. In yours, you choose <Xref page="embed/drawing">where the picture goes</Xref>, and you pass on <Xref page="embed/input">the mouse and the keys</Xref>.</p>
+        <p>The pages <Xref page="embed/csharp">C#</Xref> and <Xref page="embed/first">A first picture, in C</Xref> say how to build them. The other languages and the game engines are in <Xref page="embed/index">LilyFrame in your program</Xref>.</p>
+
+        <h2>What you have now</h2>
+        <p>The screen, then the lift with its three ways to show it.</p>
+        <Folder id="learn/28-embed"/>
+        <Folder id="learn/28-embed/program"/>
+
+        <Recap>
+            <ul>
+                <li>You draw the screen alone, with a small script that plays the program.</li>
+                <li>Your program opens the page as a piece of its window.</li>
+                <li><code>set</code> gives a value to the page, which follows it.</li>
+                <li><code>define</code> gives it a function, which a button calls.</li>
+                <li>The program decides and the page shows, so each can change without the other.</li>
+            </ul>
+            <Try>It is late. The hotel of your program should have its lights on.</Try>
+            <Answer>
+                <Change file="lift/show.py" text={"-page = Page(root, sys.argv[1], width=320, height=500)\n" +
+                    "+page = Page(root, sys.argv[1], width=320, height=500,\n" +
+                    "+            dark=True)"}/>
+                <div style={{"max-width": "320px", "margin": "0 auto"}}><Shot src="examples/learn/28-embed/program/output/night.png" alt="The same hotel at night: the sky is dark, the windows are yellow, and the lift is at floor 4"/></div>
+                <p>The colours of the night were in the style sheet from the beginning. Your program says which ones it wants.</p>
+            </Answer>
+            <Try>Floor 4 is where Lily lives. The lift should not take anybody there.</Try>
+            <Answer>
+                <Change file="lift/lift.py" text={"     def go(self, floor):\n" +
+                    "-        self.wanted = floor\n" +
+                    "+        if floor < 4:\n" +
+                    "+            self.wanted = floor"}/>
+                <p>For once, <code>lift.py</code> does change, because this is a rule of the lift. The page has nothing to learn: its button asks, and nothing moves.</p>
+            </Answer>
+        </Recap>
+    </Page>;
+}

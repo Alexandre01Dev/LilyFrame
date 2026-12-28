@@ -1,0 +1,55 @@
+include std.dom;
+include "kit.moss" as s;
+
+// The reader's language: ?lang=fr for French. Every text of the workshop is written in both, and follows this.
+// wide: the window has room for two columns.
+store { french: Bool = false; wide: Bool = true }
+
+/// Reads the language in the address and the width of the window. Called once, before anything is shown.
+export fun listen() {
+    const measure = fun(e: Event?) { setWide(window.innerWidth > 900); };
+    measure(null);
+    window.addEventListener("resize", fun(e: Event) { measure(e); });
+    setFrench(location.search.contains("lang=fr"));
+    document.documentElement.setAttribute("lang", if (french()) "fr" else "en");
+}
+
+/// Changes the language of the page, and its address.
+export fun speak(language: String) {
+    setFrench(language == "fr");
+    document.documentElement.setAttribute("lang", language);
+    history.replaceState("", "?lang=" + language);
+}
+
+export fun speaks(): String { return if (french()) "fr" else "en"; }
+
+/// The window has room for two columns.
+export fun roomy(): Bool { return wide(); }
+
+/// One text, in the reader's language.
+export fun tr(fr: String, en: String): String { return if (french()) fr else en; }
+
+/// A piece of the kit: its name, what it is for, and its states.
+export fun Piece(id: String, title: fun(): String, about: fun(): String, children: List<Node>): Node {
+    return <section class={s.piece(wide: wide())} id={id}>
+        <div><h2 class={s.title}>{title()}</h2><p class={s.about}>{about()}</p></div>
+        <div class={s.states(wide: wide())}>{children}</div>
+    </section>;
+}
+
+/// One state of a piece, and its name under it. whole: it takes the whole row.
+export fun Shown(says: fun(): String, children: List<Node>, whole: Bool = false): Node {
+    return <figure class={s.shown(wide: roomy(), whole: whole)}>{children}<figcaption class={s.says}>{says()}</figcaption></figure>;
+}
+
+export fun Front(children: List<Node>): Node {
+    return <header class={s.front(wide: wide())}>
+        <div>
+            <h1 class={s.name}>{tr(fr: "La trousse", en: "The kit")}</h1>
+            <p class={s.purpose}>{tr(fr: "Les mêmes pièces, écrites en Froglet et en MOSS.", en: "The same pieces, written in Froglet and MOSS.")}</p>
+        </div>
+        {children}
+    </header>;
+}
+
+export fun Sheet(children: List<Node>): Node { return <main class={s.sheet}>{children}</main>; }

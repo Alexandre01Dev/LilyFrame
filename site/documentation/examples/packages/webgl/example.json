@@ -1,0 +1,12 @@
+{
+    "id": "packages/webgl",
+    "folder": "notes",
+    "order": [
+        "main.flet",
+        "project.pad"
+    ],
+    "run": {
+        "froglet": "cd notes\nfrog install --allow-capability ffi\nfrog build --native main.flet -o pond\n./pond",
+        "on": "macOS"
+    }
+}

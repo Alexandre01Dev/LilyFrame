@@ -1,0 +1,45 @@
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>An anchor lets a panel stand next to a box: a label over a button, a menu under it, wherever it goes on the screen.</Lead>
+        <Example id="reference/css/anchors"/>
+        <p>Write <code>bottom</code> or <code>right</code> in the place of <code>top</code> in <code>span</code>.</p>
+        <h2>Naming and following</h2>
+        <h3><code>anchor-name</code></h3>
+        <p>Gives a box a name, two dashes first: <code>anchor-name: --save</code>.</p>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <h3><code>position-anchor</code></h3>
+        <p>On a panel placed with <code>position: absolute</code> or <code>fixed</code>, says which anchor it follows.</p>
+        <p><code>anchor-scope</code> keeps a name inside one part of the page, so that each row of a list has its own anchor.</p>
+        <h2>Where the panel goes</h2>
+        <h3><code>position-area</code></h3>
+        <p>Puts the panel in one of the places around the anchor: the grid of nine, with the anchor in the middle.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>top</code>, <code>bottom</code>, <code>left</code>, <code>right</code></td><td>On one side, centred on the anchor.</td></tr>
+            <tr><td><code>top left</code>, <code>bottom right</code></td><td>In a corner.</td></tr>
+            <tr><td><code>bottom span-right</code>, <code>span-all bottom</code></td><td>Over two cells, or the whole line.</td></tr>
+            <tr><td><code>block-start</code>, <code>inline-end</code></td><td>By the direction of writing.</td></tr>
+            <tr><td><code>center</code></td><td>On the anchor.</td></tr>
+        </tbody></table>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <p>For a finer place, the functions <code>anchor(bottom)</code>, <code>anchor(center)</code> and <code>anchor-size(width)</code> read the edges and the size of the anchor in <code>top</code>, <code>left</code> or <code>width</code>. <code>anchor-center</code> centres a panel with <code>justify-self</code>.</p>
+        <h2>When there is no room</h2>
+        <h3><code>position-try-fallbacks</code>, <code>position-try</code>, <code>position-try-order</code></h3>
+        <p>Lists what to try when the panel would leave the screen: <code>flip-block</code> puts it on the other side up or down, <code>flip-inline</code> left or right, <code>flip-start</code> swaps the two. A name such as <code>--up</code> stands for a rule <code>@position-try --up {"{"} position-area: top; {"}"}</code>. <code>position-try</code> sets the order and the list at once.</p>
+        <p>First value: <code>none</code>, <code>normal</code>. Not passed to the children.</p>
+        <h3><code>position-visibility</code></h3>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>always</code></td><td>The panel stays.</td></tr>
+            <tr><td><code>anchors-visible</code></td><td>Hidden when the anchor is.</td></tr>
+            <tr><td><code>no-overflow</code></td><td>Hidden rather than cut off.</td></tr>
+            <tr><td><code>anchors-valid</code></td><td>Read; give the panel an anchor that exists.</td></tr>
+        </tbody></table>
+        <p>First value: <code>anchors-visible</code>. Not passed to the children.</p>
+        <h2>Above the page</h2>
+        <h3><code>overlay</code></h3>
+        <p>A panel opened by the HTML attribute <code>popover</code>, or a dialog, stands above the rest of the page. A sheet may list <code>overlay</code> next to <code>display</code> in its transition: LilyFrame reads it. The fade of your panel comes from <code>opacity</code> and <code>display</code>, with [<code>transition-behavior</code>](reference/css/transitions).</p>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+    </Page>;
+}

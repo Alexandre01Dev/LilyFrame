@@ -1,0 +1,181 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A stream gives data piece by piece, as it comes. You can start showing the first piece while the others are on their way.</Lead>
+        <Example id="reference/web/streams"/>
+        <p>Each word comes a third of a second after the last. Change the sentence, or the 300.</p>
+
+        <h2>Read a stream</h2>
+        <p>The body of an <Xref page="reference/web/fetch">answer</Xref> is a stream, and so is <code>file.stream()</code>. A <code>for await</code> loop goes through it.</p>
+        <Code type="js" text={"const answer = await fetch(\"pond.json\");\n" +
+            "const text = answer.body\n" +
+            "  .pipeThrough(new TextDecoderStream());\n" +
+            "for await (const piece of text) console.log(piece);"}/>
+
+        <h2>Change it on the way</h2>
+        <p>A <code>TransformStream</code> receives each piece and passes on another. <code>pipeThrough</code> puts it in the path, <code>pipeTo</code> ends the path in a stream that receives.</p>
+        <Code type="js" text={"await ReadableStream.from([\"lily\", \"moss\"])\n" +
+            "  .pipeThrough(new TransformStream({\n" +
+            "    transform(word, controller) {\n" +
+            "      controller.enqueue(word.toUpperCase());\n" +
+            "    },\n" +
+            "  }))\n" +
+            "  .pipeTo(new WritableStream({\n" +
+            "    write(word) { console.log(word); },\n" +
+            "  }));"}/>
+
+        <h2>Streams that are read</h2>
+
+        <h3><code>ReadableStream</code></h3>
+        <p>The source. Made with <code>new ReadableStream({"{"} start, pull, cancel {"}"})</code>, or received from <code>fetch</code> and <code>Blob</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>getReader</code></td><td>Takes a reader, one at a time.</td></tr>
+                <tr><td><code>pipeThrough</code>, <code>pipeTo</code>, <code>tee</code></td><td>Send it through a transformation, into a destination, or split it in two.</td></tr>
+                <tr><td><code>values</code>, <code>cancel</code>, <code>locked</code></td><td>Go through it with a loop, give it up, and whether a reader holds it.</td></tr>
+                <tr><td><code>ReadableStream.from</code></td><td>Makes a stream of an array or of another iterable.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ReadableStreamDefaultReader</code></h3>
+        <p>What <code>getReader()</code> gives.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>read</code></td><td>The next piece, as <code>{"{"} value, done {"}"}</code>.</td></tr>
+                <tr><td><code>releaseLock</code>, <code>cancel</code>, <code>closed</code></td><td>Let go of the stream, stop it, or wait for its end.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ReadableStreamBYOBReader</code></h3>
+        <p>For a stream of bytes, <code>getReader({"{"} mode: "byob" {"}"})</code>: you provide the memory that is filled.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>read</code></td><td>Fills the view that you give, and returns it.</td></tr>
+                <tr><td><code>releaseLock</code>, <code>cancel</code>, <code>closed</code></td><td>As for the reader above.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ReadableStreamDefaultController</code></h3>
+        <p>What <code>start</code> and <code>pull</code> receive, to feed the stream.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>enqueue</code>, <code>close</code>, <code>error</code></td><td>Add a piece, end, or fail.</td></tr>
+                <tr><td><code>desiredSize</code></td><td>How much room is left before the queue is full.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ReadableByteStreamController</code></h3>
+        <p>The same for a stream of bytes, made with <code>type: "bytes"</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>enqueue</code>, <code>close</code>, <code>error</code>, <code>desiredSize</code></td><td>As above.</td></tr>
+                <tr><td><code>byobRequest</code></td><td>The memory that a reader is waiting to see filled, or <code>null</code>.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ReadableStreamBYOBRequest</code></h3>
+        <p>That waiting memory.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>view</code></td><td>The bytes to write in.</td></tr>
+                <tr><td><code>respond</code>, <code>respondWithNewView</code></td><td>Say how many were written, or give another view.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Streams that are written and transformed</h2>
+
+        <h3><code>WritableStream</code></h3>
+        <p>The destination: <code>new WritableStream({"{"} write, close, abort {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>getWriter</code></td><td>Takes a writer.</td></tr>
+                <tr><td><code>close</code>, <code>abort</code>, <code>locked</code></td><td>End it, break it off, and whether a writer holds it.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>WritableStreamDefaultWriter</code></h3>
+        <p>What <code>getWriter()</code> gives.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>write</code></td><td>Sends a piece.</td></tr>
+                <tr><td><code>ready</code>, <code>desiredSize</code></td><td>Wait until there is room.</td></tr>
+                <tr><td><code>close</code>, <code>abort</code>, <code>releaseLock</code>, <code>closed</code></td><td>End, break off, let go, wait for the end.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>WritableStreamDefaultController</code></h3>
+        <p>What the sink receives.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>signal</code>, <code>error</code></td><td>Know that it is being broken off, or fail.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TransformStream</code></h3>
+        <p>A destination joined to a source.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>writable</code>, <code>readable</code></td><td>Where the pieces go in, and where they come out.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TransformStreamDefaultController</code></h3>
+        <p>What <code>transform</code> and <code>flush</code> receive.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>enqueue</code>, <code>error</code>, <code>terminate</code>, <code>desiredSize</code></td><td>Pass a piece on, fail, stop, see the room left.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Ready-made pieces</h2>
+
+        <h3><code>TextEncoderStream</code></h3>
+        <p>Turns text into bytes.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>readable</code>, <code>writable</code>, <code>encoding</code></td><td>The two ends, and <code>utf-8</code>.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>TextDecoderStream</code></h3>
+        <p>Turns bytes into text, even when a letter is cut between two pieces.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>readable</code>, <code>writable</code>, <code>encoding</code>, <code>fatal</code>, <code>ignoreBOM</code></td><td>The two ends, and the settings.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>CountQueuingStrategy</code></h3>
+        <p>Says how many pieces may wait: <code>new CountQueuingStrategy({"{"} highWaterMark: 4 {"}"})</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>highWaterMark</code>, <code>size</code></td><td>The limit, and the measure of a piece: one.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>ByteLengthQueuingStrategy</code></h3>
+        <p>The same, counted in bytes.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>highWaterMark</code>, <code>size</code></td><td>The limit, and the measure of a piece: its length.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

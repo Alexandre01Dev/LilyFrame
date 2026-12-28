@@ -1,0 +1,26 @@
+include std.dom;
+include "ticket.css" as css;
+
+export fun App(): Node {
+    state name = "";
+
+    return <main>
+        <section class={css.ticket} aria-label="Votre billet">
+            <h1>Cinéma au bord de l’étang</h1>
+            <p class={css.who}>
+                {if (name == "") "Votre nom" else name}
+            </p>
+            <p class={css.stub}>
+                <span>Samedi à 21 h</span>
+            </p>
+        </section>
+        <form>
+            <label>
+                Votre nom
+                <input id="name" autocomplete="name"
+                    value={name}
+                    onInput={(e) -> { name = e.target.value; }}/>
+            </label>
+        </form>
+    </main>;
+}

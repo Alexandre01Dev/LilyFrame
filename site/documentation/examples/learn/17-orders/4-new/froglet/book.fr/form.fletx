@@ -1,0 +1,47 @@
+include std.dom;
+include "book.css" as css;
+import jar.{Dots};
+import orders.{add, flavours};
+
+export fun NewOrder(): Node {
+    state name = "";
+    state jars = [0, 0, 0, 0];
+    state wrong = "";
+
+    fun pick(kind: Int): Void {
+        const more = jars[:];
+        more[kind] = more[kind] + 1;
+        jars = more;
+    }
+    fun submit(e: Event): Void {
+        e.preventDefault();
+        wrong = if (name == "") "Dites pour qui."
+            else if (jars.sum() == 0) "Choisissez au moins un pot."
+            else "";
+        if (wrong != "") { return; }
+        add(name, jars);
+        name = "";
+        jars = [0, 0, 0, 0];
+    }
+
+    return <form class={css.form} onSubmit={submit}>
+        <h2>Une commande</h2>
+        <input id="who" aria-label="Pour qui ?"
+            placeholder="Pour qui ?" value={name}
+            onInput={e -> { name = e.target.value; }}/>
+        <div class={css.pick}>
+            {for (kind in 0..4)
+                <button type="button" data-kind={str(kind)}
+                    onClick={() -> pick(kind)}>
+                    {flavours()[kind]}</button>}
+        </div>
+        <p class={css.chosen}>
+            <Dots jars={jars}/>
+            <button type="button" class={css.again}
+                onClick={() -> { jars = [0, 0, 0, 0]; }}>
+                Recommencer</button>
+        </p>
+        <p class={css.wrong} role="alert">{wrong}</p>
+        <button class={css.add}>Ajouter</button>
+    </form>;
+}

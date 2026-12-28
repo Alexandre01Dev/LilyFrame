@@ -1,0 +1,17 @@
+{
+    "id": "guides/sound-video",
+    "folder": "notes",
+    "run": {
+        "on": "macOS, Windows",
+        "froglet": "frog build --target web notes -o out\nfroglight --site out --size 520x260",
+        "html": "froglight --site notes --size 520x260"
+    },
+    "window": {
+        "height": 312
+    },
+    "order": [
+        "notes.fletx",
+        "index.html",
+        "notes.css"
+    ]
+}

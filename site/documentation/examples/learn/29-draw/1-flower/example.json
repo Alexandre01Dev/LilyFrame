@@ -1,0 +1,19 @@
+{
+    "id": "learn/29-draw/1-flower",
+    "folder": "garden",
+    "order": [
+        "flowers.js",
+        "garden.fletx",
+        "index.html",
+        "garden.css"
+    ],
+    "run": {
+        "froglet": "frog build --target web garden -o out\nfroglight --site out --size 376x460",
+        "html": "froglight --site garden --size 376x460",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "light": "#3f9057",
+        "height": 460
+    }
+}

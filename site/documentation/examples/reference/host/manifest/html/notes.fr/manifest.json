@@ -1,0 +1,11 @@
+{
+  "name": "Carnet",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay"],
+  "theme_color": "#c9e8d2",
+  "inspector": false,
+  "icons": [
+    { "src": "icons/notes-256.png",
+      "type": "image/png", "sizes": "256x256" }
+  ]
+}

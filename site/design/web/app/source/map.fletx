@@ -1,0 +1,24 @@
+include std.dom;
+include "look.moss" as s;
+include lilyframe.graphic;
+import relief.{Relief};
+
+/// The map of a run, drawn by the graphics card. It rests while nobody sees it, and stays still for who asks for less motion.
+export fun Map(far: Float): Node {
+    const canvas = <canvas class={s.relief} aria-hidden="true"></canvas>;
+    const gl: Graphic? = openGl(canvas);
+    if (gl == null) {
+        return canvas;
+    }
+    const sheet = gl.geometry();
+    sheet.floats("position", [-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0]);
+    sheet.floats("uv", [0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0], size: 2);
+    sheet.indices([0, 1, 2, 0, 2, 3]);
+    const relief = Relief(time: 0.0, far: far);
+    gl.loop(fun(dt: Float) {
+        relief.time += dt * 0.7;
+        relief.night = if (document.documentElement.getAttribute("data-theme") == "dark") 1.0 else 0.0;
+        gl.draw(sheet, relief, depth: false);
+    });
+    return canvas;
+}

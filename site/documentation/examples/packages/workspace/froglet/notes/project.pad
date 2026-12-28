@@ -1,0 +1,6 @@
+project notes {
+    include std
+    dependencies {
+        lily.workspace { path = "../LilyFrame/packages/lily.workspace" }
+    }
+}

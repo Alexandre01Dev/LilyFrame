@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LilyFrame for games and real time</title>
+<meta name="description" content="The interface of a game, a simulator or a broadcast, in HTML and CSS, drawn by LilyFrame over your own engine.">
+<link rel="icon" href="../../computer/page/pond.svg">
+<link rel="stylesheet" href="../base.css"><link rel="stylesheet" href="../../nav/nav.css"><link rel="stylesheet" href="../choice/choice.css"><link rel="stylesheet" href="../button/button.css"><link rel="stylesheet" href="gaming.css"><link rel="stylesheet" href="huds.css">
+<script>document.documentElement.lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en'
+// ?film: the time goes by only when `tick` says so, to take the animation picture by picture
+if (new URLSearchParams(location.search).has('film')) { let T = 0, wait = []; performance.now = () => T; window.requestAnimationFrame = f => wait.push(f); window.tick = ms => { T += ms; const l = wait; wait = []; for (const f of l) f(T) } }</script>
+</head>
+<body>
+<header class="nav"></header>
+<main class="gaming"></main>
+<div class="nav-next"></div>
+<footer class="nav-foot"></footer>
+<script type="module" src="gaming.js"></script>
+</body>
+</html>

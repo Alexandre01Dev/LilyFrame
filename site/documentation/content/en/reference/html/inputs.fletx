@@ -1,0 +1,92 @@
+include std.dom;
+import site.{Page, Lead, Example, Xref, Yet, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>One element, <code>&lt;input&gt;</code>, and its <code>type</code> chooses the field: a line of text, a box to tick, a date, a slider.</Lead>
+        <Example id="reference/html/inputs"/>
+        <p>Change a field in the window: the line under the form says its type and its value. The colours and corners come from the style sheet.</p>
+        <h2>The element</h2>
+        <h3 id="el-input"><code>&lt;input&gt;</code></h3>
+        <p>A field. Its value is read and written as <code>element.value</code>, always as text.</p>
+        <table>
+            <thead><tr><th>Attribute</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>type</code></td><td>the kind of field, <code>text</code> without it</td></tr>
+                <tr><td><code>name</code></td><td>the name under which the value is sent</td></tr>
+                <tr><td><code>value</code></td><td>the value at the start</td></tr>
+                <tr><td><code>placeholder</code></td><td>a grey word while a text field is empty</td></tr>
+                <tr><td><code>required</code></td><td>must be filled</td></tr>
+                <tr><td><code>disabled</code>, <code>readonly</code></td><td>turned off; can only be read</td></tr>
+                <tr><td><code>maxlength</code></td><td>the most letters that can be typed</td></tr>
+                <tr><td><code>min</code>, <code>max</code>, <code>step</code></td><td>the limits and steps of numbers, sliders and dates</td></tr>
+                <tr><td><code>checked</code></td><td>ticked at the start</td></tr>
+                <tr><td><code>autofocus</code></td><td>takes the keyboard when the page opens</td></tr>
+            </tbody>
+        </table>
+        <p>At first: small Arial text in a sunken border. The style sheet changes all of it.</p>
+        <h2>Text, type by type</h2>
+        <table>
+            <thead><tr><th>Type</th><th>The field</th><th>Keyboard and mouse</th></tr></thead>
+            <tbody>
+                <tr><td><code>text</code></td><td>a line of text</td><td>type, move with the arrows, <code>Home</code> and <code>End</code>, select, copy, paste, undo</td></tr>
+                <tr><td><code>search</code></td><td>a line for a search</td><td>as <code>text</code></td></tr>
+                <tr><td><code>email</code></td><td>an address of mail</td><td>as <code>text</code>. <code>:invalid</code> shows a bad address</td></tr>
+                <tr><td><code>password</code></td><td>a secret, drawn as dots</td><td>as <code>text</code></td></tr>
+                <tr><td><code>tel</code></td><td>a telephone number</td><td>as <code>text</code></td></tr>
+                <tr><td><code>url</code></td><td>a web address</td><td>as <code>text</code></td></tr>
+                <tr><td><code>number</code></td><td>a number</td><td>type the digits. <code>stepUp()</code> and <code>stepDown()</code> move it by one <code>step</code></td></tr>
+            </tbody>
+        </table>
+        <p><code>Enter</code> in any of these fields sends the form. A word is skipped with <code>Option</code> and an arrow on a Mac, with <code>Ctrl</code> elsewhere.</p>
+        <h2>Dates and times</h2>
+        <table>
+            <thead><tr><th>Type</th><th>Its value</th></tr></thead>
+            <tbody>
+                <tr><td><code>date</code></td><td><code>2026-05-04</code></td></tr>
+                <tr><td><code>time</code></td><td><code>09:30</code></td></tr>
+                <tr><td><code>datetime-local</code></td><td><code>2026-05-04T09:30</code></td></tr>
+                <tr><td><code>month</code></td><td><code>2026-05</code></td></tr>
+                <tr><td><code>week</code></td><td><code>2026-W19</code></td></tr>
+            </tbody>
+        </table>
+        <p>Each part of the field is typed on its own, or moved with the up and down arrows. The small icon opens a calendar or a list of hours, which the arrows and <code>Enter</code> also drive.</p>
+        <h2>Choices</h2>
+        <table>
+            <thead><tr><th>Type</th><th>The field</th><th>Keyboard and mouse</th></tr></thead>
+            <tbody>
+                <tr><td><code>checkbox</code></td><td>a box to tick</td><td>a click or <code>Space</code>. Read <code>element.checked</code></td></tr>
+                <tr><td><code>radio</code></td><td>one of several, those with the same <code>name</code></td><td>a click or <code>Space</code></td></tr>
+                <tr><td><code>range</code></td><td>a slider</td><td>a click, the arrows, <code>Home</code>, <code>End</code>, <code>Page Up</code>, <code>Page Down</code></td></tr>
+                <tr><td><code>color</code></td><td>a swatch of the colour in <code>value</code>, <code>#rrggbb</code></td><td>a script sets the value</td></tr>
+                <tr><td><code>file</code></td><td>a button and the name of the file</td><td>read <code>element.files</code></td></tr>
+                <tr><td><code>hidden</code></td><td>not drawn. Its value goes with the form</td><td>none</td></tr>
+            </tbody>
+        </table>
+        <p>A window to pick a colour from <code>type="color"</code>: <Yet/> Today, offer a few swatches as <code>radio</code> buttons and give each one its colour as <code>value</code>.</p>
+        <p>The file window of <code>type="file"</code>: <Yet/> Today, ask for a file with <code>window.lilyframe.dialog.showOpenDialog()</code>, as in <Xref page="learn/19-files">the lesson on files</Xref>.</p>
+        <h2>Buttons</h2>
+        <table>
+            <thead><tr><th>Type</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>button</code></td><td>nothing by itself: your script listens</td></tr>
+                <tr><td><code>submit</code></td><td>sends the form</td></tr>
+                <tr><td><code>reset</code></td><td>puts every field back as it was</td></tr>
+                <tr><td><code>image</code></td><td>a picture, from <code>src</code>, that sends the form. Give it <code>alt</code></td></tr>
+            </tbody>
+        </table>
+        <h2>Check what is typed</h2>
+        <p>For a field that is <code>required</code>, and for an <code>email</code>, the selector <code>:invalid</code> follows each key: the example draws a red border with it.</p>
+        <p>Every other rule is yours to check, when the form is sent. The form goes as soon as it is asked, so your <code>submit</code> handler is where a value is accepted or refused.</p>
+        <Code file="check.js" text={"form.addEventListener(\"submit\", (event) => {\n" +
+            "  event.preventDefault();\n" +
+            "  const age = Number(form.elements.age.value);\n" +
+            "  if (age < 1 || age > 9) {\n" +
+            "    out.value = \"Between 1 and 9.\";\n" +
+            "    return;\n" +
+            "  }\n" +
+            "  send(age);\n" +
+            "});"}/>
+        <p><code>maxlength</code> needs no script: the field takes no more letters.</p>
+    </Page>;
+}

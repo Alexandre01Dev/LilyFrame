@@ -16,7 +16,7 @@ const chapters = [
 const topic = new URLSearchParams(location.search).get('topic')
 const index = Math.max(0, chapters.findIndex(([id]) => id === topic))
 const docs = id => address('docs', lang) + '&topic=' + id
-const site = path => '../../site/' + lang + '/' + path + '.html'
+const site = path => '../../docs/' + lang + '/' + path + '.html'
 const article = document.querySelector('.manual article')
 const make = (name, parent, text) => {
   const node = document.createElement(name)
@@ -31,7 +31,7 @@ chapters.forEach(([id, title], i) => {
   if (i === index) a.setAttribute('aria-current','page')
 })
 function intro(title, text) {
-  document.title = title + ' · Unbound Docs'
+  document.title = title + ' | Unbound'
   make('small', article, 'Unbound  /  '+chapters[index][1])
   make('h1', article, title)
   make('p', article, text)
@@ -44,7 +44,7 @@ function heading(id, title) {
 const p = (a,b) => make('p',article,t(a,b))
 const hint = (a,b) => make('aside',article,t(a,b))
 function link(url, label, cls='') {
-  const a = make('a',article,label+' →')
+  const a = make('a',article,label)
   a.href = url
   a.className = 'jump '+cls
 }
@@ -207,7 +207,7 @@ const articles = {
 }
 articles[chapters[index][0]]()
 const next = chapters[index+1]
-if(next) link(docs(next[0]),t('Suite · ','Next · ')+next[1],'next')
+if(next) link(docs(next[0]),t('Suite, ','Next, ')+next[1],'next')
 else link(address('begin',lang),t('Retour à Démarrer','Back to Get started'),'next')
 if (location.hash) article.querySelectorAll('h2').forEach(h => {
   if (h.id === location.hash.slice(1)) h.scrollIntoView()

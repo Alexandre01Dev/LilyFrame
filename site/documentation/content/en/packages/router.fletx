@@ -1,0 +1,93 @@
+include std.dom;
+import site.{Page, Lead, Example, Excerpt};
+
+export fun App(): Node {
+    return <Page>
+        <Lead><code>lily.router</code> gives each screen of your application an address, with parameters, a guard that can send a person elsewhere, links, and the Back button.</Lead>
+        <Example id="packages/router"/>
+        <p>Click <em>Notes</em>: the guard asks who you are first. Then open the second note and come back.</p>
+        <p>A window shown inside another page has no address of its own, so this example keeps the address in the router, with <code>routerMode(Mode.Memory)</code>. Remove that line and the address goes after <code>#</code>.</p>
+
+        <h2>Add it</h2>
+        <p>With a copy of LilyFrame beside your folder:</p>
+        <Excerpt id="packages/router" file="project.pad"/>
+
+        <h2>Declare the screens</h2>
+        <p>A route is a pattern and a function that draws the screen. The pattern starts with <code>/</code>. A parameter takes a whole segment:</p>
+        <table>
+            <thead><tr><th>Written</th><th>Takes</th></tr></thead>
+            <tbody>
+                <tr><td><code>/notes</code></td><td>this path, nothing else</td></tr>
+                <tr><td><code>/notes/{"{"}id{"}"}</code></td><td>one segment, as text</td></tr>
+                <tr><td><code>/notes/{"{"}id:int{"}"}</code></td><td>one segment that is a whole number; <code>/notes/abc</code> is not a match</td></tr>
+                <tr><td><code>/help/{"{"}*path{"}"}</code></td><td>all that is left, last in the pattern</td></tr>
+            </tbody>
+        </table>
+        <p>When several patterns fit, the most precise one wins: a written segment, then <code>{"{"}id:int{"}"}</code>, then <code>{"{"}id{"}"}</code>, then the end of the path, then <code>{"{"}*path{"}"}</code>.</p>
+        <Excerpt id="packages/router" file="main.fletx" lines="63-84"/>
+        <p><code>intParam(m, "id")</code> reads the number, <code>param(m, "path")</code> the text, and <code>query(m, "big")</code> what follows <code>?</code>.</p>
+
+        <h2>Guard a screen</h2>
+        <p>A guard is your own function. It answers <code>Decision.Allow</code>, <code>Decision.Redirect(address)</code> or <code>Decision.Block</code>. The first one that does not allow decides. The router knows no user and no role: what a guard looks at is yours.</p>
+        <p>Add guards with <code>guard(...)</code> before <code>startRouter(routes())</code>. After eight redirects in a row, the router stops and says in the console that the guards loop.</p>
+
+        <h2>Show and move</h2>
+        <p><code>&lt;RouterView notFound={"{"}Lost{"}"}/&gt;</code> draws the screen of the current address. <code>&lt;RouteLink to="/notes"&gt;</code> is a real link: it gets <code>aria-current="page"</code> when it names the current path, and a click with Ctrl, ⌘, Shift or Alt still opens it the way the browser does.</p>
+
+        <h2>Every function</h2>
+        <table>
+            <thead><tr><th>Signature</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>route(pattern: String, view: fun(Match): Node): Route</code></td><td>one screen</td></tr>
+                <tr><td><code>startRouter(routes: List&lt;Route&gt;)</code></td><td>starts on the current address; a pattern that cannot be read is said in the console</td></tr>
+                <tr><td><code>guard(check: fun(Match): Decision)</code></td><td>adds a guard</td></tr>
+                <tr><td><code>routerMode(mode: Mode)</code></td><td>where the address lives, before <code>startRouter</code></td></tr>
+                <tr><td><code>go(address: String)</code></td><td>moves, and adds a step to the history</td></tr>
+                <tr><td><code>replace(address: String)</code></td><td>moves, in the place of the current step</td></tr>
+                <tr><td><code>back()</code></td><td>one step back</td></tr>
+                <tr><td><code>current(): Match?</code></td><td>the current match</td></tr>
+                <tr><td><code>currentPath(): String</code></td><td>its path, <code>/</code> before the start</td></tr>
+                <tr><td><code>hrefOf(address: String): String</code></td><td>what to write in an <code>href</code></td></tr>
+                <tr><td><code>onNavigated(listener: fun(Match): Void)</code></td><td>called after each move</td></tr>
+                <tr><td><code>RouterView(notFound: fun(): Node)</code></td><td>the current screen</td></tr>
+                <tr><td><code>RouteLink(to: String)</code></td><td>a link to an address</td></tr>
+                <tr><td><code>param(m: Match, name: String): String</code></td><td>a parameter, <code>""</code> when absent</td></tr>
+                <tr><td><code>intParam(m: Match, name: String): Int</code></td><td>the same as a number, 0 when it is none</td></tr>
+                <tr><td><code>query(m: Match, name: String): String?</code></td><td>a value after <code>?</code></td></tr>
+                <tr><td><code>pathFor(pattern: String, names: List&lt;String&gt;, values: List&lt;String&gt;): String</code></td><td>the address of a pattern with these values, encoded</td></tr>
+            </tbody>
+        </table>
+        <p><code>Mode.Hash</code>, the first value, keeps the address after <code>#</code>: it works from a file and on any static host. <code>Mode.Path</code> uses the real path, so the server has to answer the page for each path. <code>Mode.Memory</code> keeps it inside the router, for tests.</p>
+
+        <h2>The parts under it</h2>
+        <p>These have no page in them: use them to test your routes without one.</p>
+        <table>
+            <thead><tr><th>Name</th><th>What it is</th></tr></thead>
+            <tbody>
+                <tr><td><code>Match</code></td><td>a record: <code>address</code>, <code>path</code>, <code>query</code>, <code>route</code>, <code>pattern</code>, <code>params</code></td></tr>
+                <tr><td><code>Outcome</code></td><td><code>Show</code>, <code>NotFound</code>, <code>Blocked</code> or <code>Loop</code></td></tr>
+                <tr><td><code>Table</code>, <code>table()</code></td><td>patterns and guards, empty to start</td></tr>
+                <tr><td><code>Setup</code></td><td>the table, the views and the mode that <code>startRouter</code> keeps</td></tr>
+                <tr><td><code>addPattern(t, source): String</code></td><td>adds a pattern; <code>""</code> or why it was refused</td></tr>
+                <tr><td><code>addGuard(t, guard)</code></td><td>adds a guard to a table</td></tr>
+                <tr><td><code>find(t, address): Match</code></td><td>the best route for an address; <code>route</code> is -1 when none</td></tr>
+                <tr><td><code>ask(t, m): Decision</code></td><td>what the guards answer</td></tr>
+                <tr><td><code>resolve(t, address): Outcome</code></td><td>find, ask, follow redirects</td></tr>
+                <tr><td><code>describe(o): String</code></td><td>an outcome as a line, for a test</td></tr>
+                <tr><td><code>maxRedirects(): Int</code></td><td>8</td></tr>
+                <tr><td><code>Pattern</code>, <code>Segment</code></td><td>a compiled pattern, its segments and its <code>error</code></td></tr>
+                <tr><td><code>compile(source): Pattern</code></td><td>reads a pattern</td></tr>
+                <tr><td><code>matches(p, path, out): Bool</code></td><td>whether the path fits, the parameters in <code>out</code></td></tr>
+                <tr><td><code>rank(p): Int</code></td><td>how precise it is, higher wins</td></tr>
+                <tr><td><code>Params</code>, <code>params(names, values)</code>, <code>noParams()</code>, <code>get(p, name)</code></td><td>names and values, and one value or null</td></tr>
+                <tr><td><code>fill(pattern, values): String</code></td><td>the path of a pattern with values</td></tr>
+                <tr><td><code>Address</code>, <code>splitAddress(address)</code></td><td>the path and the query of an address, without the fragment</td></tr>
+                <tr><td><code>segmentsOf(path)</code>, <code>normalize(path)</code></td><td>the segments of a path, and the path without empty ones</td></tr>
+                <tr><td><code>parseQuery(query)</code></td><td>the values after <code>?</code>, decoded, <code>+</code> as a space</td></tr>
+                <tr><td><code>percentEncode(text)</code>, <code>percentDecode(text, plusIsSpace)</code></td><td>text to and from an address</td></tr>
+                <tr><td><code>isInt(text)</code>, <code>toInt(text)</code></td><td>whether it is a whole number, and its value</td></tr>
+            </tbody>
+        </table>
+        <p>In the package, 25 tests run these in the virtual machine: <code>frog test ../../packages/lily.router</code> from the folder of the demo, <code>examples/LilyRouterDemo</code>.</p>
+    </Page>;
+}

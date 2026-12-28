@@ -14,7 +14,14 @@ export fun App(): Node {
             <li><Xref page="froglight/tests">Replay the action</Xref> on every release. Keep screenshots and record differences from the existing app.</li>
         </ol>
         <p>These are web simulations. For embedded devices, verify platform support, graphics drivers, startup and offline operation with your team. The automotive demo only illustrates cabin comfort information.</p>
-        <h2>Enterprise</h2>
-        <p>LilyFrame and Unbound offer three choices. Anyone may use the AGPLv3 option. Community permits production use of a proprietary application below EUR 1 million in group revenue in the last completed financial year. Enterprise requires a written agreement. See LICENSE and LICENSES/EXCLUSIONS.md.</p>
+        <h2>One offer for your team</h2>
+        <p>LilyFrame Enterprise combines commercial licensing and support for LilyFrame, Unbound and Froglet. Bring your target platform, deployment size, a representative example and a memory budget to the evaluation.</p>
+        <h2>Does my team need it?</h2>
+        <p>To evaluate LilyFrame in-house, start by <Xref page="learn/01-window">opening your first window</Xref>. It is free.</p>
+        <p>In production, LilyFrame is free if your group makes less than €1 million a year, and for all free software. Above that, write to us: we will find what suits your team. The <Xref page="licence">licence</Xref> page gives two examples.</p>
+        <h2>What if we only use Froglet?</h2>
+        <p>Froglet remains free for companies of any size. The offer is optional. Choose it if you want a single contract and support.</p>
+        <h2>Write to us</h2>
+        <p>A price, a question, a screen to evaluate: <a href="mailto:ata@taillet.net">ata@taillet.net</a>.</p>
     </Page>;
 }

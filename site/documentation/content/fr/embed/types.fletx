@@ -1,0 +1,289 @@
+// from: e2aaeeb3
+include std.dom;
+import site.{Page, Lead};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Les structures, les nombres et les codes de <code>lilyframe_embed.h</code> : les 83 noms.</Lead>
+        <p>Une structure commence par sa taille <code>size</code>, que vous réglez : une version ultérieure ajoute des champs à la fin, jamais ailleurs. Les textes sont en UTF-8. Aucun côté ne libère la mémoire de l’autre.</p>
+        <p>Une vue est un <code>lfe_view</code>, un nombre ; 0 n’est aucune vue. <code>LFE_ABI_VERSION</code> vaut 1 : donnez-le à <code>lfe_view_create</code> et <code>lfe_init</code>, et comparez-le à <code>lfe_abi_version()</code>.</p>
+
+        <h2>Les statuts</h2>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_OK</code></td><td>0</td><td>Tout s’est bien passé.</td></tr>
+                <tr><td><code>LFE_INVALID_ARGUMENT</code></td><td>1</td><td>Un pointeur nul, une taille hors limites, un nombre qui n’en est pas un, un texte qui n’est pas en UTF-8.</td></tr>
+                <tr><td><code>LFE_BUFFER_TOO_SMALL</code></td><td>2</td><td>Votre tampon est trop petit. La longueur nécessaire est écrite ; rien n’est pris.</td></tr>
+                <tr><td><code>LFE_NOTHING</code></td><td>3</td><td>Aucun événement à prendre, ou aucune image plus récente que celle nommée.</td></tr>
+                <tr><td><code>LFE_TIMEOUT</code></td><td>4</td><td>Le temps donné à <code>lfe_view_wait</code> ou <code>lfe_view_result</code> est passé.</td></tr>
+                <tr><td><code>LFE_INVALID_VIEW</code></td><td>5</td><td>Aucune vue ne porte ce numéro.</td></tr>
+                <tr><td><code>LFE_UNSUPPORTED</code></td><td>6</td><td>Cette machine ou cette construction ne l’a pas : voyez <code>lfe_machine_info</code>.</td></tr>
+                <tr><td><code>LFE_LOAD_FAILED</code></td><td>7</td><td>La page n’a pas pu être lue ou compilée.</td></tr>
+                <tr><td><code>LFE_PANIC</code></td><td>8</td><td>Une faute à l’intérieur de la bibliothèque, arrêtée là : cette vue est morte, les autres continuent.</td></tr>
+                <tr><td><code>LFE_TOO_MANY</code></td><td>9</td><td>Trop de vues, d’images gardées, ou de saisie en attente.</td></tr>
+                <tr><td><code>LFE_ABI_MISMATCH</code></td><td>10</td><td>La bibliothèque est d’une autre ABI que l’en-tête.</td></tr>
+                <tr><td><code>LFE_ALREADY_SET</code></td><td>11</td><td><code>lfe_init</code> a déjà été appelée, ou une vue existe déjà.</td></tr>
+                <tr><td><code>LFE_WRONG_THREAD</code></td><td>12</td><td>La page tourne sur le fil de sa première mise à jour, et ceci en est un autre.</td></tr>
+                <tr><td><code>LFE_BUSY</code></td><td>13</td><td>La page est déjà en train de tourner, ou l’appel vient de l’intérieur d’un réveil ou de l’une de vos fonctions.</td></tr>
+                <tr><td><code>LFE_CALL_FAILED</code></td><td>14</td><td>La fonction de la page a échoué : <code>lfe_last_error</code> dit pourquoi, et où.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les événements</h2>
+        <p>Le <code>kind</code> d’un <code>lfe_event</code>.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_EVENT_FRAME</code></td><td>1</td><td>Une image est prête. <code>value</code> vaut 1 tant que la page bouge toute seule.</td></tr>
+                <tr><td><code>LFE_EVENT_LOADED</code></td><td>2</td><td>La page est là. Texte : son titre. <code>value</code> vaut 1 quand elle revient, ses fichiers enregistrés.</td></tr>
+                <tr><td><code>LFE_EVENT_LOAD_FAILED</code></td><td>3</td><td>La page ne vient pas, et celle qui est là reste. Texte : pourquoi.</td></tr>
+                <tr><td><code>LFE_EVENT_TITLE</code></td><td>4</td><td>Texte : un nouveau titre.</td></tr>
+                <tr><td><code>LFE_EVENT_CURSOR</code></td><td>5</td><td>Texte : l’aspect du pointeur, comme le nomme le CSS.</td></tr>
+                <tr><td><code>LFE_EVENT_MESSAGE</code></td><td>6</td><td>Texte : le JSON que la page a envoyé.</td></tr>
+                <tr><td><code>LFE_EVENT_NAVIGATE</code></td><td>7</td><td>Texte : l’adresse, dans son site, où la page se rend. La vue la charge elle-même.</td></tr>
+                <tr><td><code>LFE_EVENT_OPEN</code></td><td>8</td><td>Texte : une adresse web ou de courriel que l’utilisateur demande à ouvrir. Votre programme décide.</td></tr>
+                <tr><td><code>LFE_EVENT_CLIPBOARD</code></td><td>9</td><td>Texte : ce que l’utilisateur a copié ou coupé, pour le presse-papiers du système.</td></tr>
+                <tr><td><code>LFE_EVENT_CARET</code></td><td>10</td><td><code>value</code> 1 : un champ est en cours de saisie ; <code>x</code>, <code>y</code>, <code>width</code>, <code>height</code> sont son curseur. 0 : aucun.</td></tr>
+                <tr><td><code>LFE_EVENT_CONSOLE</code></td><td>11</td><td>Texte : une ligne de la console de la page. <code>value</code> 0 journal, 1 avertissement, 2 erreur.</td></tr>
+                <tr><td><code>LFE_EVENT_DEAD</code></td><td>12</td><td>Une faute a terminé la page. Détruisez la vue.</td></tr>
+                <tr><td><code>LFE_EVENT_VALUE</code></td><td>13</td><td>La page a changé une valeur. Texte : <code>health=83</code>.</td></tr>
+                <tr><td><code>LFE_EVENT_CALL</code></td><td>14</td><td>La page appelle une fonction que vous n’avez pas définie. Texte : <code>use=["Sword"]</code>. <code>value</code> : le numéro que prend <code>lfe_view_answer</code>, 0 pour aucun.</td></tr>
+                <tr><td><code>LFE_EVENT_RETURN</code></td><td>15</td><td><code>value</code> : l’appel <code>lfe_view_call</code> dont la réponse est là.</td></tr>
+                <tr><td><code>LFE_EVENT_DIAGNOSTIC</code></td><td>16</td><td>Ce que dit la compilation d’une page. <code>value</code> 1 avertissement, 2 erreur. Texte : JSON avec severity, code, message, file, line, column, help.</td></tr>
+                <tr><td><code>LFE_EVENT_ADDRESS</code></td><td>17</td><td>Texte : l’adresse de la page du web affichée. <code>value</code>, en bits : 1 on peut reculer, 2 avancer.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les options d’une vue</h2>
+        <p>Des bits de <code>lfe_view_options.flags</code>.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_VIEW_TRANSPARENT</code></td><td>1</td><td>Ce que la page ne peint pas reste transparent. Sinon blanc.</td></tr>
+                <tr><td><code>LFE_VIEW_NO_SCRIPTS</code></td><td>2</td><td>Les scripts de la page ne s’exécutent pas.</td></tr>
+                <tr><td><code>LFE_VIEW_THREADED</code></td><td>4</td><td>Un fil de la bibliothèque fait tourner la page.</td></tr>
+                <tr><td><code>LFE_VIEW_WATCH</code></td><td>8</td><td>Pour le développement : la page est rechargée quand ses fichiers sont enregistrés.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les formats</h2>
+        <p><code>lfe_view_options.format</code>. 8 bits par canal, sRGB, la rangée du haut d’abord, prémultipliés par l’alpha.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_FORMAT_BGRA</code></td><td>0</td><td>Octets B, G, R, A.</td></tr>
+                <tr><td><code>LFE_FORMAT_RGBA</code></td><td>1</td><td>Octets R, G, B, A.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les autorisations</h2>
+        <p>Des bits de <code>lfe_view_options.grants</code>. Rien par défaut.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_GRANT_NETWORK</code></td><td>1</td><td>Le web : images, polices, styles, fetch, sockets.</td></tr>
+                <tr><td><code>LFE_GRANT_CLIPBOARD_WRITE</code></td><td>2</td><td>Un script écrit le presse-papiers pendant un geste de l’utilisateur.</td></tr>
+                <tr><td><code>LFE_GRANT_STORAGE</code></td><td>4</td><td>IndexedDB est gardé dans <code>data_folder</code> ; sinon il part avec la page.</td></tr>
+                <tr><td><code>LFE_GRANT_NATIVE_LOGIC</code></td><td>8</td><td>Une page dont la logique est en Froglet l’exécute en code natif, avec les pouvoirs du programme. Seulement pour les pages que vous livrez.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>L’apparence</h2>
+        <p><code>lfe_view_options.color_scheme</code>.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_SCHEME_LIGHT</code></td><td>0</td><td>Clair.</td></tr>
+                <tr><td><code>LFE_SCHEME_DARK</code></td><td>1</td><td>Sombre.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les surfaces et les textures</h2>
+        <p><code>lfe_machine.surfaces</code> et <code>.targets</code> disent lesquelles cette machine possède, un bit chacune.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_SURFACE_PIXELS</code></td><td>0</td><td>Des pixels en mémoire. Toujours là.</td></tr>
+                <tr><td><code>LFE_SURFACE_IOSURFACE</code></td><td>1</td><td>macOS : un IOSurfaceRef, BGRA.</td></tr>
+                <tr><td><code>LFE_SURFACE_METAL_TEXTURE</code></td><td>2</td><td>macOS : une <code>id&lt;MTLTexture&gt;</code> de votre propre périphérique.</td></tr>
+                <tr><td><code>LFE_TARGET_OPENGL</code></td><td>1</td><td>Une texture à vous, remplie par OpenGL.</td></tr>
+                <tr><td><code>LFE_TARGET_METAL</code></td><td>2</td><td>Une texture à vous, remplie par Metal.</td></tr>
+                <tr><td><code>LFE_TARGET_D3D11</code></td><td>4</td><td>Une texture à vous, remplie par Direct3D 11.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>L’attente</h2>
+        <p>Ce qu’attend <code>lfe_view_wait</code>.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_WAIT_LOADED</code></td><td>1</td><td>La dernière page demandée est là et dessinée une fois.</td></tr>
+                <tr><td><code>LFE_WAIT_IDLE</code></td><td>2</td><td>La même chose, et toute la saisie a sa réponse et plus rien ne changera l’image.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les touches</h2>
+        <p>Les modificateurs sont des bits ; les autres sont des actions de <code>lfe_view_key</code>.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_MOD_SHIFT</code></td><td>1</td><td>Maj.</td></tr>
+                <tr><td><code>LFE_MOD_CONTROL</code></td><td>2</td><td>Contrôle.</td></tr>
+                <tr><td><code>LFE_MOD_ALT</code></td><td>4</td><td>Alt.</td></tr>
+                <tr><td><code>LFE_MOD_SUPER</code></td><td>8</td><td>Commande, ou la touche Windows.</td></tr>
+                <tr><td><code>LFE_KEY_UP</code></td><td>0</td><td>La touche remonte.</td></tr>
+                <tr><td><code>LFE_KEY_DOWN</code></td><td>1</td><td>La touche est enfoncée.</td></tr>
+                <tr><td><code>LFE_KEY_REPEAT</code></td><td>2</td><td>La touche est maintenue et se répète.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Le pointeur, les boutons et la molette</h2>
+        <p>Pour <code>lfe_view_pointer</code> et <code>lfe_view_wheel</code>.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_POINTER_MOVE</code></td><td>1</td><td>Le pointeur se déplace.</td></tr>
+                <tr><td><code>LFE_POINTER_DOWN</code></td><td>2</td><td>Un bouton est enfoncé.</td></tr>
+                <tr><td><code>LFE_POINTER_UP</code></td><td>3</td><td>Un bouton est relâché.</td></tr>
+                <tr><td><code>LFE_POINTER_LEAVE</code></td><td>4</td><td>Le pointeur quitte la vue : rien n’est survolé.</td></tr>
+                <tr><td><code>LFE_BUTTON_LEFT</code></td><td>0</td><td>Le bouton gauche.</td></tr>
+                <tr><td><code>LFE_BUTTON_RIGHT</code></td><td>1</td><td>Le bouton droit.</td></tr>
+                <tr><td><code>LFE_BUTTON_MIDDLE</code></td><td>2</td><td>Le bouton du milieu.</td></tr>
+                <tr><td><code>LFE_WHEEL_NOTCHES</code></td><td>0</td><td>Les crans d’une molette.</td></tr>
+                <tr><td><code>LFE_WHEEL_PIXELS</code></td><td>1</td><td>Les pixels CSS d’un pavé tactile.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les boutons d’une page du web</h2>
+        <p>Pour <code>lfe_view_go</code>.</p>
+        <table>
+            <thead><tr><th>Nom</th><th>Valeur</th><th>Sens</th></tr></thead>
+            <tbody>
+                <tr><td><code>LFE_GO_BACK</code></td><td>1</td><td>Précédent.</td></tr>
+                <tr><td><code>LFE_GO_FORWARD</code></td><td>2</td><td>Suivant.</td></tr>
+                <tr><td><code>LFE_GO_RELOAD</code></td><td>3</td><td>Recharger, aussi après la fin du processus.</td></tr>
+                <tr><td><code>LFE_GO_STOP</code></td><td>4</td><td>Abandonner la page en route.</td></tr>
+            </tbody>
+        </table>
+
+        <h2>Les structures</h2>
+        <p>Les tailles sont celles d’un système 64 bits.</p>
+        <h3><code>lfe_library_options</code></h3>
+        <p>Ce que prend <code>lfe_init</code>. 64 octets.</p>
+        <table>
+            <thead><tr><th>Champ</th><th>Contenu</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code> de la structure</td></tr>
+                <tr><td><code>flags</code></td><td>0</td></tr>
+                <tr><td><code>scripts_library</code></td><td>La bibliothèque JavaScript, chemin absolu. <code>NULL</code> : à côté de celle-ci, puis <code>$LILYFRAME_JSBRIDGE</code>.</td></tr>
+                <tr><td><code>data_folder</code></td><td>Où les pages avec <code>LFE_GRANT_STORAGE</code> le gardent. <code>NULL</code> : en mémoire.</td></tr>
+                <tr><td><code>frog</code></td><td>Le compilateur de Froglet. <code>NULL</code> : <code>$LILYFRAME_FROG</code>, sinon celui du <code>PATH</code>. <code>""</code> : aucun.</td></tr>
+                <tr><td><code>page_host</code></td><td>Le dossier du programme qui montre les pages du web. <code>NULL</code> : <code>web</code>, à côté de la bibliothèque.</td></tr>
+                <tr><td><code>reserved</code></td><td><code>NULL</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_machine</code></h3>
+        <p>Ce qu’écrit <code>lfe_machine_info</code>. 40 octets.</p>
+        <table>
+            <thead><tr><th>Champ</th><th>Contenu</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code> de la structure</td></tr>
+                <tr><td><code>abi</code></td><td>L’ABI de la bibliothèque.</td></tr>
+                <tr><td><code>surfaces</code></td><td>Bits <code>LFE_SURFACE_*</code>.</td></tr>
+                <tr><td><code>targets</code></td><td>Bits <code>LFE_TARGET_*</code>.</td></tr>
+                <tr><td><code>scripts</code></td><td>1 quand les pages peuvent exécuter leurs scripts.</td></tr>
+                <tr><td><code>max_side</code></td><td>Le plus grand côté d’une image, en ses pixels.</td></tr>
+                <tr><td><code>max_pixels</code></td><td>Le plus grand nombre de pixels d’une image.</td></tr>
+                <tr><td><code>max_views</code></td><td>Le plus grand nombre de vues.</td></tr>
+                <tr><td><code>web</code></td><td>1 quand on peut ouvrir des adresses.</td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_view_options</code></h3>
+        <p>Ce que prend <code>lfe_view_create</code>. 88 octets.</p>
+        <table>
+            <thead><tr><th>Champ</th><th>Contenu</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code> de la structure</td></tr>
+                <tr><td><code>flags</code></td><td><code>LFE_VIEW_*</code></td></tr>
+                <tr><td><code>width, height</code></td><td>Pixels CSS, au moins 1.</td></tr>
+                <tr><td><code>scale</code></td><td>Pixels de l’image par pixel CSS, de 0,25 à 8. 0 veut dire 1.</td></tr>
+                <tr><td><code>format</code></td><td><code>LFE_FORMAT_*</code></td></tr>
+                <tr><td><code>grants</code></td><td><code>LFE_GRANT_*</code></td></tr>
+                <tr><td><code>color_scheme</code></td><td><code>LFE_SCHEME_*</code></td></tr>
+                <tr><td><code>max_fps</code></td><td>Avec <code>LFE_VIEW_THREADED</code> : images par seconde au plus. 0 veut dire 60.</td></tr>
+                <tr><td><code>draw_threads</code></td><td>Fils qui peuvent dessiner une image ensemble. 0 : un, jusqu’à quatre en mode fil.</td></tr>
+                <tr><td><code>wake</code></td><td>Appelée quand quelque chose est là. Peut être <code>NULL</code>.</td></tr>
+                <tr><td><code>context</code></td><td>Donné à <code>wake</code>.</td></tr>
+                <tr><td><code>reserved</code></td><td><code>NULL</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_source</code></h3>
+        <p>Un fichier donné en texte, pour <code>lfe_view_open_sources</code>. 24 octets.</p>
+        <table>
+            <thead><tr><th>Champ</th><th>Contenu</th></tr></thead>
+            <tbody>
+                <tr><td><code>name</code></td><td><code>"hud.fletx"</code>, <code>"icons/sword.svg"</code></td></tr>
+                <tr><td><code>text</code></td><td>Son texte.</td></tr>
+                <tr><td><code>length</code></td><td>Octets.</td></tr>
+                <tr><td><code>reserved</code></td><td>0</td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_event</code></h3>
+        <p>Ce qu’écrit <code>lfe_view_poll</code>. 32 octets.</p>
+        <table>
+            <thead><tr><th>Champ</th><th>Contenu</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code>, réglé par vous.</td></tr>
+                <tr><td><code>kind</code></td><td><code>LFE_EVENT_*</code></td></tr>
+                <tr><td><code>value</code></td><td>Dépend de la sorte.</td></tr>
+                <tr><td><code>x, y, width, height</code></td><td>Un rectangle, pour le curseur.</td></tr>
+                <tr><td><code>text_length</code></td><td>Octets du texte, sans le NUL.</td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_rect</code></h3>
+        <p>Un rectangle de l’image : <code>x</code>, <code>y</code>, <code>width</code>, <code>height</code>. 16 octets.</p>
+        <h3><code>lfe_frame</code></h3>
+        <p>Une image. <code>LFE_MAX_DIRTY</code> vaut 8 : le nombre maximal de rectangles de ce qui a changé. 208 octets.</p>
+        <table>
+            <thead><tr><th>Champ</th><th>Contenu</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code>, réglé par vous.</td></tr>
+                <tr><td><code>kind</code></td><td>Pour <code>acquire</code> : la <code>LFE_SURFACE_*</code> voulue.</td></tr>
+                <tr><td><code>since</code></td><td>Le numéro de l’image que vous avez. 0 : aucune.</td></tr>
+                <tr><td><code>device</code></td><td>Votre <code>id&lt;MTLDevice&gt;</code>, pour les textures Metal.</td></tr>
+                <tr><td><code>number</code></td><td>Le numéro de cette image.</td></tr>
+                <tr><td><code>width, height</code></td><td>Ses pixels.</td></tr>
+                <tr><td><code>stride</code></td><td>Octets d’une rangée à la suivante.</td></tr>
+                <tr><td><code>format</code></td><td><code>LFE_FORMAT_*</code>. Les surfaces sont en BGRA.</td></tr>
+                <tr><td><code>scale</code></td><td>Ses pixels par pixel CSS.</td></tr>
+                <tr><td><code>dirty_count, dirty</code></td><td>Les rectangles changés depuis <code>since</code>.</td></tr>
+                <tr><td><code>pixels</code></td><td>Pour <code>acquire</code> en pixels : les rangées.</td></tr>
+                <tr><td><code>surface</code></td><td>Pour une autre sorte : la surface.</td></tr>
+                <tr><td><code>token</code></td><td>Ce que prend <code>lfe_view_release</code>. 0 : rien à rendre.</td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_target</code></h3>
+        <p>Votre texture, pour <code>lfe_view_fill</code>. 64 octets.</p>
+        <table>
+            <thead><tr><th>Champ</th><th>Contenu</th></tr></thead>
+            <tbody>
+                <tr><td><code>size</code></td><td><code>sizeof</code></td></tr>
+                <tr><td><code>kind</code></td><td><code>LFE_TARGET_*</code></td></tr>
+                <tr><td><code>width, height</code></td><td>La taille de la texture, qui doit être celle de l’image.</td></tr>
+                <tr><td><code>texture</code></td><td>OpenGL : son nom. Metal : <code>id&lt;MTLTexture&gt;</code>. D3D11 : <code>ID3D11Texture2D*</code>.</td></tr>
+                <tr><td><code>context</code></td><td>D3D11 : le contexte immédiat. Sinon <code>NULL</code>.</td></tr>
+                <tr><td><code>gl</code></td><td>OpenGL : trouve les fonctions. <code>NULL</code> : celles du système sur macOS.</td></tr>
+                <tr><td><code>reserved</code></td><td><code>NULL</code></td></tr>
+            </tbody>
+        </table>
+        <h3><code>lfe_reply</code> et les types de fonctions</h3>
+        <p><code>lfe_reply</code> est ce dans quoi votre fonction répond ; vous n’en créez jamais. <code>lfe_function</code> est <code>(context, name, arguments, length, reply)</code>, <code>lfe_wake</code> est <code>(context, view)</code>, et <code>lfe_gl_function</code> donne une fonction OpenGL par son nom, comme <code>glfwGetProcAddress</code>.</p>
+
+        <h2>Les limites</h2>
+        <ul>
+            <li>Un nom, un chemin ou la raison d’un échec : 32 Kio. Du texte tapé d’un coup : 1 Mio. Un JSON : 8 Mio. Une page ou un fichier donné en texte : 64 Mio. Au-delà, c’est <code>LFE_INVALID_ARGUMENT</code>.</li>
+            <li>Au plus 4096 événements attendent, ou 32 Mio. Une de vos pages a au plus 4096 valeurs, 64 Mo en tout.</li>
+        </ul>
+    </Page>;
+}

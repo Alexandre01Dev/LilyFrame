@@ -1,0 +1,63 @@
+// The paper sign, cut to a point on the side of the lighter window, and the twine it hangs from.
+// MOSS has no clip-path: the paper stops short of the point, and a drawing in the markup is the point.
+tokens {
+    paper: #F3EAD0
+    on-paper: #33270F
+    twine: #CDBF9B
+    twine-edge: #5F5743
+    app: #292623
+    bar: #1F1D1A
+}
+
+page { * { box-sizing: border-box } }
+
+style sign-paper {
+    position: relative
+    width: max-content
+    min-width: 114px
+    min-height: 60px
+    padding: 15px 10px 0 24px
+    text-align: center
+    white-space: nowrap
+    color: on-paper
+    background: linear-gradient(90deg, transparent 19px, paper 19px)
+    variant back { padding: 15px 24px 0 10px; background: linear-gradient(270deg, transparent 19px, paper 19px) }
+    // on a twine: x and y are the point of the twine that carries it, lean the slope of the twine there
+    variant tied {
+        position: absolute
+        left: var(x)
+        top: var(y)
+        transform-origin: 50% 6px
+        transform: translate(-50%, -6px) rotate(var(lean))
+        pointer-events: none
+    }
+}
+style sign-point { position: absolute; top: 0; left: 0; width: 20px; height: 100%; fill: paper; variant back { left: auto; right: 0 } }
+style sign-number { display: block; font-weight: 500; font-size: 22px; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums }
+style sign-word { display: block; margin-top: 3px; font-size: 14.5px; line-height: 1.1 }
+
+// three strokes on one path, then a ring at each end. It comes after the sign: the twine passes over the paper
+style sign-twine { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none }
+style sign-strand {
+    stroke: twine-edge
+    stroke-width: 3.8px
+    variant part: edge | body | light {
+        body { stroke: twine; stroke-width: 2.6px }
+        light { stroke: paper; stroke-width: 1.3px; stroke-dasharray: 2.4 4.4 }
+    }
+}
+style sign-ring { fill: app; stroke: twine; stroke-width: 2.4px }
+
+// ---- the workshop only
+style sign-hang { display: flex; direction: row; width: min(100vw - 36px, clamp(354px, 35vw - 65px, 440px)); height: 158px }
+style sign-stub {
+    position: relative
+    z-index: 1
+    flex: 1
+    height: 112px
+    radius: 10px
+    background: linear-gradient(180deg, bar 27px, app 27px)
+    shadow: inset 0 0 0 0.5px #ffffff24
+    variant low { margin-top: 36px }
+}
+style sign-gap { position: relative; flex: none; width: 190px; variant long { width: 240px } }

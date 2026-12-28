@@ -1,0 +1,15 @@
+/* A blue-green ground for one object that is being explained. It takes the width it is given, and what lies on it follows that width. */
+.panel{container-type:inline-size;display:grid;place-items:center;overflow:hidden;border-radius:18px;background:var(--lagoon)}
+.panel>.soon{padding:24px;font-weight:500;font-size:20px;line-height:1.3;text-align:center;color:var(--text)}
+/* an object, and the lines of code that make it: each pair is tied to its part by a rule, at the height --at of the object */
+.panel>.linked{display:grid;grid-template-columns:auto auto;column-gap:100px;padding:20px}
+.panel .code{display:grid;align-content:start}.panel .code li{grid-area:1/1;position:relative;display:grid;align-content:center;height:0;margin-top:var(--at)}
+.panel .code li::before{content:"";position:absolute;right:calc(100% + 12px);top:-.75px;width:80px;border-top:1.5px solid #EFF7F266}
+.panel .code code{display:block;font:400 15px/1.45 JB,monospace;font-variant-ligatures:none;white-space:pre}.panel .code i{font-style:normal;color:#FFB3D0}.panel .code b{font-weight:400;color:#FFE9C4}
+.panel .code s{display:inline-block;width:.85em;height:.85em;margin-right:.45em;border-radius:.25em;vertical-align:-.08em;box-shadow:0 0 0 1.5px #FFFFFF80}
+@container(max-width:619px){.panel>.linked{grid-template-columns:auto;gap:12px;padding:20px 20px 14px}.panel .code li{grid-area:auto;height:auto;margin:0;padding:6px 2px}.panel .code li::before{content:none}.panel .code code{font-size:13.5px}}
+
+/* the workshop only */
+#panel .states{display:grid;grid-template-columns:354px minmax(0,1fr);align-items:stretch;gap:24px 44px}#panel .wide{grid-column:1/-1}#panel .state:not(.wide){display:grid;grid-template-rows:1fr auto}
+#panel .narrow .window{height:140px}
+@media(max-width:1000px){#panel .states{grid-template-columns:minmax(0,1fr)}#panel .panel:has(.soon){min-height:190px}}

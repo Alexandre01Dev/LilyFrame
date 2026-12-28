@@ -1,0 +1,105 @@
+include std.dom;
+include "race.moss" as s;
+import kit.{tr};
+import button.{Button, Link};
+import bar.{to};
+import room.{width};
+
+// Compiled before, open sooner: one small interface opened twice, side by side, on one clock. At rest both are open and say what was
+// measured. The figures: docs/embedding.md, "What a small interface costs", 23 December 2026, in ms.
+record Opening { first: Int, last: Int }
+const OURS = Opening(first: 46, last: 52);
+const THEIRS = Opening(first: 208, last: 231);
+const SLOW = 15.0;
+
+fun middle(o: Opening): Float { return Float(o.first + o.last) / 2.0; }
+/// How much of the track a bar fills: the track is the longest opening measured.
+fun share(o: Opening): Float { return middle(o) / Float(THEIRS.last); }
+
+fun columns(): Bool { return width() > 980; }
+fun small(): Bool { return width() <= 620; }
+
+fun Thing(name: String, count: String, epic: Bool = false): Node {
+    return <li class={s.raceThing(small: small())}><span class={s.raceRank(epic: epic)}>{name}</span><span class={s.raceCount}>{count}</span></li>;
+}
+
+/// The interface of the measure.
+fun Hud(open: fun(): Bool): Node {
+    return <div class={s.raceScreen(small: small())}>
+        <div class={s.raceHud(small: small(), shut: !open())}>
+            <p class={s.raceLife}><span>{tr(fr: "Vie", en: "Health")}</span><b>72</b></p>
+            <i class={s.raceGauge(small: small())}></i>
+            <ul class={s.raceBag}>
+                <Thing name={tr(fr: "Potion de soin", en: "Healing potion")} count="3"/>
+                <Thing name={tr(fr: "Nénuphar", en: "Water lily")} count="1" epic={true}/>
+            </ul>
+        </div>
+    </div>;
+}
+
+export fun Race(): Node {
+    // at: the time on the clock, in ms. phase: rest, ready (both are shut, the clock is at 0), run
+    state at: Float = 0.0;
+    state phase = "rest";
+    var turn: Int = 0;
+    const opened = fun(o: Opening): Bool { return phase == "rest" || (phase == "run" && at >= middle(o)); };
+    const bar = fun(o: Opening, ours: Bool): Element {
+        const it = <i class={s.raceBar(ours: ours, empty: phase == "ready")}></i>;
+        it.style.setProperty("--share", str(share(o) * 100.0) + "%");
+        it.style.setProperty("--takes", str(middle(o) * SLOW) + "ms");
+        return it;
+    };
+    const mine = bar(OURS, true);
+    const theirs = bar(THEIRS, false);
+    // a page has no clock in Froglet: the longest bar grows at an even pace, and its length is the time
+    const follow = fun(mark: Int, again: fun(Int): Void): Void {
+        if (mark != turn || phase != "run") { return; }
+        const track = theirs.parentElement;
+        const whole = if (track == null) 0 else track.clientWidth;
+        if (whole == 0) { phase = "rest"; return; }
+        const now = Float(theirs.getBoundingClientRect().width) / Float(whole) * Float(THEIRS.last);
+        // one pixel short of the end is the end
+        if (now + Float(THEIRS.last) / Float(whole) >= middle(THEIRS)) {
+            at = middle(THEIRS);
+            setTimeout(fun() { if (mark == turn) { phase = "rest"; } }, 170);
+            return;
+        }
+        at = now;
+        setTimeout(fun() { again(mark); }, 16);
+    };
+    var walk: fun(Int): Void = fun(mark: Int): Void { };
+    walk = fun(mark: Int): Void { follow(mark, walk); };
+    const play = fun(): Void {
+        turn = turn + 1;
+        const mark = turn;
+        at = 0.0;
+        phase = "ready";
+        setTimeout(fun() { if (mark == turn) { phase = "run"; setTimeout(fun() { walk(mark); }, 16); } }, 250);
+    };
+    const said = fun(o: Opening): String { return if (opened(o)) str(o.first) + tr(fr: " à ", en: " to ") + str(o.last) else str(Int(at)); };
+    const side = fun(o: Opening, ours: Bool, name: fun(): String, line: Element): Node {
+        return <div class={s.raceSide} aria-hidden="true">
+            <p class={s.raceName(small: small())}>{name()}</p>
+            <Hud open={fun(): Bool { return opened(o); }}/>
+            <p class={s.raceClock(small: small())}><b class={s.raceTime(ours: ours, small: small())}>{said(o)}</b> ms</p>
+            <div class={s.raceTrack}>{line}</div>
+        </div>;
+    };
+    return <section class={s.raceView} id="race">
+        <div class={s.raceTop(columns: columns())}>
+            <div class={s.raceWords(columns: columns())}>
+                <h2 class={s.raceTitle}><span class={s.raceLine}>{tr(fr: "Compilé avant.", en: "Compiled before.")}</span> <span class={s.raceLine}>{tr(fr: "Ouvert plus vite.", en: "Open sooner.")}</span></h2>
+                <p class={s.raceLead}>{tr(fr: "Une interface écrite en Froglet est compilée avant la livraison, comme un programme. Sur la machine de l’utilisateur, il n’y a pas de JavaScript à démarrer.", en: "An interface written in Froglet is compiled before you ship it, like a program. On the user’s machine there is no JavaScript to start.")}</p>
+                <div class={s.raceAgain}><Button says={tr(fr: "Revoir au ralenti", en: "Watch again, slowed down")} onPress={play}/></div>
+                <p class={s.raceMore}>{tr(fr: "Vous avez déjà du JavaScript ?", en: "You already have JavaScript?")} <Link says={tr(fr: "Voir le projet Unbound", en: "See the Unbound project")} href={to("computer/page/")}/></p>
+            </div>
+            <div class={s.raceSides(columns: columns(), small: small())}>
+                <p class={s.raceAloud}>{tr(fr: "En Froglet, compilé : ouvert en 46 à 52 millisecondes. Avec JavaScript : 208 à 231 millisecondes.", en: "In Froglet, compiled: opens in 46 to 52 milliseconds. With JavaScript: 208 to 231 milliseconds.")}</p>
+                {side(OURS, true, fun(): String { return tr(fr: "En Froglet, compilé", en: "In Froglet, compiled"); }, mine)}
+                {side(THEIRS, false, fun(): String { return tr(fr: "Avec JavaScript", en: "With JavaScript"); }, theirs)}
+                <p class={s.raceSlow(shown: phase != "rest")} aria-hidden="true">{tr(fr: "Ralenti 15 fois", en: "Slowed down 15 times")}</p>
+            </div>
+        </div>
+        <div class={s.raceSmall(columns: columns())}><p class={s.raceNote}>{tr(fr: "La même barre de vie et le même sac, écrits en Froglet, puis en HTML, CSS et JavaScript, affichés les deux fois par LilyFrame. Mesuré le 23 décembre 2026 sur un Mac Apple silicon sous macOS 27, occupé par d’autres travaux : 300 par 260, dessinés en mémoire par le processeur.", en: "The same health bar and the same bag, written in Froglet, then in HTML, CSS and JavaScript, both shown by LilyFrame. Measured on 23 December 2026 on an Apple silicon Mac with macOS 27, busy with other work: 300 by 260, drawn in memory by the processor.")}</p></div>
+    </section>;
+}

@@ -78,13 +78,13 @@ function sentenceOf(text, terms, most = 190) {
     const sentences = text.split(/(?<=[.!?\u3002\u061f])\s+|\n+/).filter(Boolean);
     if (sentences.length === 0) return [];
     // Without any of the words, the text is told from its beginning.
-    let best = text.replace(/\n+/g, " ");
+    let best = text.replace(/\n+/g, " ").replaceAll(" \u00b7 ", ", ");
     let top = 0;
     for (const sentence of sentences) {
         const read = fold(sentence);
         // A line of a table (extract.mjs) says less than a sentence.
         const score = terms.reduce((sum, term) => sum + (fit(read, term.forms) >= 2 ? term.rare ?? 1 : 0), 0) * (sentence.includes(" \u00b7 ") ? 0.6 : 1);
-        if (score > top) [best, top] = [sentence, score];
+        if (score > top) [best, top] = [sentence.replaceAll(" \u00b7 ", ", "), score];
     }
     // The places of the words in it, then as much of the sentence as one line or two can hold around the first.
     const read = fold(best);

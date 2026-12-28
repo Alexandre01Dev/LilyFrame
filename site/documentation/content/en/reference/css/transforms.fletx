@@ -1,0 +1,56 @@
+include std.dom;
+import site.{Page, Lead, Example};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A transform moves, turns, grows or leans a box after the page has been laid out: its neighbours stay where they are.</Lead>
+        <Example id="reference/css/transforms"/>
+        <p>Change an angle of the hand of cards, or point at the green card to turn it over.</p>
+        <h2>Move, turn, grow</h2>
+        <h3><code>translate</code>, <code>rotate</code>, <code>scale</code></h3>
+        <p>Three properties, one each, that you can change and animate on their own. <code>translate: 20px 10px</code>, <code>rotate: 12deg</code> or <code>rotate: y 45deg</code>, <code>scale: 1.2</code> or <code>scale: 1.5 0.8</code>.</p>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <h3><code>transform</code></h3>
+        <p>A list of moves, whose order counts: <code>rotate(20deg) translate(30px)</code> moves along the turned axis.</p>
+        <table><thead><tr><th>Value</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>translate()</code>, <code>translateX()</code>, <code>translate3d()</code></td><td>Moves.</td></tr>
+            <tr><td><code>rotate()</code>, <code>rotateX()</code>, <code>rotate3d()</code></td><td>Turns, flat or in depth.</td></tr>
+            <tr><td><code>scale()</code></td><td>Grows or shrinks; <code>scale(-1, 1)</code> mirrors.</td></tr>
+            <tr><td><code>skew()</code>, <code>skewX()</code></td><td>Leans.</td></tr>
+            <tr><td><code>matrix()</code>, <code>matrix3d()</code></td><td>All of it in numbers.</td></tr>
+            <tr><td><code>perspective(200px)</code></td><td>Depth, for this box.</td></tr>
+        </tbody></table>
+        <p>First value: <code>none</code>. Not passed to the children.</p>
+        <h3><code>transform-origin</code></h3>
+        <p>The point that stays still: <code>bottom center</code>, <code>left top</code>, <code>100% 100%</code>.</p>
+        <p>First value: <code>50% 50%</code>. Not passed to the children.</p>
+        <h3><code>transform-box</code></h3>
+        <p>Says which box the percentages of the two properties above are measured on: <code>border-box</code>, <code>content-box</code>, or for SVG shapes <code>fill-box</code>, <code>stroke-box</code>, <code>view-box</code>.</p>
+        <p>First value: <code>view-box</code>. Not passed to the children.</p>
+        <h2>Depth</h2>
+        <h3><code>perspective</code>, <code>perspective-origin</code></h3>
+        <p><code>perspective: 600px</code> on the parent gives its children depth: the smaller the number, the stronger. <code>perspective-origin</code> moves the point one looks from.</p>
+        <p>First value: <code>none</code>, <code>50% 50%</code>. Not passed to the children.</p>
+        <h3><code>transform-style</code></h3>
+        <p><code>preserve-3d</code> lets the children keep their own depth, and cross each other; <code>flat</code> lays them on the parent.</p>
+        <p>First value: <code>flat</code>. Not passed to the children.</p>
+        <h3><code>backface-visibility</code></h3>
+        <p><code>hidden</code> hides a box seen from behind: that is how a card has two sides.</p>
+        <p>First value: <code>visible</code>. Not passed to the children.</p>
+        <h2>Along a path</h2>
+        <p>A box can follow a line, and a transition or an animation moves it along.</p>
+        <h3><code>offset-path</code>, <code>offset-distance</code></h3>
+        <p><code>offset-path: path("M10 80 C 40 0 110 0 140 80")</code>, <code>circle(40px at 50% 50%)</code> or <code>ray(90deg)</code>; <code>offset-distance</code> says how far along: <code>0%</code> to <code>100%</code>.</p>
+        <p>First value: <code>none</code>, <code>0</code>. Not passed to the children.</p>
+        <h3><code>offset-rotate</code>, <code>offset-anchor</code>, <code>offset-position</code></h3>
+        <p><code>offset-rotate: auto</code> turns the box with the path, <code>reverse</code> backwards, <code>0deg</code> never. <code>offset-anchor</code> is the point of the box that sits on the line, <code>offset-position</code> where a <code>ray()</code> starts.</p>
+        <h3><code>offset</code></h3>
+        <p>Sets the five at once: <code>offset: path("…") 60% auto</code>.</p>
+        <h2>Zoom and hints</h2>
+        <h3><code>zoom</code></h3>
+        <p>Unlike <code>scale</code>, <code>zoom: 1.5</code> takes the room that it needs: the neighbours move.</p>
+        <p>First value: <code>1</code>. Not passed to the children.</p>
+        <h3><code>will-change</code></h3>
+        <p>Says in advance what will move: <code>will-change: transform</code>. It changes nothing to what you see.</p>
+    </Page>;
+}

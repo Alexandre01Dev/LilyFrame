@@ -59,7 +59,7 @@ export function define(root, ids, sentences = false) {
                 element.id = names[0];
                 ids.add(names[0]);
             }
-            const note = cut(element.children.slice(1).map(words).filter(Boolean).join(" · "));
+            const note = cut(element.children.slice(1).map(words).filter(Boolean).join(", "));
             for (const name of names) found.push({ name, id: element.id || section, note });
         }
         // "pushBack(value) and pushFront(value) add at either end": members told in a sentence, under the name of their type.

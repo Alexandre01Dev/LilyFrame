@@ -1,0 +1,54 @@
+include std.dom;
+import site.{Page, Lead, Run, Code, Care, Shot, Excerpt, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A plugin is a library of yours that the page can call. The same page also shows a file in the file manager of the system.</Lead>
+        <Shot src="examples/reference/host/plugins/output/html.png" alt="A window titled A plugin in C, with three lines: Hello Mint, hello, Event: 1">
+            Two answers of the plugin, then one event that it sent.
+        </Shot>
+        <Excerpt id="reference/host/plugins" file="notes.js" lines="10-14"/>
+
+        <h2>Build it and load it</h2>
+        <Run command={"clang -dynamiclib notes/hello.c -o hello.dylib\nfroglight --site notes --app --plugin hello=hello.dylib"} on="macOS"/>
+        <p><code>--plugin name=library</code> loads the library and gives the page the <code>plugin</code> permission. Only this option loads a plugin: nothing in the folder of a page can.</p>
+        <Care>A plugin is native code: it can do everything that you can. Load your own.</Care>
+
+        <h2>Call it</h2>
+        <p>Each plugin is under its name, in <code>lilyframe.plugins</code>, one of the names of <Xref page="reference/host">the desktop host</Xref>.</p>
+        <table>
+            <thead><tr><th>What you write</th><th>What you get</th></tr></thead>
+            <tbody>
+                <tr><td><code>plugins.hello.call(op, arg)</code></td><td>the text that the plugin answered</td></tr>
+                <tr><td><code>plugins.hello.json(op, arg)</code></td><td>the answer read as JSON; an answer <code>{"{"}"e":…{"}"}</code> is thrown as an error</td></tr>
+                <tr><td><code>plugins.hello.onEvent(fn)</code></td><td>hears what the plugin sends; returns a function that stops</td></tr>
+                <tr><td><code>plugins.hello.toBase64(bytes)</code></td><td>bytes as text</td></tr>
+                <tr><td><code>plugins.hello.fromBase64(text)</code></td><td>text as bytes</td></tr>
+            </tbody>
+        </table>
+        <p><code>op</code> and <code>arg</code> are texts. A plugin that fails without a word answers <code>{"{"}"e":"EIO"{"}"}</code>.</p>
+
+        <h2>Write one</h2>
+        <p>A plugin exports C functions. The first three are required.</p>
+        <table>
+            <thead><tr><th>Function</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>lf_plugin_abi_version</code></td><td>returns 1</td></tr>
+                <tr><td><code>lf_plugin_call</code></td><td>receives <code>op</code> and <code>arg</code>, gives an answer</td></tr>
+                <tr><td><code>lf_plugin_free</code></td><td>frees an answer</td></tr>
+                <tr><td><code>lf_plugin_init</code></td><td>optional: receives a function that wakes the application, then the folders of the page</td></tr>
+                <tr><td><code>lf_plugin_poll</code></td><td>optional: gives the event that waits, as JSON</td></tr>
+                <tr><td><code>lf_plugin_shutdown</code></td><td>optional: called when the plugin stops</td></tr>
+            </tbody>
+        </table>
+        <Excerpt id="reference/host/plugins" file="hello.c" fold={14}/>
+
+        <h2>Show a file in the file manager</h2>
+        <p><code>shell.showItemInFolder(path)</code> opens the file manager of the system with the file selected. It needs a folder given with <code>fs</code> or <code>fs-read</code>, a path inside it, and a click.</p>
+        <Code file="notes.js" text={"button.onclick = () => {\n" +
+            "  lily.shell.showItemInFolder(folder + '/lily.txt');\n" +
+            "};"}/>
+        <p>A path outside the folders is refused with <code>EACCES: shell.reveal /etc/hosts EACCES</code>, and a missing file with <code>ENOENT</code>.</p>
+        <p><strong>It says that <code>fs</code> was not granted, and you gave it.</strong> The call did not come during a click. Call it directly in the handler, before any dialog.</p>
+    </Page>;
+}

@@ -1,0 +1,11 @@
+include std.dom;
+include "book.css" as css;
+import jar.{Dots};
+import orders.{Order};
+
+export fun Row(order: Order): Node {
+    return <li data-step={str(order.step)}>
+        <b>{order.name}</b>
+        <Dots jars={order.jars}/>
+    </li>;
+}

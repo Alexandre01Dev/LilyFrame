@@ -1,0 +1,45 @@
+// from: 69e6004b
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Xref, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>Un socket est une connexion qui reste ouverte : la page et le serveur parlent chacun quand ils le veulent. On en crée un avec <code>new WebSocket(adresse)</code>.</Lead>
+        <Example id="reference/web/sockets"/>
+        <p>Celui-ci a besoin d’un serveur : il n’a donc pas de fenêtre ici. Ces fichiers parlent à un serveur sur le port 8747 de votre ordinateur, qui renvoie ce qu’il reçoit.</p>
+
+        <h2>Ouvrir le passage</h2>
+        <p>Un socket se sert du réseau : il demande la même <Term id="permission">permission</Term> que <Xref page="reference/web/fetch">fetch</Xref>, <code>--net-local</code> avec le port pour un serveur sur cet ordinateur, <code>--net</code> avec l’adresse pour un autre.</p>
+        <Run command="froglight --site notes --net-local 8747"/>
+        <Run command="froglight --site notes --net wss://pond.example"/>
+        <p>Les noms sont dans <Xref page="reference/permissions">les permissions</Xref>. Une page servie en <code>https</code> se sert de <code>wss</code>, et non de <code>ws</code>.</p>
+
+        <h2>Parler et écouter</h2>
+        <p>Attendez <code>open</code> avant d’envoyer. Un message est du texte, ou des octets : réglez <code>binaryType</code> sur <code>"arraybuffer"</code> pour recevoir les octets en <code>ArrayBuffer</code> à la place d’un <code>Blob</code>.</p>
+        <Code type="js" text={"socket.binaryType = \"arraybuffer\";\n" +
+            "socket.onopen = () => socket.send(new Uint8Array([1, 2, 3]));\n" +
+            "socket.onmessage = (event) => {\n" +
+            "  console.log(new Uint8Array(event.data));\n" +
+            "};"}/>
+
+        <h2>Fermer</h2>
+        <p><code>socket.close(1000, "bye")</code> ferme poliment. Quand l’autre côté ou le réseau ferme, <code>onclose</code> donne un <code>code</code>, une <code>reason</code> et <code>wasClean</code>. Pour se reconnecter, on crée un nouveau socket.</p>
+
+        <h2>L’interface</h2>
+
+        <h3><code>WebSocket</code></h3>
+        <p>Une connexion. Ses événements sont <code>open</code>, <code>message</code>, <code>error</code> et <code>close</code>, décrits avec les autres <Xref page="reference/web/events">événements</Xref>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>send</code></td><td>Envoie du texte, un <code>Blob</code>, un <code>ArrayBuffer</code> ou un tableau typé.</td></tr>
+                <tr><td><code>close</code></td><td>Met fin à la connexion, avec un code et une raison si vous le voulez.</td></tr>
+                <tr><td><code>readyState</code>, <code>CONNECTING</code>, <code>OPEN</code>, <code>CLOSING</code>, <code>CLOSED</code></td><td>Où elle en est, et les quatre valeurs possibles.</td></tr>
+                <tr><td><code>bufferedAmount</code></td><td>Les octets pas encore partis.</td></tr>
+                <tr><td><code>url</code>, <code>protocol</code>, <code>extensions</code>, <code>binaryType</code></td><td>L’adresse, ce qui a été convenu, et la forme des octets reçus.</td></tr>
+                <tr><td><code>onopen</code>, <code>onmessage</code>, <code>onerror</code>, <code>onclose</code></td><td>Une fonction par événement.</td></tr>
+            </tbody>
+        </table>
+        <p>Les messages entre parties d’une même page, ou entre une page et ses <Term id="worker">workers</Term>, n’ont pas besoin du réseau : voyez <Xref page="reference/web/workers">les workers et les messages</Xref>.</p>
+    </Page>;
+}

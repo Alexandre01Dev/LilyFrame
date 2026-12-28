@@ -1,0 +1,34 @@
+:root { color-scheme: light dark; }
+body {
+  margin: 0;
+  background: light-dark(#dff3e4, #0f2019);
+  color: light-dark(#1b2130, #e3efe8);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+header {
+  padding: 12px 20px;
+  padding-top: calc(12px + env(safe-area-inset-top, 0px));
+  background: light-dark(#c9e8d2, #16301f);
+}
+h1 { margin: 0; font-size: 17px; }
+main { display: grid; gap: 10px; padding: 16px 20px; }
+article {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: light-dark(#ffffff, #172b23);
+}
+p { margin: 0; }
+button {
+  min-height: 44px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 10px;
+  background: light-dark(#1f7a45, #6fce8b);
+  color: light-dark(#ffffff, #0f2019);
+  font: inherit;
+  cursor: pointer;
+}
+@media (width > 600px) {
+  main { grid-template-columns: 1fr 1fr; }
+  button { grid-column: 1 / -1; justify-self: start; }
+}

@@ -1,0 +1,19 @@
+{
+    "id": "learn/10-motion/5-calm",
+    "folder": "record",
+    "after": "learn/10-motion/4-words",
+    "order": [
+        "record.css",
+        "record.fletx",
+        "index.html",
+        "record.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web record -o out\nfroglight --site out --size 380x480",
+        "html": "froglight --site record --size 380x480",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 480
+    }
+}

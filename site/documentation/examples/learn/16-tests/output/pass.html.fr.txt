@@ -1,0 +1,4 @@
+  ok  trois amis partagent 30 (1 ms)
+  ok  un ami de plus arrive (114 ms)
+  ok  10 pour trois (128 ms)
+froglight test: 3 passed, 0 failed, 3 in all, 243 ms

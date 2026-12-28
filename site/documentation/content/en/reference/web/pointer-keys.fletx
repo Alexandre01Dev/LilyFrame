@@ -1,0 +1,69 @@
+include std.dom;
+import site.{Page, Lead, Example, Code, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>The mouse, a finger and a pen send the same pointer events, and keys send theirs.</Lead>
+        <Example id="reference/web/pointer-keys"/>
+        <p>Click in the box, then press a key. The dot goes where you pointed.</p>
+
+        <h2>Follow the pointer</h2>
+        <p><code>pointerdown</code>, <code>pointermove</code> and <code>pointerup</code> cover every device. <code>clientX</code> and <code>clientY</code> count from the corner of the window.</p>
+        <Code type="js" text={"pad.addEventListener(\"pointermove\", (event) => {\n" +
+            "  console.log(event.clientX, event.clientY);\n" +
+            "});"}/>
+        <p>In Froglet: <code>e.clientX</code> inside <code>addEventListener("pointermove", …)</code>, see <Xref page="learn/05-scripts">the lesson on scripts</Xref>.</p>
+
+        <h2>Drag something</h2>
+        <p>Capture the pointer at the press: the moves keep coming to your element, even outside it.</p>
+        <Code type="js" text={"pad.addEventListener(\"pointerdown\", (event) => {\n" +
+            "  pad.setPointerCapture(event.pointerId);\n" +
+            "});"}/>
+        <p>On a touch screen, give the element <code>touch-action: none</code> in the style sheet so that the finger drags it and does not scroll the page.</p>
+
+        <h2>Read a key</h2>
+        <p><code>key</code> is what was typed, <code>code</code> is the place of the key on the keyboard. An element hears keys when it has the focus; <code>tabindex="0"</code> lets any element take it.</p>
+        <Code type="js" text={"document.addEventListener(\"keydown\", (event) => {\n" +
+            "  if ((event.ctrlKey || event.metaKey)\n" +
+            "      && event.key === \"s\") {\n" +
+            "    event.preventDefault();\n" +
+            "  }\n" +
+            "});"}/>
+        <p><code>metaKey</code> is the Command key of a Mac.</p>
+
+        <h2>What each event carries</h2>
+        <table>
+            <thead><tr><th>Kind</th><th>What to know</th></tr></thead>
+            <tbody>
+                <tr><td><code>MouseEvent</code></td><td><code>clientX</code>, <code>pageX</code>, <code>offsetX</code>, <code>button</code>, <code>buttons</code>, <code>movementX</code>, <code>shiftKey</code>, <code>ctrlKey</code>, <code>altKey</code>, <code>metaKey</code></td></tr>
+                <tr><td><code>PointerEvent</code></td><td><code>pointerId</code>, <code>pointerType</code>, <code>pressure</code>, <code>width</code>, <code>height</code>, <code>tiltX</code>, <code>isPrimary</code>, <code>getCoalescedEvents()</code></td></tr>
+                <tr><td><code>WheelEvent</code></td><td><code>deltaX</code>, <code>deltaY</code>, <code>deltaMode</code></td></tr>
+                <tr><td><code>KeyboardEvent</code></td><td><code>key</code>, <code>code</code>, <code>repeat</code>, <code>location</code>, <code>isComposing</code>, <code>getModifierState(name)</code></td></tr>
+                <tr><td><code>FocusEvent</code></td><td><code>relatedTarget</code>, the other element</td></tr>
+                <tr><td><code>TouchEvent</code></td><td><code>touches</code>, <code>targetTouches</code>, <code>changedTouches</code></td></tr>
+            </tbody>
+        </table>
+
+        <h2>The interfaces</h2>
+        <p>On a touch screen, the finger also sends <code>touchstart</code>, <code>touchmove</code> and <code>touchend</code>, with the two interfaces below. For new code, pointer events are enough.</p>
+        <h3><code>Touch</code></h3>
+        <p>One finger on the screen, read from <code>event.touches[0]</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>identifier</code></td><td>The same from start to end</td></tr>
+                <tr><td><code>target</code></td><td>Where it started</td></tr>
+                <tr><td><code>clientX</code>, <code>clientY</code>, <code>pageX</code>, <code>screenX</code></td><td>Its place</td></tr>
+                <tr><td><code>radiusX</code>, <code>radiusY</code>, <code>rotationAngle</code>, <code>force</code></td><td>Its shape and pressure</td></tr>
+            </tbody>
+        </table>
+        <h3><code>TouchList</code></h3>
+        <p>The fingers of a touch event: <code>touches</code>, <code>targetTouches</code>, <code>changedTouches</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item(i)</code>, <code>[i]</code></td><td>Count and read</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}

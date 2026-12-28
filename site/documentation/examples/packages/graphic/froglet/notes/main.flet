@@ -1,0 +1,27 @@
+include std.dom;
+include "index.html" as page;
+include lilyframe.graphic;
+import pond.{Pond};
+
+fun start() {
+    const canvas: Element? = document.getElementById("pond");
+    const gl: Graphic? = openGl(canvas);
+    if (gl == null || canvas == null) {
+        return;          // no WebGL2: the words stay
+    }
+    const square = gl.geometry();
+    square.floats("position", [-1.0, -1.0, 0.0, 1.0, -1.0, 0.0,
+        1.0, 1.0, 0.0, -1.0, 1.0, 0.0]);
+    square.floats("uv",
+        [0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0], size: 2);
+    square.indices([0, 1, 2, 0, 2, 3]);
+    const pond = Pond(time: 0.0);
+    gl.loop(fun(dt: Float) {
+        pond.time += dt;
+        pond.wide = Float(canvas.clientWidth) / Float(canvas.clientHeight);
+        gl.clear(0.0, 0.0, 0.0);
+        gl.draw(square, pond);
+    });
+}
+
+start();

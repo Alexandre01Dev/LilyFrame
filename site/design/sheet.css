@@ -1,0 +1,12 @@
+/* The workshop: how the pieces are shown, one after the other. Nothing here is part of a piece. */
+.sheet{padding:0 max(clamp(18px,4vw,60px),calc(50% - 780px)) 90px}
+.piece{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:28px clamp(36px,5vw,90px);padding-top:clamp(56px,9vh,84px);scroll-margin-top:0}
+.piece>.about{align-self:start}
+.piece h2{font-weight:500;font-size:34px;line-height:1.08;letter-spacing:-.025em;text-wrap:balance}
+.piece .about p{margin-top:12px;font-size:17px;line-height:1.5;color:var(--text)}
+/* the states of a piece: each one lies on the night, with its name under it */
+.states{display:flex;flex-wrap:wrap;align-items:flex-start;gap:34px 44px;min-width:0}
+.state{min-width:0;max-width:100%}
+.state>figcaption{margin-top:12px;font-size:15px;line-height:1.35;color:var(--soft)}
+.state.wide{flex:1 0 100%}
+@media(max-width:900px){.piece{grid-template-columns:minmax(0,1fr)}.states{gap:28px 30px}}

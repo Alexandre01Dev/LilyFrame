@@ -1,0 +1,19 @@
+{
+    "id": "learn/07-text/4-weight",
+    "folder": "recipe",
+    "after": "learn/07-text/3-font",
+    "order": [
+        "recipe.css",
+        "recipe.fletx",
+        "index.html",
+        "recipe.js"
+    ],
+    "run": {
+        "froglet": "frog build --target web recipe -o out\nfroglight --site out --size 380x640",
+        "html": "froglight --site recipe --size 380x640",
+        "on": "Windows, macOS"
+    },
+    "window": {
+        "height": 464
+    }
+}

@@ -1,0 +1,122 @@
+// Two contents laid one on the other, and the pink line one drags between them. MOSS has no clip-path: each content is in a box as wide
+// as what the line leaves it (part, 0 to 1), and keeps the width of the whole inside it.
+tokens {
+    ink: #EFF7F2
+    pink: #F78BB6
+    pink-over: #FFA3C6
+    pink-down: #E97AA7
+    on-pink: #3B0B22
+    sun: #FFCF5C
+    amber: #F2B44E
+    tube: #10180F
+    paper: #F4F1E6
+}
+
+page { * { box-sizing: border-box } }
+
+style edge-split { position: relative; height: 100%; radius: inherit }
+style edge-view { position: absolute; top: 0; right: 0; bottom: 0; left: 0; overflow: hidden; radius: inherit }
+style edge-before { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% * var(part)); overflow: hidden }
+style edge-after { position: absolute; top: 0; bottom: 0; right: 0; width: calc(100% - 100% * var(part)); overflow: hidden }
+style edge-whole {
+    position: absolute; top: 0; bottom: 0; left: 0
+    width: calc(100% / max(var(part), 0.0001))
+    variant after { left: auto; right: 0; width: calc(100% / max(1 - var(part), 0.0001)) }
+}
+style edge-line { position: absolute; top: 0; bottom: 0; left: calc((100% - 3px) * var(part)); width: 3px; background: pink }
+
+// the slider the line stands for: the keyboard and screen readers use it, the hand never meets it
+style edge-slide { position: absolute; left: 0; bottom: 0; width: 100%; height: 44px; margin: 0; opacity: 0; pointer-events: none }
+
+style edge-pull { position: absolute; top: 0; bottom: 0; left: calc(100% * var(part)); width: 44px; margin-left: -22px; cursor: ew-resize; user-select: none }
+style edge-handle {
+    position: absolute
+    left: 3px
+    top: calc(var(grip) - 19px)
+    width: 38px
+    height: 38px
+    radius: 50%
+    background: pink
+    shadow: 0 2px 10px #0006
+    transition: transform 160ms cubic-bezier(0.2, 0.8, 0.3, 1), background-color 160ms ease-out
+    ::before { content: ""; position: absolute; left: 10px; top: 14.5px; width: 7px; height: 7px; border-left: 2px solid on-pink; border-bottom: 2px solid on-pink; transform: rotate(45deg) }
+    ::after { content: ""; position: absolute; right: 10px; top: 14.5px; width: 7px; height: 7px; border-left: 2px solid on-pink; border-bottom: 2px solid on-pink; transform: rotate(225deg) }
+    :hover { transform: scale(1.1); background: pink-over }
+    [data-show=hover] { transform: scale(1.1); background: pink-over }
+    variant keyed { outline: 3px solid sun; outline-offset: 3px }
+    variant held { transform: scale(1.1); background: pink-down; :hover { background: pink-down } }
+}
+
+// under the box, the name of each side
+style edge-ages { display: flex; justify: space-between; gap: 16px; margin: 28px 13px 0; font-weight: 500; font-size: 16.5px; line-height: 1.35 }
+
+// ---- the workshop only: a stock screen, old and new
+style edge-stand { variant roomy { display: grid; grid: minmax(0, 1fr) 360px } }
+style edge-screen { margin: 13px 13px 0; height: 300px; radius: 16px; shadow: 0 0 0 12px #1B3840, 0 0 0 13.5px #2E5A65 }
+style edge-tube {
+    height: 100%
+    padding: 18px clamp(16px, 2vw, 28px)
+    background: tube
+    color: amber
+    font: clamp(13px, 1vw, 14px) 1.5 JB, monospace
+}
+style edge-tube-name { height: 34px; line-height: 26px; border-bottom: 2px solid amber }
+style edge-tube-row {
+    display: grid
+    grid: 17% 1fr 15% 9%
+    align: center
+    height: 52px
+    white-space: nowrap
+    variant head { height: 26px; opacity: 0.8 }
+    variant low { background: amber; color: tube }
+}
+style edge-right { text-align: right }
+style edge-fresh { height: 100%; padding: 18px clamp(16px, 2vw, 28px); background: paper; color: #173036; font-size: clamp(13px, 1.04vw, 15px); line-height: 1.25 }
+style edge-fresh-name { height: 34px; line-height: 26px; font-weight: 500; font-size: clamp(18px, 1.4vw, 20px); letter-spacing: -0.02em }
+style edge-fresh-list { display: grid; gap: 5px; margin-top: 29px }
+style edge-fresh-row {
+    display: grid
+    grid: minmax(0, 1fr) 9% 35%
+    align: center
+    gap: 3%
+    height: 47px
+    padding: 0 9px
+    radius: 10px
+    background: #ffffff
+    variant roomy { grid: minmax(0, 1fr) 19% 10% 109px; padding: 0 12px }
+    variant low { background: #FFF0D2 }
+}
+style edge-fresh-item { display: block; font-weight: 500 }
+style edge-fresh-ref { font-size: 0.86em; color: #5B7378 }
+style edge-fresh-bar {
+    height: 8px
+    radius: 4px
+    background: linear-gradient(90deg, #4FB36B calc(var(full) * 100%), #DDE7E2 0)
+    variant low { background: linear-gradient(90deg, #E08A1E calc(var(full) * 100%), #F3DDB4 0) }
+}
+style edge-fresh-count { font-weight: 500; font-size: 1.15em; text-align: right; font-variant-numeric: tabular-nums }
+style edge-fresh-tag {
+    display: inline-block
+    padding: 3px clamp(6px, 0.6vw, 8px)
+    radius: 7px
+    background: #DDF1E2
+    color: #1C5A31
+    font-size: 0.92em
+    white-space: nowrap
+    variant low { background: amber; color: #3A2405 }
+}
+style edge-samples { padding: 0 6px; pointer-events: none; variant roomy { padding: 0 } }
+style edge-sample { position: relative; width: 136px; height: 98px; radius: 12px }
+style edge-sample-old { height: 100%; padding: 16px 14px; background: tube }
+style edge-sample-new { height: 100%; padding: 14px; background: paper }
+style edge-stroke {
+    height: 3px
+    margin-bottom: 8px
+    background: amber
+    variant look: long | short | full | rest {
+        long { width: 72px }
+        short { width: 50px }
+        full { width: 40px; height: 7px; margin: 0 0 6px auto; background: #4FB36B }
+        rest { width: 40px; height: 7px; margin: 0 0 0 auto; background: #DDE7E2 }
+    }
+}

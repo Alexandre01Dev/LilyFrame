@@ -1,0 +1,9 @@
+include std.env as env;
+include std.fs as fs;
+
+/// Keeps the ink of the flower in the folder of whoever uses the app.
+export fun keep(ink: String): Void {
+    const folder = (env.get("HOME") ?? env.get("USERPROFILE") ?? ".") + "/Carnet";
+    fs.createFolder(folder);
+    fs.writeText(folder + "/lotus.txt", ink);
+}

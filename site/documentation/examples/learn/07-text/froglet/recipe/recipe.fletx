@@ -1,0 +1,43 @@
+include std.dom;
+include "recipe.css" as css;
+
+export fun App(): Node {
+    state people = 4;
+
+    return <article>
+        <header>
+            <h1>Blackberry crumble</h1>
+            <p class={css.taste}>
+                The fruit bubbles, the crust cracks.
+            </p>
+        </header>
+        <main>
+            <div class={css.people}>
+                <button aria-label="One fewer"
+                    disabled={people == 1}
+                    onClick={() -> { people = people - 1; }}>
+                    −
+                </button>
+                <p>For {people}</p>
+                <button aria-label="One more"
+                    onClick={() -> { people = people + 1; }}>
+                    +
+                </button>
+            </div>
+            <div class={css.list}>
+                <b>{150 * people} g</b> <span>blackberries</span>
+                <b>{30 * people} g</b> <span>sugar</span>
+                <b>{45 * people} g</b> <span>flour</span>
+                <b>{30 * people} g</b> <span>butter</span>
+            </div>
+            <p>
+                Put the blackberries in a dish with half of the
+                sugar. With the tips of your fingers, rub the
+                butter into the flour and the rest of the sugar,
+                until it looks like wet sand. Spread it over the
+                fruit, without pressing. Bake for 35 minutes at
+                180 degrees, until juice comes up at the edge.
+            </p>
+        </main>
+    </article>;
+}

@@ -1,0 +1,57 @@
+tokens { ink: #1b2130; ground: #dff3e4; paper: #ffffff; line: #b9d3c2; leaf: #1f7a45 }
+tokens @dark { ink: #e3efe8; ground: #0f2019; paper: #172b23; line: #2f4a3e; leaf: #6fce8b }
+
+page {
+    body { margin: 0; background: ground; color: ink; font: 16px 1.5 system-ui, sans-serif }
+    h1 { margin: 0 0 16px; font-size: 26px }
+    form { display: flex; gap: 8px }
+}
+
+style page { max-width: 420px; margin: 0 auto; padding: 24px }
+
+style field {
+    flex: 1
+    min-width: 0
+    padding: 8px 12px
+    background: paper
+    color: ink
+    border: 1px solid line
+    radius: 8px
+    font: inherit
+}
+
+style add {
+    padding: 9px 16px
+    background: leaf
+    color: paper
+    border: 0
+    radius: 8px
+    font: inherit
+    :hover { opacity: 0.9 }
+}
+
+style list { margin: 18px 0; padding: 0; list-style: none }
+
+style line {
+    display: flex
+    align: center
+    gap: 10px
+    cursor: pointer
+    :focus-within { outline: 2px solid leaf }
+}
+
+style tick { position: absolute; opacity: 0 }
+
+style box {
+    width: 20px
+    height: 20px
+    box-sizing: border-box
+    border: 2px solid leaf
+    radius: 6px
+    variant full { background: leaf }
+}
+
+style row {
+    padding: 6px 0
+    variant done { opacity: 0.6; text-decoration: line-through }
+}

@@ -1,4 +1,4 @@
-// from: 30198aec
+// from: c6c81c23
 include std.dom;
 import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
 
@@ -7,7 +7,7 @@ export fun App(): Node {
         <Lead>Ouvrez le carnet de <Xref page="learn/01-window">la leçon 1</Xref> et retrouvez la règle qui fixe la largeur du champ.</Lead>
         <InFroglet><Run command="froglight --site out --inspect"/></InFroglet>
         <InHtml><Run command="froglight --site notes --inspect"/></InHtml>
-        <p>Sélectionnez le champ et cherchez width parmi les règles. Suivez le sélecteur jusqu’à notes.css. Pour voir les gestes en images, ouvrez <Xref page="learn/12-inside">la leçon 12</Xref>.</p>
+        <p>Sélectionnez le champ et cherchez width parmi les règles. Suivez le sélecteur jusqu’à notes.css. Pour voir les gestes en images, ouvrez <Xref page="learn/23-inside">la leçon 23</Xref>.</p>
         <h2>Relier un outil local</h2>
         <InFroglet><Run command="froglight --site out --inspect-port 0"/></InFroglet>
         <InHtml><Run command="froglight --site notes --inspect-port 0"/></InHtml>

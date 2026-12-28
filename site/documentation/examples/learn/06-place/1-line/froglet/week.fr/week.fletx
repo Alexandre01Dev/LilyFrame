@@ -1,0 +1,11 @@
+include std.dom;
+include "week.css" as css;
+
+export fun App(): Node {
+    return <main>
+        <header>
+            <h1>Ma semaine</h1>
+            <p>6 choses à faire</p>
+        </header>
+    </main>;
+}

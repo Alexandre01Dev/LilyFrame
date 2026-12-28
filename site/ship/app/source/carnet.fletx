@@ -1,0 +1,32 @@
+// The notebook of the home page, as an app of its own: pick an ink and the flower takes it, Save keeps the drawing.
+include std.dom;
+include files as files;
+include words as words;
+
+const inks = ["#E2558E", "#2F9E63", "#2F62E0", "#F2872E", "#2B2838"];
+const back = "M180 206C232.4 235.7 294 222.5 326.7 174.6C277.2 144.3 215.6 157.5 180 206ZM180 206C144.4 157.5 82.8 144.3 33.3 174.6C66 222.5 127.6 235.7 180 206ZM180 206C249.6 194.8 297.7 137.6 294.7 69.9C227.4 78.3 179.2 135.5 180 206ZM180 206C180.8 135.5 132.6 78.3 65.3 69.9C62.3 137.6 110.4 194.8 180 206ZM180 206C228 147.2 228 64.9 180 10C132 64.9 132 147.2 180 206Z";
+const front = "M180 206C229.5 215.5 273.9 188.2 285.7 141.1C238.3 130.3 193.9 157.6 180 206ZM180 206C166.1 157.6 121.7 130.3 74.3 141.1C86.1 188.2 130.5 215.5 180 206ZM180 206C230.4 180.1 251.1 125 229.3 75C179.9 98.3 159.2 153.3 180 206ZM180 206C200.8 153.3 180.1 98.3 130.7 75C108.9 125 129.6 180.1 180 206Z";
+
+export fun App(): Node {
+    state ink = inks[0];
+    state kept = false;
+    return <main class="book">
+        <header>
+            <h1>{words.name}</h1>
+            <button type="button" class="keep" onClick={fun(e: Event) { files.keep(ink); kept = true; }}>{if (kept) words.kept else words.keep}</button>
+        </header>
+        <div class="sheet">
+            <img src="pad.svg" alt=""/>
+            <svg viewBox="0 0 360 260" role="img" aria-label={words.flower}>
+                <path d={back} fill={ink}/>
+                <path d={front} fill={ink}/>
+                <path d={front} fill="#ffffff" fill-opacity="0.4"/>
+            </svg>
+        </div>
+        <div class="inks">
+            {for (one in inks) key(one)
+                <button type="button" aria-label={words.ink} aria-pressed={ink == one} style={{"background": one}} onClick={fun(e: Event) { ink = one; kept = false; }}></button>}
+        </div>
+    </main>;
+}
+

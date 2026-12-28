@@ -1,0 +1,20 @@
+// The words of the diary, in the language of the page, and how a distance is written.
+include std.dom;
+
+export fun tr(fr: String, en: String): String { return if (location.search.contains("lang=fr")) fr else en; }
+
+export fun canal(): String { return tr(fr: "Le canal", en: "Canal"); }
+export fun park(): String { return tr(fr: "Le parc", en: "Park"); }
+export fun hill(): String { return tr(fr: "La colline", en: "Hill"); }
+export fun lake(): String { return tr(fr: "Le lac", en: "Lake"); }
+
+export fun km(far: Float): String {
+    const number: String = far.toFixed(1);
+    return tr(fr: number.replace(".", ","), en: number) + " km";
+}
+/// How long one kilometre took: 35 minutes for 5.2 km is 6:43.
+export fun pace(far: Float, minutes: Int): String {
+    const seconds = Int(Float(minutes) * 60.0 / far);
+    const rest = seconds % 60;
+    return str(seconds / 60) + ":" + (if (rest < 10) "0" else "") + str(rest);
+}

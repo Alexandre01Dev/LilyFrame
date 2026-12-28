@@ -1,0 +1,57 @@
+body {
+  margin: 0;
+  padding: 20px;
+  font: 15px/1.4 system-ui, sans-serif;
+  background: #f4f7f5;
+  color: #14342c;
+}
+
+.scene {
+  position: relative;
+  width: 100%;
+  max-width: 440px;
+}
+
+img {
+  display: block;
+  width: 100%;
+  border-radius: 14px;
+}
+
+/* Change the blur. */
+.glass {
+  position: absolute;
+  inset: auto 16px 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 35%);
+  backdrop-filter: blur(9px) saturate(1.6);
+}
+
+.row {
+  display: flex;
+  gap: 12px;
+  margin-top: 14px;
+  max-width: 440px;
+}
+
+.row img {
+  width: 25%;
+  min-width: 0;
+  height: 76px;
+  object-fit: cover;
+}
+
+.gray { filter: grayscale(1); }
+.warm { filter: sepia(0.8) saturate(1.8); }
+
+.star {
+  clip-path: polygon(50% 0, 63% 35%, 100% 38%,
+    71% 61%, 81% 100%, 50% 78%, 19% 100%,
+    29% 61%, 0 38%, 37% 35%);
+}
+
+.fade {
+  mask-image: linear-gradient(black 30%,
+    transparent);
+}

@@ -1,0 +1,44 @@
+include std.dom;
+include "notes.css" as css;
+
+export fun App(): Node {
+    const step = 48;   // Une ligne et l’espace en dessous.
+    state notes: List<String> = [
+        "Acheter des nénuphars",
+        "Appeler Mint",
+        "Arroser la mare"];
+    state held = "";
+    var from = 0;
+    var y = 0;
+
+    window.addEventListener("pointerup", fun(e: Event) {
+        if (held == "") { return; }
+        const moved: Int = (e.clientY - y + step * 10 + step / 2) / step - 10;
+        const to = max(0, min(notes.length - 1, from + moved));
+        const next: List<String> = [];
+        for (note in notes) {
+            if (note != held) { next.add(note); }
+            else if (moved < 0) { }
+        }
+        next.add(held);
+        for (i in to..next.length - 1) {
+            const after = next.removeAt(to);
+            next.add(after);
+        }
+        notes = next;
+        held = "";
+    });
+
+    return <main>
+        <h1>Tirez une note vers le haut ou le bas</h1>
+        <ul>
+            {for (note in notes) key(note)
+                <li class={if (held == note) "held" else ""}
+                    onPointerDown={fun(e: Event) {
+                        held = note;
+                        from = notes.indexOf(note);
+                        y = e.clientY;
+                    }}>{note}</li>}
+        </ul>
+    </main>;
+}

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Le journal de l’étang</title>
+  <link rel="stylesheet" href="journal.css">
+</head>
+<body>
+  <div class="book">
+    <aside>
+      <button class="new">Nouvelle page</button>
+      <ul></ul>
+    </aside>
+    <main>
+      <h2>Jour <b></b></h2>
+      <div class="waters" role="group"
+        aria-label="Comment était la journée ?">
+        <button data-water="sun" aria-label="Soleil"></button>
+        <button data-water="calm" aria-label="Calme"></button>
+        <button data-water="rain" aria-label="Pluie"></button>
+        <button data-water="storm" aria-label="Orage"></button>
+      </div>
+      <textarea aria-label="Que s’est-il passé ?"
+        placeholder="Que s’est-il passé ?"></textarea>
+      <p class="foot">
+        <span class="count"></span>
+      </p>
+    </main>
+  </div>
+  <script type="module" src="journal.js"></script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-// from: d33d2830
+// from: 2d09edde
 include std.dom;
 import site.{Page, Lead, Run, Example, InFroglet, InHtml, Care, Xref};
 
@@ -13,7 +13,7 @@ export fun App(): Node {
             </p>
             <p>
                 Si votre application écrit toujours dans le même dossier, vous n’en avez pas besoin : <code>std.fs</code> le fait en
-                Froglet, comme dans la <Xref page="learn/07-files">leçon 7</Xref>.
+                Froglet, comme dans la <Xref page="learn/19-files">leçon 19</Xref>.
             </p>
         </InFroglet>
         <InHtml><p>

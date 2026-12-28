@@ -1,0 +1,85 @@
+include std.dom;
+include std.ui;
+include "notes.css" as css;
+import lily.workspace.{Registry, Panel, splitPosition, dropZone};
+
+fun makeRegistry(): Registry {
+    const panels = Registry(["left", "right"]);
+    panels.register("core", Panel(id: "notes", slot: "left",
+        title: "Notes", command: "notes.open", permission: ""));
+    panels.register("core", Panel(id: "page", slot: "right",
+        title: "The page", command: "page.open", permission: ""));
+    panels.register("core", Panel(id: "past", slot: "right",
+        title: "History", command: "past.open",
+        permission: "history.read"));
+    return panels;
+}
+
+const panels = makeRegistry();
+
+fun shown(slot: String, owner: Bool): String {
+    List<String> grants = [];
+    if (owner) {
+        grants.add("history.read");
+    }
+    List<String> names = [];
+    for (row in panels.visible(slot, grants, "")) {
+        names.add(row.title);
+    }
+    return names.join(" and ");
+}
+
+// Where the divider goes: never under 120 px on either side.
+fun divider(x: Int): Int {
+    const room = document.getElementById("room");
+    if (room == null) {
+        return 200;
+    }
+    const r = room.getBoundingClientRect();
+    return splitPosition(r.width, x - r.left, 120);
+}
+
+// Which side of the drop box the pointer is on.
+fun under(x: Int, y: Int): String {
+    const box = document.getElementById("drop");
+    if (box == null) {
+        return "center";
+    }
+    const r = box.getBoundingClientRect();
+    return dropZone(x - r.left, y - r.top, r.width, r.height);
+}
+
+export fun App(): Node {
+    state wide = 200;
+    state holds = false;
+    state owner = false;
+    state zone = "center";
+    return <main>
+        <div class={css.room} id="room"
+                onPointerMove={fun(e: Event) {
+                    if (holds) {
+                        wide = divider(e.clientX);
+                    }
+                }}
+                onPointerUp={fun(e: Event) { holds = false; }}>
+            <section class={css.left} style={{"width": "${wide}px"}}>
+                <h2>{shown("left", owner)}</h2>
+                <p>{wide} px</p>
+            </section>
+            <div class={css.edge} aria-hidden="true"
+                onPointerDown={fun(e: Event) { holds = true; }}></div>
+            <section class={css.right}>
+                <h2>{shown("right", owner)}</h2>
+                <div class={css.drop}
+                        id="drop" onPointerMove={fun(e: Event) {
+                            zone = under(e.clientX, e.clientY);
+                        }}>
+                    Drop here: {zone}
+                </div>
+            </section>
+        </div>
+        <label><input type="checkbox" onChange={fun(e: Event) {
+            owner = !owner;
+        }}/> I own this notebook</label>
+    </main>;
+}

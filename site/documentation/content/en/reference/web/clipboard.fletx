@@ -1,0 +1,49 @@
+include std.dom;
+import site.{Page, Lead, Run, Example, Code, Yet, Xref, Term};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>A page can put text in the clipboard and take it from there. It hears the person copy and paste.</Lead>
+        <Example id="reference/web/clipboard"/>
+        <p>Select the address, copy it with the usual keys, then paste it in the second field. Change the words that the script adds when it copies.</p>
+
+        <h2>Copy from a button</h2>
+        <p>A button can copy too, with <code>navigator.clipboard.writeText(text)</code>. A script that writes needs the <Term id="permission">permission</Term> <code>clipboard-write</code>, and one that reads needs <code>clipboard-read</code>. Both work during a click or a key press.</p>
+        <Run command="froglight --site notes --grant clipboard-write,clipboard-read"/>
+        <p>The person’s own copy and paste, with the keys, need nothing. See <Xref page="reference/permissions">permissions by name</Xref>.</p>
+
+        <h2>Listen to copy and paste</h2>
+        <p>The events <code>copy</code>, <code>cut</code> and <code>paste</code> carry a <code>clipboardData</code>. Stop the usual action with <code>preventDefault</code> to write something else.</p>
+        <Code type="js" text={"document.addEventListener(\"copy\", (event) => {\n" +
+            "  event.clipboardData.setData(\"text/plain\", \"A lily\");\n" +
+            "  event.preventDefault();\n" +
+            "});"}/>
+
+        <h2>Move things with the mouse</h2>
+        <p><Yet/> Dragging an element and dropping it on another, with the <code>drag</code> events. To move things today, follow <code>pointerdown</code>, <code>pointermove</code> and <code>pointerup</code>, in <Xref page="reference/web/pointer-keys">mouse, touch and keys</Xref>.</p>
+
+        <h2>The interfaces</h2>
+
+        <h3><code>ClipboardItem</code></h3>
+        <p>One thing on the clipboard, for <code>navigator.clipboard.write</code> and <code>read</code>. The clipboard carries text: give it a <code>text/plain</code> part.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>types</code>, <code>getType</code></td><td>The kinds it has, and the <code>Blob</code> of one of them.</td></tr>
+                <tr><td><code>presentationStyle</code>, <code>ClipboardItem.supports</code></td><td>How it asks to be shown, and whether a kind is accepted.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>DataTransfer</code></h3>
+        <p>What travels with <code>copy</code>, <code>cut</code> and <code>paste</code>: <code>event.clipboardData</code>. You can also make one with <code>new DataTransfer()</code>.</p>
+        <table>
+            <thead><tr><th>Member</th><th>What it does</th></tr></thead>
+            <tbody>
+                <tr><td><code>getData</code>, <code>setData</code>, <code>clearData</code></td><td>Read, write and empty, by kind.</td></tr>
+                <tr><td><code>types</code>, <code>files</code>, <code>items</code></td><td>What it holds.</td></tr>
+                <tr><td><code>dropEffect</code>, <code>effectAllowed</code></td><td>The effect asked for in a transfer.</td></tr>
+            </tbody>
+        </table>
+        <p><code>navigator.clipboard</code> itself has <code>writeText</code>, <code>readText</code>, <code>write</code> and <code>read</code>, and each gives a <Term id="promise">promise</Term>.</p>
+    </Page>;
+}

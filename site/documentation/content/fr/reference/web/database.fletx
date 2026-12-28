@@ -1,0 +1,154 @@
+// from: 908fc2d2
+include std.dom;
+import site.{Page, Lead, Run, Example, Shot, Code};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>IndexedDB est une base de données dans la page. Elle garde des objets, les retrouve par une clé ou par un index, et travaille par transactions.</Lead>
+        <Example id="reference/web/database"/>
+        <Shot src="examples/reference/web/database/output/kept.fr.png" alt="Un champ et un bouton, et dessous l’observation qu’on vient de garder"/>
+        <p>Chaque observation gardée rejoint la liste. La base est ouverte une fois, puis chaque action a sa propre transaction.</p>
+
+        <h2>Ouvrir et préparer</h2>
+        <p><code>indexedDB.open(nom, version)</code> demande la base. <code>onupgradeneeded</code> s’exécute quand la version est nouvelle : c’est là, et là seulement, qu’on crée les magasins et les index.</p>
+        <Code type="js" text={"const open = indexedDB.open(\"pond\", 1);\n" +
+            "open.onupgradeneeded = () => {\n" +
+            "  const notes = open.result.createObjectStore(\"notes\", {\n" +
+            "    keyPath: \"id\", autoIncrement: true,\n" +
+            "  });\n" +
+            "  notes.createIndex(\"byName\", \"name\");\n" +
+            "};"}/>
+
+        <h2>Écrire et retrouver</h2>
+        <p>Chaque action est une requête. Elle vous prévient par <code>onsuccess</code> ou <code>onerror</code>. Une transaction se termine seule quand on ne lui demande plus rien.</p>
+        <Code type="js" text={"const tx = db.transaction(\"notes\", \"readwrite\");\n" +
+            "const notes = tx.objectStore(\"notes\");\n" +
+            "notes.put({ name: \"Lily\" });\n" +
+            "notes.index(\"byName\").getAll(\"Lily\").onsuccess = (e) => {\n" +
+            "  console.log(e.target.result);\n" +
+            "};"}/>
+
+        <h2>Où c’est gardé</h2>
+        <p>Aucune permission n’est nécessaire. Une base dure autant que la fenêtre. Nommez votre projet avec <code>--project &lt;dossier></code>, et FrogLight garde les bases dans le dossier de données de votre application, pour le prochain démarrage.</p>
+        <Run command="froglight --site notes --project notes"/>
+
+        <h2>Les interfaces</h2>
+
+        <h3><code>IDBFactory</code></h3>
+        <p><code>indexedDB</code>, la porte d’entrée des bases.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>open</code>, <code>deleteDatabase</code></td><td>Ouvrir ou créer, et supprimer.</td></tr>
+                <tr><td><code>databases</code>, <code>cmp</code></td><td>Les lister, et comparer deux clés.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBRequest</code></h3>
+        <p>Ce que rend chaque action.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>result</code>, <code>error</code></td><td>Le résultat, ou l’erreur.</td></tr>
+                <tr><td><code>onsuccess</code>, <code>onerror</code></td><td>Être prévenu.</td></tr>
+                <tr><td><code>source</code>, <code>transaction</code>, <code>readyState</code></td><td>D’où elle vient, et si elle est finie.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBOpenDBRequest</code></h3>
+        <p>La requête d’<code>open</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>onupgradeneeded</code></td><td>Le moment de créer ou de changer les magasins.</td></tr>
+                <tr><td><code>onblocked</code></td><td>Une autre connexion tient encore l’ancienne version.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBDatabase</code></h3>
+        <p>La base ouverte.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>transaction</code></td><td>En commence une : les magasins, puis <code>"readonly"</code> ou <code>"readwrite"</code>.</td></tr>
+                <tr><td><code>createObjectStore</code>, <code>deleteObjectStore</code></td><td>Seulement pendant <code>onupgradeneeded</code>.</td></tr>
+                <tr><td><code>name</code>, <code>version</code>, <code>objectStoreNames</code>, <code>close</code></td><td>Ce qu’elle est, et sa fermeture.</td></tr>
+                <tr><td><code>onversionchange</code>, <code>onclose</code>, <code>onerror</code>, <code>onabort</code></td><td>Prévenu de ce qui lui arrive.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBTransaction</code></h3>
+        <p>Un groupe d’actions qui réussissent ou échouent ensemble.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>objectStore</code></td><td>Un de ses magasins.</td></tr>
+                <tr><td><code>commit</code>, <code>abort</code></td><td>Terminer maintenant, ou annuler.</td></tr>
+                <tr><td><code>oncomplete</code>, <code>onerror</code>, <code>onabort</code></td><td>Sa fin.</td></tr>
+                <tr><td><code>db</code>, <code>mode</code>, <code>durability</code>, <code>objectStoreNames</code>, <code>error</code></td><td>Avec quoi elle a été ouverte.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBObjectStore</code></h3>
+        <p>Un tiroir d’objets.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>add</code>, <code>put</code>, <code>delete</code>, <code>clear</code></td><td>Écrire et retirer. <code>add</code> refuse une clé déjà prise.</td></tr>
+                <tr><td><code>get</code>, <code>getKey</code>, <code>getAll</code>, <code>getAllKeys</code>, <code>count</code></td><td>Lire et compter.</td></tr>
+                <tr><td><code>openCursor</code>, <code>openKeyCursor</code></td><td>Les parcourir un par un.</td></tr>
+                <tr><td><code>createIndex</code>, <code>deleteIndex</code>, <code>index</code>, <code>indexNames</code></td><td>Les index.</td></tr>
+                <tr><td><code>name</code>, <code>keyPath</code>, <code>autoIncrement</code>, <code>transaction</code></td><td>La façon dont il a été créé.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBIndex</code></h3>
+        <p>Retrouver des objets par une autre propriété que la clé.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>get</code>, <code>getKey</code>, <code>getAll</code>, <code>getAllKeys</code>, <code>count</code>, <code>openCursor</code>, <code>openKeyCursor</code></td><td>Lire à travers l’index.</td></tr>
+                <tr><td><code>name</code>, <code>objectStore</code>, <code>keyPath</code>, <code>unique</code>, <code>multiEntry</code></td><td>La façon dont il a été créé.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBCursor</code></h3>
+        <p>Un doigt posé sur un enregistrement, que l’on déplace.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>continue</code>, <code>advance</code>, <code>continuePrimaryKey</code></td><td>Aller au suivant.</td></tr>
+                <tr><td><code>update</code>, <code>delete</code></td><td>Changer ou retirer l’enregistrement où il est.</td></tr>
+                <tr><td><code>key</code>, <code>primaryKey</code>, <code>direction</code>, <code>source</code>, <code>request</code></td><td>Où il en est.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBCursorWithValue</code></h3>
+        <p>Le curseur que donne <code>openCursor</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>value</code></td><td>L’objet sur lequel il est.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>IDBKeyRange</code></h3>
+        <p>Un intervalle de clés, pour ne lire qu’une partie.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>only</code>, <code>lowerBound</code>, <code>upperBound</code>, <code>bound</code></td><td>Une clé, à partir d’une clé, jusqu’à une clé, entre deux.</td></tr>
+                <tr><td><code>lower</code>, <code>upper</code>, <code>lowerOpen</code>, <code>upperOpen</code>, <code>includes</code></td><td>Ses bornes, et si une clé est dedans.</td></tr>
+            </tbody>
+        </table>
+
+        <h3><code>DOMStringList</code></h3>
+        <p>La liste de noms que donne <code>objectStoreNames</code>.</p>
+        <table>
+            <thead><tr><th>Membre</th><th>Ce qu’il fait</th></tr></thead>
+            <tbody>
+                <tr><td><code>length</code>, <code>item</code>, <code>contains</code></td><td>Combien, l’un d’eux, si un nom y est.</td></tr>
+            </tbody>
+        </table>
+    </Page>;
+}
