@@ -18,8 +18,10 @@ export function inside(world, t, lang, calm) {
   picture.extras.push(desk); frame.tabIndex = -1; frame.setAttribute('aria-hidden', 'true'); frame.style.cssText += ';border:0;width:100%;height:100%;pointer-events:none'; sheet.style.borderRadius = '2.6%/4.4%'; sheet.style.overflow = 'hidden'; sheet.style.background = 'none'; frame.style.background = 'none'; shade.remove()
   const corner = (i, j) => at.o.map((v, n) => v + at.X[n] * half[0] * i + at.Y[n] * half[1] * j), lamps = [0, 0, 0, 0, 0]
   let clock = OUT - 3, round = 0, rest = 0, spots = null, from = [.5, .5], was = -1, k = 1, back = CORAL
+  /** While the page lies flat over the game, the pointer may take it: what it passes over answers, a click lights a lamp or puts it out. */
+  const press = i => { if (k < .02) lamps[i] = 1 - lamps[i] }
   return {
-    desk, lamps, get k() { return k },
+    desk, lamps, off() { sheet.style.visibility = 'hidden'; sheet.inert = true; frame.style.pointerEvents = 'none' }, get k() { return k },
     /** Back to the start of a round, on the glass. */
     begin() { clock = OUT - 3.2; round = 0; was = -1; lamps.fill(0); back = BACK[0] },
     /** `here`: the view is this one. Else the computer stands in the world as it is, and shows the lamps that burn. */
@@ -27,7 +29,7 @@ export function inside(world, t, lang, calm) {
       const page = frame.contentWindow, ready = desk.known && page.show; desk.fit(); sheet.style.clipPath = 'none'; if (!ready) { desk.lit = 0; return }
       spots ??= [0, 1, 2, 3, 4].map(i => page.spot(i))
       if (here && !calm) {
-        clock += s; if (clock >= ROUND) { clock -= ROUND; round++; was = -1 } k = clock < IN + WAY ? soft((clock - IN) / WAY) : 1 - soft((clock - OUT) / WAY)
+        const flat = k < .02; if (flat === sheet.inert) { sheet.inert = !flat; frame.style.pointerEvents = flat ? 'auto' : 'none' } page.press ??= press; if (!(flat && page.hand && clock < IN)) clock += s; if (clock >= ROUND) { clock -= ROUND; round++; was = -1 } k = clock < IN + WAY ? soft((clock - IN) / WAY) : 1 - soft((clock - OUT) / WAY)
         let n = -1; while (n < 4 && clock >= PRESS[n + 1][0]) n++; const lit = +(round % 2 === 0); if (n !== was && clock < OUT) { for (let i = 0; i <= n; i++) lamps[PRESS[i][1]] = lit; was = n }
         const next = PRESS[Math.min(n + 1, 4)], prev = n < 0 ? [.62, .3] : spots[PRESS[n][1]], go = n < 4 ? soft((clock - next[0] + .95) / .85) : 0, goal = BACK[(round + +(n === 4)) % 6], ease = 1 - Math.exp(-s * 5); back = back.map((v, i) => Math.abs(goal[i] - v) < 1 ? goal[i] : mix(v, goal[i], ease))
         const full = clamp((k - .08) / .5, 0, 1), ink = [[255, 243, 214], [42, 20, 32]] /* over the picture the page has no ground of its own: the game shows through it */

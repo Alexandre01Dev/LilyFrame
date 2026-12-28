@@ -83,7 +83,7 @@ export class Play {
   step(dt) {
     this.time += dt; const { world, t, hud } = this
     for (const s of (this.soon || []).filter((s) => s.at <= this.time)) { this.soon.splice(this.soon.indexOf(s), 1); s.f() }
-    if (this.over) { this.over.t += dt; if (this.alone && this.over.t > 8) this.again = true } else { this.clock = min(FLOOD, this.clock + dt); if (this.clock >= FLOOD) this.finish(false) }
+    if (this.over) { this.over.t += dt; if (this.alone && this.over.t > 8) this.again = true } else { this.clock = min(FLOOD, this.clock + dt); if (this.clock >= FLOOD && this.lit.length < 5) this.finish(false) /* (all are lit: they are on their way, and the water waits) */ }
     this.water = FULL * this.clock / FLOOD; for (const d of this.decks) { d.y = this.water + 0.17 + 0.012 * sin(this.time * 1.4 + d.x); world.top[d.cell] = d.y }
     if (this.alone) this.steer(dt); this.walk(dt); this.others(dt); this.weigh(dt)
     if (this.busy) { this.busy.t += dt; const l = world.lamps[this.busy.i]; if (hypot(l.x + 0.5 - this.x, l.z + 0.5 - this.z) > REACH + 0.5) this.busy = null; else if (this.busy.t >= this.busy.all) { this.light(this.busy.i); this.busy = null } }

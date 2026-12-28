@@ -12,7 +12,10 @@ li img{position:absolute;left:50%;top:3.6vw;width:11vw;height:13vw;margin-left:-
 li i{position:absolute;left:50%;bottom:2.5vw;width:9.6vw;height:5.4vw;margin-left:-4.8vw;border-radius:2.7vw;background:#5B4250}li i::before{content:""}li u{position:absolute;left:.6vw;top:.6vw;width:4.2vw;height:4.2vw;border-radius:50%;background:#FFF3D6}
 li.lit{background:#FFF3D6;color:#2A1420}li.lit img{opacity:1}li.lit i{background:#1F8A55}li.lit u{left:4.8vw}
 .arrow{position:absolute;left:0;top:0;width:4.6vw;height:5.4vw;fill:#fff;stroke:#10222A;stroke-width:1.4}
-li.held i{outline:.7vw solid #FFCF5C}</style></head>
+li.held i{outline:.7vw solid #FFCF5C}
+li,li i,li u,li img{transition:transform .22s cubic-bezier(.2,.8,.3,1.3),background-color .2s,left .22s,opacity .2s}
+.by-hand .arrow{visibility:hidden}.by-hand li{cursor:pointer}.by-hand li:hover{transform:translateY(-1.2vw)}.by-hand li:hover img{opacity:1;transform:rotate(-9deg) scale(1.08)}.by-hand li:active{transform:scale(.96)}
+@media(prefers-reduced-motion:reduce){li,li i,li u,li img{transition:none}}</style></head>
 <body><h1></h1><p class="count"></p><ul></ul><svg class="arrow" viewBox="0 0 24 28"><path d="M3 2v20l5.200-4.600 3.500 8 3.900-1.700-3.500-7.800 7-.6z"/></svg>
 <script>
 const NAMES = new URLSearchParams(location.search).get('names').split(','), row = document.querySelector('ul'), arrow = document.querySelector('.arrow'), count = document.querySelector('.count')
@@ -26,5 +29,8 @@ window.show = (lamps, back, ink, x, y) => {
 }
 /** Where a lamp's switch is, from 0 to 1. */
 window.spot = i => { const r = tiles[i].querySelector('i').getBoundingClientRect(); return [(r.left + r.width * .55) / innerWidth, (r.top + r.height * .5) / innerHeight] }
+// the pointer of who looks: while it is here, the one that is drawn leaves, and the five tiles are theirs
+const by = on => { window.hand = on; document.documentElement.classList.toggle('by-hand', on) }
+document.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' && !window.hand) by(true) }); document.documentElement.addEventListener('pointerleave', () => by(false)); tiles.forEach((t, i) => t.addEventListener('click', () => window.press?.(i)))
 show([0, 0, 0, 0, 0], '#FF8E72', '#2A1420', .5, .5)
 </script></body></html>

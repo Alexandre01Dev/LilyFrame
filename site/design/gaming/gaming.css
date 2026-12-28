@@ -7,11 +7,17 @@
 /* the stage */
 .show{display:grid;grid-template-columns:minmax(0,1fr)}.show>*{grid-area:1/1}.stage{position:sticky;top:0;height:100vh;height:100svh;min-height:600px;overflow:hidden;background:radial-gradient(ellipse 52% 46% at 71% 54%,#123B44,#07161B00);perspective:1900px}
 .acts{position:relative;z-index:2;pointer-events:none}.acts section{min-height:max(100svh,600px);padding:96px var(--side) 40px;display:flex}.acts section>div{pointer-events:auto;grid-template-columns:minmax(0,1fr)}.lines{grid-template-columns:minmax(0,1fr)}
-.rig{position:absolute;left:0;top:0;transform-origin:50% 50%;transform-style:preserve-3d;--side:26px;cursor:grab;touch-action:pan-y}.held .rig{cursor:grabbing}.pane{position:absolute;inset:0;border-radius:24px}.page,.over{pointer-events:none}
+.rig{position:absolute;left:0;top:0;transform-origin:50% 50%;transform-style:preserve-3d;--side:26px;cursor:grab;touch-action:pan-y;transition:width .8s cubic-bezier(.3,.8,.3,1)}.held .rig{cursor:grabbing}.pane{position:absolute;inset:0;border-radius:24px}.page,.over{pointer-events:none}
 .world{transform-style:preserve-3d}.world::before{content:"";position:absolute;inset:-11px;border-radius:34px;background:#0A171C;box-shadow:0 0 0 1.5px #2A4650,0 50px 90px #0008;transform:translateZ(-1px)}.world canvas{position:relative;display:block;width:100%;height:100%;object-fit:cover;border-radius:24px}
 /* the page before the game: a glass one can see */
 .pane.page::after,.pane.over::after{content:"";position:absolute;inset:0;border-radius:24px;box-shadow:inset 0 0 0 2px #DFF6F166;background:linear-gradient(128deg,#DFF6F114,#DFF6F100 42%);opacity:var(--glass,0);pointer-events:none}.pane.over::after{background:#F78BB60A;box-shadow:inset 0 0 0 2.5px #F78BB6B0;opacity:var(--p,0)}
 .pane.page::before{content:"";position:absolute;inset:0;border-radius:24px;background:#0F2A33;opacity:0;transition:opacity .7s}[data-view=value] .pane.page::before{opacity:1}
+
+/* one plays: the words make room, and the window has the middle to itself */
+.acts section>div{opacity:calc(1 - var(--away,0))}.acts section>div{transition:opacity .35s,visibility 0s}.playing .acts section>div{opacity:0;visibility:hidden;transition:opacity .3s,visibility 0s .3s}
+.playing .rig{touch-action:none;cursor:default}.playing .rig.looks{cursor:grabbing}.playing canvas:focus{outline:none}.playing .stage{background:radial-gradient(ellipse 62% 60% at 50% 54%,#123B44,#07161B00)}.playing :is(.over,.tag,.arrow){visibility:hidden}
+.note.later{transform:translateX(60px);opacity:0;pointer-events:none!important}.note{transition:transform .3s,opacity .3s}.acts section>div:focus{outline:none}@media(prefers-reduced-motion:reduce){.rig,.note,.acts section>div{transition:none!important}}
+.gaming .button[aria-busy]{cursor:progress;background:var(--deep-down)}
 
 /* the first view */
 .top{align-items:center}.top>div{width:min(41%,640px);display:grid;gap:22px}.top>div>p:not(.ways){font-size:19.5px;max-width:500px}
@@ -29,7 +35,8 @@
 .note{right:5%;top:15%;width:330px;padding:18px;border-radius:20px;background:#F6F1FA;color:#241B33}.note>div{display:flex;gap:14px;align-items:center}.note img{width:58px;height:58px}.gaming .note p{color:inherit;font-size:19px;line-height:1.3}.note p b{display:block;font-weight:500;font-size:16px;color:#6A5C80}.note ul{display:flex;gap:8px;margin-top:14px}.note li{padding:9px 16px;border-radius:12px;background:#E4DAF0;font-weight:500;font-size:17px;line-height:1.3;transition:background-color .15s,transform .15s}.note .yes{background:#6B45C9;color:#fff}.note.down .yes{background:#4E2FA0;transform:scale(.95)}.note.sent .yes{background:#1F8A55}.note.sent li:not(.yes){opacity:.35}
 .timer{left:5%;top:15%;padding:14px 20px 12px;border-radius:18px;background:#0F1B2BE8;color:#fff}.gaming .timer p{font-size:16px;color:#B9C8DC;line-height:1.3}.timer b{display:block;font-weight:500;font-size:44px;line-height:1.1;font-variant-numeric:tabular-nums}
 .stats{left:5%;bottom:10%;width:240px;margin:0;padding:16px 20px;border-radius:18px;background:#0F1B2BE8;color:#fff;font-size:18px;line-height:1.7}.stats>dt{color:#B9C8DC;font-size:16px;line-height:1.3;margin-bottom:4px}.stats div{display:flex;justify-content:space-between}.stats dd{margin:0;font-weight:500}
-.arrow{position:absolute;left:0;top:0;width:34px;height:40px;opacity:0;fill:#fff;stroke:#10222A;stroke-width:1.4;filter:drop-shadow(0 6px 5px #0007);pointer-events:none;transition:opacity .4s}[data-view=over] .arrow{opacity:1;transition-delay:1s}
+.arrow{position:absolute;left:0;top:0;width:34px;height:40px;opacity:0;fill:#fff;stroke:#10222A;stroke-width:1.4;filter:drop-shadow(0 6px 5px #0007);pointer-events:none;transition:opacity .4s}[data-view=over] .arrow{opacity:1;transition-delay:1s}[data-view=over] .arrow.mine{opacity:0;transition:opacity .15s}
+[data-view=over] .over>:is(.note,.timer,.stats){pointer-events:auto}
 .drop{position:absolute;width:0;height:0;pointer-events:none;transform:translateZ(var(--z,0))}.drop::after{content:"";position:absolute;left:-46px;top:-46px;width:92px;height:92px;border-radius:50%;border:4px solid #fff;opacity:0}.drop.go::after{animation:fall .7s ease-out}.drop.d1.go::after{animation-delay:.14s}.drop.d2.go::after{animation-delay:.3s;animation-duration:1s}@keyframes fall{0%{opacity:.95;transform:scale(.1)}100%{opacity:0;transform:scale(1)}}
 .tag{position:absolute;left:8px;top:-58px;padding:0;color:#EAF6F4;font-weight:500;font-size:25px;opacity:0;transition:opacity .4s;pointer-events:none}[data-view=over] .tag{opacity:1;transition-delay:.9s}
 .t0{left:auto;right:8px;top:auto;bottom:-62px}.t1{transform:translateZ(var(--gap,190px))}.t2{transform:translateZ(calc(var(--gap,190px)*2))}
@@ -49,7 +56,7 @@
 @media(min-width:860px) and (max-height:740px){.value .lines{margin-top:2px}.value .lines li{padding:8px 18px 9px}.value>div{gap:12px}}
 /* On a phone the picture is above and the words below: they never lie on each other. */
 @media(max-width:859px){
-  .rig{transition:height .7s cubic-bezier(.3,.8,.3,1)}.gaming h1{font-size:clamp(26px,7.7vw,44px)}.gaming h2{font-size:clamp(28px,7.9vw,40px)}.acts section{min-height:max(100svh,600px)}.acts section{padding:288px 20px 22px;align-items:flex-end}.acts section>div{min-width:0;width:100%;gap:11px}
+  .rig{transition:height .7s cubic-bezier(.3,.8,.3,1),width .7s cubic-bezier(.3,.8,.3,1)}.gaming h1{font-size:clamp(26px,7.7vw,44px)}.gaming h2{font-size:clamp(28px,7.9vw,40px)}.acts section{min-height:max(100svh,600px)}.acts section{padding:288px 20px 22px;align-items:flex-end}.acts section>div{min-width:0;width:100%;gap:11px}
   .top>div,.value>div,.inside>div,.overlay>div{width:100%}.top>div>p:not(.ways),.value>div>p,.overlay>div>p,.inside>div>p{font-size:16.5px;line-height:1.42}.top .ways{gap:8px}.top .button{font-size:16px;padding-inline:13px}
   .stage{background:radial-gradient(ellipse 90% 34% at 50% 30%,#123B44,#07161B00);perspective:1100px}
   .lines{gap:0;margin-top:0}.lines li,.inside .lines li{padding:7px 12px 8px;margin:0 -12px}.lines h3{font-size:14px;margin:0}.lines code{font-size:12.2px}.inside .lines{margin-top:0;gap:2px}.inside .lines h3{font-size:17px;margin:0}.inside .lines p{font-size:15px;line-height:1.36;margin-bottom:3px}.inside .lines code{font-size:11.6px;white-space:normal}
