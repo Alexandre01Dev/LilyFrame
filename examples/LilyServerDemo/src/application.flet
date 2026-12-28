@@ -1,0 +1,13 @@
+role server
+include lilyframe;
+import notes.{mountNotes};
+
+export fun application(): LilyServer {
+    const service = LilyServer("", 4096);
+    mountNotes(service);
+    service.get("/health", publicAccess, fun(ctx: Context): Reply { return jsonReply("{\"ok\":true}"); });
+    service.after(fun(ctx: Context, result: Reply) {
+        result.header("X-Frame-Options", "DENY");
+    });
+    return service;
+}

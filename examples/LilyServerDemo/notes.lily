@@ -1,0 +1,10 @@
+// The contract has no host, server code or access policy.
+record NoteInput { text: String }
+record Note { id: Int, text: String }
+record Summary { count: Int }
+
+class NotesApi {
+    http get "/notes/{id}" find(id: Int): Note;
+    http get "/data/summary" count(): Summary;
+    http post "/actions/notes" create(input: NoteInput): Note;
+}

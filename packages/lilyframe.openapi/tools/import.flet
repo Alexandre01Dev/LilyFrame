@@ -1,0 +1,124 @@
+// A standalone, data-only build step. Its working folder contains input.json and the generated client.flet.
+include std.json as json;
+include std.fs as fs;
+
+fun need(ok: Bool, what: String) {
+    if (!ok) { throw Error("LILY_OPENAPI", what); }
+}
+
+fun identifier(word: String): String {
+    const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    need(word.length > 0 && letters.contains(word.substring(0, 1)), "Expected a name starting with a letter.");
+    for (i in 0..word.length) {
+        need((letters + "0123456789_").contains(word.substring(i, 1)), "Unsupported identifier in contract.");
+    }
+    return word;
+}
+
+fun at(object: Json, name: String): Json {
+    need(object.has(name), "Missing " + name);
+    return object.get(name) as Json;
+}
+fun text(object: Json, name: String): String { return at(object, name).text; }
+
+fun typeOfSchema(data: Json): String {
+    need(!data.has("oneOf") && !data.has("allOf") && !data.has("anyOf"), "Union and composition need a manual decoder.");
+    if (data.has("\$ref")) {
+        const path = text(data, "\$ref");
+        const prefix = "#/components/schemas/";
+        need(path.startsWith(prefix), "Only local schema references are supported.");
+        return identifier(path.substring(prefix.length));
+    }
+    const kind = text(data, "type");
+    if (kind == "array") { return "List<" + typeOfSchema(at(data, "items")) + ">"; }
+    Map<String, String> types = {"number":"Float", "integer":"Int", "boolean":"Bool", "string":"String"};
+    need(types.containsKey(kind), "Use a named object for " + kind);
+    return types[kind];
+}
+fun bodyType(media: Json): String {
+    return typeOfSchema(at(at(at(media, "content"), "application/json"), "schema"));
+}
+fun recordText(name: String, schema: Json): String {
+    need(text(schema, "type") == "object", "Expected an object component.");
+    List<String> required = [];
+    if (schema.has("required")) { for (item in at(schema, "required").items()) { required.add(item.text); } }
+    List<String> fields = [];
+    const properties = at(schema, "properties");
+    for (key in properties.keys()) {
+        const prop = at(properties, key);
+        const optional = !required.contains(key) || (prop.has("nullable") && at(prop, "nullable").bool == true);
+        fields.add(identifier(key) + ": " + typeOfSchema(prop) + (if (optional) "?" else ""));
+    }
+    need(fields.length > 0, "Empty object " + name);
+    return "export record " + identifier(name) + " { " + fields.join(", ") + " }\n";
+}
+
+fun requestText(method: String, path: String, op: Json): String {
+    need(["get", "post", "put", "patch", "delete"].contains(method), "Unsupported path entry: " + method);
+    need(path.startsWith("/") && !path.contains("//"), "Malformed path.");
+    for (i in 0..path.length) {
+        need("/{}abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".contains(path.substring(i, 1)), "Unsupported path character.");
+    }
+    const opName = identifier(text(op, "operationId"));
+    List<String> args = [];
+    List<String> optional = [];
+    var url = "\"" + path + "\"";
+    var query = "";
+    var body = "\"\"";
+    if (op.has("parameters")) {
+        for (p in at(op, "parameters").items()) {
+            const param = identifier(text(p, "name"));
+            const key = "arg_" + param;
+            const kind = typeOfSchema(at(p, "schema"));
+            need(["Int","String","Bool","Float"].contains(kind), "Expected scalar parameter.");
+            const required = p.has("required") && at(p, "required").bool == true;
+            if (required) { args.add(key + ": " + kind); }
+            else { optional.add(key + ": " + kind + "? = null"); }
+            if (text(p, "in") == "path") {
+                const marker = "{" + param + "}";
+                need(required && url.contains(marker), "Invalid path parameter.");
+                url = url.replace(marker, "\" + restSegment(str(" + key + ")) + \"");
+            } else {
+                need(text(p, "in") == "query", "Only path and query parameters are supported.");
+                const add = "target.query(\"" + param + "\", str(" + key + "));";
+                query += "        " + (if (required) add else "if (" + key + " != null) { " + add + " }") + "\n";
+            }
+        }
+    }
+    need(!url.contains("{") && !url.contains("}"), "Missing path argument.");
+    if (op.has("requestBody")) {
+        const media = at(op,"requestBody");
+        need(at(media,"required").bool == true && method != "get", "Expected a required JSON body.");
+        const input = bodyType(media);
+        args.add("input: " + input);
+        body = "json.encode<" + input + ">(input)";
+    }
+    for (arg in optional) { args.add(arg); }
+    const responses = at(op, "responses");
+    var output = "";
+    for (status in responses.keys()) {
+        if (status.startsWith("2")) {
+            need(output == "", "Only one success type per method.");
+            output = bodyType(at(responses, status));
+        }
+    }
+    need(output != "", "Missing successful JSON response.");
+    const header = "    async fun " + opName + "(" + args.join(", ") + "): " + output + " {\n";
+    const route = "        const target = RequestPath(" + url + ");\n";
+    const send = "        const answer = await this.transport(\"" + method.toUpper() + "\", target.url(), " + body + ");\n";
+    return header + route + query + send + "        return json.decode<" + output + ">(checkedAnswer(answer));\n    }\n";
+}
+
+const doc = json.parse(fs.readText("input.json"));
+need(text(doc, "openapi").startsWith("3."), "Expected an OpenAPI 3 JSON document.");
+var code = "include std.json as json;\nimport lilyframe.{Answer, checkedAnswer, restSegment};\nimport lilyframe.rest.{RequestPath};\n";
+const schemas = at(at(doc, "components"), "schemas");
+for (name in schemas.keys()) { code += recordText(name, at(schemas, name)); }
+code += "export class ApiClient {\n    var transport: fun(String,String,String): Future<Answer>;\n";
+code += "    init(transport: fun(String,String,String): Future<Answer>) { this.transport = transport; }\n";
+const paths = at(doc, "paths");
+for (path in paths.keys()) {
+    const verbs = at(paths, path);
+    for (method in verbs.keys()) { code += requestText(method, path, at(verbs,method)); }
+}
+fs.writeText("client.flet", code + "}\n");

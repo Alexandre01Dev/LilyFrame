@@ -1,0 +1,12 @@
+#!/bin/bash
+# Froglet passes compilation and the final link through --cc. Only the executable link needs the macOS window.
+set -eu
+for arg in "$@"; do
+    case "$arg" in
+        @*/link.rsp)
+            here=$(cd "$(dirname "$0")" && pwd)
+            if [[ ${LILY_LOCAL_DATA:-0} == 1 ]]; then set -- "$@" -DLILY_LOCAL_DATA; fi
+            exec /usr/bin/clang "$@" "$here/Window.m" -DLILY_EMBEDDED -fobjc-arc -framework AppKit -framework WebKit -Wl,-e,_lily_main ;;
+    esac
+done
+exec /usr/bin/clang "$@"

@@ -1,0 +1,40 @@
+{
+  "format": "frogdoc/0",
+  "package": {
+    "name": "engine.shader",
+    "version": "0.1.0"
+  },
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Bind an engine shader"
+    },
+    {
+      "path": "setup.md",
+      "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Release a shader on either draw path"
+    }
+  ],
+  "api": "api.json",
+  "examples": [
+    {
+      "path": "examples/main.flet",
+      "title": "Bind an engine shader"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Release a shader on either draw path"
+    },
+    {
+      "path": "examples/project.pad",
+      "title": "Local project manifest"
+    }
+  ]
+}

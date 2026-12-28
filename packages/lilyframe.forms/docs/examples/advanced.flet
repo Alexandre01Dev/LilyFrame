@@ -1,0 +1,13 @@
+import lilyframe.forms.{Fields, Pages};
+
+const fields = Fields();
+var history = Pages(20);
+history.next = 42;
+history.forward();
+fields.check("search", false, "Enter a search term.");
+fields.check("limit", history.limit <= 100, "Reduce the page size.");
+print(fields.message("search"));
+print(history.current());
+fields.check("search", "tea".trim() != "", "Enter a search term.");
+if (fields.valid()) { history = Pages(history.limit); }
+print(history.current());

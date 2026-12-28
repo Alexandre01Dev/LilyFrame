@@ -6,6 +6,16 @@
 
 use std::path::{Path, PathBuf};
 
+/// A fresh mirror for each answer. The window already coalesces identical requests. Distinct
+/// replies must never replace a file still being read, or claim a previous file as a directory.
+/// The first component is removed by the window's scheme-site mapping, never sent to the handler.
+pub fn answer_file(site: &Path, url: &url::Url) -> Option<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    file_of(&site.join(format!(".unbound-answer-{id}")), url)
+}
+
 /// The folder that stands for `url`'s origin in the spool (`<spool>/<scheme>/<host>`, `<host>+<port>` for an address
 /// that names a port other than its scheme's), and the origin it stands for. Two servers of one host on two ports
 /// are two origins: their files never share a folder (`localhost:8080/app.js` is not `localhost:3000/app.js`).
@@ -144,6 +154,27 @@ fn percent_decode(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replies_never_overwrite_another_document_or_variant() {
+        let root = std::env::temp_dir().join(format!("unbound-replies-{}", std::process::id()));
+        let mut files = Vec::new();
+        for path in ["catalogue", "catalogue/42", "style.css?v=1", "style.css?v=2", "catalogue"] {
+            let url = url::Url::parse(&format!("https://example.test/{path}")).unwrap();
+            let (site, base) = site_of(&root, &url).unwrap();
+            assert_eq!(base, "https://example.test");
+            let file = answer_file(&site, &url).unwrap();
+            assert!(file.starts_with(&site));
+            assert!(!files.contains(&file));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, files.len().to_string()).unwrap();
+            files.push(file);
+        }
+        for (i, file) in files.iter().enumerate() {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), i.to_string());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn virtual_hosts_map_to_their_folder_only() {

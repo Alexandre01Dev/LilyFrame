@@ -708,6 +708,14 @@ impl Shared {
         Ok(if wanted { number } else { 0 })
     }
 
+    /// The caller stopped waiting. Forget both the slot and any already queued return.
+    /// A later reply has no recipient (is_given), even if the command has already reached the page.
+    pub fn abandon_result(&self, number: u32) {
+        let mut s = self.state();
+        s.bound.unnumbered(number);
+        s.forget(|event| event.kind == EventKind::Returned && event.value == number as i32);
+    }
+
     /// Takes the answer of the call `number`, waiting for it `time` at most; it stays when `f` does not take it.
     pub fn result<R>(&self, number: u32, time: Duration, mut f: impl FnMut(&str) -> Answer<R>) -> Answer<R> {
         let mut take = |s: &mut State| -> Option<Answer<R>> {

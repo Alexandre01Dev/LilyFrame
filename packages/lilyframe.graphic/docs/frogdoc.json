@@ -1,0 +1,40 @@
+{
+  "format": "frogdoc/0",
+  "package": {
+    "name": "lilyframe.graphic",
+    "version": "0.1.0"
+  },
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Find a WebGL context"
+    },
+    {
+      "path": "setup.md",
+      "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Render on demand and release the canvas"
+    }
+  ],
+  "api": "api.json",
+  "examples": [
+    {
+      "path": "examples/main.fletx",
+      "title": "Find a WebGL context"
+    },
+    {
+      "path": "examples/advanced.fletx",
+      "title": "Render on demand and release the canvas"
+    },
+    {
+      "path": "examples/project.pad",
+      "title": "Local project manifest"
+    }
+  ]
+}

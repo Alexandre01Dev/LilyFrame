@@ -1,0 +1,140 @@
+/// The wire contract lives beside the application's records. It contains no implementation or URL of a host.
+export record Action<Input, Output> {
+    /// HTTP route used to dispatch the write.
+    path: String,
+    /// Serialize the typed request body with the contract's codec.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Validation and serialization errors propagate before the request starts.
+    ///
+    /// @example
+    /// ```froglet
+    /// spec.encodeInput(draft);
+    /// ```
+    encodeInput: fun(Input): String,
+    /// Parse the wire request into the handler's input type.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A decoder exception becomes HTTP 400 when invoked by exposeChecked.
+    ///
+    /// @example
+    /// ```froglet
+    /// spec.decodeInput(ctx.body);
+    /// ```
+    decodeInput: fun(String): Input,
+    /// Convert a successful result to its response body.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An encoder exception reaches the server failure handler after the operation runs.
+    ///
+    /// @example
+    /// ```froglet
+    /// spec.encodeOutput(saved);
+    /// ```
+    encodeOutput: fun(Output): String,
+    /// Read a typed response from its encoded body.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A mismatched response schema can cause the contract decoder to throw.
+    ///
+    /// @example
+    /// ```froglet
+    /// spec.decodeOutput(body);
+    /// ```
+    decodeOutput: fun(String): Output
+}
+
+/// An action has a literal, same-origin path. A request can never choose a function name.
+///
+/// **Failure behavior**
+///
+/// LILY_PATH rejects empty segments, trailing slashes, root alone and characters outside letters, digits, underscore, slash and hyphen.
+///
+/// @example
+/// ```froglet
+/// actionPath("/actions/save");
+/// ```
+export fun actionPath(path: String): String {
+    if (!path.startsWith("/") || path.length < 2 || path.endsWith("/") || path.contains("//")) {
+        throw Error("LILY_PATH", "Give an action an absolute path such as /actions/save.");
+    }
+    const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_/";
+    for (i in 1..path.length) {
+        if (!letters.contains(path.substring(i, 1))) { throw Error("LILY_PATH", "Invalid action path."); }
+    }
+    return path;
+}
+
+/// The transport returns the HTTP status separately. Zero means no HTTP response arrived.
+export record Answer {
+    /// HTTP response status.
+    status: Int,
+    /// Raw response body.
+    body: String
+}
+
+/// A read has no mutation body. Its path may include an ID chosen by the application.
+export record Loader<Output> {
+    /// HTTP route used to load data.
+    path: String,
+    /// Serialize the snapshot produced by a read handler.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An encoding failure propagates through the route's failure handler.
+    ///
+    /// @example
+    /// ```froglet
+    /// loader.encodeOutput(summary);
+    /// ```
+    encodeOutput: fun(Output): String,
+    /// Restore a snapshot from a successful read response.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Incompatible JSON may fail in the application's decoder.
+    ///
+    /// @example
+    /// ```froglet
+    /// loader.decodeOutput(body);
+    /// ```
+    decodeOutput: fun(String): Output
+}
+
+/// Use one URI-safe segment. The default transport intentionally accepts a narrow path alphabet.
+///
+/// **Failure behavior**
+///
+/// LILY_PATH rejects empty values, slashes and unsupported characters. Encode query data separately.
+///
+/// @example
+/// ```froglet
+/// restSegment("item-42");
+/// ```
+export fun restSegment(value: String): String {
+    if (value == "" || value.contains("/")) { throw Error("LILY_PATH", "Expected one path segment."); }
+    actionPath("/" + value);
+    return value;
+}
+
+/// Return a successful transport response body or throw the corresponding client error.
+///
+/// **Failure behavior**
+///
+/// Status zero raises LILY_NETWORK. A status outside 200–299 raises LILY_HTTP_ followed by the status number.
+///
+/// @example
+/// ```froglet
+/// checkedAnswer(Answer(status: 200, body: "ok"));
+/// ```
+export fun checkedAnswer(reply: Answer): String {
+    if (reply.status == 0) { throw Error("LILY_NETWORK", "No response from the server."); }
+    if (reply.status < 200 || reply.status >= 300) {
+        throw Error("LILY_HTTP_${reply.status}", "Request failed (HTTP ${reply.status}).");
+    }
+    return reply.body;
+}

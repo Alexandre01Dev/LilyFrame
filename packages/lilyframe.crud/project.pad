@@ -1,0 +1,10 @@
+project lilyframe.crud {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Guarded typed REST collections for mapped records"
+    include std
+    dependencies {
+        lilyframe { path = "../lilyframe" }
+        lilyframe.orm { path = "../lilyframe.orm" }
+    }
+}

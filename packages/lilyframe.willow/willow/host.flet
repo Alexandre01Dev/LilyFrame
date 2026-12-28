@@ -5,55 +5,177 @@ import graphic.willow.maths.{Maths};
 
 /// The matrices of the scene, computed by the page runtime in Float32Arrays, which the card takes as they are.
 export class PageMaths extends Maths {
+    /// Initialize `PageMaths`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Page operations require typed arrays supplied by a compatible runtime.
+    ///
+    /// @example
+    /// ```froglet
+    /// PageMaths();
+    /// ```
     init() {
         super();
     }
 
+    /// Create a page-owned identity matrix.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The returned matrix belongs to this backend. Use matching accessors when working with other storage types.
+    ///
+    /// @example
+    /// ```froglet
+    /// pageMaths.matrix();
+    /// ```
     override fun matrix(): Any {
         return Float32Array([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
     }
 
+    /// Read a component from a list or page buffer.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An invalid index or incompatible storage can fail at runtime.
+    ///
+    /// @example
+    /// ```froglet
+    /// pageMaths.get(transform, 12);
+    /// ```
     override fun get(numbers: Any, index: Int): Float {
         return if (numbers is List<Float>) (numbers as List<Float>)[index] else (numbers as Float32Array).get(index);
     }
 
+    /// Copy a list of numbers to a page Float32Array.
+    ///
+    /// **Failure behavior**
+    ///
+    /// This copies the list. Later edits to the input do not change the page buffer.
+    ///
+    /// @example
+    /// ```froglet
+    /// pageMaths.numbers([1.0, 2.0, 3.0]);
+    /// ```
     override fun numbers(values: List<Float>): Any {
         return Float32Array(values);
     }
 
+    /// Test a transformed bounding sphere against the page frustum.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A negative result indicates that the bounding sphere is outside the visible region.
+    ///
+    /// @example
+    /// ```froglet
+    /// pageMaths.reach(world, 0.0, 0.0, 0.0, 1.0, sight);
+    /// ```
     override fun reach(matrix: Any, x: Float, y: Float, z: Float, radius: Float, sight: Any): Float {
         return matrixReach(matrix as Float32Array, x, y, z, radius, sight as Float32Array);
     }
 
+    /// Write each value into page storage.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Supply a compatible destination and enough space for every value.
+    ///
+    /// @example
+    /// ```froglet
+    /// pageMaths.fill(matrix, values);
+    /// ```
     override fun fill(into: Any, values: List<Float>) {
         (into as Float32Array).setAll(values);
     }
 
+    /// Multiply two page matrices into the destination.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use complete 16-element matrices from the same maths implementation.
+    ///
+    /// @example
+    /// ```froglet
+    /// pageMaths.product(world, parent, local);
+    /// ```
     override fun product(into: Any, left: Any, right: Any) {
         matrixProduct(into as Float32Array, left as Float32Array, right as Float32Array);
     }
 
+    /// Try to invert a page matrix into the destination.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A singular matrix returns false. Use the destination only on success.
+    ///
+    /// @example
+    /// ```froglet
+    /// pageMaths.inverse(back, world);
+    /// ```
     override fun inverse(into: Any, of: Any): Bool {
         return matrixInverse(into as Float32Array, of as Float32Array);
     }
 
+    /// Compose translation, rotation and scale in a page matrix.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Zero scale can produce a singular matrix. Check inverse before using it for picking.
+    ///
+    /// @example
+    /// ```froglet
+    /// pageMaths.place(local, 1.0, 0.0, 2.0, 0.0, 0.5, 0.0, 1.0, 1.0, 1.0);
+    /// ```
     override fun place(into: Any, x: Float, y: Float, z: Float, turnX: Float, turnY: Float, turnZ: Float, sizeX: Float, sizeY: Float, sizeZ: Float) {
         matrixPlace(into as Float32Array, x, y, z, turnX, turnY, turnZ, sizeX, sizeY, sizeZ);
     }
 }
 
+/// Typed array adapter for reading page bytes without copying.
 export class PageBytes extends Bytes {
+    /// Page-owned byte array.
     var array: Uint8Array;
 
+    /// Initialize `PageBytes`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// This retains the supplied Uint8Array. Keep it alive and read only within its length.
+    ///
+    /// @example
+    /// ```froglet
+    /// PageBytes(bytes);
+    /// ```
     init(array: Uint8Array) {
         super(List<Int>());
         this.array = array;
     }
 
+    /// Read the byte count from the page's typed array.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An empty typed array has length zero.
+    ///
+    /// @example
+    /// ```froglet
+    /// pageBytes.length();
+    /// ```
     override fun length(): Int {
         return this.array.length;
     }
 
+    /// Read one byte from page-owned storage.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Keep the index within the typed array bounds.
+    ///
+    /// @example
+    /// ```froglet
+    /// pageBytes.at(0);
+    /// ```
     override fun at(index: Int): Int {
         return this.array.get(index);
     }

@@ -1,0 +1,14 @@
+role server
+include lilyframe;
+import lilyframe.auth.{authenticated, validSession};
+import lilyframe.realtime.{Topic};
+
+const updates = Topic(validSession);
+fun mount(app: LilyServer) {
+    updates.listen(app, "/changes", authenticated);
+}
+fun changed(owner: String, verb: String) {
+    if (verb == "create" || verb == "update" || verb == "delete") {
+        updates.publish(owner, verb);
+    }
+}

@@ -1,0 +1,5 @@
+import engine.shader.{EngineShader};
+
+fun prepareFrame(shader: EngineShader) {
+    shader.bind();
+}

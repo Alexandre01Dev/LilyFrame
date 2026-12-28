@@ -124,6 +124,15 @@ fun kept(name: String, make: fun(): Form): Form {
 /// `look` is where it looks, `angle` how much it sees from bottom to top, in radians. With `orbit`, who sees the scene
 /// turns around that place: the mouse or a finger that drags what has no `onDrag`, the wheel for nearer and farther, and
 /// the arrows, + and - once the picture has the keyboard. `lowest` is how far under it may go, in radians.
+///
+/// **Failure behavior**
+///
+/// Position and target vectors need three coordinates. A wrong length raises willow.
+///
+/// @example
+/// ```froglet
+/// Camera(at: [0.0, 1.5, 4.0]);
+/// ```
 export fun Camera(at: List<Float>? = null, look: List<Float>? = null, angle: Float = 0.8, near: Float = 0.1, far: Float = 100.0, orbit: Bool = false, lowest: Float = -1.5): Node {
     const tag = Tag();
     const camera = core.Camera(if (at == null) Vec3(0.0, 1.0, 4.0) else vec("at", at, 0.0), vec("look", look, 0.0), angle, near, far);
@@ -137,6 +146,15 @@ export fun Camera(at: List<Float>? = null, look: List<Float>? = null, angle: Flo
 /// `kind`: `sun` shines from its place towards the middle, the same everywhere; `lamp` around itself, up to `reach`.
 /// `shadow`: how far around what the camera looks at a sun makes shadows. The smaller, the sharper; 0 for none. One sun
 /// of a scene makes some.
+///
+/// **Failure behavior**
+///
+/// Use sun or lamp. Unsupported kinds and malformed three-component vectors raise willow.
+///
+/// @example
+/// ```froglet
+/// Light(kind: "sun", at: [3.0, 4.0, 2.0]);
+/// ```
 export fun Light(kind: String = "sun", at: List<Float>? = null, color: List<Float>? = null, strength: Float = 1.0, reach: Float = 10.0, shadow: Float = 0.0): Node {
     if (kind != "sun" && kind != "lamp") {
         throw Error("willow", "A Light is a 'sun' or a 'lamp', not a '${kind}'.");
@@ -152,6 +170,15 @@ export fun Light(kind: String = "sun", at: List<Float>? = null, color: List<Floa
 /// ```froglet
 /// const arm = Thing();
 /// // <Scene onFrame={fun(dt: Float) { arm.turn.y += dt; }}> <Group thing={arm}> ... </Group> </Scene>
+/// ```
+///
+/// **Failure behavior**
+///
+/// A malformed transform vector can raise willow. Supply child nodes constructed for this scene.
+///
+/// @example
+/// ```froglet
+/// Group(children: [Box(), Sphere()]);
 /// ```
 export fun Group(children: List<Node>, at: List<Float>? = null, turn: List<Float>? = null, size: Float? = null, thing: core.Thing? = null, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
     const tag = Tag();
@@ -173,6 +200,15 @@ export fun Group(children: List<Node>, at: List<Float>? = null, turn: List<Float
 }
 
 /// `shape` is its width, height and depth, before `size`.
+///
+/// **Failure behavior**
+///
+/// Transform and shape vectors must contain three numbers or willow can be raised.
+///
+/// @example
+/// ```froglet
+/// Box(size: 1.5);
+/// ```
 export fun Box(at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, shape: List<Float>? = null, material: Material? = null, shader: Shader? = null, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
     const by = vec("shape", shape, 1.0);
     const form = kept("box ${by.x} ${by.y} ${by.z}", fun(): Form { return box(by.x, by.y, by.z); });
@@ -180,23 +216,59 @@ export fun Box(at: List<Float>? = null, turn: List<Float>? = null, size: Float =
 }
 
 /// `size` is its width. `rings`: how fine it is.
+///
+/// **Failure behavior**
+///
+/// Supply valid transform triples and a useful ring count. Dense spheres increase memory use.
+///
+/// @example
+/// ```froglet
+/// Sphere(size: 0.5, rings: 16);
+/// ```
 export fun Sphere(at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, rings: Int = 16, material: Material? = null, shader: Shader? = null, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
     const form = kept("ball ${rings}", fun(): Form { return ball(0.5, rings); });
     return meshTag(form, at, turn, size, material, shader, onHover, onClick, onDrag);
 }
 
 /// It lies flat. `squares`: in how many it is cut on each side, for a shader that moves its points.
+///
+/// **Failure behavior**
+///
+/// Use positive subdivisions. A malformed position or rotation vector raises willow.
+///
+/// @example
+/// ```froglet
+/// Plane(size: 6.0, squares: 8);
+/// ```
 export fun Plane(at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, squares: Int = 1, material: Material? = null, shader: Shader? = null, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
     const form = kept("plane ${squares}", fun(): Form { return plane(1.0, 1.0, squares); });
     return meshTag(form, at, turn, size, material, shader, onHover, onClick, onDrag);
 }
 
 /// Any form. Make it once and keep it: another Form is other buffers.
+///
+/// **Failure behavior**
+///
+/// Mismatched geometry and shader attributes can fail at draw time. A malformed transform raises willow.
+///
+/// @example
+/// ```froglet
+/// Mesh(form: shape, material: surface);
+/// ```
 export fun Mesh(form: Form, at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, material: Material? = null, shader: Shader? = null, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
     return meshTag(form, at, turn, size, material, shader, onHover, onClick, onDrag);
 }
 
 /// Points that no light reaches: `form` is what `points(...)` gives, made once and kept. `dot` is their width in pixels.
+///
+/// **Failure behavior**
+///
+/// Use a point form with position data. Malformed color or transform triples raise willow.
+///
+/// @example
+/// ```froglet
+/// Points(form: cloud, dot: 2.0);
+/// ```
 export fun Points(form: Form, at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, color: List<Float>? = null, dot: Float = 3.0, material: Material? = null, shader: Shader? = null): Node {
     const tone = vec("color", color, 1.0);
     const plain: Shader? = if (material != null) null else shader ?? Dots(tone: Color(tone.x, tone.y, tone.z), width: dot);
@@ -204,6 +276,15 @@ export fun Points(form: Form, at: List<Float>? = null, turn: List<Float>? = null
 }
 
 /// A .glb file, read once for the scene. It shows nothing until it has come.
+///
+/// **Failure behavior**
+///
+/// Loading is asynchronous. An inaccessible or unsupported GLB cannot supply a scene model.
+///
+/// @example
+/// ```froglet
+/// Model(src: "/models/desk.glb");
+/// ```
 export fun Model(src: String, at: List<Float>? = null, turn: List<Float>? = null, size: Float = 1.0, onHover: Any? = null, onClick: Any? = null, onDrag: Any? = null): Node {
     const tag = Tag();
     const thing = core.Thing();
@@ -217,6 +298,15 @@ export fun Model(src: String, at: List<Float>? = null, turn: List<Float>? = null
 }
 
 /// A shader over the whole picture. Several are drawn one after the other.
+///
+/// **Failure behavior**
+///
+/// Pass a shader compatible with the page renderer. Compilation problems surface during rendering.
+///
+/// @example
+/// ```froglet
+/// Effect(shader: vignette);
+/// ```
 export fun Effect(shader: Shader): Node {
     const tag = Tag();
     tag.effect = shader;
@@ -226,6 +316,15 @@ export fun Effect(shader: Shader): Node {
 /// The canvas. `onFrame` is called before each picture with the seconds since the last one; without it a picture is
 /// drawn only when something has changed. `label` says to who does not see it what it shows. `fallback` stands there
 /// when the browser has no WebGL2. `onDraw` draws your own things after the scene's.
+///
+/// **Failure behavior**
+///
+/// Provide fallback content on hosts without WebGL2. Callback and asset errors can surface after node construction.
+///
+/// @example
+/// ```froglet
+/// Scene(children: [Camera(), Light(), Box()]);
+/// ```
 export fun Scene(children: List<Node>, label: String = "", className: String = "", ambient: List<Float>? = null, own: Bool = false, onFrame: Any? = null, onDraw: Any? = null, fallback: Node? = null): Node {
     const canvas = document.createElement("canvas");
     if (className != "") {

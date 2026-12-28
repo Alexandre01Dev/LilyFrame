@@ -1,4 +1,4 @@
-// The drawing packages: their guides (packages/<name>/README.md), which run as they are written, and their tests.
+// The LilyFrame packages: their guides (packages/<name>/README.md), which run as they are written, and their tests.
 // The files of a guide are taken out of the page, built and started. A native example prints what the guide says it
 // prints; a page is opened in a browser of its own and its picture is read back.
 //
@@ -20,7 +20,7 @@ if (!frog || !workFolder) {
   process.exit(2);
 }
 const packages = path.resolve(import.meta.dirname, '../packages'), work = path.resolve(workFolder);
-let failed = 0;
+let failed = 0, skippedPages = 0;
 
 function check(name, good, seen = '') {
   if (!good) failed++;
@@ -297,7 +297,7 @@ async function test(name) {
   fs.writeFileSync(path.join(site, page), text.replace('</head>', () => `${head}</head>`));
   for (const file of fs.readdirSync(folder)) if (file.endsWith('.glb')) fs.copyFileSync(path.join(folder, file), path.join(site, file));
   if (process.env.BROWSER) await open(site, page, use);
-  else console.log('skip the page: BROWSER is not set');
+  else { skippedPages++; console.log('skip the page: BROWSER is not set'); }
   if (name === 'lilyframe.willow/examples/frog') {
     // As the guide says it, and compiled as a browser that reads .flet compiles it: no package, only the folder.
     const flet = path.join(folder, 'flet');
@@ -312,9 +312,44 @@ async function test(name) {
   }
 }
 
-const all = ['graphic.angle', 'lilyframe.webgl', 'lilyframe.graphic', 'lilyframe.willow', 'graphic.willow/tests', ...Object.keys(tests)];
+const suites = ['lily.app', 'lily.router', 'lily.workspace'];
+const all = [...suites, 'graphic.angle', 'lilyframe.webgl', 'lilyframe.graphic', 'lilyframe.willow', 'graphic.willow/tests', ...Object.keys(tests)];
 for (const name of asked.length ? asked : all) {
   console.log(`== ${name}`);
+  if (suites.includes(name)) {
+    try {
+      fs.mkdirSync(work, { recursive: true });
+      const folder = fs.mkdtempSync(path.join(work, name + '-'));
+      const source = path.join(packages, name);
+      const files = fs.readdirSync(source).filter(file => file.endsWith('_test.flet')).sort();
+      check('test files found', files.length > 0);
+      // The tests import lily.<package> from the project root.
+      const namespace = path.join(folder, 'lily');
+      fs.mkdirSync(namespace);
+      for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name === name.slice('lily.'.length)) {
+          fs.cpSync(path.join(source, entry.name), path.join(namespace, entry.name), {
+            recursive: true,
+            filter: file => fs.lstatSync(file).isDirectory() || (fs.lstatSync(file).isFile() && /\.fletx?$/.test(file)),
+          });
+        } else if (entry.isFile() && (entry.name === 'project.pad' || /\.fletx?$/.test(entry.name))) {
+          const root = entry.name === 'project.pad' || files.includes(entry.name) ? folder : namespace;
+          fs.copyFileSync(path.join(source, entry.name), path.join(root, entry.name));
+        }
+      }
+      for (const file of files) {
+        try {
+          const said = run(folder, frog, 'test', file);
+          check(file, /\b[1-9]\d* (?:tests? )?passed\b/.test(said), said);
+        } catch (error) {
+          check(file, false, error.message);
+        }
+      }
+    } catch (error) {
+      check('package tests', false, error.message);
+    }
+    continue;
+  }
   if (name.includes('/')) {
     try {
       await test(name);
@@ -347,11 +382,16 @@ for (const name of asked.length ? asked : all) {
       const site = path.join(folder, 'site'), page = fs.readdirSync(site).find(file => file.endsWith('.html'));
       check('it builds', page !== undefined);
       if (process.env.BROWSER) await open(site, page, pages[name]);
-      else console.log('skip the page: BROWSER is not set');
+      else { skippedPages++; console.log('skip the page: BROWSER is not set'); }
     }
   } catch (error) {
     check('it runs', false, error.message);
   }
 }
-console.log(failed === 0 ? 'every guide and every test is good' : `${failed} checks failed`);
-process.exit(failed === 0 ? 0 : 1);
+const selected = asked.length ? asked : all;
+const outside = suites.filter(pkg => !selected.includes(pkg));
+console.log(`${selected.length} selected, ${failed} failed checks, ${skippedPages} skipped pages`);
+if (outside.length) console.log('Outside selection: ' + outside.join(', '));
+const missingPages = process.env.REQUIRE_PAGES === '1' && skippedPages > 0;
+const incomplete = process.env.REQUIRE_PACKAGES === '1' && outside.length > 0;
+process.exit(failed || missingPages || incomplete ? 1 : 0);

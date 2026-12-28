@@ -86,7 +86,7 @@ public sealed class RustTextTests
     {
         (RustTextEngine engine, RustTextFont font) = Open();
         using RustTextEngine owner = engine;
-        Assert.Equal(3u, engine.TextAbiVersion);
+        Assert.Equal(4u, engine.TextAbiVersion);
         // FrogEngine's font_measure_text: the sum of the glyphs' advances, no kerning, a missing glyph skipped.
         foreach (string text in new[] { "Hello", "Hello world", "2026 été", "a\U0001F438b" })
         {

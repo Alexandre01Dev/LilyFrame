@@ -1,0 +1,96 @@
+role client
+import lilyframe.{Answer, actionPath, checkedAnswer};
+
+/// Typed client operations for one remote collection.
+export record Collection<I, T, P> {
+    /// Post an encoded draft and return the created record.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Invalid data may fail locally or produce LILY_HTTP_400. A failed response decoder does not undo the server write.
+    ///
+    /// @example
+    /// ```froglet
+    /// await api.create(Draft(title: "Plan"));
+    /// ```
+    create: fun(I): Future<T>,
+    /// Fetch and decode one item by id.
+    ///
+    /// **Failure behavior**
+    ///
+    /// LILY_HTTP_404 means the item is missing or belongs to a different owner. LILY_NETWORK means no response arrived.
+    ///
+    /// @example
+    /// ```froglet
+    /// await api.get(42);
+    /// ```
+    get: fun(Int): Future<T>,
+    /// Send a replacement draft and its expected revision with PUT.
+    ///
+    /// **Failure behavior**
+    ///
+    /// On LILY_HTTP_409 refresh the record and review the new version before saving again.
+    ///
+    /// @example
+    /// ```froglet
+    /// await api.update(task.id, task.revision, draft);
+    /// ```
+    update: fun(Int, Int, I): Future<T>,
+    /// Delete a specific revision and decode the previous record.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Expect LILY_HTTP_404 for an absent item or LILY_HTTP_409 for a changed revision.
+    ///
+    /// @example
+    /// ```froglet
+    /// await api.remove(task.id, task.revision);
+    /// ```
+    remove: fun(Int, Int): Future<T>,
+    /// Read a page after a cursor. Start at zero and use the returned next cursor.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The server rejects invalid cursors or page sizes with LILY_HTTP_400. A decoder error indicates an incompatible page type.
+    ///
+    /// @example
+    /// ```froglet
+    /// await api.page(0, 10);
+    /// ```
+    page: fun(Int, Int): Future<P>
+}
+
+/// Build typed create, read, update, delete and page calls around a supplied REST transport.
+///
+/// **Failure behavior**
+///
+/// Invalid roots raise LILY_PATH. Each operation can fail in the transport or response decoder.
+///
+/// @example
+/// ```froglet
+/// client<Draft, Task, TaskPage>("/tasks", browserRest, encode, decode, readPage);
+/// ```
+export fun client<I, T, P>(path: String, send: fun(String, String, String): Future<Answer>, encode: fun(I): String, read: fun(String): T, readPage: fun(String): P): Collection<I, T, P> {
+    const root = actionPath(path);
+    async fun create(input: I): T {
+        const result = await send("POST", root, encode(input));
+        return read(checkedAnswer(result));
+    }
+    async fun get(id: Int): T {
+        const result = await send("GET", root + "/" + str(id), "");
+        return read(checkedAnswer(result));
+    }
+    async fun update(id: Int, revision: Int, input: I): T {
+        const result = await send("PUT", root + "/" + str(id) + "?revision=" + str(revision), encode(input));
+        return read(checkedAnswer(result));
+    }
+    async fun remove(id: Int, revision: Int): T {
+        const result = await send("DELETE", root + "/" + str(id) + "?revision=" + str(revision), "");
+        return read(checkedAnswer(result));
+    }
+    async fun page(after: Int, limit: Int): P {
+        const result = await send("GET", root + "?after=" + str(after) + "&limit=" + str(limit), "");
+        return readPage(checkedAnswer(result));
+    }
+    return Collection<I, T, P>(create: create, get: get, update: update, remove: remove, page: page);
+}

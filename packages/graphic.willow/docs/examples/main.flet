@@ -1,0 +1,5 @@
+import graphic.willow.form.{Form, box};
+
+fun tile(): Form {
+    return box(1.0, 0.1, 1.0);
+}

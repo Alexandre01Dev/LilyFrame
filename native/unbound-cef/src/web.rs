@@ -184,7 +184,7 @@ pub fn document(url: &str) -> Result<Document, String> {
     let fetched = fetch(url, "GET", vec![("Accept".into(), "text/html,application/xhtml+xml,*/*".into())], &[])?;
     let ended = url::Url::parse(&fetched.url).map_err(|e| format!("{}: {e}", fetched.url))?;
     let (site, base) = scheme::site_of(&host.spool, &ended).ok_or_else(|| format!("{}: no place in the spool", fetched.url))?;
-    let file = scheme::file_of(&site, &ended).ok_or_else(|| format!("{}: the address leaves its site", fetched.url))?;
+    let file = scheme::answer_file(&site, &ended).ok_or_else(|| format!("{}: the address leaves its site", fetched.url))?;
     keep(&file, &fetched.body)?;
     let page = scheme::page_name(&site, &file).ok_or("the page is not in its site")?;
     Ok(Document { url: fetched.url, status: fetched.status, site, base, page, kept: may_keep(&fetched.headers), file })
@@ -203,7 +203,7 @@ pub fn launch(browser: &Arc<Inner>, browser_id: i32, doc: &Document, width: i32,
         "show": false,
         "url": doc.url,
         // (The spool's folder stands for the page's origin: its other files are asked of this library.)
-        "schemeSite": { "root": doc.site.to_string_lossy(), "base": doc.base },
+        "schemeSite": { "answerFolders": true, "root": doc.site.to_string_lossy(), "base": doc.base },
         "network": true,
         "disk": crate::disk::of(&doc.site, &doc.base, &host.spool.join(".pages").join(window.to_string()), &doc.file, doc.kept),
         "appName": "unbound-cef",
@@ -446,7 +446,7 @@ fn protocol(url: &str) -> Result<Value, String> {
     let host = host()?;
     let parsed = url::Url::parse(url).map_err(|e| format!("{url}: {e}"))?;
     let (site, _) = scheme::site_of(&host.spool, &parsed).ok_or("not of the web")?;
-    let file = scheme::file_of(&site, &parsed).ok_or("the address leaves its site")?;
+    let file = scheme::answer_file(&site, &parsed).ok_or("the address leaves its site")?;
     let fetched = fetch(url, "GET", Vec::new(), &[])?;
     if !(200..300).contains(&fetched.status) {
         return Err(format!("{} {}", fetched.status, fetched.reason));

@@ -1,0 +1,13 @@
+role server
+include std.json as json;
+import lilyframe.ssr.{island, escape, renderPage};
+
+fun encode(text: String): String { return json.quote(text); }
+fun heading(text: String): String { return "<h1>" + escape(text) + "</h1>"; }
+const view = island<String>("heading", "Tea <hot> & \"iced\"", encode, heading);
+try {
+    print(renderPage("<main></main>", view));
+} catch (fault: Error) {
+    if (fault.code != "LILY_TEMPLATE") { throw fault; }
+    print(renderPage("<main><!--lily-body--></main>", view));
+}

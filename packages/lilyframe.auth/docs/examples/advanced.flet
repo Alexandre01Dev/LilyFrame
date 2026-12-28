@@ -1,0 +1,13 @@
+role server
+include std.json as json;
+include lilyframe;
+import lilyframe.auth.{accounts, authenticated};
+
+fun configure(app: LilyServer) {
+    accounts(app);
+    app.get("/viewer", authenticated, fun(ctx: Context): Reply {
+        const name = ctx.state["user"];
+        const body = "{\"viewer\":" + json.quote(name) + "}";
+        return jsonReply(body).header("Cache-Control", "no-store");
+    });
+}

@@ -113,11 +113,11 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(51u, document.DocumentAbiVersion);
+        Assert.Equal(52u, document.DocumentAbiVersion);
         // A document holds more than the flat layout's 10,000 nodes (LF_UI_DOCUMENT_MAX_NODES).
         using (RustUiDocument large = new(Library, 10_001))
         {
-            Assert.Equal(51u, large.DocumentAbiVersion);
+            Assert.Equal(52u, large.DocumentAbiVersion);
         }
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, (1u << 20) + 1));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
@@ -135,16 +135,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(51u, version());
+            Assert.Equal(52u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(51, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(52, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }
@@ -409,7 +409,7 @@ public sealed class RustUiDocumentTests
     }
 
     [Fact]
-    public void StyleValuesL5RefusesAreInvalidStylesThatNameTheNode()
+    public void InvalidDocumentStylesNameTheNodeAndLeaveTheSceneIntact()
     {
         using Harness harness = new();
         harness.ApplyOk([Insert(UiNodeRef.None, 100, 100), Insert(UiNodeRef.Inserted(0), 10, 10)]);
@@ -423,7 +423,7 @@ public sealed class RustUiDocumentTests
             box with { Basis = UiLength.Points(double.NaN) },
             box with { Grow = double.NaN },
             box with { Shrink = -1 },
-            box with { AspectRatio = -2 },
+            box with { AspectRatio = double.NegativeInfinity },
             box with { AspectRatio = double.PositiveInfinity },
             box with { RowGap = UiLength.Points(-1) },
             box with { Padding = UiEdgeLengths.All(UiLength.Points(-0.5)) },
@@ -446,6 +446,19 @@ public sealed class RustUiDocumentTests
             Assert.Equal(info.DocumentRevision, result.DocumentRevision);
         }
         Assert.Equal(before, harness.Scene());
+
+        // A negative ratio denotes the natural ratio of the content box, even with border-box sizing.
+        UiStyle picture = box with
+        {
+            Width = UiLength.Points(24),
+            Height = UiLength.Auto,
+            BoxSizing = UiBoxSizing.BorderBox,
+            Padding = UiEdgeLengths.All(UiLength.Points(2)),
+            AspectRatio = -2,
+        };
+        harness.ApplyOk([UiOperation.Patch(UiNodeRef.Existing(leaf), UiStyleFields.All, picture)]);
+        UiSceneItem image = harness.Scene()[1];
+        Assert.Equal((24.0, 14.0), (image.Width, image.Height));
 
         // Negative margins and insets, zero sizes and percentages are valid CSS.
         UiStyle accepted = box with

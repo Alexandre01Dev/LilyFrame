@@ -1,0 +1,40 @@
+{
+  "format": "frogdoc/0",
+  "package": {
+    "name": "lilyframe.cache",
+    "version": "0.1.0"
+  },
+  "pages": [
+    {
+      "path": "index.md",
+      "title": "Expire an entry"
+    },
+    {
+      "path": "setup.md",
+      "title": "Project setup and responsibilities"
+    },
+    {
+      "path": "reference.md",
+      "title": "Function reference and failure behavior"
+    },
+    {
+      "path": "advanced.md",
+      "title": "Distinguish recency from expiry"
+    }
+  ],
+  "api": "api.json",
+  "examples": [
+    {
+      "path": "examples/main.flet",
+      "title": "Expire an entry"
+    },
+    {
+      "path": "examples/advanced.flet",
+      "title": "Distinguish recency from expiry"
+    },
+    {
+      "path": "examples/project.pad",
+      "title": "Local project manifest"
+    }
+  ]
+}

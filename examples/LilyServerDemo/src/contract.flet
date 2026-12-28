@@ -1,0 +1,17 @@
+import lilyframe.{Action, Loader};
+import api.{NoteInput, Note, Summary, readNoteInput, writeNoteInput, writeNote, readNote, writeSummary, readSummary};
+
+export fun validated(input: NoteInput): NoteInput {
+    const text = input.text.trim();
+    if (text == "" || text.length > 200) { throw Error("LILY_INVALID_INPUT", "Expected 1 to 200 characters."); }
+    return NoteInput(text: text);
+}
+
+// The access-control fixture exercises the manual contract API alongside the generated bindings.
+fun readInput(body: String): NoteInput { return validated(readNoteInput(body)); }
+export fun saveNote(): Action<NoteInput, Note> {
+    return Action<NoteInput, Note>(path: "/actions/notes", encodeInput: writeNoteInput, decodeInput: readInput, encodeOutput: writeNote, decodeOutput: readNote);
+}
+export fun summary(): Loader<Summary> {
+    return Loader<Summary>(path: "/data/summary", encodeOutput: writeSummary, decodeOutput: readSummary);
+}

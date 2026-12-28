@@ -1,0 +1,7 @@
+project guide {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lilyframe.rest { path = "../../packages/lilyframe.rest" }
+    }
+}

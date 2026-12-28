@@ -1,0 +1,62 @@
+// Only the two client functions and their dependencies are compiled for a browser.
+use lilyframe.server;
+use lilyframe.client;
+include lilyframe;
+import api.{NoteInput, Note, Summary};
+client import lilyframe.browser.{browserRest};
+client import apiClient.{NotesApi};
+server import apiServer.{bindFind, bindCount, bindCreate};
+
+client const remote = NotesApi(browserRest);
+
+export client async fun submitNote(text: String): Note {
+    return await remote.create(NoteInput(text: text));
+}
+
+export client async fun readSummary(): Summary {
+    return await remote.count();
+}
+
+@role(backend)
+import domain.{Notes};
+
+@role(backend)
+const notes = Notes();
+
+@role(device)
+export async fun submitNote(text: String): Note {
+    return notes.add(NoteInput(text: text));
+}
+
+@role(device)
+export async fun readSummary(): Summary {
+    return Summary(count: notes.items.length);
+}
+
+server class NoteService {
+    fun save(input: NoteInput): Note { return notes.add(input); }
+}
+
+server const actions = NoteService();
+
+server fun save(ctx: Context, input: NoteInput): Note? {
+    return actions.save(input);
+}
+
+export server fun mountNotes(service: LilyServer) {
+    bindFind(service, publicAccess, fun(ctx: Context, id: Int): Note? {
+        for (item in notes.items) {
+            if (item.id == id) { return item; }
+        }
+        return null;
+    });
+    bindCount(service, publicAccess, fun(ctx: Context): Summary? { return Summary(count: notes.items.length); });
+    bindCreate(service, publicAccess, save);
+
+    // A read-only view works without a browser runtime.
+    service.get("/recent", publicAccess, fun(ctx: Context): Reply {
+        var rows = "";
+        for (item in notes.items) { rows += "<li>" + htmlText(item.text) + "</li>"; }
+        return htmlReply("<!doctype html><meta charset=utf-8><title>Recent notes</title><h1>Recent notes</h1><ol>" + rows + "</ol>");
+    });
+}

@@ -1,0 +1,8 @@
+project lilyframe {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "LilyFrame application roles, HTTP services and typed actions"
+    include std
+    capabilities net
+    import roles
+}

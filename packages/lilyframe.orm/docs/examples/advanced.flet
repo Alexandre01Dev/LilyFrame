@@ -1,0 +1,21 @@
+role server
+include std.json as json;
+import lilyframe.database.{Database, field};
+import lilyframe.orm.{repository};
+
+record Draft { title: String }
+record Task { id: Int, revision: Int, title: String }
+fun encode(value: Draft): String { return json.encode<Draft>(value); }
+fun decode(raw: String): Task { return json.decode<Task>(raw); }
+
+const db = Database();
+const tasks = repository<Draft, Task>(db, "tasks", [field("title", "String")], encode, decode, 0, 0);
+const first = tasks.create("ada", Draft(title: "Draft"));
+tasks.update("ada", first.id, first.revision, Draft(title: "Published"));
+try {
+    tasks.update("ada", first.id, first.revision, Draft(title: "Stale edit"));
+} catch (fault: Error) {
+    if (fault.code != "LILY_CONFLICT") { db.close(); throw fault; }
+    print(tasks.get("ada", first.id).title);
+}
+db.close();

@@ -1,0 +1,10 @@
+project guide {
+    include std
+    startup = "main.flet"
+    dependencies {
+        lilyframe.webgl { path = "../../packages/lilyframe.webgl" }
+    }
+    capabilities ffi
+    native graphic_angle { osx-arm64 = "native/libgraphic_angle.dylib" }
+    native lilyframe_webgl { osx-arm64 = "native/liblilyframe_webgl.dylib" }
+}

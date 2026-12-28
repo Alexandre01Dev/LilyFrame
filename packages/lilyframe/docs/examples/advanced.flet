@@ -1,0 +1,19 @@
+role server
+include lilyframe;
+
+fun policy(ctx: Context): Reply? {
+    if (ctx.method == "POST" && !jsonType(ctx.header("content-type") ?? "")) {
+        return problem(415, "expected_json");
+    }
+    return null;
+}
+fun configure(): LilyServer {
+    const app = LilyServer("https://notes.example.org", 4096);
+    app.before(policy);
+    app.after(fun(ctx: Context, reply: Reply) { print(reply.status); });
+    app.get("/health", publicAccess, fun(ctx: Context): Reply { return textReply("ready"); });
+    app.post("/preview", publicAccess, fun(ctx: Context): Reply {
+        return jsonReply("{\"accepted\":true}", 202);
+    });
+    return app;
+}

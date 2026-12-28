@@ -1061,24 +1061,42 @@ pub fn scheme_answer(full: &str) -> bool {
 /// there at the page's place. A file of such a folder is the scheme's address it stands for (`scheme_site_address`),
 /// and the file the authority answers for that address (`resolve`): a page's relative addresses are its scheme's, each
 /// asked as it is needed, as Electron asks the handler. Set by the host of that app's window (its INIT's `schemeSite`).
-static SCHEME_SITES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static SCHEME_SITES: Mutex<Vec<(String, String, bool)>> = Mutex::new(Vec::new());
 
 /// Makes the folder `root` stand for the scheme address `base` (`fluxer-app://app`); the folder's earlier one replaced.
 pub fn set_scheme_site(root: &str, base: &str) {
+    register_site(root, base, false);
+}
+
+/// Unbound stores each reply under a distinct first component of the mirror.
+pub fn set_answer_site(root: &str, base: &str) {
+    register_site(root, base, true);
+}
+
+fn register_site(root: &str, base: &str, answer_folders: bool) {
     let Some(root) = site_root(root) else { return };
     let root = root.trim_end_matches('\\').to_string();
     let base = base.trim().trim_end_matches('/').to_string();
     let mut sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
-    sites.retain(|(r, _)| *r != root);
-    sites.push((root, base));
+    sites.retain(|(r, _, _)| *r != root);
+    sites.push((root, base, answer_folders));
 }
 
 /// The scheme address the file `full` (as `full_path`) stands for, its names escaped (`<root>\\assets\\a b.js` is
 /// `fluxer-app://app/assets/a%20b.js`); None for a file of no folder set by `set_scheme_site`.
 pub fn scheme_site_address(full: &str) -> Option<String> {
     let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
-    sites.iter().find_map(|(root, base)| {
+    sites.iter().find_map(|(root, base, answer_folders)| {
         let rest = if full == root { "" } else { full.strip_prefix(root.as_str())?.strip_prefix('\\')? };
+        let rest = if *answer_folders {
+            let (folder, path) = rest.split_once('\\').unwrap_or((rest, ""));
+            match folder.strip_prefix(".unbound-answer-") {
+                Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => path,
+                _ => rest,
+            }
+        } else {
+            rest
+        };
         let names: Vec<String> = rest.split('\\').map(|name| escape_url_name(&address_name(name))).collect();
         Some(format!("{base}/{}", names.join("/")))
     })
@@ -1087,7 +1105,7 @@ pub fn scheme_site_address(full: &str) -> Option<String> {
 /// Whether the file `full` (as `full_path`) is in a folder set by `set_scheme_site`.
 fn in_scheme_site(full: &str) -> bool {
     let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
-    sites.iter().any(|(root, _)| full.strip_prefix(root.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\')))
+    sites.iter().any(|(root, _, _)| full.strip_prefix(root.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\')))
 }
 
 /// A name of an address as a file's: a `:` and a `\` on every system (`full_path` takes `a:` for a drive, `\` for what parts
@@ -3352,6 +3370,19 @@ mod tests {
         assert_eq!(scheme_file("/a/b.js"), None);
         assert_eq!(resolve(&root, &root, "c.css"), Some(format!("{root}\\c.css")));
         let _ = std::fs::remove_dir_all(&site);
+    }
+
+    #[test]
+    fn reply_paths_keep_the_original_origin_and_directory() {
+        let folder = std::env::temp_dir().join(format!("lf-reply-map-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let root = full_path(&folder.to_string_lossy());
+        let file = format!("{root}\\.unbound-answer-42\\css\\layout.css");
+        set_answer_site(&root, "https://example.test");
+        assert_eq!(scheme_site_address(&file).as_deref(), Some("https://example.test/css/layout.css"));
+        set_scheme_site(&root, "https://example.test");
+        assert_eq!(scheme_site_address(&file).as_deref(), Some("https://example.test/.unbound-answer-42/css/layout.css"));
+        std::fs::remove_dir(folder).unwrap();
     }
 
     /// A folder that stands for an application's scheme (`set_scheme_site`): every relative address of a page there,

@@ -1,0 +1,20 @@
+
+// Appended to the generated module in the build directory to exercise its real codecs and path construction.
+async fun fixture(method: String, path: String, body: String): Answer {
+    if (method == "GET" && path == "/notes?after=0&limit=5&field=done&value=true") {
+        return Answer(status: 200, body: "{\"items\":[{\"id\":7,\"revision\":1,\"text\":\"a\",\"done\":true}],\"next\":0}");
+    }
+    if (method == "PUT" && path == "/notes/7?revision=1" && body.contains("edited")) {
+        return Answer(status: 200, body: "{\"id\":7,\"revision\":2,\"text\":\"edited\",\"done\":false}");
+    }
+    panic(method + " " + path);
+}
+async fun roundTrip() {
+    const client = ApiClient(fixture);
+    const page = await client.listNote(0, 5, "done", "true");
+    const row = page.items[0];
+    const value = await client.updateNote(row.id, row.revision, NoteDraft(text: "edited", done: false));
+    if (value.revision != 2 || value.done) { panic("application reply"); }
+    print("ok OpenAPI export, import, generated read, query, array and update");
+}
+roundTrip().detach();

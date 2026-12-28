@@ -1,0 +1,32 @@
+role client
+import lilyframe.{Action, Loader, Answer, actionPath, checkedAnswer};
+
+/// A transport is an ordinary function. A native app or a test can supply its own.
+///
+/// **Failure behavior**
+///
+/// A bad route raises LILY_PATH. Missing or unsuccessful responses raise LILY_NETWORK or LILY_HTTP_<status>. Contract codec failures propagate.
+///
+/// @example
+/// ```froglet
+/// await invoke(save, draft, browserPost);
+/// ```
+export async fun invoke<I, O>(spec: Action<I, O>, input: I, post: fun(String, String): Future<Answer>): O {
+    const reply = await post(actionPath(spec.path), spec.encodeInput(input));
+    return spec.decodeOutput(checkedAnswer(reply));
+}
+
+/// Read a typed loader with an injected GET transport.
+///
+/// **Failure behavior**
+///
+/// An invalid path, failed transport or incompatible response fails the returned future.
+///
+/// @example
+/// ```froglet
+/// await load(summary, browserGet);
+/// ```
+export async fun load<O>(spec: Loader<O>, get: fun(String): Future<Answer>): O {
+    const reply = await get(actionPath(spec.path));
+    return spec.decodeOutput(checkedAnswer(reply));
+}

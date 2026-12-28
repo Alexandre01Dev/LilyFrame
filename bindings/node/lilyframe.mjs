@@ -61,6 +61,7 @@ const FUNCTIONS = {
   lfe_view_get: ['u64', 'buffer', 'buffer', 'u32', 'buffer'],
   lfe_view_call: ['u64', 'buffer', 'buffer', 'u32', 'buffer'],
   lfe_view_result: ['u64', 'u32', 'u32', 'buffer', 'u32', 'buffer'],
+  lfe_view_abandon: ['u64', 'u32'],
   lfe_view_define: ['u64', 'buffer', 'u64', 'u64'],
   lfe_reply_json: ['u64', 'buffer', 'u32'],
   lfe_reply_error: ['u64', 'buffer'],
@@ -123,7 +124,15 @@ function load(file) {
   const here = runtime();
   const abi = here.bind(file, { lfe_abi_version: [] }).lfe_abi_version();
   if (abi !== ABI) throw new LilyFrameError('ABI_MISMATCH', `${file} is of the ABI ${abi}, and this module of ${ABI}`);
-  native = Object.assign(here, here.bind(file, FUNCTIONS));
+  const { lfe_view_abandon, ...required } = FUNCTIONS;
+  // This addition is optional on earlier builds of the same ABI.
+  let optional;
+  try {
+    optional = here.bind(file, { lfe_view_abandon });
+  } catch {
+    optional = {};
+  }
+  native = Object.assign(here, here.bind(file, required), optional);
 }
 
 function find() {
@@ -629,6 +638,7 @@ export class Page extends View {
       const { status, text } = written('lfe_view_result', this[ID], asked[0], this.#threaded ? 0 : 1);
       const later = (status === TIMEOUT || status === BUSY) && performance.now() < until;
       const why = status !== OK && !later ? failure(status) : null;
+      if (native.lfe_view_abandon && !later && (status === TIMEOUT || status === BUSY)) call('lfe_view_abandon', this[ID], asked[0]);
       this[HEAR]();
       if (why) throw why;
       if (!later) return read(text);

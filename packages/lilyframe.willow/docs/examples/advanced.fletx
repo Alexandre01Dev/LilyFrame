@@ -1,0 +1,14 @@
+include std.dom;
+import lilyframe.willow.{Scene, Camera, Light, Group, Box, Sphere};
+
+fun preview(): Node {
+    const fallback = <p>Sphere on a square base</p>;
+    return <Scene label="Product preview" fallback={fallback}>
+        <Camera at={[0.0, 1.0, 4.0]} orbit={true}/>
+        <Light strength={0.9}/>
+        <Group turn={[0.0, 0.35, 0.0]}>
+            <Box shape={[2.0, 0.2, 2.0]} at={[0.0, -0.6, 0.0]}/>
+            <Sphere size={0.5} rings={24}/>
+        </Group>
+    </Scene>;
+}

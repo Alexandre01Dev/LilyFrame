@@ -1,0 +1,235 @@
+/// Reactive adapters for a Froglet view. One instance per call. No global cache or dependence on HTTP.
+include std.dom;
+
+export record Resource<T> {
+    /// Read the last successful response.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Null before the first success. A failed refresh can leave an earlier value visible.
+    ///
+    /// @example
+    /// ```froglet
+    /// notes.value();
+    /// ```
+    value: fun(): T?,
+    /// Check whether the latest fetch is active.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Closing clears the busy state even if the request is still in flight.
+    ///
+    /// @example
+    /// ```froglet
+    /// notes.pending();
+    /// ```
+    pending: fun(): Bool,
+    /// Inspect the most recent fetch failure.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Null means no recorded error for the latest attempt. Refresh clears previous errors.
+    ///
+    /// @example
+    /// ```froglet
+    /// notes.error();
+    /// ```
+    error: fun(): Error?,
+    /// Begin another fetch and supersede any older attempt.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Ignored after close. Older completions are discarded, and the latest failure goes to error().
+    ///
+    /// @example
+    /// ```froglet
+    /// notes.refresh();
+    /// ```
+    refresh: fun(): Void,
+    /// Ignore pending results and stop future refreshes.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Outstanding work may continue. Its result cannot update this resource.
+    ///
+    /// @example
+    /// ```froglet
+    /// notes.close();
+    /// ```
+    close: fun(): Void
+}
+
+/// Fetch immediately. A later refresh supersedes the earlier one even if the earlier response arrives last.
+///
+/// **Failure behavior**
+///
+/// The first request starts immediately. Inspect error() on failure and close the resource on teardown.
+///
+/// @example
+/// ```froglet
+/// resource<List<Note>>(fetchNotes);
+/// ```
+export fun resource<T>(fetch: fun(): Future<T>): Resource<T> {
+    state current: T? = null;
+    state busy = false;
+    state failure: Error? = null;
+    var generation = 0;
+    var closed = false;
+    async fun read(ticket: Int) {
+        try {
+            const item = await fetch();
+            if (ticket != generation) { return; }
+            current = item;
+        } catch (fault: Error) {
+            if (ticket != generation) { return; }
+            failure = fault;
+        }
+        busy = false;
+    }
+    fun refresh() {
+        if (closed) { return; }
+        generation += 1;
+        busy = true;
+        failure = null;
+        read(generation).detach();
+    }
+    fun close() {
+        closed = true;
+        generation += 1;
+        busy = false;
+    }
+    refresh();
+    return Resource<T>(value: fun(): T? { return current; }, pending: fun(): Bool { return busy; }, error: fun(): Error? { return failure; }, refresh: refresh, close: close);
+}
+
+export record FormAction {
+    /// Start one submission with a DOM event.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Always prevents default. Busy or closed forms ignore the submission. Handle failures in the failed callback.
+    ///
+    /// @example
+    /// ```froglet
+    /// action.submit(event);
+    /// ```
+    submit: fun(Event): Void,
+    /// Check if the form is submitting.
+    ///
+    /// **Failure behavior**
+    ///
+    /// False also covers a closed form. This flag alone cannot confirm a successful save.
+    ///
+    /// @example
+    /// ```froglet
+    /// action.pending();
+    /// ```
+    pending: fun(): Bool,
+    /// Read the current status for display.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Both failed and successful submissions set a message. Do not treat nonempty text as success.
+    ///
+    /// @example
+    /// ```froglet
+    /// action.message();
+    /// ```
+    message: fun(): String,
+    /// Stop listening for form results when leaving the view.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The server may still finish an active write. Closing prevents future UI updates and submissions.
+    ///
+    /// @example
+    /// ```froglet
+    /// action.close();
+    /// ```
+    close: fun(): Void
+}
+
+/// Read a typed draft once, block duplicate submissions and report the result to this form only.
+///
+/// **Failure behavior**
+///
+/// Read, send and completion errors go to failed while the form is open. Keep that formatter free of side effects.
+///
+/// @example
+/// ```froglet
+/// formAction<Draft, Note>(readDraft, save, saved, failed, "Ready", "Saving");
+/// ```
+export fun formAction<I, O>(read: fun(): I, send: fun(I): Future<O>, saved: fun(I, O): String, failed: fun(Error): String, initial: String, working: String): FormAction {
+    state busy = false;
+    state status = initial;
+    var closed = false;
+    async fun run() {
+        try {
+            const draft = read();
+            const result = await send(draft);
+            if (!closed) { status = saved(draft, result); }
+        } catch (fault: Error) {
+            if (!closed) { status = failed(fault); }
+        }
+        busy = false;
+    }
+    fun submit(e: Event) {
+        e.preventDefault();
+        if (busy || closed) { return; }
+        busy = true;
+        status = working;
+        run().detach();
+    }
+    return FormAction(submit: submit, pending: fun(): Bool { return busy; }, message: fun(): String { return status; }, close: fun() { closed = true; busy = false; });
+}
+
+/// A single-field form clears only a successfully saved value that the user has not edited in the meantime.
+///
+/// **Failure behavior**
+///
+/// Ensure the field exists until completion. A failed save keeps the input. A newer edit survives a successful save.
+///
+/// @example
+/// ```froglet
+/// textAction<Note>("title", saveTitle, savedTitle, failed, notes.refresh);
+/// ```
+export fun textAction<O>(id: String, send: fun(String): Future<O>, saved: fun(O): String, failed: fun(Error): String, refresh: fun(): Void, initial: String = "", working: String = "Saving…"): FormAction {
+    fun draft(): String { return document.getElementById(id).value; }
+    fun complete(original: String, result: O): String {
+        const field = document.getElementById(id);
+        if (field.value == original) { field.value = ""; }
+        refresh();
+        return saved(result);
+    }
+    return formAction<String, O>(draft, send, complete, failed, initial, working);
+}
+
+/// Build a submit button with a busy label.
+///
+/// **Failure behavior**
+///
+/// A pending action disables the button. Server errors must be shown separately.
+///
+/// @example
+/// ```froglet
+/// SubmitButton(action, "Publish");
+/// ```
+export fun SubmitButton(action: FormAction, label: String, working: String = "Saving…"): Node {
+    derived busy = action.pending();
+    return <button type="submit" disabled={busy} onClick={action.submit}>{if (busy) working else label}</button>;
+}
+
+/// Render the form message in a live status region.
+///
+/// **Failure behavior**
+///
+/// The initial message can be empty. Use a user-facing failed callback instead of returning raw exceptions.
+///
+/// @example
+/// ```froglet
+/// ActionStatus(action);
+/// ```
+export fun ActionStatus(action: FormAction): Node {
+    derived message = action.message();
+    return <p role="status">{message}</p>;
+}

@@ -1,0 +1,13 @@
+include std.dom;
+import lilyframe.graphic.{Graphic, openGl};
+
+fun attach(): Graphic? {
+    const view = openGl(document.getElementById("preview"));
+    if (view == null) { return null; }
+    view.still(fun(dt: Float) { view.clear(0.04, 0.08, 0.16); });
+    return view;
+}
+fun dispose(view: Graphic) {
+    view.stop();
+    view.close();
+}

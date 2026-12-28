@@ -1,0 +1,8 @@
+role server
+include std.json as json;
+import lilyframe.ssr.{island, escape, renderPage};
+
+fun encode(text: String): String { return json.quote(text); }
+fun heading(text: String): String { return "<h1>" + escape(text) + "</h1>"; }
+const title = island<String>("title", "Notes & plans", encode, heading);
+print(renderPage("<main><!--lily-body--></main>", title));

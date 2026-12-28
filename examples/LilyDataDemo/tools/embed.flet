@@ -1,0 +1,19 @@
+include std.fs as fs;
+include std.json as json;
+
+fun literal(data: String): String {
+    var start = 0;
+    List<String> pieces = [];
+    while (start < data.length) {
+        const size = min(3072, data.length - start);
+        pieces.add(json.quote(data.substring(start, size)).replace("\$", "\\\$"));
+        start += size;
+    }
+    return pieces.join(" + ");
+}
+var text = "role server\ninclude lilyframe;\nexport fun shell(): String { return " + literal(fs.readText("index.html")) + "; }\n";
+text += "export fun assets(service: LilyServer) {\n";
+for (name in ["browser.js", "live.js", "lilydata.js", "froglet-vm.js"]) {
+    text += "    asset(service, \"/" + name + "\", \"text/javascript; charset=utf-8\", " + literal(fs.readText(name)) + ");\n";
+}
+fs.writeText("assets.flet", text + "}\n");

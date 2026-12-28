@@ -2,7 +2,7 @@
 //! system's codecs into straight RGBA, top row first, as a bundle carries them decoded by its writer (the C# host's
 //! StbImageSharp). Windows: the Windows Imaging Component (WIC), its COM by hand, on a thread of its own in the
 //! multithreaded apartment (the window's thread enters no apartment, as FrogLight's video keeps it). macOS: ImageIO.
-//! Android: AImageDecoder (API 30). Linux: none yet (a bundle's images are decoded already).
+//! Android: AImageDecoder (API 30). Linux: GdkPixbuf 2 (static PNG and JPEG).
 
 /// The most pixels an image decoded may have (2^26: 256 MB of RGBA while it is decoded, an 8,192 px square): past it,
 /// not shown. (It was a canvas's 2^28: a file of 383 bytes then cost 1 GB, 2 GB with the codec's own copy: E1 of
@@ -1500,7 +1500,11 @@ mod platform {
 #[path = "decode/android.rs"]
 mod platform;
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "android")))]
+#[cfg(target_os = "linux")]
+#[path = "decode/linux.rs"]
+mod platform;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "android", target_os = "linux")))]
 mod platform {
     #[allow(dead_code)]
     pub fn decode(_: &[u8], _: super::Format) -> Option<(u32, u32, Vec<u8>)> {
@@ -1560,9 +1564,25 @@ mod tests {
         out
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_reads_a_gray_jpeg_and_keeps_the_format_boundary() {
+        // Baseline 1x1 gray, one quantization table, DC zero and AC end-of-block.
+        let mut data = vec![255, 216, 255, 219, 0, 67, 0];
+        data.extend([1; 64]);
+        data.extend([255, 192, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0]);
+        for table in [0, 16] {
+            data.extend([255, 196, 0, 20, table, 1]);
+            data.extend([0; 16]);
+        }
+        data.extend([255, 218, 0, 8, 1, 1, 0, 0, 63, 0, 63, 255, 217]);
+        assert_eq!(decode(&data), Some((1, 1, vec![128, 128, 128, 255])));
+        assert!(platform::decode_here(&data, Format::Png).is_none());
+    }
+
     #[test]
     fn a_png_is_decoded_to_straight_rgba() {
-        if !cfg!(any(windows, target_os = "macos", target_os = "android")) {
+        if !cfg!(any(windows, target_os = "macos", target_os = "android", target_os = "linux")) {
             return;
         }
         let (w, h, rgba) = decode(&png()).expect("decoded");

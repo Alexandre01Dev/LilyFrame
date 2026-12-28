@@ -12,18 +12,41 @@ import graphic.willow.{Mesh, Thing};
 
 /// A picture held in the file, which the host decodes and gives to the paints that show it.
 export class Image {
+    /// First byte of the image in the buffer.
     var start: Int;
+    /// Encoded image size in bytes.
     var length: Int;
     /// `image/png` or `image/jpeg`.
     var type: String;
+    /// Materials waiting for this image as a texture.
     var paints: List<Paint> = [];
 
+    /// Initialize `Image`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Check the offset and length against the source before reading the image.
+    ///
+    /// @example
+    /// ```froglet
+    /// Image(offset, byteCount, "image/png");
+    /// ```
     init(start: Int, length: Int, type: String) {
         this.start = start;
         this.length = length;
         this.type = type;
     }
 
+    /// Supply the decoded texture to paints that reference this embedded image.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A null texture can represent an unavailable image. The host owns texture decoding and lifetime.
+    ///
+    /// @example
+    /// ```froglet
+    /// image.show(texture);
+    /// ```
     fun show(texture: Texture?) {
         for (paint in this.paints) {
             paint.look.picture = texture;
@@ -31,12 +54,25 @@ export class Image {
     }
 }
 
+/// Scene hierarchy and embedded images decoded from a GLB.
 export class Model {
+    /// Attach this node to the destination scene.
     var root: Thing;
+    /// Embedded images to resolve before drawing textured materials.
     var pictures: List<Image> = [];
     /// What the file holds and this reader leaves out, once each: "animations", "skins"...
     var left: List<String> = [];
 
+    /// Initialize `Model`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A new hierarchy contains no loaded asset. Handle loading failures before attaching it.
+    ///
+    /// @example
+    /// ```froglet
+    /// Model();
+    /// ```
     init() {
         this.root = Thing();
     }
@@ -46,11 +82,22 @@ const mostBytes = 268435456;
 const mostThings = 20000;
 const mostNumbers = 30000000;
 
+/// Decode a binary glTF asset into a scene hierarchy and its embedded images.
+///
 /// ```froglet
 /// const model = readGlb(Bytes(bytes));
 /// scene.root.add(model.root);
 /// ```
 /// Throws an Error whose message says what is wrong with the file.
+///
+/// **Failure behavior**
+///
+/// Raises glb for a truncated or unsupported file, invalid geometry references, unsupported required extensions and limits such as the 256 MiB file bound.
+///
+/// @example
+/// ```froglet
+/// readGlb(bytes);
+/// ```
 export fun readGlb(bytes: Bytes): Model {
     const length = bytes.length();
     if (length > mostBytes) {

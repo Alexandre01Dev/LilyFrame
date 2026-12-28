@@ -1,0 +1,6 @@
+project lilyframe.ssr {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Typed server markup and hydration data"
+    include std
+}

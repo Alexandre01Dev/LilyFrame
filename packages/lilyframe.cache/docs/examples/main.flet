@@ -1,0 +1,8 @@
+import lilyframe.cache.{Cache};
+
+var now = 0;
+const recent = Cache(8, 1000, fun(): Int { return now; });
+recent.put("ada:42", "draft");
+print(recent.get("ada:42") ?? "miss");
+now = 1000;
+print(recent.get("ada:42") ?? "miss");

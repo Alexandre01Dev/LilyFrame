@@ -1,0 +1,4 @@
+import lily.router.paths.{percentEncode, normalize};
+
+const path = normalize("/catalog//items/");
+print(path + "?q=" + percentEncode("green tea"));

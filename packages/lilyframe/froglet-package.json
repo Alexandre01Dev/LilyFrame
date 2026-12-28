@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "id": "lilyframe",
+  "version": "0.1.0",
+  "froglet": {
+    "minimumVersion": "0.1"
+  },
+  "features": [
+    {
+      "name": "lilyframe.server",
+      "permissions": [
+        "declarative"
+      ],
+      "documentation": "Restrict a module-level declaration or import to the server role.",
+      "syntaxes": [
+        {
+          "id": "server",
+          "category": "modifier",
+          "contexts": [
+            "topLevel"
+          ],
+          "pattern": [
+            {
+              "kind": "keyword",
+              "text": "server"
+            }
+          ],
+          "lowering": {
+            "role": "server"
+          },
+          "snippet": "server fun ${1:name}() {\n\t$0\n}",
+          "documentation": "Equivalent to @role(server). No network publication."
+        }
+      ]
+    },
+    {
+      "name": "lilyframe.client",
+      "permissions": [
+        "declarative"
+      ],
+      "documentation": "Restrict a module-level declaration or import to the client role.",
+      "syntaxes": [
+        {
+          "id": "client",
+          "category": "modifier",
+          "contexts": [
+            "topLevel"
+          ],
+          "pattern": [
+            {
+              "kind": "keyword",
+              "text": "client"
+            }
+          ],
+          "lowering": {
+            "role": "client"
+          },
+          "snippet": "client fun ${1:name}() {\n\t$0\n}",
+          "documentation": "Equivalent to @role(client). No network publication."
+        }
+      ]
+    }
+  ]
+}

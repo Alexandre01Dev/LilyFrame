@@ -92,6 +92,8 @@ mod android;
 mod frames_out;
 #[cfg(any(target_os = "macos", windows))]
 mod first_screen;
+#[cfg(test)]
+mod test_host;
 #[cfg(any(target_os = "macos", windows))]
 mod held_page;
 #[cfg(any(target_os = "macos", windows))]

@@ -24,16 +24,33 @@
 
 /// A diagnostic: what, why, how to fix it, and where.
 export class Diag {
+    /// Stable diagnostic code.
     var code: String = "";
     /// "error" or "warning".
     var severity: String = "error";
+    /// Short description of the problem.
     var message: String = "";
+    /// Reason for the diagnostic.
     var why: String = "";
+    /// Suggested correction.
     var help: String = "";
+    /// Path of the affected file.
     var file: String = "";
+    /// Source line.
     var line: Int = 0;
+    /// Position within the line.
     var column: Int = 0;
 
+    /// Initialize `Diag`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Creating a diagnostic does not stop parsing. Add it to the diagnostic list before returning.
+    ///
+    /// @example
+    /// ```froglet
+    /// Diag("APP01", "Unknown name", "Missing declaration", "Declare the name", 2, 5);
+    /// ```
     init(code: String, message: String, why: String, help: String, line: Int, column: Int) {
         this.code = code;
         this.message = message;
@@ -44,6 +61,15 @@ export class Diag {
     }
 
     /// As a compiler writes it: `app.flet:12:5: error LF2503: …`, then `why:` and `help:` lines.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Rendering preserves the diagnostic. Check severity to decide whether generation can continue.
+    ///
+    /// @example
+    /// ```froglet
+    /// diagnostic.render();
+    /// ```
     fun render(): String {
         String out = "${this.file}:${this.line}:${this.column}: ${this.severity} ${this.code}: ${this.message}";
         if (this.why != "") {
@@ -56,6 +82,15 @@ export class Diag {
     }
 
     /// The versioned JSON form (D17), one object.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The result already contains JSON. Encoding it again would produce a quoted string.
+    ///
+    /// @example
+    /// ```froglet
+    /// diagnostic.json();
+    /// ```
     fun json(): String {
         return "{\"version\":1,\"code\":" + quote(this.code) + ",\"severity\":" + quote(this.severity) +
             ",\"message\":" + quote(this.message) + ",\"why\":" + quote(this.why) + ",\"help\":" + quote(this.help) +
@@ -64,6 +99,15 @@ export class Diag {
 }
 
 /// `text` as a JSON string literal.
+///
+/// **Failure behavior**
+///
+/// Quotes and escapes text for its target representation. Do not use the result as an identifier.
+///
+/// @example
+/// ```froglet
+/// quote("Notes");
+/// ```
 export fun quote(text: String): String {
     String out = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
     return "\"" + out + "\"";
@@ -71,10 +115,23 @@ export fun quote(text: String): String {
 
 /// A waiver written before a declaration: `@allow(ux.hick, reason: "…")`.
 export class Allow {
+    /// Diagnostic code covered by the allowance.
     var code: String = "";
+    /// Author's explanation for this exception.
     var reason: String = "";
+    /// Source line of the allowance.
     var line: Int = 0;
 
+    /// Initialize `Allow`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Only a matching diagnostic can be covered. Check that the reason is meaningful.
+    ///
+    /// @example
+    /// ```froglet
+    /// Allow("APP01", "External declaration", 3);
+    /// ```
     init(code: String, reason: String, line: Int) {
         this.code = code;
         this.reason = reason;
@@ -84,13 +141,29 @@ export class Allow {
 
 /// A rule as written: 1 a name (a role, or a predicate without arguments), 2 a call, 3 `&&`, 4 `||`, 5 `!`.
 export class RuleExpr {
+    /// Operation in the access expression.
     var kind: Int = 0;
+    /// Referenced name.
     var name: String = "";
+    /// Arguments of the named condition.
     var args: List<String> = [];
+    /// Nested operands in a compound expression.
     var parts: List<RuleExpr> = [];
+    /// Line where the expression starts.
     var line: Int = 0;
+    /// Column where the expression starts.
     var column: Int = 0;
 
+    /// Initialize `RuleExpr`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Unknown names still need validation in the app's role environment.
+    ///
+    /// @example
+    /// ```froglet
+    /// RuleExpr(ruleKind, "editor", 4, 9);
+    /// ```
     init(kind: Int, name: String, line: Int, column: Int) {
         this.kind = kind;
         this.name = name;
@@ -98,6 +171,16 @@ export class RuleExpr {
         this.column = column;
     }
 
+    /// Describe an access expression as readable text.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Formatting does not evaluate the rule or resolve predicate names.
+    ///
+    /// @example
+    /// ```froglet
+    /// rule.text();
+    /// ```
     fun text(): String {
         if (this.kind == 1) {
             return this.name;
@@ -125,29 +208,61 @@ export class RuleExpr {
     }
 }
 
+/// A named parameter and its source type.
 export class Param {
+    /// Parameter identifier.
     var name: String = "";
+    /// Type written by the author.
     var type: String = "";
 
+    /// Initialize `Param`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Type resolution is deferred. Report unknown names during validation.
+    ///
+    /// @example
+    /// ```froglet
+    /// Param("count", "Int");
+    /// ```
     init(name: String, type: String) {
         this.name = name;
         this.type = type;
     }
 }
 
+/// Section declaration read from an app file.
 export class SectionDecl {
+    /// Name used in the sheet.
     var name: String = "";
+    /// Address segment.
     var slug: String = "";
+    /// Whether the author supplied an explicit rule.
     var hasRule: Bool = false;
+    /// Parsed access predicate.
     var rule: RuleExpr;
+    /// Local diagnostic allowances.
     var allows: List<Allow> = [];
+    /// Declaration line.
     var line: Int = 0;
     /// The file that declared it, when not the app file (a lily.plugin.toml).
     /// Its title's text key, when not the default (a plugin's id, such as "kassina.reglages").
     var titleKey: String = "";
+    /// Source path.
     var file: String = "";
+    /// Declaration column.
     var column: Int = 0;
 
+    /// Initialize `SectionDecl`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Check the section name and slug for collisions in its sheet.
+    ///
+    /// @example
+    /// ```froglet
+    /// SectionDecl("Account", rule, 8, 3);
+    /// ```
     init(name: String, rule: RuleExpr, line: Int, column: Int) {
         this.name = name;
         this.rule = rule;
@@ -156,28 +271,51 @@ export class SectionDecl {
     }
 }
 
+/// Window definition before lowering to host code.
 export class OverlayDecl {
+    /// Window identifier.
     var name: String = "";
     /// sheet, dialog, drawer or palette.
     var kind: String = "";
+    /// Deep link declared for this window.
     var address: String = "";
+    /// Whether the author supplied a rule.
     var hasRule: Bool = false;
+    /// Access predicate for the window.
     var rule: RuleExpr;
+    /// Nested sheet sections.
     var sections: List<SectionDecl> = [];
+    /// Parameters expected when opening.
     var params: List<Param> = [];
     /// What a dialog gives back ("" when nothing).
     var result: String = "";
+    /// Declared keyboard shortcut.
     var shortcut: String = "";
+    /// Local diagnostic allowances.
     var allows: List<Allow> = [];
+    /// Declaration line.
     var line: Int = 0;
     /// The file that declared it, when not the app file (a lily.plugin.toml).
     /// Its title's text key, when not the default (a plugin's id, such as "kassina.reglages").
     /// The modules or plugins it needs (a lily.plugin.toml's `needs`): without one of them it is left out.
     var needs: List<String> = [];
+    /// Title lookup key.
     var titleKey: String = "";
+    /// Source file.
     var file: String = "";
+    /// Declaration column.
     var column: Int = 0;
 
+    /// Initialize `OverlayDecl`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A constructed declaration still needs validation of its address and sections.
+    ///
+    /// @example
+    /// ```froglet
+    /// OverlayDecl("Settings", "sheet", rule, 7, 1);
+    /// ```
     init(name: String, kind: String, rule: RuleExpr, line: Int, column: Int) {
         this.name = name;
         this.kind = kind;
@@ -189,10 +327,23 @@ export class OverlayDecl {
 
 /// A part of the workspace: header, sidebar, main, aside or footer, and the component that fills it.
 export class Slot {
+    /// Shell insertion point.
     var slot: String = "";
+    /// Component assigned to the slot.
     var component: String = "";
+    /// Source line.
     var line: Int = 0;
 
+    /// Initialize `Slot`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Resolve the named component and check that the shell provides the slot.
+    ///
+    /// @example
+    /// ```froglet
+    /// Slot("header", "Title", 5);
+    /// ```
     init(slot: String, component: String, line: Int) {
         this.slot = slot;
         this.component = component;
@@ -201,27 +352,60 @@ export class Slot {
 }
 
 /// The text key of a window's title: its own, else its name.
+///
+/// **Failure behavior**
+///
+/// A computed key still needs a corresponding locale entry.
+///
+/// @example
+/// ```froglet
+/// titleOf(settings);
+/// ```
 export fun titleOf(overlay: OverlayDecl): String {
     return if (overlay.titleKey != "") overlay.titleKey else overlay.name;
 }
 
 /// The text key of a section's title: its own, else "Window.Section".
+///
+/// **Failure behavior**
+///
+/// Check the returned key against the selected locale before display.
+///
+/// @example
+/// ```froglet
+/// sectionTitleOf(settings, account);
+/// ```
 export fun sectionTitleOf(overlay: OverlayDecl, section: SectionDecl): String {
     return if (section.titleKey != "") section.titleKey else overlay.name + "." + section.name;
 }
 
 /// A sheet with sections (an enum of them in the code); a sheet without is one content, like a drawer.
+///
+/// **Failure behavior**
+///
+/// A definition without sections yields false.
+///
+/// @example
+/// ```froglet
+/// hasSections(settings);
+/// ```
 export fun hasSections(overlay: OverlayDecl): Bool {
     return overlay.kind == "sheet" && overlay.sections.length > 0;
 }
 
+/// Parsed application, its dependencies and window definitions.
 export class AppDecl {
+    /// Application identifier.
     var name: String = "";
+    /// File that declares the application.
     var file: String = "";
+    /// Modules required by this application.
     var imports: List<String> = [];
+    /// Roles available to access rules.
     var roles: List<String> = [];
     /// The base colour: "#rrggbb", or "oklch(L C H)" as written; the light variant's in a `theme { … }` block.
     var theme: String = "";
+    /// Location of the theme declaration.
     var themeLine: Int = 0;
     /// The dark variant's base colour, when it has one of its own ("" derives it from `theme`).
     var themeDark: String = "";
@@ -230,12 +414,19 @@ export class AppDecl {
     /// The windows' frame (`window { radius = 24; }`, `palette { … }`): mode "window" or "palette", the value as
     /// written (a number is in px; a string is MOSS, a gradient included).
     var themeFrame: List<ThemeToken> = [];
+    /// Configured locales.
     var locales: List<String> = [];
+    /// Location of the locale declaration.
     var localesLine: Int = 0;
+    /// Shell component bindings.
     var shell: List<Slot> = [];
+    /// Location of the shell declaration.
     var shellLine: Int = 0;
+    /// Declared windows.
     var overlays: List<OverlayDecl> = [];
+    /// Application-level diagnostic allowances.
     var allows: List<Allow> = [];
+    /// Declaration line.
     var line: Int = 0;
 }
 
@@ -247,12 +438,25 @@ export class AppDecl {
 export class ThemeToken {
     /// "light" or "dark".
     var mode: String = "";
+    /// Color or style token identifier.
     var name: String = "";
     /// "#rrggbb" or "oklch(L C H)", as written.
     var value: String = "";
+    /// Source line.
     var line: Int = 0;
+    /// Source column.
     var column: Int = 0;
 
+    /// Initialize `ThemeToken`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Store source coordinates so a malformed value can be reported during theme checking.
+    ///
+    /// @example
+    /// ```froglet
+    /// ThemeToken("dark", "ink", "#ffffff", 2, 1);
+    /// ```
     init(mode: String, name: String, value: String, line: Int, column: Int) {
         this.mode = mode;
         this.name = name;
@@ -262,12 +466,27 @@ export class ThemeToken {
     }
 }
 
+/// A lexical item with its original location.
 export class Token {
+    /// Lexical category.
     var kind: Int = 0;
+    /// Token spelling.
     var text: String = "";
+    /// Line where the token starts.
     var line: Int = 0;
+    /// Column where the token starts.
     var column: Int = 0;
 
+    /// Initialize `Token`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Match the lexical kind to the spelling. Manually assembled streams must use the parser's end marker.
+    ///
+    /// @example
+    /// ```froglet
+    /// Token(tokenKind, "Settings", 7, 1);
+    /// ```
     init(kind: Int, text: String, line: Int, column: Int) {
         this.kind = kind;
         this.text = text;
@@ -285,6 +504,15 @@ fun isDigit(c: Int): Bool {
 }
 
 /// The tokens of `text`; what cannot be read becomes a diagnostic.
+///
+/// **Failure behavior**
+///
+/// Lexical errors are appended to diagnostics. Retain the terminal token when constructing a parser.
+///
+/// @example
+/// ```froglet
+/// tokenize("app Demo { }", diagnostics);
+/// ```
 export fun tokenize(text: String, diags: List<Diag>): List<Token> {
     List<UInt8> bytes = toUtf8(text);
     List<Token> out = [];
@@ -392,21 +620,56 @@ export fun tokenize(text: String, diags: List<Diag>): List<Token> {
 // ---------------------------------------------------------------------------------------------------------------------
 // Parser
 
+/// Token cursor and diagnostic state shared by the grammar.
 export class Parser {
+    /// Input token stream.
     var tokens: List<Token> = [];
+    /// Index of the current token.
     var at: Int = 0;
+    /// Collected diagnostics, including recoverable errors.
     var diags: List<Diag> = [];
+    /// Allowances waiting for the next declaration.
     var pendingAllows: List<Allow> = [];
 
+    /// Initialize `Parser`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use the complete lexer output and inspect diagnostics before generating code.
+    ///
+    /// @example
+    /// ```froglet
+    /// Parser(tokens, diagnostics);
+    /// ```
     init(tokens: List<Token>, diags: List<Diag>) {
         this.tokens = tokens;
         this.diags = diags;
     }
 
+    /// Return the current token without consuming it.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Provide the token stream returned by tokenize, including its end marker.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.peek();
+    /// ```
     fun peek(): Token {
         return this.tokens[this.at];
     }
 
+    /// Inspect a token relative to the cursor.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Lookahead beyond the stream returns the final token. Use nonnegative offsets.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.peekAt(1);
+    /// ```
     fun peekAt(offset: Int): Token {
         Int index = this.at + offset;
         if (index >= this.tokens.length) {
@@ -415,6 +678,16 @@ export class Parser {
         return this.tokens[index];
     }
 
+    /// Consume one token unless already at end of input.
+    ///
+    /// **Failure behavior**
+    ///
+    /// At the terminal marker the cursor stops advancing.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.next();
+    /// ```
     fun next(): Token {
         Token token = this.tokens[this.at];
         if (token.kind != 0) {
@@ -423,20 +696,60 @@ export class Parser {
         return token;
     }
 
+    /// Test the current punctuation without advancing.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A different token returns false and leaves the cursor unchanged.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.isPunct("{");
+    /// ```
     fun isPunct(text: String): Bool {
         Token token = this.peek();
         return token.kind == 4 && token.text == text;
     }
 
+    /// Test the current token against a declaration keyword.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A nonmatching word returns false without consuming input.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.isWord("theme");
+    /// ```
     fun isWord(text: String): Bool {
         Token token = this.peek();
         return token.kind == 1 && token.text == text;
     }
 
+    /// Append a located error with its explanation and suggested fix.
+    ///
+    /// **Failure behavior**
+    ///
+    /// This records a diagnostic. Call recover separately when the current construct cannot continue.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.error("LF2502", "Expected a color", "A theme needs a color", "Supply a hex value", parser.peek());
+    /// ```
     fun error(code: String, message: String, why: String, help: String, token: Token) {
         this.diags.add(Diag(code, message, why, help, token.line, token.column));
     }
 
+    /// Format a token for inclusion in a parser diagnostic.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The end marker is described separately from ordinary tokens.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.describe(parser.peek());
+    /// ```
     fun describe(token: Token): String {
         if (token.kind == 0) {
             return "the end of the file";
@@ -448,6 +761,15 @@ export class Parser {
     }
 
     /// Expects the punctuation `text`; on anything else, reports and does not move.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A mismatch records a diagnostic and returns false.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.expect("{", "after the app name");
+    /// ```
     fun expect(text: String, what: String): Bool {
         if (this.isPunct(text)) {
             this.next();
@@ -459,6 +781,16 @@ export class Parser {
         return false;
     }
 
+    /// Consume an identifier in a named grammar position.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing name records a diagnostic and returns a token with empty text.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.expectName("overlay name");
+    /// ```
     fun expectName(what: String): Token {
         Token token = this.peek();
         if (token.kind == 1) {
@@ -470,6 +802,15 @@ export class Parser {
     }
 
     /// A colour: "#rrggbb" or oklch(L C H), as written; "" after reporting anything else.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An invalid color records LF2502. Inspect diagnostics before emitting the theme.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.colour();
+    /// ```
     fun colour(): String {
         Token value = this.next();
         if (value.kind == 2) {
@@ -494,6 +835,15 @@ export class Parser {
 
     /// `theme { light = "#…"; dark { base = "#…"; bg = "#…"; } }`, after its `{`: each variant a base colour, or a
     /// block of a base and tokens written by hand.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Malformed entries add diagnostics. The partial declaration may still contain earlier values.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.themeVariants(app);
+    /// ```
     fun themeVariants(app: AppDecl) {
         while (!this.isPunct("}") && this.peek().kind != 0) {
             Token variant = this.peek();
@@ -549,6 +899,15 @@ export class Parser {
 
     /// `window { radius = 24; background = "radial-gradient(…)"; blur = 6; title = 18; }`, or `palette { radius;
     /// background }`, after its name.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Unexpected keys and invalid values append theme diagnostics.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.themeFrame(app, "sheet");
+    /// ```
     fun themeFrame(app: AppDecl, part: String) {
         List<String> keys = if (part == "window") ["radius", "dialogRadius", "background", "blur", "title"] else ["radius", "background"];
         if (!this.expect("{", "after ${part}")) {
@@ -581,6 +940,16 @@ export class Parser {
         this.end();
     }
 
+    /// Assign a base color to one theme variant.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use a validated light or dark mode. The helper assumes mode validation has already occurred.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.setBase(app, "light", "#206747");
+    /// ```
     fun setBase(app: AppDecl, mode: String, value: String) {
         if (mode == "light") {
             app.theme = value;
@@ -590,6 +959,15 @@ export class Parser {
     }
 
     /// An optional `;`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing optional terminator leaves the next token untouched.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.end();
+    /// ```
     fun end() {
         if (this.isPunct(";")) {
             this.next();
@@ -597,6 +975,15 @@ export class Parser {
     }
 
     /// Skips to the next `;` or `}` of this level after an error, so one mistake gives one diagnostic.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Recovery can stop at the end marker. It does not remove existing diagnostics.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.recover();
+    /// ```
     fun recover() {
         Int depth = 0;
         while (this.peek().kind != 0) {
@@ -620,6 +1007,15 @@ export class Parser {
     }
 
     /// `@allow(code, reason: "…")` lines before a declaration.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Malformed allowances are diagnosed. A declaration with no allowances yields an empty list.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.allows();
+    /// ```
     fun allows(): List<Allow> {
         List<Allow> out = [];
         while (this.isPunct("@")) {
@@ -656,6 +1052,16 @@ export class Parser {
         return out;
     }
 
+    /// Parse the disjunction level of a permission expression.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Incomplete operands append diagnostics. Resolve predicate names during semantic checking.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.rule();
+    /// ```
     fun rule(): RuleExpr {
         RuleExpr left = this.ruleAnd();
         while (this.isPunct("||")) {
@@ -668,6 +1074,16 @@ export class Parser {
         return left;
     }
 
+    /// Parse a chain of conjunctions before disjunctions.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Check diagnostics for a missing operand after a conjunction.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.ruleAnd();
+    /// ```
     fun ruleAnd(): RuleExpr {
         RuleExpr left = this.ruleUnary();
         while (this.isPunct("&&")) {
@@ -680,6 +1096,16 @@ export class Parser {
         return left;
     }
 
+    /// Parse negation, grouping and individual rule terms.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Malformed predicates or missing parentheses add diagnostics.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.ruleUnary();
+    /// ```
     fun ruleUnary(): RuleExpr {
         if (this.isPunct("!")) {
             Token op = this.next();
@@ -710,6 +1136,16 @@ export class Parser {
         return call;
     }
 
+    /// Parse a section with its attached allowances.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A partial declaration can be returned with diagnostics for missing or invalid fields.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.section(allowances);
+    /// ```
     fun section(allows: List<Allow>): SectionDecl {
         Token keyword = this.next();
         Token name = this.expectName("the section's name");
@@ -732,6 +1168,16 @@ export class Parser {
         return section;
     }
 
+    /// Parse one overlay declaration into the app model.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Check diagnostics for malformed parameters, sections and permissions.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.overlay(allowances);
+    /// ```
     fun overlay(allows: List<Allow>): OverlayDecl {
         this.next();
         Token name = this.expectName("the window's name");
@@ -819,6 +1265,16 @@ export class Parser {
         return overlay;
     }
 
+    /// Read a complete application declaration from the current token stream.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The parser can return a partial app after a syntax error. Inspect diagnostics before generation.
+    ///
+    /// @example
+    /// ```froglet
+    /// parser.app("app.flet");
+    /// ```
     fun app(file: String): AppDecl {
         var app = AppDecl();
         app.file = file;
@@ -970,6 +1426,15 @@ fun lowerOrDigit(c: Int): Bool {
 
 /// "NotificationSettings" -> "notification-settings": a section's default address segment. An acronym stays one
 /// word: "LoisUX" -> "lois-ux", "HTTPServeur" -> "http-serveur".
+///
+/// **Failure behavior**
+///
+/// Check uniqueness after conversion, especially for similarly spelled names.
+///
+/// @example
+/// ```froglet
+/// slugOf("AccountSettings");
+/// ```
 export fun slugOf(name: String): String {
     List<UInt8> bytes = toUtf8(name);
     List<UInt8> out = [];
@@ -995,6 +1460,15 @@ export fun slugOf(name: String): String {
 }
 
 /// Reads an app file's text.
+///
+/// **Failure behavior**
+///
+/// Inspect diagnostics even when an AppDecl is returned. Semantic validation is a separate step.
+///
+/// @example
+/// ```froglet
+/// parse(source, "app.flet", diagnostics);
+/// ```
 export fun parse(text: String, file: String, diags: List<Diag>): AppDecl {
     List<Diag> found = [];
     List<Token> tokens = tokenize(text, found);

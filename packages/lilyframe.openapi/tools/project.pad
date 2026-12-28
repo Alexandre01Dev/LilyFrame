@@ -1,0 +1,4 @@
+project importapi {
+    include std
+    capability fs "."
+}

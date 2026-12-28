@@ -11,24 +11,67 @@ include std.math as fmath;
 
 /// A colour in OKLCH: lightness 0..1, chroma 0..~0.4, hue in degrees.
 export class Oklch {
+    /// Perceptual lightness.
     var l: Float = 0.0;
+    /// Chroma relative to the neutral axis.
     var c: Float = 0.0;
+    /// Hue angle in degrees.
     var h: Float = 0.0;
 
+    /// Initialize `Oklch`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A valid color can lie outside the display gamut. Check the converted color before choosing a contrast pair.
+    ///
+    /// @example
+    /// ```froglet
+    /// Oklch(0.7, 0.12, 240.0);
+    /// ```
     init(l: Float, c: Float, h: Float) {
         this.l = l;
         this.c = c;
         this.h = h;
     }
 
+    /// Return a new color with a different lightness.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The requested lightness may be outside the display gamut. Use fit before display.
+    ///
+    /// @example
+    /// ```froglet
+    /// accent.withL(0.7);
+    /// ```
     fun withL(l: Float): Oklch {
         return Oklch(l, this.c, this.h);
     }
 
+    /// Keep lightness and hue while replacing chroma.
+    ///
+    /// **Failure behavior**
+    ///
+    /// High chroma can fall outside sRGB. Fit the resulting color before display.
+    ///
+    /// @example
+    /// ```froglet
+    /// accent.withC(0.12);
+    /// ```
     fun withC(c: Float): Oklch {
         return Oklch(this.l, c, this.h);
     }
 
+    /// Format the coordinates as an OKLCH color string.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Formatting rounds coordinates. Keep the original value for calculations.
+    ///
+    /// @example
+    /// ```froglet
+    /// accent.text();
+    /// ```
     fun text(): String {
         return "oklch(" + fixed(this.l, 3) + " " + fixed(this.c, 3) + " " + fixed(this.h, 1) + ")";
     }
@@ -36,22 +79,54 @@ export class Oklch {
 
 /// A colour in sRGB, each channel 0..1.
 export class Rgb {
+    /// Red channel.
     var r: Float = 0.0;
+    /// Green channel.
     var g: Float = 0.0;
+    /// Blue channel.
     var b: Float = 0.0;
 
+    /// Initialize `Rgb`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use consistent normalized channel values for contrast calculations.
+    ///
+    /// @example
+    /// ```froglet
+    /// Rgb(0.1, 0.2, 0.3);
+    /// ```
     init(r: Float, g: Float, b: Float) {
         this.r = r;
         this.g = g;
         this.b = b;
     }
 
+    /// Check whether the converted channels fit in sRGB.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Out-of-range channels yield false. This test leaves the color unchanged.
+    ///
+    /// @example
+    /// ```froglet
+    /// rgb.inGamut();
+    /// ```
     fun inGamut(): Bool {
         Float e = 0.0001;
         return this.r >= -e && this.r <= 1.0 + e && this.g >= -e && this.g <= 1.0 + e && this.b >= -e && this.b <= 1.0 + e;
     }
 
     /// "#rrggbb", each channel rounded and clamped.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Channel rounding loses precision. Fit colors before exporting them.
+    ///
+    /// @example
+    /// ```froglet
+    /// rgb.hex();
+    /// ```
     fun hex(): String {
         return "#" + hex2(this.r) + hex2(this.g) + hex2(this.b);
     }
@@ -65,6 +140,15 @@ fun hex2(channel: Float): String {
 }
 
 /// `value` with `places` decimals, without trailing zeros past the first.
+///
+/// **Failure behavior**
+///
+/// Use a nonnegative precision. Shorter precision rounds the displayed value.
+///
+/// @example
+/// ```froglet
+/// fixed(0.625, 3);
+/// ```
 export fun fixed(value: Float, places: Int): String {
     Float scale = fmath.pow(10.0, Float(places));
     Int scaled = Int(fmath.round(value * scale));
@@ -95,6 +179,15 @@ fun hexDigit(c: Int): Int {
 }
 
 /// "#rgb" or "#rrggbb"; null for anything else.
+///
+/// **Failure behavior**
+///
+/// A missing hash, invalid digit or length other than three or six hex digits after the hash gives null.
+///
+/// @example
+/// ```froglet
+/// parseHex("#206747");
+/// ```
 export fun parseHex(text: String): Rgb? {
     List<UInt8> bytes = toUtf8(text);
     if (bytes.length != 4 && bytes.length != 7) {
@@ -140,6 +233,15 @@ fun cbrt(x: Float): Float {
 }
 
 /// sRGB to OKLCH (Björn Ottosson's OKLab, in polar form).
+///
+/// **Failure behavior**
+///
+/// Hue is not significant for a neutral color. Supply normalized sRGB channels.
+///
+/// @example
+/// ```froglet
+/// toOklch(rgb);
+/// ```
 export fun toOklch(rgb: Rgb): Oklch {
     Float r = toLinear(rgb.r);
     Float g = toLinear(rgb.g);
@@ -159,6 +261,15 @@ export fun toOklch(rgb: Rgb): Oklch {
 }
 
 /// OKLCH to sRGB, possibly outside the gamut (see [`fit`]).
+///
+/// **Failure behavior**
+///
+/// The result can be outside the sRGB gamut. Check inGamut before displaying it.
+///
+/// @example
+/// ```froglet
+/// toRgb(accent);
+/// ```
 export fun toRgb(color: Oklch): Rgb {
     Float radians = color.h * fmath.PI / 180.0;
     Float a = color.c * fmath.cos(radians);
@@ -176,6 +287,15 @@ export fun toRgb(color: Oklch): Rgb {
 }
 
 /// The colour in the sRGB gamut closest in look: same lightness and hue, chroma lowered until it fits.
+///
+/// **Failure behavior**
+///
+/// Very saturated inputs can lose chroma when mapped into gamut.
+///
+/// @example
+/// ```froglet
+/// fit(accent);
+/// ```
 export fun fit(color: Oklch): Rgb {
     Rgb rgb = toRgb(color);
     if (rgb.inGamut()) {
@@ -195,6 +315,15 @@ export fun fit(color: Oklch): Rgb {
 }
 
 /// The relative luminance of WCAG 2.
+///
+/// **Failure behavior**
+///
+/// Use an in-gamut RGB value. The computation does not correct invalid inputs.
+///
+/// @example
+/// ```froglet
+/// luminance(rgb);
+/// ```
 export fun luminance(rgb: Rgb): Float {
     Float r = toLinear(clamp01(rgb.r));
     Float g = toLinear(clamp01(rgb.g));
@@ -207,6 +336,15 @@ fun clamp01(x: Float): Float {
 }
 
 /// WCAG 2's contrast ratio, 1 to 21, of two colours as they are shown (after rounding to 8 bits).
+///
+/// **Failure behavior**
+///
+/// Identical luminance yields a ratio of one. Compare the result against the application's target.
+///
+/// @example
+/// ```froglet
+/// contrast(ink, paper);
+/// ```
 export fun contrast(a: Rgb, b: Rgb): Float {
     Float la = luminance(parseHexOr(a.hex()));
     Float lb = luminance(parseHexOr(b.hex()));
@@ -224,6 +362,15 @@ fun parseHexOr(text: String): Rgb {
 }
 
 /// Reads a theme's base colour: "#rrggbb" or "oklch(L C H)"; null when it is neither.
+///
+/// **Failure behavior**
+///
+/// Unsupported or malformed color notation yields null.
+///
+/// @example
+/// ```froglet
+/// parseColor("oklch(0.6 0.1 150)");
+/// ```
 export fun parseColor(text: String): Oklch? {
     if (text.startsWith("#")) {
         Rgb? rgb = parseHex(text);
@@ -262,6 +409,15 @@ export fun parseColor(text: String): Oklch? {
 }
 
 /// "0.62", "265", "12.5" (a percentage is not read).
+///
+/// **Failure behavior**
+///
+/// Malformed decimal text yields null. A missing number is distinct from zero.
+///
+/// @example
+/// ```froglet
+/// parseNumber("0.625");
+/// ```
 export fun parseNumber(text: String): Float? {
     List<UInt8> bytes = toUtf8(text);
     if (bytes.length == 0) {
@@ -296,10 +452,23 @@ export fun parseNumber(text: String): Float? {
 
 /// A named colour of a theme.
 export class Swatch {
+    /// Palette token name.
     var name: String = "";
+    /// Source color in OKLCH.
     var color: Oklch;
+    /// Converted RGB representation.
     var rgb: Rgb;
 
+    /// Initialize `Swatch`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use an unambiguous token name within each palette.
+    ///
+    /// @example
+    /// ```froglet
+    /// Swatch("ink", ink);
+    /// ```
     init(name: String, color: Oklch) {
         this.name = name;
         this.color = color;
@@ -309,11 +478,25 @@ export class Swatch {
 
 /// A pair that must be legible: the colour in front, the one behind, and the ratio it needs.
 export class Pair {
+    /// Foreground token name.
     var front: String = "";
+    /// Background token name.
     var back: String = "";
+    /// Minimum contrast required by this pair.
     var need: Float = 4.5;
+    /// Computed contrast of the two resolved colors.
     var ratio: Float = 0.0;
 
+    /// Initialize `Pair`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// The constructor names the two tokens. Validate both names against the palette before interpreting the ratio.
+    ///
+    /// @example
+    /// ```froglet
+    /// Pair("ink", "paper", 4.5);
+    /// ```
     init(front: String, back: String, need: Float) {
         this.front = front;
         this.back = back;
@@ -323,8 +506,11 @@ export class Pair {
 
 /// One theme: its swatches, and the pairs measured once they are final.
 export class Palette {
+    /// Theme mode these tokens belong to.
     var mode: String = "";
+    /// Named colors available for lookup.
     var swatches: List<Swatch> = [];
+    /// Foreground and background combinations to verify.
     var pairs: List<Pair> = [];
     /// What was moved to reach AA, for the build's report.
     var notes: List<String> = [];
@@ -333,10 +519,30 @@ export class Palette {
     /// Swatches the app file wrote by hand: measured, never moved.
     var pinned: List<String> = [];
 
+    /// Initialize `Palette`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A new palette has no contrast pairs until you register them.
+    ///
+    /// @example
+    /// ```froglet
+    /// Palette("dark");
+    /// ```
     init(mode: String) {
         this.mode = mode;
     }
 
+    /// Store a swatch under a palette token name.
+    ///
+    /// **Failure behavior**
+    ///
+    /// An existing name is replaced. Use pin to preserve a user override during adjustment.
+    ///
+    /// @example
+    /// ```froglet
+    /// palette.put("primary", accent);
+    /// ```
     fun put(name: String, color: Oklch) {
         for (i in 0..this.swatches.length) {
             if (this.swatches[i].name == name) {
@@ -348,6 +554,15 @@ export class Palette {
     }
 
     /// A swatch the app file wrote: it replaces the derived one, and the contrast pass does not move it.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A pinned color may prevent automatic contrast adjustment. Inspect final ratios.
+    ///
+    /// @example
+    /// ```froglet
+    /// palette.pin("primary", accent);
+    /// ```
     fun pin(name: String, color: Oklch) {
         this.put(name, color);
         if (!this.pinned.contains(name)) {
@@ -355,6 +570,16 @@ export class Palette {
         }
     }
 
+    /// Look up the swatch for a token.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A missing name produces a black fallback swatch. Check tokenNames when validating input.
+    ///
+    /// @example
+    /// ```froglet
+    /// palette.get("primary");
+    /// ```
     fun get(name: String): Swatch {
         for (swatch in this.swatches) {
             if (swatch.name == name) {
@@ -365,6 +590,15 @@ export class Palette {
     }
 
     /// Moves `front`'s lightness, away from `back`, by small steps until the pair reaches `need`; records the pair.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Pinned colors or gamut limits can constrain adjustment. Inspect the recorded ratio.
+    ///
+    /// @example
+    /// ```froglet
+    /// palette.ensure("ink", "paper", 4.5);
+    /// ```
     fun ensure(front: String, back: String, need: Float) {
         Swatch f = this.get(front);
         Swatch b = this.get(back);
@@ -393,11 +627,29 @@ export class Palette {
     }
 
     /// The primary colour moves until its label (onPrimary) reaches 4.5:1 on it.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Pinned primary colors may limit adjustment. Inspect the resulting pairs.
+    ///
+    /// @example
+    /// ```froglet
+    /// palette.ensurePrimary();
+    /// ```
     fun ensurePrimary() {
         this.ensureBehind("primary", "onPrimary", 4.5);
     }
 
     /// Moves the colour behind (`back`), away from `front`, until the pair reaches `need`.
+    ///
+    /// **Failure behavior**
+    ///
+    /// Use existing swatches and verify the resulting ratio when colors are pinned.
+    ///
+    /// @example
+    /// ```froglet
+    /// palette.ensureBehind("paper", "ink", 4.5);
+    /// ```
     fun ensureBehind(back: String, front: String, need: Float) {
         Swatch f = this.get(front);
         Swatch b = this.get(back);
@@ -427,6 +679,15 @@ export class Palette {
 }
 
 /// The names of a theme's colour tokens, as `theme { dark { … } }` may write them.
+///
+/// **Failure behavior**
+///
+/// Returns the built-in vocabulary. Application-defined names require separate bookkeeping.
+///
+/// @example
+/// ```froglet
+/// tokenNames();
+/// ```
 export fun tokenNames(): List<String> {
     List<String> names = ["bg", "surface", "surface2", "border", "text", "muted", "primary", "onPrimary", "primarySoft",
         "onPrimarySoft", "danger", "onDanger", "focus", "scrim"];
@@ -434,6 +695,15 @@ export fun tokenNames(): List<String> {
 }
 
 /// The light and dark palettes of a base colour.
+///
+/// **Failure behavior**
+///
+/// Use a parsed base color. Out-of-gamut colors can be adjusted as the palettes are built.
+///
+/// @example
+/// ```froglet
+/// derive(accent);
+/// ```
 export fun derive(base: Oklch): List<Palette> {
     Palette light = lightOf(base);
     Palette dark = darkOf(base);
@@ -444,6 +714,15 @@ export fun derive(base: Oklch): List<Palette> {
 }
 
 /// The light palette of a base colour, before the contrast pass ([`settle`]).
+///
+/// **Failure behavior**
+///
+/// Colors may shift during gamut fitting. Verify contrast after overriding individual tokens.
+///
+/// @example
+/// ```froglet
+/// lightOf(accent);
+/// ```
 export fun lightOf(base: Oklch): Palette {
     Float h = base.h;
     Float c = base.c;
@@ -467,6 +746,15 @@ export fun lightOf(base: Oklch): Palette {
 }
 
 /// The dark palette of a base colour — the light one's, or a base of its own — before the contrast pass.
+///
+/// **Failure behavior**
+///
+/// Custom overrides can change contrast. Recheck the palette after changing swatches.
+///
+/// @example
+/// ```froglet
+/// darkOf(accent);
+/// ```
 export fun darkOf(base: Oklch): Palette {
     Float h = base.h;
     Float c = base.c;
@@ -491,6 +779,15 @@ export fun darkOf(base: Oklch): Palette {
 
 /// The contrast pass: every pair a person reads reaches WCAG AA, by moving the derived swatch of the pair (a pinned
 /// one stays, and a pair it cannot reach is a failure).
+///
+/// **Failure behavior**
+///
+/// Pinned colors may leave a target unmet. Inspect the palette's contrast pairs after settling.
+///
+/// @example
+/// ```froglet
+/// settle(palette);
+/// ```
 export fun settle(palette: Palette) {
     palette.ensure("text", "bg", 4.5);
     palette.ensure("text", "surface", 4.5);
