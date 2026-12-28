@@ -11,7 +11,7 @@
         "home": "../home/?lang={language}",
         "studio": "../home/?lang={language}#studio",
         "unbound": "../computer/page/?lang={language}",
-        "enterprise": "{language}/enterprise.html",
+        "enterprise": "../enterprise/?lang={language}",
         "froglet": "../froglet/?lang={language}",
         "froglet-ai": "../ai/?lang={language}"
     },

@@ -48,34 +48,68 @@ strong, b { font-weight: 500; }
 :is(a, button, select, summary, input, textarea, [tabindex]):focus-visible { outline: 3px solid var(--lf-focus); outline-offset: 3px; border-radius: 4px; }
 [data-planned] { opacity: .74; cursor: default; }
 /* Without its script a page is read, and that is all: what a script does is not shown. */
-:root:not([data-js]) :is(.copy, .more, .turn, .lights) { display: none; }
+:root:not([data-js]) :is(.copy, .more, .turn, .lights, .menu, .side > button) { display: none; }
 
 /* The sign of what opens. */
-.menu::after, .language summary::after, .side > button::after, .contents-here summary::after { content: ""; flex: none; width: 7px; height: 7px; margin: -4px 2px 0 10px; border: solid currentColor; border-width: 0 1.8px 1.8px 0; transform: rotate(45deg); opacity: .8; }
+.menu::after, [data-door]::after, .side > button::after, .contents-here summary::after { content: ""; flex: none; width: 7px; height: 7px; margin: -4px 2px 0 10px; border: solid currentColor; border-width: 0 1.8px 1.8px 0; transform: rotate(45deg); opacity: .8; }
 
-/* ---- The bar, the same as on the first page of the site */
+/* ---- The bar, made as the one of the site beside: a few words, and under a word its parts, drawn */
 
-.site-bar { position: fixed; z-index: 20; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: clamp(16px, 2.6vw, 44px); height: var(--bar); padding: 0 var(--margin); background: var(--lf-bar); box-shadow: 0 1px 0 var(--lf-under); line-height: 1.55; -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5); }
+.site-bar { position: fixed; z-index: 20; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 12px; height: var(--bar); padding: 0 var(--margin); box-shadow: 0 1px 0 var(--lf-under); line-height: 1.55; }
+/* The ground is behind the bar, not on it: a blur on the bar would hold in its height the sheet that opens under it. */
+.site-bar::before { content: ""; position: absolute; z-index: -1; inset: 0; background: var(--lf-bar); -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5); }
 .logo { display: flex; align-items: center; gap: 10px; white-space: nowrap; font-weight: 500; font-size: 22px; letter-spacing: -.02em; color: var(--lf-ink); }
 .leaf { fill: var(--lf-leaf); }
 .flower { fill: var(--lf-flower); }
-.version-badge { flex: none; margin-left: 2px; padding: 6px 10px; border-radius: 8px; background: var(--lf-veil); color: var(--lf-lead); font-weight: 400; font-size: 14px; line-height: 1; letter-spacing: 0; white-space: nowrap; }
+.version-badge { flex: none; padding: 6px 10px; border-radius: 8px; background: var(--lf-veil); color: var(--lf-lead); font-weight: 400; font-size: 14px; line-height: 1; letter-spacing: 0; white-space: nowrap; }
 .version-badge b { margin-right: 1px; color: var(--lf-ink); }
-.site-bar nav { display: flex; gap: clamp(16px, 2.2vw, 32px); color: var(--lf-soft); }
-.site-bar nav > * { padding: 6px 0; }
-.site-bar nav a:hover, .site-bar nav [aria-current] { color: var(--lf-ink); }
-.site-bar .beside { margin-left: auto; }
+/* Where one is: LilyFrame, then its documentation, on either side of a thin line. */
+.places { display: flex; align-items: center; }
+.docs { margin-left: 14px; padding-left: 14px; box-shadow: inset 1px 0 0 var(--lf-veilMore); color: var(--lf-ink); font-size: 20px; line-height: 26px; letter-spacing: -.01em; }
+.docs:hover { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 6px; }
+.places .version-badge { margin-left: 14px; }
 .site-bar .panel { display: contents; }
-.menu, .language summary, .turn, .search { display: inline-flex; align-items: center; height: 38px; padding: 0 13px; border-radius: 10px; background: var(--lf-veil); color: var(--lf-ink); font-size: 16.5px; }
-.menu:hover, .language summary:hover, .turn:hover, .search:hover { background: var(--lf-veilMore); }
+.doors { display: flex; align-items: center; margin-left: clamp(8px, 1.6vw, 26px); gap: clamp(20px, 2vw, 30px); }
+.door { display: inline-flex; align-items: center; min-height: 44px; color: var(--lf-soft); font-size: 17.5px; white-space: nowrap; }
+.door b { font-weight: 400; }
+.door :is(.picture, span) { display: none; }
+.door:hover, .door[aria-current], .door[aria-expanded="true"] { color: var(--lf-ink); }
+/* Where one is among them: the pink line of the site. */
+.door[aria-current], .card[aria-current] b { text-decoration: underline; text-decoration-color: var(--lf-flower); text-decoration-thickness: 2px; text-underline-offset: 8px; }
+.card:not(.door)[aria-current] b { text-underline-offset: 5px; }
+[data-door]::after { margin-left: 8px; transition: transform .18s; }
+[data-door][aria-expanded="true"]::after { transform: translateY(4px) rotate(225deg); }
+/* The parts under a word, side by side. The drawings come when a hand comes near the bar. */
+.cards { position: absolute; left: 0; right: 0; top: 100%; max-height: calc(100dvh - var(--bar)); overflow: auto; clip-path: inset(0 0 -100px); padding: 26px var(--margin) 34px; background: var(--lf-ground); box-shadow: 0 1px 0 var(--lf-under), 0 34px 60px var(--lf-shade); visibility: hidden; opacity: 0; transition: opacity .16s, visibility 0s .16s; }
+[data-door][aria-expanded="true"] + .cards, :root:not([data-js]) .group:is(:hover, :focus-within) .cards { visibility: visible; opacity: 1; transition: opacity .16s; }
+:is(.site-bar:is(.open, .under), :root:not([data-js]) .site-bar)::before { background: var(--lf-ground); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.cards h2 { display: none; }
+.cards ul { display: grid; grid-template-columns: repeat(4, minmax(0, 300px)); gap: clamp(22px, 2.4vw, 34px); }
+.card:not(.door) { display: block; color: var(--lf-ink); }
+.card:not(.door) b { display: block; margin-top: 13px; font-weight: 500; font-size: 19px; line-height: 1.25; }
+.card:not(.door) span { display: block; margin-top: 5px; font-size: 16px; line-height: 1.4; color: var(--lf-soft); }
+.card:not(.door, [data-planned]):hover b { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 6px; }
+.picture { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; background: var(--lf-lit) center / cover; }
+:is(.site-bar:is(.drawn, .open), :root:not([data-js]) .site-bar:is(:hover, :focus-within)) .picture-learn { background-image: url("drawings/learn.svg"); }
+:is(.site-bar:is(.drawn, .open), :root:not([data-js]) .site-bar:is(:hover, :focus-within)) .picture-guides { background-image: url("drawings/guides.svg"); }
+:is(.site-bar:is(.drawn, .open), :root:not([data-js]) .site-bar:is(:hover, :focus-within)) .picture-server { background-image: url("drawings/server.svg"); }
+:is(.site-bar:is(.drawn, .open), :root:not([data-js]) .site-bar:is(:hover, :focus-within)) .picture-packages { background-image: url("drawings/packages.svg"); }
+:is(.site-bar:is(.drawn, .open), :root:not([data-js]) .site-bar:is(:hover, :focus-within)) .picture-ai { background-image: url("drawings/ai.svg"); }
+:is(.site-bar:is(.drawn, .open), :root:not([data-js]) .site-bar:is(:hover, :focus-within)) .picture-froglight { background-image: url("drawings/froglight.svg"); }
+:is(.site-bar:is(.drawn, .open), :root:not([data-js]) .site-bar:is(:hover, :focus-within)) .picture-platforms { background-image: url("drawings/platforms.svg"); }
+:is(.site-bar:is(.drawn, .open), :root:not([data-js]) .site-bar:is(:hover, :focus-within)) .picture-embed { background-image: url("drawings/embed.svg"); }
+:is(.site-bar:is(.drawn, .open), :root:not([data-js]) .site-bar:is(:hover, :focus-within)) .picture-reference { background-image: url("drawings/reference.svg"); }
+:is(.site-bar:is(.drawn, .open), :root:not([data-js]) .site-bar:is(:hover, :focus-within)) .picture-inside { background-image: url("drawings/inside.svg"); }
+.site-bar .beside { display: none; }
+/* The right end: the languages, the light, the search. */
+.languages { display: flex; gap: 4px; margin-left: auto; padding: 4px; border-radius: 12px; box-shadow: inset 0 0 0 1.5px var(--lf-line); }
+.languages a { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 30px; border-radius: 8px; color: var(--lf-ink); font-size: 14px; font-weight: 500; text-transform: uppercase; }
+.languages a:hover { background: var(--lf-veil); }
+.languages a[aria-current] { background: var(--lf-ink); color: var(--lf-ground); }
+.menu, .turn, .search { display: inline-flex; align-items: center; height: 38px; padding: 0 13px; border-radius: 10px; background: var(--lf-veil); color: var(--lf-ink); font-size: 16.5px; }
+.menu:hover, .turn:hover, .search:hover { background: var(--lf-veilMore); }
 .site-bar .menu { display: none; }
-.language { position: relative; }
-.language > div { position: absolute; right: 0; top: calc(100% + 8px); min-width: 100%; padding: 6px; border-radius: 10px; background: var(--lf-choices); box-shadow: 0 0 0 1px var(--lf-thin), 0 14px 34px var(--lf-shade); }
-.language > div a { display: block; padding: 7px 14px; border-radius: 6px; color: var(--lf-soft); }
-.language > div a:hover { background: var(--lf-veil); color: var(--lf-ink); }
-.language > div [aria-current] { color: var(--lf-ink); }
-.turn, .search { margin-left: calc(clamp(16px, 2.6vw, 44px) * -1 + 10px); }
-.turn { justify-content: center; width: 42px; padding: 0; }
+.turn { flex: none; justify-content: center; width: 42px; padding: 0; }
 .search { gap: 9px; }
 .search kbd { padding: 0 6px; border-radius: 5px; background: var(--lf-veil); color: var(--lf-soft); font-size: 13px; line-height: 20px; }
 :root[data-theme="dark"] .moon, :root:not([data-theme="dark"]) .sun { display: none; }
@@ -442,15 +476,9 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
     .contents-here a { display: block; padding: 5px 0; color: var(--lf-soft); }
     .contents-here a:hover { color: var(--lf-ink); }
 }
-@media (max-width: 1599px) { .search span, .search kbd { display: none; } }
-/* Two sites beside this one: they are at the foot of the page too. */
-@media (min-width: 1161px) and (max-width: 1499px) { .site-bar .beside { display: none; } .site-bar .beside + * { margin-left: auto; } }
-
-@media (min-width: 1161px) and (max-width: 1599px) {
-    .site-bar { gap: 16px; }
-    .site-bar :is(.turn, .search) { margin-left: -6px; }
-    .site-bar nav { gap: 16px; }
-}
+/* Where the bar has less room: the version steps aside, then the word of the search. */
+@media (max-width: 1400px) { .search :is(span, kbd) { display: none; } .site-bar .search { justify-content: center; width: 42px; padding: 0; } }
+@media (min-width: 1161px) and (max-width: 1230px) { .places .version-badge { display: none; } }
 
 /* ---- The menus fold under the bar */
 
@@ -458,15 +486,28 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
     html { scroll-padding-top: calc(var(--bar) + 66px); }
     .columns { display: block; max-width: calc(740px + 2 * var(--margin)); margin: 0 auto; padding-top: calc(var(--bar) + 84px); }
     .columns.alone { padding-top: calc(var(--bar) + 40px); }
-    .site-bar .menu { display: inline-flex; margin-left: auto; }
-    .site-bar.open { background: var(--lf-ground); -webkit-backdrop-filter: none; backdrop-filter: none; }
-    .site-bar .panel { position: absolute; z-index: 2; left: 0; right: 0; top: 100%; display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 4px 32px; padding: 6px var(--margin) 26px; background: var(--lf-ground); box-shadow: 0 1px 0 var(--lf-under), 0 40px 60px var(--lf-shade); visibility: hidden; opacity: 0; transform: translateY(-10px); transition: opacity .18s, transform .22s, visibility 0s .22s; }
-    .site-bar.open .panel { visibility: visible; opacity: 1; transform: none; transition: opacity .18s, transform .22s; }
-    .site-bar .panel nav { display: grid; gap: 0; margin: 0; }
-    .site-bar .panel nav a, .site-bar .panel nav [data-planned] { padding: 11px 0; font-size: 21px; color: var(--lf-ink); }
-    .site-bar .panel .language { justify-self: start; margin: 14px 0 0; }
-    .site-bar .panel .language > div { left: 0; right: auto; top: auto; bottom: calc(100% + 8px); }
-    .site-bar .panel .turn { justify-self: end; margin: 14px 0 0; }
+    .site-bar .menu { display: inline-flex; margin-left: auto; min-height: 44px; }
+    .menu::after { transition: transform .16s; }
+    .menu[aria-expanded="true"]::after { transform: translateY(4px) rotate(225deg); }
+    .site-bar .panel { position: fixed; z-index: 2; inset: var(--bar) 0 0; display: block; overflow: auto; overscroll-behavior: contain; padding: 10px var(--margin) 40px; background: var(--lf-ground); visibility: hidden; opacity: 0; transition: opacity .16s, visibility 0s .16s; }
+    .site-bar.open .panel { visibility: visible; opacity: 1; transition: opacity .16s; }
+    html:has(.site-bar.open) { overflow: hidden; }
+    /* The words and what is under them, one after the other: a small drawing, the name, the line. */
+    .doors { display: block; margin: 0; }
+    .doors .door[data-door] { display: none; }
+    .cards { position: static; max-height: none; overflow: visible; clip-path: none; padding: 0; box-shadow: none; visibility: inherit; opacity: 1; transition: none; }
+    .site-bar .panel h2 { display: block; margin: 22px 0 4px; font-weight: 500; font-size: 16px; color: var(--lf-soft); }
+    .cards ul { grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 0 32px; }
+    .site-bar .panel .card { display: grid; grid-template-columns: 88px minmax(0, 1fr); align-content: center; column-gap: 14px; min-height: 68px; padding: 7px 0; color: var(--lf-ink); white-space: normal; }
+    .site-bar .panel .card .picture { display: block; grid-row: 1 / 3; align-self: center; border-radius: 8px; }
+    .site-bar .panel .card b { align-self: end; margin: 0; font-weight: 500; font-size: 19px; line-height: 1.25; }
+    .site-bar .panel .card span { display: block; margin: 3px 0 0; color: var(--lf-soft); font-size: 15px; line-height: 1.35; }
+    .site-bar .beside { display: flex; flex-wrap: wrap; gap: 0 26px; }
+    .site-bar .beside h2 { flex: 0 0 100%; }
+    .site-bar .beside a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500; font-size: 19px; }
+    .site-bar :is(.languages, .turn) { display: inline-flex; margin-top: 18px; vertical-align: middle; }
+    .languages a { min-width: 52px; min-height: 44px; font-size: 16px; }
+    .site-bar .turn { width: 52px; height: 52px; margin-left: 12px; border-radius: 12px; }
     /* The search stands on the line under the bar, at its end. */
     .site-bar .search { position: absolute; right: calc(var(--margin) - 11px); top: 100%; justify-content: center; width: 44px; height: 46px; margin: 0; padding: 0; background: none; color: var(--lf-soft); }
     .side { position: fixed; z-index: 10; left: 0; right: 0; top: var(--bar); max-height: none; margin: 0; padding: 0; overflow: visible; font-size: 17px; }
@@ -522,10 +563,17 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
     .sides > .copy { padding: 0 11px 0 0; font-size: 14.5px; }
 }
 @media (max-width: 620px) {
-    .site-bar { gap: 12px; }
-    .logo { font-size: 20px; }
+    .places .version-badge { display: none; }
+    .site-bar .logo { font-size: 20px; }
+    .docs { margin-left: 10px; padding-left: 10px; font-size: 17.5px; }
 }
-@media (max-width: 419px) { .site-bar .version-badge b { display: none; } }
+/* No room for the two side by side: one above the other. */
+@media (max-width: 400px) {
+    .places { display: grid; column-gap: 9px; }
+    .site-bar .logo { line-height: 22px; }
+    .site-bar .logo svg { transform: translateY(8px); }
+    .docs { margin: -4px 0 0 40px; padding: 0; box-shadow: none; font-size: 15.5px; line-height: 20px; color: var(--lf-soft); }
+}
 /* Where a mouse can point, the copy buttons wait for it. */
 @media (hover: hover) {
     .copy[data-do="copy"] { opacity: 0; transition: opacity .15s; }
@@ -537,8 +585,7 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
 }
 @media (hover: hover) and (max-width: 760px) { :is(.runs > .head, .does):has(> .where) > .copy { top: auto; bottom: 9px; } }
 @media (prefers-reduced-motion: reduce) {
-    .contents, .contents::after, .site-bar .panel, .copy { transition: none !important; }
-    .site-bar .panel { transform: none !important; }
+    .contents, .contents::after, .site-bar :is(.panel, .cards), [data-door]::after, .copy { transition: none !important; }
 }
 @media print {
     .site-bar, .side, .contents, .contents-here, .site-foot, .steps, .copy, .more, .sides { display: none !important; }

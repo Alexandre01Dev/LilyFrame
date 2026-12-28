@@ -1,13 +1,14 @@
 # The doors of the bar, and the parts under each. pages: a folder, or names of pages. The front is not in the bar.
-entry	part	title	pages
-Front	front	LilyFrame	search enterprise licence measures glossary
-Learn	learn	Learn	learn/
-Server	server	Server	server/
-Guides	guides	Guides	guides/
-Platforms	platforms	Platforms	platforms/
-FrogLight	froglight	FrogLight	froglight/
-Embed	embed	Embed	embed/
-Packages	packages	Packages	packages/
-AI	ai	AI	ai/
-Reference	reference	Reference	reference/
-Inside	inside	Inside	inside/
+# door: the word of the bar that opens the part, with the others of that word; none, and the part is itself a word of the bar. line: what the menu says of it.
+entry	part	title	pages	door	line
+Front	front	LilyFrame	search enterprise licence measures glossary		
+Learn	learn	Learn	learn/		Your first app, one lesson after another.
+Server	server	Server	server/	Create	The page, its server and its data, in seven lessons.
+Guides	guides	Guides	guides/	Create	One task, one page: fonts, keyboard, languages.
+Platforms	platforms	Platforms	platforms/	Test and ship	macOS, Windows, Linux, the web, iPhone and Android.
+FrogLight	froglight	FrogLight	froglight/	Test and ship	The program that opens your page, tests it and looks inside.
+Embed	embed	Embed	embed/	Test and ship	A page in your own program, in C, C#, Java or Python.
+Packages	packages	Packages	packages/	Create	Screens, menus and 3D, ready to use.
+AI	ai	AI	ai/	Create	What an assistant can see and try.
+Reference	reference	Reference	reference/	Look up	CSS, HTML, JavaScript and the application, from A to Z.
+Inside	inside	How it works	inside/	Look up	From the file to the screen, step by step.

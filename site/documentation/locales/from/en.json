@@ -23,6 +23,10 @@
     "menu.skip": [
         "741a23da"
     ],
+    "menu.home": [
+        "5013df17",
+        "73af0c02"
+    ],
     "menu.enterprise": [
         "5d5cb32d"
     ],
@@ -263,6 +267,9 @@
     "part/front": [
         "6c901c1c"
     ],
+    "part/server": [
+        "eefcdc17"
+    ],
     "part/guides": [
         "4b7dc524"
     ],
@@ -285,7 +292,48 @@
         "6b13f83f"
     ],
     "part/inside": [
-        "c66a3019"
+        "c66a3019",
+        "280dffd8"
+    ],
+    "door/Create": [
+        "eb94b0cd"
+    ],
+    "door/Test and ship": [
+        "03935e4b"
+    ],
+    "door/Look up": [
+        "ae9bfbfa"
+    ],
+    "line/learn": [
+        "ad3481d5"
+    ],
+    "line/server": [
+        "8078c056"
+    ],
+    "line/guides": [
+        "c86a8578"
+    ],
+    "line/platforms": [
+        "d753008b"
+    ],
+    "line/froglight": [
+        "4d94b40a",
+        "9a5c9982"
+    ],
+    "line/embed": [
+        "a223f4c5"
+    ],
+    "line/packages": [
+        "3d385439"
+    ],
+    "line/ai": [
+        "9354be7c"
+    ],
+    "line/reference": [
+        "d58df19f"
+    ],
+    "line/inside": [
+        "e46b96ea"
     ],
     "group/learn/First steps": [
         "70f41fc7"
@@ -307,6 +355,9 @@
     ],
     "group/learn/Go further": [
         "16477171"
+    ],
+    "group/server/The notebook, step by step": [
+        "c91aadf2"
     ],
     "group/guides/Start from what you have": [
         "4b62b801"
@@ -346,6 +397,9 @@
     ],
     "group/packages/A large application": [
         "aa2c685b"
+    ],
+    "group/packages/A page and its server": [
+        "ece6c2da"
     ],
     "group/packages/Draw in 3D": [
         "4975e626"
@@ -509,6 +563,30 @@
         "d2ade8c6",
         "46eb1158",
         "a3e85a5e"
+    ],
+    "page/server/index": [
+        "ece6c2da"
+    ],
+    "page/server/01-answer": [
+        "8bfb5829"
+    ],
+    "page/server/02-contract": [
+        "f401db2b"
+    ],
+    "page/server/03-database": [
+        "5095377f"
+    ],
+    "page/server/04-accounts": [
+        "a3096a39"
+    ],
+    "page/server/05-live": [
+        "e1a5ac7f"
+    ],
+    "page/server/06-desktop": [
+        "980b52d0"
+    ],
+    "page/server/07-online": [
+        "f809ee25"
     ],
     "page/guides/index": [
         "933c4704"
@@ -774,6 +852,18 @@
     ],
     "page/packages/workspace": [
         "41563dfa"
+    ],
+    "page/packages/server": [
+        "bc5eb74d"
+    ],
+    "page/packages/server-data": [
+        "9d2d8eb2"
+    ],
+    "page/packages/server-accounts": [
+        "28bb6d2e"
+    ],
+    "page/packages/server-pages": [
+        "816802c3"
     ],
     "page/packages/webgl": [
         "5abd34b6"
@@ -1182,6 +1272,30 @@
     ],
     "question/learn/30-journal": [
         "b24826ce"
+    ],
+    "question/server/index": [
+        "0a68210e"
+    ],
+    "question/server/01-answer": [
+        "12fc5420"
+    ],
+    "question/server/02-contract": [
+        "da75f785"
+    ],
+    "question/server/03-database": [
+        "824119b2"
+    ],
+    "question/server/04-accounts": [
+        "60193553"
+    ],
+    "question/server/05-live": [
+        "76f46b23"
+    ],
+    "question/server/06-desktop": [
+        "e6715d0c"
+    ],
+    "question/server/07-online": [
+        "97bd742e"
     ],
     "question/guides/frameworks": [
         "b630e2ad"
