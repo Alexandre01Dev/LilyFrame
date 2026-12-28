@@ -1094,6 +1094,74 @@ impl FrogletWorld {
                 } else {
                     self.record_insert(parent, before, m);
                 }
+                self.show_fields(m)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What a field holds: what was typed in it or set, else what its attribute, or a textarea's text, says.
+    fn field_value(&self, e: i32) -> Result<String, Fail> {
+        if let Some(v) = self.dom.as_ref().and_then(|d| d.values.get(&e)) {
+            return Ok(v.clone());
+        }
+        match self.attr(e, "value") {
+            Some(v) => Ok(v.to_string()),
+            None if self.tag_of(e) == Some("textarea") => self.text_content(e),
+            None => Ok(String::new()),
+        }
+    }
+
+    /// The page told what a field in it holds: its value, or, a list's, which of its options is chosen.
+    fn show_value(&mut self, e: i32, value: String) -> Result<(), Fail> {
+        use crate::record::{PropValue, Record};
+        if self.tag_of(e) != Some("select") {
+            self.record(Record::Prop { i: e, n: "value".into(), v: PropValue::Text(value) });
+            return Ok(());
+        }
+        let options: Vec<i32> = self.under(e)?.into_iter().filter(|&o| self.tag_of(o) == Some("option")).collect();
+        let mut chosen = None;
+        for &o in &options {
+            let said = match self.attr(o, "value") {
+                Some(v) => v.to_string(),
+                None => self.text_content(o)?.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+            };
+            if said == value {
+                chosen = Some(o);
+                break;
+            }
+        }
+        for o in options {
+            self.record(Record::Prop { i: o, n: "selected".into(), v: PropValue::On(Some(o) == chosen) });
+        }
+        Ok(())
+    }
+
+    /// `m`, just put in the page, went there with its attributes alone: what its fields hold besides (a value or a check
+    /// mark set before) told after it, as the scripts' world does (09-host.js, `connectedSteps`).
+    fn show_fields(&mut self, m: i32) -> Result<(), Fail> {
+        let Some(dom) = self.dom.as_ref() else { return Ok(()) };
+        if dom.values.is_empty() && dom.checked.is_empty() {
+            return Ok(());
+        }
+        let mut fields = Vec::new();
+        let mut stack = vec![m];
+        while let Some(n) = stack.pop() {
+            let (value, checked) = (dom.values.get(&n), dom.checked.get(&n));
+            if value.is_some() || checked.is_some() {
+                let said = self.tag_of(n) == Some("input") && self.attr(n, "value") == value.map(String::as_str);
+                fields.push((n, value.filter(|_| !said).cloned(), checked.copied()));
+            }
+            if let Some(node) = self.nodes.get(&n) {
+                stack.extend(node.children.iter().rev().copied());
+            }
+        }
+        for (e, value, checked) in fields {
+            if let Some(v) = value {
+                self.show_value(e, v)?;
+            }
+            if let Some(on) = checked {
+                self.record(crate::record::Record::Prop { i: e, n: "checked".into(), v: crate::record::PropValue::On(on) });
             }
         }
         Ok(())
@@ -1486,7 +1554,17 @@ impl FrogletWorld {
             }
             48 => {
                 let e = self.element_handle(c.node)?;
+                // Froglet gives a field whose `value` follows a state its value so: as in its web build, the field shows
+                // it, over what was typed in it too (a textarea's attribute shows nothing by itself).
+                let shown = t1 == "value" && matches!(self.tag_of(e), Some("input" | "textarea" | "select")) && self.field_value(e)? != t2;
+                let value = shown.then(|| t2.clone());
                 self.set_attr_owned(e, t1, t2)?;
+                if let Some(v) = value {
+                    self.dom().values.insert(e, v.clone());
+                    if self.touch(e) {
+                        self.show_value(e, v)?;
+                    }
+                }
                 Answer::Nothing
             }
             49 => {
@@ -1613,16 +1691,7 @@ impl FrogletWorld {
             }
             73 => {
                 let e = self.element_handle(c.node)?;
-                let stored = self.dom().values.get(&e).cloned();
-                let value = match stored {
-                    Some(v) => v,
-                    None => match self.attr(e, "value") {
-                        Some(v) => v.to_string(),
-                        None if self.tag_of(e) == Some("textarea") => self.text_content(e)?,
-                        None => String::new(),
-                    },
-                };
-                Answer::Text(Some(value))
+                Answer::Text(Some(self.field_value(e)?))
             }
             74 => {
                 let e = self.element_handle(c.node)?;
@@ -1630,10 +1699,11 @@ impl FrogletWorld {
                 if control {
                     self.dom().values.insert(e, t1.clone());
                     if self.touch(e) {
-                        self.record(crate::record::Record::Prop { i: e, n: "value".into(), v: crate::record::PropValue::Text(t1.clone()) });
+                        self.show_value(e, t1.clone())?;
                     } else if self.tag_of(e) == Some("input") {
                         // Not in the page yet (a component's field given its value before it is appended): the page
-                        // gets the element with its attributes only, so the value goes with them.
+                        // gets the element with its attributes only, so the value goes with them (the other fields',
+                        // which no attribute says, after them: `show_fields`).
                         self.set_attr(e, "value", Some(&t1))?;
                     }
                 } else {
@@ -4814,6 +4884,72 @@ mod tests {
         assert_eq!(ask(&mut w, 74, input, -1, -1, t("typed"), None).0, 0);
         assert_eq!(w.attr(e, "value"), Some("my_project"), "in the page, the value is a property");
         assert_eq!(ask(&mut w, 73, input, -1, -1, None, None).2.as_deref(), Some("typed"));
+    }
+
+    /// A field whose `value` follows a state (Froglet gives it as the attribute, 48) shows the state's new value, over
+    /// what was typed too: a textarea, which its attribute says nothing of, kept its first text.
+    #[test]
+    fn a_field_follows_the_state_its_value_is_bound_to() {
+        let mut w = world(PAGE);
+        let area = handle(12);
+        for (typed, state) in [(None, "second"), (Some("typed over"), "third")] {
+            if let Some(typed) = typed {
+                w.dom().values.insert(12, typed.into());
+            }
+            w.records.clear();
+            assert_eq!(ask(&mut w, 48, area, -1, -1, t("value"), t(state)).0, 0);
+            let records = w.records_text();
+            assert!(records.contains(&format!(r#"{{"o":"prop","i":12,"n":"value","v":"{state}"}}"#)), "{records}");
+            assert_eq!(ask(&mut w, 73, area, -1, -1, None, None).2.as_deref(), Some(state));
+        }
+        // The state given what was just typed: the field is left as it is, its caret too.
+        w.dom().values.insert(12, "typed again".into());
+        w.records.clear();
+        assert_eq!(ask(&mut w, 48, area, -1, -1, t("value"), t("typed again")).0, 0);
+        let records = w.records_text();
+        assert!(!records.contains(r#""o":"prop""#), "{records}");
+    }
+
+    /// What a field was given before it is in the page (a textarea's value, bound or set, a list's choice, a box's check
+    /// mark) is told to the page after it: the page gets the element with its attributes alone, and showed it empty.
+    #[test]
+    fn what_a_field_holds_before_it_is_in_the_page_is_told_after_it() {
+        for op in [48, 74] {
+            let mut w = world(PAGE);
+            let (_, form, ..) = ask(&mut w, 13, DOCUMENT, -1, -1, t("form"), None);
+            let mut make = |w: &mut FrogletWorld, parent: i64, tag: &str| {
+                let made = ask(w, 13, DOCUMENT, -1, -1, t(tag), None).1;
+                assert_eq!(ask(w, 52, parent, made, -1, None, None).0, 0);
+                made
+            };
+            let (area, list, tick) = (make(&mut w, form, "textarea"), make(&mut w, form, "select"), make(&mut w, form, "input"));
+            let options: Vec<i32> = ["fr", "en"]
+                .into_iter()
+                .map(|v| {
+                    let o = make(&mut w, list, "option");
+                    assert_eq!(ask(&mut w, 41, o, -1, -1, t(v), None).0, 0);
+                    node_of(o).unwrap()
+                })
+                .collect();
+            for (field, value) in [(area, "Bonjour"), (list, "en")] {
+                let (one, two) = if op == 48 { (t("value"), t(value)) } else { (t(value), None) };
+                assert_eq!(ask(&mut w, op, field, -1, -1, one, two).0, 0);
+            }
+            assert_eq!(ask(&mut w, 76, tick, -1, 1, None, None).0, 0);
+            w.records.clear();
+            assert_eq!(ask(&mut w, 52, handle(7), form, -1, None, None).0, 0);
+            let records = w.records_text();
+            let (area, tick) = (node_of(area).unwrap(), node_of(tick).unwrap());
+            for told in [
+                format!(r#"{{"o":"prop","i":{area},"n":"value","v":"Bonjour"}}"#),
+                format!(r#"{{"o":"prop","i":{},"n":"selected","v":false}}"#, options[0]),
+                format!(r#"{{"o":"prop","i":{},"n":"selected","v":true}}"#, options[1]),
+                format!(r#"{{"o":"prop","i":{tick},"n":"checked","v":true}}"#),
+            ] {
+                let at = records.find(&told).unwrap_or_else(|| panic!("op {op}: no {told} in {records}"));
+                assert!(records.find(r#""o":"insert""#).is_some_and(|insert| insert < at), "op {op}: {told} before its element");
+            }
+        }
     }
 
     fn text_of(w: &mut FrogletWorld, node: i64) -> String {

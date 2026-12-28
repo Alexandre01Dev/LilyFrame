@@ -633,32 +633,6 @@ pub fn post(window: usize, message: u32, w: usize, l: isize) {
     }
 }
 
-/// Asks the user a yes-or-no question in a dialog of the system's (an application's first start asking for
-/// capabilities: lilyframe-host's `approvals`), No by default; false where there is no such dialog.
-pub fn ask_user(title: &str, text: &str) -> bool {
-    #[cfg(windows)]
-    {
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn MessageBoxW(window: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
-        }
-        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
-        const MB_YESNO: u32 = 0x4;
-        const MB_ICONWARNING: u32 = 0x30;
-        const MB_DEFBUTTON2: u32 = 0x100;
-        const MB_SETFOREGROUND: u32 = 0x10000;
-        const IDYES: i32 = 6;
-        let (t, c) = (wide(text), wide(title));
-        // SAFETY: two NUL-terminated strings alive through the call; no owner window.
-        unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (title, text);
-        false
-    }
-}
-
 /// This thread's work waits for whatever the user waits for.
 #[cfg(target_os = "macos")]
 pub fn in_background() {

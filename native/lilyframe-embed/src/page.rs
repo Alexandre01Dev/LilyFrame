@@ -458,7 +458,7 @@ impl Page {
             }
         }
         let scripted = world.is_some();
-        let reopen = if scripted { None } else { dom.as_ref().map(|d| Reopen::new(&root, &page, &d.map)) };
+        let reopen = if scripted { None } else { dom.as_ref().map(|d| Reopen::new(&root, &page, d)) };
         let live = LiveScripts::new(world, dom, std::mem::take(&mut opened.scripts), opened.live.take(), own_grants)
             .with_preload("lilyframe-embed", format!("{LIMITS_JS}\n({MESSAGES_JS})();\n{MEND_JS}"));
         let host = Drawer::new(images, scale, clip);

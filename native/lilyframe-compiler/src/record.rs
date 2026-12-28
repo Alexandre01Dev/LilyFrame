@@ -737,7 +737,7 @@ fn write_field<P: Places + ?Sized>(b: &mut Writer, field: &crate::node::Field, i
     b.str(Some(&field.value));
     b.str(Some(&field.placeholder));
     b.str(field.name.as_deref());
-    b.u8((field.read_only as u8) | (field.disabled as u8) << 1 | (field.native_look as u8) << 2);
+    b.u8((field.read_only as u8) | (field.disabled as u8) << 1 | (field.native_look as u8) << 2 | (field.spelling_off as u8) << 3);
     b.i32(field.max_length);
     b.u32(field.value_rgba);
     b.u32(field.placeholder_rgba);

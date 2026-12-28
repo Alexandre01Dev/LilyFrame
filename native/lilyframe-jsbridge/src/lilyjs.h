@@ -61,6 +61,8 @@ LILYJS_API void lilyjs_free(lilyjs *js);
 
 /* Script that runs longer than this many milliseconds after an entry point (eval, call, jobs) is stopped; 0: never. */
 LILYJS_API void lilyjs_set_budget(lilyjs *js, uint32_t milliseconds);
+/* The time a script of this thread has just waited for the user: no world entered on the thread is charged for it. */
+LILYJS_API void lilyjs_put_off(uint64_t milliseconds);
 
 /* Runs the engine's garbage collector when the world is idle. */
 LILYJS_API void lilyjs_trim(lilyjs *js);

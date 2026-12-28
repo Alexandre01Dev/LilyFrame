@@ -149,6 +149,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   whether it was painted in the last frame) and what the tree has at the point; for a press in an iframe, which iframe
   hears it. Geometry and ids only. It also says when a page's lock takes the system's pointer and gives it back
   (`pointer hold:`).
+- **No context menu**: `--no-context-menu` keeps the system's menu closed at a right click (macOS, "What macOS does with a
+  text" below), for an application that has its own or wants none.
 - **The app's name, id and icon**: `--app-name <name>`, `--app-id <id>` and `--icon <file.png>` (up to 32), over
   what an app's manifest says ("The app's name, id and icon" below).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
@@ -231,14 +233,17 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   `--type text`; `--resize-window WxH` resizes the window itself (its client area, as the system does when the user
   drags its border; one step each, so several make a drag), `--viewport WxH` lays the page out at that size inside it;
   `--menu "Top>Item"` chooses an item of the macOS menu bar as the user would (validated first, refused when off) and
-  prints `menu: Top>Item: chosen` or `no such item`; `--chord meta+equal` presses keys together; `--pinch
+  prints `menu: Top>Item: chosen` or `no such item`; `--context x,y[,item]` right-clicks there and prints the menu macOS
+  would open, an item a line with its action, without opening it, and chooses one by its title or its action;
+  `--look-up x,y` prints the word whose definition would open, its place and its font; `--chord meta+equal` presses keys together; `--pinch
   scale,steps[,hold]` (`--pinch-at x,y`) pinches the trackpad through the engine, as the system sends it.
   While a page has the pointer locked, `--move x,y` is a movement from where the pointer was, and may go past the
   window's edges; `--click` presses without moving it, and `--key Escape` gives it back. A capture and a `--hidden` run
   never touch the system's pointer.
 - **The system's dialogs, answered**: `LILYFRAME_DIALOG_ANSWER` (paths separated as the system's PATH, empty for a
   cancelled dialog) answers `lilyframe.dialog` as the user would, for tests and headless runs: the user's gesture is
-  still required (one dialog a gesture), and what it gives is granted and kept as a real choice. froglight's
+  still required (one dialog a gesture), and what it gives is granted and kept as a real choice. It answers `confirm` and
+  `prompt` too: its text is typed, empty cancels; and a file input, which is given these files. froglight's
   `tests/dialogs.rs` uses it; `LILYFRAME_CHOSEN` names the file the choices are kept in (below) in a test's place.
 - **Benches**: `--bench scroll[:N]` and `--bench resize[:N]` (LilyFrameDesktop's): every frame drawn, from the fifth
   the pointer at the window's centre, then N frames (300 by default) scrolled 40 px each (back at the ends) or the window
@@ -418,7 +423,9 @@ froglight dashboard.lfb --size 900x600
 Use a dedicated distribution folder. The builder reads one local HTML entry point and writes a
 versioned application section after its LFB page picture. The result can be moved away from the
 site. It needs a compatible FrogLight runtime and graphics engine. A JavaScript application also
-needs its bridge. Choose the app's usual window size for the first command.
+needs its bridge. Choose the app's usual window size for the first command. `--app` may be left out when the page's
+manifest asks for a window of its own (`display`, `display_override`): the bundle then opens as that
+application, with its name, its icon and its title bar.
 
 The bundle holds the parsed DOM, linked and embedded style rules, selector programs, inline
 declarations, the initial node records and a paint plan. It can reuse the node records directly
@@ -430,9 +437,12 @@ decisions. A changed stacking order invalidates the plan.
 The builder prepares bounded font metrics, glyph advances, kerning pairs and raster images,
 including static SVG sizes. Other sizes and dynamic images still use the original assets. System
 fonts and the GPU remain device-dependent. The distribution includes supported local scripts,
-media, fonts and web manifests. Hidden directories, test files, symlinks and unrelated native
-libraries are skipped. Keep private data outside the distribution. Multi-page navigation, files
-fetched at runtime and external services need separate provisioning. The format is limited to
+media, fonts and web manifests, and the files a page fetches or adds while it runs (`.json`, `.txt`,
+`.csv`, `.xml`, `.css`, `.html` and the like: `CARRIED` in `aot.rs`). Hidden directories, test files,
+symlinks, unrelated native libraries and the project's own `package.json` are skipped, and the build
+names what it leaves out. Keep private data outside the distribution. A link opens another page of
+the bundle; only the first page is prepared ahead, the others are compiled from their files when
+they open. External services need separate provisioning. The format is limited to
 256 MiB per application and 96 MiB per component. It does not conceal source code.
 
 With the corresponding QuickJS or V8 bridge, the build prepares the DOM bootstrap and eligible
@@ -914,8 +924,31 @@ The DOM's host questions FrogLight answers include `layout` (the JS bridge since
 as the core reads them (document ABI 26, `lf_ui_document_read_boxes`) for offset*, offsetParent, client* and scroll*,
 as 26 numbers (`[]` for an element without a box), the root standing for itself as an offset parent.
 
+`alert`, `confirm` and `prompt` show a box of the system's (AppKit's, Windows' own, zenity's or kdialog's), titled as the
+page, or as its site for a page of the web; the script waits for the answer, and that time is not counted in the time it
+may run. Where nobody can answer (`--capture`, `--hidden`, `--exit-after`, a test, Linux without zenity or kdialog) the
+question is said in the console, and answered as if closed. An iframe with a `sandbox`, or from another site, shows none.
+
+A form is checked before it is sent, as HTML says (`required`, `type`, `pattern`, `min`, `max`, `step`, `minlength`,
+`maxlength`, `setCustomValidity`; `novalidate` and `formnovalidate` turn it off): the first wrong field gets the focus and
+a message under it, in English or in French as the system is, and `:invalid`, `matches` and `validity` say the same thing. A
+right one opens the page its `action` names: with `method=get` its data is in the address (`two.html?mail=…`); a `post` to
+a page of the site opens it without its data, as a browser does with a file, and a `post` to the web is refused from a page
+of the disk, with a console warning.
+
+`<input type="file">` opens the system's dialog on the user's click, on its label's, and on a script's `click()` or
+`showPicker()` within a click (`accept`, `multiple`, `webkitdirectory`), and shows the file's name or how many there are. The page is
+given the files' names, sizes, types and dates, never where they are; a file's bytes are read from the disk each time they
+are asked for, and refused (`NotReadableError`) once it has changed since it was chosen.
+
 A bundle compiled from HTML carries the page's DOM (`DOMS`). A page that cannot run a script (no `script` element,
-no `on…` handler attribute) gets no JS world: its DOM and bytecode are given back at once. Otherwise FrogLight loads
+no `on…` handler attribute) gets no JS world as it opens: its DOM and bytecode are given back at once. Its world is made
+at its user's first gesture that needs one (`Reopen::wakes`: a press on a link, a control, a label or a `summary`, Tab, a
+key for what has the focus), from its site read again, then given that gesture: links, lists, `details`, popovers and
+forms work as in a page with scripts, and a page that is only read pays nothing (measured on 2026-12-28 on a page of 33
+nodes: 106 MB of working set before and after this change, 132 MB once a control was used, as with an empty script). Two
+kinds of page without a script have a world from the start: one whose animations follow a scroll (`animation-timeline`),
+and one opened at a fragment (`page.html#part`). Otherwise FrogLight loads
 the JS bridge (`lilyframe_jsbridge.dll`,
 ABI `lfjs_*`: QuickJS-ng and the emulated DOM) at run time; it is an optional module, and nothing is linked at build
 time. Where it comes from:
@@ -1468,6 +1501,31 @@ offers dialogs or a menu. An iframe's realm and a worker get none.
   engine cannot say (no such export, no monitor), and in `--batch`. Outside Windows the engine names GLFW's primary
   monitor, whichever the window is on.
 
+## What macOS does with a text
+
+A page's text is one to the system, as in Safari (`froglight/src/mac_text.rs`); lilyframe-host tells what is under a point
+for any host (`text_at.rs`: `View::word_at`, the word, its box, its baseline, its font and the text around it;
+`View::take_menu`, what a right click is on) and draws the misspelled words (`spelling.rs`).
+
+- **The definition of a word**: a harder press, or three fingers where the user chose them, opens the system's bubble on the
+  word, written as the page writes it.
+- **The right click** (or Control and a click) opens the system's menu, in the user's language: look up, translate, search,
+  copy, share, services and speech for the text selected, or for the word under the pointer, which it selects; in a field
+  the suggestions for a misspelled word first, ignore and learn, then cut, copy, paste and select all; on a link, copy its
+  address; on an image, copy it or save it. What the user chooses there is the page's own edit: its scripts hear
+  `beforeinput` (`insertReplacementText`) and Command and Z undoes it. Nothing under the pointer: no menu.
+- **The page decides**: `contextmenu` comes at the press, as in every browser on macOS, and `preventDefault()` keeps the menu
+  closed, for a page that draws its own; `--no-context-menu` does it for a whole application.
+- **Spelling**: the misspelled words of the text field the user is in are underlined, but for the one being typed, by
+  `NSSpellChecker` with the user's dictionaries; `spellcheck="false"` on the field or around it stops it. A hidden window
+  checks nothing unless `FROG_SPELLING=1`.
+- **While the menu is open** the page waits, its timers and its animations with it.
+- **Not done**: a word is underlined in fields only, not in a `contenteditable` (its menu has the suggestions), and only while
+  the field has the focus; `::spelling-error` does not style the line. An Electron app (its main process has its own menu)
+  and a page drawn in another process's window have none of this.
+- **Windows and Linux**: nothing yet. `word_at`, `take_menu`, the underlining and the correction are the same there; what is to
+  write is the menu itself and the checker (`ISpellChecker` on Windows, Hunspell or Enchant on Linux).
+
 ## The app's name, id and icon
 
 FrogLight gives the platform three things before it opens its window:
@@ -1650,7 +1708,7 @@ What was FrogLight's own, and was cut:
 - **The host's page**: one copy of each distinct style (`SharedStyle`, interned as the bundle is read: big-wikipedia-earth
   has a few hundred), the rare members boxed (a node 1,384 → 432 bytes): big-wikipedia-earth's page 43.5 → 13.6 MB.
   The document's build buffers are given back after the build.
-- **The JS world**: none for a page that cannot run a script (QuickJS and the DOM in it: 3 MB on an empty page).
+- **The JS world**: none for a page that cannot run a script until its user acts on it (QuickJS and the DOM in it: 3 MB on an empty page).
 - **The compilation kept for a `--site` page's states** (the compiler, `lily/compiler-rs` PORT.md): a compiler node
   2,528 → 536 bytes, styles interned, no room kept that it does not use: about 100 → 40 MB on big-wikipedia-earth.
 - **The engine's faces**: given back when the display list no longer draws with them (`Host::fonts_in_use`,
@@ -1763,7 +1821,7 @@ Medians of five starts, in milliseconds; "before" is c6be8adb, "after" has the c
   Media Foundation thread of their own for all videos (each has its own device, made on the window's thread); the
   streams' codecs checked before playing (H.264, VP9, AV1; AAC, Opus), and decoding out of the process; a video from the
   network through the host's network layer (`SetSourceFromByteStream`).
-- **Smaller C# features**: middle-click autoscroll, macOS look-up, cursor `url()` images (the keyword shows instead,
+- **Smaller C# features**: middle-click autoscroll, cursor `url()` images (the keyword shows instead,
   as Chromium's until the image loads; the image needs the host's raster decoder, its hotspot and its scale, through
   the engine's `frog_cursor_from_rgba`, and the core drops the image's id today).
 - **An iframe's page hears no wheel**: its scripts get no `wheel` event (its view scrolls it, or the page around it).

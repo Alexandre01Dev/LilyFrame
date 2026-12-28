@@ -27,6 +27,11 @@ pub trait Store: Send + Sync {
         Stage::Runtime
     }
     fn enabled(&self, part: Part) -> bool;
+    /// Whether the pages and sheets it names are those of the site in this folder: another one open beside it (the
+    /// inspector's) has an `index.html` too.
+    fn of_site(&self, _root: &str) -> bool {
+        true
+    }
     fn allowed(&self, _size: usize) -> bool {
         true
     }
@@ -98,12 +103,13 @@ pub fn archive() -> Option<Cache> {
 
 /// A compiled page reads its tree by name, without needing its HTML source as a cache key.
 pub fn page_document(
+    root: &str,
     path: &str,
     xml: bool,
     scripting: bool,
     read: impl FnOnce() -> Result<String, String>,
 ) -> Result<crate::html::Dom, String> {
-    let Some(store) = archive() else {
+    let Some(store) = archive().filter(|store| store.of_site(root)) else {
         return Ok(document(&read()?, xml, scripting));
     };
     let part = Part::Html { xml, scripting };
@@ -121,8 +127,8 @@ pub fn page_document(
 }
 
 /// A linked sheet's name is relative to the importing document. Its URLs were rebased at build time.
-pub(crate) fn linked(directory: &str, href: &str, read: impl FnOnce() -> Option<String>) -> Option<String> {
-    let Some(store) = archive() else { return read() };
+pub(crate) fn linked(root: &str, directory: &str, href: &str, read: impl FnOnce() -> Option<String>) -> Option<String> {
+    let Some(store) = archive().filter(|store| store.of_site(root)) else { return read() };
     let name = format!("\0lfb:{}:{directory}{href}", directory.len());
     if store.stage() == Stage::Build {
         let text = read()?;

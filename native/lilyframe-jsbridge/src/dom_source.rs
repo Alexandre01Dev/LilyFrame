@@ -52,6 +52,8 @@ macro_rules! dom_source {
             dom_file!("dom/js/087-observable.js"),
             dom_file!("dom/js/088-xpath.js"),
             dom_file!("dom/js/089-opaque-range.js"),
+            dom_file!("dom/js/0893-file-input.js"),
+            dom_file!("dom/js/0894-validity.js"),
             dom_file!("dom/js/0895-select.js"),
             dom_file!("dom/js/0896-top-layer.js"),
             dom_file!("dom/js/0897-editing.js"),

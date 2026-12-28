@@ -479,6 +479,7 @@ fn configure(path: &Path, minimum: &str, lite: bool, js: bool) -> Result<(), Str
 
 pub fn publish(
     args: &Args,
+    app: bool,
     archive: &aot::Build,
     site: &str,
     size: (i32, i32),
@@ -487,7 +488,7 @@ pub fn publish(
 ) -> Result<(), String> {
     let mode = args.package.unwrap_or(Mode::Shared);
     if mode == Mode::Shared && !args.lite && !args.auto_profile && output.extension().is_some_and(|s| s == "lfb") {
-        return archive.write(output, site, &args.page, args.app, size, page);
+        return archive.write(output, site, &args.page, app, size, page);
     }
     let dom = page.dom.as_ref().ok_or("missing page DOM")?;
     let native = lilyframe_host::froglet::script_of(&dom.document)?.is_some();
@@ -497,7 +498,7 @@ pub fn publish(
         || mode == Mode::Standalone
         || (args.auto_profile && automatic(args, archive, &dom.document, native || js, &page.view.page));
     if !lite {
-        let write = |path: &Path| archive.write(path, site, &args.page, args.app, size, page);
+        let write = |path: &Path| archive.write(path, site, &args.page, app, size, page);
         let frames = page.view.page.nodes.iter().any(|n| n.iframe.is_some());
         if mode == Mode::Shared {
             return shared(output, args.min_runtime.as_deref(), false, js || frames, write);

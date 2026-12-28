@@ -3051,7 +3051,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     let (r3, d3) = (root.clone(), directory.clone());
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
-            crate::prepared::linked(d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match asking(AskedAs::Style, || resolve(&r1, &d1, href)) {
+            crate::prepared::linked(&r1, d1.strip_prefix(&r1).unwrap_or(&d1), href, || Some(match asking(AskedAs::Style, || resolve(&r1, &d1, href)) {
                 Some(css) => match crate::held::read(&css).map(|b| decode_text(&b)).inspect(|text| crate::keep::fonts_of(&css, text)) {
                     // (A sheet kept outside the page's folder: one of another origin (a page from the web's CDN), and every
                     // sheet of a document that has a folder of its own, its other files being in the mirror all share. Its

@@ -1112,6 +1112,8 @@ pub struct View {
     pub(crate) hover_frame: Option<usize>,
     /// The page's scripts were told the pointer left the page for one of its iframes (`script_input`).
     pub(crate) pointer_left_for_frame: bool,
+    /// The context menu the last press or release asks for (text_at.rs), until the host takes it.
+    pub(crate) menu_asked: Option<crate::text_at::MenuAsked>,
     /// The page's scripts heard a press not yet released: the pointer is theirs until then, over an iframe too.
     pub(crate) page_pressed: bool,
     /// The page's script has the pointer locked (pointer_lock.rs).
@@ -1557,7 +1559,7 @@ impl View {
     pub fn focus_for_script(&mut self, n: usize, visible: bool) {
         self.seen = None;
         if self.doc.has_laid_out(n) {
-            self.doc.focus(&self.page, Some(n), visible);
+            self.doc.focus_node(n, visible);
         } else {
             self.refocus = Some((n, visible));
         }
@@ -1609,7 +1611,7 @@ impl View {
             arrow_pressed, arrow_repeated, axis_lock, window_scrolled, scrolled_down, precise_phase, stretch, stretch_raw,
             bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, page_pressed, pointer_lock,
             selecting, held, presses, down_at, down_point, drag_point, press_edits, field_selecting, field_presses, field_down_at,
-            field_down_point, pointer_left_for_frame, dom_slides, date_part, date_pressed_part, date_text_rgba, date_typing,
+            field_down_point, pointer_left_for_frame, menu_asked, dom_slides, date_part, date_pressed_part, date_text_rgba, date_typing,
             // And on which of its elements: taken already (`let_go`).
             fields: _, field_scroll: _, field_scroll_y: _, dormant_scrolls: _, script_box_scrolls: _, box_bars: _, box_drag: _,
             scroll_latch: _, keys_scroll_from: _, pressed: _, states_active: _, slider_held: _, clicks: _, form_inputs: _, field_inputs: _,
@@ -1685,6 +1687,7 @@ impl View {
         (self.dom_release, self.page_pressed, self.pointer_left_for_frame, self.dom_slides) = (dom_release, page_pressed, pointer_left_for_frame, dom_slides);
         self.pointer_lock = pointer_lock;
         (self.selecting, self.held, self.presses, self.press_edits) = (selecting, held, presses, press_edits);
+        self.menu_asked = menu_asked;
         (self.down_at, self.down_point, self.drag_point) = (down_at, down_point, drag_point);
         (self.date_part, self.date_pressed_part, self.date_text_rgba, self.date_typing) = (date_part, date_pressed_part, date_text_rgba, date_typing);
         (self.field_selecting, self.field_presses, self.field_down_at, self.field_down_point) = (field_selecting, field_presses, field_down_at, field_down_point);
@@ -2361,6 +2364,7 @@ impl View {
             pointer_frame: None,
             hover_frame: None,
             pointer_left_for_frame: false,
+            menu_asked: None,
             page_pressed: false,
             pointer_lock: false,
             pointer_mods: 0,
@@ -2832,6 +2836,11 @@ impl View {
         self.bar.style = look;
         self.dark_bars = None;
         self.page_bar = true;
+    }
+
+    /// Whether an animation of the page follows a scroll (`animation-timeline`), which the scripts' world moves.
+    pub fn follows_scroll(&mut self) -> bool {
+        self.page.live_mut().is_some_and(|p| p.names_timeline())
     }
 
     /// The deepest node at a point of the window (what a script's mouse event targets).
@@ -3553,6 +3562,23 @@ impl View {
             holds.push((inside, if self.contains_absolute(n) { inside } else { around.1 }));
         }
         out
+    }
+
+    /// The content's extent as the page is laid out now: walked again only when boxes may have moved or what is fixed and
+    /// clipped changed. (A script reads it, or scrolls as far as it goes, before the frame that draws what it changed.)
+    pub(crate) fn measure_content(&mut self) {
+        let height_key = (self.doc.geometry_revision(), self.subtrees_version);
+        if !self.holds_scroll() {
+            (self.content_width, self.content_height, self.content_start) = (0.0, 0.0, [0.0; 2]);
+            self.height_for = None;
+        } else if self.height_for != Some(height_key) {
+            self.fixed_nodes();
+            if self.clipped.is_none() {
+                self.clipped = Some(self.clipped_nodes());
+            }
+            self.find_content_extent();
+            self.height_for = Some(height_key);
+        }
     }
 
     /// The content's extent as the scene has it now: how far it goes right and down, and left and up (`content_start`).
@@ -4599,6 +4625,9 @@ impl View {
             outlines |= c.outline;
             if c.fields != 0 || c.semantics != 0 {
                 self.doc.restyle(&self.page, c.node, c.fields, c.semantics);
+                if c.paint_flags {
+                    self.doc.commands_changed(c.node);
+                }
                 if c.fields & crate::style::field::POSITION != 0 {
                     self.motion_core_transformed.remove(&c.node);
                 }
@@ -5493,7 +5522,7 @@ impl View {
         }
         self.pictures_laid_out();
         if let Some((n, visible)) = self.refocus.take() {
-            self.doc.focus(&self.page, Some(n), visible);
+            self.doc.focus_node(n, visible);
         }
         if self.options.states && self.page.has_states && self.apply_states() {
             self.refused(list)?;
@@ -5535,15 +5564,7 @@ impl View {
         if self.clipped.is_none() {
             self.clipped = Some(self.clipped_nodes());
         }
-        // The content's height: walked again only when boxes may have moved or what is fixed and clipped changed.
-        let height_key = (self.doc.geometry_revision(), self.subtrees_version);
-        if !self.holds_scroll() {
-            (self.content_width, self.content_height, self.content_start) = (0.0, 0.0, [0.0; 2]);
-            self.height_for = None;
-        } else if self.height_for != Some(height_key) {
-            self.find_content_extent();
-            self.height_for = Some(height_key);
-        }
+        self.measure_content();
         // (Already where it is for this frame when the page's scripts had their turn: `go_on_scrolling`.)
         if !std::mem::take(&mut self.scrolled_for_frame) && self.motion.running {
             let p = self.motion.position();
@@ -6721,7 +6742,11 @@ impl View {
         }
         match owner {
             // (One with appearance: none is the page's box: its background, drawn as any element's below.)
-            Some(n) if self.page.nodes[n].is_toggle() && !self.page.nodes[n].page_look => self.paint_toggle(host, list, rect, n, scale),
+            Some(n) if self.page.nodes[n].is_toggle() && !self.page.nodes[n].page_look => {
+                self.paint_toggle(host, list, rect, n, scale);
+                let round = self.page.nodes[n].control == Control::Radio;
+                self.paint_default_ring(list, rect, n, if round { rect.w.max(rect.h) * 0.5 } else { CONTROL_RADIUS });
+            }
             Some(n)
                 if matches!(self.page.nodes[n].control, Control::Range | Control::ColorWell | Control::Progress | Control::Meter)
                     && self.page.nodes[n].gauge.is_some() =>
@@ -6738,6 +6763,9 @@ impl View {
                 // (A slider's thumb is over the background the page gives it.)
                 if self.page.nodes[n].background.is_none() {
                     self.paint_gauge(list, rect, n, scale);
+                }
+                if self.page.nodes[n].control == Control::Range {
+                    self.paint_default_ring(list, rect, n, CONTROL_RADIUS);
                 }
             }
             Some(n) if is_file_button(&self.page.nodes[n]) => {
@@ -7338,11 +7366,7 @@ impl View {
                     (true, true) => top,
                 };
                 self.paint_chevron(host, list, rect, colour, scale, n, inset);
-                let (focused, visible) = self.doc.focused();
-                if focused == Some(n) && visible && node.outline.is_none() {
-                    let radius = c.radii[0].max(CONTROL_RADIUS);
-                    list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), colour, 2.0, radius + 2.0);
-                }
+                self.paint_default_ring(list, rect, n, c.radii[0].max(CONTROL_RADIUS));
             }
             if node.control != Control::None && !node.page_look && !uses_page_frame(node) {
                 self.paint_control_frame(list, rect, n, scale);
@@ -8479,7 +8503,7 @@ impl View {
         }
     }
 
-    fn font_file(&mut self, face: &str) -> String {
+    pub(crate) fn font_file(&mut self, face: &str) -> String {
         if let Some(f) = self.fonts_for_faces.get(face) {
             return f.clone();
         }
@@ -8844,6 +8868,18 @@ impl View {
             }
             if let Some(y) = through {
                 crate::text_lines::paint(list, &line, y, 0, None);
+            }
+        }
+        if let Some(l) = &line
+            && let Some(f) = self.editing.and_then(|n| self.fields.get_mut(&n)).filter(|f| owner.is_some() && f.spec.leaf == owner)
+        {
+            let descent = self.doc.line_metrics(&self.page.nodes[owner.unwrap()].text_style).1.abs() as f32;
+            let at = |i: usize| l.starts.get(i).copied().unwrap_or(l.end) + field_dx;
+            for word in f.misspelled() {
+                let (from, to) = (word.start.max(l.start) - l.start, word.end.saturating_sub(l.start).min(l.characters.len()));
+                if from < to {
+                    crate::spelling::mark(list, at(from), at(to) - at(from), baseline, descent);
+                }
             }
         }
         // (Given back for the next text; a buffer grown past a long text's is let go, not kept for every frame.)
@@ -9532,15 +9568,33 @@ impl View {
                 }
             }
         } else if Some(n) == self.editing {
-            if node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3) {
+            if node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3) && node.outline.as_deref().is_none_or(|o| o.auto) {
                 list.ring(rect, ring, 2.0, CONTROL_RADIUS);
             }
         } else {
-            let (focused, visible) = self.doc.focused();
-            if node.control == Control::Button && !node.page_look && focused == Some(n) && visible {
-                list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), ring, 2.0, CONTROL_RADIUS + 2.0);
+            if matches!(node.control, Control::Button | Control::ListBox | Control::ColorWell) && !node.page_look {
+                self.paint_default_ring(list, rect, n, CONTROL_RADIUS);
             }
         }
+    }
+
+    /// The browser's own ring around control `n`, two pixels outside its box, where it has it.
+    fn paint_default_ring(&self, list: &mut DrawList, rect: Rect, n: usize, radius: f32) {
+        if self.default_ring(n) {
+            let ring = if self.page.nodes[n].control_dark { DARK_FOCUS_RING } else { FOCUS_RING };
+            list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), ring, 2.0, radius + 2.0);
+        }
+    }
+
+    /// Whether the browser's own ring goes around control `n`: focused by the keyboard, and its outline the browser's
+    /// (`auto`). A page that gives it another, or `none`, has that one alone.
+    fn default_ring(&self, n: usize) -> bool {
+        self.doc.focused() == (Some(n), true)
+            && match self.page.nodes[n].outline.as_deref() {
+                Some(outline) => outline.auto,
+                // (A page without states of its own says nothing of it.)
+                None => !(self.options.states && self.page.has_states),
+            }
     }
 
     // ---- Fields: what painting needs (the rest is in input.rs) ----
@@ -9787,12 +9841,7 @@ impl View {
             field.set_value(v);
         }
         if let Some((start, end)) = selection {
-            // (The DOM counts UTF-16 units, the field characters.)
-            let rank = |units: usize| {
-                let mut left = units;
-                field.value.iter().take_while(|c| left >= c.len_utf16() && { left -= c.len_utf16(); true }).count()
-            };
-            (field.anchor, field.caret) = (rank(start), rank(end));
+            (field.anchor, field.caret) = (field.rank(start), field.rank(end));
         }
         self.field_changed(n);
     }

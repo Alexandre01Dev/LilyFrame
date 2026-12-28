@@ -249,6 +249,24 @@ fn required_invalid_and_placeholder_selectors_follow_field_values() {
     }
 }
 
+/// What a control is for its scripts (lilyframe-jsbridge/src/tests_validity.rs), drawn: a list whose first option asks for a
+/// choice, a box or a picture no one may answer, an address in another alphabet.
+#[test]
+fn invalid_is_drawn_as_the_scripts_read_it() {
+    let p = page(
+        ":invalid {margin-left:7px} :valid {margin-left:3px}",
+        "<select id=ask required><option value=''>c<option>b</select><select id=none required size=2><option value=''>a</select>
+         <select id=grouped required><optgroup><option value=''>a</optgroup></select><select id=second required><option>a<option value='' selected>b</select>
+         <input id=kept type=checkbox required readonly><input id=picture type=image><input id=far type=email value='a@é.fr'>",
+    );
+    for (id, wanted) in [("ask", 7.0), ("none", 7.0), ("grouped", 3.0), ("second", 3.0), ("far", 3.0)] {
+        assert_eq!(node(&p, id).style.margin.left, UiLength::Points(wanted), "{id}");
+    }
+    for id in ["kept", "picture"] {
+        assert!(![3.0, 7.0].map(UiLength::Points).contains(&node(&p, id).style.margin.left), "{id}");
+    }
+}
+
 #[test]
 fn gauges_inherit_the_accent_and_file_buttons_take_their_own_box_style() {
     let p = page(

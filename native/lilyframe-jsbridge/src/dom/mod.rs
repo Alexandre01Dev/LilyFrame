@@ -25,6 +25,8 @@ thread_local! {
     /// one (a world set its own budget, or none).
     static MATCH_STEPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static MATCH_STOPPED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// The time this thread's scripts have spent waiting for the user (`put_off`), none of it theirs.
+    static PUT_OFF: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
 }
 
 /// One step of the selector matcher; true once the scripts' budget is spent. Every call counts in one tally per thread,
@@ -54,7 +56,7 @@ pub(crate) fn match_step() -> bool {
 /// Whether the script being run on this thread is past its budget: a long native operation stops (the script is
 /// stopped as it goes on). The audit's counter-check of 2026-11-25, C-2-bis.
 pub(crate) fn past_budget() -> bool {
-    NATIVE_DEADLINE.with(|d| d.get().is_some_and(|at| std::time::Instant::now() > at))
+    NATIVE_DEADLINE.with(|d| d.get().is_some_and(|at| scripts_now() > at))
 }
 
 /// Every 4,096 steps of a long native walk (a serialisation, a deep copy, a parse, a tree's text or its elements),
@@ -67,10 +69,24 @@ pub(crate) fn out_of_budget(steps: &mut u32) -> bool {
 
 /// The scripts' budget from now, in milliseconds (0: none), as the engine set it at its entry point.
 pub fn set_native_budget(ms: u64) {
-    set_native_deadline((ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms)));
+    set_native_deadline((ms > 0).then(|| scripts_now() + std::time::Duration::from_millis(ms)));
 }
 
-/// The deadline the native operations stop at on this thread (None: never).
+/// The clock the scripts' deadlines are told on: it stands still while a script waits for the user, whichever worlds are
+/// entered around it on this thread.
+pub(crate) fn scripts_now() -> std::time::Instant {
+    std::time::Instant::now() - put_off()
+}
+
+pub(crate) fn put_off() -> std::time::Duration {
+    PUT_OFF.with(|p| p.get())
+}
+
+pub(crate) fn put_off_by(waited: std::time::Duration) {
+    PUT_OFF.with(|p| p.set(p.get() + waited));
+}
+
+/// The deadline the native operations stop at on this thread (None: never), on the scripts' clock.
 pub fn native_deadline() -> Option<std::time::Instant> {
     NATIVE_DEADLINE.with(|d| d.get())
 }

@@ -222,6 +222,69 @@ impl Dom {
                 at > 0 && matches!(bytes[at - 1], b'{' | b',') && name > 0 && rest[name..].starts_with(b"\":")
             })
     }
+
+    /// The elements a user acts on without any script of the page's (a link, a control, a label, a `summary`, what takes the
+    /// focus), by their ids, and all they hold: read in one pass over the JSON, no tree of it made.
+    pub(crate) fn acting(&self) -> std::collections::HashSet<i32> {
+        fn acts(tag: &str, mut attribute: impl FnMut(&str) -> Option<String>) -> bool {
+            match tag {
+                "button" | "select" | "textarea" | "label" | "summary" => true,
+                "input" => attribute("type").is_none_or(|t| !t.eq_ignore_ascii_case("hidden")),
+                "a" | "area" if attribute("href").is_some() || attribute("xlink:href").is_some() => true,
+                _ => attribute("tabindex").is_some() || attribute("contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false")),
+            }
+        }
+        // The string whose opening quote is before `at`: its text as written, and the place after its closing one.
+        fn string(text: &str, at: usize) -> Option<(&str, usize)> {
+            let bytes = text.as_bytes();
+            let mut end = at;
+            while *bytes.get(end)? != b'"' {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            Some((&text[at..end], end + 1))
+        }
+        fn element(text: &str, open: usize) -> Option<(i32, bool)> {
+            let rest = text[open..].strip_prefix("{\"i\":")?;
+            let (id, rest) = rest.split_once(',')?;
+            let (tag, rest) = rest.strip_prefix("\"t\":\"")?.split_once('"')?;
+            let mut attributes = Vec::new();
+            if let Some(list) = rest.strip_prefix(",\"a\":{") {
+                let mut at = 0;
+                while list[at..].starts_with('"') {
+                    let (name, after) = string(list, at + 1)?;
+                    let value = list[after..].starts_with(":\"").then(|| string(list, after + 2)).flatten();
+                    let Some((value, after)) = value else { break };
+                    attributes.push((name, value));
+                    at = after + usize::from(list[after..].starts_with(','));
+                }
+            }
+            Some((id.parse().ok()?, acts(tag, |name| attributes.iter().find(|a| a.0 == name).map(|a| a.1.to_owned()))))
+        }
+        let (text, bytes) = (self.document.as_str(), self.document.as_bytes());
+        let (mut found, mut open, mut at) = (std::collections::HashSet::new(), Vec::new(), 0);
+        while at < bytes.len() {
+            match bytes[at] {
+                b'"' => {
+                    let Some((_, after)) = string(text, at + 1) else { break };
+                    at = after;
+                    continue;
+                }
+                b'{' => {
+                    let within = open.last().copied().unwrap_or(false);
+                    let here = element(text, at);
+                    let acting = within || here.is_some_and(|(_, acts)| acts);
+                    if let (true, Some((id, _))) = (acting, here) {
+                        found.insert(id);
+                    }
+                    open.push(acting);
+                }
+                b'}' => drop(open.pop()),
+                _ => {}
+            }
+            at += 1;
+        }
+        found
+    }
 }
 
 pub(crate) struct HostData {
@@ -268,6 +331,10 @@ pub(crate) struct HostData {
     /// The system's dialogs the page asked for on the user's gesture (`lilyframe.dialog`), each with the page's id for
     /// its answer: run at the page's next frame, outside any script (`frame`), the answer given to `__lily_dialog`.
     dialogs: Vec<(i64, Dialog)>,
+    /// The files chosen for its file inputs, by the number its scripts read them with (`files.read`).
+    chosen_files: Vec<ChosenFile>,
+    /// The boxes its scripts have shown since its last frame (`message`).
+    boxes_shown: usize,
     /// Where the bridge has the window scrolled (scrollX, scrollY): what was reported to it or a script made it.
     window_scroll: (f64, f64),
     /// What the host granted this world (`grants.rs`): nothing unless it decided so, whatever the site's path.
@@ -309,6 +376,57 @@ pub(crate) struct HostData {
 enum Dialog {
     Open(crate::desktop::OpenOptions),
     Save(crate::desktop::SaveOptions),
+    /// A file input's, for files of these kinds (its `accept`).
+    Files(crate::desktop::OpenOptions, Vec<String>),
+}
+
+/// A file the user chose for a file input, read as the page's scripts ask for its bytes: as long as it is the one chosen.
+#[derive(PartialEq)]
+struct ChosenFile {
+    path: std::path::PathBuf,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl ChosenFile {
+    fn at(path: &std::path::Path) -> Option<ChosenFile> {
+        let known = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+        Some(ChosenFile { path: path.to_owned(), size: known.len(), modified: known.modified().ok() })
+    }
+
+    fn read(&self, start: u64, length: u64) -> Option<Vec<u8>> {
+        use std::io::{Read, Seek};
+        if start.checked_add(length)? > self.size || ChosenFile::at(&self.path).as_ref() != Some(self) {
+            return None;
+        }
+        let mut file = std::fs::File::open(&self.path).ok()?;
+        file.seek(std::io::SeekFrom::Start(start)).ok()?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(usize::try_from(length).ok()?).ok()?;
+        file.take(length).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 == length).then_some(bytes)
+    }
+}
+
+/// The most files a file input is given of a folder.
+const MAX_CHOSEN: usize = 10_000;
+
+/// The files below a folder chosen for a file input (`webkitdirectory`), in the order of their names, each with its path from
+/// that folder's own name. (No link is followed.)
+fn files_below(folder: &std::path::Path, named: &str, all: &mut Vec<(ChosenFile, String)>) {
+    let mut entries: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if all.len() >= MAX_CHOSEN {
+            return;
+        }
+        let named = format!("{named}/{}", entry.file_name().to_string_lossy());
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => files_below(&entry.path(), &named, all),
+            Ok(kind) if kind.is_file() => all.extend(ChosenFile::at(&entry.path()).map(|f| (f, named))),
+            _ => {}
+        }
+    }
 }
 
 /// A run checked without a person (tests, headless checks of an app): `LILYFRAME_DIALOG_ANSWER` answers the system's
@@ -318,7 +436,7 @@ enum Dialog {
 fn scripted_answer(dialog: &Dialog) -> Option<Vec<std::path::PathBuf>> {
     let answer = std::env::var_os("LILYFRAME_DIALOG_ANSWER")?;
     let mut paths: Vec<std::path::PathBuf> = std::env::split_paths(&answer).filter(|p| !p.as_os_str().is_empty()).collect();
-    if matches!(dialog, Dialog::Save(_) | Dialog::Open(crate::desktop::OpenOptions { multiple: false, .. })) {
+    if matches!(dialog, Dialog::Save(_) | Dialog::Open(crate::desktop::OpenOptions { multiple: false, .. }) | Dialog::Files(crate::desktop::OpenOptions { multiple: false, .. }, _)) {
         paths.truncate(1);
     }
     eprintln!("dialog {dialog:?}: answered {paths:?} (LILYFRAME_DIALOG_ANSWER)");
@@ -327,6 +445,10 @@ fn scripted_answer(dialog: &Dialog) -> Option<Vec<std::path::PathBuf>> {
 
 /// The most dialogs a page has waiting (one at a time is shown; a page asking again and again gets no queue).
 const MAX_DIALOGS: usize = 2;
+
+/// The most boxes (`alert`, `confirm`, `prompt`) scripts show between two frames: a script that asks in a loop without end
+/// lets its window go.
+const MAX_MESSAGES: usize = 50;
 
 impl HostData {
     pub(crate) fn node_of(&self, element: i32) -> Option<usize> {
@@ -1132,6 +1254,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // The window's as its scroller has it: [client width, client height (less its classic scrollbars), its
             // content's width, height]: what the root element's (the body's in quirks mode) clientWidth and scrollHeight
             // give, whatever their own boxes are (CSSOM View §6).
+            view.measure_content();
             let ([w, h], [wide, high]) = view.scroller_size();
             Some(format!("[{w},{h},{wide},{high}]"))
         }
@@ -1808,6 +1931,15 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             };
             Some(file.and_then(|f| crate::images::file_image_size(&f)).unwrap_or_else(|| "0".into()))
         }
+        // The site's folder as an address, when a path from the root (`/assets/a.js`, a page's address's) names a file of it:
+        // what a module of that name is.
+        "site.rooted" => {
+            let root = data.site_root.as_deref()?;
+            let path = lilyframe_compiler::site::unescape(arg);
+            let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
+            let rooted = crate::files::inside_site(root, path).is_none() && crate::files::from_site_root(root, path).is_some();
+            rooted.then(|| crate::live::file_href(root))
+        }
         // A file of the page's site, for a page script's std.webgl (a model, a picture): its path, or "".
         #[cfg(feature = "webgl")]
         "site.file" => {
@@ -2257,6 +2389,47 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 !granted_fs.is_empty()
             ))
         }
+        // A file input's dialog, on the user's gesture: run at the next frame, as those below.
+        "files.choose" => {
+            let asked = json::parse(arg)?;
+            let flag = |name: &str| asked.get(name).and_then(|v| v.boolean()).unwrap_or(false);
+            let folders = flag("folder");
+            let options = crate::desktop::OpenOptions { files: !folders, folders, multiple: flag("multiple"), ..Default::default() };
+            let kinds = asked.get("accept").and_then(|v| v.str()).unwrap_or_default().split(',').map(|k| k.trim().to_ascii_lowercase()).filter(|k| !k.is_empty());
+            if !crate::desktop::dialogs_available() || data.dialogs.len() >= MAX_DIALOGS || !data.take_activation() {
+                return Some("0".into());
+            }
+            data.dialogs.push((asked.get("id")?.int()?, Dialog::Files(options, kinds.collect())));
+            view.wake_now();
+            Some("1".into())
+        }
+        // The bytes of a file chosen there (its number, from where, how many), as `fetch.body` gives them.
+        "files.read" => {
+            let asked: Vec<u64> = arg.split(' ').filter_map(|n| n.parse().ok()).collect();
+            let &[file, start, length] = asked.as_slice() else { return None };
+            data.answer_bytes = Some(data.chosen_files.get(file as usize)?.read(start, length)?);
+            None
+        }
+        // `alert`, `confirm`, `prompt`: a box of the system's, waited for here, the script with it. "1" then what was typed, "0"
+        // for one closed; nothing when none was shown: nobody there, a sandboxed iframe (its record has no room to say
+        // `allow-modals`), too many.
+        "message" => {
+            if view.sandboxed.kept != 0 || data.boxes_shown >= MAX_MESSAGES {
+                return None;
+            }
+            data.boxes_shown += 1;
+            let asked = json::parse(arg)?;
+            let text = |name: &str| asked.get(name).and_then(|v| v.str()).unwrap_or_default().to_string();
+            let kind = text("kind");
+            let answer = crate::desktop::show_message(&crate::desktop::Message {
+                title: text("title"),
+                text: text("text"),
+                cancel: (kind != "alert").then(|| text("cancel")),
+                value: (kind == "prompt").then(|| text("value")),
+            })?;
+            view.wake_now();
+            Some(answer.map_or("0".into(), |typed| format!("1{typed}")))
+        }
         // The system's open or save dialog, on the user's gesture (taken: one dialog a gesture; the bridge checks it
         // too): run at the next frame, outside the script (`frame`). "1" when it will show, "0" when it will not.
         "dialog.open" | "dialog.save" => {
@@ -2373,6 +2546,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             if v.first()?.is_null() {
                 view.snapping.at_once = true;
+                view.measure_content();
                 view.set_scroll_x(x as f32);
                 view.set_scroll_y((y as f32).clamp(view.min_scroll_y(), view.max_scroll_y()));
                 data.window_scroll = (view.scroll_x as f64, view.scroll_y as f64);
@@ -2895,6 +3069,8 @@ impl Scripts {
                 opened: Vec::new(),
                 windows: Vec::new(),
                 dialogs: Vec::new(),
+                chosen_files: Vec::new(),
+                boxes_shown: 0,
                 window_scroll: (0.0, 0.0),
                 grants,
                 frame,
@@ -3234,14 +3410,15 @@ impl Running {
         if plugin && let Some(events) = crate::plugins::take_events() {
             self.call(world, view, "__lily_plugin", &events);
         }
+        self.data.borrow_mut().boxes_shown = 0;
         // The system's dialogs it asked for, run now (outside any script: a modal loop of the system's), each answered;
-        // the items the user chose in the app's menu bar, a gesture as a click is. The top page's only.
+        // the items the user chose in the app's menu bar, a gesture as a click is, the top page's only.
+        let dialogs = std::mem::take(&mut self.data.borrow_mut().dialogs);
+        for (id, dialog) in dialogs {
+            let answer = self.run_dialog(id, &dialog);
+            self.call(world, view, "__lily_dialog", &answer);
+        }
         if !self.data.borrow().frame {
-            let dialogs = std::mem::take(&mut self.data.borrow_mut().dialogs);
-            for (id, dialog) in dialogs {
-                let answer = self.run_dialog(id, &dialog);
-                self.call(world, view, "__lily_dialog", &answer);
-            }
             // (An Electron app's window: its menu bar is its main process's, which gets the items chosen instead.)
             let clicks = if crate::electron::active() { Vec::new() } else { crate::desktop::take_clicks() };
             if !clicks.is_empty() {
@@ -3460,7 +3637,11 @@ impl Running {
         let chosen = scripted_answer(dialog).or_else(|| match dialog {
             Dialog::Open(o) => crate::desktop::open_dialog(o),
             Dialog::Save(o) => crate::desktop::save_dialog(o).map(|p| p.into_iter().collect()),
+            Dialog::Files(o, kinds) => crate::desktop::choose(o, kinds),
         });
+        if let Dialog::Files(o, _) = dialog {
+            return self.files_chosen(id, o.folders, &chosen.unwrap_or_default());
+        }
         let Some(paths) = chosen else {
             return format!("{{\"id\":{id},\"canceled\":true,\"paths\":[],\"error\":\"unavailable\"}}");
         };
@@ -3481,6 +3662,33 @@ impl Running {
         }
         let quoted: Vec<String> = paths.iter().map(|p| json::quote(&crate::grants::display(p))).collect();
         format!("{{\"id\":{id},\"canceled\":{},\"paths\":[{}]}}", paths.is_empty(), quoted.join(","))
+    }
+
+    /// The files chosen for a file input, for `__lily_dialog`: what a page is told of a file, not where it is, and no grant with it.
+    fn files_chosen(&mut self, id: i64, folders: bool, paths: &[std::path::PathBuf]) -> String {
+        let mut all: Vec<(ChosenFile, String)> = Vec::new();
+        for path in paths {
+            if folders {
+                files_below(path, &path.file_name().unwrap_or_default().to_string_lossy(), &mut all);
+            } else {
+                all.extend(ChosenFile::at(path).map(|f| (f, String::new())));
+            }
+        }
+        let known = &mut self.data.borrow_mut().chosen_files;
+        let said: Vec<String> = all
+            .into_iter()
+            .map(|(file, from)| {
+                let name = json::quote(&file.path.file_name().unwrap_or_default().to_string_lossy());
+                let modified = file.modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_millis());
+                let (size, kind) = (file.size, crate::desktop::media_type_of(&file.path));
+                let n = known.iter().position(|k| *k == file).unwrap_or(known.len());
+                if n == known.len() {
+                    known.push(file);
+                }
+                format!("{{\"n\":{n},\"name\":{name},\"size\":{size},\"type\":\"{kind}\",\"modified\":{modified},\"path\":{}}}", json::quote(&from))
+            })
+            .collect();
+        format!("{{\"id\":{id},\"files\":[{}]}}", said.join(","))
     }
 
     /// The pages of the site the page asked to open in windows of their own since the last call (`file:` addresses,
@@ -3821,6 +4029,13 @@ impl Running {
             delta.1
         );
         let answer = self.call(world, view, "__lily_event", &event);
+        // (After a new line, what a menu opened there is told: nothing when the page cancelled its event.)
+        let (answer, told) = answer.split_once('\n').map_or((&*answer, None), |(a, t)| (a, Some(t)));
+        if matches!(kind, "up" | "down") {
+            let glfw = [0, 2, 1].get(button as usize).copied().unwrap_or(button);
+            let kind = if kind == "down" { crate::PointerKind::Down } else { crate::PointerKind::Up };
+            view.ask_menu(kind, glfw, mods, view.window_point(view.bounds.x + at.0, view.bounds.y + at.1), told);
+        }
         if button == 0 && matches!(kind, "up" | "down") {
             view.dom_release = kind == "up";
             // (The caret placed in an editing host: the view selects nothing for this press.)
@@ -4729,6 +4944,26 @@ fn kept_at_its_origin(url: &str, file: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A chosen file is read in the bounds it was given with, and no more once it is another; a folder's files are named from it.
+    #[test]
+    fn a_chosen_file_is_the_one_that_was_chosen() {
+        let folder = std::env::temp_dir().join(format!("lf-chosen-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("b")).unwrap();
+        std::fs::write(folder.join("c.txt"), "The first note.").unwrap();
+        std::fs::write(folder.join("b/a.txt"), "").unwrap();
+        let mut all = Vec::new();
+        files_below(&folder, "notes", &mut all);
+        assert_eq!(all.iter().map(|f| f.1.as_str()).collect::<Vec<_>>(), ["notes/b/a.txt", "notes/c.txt"]);
+        let file = &all[1].0;
+        assert_eq!(file.read(4, 5).as_deref(), Some(&b"first"[..]));
+        assert_eq!(file.read(0, 16), None);
+        assert_eq!(file.read(u64::MAX, 2), None);
+        std::fs::write(folder.join("c.txt"), "Another note, longer.").unwrap();
+        assert_eq!(file.read(4, 5), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(all[0].0.read(0, 0), None);
+    }
+
     #[test]
     fn window_forms_require_the_network_window_and_permission_to_submit() {
         use lilyframe_compiler::node::Sandbox;
@@ -4789,6 +5024,21 @@ mod tests {
 
     /// An image's bytes are read from the file the main process keeps only when that file stands for its own origin's
     /// address (a redirect to another origin is kept at that origin's place, outside the page's site).
+    #[test]
+    fn what_acts_in_a_page_without_scripts_is_found_with_what_it_holds() {
+        let of = |document: &str| {
+            let mut ids: Vec<i32> = super::Dom { document: document.into(), ..Default::default() }.acting().into_iter().collect();
+            ids.sort();
+            ids
+        };
+        let page = r#"{"i":1,"t":"body","a":{"title":"{\"i\":9,\"t\":\"a\""},"c":[
+            {"i":2,"t":"a","a":{"class":"x","href":"two.html"},"c":[{"i":3,"t":"b","a":{},"c":[{"i":4,"x":"go"}]}]},
+            {"i":5,"t":"a","a":{"name":"no"},"c":[]},{"i":6,"t":"input","a":{"type":"hidden"},"c":[]},{"i":7,"t":"input","a":{},"c":[]},
+            {"i":8,"t":"p","a":{"tabindex":"0"},"c":[]},{"i":10,"t":"p","a":{"contenteditable":"false"},"c":[{"i":11,"x":"a"}]}]}"#;
+        assert_eq!(of(&page.replace("\n            ", "")), [2, 3, 7, 8]);
+        assert_eq!(of(r#"{"i":1,"t":"p","a":{},"c":[{"i":2,"x":"plain"}]}"#), []);
+    }
+
     #[test]
     fn a_kept_picture_is_read_only_at_its_origins_place() {
         let dir = std::env::temp_dir().join(format!("lily-kept-{}", std::process::id()));

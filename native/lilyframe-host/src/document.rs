@@ -436,6 +436,8 @@ struct Pending {
     fields: u32,
     semantics: u32,
     rgba: Option<u32>,
+    /// Its paint flags changed, which go with its background's colour: the list is read again.
+    commands: bool,
 }
 
 /// The core's document for a page.
@@ -1457,6 +1459,11 @@ impl Document {
         p.semantics |= semantics & (semantic::FOCUS | semantic::ROLE | semantic::POINTER);
     }
 
+    /// A node restyled gained or lost an outline or a stacking context: no colour alone, the core's list is another.
+    pub fn commands_changed(&mut self, n: usize) {
+        self.pending_for(n).commands = true;
+    }
+
     /// Gives a node this background at the next layout (hover, pressed, back to its own).
     pub fn set_background(&mut self, n: usize, rgba: u32) {
         let p = self.pending_for(n);
@@ -1474,7 +1481,7 @@ impl Document {
     /// of no width (currentColor following the text).
     fn recolourable(&mut self, page: &Page, n: usize, p: &Pending, rgba: u32) -> bool {
         const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
-        if p.fields & !COLOURS != 0 || p.semantics != 0 {
+        if p.fields & !COLOURS != 0 || p.semantics != 0 || p.commands {
             return false;
         }
         let node = &page.nodes[n];
@@ -2639,17 +2646,16 @@ impl Document {
     /// is (`View::focus_for_script` focuses it after the layout).
     pub fn focus(&mut self, page: &Page, n: Option<usize>, visible: bool) {
         match n.filter(|&n| page.nodes.get(n).is_some_and(|node| node.is_focusable())) {
-            Some(n) => {
-                let Some(&node) = self.ids.get(n) else { return };
-                self.keys(core::KeyInput {
-                    kind: core::KEY_FOCUS_NODE,
-                    flags: if visible { core::KEY_INPUT_FOCUS_VISIBLE } else { 0 },
-                    node,
-                    ..Default::default()
-                })
-            }
+            Some(n) => self.focus_node(n, visible),
             None => self.keys(core::KeyInput { kind: core::KEY_BLUR, ..Default::default() }),
         }
+    }
+
+    /// The focus given to a node the page's DOM chose (a list, a check box: not among those a press focuses here).
+    pub fn focus_node(&mut self, n: usize, visible: bool) {
+        let Some(&node) = self.ids.get(n) else { return };
+        let flags = if visible { core::KEY_INPUT_FOCUS_VISIBLE } else { 0 };
+        self.keys(core::KeyInput { kind: core::KEY_FOCUS_NODE, flags, node, ..Default::default() })
     }
 
     /// One line of a text leaf's font, as the core lays it out.
