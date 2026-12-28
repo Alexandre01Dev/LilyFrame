@@ -9,7 +9,7 @@
 // Below, on the plain ground: the engines, the two clocks, and how to write to us.
 import { nav } from '../../nav/nav.js'
 import { marsh, LAMPS, WATER } from './world.js'
-import { FLIGHTS, clamp, mix, soft, swing } from './flights.js'
+import { FLIGHTS, PHONE, clamp, mix, soft, swing } from './flights.js'
 import { huds } from './huds.js'
 import { inside } from './inside.js'
 import { yours, drift } from './yours.js'
@@ -42,7 +42,7 @@ const $ = s => main.querySelector(s), all = s => [...main.querySelectorAll(s)], 
 let enter = null, wish = false; button.addEventListener('click', () => { if (enter) enter(); else { wish = true; button.setAttribute('aria-busy', 'true') } })
 
 // ---- the world and its camera
-const show = $('.show'), canvas = $('.world canvas'), world = await marsh(canvas, lang), made = Object.fromEntries(Object.entries(huds).map(([k, f]) => { const h = f(t); page.append(h.e); return [k, h] })), ORDER = ['adventure', 'flight', 'race', 'board'], GO = 2.5, one = inside(world, t, lang, calm), places = all('.inside .lines li'), me = yours({ world, t, lang, calm, page, canvas, rig, old: one.desk, leave: () => leave() }), peek = peeks({ rig, made });
+const show = $('.show'), canvas = $('.world canvas'), world = await marsh(canvas, lang), made = Object.fromEntries(Object.entries(huds).map(([k, f]) => { const h = f(t); page.append(h.e); return [k, h] })), ORDER = ['adventure', 'flight', 'race', 'board'], GO = 2.5, one = inside(world, t, lang, calm), places = all('.inside .lines li'), me = yours({ world, t, lang, calm, page, canvas, rig, old: one.desk, leave: () => leave() }), peek = peeks({ rig, made, ready: () => { if (calm && ready && !me.on) { frame(0); pose(0) } } });
 let ready = false, W = 1, H = 1, time = 0, count = 0, narrow = false, lamps = [0, 0, 0, 0, 0], want = null, scene = 'adventure', clock = 0, from = null, way = 1, SW = 1, SH = 1, fit = 1, camera = null, eye = null, speed = 0, seen = true, air = null
 const POSES = { top: { x: .69, y: .53, k: .97, turn: -22, tilt: 7, gap: 124 }, in: { x: .695, y: .53, k: 1.02, turn: -10, tilt: 4, gap: 84 }, value: { x: .695, y: .53, k: .98, turn: -15, tilt: 5, gap: 0 }, over: { x: .68, y: .53, k: .86, turn: -33, tilt: 9, gap: 190 } }
 /** On a phone: straighter, above the words, in the middle of the height they leave. */
@@ -75,10 +75,12 @@ const frame = s => {
   const heading = c.turn; camera = c; const asked = want ?? (from && way < .5 ? lamps : f.lamps?.(clock)) ?? [1, 1, 1, 1, 1], goal = asked.map((v, i) => i === hand.lamp ? 1 - (v > .5) : v); lamps = lamps.map((v, i) => clamp(v + clamp(goal[i] - v, -s * (i === hand.lamp ? 4 : 1.4), s * (i === hand.lamp ? 4 : 1.4)), 0, 1)); if (calm) lamps = goal.slice()
   const pads = from?.pads ? drift(from.pads, f.pads(clock, time), k) : (way < .45 && from ? FLIGHTS[from.scene] : f).pads(way < .45 && from ? from.clock : clock, time), high = from?.pads ? { water: mix(from.at?.water ?? WATER, WATER, k) } : null; if (high) c.water = high.water
   if (s && scene === 'race' && way > .4 && count % 9 === 0) { const p = pads[count / 9 % 5 | 0]; world.ring(p.x - 1, p.z, .5) }
+  // (after the lamp, one looks at the phone: the same as when one plays)
+  if (!calm) { const film = view.is === 'top' && scene === 'adventure' && way === 1; if (film && clock > 5) me.pocket(); made.adventure.e.classList.toggle('reads', me.glance(s, c, film && clock > PHONE[0] && clock < PHONE[1])) }
   if (s && eye) speed = mix(speed, Math.hypot(...c.eye.map((v, i) => v - eye[i])) / s * 3.6, .12); eye = c.eye; world.eye = c.eye; world.step(s); if (view.is === 'in') { want = one.lamps; const n = one.k > .5 ? 1 : 0; places.forEach((e, i) => e.classList.toggle('now', calm || i === n)) } if (view.is !== 'value' || hide.v < .99 || calm) world.draw({ ...c, lamps, pads, ...high }); air = { ...c, lamps, pads }; one.step(s, view.is === 'in' && (way > .5 || calm), lamps, W, H, narrow, now_.gap)
   const on = calm || view.is === 'value' || (way > .62 && (view.is !== 'top' || clock < f.time - .25)), id = hudOf(), hud = made[id]; for (const n in made) if (made[n].on !== (on && n === id)) { made[n].on = on && n === id; made[n].e.classList.toggle('on', made[n].on) }
   if (hud) hud.draw({ scene, t: clock, W, H, narrow, spot: world.spot, ground: (x, y) => world.ground(x, y), eye: c.eye, turn: heading, nod: c.nod, speed, lamps, pads, tick: calm || count % 8 === 0 })
-  peek.step({ s: real, scene, clock, W, H, narrow, scale: fit * POSES.top.k * 1.06, ok: !calm && view.is === 'top' && way === 1 && on && !press?.on && !hand.on })
+  peek.step({ s: real, scene, clock, W, H, narrow, scale: fit * POSES.top.k * 1.06, ok: view.is === 'top' && way === 1 && on && !press?.on, free: !(hand.on && performance.now() - hand.at < 1200), over: held(), calm })
 }
 
 // ---- how the screen stands: where its middle is, how large, how far it is turned, and how far its layers are from one another
@@ -123,7 +125,7 @@ const begin = () => {
 }
 const leave = () => {
   if (!me.on) return; const inside = rig.contains(document.activeElement), was = me.stop(); from = { scene, clock, at: was, pads: was.pads }; lamps = was.lamps; clock = 0; way = 0; if (view.is === 'top') scene = 'adventure'; eye = null; camera = air = was; out = performance.now(); stage.dataset.view = view.is; stage.setAttribute('aria-hidden', 'true'); show.classList.remove('playing'); tall(); if (inside) { const to = view.is === 'top' ? button : texts[view.is]; if (to !== button) to.tabIndex = -1; to.focus({ preventScroll: true }) }
-  for (const e of all('[data-flight]')) e.classList.toggle('now', e.dataset.flight === scene); if (calm) { way = 1; from = null; if (view.is === 'top') clock = 19; for (let i = 0; i < 2; i++) { frame(0); pose(0) } }
+  for (const e of all('[data-flight]')) e.classList.toggle('now', e.dataset.flight === scene); if (calm) { way = 1; from = null; if (view.is === 'top') clock = 24; for (let i = 0; i < 2; i++) { frame(0); pose(0) } }
 }
 
 // ---- the lines that change the page
@@ -186,7 +188,7 @@ const drawClocks = () => {
 // ---- what is in sight, and the time
 const look = new IntersectionObserver(l => { for (const e of l) e.target.share = e.intersectionRatio; const best = all('[data-view]').reduce((a, b) => (b.share ?? 0) > (a.share ?? 0) ? b : a); const is = best.dataset.view; if (is === view.is || !best.share) return; if (me.on) { view.is = is; leave() } view.is = is; stage.dataset.view = is; tall(); if (is === 'top') { want = null; if (!calm) fly('adventure') } else fly(is === 'in' ? 'desk' : 'still'); if (is === 'in') one.begin(); if (is === 'over') want = [1, 1, 1, 1, 1]; if (calm) { way = 1; from = null; if (is === 'top') { scene = 'adventure'; clock = 9.4 } frame(0); play(0); pose(0); frame(0) } }, { threshold: [0, .2, .4, .5, .6, .8, 1] }); for (const e of all('[data-view]')) look.observe(e)
 new IntersectionObserver(l => { seen = l.at(-1).isIntersecting; if (!seen && me.on) leave() }).observe(stage); new IntersectionObserver(l => { shownAt = l.at(-1).isIntersecting }, { threshold: .4 }).observe(five); new IntersectionObserver(l => { ticking = l.at(-1).isIntersecting }).observe(clocks)
-stage.dataset.view = 'top'; $('[data-flight=adventure]').classList.add('now'); if (calm) { clock = 19; flow = 12.6 } size(); new ResizeObserver(size).observe(stage); drawClocks(); new ResizeObserver(drawClocks).observe(clocks)
+stage.dataset.view = 'top'; $('[data-flight=adventure]').classList.add('now'); if (calm) { clock = 24; flow = 12.6 } size(); new ResizeObserver(size).observe(stage); drawClocks(); new ResizeObserver(drawClocks).observe(clocks)
 let last = 0; ready = true; const loop = now => { if (calm && !me.on) { last = 0; return } const gap = now - last; if (!document.hidden && gap > 14) { const s = last ? min(.05, gap / 1000) : 0; last = now; if (seen) { play(s); frame(s); pose(s); through(s) } line5(s); if (ticking && !calm) { flow += s * .95; drawClocks() } } requestAnimationFrame(loop) }
 if (calm) { const again = () => { frame(0); if (!world.picture.set) setTimeout(again, 120); else setTimeout(() => frame(0), 700) }; again() } else requestAnimationFrame(loop)
 enter = begin; if (wish) begin()

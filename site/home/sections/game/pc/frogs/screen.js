@@ -119,7 +119,7 @@ export class Screen {
     if (this.on) { play.keys.clear(); if (play.over || play.stick[1] > 0.6) this.leave(); play.stick = [0, 0]; play.vx = play.vz = 0; play.pause = 1 }
     // its picture is painted when the page has changed: often when one is near, seldom from afar, never behind one's back
     const d = this.at.o.map((v, i) => v - (play.eye?.[i] ?? 0)), far = hypot(...d), ahead = this.p > 0 || d[0] * sin(play.turn) - d[2] * cos(play.turn) > -1.5
-    this.rest -= dt; if (this.job) this.work(2.5); else if (this.dirty && ahead && this.rest <= 0 && this.known) { this.begin(); this.rest = far > 14 ? 6 : far > 5 ? 1.6 : this.p === 1 ? 1.6 : 0.7 }
+    this.rest -= dt; if (this.job) this.work(2.5); else if (this.dirty && ahead && this.rest <= 0 && this.known) { this.begin(); this.rest = far > 14 ? 6 : far > 5 || this.p === 1 ? 1.6 : far > 3.4 ? 0.7 : 0.18 }
   }
 
   /** The game as one sees it now: from the seat, or on the way to it. What is in the hand goes down. */

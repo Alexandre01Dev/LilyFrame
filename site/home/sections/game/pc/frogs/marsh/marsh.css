@@ -92,6 +92,13 @@ h3 { font-size: 1.6rem; line-height: 1.15; letter-spacing: -.03em; }
 .word img { width: 2.5rem; height: 2.5rem; border-radius: 50%; }
 blockquote { font: 500 1.08rem / 1.25 News, serif; }
 
+/* a telephone is held upright: below, what each of them is doing. One pushes the page up to read it */
+.news { margin-top: 1.7rem; }
+.news li { display: grid; grid-template-columns: 2.9rem 1fr; gap: 0 .8rem; align-items: center; margin-top: 1rem; }
+.news img { grid-row: 1 / 3; width: 2.9rem; height: 2.9rem; border-radius: 50%; background: var(--tint); }
+.news b { font-size: 1.12rem; line-height: 1.2; font-weight: 500; }
+.news p { font-size: .97rem; line-height: 1.25; }
+
 /* the water in front of everything: the higher it is, the more of the page it covers. A lotus floats on it */
 footer { transition: height 1s linear; }
 .water { position: absolute; left: 0; top: 0; width: 1300px; height: 240px; }
@@ -107,6 +114,7 @@ footer { transition: height 1s linear; }
 @media (min-width: 560px) {
   html { font-size: clamp(12px, min(2.3vw, 3.9vh), 19px); }
   body { height: 100vh; overflow: hidden; }
+  .news { display: none; }
   h1 { left: 1.9rem; top: 1.15rem; font-size: 1.7rem; }
   .map { --metre: calc(min(57vw / 67, (100vh - 5rem) / 58)); position: absolute; left: 0; top: 0; width: 57vw; height: calc(100vh - 3.5rem); touch-action: none; }
   .paper, .things { top: calc((100vh - 5rem) * .53); }
