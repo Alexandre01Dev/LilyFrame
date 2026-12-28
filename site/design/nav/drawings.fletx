@@ -61,7 +61,7 @@ export fun pageLine(id: String): String {
     if (id == "games") { return tr(fr: "La vie, le sac et la carte sont des pages.", en: "The life bar, the bag and the map are pages."); }
     if (id == "nano") { return tr(fr: "Un prototype pour les tout petits écrans.", en: "A prototype for very small screens."); }
     if (id == "compare") { return tr(fr: "Moins de mémoire, un seul moteur, la même app.", en: "Less memory, one engine, the same app."); }
-    if (id == "enterprise") { return tr(fr: "Du poste de contrôle au terrain.", en: "From the control room to the field."); }
+    if (id == "enterprise") { return tr(fr: "Gardez vos PC, changez vos logiciels.", en: "Keep your PCs, change the software."); }
     if (id == "docs") { return tr(fr: "Votre première app, puis tout le reste.", en: "Your first app, then all the rest."); }
     if (id == "unbound") { return tr(fr: "Pour l’application que vous avez déjà.", en: "For the app you already have."); }
     if (id == "scalpel") { return tr(fr: "Voyez où passe la mémoire.", en: "See where the memory goes."); }

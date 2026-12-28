@@ -15,7 +15,7 @@ export const PAGES = {
   nano: { url: 'nano/', group: 'place', ready: true, next: 'enterprise', en: ['Nano', 'A prototype for very small screens.'], fr: ['Nano', 'Un prototype pour les tout petits écrans.'] },
   compare: { url: 'compare/', ready: true, next: 'demos', en: ['Compare', 'Less memory, one engine, the same app.'], fr: ['Comparer', 'Moins de mémoire, un seul moteur, la même app.'] },
   demos: { url: 'demos/', ready: false, next: 'unbound', en: ['Demos', 'Real programs, filmed as they run.'], fr: ['Démonstrations', 'De vrais programmes, filmés en marche.'] },
-  enterprise: { url: 'enterprise/', ready: true, next: 'compare', en: ['Enterprise', 'From the control room to the field.'], fr: ['Entreprises', 'Du poste de contrôle au terrain.'] },
+  enterprise: { url: 'enterprise/', ready: true, next: 'compare', en: ['Enterprise', 'Keep your PCs, change the software.'], fr: ['Entreprises', 'Gardez vos PC, changez vos logiciels.'] },
   // (the documentation is a site of its own, built beside this one: the language is in its path. On a page that has a guide, below, that one takes its place)
   docs: { url: 'docs/{lang}/learn/index.html', near: 'make', ready: true, en: ['Documentation', 'Your first app, then all the rest.'], fr: ['Documentation', 'Votre première app, puis tout le reste.'] },
   unbound: { url: 'computer/page/', beside: true, ready: true, next: 'scalpel', en: ['Unbound', 'For the app you already have.'], fr: ['Unbound', 'Pour l’application que vous avez déjà.'] },
