@@ -1,0 +1,10 @@
+role client
+include std.dom;
+
+/// Restore typed state without replacing the initial DOM or repeating the initial request.
+export fun hydrate<T>(name: String, read: fun(String): T): T {
+    const node = document.getElementById(name);
+    const data = node.getAttribute("data-snapshot");
+    if (data == null) { throw Error("LILY_TEMPLATE", "Expected an initial snapshot."); }
+    return read(data);
+}

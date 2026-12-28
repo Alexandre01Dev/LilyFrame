@@ -1,0 +1,71 @@
+include std.json as json;
+import lilyframe.database.{Column};
+
+fun objectSchema(properties: List<String>, required: List<String>): String {
+    return "{\"type\":\"object\",\"required\":[" + required.join(",") + "],\"properties\":{" + properties.join(",") + "}}";
+}
+
+fun reference(name: String): String { return "{\"\$ref\":" + json.quote("#/components/schemas/" + name) + "}"; }
+fun contents(name: String): String { return "{\"application/json\":{\"schema\":" + reference(name) + "}}"; }
+
+fun parameter(name: String, kind: String, location: String, required: Bool): String {
+    return "{\"name\":" + json.quote(name) + ",\"in\":" + json.quote(location) + ",\"required\":" + str(required) + ",\"schema\":{\"type\":" + json.quote(kind) + "}}";
+}
+
+fun operation(verb: String, name: String, result: String, params: List<String>, input: String, status: String): String {
+    var entry = json.quote(verb) + ":{\"operationId\":" + json.quote(name) + ",\"parameters\":[" + params.join(",") + "],";
+    if (input != "") { entry += "\"requestBody\":{\"required\":true,\"content\":" + contents(input) + "},"; }
+    return entry + "\"responses\":{" + json.quote(status) + ":{\"description\":\"Success\",\"content\":" + contents(result) + "},\"default\":{\"description\":\"Request failed\",\"content\":" + contents("ApiError") + "}}}";
+}
+
+/// The same fields used to register the repository define the public write and read models.
+export class Description {
+    var title: String;
+    var paths: List<String> = [];
+    var schemas: List<String> = [];
+    var seen: Set<String>;
+    init(title: String) {
+        this.title = title;
+        this.seen = Set<String>();
+        this.schemas.add("\"ApiError\":{\"type\":\"object\",\"required\":[\"error\"],\"properties\":{\"error\":{\"type\":\"string\"}}}");
+        this.seen.add("ApiError");
+    }
+    fun collection(name: String, path: String, fields: List<Column>) {
+        for (key in [path, name, name + "Draft", name + "Page"]) {
+            if (this.seen.contains(key)) { throw Error("LILY_DUPLICATE", key); }
+            this.seen.add(key);
+        }
+        List<String> props = [];
+        List<String> required = [];
+        Map<String, String> kinds = {"String":"string", "Int":"integer", "Bool":"boolean", "Float":"number"};
+        for (column in fields) {
+            required.add(json.quote(column.name));
+            props.add(json.quote(column.name) + ":{\"type\":" + json.quote(kinds[column.type]) + "}");
+        }
+        const draft = name + "Draft";
+        const page = name + "Page";
+        this.schemas.add(json.quote(draft) + ":" + objectSchema(props, required));
+        for (key in ["id", "revision"]) {
+            props.add(json.quote(key) + ":{\"type\":\"integer\",\"format\":\"int64\"}");
+            required.add(json.quote(key));
+        }
+        this.schemas.add(json.quote(name) + ":" + objectSchema(props, required));
+        this.schemas.add(json.quote(page) + ":" + objectSchema(["\"items\":{\"type\":\"array\",\"items\":" + reference(name) + "}", "\"next\":{\"type\":\"integer\"}"], ["\"items\"", "\"next\""]));
+        const id = parameter("id", "integer", "path", true);
+        const revision = parameter("revision", "integer", "query", true);
+        const query = [parameter("after", "integer", "query", false), parameter("limit", "integer", "query", false), parameter("field", "string", "query", false), parameter("value", "string", "query", false)];
+        List<String> empty = [];
+        const list = operation("get", "list" + name, page, query, "", "200");
+        const create = operation("post", "create" + name, name, empty, draft, "201");
+        const read = operation("get", "get" + name, name, [id], "", "200");
+        const change = operation("put", "update" + name, name, [id, revision], draft, "200");
+        const remove = operation("delete", "remove" + name, name, [id, revision], "", "200");
+        this.paths.add(json.quote(path) + ":{" + list + "," + create + "}");
+        this.paths.add(json.quote(path + "/{id}") + ":{" + read + "," + change + "," + remove + "}");
+    }
+    fun encode(): String {
+        const info = "{\"openapi\":\"3.0.3\",\"info\":{\"title\":" + json.quote(this.title) + ",\"version\":\"1.0.0\"},";
+        const guard = "\"security\":[{\"session\":[]}],\"components\":{\"securitySchemes\":{\"session\":{\"type\":\"apiKey\",\"in\":\"cookie\",\"name\":\"lily_session\"}},";
+        return info + "\"paths\":{" + this.paths.join(",") + "}," + guard + "\"schemas\":{" + this.schemas.join(",") + "}}}";
+    }
+}

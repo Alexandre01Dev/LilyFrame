@@ -26,7 +26,14 @@ fun receive(e: Event) {
 
 /// Each reply completes only the request with its ID, even when requests finish out of order.
 fun request(channel: String, path: String, body: String): Future<Answer> {
-    const route = actionPath(path);
+    const split = path.indexOf("?");
+    var route = path;
+    if (split > 0 && channel.startsWith("lily-rest:")) {
+        actionPath(path.substring(0, split));
+        if (path.contains(" ") || path.contains("\n") || path.contains("\r") || path.contains("#")) {
+            throw Error("LILY_PATH", "Encode the query values first.");
+        }
+    } else { route = actionPath(path); }
     if (serial == 0) { window.addEventListener("lily-answer", receive); }
     serial += 1;
     const id = serial;

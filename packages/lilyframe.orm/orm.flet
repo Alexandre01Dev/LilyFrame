@@ -1,0 +1,49 @@
+include std.json as json;
+import lilyframe.database.{Database, Column};
+import lilyframe.cache.{Cache};
+
+/// A table is mapped once. Owner identifiers come from the server's authenticated principal.
+export record Repository<I, T> {
+    create: fun(String, I): T,
+    get: fun(String, Int): T,
+    update: fun(String, Int, Int, I): T,
+    remove: fun(String, Int, Int): T,
+    page: fun(String, Int, Int, String, String): String,
+    maxPageSize: Int,
+    cache: Cache
+}
+
+export fun repository<I, T>(db: Database, table: String, fields: List<Column>, encode: fun(I): String, decode: fun(String): T, capacity: Int = 128, ttl: Int = 5000): Repository<I, T> {
+    const cache = Cache(capacity, ttl, fun(): Int { return db.now(); });
+    db.register(table, fields);
+    fun create(owner: String, input: I): T {
+        const made = db.execute("create", table, owner, "\"body\":" + encode(input));
+        return decode(made);
+    }
+    fun get(owner: String, id: Int): T {
+        const key = owner + ":" + str(id);
+        const found = cache.get(key);
+        if (found != null) { return decode(found); }
+        const value = db.execute("get", table, owner, "\"id\":" + str(id));
+        cache.put(key, value);
+        return decode(value);
+    }
+    fun update(owner: String, id: Int, revision: Int, input: I): T {
+        const args = "\"id\":" + str(id) + ",\"revision\":" + str(revision) + ",\"body\":" + encode(input);
+        const changed = db.execute("update", table, owner, args);
+        cache.forget(owner + ":" + str(id));
+        return decode(changed);
+    }
+    fun remove(owner: String, id: Int, revision: Int): T {
+        const args = "\"id\":" + str(id) + ",\"revision\":" + str(revision);
+        const removed = db.execute("remove", table, owner, args);
+        cache.forget(owner + ":" + str(id));
+        return decode(removed);
+    }
+    /// The page contains items and the last id to resume from, or zero at the end.
+    fun page(owner: String, after: Int, limit: Int, field: String, value: String): String {
+        const args = "\"after\":" + str(after) + ",\"limit\":" + str(limit) + ",\"filter\":" + json.quote(field) + ",\"value\":" + json.quote(value);
+        return db.execute("page", table, owner, args);
+    }
+    return Repository<I, T>(create: create, get: get, update: update, remove: remove, page: page, maxPageSize: db.pageLimit(), cache: cache);
+}

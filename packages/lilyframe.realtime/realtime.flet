@@ -1,0 +1,37 @@
+role server
+include std.http;
+include lilyframe;
+include lilyframe.server;
+
+record Subscription { owner: String, cookie: String, events: HttpEvents }
+
+/// Each subscriber has an authenticated principal and is checked again for each delivery.
+export class Topic {
+    var observers: List<Subscription> = [];
+    var valid: fun(String, String): Bool;
+    init(valid: fun(String, String): Bool) { this.valid = valid; }
+    fun listen(api: LilyServer, path: String, guard: fun(Context): Reply?) {
+        api.http.get(actionPath(path), fun(request: HttpRequest, response: HttpResponse) {
+            const ctx = Context(request);
+            const allowed = api.dispatch(ctx, guard, fun(ctx: Context): Reply { return textReply(""); });
+            const owner = ctx.state.get("user");
+            if (allowed.status != 200 || owner == null) {
+                response.status(if (allowed.status != 200) allowed.status else 401).text("Denied");
+                return;
+            }
+            this.observers = this.observers.filter(fun(s: Subscription): Bool { return s.events.open; });
+            const events = response.header("Cache-Control", "no-store").events();
+            this.observers.add(Subscription(owner: owner, cookie: ctx.header("cookie") ?? "", events: events));
+            events.send("ready");
+        });
+    }
+    fun publish(owner: String, message: String) {
+        for (s in this.observers) {
+            if (s.events.open && s.owner == owner) {
+                if (this.valid(owner, s.cookie)) { s.events.send(message); }
+                else { s.events.close(); }
+            }
+        }
+        this.observers = this.observers.filter(fun(s: Subscription): Bool { return s.events.open; });
+    }
+}

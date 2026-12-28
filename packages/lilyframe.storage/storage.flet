@@ -1,0 +1,7 @@
+role server
+import lilyframe.backend.{adapter};
+
+/// Mount owner-scoped POST /files/ and GET, HEAD and DELETE /files/{id} before starting the edge.
+export fun attachments(directory: String, maxBytes: Int = 8388608) {
+    adapter("files", directory, str(maxBytes));
+}

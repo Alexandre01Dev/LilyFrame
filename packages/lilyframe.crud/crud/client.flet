@@ -1,0 +1,35 @@
+role client
+import lilyframe.{Answer, actionPath, checkedAnswer};
+
+export record Collection<I, T, P> {
+    create: fun(I): Future<T>,
+    get: fun(Int): Future<T>,
+    update: fun(Int, Int, I): Future<T>,
+    remove: fun(Int, Int): Future<T>,
+    page: fun(Int, Int): Future<P>
+}
+
+export fun client<I, T, P>(path: String, send: fun(String, String, String): Future<Answer>, encode: fun(I): String, read: fun(String): T, readPage: fun(String): P): Collection<I, T, P> {
+    const root = actionPath(path);
+    async fun create(input: I): T {
+        const result = await send("POST", root, encode(input));
+        return read(checkedAnswer(result));
+    }
+    async fun get(id: Int): T {
+        const result = await send("GET", root + "/" + str(id), "");
+        return read(checkedAnswer(result));
+    }
+    async fun update(id: Int, revision: Int, input: I): T {
+        const result = await send("PUT", root + "/" + str(id) + "?revision=" + str(revision), encode(input));
+        return read(checkedAnswer(result));
+    }
+    async fun remove(id: Int, revision: Int): T {
+        const result = await send("DELETE", root + "/" + str(id) + "?revision=" + str(revision), "");
+        return read(checkedAnswer(result));
+    }
+    async fun page(after: Int, limit: Int): P {
+        const result = await send("GET", root + "?after=" + str(after) + "&limit=" + str(limit), "");
+        return readPage(checkedAnswer(result));
+    }
+    return Collection<I, T, P>(create: create, get: get, update: update, remove: remove, page: page);
+}

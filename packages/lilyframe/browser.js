@@ -15,11 +15,13 @@
             throw Error("Expected a unique service name and HTTPS origin");
         services.set(name, url.origin);
     }
-    async function request(method, data, service = "local") {
+    async function request(method, data, service = "local", rest = false) {
         const match = /^(\d+) (\S+) ([\s\S]*)$/.exec(data);
         if (!match) return;
         const [, id, path, body] = match;
-        if (!/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path)) {
+        const target = path.split("?", 2);
+        if (!/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(target[0]) ||
+            (target.length > 1 && (!rest || !/^[a-zA-Z0-9_&%=+.~-]+$/.test(target[1].replace(/[^\x00-\x7F]/gu, encodeURIComponent)) || path.indexOf("?") !== path.lastIndexOf("?")))) {
             answer(id, 0, "");
             return;
         }
@@ -52,7 +54,7 @@
         if (channel === "lily-action") return void request("POST", payload);
         if (channel === "lily-loader") return void request("GET", payload);
         const route = /^lily-rest:([a-zA-Z0-9_-]+):(GET|POST|PUT|PATCH|DELETE)$/.exec(channel);
-        if (route) return void request(route[2], payload, route[1]);
+        if (route) return void request(route[2], payload, route[1], true);
         return forward?.(channel, payload);
     };
     host.lilyActions = { connect, cancelAll() { for (const ctrl of pending.values()) ctrl.abort(); } };

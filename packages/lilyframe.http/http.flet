@@ -1,0 +1,17 @@
+include std.json as json;
+import lilyframe.{Answer};
+import lilyframe.backend.{adapter};
+
+record Outbound { method: String, path: String, body: String }
+record Received { status: Int, body: String }
+
+/// A named origin and its HTTP transport. The host performs a bounded synchronous request.
+export fun connect(name: String, origin: String): fun(String, String, String): Future<Answer> {
+    adapter("connect", name, origin);
+    async fun request(method: String, path: String, body: String): Answer {
+        const payload = json.encode<Outbound>(Outbound(method: method, path: path, body: body));
+        const result = json.decode<Received>(adapter("fetch", name, payload));
+        return Answer(status: result.status, body: result.body);
+    }
+    return request;
+}

@@ -1,0 +1,13 @@
+import lily.router.paths.{percentEncode};
+
+/// Make a relative request path. Query values are encoded once at the transport boundary.
+export class RequestPath {
+    var path: String;
+    var pairs: List<String> = [];
+    init(path: String) { this.path = path; }
+    fun query(key: String, value: String) { this.pairs.add(percentEncode(key) + "=" + percentEncode(value)); }
+    fun url(): String {
+        if (this.pairs.length == 0) { return this.path; }
+        return this.path + "?" + this.pairs.join("&");
+    }
+}

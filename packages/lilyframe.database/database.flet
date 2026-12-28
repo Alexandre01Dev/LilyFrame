@@ -1,0 +1,34 @@
+include std.json as json;
+import lilyframe.backend.{adapter};
+
+export record Statement { sql: String, values: List<String> }
+export record Column { name: String, type: String, reference: String }
+
+export fun field(name: String, kind: String, reference: String = ""): Column {
+    return Column(name: name, type: kind, reference: reference);
+}
+
+/// The process chooses its database once from LILY_DRIVER and LILY_DSN.
+export class Database {
+    var driver: String;
+    init() { this.driver = adapter("open"); }
+    fun close() { adapter("close"); }
+    fun now(): Int { return json.decode<Int>(adapter("clock")); }
+
+    fun query(statement: Statement): String {
+        return adapter("query", "", json.encode<Statement>(statement));
+    }
+    fun transaction(statements: List<Statement>) {
+        adapter("transaction", "", json.encode<List<Statement>>(statements));
+    }
+    fun migrate(version: String, statements: List<Statement>) {
+        adapter("migrate", version, json.encode<List<Statement>>(statements));
+    }
+    fun pageLimit(): Int { return json.decode<Int>(adapter("pageLimit")); }
+    fun register(table: String, fields: List<Column>) {
+        adapter("map", table, json.encode<List<Column>>(fields));
+    }
+    fun execute(op: String, table: String, owner: String, argument: String): String {
+        return adapter(op, table, "{\"owner\":" + json.quote(owner) + "," + argument + "}");
+    }
+}

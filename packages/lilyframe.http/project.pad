@@ -1,0 +1,10 @@
+project lilyframe.http {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Named native HTTP clients"
+    include std
+    dependencies {
+        lilyframe { path = "../lilyframe" }
+        lilyframe.backend { path = "../lilyframe.backend" }
+    }
+}

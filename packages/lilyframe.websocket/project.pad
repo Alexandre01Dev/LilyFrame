@@ -1,0 +1,11 @@
+project lilyframe.websocket {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Authenticated WebSocket subscriptions for collection updates"
+    include std
+    dependencies {
+        lilyframe.backend { path = "../lilyframe.backend" }
+        lilyframe.deploy { path = "../lilyframe.deploy" }
+        lilyframe.auth { path = "../lilyframe.auth" }
+    }
+}

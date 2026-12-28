@@ -1,0 +1,11 @@
+/// The application must grant ffi and provide lilykit for its target.
+extern "lilykit" {
+    fun lily_call(operation: String, key: String, payload: String): String free "lily_free"
+}
+
+/// One UTF-8 reply per call. No database or host pointers cross the boundary.
+export fun adapter(operation: String, key: String = "", payload: String = ""): String {
+    const reply = lily_call(operation, key, payload);
+    if (!reply.startsWith("+")) { throw Error("LILY_" + reply, "Operation failed: " + operation); }
+    return reply.substring(1);
+}

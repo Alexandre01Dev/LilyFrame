@@ -1,0 +1,167 @@
+{
+  "formatVersion": 2,
+  "requires": {
+    "lilyframe": "path:../../packages/lilyframe",
+    "lilyframe.auth": "path:../../packages/lilyframe.auth",
+    "lilyframe.backend": "path:../../packages/lilyframe.backend",
+    "lilyframe.cache": "path:../../packages/lilyframe.cache",
+    "lilyframe.crud": "path:../../packages/lilyframe.crud",
+    "lilyframe.database": "path:../../packages/lilyframe.database",
+    "lilyframe.deploy": "path:../../packages/lilyframe.deploy",
+    "lilyframe.forms": "path:../../packages/lilyframe.forms",
+    "lilyframe.http": "path:../../packages/lilyframe.http",
+    "lilyframe.openapi": "path:../../packages/lilyframe.openapi",
+    "lilyframe.orm": "path:../../packages/lilyframe.orm",
+    "lilyframe.realtime": "path:../../packages/lilyframe.realtime",
+    "lilyframe.rest": "path:../../packages/lilyframe.rest",
+    "lilyframe.ssr": "path:../../packages/lilyframe.ssr",
+    "lilyframe.storage": "path:../../packages/lilyframe.storage",
+    "lilyframe.websocket": "path:../../packages/lilyframe.websocket"
+  },
+  "packages": {
+    "lily.router": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {},
+      "path": "../../packages/lily.router"
+    },
+    "lilyframe": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "capabilities": [
+        "net"
+      ],
+      "dependencies": {},
+      "path": "../../packages/lilyframe"
+    },
+    "lilyframe.auth": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {
+        "lilyframe": "0.1.0",
+        "lilyframe.backend": "0.1.0",
+        "lilyframe.database": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.auth"
+    },
+    "lilyframe.backend": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "capabilities": [
+        "ffi"
+      ],
+      "dependencies": {},
+      "path": "../../packages/lilyframe.backend"
+    },
+    "lilyframe.cache": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {},
+      "path": "../../packages/lilyframe.cache"
+    },
+    "lilyframe.crud": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {
+        "lilyframe": "0.1.0",
+        "lilyframe.orm": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.crud"
+    },
+    "lilyframe.database": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {
+        "lilyframe.backend": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.database"
+    },
+    "lilyframe.deploy": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {
+        "lilyframe": "0.1.0",
+        "lilyframe.backend": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.deploy"
+    },
+    "lilyframe.forms": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {},
+      "path": "../../packages/lilyframe.forms"
+    },
+    "lilyframe.http": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {
+        "lilyframe": "0.1.0",
+        "lilyframe.backend": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.http"
+    },
+    "lilyframe.openapi": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {
+        "lilyframe.database": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.openapi"
+    },
+    "lilyframe.orm": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {
+        "lilyframe.cache": "0.1.0",
+        "lilyframe.database": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.orm"
+    },
+    "lilyframe.realtime": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "capabilities": [
+        "net"
+      ],
+      "dependencies": {
+        "lilyframe": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.realtime"
+    },
+    "lilyframe.rest": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {
+        "lily.router": "0.1.0",
+        "lilyframe": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.rest"
+    },
+    "lilyframe.ssr": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {},
+      "path": "../../packages/lilyframe.ssr"
+    },
+    "lilyframe.storage": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {
+        "lilyframe.auth": "0.1.0",
+        "lilyframe.backend": "0.1.0",
+        "lilyframe.deploy": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.storage"
+    },
+    "lilyframe.websocket": {
+      "version": "0.1.0",
+      "froglet": "0.1",
+      "dependencies": {
+        "lilyframe.auth": "0.1.0",
+        "lilyframe.backend": "0.1.0",
+        "lilyframe.deploy": "0.1.0"
+      },
+      "path": "../../packages/lilyframe.websocket"
+    }
+  }
+}

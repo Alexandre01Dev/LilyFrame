@@ -1,0 +1,10 @@
+project lilyframe.rest {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Query parameters and request paths for generated HTTP clients"
+    include std
+    dependencies {
+        lily.router { path = "../lily.router" }
+        lilyframe { path = "../lilyframe" }
+    }
+}

@@ -1,0 +1,24 @@
+/// Collect errors per field so a multi-field form can present them all at once.
+export class Fields {
+    var errors: Map<String, String> = {};
+    fun check(key: String, valid: Bool, message: String) {
+        if (!valid) { this.errors[key] = message; }
+        else { this.errors.remove(key); }
+    }
+    fun message(key: String): String { return this.errors.get(key) ?? ""; }
+    fun valid(): Bool { return this.errors.length == 0; }
+}
+
+export class Pages {
+    var cursors: List<Int>;
+    var next = 0;
+    var limit: Int;
+    init(limit: Int) { this.limit = limit; this.cursors = [0]; }
+    fun current(): Int { return this.cursors[this.cursors.length - 1]; }
+    fun forward() {
+        if (this.next > this.current()) { this.cursors.add(this.next); this.next = 0; }
+    }
+    fun back() {
+        if (this.cursors.length > 1) { this.cursors.removeAt(this.cursors.length - 1); this.next = 0; }
+    }
+}

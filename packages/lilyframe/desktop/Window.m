@@ -2,6 +2,30 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <unistd.h>
+#ifdef LILY_LOCAL_DATA
+#import <sys/stat.h>
+
+// Opt-in data apps keep their files across rebuilds. Window checks use their isolated working directory.
+static void localData(BOOL checking) {
+    umask(0077);
+    if (!checking) {
+        NSFileManager *files = NSFileManager.defaultManager;
+        NSURL *base = [files URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+        NSString *name = NSBundle.mainBundle.bundleIdentifier;
+        NSURL *folder = [base URLByAppendingPathComponent:name isDirectory:YES];
+        if (!base || !name.length || ![files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil] ||
+            ![files changeCurrentDirectoryPath:folder.path]) {
+            fprintf(stderr, "LilyFrame: cannot open the application data directory.\n");
+            exit(1);
+        }
+    }
+    for (const char **key = (const char *[]){"LILY_DSN", "LILY_DRIVER", "LILY_PUBLIC_ORIGIN", "LILY_CERT", "LILY_KEY", NULL}; *key; key++)
+        unsetenv(*key);
+    setenv("LILY_ADDR", "127.0.0.1:0", 1);
+    setenv("LILY_DEV_HTTP", "1", 1);
+    setenv("LILY_SIGNUP", "1", 0);
+}
+#endif
 
 static BOOL checking, started;
 static NSURL *origin;
@@ -94,6 +118,9 @@ int main(int argc, char **argv) {
 #endif
     @autoreleasepool {
         checking = argc > 1 && strcmp(argv[1], "--check-window") == 0;
+#ifdef LILY_LOCAL_DATA
+        localData(checking);
+#endif
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:checking ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
         static LilyWindow *delegate;

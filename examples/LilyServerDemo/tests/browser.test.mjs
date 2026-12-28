@@ -75,3 +75,17 @@ test("external REST services require a named HTTPS origin and omit credentials",
     await tick();
     assert.deepEqual(answers, ["1 0 ", '2 200 {"title":"Frog","active":true}', "3 401 no"]);
 });
+
+test("only REST accepts relative paths with an encoded query", async () => {
+    const { host, pending, answers } = install();
+    host.send("lily-rest:local:GET", "1 /items?field=title&value=red%20apple ");
+    host.send("lily-loader", "2 /items?limit=1 ");
+    host.send("lily-action", "3 /items?limit=1 {}");
+    host.send("lily-rest:local:GET", "4 /items?field=title?next ");
+    host.send("lily-rest:local:GET", "5 /items?field=title#fragment ");
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].path, "/items?field=title&value=red%20apple");
+    pending[0].reply(200, "[]");
+    await tick();
+    assert.deepEqual(answers, ["2 0 ", "3 0 ", "4 0 ", "5 0 ", "1 200 []"]);
+});

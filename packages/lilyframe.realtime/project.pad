@@ -1,0 +1,10 @@
+project lilyframe.realtime {
+    version = "0.1.0"
+    froglet = "0.1"
+    description = "Event streams and private updates"
+    include std
+    capabilities net
+    dependencies {
+        lilyframe { path = "../lilyframe" }
+    }
+}

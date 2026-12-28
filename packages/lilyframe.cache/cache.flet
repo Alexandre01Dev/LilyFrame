@@ -1,0 +1,45 @@
+/// Bounded, per-instance LRU. The injected clock is in milliseconds. Use a TTL of zero to disable caching.
+export class Cache {
+    var values: Map<String, String> = {};
+    var until: Map<String, Int> = {};
+    var recent: List<String> = [];
+    var capacity: Int;
+    var ttl: Int;
+    var clock: fun(): Int;
+    var hits = 0;
+    var misses = 0;
+    init(capacity: Int, ttl: Int, clock: fun(): Int) {
+        if (capacity < 0 || ttl < 0) { throw Error("LILY_LIMIT", "Expected a non-negative cache size and TTL."); }
+        this.capacity = capacity;
+        this.ttl = ttl;
+        this.clock = clock;
+    }
+    fun forget(key: String) {
+        if (!this.values.containsKey(key)) { return; }
+        this.values.remove(key);
+        this.until.remove(key);
+        this.recent.removeAt(this.recent.indexOf(key));
+    }
+    fun clear() { this.values.clear(); this.until.clear(); this.recent.clear(); }
+    fun put(key: String, value: String) {
+        if (this.capacity == 0 || this.ttl == 0) { return; }
+        this.forget(key);
+        if (this.recent.length >= this.capacity) { this.forget(this.recent[0]); }
+        this.values[key] = value;
+        this.until[key] = this.clock() + this.ttl;
+        this.recent.add(key);
+    }
+    fun get(key: String): String? {
+        if (this.values.containsKey(key)) {
+            if (this.until[key] > this.clock()) {
+                this.hits += 1;
+                this.recent.removeAt(this.recent.indexOf(key));
+                this.recent.add(key);
+                return this.values[key];
+            }
+            this.forget(key);
+        }
+        this.misses += 1;
+        return null;
+    }
+}

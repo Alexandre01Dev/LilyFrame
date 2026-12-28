@@ -1,0 +1,19 @@
+include std.json as json;
+
+export record NoteDraft { text: String, done: Bool }
+export record Note { id: Int, revision: Int, text: String, done: Bool }
+export record NotePage { items: List<Note>, next: Int }
+export record Account { name: String, password: String }
+
+export fun validate(value: NoteDraft): NoteDraft {
+    const text = value.text.trim();
+    if (text == "" || text.length > 200) { throw Error("LILY_INVALID_INPUT", "Expected 1 to 200 characters."); }
+    return NoteDraft(text: text, done: value.done);
+}
+export fun readDraft(raw: String): NoteDraft { return validate(json.decode<NoteDraft>(raw)); }
+export fun writeDraft(input: NoteDraft): String { return json.encode<NoteDraft>(validate(input)); }
+export fun readNote(raw: String): Note { return json.decode<Note>(raw); }
+export fun writeNote(input: Note): String { return json.encode<Note>(input); }
+export fun readPage(raw: String): NotePage { return json.decode<NotePage>(raw); }
+export fun writeAccount(input: Account): String { return json.encode<Account>(input); }
+export fun writePage(value: NotePage): String { return json.encode<NotePage>(value); }

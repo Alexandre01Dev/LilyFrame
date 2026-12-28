@@ -1,0 +1,10 @@
+role server
+include lilyframe.server;
+import lilyframe.backend.{adapter};
+
+/// Start after registering the routes. The optional edge handles certificate files and streaming uploads.
+export fun serve(service: LilyServer, address: String = "127.0.0.1:8787") {
+    service.listen(0);
+    service.origin = adapter("serve", service.http.url, address);
+    print(service.origin);
+}

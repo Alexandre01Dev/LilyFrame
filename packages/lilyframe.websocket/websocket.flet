@@ -1,0 +1,4 @@
+role server
+import lilyframe.backend.{adapter};
+export fun sockets() { adapter("sockets"); }
+export fun notify(owner: String, change: String) { adapter("publish", owner, change); }

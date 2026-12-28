@@ -4,6 +4,26 @@ A LilyFrame app can ship several programs from one Froglet project. The programs
 
 The [notes example](../../examples/LilyServerDemo/README.md) runs locally. It uses a native Froglet HTTP server and a reactive `.fletx` page. It needs a self-hosted Froglet with project roles.
 
+## Optional full-stack packages
+
+[Field notes](../../examples/LilyDataDemo/README.md) combines the following independent packages.
+
+- [lilyframe.backend](../lilyframe.backend/README.md) — Optional C ABI for the selected Go drivers
+- [lilyframe.database](../lilyframe.database/README.md) — SQL, migrations and transactions
+- [lilyframe.cache](../lilyframe.cache/README.md) — Bounded in-process TTL and LRU cache
+- [lilyframe.orm](../lilyframe.orm/README.md) — Map Froglet records to SQL tables
+- [lilyframe.auth](../lilyframe.auth/README.md) — Accounts and SQL sessions
+- [lilyframe.crud](../lilyframe.crud/README.md) — Bind guarded REST routes to a repository
+- [lilyframe.realtime](../lilyframe.realtime/README.md) — Owner-scoped server-sent events
+- [lilyframe.storage](../lilyframe.storage/README.md) — Stream private binary attachments
+- [lilyframe.ssr](../lilyframe.ssr/README.md) — Server HTML and typed hydration
+- [lilyframe.forms](../lilyframe.forms/README.md) — Validation and pagination state
+- [lilyframe.http](../lilyframe.http/README.md) — Named native HTTP transports
+- [lilyframe.deploy](../lilyframe.deploy/README.md) — Local releases, HTTPS and snapshots
+- [lilyframe.openapi](../lilyframe.openapi/README.md) — Export CRUD schemas and generate typed clients
+- [lilyframe.websocket](../lilyframe.websocket/README.md) — WebSocket notifications
+- [lilyframe.rest](../lilyframe.rest/README.md) — Encode request query parameters
+
 ## Declare the programs
 
 From an app in `examples/`, use a direct folder dependency and import the catalogue in `project.pad`.

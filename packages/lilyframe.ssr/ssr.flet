@@ -1,0 +1,14 @@
+/// Encode text before interpolating it into element content or quoted attributes.
+export fun escape(value: String): String {
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
+}
+
+/// The initial snapshot travels on the island. Only the supplied render callback produces trusted markup.
+export fun island<T>(name: String, data: T, encode: fun(T): String, render: fun(T): String): String {
+    return "<section id=\"" + escape(name) + "\" data-snapshot=\"" + escape(encode(data)) + "\">" + render(data) + "</section>";
+}
+
+export fun renderPage(template: String, content: String): String {
+    if (!template.contains("<!--lily-body-->")) { throw Error("LILY_TEMPLATE", "Missing lily-body slot."); }
+    return template.replace("<!--lily-body-->", content);
+}
