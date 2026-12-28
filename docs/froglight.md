@@ -419,8 +419,9 @@ needs its bridge. Choose the app's usual window size for the first command.
 The bundle holds the parsed DOM, linked and embedded style rules, selector programs, inline
 declarations, the initial node records and a paint plan. It can reuse the node records directly
 for an eligible inert page with matching environment, fonts and viewport. Scripts, controls or
-images can require the full live tree. A new viewport, theme or DOM can require new style,
-layout and paint decisions. A changed stacking order invalidates the plan.
+images can require the full live tree: such a page is compiled as it opens, and its bundle keeps
+the record of its root alone. A new viewport, theme or DOM can require new style, layout and paint
+decisions. A changed stacking order invalidates the plan.
 
 The builder prepares bounded font metrics, glyph advances, kerning pairs and raster images,
 including static SVG sizes. Other sizes and dynamic images still use the original assets. System

@@ -2318,11 +2318,12 @@ impl LiveSite {
         let bundle = self.bundle(page, &dom);
         if let (Some(cache), Ok(b)) = (archive, &bundle) {
             let picture = b.write_page();
+            let inputs = b.dom.as_ref().filter(|_| eligible && static_records(b)).and_then(|d| Some((d, self.prepared_inputs(&dom, &d.document, &picture)?)));
+            // (A page that is compiled again as it opens has no use for its records, ten times its HTML or more: read, checked
+            // and thrown away at each opening. Its root alone keeps the file one of the format.)
+            let picture = if inputs.is_some() { picture } else { Bundle { meta: b.meta.clone(), faces: b.faces.clone(), nodes: b.nodes[..1].to_vec(), ..Bundle::default() }.write_page() };
             cache.save(crate::prepared::Part::Page, &[], &picture);
-            if eligible && let Some(script_dom) = &b.dom
-                && let Some(mut data) = self.prepared_inputs(&dom, &script_dom.document, &picture)
-                && static_records(b)
-            {
+            if let Some((script_dom, mut data)) = inputs {
                 data.extend_from_slice(&ratio.to_le_bytes());
                 data.extend_from_slice(&(script_dom.map.len() as u32).to_le_bytes());
                 for (id, place) in &script_dom.map {

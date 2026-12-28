@@ -490,10 +490,11 @@ impl<'a> EngineHost<'a> {
         }
         if handle >= 0 && self.font_reporter != FontReporter::Snapshot && physical <= PRECACHE_ASCII_UP_TO
             && !self.fonts_by_file.contains_key(file)
-            && (!cfg!(target_os = "macos") || std::env::var_os("FROGLIGHT_PRECACHE_ASCII").is_some_and(|v| v == "1"))
+            && (!cfg!(any(target_os = "macos", windows)) || std::env::var_os("FROGLIGHT_PRECACHE_ASCII").is_some_and(|v| v == "1"))
         {
-            // On macOS every new face (including symbol fonts) otherwise rasterizes
-            // 95 characters before presenting. Populate the atlas on actual draws.
+            // On macOS and Windows every new face (including symbol fonts) otherwise rasterizes
+            // 95 characters before presenting (8 ms of a page's first picture on Windows, most of them at a pen's whole
+            // pixel, where a text rarely has them). Populate the atlas on actual draws.
             // A launch preview only needs its visible glyphs. It may include whole icon fonts.
             // Warm the first size only. During zoom rasterize additional sizes on demand.
             // FrogUI's CacheCommonCharacters: ASCII rasterized up front, only at a text size (UIFontCache.Get): a
