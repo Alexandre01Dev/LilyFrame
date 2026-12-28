@@ -48,6 +48,7 @@ export class Play {
     if (kind === 'net' && this.bag.net) for (const w of this.wisps) if (w.power > 0.4 && hypot(w.x - this.x, w.z - this.z) < 3 && this.facing(w.x, w.z) < 0.6) return { do: 'wisp', w, text: t.aim.wisp }
     if (kind === 'orange' && this.bag.orange && this.health < 100) return { do: 'eat', text: t.aim.eat }
     if (kind === 'plank' && this.bag.plank) { const cell = this.gap(); if (cell) return { do: 'plank', cell, text: t.aim.plank } }
+    if (kind === 'whistle' && this.lit.length < 5) return { do: 'call', text: t.aim.call }
     return null
   }
   /** The first square of water in front of the feet. */

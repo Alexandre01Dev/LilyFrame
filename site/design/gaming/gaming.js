@@ -41,7 +41,7 @@ const $ = s => main.querySelector(s), all = s => [...main.querySelectorAll(s)], 
 let enter = null, wish = false; button.addEventListener('click', () => { if (enter) enter(); else { wish = true; button.setAttribute('aria-busy', 'true') } })
 
 // ---- the world and its camera
-const show = $('.show'), canvas = $('.world canvas'), world = await marsh(canvas, lang), made = Object.fromEntries(Object.entries(huds).map(([k, f]) => { const h = f(t); page.append(h.e); return [k, h] })), ORDER = ['adventure', 'flight', 'race', 'board'], GO = 2.5, one = inside(world, t, lang, calm), places = all('.inside .lines li'), me = yours({ world, t, lang, calm, page, canvas, rig, leave: () => leave() });
+const show = $('.show'), canvas = $('.world canvas'), world = await marsh(canvas, lang), made = Object.fromEntries(Object.entries(huds).map(([k, f]) => { const h = f(t); page.append(h.e); return [k, h] })), ORDER = ['adventure', 'flight', 'race', 'board'], GO = 2.5, one = inside(world, t, lang, calm), places = all('.inside .lines li'), me = yours({ world, t, lang, calm, page, canvas, rig, old: one.desk, leave: () => leave() });
 let ready = false, W = 1, H = 1, time = 0, count = 0, narrow = false, lamps = [0, 0, 0, 0, 0], want = null, scene = 'adventure', clock = 0, from = null, way = 1, SW = 1, SH = 1, fit = 1, camera = null, eye = null, speed = 0, seen = true, air = null
 const POSES = { top: { x: .69, y: .53, k: .97, turn: -22, tilt: 7, gap: 124 }, in: { x: .695, y: .53, k: 1.02, turn: -10, tilt: 4, gap: 84 }, value: { x: .695, y: .53, k: .98, turn: -15, tilt: 5, gap: 0 }, over: { x: .68, y: .53, k: .86, turn: -33, tilt: 9, gap: 190 } }
 /** On a phone: straighter, above the words, in the middle of the height they leave. */
@@ -65,7 +65,7 @@ const middle = () => {
 const fly = name => { if (name === scene) return; from = { scene, clock, at: way < 1 ? camera : null, pads: way < 1 && from?.pads ? air.pads : null }; scene = name; clock = 0; way = 0; for (const e of all('[data-flight]')) e.classList.toggle('now', e.dataset.flight === name) }
 const hudOf = () => scene === 'still' || (calm && scene === 'desk') ? 'adventure' : scene
 const frame = s => {
-  if (me.on) { time += s; me.step(s, W, H, narrow); one.step(s, false, me.state.lamps, W, H, narrow, 0); return }
+  if (me.on) { time += s; me.step(s, W, H, narrow); return }
   // (the pointer is on the interface: this flight stays, a moment before its end)
   time += s; clock += s; count++; const f = FLIGHTS[scene]; if (view.is === 'top' && held()) clock = min(clock, max(clock - s, f.time - .3)); if (view.is === 'top' && !calm && clock > f.time) return fly(ORDER[(ORDER.indexOf(scene) + 1) % 4]), frame(0)
   way = min(1, way + s / GO); const k = soft(way), now = f.at(clock); let c = now
@@ -108,7 +108,7 @@ addEventListener('pointermove', e => {
   const comes = !narrow && open() ? clamp(-dx / press.room, 0, 1) : 0; pull.set(comes); turn.v = comes ? press.turn * (1 - comes) : clamp(press.turn + dx * .0052, -1.6, 1.6); turn.d = 0; if (e.pointerType === 'mouse') lean.v = .1 * Math.tanh(-(e.clientY - press.y) / H * 3) * (1 - comes); if (comes > .97) begin(); else if (calm) pose(0)
 })
 for (const n of ['pointerup', 'pointercancel']) addEventListener(n, () => { const p = press; press = null; pull.to = 0; stage.classList.remove('held'); if (!p || n !== 'pointerup' || !open()) return; if (pull.v > .4 || (p.bare && p.far < 6)) begin(); else if (calm) { for (const v of [pull, turn, lean]) v.set(0); pose(0) } })
-rig.addEventListener('pointerenter', e => { hand.game = e.pointerType === 'mouse' }); rig.addEventListener('pointerleave', () => { hand.game = false })
+rig.addEventListener('pointerenter', e => { hand.game = e.pointerType === 'mouse'; me.prepare() }); for (const n of ['pointerenter', 'focus']) button.addEventListener(n, () => me.prepare()); rig.addEventListener('pointerleave', () => { hand.game = false })
 page.addEventListener('pointermove', () => { hand.at = performance.now() })
 page.addEventListener('pointerover', e => { if (e.pointerType !== 'mouse') return; hand.on = true; hand.at = performance.now(); hand.lamp = me.on ? -1 : +(e.target.closest('[data-lamp]')?.dataset.lamp ?? -1); const n = view.is === 'value' ? ['.life', '.bag', '.task'].findIndex(q => e.target.closest(q)) : -1; if (n >= 0 && n !== hand.step) go(n); hand.step = n })
 page.addEventListener('pointerleave', () => { hand.on = false; hand.lamp = hand.step = -1 })

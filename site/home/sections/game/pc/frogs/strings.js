@@ -11,7 +11,7 @@ export const strings = {
     game: {
       task: 'Light the five lamps', until: 'Under water in', names: { nour: 'Lily', basile: 'Mint', ines: 'Moss', theo: 'Dew', mint: 'Fern', lily: 'The pond' },
       objects: { lantern: 'Lantern', orange: 'Orange', plank: 'Planks', net: 'Net', whistle: 'Whistle' }, many: { plank: 'planks' },
-      aim: { lamp: 'Light the lamp', wisp: 'Catch it', eat: 'Eat it', plank: 'Lay a plank', sit: 'Use the computer', rise: 'Step back' },
+      aim: { lamp: 'Light the lamp', wisp: 'Catch it', eat: 'Eat it', plank: 'Lay a plank', call: 'Whistle for a friend', sit: 'Use the computer', rise: 'Step back' },
       calls: { nour: 'I hear you.', basile: 'Sorry, what? I was playing.', ines: 'I have all the oranges. Where is my lamp?', theo: 'I am paddling. With my hands.', mint: 'I fell in again. The water is lovely.' },
       found: { orange: 'It gives health back', plank: 'Lay one on the water', net: 'It catches the cold lights' }, from: (who) => `From ${who}`,
       lamp: 'The flies are coming', left: (n) => (n === 1 ? 'One is still dark' : `${['', '', 'Two', 'Three', 'Four'][n]} are still dark`), none: 'That was the last one',
@@ -37,7 +37,7 @@ export const strings = {
     game: {
       task: 'Allumez les cinq lampes', until: 'Inondé dans', names: { nour: 'Lily', basile: 'Mint', ines: 'Moss', theo: 'Dew', mint: 'Fern', lily: 'L’étang' },
       objects: { lantern: 'Lanterne', orange: 'Orange', plank: 'Planches', net: 'Filet', whistle: 'Sifflet' }, many: { plank: 'planches' },
-      aim: { lamp: 'Allumer la lampe', wisp: 'L’attraper', eat: 'La manger', plank: 'Poser une planche', sit: 'Utiliser l’ordinateur', rise: 'Reculer' },
+      aim: { lamp: 'Allumer la lampe', wisp: 'L’attraper', eat: 'La manger', plank: 'Poser une planche', call: 'Siffler un ami', sit: 'Utiliser l’ordinateur', rise: 'Reculer' },
       calls: { nour: 'Je vous entends.', basile: 'Pardon\u00a0? Je jouais.', ines: 'J’ai toutes les oranges. Où est ma lampe\u00a0?', theo: 'Je pagaie. Avec les mains.', mint: 'Je suis encore tombée. L’eau est bonne.' },
       found: { orange: 'Elle rend de la santé', plank: 'Posez-en une sur l’eau', net: 'Il attrape les lueurs froides' }, from: (who) => `De la part de ${who}`,
       lamp: 'Les mouches arrivent', left: (n) => (n === 1 ? 'Il en reste une' : `Il en reste ${['', '', 'deux', 'trois', 'quatre'][n]}`), none: 'C’était la dernière',
