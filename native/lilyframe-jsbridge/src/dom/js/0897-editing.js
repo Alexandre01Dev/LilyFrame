@@ -1447,24 +1447,29 @@
     return true;
   }
   // The press that opens the context menu on macOS: in what is selected nothing moves, else the word under it is selected,
-  // and beside one the caret goes there.
+  // and beside one the caret goes there. (The second half of a word's last letter is nearest the place after it.)
   function pressMenu(target) {
     const word = (text) => /[\p{L}\p{N}]/u.test(text);
     if (isTextField(target)) {
       const at = focused === target ? fieldPlace(target) : -1;
       const [s, e] = selectionOf(target);
       if (at < 0 || (s !== e && at >= s && at <= e)) return;
-      const [from, to] = fieldUnit(target, at, 'word');
-      if (word(fieldText(target).slice(from, to))) selectPressed(target, from, to);
-      else selectPressed(target, at, at);
-      return;
+      for (const near of [at, at - 1]) {
+        const [from, to] = near < 0 ? [0, 0] : fieldUnit(target, near, 'word');
+        if (word(fieldText(target).slice(from, to))) return selectPressed(target, from, to);
+      }
+      return selectPressed(target, at, at);
     }
     const host = editingHost(target), place = host && placeAtPoint(input.x, input.y, host);
     if (!place) return;
     const at = [place.node, place.offset], s = pickedState();
     if (s && !collapsedState(s) && comparePoints(...at, s.sn, s.so) >= 0 && comparePoints(...at, s.en, s.eo) <= 0) return;
-    const [from, to] = unitAround(host, at, 'word');
-    pick(...from, ...to);
+    for (const near of [at[1], at[1] - 1]) {
+      if (near < 0 || (near < at[1] && N.kind(at[0]) !== 3)) continue;
+      const [from, to] = unitAround(host, [at[0], near], 'word');
+      pick(...from, ...to);
+      if (word(selectedText())) break;
+    }
     if (!word(selectedText())) pick(...at, ...at);
     picked.loose = true;
   }

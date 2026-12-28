@@ -419,7 +419,7 @@ fn a_right_click_opens_the_systems_menu_for_a_text() {
     let word = first.strip_prefix("context: ").and_then(|l| l.strip_suffix(" [_changeSpellingFromMenu:]")).unwrap_or_else(|| panic!("the suggestions come first: {text}"));
     has(&text, &[&format!("PROBE before insertReplacementText {word}\n"), &format!("PROBE The green {word} jumps |"), "PROBE before historyUndo", "PROBE The green frgo jumps |"]);
 
-    let text = page_says(&site, &["--context", "50,330,_changeSpellingFromMenu:", "--wait", "300"]).unwrap();
+    let text = page_says(&site, &["--context", "75,330,_changeSpellingFromMenu:", "--wait", "300"]).unwrap();
     has(&text, &["context: \"frgo\" of", &format!("PROBE edited One {word} here")]);
     has(&page_says(&site, &["--context", "410,132"]).unwrap(), &["context: \"frame\" of \"In a frame\"", "[Copy]"]);
 

@@ -98,6 +98,9 @@ fn the_word_under_the_menu_is_selected_unless_the_press_is_in_what_was() {
     let w = page();
     press(&w, 3, 20, 2, false);
     assert_eq!(w.eval("field()"), "abcdef ghi 0,6");
+    w.eval("$('field').setSelectionRange(0, 0)");
+    press(&w, 3, 60, 2, false);
+    assert_eq!(w.eval("field()"), "abcdef ghi 0,6", "the end of its last letter");
     w.eval("$('field').setSelectionRange(1, 9)");
     press(&w, 3, 20, 2, false);
     assert_eq!(w.eval("field()"), "abcdef ghi 1,9");
