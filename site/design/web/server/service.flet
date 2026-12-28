@@ -1,0 +1,26 @@
+role server
+use lilyframe.server;
+include lilyframe;
+import lilyframe.auth.{accounts, authenticated, validSession};
+import lilyframe.database.{Database, field};
+import lilyframe.orm.{repository};
+import lilyframe.crud.{collection};
+import lilyframe.realtime.{Topic};
+import lilyframe.deploy.{serve};
+import keep.{insert};
+import model.{Run, RunDraft, readDraft, writeDraft, readRun, writeRun};
+
+const app = LilyServer("", 16384);
+const db = Database();
+accounts(app);
+
+const fields = [field("name", "String"), field("far", "Float"), field("minutes", "Int")];
+const runs = repository<RunDraft, Run>(db, "runs", fields, writeDraft, readRun);
+
+const feed = Topic(validSession);
+feed.listen(app, "/events", authenticated);
+
+collection(app, "/runs", runs, authenticated, readDraft, writeRun, changed);
+server fun changed(owner: String, action: String) { feed.publish(owner, action); }
+
+serve(app);

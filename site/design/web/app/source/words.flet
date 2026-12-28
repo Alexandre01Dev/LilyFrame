@@ -7,6 +7,7 @@ export fun canal(): String { return tr(fr: "Le canal", en: "Canal"); }
 export fun park(): String { return tr(fr: "Le parc", en: "Park"); }
 export fun hill(): String { return tr(fr: "La colline", en: "Hill"); }
 export fun lake(): String { return tr(fr: "Le lac", en: "Lake"); }
+export fun wood(): String { return tr(fr: "La forêt", en: "Forest"); }
 
 export fun km(far: Float): String {
     const number: String = far.toFixed(1);

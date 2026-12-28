@@ -1,9 +1,9 @@
 // Lines of real source, taken from the app's own files and coloured as on the home page: names in pink, values in cream, a colour with its swatch.
 const safe = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
-const FLETX = /(?<note>\/\/.*)|(?<value>"[^"]*"|#[0-9A-F]{6}\b|\b\d+(?:\.\d+)?\b)|(?<name><\/\w+|(?<!\w)<[A-Za-z]\w*|\b(?:include|import|as|store|const|fun|export|return|state|derived|effect|if|else|for|in|key|shader|pixel|true|false)\b)/g
+const FLETX = /(?<note>\/\/.*)|(?<value>"[^"]*"|#[0-9A-F]{6}\b|\b\d+(?:\.\d+)?\b)|(?<name><\/\w+|(?<!\w)<[A-Za-z]\w*|@\w+|\b(?:client|server|role|include|import|as|store|const|fun|export|return|state|derived|effect|if|else|for|in|key|async|await|shader|pixel|true|false)\b)/g
 const MOSS = /(?<note>\/\/.*)|(?<value>#[0-9A-Fa-f]{6,8}\b|(?<=: )[^;{}]+)|(?<name>^\s*(?:tokens(?: @\w+)?|page|style \w+)|variant \w+|:\w+(?= \{))/g
 /** One line, with its indent kept when it goes on under itself. */
-const line = (source, moss) => {
+export const line = (source, moss) => {
   const indent = source.match(/^ */)[0].length, words = source.slice(indent); let html = '', last = 0
   for (const m of words.matchAll(moss ? MOSS : FLETX)) { const { note, value, name } = m.groups; html += safe(words.slice(last, m.index)) + (note ? `<em>${safe(note)}</em>` : name ? `<i>${safe(name)}</i>` : `<b>${safe(value).replace(/#[0-9A-F]{6}\b/gi, c => `<s style="background:${c}"></s>${c}`)}</b>`); last = m.index + m[0].length }
   return `<span class="line" style="--in:${indent}"><span>${html + safe(words.slice(last)) || ' '}</span></span>`

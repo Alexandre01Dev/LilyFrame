@@ -2,6 +2,7 @@ include std.dom;
 import lily.router.{Route, Match, route, startRouter, intParam, RouterView};
 import diary.{Diary};
 import outing.{One};
+import week.{put};
 
 fun routes(): List<Route> {
     return [
@@ -15,6 +16,8 @@ fun routes(): List<Route> {
 fun Lost(): Node { return <Diary/>; }
 
 export fun App(): Node {
+    // a run was added in another window: the page around says how far, in tenths of a kilometre
+    window.addEventListener("lily-change", fun(e: Event) { put(Float(e.detail) / 10.0); });
     startRouter(routes());
     return <RouterView notFound={Lost}/>;
 }

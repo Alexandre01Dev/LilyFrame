@@ -1,0 +1,10 @@
+role device
+import model.{Run, RunDraft};
+
+const runs: List<Run> = [];
+/// On the device itself, with no server.
+export fun store(draft: RunDraft): Run {
+    const run = Run(id: runs.length + 1, revision: 1, name: draft.name, far: draft.far, minutes: draft.minutes);
+    runs.add(run);
+    return run;
+}

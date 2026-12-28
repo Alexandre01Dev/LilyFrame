@@ -1,0 +1,26 @@
+// How a run is kept. One rule for all, and one way for each program.
+use lilyframe.client;
+use lilyframe.server;
+import model.{Run, RunDraft};
+client import remote.{create};
+server import tables.{table};
+@role(device)
+import shelf.{store};
+
+fun checked(draft: RunDraft): RunDraft {
+    if (draft.far <= 0.0) { throw Error("LILY_INVALID_INPUT", "How far?"); }
+    return draft;
+}
+
+export client async fun keep(draft: RunDraft): Run {
+    return await create(checked(draft));
+}
+
+@role(device)
+export async fun keep(draft: RunDraft): Run {
+    return store(checked(draft));
+}
+
+export server fun insert(owner: String, draft: RunDraft): Run {
+    return table().create(owner, checked(draft));
+}
