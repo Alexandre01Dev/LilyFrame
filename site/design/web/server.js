@@ -13,7 +13,7 @@ const ICON = {
   device: '<rect width="40" height="40" rx="10" fill="#C2573A"/><rect x="8" y="9" width="24" height="17" rx="2.500" fill="#fff"/><path d="M10.500 11.500h19v12h-19z" fill="#FF8D6B"/><path d="M10.500 23.500c4-5 7-5 10-1.500 2.500-3 5.500-3 9 .500v1z" fill="#1F4FD6"/><path d="M5.500 29h29l-2 3h-25z" fill="#F6D9CE"/>',
   server: '<rect width="40" height="40" rx="10" fill="#5B54C4"/><g fill="#fff"><rect x="9" y="8" width="22" height="7" rx="2"/><rect x="9" y="17" width="22" height="7" rx="2"/><rect x="9" y="26" width="22" height="7" rx="2"/></g><g fill="#5B54C4"><circle cx="13" cy="11.500" r="1.300"/><circle cx="13" cy="20.500" r="1.300"/><circle cx="13" cy="29.500" r="1.300"/><path d="M20 10.700h8v1.600h-8zM20 19.700h8v1.600h-8zM20 28.700h8v1.600h-8z"/></g>',
 }
-const BUILD = { client: 'frog build <b>--role client</b> <b>--platform web</b> <b>--variant prod</b>', device: 'frog build <b>--role device</b> <b>--platform macos</b> <b>--variant prod</b>', server: 'frog run <b>--role server</b> <b>--variant dev</b>' }
+const BUILD = { client: 'frog build <b>--role client</b> <b>--platform web</b> <b>--variant prod</b>', device: 'frog build <b>--role device</b> <b>--platform macos</b> <b>--variant prod</b>', server: 'frog run <b>--role server</b> <b>--variant dev</b>', all: 'frog build <b>--role …</b> <b>--platform …</b> <b>--variant …</b>' }
 const code = s => line(s, false)
 
 export async function server(main, words, lang, calm) {
@@ -26,12 +26,12 @@ export async function server(main, words, lang, calm) {
 <figure class="side"><div class="half">${browser_(words)}<iframe src="${APP}?lang=${lang}&two" title="${words.name}, ${t.page}" loading="lazy"></iframe></div><figcaption>${t.page}</figcaption></figure>
 <svg class="threads" aria-hidden="true"></svg><svg class="hand" viewBox="0 0 24 28" width="26" height="30" aria-hidden="true"><path d="M3 2v20l5.2-4.6 3.5 8 3.9-1.7-3.5-7.9H19z" fill="#fff" stroke="#07181D" stroke-width="1.6" stroke-linejoin="round"/></svg></div><p class="measured">${t.note}</p></section>
 <section class="web-roles" id="roles"><div class="say"><h2>${t.roles}</h2>${soon}<p class="lead">${t.rolesLead}</p>
-<div class="programs" role="group" aria-label="${t.pick}">${Object.keys(ICON).map((k, i) => `<button type="button" data-v="${k}" aria-pressed="false"><svg viewBox="0 0 40 40" aria-hidden="true">${ICON[k]}</svg>${t.who[i]}</button>`).join('')}</div>
-<p class="build"><code>${BUILD.client}</code></p><p class="how">${t.build}</p></div>
-<div class="proof"><figure class="file"><figcaption>keep.flet</figcaption><pre><code>${blocks.map(b => `<span class="mine" data-of="${whose(b)}"><span>${b.map(code).join('')}</span></span>`).join('')}</code></pre></figure>
+<div class="programs" role="group" aria-label="${t.pick}">${Object.keys(ICON).map((k, i) => `<button type="button" data-v="${k}" aria-pressed="false"><svg viewBox="0 0 40 40" aria-hidden="true">${ICON[k]}</svg>${t.who[i]}</button>`).join('')}</div><p class="does">${t.does[0]}</p>
+<p class="build"><code>${BUILD.all}</code></p><p class="how">${t.build}</p></div>
+<div class="proof"><figure class="file"><figcaption>keep.flet</figcaption><pre><code>${code('...')}${blocks.map(b => `<span class="mine" data-of="${whose(b)}"><span>${b.map(code).join('')}</span></span>`).join('')}</code></pre></figure>
 <div class="refuse"><p>${t.refuse}</p><code>${code('import tables.{table};')}</code><code class="says">error FLET4129: A file marked 'role server' cannot be used by role client. Check the entry and imports.</code></div></div></section>
 <section class="web-rest" id="rest"><div class="say"><h2>${t.rest}</h2>${soon}</div><ul>${t.lines.map(([l, says]) => `<li><code>${code(l)}</code><p>${says}</p></li>`).join('')}</ul></section>`
-  relay(box.querySelector('.web-live'), words, calm); roles(box.querySelector('.web-roles'), calm)
+  relay(box.querySelector('.web-live'), words, calm); roles(box.querySelector('.web-roles'), t.does, calm)
   const rest = box.querySelector('.web-rest'); if (calm) rest.classList.add('here'); else new IntersectionObserver((l, eye) => { if (l.some(e => e.isIntersecting)) { eye.disconnect(); rest.classList.add('here') } }, { threshold: .35 }).observe(rest)
 }
 
@@ -66,23 +66,24 @@ function relay(root, t, calm) {
   /** Both diaries as they are opened the first time. */
   const fresh = async my => { if (rows(0).length <= 3 && rows(1).length <= 3) return; for (const a of apps) a.classList.add('away'); await wait(240, my); for (const a of apps) a.contentWindow.location.reload(); await wait(160, my); while (![0, 1].every(i => doc(i)?.readyState === 'complete' && doc(i).querySelector('main'))) await wait(60, my); listen(); for (const a of apps) a.classList.remove('away'); await wait(300, my) }
   const play = async my => { for (;;) { await fresh(my); await wait(700, my); await press(0, FAR[0], my, 2); await press(0, add(L), my); hand.classList.remove('on'); await pass(0, my); await wait(500, my); await press(1, FAR[1], my, 1); await press(1, add(L), my); hand.classList.remove('on'); await pass(1, my); await wait(1800, my) } }
-  const stop = () => { run++; hand.classList.remove('on', 'down'); if (going) { tell(going); going = null } wipe() }
-  const start = () => { if (calm || !seen || !ready.every(Boolean) || document.hidden || performance.now() < own) return; const my = ++run; play(my).catch(e => { if (e !== 'left') console.error(e) }) }
+  const stop = () => { run++; for (const a of apps) a.classList.remove('away'); hand.classList.remove('on', 'down'); if (going) { tell(going); going = null } wipe() }
+  const held = () => apps.some((a, i) => document.activeElement === a && doc(i)?.activeElement?.matches(':focus-visible'))
+  const start = () => { if (calm || held() || !seen || !ready.every(Boolean) || document.hidden || performance.now() < own) return; const my = ++run; play(my).catch(e => { if (e !== 'left') console.error(e) }) }
   /** Someone's own hand is in an app: the one on the screen lets go, and what they add goes the same way. */
-  const listened = new WeakSet, listen = () => [0, 1].forEach(i => { const d = doc(i); if (!d || listened.has(d)) return; listened.add(d); d.addEventListener('pointerdown', () => mine()); d.addEventListener('keydown', () => mine()); d.addEventListener('click', e => { if (!e.isTrusted) return; mine(); const n = rows(i).length; if (e.target.closest('button')?.textContent !== add(L)) return; queueMicrotask(() => setTimeout(() => { if (rows(i).length > rows(1 - i).length || rows(i).length > n) pass(i, run, true).catch(() => {}) }, 30)) }) })
-  let later = 0; const mine = () => { if (performance.now() >= own) stop(); own = performance.now() + 9000; clearTimeout(later); later = setTimeout(start, 9100) }
-  sides.forEach((s, i) => follow(s, t, () => { ready[i] = true; listen(); if (ready.every(Boolean)) start() }, 444))
+  const listened = new WeakSet, listen = () => [0, 1].forEach(i => { const d = doc(i); if (!d || listened.has(d)) return; listened.add(d); d.addEventListener('pointerdown', mine); d.addEventListener('keydown', mine); d.addEventListener('click', e => { if (!e.isTrusted) return; mine(); const n = rows(i).length; if (e.target.closest('button')?.textContent !== add(L)) return; queueMicrotask(() => setTimeout(() => { if (rows(i).length > rows(1 - i).length || rows(i).length > n) pass(i, run, true).catch(() => {}) }, 30)) }) })
+  let later = 0; const mine = e => { if (performance.now() >= own || e?.target.closest?.('button')?.textContent === add(L)) stop(); own = performance.now() + 9000; clearTimeout(later); later = setTimeout(back, 9100) }, back = () => { if (held()) later = setTimeout(back, 4000); else start() }
+  sides.forEach((s, i) => follow(s, t, () => { const again = ready[i]; ready[i] = true; listen(); if (!again && ready.every(Boolean)) start() }, 444))
   new IntersectionObserver(l => { const is = l.at(-1).isIntersecting; if (is === seen) return; seen = is; if (is) start(); else stop() }, { threshold: wide() ? .5 : .2 }).observe(stage)
   document.addEventListener('visibilitychange', () => document.hidden ? stop() : start()); let W = innerWidth; addEventListener('resize', () => { if (innerWidth !== W) { W = innerWidth; stop(); start() } })
 }
 
 // ---- one file, three programs: each keeps its own lines and those of all, the others fold away
-function roles(root, calm) {
-  const file = root.querySelector('.file pre'), parts = [...root.querySelectorAll('.mine')], buttons = [...root.querySelectorAll('.programs button')], build = root.querySelector('.build code'); let timer = 0, chosen = false, at = -1
-  const size = () => { file.style.minHeight = ''; const was = root.dataset.of; delete root.dataset.of; parts.forEach(p => p.classList.remove('out')); file.style.minHeight = file.offsetHeight + 'px'; if (was) show(was) }
-  const show = of => { if (of) root.dataset.of = of; else delete root.dataset.of; parts.forEach(p => { const out = !!of && p.dataset.of !== 'all' && p.dataset.of !== of; p.classList.toggle('out', out); p.toggleAttribute('inert', out) }); buttons.forEach(b => b.setAttribute('aria-pressed', b.dataset.v === of)); if (of) build.innerHTML = BUILD[of] }
-  buttons.forEach(b => b.addEventListener('click', () => { chosen = true; clearInterval(timer); show(b.getAttribute('aria-pressed') === 'true' ? '' : b.dataset.v) }))
+function roles(root, does, calm) {
+  const file = root.querySelector('.file pre'), parts = [...root.querySelectorAll('.mine')], buttons = [...root.querySelectorAll('.programs button')], build = root.querySelector('.build code'), says = root.querySelector('.does'); let timer = 0, chosen = false, at = -1
+  const size = () => { root.classList.add('still'); file.style.minHeight = ''; const was = root.dataset.of; delete root.dataset.of; parts.forEach(p => p.classList.remove('out')); file.style.minHeight = file.offsetHeight + 'px'; if (was) show(was); void file.offsetHeight; root.classList.remove('still') }
+  const show = of => { if (of) root.dataset.of = of; else delete root.dataset.of; parts.forEach(p => { const out = !!of && p.dataset.of !== 'all' && p.dataset.of !== of; p.classList.toggle('out', out); p.toggleAttribute('inert', out) }); buttons.forEach(b => b.setAttribute('aria-pressed', b.dataset.v === of)); build.innerHTML = BUILD[of || 'all']; says.textContent = does[['', 'client', 'device', 'server'].indexOf(of)] }
+  buttons.forEach(b => b.addEventListener('click', () => { const first = !chosen; chosen = true; clearInterval(timer); show(!first && b.getAttribute('aria-pressed') === 'true' ? '' : b.dataset.v) }))
   document.fonts.ready.then(size); let W = innerWidth; addEventListener('resize', () => { if (innerWidth !== W) { W = innerWidth; size() } }); if (calm) return
-  const ORDER = ['client', 'device', 'server', ''], next = () => { if (!root.querySelector('.programs:hover')) show(ORDER[at = (at + 1) % 4]) }
+  const ORDER = ['client', 'device', 'server', ''], next = () => { if (!root.querySelector('.programs:is(:hover,:focus-within)')) show(ORDER[at = (at + 1) % 4]) }
   new IntersectionObserver(l => { clearInterval(timer); if (l.at(-1).isIntersecting && !chosen) { timer = setInterval(next, 3400) } }, { threshold: .5 }).observe(root)
 }

@@ -5,7 +5,7 @@ import model.{Run, RunDraft};
 client import remote.{create};
 server import tables.{table};
 @role(device)
-import shelf.{store};
+import shelf.{send, copy};
 
 fun checked(draft: RunDraft): RunDraft {
     if (draft.far <= 0.0) { throw Error("LILY_INVALID_INPUT", "How far?"); }
@@ -18,7 +18,7 @@ export client async fun keep(draft: RunDraft): Run {
 
 @role(device)
 export async fun keep(draft: RunDraft): Run {
-    return store(checked(draft));
+    return copy(await send(checked(draft)));
 }
 
 export server fun insert(owner: String, draft: RunDraft): Run {

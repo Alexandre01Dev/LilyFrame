@@ -1,6 +1,6 @@
 // Lines of real source, taken from the app's own files and coloured as on the home page: names in pink, values in cream, a colour with its swatch.
 const safe = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
-const FLETX = /(?<note>\/\/.*)|(?<value>"[^"]*"|#[0-9A-F]{6}\b|\b\d+(?:\.\d+)?\b)|(?<name><\/\w+|(?<!\w)<[A-Za-z]\w*|@\w+|\b(?:client|server|role|include|import|as|store|const|fun|export|return|state|derived|effect|if|else|for|in|key|async|await|shader|pixel|true|false)\b)/g
+const FLETX = /(?<note>\/\/.*)|(?<value>"[^"]*"|#[0-9A-F]{6}\b|\b\d+(?:\.\d+)?\b)|(?<name><\/\w+|(?<!\w)<[A-Za-z]\w*|@\w+|\b(?:client|server|role|include|import|as|store(?![(}])|const|fun|export|return|state|derived|effect|if|else|for|in|key|async|await|shader|pixel|true|false)\b)/g
 const MOSS = /(?<note>\/\/.*)|(?<value>#[0-9A-Fa-f]{6,8}\b|(?<=: )[^;{}]+)|(?<name>^\s*(?:tokens(?: @\w+)?|page|style \w+)|variant \w+|:\w+(?= \{))/g
 /** One line, with its indent kept when it goes on under itself. */
 export const line = (source, moss) => {
