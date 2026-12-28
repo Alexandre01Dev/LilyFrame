@@ -342,6 +342,45 @@ pub fn is_minimized(window: *mut std::ffi::c_void) -> bool {
     unsafe { IsIconic(window) != 0 }
 }
 
+/// What the page's first texts and the window's first showing have the system load, loaded on a thread of its own while the
+/// driver makes the graphics device, which the loop's thread waits for some 100 ms (AMD, 2026-12): DirectWrite with its
+/// fonts, the text services a window that takes the focus calls.
+#[cfg(windows)]
+pub fn load_ahead() {
+    use std::ffi::c_void;
+    type Create = unsafe extern "system" fn(u32, *const [u8; 16], *mut *mut c_void) -> i32;
+    type Fonts = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, i32) -> i32;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+    }
+    const FROM_SYSTEM32: u32 = 0x800;
+    // SAFETY: NUL-terminated names, the system's own libraries.
+    let load = |name: &str| unsafe { LoadLibraryExW(name.encode_utf16().chain(Some(0)).collect::<Vec<u16>>().as_ptr(), std::ptr::null_mut(), FROM_SYSTEM32) };
+    let work = move || {
+        let dwrite = load("dwrite.dll");
+        if !dwrite.is_null() {
+            // IDWriteFactory. (The process's shared one, which it keeps: whoever asks for it next is given this one.)
+            const FACTORY: [u8; 16] = [0x5a, 0xee, 0x59, 0xb8, 0x38, 0xd8, 0x5b, 0x4b, 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48];
+            // SAFETY: DWriteCreateFactory's own signature, then its factory's fourth method, GetSystemFontCollection; what
+            // both give is kept for the process's life.
+            unsafe {
+                let create = GetProcAddress(dwrite, c"DWriteCreateFactory".as_ptr().cast());
+                let (mut factory, mut fonts) = (std::ptr::null_mut(), std::ptr::null_mut());
+                if !create.is_null() && std::mem::transmute::<*mut c_void, Create>(create)(0, &FACTORY, &mut factory) >= 0 && !factory.is_null() {
+                    let methods = *factory.cast::<*const *mut c_void>();
+                    std::mem::transmute::<*mut c_void, Fonts>(*methods.add(3))(factory, &mut fonts, 0);
+                }
+            }
+        }
+        for name in ["textinputframework.dll", "coreuicomponents.dll", "wintypes.dll", "dcomp.dll"] {
+            load(name);
+        }
+    };
+    let _ = std::thread::Builder::new().name("load ahead".into()).spawn(work);
+}
+
 /// `wait_for_input`, ended by `handle` too: whether it was (a wait that takes what it signals).
 #[cfg(windows)]
 pub fn wait_for_input_or(ms: u32, handle: *mut std::ffi::c_void) -> bool {

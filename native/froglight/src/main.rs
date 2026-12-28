@@ -2894,6 +2894,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     }
     let prepared_context = e.optional.prepare_context();
     trace("graphics device asked for");
+    #[cfg(windows)]
+    if std::env::var_os("FROGLIGHT_NOT_AHEAD").is_none() {
+        sys::load_ahead();
+    }
     // A packaged app may start one renderer before it knows the first BrowserWindow's
     // URL and bounds. Only start the engine here. Do not connect, open a page or
     // create a window until the parent adopts this child via its private stdin.
@@ -3656,6 +3660,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             set(window, Some(on_text_input));
         }
         (e.window_set_resize_callback)(Some(on_resize));
+    }
+    // (Windows: shown to the system alone until its first picture is in it, cloaked: into a window not shown yet, the first
+    // one never reached the screen, and a second was made for it.)
+    #[cfg(windows)]
+    let cloaked = show_at_first_frame && std::env::var_os("FROGLIGHT_NOT_CLOAKED").is_none() && win_polish::cloak(main_hwnd, true);
+    #[cfg(windows)]
+    if cloaked {
+        unsafe { (e.window_show)(window) };
+        trace("window shown, cloaked");
     }
     let api = unsafe {
         let p = (e.render_api_version)();
@@ -6915,13 +6928,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             );
             #[cfg(not(target_os = "macos"))]
             let shown_directly = false;
+            #[cfg(windows)]
+            let shown_directly = shown_directly || cloaked && win_polish::cloak(main_hwnd, false);
             if !shown_directly {
                 unsafe { (e.window_show)(window) };
             }
             trace("first show requested");
             // (Windows: what was presented into a hidden window may never reach the screen; the next frame is drawn
             // again, whatever its picture.)
-            if cfg!(windows) {
+            if cfg!(windows) && !shown_directly {
                 shown = None;
             }
             // (Applied at the next poll: woken for it.)

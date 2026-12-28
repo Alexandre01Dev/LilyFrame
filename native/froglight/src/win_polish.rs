@@ -386,6 +386,15 @@ mod imp {
         !hwnd.is_null() && !unsafe { GetPropW(hwnd, "FrogGlass\0".encode_utf16().collect::<Vec<_>>().as_ptr()) }.is_null()
     }
 
+    /// Whether a window shown is on the screen, or cloaked: shown to the system alone, the pictures it is given on the screen
+    /// as soon as it no longer is. False when the system would not (the window is as it was).
+    pub fn cloak(hwnd: Hwnd, on: bool) -> bool {
+        const DWMWA_CLOAK: u32 = 13;
+        let on = i32::from(on);
+        // SAFETY: a window of ours, a BOOL and its size.
+        !hwnd.is_null() && unsafe { DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&raw const on).cast(), 4) } >= 0
+    }
+
     pub fn install_hook(hwnd: Hwnd) {
         if hwnd.is_null() {
             return;
@@ -576,6 +585,8 @@ mod imp {
 
 #[cfg(all(windows, test))]
 pub use imp::dwm_calls;
+#[cfg(windows)]
+pub use imp::cloak;
 #[cfg(windows)]
 pub use imp::{
     apply_cursor_keyword_now, apply_cursor_shape, apply_frame, find_new_thread_window, install_hook,
