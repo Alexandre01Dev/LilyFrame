@@ -1,0 +1,6 @@
+@font-face{font-family:Fira;src:url(../../home/fonts/FiraSans-Regular.woff2)}@font-face{font-family:Fira;font-weight:500;src:url(../../home/fonts/FiraSans-Medium.woff2)}
+*{box-sizing:border-box;margin:0}body{background:#F6F1E6;color:#24352B;font:400 17px/1.35 Fira,sans-serif}
+header{display:flex;align-items:center;height:64px;padding:0 28px;background:#234F3A;color:#F6F1E6}header b{font-weight:500;font-size:24px}header input{width:260px;height:38px;margin-left:auto;padding:0 14px;border:0;border-radius:10px;background:#fff;color:#24352B;font:inherit}
+main{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:24px 28px}
+article{display:grid;grid-template-columns:104px 1fr;align-items:center;gap:18px;height:154px;padding:18px;border-radius:14px;background:#fff}
+article svg{display:block;width:104px;height:104px}h2{font-weight:500;font-size:20px;line-height:1.2}.price{margin-top:6px;font-size:27px;line-height:1.1;font-weight:500}.stock{margin-top:8px;font-size:15px;color:#1F6B42}.stock.none{color:#A1401E}

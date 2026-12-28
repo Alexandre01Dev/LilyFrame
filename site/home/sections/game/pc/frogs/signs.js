@@ -56,7 +56,7 @@ export class Signs {
   /** The one thing worth a sign now: what the hand can do; else the nearest dark lamp in front, from afar. */
   wanted(play) {
     const aim = play.aim(), lamps = play.world.lamps; if (play.over || aim?.at === null) return null
-    if (aim) return { key: aim.do === 'lamp' ? `lamp${aim.i}` : aim.do || aim.text, text: aim.text, near: true, lamp: aim.do === 'lamp' ? lamps[aim.i] : null, wisp: aim.w, hand: aim.do === 'eat' || aim.do === 'plank', at: aim.at }
+    if (aim) return { key: aim.do === 'lamp' ? `lamp${aim.i}` : aim.do || aim.text, text: aim.text, near: true, lamp: aim.do === 'lamp' ? lamps[aim.i] : null, wisp: aim.w, hand: /^(eat|plank|call)$/.test(aim.do), at: aim.at }
     const i = lamps.map((l, i) => [hypot(l.x + 0.5 - play.x, l.z + 0.5 - play.z), i, l]).filter(([d, i, l]) => d < FAR && !play.lit.includes(i) && play.facing(l.x + 0.5, l.z + 0.5) < 1.1).sort((a, b) => a[0] - b[0])[0]?.[1]
     return i === undefined ? null : { key: `lamp${i}`, text: this.lamp, lamp: lamps[i] }
   }

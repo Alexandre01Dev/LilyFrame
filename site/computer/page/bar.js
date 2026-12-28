@@ -46,7 +46,7 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
       link('browser', say('Découvrir le navigateur', 'Explore the browser')),
       link('web', say('Ouvrir un site hors ligne', 'Take a site offline'), guide('browser') + '#clone'),
       link('automation', say('Automatisation et IA', 'Automation and AI'), guide('automation')),
-      link('pilot', say('Essayer le prototype agentique', 'Try the agent prototype'), visit('browser') + '#pilot'),
+      link('invisible', say('Navigateur invisible', 'Invisible browser'), `../../invisible/?lang=${lang}`),
     ]),
     group('Scalpel', [
       link('try', say('Essayer Scalpel ici', 'Try Scalpel here'), `../../scalpel/?lang=${lang}`),

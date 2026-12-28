@@ -12,7 +12,7 @@ const WORDS = {
 export function nav({ lang = 'en', here = '', root = '../' } = {}) {
   const t = WORDS[lang] ?? WORDS.en, keep = new URLSearchParams(location.search).has('plan') ? '&plan' : '', name = id => PAGES[id][lang][0], line = id => PAGES[id][lang][1], group = PAGES[here]?.group
   const at = ({ url, ask = '' }) => url.includes('{lang}') ? url.replace('{lang}', lang) : `${url}?lang=${lang}${ask}${keep}`
-  const to = id => `href="${root}${at(PAGES[id])}"${id === here ? ' aria-current="page"' : ''}`, full = id => PAGES[id][lang][2] ?? name(id), link = id => `<a ${to(id)}>${name(id)}</a>`, own = GUIDES.filter(id => PAGES[id].of === here), aside = [...BESIDE.filter(ready), ...GUIDES]
+  const to = id => `href="${root}${at(PAGES[id])}"${id === here ? ' aria-current="page"' : id === PAGES[here]?.of ? ' aria-current="true"' : ''}`, full = id => PAGES[id][lang][2] ?? name(id), link = id => `<a ${to(id)}>${name(id)}</a>`, own = GUIDES.filter(id => PAGES[id].of === here), aside = [...BESIDE.filter(ready), ...GUIDES]
   const page = id => `<li><a class="nav-page" ${to(id)}>${PICTURES[id]}<b>${name(id)}</b><span>${line(id)}</span></a></li>`, small = id => `<li><a ${to(id)}>${PICTURES[id]}${full(id)}</a></li>`
   const groups = Object.keys(GROUPS).filter(g => inside(g).length), alone = BAR.filter(b => !GROUPS[b] && !PAGES[b].near && ready(b))
   const languages = () => `<div class="choice" role="radiogroup" aria-label="${t.language}">${Object.entries(LANGUAGES).map(([k, [short, full]]) => `<button type="button" role="radio" data-v="${k}" aria-checked="${k === lang}" aria-label="${full}">${short}</button>`).join('')}</div>`

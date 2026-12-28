@@ -1,5 +1,6 @@
 // The running diary, the real one, in its frame: half a window, half a browser, and the pink line between them.
 import { edge } from '../edge/edge.js'
+export const APP = new URL('app/', import.meta.url).href
 const dots = '<i></i><i></i><i></i>'
 export const window_ = t => `<div class="web-window"><p>${dots}${t.name}</p></div>`, browser_ = t => `<div class="web-browser"><p class="tab">${t.name}</p><p class="field"><span>${t.address}</span></p></div>`
 
@@ -17,5 +18,5 @@ export function follow(root, t, ready) {
 }
 
 /** Both frames, one on the other, and the app under them. */
-export function frame(t, lang, id) { return `<div class="split web-both" data-from="14" style="--cut:42%"><div class="before" aria-labelledby="${id}-app">${window_(t)}</div><div class="after" aria-labelledby="${id}-page">${browser_(t)}</div><iframe src="app/?lang=${lang}" title="${t.name}"></iframe><input class="slide" type="range" min="0" max="100" value="42" aria-label="${t.pick}"><div class="edge" aria-hidden="true"><i></i></div></div>` }
+export function frame(t, lang, id) { return `<div class="split web-both" data-from="14" style="--cut:42%"><div class="before" aria-labelledby="${id}-app">${window_(t)}</div><div class="after" aria-labelledby="${id}-page">${browser_(t)}</div><iframe src="${APP}?lang=${lang}" title="${t.name}"></iframe><input class="slide" type="range" min="0" max="100" value="42" aria-label="${t.pick}"><div class="edge" aria-hidden="true"><i></i></div></div>` }
 export const cut = root => edge(root)

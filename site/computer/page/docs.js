@@ -155,13 +155,13 @@ const articles = {
     terminal('unbound-web clone https://example.com -o ./Example.app --width 960 --height 680')
     p('Choisissez une destination libre. Contrôlez les ressources signalées comme manquantes, les polices et les images. Les vidéos et les cadres intégrés sont exclus. Un écran qui dépend du serveur peut rester incomplet.','Choose an unused output path. Review reported missing resources, fonts and images. Videos and embedded frames are excluded. Screens that depend on the server may be incomplete.')
     hint('Avec --watch --interval 60, la commande d’import reste active et vérifie la source toutes les 60 secondes. Les valeurs acceptées vont de 10 à 86 400 secondes.','With --watch --interval 60, the import process stays active and checks the source every 60 seconds. Valid intervals range from 10 to 86,400 seconds.')
-    link(address('browser',lang)+'#pilot',t('Essayer le prototype de navigateur agentique','Try the agentic browser prototype'))
+    link(address('browser',lang)+'#pilot',t('Voir la simulation de l’agent','See the agent simulation'))
     link(address('browser',lang),t('Visiter le navigateur','Explore the browser'))
     link(site('guides/compilation'),t('Compiler une page locale avec FrogLight','Compile a local page with FrogLight'))
   },
   automation() {
     intro(t('Contrôler une commande','Check an order'),t('Une ligne de commande demande 48 capteurs. Le dépôt en a 36. Un test reproductible vérifie l’écart de 12. Une personne décide ensuite quelle réponse proposer au client.','An order calls for 48 sensors. The warehouse holds 36. A repeatable test checks the shortfall of 12. A person then decides what to offer the customer.'))
-    link(site('enterprise')+'#agent',t('Modifier le brouillon dans la démo Entreprises','Edit the draft in the Enterprise demo'))
+    link('../../invisible/?lang='+lang,t('Voir le navigateur invisible','See the invisible browser'))
     hint('Les démonstrations du navigateur agentique sont scénarisées. Aucun modèle ne reçoit vos données. Le code ci-dessous utilise l’API de test de FrogLight pour piloter une page locale.','The agent browser demos are scripted. No model receives your data. The following code uses the FrogLight test API to drive a local page.')
     heading('page',t('Reproduire le calcul','Reproduce the calculation'))
     p('Créez un dossier orders avec cette page. Les deux valeurs sont visibles dans le document. Le bouton recalcule la quantité manquante à partir de ces valeurs.','Create an orders folder containing this page. Both quantities appear in the document. The button recalculates the shortfall using those quantities.')
@@ -174,7 +174,7 @@ const articles = {
     heading('review',t('Garder la décision humaine','Keep the decision human'))
     p('Pour un essai métier, séparez la lecture des données et la proposition de réponse. Présentez les quantités d’origine et le brouillon côte à côte. Si le stock évolue, refaites le contrôle avant validation. La simulation ne modifie aucun stock et n’envoie rien.','For a business trial, separate reading data from drafting a reply. Show the original quantities alongside the draft. Recheck before approval if stock changes. The simulation changes no inventory and sends nothing.')
     link(address('browser',lang)+'#pilot',t('Tester la revue avant publication','Try the release review'))
-    link(address('soon',lang),t('Interrompre et reprendre le prototype d’agent','Pause and resume the agent prototype'))
+    link(address('soon',lang),t('Interrompre et reprendre la simulation','Pause and resume the simulation'))
     link(site('froglight/tests'),t('Consulter les tests FrogLight','Read the FrogLight test guide'))
   },
   scalpel() {
