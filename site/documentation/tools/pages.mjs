@@ -18,7 +18,7 @@ export function table(file) {
 function read(site) {
     const rows = (name) => table(path.join(site, "coverage", name));
     const list = rows("pages.tsv").map(({ page, level, title, group, question }) => ({ id: page, level, title, group: group ?? "", question: question ?? "" }));
-    const parts = rows("entries.tsv").map(({ entry, part, title, pages }) => ({ entry, id: part, title, names: pages.split(/\s+/), groups: new Map() }));
+    const parts = rows("entries.tsv").map(({ entry, part, title, pages, door, line }) => ({ entry, id: part, title, door: door ?? "", line: line ?? "", names: pages.split(/\s+/), groups: new Map() }));
     // A page belongs to the part whose list names it the most precisely.
     for (const page of list) {
         let best = 0;
@@ -55,6 +55,8 @@ export function titles(site) {
     const { list, parts, course } = read(site);
     return [
         ...parts.filter((part) => part.id !== COURSE.part).map((part) => [`part/${part.id}`, part.title]),
+        ...[...new Set(parts.map((part) => part.door).filter(Boolean))].map((door) => [`door/${door}`, door]),
+        ...parts.filter((part) => part.line).map((part) => [`line/${part.id}`, part.line]),
         ...parts.flatMap((part) => [...part.groups.keys()].filter(Boolean).map((group) => [`group/${part.id}/${group}`, group])),
         ...course.map((part) => [`chapters/${part.numeral}`, part.blurb]),
         ...list.filter((page) => page.id !== COURSE.page).map((page) => [`page/${page.id}`, page.title]),
@@ -130,16 +132,24 @@ export class Pages {
             let entry = entries.find((other) => other.title === part.entry);
             if (!entry) entries.push(entry = { title: part.entry, parts: [] });
             entry.parts.push({
-                id: part.id, title: this.partTitle(part.id),
+                id: part.id, title: this.partTitle(part.id), line: part.line && this.locales.text(this.language, `line/${part.id}`),
                 groups: [...part.groups].map(([group, pages]) => ({ title: this.groupTitle(part.id, group), pages: pages.map((page) => this.link(page.id)) })),
             });
+        }
+        // The words of the bar, in the order of their first part: one part alone, or several under the word that they share.
+        const doors = [];
+        for (const part of this.parts.filter((one) => one.id !== "front")) {
+            const entry = entries.find((other) => other.title === part.entry);
+            const door = part.door && doors.find((other) => other.id === part.door);
+            if (!door) doors.push({ id: part.door || part.id, title: part.door && this.locales.text(this.language, `door/${part.door}`), entries: [entry] });
+            else if (!door.entries.includes(entry)) door.entries.push(entry);
         }
         const course = this.course.map((part) => ({
             numeral: part.numeral, title: this.groupTitle(COURSE.part, part.title), blurb: this.locales.text(this.language, `chapters/${part.numeral}`),
             chapters: part.chapters.map(({ id, branch }) => ({ page: this.link(id), branch })),
         }));
         const date = release && new Intl.DateTimeFormat(this.language, { dateStyle: "long", timeZone: "UTC" }).format(new Date(release.date));
-        return { language: this.language, version, entries, book: course, release: release ? { address: release.address, date, commands: release.commands } : { address: "", date: "", commands: [] } };
+        return { language: this.language, version, entries, doors, book: course, release: release ? { address: release.address, date, commands: release.commands } : { address: "", date: "", commands: [] } };
     }
 
     /** The written page before and after this one, in the order of its part. */

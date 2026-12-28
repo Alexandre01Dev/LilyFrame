@@ -98,8 +98,9 @@ the other, and `:root[data-written="html"]` says which is seen (`web/site.css`).
 (`lilyframe-written`) and is there before the first picture (`shell/page.html`). `<InFroglet>` and `<InHtml>` follow it.
 
 A new part of the documentation is one line in `coverage/entries.tsv`, its pages in `coverage/pages.tsv`, its names in
-`locales/fr.json`. For **Embed**, `Embed	embed	Embed	embed/`: the bar, the menus, the search and the foot follow. A page that is not
-written yet shows its name without a link; a door of the bar leads to the first page of its part that is written, and is a word
+`locales/fr.json`. For **Embed**, `Embed	embed	Embed	embed/	Test and ship	A page in your own program…`: the bar, the menus, the search and the
+foot follow. The last two columns are the word of the bar that opens the part (none: the part is itself a word of the bar) and what the menu
+says of it; its drawing is `shell/drawings/<part>.svg`, named in `shell/web/site.css` (`.picture-<part>`). A page that is not written yet shows its name without a link; a door of the bar leads to the first page of its part that is written, and is a word
 without a link until then.
 
 ## Each line that was changed in the tools
@@ -230,7 +231,7 @@ It is served at <http://localhost:8125/lilyframe/site-trial/en/ai/index.html>. T
 ## Going online
 
 - `tools/settings.json`, `links`: `home`, `studio`, `unbound` lead to the drafts beside this folder, `froglet` and `froglet-ai` to Froglet's site
-  as it is served here. Put their addresses there. `enterprise` is empty: its page does not exist, and its door is a word without a link.
+  as it is served here. Put their addresses there. `enterprise` is the page of the site beside.
 - `address` is where the site will be: the addresses that each page gives to search engines, the site map and the feeds are made from it.
 - The folder that the build writes is the whole site: files alone, which GitHub Pages or Cloudflare Pages serve as they are.
 

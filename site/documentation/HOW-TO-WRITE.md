@@ -356,6 +356,6 @@ the text names its buttons as one reads them there.
 search must find your page), `locales/`, `shell/` and `tools/` belong to the engine. Do not change them: write in your result what you
 need, exactly (the new title in both languages, the words of the search, the component that is missing).
 
-A new part of the documentation, such as **Embed**, is one line in `coverage/entries.tsv` (`Embed	embed	Embed	embed/`), its pages in
-`coverage/pages.tsv`, and its names in `locales/fr.json` (`part/embed`, `page/embed/…`, `question/embed/…`). The bar, the menus, the search
-and the foot follow.
+A new part of the documentation, such as **Embed**, is one line in `coverage/entries.tsv` (`Embed	embed	Embed	embed/	Test and ship	A page in your own program…`:
+the word of the bar that opens it, then its line in the menu), its pages in `coverage/pages.tsv`, its names in `locales/fr.json` (`part/embed`,
+`line/embed`, `page/embed/…`, `question/embed/…`), and its drawing, `shell/drawings/embed.svg`. The bar, the menus, the search and the foot follow.

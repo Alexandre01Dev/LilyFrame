@@ -52,10 +52,59 @@ export class Standing {
     /// It stands in the row as its device: where, in space.
     var body: Bool = false
     var stood: Stood? = null
+    /// How many times the scene has put it elsewhere, and what was last painted of it: what has not changed is not painted again.
+    var moves: Int = 0
+    var shown: Shown
     var middleX: Float = 0.0
     var middleY: Float = 0.0
     var halfX: Float = 0.0
     var halfY: Float = 0.0
+    init() { this.shown = Shown(); }
+    /// Has it changed enough for one to see it? here: it is in the picture. (A device of the row says itself when it has moved.)
+    fun changed(here: Bool): Bool {
+        const s = this.shown;
+        if (!here && !s.here) { return false; }
+        const g = this.ground;
+        const ground: Float = if (g != null) g[0] + g[1] * 3.0 + g[2] * 7.0 else -1.0;
+        if (here == s.here && this.moves == s.moves && (this.out > 0.01) == s.out && this.app == s.app && this.kind == s.kind && this.open == s.open && this.body == s.body && (this.body || (near(this.left, s.left, 0.12) && near(this.foot, s.foot, 0.12) && near(this.wide, s.wide, 0.12) && near(this.high * this.out, s.up, 0.12))) && near(this.omen, s.omen, 0.004) && near(this.red, s.red, 0.003) && near(this.green, s.green, 0.003) && near(this.blue, s.blue, 0.003) && near(ground, s.ground, 0.9)) { return false; }
+        s.here = here;
+        s.moves = this.moves;
+        s.out = this.out > 0.01;
+        s.app = this.app;
+        s.kind = this.kind;
+        s.open = this.open;
+        s.body = this.body;
+        s.left = this.left;
+        s.foot = this.foot;
+        s.wide = this.wide;
+        s.up = this.high * this.out;
+        s.omen = this.omen;
+        s.red = this.red;
+        s.green = this.green;
+        s.blue = this.blue;
+        s.ground = ground;
+        return true;
+    }
+}
+fun near(a: Float, b: Float, far: Float): Bool { return a - b < far && b - a < far; }
+/// What the picture shows of something that stands in the water.
+export class Shown {
+    var here: Bool = false
+    var out: Bool = false
+    var moves: Int = 0
+    var app: String = ""
+    var kind: String = ""
+    var open: Bool = false
+    var body: Bool = false
+    var left: Float = 0.0
+    var foot: Float = 0.0
+    var wide: Float = 0.0
+    var up: Float = 0.0
+    var omen: Float = 0.0
+    var red: Float = 0.0
+    var green: Float = 0.0
+    var blue: Float = 0.0
+    var ground: Float = 0.0
     init() { }
 }
 /// What the whole picture follows.
@@ -78,6 +127,8 @@ export class Water {
     var deep: WebGLRenderbuffer? = null
     var bench: Bench
     var known: Bool = false
+    /// The mirror has to be painted, whatever stands in the water: it has another size, or the small pictures have come.
+    var stale: Bool = true
     var rings: Float32Array
     var ring: Int = 0
     var win: Float32Array
@@ -114,9 +165,11 @@ export class Water {
         gl.bindTexture(GL.TEXTURE_2D, this.pages);
         gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA, GL.RGBA, GL.UNSIGNED_BYTE, picture);
         this.known = true;
+        this.stale = true;
     }
     fun size(w: Float, h: Float, dots: Float) {
         const gl = this.gl;
+        this.stale = true;
         this.w = w;
         this.h = h;
         this.k = dots;
@@ -156,6 +209,9 @@ export class Water {
     fun mirror(all: List<Standing>, night: Night) {
         const gl = this.gl;
         const p = this.piece;
+        this.stale = false;
+        // (never the picture one paints on, even for what reads no picture)
+        gl.bindTexture(GL.TEXTURE_2D, this.pages);
         gl.bindFramebuffer(GL.FRAMEBUFFER, this.plate);
         gl.viewport(0, 0, this.mapW, this.mapH);
         gl.clearColor(0.0, 0.0, 0.0, 0.0);
@@ -209,6 +265,8 @@ export class Water {
         for (one in all) { if (!one.open && one.body && one.out > 0.01) { this.device(one); } }
         for (one in all) { if (one.open) { this.device(one); } }
         gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+        gl.bindTexture(GL.TEXTURE_2D, this.map);
+        gl.generateMipmap(GL.TEXTURE_2D);
     }
     /// A device, upside down in the water.
     fun device(one: Standing) {
@@ -252,7 +310,6 @@ export class Water {
         }
         gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
         gl.bindTexture(GL.TEXTURE_2D, this.map);
-        gl.generateMipmap(GL.TEXTURE_2D);
         n.begin();
         n.whole("R", 0);
         n.two("D", this.w, this.h);

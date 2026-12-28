@@ -20,8 +20,11 @@ export record PageLink { id: String, title: String, number: String, written: Boo
 // The whole site, in reading order: the entries of the bar (coverage/entries.tsv), the parts under each, and the pages of each
 // part by groups (the column "group" of coverage/pages.tsv). Pages without a group are in one whose title is "".
 export record Group { title: String, pages: List<PageLink> }
-export record Part { id: String, title: String, groups: List<Group> }
+export record Part { id: String, title: String, line: String, groups: List<Group> }
 export record Entry { title: String, parts: List<Part> }
+
+// A word of the bar (the column "door" of coverage/entries.tsv). title is "" where the word is a part alone: it is then a link.
+export record Door { id: String, title: String, entries: List<Entry> }
 
 // The course (coverage/parts.tsv), part by part.
 export record Chapter { page: PageLink, branch: String }
@@ -31,7 +34,7 @@ export record BookPart { numeral: String, title: String, blurb: String, chapters
 export record Command { system: String, text: String }
 export record Release { address: String, date: String, commands: List<Command> }
 
-export record Site { language: String, version: String, entries: List<Entry>, book: List<BookPart>, release: Release }
+export record Site { language: String, version: String, entries: List<Entry>, doors: List<Door>, book: List<BookPart>, release: Release }
 
 // A section of the page: its <h2>, and the address it has.
 export record Heading { id: String, title: String }
@@ -61,6 +64,7 @@ export record PageData {
 const FRONT = "Front";
 
 var entries: List<Entry> = [];
+var doors: List<Door> = [];
 var book: List<BookPart> = [];
 var version: String = "";
 var commands: List<Command> = [];
@@ -70,6 +74,7 @@ export fun setSite(data: String) {
     const site: Site = json.decode<Site>(data);
     entries = List<Entry>();
     for (entry in site.entries) { if (entry.title != FRONT) { entries.add(entry); } }
+    doors = site.doors;
     book = site.book;
     version = site.version;
     release = site.release;
@@ -105,34 +110,60 @@ fun Sun(): Node {
 
 // ---- The bar
 
-// Each entry leads to its first page: a new part of the documentation is a line of coverage/entries.tsv. A page that is not
-// there yet leaves its words without the link: they keep the class "door" (tools/finish.mjs, unlink).
+// It is made as the one of the site beside: a few words, and under a word the parts that go with it, each with a drawing
+// (shell/drawings) and a line. Each part leads to its first page: a new part of the documentation is a line of
+// coverage/entries.tsv. A page that is not there yet leaves its words without the link: they keep their class
+// (tools/finish.mjs, unlink).
+fun holds(door: Door, page: PageData): Bool {
+    for (entry in door.entries) { if (entry.title == page.entry) { return true; } }
+    return false;
+}
+
+fun Card(entry: Entry, page: PageData, looks: String): Node {
+    const part: Part = entry.parts[0];
+    return <a class={looks} href={href(part.groups[0].pages[0].id)} aria-current={if (entry.title == page.entry) "true" else null}><i class={"picture picture-" + part.id}></i><b>{part.title}</b><span>{part.line}</span></a>;
+}
+
+fun Under(door: Door, page: PageData): Node {
+    const place: String = "under-" + door.entries[0].parts[0].id;
+    return <div class="group">
+        <button class="door" type="button" aria-expanded="false" aria-controls={place} aria-current={if (holds(door, page)) "true" else null} data-door="">{door.title}</button>
+        <div class="cards" id={place}><h2>{door.title}</h2><ul>{for (entry in door.entries) key(entry.title) <li><Card entry={entry} page={page} looks="card"/></li>}</ul></div>
+    </div>;
+}
+
 fun Doors(page: PageData): Node {
-    return <nav aria-label={t.menuLabel()}>
-        {for (entry in entries) key(entry.title) <a class="door" href={href(entry.parts[0].groups[0].pages[0].id)} aria-current={if (entry.title == page.entry) "true" else null}>{entry.parts[0].title}</a>}
+    return <nav class="doors" aria-label={t.menuLabel()}>
+        {for (door in doors) key(door.id) <div class="place">{if (door.title == "") <Card entry={door.entries[0]} page={page} looks="card door"/> else <Under door={door} page={page}/>}</div>}
     </nav>;
 }
 
 // The languages of the site, each one a link to this very page in it: web/site.js keeps the choice, and offers the reader's
 // own language on a page that exists in it (data-offer).
 fun Languages(page: PageData): Node {
-    return <details class="language" data-menu="">
-        <summary aria-label={t.languageLabel()}>{t.languageName()}</summary>
-        <div data-languages="">
-            {for (one in page.languages) key(one.code) <a href={"lang:" + one.code} hreflang={one.code} lang={one.code}
-                data-offer={if (one.offer != "") one.offer else null} aria-current={if (one.code == t.locale()) "true" else null}>{one.name}</a>}
-        </div>
-    </details>;
+    return <div class="languages" role="group" aria-label={t.languageLabel()} data-languages="">
+        {for (one in page.languages) key(one.code) <a href={"lang:" + one.code} hreflang={one.code} lang={one.code} aria-label={one.name}
+            data-offer={if (one.offer != "") one.offer else null} aria-current={if (one.code == t.locale()) "true" else null}>{one.code}</a>}
+    </div>;
+}
+
+// Where one is: the first word leads to the site, the second to the first page of its documentation.
+fun Places(): Node {
+    return <div class="places">
+        <a class="logo" href={beside("home")} aria-label={t.menuHome()}><Logo/>LilyFrame</a>
+        <a class="docs" href={href(entries[0].parts[0].groups[0].pages[0].id)}>{t.footDocs()}</a>
+        <span class="version-badge" title={t.siteStageNote()}><b>{version}</b>{" " + t.siteStage()}</span>
+    </div>;
 }
 
 fun Bar(page: PageData): Node {
     return <header class="site-bar">
         <a class="skip" href="#text">{t.menuSkip()}</a>
-        <a class="logo" href={beside("home")}><Logo/>LilyFrame{" "}<span class="version-badge" title={t.siteStageNote()}><b>{version}</b>{" " + t.siteStage()}</span></a>
-        <button class="menu" type="button" aria-expanded="false" aria-controls="menu" data-menu-open="">{t.menuButton()}</button>
+        <Places/>
+        <button class="menu" type="button" aria-expanded="false" aria-controls="menu" data-menu-open="" data-close={t.searchClose()}>{t.menuButton()}</button>
         <div class="panel" id="menu">
             <Doors page={page}/>
-            <nav class="beside" aria-label={t.menuBeside()}><a class="door" href={beside("unbound")}>Unbound</a><a class="door" href={href("enterprise")}>{t.menuEnterprise()}</a></nav>
+            <nav class="beside" aria-label={t.menuBeside()}><h2>{t.menuBeside()}</h2><a href={beside("home")}>{t.menuHome()}</a><a href={beside("unbound")}>Unbound</a><a href={beside("enterprise")}>{t.menuEnterprise()}</a></nav>
             <Languages page={page}/>
             <button class="turn" type="button" data-theme-turn="" aria-label={t.themeTurn()}><Moon/><Sun/></button>
         </div>
@@ -239,7 +270,7 @@ fun Foot(): Node {
             <div><div class="logo"><Logo/>LilyFrame</div><p>{t.footSay()}</p><p class="by">{t.footBy()}</p></div>
             <div><h3>{t.footDocs()}</h3><ul>{for (entry in entries) key(entry.title) <li><a class="to" href={href(entry.parts[0].groups[0].pages[0].id)}>{entry.parts[0].title}</a></li>}</ul></div>
             <div><h3>{t.footAround()}</h3><ul><li><a class="to" href={beside("studio")}>LilyFrame Studio</a></li><li><a class="to" href={beside("unbound")}>Unbound</a></li><li><a class="to" href={beside("froglet")}>Froglet</a></li></ul></div>
-            <div><h3>{t.footProject()}</h3><ul><li><a class="to" href={beside("home")}>{t.footHome()}</a></li><li><a class="to" href={href("enterprise")}>{t.menuEnterprise()}</a></li>
+            <div><h3>{t.footProject()}</h3><ul><li><a class="to" href={beside("home")}>{t.footHome()}</a></li><li><a class="to" href={beside("enterprise")}>{t.menuEnterprise()}</a></li>
                 <li><a class="to" href={href("licence")}>{if (t.locale() == "fr") "La licence" else "The licence"}</a></li>
                 <li><a class="to" href={href("measures")}>{if (t.locale() == "fr") "Les mesures" else "Measurements"}</a></li></ul></div>
         </div>

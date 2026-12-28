@@ -49,18 +49,6 @@
 @media(prefers-reduced-motion:no-preference){.lab .usage i,.lab .monitor{transition:width .28s ease}.lab .display>*{animation:enter-demo .28s ease-out}}
 @keyframes enter-demo{from{opacity:.5;transform:translateY(7px)}}
 @media(max-width:800px){.lab .showroom{grid-template-columns:1fr}.lab .description{padding:18px 0 0}.lab .description a{margin-top:10px}.lab .display{min-height:320px;padding:22px 0}.lab .dash svg{max-height:205px}.lab .cases{display:grid;grid-template-columns:1fr 1fr;width:auto}.lab .cases button{padding:11px 3px;font-size:15px}.lab .actions button{padding:10px 8px;font-size:14px}.lab .order{font-size:13px}}
-@media(max-width:1160px){
-  .site-bar>.search{position:static;flex:0 0 34px;width:34px;height:38px;order:4;align-self:center}
-  .site-bar .version-badge{display:none}
-  .site-bar{gap:8px}
-}
-@media(min-width:1161px) and (max-width:1499px){
-  .site-bar .beside{display:flex}
-  .site-bar .beside+*{margin-left:0}
-  .site-bar .version-badge{display:none}
-  .site-bar nav{font-size:16px;gap:14px}
-}
-
 .lab .agent[data-at="2"] [role=status]{min-height:0}
 .lab .agent textarea{display:block;width:100%;box-sizing:border-box;min-height:8em;font:inherit;font-size:16px;line-height:1.45;color:#e3f7f0;resize:vertical;overflow-wrap:anywhere;border-radius:12px;padding:12px 14px;border:1px solid #59978e;background:#112e35;margin:0 0 16px}
 .lab .agent textarea[hidden]{display:none}
@@ -90,3 +78,5 @@
 .lab .monitor[data-size=pocket]{width:204px;text-align:center;padding:18px 16px}.lab .monitor[data-size=pocket]>strong{font-size:52px;line-height:1.1}.lab .monitor[data-size=pocket]>svg{max-height:46px}.lab .monitor[data-size=pocket]>button{justify-self:stretch}
 @media(max-width:480px){.lab .monitor[data-size=panel]{grid-template-columns:minmax(0,40%) minmax(0,1fr);column-gap:12px}.lab .monitor[data-size=tablet]{width:86%}}
 .lab .description a[hidden]{display:none}
+/* No list of pages here for the search to stand on: it stays in the bar. */
+@media (max-width:1160px){.site-bar .search{position:static;width:44px;height:44px;margin-left:auto;background:var(--lf-veil);color:var(--lf-ink)}.site-bar .menu{order:1;margin-left:0}}

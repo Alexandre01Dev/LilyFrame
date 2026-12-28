@@ -88,6 +88,14 @@ export class Win {
     /// What the water is told of it, and where it stands in space when it is open.
     var now: Standing
     var stood: Stood? = null
+    /// Where the device was when its picture was made.
+    var atX: Float = 0.0
+    var atSink: Float = 0.0
+    var atC: Float = 0.0
+    var atYaw: Float = 0.0
+    var atHand: Float = 0.0
+    var under: Float
+    var wasBody: Bool = false
     var lit: Bool = false
     var keyed: Bool = false
     var c: Float = 1.0
@@ -100,6 +108,7 @@ export class Win {
     init(i: Int, face: Face, show: fun(Face): Void) {
         this.i = i;
         this.clock = -1.0;
+        this.under = -1.0;
         this.n = i;
         this.face = face;
         this.next = face;
@@ -506,6 +515,20 @@ fun shapeAlone(app: String): Shape {
     if (app == "heat") { return shapeOf("dial"); }
     return shapeOf("watch-whole");
 }
+/// The words of the row, or those of the objects. Once the others are gone they are hidden: even clear, a blur is paid for at each picture.
+var spoken: Int = 0;
+fun says(free: Bool) {
+    setFree(free);
+    spoken = spoken + 1;
+    const turn = spoken;
+    sayOnly("");
+    setTimeout(fun() { if (turn == spoken) { sayOnly(if (free) "alone" else "row"); } }, 900);
+}
+fun sayOnly(which: String) {
+    const p = pond;
+    if (p == null) { return; }
+    for (e in p.querySelectorAll("[data-said]")) { e.style.setProperty("visibility", if (which == "" || e.getAttribute("data-said") == which) "visible" else "hidden"); }
+}
 fun enter() {
     if (!isThing(next)) { again(next); return; }
     quick = 1.0;
@@ -533,7 +556,7 @@ fun enter() {
     turn.put(-0.7);
     come(w);
     setUp(true);
-    setFree(true);
+    says(true);
 }
 fun leave() {
     const w: Win? = star;
@@ -559,7 +582,7 @@ fun drop() {
 fun again(app: String) {
     alone = false;
     rest = min(0.0, rest);
-    setFree(false);
+    says(false);
     if (app == "heat" || app == "") { coolAgain(); }
     if (app == "run") { runsAgain(); }
     if (narrow) {
@@ -947,6 +970,7 @@ fun onBody(x: Float, y: Float): Bool {
     const at = y - topOf();
     if (x < areaX || at < areaY || x > areaX + areaW || at > areaY + areaH) { return false; }
     body(w);
+    solidsStale = true;
     return b.solid(Int((x - areaX) * areaK), Int((at - areaY) * areaK));
 }
 fun downOn(e: Event) {
@@ -1048,6 +1072,15 @@ fun keyOn(e: Event) {
 
 // ---- what moves inside the apps
 
+/// What does not change at each picture: the time that has passed since it last did, once there is enough of it; nothing until then.
+const passed: List<Float> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+fun each(i: Int, h: Float, every: Float): Float {
+    passed[i] = passed[i] + h;
+    if (passed[i] < every) { return 0.0; }
+    const t: Float = passed[i];
+    passed[i] = 0.0;
+    return t;
+}
 var warmer: Bool = false;
 var warm: Float = 0.0;
 var filled: Float = 0.0;
@@ -1068,11 +1101,11 @@ fun live(h: Float) {
     }
     if (hushed()) { return; }
     // the run and the road are redrawn a few times a second, as the apps do
-    if (goes && ticks - ticks / 10 * 10 == 0) { runs(h * 10.0 * 0.0128); }
-    if (rides && ticks - ticks / 5 * 5 == 0) { drives(h * 5.0 * 2.448); }
-    if (writes && ticks - ticks / 20 * 20 == 0) { talkWrites(); }
+    if (goes) { const t = each(1, h, 0.16); if (t > 0.0) { runs(t * 0.0128); } }
+    if (rides) { const t = each(2, h, 0.08); if (t > 0.0) { drives(t * 2.448); } }
+    if (writes && each(3, h, 0.33) > 0.0) { talkWrites(); }
     if (fills) { filled = filled + h; if (filled >= 0.8) { filled = 0.0; charges(); } }
-    if (dials && ticks - ticks / 2 * 2 == 0) { dialTurns(h * 2.0); }
+    if (dials) { const t = each(4, h, 0.03); if (t > 0.0) { dialTurns(t); } }
     if (!heats || moving || open != null || over != null) { return; }
     warm = warm + h;
     if (warm < (if (narrow) 0.3 else 0.17)) { return; }
@@ -1092,6 +1125,7 @@ fun draw(h: Float) {
     quiet.step(h);
     lean.step(h);
     if (pressed && moved && turns) { turn.d = held(mix(turn.d, turned / max(h, 0.008), 0.5), -5.0, 5.0); turned = 0.0; } else if (!calm) { turn.to = if (now != null && !straight) sine((time - since) * 0.75) * 0.4 else 0.0; turn.step(h); }
+    sways = calm || h == 0.0 || !reads || each(5, h, 0.06) > 0.0;
     for (w in wins) { drawWin(w, h); }
     drawPlants(h);
     drawWater(h);
@@ -1114,15 +1148,15 @@ var areaY: Float = 0.0;
 var areaW: Float = 0.0;
 var areaH: Float = 0.0;
 var areaK: Float = 1.0;
-/// The part of the picture where the device is: its canvas is no larger.
-fun area(s: Stood, all: Bool) {
+/// The part of the picture where the device is: its canvas is no larger. True when it is another one: all of it has to be drawn.
+fun area(s: Stood, all: Bool): Bool {
     const e = solids;
-    if (e == null) { return; }
+    if (e == null) { return false; }
     const x0: Float = if (all) 0.0 else max(0.0, s.left);
     const y0: Float = max(0.0, s.top);
     const x1: Float = if (all) wide else min(wide, s.right);
     const y1: Float = min(high, s.bottom);
-    if (areaW > 0.0 && x0 >= areaX && y0 >= areaY && x1 <= areaX + areaW && y1 <= areaY + areaH) { return; }
+    if (areaW > 0.0 && x0 >= areaX && y0 >= areaY && x1 <= areaX + areaW && y1 <= areaY + areaH) { return false; }
     areaK = min(2.0, dots());
     areaX = Float(max(0, below(x0 - 40.0)));
     areaY = Float(max(0, below(y0 - 40.0)));
@@ -1134,7 +1168,10 @@ fun area(s: Stood, all: Bool) {
     e.style.setProperty("height", px(areaH));
     e.setAttribute("width", str(Int(areaW * areaK + 0.5)));
     e.setAttribute("height", str(Int(areaH * areaK + 0.5)));
+    return true;
 }
+/// Something of the devices has changed since they were drawn.
+var solidsStale: Bool = true;
 /// The devices, over their pages: those of the row, then the one that is open.
 fun solidsNow(all: List<Win>, front: Win?) {
     const b = bench;
@@ -1146,7 +1183,9 @@ fun solidsNow(all: List<Win>, front: Win?) {
     for (w in all) { const s = w.stood; if (s != null) { box.top = min(box.top, s.top); box.bottom = max(box.bottom, s.bottom); } }
     const f = front?.stood;
     if (f != null) { box.top = min(box.top, f.top); box.bottom = max(box.bottom, f.bottom); }
-    area(box, true);
+    const other = area(box, true);
+    if (!other && !solidsStale && front == null) { return; }
+    solidsStale = false;
     wipe(b);
     for (w in all) { b.gl.clear(256); one(w, b); }
     if (front != null) { b.gl.clear(256); one(front, b); }
@@ -1179,6 +1218,7 @@ fun drawWater(h: Float) {
     var here: List<Standing> = [];
     var all: List<Standing> = [];
     var stand: List<Win> = [];
+    var news = false;
     for (w in wins) {
         const n = w.now;
         if (w.solid && w.stood != null) { deep = w; }
@@ -1194,9 +1234,11 @@ fun drawWater(h: Float) {
         if (n.body && w.stood != null && w.part > 0.0 && n.left < wide && n.left + n.wide > 0.0) { stand.add(w); }
         tint(w, h);
         all.add(n);
-        if (n.left < wide && n.left + n.wide > 0.0) { here.add(n); }
+        const inside = n.left < wide && n.left + n.wide > 0.0;
+        if (inside) { here.add(n); }
+        if (n.changed(inside)) { news = true; if (n.body || n.open || w.wasBody) { solidsStale = true; }; w.wasBody = n.body || n.open; }
     }
-    if (deep != null || stand.length > 0) { solidsNow(stand, deep); } else if (areaW > 0.0) { areaW = 0.0; solids?.style.setProperty("display", "none"); }
+    if (deep != null || stand.length > 0) { solidsNow(stand, deep); } else if (areaW > 0.0) { areaW = 0.0; solidsStale = true; solids?.style.setProperty("display", "none"); }
     front?.draw(here, time, scale);
     const s = sea;
     if (s == null) { return; }
@@ -1204,7 +1246,7 @@ fun drawWater(h: Float) {
     const n = deep?.now;
     const edge: List<Float> = if (n != null) [n.left, n.left + n.wide, n.foot - horizon, o] else [0.0, 0.0, 0.0, 0.0];
     const night = Night(time: time, horizon: horizon, scale: scale, end: high + 2.0, words: mix(max(0.42, (low - horizon) / 430.0 * 1.22), (low - horizon) / 430.0 + 0.1, o), sway: cam.v, front: edge);
-    s.mirror(here, night);
+    if (news || s.stale) { s.mirror(here, night); }
     s.draw(all, here, night);
 }
 fun drawWin(w: Win, h: Float) {
@@ -1243,9 +1285,9 @@ fun drawWin(w: Win, h: Float) {
         }
         if (seen != w.seen) { w.seen = seen; e.style.setProperty("display", if (seen) "block" else "none"); }
         if (!seen) { w.stood = null; return; }
-        if (body) { inRow(w, x + w.pose.left * c0, under, c0); return; }
+        if (body) { inRow(w, x + w.pose.left * c0, under, c0, h); return; }
         e.style.setProperty("transform", "translate(" + px(x) + "," + px(w.foot + under - b * k) + ") scale(" + k.toFixed(4) + ")");
-        e.style.setProperty("clip-path", "inset(0 0 " + px(max(0.0, under / k)) + ")");
+        if (size(under - w.under) > 0.08) { w.under = under; e.style.setProperty("clip-path", "inset(0 0 " + px(max(0.0, under / k)) + ")"); }
         return;
     }
     if (w.o.to > 0.5 && w.o.v > 0.9985 && !w.peeled) { w.o.put(1.0); come(w); }
@@ -1264,6 +1306,8 @@ fun drawWin(w: Win, h: Float) {
     const at = if (body) stand(d, w.face.shape, 1.0, mix(x + w.pose.left * c0, mid, o), foot, foot - horizon, 0.0, k, c * d.screen / w.face.shape.wide, c, w.pose.yaw * (1.0 - ease(0.0, 0.8, o)) + d.swing * 0.4 * sine(pi() * power(o, 0.8)) + MOST * bent(turn.v / MOST) * ease(0.5, 1.0, o), d.pitch + lean.v, under * (1.0 - o))
         else stand(d, w.face.shape, o, mix(x + a * k / 2.0, mid, o), foot, foot - horizon, under * (1.0 - o), k, w.k1, w.c, yaw, d.pitch + lean.v);
     w.stood = at;
+    w.under = -1.0;
+    n.moves = n.moves + 1;
     // (an open device counts as one that is out of the water: its foot is on it)
     n.left = mix(x, mid - d.wide * w.c / 2.0, o);
     n.foot = foot;
@@ -1286,8 +1330,10 @@ fun drawWin(w: Win, h: Float) {
     const sheen = e.querySelector("[data-sheen]");
     if (sheen != null) { sheen.style.setProperty("transform", "translate(" + px(-(0.8 + 3.04 * sine(yaw)) * a) + ",0)"); }
 }
+/// While one only reads, the devices sway by a dot or two in a second: they move together, one picture out of two.
+var sways: Bool = true;
 /// A device of the row, where it stands: turned a little towards the middle, and towards us under the mouse.
-fun inRow(w: Win, x: Float, sink: Float, c0: Float) {
+fun inRow(w: Win, x: Float, sink: Float, c0: Float, h: Float) {
     const e = w.e;
     if (e == null) { return; }
     const d = w.dev;
@@ -1297,8 +1343,20 @@ fun inRow(w: Win, x: Float, sink: Float, c0: Float) {
     const s = solidOf(v);
     if (v.kind == "dial") { s.hand = dialAngle(); }
     // (the town is seen from far away: every other picture is enough)
-    if (w.face.app == "drive") { if (calm || ticks % 2 == 0) { townGoes(if (calm || hushed()) 0.0 else 0.034, v.kind == "car-tall", min(2.0, dots()) * 0.5, calm); }; s.hand = townSteer(); }
+    if (w.face.app == "drive") { const t = each(0, h, 0.03); if (calm || t > 0.0 || w.stood == null) { townGoes(if (calm || hushed()) 0.0 else t, v.kind == "car-tall", min(2.0, dots()) * 0.5, calm); }; s.hand = townSteer(); }
     const yaw: Float = w.pose.yaw * (1.0 - 0.75 * near) + (if (narrow) -middle(w) / wide * 0.22 else cam.v * 0.0045);
+    // (it breathes and sways by less than a dot from one picture to the next: it is moved, and painted, when one can see it)
+    const far: Float = v.wide * c;
+    const hand: Float = if (v.kind == "dial" || w.face.app == "drive") s.hand else 0.0;
+    if (w.stood != null && !sways && (v.kind != "dial" || size(hand - w.atHand) * far < 0.4)) { return; }
+    if (w.stood != null && size(x - w.atX) < 0.12 && size(sink - w.atSink) < 0.12 && size(c - w.atC) * v.wide < 0.12 && size(yaw - w.atYaw) * far < 0.24 && size(hand - w.atHand) * far < 0.4) { return; }
+    w.atX = x;
+    w.atSink = sink;
+    w.atC = c;
+    w.atYaw = yaw;
+    w.atHand = hand;
+    w.under = -1.0;
+    w.now.moves = w.now.moves + 1;
     const at = stand(d, v, 1.0, x, w.foot, w.foot - horizon, 0.0, w.s, c * d.screen / v.wide, c, yaw, d.pitch, sink);
     w.stood = at;
     e.style.setProperty("transform", at.css);
@@ -1348,10 +1406,13 @@ fun measure() {
     if (p == null || t == null) { return; }
     if (p.clientWidth == sizeW && p.clientHeight == sizeH && t.offsetTop == sizeT) { return; }
     if (p.clientWidth != sizeW || p.clientHeight != sizeH) {
-        sea?.size(Float(p.clientWidth), Float(p.clientHeight), min(2.0 * fine, dots()));
+        // (the water is soft: past this many dots one no longer sees a difference, and it is what costs the most)
+        const most: Float = root(2600000.0 / Float(max(1, p.clientWidth * p.clientHeight)));
+        sea?.size(Float(p.clientWidth), Float(p.clientHeight), min(min(2.0, most), dots()) * fine);
         front?.size(Float(p.clientWidth), Float(p.clientHeight), min(1.5 * fine, dots()));
     }
     areaW = 0.0;
+    for (w in wins) { w.stood = null; w.under = -1.0; }
     sizeW = p.clientWidth;
     sizeH = p.clientHeight;
     sizeT = t.offsetTop;
@@ -1377,24 +1438,55 @@ fun watch(gap: Float) {
     slowSum = 0.0;
     slowMany = 0;
     if (mean < 22.0) { slowWas = 0.0; return; }
-    if (slowWas > 0.0 && mean > slowWas * 0.88) { fine = 1.0; settled = true; } else if (fine > 0.4) { slowWas = mean; fine = fine * 0.6; } else { settled = true; }
+    if (slowWas > 0.0 && mean > slowWas * 0.88) { fine = 1.0; settled = true; } else if (fine > 0.6) { slowWas = mean; fine = fine * 0.72; } else { settled = true; }
     sizeW = 0;
 }
-fun tick(at: Float) {
-    requestAnimationFrame(tick);
+
+// The same rule as everywhere on the site (site/computer/perf/perf.js): after REST seconds without a hand, the water slows down and everything stops;
+// the first movement starts it again, from where it was. Behind another window it does not wait that long. While one only reads, half of the pictures are enough.
+const REST = 30.0;
+const BEHIND = 3.0;
+const READING = 2.5;
+var idle: Float = 0.0;
+var pace: Float = 1.0;
+var behind: Bool = false;
+var loops: Bool = false;
+/// Nothing is on its way, and nobody has moved for a while.
+var reads: Bool = false;
+/// Something is on its way: it goes to its end, with all its pictures.
+fun busy(): Bool {
+    if (pressed || wished || queued != null || (moving && !narrow) || size(push) > 4.0) { return true; }
+    if (alone) { const w: Win? = star; if (w == null || leaves || clock < COME) { return true; } }
+    for (w in wins) { if (w.hide.to != w.goal || size(w.hide.v - w.goal) > 0.01 || size(w.o.v - w.o.to) > 0.004 || (narrow && w.dip > 0.0)) { return true; } }
+    return false;
+}
+fun goesOn() { if (loops || calm || !seen) { return; }; loops = true; before = 0.0; requestAnimationFrame(tick); }
+fun stirred() { idle = 0.0; goesOn(); }
+fun tick(at: Float) { if (picture(at)) { requestAnimationFrame(tick); } else { loops = false; } }
+/// One picture. False when there is no more to draw.
+fun picture(at: Float): Bool {
     const p = pond;
+    if (p == null || !seen) { return false; }
     const gap: Float = at - before;
-    if (p == null || gap < 14.0) { return; }
+    const acts = busy();
+    // (the row of a phone goes by without end: it keeps all its pictures)
+    reads = idle > READING && !acts && (!narrow || alone || open != null);
+    if (gap < (if (reads) 28.0 else 14.0)) { return true; }
+    const h: Float = if (before == 0.0) 0.0 else min(0.05, gap / 1000.0);
+    before = at;
+    idle = idle + h;
+    const sleeps = !acts && idle > (if (behind) BEHIND else REST);
+    pace = if (sleeps) max(0.0, pace - h / 1.5) else min(1.0, pace + h / 0.5);
+    if (sleeps && pace <= 0.0) { return false; }
     ticks = ticks + 1;
     // (the words find their place in the first moments)
     if (ticks < 8 || ticks % 20 == 0) { measure(); }
-    const h: Float = if (before == 0.0) 0.0 else min(0.05, gap / 1000.0);
-    before = at;
-    if (!seen) { return; }
-    watch(gap);
-    go(h);
-    live(h);
-    draw(h);
+    if (!reads && pace >= 1.0) { watch(gap); }
+    const t: Float = h * pace * pace * (3.0 - 2.0 * pace);
+    go(t);
+    live(t);
+    draw(t);
+    return true;
 }
 
 /// Before the first screen is made: its width decides how its words stand.
@@ -1407,8 +1499,8 @@ export fun awaken(root: Element, ready: fun(): Void) {
     // what the page has measured of this machine, where it has (site/computer/perf/perf.js): nothing moves without a graphics card, and a modest one begins with a coarser water
     const can = document.documentElement.getAttribute("data-level");
     calm = lessMotion() || can == "still";
-    if (can == "light") { fine = 0.6; }
-    onScreen(root, fun(here: Bool) { seen = here; });
+    if (can == "light") { fine = 0.72; }
+    onScreen(root, fun(here: Bool) { seen = here; if (here) { goesOn(); } });
     onPixels(root, fun(w: Int, h: Int) { if (root.clientWidth > 0) { ratio = Float(w) / Float(root.clientWidth); sizeW = 0; measure(); } });
     const w0 = root.querySelector("[data-water]");
     const w1 = root.querySelector("[data-fore]");
@@ -1424,6 +1516,7 @@ export fun awaken(root: Element, ready: fun(): Void) {
     for (app in apps()) { if (location.search.contains("app=" + app)) { shown = app; scene = app; setMarked(app); setHushed(true); } }
     if (location.search.contains("rest")) { setHushed(true); }
     if (calm) { for (w in wins) { w.dip = 0.0; } }
+    sayOnly("row");
     measure();
     for (p in plants) { const e = p.e; if (e != null) { e.style.setProperty("opacity", "1"); } }
     if (!calm && !narrow) {
@@ -1442,7 +1535,13 @@ export fun awaken(root: Element, ready: fun(): Void) {
     window.addEventListener("pointercancel", fun(e: Event) { lift(true); });
     window.addEventListener("resize", fun(e: Event) { measure(); });
     window.addEventListener("keydown", keyOn);
-    if (calm) { setTimeout(measure, 40); setInterval(measure, 400); } else { requestAnimationFrame(tick); }
+    if (calm) { setTimeout(measure, 40); setInterval(measure, 400); } else {
+        goesOn();
+        for (name in ["pointermove", "pointerdown", "wheel", "keydown", "touchstart", "scroll", "click", "focusin"]) { window.addEventListener(name, fun(e: Event) { stirred(); }); }
+        window.addEventListener("blur", fun(e: Event) { behind = true; });
+        window.addEventListener("focus", fun(e: Event) { behind = false; stirred(); });
+        document.addEventListener("visibilitychange", fun(e: Event) { stirred(); });
+    }
     // (one picture later: what follows the state, like the dots, is then in its place)
     requestAnimationFrame(fun(t: Float) { requestAnimationFrame(fun(u: Float) { ready(); }); });
 }

@@ -61,20 +61,51 @@ const says = document.querySelector("[data-says]")?.dataset ?? {};
     }
 }
 
-// ---- What opens and closes: the menu of the bar and the list of the pages on a narrow screen, the languages. Each closes when
+// ---- What opens and closes: the words of the bar, its menu and the list of the pages on a narrow screen. Each closes when
 // one clicks elsewhere or presses Escape, which gives the focus back to what opened it.
 {
     const bar = document.querySelector(".site-bar"), side = document.querySelector(".side");
     const folds = [[bar, bar.querySelector("[data-menu-open]")], [side, side?.querySelector("[data-pages-open]")]].filter(([, button]) => button).map(([box, button]) => {
+        const word = button.textContent;
         const turn = (open) => {
             box.classList.toggle("open", open);
             button.setAttribute("aria-expanded", String(open));
+            // The word of the menu says what it does now.
+            if (button.dataset.close) button.textContent = open ? button.dataset.close : word;
         };
         button.addEventListener("click", () => turn(!box.classList.contains("open")));
         return { box, button, turn, isOpen: () => box.classList.contains("open") };
     });
-    const menus = [...document.querySelectorAll("details[data-menu]")].map((box) => ({ box, button: box.querySelector("summary"), turn: (open) => { box.open = open; }, isOpen: () => box.open }));
-    const all = [...menus, ...folds];
+    // The words of the bar that have parts under them: a click, or the mouse that stays on the word. One is open at a time.
+    let timer = 0, byMouse = false;
+    // The drawings come with the first hand on the bar, and stay.
+    for (const name of ["pointerenter", "focusin"]) bar.addEventListener(name, () => bar.classList.add("drawn"), { once: true });
+    const later = (work, wait) => { clearTimeout(timer); timer = setTimeout(work, wait); };
+    const doors = [...bar.querySelectorAll("[data-door]")].map((button) => ({ box: button.parentElement, button, isOpen: () => button.getAttribute("aria-expanded") === "true", turn: (open) => {
+        clearTimeout(timer);
+        byMouse = false;
+        for (const other of doors) other.button.setAttribute("aria-expanded", String(open && other.button === button));
+        bar.classList.toggle("under", open);
+    } }));
+    for (const door of doors) {
+        const { box, button, turn, isOpen } = door;
+        // The mouse has just opened it: the click that follows does not close it.
+        button.addEventListener("click", () => { if (byMouse && isOpen()) byMouse = false; else turn(!isOpen()); });
+        button.addEventListener("keydown", (event) => {
+            if (event.key !== "ArrowDown") return;
+            event.preventDefault();
+            turn(true);
+            box.querySelector(".cards a")?.focus();
+        });
+        button.addEventListener("pointerenter", (event) => { if (event.pointerType === "mouse" && !isOpen()) later(() => { turn(true); byMouse = true; }, doors.some((one) => one.isOpen()) ? 60 : 140); });
+        box.addEventListener("pointerenter", () => { if (isOpen()) clearTimeout(timer); });
+        box.addEventListener("pointerleave", (event) => { if (event.pointerType === "mouse") later(() => { if (isOpen()) turn(false); }, 240); });
+    }
+    // The keyboard has gone on: what it leaves closes.
+    document.addEventListener("focusin", (event) => { for (const door of doors) if (door.isOpen() && !door.box.contains(event.target)) door.turn(false); });
+    // The bar changes its form: nothing stays open in the other one.
+    matchMedia("(max-width: 1160px)").addEventListener("change", () => { for (const one of [...doors, ...folds]) one.turn(false); });
+    const all = [...doors, ...folds];
     document.addEventListener("pointerdown", (event) => { for (const one of all) if (one.isOpen() && !one.box.contains(event.target)) one.turn(false); });
     document.addEventListener("keydown", (event) => {
         const open = event.key === "Escape" && all.find((one) => one.isOpen());

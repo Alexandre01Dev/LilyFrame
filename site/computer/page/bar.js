@@ -3,11 +3,11 @@ const LANGUAGES = { en: 'English', fr: 'Français' }
 const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>'
 const strings = {
   en: {
-    home: 'LilyFrame, home page', learn: 'Learn', reference: 'Reference', studio: 'Studio', unbound: 'Unbound', enterprise: 'Enterprise', site: 'The site', beside: 'Beside it', menu: 'Menu', language: 'Language', stage: 'experimental', stageNote: 'Unbound Browser 0.3.17. Unbound still changes from one version to the next.',
+    home: 'LilyFrame, home page', learn: 'Learn', reference: 'Reference', studio: 'Studio', unbound: 'Unbound', enterprise: 'Enterprise', site: 'The site', beside: 'Beside it', menu: 'Menu', language: 'Language', stage: 'experimental', stageNote: 'Unbound Browser 0.3.21. Unbound still changes from one version to the next.',
     foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence', 'Where I stand on AI']], licence: 'The licence terms will be published with the first release.', made: 'This site is made with Froglet and LilyFrame.' },
   },
   fr: {
-    home: 'LilyFrame, page d’accueil', learn: 'Apprendre', reference: 'Référence', studio: 'Studio', unbound: 'Unbound', enterprise: 'Entreprises', site: 'Le site', beside: 'À côté', menu: 'Menu', language: 'Langue', stage: 'expérimental', stageNote: 'Unbound Browser 0.3.17. Unbound change encore d’une version à l’autre.',
+    home: 'LilyFrame, page d’accueil', learn: 'Apprendre', reference: 'Référence', studio: 'Studio', unbound: 'Unbound', enterprise: 'Entreprises', site: 'Le site', beside: 'À côté', menu: 'Menu', language: 'Langue', stage: 'expérimental', stageNote: 'Unbound Browser 0.3.21. Unbound change encore d’une version à l’autre.',
     foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence', 'Mon rapport à l’IA']], licence: 'Les conditions de licence seront publiées avec la première version.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
   },
 }
