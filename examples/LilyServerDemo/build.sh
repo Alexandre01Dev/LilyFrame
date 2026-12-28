@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 frog=${FROG:-frog}
 variant=${1:-dev}
+node ../../packages/lilyframe/rest/generate.mjs notes.lily src api
 "$frog" build --role client --platform web --variant "$variant" -o web
 cp ../../packages/lilyframe/browser.js web/browser.js
 mkdir -p build

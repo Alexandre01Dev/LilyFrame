@@ -71,7 +71,7 @@ fun write(response: HttpResponse, result: Reply) {
     for (name in result.headers) { response.header(name, result.headers[name]); }
 }
 
-fun jsonType(value: String): Bool {
+export fun jsonType(value: String): Bool {
     const at = value.indexOf(";");
     const media = if (at < 0) value else value.substring(0, at);
     return media.trim().toLower() == "application/json";
@@ -211,4 +211,10 @@ export fun provide<O>(service: LilyServer, spec: Loader<O>, guard: fun(Context):
     service.get(actionPath(spec.path), guard, fun(ctx: Context): Reply {
         return jsonReply(spec.encodeOutput(read(ctx)));
     });
+}
+
+export fun restInt(value: String): Int {
+    const n = json.decode<Int>(value);
+    if (str(n) != value) { throw Error("LILY_INVALID_INPUT", "Expected an integer."); }
+    return n;
 }

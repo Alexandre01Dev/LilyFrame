@@ -9,7 +9,7 @@ function install() {
     const pending = [], answers = [], forwarded = [];
     const scope = {
         froglet: { send: (...args) => forwarded.push(args) },
-        AbortController, MessageEvent, setTimeout, clearTimeout,
+        AbortController, MessageEvent, URL, setTimeout, clearTimeout,
         addEventListener() {},
         dispatchEvent: event => answers.push(event.data),
         fetch: (path, options) => new Promise((resolve, reject) => {
@@ -50,4 +50,28 @@ test("cancel pending requests and reject a non-local action path", async () => {
     await tick();
     assert.equal(pending.length, 1);
     assert.deepEqual(answers, ["3 0 ", "4 0 "]);
+});
+
+test("external REST services require a named HTTPS origin and omit credentials", async () => {
+    const { host, pending, answers } = install();
+    host.send("lily-rest:catalog:GET", "1 /items/42 ");
+    assert.equal(pending.length, 0);
+    for (const bad of ["http://untrusted.invalid", "https://example.org/items", "https://user@example.org"]) {
+        assert.throws(() => host.lilyActions.connect("catalog", bad));
+    }
+    host.lilyActions.connect("catalog", "https://example.org");
+    assert.throws(() => host.lilyActions.connect("catalog", "https://other.invalid"));
+    host.send("lily-rest:catalog:GET", "2 /items/42 ");
+    const { path, options, reply } = pending[0];
+    assert.equal(path, "https://example.org/items/42");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.mode, "cors");
+    assert.equal(options.redirect, "error");
+    reply(200, '{"title":"Frog","active":true}');
+    host.send("lily-rest:local:PUT", '3 /items/2 {"x":3}');
+    assert.equal(pending[1].options.method, "PUT");
+    assert.equal(pending[1].options.body, '{"x":3}');
+    pending[1].reply(401, "no");
+    await tick();
+    assert.deepEqual(answers, ["1 0 ", '2 200 {"title":"Frog","active":true}', "3 401 no"]);
 });

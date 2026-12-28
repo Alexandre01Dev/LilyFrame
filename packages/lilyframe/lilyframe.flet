@@ -28,3 +28,18 @@ export record Loader<Output> {
     encodeOutput: fun(Output): String,
     decodeOutput: fun(String): Output
 }
+
+/// Use one URI-safe segment. The default transport intentionally accepts a narrow path alphabet.
+export fun restSegment(value: String): String {
+    if (value == "" || value.contains("/")) { throw Error("LILY_PATH", "Expected one path segment."); }
+    actionPath("/" + value);
+    return value;
+}
+
+export fun checkedAnswer(reply: Answer): String {
+    if (reply.status == 0) { throw Error("LILY_NETWORK", "No response from the server."); }
+    if (reply.status < 200 || reply.status >= 300) {
+        throw Error("LILY_HTTP_${reply.status}", "Request failed (HTTP ${reply.status}).");
+    }
+    return reply.body;
+}

@@ -1,6 +1,7 @@
 role server
 include lilyframe;
-import contract.{NoteInput, Note, saveNote, Summary, summary};
+import api.{NoteInput, Note, Summary};
+import contract.{saveNote, summary};
 
 const api = LilyServer("http://notes.example", 512);
 var writes = 0;

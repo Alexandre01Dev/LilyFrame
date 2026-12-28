@@ -7,7 +7,15 @@
     const answer = (id, status, body) => {
         dispatchEvent(new MessageEvent("lily-answer", { data: `${id} ${status} ${body}` }));
     };
-    async function request(method, data) {
+    const services = new Map();
+    function connect(name, address) {
+        const url = new URL(address);
+        if (!/^[a-zA-Z0-9_-]+$/.test(name) || name === "local" || services.has(name) ||
+            url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash)
+            throw Error("Expected a unique service name and HTTPS origin");
+        services.set(name, url.origin);
+    }
+    async function request(method, data, service = "local") {
         const match = /^(\d+) (\S+) ([\s\S]*)$/.exec(data);
         if (!match) return;
         const [, id, path, body] = match;
@@ -15,16 +23,20 @@
             answer(id, 0, "");
             return;
         }
+        const external = service !== "local";
+        if (external && !services.has(service)) return answer(id, 0, "");
+        const url = external ? services.get(service) + path : path;
+        const read = method === "GET" || (method === "DELETE" && !body);
         const ctrl = new AbortController();
         pending.set(id, ctrl);
         const timer = setTimeout(() => ctrl.abort(), 15000);
         let status = 0, result = "";
         try {
-            const response = await fetch(path, {
-                method, mode: "same-origin", credentials: "same-origin", redirect: "error",
-                headers: method === "GET" ? { Accept: "application/json" } :
+            const response = await fetch(url, {
+                method, mode: external ? "cors" : "same-origin", credentials: external ? "omit" : "same-origin", redirect: "error",
+                headers: read ? { Accept: "application/json" } :
                     { "Content-Type": "application/json", Accept: "application/json" },
-                body: method === "GET" ? undefined : body, signal: ctrl.signal
+                body: read ? undefined : body, signal: ctrl.signal
             });
             result = await response.text();
             status = response.status;
@@ -39,8 +51,10 @@
     host.send = (channel, payload) => {
         if (channel === "lily-action") return void request("POST", payload);
         if (channel === "lily-loader") return void request("GET", payload);
+        const route = /^lily-rest:([a-zA-Z0-9_-]+):(GET|POST|PUT|PATCH|DELETE)$/.exec(channel);
+        if (route) return void request(route[2], payload, route[1]);
         return forward?.(channel, payload);
     };
-    host.lilyActions = { cancelAll() { for (const ctrl of pending.values()) ctrl.abort(); } };
+    host.lilyActions = { connect, cancelAll() { for (const ctrl of pending.values()) ctrl.abort(); } };
     addEventListener("pagehide", host.lilyActions.cancelAll);
 })();

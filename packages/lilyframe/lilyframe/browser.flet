@@ -51,3 +51,14 @@ export fun browserPost(path: String, body: String): Future<Answer> {
 export fun browserGet(path: String): Future<Answer> {
     return request("lily-loader", path, "");
 }
+
+/// Use the current origin unless an explicit named service was registered by the host.
+export fun browserRest(method: String, path: String, body: String): Future<Answer> {
+    return request("lily-rest:local:" + method, path, body);
+}
+
+export fun remoteRest(service: String): fun(String, String, String): Future<Answer> {
+    return fun(method: String, path: String, body: String): Future<Answer> {
+        return request("lily-rest:" + service + ":" + method, path, body);
+    };
+}

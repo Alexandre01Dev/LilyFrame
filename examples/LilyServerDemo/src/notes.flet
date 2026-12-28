@@ -1,47 +1,57 @@
 // Only the two client functions and their dependencies are compiled for a browser.
+use lilyframe.server;
+use lilyframe.client;
 include lilyframe;
-import contract.{NoteInput, Note, saveNote, Summary, summary};
-@client
-import lilyframe.browser.{browserGet, browserPost};
+import api.{NoteInput, Note, Summary};
+client import lilyframe.browser.{browserRest};
+client import apiClient.{NotesApi};
+server import apiServer.{bindFind, bindCount, bindCreate};
 
-@client
-export fun submitNote(text: String): Future<Note> {
-    return invoke(saveNote(), NoteInput(text: text), browserPost);
+client const remote = NotesApi(browserRest);
+
+export client async fun submitNote(text: String): Note {
+    return await remote.create(NoteInput(text: text));
 }
 
-@client
-export fun readSummary(): Future<Summary> {
-    return load(summary(), browserGet);
+export client async fun readSummary(): Summary {
+    return await remote.count();
 }
 
-@server
-class Notes {
-    var items: List<Note> = [];
-    fun add(input: NoteInput): Note {
-        const item = Note(id: this.items.length + 1, text: input.text);
-        this.items.add(item);
-        return item;
-    }
-}
+@role(backend)
+import domain.{Notes};
 
-@server
+@role(backend)
 const notes = Notes();
 
-@server
-fun save(ctx: Context, input: NoteInput): Note {
-    return notes.add(input);
+@role(device)
+export async fun submitNote(text: String): Note {
+    return notes.add(NoteInput(text: text));
 }
 
-@server
-export fun mountNotes(service: LilyServer) {
-    service.get("/notes/{id}", publicAccess, fun(ctx: Context): Reply {
+@role(device)
+export async fun readSummary(): Summary {
+    return Summary(count: notes.items.length);
+}
+
+server class NoteService {
+    fun save(input: NoteInput): Note { return notes.add(input); }
+}
+
+server const actions = NoteService();
+
+server fun save(ctx: Context, input: NoteInput): Note? {
+    return actions.save(input);
+}
+
+export server fun mountNotes(service: LilyServer) {
+    bindFind(service, publicAccess, fun(ctx: Context, id: Int): Note? {
         for (item in notes.items) {
-            if (str(item.id) == ctx.params["id"]) { return jsonReply(saveNote().encodeOutput(item)); }
+            if (item.id == id) { return item; }
         }
-        return problem(404, "unknown_note");
+        return null;
     });
-    provide(service, summary(), publicAccess, fun(ctx: Context): Summary { return Summary(count: notes.items.length); });
-    expose(service, saveNote(), publicAccess, save);
+    bindCount(service, publicAccess, fun(ctx: Context): Summary? { return Summary(count: notes.items.length); });
+    bindCreate(service, publicAccess, save);
 
     // A read-only view works without a browser runtime.
     service.get("/recent", publicAccess, fun(ctx: Context): Reply {

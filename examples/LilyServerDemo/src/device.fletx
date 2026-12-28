@@ -1,0 +1,5 @@
+role device
+include std.dom;
+import screen.{App};
+
+export fun start() { document.body.append(App()); }

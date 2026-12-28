@@ -1,0 +1,95 @@
+/// Reactive adapters for a Froglet view. One instance per call. No global cache or dependence on HTTP.
+include std.dom;
+
+export record Resource<T> {
+    value: fun(): T?,
+    pending: fun(): Bool,
+    error: fun(): Error?,
+    refresh: fun(): Void,
+    close: fun(): Void
+}
+
+/// Fetch immediately. A later refresh supersedes the earlier one even if the earlier response arrives last.
+export fun resource<T>(fetch: fun(): Future<T>): Resource<T> {
+    state current: T? = null;
+    state busy = false;
+    state failure: Error? = null;
+    var generation = 0;
+    var closed = false;
+    async fun read(ticket: Int) {
+        try {
+            const item = await fetch();
+            if (ticket != generation) { return; }
+            current = item;
+        } catch (fault: Error) {
+            if (ticket != generation) { return; }
+            failure = fault;
+        }
+        busy = false;
+    }
+    fun refresh() {
+        if (closed) { return; }
+        generation += 1;
+        busy = true;
+        failure = null;
+        read(generation).detach();
+    }
+    fun close() {
+        closed = true;
+        generation += 1;
+        busy = false;
+    }
+    refresh();
+    return Resource<T>(value: fun(): T? { return current; }, pending: fun(): Bool { return busy; }, error: fun(): Error? { return failure; }, refresh: refresh, close: close);
+}
+
+export record FormAction {
+    submit: fun(Event): Void, pending: fun(): Bool, message: fun(): String, close: fun(): Void
+}
+
+/// Read a typed draft once, block duplicate submissions and report the result to this form only.
+export fun formAction<I, O>(read: fun(): I, send: fun(I): Future<O>, saved: fun(I, O): String, failed: fun(Error): String, initial: String, working: String): FormAction {
+    state busy = false;
+    state status = initial;
+    var closed = false;
+    async fun run() {
+        try {
+            const draft = read();
+            const result = await send(draft);
+            if (!closed) { status = saved(draft, result); }
+        } catch (fault: Error) {
+            if (!closed) { status = failed(fault); }
+        }
+        busy = false;
+    }
+    fun submit(e: Event) {
+        e.preventDefault();
+        if (busy || closed) { return; }
+        busy = true;
+        status = working;
+        run().detach();
+    }
+    return FormAction(submit: submit, pending: fun(): Bool { return busy; }, message: fun(): String { return status; }, close: fun() { closed = true; busy = false; });
+}
+
+/// A single-field form clears only a successfully saved value that the user has not edited in the meantime.
+export fun textAction<O>(id: String, send: fun(String): Future<O>, saved: fun(O): String, failed: fun(Error): String, refresh: fun(): Void, initial: String = "", working: String = "Saving…"): FormAction {
+    fun draft(): String { return document.getElementById(id).value; }
+    fun complete(original: String, result: O): String {
+        const field = document.getElementById(id);
+        if (field.value == original) { field.value = ""; }
+        refresh();
+        return saved(result);
+    }
+    return formAction<String, O>(draft, send, complete, failed, initial, working);
+}
+
+export fun SubmitButton(action: FormAction, label: String, working: String = "Saving…"): Node {
+    derived busy = action.pending();
+    return <button type="submit" disabled={busy} onClick={action.submit}>{if (busy) working else label}</button>;
+}
+
+export fun ActionStatus(action: FormAction): Node {
+    derived message = action.message();
+    return <p role="status">{message}</p>;
+}

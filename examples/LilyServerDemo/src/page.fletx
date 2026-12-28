@@ -1,56 +1,5 @@
 role client
 include std.dom;
 include "index.html" as shell;
-import notes.{submitNote, readSummary};
-
-export fun App(): Node {
-    state busy = false;
-    state message = "Each note lives until this server stops.";
-    state total = "Connecting…";
-    var sequence = 0;
-    async fun refresh() {
-        sequence += 1;
-        const request = sequence;
-        try {
-            const info = await readSummary();
-            if (request == sequence) {
-                total = str(info.count) + (if (info.count == 1) " note" else " notes") + " on this server";
-            }
-        } catch (fault: Error) {
-            if (request == sequence) { total = "Count unavailable"; }
-        }
-    }
-    async fun save() {
-        if (busy) { return; }
-        const field = document.getElementById("note");
-        const draft = field.value;
-        busy = true;
-        message = "Saving…";
-        try {
-            const saved = await submitNote(draft);
-            message = "Saved #" + str(saved.id) + " · " + saved.text;
-            refresh().detach();
-            if (field.value == draft) { field.value = ""; }
-        } catch (fault: Error) {
-            message = if (fault.code == "LILY_HTTP_400") "Enter 1 to 200 characters." else "Couldn't save the note. Try again.";
-        }
-        busy = false;
-    }
-    refresh().detach();
-    return <main>
-        <p class="label">LILYFRAME / NOTES</p>
-        <h1>One quick note.</h1>
-        <form>
-            <label for="note">Note</label>
-            <input id="note" maxlength="200" placeholder="Remember to…" autocomplete="off"/>
-            <button type="submit" disabled={busy} onClick={fun(e: Event) {
-                e.preventDefault();
-                save().detach();
-            }}>{if (busy) "Saving…" else "Save note"}</button>
-        </form>
-        <p role="status">{message}</p>
-        <a href="/recent">{total}</a>
-    </main>;
-}
-
+import screen.{App};
 document.body.append(App());

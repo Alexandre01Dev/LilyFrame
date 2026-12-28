@@ -1,6 +1,6 @@
 # LilyFrame server and client
 
-A LilyFrame app can ship two programs from one Froglet project. The programs share record types, codecs and validation rules. The client calls a named action over HTTP. The server chooses which handlers to publish.
+A LilyFrame app can ship several programs from one Froglet project. The programs share record types, codecs and validation rules. The client calls a named action over HTTP. The server chooses which handlers to publish.
 
 The [notes example](../../examples/LilyServerDemo/README.md) runs locally. It uses a native Froglet HTTP server and a reactive `.fletx` page. It needs a self-hosted Froglet with project roles.
 
@@ -29,11 +29,60 @@ project notes {
 
 The catalogue supplies two roles, two shorthands and the library bindings. `include lilyframe;` brings in the common module and the public names of `lilyframe.server` or `lilyframe.client` for the chosen role. A named import such as `import lilyframe.{Action};` asks the common module directly. Import `lilyframe.browser` only in a client with a DOM. An application can add its own `role worker` and `family backend = [server, worker]`. Use `role backend` on code the two programs share. The included HTTP adapter is explicitly server-only.
 
-A role header governs a whole source file. In a shared file, put `@server` or `@client` on the line before a declaration or import. They mean `@role(server)` and `@role(client)`. The compiler removes the other role's declarations and imports before resolving them. A server-only module cannot be imported transitively into the client. A function marked `@server` remains private to that compilation unless registered for HTTP.
+A role header governs a whole source file. In a shared file, put `@server` or `@client` on the line before a declaration or import. They mean `@role(server)` and `@role(client)`. The compiler removes the other role's declarations and imports before resolving them. A server-only module cannot be imported transitively into the client. A function marked `@server` is compiled only in that role. A guard and an explicit binding decide HTTP access.
+
+## Optional keywords
+
+Use `extensions = ["package:lilyframe"]` and `features { lilyframe.server = []; lilyframe.client = [] }` alongside
+the catalogue import. In a file that starts with `use lilyframe.server;`, `server fun`, `export server fun`,
+`server class` and `server import` have the same selection as `@role(server)`. Use `use lilyframe.client;` to
+activate the client prefix. Features are independent of each other and have no effect on a variable called
+`server`. They apply to whole declarations at module scope. See [the package descriptor](froglet-package.json).
+
+For a shared API class, [generate typed REST bindings](rest/README.md). The example uses these bindings for its
+routes. The action and loader API below remains available to write a contract by hand.
+
+## Bind a view
+
+Import `lilyframe.views` only from a UI module. It has no server dependency. Both the web and the direct
+FrogLight versions of [the notes page](../../examples/LilyServerDemo/src/screen.fletx) use it.
+
+```froglet
+import lilyframe.views.{resource, textAction, SubmitButton, ActionStatus};
+
+const summary = resource<Summary>(readSummary);
+const save = textAction<Note>("note", submitNote, saved, failure, summary.refresh);
+```
+
+These declarations go inside the view after the import. Pass a function from Note to String as `saved`
+and a function from Error to String as `failure`. Render the controls with a unique input ID.
+
+```froglet
+return <main>
+    <form onSubmit={save.submit}>
+        <label for="note">Note</label>
+        <input id="note"/>
+        <SubmitButton action={save} label="Save"/>
+    </form>
+    <ActionStatus action={save}/>
+</main>;
+```
+
+Each `resource<T>` starts a read immediately. A later `refresh()` supersedes any older reply. Read
+`value()`, `pending()` and `error()` from a derived expression or a view function. The last successful
+value is retained during a refresh and after a failure. No data is shared across instances.
+
+`formAction<I, O>(read, send, saved, failed, initial, working)` snapshots a typed draft and calls
+`send(draft)`. A success formatter receives the draft and the result. A failure formatter receives an
+error. `textAction` specializes this for one text field, clears an unchanged draft on success, and invokes
+the refresh callback. Both reject repeated submission while pending. For custom markup use
+`derived busy = save.pending();` and `derived status = save.message();` inside the view. If the view can
+be removed while a request is running, call each binding's `close()` on removal to ignore late replies.
+Closing does not cancel the underlying transaction.
 
 ## Share a contract
 
-Define a record and its JSON codecs together in one common module. Froglet's typed JSON functions need concrete record names in the file that declares them. See [contract.flet](../../examples/LilyServerDemo/src/contract.flet) for the complete example.
+Define a record and its JSON codecs together in one common module. Froglet's typed JSON functions need concrete record names in the file that declares them. See [api.flet](../../examples/LilyServerDemo/src/api.flet) for generated codecs and [contract.flet](../../examples/LilyServerDemo/src/contract.flet) for manual actions.
 
 | Contract | Registration | Client | Transport |
 | --- | --- | --- | --- |
@@ -41,7 +90,7 @@ Define a record and its JSON codecs together in one common module. Froglet's typ
 | `Action<I, O>` with a resource check | `exposeChecked(api, spec, guard, checkInput, handle)` | `invoke(spec, input, post)` | POST JSON |
 | `Loader<O>` | `provide(api, spec, guard, read)` | `load(spec, get)` | GET JSON |
 
-An action's input decoder can reject a value by throwing an error. Each action and loader uses a fixed local path made of letters, digits, underscores, hyphens and slash-separated segments. The endpoint calls only the function registered at that path. The following lines come from the same application module, [notes.flet](../../examples/LilyServerDemo/src/notes.flet).
+An action's input decoder can reject a value by throwing an error. Each action and loader uses a fixed local path made of letters, digits, underscores, hyphens and slash-separated segments. The endpoint calls only the function registered at that path. For example, with the appropriate contract and transport imported, the manual equivalent is
 
 ```froglet
 @client
@@ -71,7 +120,7 @@ The adapter uses the route order of `std.http`. Register fixed paths before broa
 
 ## Connect a client
 
-Load [browser.js](browser.js) before the Froglet page and import `lilyframe.browser.{browserGet, browserPost}`. The bridge preserves other host message channels, limits fetches to the same origin, rejects redirects, correlates concurrent replies and aborts requests after 15 seconds or on page hide. It never automatically retries writes. Call `globalThis.froglet.lilyActions.cancelAll()` to cancel outstanding calls. The Froglet adapter also expires a callback if the host never answers.
+Load [browser.js](browser.js) before the Froglet page and import `lilyframe.browser.{browserGet, browserPost}`. The bridge preserves other host message channels, uses the same origin by default, rejects redirects, correlates concurrent replies and aborts requests after 15 seconds or on page hide. It never automatically retries writes. Call `globalThis.froglet.lilyActions.cancelAll()` to cancel outstanding calls. The Froglet adapter also expires a callback if the host never answers.
 
 A transport returns `Future<Answer>` where `Answer` has an HTTP status and a string body. A browser transport is provided. A native UI can pass its own functions with the same signatures. `LILY_NETWORK` signals no HTTP response, `LILY_HTTP_409` an HTTP 409, and similarly for other unsuccessful statuses. Output decoding is performed by the shared contract. A failed connection may occur after a mutation was applied. A production app that retries writes needs an application-level deduplication policy.
 
