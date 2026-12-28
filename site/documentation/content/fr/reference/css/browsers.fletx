@@ -1,0 +1,57 @@
+// from: 381fddea
+include std.dom;
+import site.{Page, Lead, Example, Shot, Code, Aside, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>LilyFrame connaît 89 % du CSS que MDN recense et qu’un programme peut interroger : plus que Safari et Firefox, et tout près de Chrome, sans navigateur à emporter.</Lead>
+        <table>
+            <thead><tr><th>Sur 4 012 entrées</th><th>LilyFrame</th><th>Chrome</th><th>Safari</th><th>Firefox</th></tr></thead>
+            <tbody>
+                <tr><td>Propriétés</td><td>84 %</td><td>90 %</td><td>79 %</td><td>70 %</td></tr>
+                <tr><td>Leurs valeurs</td><td>90 %</td><td>93 %</td><td>86 %</td><td>80 %</td></tr>
+                <tr><td>Sélecteurs</td><td>76 %</td><td>88 %</td><td>75 %</td><td>67 %</td></tr>
+                <tr><td>Règles et critères de média</td><td>99 %</td><td>89 %</td><td>75 %</td><td>74 %</td></tr>
+                <tr><td>Fonctions et unités</td><td>96 %</td><td>96 %</td><td>95 %</td><td>88 %</td></tr>
+                <tr><td><strong>Tout</strong></td><td><strong>89 %</strong></td><td>92 %</td><td>85 %</td><td>78 %</td></tr>
+            </tbody>
+        </table>
+        <Aside>LilyFrame a été interrogé entrée par entrée sous Windows, le 28 décembre 2026. Les autres nombres viennent de la table de MDN, version 8.1.14, pour Chrome 159, Safari 27.3 et Firefox 162, sans préfixe ni réglage à activer.</Aside>
+        <p>
+            « Connaître » veut dire que le moteur prend la valeur et en fait quelque chose. Cela ne dit pas que chaque pixel est le même : pour
+            cela, voyez <Xref page="inside/fidelity">à quel point il est proche de Chromium</Xref>.
+        </p>
+
+        <h2>Ce que vous pouvez utiliser aujourd’hui</h2>
+        <p>
+            Quelque 258 de ces entrées sont dans Chrome et dans LilyFrame, et pas encore dans Safari ni dans Firefox. Une seule ligne trace des filets entre
+            les cases d’une grille, sans rien autour :
+        </p>
+        <Example id="reference/css/browsers"/>
+        <Shot src="examples/reference/css/browsers/output/week.fr.png" alt="Six jours sur deux rangées de trois, avec un fin trait vert entre les cases et aucun autour">Dessiné par LilyFrame.</Shot>
+        <table>
+            <thead><tr><th>Pour</th><th>Écrivez</th></tr></thead>
+            <tbody>
+                <tr><td>tracer des lignes dans les espaces d’une grille, de boîtes flex ou de colonnes</td><td><code>rule</code>, <code>row-rule</code>, <code>column-rule</code></td></tr>
+                <tr><td>ouvrir une boîte jusqu’à la hauteur de son contenu, avec un mouvement</td><td><code>interpolate-size</code>, <code>calc-size()</code></td></tr>
+                <tr><td>répartir des éléments également sur les lignes</td><td><code>flex-wrap: balance</code></td></tr>
+                <tr><td>faire un carrousel sans script</td><td><code>::scroll-button()</code>, <code>::scroll-marker</code></td></tr>
+                <tr><td>donner à une boîte un autre contour qu’un rectangle</td><td><code>border-shape</code></td></tr>
+                <tr><td>commencer un paragraphe par une grande lettre</td><td><code>initial-letter</code></td></tr>
+            </tbody>
+        </table>
+        <p>
+            Dans une application, le moteur est celui que vous livrez : ce qui marche chez vous marche chez tout le monde. Si la même page est aussi un site,
+            pensez aux visiteurs qui ont un autre navigateur.
+        </p>
+
+        <h2>Interroger le moteur</h2>
+        <p>La page peut demander, dans ses styles ou dans un script. La réponse est celle du moteur qui la dessine :</p>
+        <Code text={"@supports (rule: 1px solid) {\n  .week { rule: 1px solid #17614a55; }\n}"}/>
+        <Code text={"if (CSS.supports('interpolate-size', 'allow-keywords')) { … }"}/>
+        <p>
+            La liste complète, propriété par propriété et valeur par valeur, est dans
+            le dépôt : <code>docs/css-support.md</code> et <code>docs/css-support-values.md</code>.
+        </p>
+    </Page>;
+}

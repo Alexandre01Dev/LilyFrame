@@ -3,29 +3,66 @@ import site.{Page, Lead, Run, InFroglet, InHtml, Care, Xref};
 
 export fun App(): Node {
     return <Page>
-        <Lead>Two things make an application: yours, in one file, and FrogLight, which opens it. Give both in one folder, and nobody has anything to install.</Lead>
-
-        <h2>Your part: one file</h2>
-        <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --build notes.lfb"/></InFroglet>
-        <InHtml><Run command="froglight --site notes --app --size 720x480 --build notes.lfb"/></InHtml>
-        <p>
-            <Xref page="learn/25-one-file">Lesson 25</Xref> makes this file step by step, and says what is in it. What is not in it: FrogLight, and the
-            permissions.
-        </p>
-
-        <h2>The other part: FrogLight and a way in</h2>
-        <p>
-            Nobody will type a command. What you give must open with a double-click, and pass the options in the place of the person: which file, and which
-            permissions. Each system has its form for that:
-        </p>
+        <Lead>What do you send, and to whom? Choose the line that looks like your case: each one is a command, and what the person has to do.</Lead>
         <table>
-            <thead><tr><th>System</th><th>What you send</th></tr></thead>
+            <thead><tr><th>Your case</th><th>What you make</th><th>What the person does</th></tr></thead>
             <tbody>
-                <tr><td><Xref page="platforms/macos">macOS</Xref></td><td>an application, <code>Pond notes.app</code>, with everything inside</td></tr>
-                <tr><td><Xref page="platforms/windows">Windows</Xref></td><td>a folder, compressed, with everything beside</td></tr>
-                <tr><td><Xref page="platforms/web">The web</Xref></td><td>an address: no FrogLight there, the browser does it</td></tr>
+                <tr><td>one application, for people who install nothing</td><td><a href="#folder">a folder with everything</a>, and from it a Mac application</td><td>a double-click</td></tr>
+                <tr><td>several applications for the same people, in a company or a school</td><td><a href="#shared">one small file each</a>, and one FrogLight for all</td><td>installs FrogLight once</td></tr>
+                <tr><td>a page to read, without a script</td><td><a href="#alone">a single program</a></td><td>a double-click</td></tr>
+                <tr><td>anybody, on any device</td><td><Xref page="platforms/web">a website</Xref></td><td>opens an address</td></tr>
+                <tr><td>a page inside a program or a game that you have already</td><td><Xref page="embed/index">LilyFrame in your program</Xref></td><td>opens your program, as before</td></tr>
+                <tr><td>a page with accounts, shared between people</td><td><Xref page="server/07-online">a server</Xref>, and <Xref page="server/06-desktop">a window</Xref> if you want one</td><td>opens an address, or your application</td></tr>
+                <tr><td>a telephone</td><td>an application for <Xref page="platforms/iphone">iPhone</Xref> or <Xref page="platforms/android">Android</Xref></td><td>installs it</td></tr>
             </tbody>
         </table>
+
+        <h2 id="folder">A folder with everything</h2>
+        <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --modular --build ready"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --size 720x480 --modular --build ready"/></InHtml>
+        <p>The folder <code>ready</code> is new, and holds:</p>
+        <table>
+            <thead><tr><th>File</th><th>What it is</th></tr></thead>
+            <tbody>
+                <tr><td><code>app.lfb</code></td><td>your application</td></tr>
+                <tr><td><code>FrogLightApp</code></td><td>the program that opens it, and the one to double-click</td></tr>
+                <tr><td><code>Engine</code></td><td>the graphics, as a library</td></tr>
+                <tr><td><code>lilyframe_jsbridge</code></td><td>JavaScript, only when a page has some</td></tr>
+            </tbody>
+        </table>
+        <p>
+            Move the folder as a whole: it depends on nothing outside. Add <code>--with-angle</code> when a page
+            uses <Xref page="reference/web/webgl">WebGL</Xref>.
+        </p>
+        <p>
+            On a Mac, people expect an application and not a folder: <Xref page="platforms/macos">On macOS</Xref> turns one into the other in one script.
+            On Windows, compress the folder: <Xref page="platforms/windows">On Windows</Xref>.
+        </p>
+
+        <h2 id="shared">One small file for each application</h2>
+        <InFroglet><Run command={"froglight --site notes --page notes.html --app --size 720x480 --shared --build notes.lfb\nfroglight --check-shared notes.lfb\nfroglight notes.lfb"}/></InFroglet>
+        <InHtml><Run command={"froglight --site notes --app --size 720x480 --shared --build notes.lfb\nfroglight --check-shared notes.lfb\nfroglight notes.lfb"}/></InHtml>
+        <p>
+            FrogLight is installed once on each computer, and each application is a file: the notes of the lessons take about 140 KB.
+            The option <code>--check-shared</code> says whether the FrogLight that is there can open the file. Ask before each update: an application goes with the version
+            of FrogLight that built it, so keep the old one until everything has moved.
+        </p>
+
+        <h2 id="alone">A single program</h2>
+        <Run command={"froglight --site leaflet --app --size 640x400 --standalone --build Leaflet.app"} on="macOS"/>
+        <Run command={"froglight --site leaflet --app --size 640x400 --standalone --build Leaflet.exe"} on="Windows"/>
+        <p>
+            One file for Windows and Linux, one application for macOS, with nothing beside it. It uses <strong>FrogLight Lite</strong>, a smaller version that
+            draws text, boxes, pictures and simple controls, and follows the size of the window. No script, no animation and no field to type in: it is
+            for a leaflet, a report, a help page. The command refuses a page that needs more, and the folder above takes it.
+        </p>
+
+        <h2>Let FrogLight choose</h2>
+        <Run command={"froglight --site leaflet --app --modular --auto --build ready"}/>
+        <p>
+            With <code>--auto</code>, FrogLight takes Lite when it is certain that the page needs nothing else, and the complete version as soon as there is a doubt.
+            It says which. <code>--auto</code> goes with <code>--modular</code> and with <code>--shared</code>.
+        </p>
 
         <h2>Before you send it</h2>
         <ol>
@@ -37,8 +74,8 @@ export fun App(): Node {
                 <strong>Open it from another place</strong>, the desktop or a USB key. An address that starts at your own home does not exist at somebody else’s.
             </li>
             <li>
-                <strong>Read the permissions again.</strong> They are in the launcher now, and the person will not see them. Give the smallest that works, as
-                in <Xref page="guides/permissions">Permissions</Xref>.
+                <strong>Read the permissions again.</strong> The file never gives itself one: they are typed, or written in the launcher as
+                on <Xref page="platforms/macos">macOS</Xref>. Give the smallest that works: see <Xref page="guides/permissions">Permissions</Xref>.
             </li>
             <li>
                 <strong>Say a version.</strong> The day somebody writes to you about a fault, the first question will be which one they have.
@@ -54,7 +91,8 @@ export fun App(): Node {
 
         <h2>To change it later</h2>
         <p>
-            Only <code>notes.lfb</code> changes. Send the new file alone: it takes the place of the old one, and the rest stays.
+            Only the <code>.lfb</code> changes. Send the new one alone: it takes the place of the old one, and the rest stays. For
+            the list of what to check each time, see <Xref page="guides/release">Prepare a release</Xref>.
         </p>
     </Page>;
 }

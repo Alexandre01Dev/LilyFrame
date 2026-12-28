@@ -442,15 +442,18 @@ a.lesson-line:hover .name { color: var(--lf-pink); }
     .contents-here a { display: block; padding: 5px 0; color: var(--lf-soft); }
     .contents-here a:hover { color: var(--lf-ink); }
 }
-@media (max-width: 1599px) { .search span, .search kbd { display: none; } }
+@media (max-width: 2199px) { .search span, .search kbd { display: none; } }
 /* Two sites beside this one: they are at the foot of the page too. */
-@media (min-width: 1161px) and (max-width: 1499px) { .site-bar .beside { display: none; } .site-bar .beside + * { margin-left: auto; } }
+@media (min-width: 1161px) and (max-width: 1699px) { .site-bar .beside { display: none; } .site-bar .beside + * { margin-left: auto; } }
 
-@media (min-width: 1161px) and (max-width: 1599px) {
+@media (min-width: 1161px) and (max-width: 2199px) {
     .site-bar { gap: 16px; }
     .site-bar :is(.turn, .search) { margin-left: -6px; }
     .site-bar nav { gap: 16px; }
 }
+/* Ten parts of the documentation in the bar: the version is at the foot of the page. */
+@media (min-width: 1161px) and (max-width: 1399px) { .site-bar .version-badge { display: none; } .site-bar nav { gap: 14px; } }
+@media (min-width: 1161px) and (max-width: 1259px) { .site-bar { gap: 12px; } .site-bar nav { gap: 11px; } }
 
 /* ---- The menus fold under the bar */
 

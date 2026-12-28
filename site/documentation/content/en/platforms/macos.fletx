@@ -1,13 +1,40 @@
 include std.dom;
-import site.{Page, Lead, Run, Xref, InFroglet, InHtml};
+import site.{Page, Lead, Run, Code, InFroglet, InHtml, Care, Xref};
 
 export fun App(): Node {
     return <Page>
-        <Lead>Check the notes on your Mac before you package them. Start from <Xref page="learn/01-window">lesson 1</Xref>.</Lead>
-        <p>In Terminal, go to the folder where you ran the lesson. With FrogLight on your path, draw the window without bringing it to the front.</p>
-        <InFroglet><Run command="froglight --site out --size 720x480 --hidden --capture notes.bmp"/></InFroglet>
-        <InHtml><Run command="froglight --site notes --size 720x480 --hidden --capture notes.bmp"/></InHtml>
-        <p>Open notes.bmp in Preview. On a Mac with two pixels per point, the picture measures 1440 by 960 pixels. If Terminal cannot find froglight, give the full path of the executable in double quotes.</p>
-        <p>Next, <Xref page="learn/25-one-file">make a single file</Xref> and check <Xref page="guides/package">what goes into the application</Xref>.</p>
+        <Lead>A Mac application is a folder whose name ends in <code>.app</code>. FrogLight prepares what goes inside, and a short script puts it in place, with your icon and your permissions.</Lead>
+
+        <h2>1. The folder with everything</h2>
+        <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --modular --build ready"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --size 720x480 --modular --build ready"/></InHtml>
+        <p>This is the application of <Xref page="learn/25-one-file">lesson 25</Xref>, with FrogLight beside it. See <Xref page="guides/package">Hand over your application</Xref> for the other forms.</p>
+
+        <h2>2. The application around it</h2>
+        <p>Write this in a file, <code>mac-app.sh</code>, beside <code>notes</code> and <code>ready</code>. First the folders and the icon:</p>
+        <Code file="mac-app.sh" text={"# From the folder \"ready\" that FrogLight made, a Mac application.\napp=\"Pond notes.app/Contents\"\nmkdir -p \"$app/MacOS\" \"$app/Resources\"\ncp -R ready/ \"$app/MacOS/\"\nsips -s format icns notes/icons/notes-256.png --out \"$app/Resources/notes.icns\" > /dev/null"}/>
+        <p>Then what a double-click starts. It is here that the permissions are given, in the place of the person:</p>
+        <InFroglet><Code file="mac-app.sh" text={"cat > \"$app/MacOS/pond-notes\" <<'START'\n#!/bin/sh\nhere=$(cd \"$(dirname \"$0\")\" && pwd)\nexec \"$here/FrogLightApp\" \"$here/app.lfb\" --app --size 720x480 \\\n  --grant froglet-native \"$@\"\nSTART\nchmod +x \"$app/MacOS/pond-notes\""}/></InFroglet>
+        <InHtml><Code file="mac-app.sh" text={"cat > \"$app/MacOS/pond-notes\" <<'START'\n#!/bin/sh\nhere=$(cd \"$(dirname \"$0\")\" && pwd)\nmkdir -p \"$HOME/PondNotes\"\nexec \"$here/FrogLightApp\" \"$here/app.lfb\" --app --size 720x480 \\\n  --grant fs=\"$HOME/PondNotes\" \"$@\"\nSTART\nchmod +x \"$app/MacOS/pond-notes\""}/></InHtml>
+        <p>And what macOS wants to know: the name, a name that nobody else has, the version, and which file to start.</p>
+        <Code file="mac-app.sh" text={"cat > \"$app/Info.plist\" <<'PLIST'\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n  <key>CFBundleName</key><string>Pond notes</string>\n  <key>CFBundleIdentifier</key><string>com.example.pond-notes</string>\n  <key>CFBundleShortVersionString</key><string>1.0</string>\n  <key>CFBundleExecutable</key><string>pond-notes</string>\n  <key>CFBundleIconFile</key><string>notes</string>\n  <key>CFBundlePackageType</key><string>APPL</string>\n  <key>NSHighResolutionCapable</key><true/>\n</dict></plist>\nPLIST"}/>
+        <Run command={"sh mac-app.sh"}/>
+        <p>Double-click on <strong>Pond notes</strong>. Move it to another folder, and open it again: it carries everything with it.</p>
+
+        <h2>3. Sign it</h2>
+        <p>On your own Mac, this is enough:</p>
+        <Run command={"codesign --force --deep --sign - \"Pond notes.app\""}/>
+        <p>
+            On somebody else’s, macOS stops an application that it does not know. To open it like any other, it must be signed with a certificate from an Apple developer
+            account, then checked by Apple: replace the dash with the name of your certificate, and send the result with <code>xcrun notarytool</code>. Sign last: a file changed afterwards breaks the signature.
+        </p>
+        <Care>
+            The application is for the kind of processor that built it, Apple or Intel. Build one on each kind that you serve.
+        </Care>
+
+        <h2>Look at it without a window</h2>
+        <p>The launcher passes on what you add, so the application can take a picture of itself:</p>
+        <Run command={"\"Pond notes.app/Contents/MacOS/pond-notes\" --hidden --capture notes.bmp"}/>
+        <p>On a Mac with two pixels per point, the picture measures 1440 by 960 pixels.</p>
     </Page>;
 }

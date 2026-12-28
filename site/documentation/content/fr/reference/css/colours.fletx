@@ -1,4 +1,4 @@
-// from: 66233f16
+// from: 10af7cfd
 include std.dom;
 import site.{Page, Lead, Example, Care, Xref};
 
@@ -30,6 +30,7 @@ export fun App(): Node {
             <thead><tr><th>Fonction</th><th>Ce qu’elle donne</th></tr></thead>
             <tbody>
                 <tr><td><code>color-mix(in oklab, red 30%, blue)</code></td><td>un mélange de deux couleurs</td></tr>
+                <tr><td><code>alpha(from var(--leaf) / 40%)</code></td><td>la même couleur, transparente</td></tr>
                 <tr><td><code>rgb(from var(--leaf) r g b / 40%)</code></td><td>les canaux d’une couleur, pour en changer un ; de même avec <code>hsl()</code>, <code>oklch()</code> et les autres</td></tr>
                 <tr><td><code>light-dark(#1d3326, #e8f0ea)</code></td><td>la première le jour, la seconde la nuit</td></tr>
                 <tr><td><code>contrast-color(var(--leaf))</code></td><td>noir ou blanc, celui qui se lit sur cette couleur</td></tr>

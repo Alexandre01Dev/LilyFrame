@@ -1,15 +1,42 @@
 include std.dom;
-import site.{Page, Lead, Run, Xref};
+import site.{Page, Lead, Run, InFroglet, InHtml, Care, Xref};
 
 export fun App(): Node {
     return <Page>
-        <Lead>Prepare a folder that can move with the application. Start with the file you made in <Xref page="learn/25-one-file">lesson 25</Xref>.</Lead>
-        <h2>What goes in the folder?</h2>
-        <ol><li>Take the Windows version of FrogLight and keep its companion files beside the executable.</li>
-        <li>Add notes.lfb. Open PowerShell in this folder.</li></ol>
-        <Run command="./froglight.exe notes.lfb"/>
-        <p>Check the title before trying to save anything. This command grants no access to your documents. If the application needs files, review <Xref page="guides/permissions">Permissions</Xref>.</p>
+        <Lead>On Windows, an application is a folder that you compress, or a small launcher beside your file. Start from the notes of <Xref page="learn/25-one-file">lesson 25</Xref>.</Lead>
+
+        <h2>A folder that needs nothing</h2>
+        <InFroglet><Run command="froglight --site notes --page notes.html --app --size 720x480 --modular --build ready" on="Windows"/></InFroglet>
+        <InHtml><Run command="froglight --site notes --app --size 720x480 --modular --build ready" on="Windows"/></InHtml>
+        <p>
+            The folder holds <code>FrogLightApp.exe</code>, its libraries and <code>app.lfb</code>. Compress it whole and send it: the person extracts it, and double-clicks
+            on <code>FrogLightApp.exe</code>. It opens the <code>app.lfb</code> that is beside it.
+        </p>
+        <p>
+            A double-click gives no permission. If the application needs files, put a <code>Notes.cmd</code> in the folder, which gives them:
+        </p>
+        <InFroglet><Run command={"start \"\" \"%~dp0FrogLightApp.exe\" \"%~dp0app.lfb\" --app --grant froglet-native"} on="Windows"/></InFroglet>
+        <InHtml><Run command={"start \"\" \"%~dp0FrogLightApp.exe\" \"%~dp0app.lfb\" --app --grant fs=\"%USERPROFILE%\\PondNotes\""} on="Windows"/></InHtml>
+        <p><code>%~dp0</code> is the folder where the file is: it works wherever the person puts it. See <Xref page="guides/permissions">Permissions</Xref>.</p>
+
+        <h2>A launcher, for several applications</h2>
+        <p>When the same people have several of your applications, install FrogLight once and send two small files for each. Give <code>--build</code> a name that ends in <code>.exe</code>:</p>
+        <Run command="froglight --site notes --app --shared --build Notes.exe" on="Windows"/>
+        <p>
+            You get <code>Notes.exe</code>, the launcher, and <code>Notes.lfb</code>, the application. Keep them together, with the same name. The launcher
+            looks for FrogLight in the folder named by <code>FROGLIGHT_RUNTIME_HOME</code>, then
+            in <code>FrogLight\runtimes</code> under <code>%LOCALAPPDATA%</code> and <code>%ProgramFiles%</code>. It checks each file of FrogLight before it starts.
+        </p>
+        <p>The launcher is for Windows 10 and 11, on 64-bit Intel and AMD processors.</p>
+
+        <h2>Sign what you send</h2>
+        <p>
+            Windows warns the person before it opens a program that nobody has signed. Sign your <code>.exe</code> with your certificate, once FrogLight has written it. The signature
+            does not cover the <code>.lfb</code> beside it: send both by a way that you trust.
+        </p>
+        <Care>Do not sign a program made with <code>--standalone</code>: the page is at its end, and a signature added after it would hide it. Send a folder instead.</Care>
+
         <h2>Test the copy</h2>
-        <p>Compress the whole folder. Extract it under another name and repeat the command there. If a library is missing, compare the extracted folder with the original FrogLight folder.</p>
+        <p>Compress the folder, extract it under another name, and open it there. If a library is missing, compare the two folders. The other forms are in <Xref page="guides/package">Hand over your application</Xref>.</p>
     </Page>;
 }

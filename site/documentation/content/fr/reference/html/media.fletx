@@ -1,4 +1,4 @@
-// from: a8423760
+// from: 5df09261
 include std.dom;
 import site.{Page, Lead, Example, Yet};
 
@@ -94,6 +94,7 @@ export fun App(): Node {
         </table>
         <p>Au départ : un cadre avec une bordure de 2 px.</p>
         <p>Attention. Écrivez <code>border: 0</code> pour retirer le cadre.</p>
+        <p>Quand les deux pages viennent de votre dossier, elles peuvent se parler : <code>contentWindow</code> et <code>contentDocument</code> depuis l’extérieur, <code>parent</code> depuis l’intérieur. Attendez d’abord l’événement <code>load</code>.</p>
         <h3 id="el-embed"><code>&lt;embed&gt;</code></h3>
         <p>Un fichier montré dans la page, une image par exemple.</p>
         <table>
