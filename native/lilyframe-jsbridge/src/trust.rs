@@ -144,6 +144,10 @@ pub fn check(world: &World, kind: i32, op: &str, arg: &[u8]) -> Result<bool, Str
         }
         return Ok(true);
     }
+    // A file input's dialog, on the user's gesture: an iframe's too, as in browsers.
+    if op == "files.choose" && kind != REALM_WORKER && !world.activation_fresh() {
+        return Err("NotAllowedError: File chooser dialog can only be shown with a user activation.".into());
+    }
     // The menu bar (`lilyframe.menu`): the page's own realm.
     if let Some(rest) = op.strip_prefix("menu.") {
         if !main {

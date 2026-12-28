@@ -114,6 +114,12 @@
       }
       return data ? textInput({ init: { data } }) : 'handled';
     }
+    // (A word chosen in place of another: `from` is where it starts in a field's value; in an editing host, it is selected.)
+    if (m.type === 'correct') {
+      settleComposition();
+      if (editable(focused)) return editText(focused, from, from + count, data, 'insertReplacementText', data) ? 'handled' : '';
+      return typeText(data, 'insertReplacementText') ? 'handled' : '';
+    }
     const last = m.type === 'commit' || data === '';
     // (Its text taken out by a script or a key: it is no more, and Blink tells nothing of it.)
     if (composition && composition.text !== '' && !composedSpan()) composition = null;

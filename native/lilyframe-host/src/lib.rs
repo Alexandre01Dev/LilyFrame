@@ -95,6 +95,7 @@ pub mod switches;
 pub mod view_link;
 pub mod view_pages;
 pub mod shadow;
+mod spelling;
 mod slider;
 pub mod style;
 pub mod svg;
@@ -103,6 +104,7 @@ mod svg_pointer;
 mod text_stroke;
 #[cfg(test)]
 mod test_host;
+mod text_at;
 pub mod text_lines;
 pub mod trace;
 pub mod truetype;
@@ -120,6 +122,7 @@ pub use lilyframe_compiler::fallback as font_fallback;
 pub use lilyframe_compiler::html::{TopEnd, top_of};
 pub use lilyframe_compiler::site::late_fonts;
 pub use lilyframe_compiler::prepared;
+pub use lilyframe_compiler::site::full_path;
 /// A page's files whose names are gone, read as the others are.
 pub use lilyframe_compiler::held as held_files;
 pub use lilyframe_compiler::cascade::kept;
@@ -165,6 +168,7 @@ pub use lilyframe_compiler::var_instance::prepare_ui_font;
 
 /// The device pages are shown on (platform, form factor, touch, safe area): what the host says, pages adapt to.
 pub use lilyframe_compiler::device;
+pub use text_at::{MenuAt, WordAt};
 pub use input::{Pointer, PointerKind, keys, pinch_phase, scroll_phase};
 
 use std::collections::HashMap;

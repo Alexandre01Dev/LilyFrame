@@ -95,6 +95,8 @@ struct HostState {
     console: Vec<String>,
     titles: Vec<String>,
     icons: Vec<String>,
+    /// The user's answer to a script's box (`message`), None: nobody is there.
+    message: Option<&'static str>,
     /// How many times the page read the clipboard, and what it asked the host to open.
     clipboard_reads: u32,
     opened: Vec<String>,
@@ -104,6 +106,8 @@ struct HostState {
     realms: Vec<(String, i32)>,
     /// Each operation with what it carried.
     asked: Vec<(String, String)>,
+    /// Its page is of a folder whose files a path from the root names too (`site.rooted`).
+    rooted: bool,
     navigated: Vec<String>,
     /// A page laid out, by host id: `box` and `layout` answer where each element shows, the window's scroll and the
     /// scroll of the boxes around it counted, as the hosts do. Others get the fixed answers below.
@@ -319,6 +323,11 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             Some(if arg.contains("kept.html") { "1" } else { "goes" }.to_string())
         }
         "fs.available" => Some("1".to_string()),
+        // (A box the user takes a while to answer.)
+        "message" => state.message.map(|answer| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            answer.to_string()
+        }),
         // (A text control's characters, each 10 px wide.)
         "edit.field" => crate::json::Json::parse(arg).ok().and_then(|a| a.array().first()?.num()).map(|x| ((x / 10.0).round() as i64).to_string()),
         // (Taken, as lilyframe-host takes them: frames.rs carries them to the other world; dropped, as it drops one
@@ -602,6 +611,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             "../assets/entry.js" | "/site/assets/entry.js" => Some(ENTRY_MODULE.to_string()),
             _ => None,
         },
+        // The site's folder, for a path from the root that names a file of it.
+        "site.rooted" => (state.rooted && matches!(arg, "/lib/counter.js" | "/lib/app.js")).then(|| "file:///site".to_string()),
         _ => None,
     };
     if let Some(text) = answer {
@@ -2414,6 +2425,34 @@ fn an_endless_script_is_stopped_and_the_world_goes_on() {
     let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"loop.js".as_ptr(), 0) };
     assert_eq!(status, LFJS_INTERRUPTED);
     assert_eq!(w.eval("1 + 1"), "2");
+}
+
+/// `alert`, `confirm` and `prompt` wait for the user and give their answer; that time is not the script's, which its budget
+/// stops all the same afterwards.
+#[test]
+fn a_script_waits_for_the_users_answer() {
+    let mut w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    unsafe { lfjs_set_budget(w.js, 60) };
+    w.host.message = Some("1");
+    assert_eq!(w.eval("String([alert('a\\r\\nb'), alert(), alert(undefined), confirm('Sure?')])"), ",,,true");
+    let asked: Vec<&str> = w.host.asked.iter().filter(|(op, _)| op == "message").map(|(_, arg)| arg.as_str()).collect();
+    assert!(asked[0].contains(r#""kind":"alert""#) && asked[0].contains(r#""text":"a\nb""#) && !asked[0].contains("value"), "{}", asked[0]);
+    assert!(asked[1].contains(r#""text":"""#) && asked[2].contains(r#""text":"undefined""#), "{asked:?}");
+    w.host.message = Some("1Ann, 3");
+    assert_eq!(w.eval("prompt('Who?', 'me') + (document.querySelectorAll('*').length > 5)"), "Ann, 3true");
+    assert!(w.host.asked.last().unwrap().1.contains(r#""value":"me""#), "{:?}", w.host.asked.last());
+    w.host.message = Some("1");
+    assert_eq!(w.eval("prompt('Who?') === ''"), "true");
+    w.host.message = Some("0");
+    assert_eq!(w.eval("String([confirm(), prompt('Who?')])"), "false,");
+    let code = "confirm('Go on?'); for (;;) {}";
+    assert_eq!(unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"loop.js".as_ptr(), 0) }, LFJS_INTERRUPTED);
+    // Nobody there: the console says what was asked, and the script goes on as if it had been closed.
+    w.host.message = None;
+    assert_eq!(w.eval("String([confirm('Delete?'), prompt('Who?') === null])"), "false,true");
+    assert!(w.host.console.iter().any(|l| l.contains("confirm: Delete?")), "{:?}", w.host.console);
 }
 
 #[test]
@@ -4755,6 +4794,25 @@ fn a_module_in_a_folder_imports_from_its_folder() {
     assert!(w.host.asked.iter().any(|(op, arg)| op == "script.load" && arg == "/site/lib/counter.js"), "{:?}", w.host.asked);
 }
 
+/// In a page of a folder, a module named from the root (`/lib/app.js`, as Vite's builds name theirs) is its site's file: what
+/// it imports is read beside it, and the same file named another way is the same module, run once.
+#[test]
+fn a_module_named_from_the_root_is_a_file_of_the_site() {
+    let mut w = World::new();
+    w.host.rooted = true;
+    const PAGE: &str = r##"{"href":"file:///site/m.html","document":{"i":0,"t":"#document","c":[
+     {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+      {"i":3,"t":"script","a":{"type":"module","src":"/lib/app.js"}}
+     ]}]}]}}"##;
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let both = "const a = await import('/lib/counter.js'), b = await import('./lib/counter.js'); return [a === b, globalThis.counterRuns].join();";
+    assert_eq!(settle(&w, both), "\"true,1\"", "{:?}", w.host.console);
+    let loaded: Vec<_> = w.host.asked.iter().filter(|(op, _)| op == "script.load").map(|(_, arg)| arg.as_str()).collect();
+    assert_eq!(loaded, ["/lib/app.js", "/site/lib/counter.js"], "{:?}", w.host.console);
+    assert_eq!(w.call("__lily_module_url", "/site/lib/counter.js"), "file:///site/lib/counter.js");
+}
+
 /// A classic script whose src is a relative path into a folder (`lib/importer.js`) reads its import()'s specifier
 /// (`./counter.js`) against its own address (`/site/lib/`), not the document's (`/site/`), as a browser does.
 #[test]
@@ -7082,8 +7140,12 @@ mod autofocus;
 mod composition;
 #[path = "tests_editing.rs"]
 mod editing;
+#[path = "tests_validity.rs"]
+mod validity;
 #[path = "tests_pressed.rs"]
 mod pressed;
+#[path = "tests_menu.rs"]
+mod menu;
 #[path = "tests_field_caret.rs"]
 mod field_caret;
 #[path = "tests_fields.rs"]

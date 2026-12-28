@@ -141,6 +141,13 @@ impl AppManifest {
             .unwrap_or("standalone")
     }
 
+    /// Whether the app says it has a window of its own (`display`, `display_override`), a browser's tab apart: what makes
+    /// a page a bundle is built from an application without `--app`.
+    pub fn has_its_window(&self) -> bool {
+        const MODES: [&str; 5] = ["fullscreen", "standalone", "minimal-ui", "window-controls-overlay", "browser"];
+        self.display_override.iter().chain(&self.display).find(|m| MODES.contains(&m.as_str())).is_some_and(|m| m != "browser")
+    }
+
     /// Whether the app asks for the whole screen on a phone or a tablet, as Chrome on Android's installed app does:
     /// the first of `display_override` a phone's window has (`fullscreen`, `standalone`, `minimal-ui`, `browser`) is
     /// `fullscreen`, else `display` is. The system bars are then hidden (`SystemBars::AllHidden`).
@@ -734,6 +741,15 @@ mod tests {
         assert_eq!(AppManifest::parse(r#"{"display":"minimal-ui"}"#).unwrap().display_mode(), "minimal-ui");
         assert_eq!(AppManifest::parse(r#"{"display":"fullscreen"}"#).unwrap().display_mode(), "standalone");
         assert_eq!(AppManifest::parse("{}").unwrap().display_mode(), "standalone");
+        for (manifest, window) in [
+            (r#"{"display":"fullscreen"}"#, true),
+            (r#"{"display":"browser","display_override":["tabbed","minimal-ui"]}"#, true),
+            (r#"{"display":"standalone","display_override":["browser"]}"#, false),
+            (r#"{"display":"window"}"#, false),
+            ("{}", false),
+        ] {
+            assert_eq!(AppManifest::parse(manifest).unwrap().has_its_window(), window, "{manifest}");
+        }
         assert!(AppManifest::parse("[1]").is_none());
     }
 

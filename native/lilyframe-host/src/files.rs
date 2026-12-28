@@ -208,7 +208,17 @@ pub fn within_site_granted(root: &str, address: &str, granted: &[PathBuf]) -> Op
     if !cfg!(windows) && !path.starts_with(['/', '\\']) {
         return None;
     }
-    inside_site_granted(root, path, granted)
+    inside_site_granted(root, path, granted).or_else(|| from_site_root(root, path))
+}
+
+/// The site's file a path from the root names (`/assets/a.js`, which a page's address makes `file:///assets/a.js`, on Windows
+/// `file:///C:/assets/a.js`): the site's folder is its root, as it is for a page's style sheets and scripts
+/// (`site::resolve`). A file that is there only, and confined as any other.
+pub fn from_site_root(root: &str, path: &str) -> Option<String> {
+    let path = if path.as_bytes().get(1) == Some(&b':') { &path[2..] } else { path };
+    let below = path.strip_prefix(['/', '\\']).filter(|p| !p.starts_with(['/', '\\']))?;
+    let full = inside_site(root, &format!("{}/{below}", site_root(root)?.trim_end_matches('\\')))?;
+    Path::new(&*lilyframe_compiler::site::os_path(&full)).is_file().then_some(full)
 }
 
 /// The page of the site `root` an address names (`file:///C:/site/sub/b.html`), as a host opens a page of it: relative
@@ -862,6 +872,14 @@ mod tests {
         }
         for address in &outside {
             assert_eq!(inside(address), None, "{address}");
+        }
+        // A path from the root is from the site's folder, when a file is there: never one above it nor through a link out.
+        std::fs::write(base.join("site").join("out").join("chunk 1.js"), b"").unwrap();
+        for rooted in ["file:///out/chunk%201.js", "/out/chunk%201.js?v=1", "file:///out/../out/chunk%201.js"] {
+            assert_eq!(inside(rooted), full(&format!("{site}/out/chunk 1.js")), "{rooted}");
+        }
+        for not_there in ["/out", "/out/other.js", "/../secret/key.txt", "/%2e%2e/secret/key.txt", "/link/key.txt", "//out/chunk%201.js"] {
+            assert_eq!(inside(not_there), None, "{not_there}");
         }
         // A site that is not there holds nothing.
         let missing = base.join("missing").to_string_lossy().into_owned();

@@ -432,6 +432,7 @@ impl Features {
             h.write_u8(1 | (e.indeterminate as u8) << 1 | (selector::disabled(dom, id) as u8) << 2);
             let empty = e.children.iter().all(|&c| dom[c].text.as_deref().unwrap_or("").is_empty());
             h.write_u8(empty as u8);
+            h.write_u64(text(4, e.chosen.as_deref().unwrap_or("")));
             // (The one a list shows may say nothing of it, and depends on the others.)
             if e.tag == "option" {
                 h.write_u8(selector::option_chosen(dom, id) as u8);

@@ -5,7 +5,8 @@
 //!
 //! The decisions are in the user's own folder (`%LOCALAPPDATA%\LilyFrame\approvals.txt`, `$XDG_DATA_HOME` or
 //! `~/.local/share/lilyframe` elsewhere; `LILYFRAME_APPROVALS` in its place for a test), one line each:
-//! `<key> allow|deny <folder>`, the key a digest of the folder and the request.
+//! `<key> allow|refuse <folder>`, the key a digest of the folder and the request. (`deny` before 28 December 2026: off Windows,
+//! where nothing asked then, nobody gave that answer, and the user is asked.)
 
 use std::path::{Path, PathBuf};
 
@@ -49,9 +50,12 @@ pub fn decision(app: &Path, request: &str) -> Option<bool> {
     let k = app_key(app, request);
     text.lines().rev().find_map(|line| {
         let mut words = line.split(' ');
-        (words.next() == Some(k.as_str())).then(|| words.next() == Some("allow"))
+        (words.next() == Some(k.as_str())).then(|| words.next()).flatten().filter(|&word| word != "deny" || DENY_WAS_ANSWERED).map(|word| word == "allow")
     })
 }
+
+/// Whether a refusal written `deny` was the user's.
+const DENY_WAS_ANSWERED: bool = cfg!(windows);
 
 /// Keeps the user's decision.
 pub fn remember(app: &Path, request: &str, allow: bool) -> Result<(), String> {
@@ -61,7 +65,7 @@ pub fn remember(app: &Path, request: &str, allow: bool) -> Result<(), String> {
     }
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| e.to_string())?;
-    writeln!(f, "{} {} {}", app_key(app, request), if allow { "allow" } else { "deny" }, app.display()).map_err(|e| e.to_string())
+    writeln!(f, "{} {} {}", app_key(app, request), if allow { "allow" } else { "refuse" }, app.display()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -82,6 +86,9 @@ mod tests {
         assert_eq!(decision(&dir.join(".."), "fs, pty"), None, "another folder");
         remember(&dir, "fs, pty", false).unwrap();
         assert_eq!(decision(&dir, "fs, pty"), Some(false), "the last decision");
+        // A refusal of before that no user gave, where nothing asked.
+        std::fs::write(&file, format!("{} deny {}\n", app_key(&dir, "fs"), dir.display())).unwrap();
+        assert_eq!(decision(&dir, "fs"), cfg!(windows).then_some(false));
         unsafe { std::env::remove_var("LILYFRAME_APPROVALS") };
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -16,6 +16,8 @@ pub struct Field {
     typing: bool,
     /// Set by every edit; the host clears it once it has shown the new value.
     pub changed: bool,
+    /// What the user's checker found in it (spelling.rs).
+    pub(crate) spelling: Option<Box<crate::spelling::Spelling>>,
 }
 
 fn clean(kind: FieldKind, text: &str) -> Vec<char> {
@@ -27,7 +29,7 @@ impl Field {
     pub fn new(spec: FieldSpec) -> Self {
         let value = clean(spec.kind, &spec.value);
         let n = value.len();
-        Self { spec, value, caret: n, anchor: n, undo: Vec::new(), redo: Vec::new(), typing: false, changed: false }
+        Self { spec, value, caret: n, anchor: n, undo: Vec::new(), redo: Vec::new(), typing: false, changed: false, spelling: None }
     }
 
     pub fn multiline(&self) -> bool {
@@ -49,6 +51,12 @@ impl Field {
     pub fn selected_text(&self) -> String {
         let (a, b) = self.selection();
         self.value[a..b].iter().collect()
+    }
+
+    /// The character at `units` UTF-16 units of the value, as the DOM counts.
+    pub fn rank(&self, units: usize) -> usize {
+        let mut left = units;
+        self.value.iter().take_while(|c| left >= c.len_utf16() && { left -= c.len_utf16(); true }).count()
     }
 
     pub fn value_string(&self) -> String {
@@ -288,6 +296,7 @@ mod tests {
             read_only: false,
             disabled: false,
             native_look: true,
+            spelling_off: false,
             max_length: -1,
             value_rgba: 0,
             placeholder_rgba: 0,

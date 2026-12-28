@@ -20,6 +20,9 @@ pub enum Composing {
     Commit { text: String },
     /// `text` is typed in place of the `count` units that start `from` before the caret.
     Replace { text: String, from: u32, count: u32 },
+    /// `text` is chosen in place of a word (a spelling's suggestion), the `count` UTF-16 units from `start` in a field's
+    /// value; in an editing host, in place of what is selected.
+    Correct { text: String, start: u32, count: u32 },
 }
 
 impl Composing {
@@ -41,6 +44,7 @@ impl Composing {
             Composing::Mark { text, from, count } => ("mark", format!("\"x\":{},\"f\":{from},\"n\":{count}", json::quote(text))),
             Composing::Commit { text } => ("commit", format!("\"x\":{}", json::quote(text))),
             Composing::Replace { text, from, count } => ("replace", format!("\"x\":{},\"f\":{from},\"n\":{count}", json::quote(text))),
+            Composing::Correct { text, start, count } => ("correct", format!("\"x\":{},\"f\":{start},\"n\":{count}", json::quote(text))),
         };
         format!("{{\"e\":\"compose\",\"w\":\"{what}\",{more},\"t\":{sent}}}")
     }
@@ -54,6 +58,7 @@ impl Composing {
             "mark" => Composing::Mark { text: text()?, from: n("f"), count: n("n") },
             "commit" => Composing::Commit { text: text()? },
             "replace" => Composing::Replace { text: text()?, from: n("f"), count: n("n") },
+            "correct" => Composing::Correct { text: text()?, start: n("f"), count: n("n") },
             _ => return None,
         })
     }
@@ -129,6 +134,17 @@ impl View {
                 }
                 text
             }
+            Composing::Correct { text, start, count } => {
+                if let Some(n) = self.editing
+                    && let Some(f) = self.fields.get_mut(&n)
+                {
+                    (f.anchor, f.caret) = (f.rank(*start as usize), f.rank((*start + *count) as usize));
+                    if f.insert(text) {
+                        self.field_edited(n);
+                    }
+                }
+                return;
+            }
         };
         for c in text.chars() {
             self.text(host, c as u32);
@@ -148,6 +164,7 @@ mod tests {
             Composing::Mark { text: String::new(), from: 0, count: 0 },
             Composing::Commit { text: "ê".into() },
             Composing::Replace { text: "é".into(), from: 1, count: 1 },
+            Composing::Correct { text: "grenouille".into(), start: 4, count: 10 },
         ] {
             let sent = c.to_json(7);
             assert_eq!(Composing::parse(&json::parse(&sent).unwrap()), Some(c), "{sent}");

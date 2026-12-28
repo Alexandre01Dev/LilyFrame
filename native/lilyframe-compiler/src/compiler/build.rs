@@ -1124,8 +1124,9 @@ impl Compilation {
         label.text_align = "center".into();
         let pick = self.text_leaf(pick, &label);
         self.tree.add(face, &[pick]);
-        let nothing = self.text_leaf(nothing, &shown);
-        self.tree.add(node, &[face, nothing]);
+        let chosen = self.dom[element].chosen.clone();
+        let said = self.text_leaf(chosen.as_deref().unwrap_or(nothing), &shown);
+        self.tree.add(node, &[face, said]);
     }
 
     /// The widest of a date part's texts in the field's face (0 when the host measures none).
@@ -2309,7 +2310,21 @@ impl Compilation {
         field.caret_rgba = c.caret_color.unwrap_or(c.color);
         field.focus = Some(focus);
         field.native_look = native;
+        field.spelling_off = self.spelling_off(element);
         Some(field)
+    }
+
+    /// What the nearest `spellcheck` says, the element's own or one around it (HTML, 6.8.7): on without one.
+    fn spelling_off(&self, element: ElementId) -> bool {
+        let mut at = Some(element);
+        while let Some(e) = at {
+            match self.dom[e].attr("spellcheck").map(|v| v.to_ascii_lowercase()).as_deref() {
+                Some("false") => return true,
+                Some("true" | "") => return false,
+                _ => at = self.dom[e].parent,
+            }
+        }
+        false
     }
 
     /// Gives an anonymous box the strut of `c`'s font, and how its line height is to be read: 0 is `normal`'s without it.

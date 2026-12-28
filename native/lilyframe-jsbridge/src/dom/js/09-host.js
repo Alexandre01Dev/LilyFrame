@@ -456,6 +456,18 @@
     if (!m) { fireEvent(G, new MessageEvent('messageerror', { data: null, origin, source })); return; }
     fireEvent(G, postedMessage('message', { data: m.data, origin, source, ports: m.ports }));
   }
+  // alert, confirm and prompt: a box of the system's, the script waiting for its answer ('message', lilyframe-host's): what
+  // was typed, null when it was closed. Where nobody can answer (a capture, no such box here), a line in the console, and as
+  // one closed; an iframe from another site has none either, as in browsers.
+  const askUser = (kind, text, value) => {
+    const web = (o) => /^https?:/.test(o), origin = G.location.origin, words = wordsSaid();
+    const foreign = pageAncestors.some((o) => o !== origin && (web(o) || web(origin)));
+    const title = web(origin) ? G.location.host : documentObject.title || words.page;
+    const answer = foreign ? '' : hostCall('message', { kind, title, text: text.replace(/\r\n?/g, '\n'), value, cancel: words.cancel });
+    if (typeof answer === 'string' && answer !== '') return answer[0] === '1' ? answer.slice(1) : null;
+    hostCall('console', ['info', kind + ': ' + text]);
+    return null;
+  };
   const globals = {
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
     document: documentObject, history, navigator: navigatorObject, screen: screenObject, console: consoleObject,
@@ -479,9 +491,12 @@
     cancelIdleCallback: clearTimer,
     structuredClone, postMessage, fetch, matchMedia, getComputedStyle, getSelection, reportError: (e) => reportException(e),
     atob: atobImpl, btoa: btoaImpl, Worker,
-    alert: (m) => hostCall('console', ['info', 'alert: ' + (m === undefined ? '' : String(m))]),
-    confirm: (m) => { hostCall('console', ['info', 'confirm: ' + (m === undefined ? '' : String(m))]); return false; },
-    prompt: (m) => { hostCall('console', ['info', 'prompt: ' + (m === undefined ? '' : String(m))]); return null; },
+    alert: (...said) => { askUser('alert', said.length ? String(said[0]) : ''); },
+    confirm: (...said) => askUser('confirm', said[0] === undefined ? '' : String(said[0])) !== null,
+    prompt: (...said) => {
+      const text = said[0] === undefined ? '' : String(said[0]);
+      return askUser('prompt', text, said[1] === undefined ? '' : String(said[1]).replace(/[\r\n]/g, ''));
+    },
     print() {}, stop() {}, focus() {}, blur() {}, close() {}, captureEvents() {}, releaseEvents() {},
     // On a gesture only, as browsers block popups (or with the host's `open-external`); the host decides what it opens
     // (http, https, mailto: lilyframe-host's external::allowed), and the bridge checks it natively too (trust.rs).
@@ -498,7 +513,7 @@
     MessageEvent, HashChangeEvent, PopStateEvent, StorageEvent, ProgressEvent, SubmitEvent, ToggleEvent, CommandEvent, PageTransitionEvent, PageRevealEvent, PageSwapEvent,
     Node, Element, CharacterData, Text, CDATASection, Comment, ProcessingInstruction, DocumentType, DocumentFragment, ShadowRoot, Attr,
     Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap,
-    HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, SVGElement, SVGGraphicsElement,
+    HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, FileList, SVGElement, SVGGraphicsElement,
     SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, CustomStateSet, ValidityState, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection, DataTransfer,
     DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, DOMQuad, WebKitCSSMatrix: DOMMatrix,
     SVGAnimatedString, SVGTransform, SVGTransformList, SVGLength, SVGPointList, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, SVGRect: DOMRect, DOMParser, XMLSerializer, NodeFilter, NodeIterator, TreeWalker,
@@ -856,6 +871,7 @@
     let a;
     try { a = hostParse(text); } catch { return; }
     if (a === null || typeof a !== 'object') return;
+    if (a.files !== undefined) { filesChosen(a); return; }
     const waiting = powers.dialogTake(a.id);
     if (!waiting) return;
     const list = powers.isArray(a.paths) ? a.paths : [];
@@ -1211,9 +1227,16 @@
     try {
       const u = new URL(url);
       const page = new URL(currentURL());
-      if (u.protocol === page.protocol && u.host === page.host && !u.hash) return u.pathname + u.search;
+      if (u.protocol === page.protocol && u.host === page.host && !u.hash) return (page.protocol === 'file:' ? fromSiteRoot(u.pathname, page.pathname) : u.pathname) + u.search;
     } catch { /* not a URL */ }
     return url;
+  }
+  // In a page of a folder, a path from the root (`/assets/index.js`, as Vite writes them) is from the site's folder, as it
+  // is for a style sheet or a classic script. The module has its file's name, whichever way it is named: one module.
+  function fromSiteRoot(path, page) {
+    if (path.startsWith(page.slice(0, page.lastIndexOf('/') + 1))) return path;
+    const root = hostCall('site.rooted', path);
+    return root ? new URL(root).pathname.replace(/\/$/, '') + path.replace(OWN_DRIVE, '/') : path;
   }
   // A file: path from the root takes the page's Windows drive letter, unless it has its own: only then does it differ
   // from a path on an http page.
@@ -2194,7 +2217,7 @@
   // menu, the wheel, the pointer captured; a key's default action in a text control (typing, deleting, moving the caret,
   // selecting, the clipboard's events), Tab, Enter on a button or a link. Both hosts share it. ----
   const input = { hovered: 0, down: 0, downButton: -1, downAt: 0, downX: 0, downY: 0, clicks: 0, buttons: 0, x: 0, y: 0,
-    suppressMouse: false, suppressClick: false, captured: 0 };
+    suppressMouse: false, suppressClick: false, captured: 0, menu: false };
   const isElementId = (n) => !!n && N.kind(n) === 1;
   // An element and its ancestors, across shadow roots, innermost first.
   function composedChain(id) {
@@ -2452,6 +2475,17 @@
     holdActive(id);
     return true;
   }
+  // The context menu's event, and what the host's own menu is told after it: nothing once the page cancelled it, else the
+  // addresses of the link and of the image under the pointer.
+  function contextMenu(target, m, button) {
+    if (!fireEvent(wrap(target), pointerEvent('contextmenu', m, { button, detail: 0 }))) return '\n';
+    const said = {};
+    for (const n of composedChain(target)) {
+      if (said.link === undefined && (isHtml(n, 'a') || isHtml(n, 'area')) && getA(n, 'href') !== null) said.link = wrap(n).href;
+    }
+    if (isHtml(target, 'img')) said.image = wrap(target).currentSrc || wrap(target).src;
+    return '\n' + JSON.stringify(said);
+  }
   function pointerInput(m) {
     const i = m.init || {};
     const touch = i.pointerType === 'touch';
@@ -2493,6 +2527,9 @@
       case 'down': {
         input.buttons |= BUTTON_BITS[button] || 0;
         if (!captured && !touch) hoverTo(under, m);
+        // (macOS opens a context menu at the press, for the main button with Control too, which then clicks nothing.)
+        const menu = lilyMacintosh && (button === 2 || (button === 0 && !!i.ctrlKey));
+        input.menu = menu;
         if (button === 0) holdActive(under);
         const now = Date.now();
         const again = button === input.downButton && now - input.downAt < 500 && Math.abs(input.x - input.downX) < 5 && Math.abs(input.y - input.downY) < 5;
@@ -2508,10 +2545,10 @@
         let editing = false;
         if (ok) {
           // (Any button's press moves the focus.)
-          const slides = button === 0 && pressSlider(target);
+          const slides = button === 0 && !menu && pressSlider(target);
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
-          const field = button === 0 && isTextField(target), before = field ? selectionOf(target) : null, had = focused === target;
+          const field = (button === 0 || menu) && isTextField(target), before = field ? selectionOf(target) : null, had = focused === target;
           if (f && N.kind(f) === 1) focusElement(f, true, 'press');
           else {
             focusElement(0, true, 'press');
@@ -2519,11 +2556,12 @@
             focusStart = { at: wrap(target), gone: false };
           }
           if (slides) captureSlider(m);
-          editing = field ? pressField(target, input.clicks, !!i.shiftKey, before, had) : button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
+          if (menu) pressMenu(target);
+          else editing = field ? pressField(target, input.clicks, !!i.shiftKey, before, had) : button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
         }
         captureEvents(m);
         // ('editing': the caret is placed; the host selects nothing of its own.)
-        return !ok ? 'prevented' : editing ? 'editing' : '';
+        return (!ok ? 'prevented' : editing ? 'editing' : '') + (menu ? contextMenu(locked || under, m, button) : '');
       }
       case 'up': {
         input.buttons &= ~(BUTTON_BITS[button] || 0);
@@ -2542,7 +2580,7 @@
           const a = new Set(composedChain(pressed));
           clickTarget = composedChain(target).find((n) => a.has(n)) || 0;
         }
-        let prevented = input.suppressClick;
+        let prevented = input.suppressClick || (button === 0 && input.menu);
         if (!prevented && clickTarget && !isDisabledControl(clickTarget)) {
           if (button === 0) {
             prevented = !fireEvent(wrap(clickTarget), pointerEvent('click', m, { button, detail: input.clicks }));
@@ -2553,15 +2591,15 @@
         }
         if (button === 0) releaseField();
         if (placed) releaseEditing(placed);
-        // Windows opens the context menu when the right button goes up.
-        if (button === 2) fireEvent(wrap(locked || under), pointerEvent('contextmenu', m, { button, detail: 0 }));
+        // (Elsewhere the menu opens as the right button goes up.)
+        const menu = button === 2 && !lilyMacintosh ? contextMenu(locked || under, m, button) : '';
         if (pointerCapture) { pointerCapture = 0; pointerCaptureChanged = true; }
         captureEvents(m);
         input.down = 0;
         input.suppressMouse = false;
         input.suppressClick = false;
         if (captured && !locked && under !== input.hovered) hoverTo(under, m);
-        return touch && prevented ? 'prevented' : '';
+        return (touch && prevented ? 'prevented' : '') + menu;
       }
       case 'wheel': {
         const ok = fireEvent(wrap(target), new G.WheelEvent('wheel', pointerInit(m, { deltaX: +i.deltaX || 0, deltaY: +i.deltaY || 0, deltaZ: 0, deltaMode: 0 })));
@@ -3123,6 +3161,7 @@
 
   function ownMutations() {
     if (selectPopup && (selectPopup.panel && !selectPopup.panel.isConnected || !canPick(selectPopup.id))) closeSelectPopup();
+    if (message) placeMessage();
     // (What changed may have given an animation another place along its scroll, or its first: known once it is laid out,
     // so asked again after.)
     if (movedPage || N.version() !== lastFlushedDomVersion || hostRecords.length) { movedPage = !movedPage; driveAnimations(true); }
@@ -3425,6 +3464,7 @@
     __lily_scrolled(text) {
       const r = JSON.parse(text);
       // One [host id or null, x, y], or a list of them (the window and the boxes the user scrolled in the same frame).
+      if (message) queueTask(() => { if (message) placeMessage(); });
       for (const [h, x, y] of Array.isArray(r[0]) ? r : [r]) {
         // (A picker the page draws follows its list; its own scrolling moves neither.)
         if (selectPopup && !selectPopup.panel) queueTask(() => { if (selectPopup && !selectPopup.panel) placePicker(selectPopup.id); });

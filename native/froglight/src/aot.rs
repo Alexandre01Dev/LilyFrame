@@ -159,37 +159,18 @@ fn resource(name: &str) -> bool {
         return false;
     }
     let lower = name.to_ascii_lowercase();
-    !lower.contains(".test.")
-        && !lower.contains(".spec.")
-        && matches!(
-            lower.rsplit_once('.').map(|v| v.1),
-            Some(
-                "js" | "mjs"
-                    | "cjs"
-                    | "wasm"
-                    | "webmanifest"
-                    | "svg"
-                    | "ico"
-                    | "png"
-                    | "gif"
-                    | "jpg"
-                    | "jpeg"
-                    | "webp"
-                    | "avif"
-                    | "bmp"
-                    | "woff"
-                    | "woff2"
-                    | "ttf"
-                    | "otf"
-                    | "ttc"
-                    | "wav"
-                    | "ogg"
-                    | "mp3"
-                    | "mp4"
-                    | "webm"
-            )
-        )
+    // The project's own tools read these, never its page.
+    let of_tools = matches!(lower.rsplit('/').next(), Some("package.json" | "package-lock.json" | "tsconfig.json" | "jsconfig.json"));
+    !of_tools && !lower.contains(".test.") && !lower.contains(".spec.") && lower.rsplit_once('.').is_some_and(|(_, kind)| CARRIED.contains(&kind))
 }
+
+/// The kinds of files a page asks for while it runs, that a bundle carries: scripts, pictures, faces, sounds and films, then
+/// what `fetch` reads and what a script adds (a style sheet, a fragment of HTML, the words of a film).
+const CARRIED: &[&str] = &[
+    "js", "mjs", "cjs", "wasm", "webmanifest", "svg", "ico", "png", "gif", "jpg", "jpeg", "webp", "avif", "bmp", "woff", "woff2", "ttf", "otf", "ttc",
+    "wav", "ogg", "mp3", "m4a", "mp4", "webm", "json", "geojson", "txt", "csv", "tsv", "xml", "yaml", "yml", "toml", "md", "css", "html", "htm", "vtt",
+    "pdf", "bin", "glb", "gltf", "hdr",
+];
 
 /// Check the complete set before creating the first file. A file cannot
 /// also be a directory, even on a case-insensitive target filesystem.
@@ -219,8 +200,14 @@ fn asset(t: &mut Table, name: &str, path: &Path) -> Result<(), String> {
     t.insert(ASSET, name.as_bytes(), &bytes)
 }
 
+/// Whether a file `resource` refuses is worth a word as the bundle is made: a hidden one is not.
+fn left_out(name: &str) -> bool {
+    clean(name) && !name.split('/').any(|p| p.starts_with('.'))
+}
+
 fn assets(root: &Path, table: &mut Table, dom: &lilyframe_host::scripts::Dom) -> Result<(), String> {
     let mut folders = vec![root.to_owned()];
+    let mut without = Vec::new();
     let mut scanned = 0;
     while let Some(dir) = folders.pop() {
         for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
@@ -244,8 +231,16 @@ fn assets(root: &Path, table: &mut Table, dom: &lilyframe_host::scripts::Dom) ->
                 }
             } else if ty.is_file() && resource(&name) {
                 asset(table, &name, &path)?;
+            } else if ty.is_file() && left_out(&name) {
+                without.push(name);
             }
         }
+    }
+    if !without.is_empty() {
+        without.sort();
+        let more = without.len().saturating_sub(12);
+        without.truncate(12);
+        eprintln!("froglight: not in the bundle: {}{}", without.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() });
     }
     if let Some(script) = lilyframe_host::froglet::script_of(&dom.document)? {
         let path = lilyframe_host::froglet::locate(root, &script)?;
@@ -390,11 +385,16 @@ struct Packed {
     parts: Table,
     hits: [AtomicUsize; 11],
     failed: std::sync::atomic::AtomicBool,
+    /// The folder its files were put in, once they are (`mount`).
+    root: std::sync::OnceLock<String>,
 }
 
 impl Store for Packed {
     fn stage(&self) -> Stage {
         Stage::Packed
+    }
+    fn of_site(&self, root: &str) -> bool {
+        self.root.get().is_none_or(|own| own == root)
     }
     fn enabled(&self, _: Part) -> bool {
         true
@@ -716,7 +716,7 @@ impl Application {
         picture[12..16].fill(0);
         picture.extend_from_slice(END);
         parts.put(kind(Part::Page), &[], Cow::Owned(picture))?;
-        let data = Arc::new(Packed { parts, hits: Default::default(), failed: Default::default() });
+        let data = Arc::new(Packed { parts, hits: Default::default(), failed: Default::default(), root: Default::default() });
         Ok((Self { page: page.to_owned(), app, size, data, root: PathBuf::new(), native: None }, files))
     }
 
@@ -726,6 +726,7 @@ impl Application {
             return Err("cannot create private site for bundle".into());
         }
         self.root = dir;
+        let _ = self.data.root.set(lilyframe_host::full_path(&self.site()));
         for (name, data) in files {
             let name = std::str::from_utf8(name).map_err(|_| "invalid resource")?;
             let dest = self.root.join(name);
@@ -887,11 +888,19 @@ mod tests {
     }
 
     #[test]
+    fn a_bundle_carries_what_a_page_reads() {
+        for name in ["data.json", "words.TXT", "tables/a.csv", "late.css", "part.html", "film.vtt", "app.js"] {
+            assert!(resource(name), "{name}");
+            assert!(Application::parse(&example(PAGE, &[DOM, (ASSET, name.as_bytes(), b"x")])).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
     fn application_rejects_ambiguous_names_and_duplicate_inputs() {
         for name in [
             "../escape.js", "a/../b.js", "./x.js", "//server/x.js", "C:/x.js", "dir\\x.js",
             "dir//x.js", "dir./x.js", "a:b.js", "AUX.js", "COM¹.js", "conin$.js", ".other/x.js",
-            ".lily/froglet/subdir/x.dll", "test/s.js", "secret.txt", "a\0b.js",
+            ".lily/froglet/subdir/x.dll", "test/s.js", "secret.pem", "notes", "package.json", "web/tsconfig.json", "a\0b.js",
         ] {
             assert!(Application::parse(&example(PAGE, &[DOM, (ASSET, name.as_bytes(), b"x")])).is_err(), "{name}");
         }

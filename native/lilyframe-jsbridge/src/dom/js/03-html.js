@@ -1121,7 +1121,14 @@
     enumerable: true, configurable: true,
   });
   Object.defineProperty(HTMLElement.prototype, 'spellcheck', {
-    get() { return asciiLower(getA(this[ID], 'spellcheck') ?? 'true') !== 'false'; },
+    get() {
+      for (let n = this[ID]; n && N.kind(n) === 1; n = N.parent(n)) {
+        const v = asciiLower(getA(n, 'spellcheck') ?? 'default');
+        if (v === 'false') return false;
+        if (v === 'true' || v === '') return true;
+      }
+      return true;
+    },
     set(v) { setA(this[ID], 'spellcheck', v ? 'true' : 'false'); },
     enumerable: true, configurable: true,
   });
@@ -1304,6 +1311,7 @@
     if (id === focused) return;
     if (by && by !== 'gone') focusRing.pressed = by === 'press';
     if (selectPopup && selectPopup.id !== id && !(id && inPicker(id))) closeSelectPopup();
+    if (message && message.id !== id) closeMessage();
     invalidateLayoutCache();
     settleComposition();
     const old = focused, enters = showsPage(id), left = showsPage(old), told = !left || frameHeard;
@@ -1338,7 +1346,8 @@
       if (edited || ring) N.setState(id, STATE_FOCUS_VISIBLE, true);
       const h = N.hostId(id);
       // (A field always shows it: for the host, `visible` is one that Tab reached, whose text it selects.)
-      if (!numberIsNaN(h)) hostCall('focus', (edited ? by === 'tab' : ring) ? `${h} visible` : String(h));
+      const typed = isTextField(id) || isHtml(id, 'input') && ['date', 'month', 'week', 'time', 'datetime-local'].includes(inputType(id));
+      if (!numberIsNaN(h)) hostCall('focus', (typed ? by === 'tab' : ring) ? `${h} visible` : String(h));
       // (Tab selects what an input holds; the caret of a text area, or of what a script or a press focuses, is where it was.)
       if (isTextField(id)) {
         if (by === 'tab' && isHtml(id, 'input')) selectInField(id, 0, fieldText(id).length, 'none', SELECT);
@@ -1636,11 +1645,6 @@
     c.shown = undefined;
     setStated(id, 'bad', false);
   }
-  function setFiles(id, files) {
-    control(id).files = files;
-    fieldChanges++;
-    setStated(id, 'chosen', files?.length > 0);
-  }
   function checkedness(id) {
     const c = controls.get(id);
     return c && c.checkedDirty ? !!c.checked : getA(id, 'checked') !== null;
@@ -1793,10 +1797,20 @@
     for (const e of [...formElements(form)]) if (formOwner(e) === form && !checkField(e, unheard)) right = false;
     return right;
   }
-  // The first of those wrong that can take the focus does. (Chromium shows what is wrong in a bubble under it.)
+  const toldOf = (id) => { const [flags, told] = judged(id, pageLanguages[0]); return flags & NOT_JUDGED ? '' : customMessages.get(id) ?? told; };
+  // The first of those wrong that can take the focus does, what is wrong told under it (0894-validity.js).
   function reportFields(unheard) {
-    const at = unheard.find((e) => isFocusable(e) && isRendered(e));
-    if (at) focusElement(at);
+    let shown = false;
+    for (const id of unheard) {
+      if (!isConnected(id)) continue;
+      if (!isFocusable(id) || !isRendered(id)) hostCall('console', ['error', `An invalid form control with name='${getA(id, 'name') ?? ''}' is not focusable.`]);
+      else if (!shown) {
+        shown = true;
+        wrap(id).scrollIntoView({ block: 'nearest' });
+        focusElement(id);
+        if (!isRight(judged(id))) showMessage(id);
+      }
+    }
   }
   // `:valid`, `:in-range` and their like in a selector scripts ask: what each field and each form is now, in words (`Dom::stated`).
   // (Not of a class or an attribute that has the word: `.is-invalid`, `[aria-invalid]`.)
@@ -1845,6 +1859,7 @@
       const { selection, ...copied } = c;
       void selection;
       controls.set(to, copied);
+      if (copied.files) setFiles(to, [...copied.files]);
       if (c.checkedDirty || c.selectedDirty) {
         N.setState(to, STATE_CHECKED_DIRTY, true);
         N.setState(to, STATE_CHECKED, !!(c.checked ?? c.selected));
@@ -1913,6 +1928,7 @@
         };
       }
       if (type === 'button') return { run() { if (!isDisabledControl(id)) activateTarget(id); } };
+      if (type === 'file') return { run() { chooseFiles(id); } };
       if (type === 'submit' || type === 'image') return { run() { if (!isDisabledControl(id)) submitForm(formOwner(id), id); } };
       if (type === 'reset') return { run() { const f = formOwner(id); if (f) resetForm(f); } };
       return null;
@@ -2006,11 +2022,13 @@
   const submitting = new Set();
   // A form that goes: told to the host, and to the script the host put before the page's own (a browser's preload, which
   // sends it: `lilyframe:form`, at the window, trusted as no event of the page is).
-  let sendsForm = () => false; // 0863-goes.js's: a form of an iframe's page, or one aimed at an iframe
+  // 0863-goes.js's: a form of an iframe's page, or one aimed at an iframe; then one no host sends, opened as a link is.
+  let sendsForm = () => false, followForm = () => {};
   function sendForm(form, submitter, action, method) {
     if (sendsForm(form, submitter)) return;
     hostCall('submit', JSON.stringify({ action, method }));
     fireEvent(G, new CustomEvent('lilyframe:form', { detail: { form: wrap(form), submitter: submitter ? wrap(submitter) : null } }));
+    followForm(form, submitter);
   }
   // Enter in a control that is no button (HTML's implicit submission, as Blink's HTMLFormElement::SubmitImplicitly): the
   // form's first submit button is clicked, and one that is disabled lets nothing go; a form without one goes when this
@@ -3654,6 +3672,7 @@
       resetControl(e);
       if (isHtml(e, 'select')) for (const o of optionsOf(e)) resetControl(o);
       hostProperty(e, 'reset', true);
+      if (isHtml(e, 'input') && inputType(e) === 'file') showFiles(e);
     }
   }
   iface('HTMLFormElement', 'form', (c) => {
@@ -3699,7 +3718,7 @@
   function validated(c) {
     Object.defineProperties(c.prototype, {
       validity: { get() { return validityOf(this[ID]); }, configurable: true },
-      validationMessage: { get() { const [flags, told] = judged(this[ID], pageLanguages[0]); return flags & NOT_JUDGED ? '' : customMessages.get(this[ID]) ?? told; }, configurable: true },
+      validationMessage: { get() { return toldOf(this[ID]); }, configurable: true },
       willValidate: { get() { return (judged(this[ID])[0] & NOT_JUDGED) === 0; }, configurable: true },
     });
     Object.assign(c.prototype, {
@@ -3742,7 +3761,7 @@
         enumerable: true, configurable: true,
       },
       valueAsDate: { get() { const n = this.valueAsNumber; return ['date', 'month', 'week', 'time'].includes(this.type) && !Number.isNaN(n) ? new Date(n) : null; }, set(d) { this.value = d ? d.toISOString().slice(0, 10) : ''; }, configurable: true },
-      files: { get() { return inputType(this[ID]) === 'file' ? control(this[ID]).files || [] : null; }, set(v) { if (inputType(this[ID]) === 'file') setFiles(this[ID], v); }, configurable: true },
+      files: { get() { return inputType(this[ID]) === 'file' ? filesOf(this[ID]) : null; }, set(v) { if (inputType(this[ID]) === 'file' && v) setFiles(this[ID], Array.from(v)); }, enumerable: true, configurable: true },
       list: { get() { const l = getA(this[ID], 'list'); if (!l) return null; const e = N.elements(N.root(this[ID]), 3, l)[0]; return e && isHtml(e, 'datalist') ? wrap(e) : null; }, configurable: true },
       ...Object.fromEntries(['selectionStart', 'selectionEnd', 'selectionDirection'].map((name, i) => [name, {
         // (None in an address or a number, though the user selects in one.)
@@ -3780,7 +3799,13 @@
         const v = +inputValue(this[ID]) || 0; this.value = String(v + n * (+(getA(this[ID], 'step') ?? 1) || 1));
       },
       stepDown(n = 1) { this.stepUp(-n); },
-      showPicker() {},
+      showPicker() {
+        const id = this[ID];
+        if (inputType(id) !== 'file') return;
+        if (isDisabledControl(id)) throw fail('InvalidStateError', "Failed to execute 'showPicker' on 'HTMLInputElement': This input is disabled.");
+        if (!transientActivation()) throw fail('NotAllowedError', "Failed to execute 'showPicker' on 'HTMLInputElement': HTMLInputElement::showPicker() requires a user gesture.");
+        chooseFiles(id);
+      },
     });
   });
   // The controls the user types text in, and the inputs whose selection a script may ask or set.
