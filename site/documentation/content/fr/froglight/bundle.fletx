@@ -1,4 +1,4 @@
-// from: 8421b4ef
+// from: 62ca8e5f
 include std.dom;
 import site.{Page, Lead, Example, Run, Code, Care, Xref};
 
@@ -22,7 +22,7 @@ export fun App(): Node {
                 <tr><td>Les images</td><td>décodées à la taille demandée</td></tr>
                 <tr><td>Les scripts</td><td><code>.js</code>, <code>.mjs</code>, <code>.cjs</code>, <code>.wasm</code></td></tr>
                 <tr><td>Les fichiers</td><td>le manifeste (<code>.webmanifest</code>), les images, les polices, le son et la vidéo</td></tr>
-                <tr><td>Les données</td><td>les fichiers que vos scripts demandent : <code>.json</code>, <code>.txt</code>, <code>.csv</code>, <code>.xml</code></td></tr>
+                <tr><td>Les données</td><td>les fichiers à côté de votre page : <code>.json</code>, <code>.txt</code>, <code>.csv</code>, <code>.xml</code>. Un <code>.md</code>, un <code>.yaml</code> ou un <code>.toml</code> entre quand une page ou un script le nomme, ou avec <code>--carry words.md</code></td></tr>
                 <tr><td>Froglet</td><td>la bibliothèque native d’un programme compilé pour la machine</td></tr>
                 <tr><td>La fenêtre</td><td>le nom de la page, la taille, et <code>--app</code> quand vous l’avez demandé</td></tr>
             </tbody>

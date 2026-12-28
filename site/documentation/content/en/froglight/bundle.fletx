@@ -21,7 +21,7 @@ export fun App(): Node {
                 <tr><td>Pictures</td><td>decoded at the size asked for</td></tr>
                 <tr><td>Scripts</td><td><code>.js</code>, <code>.mjs</code>, <code>.cjs</code>, <code>.wasm</code></td></tr>
                 <tr><td>Assets</td><td>the manifest (<code>.webmanifest</code>), pictures, fonts, sound and video</td></tr>
-                <tr><td>Data</td><td>the files that your scripts ask for: <code>.json</code>, <code>.txt</code>, <code>.csv</code>, <code>.xml</code></td></tr>
+                <tr><td>Data</td><td>the files beside your page: <code>.json</code>, <code>.txt</code>, <code>.csv</code>, <code>.xml</code>. A <code>.md</code>, <code>.yaml</code> or <code>.toml</code> goes in when a page or a script names it, or with <code>--carry words.md</code></td></tr>
                 <tr><td>Froglet</td><td>the native library of a program built for the machine</td></tr>
                 <tr><td>Window</td><td>the name of the page, the size, and <code>--app</code> when you asked for it</td></tr>
             </tbody>
