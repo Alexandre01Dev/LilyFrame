@@ -317,6 +317,11 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   immediately and restore native resizing. It leaves events queued for at most two hidden layout turns.
   Set `FROGLIGHT_SYSTEM_FRAME=1` to start with the system title bar or `FROGLIGHT_POLL_ON_OPEN=1` to
   dispatch events immediately. Exploration and capture windows use the regular creation path.
+- **A long page by its top first** (`first_screen.rs`, Windows). In a window of FrogLight's own, a page of 6,000 tags or
+  more shows what fills its window while a thread compiles all of it: 226 ms from the launch instead of 546 for one of
+  12,000 tags, from its folder or its `.lfb`, whose stored tree is read as far as needed (`html/prepared.rs`:
+  `decode_top`). Not for a page whose head runs a script first, nor one opened at a place in it, captured, or an app's
+  window. The window takes what is done in it once the whole is there, as before.
 - **Overlapping desktop startup**. When the graphics library supports it, FrogLight asks for the device
   after setting the renderer and memory profile. Metal can prepare its queue, upload buffers and internal
   shaders while AppKit finishes launching. The main thread still creates the window and attaches its layer.

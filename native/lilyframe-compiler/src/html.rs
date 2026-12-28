@@ -759,6 +759,20 @@ pub struct TopEnd {
     pub most_text: usize,
 }
 
+impl TopEnd {
+    /// Whether a page ends here: of so many `nodes`, so many bytes of `text`, and so many nodes at the first text of a
+    /// paragraph.
+    pub(crate) fn reached(&self, nodes: usize, text: usize, paragraph: Option<usize>) -> bool {
+        nodes > self.most_nodes || text >= self.most_text || nodes > self.nodes && paragraph.is_some_and(|at| nodes >= at + self.after)
+    }
+}
+
+/// Whether a script of a page's head runs before a browser shows anything of it: neither deferred, asynchronous, a module nor
+/// data. `kind`: its `type`, in lower case.
+pub fn script_runs_first(src: bool, asynchronous: bool, deferred: bool, kind: Option<&str>) -> bool {
+    !asynchronous && !(deferred && src) && !kind.is_some_and(|k| k == "module" || k.ends_with("json") || k == "importmap" || k == "speculationrules")
+}
+
 thread_local! {
     /// Where the pages read end (`top_of`), and whether one had more.
     static TOP: std::cell::Cell<(Option<TopEnd>, bool)> = const { std::cell::Cell::new((None, false)) };
@@ -776,6 +790,18 @@ pub fn top_of<T>(end: TopEnd, open: impl FnOnce() -> T) -> (T, bool) {
     let _back = Back(TOP.replace((Some(end), false)));
     let opened = open();
     (opened, TOP.get().1)
+}
+
+pub use prepared::Shape;
+
+/// A stored document (`prepared::encode`), ended where `top_of` says when it is asked for on this thread.
+pub(crate) fn stored(data: &[u8]) -> Option<Dom> {
+    let Some(top) = TOP.get().0 else { return prepared::decode(data) };
+    let (dom, cut) = prepared::decode_top(data, top)?;
+    if cut {
+        TOP.set((Some(top), true));
+    }
+    Some(dom)
 }
 
 /// Reads a page. `xml`: an XHTML page served as XML, read as XML (`crate::xhtml`).

@@ -45,13 +45,45 @@ fn of(tags: usize) -> Option<usize> {
 
 /// Where the first top of a page of `html` ends, when it is long enough for one.
 fn first(html: &[u8]) -> Option<TopEnd> {
-    let nodes = of(tags(html))?;
-    Some(TopEnd { nodes, after: AFTER, most_nodes: if has_paragraphs(html) { LONGEST } else { nodes }, most_text: TEXT })
+    of(tags(html)).map(|nodes| end(nodes, has_paragraphs(html)))
+}
+
+fn end(nodes: usize, paragraphs: bool) -> TopEnd {
+    TopEnd { nodes, after: AFTER, most_nodes: if paragraphs { LONGEST } else { nodes }, most_text: TEXT }
 }
 
 /// The `n`th top made, twice as long as the one before it.
 fn longer(top: TopEnd, n: u32) -> TopEnd {
     TopEnd { nodes: top.nodes << n, after: top.after << n, most_nodes: top.most_nodes << n, most_text: top.most_text << n }
+}
+
+/// As `top`, for a window of FrogLight's own, whose page nobody has seen before (`page`, its file, or a bundle's own page): none
+/// for one that a browser would not show yet (`waits_for_a_script`), which would show itself as its script leaves it, not
+/// as it is written.
+#[cfg(windows)]
+pub fn top_in_own_window(site: &std::path::Path, page: &str) -> Option<TopEnd> {
+    if let Some(shape) = lilyframe_host::prepared::page_shape(page, LONG) {
+        return if shape.script_first { None } else { of(shape.elements).map(|nodes| end(nodes, shape.paragraphs)) };
+    }
+    let html = lilyframe_host::held_files::read(site.join(page).to_str()?).ok()?;
+    first(&html).filter(|_| !waits_for_a_script(&html))
+}
+
+/// Whether a script of the page's head runs before anything is shown: one that is neither deferred, asynchronous, a module
+/// nor data (a theme put on the root before the first picture, most often).
+#[cfg(any(windows, test))]
+fn waits_for_a_script(html: &[u8]) -> bool {
+    /// As far as a head without a `<body>` after it is looked for.
+    const HEAD: usize = 256 << 10;
+    let head = String::from_utf8_lossy(&html[..html.len().min(HEAD)]).to_ascii_lowercase();
+    let head = &head[..head.find("<body").unwrap_or(head.len())];
+    head.match_indices("<script").any(|(at, _)| {
+        let tag = &head[at + 7..];
+        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+        let has = |name: &str| tag.split(|c: char| c.is_ascii_whitespace() || c == '/').any(|a| a.split('=').next() == Some(name));
+        let kind = tag.split_once("type=").map(|(_, v)| v.trim_start_matches(['"', '\'']).split(['"', '\'', ' ']).next().unwrap_or(""));
+        lilyframe_host::script_runs_first(has("src"), has("async"), has("defer"), kind)
+    })
 }
 
 fn has_paragraphs(html: &[u8]) -> bool {
@@ -169,9 +201,145 @@ fn draw(
     if sent { Top::Shown } else { Top::Not }
 }
 
+/// A window of FrogLight's own made before its page is ready, the page's top in it when `shown`: the page goes on in it.
+#[cfg(windows)]
+pub struct Made {
+    pub window: i32,
+    pub hwnd: usize,
+    pub renderer: Renderer,
+    pub shown: bool,
+}
+
+/// `show`, in a window of FrogLight's own, made here for it at `size` (its title is the page's: `title`). A page of 600 KB
+/// takes half a second to compile and to lay out whole, its window empty meanwhile; its top is there as soon as a short page.
+/// None when no window was made: the page's opening makes it.
+#[cfg(windows)]
+pub fn in_own_window(
+    e: &'static Engine,
+    size: (i32, i32),
+    end: TopEnd,
+    open: impl Fn() -> Result<Opened, String>,
+    title: impl Fn(&Opened) -> String,
+    whole: impl Fn() -> bool,
+) -> Option<Made> {
+    let mut made: Option<Made> = None;
+    for top in (0..DOUBLED).map(|n| longer(end, n)) {
+        let (opened, cut) = lilyframe_host::top_of(top, &open);
+        let Ok(mut opened) = opened else { break };
+        if !cut || whole() || opened.view.has_failed() {
+            break;
+        }
+        crate::trace("the page's top opened");
+        if made.is_none() {
+            made = Some(Made::new(e, size, &title(&opened))?);
+        }
+        let window = made.as_mut()?;
+        match window.draw(e, &mut opened) {
+            Top::Short => crate::trace(&format!("the page's top of {} nodes or more is too short", top.nodes)),
+            Top::Shown => {
+                window.shown = true;
+                crate::trace("the page's top shown in its window");
+                break;
+            }
+            Top::Not => break,
+        }
+    }
+    made
+}
+
+#[cfg(windows)]
+impl Made {
+    fn new(e: &'static Engine, (w, h): (i32, i32), title: &str) -> Option<Made> {
+        let title = std::ffi::CString::new(title.replace('\0', " ")).ok()?;
+        let before = crate::win_polish::thread_windows();
+        crate::sys::keep_window_while_busy();
+        // SAFETY: the engine is started, on this thread, which is the loop's; it copies the title. (Made hidden: the hint was
+        // set as the engine started.)
+        let window = unsafe {
+            let window = (e.window_create)(w, h, title.as_ptr(), 0);
+            if window <= 0 {
+                return None;
+            }
+            (e.window_set_hidden_hint)(0);
+            (e.window_make_context_current)(window);
+            (e.window_set_vsync)(window, 1);
+            window
+        };
+        let hwnd = crate::win_polish::find_new_thread_window(&before);
+        // (Shown to the system alone until its first picture is in it, as `run` does.)
+        if std::env::var_os("FROGLIGHT_NOT_CLOAKED").is_none() && crate::win_polish::cloak(hwnd, true) {
+            // (The engine shows it at the next poll, which would be after the page's opening: the window came then, faded in.
+            // Nothing of the page's hears these events.)
+            unsafe {
+                (e.window_show)(window);
+                (e.window_poll_events)();
+            }
+            crate::trace("window shown for the page's top, cloaked");
+        }
+        match Renderer::new(e, window) {
+            Ok(renderer) => Some(Made { window, hwnd: hwnd as usize, renderer, shown: false }),
+            Err(why) => {
+                eprintln!("froglight: no window for the page's top: {why}");
+                unsafe { (e.window_destroy)(window) };
+                None
+            }
+        }
+    }
+
+    fn draw(&mut self, e: &'static Engine, opened: &mut Opened) -> Top {
+        let (w, h, points, _) = crate::window_sizes(e, self.window);
+        if w <= 0 || h <= 0 || points <= 0 {
+            return Top::Not;
+        }
+        let scale = w as f32 / points as f32;
+        lilyframe_host::set_screen_scale(f64::from(scale));
+        let mut host = EngineHost::new(e, self.window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
+        host.images.set_site(opened.site.take());
+        host.set_scale(scale);
+        host.images.begin_frame();
+        let bounds = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+        let mut list = DrawList::new();
+        let filled = opened.view.frame_filling(&mut host, &mut list, bounds, scale, filling(bounds.h));
+        let top = match filled {
+            Ok(true) => {
+                // SAFETY: the engine's context is this thread's, and the window its.
+                unsafe {
+                    (e.window_clear)(self.window);
+                    (e.render_set_viewport)(self.window);
+                }
+                self.renderer.draw(e, &list, w, h, scale, 0xFFFF_FFFF);
+                crate::screen_room::takes();
+                unsafe { (e.render_swap_buffers)(self.window) };
+                // (Un-cloaked at once, the window was white for a beat, one time in six.)
+                crate::win_polish::until_composed();
+                if !crate::win_polish::cloak(self.hwnd as _, false) {
+                    unsafe { (e.window_show)(self.window) };
+                }
+                Top::Shown
+            }
+            Ok(false) => Top::Short,
+            Err(_) => Top::Not,
+        };
+        let images = std::mem::replace(&mut host.images, ImageStore::new(Default::default()));
+        host.drop_images(images);
+        top
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_whose_head_runs_a_script_first_is_not_shown_by_its_top() {
+        let waits = |head: &str| waits_for_a_script(format!("<!DOCTYPE html><html><head>{head}</head><body><script>late()</script>").as_bytes());
+        for head in ["<script>document.documentElement.className = 'dark'</script>", "<SCRIPT src=a.js></SCRIPT>", "<script defer>x()</script>", "<script type=\"text/javascript\">x()</script>", "<script type=application/froglet src=a></script>"] {
+            assert!(waits(head), "{head}");
+        }
+        for head in ["", "<script src=a.js defer></script>", "<script async src='a.js'></script>", "<script type=module>x()</script>", "<script type='application/ld+json'>{}</script>", "<script type=\"importmap\">{}</script>"] {
+            assert!(!waits(head), "{head}");
+        }
+    }
 
     #[test]
     fn a_page_is_long_by_its_tags() {

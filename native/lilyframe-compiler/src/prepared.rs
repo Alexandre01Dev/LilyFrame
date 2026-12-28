@@ -118,12 +118,19 @@ pub fn page_document(
         return store
             .load(part, key)
             .as_deref()
-            .and_then(crate::html::prepared::decode)
+            .and_then(crate::html::stored)
             .ok_or_else(|| format!("missing or invalid compiled DOM for {path}"));
     }
     let dom = crate::html::parse_with(&read()?, xml, scripting);
     store.save(part, key, &crate::html::prepared::encode(&dom));
     Ok(dom)
+}
+
+/// What the page `path` of the bundle being opened looks like, when it has `least` nodes or more: known before it is opened,
+/// for who would show its top first.
+pub fn page_shape(path: &str, least: usize) -> Option<crate::html::Shape> {
+    let store = archive().filter(|s| s.stage() == Stage::Packed)?;
+    crate::html::prepared::shape(&store.load(Part::Html { xml: false, scripting: true }, path.as_bytes())?, least)
 }
 
 /// A linked sheet's name is relative to the importing document. Its URLs were rebased at build time.

@@ -2948,6 +2948,26 @@ fn set_up_text(e: &Engine) {
     }
 }
 
+/// The title a window is made with.
+fn window_title(args: &Args, electron: Option<&electron::StartOptions>, opened: &lilyframe_host::Opened, bundle: &str) -> String {
+    match electron.and_then(|s| s.title.clone()) {
+        Some(t) => t,
+        // An app's own window is titled by its page (its `<title>`, else its manifest's name: what `AppChrome::sync`
+        // gives it at each frame, known here before the window is made, so that it never shows another), else by the
+        // app it was started as (a browser's PWA window shows the app, not the folder it was installed in).
+        None => app::opening_title(
+            opened.view.app_window.as_ref().filter(|_| electron.is_none()),
+            opened.view.document_title.as_deref(),
+            args.app_name.as_deref().filter(|_| args.app),
+            &opened
+                .meta
+                .get("site")
+                .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
+                .unwrap_or_else(|| bundle.to_owned()),
+        ),
+    }
+}
+
 /// Whether the engine's `window_create` made a window: 0 says it could not (the graphics refused one), and is the number
 /// of its own hidden window, which a window's calls are not for (the program ended on a null pointer, 2026-12-23). A
 /// phone's shell makes its own window, and numbers it as it likes.
@@ -3383,6 +3403,25 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     };
     let snapshot_options = options.clone();
     let mut early_identity = None;
+    // A long page in a window of FrogLight's own: the window made and the page's top shown in it while the thread above opens
+    // the whole (first_screen.rs). Not for a window whose name or icon must be said before it is made, nor where anything but
+    // the page as it opens is asked for.
+    #[cfg(windows)]
+    let mut own_top: Option<first_screen::Made> = None;
+    #[cfg(windows)]
+    if let (Some(site), Some(thread)) = (&args.site, &early_page)
+        && electron_start.is_none() && adopted.is_none() && !polled_ahead && args.view_out.is_none() && args.frames_out.is_none()
+        && shown_at_first_frame() && !args.app && args.app_name.is_none() && args.app_id.is_none() && args.icons.is_empty()
+        && app::window_effect().is_none() && !args.hidden && !window_motion::hidden_by_env() && !args.page.contains('#')
+        && args.capture.is_none() && args.capture_steps.is_none() && args.watch_capture.is_none() && args.test.is_none() && !args.test_serve
+        && args.batch.is_none() && args.bench.is_none() && !args.self_test && !args.inspector_window
+        && args.scroll.is_none() && args.zoom.is_none() && args.scrollbar.is_none() && args.layout_width.is_none()
+        && let Some(end) = first_screen::top_in_own_window(std::path::Path::new(site), args.page.split('?').next().unwrap_or_default())
+    {
+        let size = args.size.unwrap_or((1000, 1000));
+        let open = || open_page(site, &args.page, size, false, overlay, (None, None), options.clone(), None);
+        own_top = first_screen::in_own_window(e, size, end, open, |opened| window_title(&args, None, opened, bundle), || thread.is_finished());
+    }
     #[cfg(any(target_os = "macos", windows))]
     let mut first_picture: Option<kept_picture::Opening> = None;
     let mut opened = match (&args.site, early_page) {
@@ -3551,22 +3590,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         && !args.hidden
         && !window_motion::hidden_by_env()
         && adopted.is_none();
-    let title = match electron_start.as_ref().and_then(|s| s.title.clone()) {
-        Some(t) => t,
-        // An app's own window is titled by its page (its `<title>`, else its manifest's name: what `AppChrome::sync`
-        // gives it at each frame, known here before the window is made, so that it never shows another), else by the
-        // app it was started as (a browser's PWA window shows the app, not the folder it was installed in).
-        None => app::opening_title(
-            opened.view.app_window.as_ref().filter(|_| electron_start.is_none()),
-            opened.view.document_title.as_deref(),
-            args.app_name.as_deref().filter(|_| args.app),
-            &opened
-                .meta
-                .get("site")
-                .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
-                .unwrap_or_else(|| bundle.to_owned()),
-        ),
+    // (Its page's top is in it already: it goes on as it is.)
+    #[cfg(windows)]
+    let own_hwnd = own_top.as_ref().map(|top| top.hwnd);
+    #[cfg(windows)]
+    let ready_window = match own_top.take() {
+        Some(top) => {
+            show_at_first_frame &= !top.shown;
+            ready_renderer = Some(top.renderer);
+            Some(top.window)
+        }
+        None => ready_window,
     };
+    let title = window_title(&args, electron_start.as_ref(), &opened, bundle);
     // (The page's file: a query or a fragment is its address's only.)
     let page_file = args.page.split(['?', '#']).next().unwrap_or(&args.page).to_owned();
     let mut dom = opened.dom.take();
@@ -3851,7 +3887,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let main_hwnd = {
         let hwnd = match &adopted {
             Some(kept) => kept[1] as usize as _,
-            None => win_polish::find_new_thread_window(&before_hwnds),
+            None => own_hwnd.map_or_else(|| win_polish::find_new_thread_window(&before_hwnds), |hwnd| hwnd as _),
         };
         win_polish::install_hook(hwnd);
         hwnd

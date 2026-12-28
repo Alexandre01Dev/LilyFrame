@@ -201,6 +201,7 @@ mod imp {
     #[link(name = "dwmapi")]
     unsafe extern "system" {
         fn DwmSetWindowAttribute(hwnd: Hwnd, dw_attribute: u32, pv_attribute: *const c_void, cb_attribute: u32) -> i32;
+        fn DwmFlush() -> i32;
         fn DwmExtendFrameIntoClientArea(hwnd: Hwnd, p_mar_inset: *const Margins) -> i32;
     }
 
@@ -395,6 +396,12 @@ mod imp {
         !hwnd.is_null() && unsafe { DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&raw const on).cast(), 4) } >= 0
     }
 
+    /// Waits for the screen to have what was presented until now (its next beat, 16 ms at most at 60 Hz).
+    pub fn until_composed() {
+        // SAFETY: no argument; it fails, at once, where nothing is composed.
+        unsafe { DwmFlush() };
+    }
+
     pub fn install_hook(hwnd: Hwnd) {
         if hwnd.is_null() {
             return;
@@ -586,7 +593,7 @@ mod imp {
 #[cfg(all(windows, test))]
 pub use imp::dwm_calls;
 #[cfg(windows)]
-pub use imp::cloak;
+pub use imp::{cloak, until_composed};
 #[cfg(windows)]
 pub use imp::{
     apply_cursor_keyword_now, apply_cursor_shape, apply_frame, find_new_thread_window, install_hook,

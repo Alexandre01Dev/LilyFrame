@@ -343,10 +343,7 @@ impl Sink for Building {
     #[inline]
     fn enough(&mut self) -> bool {
         let Some(top) = self.top else { return false };
-        let nodes = self.links.len();
-        let enough = nodes > top.most_nodes
-            || self.text >= top.most_text
-            || nodes > top.nodes && self.paragraph.is_some_and(|at| nodes >= at + top.after);
+        let enough = top.reached(self.links.len(), self.text, self.paragraph);
         if enough {
             TOP.set((self.top, true));
         }

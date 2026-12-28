@@ -1,7 +1,7 @@
 //! The initial DOM in arena order. The enclosing cache checks the source, parser options and checksum.
 //! All lengths and IDs are little-endian u32. A parent is its ID plus one, or zero when absent.
 
-use super::{Comment, DOCUMENT, Dom, Element, MAX_DEPTH, Nodes};
+use super::{Comment, DOCUMENT, Dom, Element, MAX_DEPTH, Nodes, TopEnd};
 
 /// (3: the tree of the shared parser, `lilyframe_html`; 4: templates' contents. An older one is read again from its
 /// source.)
@@ -96,77 +96,84 @@ fn string(input: &mut &[u8]) -> Option<String> {
     Some(std::str::from_utf8(bytes).ok()?.to_owned())
 }
 
-/// Reject a bad entry as a cache miss. Check counts against the remaining bytes before allocating.
-pub fn decode(data: &[u8]) -> Option<Dom> {
+/// The nodes' count, and what follows it.
+fn count(data: &[u8]) -> Option<(usize, &[u8])> {
     if data.len() > MAX_BYTES {
         return None;
     }
     let mut input = data.strip_prefix(MAGIC)?;
     let count = number(&mut input)?;
     // At least the flags, three integers and the tag's length per node.
-    if !(1..=MAX_NODES).contains(&count) || count > input.len() / 17 {
+    ((1..=MAX_NODES).contains(&count) && count <= input.len() / 17).then_some((count, input))
+}
+
+/// The node `id` of `count`; `attrs` and `edges`: how many more there may be.
+fn node(input: &mut &[u8], id: usize, count: usize, attrs: &mut usize, edges: &mut usize) -> Option<Element> {
+    let (&flags, rest) = input.split_first()?;
+    *input = rest;
+    let parent = number(input)?.checked_sub(1);
+    let a = number(input)?;
+    let c = number(input)?;
+    *attrs = attrs.checked_sub(a)?;
+    *edges = edges.checked_sub(c)?;
+    if flags & !63 != 0 || parent.is_some_and(|p| p >= count) || (id == DOCUMENT) != parent.is_none() {
         return None;
     }
+    let tag = string(input)?;
+    if tag.is_empty() || (id == DOCUMENT) != (tag == "#document") || (tag == "#text" && c != 0) {
+        return None;
+    }
+    let local = if flags & 4 != 0 { Some(string(input)?) } else { None };
+    let namespace = if flags & 8 != 0 { Some(string(input)?) } else { None };
+    let text = if flags & 16 != 0 { Some(string(input)?) } else { None };
+    if 8 * a + 4 * c > input.len() {
+        return None;
+    }
+    let mut attributes = Vec::with_capacity(a);
+    for _ in 0..a {
+        attributes.push((string(input)?, string(input)?));
+    }
+    let mut children = Vec::with_capacity(c);
+    for _ in 0..c {
+        let child = number(input)?;
+        if child >= count {
+            return None;
+        }
+        children.push(child);
+    }
+    let mut element = Element {
+        tag,
+        indeterminate: flags & 1 != 0,
+        popover_open: flags & 2 != 0,
+        defined: flags & 64 != 0,
+        attributes,
+        children,
+        parent,
+        text,
+        tree: 0,
+        shadow: 0,
+        rare: Default::default(),
+    };
+    if local.is_some() || namespace.is_some() {
+        (element.local, element.namespace) = (local, namespace);
+    }
+    if flags & 32 != 0 {
+        if element.tag != "template" || element.is_foreign() || c == 0 {
+            return None;
+        }
+        element.contents = std::mem::take(&mut element.children);
+    }
+    Some(element)
+}
+
+/// Reject a bad entry as a cache miss. Check counts against the remaining bytes before allocating.
+pub fn decode(data: &[u8]) -> Option<Dom> {
+    let (count, mut input) = count(data)?;
     let mut nodes = Nodes::default();
     nodes.reserve(count);
-    let mut attrs = MAX_ATTRIBUTES;
-    let mut edges = count - 1;
+    let (mut attrs, mut edges) = (MAX_ATTRIBUTES, count - 1);
     for id in 0..count {
-        let (&flags, rest) = input.split_first()?;
-        input = rest;
-        let parent = number(&mut input)?.checked_sub(1);
-        let a = number(&mut input)?;
-        let c = number(&mut input)?;
-        attrs = attrs.checked_sub(a)?;
-        edges = edges.checked_sub(c)?;
-        if flags & !63 != 0 || parent.is_some_and(|p| p >= count) || (id == DOCUMENT) != parent.is_none() {
-            return None;
-        }
-        let tag = string(&mut input)?;
-        if tag.is_empty() || (id == DOCUMENT) != (tag == "#document") || (tag == "#text" && c != 0) {
-            return None;
-        }
-        let local = if flags & 4 != 0 { Some(string(&mut input)?) } else { None };
-        let namespace = if flags & 8 != 0 { Some(string(&mut input)?) } else { None };
-        let text = if flags & 16 != 0 { Some(string(&mut input)?) } else { None };
-        if 8 * a + 4 * c > input.len() {
-            return None;
-        }
-        let mut attributes = Vec::with_capacity(a);
-        for _ in 0..a {
-            attributes.push((string(&mut input)?, string(&mut input)?));
-        }
-        let mut children = Vec::with_capacity(c);
-        for _ in 0..c {
-            let child = number(&mut input)?;
-            if child >= count {
-                return None;
-            }
-            children.push(child);
-        }
-        let mut element = Element {
-            tag,
-            indeterminate: flags & 1 != 0,
-            popover_open: flags & 2 != 0,
-            defined: flags & 64 != 0,
-            attributes,
-            children,
-            parent,
-            text,
-            tree: 0,
-            shadow: 0,
-            rare: Default::default(),
-        };
-        if local.is_some() || namespace.is_some() {
-            (element.local, element.namespace) = (local, namespace);
-        }
-        if flags & 32 != 0 {
-            if element.tag != "template" || element.is_foreign() || c == 0 {
-                return None;
-            }
-            element.contents = std::mem::take(&mut element.children);
-        }
-        nodes.push(element);
+        nodes.push(node(&mut input, id, count, &mut attrs, &mut edges)?);
     }
     let held = number(&mut input)?;
     if held > input.len() / 12 {
@@ -184,9 +191,110 @@ pub fn decode(data: &[u8]) -> Option<Dom> {
     if !input.is_empty() || !valid_tree(&nodes) {
         return None;
     }
+    Some(dom(nodes, comments))
+}
+
+fn dom(nodes: Nodes, comments: Vec<Comment>) -> Dom {
     let mut dom = Dom { nodes, comments: std::sync::Arc::new(comments), any_case: false };
     dom.match_in_any_case(super::is_quirks_mode(&dom));
-    Some(dom)
+    dom
+}
+
+/// The document ended where `top` says, as the parser ends one it reads so (`top_of`): the nodes are in the order it made them.
+/// And whether there was more; one that ends before is the whole, as `decode` gives it.
+pub fn decode_top(data: &[u8], top: TopEnd) -> Option<(Dom, bool)> {
+    let (count, mut input) = count(data)?;
+    let mut nodes = Nodes::default();
+    let (mut attrs, mut edges, mut text, mut paragraph) = (MAX_ATTRIBUTES, count - 1, 0, None);
+    for id in 0..count {
+        if top.reached(id, text, paragraph) {
+            break;
+        }
+        let mut e = node(&mut input, id, count, &mut attrs, &mut edges)?;
+        if e.is_text()
+            && let Some(said) = e.text.as_mut()
+        {
+            let mut end = said.len().min(top.most_text.saturating_sub(text));
+            while !said.is_char_boundary(end) {
+                end -= 1;
+            }
+            text = if end < said.len() { top.most_text } else { text + end };
+            if paragraph.is_none() && !said.trim().is_empty() {
+                let mut above = std::iter::successors(e.parent.filter(|&p| p < id), |&n| nodes[n].parent).take(8);
+                if above.any(|n| nodes[n].tag == "p") {
+                    paragraph = Some(id);
+                }
+            }
+            said.truncate(end);
+        }
+        nodes.push(e);
+    }
+    let read = nodes.len();
+    // (One put under an element made after it: the parser would have it elsewhere here. The whole page alone, then.)
+    if read == count || nodes.iter().any(|e| e.parent.is_some_and(|p| p >= read)) {
+        return Some((decode(data)?, false));
+    }
+    for id in 0..read {
+        nodes[id].children.retain(|&c| c < read);
+        if !nodes[id].contents.is_empty() {
+            nodes[id].contents.retain(|&c| c < read);
+        }
+    }
+    valid_tree(&nodes).then(|| (dom(nodes, Vec::new()), true))
+}
+
+/// What a stored document looks like, read without making its tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub elements: usize,
+    pub paragraphs: bool,
+    /// A script of its head runs before a browser shows anything (`script_runs_first`).
+    pub script_first: bool,
+}
+
+/// That of a document of `least` nodes or more; None for a shorter one.
+pub fn shape(data: &[u8], least: usize) -> Option<Shape> {
+    fn bytes<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let n = number(input)?;
+        let (bytes, rest) = input.split_at_checked(n)?;
+        *input = rest;
+        Some(bytes)
+    }
+    let (count, mut input) = count(data)?;
+    if count < least {
+        return None;
+    }
+    let mut shape = Shape { elements: 0, paragraphs: false, script_first: false };
+    let mut head = true;
+    for _ in 0..count {
+        let (&flags, rest) = input.split_first()?;
+        input = rest;
+        number(&mut input)?;
+        let (a, c) = (number(&mut input)?, number(&mut input)?);
+        let tag = bytes(&mut input)?;
+        shape.elements += usize::from(!tag.starts_with(b"#"));
+        shape.paragraphs |= tag == b"p";
+        head &= tag != b"body";
+        for flag in [4, 8, 16] {
+            if flags & flag != 0 {
+                bytes(&mut input)?;
+            }
+        }
+        let (mut src, mut asynchronous, mut deferred, mut kind) = (false, false, false, None);
+        for _ in 0..a {
+            let (name, value) = (bytes(&mut input)?, bytes(&mut input)?);
+            match name {
+                b"src" => src = true,
+                b"async" => asynchronous = true,
+                b"defer" => deferred = true,
+                b"type" => kind = std::str::from_utf8(value).ok().map(|v| v.trim().to_ascii_lowercase()),
+                _ => {}
+            }
+        }
+        shape.script_first |= head && tag == b"script" && super::script_runs_first(src, asynchronous, deferred, kind.as_deref());
+        input = input.get(c.checked_mul(4)?..)?;
+    }
+    Some(shape)
 }
 
 fn valid_tree(nodes: &Nodes) -> bool {
@@ -212,7 +320,47 @@ fn valid_tree(nodes: &Nodes) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::html::parse_with;
+    use crate::html::{parse_with, top_of};
+
+    /// The top of a stored document is the one the parser gives, ended at the same place: its tree, its texts.
+    #[test]
+    fn the_top_of_a_stored_document_is_the_parsers() {
+        fn tree(dom: &Dom, id: usize) -> String {
+            let e = &dom[id];
+            let held: String = e.held().map(|c| tree(dom, c)).collect();
+            format!("<{} {:?} {:?}>{held}</>", e.tag, e.attributes, e.text)
+        }
+        let list = "<li class=a>one <b>two</b></li>".repeat(300);
+        for (markup, end) in [
+            (format!("<!DOCTYPE html><title>t</title><body><ul>{list}</ul><p>after"), TopEnd { nodes: 50, after: 0, most_nodes: 200, most_text: usize::MAX }),
+            (format!("<!DOCTYPE html><body><p>first<ul>{list}</ul>"), TopEnd { nodes: 50, after: 90, most_nodes: 5000, most_text: usize::MAX }),
+            (format!("<!DOCTYPE html><body><div>{}</div>{list}", "é mot ".repeat(500)), TopEnd { nodes: 50, after: 0, most_nodes: 5000, most_text: 1001 }),
+            (format!("<body><template>{list}</template>{list}"), TopEnd { nodes: 50, after: 0, most_nodes: 700, most_text: usize::MAX }),
+        ] {
+            let data = encode(&parse_with(&markup, false, true));
+            let (parsed, cut) = top_of(end, || parse_with(&markup, false, true));
+            let (stored, was) = decode_top(&data, end).unwrap();
+            assert!(cut && was);
+            assert!(stored.nodes.len().abs_diff(parsed.nodes.len()) <= 2, "{} nodes, {} parsed", stored.nodes.len(), parsed.nodes.len());
+            // (A node more or less at the end, by where each counts it: the same but for the last.)
+            let (a, b) = (tree(&stored, DOCUMENT), tree(&parsed, DOCUMENT));
+            let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+            assert!(same + 400 > a.len().max(b.len()), "alike to {same} of {} and {}", a.len(), b.len());
+        }
+        // One that ends before is whole.
+        let page = parse_with("<!DOCTYPE html><body><p>x", false, true);
+        let (whole, cut) = decode_top(&encode(&page), TopEnd { nodes: 50, after: 0, most_nodes: 200, most_text: 1000 }).unwrap();
+        assert!(!cut && whole.nodes.len() == page.nodes.len());
+    }
+
+    #[test]
+    fn a_stored_document_says_its_shape() {
+        let of = |head: &str, body: &str| shape(&encode(&parse_with(&format!("<!DOCTYPE html><head>{head}</head><body>{body}"), false, true)), 4);
+        assert_eq!(of("", "<div>x</div><p>y"), Some(Shape { elements: 5, paragraphs: true, script_first: false }));
+        assert!(of("<script>x()</script>", "").unwrap().script_first);
+        assert!(!of("<script defer src=a></script><script type=module>x()</script>", "<script>x()</script>").unwrap().script_first);
+        assert_eq!(shape(&encode(&parse_with("<p>x", false, true)), 1000), None);
+    }
 
     #[test]
     fn prepared_dom_preserves_arena_order_and_values() {
