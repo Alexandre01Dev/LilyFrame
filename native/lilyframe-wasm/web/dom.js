@@ -30,8 +30,6 @@ export class World {
     if (type === 'down') { this.pressed = this.target; return }
     let e = this.target; while (e && this.pressed && !this.pressed.within(e)) e = e.parent; this.pressed = null; if (e) e.fire('click')
   }
-  /** Whether what is under the pointer is the page's, not the game behind it. */
-  get over() { return !!this.target && !['html', 'body', 'main'].includes(this.target.tag) }
   id(node) { this.nodes.set(++this.last, node); return this.last }
 }
 

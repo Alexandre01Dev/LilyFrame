@@ -2,7 +2,8 @@
 // is no element of the HUD in this document: its page is laid out and painted in the engine's memory, and shown as a texture.
 // ?lang=fr, ?wasm=<file>, ?stats, ?still (the game does not go on: only the HUD's own changes are drawn), ?whole (the HUD in one
 // picture, tilted by the engine and not by WebGL).
-// Arrows or WASD to walk, the mouse held to look around, Space to jump, E to act, 1 to 5 for the bag, F and G to answer.
+// Arrows or WASD to walk; a press takes the mouse, which looks around, and Escape gives it back; Space to jump, E or a press to act, 1
+// to 5 or the wheel for the bag, F and G to answer.
 import { engine, over } from './lilyframe.js'
 import { World, run } from './dom.js'
 const FROGS = '../site/home/sections/game/pc/frogs/', HUD = 'home/sections/game/pc/frogs/hud/', FONT = 'home/fonts/FiraSans-Medium.woff2'
@@ -29,18 +30,34 @@ page.set('task', t.task); page.set('until', t.until)
 const play = new Play(ground, page, t); page.define('answer', (what, n) => play.answer(what, n)); page.define('again', () => play.begin())
 play.alone = false; play.begin(); play.heading = play.turn
 
-// ---- the hands: the HUD hears the pointer first; what it does not have under it is the game's
+// ---- the hands, as on the site: a press on the game takes the pointer (moving it looks around, Escape gives it back). A free one is
+// the HUD's first; what the HUD does not have under it is the game's.
 const mods = (e) => e.shiftKey | e.ctrlKey << 1 | e.altKey << 2 | e.metaKey << 3
+const act = () => { if (play.over && play.over.t > 1.2) play.begin(); else play.act() }
 addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return; if (/^(Arrow|Space|Tab)/.test(e.code)) e.preventDefault(); lf.key(e); play.keys.add(e.code); if (e.repeat) return
-  if (e.code === 'Space') play.jump(); else if (e.code === 'KeyE' || e.code === 'Enter') { if (play.over && play.over.t > 1.2) play.begin(); else play.act() } else if (e.code === 'KeyF' || e.code === 'KeyG') page.call('pick', e.code === 'KeyF' ? 0 : 1); else if (/^Digit[1-5]$/.test(e.code)) play.take(+e.code[5] - 1)
+  if (e.code === 'Space') play.jump(); else if (e.code === 'KeyE' || e.code === 'Enter') act(); else if (e.code === 'KeyF' || e.code === 'KeyG') page.call('pick', e.code === 'KeyF' ? 0 : 1); else if (/^Digit[1-5]$/.test(e.code)) play.take(+e.code[5] - 1)
 })
 addEventListener('keyup', (e) => { lf.key(e); play.keys.delete(e.code) }); addEventListener('blur', () => play.keys.clear())
+const taken = () => document.pointerLockElement === canvas, turn = (dx, dy, k) => { play.heading += dx * k; play.look = max(-1.2, min(1.2, play.look - dy * k)) }
+/** (Asked for twice, a browser says that the pointer is lost; refused, the mouse held looks around.) */
+let asking = false; const lock = () => { if (asking || taken()) return; asking = true; const end = () => { asking = false }; let p; try { p = canvas.requestPointerLock() } catch {} if (p?.then) p.then(end, end); else setTimeout(end, 200) }
+const free = (e, kind = 'move') => lf.pointer(kind, e.clientX, e.clientY, kind === 'move' ? 0 : e.button, mods(e))
+/** The HUD's own under the pointer: a button, a thing of the bag. The rest of it, seen or not (the ring of a blow), lets the pointer through. */
+const under = () => { const e = world.target, own = e?.closest?.('button') ?? e?.closest?.('.bag li'); return own?.connected ? own : null }
 let held = null
-canvas.addEventListener('pointerdown', (e) => { lf.pointer('move', e.clientX, e.clientY); lf.pointer('down', e.clientX, e.clientY, e.button, mods(e)); if (!world.over) held = { x: e.clientX, y: e.clientY, far: 0 } })
-addEventListener('pointermove', (e) => { if (!held) { lf.pointer('move', e.clientX, e.clientY, 0, mods(e)); return } const dx = e.clientX - held.x, dy = e.clientY - held.y; play.heading += dx * .0042; play.look = max(-1.2, min(1.2, play.look - dy * .0042)); held.far += abs(dx) + abs(dy); held.x = e.clientX; held.y = e.clientY })
-addEventListener('pointerup', (e) => { lf.pointer('up', e.clientX, e.clientY, e.button, mods(e)); if (held && held.far < 6) play.act(); held = null })
-canvas.addEventListener('pointerleave', (e) => lf.pointer('leave', e.clientX, e.clientY))
+canvas.addEventListener('pointerdown', (e) => {
+  if (taken()) { if (e.button === 0) act(); else if (e.button === 2) play.next(1); return }
+  free(e); free(e, 'down'); const own = under(); if (own) { if (own.tag === 'li') play.take(own.parent.children.indexOf(own)); return } canvas.setPointerCapture(e.pointerId); held = { x: e.clientX, y: e.clientY, far: 0 }; if (e.pointerType !== 'touch') lock()
+})
+addEventListener('pointermove', (e) => {
+  if (taken()) { turn(e.movementX, e.movementY, .0024); return } if (!held) { free(e); return }
+  const dx = e.clientX - held.x, dy = e.clientY - held.y; turn(dx, dy, .0042); held.far += abs(dx) + abs(dy); held.x = e.clientX; held.y = e.clientY
+})
+addEventListener('pointerup', (e) => { if (!taken() || held) free(e, 'up'); if (held && held.far < 6) act(); held = null })
+canvas.addEventListener('pointerleave', (e) => { if (!held) lf.pointer('leave', e.clientX, e.clientY) }); canvas.addEventListener('contextmenu', (e) => e.preventDefault())
+document.addEventListener('pointerlockchange', () => { if (taken()) lf.pointer('leave', 0, 0) })
+let rolled = 0; canvas.addEventListener('wheel', (e) => { e.preventDefault(); rolled += e.deltaMode ? e.deltaY * 30 : e.deltaY; if (abs(rolled) >= 40) { play.next(Math.sign(rolled)); rolled = 0 } }, { passive: false })
 
 // ---- time
 const fit = () => { const w = innerWidth, h = innerHeight; picture.size(w, h, density()); if (lf.size[0] !== w || lf.size[1] !== h || lf.scale !== density()) lf.resize(w, h, density()) }; addEventListener('resize', fit); play.step(1 / 60); fit()
@@ -50,6 +67,7 @@ const loop = (now) => {
   const dt = min(.05, last ? (now - last) / 1000 : 0); last = now; frames++
   if (!q.has('still')) { play.step(dt); if (play.again) { play.again = false; play.begin(); play.step(.001) } }
   if (lf.wanted()) { const s = performance.now(); lf.frame(); hud.take(); asked++; note('layout', lf.last.layout); note('paint', lf.last.paint); note('upload', lf.last.upload); note('hud', performance.now() - s) }
+  const hand = !held && under() ? 'pointer' : 'default'; if (canvas.style.cursor !== hand) canvas.style.cursor = hand
   if (picture.draw(play)) hud.show()
   requestAnimationFrame(loop)
 }; requestAnimationFrame(loop)
