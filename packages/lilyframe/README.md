@@ -145,3 +145,8 @@ Load [browser.js](browser.js) before the Froglet page and import `lilyframe.brow
 A transport returns `Future<Answer>` where `Answer` has an HTTP status and a string body. A browser transport is provided. A native UI can pass its own functions with the same signatures. `LILY_NETWORK` signals no HTTP response, `LILY_HTTP_409` an HTTP 409, and similarly for other unsuccessful statuses. Output decoding is performed by the shared contract. A failed connection may occur after a mutation was applied. A production app that retries writes needs an application-level deduplication policy.
 
 The current server runs synchronous handlers on Froglet's native `std.http` runtime. The example renders a read-only page at `/recent` and serves a separate interactive page at `/`. It does not implement component streaming or hydration.
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

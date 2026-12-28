@@ -10,3 +10,8 @@ Cookies use HttpOnly and SameSite=Strict, with Secure outside local HTTP mode. S
 duration such as 2h, default 12h. Supply your own account recovery and access policy.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

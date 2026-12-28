@@ -84,6 +84,14 @@ $Out = (Resolve-Path $Out).Path
 foreach ($f in $files.GetEnumerator()) {
     Copy-Item -Force $f.Value (Join-Path $Out $f.Key)
 }
+# Keep the terms beside the host, including when copied into the OBS plugin.
+$root = Split-Path -Parent $native
+$terms = Join-Path $Out 'froglight\LICENSES'
+New-Item -ItemType Directory -Force $terms | Out-Null
+Copy-Item -Force (Join-Path $root 'LICENSE') (Join-Path $Out 'froglight\LICENSE')
+foreach ($notice in @('AGPL-3.0-only.txt', 'Community.md', 'Enterprise.md', 'EXCLUSIONS.md')) {
+    Copy-Item -Force (Join-Path $root "LICENSES\$notice") $terms
+}
 Write-Host "packaged in $Out"
 Get-ChildItem -Recurse -File $Out | ForEach-Object { '  {0,-40} {1,12:N0}' -f $_.FullName.Substring($Out.Length + 1), $_.Length }
 
@@ -98,6 +106,6 @@ if ($Obs) {
     }
     Copy-Item -Force (Join-Path $Out 'libcef.dll') $theirs
     New-Item -ItemType Directory -Force (Join-Path $plugins 'froglight') | Out-Null
-    Copy-Item -Force (Join-Path $Out 'froglight\*') (Join-Path $plugins 'froglight')
+    Copy-Item -Force -Recurse (Join-Path $Out 'froglight\*') (Join-Path $plugins 'froglight')
     Write-Host "installed in $plugins (OBS's CEF back: copy libcef.cef127.dll over libcef.dll)"
 }

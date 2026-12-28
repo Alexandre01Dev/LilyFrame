@@ -1,6 +1,7 @@
 [package]
 name = "unbound-cef"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2021"
 description = "A libcef.dll (CEF 127's C API) whose browsers are FrogLight windows"
 

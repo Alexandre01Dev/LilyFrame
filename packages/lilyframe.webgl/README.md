@@ -126,3 +126,8 @@ The names of the calls and the order of their arguments are those of LilyFrame's
 - Built and tested on macOS with Apple silicon only.
 - One context holds 256 MB at most.
 - There is no scene and no shader language here. `frog dew file.dew Name -o folder` writes the GLSL of a `.dew` shader.
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

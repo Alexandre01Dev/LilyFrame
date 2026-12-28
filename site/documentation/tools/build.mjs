@@ -397,6 +397,28 @@ const example = (id) => {
 const shownOf = (id) => (example(id).sides ?? [example(id)]).map((side) => side.files);
 const shared = new Shared(out);
 
+// The licence page and the downloadable texts describe this checkout, not a dependency's pinned version.
+if (wanted.includes("licence")) {
+    const documents = {
+        scope: "LICENSE",
+        copyleft: "LICENSES/AGPL-3.0-only.txt",
+        community: "LICENSES/Community.md",
+        "enterprise-terms": "LICENSES/Enterprise.md",
+        exclusions: "LICENSES/EXCLUSIONS.md",
+        contributor: "CLA.md",
+        "corporate-contributor": "LICENSES/Corporate-CLA.md",
+    };
+    const local = path.resolve(site, "../..");
+    const release = fs.existsSync(path.join(local, "LICENSE")) ? local : lilyGiven;
+    for (const [key, source] of Object.entries(documents)) {
+        const original = release && path.join(release, source);
+        if (!original || !fs.existsSync(original)) stop(`Missing ${source} for the licence page. Build from the release checkout or pass --lilyframe <folder>.`);
+        const target = "legal/" + path.basename(source).replace(/(\.md|\.txt)$/, "") + ".txt";
+        settings.links[key] = target;
+        writeFile(path.join(out, target), fs.readFileSync(original));
+    }
+}
+
 /** A program that a page holds (<Live>): how it starts, and the address of its script. */
 const screens = new Map();
 async function screen(id) {
@@ -635,10 +657,10 @@ async function writePage(language, id, at = `${language}/${id}.html`, root = "")
     unchecked += done.blind;
     if (language === lang || language === source) for (const target of done.planned) planned.set(target, [...(planned.get(target) ?? []), nameOf(lang, id)]);
     if (own && !root) {
-        const markdownKey = hash(finishTools, drawn.key, shows, facts.examples.map((one) => example(one).piece || [shownOf(one), example(one).meta?.run]), facts.examples.map((one) => example(one).expected), title, settings.address, siteKeys.get(language));
+        const markdownKey = hash(finishTools, drawn.key, shows, facts.examples.map((one) => example(one).piece || [shownOf(one), example(one).meta?.run]), facts.examples.map((one) => example(one).expected), title, settings.address, settings.links, siteKeys.get(language));
         const place = at.replace(/\.html$/, ".md");
         if (fresh || !made.same(place, path.join(out, place), markdownKey)) {
-            if (writeFile(path.join(out, place), markdown(id, drawn, { pages, example, address: addressOf(settings, language, id), file: asked }))) written++;
+            if (writeFile(path.join(out, place), markdown(id, drawn, { pages, example, links: settings.links, address: addressOf(settings, language, id), file: asked }))) written++;
             made.keep(place, path.join(out, place), markdownKey, {});
         }
     }

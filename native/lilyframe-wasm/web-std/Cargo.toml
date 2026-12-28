@@ -2,6 +2,7 @@
 name = "lilyframe_web_std"
 version = "0.1.0"
 edition = "2024"
+license = "AGPL-3.0-only"
 publish = false
 description = "Rust's standard library for the engine inside a web page: std's own, but for files (in memory), clocks (the page's) and threads (none: the work is done where it is asked for). No dependency."
 

@@ -9,3 +9,8 @@ before any read or write. The change callback runs after commit. Keep notificati
 table](../../examples/LilyDataDemo/README.md#requests).
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

@@ -2,6 +2,7 @@ project lilyframe.auth {
     version = "0.1.0"
     froglet = "0.1"
     description = "Password accounts and expiring sessions"
+    license = "AGPL-3.0-only"
     include std
     dependencies {
         lilyframe.backend { path = "../lilyframe.backend" }

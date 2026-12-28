@@ -1,6 +1,7 @@
 [package]
 name = "graphic_angle"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "ANGLE (OpenGL ES 3 over Metal, Direct3D or Vulkan) loaded at run time: the library found in a fixed list of places, its EGL display, contexts, entry points and, on macOS, IOSurface-backed surfaces. Nothing else: it knows nothing of what its contexts draw."

@@ -1,6 +1,7 @@
 [package]
 name = "lilyframe_host"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "What a LilyFrame host does around the core, shared by every host: the page bundle, its states, scrolling, selection, fields, cursors and the draw list (FrogLight in Rust, the FrogEngine C# host over the C ABI)."

@@ -77,3 +77,8 @@ version and all its functions are checked before the first call.
 
 - Built and tested on macOS with Apple silicon only.
 - The first `open` counts. A later one answers the same, even with another path.
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

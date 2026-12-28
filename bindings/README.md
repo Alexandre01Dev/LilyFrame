@@ -41,3 +41,9 @@ A `.fletx` page is built by Froglet's compiler while a program is being made (`f
 ahead for the program that is shipped, which holds no compiler. HTML pages need none. The frog must know `frog embed` (`frog help`
 lists it). While a page is written, the library `fletvm_dom` runs it: it is looked for beside `lilyframe_embed`, in
 `$LILYFRAME_FLETVM`, then in the folder `fletvm` of frog's own installation.
+
+## License
+
+LilyFrame offers [AGPL-3.0-only](../LICENSES/AGPL-3.0-only.txt), [Community](../LICENSES/Community.md) for eligible proprietary applications, or [Enterprise](../LICENSES/Enterprise.md) by written agreement. Check the [exclusions](../LICENSES/EXCLUSIONS.md) before redistributing a build.
+
+The [Froglet binding](froglet/package/README.md) carries a standalone notice. Check the separate terms of each native library you bundle.

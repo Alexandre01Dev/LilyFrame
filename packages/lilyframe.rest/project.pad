@@ -2,6 +2,7 @@ project lilyframe.rest {
     version = "0.1.0"
     froglet = "0.1"
     description = "Query parameters and request paths for generated HTTP clients"
+    license = "AGPL-3.0-only"
     include std
     dependencies {
         lily.router { path = "../lily.router" }

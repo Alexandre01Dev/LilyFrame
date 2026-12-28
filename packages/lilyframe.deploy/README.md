@@ -10,3 +10,8 @@ The release script tests a temporary SQLite store before switching current. Roll
 only. Stop the service before copying data with snapshot.py.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

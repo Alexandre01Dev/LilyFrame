@@ -7,3 +7,8 @@ submission, and also validate on the server. `Pages(size)` holds a cursor stack.
 then call forward() or back() and pass current() to the next page request.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

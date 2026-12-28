@@ -18,13 +18,18 @@ const block = (code, ending) => {
  * drawn is { html, facts }; pages, the site in the language of its words; example(id), the files and the output of an
  * example; address, that of the page; file(address), the way to a picture (finish.mjs). It gives the Markdown of the page.
  */
-export function markdown(id, { html }, { pages, example, address, file }) {
+export function markdown(id, { html }, { pages, example, links = {}, address, file }) {
     const { locales } = pages;
     const words = pages.wordsOf(id);
     const folder = path.posix.dirname(id);
     const say = (element, mark) => locales.say(words, element.getAttribute(mark), { name: element.getAttribute("data-name") ?? "" });
 
     const link = (href) => {
+        if (href.startsWith("site:")) {
+            const target = links[href.slice(5)]?.replaceAll("{language}", words);
+            if (!target || /^(https?:|\/)/.test(target)) return target ?? "";
+            return "../".repeat(id.split("/").length) + target;
+        }
         const [, kind, name, anchor] = /^(page|diag):([^#]*)(#.*)?$/.exec(href) ?? [];
         if (!kind) return href;
         const target = kind === "diag" ? pages.codes.get(name) : name;

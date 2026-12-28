@@ -2,6 +2,7 @@ project lilyframe.websocket {
     version = "0.1.0"
     froglet = "0.1"
     description = "Authenticated WebSocket subscriptions for collection updates"
+    license = "AGPL-3.0-only"
     include std
     dependencies {
         lilyframe.backend { path = "../lilyframe.backend" }

@@ -9,3 +9,8 @@ Plain HTTP is allowed for loopback IPs. The adapter refuses redirects and caps a
 handler. Add service-specific credentials through your own server transport.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

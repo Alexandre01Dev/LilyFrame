@@ -17,4 +17,5 @@
     <PackageReference Include="Avalonia" Version="11.2.8" />
     <ProjectReference Include="../csharp/LilyFrame.Embed.csproj" />
   </ItemGroup>
+  <Import Project="../../LICENSES/PackageLicense.props" />
 </Project>

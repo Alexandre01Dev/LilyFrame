@@ -1,6 +1,7 @@
 [package]
 name = "lilyframe_wpt"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "The Rust host's web-platform-tests bench: each test page compiled by lilyframe-compiler and laid out by the core as lilyframe-host does it, every element's box compared with Edge's (a cache of references)."

@@ -1,6 +1,7 @@
 [package]
 name = "lilyframe_webgl"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "LilyFrame's WebGL 1 and 2: a page's contexts (objects, state, validation, memory bounds, context loss, GLSL ES checks) in front of one executor trait; the executor over ANGLE (graphic-angle; macOS, the system's own) under graphic/. No JavaScript engine and no DOM here: lilyframe-jsbridge binds it to pages (its feature `webgl`)."

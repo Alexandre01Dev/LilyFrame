@@ -7,3 +7,8 @@ builder uses lily.router.paths.percentEncode. Pass raw query values and a valida
 or browser transport checks the destination. Generated OpenAPI clients use this module.
 
 [Integration example](../../examples/LilyDataDemo/README.md)
+
+## License
+
+Choose AGPL-3.0-only, Community if eligible, or Enterprise by written agreement.
+The bundled [licence](LICENSE) includes all three options and the exclusions (EXCLUSIONS.md).

@@ -1,6 +1,7 @@
 [package]
 name = "lilyframe_webview"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "LilyFrame's web view, native and with no dependency: the platform's web view off screen (WebView2 on Windows by COM written by hand; WKWebView on macOS and WebKitGTK on Linux by their C and Objective-C APIs), its pictures as RGBA for the host's texture, and its lazy life cycle, behind a C ABI for any host (FrogEngine's C# host, FrogLight without .NET)."

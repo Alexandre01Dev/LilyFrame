@@ -1,6 +1,7 @@
 [package]
 name = "tauri-runtime-froglight"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2021"
 publish = false
 description = "unbound-tauri: a Tauri 2 runtime whose webviews are FrogLight windows, linked to the app's process as unbound-electron's windows are (docs/tauri-compat.md)."

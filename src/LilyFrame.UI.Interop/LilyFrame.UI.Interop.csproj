@@ -6,4 +6,5 @@
     <!-- The tests check the layouts of the host ABI's tables the binding fills (RustHostViewTests). -->
     <InternalsVisibleTo Include="LilyFrame.UI.Interop.Tests" />
   </ItemGroup>
+  <Import Project="../../LICENSES/PackageLicense.props" />
 </Project>

@@ -14,14 +14,15 @@ export fun App(): Node {
             <li><Xref page="froglight/tests">Replay the action</Xref> on every release. Keep screenshots and record differences from the existing app.</li>
         </ol>
         <p>These are web simulations. For embedded devices, verify platform support, graphics drivers, startup and offline operation with your team. The automotive demo only illustrates cabin comfort information.</p>
-        <h2>One offer for your team</h2>
-        <p>LilyFrame Enterprise combines commercial licensing and support for LilyFrame, Unbound and Froglet. Bring your target platform, deployment size, a representative example and a memory budget to the evaluation.</p>
-        <h2>Does my team need it?</h2>
-        <p>To evaluate LilyFrame in-house, start by <Xref page="learn/01-window">opening your first window</Xref>. It is free.</p>
-        <p>In production, LilyFrame is free if your group makes less than €1 million a year, and for all free software. Above that, write to us: we will find what suits your team. The <Xref page="licence">licence</Xref> page gives two examples.</p>
+        <h2>Do we need an Enterprise agreement?</h2>
+        <p>Teams of any size can evaluate LilyFrame, Unbound and Scalpel for free. You can also use AGPLv3 in production at any revenue level if you meet its terms.</p>
+        <p>Want to ship a proprietary app and keep its code private? Community allows this for free if consolidated group revenue was below €1 million in the last completed financial year. At €1 million or more, ask about Enterprise if AGPLv3 does not suit your use.</p>
+        <p><Xref page="licence">Compare the three licences and see the online shop example</Xref></p>
+        <h2>What does a quote cover?</h2>
+        <p>Tell us which apps, companies and platforms to cover. Include your distribution channels, expected device count and the versions you plan to maintain. Your signed agreement sets the price, redistribution rights, duration and renewal terms.</p>
+        <p>You can ask for help migrating from Electron, fixes for a specific release or a response time. Only services listed in your agreement are guaranteed. You can also request support when using AGPLv3 or Community.</p>
         <h2>What if we only use Froglet?</h2>
-        <p>Froglet remains free for companies of any size. The offer is optional. Choose it if you want a single contract and support.</p>
-        <h2>Write to us</h2>
-        <p>A price, a question, a screen to evaluate: <a href="mailto:ata@taillet.net">ata@taillet.net</a>.</p>
+        <p>Froglet keeps its own licences. Companies can use it for free. If you would like help with it, mention it in your request.</p>
+        <p><a href="mailto:ata@taillet.net">Request a quote from ata@taillet.net</a></p>
     </Page>;
 }

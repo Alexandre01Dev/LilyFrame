@@ -1,4 +1,4 @@
-// from: 2776cd6e
+// from: e5c4cb37
 include std.dom;
 import site.{Page, Lead, Xref};
 
@@ -15,14 +15,15 @@ export fun App(): Node {
             <li><Xref page="froglight/tests">Rejouez le geste</Xref> à chaque livraison. Conservez les captures et les écarts avec votre application actuelle.</li>
         </ol>
         <p>Les scènes ci-dessus sont des simulations web. Pour un équipement embarqué, validez la plateforme, les pilotes, le démarrage et le fonctionnement hors ligne avec votre équipe. La démonstration automobile se limite à l’affichage de confort.</p>
-        <h2>Une offre pour votre équipe</h2>
-        <p>LilyFrame Enterprise réunit la licence commerciale et le support de LilyFrame, Unbound et Froglet. Préparez votre évaluation avec la plateforme visée, le nombre de postes, un exemple représentatif et vos limites de mémoire.</p>
-        <h2>Mon équipe en a-t-elle besoin ?</h2>
-        <p>Pour essayer LilyFrame en interne, vous pouvez commencer par <Xref page="learn/01-window">ouvrir votre première fenêtre</Xref>. C’est gratuit.</p>
-        <p>En production, LilyFrame est gratuit si votre groupe réalise moins d’un million d’euros par an, et pour tous les projets libres. Au-delà, écrivez-nous : nous trouverons ce qui convient à votre équipe. La page <Xref page="licence">Licence</Xref> donne deux exemples.</p>
+        <h2>Faut-il un contrat Enterprise ?</h2>
+        <p>Vous pouvez essayer LilyFrame, Unbound et Scalpel gratuitement, quelle que soit la taille de votre entreprise. En production, l’AGPLv3 reste accessible à tous si vous en respectez les conditions.</p>
+        <p>Vous voulez livrer une application propriétaire sans partager son code ? Community le permet gratuitement si le chiffre d’affaires consolidé de votre groupe est strictement inférieur à un million d’euros sur le dernier exercice clos. À partir de ce montant, demandez un contrat Enterprise si l’AGPLv3 ne convient pas à votre usage.</p>
+        <p><Xref page="licence">Comparer les trois licences et voir le cas d’une boutique en ligne</Xref></p>
+        <h2>Que couvre le devis ?</h2>
+        <p>Indiquez les applications, les sociétés et les plateformes à couvrir. Précisez comment vous distribuez le programme, combien de postes vous prévoyez et quelles versions vous souhaitez maintenir. Le contrat signé fixe le prix, les droits de redistribution, la durée et les conditions de renouvellement.</p>
+        <p>Vous pouvez demander une aide à la migration depuis Electron, des correctifs pour une version donnée ou un délai de réponse. Seuls les services inscrits au contrat font l’objet d’un engagement. Vous pouvez aussi demander du support si vous utilisez l’AGPLv3 ou Community.</p>
         <h2>Et si nous utilisons uniquement Froglet ?</h2>
-        <p>Froglet reste gratuit pour toutes les entreprises, quelle que soit leur taille. L’offre est facultative. Vous pouvez la choisir si vous souhaitez un contrat commun et du support.</p>
-        <h2>Nous écrire</h2>
-        <p>Un tarif, une question, un écran à évaluer : <a href="mailto:ata@taillet.net">ata@taillet.net</a>.</p>
+        <p>Froglet conserve ses propres licences. Les entreprises peuvent l’utiliser gratuitement. Si votre équipe souhaite un accompagnement, précisez-le dans votre demande.</p>
+        <p><a href="mailto:ata@taillet.net">Demander un devis à ata@taillet.net</a></p>
     </Page>;
 }

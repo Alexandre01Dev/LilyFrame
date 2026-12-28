@@ -2,4 +2,5 @@
   <PropertyGroup>
     <RootNamespace>LilyFrame.Model</RootNamespace>
   </PropertyGroup>
+  <Import Project="../../LICENSES/PackageLicense.props" />
 </Project>

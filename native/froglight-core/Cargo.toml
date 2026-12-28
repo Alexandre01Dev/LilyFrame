@@ -1,6 +1,7 @@
 [package]
 name = "froglight_core"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 edition = "2024"
 publish = false
 description = "FrogLight built as a DLL for `froglight --hot`: the whole of FrogLight (compiler, core, host, renderer) reloaded in a running FrogLight after each build, its window, engine and kept bundles staying (docs/froglight.md, \"Engine hot reload\")."
