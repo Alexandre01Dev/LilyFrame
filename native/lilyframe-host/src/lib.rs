@@ -94,12 +94,14 @@ pub mod switches;
 pub mod view_link;
 pub mod view_pages;
 pub mod shadow;
+mod spelling;
 mod slider;
 pub mod style;
 pub mod svg;
 pub mod svg_motion;
 #[cfg(test)]
 mod test_host;
+mod text_at;
 pub mod text_lines;
 pub mod trace;
 pub mod truetype;
@@ -163,6 +165,7 @@ pub use lilyframe_compiler::var_instance::prepare_ui_font;
 
 /// The device pages are shown on (platform, form factor, touch, safe area): what the host says, pages adapt to.
 pub use lilyframe_compiler::device;
+pub use text_at::{MenuAt, WordAt};
 pub use input::{Pointer, PointerKind, keys, pinch_phase, scroll_phase};
 
 use std::collections::HashMap;

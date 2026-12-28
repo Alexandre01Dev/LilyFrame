@@ -2,7 +2,7 @@
 //! keys: tests_slider.txt is its record, `== <its lines>|<attributes>|<what is around it>`, then
 //! `<steps> :: <events, each with the slider's value then or its target> => <value> <s: it has the focus>`. Its lines: 1 when
 //! its values go down (2 on lines turned to the left, `sideways-lr`), then 1 when they start at the right or the bottom.
-//! (Left out of the record: contextmenu, which this DOM gives when the button goes up, as on Windows; what a removed
+//! (Left out of the record: contextmenu, which comes at the press on macOS and at the release elsewhere: tests_menu.rs; what a removed
 //! slider tells, which is any focused element's; dblclick and keypress, which its driver did not ask for.)
 
 use super::*;

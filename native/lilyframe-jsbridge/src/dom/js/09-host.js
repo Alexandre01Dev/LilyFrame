@@ -2216,7 +2216,7 @@
   // menu, the wheel, the pointer captured; a key's default action in a text control (typing, deleting, moving the caret,
   // selecting, the clipboard's events), Tab, Enter on a button or a link. Both hosts share it. ----
   const input = { hovered: 0, down: 0, downButton: -1, downAt: 0, downX: 0, downY: 0, clicks: 0, buttons: 0, x: 0, y: 0,
-    suppressMouse: false, suppressClick: false, captured: 0 };
+    suppressMouse: false, suppressClick: false, captured: 0, menu: false };
   const isElementId = (n) => !!n && N.kind(n) === 1;
   // An element and its ancestors, across shadow roots, innermost first.
   function composedChain(id) {
@@ -2474,6 +2474,17 @@
     holdActive(id);
     return true;
   }
+  // The context menu's event, and what the host's own menu is told after it: nothing once the page cancelled it, else the
+  // addresses of the link and of the image under the pointer.
+  function contextMenu(target, m, button) {
+    if (!fireEvent(wrap(target), pointerEvent('contextmenu', m, { button, detail: 0 }))) return '\n';
+    const said = {};
+    for (const n of composedChain(target)) {
+      if (said.link === undefined && (isHtml(n, 'a') || isHtml(n, 'area')) && getA(n, 'href') !== null) said.link = wrap(n).href;
+    }
+    if (isHtml(target, 'img')) said.image = wrap(target).currentSrc || wrap(target).src;
+    return '\n' + JSON.stringify(said);
+  }
   function pointerInput(m) {
     const i = m.init || {};
     const touch = i.pointerType === 'touch';
@@ -2515,6 +2526,9 @@
       case 'down': {
         input.buttons |= BUTTON_BITS[button] || 0;
         if (!captured && !touch) hoverTo(under, m);
+        // (macOS opens a context menu at the press, for the main button with Control too, which then clicks nothing.)
+        const menu = lilyMacintosh && (button === 2 || (button === 0 && !!i.ctrlKey));
+        input.menu = menu;
         if (button === 0) holdActive(under);
         const now = Date.now();
         const again = button === input.downButton && now - input.downAt < 500 && Math.abs(input.x - input.downX) < 5 && Math.abs(input.y - input.downY) < 5;
@@ -2530,10 +2544,10 @@
         let editing = false;
         if (ok) {
           // (Any button's press moves the focus.)
-          const slides = button === 0 && pressSlider(target);
+          const slides = button === 0 && !menu && pressSlider(target);
           let f = target;
           while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
-          const field = button === 0 && isTextField(target), before = field ? selectionOf(target) : null, had = focused === target;
+          const field = (button === 0 || menu) && isTextField(target), before = field ? selectionOf(target) : null, had = focused === target;
           if (f && N.kind(f) === 1) focusElement(f, true, 'press');
           else {
             focusElement(0, true, 'press');
@@ -2541,11 +2555,12 @@
             focusStart = { at: wrap(target), gone: false };
           }
           if (slides) captureSlider(m);
-          editing = field ? pressField(target, input.clicks, !!i.shiftKey, before, had) : button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
+          if (menu) pressMenu(target);
+          else editing = field ? pressField(target, input.clicks, !!i.shiftKey, before, had) : button === 0 && pressEditing(target, input.clicks, !!i.shiftKey);
         }
         captureEvents(m);
         // ('editing': the caret is placed; the host selects nothing of its own.)
-        return !ok ? 'prevented' : editing ? 'editing' : '';
+        return (!ok ? 'prevented' : editing ? 'editing' : '') + (menu ? contextMenu(locked || under, m, button) : '');
       }
       case 'up': {
         input.buttons &= ~(BUTTON_BITS[button] || 0);
@@ -2564,7 +2579,7 @@
           const a = new Set(composedChain(pressed));
           clickTarget = composedChain(target).find((n) => a.has(n)) || 0;
         }
-        let prevented = input.suppressClick;
+        let prevented = input.suppressClick || (button === 0 && input.menu);
         if (!prevented && clickTarget && !isDisabledControl(clickTarget)) {
           if (button === 0) {
             prevented = !fireEvent(wrap(clickTarget), pointerEvent('click', m, { button, detail: input.clicks }));
@@ -2575,15 +2590,15 @@
         }
         if (button === 0) releaseField();
         if (placed) releaseEditing(placed);
-        // Windows opens the context menu when the right button goes up.
-        if (button === 2) fireEvent(wrap(locked || under), pointerEvent('contextmenu', m, { button, detail: 0 }));
+        // (Elsewhere the menu opens as the right button goes up.)
+        const menu = button === 2 && !lilyMacintosh ? contextMenu(locked || under, m, button) : '';
         if (pointerCapture) { pointerCapture = 0; pointerCaptureChanged = true; }
         captureEvents(m);
         input.down = 0;
         input.suppressMouse = false;
         input.suppressClick = false;
         if (captured && !locked && under !== input.hovered) hoverTo(under, m);
-        return touch && prevented ? 'prevented' : '';
+        return (touch && prevented ? 'prevented' : '') + menu;
       }
       case 'wheel': {
         const ok = fireEvent(wrap(target), new G.WheelEvent('wheel', pointerInit(m, { deltaX: +i.deltaX || 0, deltaY: +i.deltaY || 0, deltaZ: 0, deltaMode: 0 })));

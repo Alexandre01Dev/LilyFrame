@@ -2279,7 +2279,21 @@ impl Compilation {
         field.caret_rgba = c.caret_color.unwrap_or(c.color);
         field.focus = Some(focus);
         field.native_look = native;
+        field.spelling_off = self.spelling_off(element);
         Some(field)
+    }
+
+    /// What the nearest `spellcheck` says, the element's own or one around it (HTML, 6.8.7): on without one.
+    fn spelling_off(&self, element: ElementId) -> bool {
+        let mut at = Some(element);
+        while let Some(e) = at {
+            match self.dom[e].attr("spellcheck").map(|v| v.to_ascii_lowercase()).as_deref() {
+                Some("false") => return true,
+                Some("true" | "") => return false,
+                _ => at = self.dom[e].parent,
+            }
+        }
+        false
     }
 
     /// Gives an anonymous box the strut of `c`'s font, and how its line height is to be read: 0 is `normal`'s without it.

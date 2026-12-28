@@ -202,6 +202,7 @@ pub fn script_compose(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, c: 
         Composing::Mark { text, from, count } => s.compose_input(w, view, "mark", text, *from, *count),
         Composing::Commit { text } => s.compose_input(w, view, "commit", text, 0, 0),
         Composing::Replace { text, from, count } => s.compose_input(w, view, "replace", text, *from, *count),
+        Composing::Correct { text, start, count } => s.compose_input(w, view, "correct", text, *start, *count),
     }
 }
 

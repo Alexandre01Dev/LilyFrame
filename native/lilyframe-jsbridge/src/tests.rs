@@ -7053,6 +7053,8 @@ mod editing;
 mod validity;
 #[path = "tests_pressed.rs"]
 mod pressed;
+#[path = "tests_menu.rs"]
+mod menu;
 #[path = "tests_field_caret.rs"]
 mod field_caret;
 #[path = "tests_fields.rs"]

@@ -208,20 +208,24 @@ addEventListener('message', (e) => {{ document.title = e.data === 'up' ? 'ready'
     let pointer = |kind: u32, x: f32, y: f32, button: u32, mods: u32| {
         assert_eq!(unsafe { lfh_view_pointer(view, &host, kind, x, y, button, 0.0, mods) }, LFH_OK)
     };
-    // Into the frame (its page hears the move at its turn); clicks of the main button, of the right one (GLFW's 1), of
-    // the main one with Shift; out of the frame.
+    // Into the frame (its page hears the move at its turn); clicks of the main button, of the main one with Shift, of the
+    // right one (GLFW's 1); out of the frame, which no button holds any more.
     pointer(1, 150.0, 115.0, 0, 0);
     frames(view, &host, 1);
-    for (button, mods) in [(0, 0), (1, 0), (0, 1)] {
+    for (button, mods) in [(0, 0), (0, 1), (1, 0)] {
         pointer(2, 150.0, 115.0, button, mods);
         pointer(3, 150.0, 115.0, button, mods);
     }
     pointer(1, 20.0, 10.0, 0, 0);
-    let want = "pointerover pointerenter mouseover mouseenter pointermove mousemove pointerdown mousedown pointerup mouseup click \
-                pointerdown:2 mousedown:2 pointerup:2 mouseup:2 contextmenu:2 \
-                pointerdown+shift mousedown+shift pointerup+shift mouseup+shift click+shift \
-                pointerout pointerleave mouseout mouseleave";
-    assert_eq!(until_title(view, &host, want, 200), want);
+    // (macOS opens the menu at the press, the others at the release.)
+    let right = if cfg!(target_os = "macos") { "contextmenu:2 pointerup:2 mouseup:2" } else { "pointerup:2 mouseup:2 contextmenu:2" };
+    let want = &format!(
+        "pointerover pointerenter mouseover mouseenter pointermove mousemove pointerdown mousedown pointerup mouseup click \
+         pointerdown+shift mousedown+shift pointerup+shift mouseup+shift click+shift \
+         pointerdown:2 mousedown:2 {right} \
+         pointerout pointerleave mouseout mouseleave"
+    );
+    assert_eq!(&until_title(view, &host, want, 200), want);
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }

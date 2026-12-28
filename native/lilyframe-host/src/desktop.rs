@@ -221,7 +221,11 @@ fn extensions_of(accept: &[String]) -> Vec<String> {
 }
 
 /// The system's save dialog: the path chosen (None inside when cancelled); None when there is no system dialog here.
+/// `LILYFRAME_DIALOG_ANSWER` answers it, as it does the pages' dialogs.
 pub fn save_dialog(options: &SaveOptions) -> Option<Option<PathBuf>> {
+    if let Some(answer) = std::env::var_os("LILYFRAME_DIALOG_ANSWER") {
+        return Some(std::env::split_paths(&answer).find(|p| !p.as_os_str().is_empty()));
+    }
     if unattended() {
         return None;
     }

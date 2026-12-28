@@ -2062,10 +2062,15 @@ impl View {
         } else {
             view.pointer(host, *e);
         }
+        // (A menu its page lets open is this view's, where the pointer is in it.)
+        if matches!(e.kind, PointerKind::Down | PointerKind::Up) {
+            let at = self.window_pointer;
+            self.menu_asked = view.menu_asked.take().map(|m| crate::text_at::MenuAsked { at, ..m });
+        }
         self.cursor = view.cursor;
         // (Its page's cursor followed at each frame while the pointer stays over it: `update_cursor`.)
         self.put_frame(n, view, scripts);
-        if e.kind == PointerKind::Up && e.button == 0 {
+        if e.kind == PointerKind::Up {
             self.pointer_frame = None;
         }
         true
@@ -2334,6 +2339,25 @@ impl View {
         }
         self.put_frame(n, view, scripts);
         true
+    }
+
+    /// What `ask` says of the page of the iframe that has the focus; None when none has it.
+    pub(crate) fn in_focused_frame<T>(&mut self, ask: impl FnOnce(&mut View) -> T) -> Option<T> {
+        let (n, mut view, scripts) = self.focused_frame()?;
+        let said = ask(&mut view);
+        self.put_frame(n, view, scripts);
+        Some(said)
+    }
+
+    /// What `ask` says of the page of the iframe under a point of the window, given that point in its view, with the place
+    /// of the iframe's own scroll to take from what it answers; None when none is there.
+    pub(crate) fn in_frame_at<T>(&mut self, at: (f32, f32), ask: impl FnOnce(&mut View, (f32, f32)) -> T) -> Option<(T, f32)> {
+        let n = self.frame_at(at.0, at.1)?;
+        let (p, across) = (self.page_point(at.0, at.1), self.across(n));
+        let mut view = self.iframes.get_mut(&n)?.view.take()?;
+        let said = ask(&mut view, (p.0 + across, p.1));
+        self.iframes.get_mut(&n)?.view = Some(view);
+        Some((said, across))
     }
 
     /// The iframe with the focus and the caret in its page (a point of the window, as its view is laid out there).

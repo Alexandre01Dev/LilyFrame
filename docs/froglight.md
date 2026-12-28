@@ -148,6 +148,8 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   for a press the page around its iframes hears, where each iframe was (its content box, whether the point is inside,
   whether it was painted in the last frame) and what the tree has at the point; for a press in an iframe, which iframe
   hears it. Geometry and ids only.
+- **No context menu**: `--no-context-menu` keeps the system's menu closed at a right click (macOS, "What macOS does with a
+  text" below), for an application that has its own or wants none.
 - **The app's name, id and icon**: `--app-name <name>`, `--app-id <id>` and `--icon <file.png>` (up to 32), over
   what an app's manifest says ("The app's name, id and icon" below).
 - **Window and look**: `--size WxH`, `--scroll y`, `--scrollbar chrome|win11|win10|macos|linux|custom`,
@@ -230,7 +232,9 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   `--type text`; `--resize-window WxH` resizes the window itself (its client area, as the system does when the user
   drags its border; one step each, so several make a drag), `--viewport WxH` lays the page out at that size inside it;
   `--menu "Top>Item"` chooses an item of the macOS menu bar as the user would (validated first, refused when off) and
-  prints `menu: Top>Item: chosen` or `no such item`; `--chord meta+equal` presses keys together; `--pinch
+  prints `menu: Top>Item: chosen` or `no such item`; `--context x,y[,item]` right-clicks there and prints the menu macOS
+  would open, an item a line with its action, without opening it, and chooses one by its title or its action;
+  `--look-up x,y` prints the word whose definition would open, its place and its font; `--chord meta+equal` presses keys together; `--pinch
   scale,steps[,hold]` (`--pinch-at x,y`) pinches the trackpad through the engine, as the system sends it.
 - **The system's dialogs, answered**: `LILYFRAME_DIALOG_ANSWER` (paths separated as the system's PATH, empty for a
   cancelled dialog) answers `lilyframe.dialog` as the user would, for tests and headless runs: the user's gesture is
@@ -1342,6 +1346,31 @@ offers dialogs or a menu. An iframe's realm and a worker get none.
   engine cannot say (no such export, no monitor), and in `--batch`. Outside Windows the engine names GLFW's primary
   monitor, whichever the window is on.
 
+## What macOS does with a text
+
+A page's text is one to the system, as in Safari (`froglight/src/mac_text.rs`); lilyframe-host tells what is under a point
+for any host (`text_at.rs`: `View::word_at`, the word, its box, its baseline, its font and the text around it;
+`View::take_menu`, what a right click is on) and draws the misspelled words (`spelling.rs`).
+
+- **The definition of a word**: a harder press, or three fingers where the user chose them, opens the system's bubble on the
+  word, written as the page writes it.
+- **The right click** (or Control and a click) opens the system's menu, in the user's language: look up, translate, search,
+  copy, share, services and speech for the text selected, or for the word under the pointer, which it selects; in a field
+  the suggestions for a misspelled word first, ignore and learn, then cut, copy, paste and select all; on a link, copy its
+  address; on an image, copy it or save it. What the user chooses there is the page's own edit: its scripts hear
+  `beforeinput` (`insertReplacementText`) and Command and Z undoes it. Nothing under the pointer: no menu.
+- **The page decides**: `contextmenu` comes at the press, as in every browser on macOS, and `preventDefault()` keeps the menu
+  closed, for a page that draws its own; `--no-context-menu` does it for a whole application.
+- **Spelling**: the misspelled words of the text field the user is in are underlined, but for the one being typed, by
+  `NSSpellChecker` with the user's dictionaries; `spellcheck="false"` on the field or around it stops it. A hidden window
+  checks nothing unless `FROG_SPELLING=1`.
+- **While the menu is open** the page waits, its timers and its animations with it.
+- **Not done**: a word is underlined in fields only, not in a `contenteditable` (its menu has the suggestions), and only while
+  the field has the focus; `::spelling-error` does not style the line. An Electron app (its main process has its own menu)
+  and a page drawn in another process's window have none of this.
+- **Windows and Linux**: nothing yet. `word_at`, `take_menu`, the underlining and the correction are the same there; what is to
+  write is the menu itself and the checker (`ISpellChecker` on Windows, Hunspell or Enchant on Linux).
+
 ## The app's name, id and icon
 
 FrogLight gives the platform three things before it opens its window:
@@ -1637,7 +1666,7 @@ Medians of five starts, in milliseconds; "before" is c6be8adb, "after" has the c
   Media Foundation thread of their own for all videos (each has its own device, made on the window's thread); the
   streams' codecs checked before playing (H.264, VP9, AV1; AAC, Opus), and decoding out of the process; a video from the
   network through the host's network layer (`SetSourceFromByteStream`).
-- **Smaller C# features**: middle-click autoscroll, macOS look-up, cursor `url()` images (the keyword shows instead,
+- **Smaller C# features**: middle-click autoscroll, cursor `url()` images (the keyword shows instead,
   as Chromium's until the image loads; the image needs the host's raster decoder, its hotspot and its scale, through
   the engine's `frog_cursor_from_rgba`, and the core drops the image's id today).
 - **An iframe's page hears no wheel**: its scripts get no `wheel` event (its view scrolls it, or the page around it).

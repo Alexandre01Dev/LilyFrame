@@ -393,6 +393,43 @@ pub fn kept_image_file(address: &str, given: bool) -> Option<String> {
     }
 }
 
+/// The bytes of the file of an image a page shows, by the address its boxes have it by or the one its page gave: kept from
+/// the network, in the address itself (`data:`), or a file.
+pub fn file_of(address: &str) -> Option<Vec<u8>> {
+    if address.is_empty() {
+        return None;
+    }
+    if let Some(kept) = kept_image_file(address, false) {
+        return crate::files::base64_decode(&kept);
+    }
+    if let Some(data) = address.strip_prefix("data:") {
+        let (kind, body) = data.split_once(',')?;
+        let body = lilyframe_compiler::site::unescape(body);
+        return if kind.ends_with(";base64") { crate::files::base64_decode(&body) } else { Some(body.into_bytes()) };
+    }
+    let path = lilyframe_compiler::site::unescape(address.strip_prefix("file://").unwrap_or(address));
+    std::fs::read(path).ok()
+}
+
+/// The name to save an image by: its address's own, else `image`, with what its bytes are.
+pub fn file_name(address: &str, bytes: &[u8]) -> String {
+    let own = address.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
+    let own = lilyframe_compiler::site::unescape(own);
+    if !address.starts_with("data:") && !address.starts_with("blob:") && own.contains('.') && !own.contains('/') {
+        return own;
+    }
+    let kind = match bytes {
+        [0x89, b'P', b'N', b'G', ..] => "png",
+        [0xFF, 0xD8, ..] => "jpg",
+        [b'G', b'I', b'F', ..] => "gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "webp",
+        [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', ..] => "avif",
+        [b'<', ..] => "svg",
+        _ => "bin",
+    };
+    format!("image.{kind}")
+}
+
 /// Resolves a live-page image source beyond the site's own folder: a cached remote/blob image (`put_web_image`) or a
 /// `file:` URL inside `GRANTED_IMAGE_ROOTS`.
 pub fn resolve_live_image(src: &str) -> Option<String> {
@@ -2499,6 +2536,27 @@ pub fn downscale(rgba: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<u
 
 #[cfg(test)]
 mod tests {
+    /// An image's own file, whichever way its page names it, and the name to save it by.
+    #[test]
+    fn an_image_s_file_is_read_and_named_from_its_address() {
+        use super::{file_name, file_of};
+        let folder = std::env::temp_dir().join(format!("lfh-image-file-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("a frog.png");
+        std::fs::write(&path, b"\x89PNG").unwrap();
+        let address = format!("file://{}", path.to_string_lossy().replace(' ', "%20"));
+        assert_eq!(file_of(&address).as_deref(), Some(&b"\x89PNG"[..]));
+        assert_eq!(file_of(&path.to_string_lossy()).as_deref(), Some(&b"\x89PNG"[..]));
+        assert_eq!(file_of("data:image/png;base64,iVBORw=="), Some(b"\x89PNG".to_vec()));
+        assert_eq!(file_of("data:image/svg+xml,%3Csvg/%3E"), Some(b"<svg/>".to_vec()));
+        assert_eq!((file_of(""), file_of("https://pond.example/not-shown.png")), (None, None));
+        assert_eq!(file_name(&address, b""), "a frog.png");
+        assert_eq!(file_name("https://pond.example/img/frog.webp?w=20#x", b""), "frog.webp");
+        assert_eq!(file_name("https://pond.example/picture", b"\xFF\xD8\xFF"), "image.jpg");
+        assert_eq!(file_name("data:image/svg+xml,%3Csvg/%3E", b"<svg/>"), "image.svg");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// A float's image shape: where each row's pixels above the threshold start and end, of the page's own pictures only.
     #[test]
     #[cfg(any(windows, target_os = "macos"))]

@@ -690,6 +690,8 @@ pub struct Field {
     pub caret_rgba: u32,
     pub focus: Option<FieldFocus>,
     pub native_look: bool,
+    /// `spellcheck="false"`, its own or of an element around it: its words are not checked.
+    pub spelling_off: bool,
     /// The text leaf it shows its text in.
     pub leaf: Option<NodeId>,
 }

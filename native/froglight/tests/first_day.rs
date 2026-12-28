@@ -301,7 +301,7 @@ fn the_focus_line_is_drawn_at_tab() {
         let shot = site.path().join(format!("{tabs}.bmp")).to_string_lossy().into_owned();
         let mut args = vec!["--site", &folder, "--wait", "300"];
         args.extend(["--key", "Tab", "--wait", "200"].repeat(tabs));
-        args.extend(["--shot", &shot, "--exit-after", "3"]);
+        args.extend(["--shot", &shot, "--exit-after", "5"]);
         let Some(run) = froglight(&args, &[]) else { return };
         let text = said(run);
         lines.push((pixels(std::path::Path::new(&shot), [255, 0, 0]), text));
@@ -327,7 +327,7 @@ fn the_browsers_focus_line_leaves_when_the_page_has_its_own() {
         let (folder, shot_at) = (site.path().to_string_lossy(), shot.to_string_lossy());
         let mut args = vec!["--site", &folder, "--wait", "400"];
         args.extend(["--key", "Tab", "--wait", "100"].repeat(tabs));
-        args.extend(["--wait", "200", "--shot", &shot_at, "--exit-after", "2"]);
+        args.extend(["--wait", "200", "--shot", &shot_at, "--exit-after", "4"]);
         said(froglight(&args, &[])?);
         Some((pixels(&shot, OWN) > 200, pixels(&shot, [255, 0, 0]) > 1000))
     };
@@ -381,4 +381,78 @@ fn the_inspector_opens_in_a_bundle() {
     let (red, white) = (pixels(&shot, [255, 0, 0]), pixels(&shot, [255, 255, 255]));
     let whole = std::fs::metadata(&shot).unwrap().len() as usize / 4;
     assert!(red > whole / 10 && red < whole * 6 / 10 && white < whole / 10, "{red} red and {white} white of {whole}: {text}");
+}
+
+/// The text a right click on macOS is about, with the page's own menu or none.
+#[cfg(target_os = "macos")]
+const POND: &str = "<!doctype html><html lang=en><style>body { margin: 0; font: 20px Helvetica } body > * { position: absolute; left: 0; margin: 0 } input { top: 60px; width: 400px; height: 40px; border: 0; padding: 0; font: inherit }</style>
+    <p style='top: 0; font-size: 40px'>The green frog</p><input id=f value='The green frgo jumps'>
+    <a href='leaf.html' style='top: 120px'>A leaf</a><div style='top: 200px; width: 90px; height: 90px; background: #ccc'></div>
+    <img src='leaf.svg' style='top: 200px; left: 200px; width: 90px; height: 90px'><p id=e contenteditable style='top: 320px; width: 300px'>One frgo here</p>
+    <iframe srcdoc=\"<body style='margin: 0; font: 20px Helvetica'>In a frame\" style='top: 120px; left: 350px; width: 200px; height: 60px; border: 0'></iframe>
+    <script>
+        const says = () => console.log('PROBE', f.value, '|', getSelection().toString());
+        f.addEventListener('beforeinput', (e) => console.log('PROBE before', e.inputType, e.data));
+        f.addEventListener('input', says);
+        e.addEventListener('input', () => console.log('PROBE edited', e.textContent));
+        addEventListener('contextmenu', (e) => { if (e.target.tagName === 'DIV') e.preventDefault(); });
+        addEventListener('keydown', (e) => { if (e.key === 'c') { console.log('PROBE copies', e.metaKey, getSelection().toString()); e.preventDefault(); } });
+    </script>";
+
+/// A right click opens the system's menu for the text there, its word selected; what the user chooses is the page's edit,
+/// undone with Command and Z. The page may cancel it, and an application do without.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_right_click_opens_the_systems_menu_for_a_text() {
+    const LEAF: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='90'><rect width='90' height='90' fill='green'/></svg>";
+    let site = Site::new("menu", &[("index.html", POND), ("leaf.svg", LEAF)]);
+    let has = |text: &str, all: &[&str]| all.iter().for_each(|said| assert!(text.contains(said), "{said}: {text}"));
+
+    let Some(text) = page_says(&site, &["--context", "100,20,Copy", "--wait", "300"]) else { return };
+    has(&text, &["context: \"green\" of \"The green frog\"", "[Copy]", "[_rvMenuItemAction]", "[_searchWithGoogleFromMenu:]", "PROBE copies true green"]);
+    assert!(!["[Cut]", "[Paste]", "[SelectAll]", "[_changeSpellingFromMenu:]", "[submenuAction:]\ncontext: -\ncontext: -"].iter().any(|not| text.contains(not)), "{text}");
+
+    let text = page_says(&site, &["--context", "105,80,_changeSpellingFromMenu:", "--wait", "400", "--chord", "meta+z", "--wait", "300"]).unwrap();
+    has(&text, &["context: \"frgo\" of \"The green frgo jumps\"", "[Cut]", "[Copy]", "[Paste]", "[SelectAll]", "[_ignoreSpellingFromMenu:]", "[_learnSpellingFromMenu:]"]);
+    // (The first suggestion is the user's dictionaries' choice.)
+    let first = text.lines().find(|l| l.starts_with("context: ") && l.contains('[')).unwrap();
+    let word = first.strip_prefix("context: ").and_then(|l| l.strip_suffix(" [_changeSpellingFromMenu:]")).unwrap_or_else(|| panic!("the suggestions come first: {text}"));
+    has(&text, &[&format!("PROBE before insertReplacementText {word}\n"), &format!("PROBE The green {word} jumps |"), "PROBE before historyUndo", "PROBE The green frgo jumps |"]);
+
+    let text = page_says(&site, &["--context", "50,330,_changeSpellingFromMenu:", "--wait", "300"]).unwrap();
+    has(&text, &["context: \"frgo\" of", &format!("PROBE edited One {word} here")]);
+    has(&page_says(&site, &["--context", "410,132"]).unwrap(), &["context: \"frame\" of \"In a frame\"", "[Copy]"]);
+
+    let (folder, saved) = (site.path().to_string_lossy(), site.path().join("saved.svg"));
+    let args = ["--site", &folder, "--wait", "300", "--context", "240,240,SaveImage", "--exit-after", "4"];
+    let text = said(froglight(&args, &[("LILYFRAME_DIALOG_ANSWER", &saved.to_string_lossy())]).unwrap());
+    has(&text, &["2 items", "[CopyImage]", "[SaveImage]"]);
+    assert_eq!(std::fs::read_to_string(&saved).ok().as_deref(), Some(LEAF), "{text}");
+
+    let text = page_says(&site, &["--context", "20,130"]).unwrap();
+    has(&text, &["1 items", "[CopyLink]"]);
+    assert!(page_says(&site, &["--context", "40,240"]).unwrap().contains("context: no menu"), "the page's own");
+    assert!(page_says(&site, &["--context", "500,350"]).unwrap().contains(", 0 items"), "nothing there");
+    assert!(page_says(&site, &["--no-context-menu", "--context", "100,20"]).unwrap().contains("context: no menu"));
+}
+
+/// The word a harder press asks the definition of, where the page draws it, as it is; and a misspelled word is underlined
+/// in the field the user is in, unless it says `spellcheck=false`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_word_is_defined_and_checked_where_it_is_drawn() {
+    let site = Site::new("words", &[("index.html", POND)]);
+    let Some(text) = page_says(&site, &["--look-up", "100,20", "--look-up", "105,80", "--look-up", "500,350"]) else { return };
+    assert!(text.contains("look up: \"green\" at 80.0,") && text.contains("Helvetica.ttc#0 at 40"), "{text}");
+    assert!(text.contains("look up: \"frgo\" at ") && text.contains("look up: no word"), "{text}");
+
+    for (name, field, underlined) in [("on", "<input id=f", true), ("off", "<input id=f spellcheck=false", false)] {
+        let site = Site::new(&format!("spelling-{name}"), &[("index.html", &POND.replace("<input id=f", field))]);
+        let shot = site.path().join("shot.bmp");
+        let (folder, shot_at) = (site.path().to_string_lossy(), shot.to_string_lossy());
+        let args = ["--site", &folder, "--wait", "300", "--click", "5,80", "--wait", "3000", "--shot", &shot_at, "--exit-after", "5"];
+        let text = said(froglight(&args, &[("FROG_SPELLING", "1")]).unwrap());
+        let red = pixels(&shot, [0xFB, 0x2D, 0x1D]);
+        assert_eq!(red > 4, underlined, "{name}: {red} red: {text}");
+    }
 }

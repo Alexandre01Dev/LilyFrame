@@ -929,7 +929,14 @@
     enumerable: true, configurable: true,
   });
   Object.defineProperty(HTMLElement.prototype, 'spellcheck', {
-    get() { return asciiLower(getA(this[ID], 'spellcheck') ?? 'true') !== 'false'; },
+    get() {
+      for (let n = this[ID]; n && N.kind(n) === 1; n = N.parent(n)) {
+        const v = asciiLower(getA(n, 'spellcheck') ?? 'default');
+        if (v === 'false') return false;
+        if (v === 'true' || v === '') return true;
+      }
+      return true;
+    },
     set(v) { setA(this[ID], 'spellcheck', v ? 'true' : 'false'); },
     enumerable: true, configurable: true,
   });

@@ -1695,8 +1695,7 @@ impl Reopen {
             return false;
         }
         match *input {
-            // (GLFW's 1: the right button, which does nothing in a page nobody listens in.)
-            Input::Button(PointerKind::Down, at, button, _) if button != 1 => {
+            Input::Button(PointerKind::Down, at, ..) => {
                 view.doc.settle();
                 let at = view.page_point(at.0, at.1);
                 view.node_at(at.0, at.1)

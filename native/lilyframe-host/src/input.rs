@@ -352,6 +352,9 @@ impl View {
         // own bars are not magnified: they read where it is before the magnification (`window_pointer`).
         let mut e = e;
         self.window_pointer = (e.x, e.y);
+        if !self.scripted && matches!(e.kind, PointerKind::Down | PointerKind::Up) {
+            self.ask_menu(e.kind, e.button, 0, (e.x, e.y), None);
+        }
         (e.x, e.y) = self.page_point(e.x, e.y);
         // Ctrl and the wheel: the next zoom level (as Chromium; the page does not scroll).
         if e.kind == PointerKind::Scroll && self.ctrl && self.options.zoom_enabled && self.options.wheel_zoom && e.notches != 0.0 {
@@ -1514,7 +1517,7 @@ impl View {
         true
     }
 
-    fn field_index_at(&self, n: usize, point: (f32, f32)) -> usize {
+    pub(crate) fn field_index_at(&self, n: usize, point: (f32, f32)) -> usize {
         let Some(field) = self.fields.get(&n) else { return 0 };
         let Some(leaf) = field.spec.leaf else { return 0 };
         self.field_index_in(n, point, &self.selection.lines_of(leaf))

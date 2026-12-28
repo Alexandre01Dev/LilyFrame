@@ -3857,6 +3857,13 @@ impl Running {
             delta.1
         );
         let answer = self.call(world, view, "__lily_event", &event);
+        // (After a new line, what a menu opened there is told: nothing when the page cancelled its event.)
+        let (answer, told) = answer.split_once('\n').map_or((&*answer, None), |(a, t)| (a, Some(t)));
+        if matches!(kind, "up" | "down") {
+            let glfw = [0, 2, 1].get(button as usize).copied().unwrap_or(button);
+            let kind = if kind == "down" { crate::PointerKind::Down } else { crate::PointerKind::Up };
+            view.ask_menu(kind, glfw, mods, view.window_point(view.bounds.x + at.0, view.bounds.y + at.1), told);
+        }
         if button == 0 && matches!(kind, "up" | "down") {
             view.dom_release = kind == "up";
             // (The caret placed in an editing host: the view selects nothing for this press.)

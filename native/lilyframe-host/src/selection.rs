@@ -336,6 +336,21 @@ impl TextSelection {
         self.by_command.get(&command).map(|&i| &self.lines[i])
     }
 
+    /// The lines drawn over a point (of the window, without its sideways scroll).
+    pub fn lines_at(&self, p: (f32, f32)) -> impl Iterator<Item = &Line> {
+        self.lines.iter().filter(move |l| p.1 >= l.top && p.1 < l.bottom && p.0 >= l.left() && p.0 < l.end)
+    }
+
+    /// Whether what is selected is drawn over that point.
+    pub fn covers(&self, page: &Page, p: (f32, f32)) -> bool {
+        self.lines_at(p).any(|l| {
+            self.range(page, l).is_some_and(|(from, to)| {
+                let end = l.starts.get(to).copied().unwrap_or(l.end);
+                p.0 >= l.starts[from] && p.0 < end
+            })
+        })
+    }
+
     /// The character boundary nearest `x` on a line.
     pub fn index_at(line: &Line, x: f32) -> usize {
         for i in 0..line.starts.len() {

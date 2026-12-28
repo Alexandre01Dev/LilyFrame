@@ -104,6 +104,8 @@ mod view_surface;
 #[cfg(target_os = "macos")]
 mod window_rest;
 mod window_motion;
+#[cfg(target_os = "macos")]
+mod mac_text;
 mod window_stats;
 mod win_polish;
 
@@ -173,6 +175,9 @@ enum Event {
     KeyToo,
     /// The cursor left the window's content area: what it was over is over no more.
     Leave,
+    /// The user asked for the definition of the word there (macOS: a harder press, or three fingers).
+    #[cfg(target_os = "macos")]
+    LookUp(f64, f64),
     /// The window resized; the picture (`picture_key`) the frame drawn from the resize callback presented at its new
     /// size, None when no such frame was drawn (outside the poll, or a resize that frame itself caused).
     Resize(Option<u64>),
@@ -426,6 +431,12 @@ impl Bench {
 #[derive(Debug, Clone)]
 enum Step {
     Click(f32, f32),
+    /// The system's context menu there, said and not opened; what is chosen in it, by its title or its action. And the
+    /// definition of the word there.
+    #[cfg(target_os = "macos")]
+    ContextMenu(f32, f32, Option<String>),
+    #[cfg(target_os = "macos")]
+    LookUp(f32, f32),
     Wheel(f32, f32, f32),
     /// A key pressed and released, with these modifiers (GLFW's).
     Key(i32, i32),
@@ -492,6 +503,8 @@ struct Args {
     /// `--app`: the site shown as an installed app (`lilyframe_host::open_app`): its manifest's display mode, and with a
     /// Window Controls Overlay its own title bar beside the window's buttons (`app::AppChrome`).
     app: bool,
+    /// Without `--no-context-menu`: a right click opens the system's menu, where the page does not cancel its event.
+    context_menu: bool,
     /// `--app-name`, `--app-id`, `--icon <png>` (repeated, one file a size): the app's name (macOS's menu bar), its id
     /// (Windows' task-bar group, Linux's window class) and its icon (the Dock, each window on Windows and X11), over
     /// what an app's manifest says (identity.rs).
@@ -1341,6 +1354,7 @@ fn parse() -> Result<Args, String> {
         keep_compiled: None,
         channel: None,
         app: false,
+        context_menu: true,
         app_name: None,
         app_id: None,
         icons: Vec::new(),
@@ -1485,6 +1499,7 @@ fn parse() -> Result<Args, String> {
             "--site" => a.site = Some(whole_site(value(&mut i)?)),
             "--channel" => a.channel = Some(value(&mut i)?),
             "--app" => a.app = true,
+            "--no-context-menu" => a.context_menu = false,
             "--app-name" => a.app_name = Some(value(&mut i)?),
             "--title-bar-overlay-color" => {
                 a.overlay_color = Some(lilyframe_host::app_window::css_color(&value(&mut i)?).ok_or("--title-bar-overlay-color <css colour>")?)
@@ -1666,6 +1681,21 @@ fn parse() -> Result<Args, String> {
             "--rclick" => {
                 if let [x, y] = floats(&value(&mut i)?)[..] {
                     a.steps.push(Step::RightClick(x, y));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            "--context" => {
+                let said = value(&mut i)?;
+                let mut parts = said.splitn(3, ',');
+                let mut at = || parts.next().and_then(|v| v.trim().parse::<f32>().ok());
+                if let (Some(x), Some(y)) = (at(), at()) {
+                    a.steps.push(Step::ContextMenu(x, y, parts.next().map(String::from)));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            "--look-up" => {
+                if let [x, y] = floats(&value(&mut i)?)[..] {
+                    a.steps.push(Step::LookUp(x, y));
                 }
             }
             "--drag" => {
@@ -1889,7 +1919,7 @@ fn memory_budget_line(s: &lilyframe_host::memory::Stats) -> String {
 const SCRIPTED_OPTIONS: &[&str] = &[
     "--viewport", "--resize-window", "--capture", "--batch", "--eval", "--capture-steps", "--frames", "--pinch-at",
     "--pinch", "--tab", "--click", "--trackpad", "--wheel-at", "--key", "--chord", "--type-text", "--menu", "--shot", "--wait", "--dblclick",
-    "--rclick", "--drag", "--move", "--hover", "--press", "--select-all", "--select-word-at", "--select", "--edit",
+    "--rclick", "--context", "--look-up", "--drag", "--move", "--hover", "--press", "--select-all", "--select-word-at", "--select", "--edit",
     "--type", "--stats", "--steps-after", "--self-test", "--exit-after", "--bench", "--memory-profile",
 ];
 
@@ -1933,6 +1963,8 @@ fn hot_dll() -> Option<String> {
 fn froglight_main() {
     #[cfg(target_os = "macos")]
     space_efficient_malloc();
+    #[cfg(target_os = "macos")]
+    mac_text::speak_the_users_language();
     media::start();
     if std::env::var_os("FROGLIGHT_TRACE_START").is_some() {
         lilyframe_host::trace::set_mark(trace);
@@ -2369,6 +2401,79 @@ fn scripted_click(world: &mut World, scripts: &mut PageScripts, view: &mut lilyf
     }
     script_input(world, scripts, view, Input::Button(PointerKind::Up, at, button, 0));
     view.pointer(host, Pointer { kind: PointerKind::Up, x: at.0, y: at.1, button, notches: 0.0, shift: false });
+}
+
+/// macOS: the context menu a press asked for, until it opens.
+#[cfg(target_os = "macos")]
+struct AskedMenu {
+    menu: lilyframe_host::MenuAt,
+    word: Option<lilyframe_host::WordAt>,
+    /// Where the page is in the window (the inspector may move it).
+    moved: (f32, f32),
+    /// The button that asked for it, while it is down.
+    held: Option<i32>,
+}
+
+#[cfg(target_os = "macos")]
+impl AskedMenu {
+    fn of(view: &mut lilyframe_host::view::View, pointer: (f32, f32), page: (f32, f32), button: i32) -> Option<AskedMenu> {
+        let menu = view.take_menu()?;
+        let word = view.word_at(page.0, page.1);
+        Some(AskedMenu { menu, word, moved: (pointer.0 - page.0, pointer.1 - page.1), held: Some(button) })
+    }
+
+    /// (The menu heard the button let go of. A word the user ignored or taught is no longer a mistake.)
+    fn closed(&self, view: &mut lilyframe_host::view::View) {
+        if let Some(button) = self.held {
+            push(Event::Button(button, 0, 0));
+        }
+        if self.menu.checked {
+            view.check_again();
+        }
+    }
+}
+
+/// What the user chose in the system's menu, done as the page's own: its keys for the clipboard, which its scripts hear.
+#[cfg(target_os = "macos")]
+fn do_chosen(chosen: mac_text::Chosen, menu: &lilyframe_host::MenuAt) {
+    use mac_text::Chosen;
+    let press = |letter: char| {
+        let key = lilyframe_host::keyboard::place(letter as i32, keys::MOD_SUPER);
+        push(Event::Key(key, keys::PRESS, keys::MOD_SUPER));
+        push(Event::Key(key, keys::RELEASE, keys::MOD_SUPER));
+    };
+    let address = menu.image.as_deref().or(menu.image_key.as_deref()).unwrap_or("");
+    let file = || lilyframe_host::images::file_of(menu.image_key.as_deref().unwrap_or(address)).or_else(|| lilyframe_host::images::file_of(address));
+    match chosen {
+        Chosen::Cut => press('X'),
+        Chosen::Copy => press('C'),
+        Chosen::Paste => press('V'),
+        Chosen::SelectAll => press('A'),
+        Chosen::Correct { text, start, count } => push(Event::Compose(Composing::Correct { text, start: start as u32, count: count as u32 })),
+        Chosen::CopyLink => mac_text::copy_link(menu.link.as_deref().unwrap_or("")),
+        Chosen::CopyImage => {
+            if !file().is_some_and(|f| mac_text::copy_image(&f)) {
+                eprintln!("froglight: the image {} cannot be copied", lilyframe_host::images::traced(address));
+            }
+        }
+        Chosen::SaveImage => {
+            let Some(bytes) = file() else {
+                eprintln!("froglight: the image {} cannot be read", lilyframe_host::images::traced(address));
+                return;
+            };
+            let folder = std::env::var("HOME").map(|h| format!("{h}/Downloads/")).unwrap_or_default();
+            let options = lilyframe_host::desktop::SaveOptions {
+                title: None,
+                button: None,
+                default_path: Some(folder + &lilyframe_host::images::file_name(address, &bytes)),
+            };
+            if let Some(Some(path)) = lilyframe_host::desktop::save_dialog(&options)
+                && let Err(error) = std::fs::write(&path, bytes)
+            {
+                eprintln!("froglight: {}: {error}", path.display());
+            }
+        }
+    }
 }
 
 /// A scripted key pressed and released (and the character it types), as the user's.
@@ -4111,6 +4216,23 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // of a press the window took (the engine posts one after the window server's drag) is still to come.
     let mut title_press: Option<Instant> = None;
     let mut swallow_release = false;
+    // macOS: the system's menu, definitions and spelling checker for the page's text (mac_text.rs). Not for an Electron
+    // app, whose main process has its own, nor for a page drawn in another process's window.
+    #[cfg(target_os = "macos")]
+    let text_window = window_motion::mac::ns_window(unsafe { (e.window_get_glfw_handle)(window) }.cast())
+        .filter(|_| args.electron.is_none() && args.view_out.is_none());
+    #[cfg(target_os = "macos")]
+    if let Some(ns) = text_window {
+        mac_text::hear_look_up(ns);
+    }
+    #[cfg(target_os = "macos")]
+    let spelling = text_window.is_some() && (!args.hidden || std::env::var_os("FROG_SPELLING").is_some());
+    #[cfg(target_os = "macos")]
+    let mut menu_asked: Option<AskedMenu> = None;
+    // The one open last: what is chosen in it is done with what it is of.
+    #[cfg(target_os = "macos")]
+    let mut menu_open: Option<lilyframe_host::MenuAt> = None;
+    let mut as_right = false;
     let mut theme = lilyframe_host::app_window::ThemeWatch::default();
     let mut test = SelfTest::default();
     // FROGLIGHT_TRACE_TIMES=1: where each frame's time went, since the previous frame (see FrameTimes).
@@ -4171,6 +4293,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             if heapprof::on() {
                 println!("heap profile {label}:");
                 heapprof::report();
+            }
+        }
+        // The menu asked for at the last turn, now that the page is seen with its word selected.
+        #[cfg(target_os = "macos")]
+        if let (Some(ns), Some(asked)) = (text_window, menu_asked.take()) {
+            mac_text::open_menu(ns, &asked.menu, asked.word.as_ref(), asked.moved);
+            asked.closed(&mut view);
+            menu_open = Some(asked.menu);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = menu_open.as_ref() {
+            for chosen in mac_text::take_chosen() {
+                do_chosen(chosen, menu);
             }
         }
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
@@ -4772,6 +4907,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         }
                     }
                     let cancelled = script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, inspector.page_point(pointer), button as u32, mods));
+                    // (macOS: the main button with Control is the right one, until it is let go of.)
+                    let pressed = button;
+                    let button = if cfg!(target_os = "macos") && button == 0 {
+                        as_right = if kind == PointerKind::Down { mods & keys::MOD_CONTROL != 0 } else { as_right };
+                        i32::from(as_right)
+                    } else {
+                        button
+                    };
                     // A press the page cancelled: no focus, no selection (a release always ends what the view had going).
                     if cancelled && kind == PointerKind::Down {
                         view.cancel_selection_drag();
@@ -4787,6 +4930,22 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                                 shift: mods & keys::MOD_SHIFT != 0,
                             },
                         );
+                    }
+                    #[cfg(target_os = "macos")]
+                    if args.context_menu && text_window.is_some() {
+                        match kind {
+                            PointerKind::Down => menu_asked = AskedMenu::of(&mut view, pointer, inspector.page_point(pointer), pressed),
+                            _ => menu_asked.iter_mut().for_each(|m| m.held = None),
+                        }
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                Event::LookUp(x, y) => {
+                    let (at, page) = ((x as f32, y as f32), inspector.page_point((x as f32, y as f32)));
+                    if let Some(word) = view.word_at(page.0, page.1).filter(|_| splash.is_none() && !inspector.takes(at))
+                        && let Some(ns) = text_window
+                    {
+                        mac_text::define(ns, &word, (at.0 - page.0, at.1 - page.1));
                     }
                 }
                 Event::Move(x, y) => {
@@ -5040,6 +5199,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(any(target_os = "macos", windows))]
         if let Some(vo) = view_out.as_mut() {
             vo.cursor(engine_keyword(cursor_now));
+        }
+        // The words of the field the user is in, checked as they are typed.
+        #[cfg(target_os = "macos")]
+        if spelling {
+            for (text, words) in mac_text::take_checked() {
+                view.misspelled_in(&text, &words);
+            }
+            if let Some(text) = view.text_to_check() {
+                mac_text::check(text);
+            }
         }
         // The caret, for the input method: the window's own, or told the view's window, whose keys the page's are.
         let asked = e.optional.window_text_input.is_some();
@@ -5749,6 +5918,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     }
                     Step::Key(key, mods) => wake_for!(Input::Key(key, keys::PRESS, mods, None, false)),
                     Step::Type(_) => wake_for!(Input::Text(0)),
+                    #[cfg(target_os = "macos")]
+                    Step::ContextMenu(x, y, _) => wake_for!(Input::Button(PointerKind::Down, inspector.page_point((x, y)), 1, 0)),
                     _ => {}
                 }
                 match step {
@@ -5774,6 +5945,36 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         println!("context: the page of view {}", view_pages.as_ref().and_then(|v| v.focused()).unwrap_or(0));
                     }
                     Step::RightClick(x, y) => scripted_click(&mut world, &mut scripts, &mut view, &mut host, inspector.page_point((x, y)), 1),
+                    #[cfg(target_os = "macos")]
+                    Step::ContextMenu(x, y, choose) => {
+                        let page = inspector.page_point((x, y));
+                        scripted_move(&mut world, &mut scripts, &mut view, &mut host, page);
+                        if !script_input(&mut world, &mut scripts, &mut view, Input::Button(PointerKind::Down, page, 1, 0)) {
+                            view.pointer(&mut host, Pointer { kind: PointerKind::Down, x: page.0, y: page.1, button: 1, notches: 0.0, shift: false });
+                        }
+                        match (text_window, AskedMenu::of(&mut view, (x, y), page, 1).filter(|_| args.context_menu)) {
+                            (Some(ns), Some(asked)) => {
+                                let items = mac_text::describe_menu(ns, &asked.menu, asked.word.as_ref(), asked.moved, choose.as_deref());
+                                println!("context: {:?} of {:?}, {} items", asked.menu.selected_text(), asked.menu.text, items.len());
+                                items.iter().for_each(|i| println!("context: {i}"));
+                                menu_open = Some(asked.menu);
+                            }
+                            _ => println!("context: no menu"),
+                        }
+                        script_input(&mut world, &mut scripts, &mut view, Input::Button(PointerKind::Up, page, 1, 0));
+                        view.pointer(&mut host, Pointer { kind: PointerKind::Up, x: page.0, y: page.1, button: 1, notches: 0.0, shift: false });
+                    }
+                    #[cfg(target_os = "macos")]
+                    Step::LookUp(x, y) => {
+                        let page = inspector.page_point((x, y));
+                        match view.word_at(page.0, page.1) {
+                            Some(w) => println!(
+                                "look up: {:?} at {:.1},{:.1} {:.1}x{:.1}, baseline {:.1}, {} at {}",
+                                w.word(), w.place.x, w.place.y, w.place.w, w.place.h, w.baseline, w.font, w.size
+                            ),
+                            None => println!("look up: no word"),
+                        }
+                    }
                     Step::Drag(x0, y0, x1, y1) if inspector.scripted_drag(&mut host, &view, (x0, y0), (x1, y1)) => println!("drag: the inspector"),
                     // Over a WebContentsView's page: that page's, a press, eight moves and a release, as a click is.
                     Step::Drag(x0, y0, x1, y1) if view_pages.as_mut().is_some_and(|v| v.hit(x0, y0).is_some()) => {

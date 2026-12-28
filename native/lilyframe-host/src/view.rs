@@ -1089,6 +1089,8 @@ pub struct View {
     pub(crate) hover_frame: Option<usize>,
     /// The page's scripts were told the pointer left the page for one of its iframes (`script_input`).
     pub(crate) pointer_left_for_frame: bool,
+    /// The context menu the last press or release asks for (text_at.rs), until the host takes it.
+    pub(crate) menu_asked: Option<crate::text_at::MenuAsked>,
     /// The page's scripts heard a press not yet released: the pointer is theirs until then, over an iframe too.
     pub(crate) page_pressed: bool,
     /// GLFW's modifier bits with the pointer's last event (`Session::pointer`): its iframes' pages hear them with it.
@@ -1584,7 +1586,7 @@ impl View {
             arrow_pressed, arrow_repeated, axis_lock, window_scrolled, scrolled_down, precise_phase, stretch, stretch_raw,
             bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, page_pressed,
             selecting, held, presses, down_at, down_point, drag_point, press_edits, field_selecting, field_presses, field_down_at,
-            field_down_point, pointer_left_for_frame, dom_slides, date_part, date_pressed_part, date_text_rgba, date_typing,
+            field_down_point, pointer_left_for_frame, menu_asked, dom_slides, date_part, date_pressed_part, date_text_rgba, date_typing,
             // And on which of its elements: taken already (`let_go`).
             fields: _, field_scroll: _, field_scroll_y: _, dormant_scrolls: _, script_box_scrolls: _, box_bars: _, box_drag: _,
             scroll_latch: _, keys_scroll_from: _, pressed: _, states_active: _, slider_held: _, clicks: _, form_inputs: _, field_inputs: _,
@@ -1659,6 +1661,7 @@ impl View {
         (self.window_pointer, self.pointer_mods, self.ctrl, self.swallow_text) = (window_pointer, pointer_mods, ctrl, swallow_text);
         (self.dom_release, self.page_pressed, self.pointer_left_for_frame, self.dom_slides) = (dom_release, page_pressed, pointer_left_for_frame, dom_slides);
         (self.selecting, self.held, self.presses, self.press_edits) = (selecting, held, presses, press_edits);
+        self.menu_asked = menu_asked;
         (self.down_at, self.down_point, self.drag_point) = (down_at, down_point, drag_point);
         (self.date_part, self.date_pressed_part, self.date_text_rgba, self.date_typing) = (date_part, date_pressed_part, date_text_rgba, date_typing);
         (self.field_selecting, self.field_presses, self.field_down_at, self.field_down_point) = (field_selecting, field_presses, field_down_at, field_down_point);
@@ -2329,6 +2332,7 @@ impl View {
             pointer_frame: None,
             hover_frame: None,
             pointer_left_for_frame: false,
+            menu_asked: None,
             page_pressed: false,
             pointer_mods: 0,
             nested: false,
@@ -8322,7 +8326,7 @@ impl View {
         }
     }
 
-    fn font_file(&mut self, face: &str) -> String {
+    pub(crate) fn font_file(&mut self, face: &str) -> String {
         if let Some(f) = self.fonts_for_faces.get(face) {
             return f.clone();
         }
@@ -8678,6 +8682,18 @@ impl View {
             }
             if let Some(y) = through {
                 crate::text_lines::paint(list, &line, y, 0, None);
+            }
+        }
+        if let Some(l) = &line
+            && let Some(f) = self.editing.and_then(|n| self.fields.get_mut(&n)).filter(|f| owner.is_some() && f.spec.leaf == owner)
+        {
+            let descent = self.doc.line_metrics(&self.page.nodes[owner.unwrap()].text_style).1.abs() as f32;
+            let at = |i: usize| l.starts.get(i).copied().unwrap_or(l.end) + field_dx;
+            for word in f.misspelled() {
+                let (from, to) = (word.start.max(l.start) - l.start, word.end.saturating_sub(l.start).min(l.characters.len()));
+                if from < to {
+                    crate::spelling::mark(list, at(from), at(to) - at(from), baseline, descent);
+                }
             }
         }
         // (Given back for the next text; a buffer grown past a long text's is let go, not kept for every frame.)
@@ -9639,12 +9655,7 @@ impl View {
             field.set_value(v);
         }
         if let Some((start, end)) = selection {
-            // (The DOM counts UTF-16 units, the field characters.)
-            let rank = |units: usize| {
-                let mut left = units;
-                field.value.iter().take_while(|c| left >= c.len_utf16() && { left -= c.len_utf16(); true }).count()
-            };
-            (field.anchor, field.caret) = (rank(start), rank(end));
+            (field.anchor, field.caret) = (field.rank(start), field.rank(end));
         }
         self.field_changed(n);
     }
