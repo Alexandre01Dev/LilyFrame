@@ -57,6 +57,8 @@ export fun App(): Node {
                 <tr><td><code>1.5em</code></td><td>the first line starts further in</td></tr>
                 <tr><td><code>10%</code></td><td>a share of the width</td></tr>
                 <tr><td><code>-1em</code></td><td>the first line sticks out</td></tr>
+                <tr><td><code>1.5em hanging</code></td><td>every line but the first starts further in, as in a list of references</td></tr>
+                <tr><td><code>1em each-line</code></td><td>so does the line after each <code>&lt;br&gt;</code></td></tr>
             </tbody>
         </table>
         <p>First value: <code>0</code>. Passes to children: yes.</p>
@@ -360,6 +362,14 @@ export fun App(): Node {
             </tbody>
         </table>
         <p>First value: <code>auto</code>. Passes to children: yes.</p>
+
+        <h3 id="text-decoration-inset"><code>text-decoration-inset</code></h3>
+        <p>Makes the line shorter at both ends, or longer with a negative length, so that two underlined words side by side do not touch: <code>text-decoration-inset: 2px</code>.</p>
+        <p>First value: <code>0</code>. Passes to children: no.</p>
+
+        <h3 id="text-stroke"><code>-webkit-text-stroke</code></h3>
+        <p>Draws round the letters: <code>-webkit-text-stroke: 4px #17614a</code>. The line covers half of the letter. To keep the letter whole, put the line behind it with <code>paint-order: stroke fill</code>.</p>
+        <p>First value: <code>0</code>. Passes to children: yes.</p>
 
         <h3 id="text-emphasis"><code>text-emphasis</code>, <code>text-emphasis-style</code>, <code>text-emphasis-color</code>, <code>text-emphasis-position</code></h3>
         <p>A small mark above or below each character, as used to stress a word in East Asian writing.</p>

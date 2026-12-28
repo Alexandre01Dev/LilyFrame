@@ -7,6 +7,7 @@ export fun App(): Node {
         <InFroglet><Run command="froglight --site out --inspect"/></InFroglet>
         <InHtml><Run command="froglight --site notes --inspect"/></InHtml>
         <p>Pick the field and look for width among the rules. Follow the selector to notes.css. For the steps in pictures, see <Xref page="learn/23-inside">lesson 23</Xref>.</p>
+        <p>Is the page slow? The Performance panel says why: <Xref page="froglight/performance">find what slows a page</Xref>.</p>
         <h2>Connect a local tool</h2>
         <InFroglet><Run command="froglight --site out --inspect-port 0"/></InFroglet>
         <InHtml><Run command="froglight --site notes --inspect-port 0"/></InHtml>

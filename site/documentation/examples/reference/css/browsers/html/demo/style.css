@@ -1,0 +1,12 @@
+body { margin: 24px; font: 16px/1.5 system-ui, sans-serif; background: #f4f7f5; color: #16302a; }
+h1 { margin: 0 0 16px; font-size: 24px; }
+p { margin: 0; }
+b { display: block; }
+
+/* A line between the cells, and none around: */
+.week {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 24px;
+  rule: 1px solid #17614a55;
+}

@@ -23,7 +23,7 @@ export fun App(): Node {
 
         <h2>Ask a question</h2>
         <p>Use a <code>&lt;dialog></code>: it is part of the page, with your words and your style, as the example shows.</p>
-        <Care><code>alert</code>, <code>confirm</code> and <code>prompt</code> write their text in the log and open nothing: <code>confirm</code> answers <code>false</code>.</Care>
+        <Care><code>alert</code>, <code>confirm</code> and <code>prompt</code> open a box of the system, and the script waits for the answer. Where nobody can answer, with <code>--hidden</code>, <code>--capture</code> or in a test, the question goes to the log and is answered as if the box had been closed. A frame from another site opens none.</Care>
 
         <h2>Open a link outside</h2>
         <p><code>open(address)</code> passes an <code>http</code>, <code>https</code> or <code>mailto</code> address to the system, when a click or a key just happened. See <Xref page="reference/permissions">permissions</Xref>.</p>

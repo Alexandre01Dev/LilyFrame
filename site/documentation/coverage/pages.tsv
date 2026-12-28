@@ -95,6 +95,7 @@ froglight/tests	all	Tests for your page	By command	How do I know that it still w
 froglight/results	all	Read the results	By command	What does a failed test tell me?
 froglight/ci	all	On a machine that nobody watches	By command	How do I run the tests at each change?
 froglight/inspector	all	The inspector and its port	Look inside	How do I look inside a running page?
+froglight/performance	all	Find what slows a page	Look inside	Why is my page slow?
 froglight/program	all	From a program, from an assistant	Look inside	Can another program drive it?
 froglight/options	all	Every option	Look inside	What are all the options?
 froglight/messages	all	Every message of the inspector	Look inside	What can I ask the inspector?
@@ -149,6 +150,7 @@ ai/allow	all	What it may touch
 ai/studio	soon	In LilyFrame Studio
 reference/index	all	Reference
 reference/css/index	all	CSS, from A to Z	CSS
+reference/css/browsers	all	CSS beside Chrome, Safari and Firefox	CSS
 reference/css/selectors	all	Selectors	CSS
 reference/css/cascade	all	Which rule wins	CSS
 reference/css/rules	all	At-rules	CSS

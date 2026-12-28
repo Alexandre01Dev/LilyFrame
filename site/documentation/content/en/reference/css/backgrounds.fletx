@@ -61,6 +61,7 @@ export fun App(): Node {
             <tr><td><code>padding-box</code></td><td>Inside the border.</td></tr>
             <tr><td><code>content-box</code></td><td>Inside the padding.</td></tr>
             <tr><td><code>text</code></td><td>For <code>background-clip</code>: the paint shows through the letters. Give the text <code>color: transparent</code>.</td></tr>
+            <tr><td><code>border-area</code></td><td>For <code>background-clip</code>: the paint shows in the border only. With <code>border-color: transparent</code>, that is a border made of a gradient, round corners included.</td></tr>
         </tbody></table>
         <p>A border made of a gradient comes from <code>border-image</code>, on <Xref page="reference/css/borders">the borders page</Xref>.</p>
         <p>First value: <code>padding-box</code> for <code>background-origin</code>, <code>border-box</code> for <code>background-clip</code>. Not passed to the children.</p>

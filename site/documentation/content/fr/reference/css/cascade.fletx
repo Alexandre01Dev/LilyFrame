@@ -1,4 +1,4 @@
-// from: 39433ce9
+// from: b7a394c3
 include std.dom;
 import site.{Page, Lead, Example, Xref};
 
@@ -46,6 +46,7 @@ export fun App(): Node {
                 <tr><td><code>unset</code></td><td><code>inherit</code> pour ce qui passe aux enfants, <code>initial</code> pour le reste</td></tr>
                 <tr><td><code>revert</code></td><td>revient à ce que dit le style du navigateur</td></tr>
                 <tr><td><code>revert-layer</code></td><td>revient à ce que dit la couche du dessous</td></tr>
+                <tr><td><code>revert-rule</code></td><td>revient à ce que disent les autres règles, comme si celle-ci n’était pas là</td></tr>
             </tbody>
         </table>
 

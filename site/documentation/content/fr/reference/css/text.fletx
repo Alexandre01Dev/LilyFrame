@@ -1,4 +1,4 @@
-// from: 694297ad
+// from: 3d264853
 include std.dom;
 import site.{Page, Lead, Example, Xref};
 
@@ -58,6 +58,8 @@ export fun App(): Node {
                 <tr><td><code>1.5em</code></td><td>la première ligne commence plus loin</td></tr>
                 <tr><td><code>10%</code></td><td>une part de la largeur</td></tr>
                 <tr><td><code>-1em</code></td><td>la première ligne dépasse</td></tr>
+                <tr><td><code>1.5em hanging</code></td><td>toutes les lignes sauf la première commencent plus loin, comme dans une bibliographie</td></tr>
+                <tr><td><code>1em each-line</code></td><td>la ligne qui suit chaque <code>&lt;br&gt;</code> aussi</td></tr>
             </tbody>
         </table>
         <p>Première valeur : <code>0</code>. Passe aux enfants : oui.</p>
@@ -361,6 +363,14 @@ export fun App(): Node {
             </tbody>
         </table>
         <p>Première valeur : <code>auto</code>. Passe aux enfants : oui.</p>
+
+        <h3 id="text-decoration-inset"><code>text-decoration-inset</code></h3>
+        <p>Raccourcit le trait aux deux bouts, ou l’allonge avec une longueur négative, pour que deux mots soulignés côte à côte ne se touchent pas : <code>text-decoration-inset: 2px</code>.</p>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : non.</p>
+
+        <h3 id="text-stroke"><code>-webkit-text-stroke</code></h3>
+        <p>Trace le contour des lettres : <code>-webkit-text-stroke: 4px #17614a</code>. Le trait couvre la moitié de la lettre. Pour garder la lettre entière, mettez le trait derrière avec <code>paint-order: stroke fill</code>.</p>
+        <p>Première valeur : <code>0</code>. Passe aux enfants : oui.</p>
 
         <h3 id="text-emphasis"><code>text-emphasis</code>, <code>text-emphasis-style</code>, <code>text-emphasis-color</code>, <code>text-emphasis-position</code></h3>
         <p>Un petit signe au-dessus ou au-dessous de chaque caractère, pour appuyer un mot comme dans les écritures d’Asie de l’Est.</p>

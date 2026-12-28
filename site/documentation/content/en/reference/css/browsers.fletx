@@ -1,0 +1,56 @@
+include std.dom;
+import site.{Page, Lead, Example, Shot, Code, Aside, Xref};
+
+export fun App(): Node {
+    return <Page>
+        <Lead>LilyFrame knows 89 % of the CSS that MDN lists and that a program can ask about: more than Safari and Firefox, and close to Chrome, without a browser to bring along.</Lead>
+        <table>
+            <thead><tr><th>Out of 4,012 entries</th><th>LilyFrame</th><th>Chrome</th><th>Safari</th><th>Firefox</th></tr></thead>
+            <tbody>
+                <tr><td>Properties</td><td>84 %</td><td>90 %</td><td>79 %</td><td>70 %</td></tr>
+                <tr><td>Their values</td><td>90 %</td><td>93 %</td><td>86 %</td><td>80 %</td></tr>
+                <tr><td>Selectors</td><td>76 %</td><td>88 %</td><td>75 %</td><td>67 %</td></tr>
+                <tr><td>Rules and media features</td><td>99 %</td><td>89 %</td><td>75 %</td><td>74 %</td></tr>
+                <tr><td>Functions and units</td><td>96 %</td><td>96 %</td><td>95 %</td><td>88 %</td></tr>
+                <tr><td><strong>All</strong></td><td><strong>89 %</strong></td><td>92 %</td><td>85 %</td><td>78 %</td></tr>
+            </tbody>
+        </table>
+        <Aside>LilyFrame was asked entry by entry on Windows, on 28 December 2026. The other figures come from MDN’s own table, version 8.1.14, for Chrome 159, Safari 27.3 and Firefox 162, without a prefix or a setting to switch on.</Aside>
+        <p>
+            “Knows” means that the engine takes the value and does something with it. It does not say that every pixel is the same: for
+            that, see <Xref page="inside/fidelity">how close it is to Chromium</Xref>.
+        </p>
+
+        <h2>What you can use today</h2>
+        <p>
+            Some 258 of these entries are in Chrome and in LilyFrame, and not yet in Safari or Firefox. One line draws rules between the cells of a
+            grid, with none around it:
+        </p>
+        <Example id="reference/css/browsers"/>
+        <Shot src="examples/reference/css/browsers/output/week.png" alt="Six days in two rows of three, with a thin green line between the cells and none around">Drawn by LilyFrame.</Shot>
+        <table>
+            <thead><tr><th>To</th><th>Write</th></tr></thead>
+            <tbody>
+                <tr><td>draw lines in the gaps of a grid, of flex boxes or of columns</td><td><code>rule</code>, <code>row-rule</code>, <code>column-rule</code></td></tr>
+                <tr><td>open a box up to the height of its content, with a movement</td><td><code>interpolate-size</code>, <code>calc-size()</code></td></tr>
+                <tr><td>share items out evenly over the lines</td><td><code>flex-wrap: balance</code></td></tr>
+                <tr><td>make a carousel without a script</td><td><code>::scroll-button()</code>, <code>::scroll-marker</code></td></tr>
+                <tr><td>give a box another outline than a rectangle</td><td><code>border-shape</code></td></tr>
+                <tr><td>start a paragraph with a large letter</td><td><code>initial-letter</code></td></tr>
+            </tbody>
+        </table>
+        <p>
+            In an application, the engine is the one that you deliver: what works for you works for everybody. If the same page is also a website, think of the
+            visitors who have another browser.
+        </p>
+
+        <h2>Ask the engine</h2>
+        <p>The page can ask, in its styles or in a script. The answer is that of the engine that draws it:</p>
+        <Code text={"@supports (rule: 1px solid) {\n  .week { rule: 1px solid #17614a55; }\n}"}/>
+        <Code text={"if (CSS.supports('interpolate-size', 'allow-keywords')) { … }"}/>
+        <p>
+            The complete list, property by property and value by value, is in the
+            repository: <code>docs/css-support.md</code> and <code>docs/css-support-values.md</code>.
+        </p>
+    </Page>;
+}

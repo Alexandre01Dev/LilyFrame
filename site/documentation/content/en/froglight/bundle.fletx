@@ -21,13 +21,14 @@ export fun App(): Node {
                 <tr><td>Pictures</td><td>decoded at the size asked for</td></tr>
                 <tr><td>Scripts</td><td><code>.js</code>, <code>.mjs</code>, <code>.cjs</code>, <code>.wasm</code></td></tr>
                 <tr><td>Assets</td><td>the manifest (<code>.webmanifest</code>), pictures, fonts, sound and video</td></tr>
+                <tr><td>Data</td><td>the files that your scripts ask for: <code>.json</code>, <code>.txt</code>, <code>.csv</code>, <code>.xml</code></td></tr>
                 <tr><td>Froglet</td><td>the native library of a program built for the machine</td></tr>
                 <tr><td>Window</td><td>the name of the page, the size, and <code>--app</code> when you asked for it</td></tr>
             </tbody>
         </table>
         <p><strong>Stays out:</strong> folders whose name starts with a dot, <code>node_modules</code>, <code>target</code>, <code>tests</code>, <code>test</code>, <code>obj</code>, files with <code>.test.</code> or <code>.spec.</code> in their name, links, and other kinds of files.</p>
-        <Care>A <code>.json</code> or <code>.txt</code> file is not packed. Data that a script reads while it runs goes into a <code>.js</code> file.</Care>
-        <p>One page goes in. A file holds 256 MB at most, and each part 96 MB at most. The sources of scripts can be read in it.</p>
+        <Care>What is in the folder goes in the file, and whoever has the file can read it. Keep passwords, keys and private lists out of that folder. FrogLight names what it leaves out.</Care>
+        <p>Your other pages go in too, and links lead from one to the other. The first page is prepared ahead, the others when they are opened. A file holds 256 MB at most, and each part 96 MB at most.</p>
 
         <h2>How it is read back</h2>
         <p>The file starts with <code>LFBUNDLE</code>, then its version, 15, then the mark of an application, <code>LFA1</code>. Then come sections, a four letter name, a length and the bytes: <code>META</code>, <code>FACE</code>, <code>NODE</code>, <code>IMGS</code> and <code>LAOT</code>. A check of every byte comes before the closing <code>END</code>.</p>

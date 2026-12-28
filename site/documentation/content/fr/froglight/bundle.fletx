@@ -1,4 +1,4 @@
-// from: d3d37967
+// from: 8421b4ef
 include std.dom;
 import site.{Page, Lead, Example, Run, Code, Care, Xref};
 
@@ -22,13 +22,14 @@ export fun App(): Node {
                 <tr><td>Les images</td><td>décodées à la taille demandée</td></tr>
                 <tr><td>Les scripts</td><td><code>.js</code>, <code>.mjs</code>, <code>.cjs</code>, <code>.wasm</code></td></tr>
                 <tr><td>Les fichiers</td><td>le manifeste (<code>.webmanifest</code>), les images, les polices, le son et la vidéo</td></tr>
+                <tr><td>Les données</td><td>les fichiers que vos scripts demandent : <code>.json</code>, <code>.txt</code>, <code>.csv</code>, <code>.xml</code></td></tr>
                 <tr><td>Froglet</td><td>la bibliothèque native d’un programme compilé pour la machine</td></tr>
                 <tr><td>La fenêtre</td><td>le nom de la page, la taille, et <code>--app</code> quand vous l’avez demandé</td></tr>
             </tbody>
         </table>
         <p><strong>Restent dehors :</strong> les dossiers dont le nom commence par un point, <code>node_modules</code>, <code>target</code>, <code>tests</code>, <code>test</code>, <code>obj</code>, les fichiers avec <code>.test.</code> ou <code>.spec.</code> dans leur nom, les liens, et les autres sortes de fichiers.</p>
-        <Care>Un fichier <code>.json</code> ou <code>.txt</code> n’est pas emporté. Les données qu’un script lit en tournant vont dans un fichier <code>.js</code>.</Care>
-        <p>Une seule page y entre. Un fichier contient 256 Mo au plus, et chaque partie 96 Mo au plus. Les sources des scripts peuvent y être lues.</p>
+        <Care>Ce qui est dans le dossier entre dans le fichier, et celui qui a le fichier peut le lire. Gardez les mots de passe, les clés et les listes privées hors de ce dossier. FrogLight nomme ce qu’il laisse dehors.</Care>
+        <p>Vos autres pages y entrent aussi, et les liens mènent de l’une à l’autre. La première est préparée d’avance, les autres quand on les ouvre. Un fichier contient 256 Mo au plus, et chaque partie 96 Mo au plus.</p>
 
         <h2>Comment il est relu</h2>
         <p>Le fichier commence par <code>LFBUNDLE</code>, puis sa version, 15, puis la marque d’une application, <code>LFA1</code>. Viennent ensuite des sections, avec un nom de quatre lettres, une longueur et les octets : <code>META</code>, <code>FACE</code>, <code>NODE</code>, <code>IMGS</code> et <code>LAOT</code>. Une vérification de tous les octets précède le <code>END</code> final.</p>

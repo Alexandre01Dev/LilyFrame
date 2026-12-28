@@ -1,4 +1,4 @@
-// from: 9add7d4b
+// from: 1126115e
 include std.dom;
 import site.{Page, Lead, Example, Xref, Yet, Code};
 
@@ -65,7 +65,7 @@ export fun App(): Node {
             </tbody>
         </table>
         <p>Une fenêtre pour choisir une couleur avec <code>type="color"</code> : <Yet/> Aujourd’hui, proposez quelques pastilles en boutons <code>radio</code>, chacune avec sa couleur dans <code>value</code>.</p>
-        <p>La fenêtre de choix de <code>type="file"</code> : <Yet/> Aujourd’hui, demandez le fichier avec <code>window.lilyframe.dialog.showOpenDialog()</code>, comme dans <Xref page="learn/19-files">la leçon sur les fichiers</Xref>.</p>
+        <p><code>type="file"</code> ouvre la fenêtre du système au clic, sur le bouton ou sur son étiquette. <code>accept</code>, <code>multiple</code> et <code>webkitdirectory</code> sont respectés. Votre script reçoit le nom, la taille et le contenu de ce qui a été choisi, jamais sa place sur le disque. Pour réécrire dans le fichier, demandez-le avec <Xref page="reference/host/dialog">lilyframe.dialog</Xref>.</p>
         <h2>Les boutons</h2>
         <table>
             <thead><tr><th>Type</th><th>Ce qu’il fait</th></tr></thead>
