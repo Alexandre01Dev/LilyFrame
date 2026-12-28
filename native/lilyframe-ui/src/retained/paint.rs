@@ -1959,6 +1959,10 @@ impl UiDocument {
             document: self,
             containing: inline_size,
             annotated: self.annotated(),
+            later_indents: strut.map_or([0.0; 2], |strut| {
+                let [_, forced, soft] = strut.style.indent.lines(inline_size);
+                [forced, soft]
+            }),
             clones: self.cloned_boxes > 0,
             columned: self.ruby_columns > 0
                 && boxes.parent(slot).is_some_and(|column| self.styles[column as usize].layout.contain & crate::flex::contain::RUBY_COLUMN != 0),
@@ -2054,7 +2058,10 @@ impl UiDocument {
                 // As the layout indents it: the run that starts the container's content.
                 indent: match strut {
                     Some(strut) if starts == Some(first) && !lettered => {
-                        strut.style.indent.resolve(inline_size)
+                        strut.style.indent.lines(inline_size)[0]
+                    }
+                    Some(strut) if starts != Some(first) => {
+                        strut.style.indent.lines(inline_size)[2]
                     }
                     _ => 0.0,
                 },
@@ -2291,6 +2298,7 @@ struct PaintSource<'d> {
     document: &'d UiDocument,
     /// The document holds ruby columns or fonts with emphasis marks.
     annotated: bool,
+    later_indents: [f64; 2],
     /// The document holds boxes that have their edges on each of their lines.
     clones: bool,
     /// The run's container is in a ruby column.
@@ -2385,6 +2393,10 @@ impl inline::Source for PaintSource<'_> {
 
     fn annotated(&self) -> bool {
         self.annotated
+    }
+
+    fn later_indents(&self) -> [f64; 2] {
+        self.later_indents
     }
 
     fn clones(&self) -> bool {

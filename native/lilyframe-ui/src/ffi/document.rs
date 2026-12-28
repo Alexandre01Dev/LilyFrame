@@ -2740,13 +2740,24 @@ fn size(raw: &RawLength) -> Option<Length> {
     (raw.value.to_bits() == 0).then_some(keyword)
 }
 
-/// `text-indent`: auto (value zero) for none, else points, a percentage of the container's width, or both (any sign).
+/// `text-indent`'s keywords, beside its length's unit: `hanging`, `each-line`.
+const INDENT_HANGING: u32 = 1 << 8;
+const INDENT_EACH_LINE: u32 = 1 << 9;
+
+/// `text-indent`: auto (value zero) for none, else points, a percentage of the container's width, or both (any sign), with the
+/// keywords' bits in its unit.
 fn text_indent(raw: &RawLength) -> Option<TextIndent> {
+    let (hanging, each_line) = (raw.unit & INDENT_HANGING != 0, raw.unit & INDENT_EACH_LINE != 0);
+    let indent = indent_length(&RawLength { unit: raw.unit & !(INDENT_HANGING | INDENT_EACH_LINE), ..*raw })?;
+    Some(TextIndent { hanging, each_line, ..indent })
+}
+
+fn indent_length(raw: &RawLength) -> Option<TextIndent> {
     match length(raw)? {
         Length::Auto => Some(TextIndent::NONE),
         Length::Points(px) => Some(TextIndent { px, ..TextIndent::NONE }),
         Length::Percent(percent) => Some(TextIndent { percent, ..TextIndent::NONE }),
-        Length::Calc { px, percent, .. } => Some(TextIndent { px: px.into(), percent: percent.into() }),
+        Length::Calc { px, percent, .. } => Some(TextIndent { px: px.into(), percent: percent.into(), ..TextIndent::NONE }),
         _ => None,
     }
 }
@@ -3756,18 +3767,20 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh]
         }),
         text_indent: text.map_or(RawLength::default(), |(_, text)| {
-            length(match text.indent {
+            let own = length(match text.indent {
                 _ if style.text.is_some() && text_flags(&text) & TEXT_FLAGS_TAB_SIZE == TEXT_FLAGS_TAB_SIZE => match text.wrap.tab {
                     crate::text::TabSize::Spaces(spaces) => Length::Percent(f64::from(spaces) * 100.0),
                     crate::text::TabSize::Pixels(pixels) => Length::Points(f64::from(pixels)),
                 },
-                TextIndent { px, percent } if percent != 0.0 && px != 0.0 => {
+                TextIndent { px, percent, .. } if percent != 0.0 && px != 0.0 => {
                     Length::Calc { px: px as f32, percent: percent as f32, nonnegative: false }
                 }
                 TextIndent { percent, .. } if percent != 0.0 => Length::Percent(percent),
                 TextIndent { px, .. } if px != 0.0 => Length::Points(px),
                 _ => Length::Auto,
-            })
+            });
+            let bit = |on: bool, bit: u32| if on && own.unit != LENGTH_AUTO { bit } else { 0 };
+            RawLength { unit: own.unit | bit(text.indent.hanging, INDENT_HANGING) | bit(text.indent.each_line, INDENT_EACH_LINE), ..own }
         }),
         word_spacing: text.map_or(0.0, |(_, text)| text.word_spacing),
         font_kerning: text.map_or(0, |(_, text)| match text.kerning {

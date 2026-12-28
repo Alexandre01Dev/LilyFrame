@@ -2352,7 +2352,9 @@ impl Compilation {
     /// Whether it fills the box.
     fn place_alone(&mut self, leaf: NodeId, c: &Computed) -> bool {
         let (style, rtl) = (&mut self.tree[leaf].style, c.direction == "rtl");
-        if let Some(indent) = text_indent_of(c).filter(|&v| v != UiLength::Auto) {
+        if let Some(mut indent) = text_indent_of(c).filter(|&v| v != UiLength::Auto) {
+            // (Its one line is its first.)
+            indent = if indent.unit.0 & 1 << 8 != 0 { UiLength::Zero } else { UiLength { unit: UiLengthUnit(indent.unit.0 & 0xff), ..indent } };
             *if rtl { &mut style.margin.right } else { &mut style.margin.left } = indent;
         }
         let align = align_of(&c.text_align, &c.direction);
@@ -4849,11 +4851,44 @@ pub(crate) fn decoration_thickness_of(c: &Computed) -> Option<f64> {
 pub(crate) fn text_indent_of(c: &Computed) -> Option<UiLength> {
     match c.text_other.get("text-indent") {
         None => Some(UiLength::Auto),
-        Some(value) => crate::values::length(value, false).or_else(|| {
-            crate::values::pixels_and_percent(value)?;
-            crate::values::calc_length(value)
-        }),
+        Some(value) => {
+            let (value, words) = indent_words(value)?;
+            let mut length = crate::values::length(&value, false).or_else(|| {
+                crate::values::pixels_and_percent(&value)?;
+                crate::values::calc_length(&value)
+            })?;
+            // (An indent of nothing has no line to say.)
+            if !matches!(length, UiLength::Auto | UiLength::Zero) {
+                length.unit.0 |= words;
+            }
+            Some(length)
+        }
     }
+}
+
+/// A `text-indent`'s length and its keywords, as the core has them in the length's unit (`INDENT_HANGING`, `INDENT_EACH_LINE`);
+/// None for a word that is none, or one twice.
+pub(crate) fn indent_words(value: &str) -> Option<(std::borrow::Cow<'_, str>, u32)> {
+    if !value.contains("ing") && !value.contains("line") {
+        return Some((value.into(), 0));
+    }
+    let (mut length, mut words) = (None, 0);
+    for part in crate::values::words(value) {
+        let bit = if part.eq_ignore_ascii_case("hanging") {
+            1 << 8
+        } else if part.eq_ignore_ascii_case("each-line") {
+            1 << 9
+        } else if length.replace(part).is_none() {
+            continue;
+        } else {
+            return None;
+        };
+        if words & bit != 0 {
+            return None;
+        }
+        words |= bit;
+    }
+    Some((length?.to_string().into(), words))
 }
 
 /// The families whose average character width Blink does not trust (`kFontFamiliesWithInvalidCharWidth`,

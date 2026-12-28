@@ -14,6 +14,7 @@ pub(crate) use between::between_registered;
 pub(crate) use changes::{is_movable, movable, Movable, PageMoves};
 pub use changes::{covers, Change};
 mod border_image;
+pub(crate) use build::indent_words;
 pub(crate) use apply::{chooses_or_calls, computed_where_declared, has_substitution, siblings_counted};
 pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;

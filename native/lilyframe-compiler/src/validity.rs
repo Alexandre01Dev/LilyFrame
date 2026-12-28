@@ -322,6 +322,10 @@ pub fn is_valid(property: &str, value: &str) -> bool {
     if matches!(property, "anchor-name" | "position-anchor" | "position-try-fallbacks" | "position-try" | "position-visibility") {
         return crate::anchor::declaration(property, value).is_some();
     }
+    // (Its words apart.)
+    if property == "text-indent" && let Some((length, 1..)) = crate::compiler::indent_words(value) {
+        return is_valid(property, &length);
+    }
     if value.contains("anchor") && calls_unresolved(value) {
         // (A shorthand of four sides: each as its own; `apply` splits it so.)
         if matches!(property, "inset" | "margin") {

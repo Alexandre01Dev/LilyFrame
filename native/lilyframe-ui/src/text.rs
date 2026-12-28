@@ -651,11 +651,15 @@ pub enum FontKerning {
 pub struct TextIndent {
     pub px: f64,
     pub percent: f64,
+    /// `hanging`: the lines it says are the ones not indented, the others are.
+    pub hanging: bool,
+    /// `each-line`: the lines after a forced break too.
+    pub each_line: bool,
 }
 
 impl TextIndent {
     /// No indent.
-    pub const NONE: TextIndent = TextIndent { px: 0.0, percent: 0.0 };
+    pub const NONE: TextIndent = TextIndent { px: 0.0, percent: 0.0, hanging: false, each_line: false };
 
     /// The indent in a block container `width` wide: a percentage of an infinite width (a max-content size) is none,
     /// as Edge 158 sizes `float: left; text-indent: 20%`; within ±2^25 px, as Chromium clamps lengths (`-1e12em`
@@ -664,6 +668,14 @@ impl TextIndent {
         const LIMIT: f64 = 33_554_432.0;
         let part = if width.is_finite() { self.percent / 100.0 * width } else { 0.0 };
         (self.px + part).clamp(-LIMIT, LIMIT)
+    }
+
+    /// The indents of the lines of a container `width` wide: its first line's, those of the lines after a forced break, those of
+    /// the others.
+    pub fn lines(self, width: f64) -> [f64; 3] {
+        let indent = self.resolve(width);
+        let of = |said: bool| if said != self.hanging { indent } else { 0.0 };
+        [of(true), of(self.each_line), of(false)]
     }
 }
 

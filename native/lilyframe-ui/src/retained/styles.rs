@@ -233,9 +233,10 @@ impl Fingerprint {
         self.variant(align);
         self.variant(align_last);
         self.variant(justify);
-        let TextIndent { px, percent } = *indent;
+        let TextIndent { px, percent, hanging, each_line } = *indent;
         self.number(px);
         self.number(percent);
+        self.word(u64::from(hanging) | u64::from(each_line) << 1);
         self.variant(kerning);
         let TextWrap { overflow, word_break, style, line_break, tab } = wrap;
         self.variant(overflow);

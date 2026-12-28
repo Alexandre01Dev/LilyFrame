@@ -82,6 +82,8 @@ struct Tree {
     hollow: bool,
     /// Boxes may have their edges on each line (none does): a word is not counted the short way then.
     clones: bool,
+    /// How far its lines after the first start in (`Source::later_indents`).
+    later: [f64; 2],
     /// How many times a node of it was looked at: its item, or the way to another.
     read: std::cell::Cell<usize>,
 }
@@ -95,6 +97,7 @@ impl Tree {
             fonts: vec![false],
             hollow: false,
             clones: false,
+            later: [0.0; 2],
             read: std::cell::Cell::new(0),
         }
     }
@@ -124,6 +127,10 @@ impl Tree {
 }
 
 impl Source for Tree {
+    fn later_indents(&self) -> [f64; 2] {
+        self.later
+    }
+
     fn item(&self, node: u32) -> Item<'_> {
         self.read.set(self.read.get() + 1);
         match &self.nodes[node as usize].0 {
@@ -2348,4 +2355,42 @@ fn the_short_ways_to_a_run_s_widths_change_nothing() {
         let (measured, put) = (breaker.measure(), breaker.lay_out(&mut Collect::default()));
         assert_eq!(measured, put, "round {round}");
     }
+}
+
+/// `text-indent`'s `hanging` and `each-line`: which lines start in, and the room it leaves them (Edge 159).
+#[test]
+fn the_lines_an_indent_says_start_in() {
+    let mut tree = Tree::new();
+    let style = TextStyle { white_space: WhiteSpace::PreLine, ..STYLE };
+    let text = tree.add(0, Node::Text("ab cd ef\ngh ij kl", style));
+    let starts = |tree: &Tree, indent: f64| {
+        let mut collect = Collect::default();
+        let lines = breaker_of(tree, 50.0, indent).lay_out(&mut collect);
+        let mut starts: Vec<(f64, f64)> = Vec::new();
+        for word in &collect.words {
+            assert_eq!(word.0, text);
+            if starts.last().is_none_or(|last| last.0 != word.3) {
+                starts.push((word.3, word.2));
+            }
+        }
+        (lines.count, starts.into_iter().map(|(_, x)| x).collect::<Vec<_>>())
+    };
+    let plain = starts(&tree, 0.0);
+    assert!(plain.1.iter().all(|x| *x == 0.0));
+    // hanging: all but the first; each-line: the first and the one after the break; both: the others.
+    tree.later = [8.0, 8.0];
+    let (count, hanging) = starts(&tree, 0.0);
+    assert_eq!((count, hanging[0]), (hanging.len(), 0.0));
+    assert!(hanging[1..].iter().all(|x| *x == 8.0), "{hanging:?}");
+    tree.later = [8.0, 0.0];
+    let (_, each) = starts(&tree, 8.0);
+    assert_eq!(each.iter().filter(|x| **x == 8.0).count(), 2, "{each:?}");
+    tree.later = [0.0, 8.0];
+    let (_, both) = starts(&tree, 0.0);
+    assert_eq!(both.iter().filter(|x| **x == 0.0).count(), 2, "{both:?}");
+    // The widest content has the indent of its own line.
+    tree.later = [8.0, 8.0];
+    let widest = breaker_of(&tree, f64::INFINITY, 0.0).measure().widest;
+    tree.later = [0.0; 2];
+    assert_eq!(widest, breaker_of(&tree, f64::INFINITY, 0.0).measure().widest + 8.0);
 }
