@@ -31,6 +31,8 @@
     hostProperty: (id, name, value) => hostProperty(id, name, value),
     prototypeOf: (id) => prototypeOf(id),
     origin: () => ownOrigin(),
+    realmOrigin: () => realmOriginOf(mainDocument),
+    frameBase: () => frameBase(mainDocument),
     postTarget: (targetOrigin, transfer) => postTarget(targetOrigin, transfer),
     frameMessage: (message, transfer) => frameMessage(message, transfer),
     subtree: (id) => [...inclusiveDescendantsShadowIncluding(id)],

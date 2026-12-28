@@ -125,11 +125,11 @@
     if (!f || f.crossOrigin) return;
     // A page of this world is of this page's origin: a target of another origin does not reach it (HTML: the message
     // is dropped, silently).
-    if (target.origin !== '*' && target.origin !== '/' && target.origin !== G.location.origin) return;
+    if (target.origin !== '*' && target.origin !== '/' && target.origin !== ownOrigin()) return;
     const data = structuredCloneValue(message);
     const w = f.window;
     const at = f.realm ? w : frameEventTargets.get(w);
-    if (at) queueTask(() => fireEvent(at, postedMessage('message', { data, origin: G.location.origin, source: G })));
+    if (at) queueTask(() => fireEvent(at, postedMessage('message', { data, origin: ownOrigin(), source: G })));
   }
   // The event target of an iframe's window as this world has it (frameWindow's), by its window: what the parent fires
   // its events at, never a property a page reads.
@@ -150,7 +150,7 @@
       get pathname() { try { return new URL(this.href).pathname; } catch { return ''; } },
       get hash() { try { return new URL(this.href).hash; } catch { return ''; } },
       get search() { try { return new URL(this.href).search; } catch { return ''; } },
-      get ancestorOrigins() { return stringListOf([G.location.origin, ...G.location.ancestorOrigins]); },
+      get ancestorOrigins() { return stringListOf([ownOrigin(), ...G.location.ancestorOrigins]); },
       assign(url) { sendFrameTo(iframe, url, {}); },
       replace(url) { sendFrameTo(iframe, url, { replace: true }); },
       reload() { if (hostGoes) sendFrame(iframe, this.href, { reload: true }); else loadFrame(iframe); },
@@ -303,12 +303,27 @@
   const isWebAddress = (url) => { const s = frameApply(frameSlice, url, [0, 5]); return s === 'http:' || s === 'https'; };
   // Whether an address is of a kind that always gives an iframe a document, a browser's own page of what failed in the last.
   const hasPage = (url) => frameApply(frameTest, /^(?:https?|about|blob|data|filesystem|javascript|wss?):/, [url]);
+  const realmOriginAt = (url) => {
+    try { const x = new URL(url); return x.protocol === 'file:' ? 'file://' : x.origin; } catch { return 'null'; }
+  };
+  // (An about: page its host shows, a srcdoc's or one a script wrote: its address says no origin, its host does, `ownOrigin`;
+  // of a page of files, which has none, the page around it in this world, where only pages of one origin are. By its address,
+  // an iframe in a srcdoc was another origin's whatever it showed.)
+  function realmOriginOf(owner) {
+    const url = (documents.get(owner) || mainState()).url;
+    if (owner !== mainDocument || !isAbout(url) || unshown()) return realmOriginAt(url);
+    const own = ownOrigin();
+    return own !== 'null' || ofNoOrigin() ? own : pageOut(1)?.realmOrigin() ?? 'null';
+  }
+  // What an iframe's `src` is read against. (A srcdoc's page has its base from the page around it: where the host does not say
+  // it, among a site's files, that page does. Without one, `src="a.html"` was no address, and the iframe empty for scripts.)
+  function frameBase(owner) {
+    const base = documentBaseURL(owner);
+    return owner === mainDocument && isAbout(base) ? pageOut(1)?.frameBase() ?? base : base;
+  }
   function sameOriginRealm(url, owner) {
-    const origin = (u) => {
-      try { const x = new URL(u); return x.protocol === 'file:' ? 'file://' : x.origin; } catch { return 'null'; }
-    };
-    const mine = origin((documents.get(owner) || mainState()).url);
-    return mine !== 'null' && mine === origin(url);
+    const mine = realmOriginOf(owner);
+    return mine !== 'null' && mine === realmOriginAt(url);
   }
   // The text of an iframe's document at `url`, of this page's origin: the one its frame shows in a page from the web, asked
   // for once for both (`frame.document`); else, or when it is loaded again, asked as the page's files are. `at`: where its
@@ -356,7 +371,7 @@
     const sameOrigin = (url) => {
       try {
         const o = new URL(url).origin;
-        return o !== 'null' && o === new URL(documentURL(owner)).origin;
+        return o !== 'null' && o === (owner === mainDocument ? realmOriginOf(owner) : new URL(documentURL(owner)).origin);
       } catch { return false; }
     };
     // Another origin's page: a sandbox without allow-same-origin (its origin opaque), a data: address, another site.
@@ -369,8 +384,13 @@
     const comesHere = sharesWorld && !frameScripts && owner === mainDocument;
     if (comesHere && srcdoc !== null) return awaitPage(iframe);
     if (srcdoc === null && !blank) {
+      const base = frameBase(owner);
       let url;
-      try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
+      try { url = new URL(src, base).href; } catch {
+        // (In a page told nothing of the one around it, an opaque srcdoc's: where that is is not known, but it is not its own.)
+        if (frameWorld && owner === mainDocument && isAbout(base)) return loadCrossOrigin(iframe, false);
+        url = 'about:blank';
+      }
       // (An address that no document is asked at, `mailto:` say, leaves the iframe as it is, in Blink too: the host knows
       // which are, an app having schemes of its own.)
       if (holdsLoad && shared.network && !frameScripts && !here && !near && owner === mainDocument && !hasPage(url)) return loadOnceCome(iframe, scriptsAllowed);
@@ -387,7 +407,7 @@
       doc = blankDocument('about:blank');
     } else {
       let url;
-      try { url = new URL(src, documentBaseURL(owner)).href; } catch { url = 'about:blank'; }
+      try { url = new URL(src, frameBase(owner)).href; } catch { url = 'about:blank'; }
       // (`document`: the host's word that it is of this page's origin, where it was asked and where its redirects ended; a
       // page may have replaced what says so here. Without it, another site's page, one the pages around may not show
       // (X-Frame-Options, frame-ancestors), or the browser's own page for a request that failed: none is this page's to reach.)

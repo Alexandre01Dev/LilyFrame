@@ -1295,8 +1295,9 @@ An iframe whose `srcdoc` or `src` names a page of the site, or whose `src` is a 
   `name`. A capture waits for the iframes' timers too. An empty iframe a script writes in (`document.write`, nodes put in
   its body) shows it.
 - **Which pages share a world**: those of a window whose origin, the host's word (`family::key_of`), is the same; the files
-  of a site's folder are one. Not a page of an opaque origin, nor one with a power beyond a web page's (`Grants::powers`), which
-  its iframes would reach through `parent`.
+  of a site's folder are one; a `srcdoc`'s page is of the page's around it, and so are the iframes in it that show that
+  origin's pages, though `about:srcdoc` names none. Not a page of an opaque origin, nor one with a power beyond a web
+  page's (`Grants::powers`), which its iframes would reach through `parent`.
 - **Pointer and keys**: the pointer over an iframe, or pressed in one until the release, goes to its page; its scripts
   hear it first as the window's page hears its own (`session::script_input`): its moves once a frame, what it goes
   over and leaves, the pointer events and their mouse ones, clicks, double clicks and the context menu, the button the
