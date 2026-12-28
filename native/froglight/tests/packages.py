@@ -80,6 +80,7 @@ def verify_text(sdk, root, run):
         ('<style>p{background:linear-gradient(red,blue)}</style><p>Hi</p>', b'gradient'),
         ('<a href="https://example.org">Hi</a>', b'a link to another page'),
         ('<select><option>One</select>', b'a list'),
+        ('<details><summary>More</summary><p>Hi</p></details>', b'a part to unfold'),
     ):
         page.write_text('<!doctype html><meta charset="utf-8"><title>T</title>' + source, encoding='utf-8')
         said = run(compiler, *options, '--lite', '--build', root / 'refused.lfb', success=False)

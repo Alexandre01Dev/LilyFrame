@@ -84,6 +84,7 @@ fn beyond_lite(n: &lilyframe_host::page::Node) -> Option<&'static str> {
         (n.media.is_some(), "a video or a sound"),
         (n.field.is_some() || n.date_input.is_some(), "a field to type in"),
         (matches!(n.control, Control::Select | Control::ListBox | Control::ListOption) || n.gauge.is_some(), "a list, a slider or a gauge"),
+        (n.tag.as_deref() == Some("summary"), "a part to unfold (details)"),
         (n.href.as_ref().is_some_and(|s| !s.starts_with('#')), "a link to another page"),
         (n.motion.is_some(), "an animation or a transition"),
         (n.filter.is_some() || n.backdrop.is_some(), "a filter"),

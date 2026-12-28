@@ -572,7 +572,7 @@ editable fields, media or scripts.
 `--lite` and `--standalone` refuse a page that has something Lite does not draw, and say
 what: a script, a font the page brings (`@font-face`), a gradient or a background picture,
 a shadow, an opacity, a filter, a clipping shape, a blend mode, vertical text, an ellipsis,
-a transition, a field, a list, a frame, a link to another page. They accept a page with
+a transition, a field, a list, a `details`, a frame, a link to another page. They accept a page with
 `:hover` or `@media` rules, which Lite shows as the page is at rest at the size it was built
 for. The look of a button or a checkbox is simpler than the full host's. Check the actual
 rendering of a page before selecting Lite. For full CSS, JS or Froglet functionality use a
