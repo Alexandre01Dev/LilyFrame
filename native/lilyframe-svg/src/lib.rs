@@ -53,7 +53,7 @@ mod stroke;
 mod text;
 mod truetype;
 
-pub use hit::{part_at, part_count};
+pub use hit::{part_at, part_count, Parts};
 
 pub use fonts::register_face;
 

@@ -754,7 +754,7 @@ pub struct View {
     /// The elements an inline svg draws that are hovered and pressed (`svg_pointer`), what was found in one lately, and those
     /// asked of first.
     pub(crate) states_drawn: [Option<lilyframe_compiler::html::ElementId>; 2],
-    pub(crate) svg_lately: std::cell::RefCell<crate::svg_pointer::Lately>,
+    pub(crate) svg_lately: std::cell::RefCell<Vec<crate::svg_pointer::Lately>>,
     pub(crate) svg_loose: std::cell::RefCell<crate::svg_pointer::Loose>,
     pub(crate) svg_cursor: crate::svg_pointer::Cursor,
     /// What the hover was found for: the pointer, the page's scroll, the document's revision, its boxes' scrolling

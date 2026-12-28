@@ -12,13 +12,19 @@ pub(crate) type Cursor = ((ElementId, u64, u64, [Option<ElementId>; 2]), u8);
 const INLINE: &str = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22";
 const OVERFLOWS: &str = "%20overflow%3D%22visible%22";
 
-/// The last svg asked of, and what was found in it lately.
-#[derive(Default)]
+/// An svg asked of, opened, and what was found in it lately.
 pub(crate) struct Lately {
     address: Box<str>,
     text: std::rc::Rc<str>,
+    moves: bool,
+    /// How many elements it draws from.
+    count: usize,
+    /// It, opened in the size of its box (none of it where it draws nothing).
+    opened: Option<([u32; 2], Option<crate::svg::Parts>)>,
     /// Its shapes' places by the point asked, in the size of its box.
     found: Vec<([u32; 4], Option<usize>)>,
+    /// Its elements in the page, as that was at a revision for its box.
+    order: Option<((u64, u64, usize), std::rc::Rc<[ElementId]>)>,
 }
 
 /// The svgs that may take the pointer where their own box does not, as the page was at a frame (`View::loose_svgs`).
@@ -35,6 +41,8 @@ impl View {
     /// where it draws nothing that takes the pointer.
     fn svg_part_at(&self, n: usize, x: f32, y: f32) -> Option<usize> {
         const KEPT: usize = 8;
+        // (Several that are asked at each move: those over the page.)
+        const OPEN: usize = 4;
         let address = self.inline_svg_at(n)?;
         // (In a plane seen in depth, the point there is not known: the svg takes it whole.)
         if self.planes.around(n).is_some() {
@@ -50,22 +58,32 @@ impl View {
         if !px.is_finite() || !py.is_finite() || !within && !address[INLINE.len()..].starts_with(OVERFLOWS) {
             return None;
         }
-        let mut lately = self.svg_lately.borrow_mut();
-        if *lately.address != *address {
-            let text = lilyframe_compiler::site::read_image(address).map(|bytes| lilyframe_compiler::site::decode_text(&bytes));
-            *lately = Lately { address: address.into(), text: text.unwrap_or_default().as_str().into(), found: Vec::new() };
+        let mut all = self.svg_lately.borrow_mut();
+        let k = all.iter().position(|l| *l.address == *address).unwrap_or_else(|| {
+            let text = lilyframe_compiler::site::read_image(address).map(|bytes| lilyframe_compiler::site::decode_text(&bytes)).unwrap_or_default();
+            if all.len() >= OPEN {
+                all.remove(0);
+            }
+            let (moves, count) = (crate::svg_motion::is_moving(&text), crate::svg::part_count(&text));
+            all.push(Lately { address: address.into(), text: text.as_str().into(), moves, count, opened: None, found: Vec::new(), order: None });
+            all.len() - 1
+        });
+        let lately = &mut all[k];
+        // (One that moves: where it is now, and not kept.)
+        if lately.moves {
+            let since = self.svg_motion_epoch.map_or(0.0, |epoch| self.motion_now() - epoch);
+            let now = crate::svg_motion::at(&lately.text, since).0;
+            return crate::svg::part_at(&now, f64::from(inside.w), f64::from(inside.h), f64::from(px), f64::from(py));
         }
         let key = [px, py, inside.w, inside.h].map(f32::to_bits);
         if let Some((_, found)) = lately.found.iter().find(|(asked, _)| *asked == key) {
             return *found;
         }
-        let part = |text: &str| crate::svg::part_at(text, f64::from(inside.w), f64::from(inside.h), f64::from(px), f64::from(py));
-        // (One that moves: where it is now, and not kept.)
-        if crate::svg_motion::is_moving(&lately.text) {
-            let since = self.svg_motion_epoch.map_or(0.0, |epoch| self.motion_now() - epoch);
-            return part(&crate::svg_motion::at(&lately.text, since).0);
+        let size = [key[2], key[3]];
+        if lately.opened.as_ref().is_none_or(|(at, _)| *at != size) {
+            lately.opened = Some((size, crate::svg::Parts::open(&lately.text, f64::from(inside.w), f64::from(inside.h))));
         }
-        let found = part(&lately.text);
+        let found = lately.opened.as_ref().and_then(|(_, parts)| parts.as_ref()).and_then(|parts| parts.at(f64::from(px), f64::from(py)));
         if lately.found.len() >= KEPT {
             lately.found.remove(0);
         }
@@ -130,9 +148,23 @@ impl View {
     pub(crate) fn drawn_element_at(&mut self, n: Option<usize>, x: f32, y: f32) -> Option<ElementId> {
         let n = n?;
         let part = self.svg_part_at(n, x, y)?;
-        let count = crate::svg::part_count(&self.svg_lately.borrow().text);
+        let key = (self.page_serial, self.doc.revision(), n);
+        let k = self.inline_svg_at(n).and_then(|address| self.svg_lately.borrow().iter().position(|l| *l.address == *address))?;
+        let (count, kept) = {
+            let all = self.svg_lately.borrow();
+            (all[k].count, all[k].order.as_ref().filter(|(at, _)| *at == key).map(|(_, order)| order.clone()))
+        };
+        let order = match kept {
+            Some(order) => order,
+            None => {
+                let order: std::rc::Rc<[ElementId]> = self.page.drawn_in_svg(n).into();
+                if let Some(l) = self.svg_lately.borrow_mut().get_mut(k) {
+                    l.order = Some((key, order.clone()));
+                }
+                order
+            }
+        };
         // (An order that is not the drawing's names nothing.)
-        let order = self.page.drawn_in_svg(n);
         order.get(part).copied().filter(|_| order.len() == count)
     }
 }
