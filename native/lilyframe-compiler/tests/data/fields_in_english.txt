@@ -1,0 +1,104 @@
+<input type="text" required>	Please fill out this field.
+<input type="search" required>	Please fill out this field.
+<input type="tel" required>	Please fill out this field.
+<input type="url" required>	Please fill out this field.
+<input type="url" required value="x">	Please enter a URL.
+<input type="email" required>	Please fill out this field.
+<input type="email" required value="x">	Please include an '@' in the email address. 'x' is missing an '@'.
+<input type="password" required>	Please fill out this field.
+<input type="number" required>	Please fill out this field.
+<input type="number" required value="x">	Please fill out this field.
+<input type="date" required>	Please fill out this field.
+<input type="date" required value="x">	Please fill out this field.
+<input type="month" required>	Please fill out this field.
+<input type="month" required value="x">	Please fill out this field.
+<input type="week" required>	Please fill out this field.
+<input type="week" required value="x">	Please fill out this field.
+<input type="time" required>	Please fill out this field.
+<input type="time" required value="x">	Please fill out this field.
+<input type="datetime-local" required>	Please fill out this field.
+<input type="datetime-local" required value="x">	Please fill out this field.
+<input type="checkbox" required>	Please check this box if you want to proceed.
+<input type="checkbox" required value="x">	Please check this box if you want to proceed.
+<input type="file" required>	Please select a file.
+<input type="file" required value="x">	Please select a file.
+<input type="email" value='a'>	Please include an '@' in the email address. 'a' is missing an '@'.
+<input type="email" multiple value='a'>	Please include an '@' in the email address. 'a' is missing an '@'.
+<input type="email" value='a@'>	Please enter a part following '@'. 'a@' is incomplete.
+<input type="email" multiple value='a@'>	Please enter a part following '@'. 'a@' is incomplete.
+<input type="email" value='@b'>	Please enter a part followed by '@'. '@b' is incomplete.
+<input type="email" multiple value='@b'>	Please enter a part followed by '@'. '@b' is incomplete.
+<input type="email" value='a b@c'>	A part followed by '@' should not contain the symbol ' '.
+<input type="email" multiple value='a b@c'>	A part followed by '@' should not contain the symbol ' '.
+<input type="email" value='a@b c'>	A part following '@' should not contain the symbol ' '.
+<input type="email" multiple value='a@b c'>	A part following '@' should not contain the symbol ' '.
+<input type="email" value='a@b,c@d'>	A part following '@' should not contain the symbol ','.
+<input type="email" value='a@-b'>	Please enter an email address.
+<input type="email" multiple value='a@-b'>	Please enter a comma separated list of email addresses.
+<input type="email" value='a@b-'>	Please enter an email address.
+<input type="email" multiple value='a@b-'>	Please enter a comma separated list of email addresses.
+<input type="email" value='a@b..c'>	'.' is used at a wrong position in 'b..c'.
+<input type="email" multiple value='a@b..c'>	'.' is used at a wrong position in 'b..c'.
+<input type="email" value='"a"@b'>	A part followed by '@' should not contain the symbol '"'.
+<input type="email" multiple value='"a"@b'>	A part followed by '@' should not contain the symbol '"'.
+<input type="email" value='a@[1.2.3.4]'>	A part following '@' should not contain the symbol '['.
+<input type="email" multiple value='a@[1.2.3.4]'>	A part following '@' should not contain the symbol '['.
+<input type="email" value='é@b'>	A part followed by '@' should not contain the symbol 'é'.
+<input type="email" multiple value='é@b'>	A part followed by '@' should not contain the symbol 'é'.
+<input type="email" multiple value="a@b,">	Please enter a non-empty email address.
+<input type="email" multiple value=",a@b">	Please enter a non-empty email address.
+<input type="email" multiple value="a@b,,c@d">	Please enter a non-empty email address.
+<input type="email" multiple value=",">	Please enter a non-empty email address.
+<input type="url" value="http:">	Please enter a URL.
+<input type="url" value="http://">	Please enter a URL.
+<input type="url" value="a">	Please enter a URL.
+<input type="url" value="//a">	Please enter a URL.
+<input type="url" value="1a:b">	Please enter a URL.
+<input type="url" value="https://a:99999">	Please enter a URL.
+<input type="url" value="http://[::1">	Please enter a URL.
+<input pattern="[a-z]+" value="aBc">	Please match the requested format.
+<input pattern="[a-z]+" value="abc1">	Please match the requested format.
+<input pattern="a|b" value="ab">	Please match the requested format.
+<input pattern="" value="x">	Please match the requested format.
+<input pattern="\d{3}" value="12">	Please match the requested format.
+<input pattern="[\w--[a]]+" value="a">	Please match the requested format.
+<input pattern="A" value="a">	Please match the requested format.
+<input type="email" pattern="z" value="a@b">	Please match the requested format.
+<input type="url" pattern="z" value="http://a">	Please match the requested format.
+<input type="search" pattern="z" value="a">	Please match the requested format.
+<input type="tel" pattern="z" value="a">	Please match the requested format.
+<input type="password" pattern="z" value="a">	Please match the requested format.
+<input pattern="z" title="Only z" value="a">	Please match the requested format.
+<input type="email" multiple pattern="a@b" value="a@b,a@c">	Please match the requested format.
+<input type="number" min="2" max="8" step="" value="1">	Value must be greater than or equal to 2.
+<input type="number" min="2" max="8" step="" value="9">	Value must be less than or equal to 8.
+<input type="number" min="1" max="" step="3" value="5">	Please enter a valid value. The two nearest valid values are 4 and 7.
+<input type="number" min="8" max="2" step="" value="5">	Minimum value (8) must be less than the maximum value (2).
+<input type="number" min="100000000000000000000" max="" step="" value="1">	Value must be greater than or equal to 1e+20.
+<input type="date" min="2020-01-02" max="2020-02-01" step="" value="2020-01-01">	Value must be 01/02/2020 or later.
+<input type="date" min="2020-01-02" max="2020-02-01" step="" value="2020-02-02">	Value must be 02/01/2020 or earlier.
+<input type="date" min="2020-01-02" max="" step="2" value="2020-01-03">	Please enter a valid value. The two nearest valid values are 01/02/2020 and 01/04/2020.
+<input type="month" min="2020-02" max="2020-05" step="" value="2020-01">	Value must be February 2020 or later.
+<input type="month" min="2020-02" max="2020-05" step="" value="2020-06">	Value must be May 2020 or earlier.
+<input type="month" min="2020-02" max="" step="2" value="2020-03">	Please enter a valid value. The two nearest valid values are February 2020 and April 2020.
+<input type="week" min="2020-W02" max="2020-W05" step="" value="2020-W01">	Value must be Week 02, 2020 or later.
+<input type="week" min="2020-W02" max="2020-W05" step="" value="2020-W06">	Value must be Week 05, 2020 or earlier.
+<input type="week" min="2020-W02" max="" step="2" value="2020-W03">	Please enter a valid value. The two nearest valid values are Week 02, 2020 and Week 04, 2020.
+<input type="time" min="10:00" max="12:00" step="" value="09:59">	Value must be 10:00 AM or later.
+<input type="time" min="10:00" max="12:00" step="" value="12:01">	Value must be 12:00 PM or earlier.
+<input type="time" min="22:00" max="02:00" step="" value="23:00">	Value must be 2:00 AM or earlier.
+<input type="time" min="22:00" max="02:00" step="" value="12:00">	Value must be between 10:00 PM and 2:00 AM.
+<input type="time" min="10:00" max="" step="7200" value="11:00">	Please enter a valid value. The two nearest valid values are 10:00 AM and 12:00 PM.
+<input type="datetime-local" min="2020-01-01T10:00" max="2020-01-02T10:00" step="" value="2020-01-01T09:00">	Value must be 01/01/2020 10:00 AM or later.
+<input type="datetime-local" min="2020-01-01T10:00" max="2020-01-02T10:00" step="" value="2020-01-03T09:00">	Value must be 01/02/2020 10:00 AM or earlier.
+<textarea required></textarea>	Please fill out this field.
+<select required><option value="">-</option><option>1</option></select>	Please select an item in the list.
+<select required></select>	Please select an item in the list.
+<select required multiple><option>1</option></select>	Please select an item in the list.
+<select required size="4"><option value="">1</option></select>	Please select an item in the list.
+<select required><option value="" disabled selected>1</option><option>2</option></select>	Please select an item in the list.
+<fieldset disabled><legend><input class="e" required></legend></fieldset>	Please fill out this field.
+<input required style="display: none">	Please fill out this field.
+<form><input type="radio" name="r" class="e"><input type="radio" name="r" required></form>	Please select one of these options.
+<form><input type="radio" name="r" class="e" required></form><form><input type="radio" name="r" checked></form>	Please select one of these options.
+<input type="url" required pattern="z" minlength="9" value="a">	Please enter a URL.

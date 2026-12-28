@@ -133,36 +133,40 @@ impl super::CompiledPage {
 
     /// What one of them is shown by; None for one of no name.
     pub fn view_transition_of(&mut self, element: ElementId) -> Option<Named> {
-        let mut read = |property: &str| {
-            let told = self.resolved_style(element, None, None, Some(property)).unwrap_or_default();
-            told.into_iter().find(|(name, _)| *name == property).map(|(_, value)| value).unwrap_or_default()
-        };
-        let name = match read("view-transition-name") {
+        const STYLES: [(&str, &str); 5] =
+            [("writing-mode", "horizontal-tb"), ("direction", "ltr"), ("text-orientation", "mixed"), ("mix-blend-mode", "normal"), ("color-scheme", "normal")];
+        const CORNERS: [(&str, &str); 8] = [
+            ("border-top-left-radius", "0px"), ("corner-top-left-shape", "superellipse(1)"), ("border-top-right-radius", "0px"), ("corner-top-right-shape", "superellipse(1)"),
+            ("border-bottom-right-radius", "0px"), ("corner-bottom-right-shape", "superellipse(1)"), ("border-bottom-left-radius", "0px"), ("corner-bottom-left-shape", "superellipse(1)"),
+        ];
+        const OTHERS: [&str; 8] = [
+            "view-transition-name", "view-transition-class", "backdrop-filter", "view-transition-group", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+        ];
+        let names: Vec<&str> = OTHERS.into_iter().chain(STYLES.iter().chain(&CORNERS).map(|(name, _)| *name)).collect();
+        let mut told = self.resolved_each(element, &names)?.into_iter();
+        let mut read = || told.next().unwrap_or_default();
+        let name = match read() {
             name if name.is_empty() || name == "none" => return None,
             // (Its own, which no other element has.)
             name if name == "match-element" => format!("-ua-match-element-{element}"),
             name => name,
         };
-        let classes = Some(read("view-transition-class")).filter(|c| c != "none").unwrap_or_default();
+        let classes = Some(read()).filter(|c| c != "none").unwrap_or_default();
+        let backdrop = Some(read()).filter(|b| !b.is_empty()).unwrap_or_else(|| "none".into());
+        let group = Some(read()).filter(|g| !g.is_empty()).unwrap_or_else(|| "normal".into());
+        let borders = [read(), read(), read(), read()].join(" ");
         let mut style = String::new();
-        for (property, initial) in
-            [("writing-mode", "horizontal-tb"), ("direction", "ltr"), ("text-orientation", "mixed"), ("mix-blend-mode", "normal"), ("color-scheme", "normal")]
-        {
-            let value = read(property);
+        for (property, initial) in STYLES {
+            let value = read();
             if !value.is_empty() && value != initial {
                 style.push_str(&format!("{property}: {value}; "));
             }
         }
-        let backdrop = Some(read("backdrop-filter")).filter(|b| !b.is_empty()).unwrap_or_else(|| "none".into());
-        let group = Some(read("view-transition-group")).filter(|g| !g.is_empty()).unwrap_or_else(|| "normal".into());
-        let borders = ["top", "right", "bottom", "left"].map(|side| read(&format!("border-{side}-width"))).join(" ");
         let mut corners = String::new();
-        for corner in ["top-left", "top-right", "bottom-right", "bottom-left"] {
-            for (property, initial) in [(format!("border-{corner}-radius"), "0px"), (format!("corner-{corner}-shape"), "superellipse(1)")] {
-                let value = read(&property);
-                if !value.is_empty() && value != initial {
-                    corners.push_str(&format!("; {property}: {value}"));
-                }
+        for (property, initial) in CORNERS {
+            let value = read();
+            if !value.is_empty() && value != initial {
+                corners.push_str(&format!("; {property}: {value}"));
             }
         }
         Some(Named { name, classes, style, backdrop, group, borders, corners })

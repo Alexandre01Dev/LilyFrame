@@ -468,7 +468,7 @@ const ENGLISH: Words = Words {
     not_before: "Value must be % or later.",
     not_after: "Value must be % or earlier.",
     between: "Value must be between % and %.",
-    ends: "The minimum value (%) must be less than the maximum value (%).",
+    ends: "Minimum value (%) must be less than the maximum value (%).",
     steps: "Please enter a valid value. The two nearest valid values are % and %.",
     step: "Please enter a valid value. The nearest valid value is %.",
     number: "Please enter a number.",
@@ -497,7 +497,7 @@ fn shown(kind: &str, value: f64, french: bool) -> String {
         let seconds = (ms / 1000.0).floor() as i64;
         let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
         let second = if second == 0 { String::new() } else { format!(":{second:02}") };
-        if french { format!("{hour:02}:{minute:02}{second}") } else { format!("{:02}:{minute:02}{second} {}", (hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" }) }
+        if french { format!("{hour:02}:{minute:02}{second}") } else { format!("{}:{minute:02}{second} {}", (hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" }) }
     };
     let day = |day: i64| {
         let (year, month, day) = calendar(day);

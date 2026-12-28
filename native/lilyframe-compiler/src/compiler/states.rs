@@ -1588,6 +1588,11 @@ impl CompiledPage {
         self.with_question(|c| c.resolved_style(element, pseudo, used, only))?
     }
 
+    /// Several properties of an element at once (`Compilation::resolved_each`).
+    pub(super) fn resolved_each(&mut self, element: ElementId, names: &[&str]) -> Option<Vec<String>> {
+        self.with_question(|c| c.resolved_each(element, names))?
+    }
+
     /// A custom property of an element, or of its pseudo-element, as `getComputedStyle` gives it; None without one.
     pub fn resolved_custom(&mut self, element: ElementId, pseudo: Option<&str>, name: &str) -> Option<String> {
         self.with_question(|c| c.resolved_custom(element, pseudo, name))?

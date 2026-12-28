@@ -3066,16 +3066,23 @@ mod tests {
     fn a_field_is_as_edge_judges_it() {
         const FLAGS: [&str; 10] = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "badInput", "customError"];
         let (mut asked, mut wrong) = (0, Vec::new());
+        // (The same fields to an English user, those there is something to tell of.)
+        let mut english = include_str!("../tests/data/fields_in_english.txt").lines().map(|line| line.split_once('\t').unwrap()).peekable();
         for line in include_str!("../tests/data/fields.txt").lines().filter(|line| line.contains('\t')) {
             let parts: Vec<&str> = line.split('\t').collect();
             let [html, flags, judged, matched, told] = parts[..] else { panic!("{line}") };
             let dom = parse_html(&format!("<!doctype html><body>{}</body>", html.replace("\\n", "\n")), false);
             let body = (0..dom.nodes.len()).find(|&e| dom[e].tag == "body").unwrap();
             let e = below(&dom, body).find(|&e| dom[e].attr("class") == Some("e")).unwrap_or_else(|| dom.elements(body).next().unwrap());
-            let (found, message) = with_field(&dom, e, |field| {
+            let (found, message, in_english) = with_field(&dom, e, |field| {
                 let found = fields::refused(field);
-                (found, fields::message(field, found, "fr"))
+                (found, fields::message(field, found, "fr"), fields::message(field, found, "en-US"))
             });
+            if let Some((_, wanted)) = english.next_if(|(of, _)| *of == html)
+                && in_english != wanted
+            {
+                wrong.push(format!("{html}\n  here {in_english}\n  Edge {wanted}"));
+            }
             let names = FLAGS.iter().enumerate().filter(|(bit, _)| found & 1 << bit != 0).map(|(_, name)| *name).collect::<Vec<_>>().join(" ");
             let names = if names.is_empty() { "valid" } else { &names };
             let is = ["valid", "invalid"].into_iter().find(|name| match_list(&dom, &parse(&format!(":{name}"), false).unwrap(), e, &mut None) == Match::Yes).unwrap_or("neither");
@@ -3085,6 +3092,7 @@ mod tests {
                 wrong.push(format!("{html}\n  here {here:?}\n  Edge {:?}", [flags, judged, matched, told]));
             }
         }
+        assert!(english.next().is_none(), "a field of the English list is not in the other, or not at its place");
         assert!(wrong.is_empty() && asked == 277, "{} of {asked} otherwise:\n{}", wrong.len(), wrong.join("\n"));
     }
 

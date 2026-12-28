@@ -196,6 +196,21 @@ impl Compilation {
         .map(Option::unwrap_or_default)
     }
 
+    /// Several properties of an element, each as `resolved_style` gives it (nothing for one there is none of): asked at once,
+    /// which costs little more than one.
+    pub(super) fn resolved_each(&mut self, element: ElementId, names: &[&str]) -> Option<Vec<String>> {
+        self.with_resolved(element, None, |it, c, parent| {
+            let unzoomed = (c.zoom != 1.0).then(|| c.unzoomed());
+            let c = unzoomed.as_ref().unwrap_or(c);
+            let one = |name: &&str| {
+                let mut told = it.resolved_table(element, None, c, parent, None, Some(name));
+                write_last(&mut told);
+                told.pop().map(|(_, value)| value).unwrap_or_default()
+            };
+            names.iter().map(one).collect()
+        })?
+    }
+
     /// A custom property's computed value as the element (or its pseudo-element) has it, its `var()` replaced; None when
     /// it has none.
     pub(super) fn resolved_custom(&mut self, element: ElementId, pseudo: Option<&str>, name: &str) -> Option<String> {
