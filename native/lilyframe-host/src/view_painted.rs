@@ -88,9 +88,27 @@ struct Look {
     pictures: Vec<DrawnPicture>,
 }
 
-/// The pictures kept, by their box's node.
+/// A mask's layers as they were read, and each one's picture as it was drawn last: read anew at each frame, they took a
+/// quarter of a frame of animejs.com's, two of whose five thousand items moved.
+struct PaintedMask {
+    /// What they come from.
+    mask: Image,
+    boxes: Vec<[u8; 3]>,
+    layers: MaskLayers,
+    drawn: Vec<Option<(PaintedAt, u64, Look)>>,
+    frame: u64,
+}
+
+/// A mask's pictures, the top one first, and how each is put with those under it.
+#[derive(Clone)]
+pub(super) struct MaskLayers {
+    pub images: std::rc::Rc<[Image]>,
+    pub layers: std::rc::Rc<[crate::mask::Layer]>,
+}
+
+/// The pictures kept, by their box's node, and its masks'.
 #[derive(Default)]
-pub(super) struct PaintedPictures(HashMap<usize, Painted>);
+pub(super) struct PaintedPictures(HashMap<usize, Painted>, HashMap<usize, PaintedMask>);
 
 /// What a box is drawn with now, for its pictures to be kept under (`View::painted_place`).
 pub(super) struct PaintedPlace {
@@ -111,11 +129,31 @@ fn same_layer(a: &Image, b: &Image) -> bool {
 impl PaintedPictures {
     pub fn clear(&mut self) {
         self.0.clear();
+        self.1.clear();
     }
 
     /// The textures they are drawn with, each with what tells whether the host still has it.
     pub fn textures(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
-        self.0.values().flat_map(|p| p.looks.iter().flat_map(|l| l.pictures.iter().map(|one| (one.texture, one.stays))))
+        let masks = self.1.values().flat_map(|m| m.drawn.iter().flatten().map(|(_, _, look)| look));
+        self.0.values().flat_map(|p| &p.looks).chain(masks).flat_map(|l| l.pictures.iter().map(|one| (one.texture, one.stays)))
+    }
+
+    /// The layers of `n`'s mask, as `read` gives them when it is not the one they were kept of. (`stays`: what they are does
+    /// not depend on more than the mask.)
+    pub fn mask_layers(&mut self, n: usize, frame: u64, mask: &Image, boxes: &[[u8; 3]], stays: bool, read: impl FnOnce() -> MaskLayers) -> MaskLayers {
+        if let Some(kept) = self.1.get_mut(&n) {
+            if stays && kept.boxes == boxes && kept.mask == *mask {
+                kept.frame = frame;
+                return kept.layers.clone();
+            }
+            self.1.remove(&n);
+        }
+        let layers = read();
+        if stays {
+            let drawn = layers.images.iter().map(|_| None).collect();
+            self.1.insert(n, PaintedMask { mask: mask.clone(), boxes: boxes.to_vec(), layers: layers.clone(), drawn, frame });
+        }
+        layers
     }
 
     /// The nodes moved (`place`: where each is now, None for one that went).
@@ -123,14 +161,52 @@ impl PaintedPictures {
         if !self.0.is_empty() {
             self.0 = self.0.drain().filter_map(|(n, p)| place(n).map(|to| (to, p))).collect();
         }
+        if !self.1.is_empty() {
+            self.1 = self.1.drain().filter_map(|(n, m)| place(n).map(|to| (to, m))).collect();
+        }
     }
 
     /// Those no frame drew lately let go, now and then.
     pub fn begin_frame(&mut self, frame: u64) {
         if frame % KEPT_FRAMES == 0 {
             self.0.retain(|_, p| p.frame + KEPT_FRAMES >= frame);
+            self.1.retain(|_, m| m.frame + KEPT_FRAMES >= frame);
         }
     }
+}
+
+impl Look {
+    /// How far a box whose corner is `corner` now moved since, when its pictures are the same there: by whole pixels of the
+    /// screen (their edges fall where they would), and dithered the same.
+    fn moved_to(&self, corner: (f32, f32), placement: &Placement, density: f32) -> Option<(f32, f32)> {
+        let (dx, dy) = (corner.0 - self.corner.0, corner.1 - self.corner.1);
+        let halves = self.pictures.iter().any(|p| p.halves);
+        let whole = |d: f32| d == 0.0 || !halves && (d * density - round(d * density)).abs() < 0.001;
+        let dithered = |d: Dither| d.holds(moved(d.at.0, dx, density), moved(d.at.1, dy, density), placement, density);
+        (whole(dx) && whole(dy) && self.pictures.iter().all(|p| p.dither.is_none_or(dithered))).then_some((dx, dy))
+    }
+
+    fn draw(&self, list: &mut DrawList, (dx, dy): (f32, f32), scale: f32, placement: Placement, density: f32) {
+        let moved = |r: Rect| Rect::new(moved(r.x, dx, density), moved(r.y, dy, density), r.w, r.h);
+        for p in &self.pictures {
+            let clip = moved(p.clip);
+            let layered = p.cut.map(|(area, r)| push_cut(list, moved(area), r, scale));
+            list.push_clip(clip);
+            for t in &p.tiles {
+                draw_tile(list, p, moved(*t), clip, placement, density);
+            }
+            list.pop_clip();
+            if let Some(layered) = layered {
+                list.pop_rounded_clip(layered);
+            }
+        }
+    }
+}
+
+/// An edge at `v` moved by `d`: one on the screen's pixels stays on them, whatever the sum loses.
+fn moved(v: f32, d: f32, density: f32) -> f32 {
+    let at = (v + d) * density;
+    if d != 0.0 && (at - round(at)).abs() < 0.01 { round(at) / density } else { v + d }
 }
 
 impl Painted {
@@ -186,43 +262,42 @@ impl View {
             self.painted.0.remove(&n);
             return false;
         }
-        // (An edge on the screen's pixels stays on them, whatever the sum loses.)
-        let moved = |v: f32, d: f32| {
-            let at = (v + d) * density;
-            if d != 0.0 && (at - round(at)).abs() < 0.01 { round(at) / density } else { v + d }
-        };
-        let by = |look: &Look| (place.corner.0 - look.corner.0, place.corner.1 - look.corner.1);
-        let Some(at) = kept.looks.iter().rposition(|look| {
-            let (dx, dy) = by(look);
-            // (Moved by whole pixels of the screen: their edges fall where they would.)
-            let halves = look.pictures.iter().any(|p| p.halves);
-            let whole = |d: f32| d == 0.0 || !halves && (d * density - round(d * density)).abs() < 0.001;
-            whole(dx) && whole(dy) && look.pictures.iter().all(|p| p.dither.is_none_or(|d| d.holds(moved(d.at.0, dx), moved(d.at.1, dy), &placement, density)))
-        }) else {
-            return false;
-        };
+        let found = kept.looks.iter().enumerate().rev().find_map(|(at, look)| look.moved_to(place.corner, &placement, density).map(|by| (at, by)));
+        let Some((at, by)) = found else { return false };
         if !kept.looks[at].pictures.iter().all(|p| host.image_again(p.texture, p.stays)) {
             kept.looks.remove(at);
             return false;
         }
         kept.frame = self.frames;
         kept.looks[at..].rotate_left(1);
-        let look = &kept.looks[kept.looks.len() - 1];
-        let (dx, dy) = by(look);
-        for p in &look.pictures {
-            let clip = Rect::new(moved(p.clip.x, dx), moved(p.clip.y, dy), p.clip.w, p.clip.h);
-            let layered = p.cut.map(|(area, r)| push_cut(list, Rect::new(moved(area.x, dx), moved(area.y, dy), area.w, area.h), r, place.at.scale));
-            list.push_clip(clip);
-            for t in &p.tiles {
-                let tile = Rect::new(moved(t.x, dx), moved(t.y, dy), t.w, t.h);
-                draw_tile(list, p, tile, clip, placement, density);
-            }
-            list.pop_clip();
-            if let Some(layered) = layered {
-                list.pop_rounded_clip(layered);
-            }
-        }
+        kept.looks[kept.looks.len() - 1].draw(list, by, place.at.scale, placement, density);
         true
+    }
+
+    /// The picture of the layer `i` of `n`'s mask (`PaintedPictures::mask_layers`) in the border box `border`: as it was
+    /// drawn last, moved with the box, when nothing it comes from changed.
+    pub(super) fn paint_mask_layer(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, i: usize, images: &[Image], border: Rect, scale: f32) {
+        let nowhere = Placement { x: 0.0, y: 0.0, tile_width: 0, tile_height: 0 };
+        let density = scale.max(1.0);
+        let web = crate::images::web_images_changed();
+        let keeps = !crate::images::trace_images() && self.painted.1.contains_key(&n);
+        let place = keeps.then(|| self.painted_place(list, n, border, 0.0, scale));
+        if let Some(place) = &place
+            && let Some((at, was, look)) = self.painted.1.get(&n).and_then(|m| m.drawn.get(i)?.as_ref())
+            && *at == place.at
+            && *was == web
+            && let Some(by) = look.moved_to(place.corner, &nowhere, density)
+            && look.pictures.iter().all(|p| host.image_again(p.texture, p.stays))
+        {
+            look.draw(list, by, scale, nowhere, density);
+            return;
+        }
+        let pictures = self.paint_image_list(host, list, n, std::slice::from_ref(&images[i]), border, 0.0, scale, true, None, None);
+        if let Some(place) = place
+            && let Some(kept) = self.painted.1.get_mut(&n).and_then(|m| m.drawn.get_mut(i))
+        {
+            *kept = pictures.map(|pictures| (place.at, web, Look { corner: place.corner, pictures }));
+        }
     }
 
     /// Keeps what `n`'s pictures were just drawn as; `pictures` None when one of them may be drawn otherwise next time.

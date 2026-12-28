@@ -30,8 +30,7 @@ impl Host for Pictures {
         None
     }
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
-        // (A mask's are looked up at each frame.)
-        self.asked += usize::from(!key.ends_with("|mask"));
+        self.asked += 1;
         self.keys.push(key.to_owned());
         let uploads = &mut self.uploads;
         self.images.image(key, rounded, shown, &mut |_, _, _, _| {
@@ -84,6 +83,8 @@ body { margin: 0; background: linear-gradient(#fff, #eef) } .row { display: flex
 .big { transform: scale(1.5); transform-origin: 0 0 } .turned { transform: rotate(9deg) }
 .box { height: 120px; overflow: auto } .moving circle { animation: grow 1s infinite } @keyframes grow { to { r: 9px } }
 .mask { width: 20px; height: 20px; background: #090; -webkit-mask: url("dot.svg") center / contain no-repeat }
+.masks { width: 30px; height: 20.5px; padding: 3px; background: #909; mask: linear-gradient(90deg, #0000, #000) content-box intersect, url("dot.svg") 1px 0 / 7px 7px }
+.row:hover .masks { mask-size: 60% 100%, 9px 9px }
 img { border-radius: 5px }
 </style></head><body>ROWS<div class=box>ROWS</div>ROWS</body></html>"##;
 
@@ -93,7 +94,7 @@ const ROW: &str = r##"<div class=row>
 <svg class=turned width=20 height=20 viewBox="0 0 16 16"><path fill="#00f" d="M1 1h14v9H1z"/></svg>
 <svg class=over width=9 height=9 style="overflow: visible"><circle cx=8 cy=8 r=12 fill="#0a0"/></svg>
 MOVING<img src=dot.svg width=24 height=24><img src=dot.svg width=30 height=20 style="object-fit: cover">
-<img class=turned src=dot.svg width=30 height=20 style="object-fit: cover"><div class="tile turned"></div><div class=tile></div><div class=dots></div><div class=half></div><div class=mask></div></div>"##;
+<img class=turned src=dot.svg width=30 height=20 style="object-fit: cover"><div class="tile turned"></div><div class=tile></div><div class=dots></div><div class=half></div><div class=mask></div><div class="mask turned"></div><div class=masks></div></div>"##;
 
 fn opened(name: &str, tells: bool, moving: bool) -> (std::path::PathBuf, View, Pictures) {
     let row = ROW.replace("MOVING", if moving { "<svg class=moving width=20 height=20><circle cx=10 cy=10 r=3 /></svg>" } else { "" });

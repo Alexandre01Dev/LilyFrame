@@ -7527,36 +7527,10 @@ impl View {
     fn paint_mask(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, radii: Corners, oval: Option<(Corners, Corners)>, scale: f32) {
         const WHITE: u32 = 0xFFFF_FFFF;
         let Some(mask) = self.page.nodes[n].mask.as_deref() else { return };
-        // The top one first.
-        let mut images: Vec<crate::page::Image> = mask.layers().into_iter().rev().map(|l| crate::page::Image { under: None, ..l.clone() }).collect();
         let boxes = &self.page.nodes[n].mask_layers;
-        let of = |i: usize| boxes.get(i).copied().unwrap_or([0, 0, lilyframe_compiler::node::MASK_ADD]);
-        let layers: Vec<crate::mask::Layer> = images
-            .iter_mut()
-            .enumerate()
-            .map(|(i, image)| {
-                let [origin, clip, composite] = of(i);
-                image.origin = origin;
-                if composite & lilyframe_compiler::node::MASK_LUMINANCE != 0
-                    && let Some((w, h)) = host.image_size(&image.address)
-                {
-                    image.address = light_of(&image.address, w, h);
-                }
-                let composite = composite & !lilyframe_compiler::node::MASK_LUMINANCE;
-                // One colour, over all of its clip box (its size its box's, repeated or its box holding the clip's).
-                let covers = matches!(image.size.as_str(), "auto" | "auto auto" | "cover" | "contain" | "100% 100%") && (image.repeat == "repeat" || origin <= clip);
-                let plain = (covers && lilyframe_compiler::gradient::is_gradient(&image.address))
-                    .then(|| gradient_of(&image.address))
-                    .flatten()
-                    .and_then(|g| g.plain_alpha())
-                    .and_then(|a| match a {
-                        255 => Some(true),
-                        0 => Some(false),
-                        _ => None,
-                    });
-                crate::mask::Layer { clip, composite, plain }
-            })
-            .collect();
+        // (One read by its light is of its picture's size, which may come later.)
+        let stays = boxes.iter().all(|b| b[2] & lilyframe_compiler::node::MASK_LUMINANCE == 0);
+        let painted::MaskLayers { images, layers } = self.painted.mask_layers(n, self.frames, mask, boxes, stays, || read_mask(host, mask, boxes));
         let empty = |a: u8, b: u8| self.background_box(n, rect, a).0 == self.background_box(n, rect, b).0;
         let empty = [empty(0, 1), empty(1, 2)];
         let (rx, ry) = oval.unwrap_or((radii, radii));
@@ -7613,7 +7587,7 @@ impl View {
             Shown::Nothing => {}
             Shown::All => list.rect(rect, 0xFFFF_FFFF, 0.0, None),
             Shown::Layer(i) => {
-                self.paint_image_list(host, list, n, std::slice::from_ref(&images[*i]), rect, 0.0, scale, true, None, None);
+                self.paint_mask_layer(host, list, n, *i, images, rect, scale);
             }
             Shown::Either(a, b) => {
                 self.paint_shown(host, list, n, images, b, rect, scale);
@@ -10446,6 +10420,39 @@ enum ClipMask {
     None,
     Rounded,
     Shaped,
+}
+
+/// A mask's layers, the top one first, each one's picture and how it is put with those under it (`boxes`: `Node::mask_layers`).
+fn read_mask(host: &dyn Host, mask: &crate::page::Image, boxes: &[[u8; 3]]) -> painted::MaskLayers {
+    let mut images: Vec<crate::page::Image> = mask.layers().into_iter().rev().map(|l| crate::page::Image { under: None, ..l.clone() }).collect();
+    let of = |i: usize| boxes.get(i).copied().unwrap_or([0, 0, lilyframe_compiler::node::MASK_ADD]);
+    let layers: Vec<crate::mask::Layer> = images
+        .iter_mut()
+        .enumerate()
+        .map(|(i, image)| {
+            let [origin, clip, composite] = of(i);
+            image.origin = origin;
+            if composite & lilyframe_compiler::node::MASK_LUMINANCE != 0
+                && let Some((w, h)) = host.image_size(&image.address)
+            {
+                image.address = light_of(&image.address, w, h);
+            }
+            let composite = composite & !lilyframe_compiler::node::MASK_LUMINANCE;
+            // One colour, over all of its clip box (its size its box's, repeated or its box holding the clip's).
+            let covers = matches!(image.size.as_str(), "auto" | "auto auto" | "cover" | "contain" | "100% 100%") && (image.repeat == "repeat" || origin <= clip);
+            let plain = (covers && lilyframe_compiler::gradient::is_gradient(&image.address))
+                .then(|| gradient_of(&image.address))
+                .flatten()
+                .and_then(|g| g.plain_alpha())
+                .and_then(|a| match a {
+                    255 => Some(true),
+                    0 => Some(false),
+                    _ => None,
+                });
+            crate::mask::Layer { clip, composite, plain }
+        })
+        .collect();
+    painted::MaskLayers { images: images.into(), layers: layers.into() }
 }
 
 /// The address of a picture whose alpha is the light of the one at `address`, `w` by `h`, times its alpha (`mask-mode:
