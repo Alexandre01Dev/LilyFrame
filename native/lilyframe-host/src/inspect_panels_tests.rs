@@ -149,6 +149,22 @@ fn addresses_resolve_to_the_site_or_not() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A page from the web: what it was answered, not what is beside it (its files are kept in another folder: each was said 404).
+#[test]
+fn a_page_from_the_web_lists_what_it_was_answered() {
+    let dir = site("asked");
+    let root = lilyframe_compiler::site::full_path(&dir.to_string_lossy());
+    lilyframe_compiler::site::set_scheme_site(&root, "https://panel-asked.test");
+    let (id, linked, file) = resource_record("script", "/_nuxt/a.js?v=1#x", "", &root, &root);
+    assert_eq!((id.as_str(), field(&linked, "url"), file), ("d:https://panel-asked.test/_nuxt/a.js?v=1", "https://panel-asked.test/_nuxt/a.js?v=1", None));
+    assert_eq!((field(&linked, "state"), field(&linked, "statusText")), ("done", "(not asked for)"));
+    let logo = lilyframe_compiler::site::os_path(&format!("{root}\\img\\logo.png")).into_owned();
+    let of = |answer: Option<Option<String>>| asked_record("image", "https://panel-asked.test/logo.png".into(), "", move |_| answer.clone());
+    let (_, given, file) = of(Some(Some(logo.clone())));
+    assert_eq!((given.get("status").and_then(Json::num), given.get("size").and_then(Json::num), file), (Some(200.0), Some(8.0), Some(logo)));
+    assert_eq!(field(&of(Some(None)).1, "state"), "failed");
+}
+
 #[test]
 fn a_stylesheet_names_its_fonts_images_and_imports() {
     let refs = css_references("@import 'a.css'; @import url(b.css);\n@font-face{src:url(\"f.woff2\") format('woff2')}\n.x{background:URL( img/x.png )}\n.y{mask:url(#m)}");

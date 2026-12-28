@@ -23,6 +23,8 @@
 
   // A document's file is no request: the host read it from the site as it compiled the page, and lists it from the DOM.
   const COMPILED = 'Read from the site\'s folder as the page was compiled: no request was made';
+  // A page from the web's: the browser asked for it, and gave the page its file.
+  const ASKED = 'Asked by the browser for the page, which was given its file: its headers and its times are not kept here';
 
   const net = {
     records: new Map(), // id → record
@@ -234,7 +236,7 @@
       let html = '';
       for (const r of list.slice(0, 1000)) {
         const t = r.end > r.start && r.start > 0 ? K.ms(r.end - r.start) : r.start > 0 ? '<span class="dim">pending</span>'
-          : r.document ? `<span class="dim" title="${COMPILED}">(compiled)</span>` : '<span class="dim">—</span>';
+          : r.document ? `<span class="dim" title="${r.web ? ASKED : COMPILED}">${r.web ? '(page)' : '(compiled)'}</span>` : '<span class="dim">—</span>';
         const init = initiatorOf(r);
         let fall = '';
         if (s && r.start > 0) {
@@ -319,7 +321,7 @@
       : `<span class="sdot ${dot}"></span>${esc(r.status || '')} ${esc(r.statusText || '')}`;
     const general = [
       ['Request URL', `<span class="sel-text">${esc(r.url)}</span>`],
-      r.document ? ['Loaded', '<span class="prose">From the site\'s folder, as the page was compiled: no request was made</span>'] : ['Request Method', esc(r.method || 'GET')],
+      r.web ? ['Loaded', '<span class="prose">With the page, by the browser</span>'] : r.document ? ['Loaded', '<span class="prose">From the site\'s folder, as the page was compiled: no request was made</span>'] : ['Request Method', esc(r.method || 'GET')],
       ['Status Code', status],
       ['Type', esc(r.kind)],
     ];
@@ -335,7 +337,7 @@
       html += section('Response Headers', kv(escPairs(r.responseHeaders)), (r.responseHeaders || []).length);
       html += section('Request Headers', kv(escPairs(r.requestHeaders)), (r.requestHeaders || []).length);
     } else {
-      html += '<div class="note">Read from the site\'s folder as the page was compiled: a file has no headers.</div>';
+      html += `<div class="note">${r.web ? `${ASKED}.` : 'Read from the site\'s folder as the page was compiled: a file has no headers.'}</div>`;
     }
     return html;
   }

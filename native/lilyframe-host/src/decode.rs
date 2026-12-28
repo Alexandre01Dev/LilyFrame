@@ -1,6 +1,7 @@
 //! Raster images a page compiled in the process names (`open_site`: PNG, JPEG, GIF, BMP, WebP, ICO, AVIF), decoded by the
 //! system's codecs into straight RGBA, top row first, as a bundle carries them decoded by its writer (the C# host's
-//! StbImageSharp). Windows: the Windows Imaging Component (WIC), its COM by hand, on a thread of its own in the
+//! StbImageSharp). Windows: the Windows Imaging Component (WIC), its COM by hand (a WebP where it has no decoder of one:
+//! decode/webp.rs), on a thread of its own in the
 //! multithreaded apartment (the window's thread enters no apartment, as FrogLight's video keeps it). macOS: ImageIO.
 //! Android: AImageDecoder (API 30). Linux: GdkPixbuf 2 (static PNG and JPEG).
 
@@ -1022,6 +1023,10 @@ fn declared(d: &[u8]) -> Option<(u32, u32)> {
 }
 
 #[cfg(windows)]
+#[path = "decode/webp.rs"]
+mod webp;
+
+#[cfg(windows)]
 mod platform {
     use std::ffi::c_void;
 
@@ -1102,34 +1107,47 @@ mod platform {
     /// Whether the system has a decoder of that format (found by its container's name).
     #[cfg(test)]
     pub fn has_decoder(format: super::Format) -> bool {
+        std::thread::spawn(move || makes(format)).join().unwrap_or(false)
+    }
+
+    /// `has_decoder` on the calling thread, which is in no apartment of its own (`decode_here`'s rule).
+    fn makes(format: super::Format) -> bool {
         type CreateDecoder = unsafe extern "system" fn(*mut c_void, *const Guid, *const Guid, *mut *mut c_void) -> i32;
-        std::thread::spawn(move || {
-            // SAFETY: COM entered and left on this thread; WIC's documented calls on objects this owns.
-            unsafe {
-                if CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) < 0 {
-                    return false;
-                }
-                let found = {
-                    let mut factory = std::ptr::null_mut();
-                    if CoCreateInstance(&CLSID_WIC_IMAGING_FACTORY, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_IWIC_IMAGING_FACTORY, &mut factory) < 0 {
-                        false
-                    } else {
-                        let factory = Com(factory);
-                        let mut decoder = std::ptr::null_mut();
-                        let made = method::<CreateDecoder>(factory.0, 7)(factory.0, &container(format), std::ptr::null(), &mut decoder) >= 0;
-                        let _decoder = Com(decoder);
-                        made
-                    }
-                };
-                CoUninitialize();
-                found
+        // SAFETY: COM entered and left on this thread; WIC's documented calls on objects this owns.
+        unsafe {
+            let entered = CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED);
+            if entered < 0 && entered != RPC_E_CHANGED_MODE {
+                return false;
             }
-        })
-        .join()
-        .unwrap_or(false)
+            let found = {
+                let mut factory = std::ptr::null_mut();
+                if CoCreateInstance(&CLSID_WIC_IMAGING_FACTORY, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_IWIC_IMAGING_FACTORY, &mut factory) < 0 {
+                    false
+                } else {
+                    let factory = Com(factory);
+                    let mut decoder = std::ptr::null_mut();
+                    let made = method::<CreateDecoder>(factory.0, 7)(factory.0, &container(format), std::ptr::null(), &mut decoder) >= 0;
+                    let _decoder = Com(decoder);
+                    made
+                }
+            };
+            if entered >= 0 {
+                CoUninitialize();
+            }
+            found
+        }
+    }
+
+    /// Whether a WebP is given to Windows' decoder: it has one (asked once), and `LILYFRAME_WEBP=own` does not ask for ours.
+    fn system_webp() -> bool {
+        static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HAS.get_or_init(|| std::env::var_os("LILYFRAME_WEBP").is_none_or(|v| v != "own") && makes(super::Format::WebP))
     }
 
     pub fn decode_here(bytes: &[u8], format: super::Format) -> Option<(u32, u32, Vec<u8>)> {
+        if format == super::Format::WebP && !system_webp() {
+            return super::webp::decode(bytes);
+        }
         // SAFETY: COM entered and left on this thread only.
         let entered = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
         let pixels = if entered >= 0 || entered == RPC_E_CHANGED_MODE { wic(bytes, format) } else { None };
@@ -2508,6 +2526,34 @@ mod tests {
         let at = |x: usize, y: usize| &a.frames[1][(y * 16 + x) * 4..(y * 16 + x) * 4 + 4];
         assert!(near(at(8, 8), [0, 200, 0, 128]), "{:?}", at(8, 8));
         assert_eq!(at(0, 0)[3], 0, "transparent outside it");
+    }
+
+    /// Without Windows' decoder of WebP (an extension of the Store that not every PC has): the same pictures.
+    #[cfg(windows)]
+    #[test]
+    fn a_webp_is_read_without_the_systems_decoder() {
+        let files = [&include_bytes!("../tests/images/animated-lossless.webp")[..], include_bytes!("../tests/images/animated-lossy.webp")];
+        for file in files {
+            let layout = webp_layout(file).expect("animated");
+            for place in &layout.frames {
+                let still = webp_still(&file[place.data.clone()], place.width, place.height);
+                let ours = webp::decode(&still).expect("read by our decoder");
+                assert_eq!((ours.0, ours.1, ours.2.len()), (place.width, place.height, place.width as usize * place.height as usize * 4));
+                if platform::has_decoder(Format::WebP) {
+                    let theirs = platform::decode(&still, Format::WebP).expect("read by Windows");
+                    let far = |(a, b): (&[u8], &[u8])| a[3].abs_diff(b[3]) > 1 || a[3] > 0 && a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 2);
+                    assert_eq!(ours.2.chunks(4).zip(theirs.2.chunks(4)).filter(|&pair| far(pair)).count(), 0, "the same pixels, but for rounding");
+                }
+            }
+            // The whole file: its first frame. One cut short, or whose size its header does not say: none, and no panic.
+            assert!(webp::decode(file).is_some());
+            for cut in 0..file.len() {
+                let _ = webp::decode(&file[..cut]);
+            }
+        }
+        // One pixel without alpha: three bytes read, four given.
+        let opaque = webp::decode(b"RIFF\x22\x00\x00\x00WEBPVP8 \x16\x00\x00\x000\x01\x00\x9d\x01*\x01\x00\x01\x00\x0e\xc0\xfe%\xa4\x00\x03p\x00\x00\x00\x00").expect("read");
+        assert_eq!((opaque.0, opaque.1, opaque.2.len(), opaque.2[3]), (1, 1, 4, 255));
     }
 
     #[test]

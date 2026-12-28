@@ -66,6 +66,8 @@ const CASES = {
 };
 const ENDINGS = { nothing: () => '', 'its own': (kind) => `.${kind}`, "another's": (kind) => (kind === 'png' ? '.js' : '.png') };
 const ACCEPTS = {
+  // (On Windows, unbound-electron names no AVIF: network.cjs, ACCEPT.)
+  'image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8': 'pictures',
   'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8': 'pictures',
   'text/css,*/*;q=0.1': 'sheets',
   '*/*': 'anything',

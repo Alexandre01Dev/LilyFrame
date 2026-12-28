@@ -192,6 +192,8 @@ Response, Messages for a socket). Two sources feed it:
   and marked `(compiled)` in the Time column; their General section says "Loaded: from the site's folder, as the page
   was compiled". Their body is read from the site when it is opened. An address outside the site is refused, as the
   compiler refuses it; another origin's is listed with no size.
+  A page from the web lists what the browser answered it, marked `(page)`: a file and its size, no answer, or
+  `(not asked for)` (a script linked ahead that nothing ran).
 - **What the page's scripts ask for.** A helper in the page's world (`inspector/page-world/panels.js`,
   `__lilyInspectNet`) wraps `fetch`, `XMLHttpRequest` and `WebSocket` and records each request: method, address,
   headers both ways, the request's body (64 kB at most), the response's first megabyte, its timings, its state, a

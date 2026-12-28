@@ -1102,6 +1102,24 @@ pub fn scheme_site_address(full: &str) -> Option<String> {
     })
 }
 
+/// The address a page asks for as `href`, from `directory`, a folder that stands for a scheme's site (`set_scheme_site`: a page
+/// from the web's own, or the one its answers are kept in), as `resolve` asks it but without its fragment; None from any
+/// other folder, and for a `data:` or a `blob:` address, which ask for nothing.
+pub fn asked_address(directory: &str, href: &str) -> Option<String> {
+    let directory = full_path(directory);
+    let root = {
+        let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
+        sites.iter().map(|(root, _, _)| root).find(|root| directory.strip_prefix(root.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\')))?.clone()
+    };
+    if is_data(href) || href.trim_start().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("blob:")) {
+        return None;
+    }
+    match resolve_to(&root, &directory, href)? {
+        Resolved::Address(address) => Some(address.split('#').next().unwrap_or("").to_string()),
+        Resolved::File(_) => None,
+    }
+}
+
 /// Whether the file `full` (as `full_path`) is in a folder set by `set_scheme_site`.
 fn in_scheme_site(full: &str) -> bool {
     let sites = SCHEME_SITES.lock().unwrap_or_else(|e| e.into_inner());
@@ -3506,6 +3524,28 @@ mod tests {
         }
         let moved = "@import \"https://app.test/shared/now/deep/b.css\";a{b:url(https://app.test/shared/now/c.png) url(https://app.test/d.png) url(#e)}";
         assert_eq!(load("/shared/moved/a.css").as_deref(), Some(moved), "where its server sent it on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a page from the web asks for, as its panel lists it: from the page's folder and from the one its answers are kept in.
+    #[test]
+    fn a_page_from_the_web_asks_for_addresses() {
+        let dir = std::env::temp_dir().join(format!("lf-site-asked-{}", std::process::id()));
+        let at = |rest: &str| full_path(&dir.join(rest).to_string_lossy());
+        for folder in ["https/asked.test/fr", "https/asked.test-2", ".files/https/asked.test/_nuxt"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        set_scheme_site(&at("https/asked.test"), "https://asked.test");
+        set_scheme_site(&at(".files/https/asked.test"), "https://asked.test");
+        let asked = |from: &str, href: &str| asked_address(&at(from), href);
+        assert_eq!(asked("https/asked.test/fr", "/_nuxt/a.js?v=1#x").as_deref(), Some("https://asked.test/_nuxt/a.js?v=1"));
+        assert_eq!(asked("https/asked.test/fr", "b.png").as_deref(), Some("https://asked.test/fr/b.png"));
+        assert_eq!(asked(".files/https/asked.test/_nuxt", "../f.woff2").as_deref(), Some("https://asked.test/f.woff2"));
+        assert_eq!(asked("https/asked.test", "https://cdn.test/c.css").as_deref(), Some("https://cdn.test/c.css"));
+        assert_eq!(asked("https/asked.test", "//cdn.test/c.css").as_deref(), Some("https://cdn.test/c.css"));
+        assert_eq!(asked("https/asked.test", "data:image/png;base64,AA"), None);
+        assert_eq!(asked("https/asked.test", "blob:https://asked.test/1"), None);
+        assert_eq!(asked("https/asked.test-2", "/a.js"), None, "a folder of the disk");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

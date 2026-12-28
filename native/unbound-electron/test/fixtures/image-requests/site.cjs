@@ -132,7 +132,7 @@ async function serve(name) {
   const ask = (req, res) => {
     const from = req.socket.localAddress && req.headers.host === other.slice(7) ? 'OTHER' : 'OWN';
     const h = req.headers;
-    const accepts = { 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8': 'pictures' }[h.accept] || h.accept;
+    const accepts = { 'image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8': 'pictures', 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8': 'pictures' }[h.accept] || h.accept;
     const at = req.url.startsWith('/to?') ? '/to' : req.url;
     hits.push(`${from}${at} [${h['sec-fetch-dest']} ${h['sec-fetch-mode']} ${h['sec-fetch-site']}, accepts ${accepts}, from ${names(h.referer || 'nobody')}${h.origin ? `, origin ${names(h.origin)}` : ''}]`);
     if (req.url.startsWith('/to?')) {
