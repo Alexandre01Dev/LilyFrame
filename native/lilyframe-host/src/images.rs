@@ -393,24 +393,6 @@ pub fn kept_image_file(address: &str, given: bool) -> Option<String> {
     }
 }
 
-/// The bytes of the file of an image a page shows, by the address its boxes have it by or the one its page gave: kept from
-/// the network, in the address itself (`data:`), or a file.
-pub fn file_of(address: &str) -> Option<Vec<u8>> {
-    if address.is_empty() {
-        return None;
-    }
-    if let Some(kept) = kept_image_file(address, false) {
-        return crate::files::base64_decode(&kept);
-    }
-    if let Some(data) = address.strip_prefix("data:") {
-        let (kind, body) = data.split_once(',')?;
-        let body = lilyframe_compiler::site::unescape(body);
-        return if kind.ends_with(";base64") { crate::files::base64_decode(&body) } else { Some(body.into_bytes()) };
-    }
-    let path = lilyframe_compiler::site::unescape(address.strip_prefix("file://").unwrap_or(address));
-    std::fs::read(path).ok()
-}
-
 /// The name to save an image by: its address's own, else `image`, with what its bytes are.
 pub fn file_name(address: &str, bytes: &[u8]) -> String {
     let own = address.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
@@ -1459,9 +1441,25 @@ impl ImageStore {
         found
     }
 
+    /// The bytes of the file of an image the page draws, by the address its boxes have it by (never one a page's script
+    /// gives): kept from the network, in the address itself (`data:`), or a file its images are read from, asked again now.
+    pub fn file_of(&self, address: &str) -> Option<Vec<u8>> {
+        let address = as_in_file(address).0;
+        if let Some(kept) = kept_image_file(address, false) {
+            return crate::files::base64_decode(&kept);
+        }
+        if address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
+            return lilyframe_compiler::site::read_image(address);
+        }
+        if self.is_svg(address) {
+            return self.read_svg(address);
+        }
+        lilyframe_compiler::site::read_image(&self.readable_file(address)?)
+    }
+
     /// `raster_address` for an address never asked before: the file system is asked here, and nowhere else.
     fn find_raster_address(&self, address: &str) -> Option<String> {
-        let site = self.site.as_deref()?;
+        self.site.as_ref()?;
         // (A prepared picture is turned already: its file is read for it as it is there.)
         let (address, in_file) = as_in_file(address);
         if self.images.contains_key(address) && !in_file || self.is_svg(address) || lilyframe_compiler::gradient::is_gradient(address) || address.contains('|') {
@@ -1471,6 +1469,12 @@ impl ImageStore {
             return Some(address.to_owned());
         }
         self.address_checks.set(self.address_checks.get() + 1);
+        self.readable_file(address)
+    }
+
+    /// The file an image's address names, when the page's images may be read from it.
+    fn readable_file(&self, address: &str) -> Option<String> {
+        let site = self.site.as_deref()?;
         // The rule the site's files are read by (trust's within_root: by component, as the system resolves it, links
         // and short names included; no share, no stream, no name the system trims).
         if address.starts_with("\\\\") || address.starts_with("//") {
@@ -2536,20 +2540,21 @@ pub fn downscale(rgba: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<u
 
 #[cfg(test)]
 mod tests {
-    /// An image's own file, whichever way its page names it, and the name to save it by.
+    /// The file of an image that is drawn, and the name to save it by. (What is not the page's to read: `site_roots.rs`.)
     #[test]
     fn an_image_s_file_is_read_and_named_from_its_address() {
-        use super::{file_name, file_of};
+        use super::file_name;
         let folder = std::env::temp_dir().join(format!("lfh-image-file-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("a frog.png");
         std::fs::write(&path, b"\x89PNG").unwrap();
         let address = format!("file://{}", path.to_string_lossy().replace(' ', "%20"));
-        assert_eq!(file_of(&address).as_deref(), Some(&b"\x89PNG"[..]));
-        assert_eq!(file_of(&path.to_string_lossy()).as_deref(), Some(&b"\x89PNG"[..]));
-        assert_eq!(file_of("data:image/png;base64,iVBORw=="), Some(b"\x89PNG".to_vec()));
-        assert_eq!(file_of("data:image/svg+xml,%3Csvg/%3E"), Some(b"<svg/>".to_vec()));
-        assert_eq!((file_of(""), file_of("https://pond.example/not-shown.png")), (None, None));
+        let mut store = super::ImageStore::new(Default::default());
+        store.set_site(folder.to_str().map(str::to_owned));
+        assert_eq!(store.file_of(&path.to_string_lossy()).as_deref(), Some(&b"\x89PNG"[..]));
+        assert_eq!(store.file_of("data:image/png;base64,iVBORw=="), Some(b"\x89PNG".to_vec()));
+        assert_eq!(store.file_of("data:image/svg+xml,%3Csvg/%3E"), Some(b"<svg/>".to_vec()));
+        assert_eq!((store.file_of(""), store.file_of("https://pond.example/not-shown.png")), (None, None));
         assert_eq!(file_name(&address, b""), "a frog.png");
         assert_eq!(file_name("https://pond.example/img/frog.webp?w=20#x", b""), "frog.webp");
         assert_eq!(file_name("https://pond.example/picture", b"\xFF\xD8\xFF"), "image.jpg");

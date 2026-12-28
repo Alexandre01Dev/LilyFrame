@@ -2535,15 +2535,15 @@ impl AskedMenu {
 
 /// What the user chose in the system's menu, done as the page's own: its keys for the clipboard, which its scripts hear.
 #[cfg(target_os = "macos")]
-fn do_chosen(chosen: mac_text::Chosen, menu: &lilyframe_host::MenuAt) {
+fn do_chosen(chosen: mac_text::Chosen, menu: &lilyframe_host::MenuAt, images: &ImageStore) {
     use mac_text::Chosen;
     let press = |letter: char| {
         let key = lilyframe_host::keyboard::place(letter as i32, keys::MOD_SUPER);
         push(Event::Key(key, keys::PRESS, keys::MOD_SUPER));
         push(Event::Key(key, keys::RELEASE, keys::MOD_SUPER));
     };
-    let address = menu.image.as_deref().or(menu.image_key.as_deref()).unwrap_or("");
-    let file = || lilyframe_host::images::file_of(menu.image_key.as_deref().unwrap_or(address)).or_else(|| lilyframe_host::images::file_of(address));
+    let address = menu.image.as_deref().unwrap_or("");
+    let file = || images.file_of(menu.image_key.as_deref()?);
     match chosen {
         Chosen::Cut => press('X'),
         Chosen::Copy => press('C'),
@@ -4418,7 +4418,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // The menu asked for at the last turn, now that the page is seen with its word selected.
         #[cfg(target_os = "macos")]
-        if let (Some(ns), Some(asked)) = (text_window, menu_asked.take()) {
+        if let (Some(ns), Some(mut asked)) = (text_window, menu_asked.take()) {
+            // (An image that has not come, or that nothing decodes, is not offered.)
+            if !asked.menu.image_key.as_deref().is_some_and(|key| host.images.has(key)) {
+                asked.menu.image = None;
+            }
             mac_text::open_menu(ns, &asked.menu, asked.word.as_ref(), asked.moved);
             asked.closed(&mut view);
             menu_open = Some(asked.menu);
@@ -4426,7 +4430,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         #[cfg(target_os = "macos")]
         if let Some(menu) = menu_open.as_ref() {
             for chosen in mac_text::take_chosen() {
-                do_chosen(chosen, menu);
+                do_chosen(chosen, menu, &host.images);
             }
         }
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
