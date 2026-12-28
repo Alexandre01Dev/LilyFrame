@@ -33,7 +33,7 @@ export fun pageName(id: String): String {
     if (id == "froglet") { return tr(fr: "Froglet", en: "Froglet"); }
     if (id == "ai") { return tr(fr: "IA", en: "AI"); }
     if (id == "tests") { return tr(fr: "Tester votre app", en: "Test your app"); }
-    if (id == "web") { return tr(fr: "LilyFrame Web", en: "LilyFrame Web"); }
+    if (id == "web") { return tr(fr: "LilyFrame{work}", en: "LilyFrame{work}"); }
     if (id == "embed") { return tr(fr: "Dans un logiciel", en: "In your software"); }
     if (id == "games") { return tr(fr: "Jeux et 3D", en: "Games and 3D"); }
     if (id == "nano") { return tr(fr: "Nano", en: "Nano"); }
@@ -56,7 +56,7 @@ export fun pageLine(id: String): String {
     if (id == "froglet") { return tr(fr: "Changez une valeur dans le code, l’étang suit.", en: "Change a value in the code, the pond follows."); }
     if (id == "ai") { return tr(fr: "Votre assistant voit votre app.", en: "Your assistant sees your app."); }
     if (id == "tests") { return tr(fr: "Le même test sur trois écrans.", en: "The same test on three screens."); }
-    if (id == "web") { return tr(fr: "Le même projet, en page web.", en: "The same project, as a web page."); }
+    if (id == "web") { return tr(fr: "Un seul projet : la page et l’app. Le serveur arrive.", en: "One project: the page and the app. The server is coming."); }
     if (id == "embed") { return tr(fr: "Un écran neuf dans le programme que vous avez.", en: "One new screen in the program you have."); }
     if (id == "games") { return tr(fr: "La vie, le sac et la carte sont des pages.", en: "The life bar, the bag and the map are pages."); }
     if (id == "nano") { return tr(fr: "Un prototype pour les tout petits écrans.", en: "A prototype for very small screens."); }

@@ -2,11 +2,14 @@ include std.dom;
 include "charge.moss" as s;
 import kit.{tr};
 import sums.{mix, below, sine};
+import hand.{tapped};
 
 // The charging post: what has gone into the battery.
 
 /// sum: the kilowatt-hours in the battery. n: how many times the post has looked at its power.
-store { sum: Float = 2.38; n: Int = 0 }
+/// off: someone has stopped it.
+store { sum: Float = 2.38; n: Int = 0; off: Bool = false }
+export fun chargeAgain() { setOff(false); }
 /// The power of the last hour, from 0 to 1, as the post draws it: forty points on a line of twenty, then what it measures.
 var seen: List<Float> = [];
 fun power_(): List<Float> {
@@ -23,7 +26,7 @@ fun power_(): List<Float> {
 export fun charges() {
     const was = power_();
     const last: Float = was[39];
-    const now: Float = last + (0.93 + 0.05 * sine(Float(n() + 1) * 0.7) - last) * 0.4;
+    const now: Float = last + ((if (off()) 0.0 else 0.93 + 0.05 * sine(Float(n() + 1) * 0.7)) - last) * (if (off()) 0.62 else 0.4);
     var next: List<Float> = [];
     for (i in 1..40) { next.add(was[i]); }
     next.add(now);
@@ -40,19 +43,20 @@ fun line(): String {
 fun now_(): Float { return if (n() >= 0) power_()[39] else 0.0; }
 fun figure(v: Float, digits: Int): String { const says = v.toFixed(digits); return tr(fr: says.replace(".", ","), en: says); }
 
-export fun Charge(): Node {
+/// high: how high its page is.
+export fun Charge(high_: Float = 228.0): Node {
     const spot = <i class={s.chargeSpot}></i>;
     effect { spot.style.setProperty("top", (high(now_()) / 1.5).toFixed(2) + "%"); }
-    return <div class={s.chargeApp}>
+    return <div class={s.chargeApp} style={{"height": high_.toFixed(1) + "px"}}>
         <b class={s.chargeSum} data-lift="80">{figure(sum(), 2)} kWh</b>
-        <span class={s.chargeTold} data-lift="58">{tr(fr: "En charge, ", en: "Charging, ") + figure(now_() * 7.4, 1) + " kW"}</span>
-        <div class={s.chargePlot} data-lift="30">
+        <span class={s.chargeTold} data-lift="58">{if (off()) tr(fr: "En pause", en: "Paused") else tr(fr: "En charge, ", en: "Charging, ") + figure(now_() * 7.4, 1) + " kW"}</span>
+        <div class={s.chargePlot} style={{"height": (high_ - 132.0).toFixed(1) + "px"}} data-lift="30">
             <svg class={s.chargeCurve} viewBox="0 0 306 150" preserveAspectRatio="none" aria-hidden="true">
                 <path d={line() + "V150H0Z"} fill="#5A3490"/>
                 <path d={line()} fill="none" stroke="#FFC24D" stroke-width="4" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
             </svg>
             {spot}
         </div>
-        <span class={s.chargeStop} data-lift="84">{tr(fr: "Arrêter", en: "Stop")}</span>
+        <button type="button" class={s.chargeStop} data-lift="84" onClick={fun(e: Event) { if (tapped()) { setOff(!off()); charges(); } }}>{if (off()) tr(fr: "Reprendre", en: "Resume") else tr(fr: "Arrêter", en: "Stop")}</button>
     </div>;
 }

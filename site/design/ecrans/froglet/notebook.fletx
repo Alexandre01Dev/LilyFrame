@@ -1,47 +1,152 @@
 include std.dom;
 include "notebook.moss" as s;
 import kit.{tr};
+import sums.{root};
+import hand.{tapped, handUses};
 
-// The notebook. The app paints its sheet on a canvas and also writes it as an SVG file: that SVG is what is shown here (gaps.md).
+// The notebook. One draws in it, and what is drawn is an SVG.
 
 fun inks(): List<String> { return ["#E2558E", "#2F9E63", "#2F62E0", "#F2872E", "#2B2838"]; }
 
-/// The lotus of the first sheet. box: the part of the sheet that is seen, 680 by 440 in whole.
-fun Lotus(box: String): Node {
-    return <svg class={s.notebookLotus} viewBox={box} preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+/// The lotus of the first sheet, 680 by 440 in whole.
+fun Lotus(): Node {
+    return <g>
         <path fill="#2f9e63" d="M503.2 345.97A172 38 0 1 1 511.66 331.72L346 336Z"/>
         <path fill="#e2558e" d="M340,300C392.4,329.7,454,316.5,486.7,268.6,437.2,238.3,375.6,251.5,340,300ZM340,300C304.4,251.5,242.8,238.3,193.3,268.6,226,316.5,287.6,329.7,340,300ZM340,300C409.6,288.8,457.7,231.6,454.7,163.9,387.4,172.3,339.2,229.5,340,300ZM340,300C340.8,229.5,292.6,172.3,225.3,163.9,222.3,231.6,270.4,288.8,340,300ZM340,300C388,241.2,388,158.9,340,104,292,158.9,292,241.2,340,300Z"/>
         <path fill="#f896bc" d="M340,300C389.5,309.5,433.9,282.2,445.7,235.1,398.3,224.3,353.9,251.6,340,300ZM340,300C326.1,251.6,281.7,224.3,234.3,235.1,246.1,282.2,290.5,309.5,340,300ZM340,300C390.4,274.1,411.1,219,389.3,169,339.9,192.3,319.2,247.3,340,300ZM340,300C360.8,247.3,340.1,192.3,290.7,169,268.9,219,289.6,274.1,340,300Z"/>
-    </svg>;
+    </g>;
 }
-
 fun Sunset(): Node {
-    return <svg class={s.notebookLotus} viewBox="0 0 680 440" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    return <g>
         <path fill="#CBECF8" d="M0 0H680V440H0Z"/>
         <path fill="#2e6be6" d="M0 334H680V440H0Z"/>
         <g opacity=".5" transform="matrix(1,0,0,-0.5,0,501)">
-            <circle fill="#FFBD64" cx="380" cy="193" r="81"/>
-            <path fill="#449B81" d="M75 332Q161 145 330 274Q476 157 605 332Z"/>
-            <path fill="#185E58" d="M125 332Q285 199 452 332ZM424 332L489 149L562 332Z"/>
+        <circle fill="#FFBD64" cx="380" cy="193" r="81"/>
+        <path fill="#449B81" d="M75 332Q161 145 330 274Q476 157 605 332Z"/>
+        <path fill="#185E58" d="M125 332Q285 199 452 332ZM424 332L489 149L562 332Z"/>
         </g>
         <circle fill="#FFBD64" cx="380" cy="193" r="81"/>
         <path fill="#449B81" d="M75 332Q161 145 330 274Q476 157 605 332Z"/>
         <path fill="#185E58" d="M125 332Q285 199 452 332ZM424 332L489 149L562 332Z"/>
+    </g>;
+}
+
+// ---- what a hand draws. Everything that is done to a sheet is kept, in order: that is how it can be undone
+
+/// what: "line" is a stroke, "fill" is the colour of the paper, "wipe" empties the sheet. ink: "" rubs out; around: the mirror repeats it six times.
+/// d is the area that the brush has covered, not a line with a width: under a perspective, some browsers give a line the wrong width.
+record Mark { sheet: Int, what: String, ink: String, d: String, around: Bool }
+/// tool: the brush, the pencil, the petal, the bucket, the rubber. ink: "many" is each in turn. line: the stroke that is being drawn; menu: the one that is open.
+store { marks: List<Mark> = []; gone: List<Mark> = []; line: String = ""; ink: String = "#E2558E"; tool: Int = 0; sheet: Int = 0; around: Bool = false; menu: Int = 0 }
+
+const PAPER = "#FFFDF6";
+fun inkNow(): String { return if (tool() == 4) "" else if (ink() == "many") ["#f45340", "#f6ba00", "#2F9E63", "#05a5b3", "#2F62E0", "#864ad2"][marks().length % 6] else ink(); }
+fun wideNow(): Float { return if (tool() == 1) 4.0 else if (tool() == 4) 34.0 else 14.0; }
+/// What there is on a sheet since it was last emptied.
+fun kept(n: Int): List<Mark> {
+    var out: List<Mark> = [];
+    for (m in marks()) { if (m.sheet == n) { if (m.what == "wipe") { out = List<Mark>(); }; out.add(m); } }
+    return out;
+}
+fun strokes(n: Int): List<Mark> { var out: List<Mark> = []; for (m in kept(n)) { if (m.what == "line") { out.add(m); } }; return out; }
+fun wiped(n: Int): Bool { const all = kept(n); return all.length > 0 && all[0].what == "wipe"; }
+fun paper(n: Int): String { var c = PAPER; for (m in kept(n)) { if (m.what == "fill") { c = m.ink; } }; return c; }
+fun add(what: String, d: String) {
+    var all: List<Mark> = [];
+    for (m in marks()) { all.add(m); }
+    all.add(Mark(sheet: sheet(), what: what, ink: inkNow(), d: d, around: around() && what == "line"));
+    setGone(List<Mark>());
+    setMarks(all);
+}
+/// Takes the last thing back, or does it again.
+fun undo(back: Bool) {
+    var had: List<Mark> = [];
+    var next: List<Mark> = [];
+    for (m in if (back) marks() else gone()) { had.add(m); }
+    for (m in if (back) gone() else marks()) { next.add(m); }
+    if (had.length == 0) { return; }
+    const m = had[had.length - 1];
+    had.removeAt(had.length - 1);
+    next.add(m);
+    setSheet(m.sheet);
+    if (back) { setMarks(had); setGone(next); } else { setMarks(next); setGone(had); }
+}
+/// The petal: one press, one petal, turned towards the middle of the sheet.
+fun petal(x: Float, y: Float): String {
+    const dx: Float = 340.0 - x;
+    const dy: Float = 220.0 - y;
+    const l: Float = max(1.0, root(dx * dx + dy * dy));
+    const ux: Float = if (l < 2.0) 0.0 else dx / l;
+    const uy: Float = if (l < 2.0) 1.0 else dy / l;
+    const at = fun(along: Float, aside: Float): String { return (x + ux * along - uy * aside).toFixed(1) + " " + (y + uy * along + ux * aside).toFixed(1); };
+    return "M" + at(34.0, 0.0) + "C" + at(14.0, 22.0) + " " + at(-22.0, 20.0) + " " + at(-40.0, 0.0) + "C" + at(-22.0, -20.0) + " " + at(14.0, -22.0) + " " + at(34.0, 0.0) + "Z";
+}
+/// What a round brush covers from one point to the next.
+fun pass(x: Float, y: Float, u: Float, v: Float, r: Float): String {
+    const l: Float = max(0.01, root((u - x) * (u - x) + (v - y) * (v - y)));
+    const nx: Float = (y - v) / l * r;
+    const ny: Float = (u - x) / l * r;
+    const p = fun(a: Float, b: Float): String { return a.toFixed(1) + " " + b.toFixed(1); };
+    const turn = "A" + p(r, r) + " 0 0 1 ";
+    return "M" + p(x + nx, y + ny) + turn + p(x - nx, y - ny) + "L" + p(u - nx, v - ny) + turn + p(u + nx, v + ny) + "Z";
+}
+var lastX: Float = 0.0;
+var lastY: Float = 0.0;
+/// The hand is on the paper, at this point of the app. begins: it has just come down.
+export fun paperHand(x: Float, y: Float, large: Bool, begins: Bool) {
+    handUses();
+    if (begins) { setMenu(0); }
+    const px: Float = if (large) (x - 62.0) / 0.9206 else 136.2 + (x - 12.0) / 0.4318;
+    const py: Float = if (large) (y - 58.0) / 0.9206 else (y - 44.0) / 0.4318;
+    if (begins && tool() == 3) { add("fill", ""); return; }
+    if (begins && tool() == 2) { add("line", petal(px, py)); return; }
+    if (tool() == 2 || tool() == 3) { return; }
+    // (a hand that hardly moves adds nothing)
+    if (!begins && root((px - lastX) * (px - lastX) + (py - lastY) * (py - lastY)) < 1.6) { return; }
+    if (begins) { lastX = px - 0.1; lastY = py; }
+    setLine((if (begins) "" else line()) + pass(lastX, lastY, px, py, wideNow() / 2.0));
+    lastX = px;
+    lastY = py;
+}
+/// It has gone.
+export fun paperFree() { if (line() != "") { add("line", line()); setLine(""); } }
+
+fun Stroke(d: String, ink: String, around: Bool): Node {
+    return <g fill={ink}>{for (k in 0..(if (around) 6 else 1)) <path d={d} transform={"rotate(" + str(k * 60) + " 340 220)"}/>}</g>;
+}
+/// A sheet. box: the part of it that is seen; here: the one under the hand.
+fun Sheet(n: Int, box: String, here: Bool): Node {
+    return <svg class={s.notebookLotus} viewBox={box} preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <rect width="680" height="440" fill={paper(n)}/>
+        {if (n == 0 && !wiped(0)) <Lotus/>}
+        {if (n == 1 && !wiped(1)) <Sunset/>}
+        {for (m in strokes(n)) <Stroke d={m.d} ink={if (m.ink == "") paper(n) else m.ink} around={m.around}/>}
+        {if (here && line() != "") <Stroke d={line()} ink={if (inkNow() == "") paper(n) else inkNow()} around={around()}/>}
     </svg>;
 }
 
-fun Ink(colour: String, first: Bool, large: Bool): Node { return <i class={s.notebookInk(chosen: first, large: large)} style={{"background": colour}}></i>; }
+fun inkName(c: String): String { return if (c == "#E2558E") tr(fr: "Rose", en: "Pink") else if (c == "#2F9E63") tr(fr: "Vert", en: "Green") else if (c == "#2F62E0") tr(fr: "Bleu", en: "Blue") else if (c == "#F2872E") "Orange" else tr(fr: "Noir", en: "Black"); }
+fun Ink(colour: String, large: Bool): Node {
+    return <button type="button" class={s.notebookInk(chosen: ink() == colour, large: large)} aria-label={inkName(colour)} aria-pressed={ink() == colour} style={{"background": colour}} onClick={fun(e: Event) { if (tapped()) { setInk(colour); if (tool() == 4) { setTool(0); } } }}></button>;
+}
 
-fun Tool(d: String, chosen: Bool): Node {
-    return <i class={s.notebookTool(chosen: chosen)}><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d={d}/></svg></i>;
+fun Tool(n: Int, says: String, d: String): Node {
+    return <button type="button" class={s.notebookTool(chosen: tool() == n)} aria-label={says} aria-pressed={tool() == n} onClick={fun(e: Event) { if (tapped()) { setTool(n); } }}><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d={d}/></svg></button>;
+}
+/// A menu of the bar: what it opens lies under its name.
+fun Menu(n: Int, says: String, lines: List<String>, does: fun(Int): Void): Node {
+    return <span class={s.notebookPlace}>
+        <button type="button" class={s.notebookMenu(open: menu() == n)} aria-expanded={menu() == n} onClick={fun(e: Event) { if (tapped()) { setMenu(if (menu() == n) 0 else n); } }}>{says}</button>
+        {if (menu() == n) <span class={s.notebookList}>{for (i in 0..lines.length) <button type="button" class={s.notebookLine} onClick={fun(e: Event) { if (tapped()) { setMenu(0); does(i); } }}>{lines[i]}</button>}</span>}
+    </span>;
 }
 
 /// The poster, 200 by 290: the sheet and the inks.
 export fun Notebook(): Node {
     return <div class={s.notebookApp}>
         <p class={s.notebookName} data-lift="14">{tr(fr: "Carnet", en: "Notebook")}</p>
-        <div class={s.notebookSheet} data-lift="40"><Lotus box="136.2 0 407.6 440"/></div>
-        <div class={s.notebookInks} data-lift="84">{for (one in inks()) <Ink colour={one} first={one == "#E2558E"} large={false}/>}</div>
+        <div class={s.notebookSheet} data-hand="paper" data-lift="40">{Sheet(sheet(), "136.2 0 407.6 440", true)}</div>
+        <div class={s.notebookInks} data-lift="84">{for (one in inks()) <Ink colour={one} large={false}/>}</div>
     </div>;
 }
 
@@ -50,34 +155,32 @@ export fun NotebookLarge(): Node {
     return <div class={s.notebookLarge}>
         <div class={s.notebookHead} data-lift="14">
             <b class={s.notebookTitle}>{tr(fr: "Carnet", en: "Notebook")}</b>
-            <span class={s.notebookMenu}>{tr(fr: "Fichier", en: "File")}</span>
-            <span class={s.notebookMenu}>{tr(fr: "Édition", en: "Edit")}</span>
-            <span class={s.notebookMirror}><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12,12C17,8.4,17,3.4,12,0,7,3.4,7,8.4,12,12ZM12,12C17.6,14.5,22,12,22.4,6,17,3.3,12.6,5.9,12,12ZM12,12C12.6,18.1,17,20.7,22.4,18,22,12,17.6,9.5,12,12ZM12,12C7,15.6,7,20.6,12,24,17,20.6,17,15.6,12,12ZM12,12C6.4,9.5,2,12,1.6,18,7,20.7,11.4,18.1,12,12ZM12,12C11.4,5.9,7,3.3,1.6,6,2,12,6.4,14.5,12,12Z"/></svg>{tr(fr: "Miroir", en: "Mirror")}</span>
+            <Menu n={1} says={tr(fr: "Fichier", en: "File")} lines={[tr(fr: "Nouvelle feuille", en: "New sheet"), tr(fr: "Ouvrir Lotus", en: "Open Lotus"), tr(fr: "Ouvrir Crépuscule", en: "Open Sunset")]} does={fun(i: Int) { setSheet(if (i == 0) 2 else i - 1); if (i == 0) { add("wipe", ""); } }}/>
+            <Menu n={2} says={tr(fr: "Édition", en: "Edit")} lines={[tr(fr: "Annuler", en: "Undo"), tr(fr: "Rétablir", en: "Redo"), tr(fr: "Tout effacer", en: "Clear")]} does={fun(i: Int) { if (i == 2) { add("wipe", ""); } else { undo(i == 0); } }}/>
+            <button type="button" class={s.notebookMirror(chosen: around())} aria-pressed={around()} onClick={fun(e: Event) { if (tapped()) { setAround(!around()); } }}><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12,12C17,8.4,17,3.4,12,0,7,3.4,7,8.4,12,12ZM12,12C17.6,14.5,22,12,22.4,6,17,3.3,12.6,5.9,12,12ZM12,12C12.6,18.1,17,20.7,22.4,18,22,12,17.6,9.5,12,12ZM12,12C7,15.6,7,20.6,12,24,17,20.6,17,15.6,12,12ZM12,12C6.4,9.5,2,12,1.6,18,7,20.7,11.4,18.1,12,12ZM12,12C11.4,5.9,7,3.3,1.6,6,2,12,6.4,14.5,12,12Z"/></svg>{tr(fr: "Miroir", en: "Mirror")}</button>
         </div>
-        <div class={s.notebookPaper} data-lift="40"><Lotus box="0 0 680 440"/></div>
+        <div class={s.notebookPaper} data-hand="paper" data-lift="40">{Sheet(sheet(), "0 0 680 440", true)}</div>
         <div class={s.notebookTools} data-lift="78">
-            <Tool chosen={true} d="M20 4L11.5 12.5M11 13c-1.6-1.6-4-1.3-5.2.4-1.1 1.6-.6 3.7-2.8 5.4 2.9 1.1 6.9 1 8.6-1.1 1.3-1.6.9-3.3-.6-4.7Z"/>
-            <Tool chosen={false} d="M4 20l1.2-4.8L16.4 4a1.9 1.9 0 0 1 2.7 0l.9.9a1.9 1.9 0 0 1 0 2.7L8.8 18.8ZM14 6.4l3.6 3.6"/>
-            <Tool chosen={false} d="M12,21.5C19,15.8,19,7.8,12,2.5,5,7.8,5,15.8,12,21.5Z"/>
-            <Tool chosen={false} d="M10.5 3.5l8 8-7.1 7.1a2 2 0 0 1-2.8 0L3.4 13.4a2 2 0 0 1 0-2.8ZM3.2 12H18M20.6 15.5c1 1.5 1.4 2.3 1.4 3a1.5 1.5 0 0 1-3 0c0-.7.6-1.6 1.6-3Z"/>
-            <Tool chosen={false} d="M8.5 19.5L3.8 14.8a1.5 1.5 0 0 1 0-2.1L12.7 3.8a1.5 1.5 0 0 1 2.1 0L20.2 9.2a1.5 1.5 0 0 1 0 2.1L12 19.5H8.5ZM8.2 8.3L15.7 15.8M12 19.5H20"/>
+            <Tool n={0} says={tr(fr: "Pinceau", en: "Brush")} d="M20 4L11.5 12.5M11 13c-1.6-1.6-4-1.3-5.2.4-1.1 1.6-.6 3.7-2.8 5.4 2.9 1.1 6.9 1 8.6-1.1 1.3-1.6.9-3.3-.6-4.7Z"/>
+            <Tool n={1} says={tr(fr: "Crayon", en: "Pencil")} d="M4 20l1.2-4.8L16.4 4a1.9 1.9 0 0 1 2.7 0l.9.9a1.9 1.9 0 0 1 0 2.7L8.8 18.8ZM14 6.4l3.6 3.6"/>
+            <Tool n={2} says={tr(fr: "Pétale", en: "Petal")} d="M12,21.5C19,15.8,19,7.8,12,2.5,5,7.8,5,15.8,12,21.5Z"/>
+            <Tool n={3} says={tr(fr: "Remplir", en: "Fill")} d="M10.5 3.5l8 8-7.1 7.1a2 2 0 0 1-2.8 0L3.4 13.4a2 2 0 0 1 0-2.8ZM3.2 12H18M20.6 15.5c1 1.5 1.4 2.3 1.4 3a1.5 1.5 0 0 1-3 0c0-.7.6-1.6 1.6-3Z"/>
+            <Tool n={4} says={tr(fr: "Gomme", en: "Eraser")} d="M8.5 19.5L3.8 14.8a1.5 1.5 0 0 1 0-2.1L12.7 3.8a1.5 1.5 0 0 1 2.1 0L20.2 9.2a1.5 1.5 0 0 1 0 2.1L12 19.5H8.5ZM8.2 8.3L15.7 15.8M12 19.5H20"/>
         </div>
-        <i class={s.notebookDrop} data-lift="78"></i>
+        <i class={s.notebookDrop} style={{"background": if (ink() == "many") "#864ad2" else ink()}} data-lift="78"></i>
         <div class={s.notebookSide} data-lift="84">
-            {for (one in inks()) <Ink colour={one} first={one == "#E2558E"} large={true}/>}
-            <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true">
+            {for (one in inks()) <Ink colour={one} large={true}/>}
+            <button type="button" class={s.notebookMany(chosen: ink() == "many")} aria-label={tr(fr: "Toutes les couleurs", en: "Every colour")} aria-pressed={ink() == "many"} onClick={fun(e: Event) { if (tapped()) { setInk("many"); if (tool() == 4) { setTool(0); } } }}><svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true">
                 <path fill="#f45340" d="M12,12C17,8.4,17,3.4,12,0,7,3.4,7,8.4,12,12Z"/>
                 <path fill="#f6ba00" d="M12,12C17.6,14.5,22,12,22.4,6,17,3.3,12.6,5.9,12,12Z"/>
                 <path fill="#2F9E63" d="M12,12C12.6,18.1,17,20.7,22.4,18,22,12,17.6,9.5,12,12Z"/>
                 <path fill="#05a5b3" d="M12,12C7,15.6,7,20.6,12,24,17,20.6,17,15.6,12,12Z"/>
                 <path fill="#2F62E0" d="M12,12C6.4,9.5,2,12,1.6,18,7,20.7,11.4,18.1,12,12Z"/>
                 <path fill="#864ad2" d="M12,12C11.4,5.9,7,3.3,1.6,6,2,12,6.4,14.5,12,12Z"/>
-            </svg>
+            </svg></button>
         </div>
         <div class={s.notebookSheets} data-lift="60">
-            <i class={s.notebookSmall(chosen: true)}><Lotus box="0 0 680 440"/></i>
-            <i class={s.notebookSmall}><Sunset/></i>
-            <i class={s.notebookSmall}></i>
+            {for (n in 0..3) <button type="button" class={s.notebookSmall(chosen: sheet() == n)} aria-label={tr(fr: "Feuille ", en: "Sheet ") + str(n + 1)} aria-pressed={sheet() == n} onClick={fun(e: Event) { if (tapped()) { setSheet(n); } }}>{Sheet(n, "0 0 680 440", false)}</button>}
         </div>
     </div>;
 }

@@ -49,6 +49,9 @@ export class Standing {
     var seed: Float = 0.0
     /// It stands in front, as a device: the middle of it, half of what it takes, how high.
     var open: Bool = false
+    /// It stands in the row as its device: where, in space.
+    var body: Bool = false
+    var stood: Stood? = null
     var middleX: Float = 0.0
     var middleY: Float = 0.0
     var halfX: Float = 0.0
@@ -149,8 +152,8 @@ export class Water {
     fun flat(foot: Float, horizon: Float): Float { return 0.05 + (foot - horizon) / this.h * 0.44; }
     fun spot(x: Float, y: Float, r: Float, flat: Float) { this.lay(x - r, y - r * flat, 2.0 * r, 2.0 * r * flat); }
 
-    /// The mirror: the light of what is under the surface, then what stands out of it. front: the open device, which one: its window.
-    fun mirror(all: List<Standing>, night: Night, front: Stood?, one: Standing?) {
+    /// The mirror: the light of what is under the surface, then what stands out of it: the flat windows, the devices of the row, and the one that is open.
+    fun mirror(all: List<Standing>, night: Night) {
         const gl = this.gl;
         const p = this.piece;
         gl.bindFramebuffer(GL.FRAMEBUFFER, this.plate);
@@ -173,7 +176,7 @@ export class Water {
             this.spot(one.left + one.wide / 2.0, one.foot + (7.0 + 22.0 * deep) * night.scale, one.wide * (0.62 + 0.1 * deep), this.flat(one.foot, night.horizon) * 2.1);
         }
         for (one in all) {
-            if (one.open || one.out <= 0.01 || !this.known) { continue; }
+            if (one.open || one.body || one.out <= 0.01 || !this.known) { continue; }
             const cell: Cell? = cellOf(one.app, one.kind);
             if (cell == null) { continue; }
             const up: Float = one.high * one.out;
@@ -203,8 +206,17 @@ export class Water {
             this.lay(one.left, one.foot - 0.5, one.wide, 1.6);
         }
         gl.disable(GL.BLEND);
-        if (front != null && one != null) {
-            const cell: Cell? = cellOf(one.app, one.kind);
+        for (one in all) { if (!one.open && one.body && one.out > 0.01) { this.device(one); } }
+        for (one in all) { if (one.open) { this.device(one); } }
+        gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    }
+    /// A device, upside down in the water.
+    fun device(one: Standing) {
+        const gl = this.gl;
+        const front = one.stood;
+        if (front != null) {
+            // (the post shows what the tablet does)
+            const cell: Cell? = cellOf(one.app, if (one.kind == "post") "tablet" else one.kind);
             const ground = one.ground;
             const sight = front.sight(0.0, 0.0, Float(this.mapW) / this.q, Float(this.mapH) / this.q, true);
             sight.dim = 0.84;
@@ -215,7 +227,6 @@ export class Water {
             gl.clear(GL.DEPTH_BUFFER_BIT);
             this.bench.draw(front.things, sight);
         }
-        gl.bindFramebuffer(GL.FRAMEBUFFER, null);
     }
     /// The whole picture, then a soft shade where a window meets the water: one reads from it how far away it stands.
     fun draw(all: List<Standing>, here: List<Standing>, night: Night) {

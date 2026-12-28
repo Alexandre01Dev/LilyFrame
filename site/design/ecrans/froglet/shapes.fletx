@@ -17,7 +17,7 @@ export fun nameOf(app: String): String {
 }
 
 /// Whether a shape is an object of its own, with a page made for it.
-export fun whole(kind: String): Bool { return kind == "dial" || kind == "car" || kind == "car-tall"; }
+export fun whole(kind: String): Bool { return kind == "dial" || kind == "car" || kind == "car-tall" || kind == "post"; }
 
 export fun shapeOf(kind: String): Shape {
     if (kind == "tablet") { return Shape(wide: 212.0, high: 284.0, near: true, corner: 20.0, edge: 7.0, top: 0.0, kind: kind); }
@@ -32,14 +32,25 @@ export fun shapeOf(kind: String): Shape {
     if (kind == "dial") { return Shape(wide: 300.0, high: 300.0, near: true, corner: 150.0, edge: 0.0, top: 0.0, kind: kind); }
     if (kind == "car") { return Shape(wide: 1040.0, high: 300.0, near: true, corner: 29.0, edge: 0.0, top: 0.0, kind: kind); }
     if (kind == "car-tall") { return Shape(wide: 420.0, high: 372.0, near: true, corner: 26.0, edge: 0.0, top: 0.0, kind: kind); }
+    if (kind == "post") { return Shape(wide: 236.0, high: 268.0, near: true, corner: 20.6, edge: 0.0, top: 0.0, kind: kind); }
     return Shape(wide: 330.0, high: 250.0, near: true, corner: 11.0, edge: 0.0, top: 30.0, kind: "web");
+}
+/// The same page on a smaller screen.
+fun smaller(kind: String, wide: Float, near: Bool): Shape {
+    const v = shapeOf(kind);
+    const k: Float = wide / v.wide;
+    return Shape(wide: wide, high: v.high * k, near: near, corner: v.corner * k, edge: 0.0, top: 0.0, kind: v.kind);
 }
 
 fun window(kind: String, wide: Float, high: Float, near: Bool): Shape {
     const v = shapeOf(kind);
     return Shape(wide: wide, high: high, near: near, corner: if (kind == "tablet") 18.0 else v.corner, edge: v.edge, top: v.top, kind: kind);
 }
-/// The screens of a row, from left to right: "" is the six apps, each where one would really use it; an app has six screens of its own.
+/// The six apps, each on the device one would really use it on: they stand on the water as they are, from the front. narrow: on a phone the car has the screen that is made for it.
+export fun devicesOf(narrow: Bool): List<Shape> {
+    return [window("mac", 352.0, 238.0, true), smaller("dial", 150.0, false), window("iphone", 138.0, 268.0, true), smaller("watch-whole", 150.0, false), if (narrow) smaller("car-tall", 210.0, true) else smaller("car", 400.0, true), smaller("post", 118.0, false)];
+}
+/// The screens of a row, from left to right: "" is the six apps where nothing draws their devices; an app has six screens of its own.
 export fun shapesOf(app: String): List<Shape> {
     if (app == "") { return [window("mac", 352.0, 238.0, true), shapeOf("android"), shapeOf("iphone"), shapeOf("watch"), window("windows", 330.0, 226.0, true), window("web", 292.0, 240.0, false)]; }
     if (app == "drive") { return [window("web", 286.0, 226.0, true), window("tablet", 248.0, 184.0, false), window("windows", 326.0, 226.0, true), shapeOf("iphone"), shapeOf("android"), window("mac", 326.0, 226.0, true)]; }
@@ -60,7 +71,7 @@ export fun line(): List<String> { return ["run", "talk", "notebook", "heat", "dr
 export fun isThing(scene: String): Bool { return scene.startsWith("!"); }
 /// What the dot of a scene says.
 export fun sceneName(scene: String): String {
-    if (scene == "") { return tr(fr: "Six apps, six plateformes", en: "Six apps, six platforms"); }
+    if (scene == "") { return tr(fr: "Six apps, chacune sur son appareil", en: "Six apps, each on its own device"); }
     if (scene == "!drive") { return tr(fr: "Le tableau de bord d’une voiture", en: "The dashboard of a car"); }
     if (scene == "!heat") { return tr(fr: "Un thermostat", en: "A thermostat"); }
     if (scene == "!run") { return tr(fr: "Une montre", en: "A watch"); }

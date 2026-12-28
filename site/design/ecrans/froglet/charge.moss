@@ -7,4 +7,4 @@ style charge-told { position: absolute; left: 19px; top: 52px; font-size: 14.5px
 style charge-plot { position: absolute; left: 0; top: 78px; width: 100%; height: 96px }
 style charge-curve { display: block; width: 100%; height: 100% }
 style charge-spot { position: absolute; left: 90.1961%; top: 23.95%; width: 15px; height: 15px; margin: -7.5px; radius: 50%; background: #ffffff }
-style charge-stop { position: absolute; left: 12px; right: 12px; bottom: 11px; height: 36px; radius: 11px; background: #FFC24D; color: #2A1600; font-weight: 500; font-size: 15.5px; line-height: 36px; text-align: center }
+style charge-stop { position: absolute; left: 12px; right: 12px; bottom: 11px; height: 36px; margin: 0; padding: 0; border: 0; radius: 11px; background: #FFC24D; color: #2A1600; font: 500 15.5px 36px Fira, sans-serif; text-align: center; cursor: pointer; :hover { background: #FFD27A } :focus { outline: 3px solid #ffffff; outline-offset: 2px } }

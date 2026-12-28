@@ -1,14 +1,16 @@
 include std.dom;
 include "run.moss" as s;
 import kit.{tr};
-import sums.{grown, logged, root, mix, held, below};
+import sums.{grown, logged, root, mix, held, below, sine};
+import hand.{tapped};
 
 // The run, on the watch and on every other screen: a runner on the hills around a lake, from ten past eight.
 // gone: the kilometres behind him, the same on all the screens.
-store { gone: Float = 5.2 }
+// page: what he looks at: the way, his heart, his pace.
+store { gone: Float = 5.2; page: Int = 0 }
 
 export fun runs(by: Float) { if (gone() + by < 5.736) { setGone(gone() + by); } }
-export fun runsAgain() { setGone(5.2); }
+export fun runsAgain() { setGone(5.2); setPage(0); }
 
 /// The height of the ground at a kilometre: each hill is a place, a height in metres and a slope; one sees the highest, with soft folds between them.
 fun ground(at: List<Float>, high: List<Float>, steep: List<Float>, km: Float): Float {
@@ -35,6 +37,14 @@ fun told(): String {
     if (km < 5.47) { return tr(fr: "Au sommet", en: "At the top"); }
     return tr(fr: "Ça descend", en: "Downhill");
 }
+/// What stands large, its unit, and what is said of it, for each page.
+fun large(): String {
+    if (page() == 1) { return str(Int(151.0 + 4.0 * sine(gone() * 40.0))); }
+    if (page() == 2) { const seconds: Float = (35.6 + (gone() - 5.2) * 7.05) * 60.0 / gone(); const m = Int(seconds / 60.0); const rest = Int(seconds) - m * 60; return str(m) + ":" + (if (rest < 10) "0" else "") + str(rest); }
+    return distance();
+}
+fun unit(): String { return if (page() == 1) "bpm" else if (page() == 2) "/km" else "km"; }
+fun says(): String { return if (page() == 1) tr(fr: "Effort régulier", en: "Steady effort") else if (page() == 2) tr(fr: "En moyenne", en: "On average") else told(); }
 fun distance(): String {
     const n = (Float(below(gone() * 10.0 + 0.01)) / 10.0).toFixed(1);
     return tr(fr: n.replace(".", ","), en: n);
@@ -82,8 +92,9 @@ export fun Run(wide: Float, high: Float, tall: Bool): Node {
             <path fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" d={trail()}/>
             <circle fill="#fff" r="6" cx={here() * wide} cy={front(here()) - 4.5}/>
         </svg>
-        <b class={s.runFar} data-lift="78" style={{"top": (if (tall) high * 0.12 else 19.0).toFixed(1) + "px"}}>{distance()} <span class={s.runUnit}>km</span></b>
-        <span class={s.runTold} data-lift="54" style={{"top": (if (tall) high * 0.12 + 53.0 else 72.0).toFixed(1) + "px"}}>{told()}</span>
+        <b class={s.runFar} data-lift="78" style={{"top": (if (tall) high * 0.12 else 19.0).toFixed(1) + "px"}}>{large()} <span class={s.runUnit}>{unit()}</span></b>
+        <span class={s.runTold} data-lift="54" style={{"top": (if (tall) high * 0.12 + 53.0 else 72.0).toFixed(1) + "px"}}>{says()}</span>
         <em class={s.runTime} data-lift="70" style={{"top": (high * 0.73).toFixed(1) + "px"}}>{minutes()}</em>
+        <button type="button" class={s.runNext} aria-label={tr(fr: "La suite : distance, cœur, allure", en: "Next: distance, heart, pace")} onClick={fun(e: Event) { if (tapped()) { setPage(if (page() == 2) 0 else page() + 1); } }}></button>
     </div>;
 }

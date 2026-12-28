@@ -62,7 +62,7 @@ export class Fore {
         t.one("T", time);
         t.one("K", this.k);
         for (one in all) {
-            if (one.open || one.out < 0.002) { continue; }
+            if (one.open || one.body || one.out < 0.002) { continue; }
             const up: Float = one.high * one.out;
             const low: Float = min(up, 34.0 * scale);
             t.whole("kind", 0);

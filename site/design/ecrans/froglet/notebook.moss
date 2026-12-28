@@ -10,7 +10,7 @@ page { * { box-sizing: border-box } }
 
 style notebook-app { width: 200px; height: 290px; padding: 0 12px; color: dark }
 style notebook-name { height: 44px; margin: 0; font: 500 23px 44px News, serif; letter-spacing: -0.02em }
-style notebook-sheet { width: 176px; height: 190px; radius: 4px; overflow: hidden; background: paper }
+style notebook-sheet { cursor: crosshair; width: 176px; height: 190px; radius: 4px; overflow: hidden; background: paper }
 style notebook-lotus { display: block; width: 100%; height: 100% }
 style notebook-inks { display: flex; direction: row; align: center; justify: space-between; height: 56px; padding: 0 5px }
 style notebook-ink {
@@ -18,7 +18,12 @@ style notebook-ink {
     flex: none
     width: 26px
     height: 26px
+    margin: 0
+    padding: 0
+    border: 0
+    cursor: pointer
     radius: 50%
+    :focus { outline: 3px solid #2F62E0; outline-offset: 7px }
     variant large { width: 34px; height: 34px }
     variant chosen { shadow: 0 0 0 3px #FFE6AE, 0 0 0 6px dark }
     when large and chosen { shadow: 0 0 0 3px cream, 0 0 0 6px dark }
@@ -27,12 +32,16 @@ style notebook-ink {
 style notebook-large { position: relative; width: 760px; height: 475px; background: cream; color: dark; font: 400 14.5px 1.2 Fira, sans-serif }
 style notebook-head { position: absolute; z-index: 3; left: 0; right: 0; top: 0; height: 46px; padding: 0 14px 0 18px; display: flex; direction: row; align: center; border-bottom: 1px solid edge }
 style notebook-title { margin-right: 10px; font: 500 20px 1 News, serif; letter-spacing: -0.02em }
-style notebook-menu { height: 34px; padding: 0 10px; line-height: 34px }
-style notebook-mirror { margin-left: auto; height: 34px; padding: 0 13px 0 10px; display: flex; direction: row; align: center; gap: 7px; radius: 9px; background: pink; color: #ffffff }
-style notebook-paper { position: absolute; left: 62px; top: 58px; width: 626px; height: 405px; radius: 7px; overflow: hidden; background: paper; shadow: 0 1px 5px #7a5f2433 }
+style notebook-place { position: relative; display: block }
+style notebook-menu { display: block; height: 34px; margin: 0; padding: 0 10px; border: 0; radius: 9px; background: none; color: dark; font: 400 14.5px 34px Fira, sans-serif; cursor: pointer; :hover { background: #3A2E1C14 } :focus { outline: 3px solid #2F62E0; outline-offset: 0px } variant open { background: #3A2E1C1F } }
+style notebook-list { position: absolute; z-index: 9; left: 0; top: 38px; width: 178px; padding: 5px; display: grid; gap: 1px; radius: 12px; background: paper; shadow: 0 10px 28px #3a2e1c4d }
+style notebook-line { display: block; width: 100%; height: 36px; margin: 0; padding: 0 11px; border: 0; radius: 8px; background: none; color: dark; font: 400 14.5px 36px Fira, sans-serif; text-align: left; cursor: pointer; :hover { background: #FFE6AE } :focus { outline: 3px solid #2F62E0; outline-offset: -2px } }
+style notebook-mirror { margin: 0 0 0 auto; height: 34px; padding: 0 13px 0 10px; border: 0; display: flex; direction: row; align: center; gap: 7px; radius: 9px; background: #F6DFA9; color: dark; font: 500 14.5px 1 Fira, sans-serif; cursor: pointer; :focus { outline: 3px solid #2F62E0; outline-offset: 2px } variant chosen { background: #C93B76; color: #ffffff } }
+style notebook-paper { cursor: crosshair; position: absolute; left: 62px; top: 58px; width: 626px; height: 405px; radius: 7px; overflow: hidden; background: paper; shadow: 0 1px 5px #7a5f2433 }
 style notebook-tools { position: absolute; z-index: 4; left: 10px; top: 58px; display: grid; gap: 4px }
-style notebook-tool { display: flex; align: center; justify: center; width: 42px; height: 42px; radius: 11px; variant chosen { background: dark; color: cream } }
+style notebook-tool { display: flex; align: center; justify: center; width: 42px; height: 42px; margin: 0; padding: 0; border: 0; radius: 11px; background: none; color: dark; cursor: pointer; :hover { background: #3A2E1C14 } :focus { outline: 3px solid #2F62E0; outline-offset: 1px } variant chosen { background: dark; color: cream } }
+style notebook-many { display: block; width: 34px; height: 34px; margin: 0; padding: 0; border: 0; radius: 50%; background: none; cursor: pointer; :focus { outline: 3px solid #2F62E0; outline-offset: 7px } variant chosen { shadow: 0 0 0 3px cream, 0 0 0 6px dark } }
 style notebook-drop { position: absolute; z-index: 4; left: 22.4px; bottom: 24.4px; width: 17.2px; height: 17.2px; radius: 50%; background: pink }
 style notebook-side { position: absolute; right: 0; top: 58px; width: 72px; height: 254px; display: flex; direction: column; align: center; justify: space-between }
 style notebook-sheets { position: absolute; right: 3px; bottom: 7px; width: 66px; padding: 5px 6px; display: grid; gap: 9px }
-style notebook-small { display: block; width: 54px; height: 35px; radius: 4px; overflow: hidden; background: paper; shadow: 0 1px 3px #7a5f2440; variant chosen { shadow: 0 0 0 2px cream, 0 0 0 4px dark } }
+style notebook-small { display: block; width: 54px; height: 35px; margin: 0; padding: 0; border: 0; cursor: pointer; :focus { outline: 3px solid #2F62E0; outline-offset: 5px } radius: 4px; overflow: hidden; background: paper; shadow: 0 1px 3px #7a5f2440; variant chosen { shadow: 0 0 0 2px cream, 0 0 0 4px dark } }

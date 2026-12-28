@@ -3,5 +3,7 @@ page { * { box-sizing: border-box } }
 
 style drive-app { position: relative; color: #ffffff; font-variant-numeric: tabular-nums }
 style drive-view { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden }
-style drive-speed { position: absolute; left: 20px; top: 12px; width: 47.4px; font-weight: 500; font-size: 46px; line-height: 1.05; letter-spacing: -0.045em; text-align: center }
+style drive-speed { position: absolute; left: 20px; top: 12px; min-width: 47.4px; font-weight: 500; font-size: 46px; line-height: 1.05; letter-spacing: -0.045em; text-align: center }
 style drive-unit { position: absolute; left: 21px; top: 59px; font-size: 15.5px; line-height: 1.3 }
+// the whole road can be pressed
+style drive-faster { position: absolute; left: 0; top: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; :focus { outline: 4px solid #ffffff; outline-offset: -8px } }

@@ -2,11 +2,11 @@ include std.dom;
 include "first.moss" as s;
 import kit.{tr, speaks};
 import button.{ButtonTo};
-import shapes.{opens, apps, shapesOf, score, sceneName};
+import shapes.{opens, score, sceneName};
 import screen.{Screen};
 import flora.{Flora};
 import way.{way, atHome, picture};
-import scene.{Win, Face, join, foresee, awaken, settle, hush, shut, press, hover, isFree, isUp, isHushed, isThin, isStanding, sceneNow, dotsTop, to, step, learnt};
+import scene.{Win, Face, first, join, foresee, awaken, settle, hush, shut, press, hover, isFree, isUp, isHushed, isThin, isStanding, sceneNow, dotsTop, to, step, learnt};
 
 // The first screen of the home page: one app on every screen, at night, standing in the water.
 
@@ -14,13 +14,13 @@ import scene.{Win, Face, join, foresee, awaken, settle, hush, shut, press, hover
 fun Body(face: Face): Node { return <div class={s.firstBody} style={{"width": str(face.shape.wide) + "px", "height": str(face.shape.high) + "px"}}><Screen app={face.app} shape={face.shape}/></div>; }
 
 fun Window(i: Int): Node {
-    state face: Face = Face(app: apps()[i], shape: shapesOf("")[i]);
+    state face: Face = first(i);
     const w = Win(i: i, face: face, show: fun(now: Face): Void { face = now; });
     join(w);
     const e = <div class={s.firstWin} data-win={str(i)}>
         {Body(face)}
         <span class={s.firstGlass} data-glass=""><i class={s.firstSheen} data-sheen=""></i></span>
-        <button type="button" class={s.firstOpen} aria-label={opens(face.app, face.shape.kind)}
+        <button type="button" class={s.firstOpen} data-open="" aria-label={opens(face.app, face.shape.kind)}
             onClick={fun(e: Event) { if (e.detail == 0) { press(w); } }}
             onFocus={fun(e: Event) { if (!isUp() && (e.target as Element).matches(":focus-visible")) { hover(w); } }}
             onBlur={fun(e: Event) { if (!isUp()) { hover(null); } }}></button>
