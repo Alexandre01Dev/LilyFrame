@@ -2,7 +2,7 @@
 // The page asks the game: call(who), seek(lamp), share(name, value). README.md says what each one is.
 const { watch, app } = lilyframe;
 const root = document.documentElement, $ = (s, e = document) => e.querySelector(s), $$ = (s, e = document) => [...e.querySelectorAll(s)];
-const TINTS = { nour: '#A79BFF', basile: '#2CCDBB', ines: '#FFC42B', theo: '#7FB2FF', mint: '#7FE0A8' }, WHO = Object.keys(TINTS), NAMES = { nour: 'Lily', basile: 'Mint', ines: 'Moss', theo: 'Dew', mint: new URLSearchParams(location.search).get('lang') === 'fr' ? 'Vous' : 'You' };
+const TINTS = { nour: '#A79BFF', basile: '#2CCDBB', ines: '#FFC42B', theo: '#7FB2FF', mint: '#7FE0A8' }, WHO = Object.keys(TINTS), NAMES = { nour: 'Lily', basile: 'Mint', ines: 'Moss', theo: 'Dew', mint: 'Fern' };
 const lang = new URLSearchParams(location.search).get('lang') === 'fr' ? 'fr' : 'en';
 
 const WORDS = {
@@ -12,9 +12,9 @@ const WORDS = {
     out: { nour: 'On her lily pad, counting the stars.', basile: 'Playing his guitar in the dark.', ines: 'Keeping an eye on her oranges.', theo: 'Paddling with his hands.', mint: 'Fell in twice already.' },
     home: { nour: 'Home. She counted 214 stars.', basile: 'Home. The guitar is dry.', ines: 'Home, with a crate of oranges.', theo: 'Home. His hands are cold.', mint: 'Home, soaked, and very happy.' },
     state: ['still missing', 'home'], quote: (words) => `“${words}”`,
-    call: (name) => `Call ${name}`, find: { nour: 'Find her lamp', basile: 'Find his lamp', ines: 'Find her lamp', theo: 'Find his lamp', mint: 'Find your lamp' },
-    news: 'News of everyone', until: 'Under water in', under: 'Under water', dry: 'The water can rise now',
-    word: { none: 'Light a lamp, and one of them comes home.', nour: 'Lily is back. I kept her a slice of lily pad.', basile: 'Mint is back. He wants to play us something.', ines: 'Moss is back. Oranges for everyone, all week.', theo: 'Dew is back. His lily pad went on without him.', mint: 'You are back. Here is a towel.', all: 'They are all here. I am going to bed.', high: 'The water is very high. Stay on the boards.' },
+    call: (name) => `Call ${name}`, find: { nour: 'Find her lamp', basile: 'Find his lamp', ines: 'Find her lamp', theo: 'Find his lamp', mint: 'Find her lamp' },
+    news: 'News from everyone', until: 'Under water in', under: 'Under water', dry: 'The water can rise now',
+    word: { none: 'Light a lamp, and one of them comes home.', nour: 'Lily is back. I kept her a slice of lily pad.', basile: 'Mint is back. He wants to play us something.', ines: 'Moss is back. Oranges for everyone, all week.', theo: 'Dew is back. His lily pad went on without him.', mint: 'Fern is back. I gave her a towel.', all: 'They are all here. I am going to bed.', high: 'The water is very high. Stay on the boards.' },
   },
   fr: {
     title: 'Le marais', map: 'Carte du marais. Faites-la glisser pour la tourner.',
@@ -22,9 +22,9 @@ const WORDS = {
     out: { nour: 'Elle compte les étoiles sur son nénuphar.', basile: 'Il joue de la guitare dans le noir.', ines: 'Elle surveille ses oranges.', theo: 'Il pagaie avec les mains.', mint: 'Déjà tombée à l’eau deux fois.' },
     home: { nour: 'Rentrée. Elle a compté 214 étoiles.', basile: 'Rentré. La guitare est au sec.', ines: 'Rentrée, avec une caisse d’oranges.', theo: 'Rentré. Il a les mains gelées.', mint: 'Rentrée, trempée et ravie.' },
     state: ['toujours dehors', 'au chaud'], quote: (words) => `« ${words} »`,
-    call: (name) => `Appeler ${name}`, find: { nour: 'Voir sa lampe', basile: 'Voir sa lampe', ines: 'Voir sa lampe', theo: 'Voir sa lampe', mint: 'Voir votre lampe' },
+    call: (name) => `Appeler ${name}`, find: { nour: 'Voir sa lampe', basile: 'Voir sa lampe', ines: 'Voir sa lampe', theo: 'Voir sa lampe', mint: 'Voir sa lampe' },
     news: 'Des nouvelles de chacun', until: 'Inondé dans', under: 'Inondé', dry: 'L’eau peut monter',
-    word: { none: 'Allumez une lampe, et l’un d’eux rentrera.', nour: 'Lily est rentrée. Je lui ai gardé une part de nénuphar.', basile: 'Mint est rentré. Il veut nous jouer un morceau.', ines: 'Moss est rentrée. Des oranges pour tous.', theo: 'Dew est rentré. Son nénuphar, non.', mint: 'Vous êtes de retour. Voici une serviette.', all: 'Ils sont tous là. Je vais me coucher.', high: 'L’eau est très haute. Restez sur les planches.' },
+    word: { none: 'Allumez une lampe, et l’un d’eux rentrera.', nour: 'Lily est rentrée. Je lui ai gardé une part de nénuphar.', basile: 'Mint est rentré. Il veut nous jouer un morceau.', ines: 'Moss est rentrée. Des oranges pour tous.', theo: 'Dew est rentré. Son nénuphar, non.', mint: 'Fern est rentrée. Je lui ai donné une serviette.', all: 'Ils sont tous là. Je vais me coucher.', high: 'L’eau est très haute. Restez sur les planches.' },
   },
 }[lang];
 
@@ -86,7 +86,7 @@ function tell() {
   marks.pads.forEach((p, k) => { p.classList.toggle('chosen', k === i); p.style.zIndex = k === i ? 1 : ''; });
   $('.friend').style.setProperty('--tint', TINTS[who]); $('h3').textContent = NAMES[who];
   text.textContent = back ? WORDS.home[who] : said[who] ? WORDS.quote(said[who]) : WORDS.out[who]; text.classList.toggle('says', !back && !!said[who]);
-  $('.call').textContent = who === 'mint' ? (lang === 'fr' ? 'Faire signe' : 'Wave') : WORDS.call(NAMES[who]); $('.find').textContent = WORDS.find[who];
+  $('.call').textContent = WORDS.call(NAMES[who]); $('.find').textContent = WORDS.find[who];
   for (const b of $$('.friend button')) b.classList.toggle('home', back);
   $('blockquote').textContent = WORDS.word[!out ? 'all' : water > 0.8 ? 'high' : last ?? 'none'];
 }
