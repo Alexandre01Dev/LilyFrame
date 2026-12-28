@@ -28,7 +28,8 @@ PAGES = os.path.join(HERE, "pages")
 SIZE = "1280x776"
 MARK = 0x13 | 0xC7 << 8 | 0xA5 << 16  # the band of pages/start, #13c7a5, as GetPixel says a colour
 PICTURES = ["layers", "blurs", "masks", "turned", "clips"]
-TOPMOST, NO_SIZE_MOVE_ACTIVATE = -1, 0x13
+# (Asked and not waited for, SWP_ASYNCWINDOWPOS: a window at work answers late, and is on the screen all the same.)
+TOPMOST, NO_SIZE_MOVE_ACTIVATE = -1, 0x4013
 
 if sys.platform != "win32":
     sys.exit("bench.py measures Windows builds: see docs/browser-benchmarks.md for macOS")
@@ -139,15 +140,16 @@ def table(rows, heads):
 
 
 def heavy():
-    """A long page, the same each time: 2,000 rules and 3,000 boxes, some 500 KB. Made here, not kept in the repository."""
+    """A long page, the same each time: 2,000 rules and 12,000 elements, some 700 KB, with `start`'s band. Made here, not kept in
+    the repository."""
     folder = os.path.join(tempfile.gettempdir(), "froglight-bench-heavy")
     os.makedirs(folder, exist_ok=True)
     words = "page list colour site menu border title link image column text shadow".split()
     rules = "".join(f".c{i}{{padding:{i % 9}px;margin:{i % 5}px;color:#{i % 16:x}{i % 7}{i % 13:x};border:{i % 3}px solid #{i % 11:x}0{i % 9}}}.g{i % 40} .c{i}:hover{{opacity:.{i % 9 + 1}}}" for i in range(1000))
     text = lambda i, n: " ".join(words[(i * 7 + k * k) % 12] for k in range(n))
-    boxes = "".join(f'<div class="c{i % 1000}"><p>{text(i, 14)}</p><p><a href="#">{text(i + 3, 2)}</a> {text(i + 5, 8)}</p></div>' for i in range(750))
+    boxes = "".join(f'<div class="c{i % 1000}"><p>{text(i, 14)}</p><p><a href="#">{text(i + 3, 2)}</a> {text(i + 5, 8)}</p></div>' for i in range(3000))
     with open(os.path.join(folder, "index.html"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"<!doctype html><meta charset=utf-8><title>heavy</title><style>{rules}.g{{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}}</style><div class=g>{boxes}</div>")
+        f.write(f"<!doctype html><meta charset=utf-8><title>heavy</title><style>{rules}.g{{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}}</style><body><div style='position:fixed;left:0;right:0;top:45%;height:80px;background:#13c7a5;z-index:1'></div><div class=g>{boxes}</div>")
     return folder
 
 
@@ -202,6 +204,10 @@ def powershell(command):
     return subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True).stdout
 
 
+# Covered by another window, Edge draws nothing, and its figures are those of a page asleep.
+AWAKE = ["--disable-features=CalculateNativeWinOcclusion", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"]
+
+
 class Edge:
     """A window of Edge on one page, with a profile of its own, thrown away after; never the user's."""
 
@@ -209,7 +215,7 @@ class Edge:
         self.profile = tempfile.mkdtemp(prefix="froglight-bench-edge-")
         address = "file:///" + os.path.join(*page).replace("\\", "/")
         across, down = SIZE.split("x")
-        self.command = [edge_exe(), f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--window-position=60,60", f"--window-size={int(across) + 16},{int(down) + 39}", f"--app={address}"]
+        self.command = [edge_exe(), f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check", "--disable-extensions", *AWAKE, "--window-position=60,60", f"--window-size={int(across) + 16},{int(down) + 39}", f"--app={address}"]
 
     def pids(self):
         mark = os.path.basename(self.profile)

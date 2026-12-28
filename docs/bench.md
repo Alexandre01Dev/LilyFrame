@@ -22,7 +22,7 @@ py scripts/bench/bench.py edge     after             # and Edge, for the same pa
 |---|---|---|
 | `pictures` | Draws five pages in each of two builds, in hidden windows | The pixels that differ, how far the worst is, their share. Ends with code 1 and keeps the pictures when any does |
 | `start` | Launches the program and looks at the screen itself for a band of one colour, from a folder and from its `.lfb` | Milliseconds from the launch to the page seen; with `--edge`, Edge's too |
-| `compile` | Opens a page of 500 KB, made by the program, the same each time | Its compilation, its first picture, the processor's time over 3 seconds |
+| `compile` | Opens a page of 700 KB, made by the program, the same each time | Its compilation, its first picture, the processor's time over 3 seconds |
 | `animate` | Shows 120 boxes that turn, and a line a script moves at each frame | Frames a second, and the processor's time: median, low quarter, least, most |
 | `scripts` | Shows two pages that time themselves | Microseconds for each thing: a style written, a field asked whether it is wrong, the element under the pointer found… |
 | `edge` | Shows the same page here and in Edge, in a window of its own | Frames a second, the share of a processor core and of the graphics card, memory, processes |
@@ -43,7 +43,7 @@ py scripts/bench/bench.py edge     after             # and Edge, for the same pa
 - **Close what is at work.** A build running beside doubles the figures of `scripts`. What is compared must be measured in the
   same run, never against a figure of the day before.
 - **Leave the windows be.** `start`, `animate` and `edge` open real windows: a window that is covered or minimised is not drawn,
-  and costs nothing. `start` puts its own over the others.
+  and costs nothing (Edge alone is told to go on). `start` puts its own over the others.
 - **`start` looks at the screen**, not at what the program says of itself: a build whose own trace said 55 ms sooner was once
   100 ms later on the screen.
 - **`reserved` and `in RAM`.** `reserved` is what the processes have asked the system for; `in RAM` what is theirs alone in
@@ -58,7 +58,7 @@ py scripts/bench/bench.py edge     after             # and Edge, for the same pa
 In [`scripts/bench/pages`](../scripts/bench/pages); each opens in any browser.
 
 - `start`: a site's first screen, with the band `#13c7a5` that is looked for. A page of yours needs that band, across its
-  middle, to be used by `start`.
+  middle, to be used by `start`; `start --page heavy` has it: a long page, whose top is to be there as soon as a short one.
 - `motion`: the title and the console say `FRAMES <how many> <at what second>` twice a second, which is what `edge` reads.
 - `styles`, `pointer`: they time themselves with `times.js`, and say `BENCH name number | name number` in the console. Any page that
   says such a line can be given to `scripts`.
