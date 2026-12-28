@@ -334,6 +334,11 @@ pub fn is_valid(property: &str, value: &str) -> bool {
             let side = |at: usize| sides.get(at).or_else(|| sides.get(at.wrapping_sub(2))).unwrap_or(&sides[0]);
             return (1..=4).contains(&sides.len()) && (0..4).all(|at| is_valid(own(at), side(at)));
         }
+        // (The two of an axis, whichever sides those are in its element's flow.)
+        if let Some(own) = [("inset-block", "top"), ("inset-inline", "left"), ("margin-block", "margin-top"), ("margin-inline", "margin-left")].iter().find(|(both, _)| *both == property) {
+            let sides = crate::values::words(value);
+            return (1..=2).contains(&sides.len()) && sides.iter().all(|side| is_valid(own.1, side));
+        }
         return matches!(crate::anchor::declaration(property, value), Some(crate::anchor::Anchored::Rule(..) | crate::anchor::Anchored::Formula(_) | crate::anchor::Anchored::Invalid));
     }
     // Edge 158 has neither fit-content() nor stretch() on a box's size: dropped, as it drops them.

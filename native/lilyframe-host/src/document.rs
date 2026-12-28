@@ -1800,7 +1800,7 @@ impl Document {
             }
         }
         if spec.visibility != 0 {
-            bytes.extend([9, spec.visibility & 7]);
+            bytes.extend([9, spec.visibility & 15]);
         }
         if !places {
             return bytes;

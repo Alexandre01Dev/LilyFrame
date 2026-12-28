@@ -2149,7 +2149,7 @@ impl Cascade {
                 Rule::CounterStyle { name, descriptors } => self.add_counter_style(&name, &descriptors),
                 // (A shadow tree's are its own: not kept. Names are compared as the values naming them are kept.)
                 Rule::PositionTry { name, declarations } => {
-                    let name = name.trim().to_lowercase();
+                    let name = name.trim().to_string();
                     if self.adding == DOCUMENT_SHEETS && name.starts_with("--") {
                         self.add_other(reuse::Other::PositionTry(name, Rc::new(declarations)));
                     }

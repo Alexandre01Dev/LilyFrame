@@ -490,6 +490,17 @@ impl Compilation {
                 return;
             }
         }
+        // The same of the two of an axis.
+        if value.contains("anchor") && matches!(property.as_str(), "inset-block" | "inset-inline" | "margin-block" | "margin-inline") {
+            let sides = crate::values::words(&value);
+            if (1..=2).contains(&sides.len()) {
+                for (at, end) in ["start", "end"].into_iter().enumerate() {
+                    let one = Declaration { property: format!("{property}-{end}"), value: sides.get(at).unwrap_or(&sides[0]).to_string(), important: d.important };
+                    self.apply_unsure(c, parent, &one, None, sink, not_drawn, is_root_element);
+                }
+                return;
+            }
+        }
         // The scopes it is in, and its own.
         if property == "anchor-scope" {
             let given = |c: &Computed, of: crate::html::ElementId| c.anchor_scopes.as_ref().and_then(|all| all.last()).filter(|own| own.of == of).map(|own| own.names.clone());

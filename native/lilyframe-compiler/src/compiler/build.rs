@@ -660,6 +660,12 @@ impl Compilation {
         let tried = self.position_tries(element, &c, parent, &style);
         let around = if c.anchor.is_some() { self.flow_around(element, c.is_fixed) } else { Default::default() };
         let mut anchor = super::finish::position_area(&c, around, &mut style);
+        // (`anchor-valid` asks nothing of a box that does not read its default anchor.)
+        if let Some(own) = anchor.as_mut().filter(|own| own.visibility & 8 != 0)
+            && !(own.reads_default() || c.anchor.as_ref().is_some_and(|own| own.area.is_some()) || c.self_sides & super::finish::ANCHOR_CENTERS != 0)
+        {
+            std::rc::Rc::make_mut(own).visibility ^= 8;
+        }
         if let Some(anchor) = &mut anchor {
             super::finish::position_fallbacks(std::rc::Rc::make_mut(anchor), around, &style, tried);
         }

@@ -42,6 +42,8 @@ const TAG_ORDER: u8 = 10;
 pub const ANCHOR_UNSEEN_SHOWS: u8 = 1;
 /// It does not where it overflows its inset-modified containing block (`no-overflow`).
 pub const OVERFLOW_HIDES: u8 = 2;
+/// It does not where its default anchor, which it reads, is not found (`anchor-valid`).
+pub const ANCHOR_NEEDED: u8 = 8;
 /// The node is not visible itself, for the boxes anchored to it.
 pub const INVISIBLE: u8 = 4;
 /// The lengths a try or a formula gives: the insets, the sizes, the margins, the minimums and the maximums.
@@ -377,7 +379,7 @@ impl Anchoring {
     /// Whether anchors place its box: it has a rule, a try that may, or a default anchor, which gives it another
     /// containing block in a scroll container (`Pass::scrollable_block`).
     pub fn places(&self) -> bool {
-        self.rule_count > 0 || self.formulas.is_some() || self.target != 0 || self.tries.is_some() || self.visibility & OVERFLOW_HIDES != 0
+        self.rule_count > 0 || self.formulas.is_some() || self.target != 0 || self.tries.is_some() || self.visibility & (OVERFLOW_HIDES | ANCHOR_NEEDED) != 0
     }
 
     /// Its option `at`, 0 its own rules, then its fallbacks: the flips, and the try when it is one.
@@ -618,7 +620,7 @@ impl Anchoring {
                 }
                 TAG_VISIBILITY => {
                     let visibility = reader.byte()?;
-                    if anchoring.visibility != 0 || !(1..=7).contains(&visibility) {
+                    if anchoring.visibility != 0 || !(1..=15).contains(&visibility) {
                         return Err(Malformed);
                     }
                     anchoring.visibility = visibility;
@@ -1703,7 +1705,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let scroll = found.map_or([0.0; 2], |(_, scroll, _)| [if follows[0] { scroll[0] } else { 0.0 }, if follows[1] { scroll[1] } else { 0.0 }]);
             // Not shown where its default anchor, which places it, is out of sight (CSS Anchor Positioning 1 §6; Chromium 152,
             // probed: a box that reads that anchor's size alone, or no more than names it, shows).
-            let lost = anchoring.visibility & ANCHOR_UNSEEN_SHOWS == 0 && (follows[0] || follows[1]) && found.is_some_and(|(.., seen)| !seen);
+            let lost = anchoring.visibility & ANCHOR_UNSEEN_SHOWS == 0 && (follows[0] || follows[1]) && found.is_some_and(|(.., seen)| !seen)
+                || anchoring.visibility & ANCHOR_NEEDED != 0 && found.is_none();
             let mut from = (block.0 - scroll[0], block.1 - scroll[1]);
             // Where an option must keep it: that block as it is seen, the anchor scrolled.
             let mut seen = (block, cb);
@@ -1851,10 +1854,10 @@ mod tests {
             }
         }
         let refused = |bytes: &[u8]| Anchoring::from_record(bytes).unwrap_err();
-        // What shows it: once, of its three bits.
-        let hidden = [9u8, 6];
+        // What shows it: once, of its four bits.
+        let hidden = [9u8, 14];
         assert!(Anchoring::from_record(&hidden).is_ok_and(|read| read.places() && read.to_record() == hidden));
-        for bytes in [&[9u8][..], &[9, 0], &[9, 8], &[9, 1, 9, 1]] {
+        for bytes in [&[9u8][..], &[9, 0], &[9, 16], &[9, 1, 9, 1]] {
             assert_eq!(refused(bytes), AnchorRecordError::Malformed, "{bytes:?}");
         }
         // An unknown tag, a name 0, names or a default anchor twice, a property past 7, two rules of one property, a

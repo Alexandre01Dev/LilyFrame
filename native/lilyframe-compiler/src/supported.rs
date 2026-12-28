@@ -34,8 +34,6 @@ struct Row {
 /// What this engine keeps, gives back to a script, and does nothing with: properties, and the words or the functions
 /// (`name(`) of theirs that are so; none named: whatever `supported.txt` has not of them.
 const NOT_DONE: &[(&str, &[&str])] = &[
-    // The placements tried are the ones that flip as a whole, and the page's own (`anchor.rs`).
-    ("position-try position-try-fallbacks position-visibility", &[]),
     // Containers of a scroll's state contain nothing.
     ("container-type", &[]),
     ("container", &["scroll-state", "anchored"]),
@@ -401,6 +399,8 @@ mod tests {
             ("paint-order", "markers"),
             ("pointer-events", "bounding-box"),
             ("text-indent", "each-line 10% hanging"),
+            ("position-try-fallbacks", "top, span-left bottom, flip-x flip-start, --a flip-y"),
+            ("position-visibility", "anchor-valid no-overflow"),
         ] {
             if !declaration(property, value) {
                 wrong.push(format!("{property}: {value}"));
@@ -445,8 +445,6 @@ mod tests {
             ("bottom", "calc(100% +4px)"),
             ("margin-trim", "inline"),
             // (Kept, and nothing done with it: `NOT_DONE`.)
-            ("position-try-fallbacks", "flip-x"),
-            ("position-try-fallbacks", "top"),
             ("margin-top", "anchor(top)"),
             ("container-type", "scroll-state"),
             ("container", "a / scroll-state"),
