@@ -235,7 +235,7 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 - **The system's dialogs, answered**: `LILYFRAME_DIALOG_ANSWER` (paths separated as the system's PATH, empty for a
   cancelled dialog) answers `lilyframe.dialog` as the user would, for tests and headless runs: the user's gesture is
   still required (one dialog a gesture), and what it gives is granted and kept as a real choice. It answers `confirm` and
-  `prompt` too: its text is typed, empty cancels. froglight's
+  `prompt` too: its text is typed, empty cancels; and a file input, which is given these files. froglight's
   `tests/dialogs.rs` uses it; `LILYFRAME_CHOSEN` names the file the choices are kept in (below) in a test's place.
 - **Benches**: `--bench scroll[:N]` and `--bench resize[:N]` (LilyFrameDesktop's): every frame drawn, from the fifth
   the pointer at the window's centre, then N frames (300 by default) scrolled 40 px each (back at the ends) or the window
@@ -775,6 +775,11 @@ a message under it, in English or in French as the system is, and `:invalid`, `m
 right one opens the page its `action` names: with `method=get` its data is in the address (`two.html?mail=…`); a `post` to
 a page of the site opens it without its data, as a browser does with a file, and a `post` to the web is refused from a page
 of the disk, with a console warning.
+
+`<input type="file">` opens the system's dialog on the user's click, on its label's, and on a script's `click()` or
+`showPicker()` within a click (`accept`, `multiple`, `webkitdirectory`), and shows the file's name or how many there are. The page is
+given the files' names, sizes, types and dates, never where they are; a file's bytes are read from the disk each time they
+are asked for, and refused (`NotReadableError`) once it has changed since it was chosen.
 
 A bundle compiled from HTML carries the page's DOM (`DOMS`). A page that cannot run a script (no `script` element,
 no `on…` handler attribute) gets no JS world as it opens: its DOM and bytecode are given back at once. Its world is made

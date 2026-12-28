@@ -512,7 +512,7 @@
     MessageEvent, HashChangeEvent, PopStateEvent, StorageEvent, ProgressEvent, SubmitEvent, ToggleEvent, CommandEvent, PageTransitionEvent,
     Node, Element, CharacterData, Text, CDATASection, Comment, ProcessingInstruction, DocumentType, DocumentFragment, ShadowRoot, Attr,
     Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap, ValidityState,
-    HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, SVGElement, SVGGraphicsElement,
+    HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, FileList, SVGElement, SVGGraphicsElement,
     SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, ...RULE_INTERFACES, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection, DataTransfer,
     DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, DOMQuad, WebKitCSSMatrix: DOMMatrix,
     SVGAnimatedString, SVGTransform, SVGTransformList, SVGLength, SVGPointList, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, SVGRect: DOMRect, DOMParser, XMLSerializer, NodeFilter, NodeIterator, TreeWalker,
@@ -870,6 +870,7 @@
     let a;
     try { a = hostParse(text); } catch { return; }
     if (a === null || typeof a !== 'object') return;
+    if (a.files !== undefined) { filesChosen(a); return; }
     const waiting = powers.dialogTake(a.id);
     if (!waiting) return;
     const list = powers.isArray(a.paths) ? a.paths : [];

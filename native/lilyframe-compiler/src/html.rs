@@ -77,6 +77,8 @@ pub struct RareElement {
     pub modal: bool,
     /// A control whose value its page's scripts, or its length, refuse: no attribute says it (`:invalid`).
     pub refused: bool,
+    /// What a file input says of the files chosen in it; None while there is none.
+    pub chosen: Option<Box<str>>,
     /// An element in full screen (`:fullscreen`).
     pub fullscreen: bool,
     /// An element of the top layer (a modal dialog, an open popover, one in full screen): the order it was opened in, from 1; 0 out of it.
@@ -94,7 +96,7 @@ pub struct RareElement {
 
 impl OrNone for RareElement {
     fn none() -> &'static RareElement {
-        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, refused: false, fullscreen: false, top_layer: 0, picker: None, contents: Vec::new(), lower: None };
+        static NONE: RareElement = RareElement { local: None, namespace: None, adopted: Vec::new(), modal: false, refused: false, chosen: None, fullscreen: false, top_layer: 0, picker: None, contents: Vec::new(), lower: None };
         &NONE
     }
 }

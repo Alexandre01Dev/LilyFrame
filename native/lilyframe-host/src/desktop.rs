@@ -101,27 +101,130 @@ pub fn dialogs_available() -> bool {
 /// The system's open dialog, run modally on the main thread: the paths chosen (none when cancelled); None when there is
 /// no system dialog here (none installed, not the main thread on macOS).
 pub fn open_dialog(options: &OpenOptions) -> Option<Vec<PathBuf>> {
+    choose(options, &[])
+}
+
+/// `open_dialog` for files of these kinds, as a file input's `accept` names them (`.png`, `image/png`, `image/*`): all kinds
+/// when there is none, or one is not known.
+pub fn choose(options: &OpenOptions, accept: &[String]) -> Option<Vec<PathBuf>> {
+    if unattended() {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
-        mac::open_dialog(options)
+        mac::open_dialog(options, accept)
     }
     #[cfg(windows)]
     {
-        win::dialog(false, options.clone())
+        win::dialog(false, options.clone(), extensions_of(accept))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        linux::dialog(false, options)
+        linux::dialog(false, options, &extensions_of(accept))
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = options;
+        let _ = (options, accept);
         None
     }
 }
 
+/// The media types of files, by their extensions (Chromium's: net/base/mime_util.cc, and those its systems add).
+const MEDIA_TYPES: &[(&str, &str)] = &[
+    ("application/epub+zip", "epub"),
+    ("application/gzip", "gz tgz"),
+    ("application/json", "json"),
+    ("application/msword", "doc dot"),
+    ("application/pdf", "pdf"),
+    ("application/postscript", "ps eps ai"),
+    ("application/rtf", "rtf"),
+    ("application/vnd.ms-excel", "xls xlt"),
+    ("application/vnd.ms-powerpoint", "ppt pot"),
+    ("application/vnd.oasis.opendocument.spreadsheet", "ods"),
+    ("application/vnd.oasis.opendocument.text", "odt"),
+    ("application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"),
+    ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
+    ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
+    ("application/wasm", "wasm"),
+    ("application/xhtml+xml", "xhtml xht xhtm"),
+    ("application/zip", "zip"),
+    ("audio/aac", "aac"),
+    ("audio/flac", "flac"),
+    ("audio/midi", "mid midi"),
+    ("audio/mpeg", "mp3"),
+    ("audio/ogg", "ogg oga opus"),
+    ("audio/wav", "wav"),
+    ("audio/x-m4a", "m4a"),
+    ("font/otf", "otf"),
+    ("font/ttf", "ttf"),
+    ("font/woff", "woff"),
+    ("font/woff2", "woff2"),
+    ("image/apng", "apng"),
+    ("image/avif", "avif"),
+    ("image/bmp", "bmp"),
+    ("image/gif", "gif"),
+    ("image/heic", "heic"),
+    ("image/heif", "heif"),
+    ("image/jpeg", "jpg jpeg jfif pjpeg pjp"),
+    ("image/png", "png"),
+    ("image/svg+xml", "svg svgz"),
+    ("image/tiff", "tif tiff"),
+    ("image/webp", "webp"),
+    ("image/x-icon", "ico"),
+    ("text/calendar", "ics"),
+    ("text/css", "css"),
+    ("text/csv", "csv"),
+    ("text/html", "html htm shtml shtm"),
+    ("text/javascript", "js mjs"),
+    ("text/markdown", "md markdown"),
+    ("text/plain", "txt text log"),
+    ("text/xml", "xml"),
+    ("video/mp4", "mp4 m4v"),
+    ("video/mpeg", "mpeg mpg"),
+    ("video/ogg", "ogv ogm"),
+    ("video/quicktime", "mov qt"),
+    ("video/webm", "webm"),
+    ("video/x-matroska", "mkv"),
+];
+
+/// A file's media type by its name, "" for one not known, as a browser gives a chosen file's.
+pub fn media_type_of(path: &Path) -> &'static str {
+    let Some(extension) = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()) else { return "" };
+    MEDIA_TYPES.iter().find(|(_, all)| all.split(' ').any(|e| e == extension)).map_or("", |(kind, _)| kind)
+}
+
+/// The extensions of the files an `accept` names; none when one of its kinds is not known, for all files then.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn extensions_of(accept: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for kind in accept {
+        if let Some(extension) = kind.strip_prefix('.') {
+            // (A name of a page's own goes to the system's dialog as a pattern.)
+            if !extension.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '+')) {
+                return Vec::new();
+            }
+            all.push(extension.to_owned());
+            continue;
+        }
+        let known = all.len();
+        for (name, extensions) in MEDIA_TYPES {
+            if name == kind || kind.strip_suffix('*').is_some_and(|of| of.len() > 1 && of.ends_with('/') && name.starts_with(of)) {
+                all.extend(extensions.split(' ').map(str::to_owned));
+            }
+        }
+        if all.len() == known {
+            return Vec::new();
+        }
+    }
+    all.dedup();
+    all
+}
+
 /// The system's save dialog: the path chosen (None inside when cancelled); None when there is no system dialog here.
 pub fn save_dialog(options: &SaveOptions) -> Option<Option<PathBuf>> {
+    if unattended() {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
         mac::save_dialog(options)
@@ -130,9 +233,9 @@ pub fn save_dialog(options: &SaveOptions) -> Option<Option<PathBuf>> {
     {
         let o = OpenOptions { files: true, folders: false, multiple: false, title: options.title.clone(), button: options.button.clone(), default_path: options.default_path.clone() };
         #[cfg(windows)]
-        let chosen = win::dialog(true, o);
+        let chosen = win::dialog(true, o, Vec::new());
         #[cfg(all(unix, not(target_os = "macos")))]
-        let chosen = linux::dialog(true, &o);
+        let chosen = linux::dialog(true, &o, &[]);
         #[cfg(not(any(unix, windows)))]
         let chosen: Option<Vec<PathBuf>> = { let _ = o; None };
         chosen.map(|paths| paths.into_iter().next())
@@ -174,10 +277,14 @@ pub struct Message {
 
 static UNATTENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Nobody is there to answer a script's box (a capture, a test, a measure): none is shown from now on, the run would wait
-/// for ever.
+/// Nobody is there to answer a page's box or dialog (a capture, a test, a measure): none is shown from now on, the run would
+/// wait for ever.
 pub fn leave_unattended() {
     UNATTENDED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn unattended() -> bool {
+    UNATTENDED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A script's box, waited for: what the user typed (empty in a box without a field), None inside when they closed it; None when
@@ -190,7 +297,7 @@ pub fn show_message(m: &Message) -> Option<Option<String>> {
         let typed = if m.value.is_some() { answer.to_string() } else { String::new() };
         return Some((m.cancel.is_none() || !answer.is_empty()).then_some(typed));
     }
-    if UNATTENDED.load(std::sync::atomic::Ordering::Relaxed) {
+    if unattended() {
         return None;
     }
     let m = &Message { title: shortened(&m.title, 1, 100), text: shortened(&m.text, 30, 2000), ..m.clone() };
@@ -673,6 +780,8 @@ mod win {
     type GetFlags = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
     type SetFlags = unsafe extern "system" fn(*mut c_void, u32) -> i32;
     type SetText = unsafe extern "system" fn(*mut c_void, *const u16) -> i32;
+    /// A COMDLG_FILTERSPEC: the kinds' name, then their patterns.
+    type SetFileTypes = unsafe extern "system" fn(*mut c_void, u32, *const [*const u16; 2]) -> i32;
     type SetItem = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
     type Show = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
     type GetItem = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
@@ -811,11 +920,11 @@ mod win {
     }
 
     /// The dialog in a single-threaded apartment: this thread's, else a thread of its own.
-    pub fn dialog(save: bool, o: OpenOptions) -> Option<Vec<PathBuf>> {
+    pub fn dialog(save: bool, o: OpenOptions, extensions: Vec<String>) -> Option<Vec<PathBuf>> {
         // SAFETY: COM entered here and left here when this entered it.
         let entered = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
         if entered >= 0 {
-            let chosen = unsafe { show(save, &o, GetActiveWindow()) };
+            let chosen = unsafe { show(save, &o, &extensions, GetActiveWindow()) };
             unsafe { CoUninitialize() };
             return chosen;
         }
@@ -827,7 +936,7 @@ mod win {
             if unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) } < 0 {
                 return None;
             }
-            let chosen = unsafe { show(save, &o, std::ptr::null_mut()) };
+            let chosen = unsafe { show(save, &o, &extensions, std::ptr::null_mut()) };
             unsafe { CoUninitialize() };
             chosen
         })
@@ -837,9 +946,9 @@ mod win {
     }
 
     /// The dialog shown: what the user chose (none when cancelled); None when it could not be made.
-    unsafe fn show(save: bool, o: &OpenOptions, owner: *mut c_void) -> Option<Vec<PathBuf>> {
+    unsafe fn show(save: bool, o: &OpenOptions, extensions: &[String], owner: *mut c_void) -> Option<Vec<PathBuf>> {
         // SAFETY: IFileDialog's methods by their vtable order (IUnknown 0-2, IModalWindow::Show 3, IFileDialog 4-26:
-        // GetOptions 10, SetOptions 9, SetFolder 12, SetFileName 15, SetTitle 17, SetOkButtonLabel 18, GetResult 20;
+        // SetFileTypes 4, GetOptions 10, SetOptions 9, SetFolder 12, SetFileName 15, SetTitle 17, SetOkButtonLabel 18, GetResult 20;
         // IFileOpenDialog::GetResults 27), IShellItem::GetDisplayName 5, IShellItemArray::GetCount 7 and GetItemAt 8.
         unsafe {
             let (clsid, iid) = if save { (&CLSID_FILE_SAVE_DIALOG, &IID_IFILE_SAVE_DIALOG) } else { (&CLSID_FILE_OPEN_DIALOG, &IID_IFILE_OPEN_DIALOG) };
@@ -862,6 +971,12 @@ mod win {
                 }
             }
             method::<SetFlags>(d, 9)(d, flags);
+            if !extensions.is_empty() && !o.folders {
+                let patterns = wide(&extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
+                let all = wide("*.*");
+                let kinds = [[patterns.as_ptr(); 2], [all.as_ptr(); 2]];
+                method::<SetFileTypes>(d, 4)(d, kinds.len() as u32, kinds.as_ptr());
+            }
             if let Some(t) = &o.title {
                 method::<SetText>(d, 17)(d, wide(t).as_ptr());
             }
@@ -1043,6 +1158,11 @@ mod linux {
         allowed(out.status.code(), &String::from_utf8_lossy(&out.stderr))
     }
 
+    /// The patterns of these extensions, in small letters and capitals: the desktops' dialogs tell them apart.
+    pub fn patterns(extensions: &[String]) -> String {
+        extensions.iter().flat_map(|e| [format!("*.{e}"), format!("*.{}", e.to_uppercase())]).collect::<Vec<_>>().join(" ")
+    }
+
     /// The arguments of a script's box.
     pub fn message_arguments(tool: &str, m: &Message) -> Vec<String> {
         let zenity = tool == "zenity";
@@ -1081,8 +1201,9 @@ mod linux {
         Command::new(tool).args(arguments(tool)).output().ok()
     }
 
-    pub fn dialog(save: bool, o: &OpenOptions) -> Option<Vec<PathBuf>> {
+    pub fn dialog(save: bool, o: &OpenOptions, extensions: &[String]) -> Option<Vec<PathBuf>> {
         let tool = tool()?;
+        let kinds = patterns(extensions);
         let mut c = Command::new(tool);
         let default = o.default_path.as_deref().map(Path::new);
         if tool == "zenity" {
@@ -1096,6 +1217,9 @@ mod linux {
                 // (A newline between the paths: a file's name can hold a '|', zenity's own separator, not a newline.)
                 if o.multiple {
                     c.args(["--multiple", "--separator=\n"]);
+                }
+                if !kinds.is_empty() {
+                    c.args([format!("--file-filter={kinds}"), "--file-filter=*".into()]);
                 }
             }
             if let Some(t) = &o.title {
@@ -1115,6 +1239,9 @@ mod linux {
             }
             c.arg(if save { "--getsavefilename" } else if o.folders { "--getexistingdirectory" } else { "--getopenfilename" });
             c.arg(default.map(|d| d.as_os_str().to_owned()).unwrap_or_else(|| ".".into()));
+            if !kinds.is_empty() && !save && !o.folders {
+                c.arg(kinds);
+            }
         }
         let out = c.output().ok()?;
         // (Cancelled: status 1.)
@@ -1293,7 +1420,25 @@ mod mac {
         usize::try_from(answer).ok().filter(|&pressed| pressed < buttons.len()).map(|pressed| (pressed, typed))
     }
 
-    pub fn open_dialog(o: &OpenOptions) -> Option<Vec<PathBuf>> {
+    /// The system's type for one of an `accept`'s kinds; null when it knows none.
+    fn content_type(kind: &str) -> Id {
+        let types = class!("UTType");
+        if types.is_null() {
+            return types;
+        }
+        match kind {
+            "image/*" => msg![Id; types, "typeWithIdentifier:", ns_string("public.image") => Id],
+            "video/*" => msg![Id; types, "typeWithIdentifier:", ns_string("public.movie") => Id],
+            "audio/*" => msg![Id; types, "typeWithIdentifier:", ns_string("public.audio") => Id],
+            "text/*" => msg![Id; types, "typeWithIdentifier:", ns_string("public.text") => Id],
+            _ => match kind.strip_prefix('.') {
+                Some(extension) => msg![Id; types, "typeWithFilenameExtension:", ns_string(extension) => Id],
+                None => msg![Id; types, "typeWithMIMEType:", ns_string(kind) => Id],
+            },
+        }
+    }
+
+    pub fn open_dialog(o: &OpenOptions, accept: &[String]) -> Option<Vec<PathBuf>> {
         if !on_main_thread() {
             return None;
         }
@@ -1315,6 +1460,11 @@ mod mac {
         }
         if let Some(d) = &o.default_path {
             msg![(); panel, "setDirectoryURL:", file_url(d) => Id];
+        }
+        let types: Vec<Id> = accept.iter().map(|kind| content_type(kind)).collect();
+        if !types.is_empty() && !types.iter().any(|t| t.is_null()) {
+            let list = msg![Id; class!("NSArray"), "arrayWithObjects:count:", types.as_ptr() => *const Id, types.len() => usize];
+            msg![(); panel, "setAllowedContentTypes:", list => Id];
         }
         let window = msg![Id; app(), "keyWindow"];
         let answer = msg![isize; panel, "runModal"];
@@ -1900,6 +2050,20 @@ mod tests {
         assert_eq!(shortened("a\nb\nc", 2, 9), "a\nb\u{2026}");
         assert_eq!(shortened("h\u{e9}llo", 1, 2), "h\u{e9}\u{2026}");
         assert_eq!(shortened("", 1, 2), "");
+    }
+
+    #[test]
+    fn an_accept_names_the_extensions_a_dialog_shows() {
+        let of = |accept: &str| extensions_of(&accept.split(',').map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(of(".md,image/png"), ["md", "png"]);
+        assert_eq!(of("image/jpeg"), ["jpg", "jpeg", "jfif", "pjpeg", "pjp"]);
+        assert!(of("image/*").contains(&"webp".to_owned()) && !of("image/*").contains(&"mp4".to_owned()));
+        for all in ["", "*/*", "image/png,application/x-unknown", ".*;*", ".a b"] {
+            assert_eq!(of(all), [""; 0], "{all}: all files");
+        }
+        assert_eq!(linux::patterns(&of(".md,image/png")), "*.md *.MD *.png *.PNG");
+        assert_eq!(media_type_of(Path::new("/a/Photo.JPG")), "image/jpeg");
+        assert_eq!(media_type_of(Path::new("/a/none")), "");
     }
 
     #[test]

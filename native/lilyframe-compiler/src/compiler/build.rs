@@ -1107,8 +1107,9 @@ impl Compilation {
         label.text_align = "center".into();
         let pick = self.text_leaf(pick, &label);
         self.tree.add(face, &[pick]);
-        let nothing = self.text_leaf(nothing, &shown);
-        self.tree.add(node, &[face, nothing]);
+        let chosen = self.dom[element].chosen.clone();
+        let said = self.text_leaf(chosen.as_deref().unwrap_or(nothing), &shown);
+        self.tree.add(node, &[face, said]);
     }
 
     /// The widest of a date part's texts in the field's face (0 when the host measures none).

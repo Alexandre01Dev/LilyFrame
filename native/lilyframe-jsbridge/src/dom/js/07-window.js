@@ -1236,6 +1236,7 @@
       }
       return out;
     }
+    part(start, length, type) { return new BlobRecord(this.cut(start, start + length), length, type); }
   }
   class Blob {
     constructor(parts = [], options = {}) {
@@ -1273,14 +1274,12 @@
       const s = start < 0 ? Math.max(len + start, 0) : Math.min(start, len);
       const e = end === undefined ? len : end < 0 ? Math.max(len + end, 0) : Math.min(end, len);
       const part = new Blob([], { type });
-      const cut = blobData.get(part);
-      cut.length = Math.max(e - s, 0);
-      cut.pieces = record.cut(s, s + cut.length);
+      blobData.set(part, record.part(s, Math.max(e - s, 0), part.type));
       return part;
     }
-    text() { return Promise.resolve(new TextDecoderImpl().decode(blobData.get(this).bytes)); }
-    arrayBuffer() { return Promise.resolve(blobData.get(this).copy().buffer); }
-    bytes() { return Promise.resolve(blobData.get(this).copy()); }
+    async text() { return new TextDecoderImpl().decode(blobData.get(this).bytes); }
+    async arrayBuffer() { return blobData.get(this).copy().buffer; }
+    async bytes() { return blobData.get(this).copy(); }
     stream() { return bytesReadable(blobData.get(this).copy()); }
   }
   class File extends Blob {
@@ -1292,14 +1291,19 @@
     }
     get name() { return this._name; }
     get lastModified() { return this._lastModified; }
-    get webkitRelativePath() { return ''; }
+    get webkitRelativePath() { return this._path ?? ''; }
   }
   class FileReader extends EventTarget {
     constructor() { super(); this.readyState = 0; this.result = null; this.error = null; }
     _read(blob, how) {
       this.readyState = 1;
       queueTask(() => {
-        const bytes = blobData.get(blob).bytes;
+        let bytes;
+        try { bytes = blobData.get(blob).bytes; } catch (e) {
+          [this.error, this.readyState] = [e, 2];
+          for (const type of ['error', 'loadend']) fireEvent(this, new ProgressEvent(type));
+          return;
+        }
         this.result = how === 'text' ? new TextDecoderImpl().decode(bytes) : how === 'buffer' ? bytes.slice().buffer
           : how === 'url' ? `data:${blob.type || 'application/octet-stream'};base64,` + encodeImageBase64(bytes) : bytesToBinary(bytes);
         this.readyState = 2;
@@ -1383,7 +1387,11 @@
             const t = inputType(e);
             if ((t === 'checkbox' || t === 'radio') && !checkedness(e)) continue;
             if (['submit', 'button', 'reset', 'image'].includes(t) && (!submitter || idOf(submitter) !== e)) continue;
-            if (t === 'file') { for (const f of w.files || []) list.push([name, f]); continue; }
+            if (t === 'file') {
+              const files = [...filesOf(e)];
+              for (const f of files.length ? files : [new File([], '', { type: 'application/octet-stream' })]) list.push([name, f]);
+              continue;
+            }
             list.push([name, w.value]);
           } else if (isHtml(e, 'select')) for (const o of optionsOf(e)) { if (optionSelected(o)) list.push([name, wrap(o).value]); }
           else if (isHtml(e, 'button')) { if (submitter && idOf(submitter) === e) list.push([name, w.value]); }

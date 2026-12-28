@@ -3132,6 +3132,10 @@ impl LiveSite {
                         self.opened += 1;
                         self.dom.el(e).top_layer = self.opened;
                     }
+                    "chosen" => {
+                        let said = if let crate::record::PropValue::Text(text) = value { text.as_str() } else { "" };
+                        self.dom.el(e).chosen = (!said.is_empty()).then(|| said.into());
+                    }
                     "refused" => self.dom.el(e).refused = *value == crate::record::PropValue::On(true),
                     "indeterminate" if self.dom[e].tag == "input" => {
                         self.dom.el(e).indeterminate = *value == crate::record::PropValue::On(true);

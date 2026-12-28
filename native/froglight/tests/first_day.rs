@@ -245,3 +245,46 @@ fn a_script_asks_its_user() {
         }
     }
 }
+
+/// A file input opens the system's dialog on the user's click, in a page without a script too, shows what was chosen, and
+/// gives it to the page's scripts; its form is right from then on.
+#[test]
+fn a_file_input_takes_the_users_file() {
+    let input = "<!doctype html><style>body { margin: 0 } input { display: block; width: 400px; height: 40px; background: #f00 } input:valid { background: #0f0 }</style><input type=file required id=f accept='.txt'>";
+    let script = "<script>
+        for (const type of ['input', 'change', 'cancel']) f.addEventListener(type, () => console.log('PROBE', type, f.files.length));
+        f.addEventListener('change', async () => {
+            const [file] = f.files, part = file.slice(4, 9);
+            console.log('PROBE file', file.name, file.size, file.type, f.value, file.lastModified > 1e12, f.files instanceof FileList, f.files.item(1));
+            console.log('PROBE text', await file.text(), '|', await part.text(), '|', new FormData(document.createElement('form')).has('f'));
+            const reader = new FileReader();
+            reader.onload = () => console.log('PROBE read', reader.result);
+            reader.readAsDataURL(part);
+        });
+        f.click();
+        console.log('PROBE unasked');</script>";
+    let steps = |shot: &std::path::Path| ["--click", "60,20", "--wait", "500", "--shot", &shot.to_string_lossy(), "--exit-after", "3"].map(str::to_owned);
+    for (name, html) in [("file-scripted", format!("{input}{script}")), ("file", input.to_owned())] {
+        let site = Site::new(name, &[("index.html", &html), ("note.txt", "The first note.")]);
+        let (shot, note) = (site.path().join("shot.bmp"), site.path().join("note.txt"));
+        let folder = site.path().to_string_lossy();
+        for (answer, green) in [(note.to_string_lossy(), true), ("".into(), false)] {
+            let steps = steps(&shot);
+            let args: Vec<&str> = ["--site", &folder].into_iter().chain(steps.iter().map(String::as_str)).collect();
+            let Some(run) = froglight(&args, &[("LILYFRAME_DIALOG_ANSWER", &answer)]) else { return };
+            let text = said(run);
+            assert_eq!(text.matches("dialog Files(").count(), 1, "{name}: {text}");
+            assert!((pixels(&shot, [0, 255, 0]) > 4000) == green && (pixels(&shot, [255, 0, 0]) > 4000) != green, "{name} {answer}: {text}");
+            if name == "file" {
+                continue;
+            }
+            for said in if green {
+                &["PROBE unasked", "PROBE input 1", "PROBE change 1", "PROBE file note.txt 15 text/plain C:\\fakepath\\note.txt true true null", "PROBE text The first note. | first | false", "PROBE read data:application/octet-stream;base64,Zmlyc3Q="][..]
+            } else {
+                &["PROBE unasked", "PROBE cancel 0"][..]
+            } {
+                assert!(text.contains(said), "{said}: {text}");
+            }
+        }
+    }
+}

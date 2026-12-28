@@ -2098,7 +2098,7 @@ fn field_validity(dom: &Dom, element: ElementId) -> Option<bool> {
             return Some(!asked || e.has_attr("checked") || radio_group(dom, element).any(|r| dom[r].has_attr("checked")));
         }
         "submit" | "image" | "range" | "color" => return Some(true),
-        "file" => return if required { None } else { Some(true) },
+        "file" => return Some(!required || e.chosen.is_some()),
         "number" | "date" | "month" | "week" | "time" | "datetime-local" => {
             // (One that is no number is taken as empty.)
             let empty = value.trim().is_empty() || kind == "number" && crate::number::parse_double(value.trim()).is_none();

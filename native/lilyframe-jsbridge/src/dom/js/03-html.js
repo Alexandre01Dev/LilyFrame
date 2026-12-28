@@ -1372,7 +1372,7 @@
       if (!fromUser) hostProperty(id, 'value', c.value);
       tellRefused(id);
     } else if (mode === 'default' || mode === 'default/on') setA(id, 'value', v);
-    else if (v === '') control(id).files = [];
+    else if (v === '') setFiles(id, []);
     else throw fail('InvalidStateError', 'A file input may only be cleared.');
   }
   function checkedness(id) {
@@ -1488,6 +1488,7 @@
       const { selection, customValidity, refused, ...copied } = c;
       void selection, customValidity, refused;
       controls.set(to, copied);
+      if (copied.files) setFiles(to, [...copied.files]);
       if (c.checkedDirty || c.selectedDirty) {
         N.setState(to, STATE_CHECKED_DIRTY, true);
         N.setState(to, STATE_CHECKED, !!(c.checked ?? c.selected));
@@ -1555,6 +1556,7 @@
         };
       }
       if (type === 'button') return { run() { if (!isDisabledControl(id)) activateTarget(id); } };
+      if (type === 'file') return { run() { chooseFiles(id); } };
       if (type === 'submit' || type === 'image') return { run() { if (!isDisabledControl(id)) submitForm(formOwner(id), id); } };
       if (type === 'reset') return { run() { const f = formOwner(id); if (f) resetForm(f); } };
       return null;
@@ -3293,6 +3295,7 @@
       resetControl(e);
       if (isHtml(e, 'select')) for (const o of optionsOf(e)) resetControl(o);
       hostProperty(e, 'reset', true);
+      if (isHtml(e, 'input') && inputType(e) === 'file') showFiles(e);
     }
   }
   iface('HTMLFormElement', 'form', (c) => {
@@ -3370,7 +3373,7 @@
         enumerable: true, configurable: true,
       },
       valueAsDate: { get() { const n = this.valueAsNumber; return ['date', 'month', 'week', 'time'].includes(this.type) && !Number.isNaN(n) ? new Date(n) : null; }, set(d) { this.value = d ? d.toISOString().slice(0, 10) : ''; }, configurable: true },
-      files: { get() { return inputType(this[ID]) === 'file' ? control(this[ID]).files || [] : null; }, set(v) { if (inputType(this[ID]) === 'file') control(this[ID]).files = v; }, configurable: true },
+      files: { get() { return inputType(this[ID]) === 'file' ? filesOf(this[ID]) : null; }, set(v) { if (inputType(this[ID]) === 'file' && v) setFiles(this[ID], Array.from(v)); }, enumerable: true, configurable: true },
       list: { get() { const l = getA(this[ID], 'list'); if (!l) return null; const e = N.elements(N.root(this[ID]), 3, l)[0]; return e && isHtml(e, 'datalist') ? wrap(e) : null; }, configurable: true },
       ...Object.fromEntries(['selectionStart', 'selectionEnd', 'selectionDirection'].map((name, i) => [name, {
         // (None in an address or a number, though the user selects in one.)
@@ -3408,7 +3411,13 @@
         const v = +inputValue(this[ID]) || 0; this.value = String(v + n * (+(getA(this[ID], 'step') ?? 1) || 1));
       },
       stepDown(n = 1) { this.stepUp(-n); },
-      showPicker() {},
+      showPicker() {
+        const id = this[ID];
+        if (inputType(id) !== 'file') return;
+        if (isDisabledControl(id)) throw fail('InvalidStateError', "Failed to execute 'showPicker' on 'HTMLInputElement': This input is disabled.");
+        if (!transientActivation()) throw fail('NotAllowedError', "Failed to execute 'showPicker' on 'HTMLInputElement': HTMLInputElement::showPicker() requires a user gesture.");
+        chooseFiles(id);
+      },
     });
   });
   // The controls the user types text in, and the inputs whose selection a script may ask or set.
