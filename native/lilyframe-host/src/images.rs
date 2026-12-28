@@ -395,7 +395,9 @@ pub fn kept_image_file(address: &str, given: bool) -> Option<String> {
 
 /// The name to save an image by: its address's own, else `image`, with what its bytes are.
 pub fn file_name(address: &str, bytes: &[u8]) -> String {
-    let own = address.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
+    // (On Windows a file of the site's is named with the system's separators.)
+    let apart = |c: char| c == '/' || cfg!(windows) && c == '\\';
+    let own = address.split(['?', '#']).next().unwrap_or("").rsplit(apart).next().unwrap_or("");
     let own = lilyframe_compiler::site::unescape(own);
     if !address.starts_with("data:") && !address.starts_with("blob:") && own.contains('.') && !own.contains('/') {
         return own;

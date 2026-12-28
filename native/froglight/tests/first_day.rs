@@ -17,7 +17,8 @@ impl Site {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, text).unwrap();
         }
-        Site(std::fs::canonicalize(folder).unwrap())
+        // (As the system names it: without the `\\?\` Windows puts before, which no address has.)
+        Site(PathBuf::from(std::fs::canonicalize(folder).unwrap().to_string_lossy().trim_start_matches(r"\\?\")))
     }
 
     fn path(&self) -> &Path {
