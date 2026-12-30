@@ -7,13 +7,13 @@ export fun App(): Node {
         <Lead>LilyFrame, Unbound et Scalpel proposent les trois mêmes licences. Le choix dépend de ce que vous livrez à vos utilisateurs.</Lead>
         <h2>Vous avez une boutique en ligne ?</h2>
         <p>Votre boutique réalise 80 000 € par an. Vous voulez vendre vos produits, garder le code du panier privé et envoyer le moteur LilyFrame au navigateur de vos clients. Si votre boutique est indépendante et respecte les conditions de Community, vous pouvez le faire gratuitement. Vos clients ne paient rien pour le moteur.</p>
-        <p>Votre boutique fait partie d’un groupe qui réalise 4 millions d’euros ? Community ne couvre pas cet usage en production. Vous pouvez choisir l’AGPLv3 et respecter ses conditions de partage, ou négocier un contrat Enterprise pour garder vos modifications du moteur confidentielles.</p>
+        <p>Votre boutique fait partie d’un groupe qui réalise 4 millions d’euros de chiffre d’affaires ? Community ne couvre pas cet usage en production. Vous pouvez choisir l’AGPLv3 et respecter ses conditions de partage, ou négocier un contrat Enterprise pour garder vos modifications du moteur confidentielles.</p>
         <h2>Quelle licence choisir ?</h2>
         <table>
             <thead><tr><th>Licence</th><th>Usage</th><th>Tarif</th></tr></thead>
             <tbody>
                 <tr><td><a href="site:copyleft">AGPLv3</a></td><td>Vous respectez les obligations de partage du code. Aucun plafond de chiffre d’affaires.</td><td>Gratuit</td></tr>
-                <tr><td><a href="site:community">Community</a></td><td>Vous livrez une application propriétaire. En production, le groupe reste sous un million d’euros par an.</td><td>Gratuit</td></tr>
+                <tr><td><a href="site:community">Community</a></td><td>Vous livrez une application propriétaire. En production, le groupe reste sous un million d’euros de chiffre d’affaires par an.</td><td>Gratuit</td></tr>
                 <tr><td><a href="site:enterprise-terms">Enterprise</a></td><td>Vous avez besoin d’un contrat, de droits de distribution ou d’un support prioritaire.</td><td><Xref page="enterprise">Sur devis</Xref></td></tr>
             </tbody>
         </table>
@@ -23,7 +23,7 @@ export fun App(): Node {
         <p>Vous modifiez le serveur LilyFrame et vos clients interagissent à distance avec cette version ? L’article 13 vous demande de proposer clairement à ces utilisateurs un accès gratuit au code source correspondant de la version modifiée, même si le serveur reste chez vous. Par exemple, ajoutez un lien « Code source » visible dans la boutique. Cela ne vous oblige pas à publier les commandes des clients ou le code d’un service de paiement indépendant.</p>
         <p>Le moteur JavaScript ou WebAssembly envoyé au navigateur est une copie. Utiliser le compilateur pour produire une page HTML ne place pas automatiquement la page sous AGPLv3. Vérifiez le code et les ressources que vous y incorporez.</p>
         <h2>Comment calculer le seuil Community ?</h2>
-        <p>Chaque année, prenez le chiffre d’affaires consolidé du groupe pour le dernier exercice clos. Comptez toutes les activités et éliminez les ventes entre sociétés du groupe. Pour utiliser Community en production, ce montant doit être strictement inférieur à 1 000 000 €. Dès 1 000 000 €, choisissez l’AGPLv3 ou obtenez un contrat Enterprise avant de poursuivre. Si votre premier exercice est encore en cours, <a href="mailto:ata@taillet.net">écrivez-nous</a> avant de compter sur Community en production.</p>
+        <p>Chaque année, prenez le chiffre d’affaires consolidé du groupe pour le dernier exercice clos. Comptez toutes les activités et éliminez les ventes entre sociétés du groupe. Convertissez une autre monnaie en euros au cours de référence de la Banque centrale européenne du dernier jour de cet exercice. Pour utiliser Community en production, ce montant doit être strictement inférieur à 1 000 000 €. Dès 1 000 000 € de chiffre d’affaires, il vous faut l’AGPLv3 ou un contrat Enterprise. Si vous utilisiez déjà Community en production, vous avez 90 jours pour changer. Si votre premier exercice est encore en cours, <a href="mailto:ata@taillet.net">écrivez-nous</a> avant de compter sur Community en production.</p>
         <p>Les essais hors production sont gratuits pour tous. Un service en ligne, une utilisation interne en exploitation ou la diffusion d’une application, même gratuite, comptent comme de la production pour Community.</p>
         <h2>Puis-je distribuer le moteur avec mon application ?</h2>
         <p>Community permet de livrer avec votre application les composants nécessaires à son fonctionnement, y compris vos modifications. Conservez les mentions, signalez vos changements et joignez les conditions applicables. La redistribution d’un navigateur ou d’un kit de développement autonome exige d’autres droits.</p>
