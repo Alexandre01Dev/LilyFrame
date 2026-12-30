@@ -2,7 +2,7 @@
   "license": "AGPL-3.0-only",
   "name": "unbound-chromium",
   "productName": "unbound-chromium",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "What unbound-chromium runs on unbound-electron: one window on the page Chrome was asked to open.",
   "main": "main.js"

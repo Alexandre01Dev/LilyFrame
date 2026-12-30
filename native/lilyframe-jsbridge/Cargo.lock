@@ -196,7 +196,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "graphic_angle"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "libc",
 ]
@@ -331,19 +331,19 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "lilyframe_cronet"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "lilyframe_css_color"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "lilyframe_html"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "lilyframe_jsbridge"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "cc",
  "libc",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "lilyframe_svg"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "lilyframe_css_color",
  "lilyframe_truetype",
@@ -366,11 +366,11 @@ dependencies = [
 
 [[package]]
 name = "lilyframe_truetype"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "lilyframe_webgl"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "graphic_angle",
 ]

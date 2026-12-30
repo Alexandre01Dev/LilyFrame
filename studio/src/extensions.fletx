@@ -39,21 +39,21 @@ fun vide(): List<String> {
 
 fun tous(): List<Ext> {
     List<Ext> v = [
-        Ext(id: "kassina", nom: "Kassina", version: "0.1.0", sorte: "module", ico: "spec", embarque: true, exemple: false,
+        Ext(id: "kassina", nom: "Kassina", version: "0.0.1", sorte: "module", ico: "spec", embarque: true, exemple: false,
             ajoute: ["modes", "panneaux", "briques", "ia"], depend: ["tadpole", "lily.editor"], utilise: ["lily.design", "lily.server", "mistral", "kanban"], permissions: ["permReadCode", "permProposals"],
-            manifeste: ["[module]", "id = \"kassina\"", "version = \"0.1.0\"", "runtime = \"froglet\"", "module = \"spec\"", "", "[contributes]", "modes = [\"kassina.spec\"]", "rail = 10", "panels = [\"kassina.element\", \"kassina.execution\", \"kassina.idee\"]", "", "[permissions]", "net = []"]),
+            manifeste: ["[module]", "id = \"kassina\"", "version = \"0.0.1\"", "runtime = \"froglet\"", "module = \"spec\"", "", "[contributes]", "modes = [\"kassina.spec\"]", "rail = 10", "panels = [\"kassina.element\", \"kassina.execution\", \"kassina.idee\"]", "", "[permissions]", "net = []"]),
         Ext(id: "tadpole", nom: "Tadpole", version: "0.9.2", sorte: "module", ico: "cablage", embarque: true, exemple: false,
             ajoute: ["modes", "noeuds", "langages"], depend: vide(), utilise: ["kassina", "lily.editor", "stripe"], permissions: ["permReadCode", "permWriteCode"],
             manifeste: ["[module]", "id = \"tadpole\"", "version = \"0.9.2\"", "runtime = \"froglet\"", "module = \"studio\"", "", "[contributes]", "modes = [\"cablage\"]", "\"flux.nodes\" = [\"page\", \"composant\", \"route\", \"table\"]", "rail = 20", "", "[permissions]", "net = []"]),
-        Ext(id: "lily.design", nom: et("name.design"), version: "0.1.0", sorte: "module", ico: "design", embarque: true, exemple: false,
+        Ext(id: "lily.design", nom: et("name.design"), version: "0.0.1", sorte: "module", ico: "design", embarque: true, exemple: false,
             ajoute: ["modes", "blocs", "presets"], depend: ["kassina", "tadpole"], utilise: ["presets-ecommerce", "export-figma"], permissions: ["permReadCode"],
-            manifeste: ["[module]", "id = \"lily.design\"", "version = \"0.1.0\"", "runtime = \"data\"", "", "[contributes]", "modes = [\"design\"]", "rail = 30", "presets = [\"atelier\", \"graphite\", \"carte\"]", "", "[permissions]", "net = []"]),
-        Ext(id: "lily.editor", nom: et("name.editor"), version: "0.1.0", sorte: "module", ico: "code", embarque: true, exemple: false,
+            manifeste: ["[module]", "id = \"lily.design\"", "version = \"0.0.1\"", "runtime = \"data\"", "", "[contributes]", "modes = [\"design\"]", "rail = 30", "presets = [\"atelier\", \"graphite\", \"carte\"]", "", "[permissions]", "net = []"]),
+        Ext(id: "lily.editor", nom: et("name.editor"), version: "0.0.1", sorte: "module", ico: "code", embarque: true, exemple: false,
             ajoute: ["modes", "langages"], depend: ["tadpole"], utilise: ["kassina", "langage-froglet"], permissions: ["permReadCode", "permWriteCode"],
-            manifeste: ["[module]", "id = \"lily.editor\"", "version = \"0.1.0\"", "runtime = \"data\"", "", "[contributes]", "modes = [\"code\"]", "rail = 40", "\"editor.languages\" = [\"flet\", \"fletx\", \"moss\"]", "", "[permissions]", "net = []"]),
-        Ext(id: "lily.server", nom: et("name.server"), version: "0.1.0", sorte: "module", ico: "serveur", embarque: true, exemple: false,
+            manifeste: ["[module]", "id = \"lily.editor\"", "version = \"0.0.1\"", "runtime = \"data\"", "", "[contributes]", "modes = [\"code\"]", "rail = 40", "\"editor.languages\" = [\"flet\", \"fletx\", \"moss\"]", "", "[permissions]", "net = []"]),
+        Ext(id: "lily.server", nom: et("name.server"), version: "0.0.1", sorte: "module", ico: "serveur", embarque: true, exemple: false,
             ajoute: ["modes", "donnees", "exporteurs"], depend: ["kassina"], utilise: ["stripe"], permissions: ["permDeploy", "permVault"],
-            manifeste: ["[module]", "id = \"lily.server\"", "version = \"0.1.0\"", "runtime = \"data\"", "", "[contributes]", "modes = [\"serveur\"]", "rail = 50", "\"data.connectors\" = [\"fichiers\", \"http\"]", "exporters = [\"web\", \"natif\"]", "", "[permissions]", "net = []"]),
+            manifeste: ["[module]", "id = \"lily.server\"", "version = \"0.0.1\"", "runtime = \"data\"", "", "[contributes]", "modes = [\"serveur\"]", "rail = 50", "\"data.connectors\" = [\"fichiers\", \"http\"]", "exporters = [\"web\", \"natif\"]", "", "[permissions]", "net = []"]),
         Ext(id: "stripe", nom: "Stripe", version: "0.3.0", sorte: "plugin", ico: "carte", embarque: false, exemple: true,
             ajoute: ["noeuds", "briques", "donnees"], depend: ["tadpole", "lily.server"], utilise: vide(), permissions: ["permNetStripe", "permStripeKey"],
             manifeste: ["[module]", "id = \"stripe\"", "version = \"0.3.0\"", "runtime = \"wasm\"", "", "[contributes]", "\"flux.nodes\" = [\"paiement\", \"webhook\"]", "\"spec.bricks\" = [\"b-paiement\"]", "", "[permissions]", "net = [\"api.stripe.com\"]", "secrets = [\"STRIPE_KEY\"]"]),
@@ -66,12 +66,12 @@ fun tous(): List<Ext> {
         Ext(id: "langage-froglet", nom: et("name.froglet"), version: "0.5.0", sorte: "langage", ico: "code", embarque: false, exemple: true,
             ajoute: ["langages"], depend: ["lily.editor"], utilise: ["lily.editor"], permissions: ["permProcess"],
             manifeste: ["[module]", "id = \"langage-froglet\"", "version = \"0.5.0\"", "runtime = \"process\"", "", "[contributes]", "\"editor.languages\" = [\"flet\", \"fletx\", \"moss\"]", "", "[permissions]", "process = [\"frog lsp\"]"]),
-        Ext(id: "export-figma", nom: "Export Figma", version: "0.1.0", sorte: "exporteur", ico: "fleche", embarque: false, exemple: true,
+        Ext(id: "export-figma", nom: "Export Figma", version: "0.0.1", sorte: "exporteur", ico: "fleche", embarque: false, exemple: true,
             ajoute: ["exporteurs"], depend: ["lily.design"], utilise: vide(), permissions: ["permNetFigma"],
-            manifeste: ["[module]", "id = \"export-figma\"", "version = \"0.1.0\"", "runtime = \"wasm\"", "", "[contributes]", "exporters = [\"figma\"]", "", "[permissions]", "net = [\"api.figma.com\"]"]),
-        Ext(id: "kanban", nom: et("name.kanban"), version: "0.1.0", sorte: "panneau", ico: "colonnes", embarque: false, exemple: true,
+            manifeste: ["[module]", "id = \"export-figma\"", "version = \"0.0.1\"", "runtime = \"wasm\"", "", "[contributes]", "exporters = [\"figma\"]", "", "[permissions]", "net = [\"api.figma.com\"]"]),
+        Ext(id: "kanban", nom: et("name.kanban"), version: "0.0.1", sorte: "panneau", ico: "colonnes", embarque: false, exemple: true,
             ajoute: ["panneaux"], depend: ["kassina"], utilise: vide(), permissions: ["permReadSpec"],
-            manifeste: ["[module]", "id = \"kanban\"", "version = \"0.1.0\"", "runtime = \"froglet\"", "", "[contributes]", "panels = [\"kanban.taches\"]", "", "[permissions]", "net = []"])
+            manifeste: ["[module]", "id = \"kanban\"", "version = \"0.0.1\"", "runtime = \"froglet\"", "", "[contributes]", "panels = [\"kanban.taches\"]", "", "[permissions]", "net = []"])
     ];
     return v;
 }

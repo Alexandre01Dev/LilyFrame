@@ -1,7 +1,7 @@
 {
   "license": "AGPL-3.0-only",
   "name": "unbound-electron",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "An Electron-compatible runtime: an app's main process in Node, its windows in FrogLight.",
   "bin": {

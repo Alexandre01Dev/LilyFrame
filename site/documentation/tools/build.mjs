@@ -95,7 +95,7 @@ if (version.status !== 0) stop(`${frog} does not answer --version: name a frog w
 /** The number beside the name, in the top bar: the one of settings.json, else what this frog says of itself. */
 settings.version ??= /\d+\.\d+\.\d+/.exec(version.stdout)?.[0] ?? stop(`${frog} --version gives no number: ${version.stdout.trim()}`);
 // The frog written in Froglet runs an example as a native program, its only engine: --check needs what frog doctor asks for.
-const selfHosted = version.stdout.includes("selfhost");
+const selfHosted = version.stdout.includes("native Froglet") || version.stdout.includes("selfhost");
 if (check && selfHosted) {
     const doctor = spawnSync(frog, ["doctor"], { encoding: "utf8" });
     if (!doctor.stdout.includes("Status: OK")) stop(`--check runs the examples, which this frog cannot do here:\n${doctor.stdout}${doctor.stderr}`);

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "lilyframe_compiler"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "lilyframe_css_color",
  "lilyframe_html",
@@ -13,12 +13,12 @@ dependencies = [
 
 [[package]]
 name = "lilyframe_css_color"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "lilyframe_html"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "lilyframe_truetype"
-version = "0.1.0"
+version = "0.0.1"

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "lily.app",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "froglet": { "minimumVersion": "0.1" },
   "documentation": "lily.app's app file, compiled without the generator: `use lily.app;` then `app Name { … }`, lowered by lily.app's own Froglet (lowering.flet, then app/lower.flet) in a virtual machine without capabilities. The project allows it: features { lily.app = [lowering-code] }.",
   "features": [

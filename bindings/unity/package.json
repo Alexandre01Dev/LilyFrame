@@ -1,7 +1,7 @@
 {
   "license": "AGPL-3.0-only",
   "name": "com.lilyframe.embed",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "displayName": "LilyFrame",
   "description": "Interfaces in Froglet and MOSS, or in HTML, CSS and JavaScript, bound to the game, in a Canvas or on a mesh. Windows, macOS and Linux.",
   "unity": "2021.3",

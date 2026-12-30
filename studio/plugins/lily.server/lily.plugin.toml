@@ -1,7 +1,7 @@
 # lily.server, le mode Serveur : connecteurs de données et exportateurs.
 [module]
 id = "lily.server"
-version = "0.1.0"
+version = "0.0.1"
 runtime = "data"
 
 [contributes]

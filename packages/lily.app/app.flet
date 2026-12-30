@@ -36,7 +36,7 @@ import lily.app.plugins.{PluginDecl, CommandDecl, readPlugin, merge};
 /// version();
 /// ```
 export fun version(): String {
-    return "0.1.0";
+    return "0.0.1";
 }
 
 class Options {

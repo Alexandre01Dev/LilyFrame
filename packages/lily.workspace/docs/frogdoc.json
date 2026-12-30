@@ -2,7 +2,7 @@
   "format": "frogdoc/0",
   "package": {
     "name": "lily.workspace",
-    "version": "0.1.0"
+    "version": "0.0.1"
   },
   "pages": [
     {

@@ -2,7 +2,7 @@
 # contraste élevé) au contraste AA, l'aperçu sur l'app lancée, et les exports CSS, Froglet, iOS, Android et Figma.
 [module]
 id = "lily.themes"
-version = "0.1.0"
+version = "0.0.1"
 runtime = "data"
 
 [contributes]

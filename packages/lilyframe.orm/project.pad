@@ -1,5 +1,5 @@
 project lilyframe.orm {
-    version = "0.1.0"
+    version = "0.0.1"
     froglet = "0.1"
     description = "Map typed records to tables with owner and revision checks"
     license = "AGPL-3.0-only"

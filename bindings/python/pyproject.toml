@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lilyframe"
-version = "0.1.0"
+version = "0.0.1"
 description = "LilyFrame pages (HTML, CSS and JavaScript) in a Python program, as a picture in memory or a tkinter widget."
 readme = "README.md"
 license = {file = "LICENSE"}

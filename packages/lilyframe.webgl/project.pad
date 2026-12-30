@@ -5,7 +5,7 @@
 //     native graphic_angle { osx-arm64 = "native/libgraphic_angle.dylib" }
 //     native lilyframe_webgl { osx-arm64 = "native/liblilyframe_webgl.dylib" }
 project lilyframe.webgl {
-    version     = "0.1.0"
+    version     = "0.0.1"
     froglet     = "0.1"
     description = "WebGL 1 and 2 contexts off screen, every call checked as a page's is, read back as pixels"
     license     = "AGPL-3.0-only"

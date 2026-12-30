@@ -56,7 +56,7 @@ export fun SiteBar(here: String): Node {
     window.addEventListener("resize", fun(e: Event) { look(); });
     window.addEventListener("keydown", fun(e: Event) { if (e.key == "Escape") { setUnfolded(false); } });
     return <header class={s.barFace(follows: below(), unfolded: unfolded() && !broad())}>
-        <a class={s.barLogo} href={to("home/")} aria-label={tr(fr: "LilyFrame, page d’accueil", en: "LilyFrame, home page")}><Logo/><span>LilyFrame</span>{if (window.innerWidth > 450 || broad()) <span class={s.barBadge}><b class={s.barVersion}>0.1.0</b>{tr(fr: "expérimental", en: "experimental")}</span>}</a>
+        <a class={s.barLogo} href={to("home/")} aria-label={tr(fr: "LilyFrame, page d’accueil", en: "LilyFrame, home page")}><Logo/><span>LilyFrame</span>{if (window.innerWidth > 450 || broad()) <span class={s.barBadge}><b class={s.barVersion}>0.0.1</b>{tr(fr: "expérimental", en: "experimental")}</span>}</a>
         {if (broad()) <Pages here={here}/>}
         {if (broad()) <Beside here={here}/>}
         {if (broad()) <Languages/>}

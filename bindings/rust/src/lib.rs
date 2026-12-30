@@ -90,7 +90,7 @@ pub fn machine() -> Result<Machine, Error> {
     })
 }
 
-/// The native library's version, "0.1.0".
+/// The native library's version, "0.0.1".
 pub fn version() -> Result<String, Error> {
     Ok(native::api(None)?.version())
 }

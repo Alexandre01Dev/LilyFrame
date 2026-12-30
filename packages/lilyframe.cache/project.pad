@@ -1,5 +1,5 @@
 project lilyframe.cache {
-    version = "0.1.0"
+    version = "0.0.1"
     froglet = "0.1"
     description = "Bounded application caches with expiry and invalidation"
     license = "AGPL-3.0-only"

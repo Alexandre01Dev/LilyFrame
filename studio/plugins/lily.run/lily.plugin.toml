@@ -1,7 +1,7 @@
 # lily.run, le mode Exécuter : lancer l'app sur une plateforme, la déboguer, la mesurer et la tester.
 [module]
 id = "lily.run"
-version = "0.1.0"
+version = "0.0.1"
 runtime = "data"
 
 [contributes]

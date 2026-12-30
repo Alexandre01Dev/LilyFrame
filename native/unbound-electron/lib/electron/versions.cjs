@@ -11,7 +11,7 @@ const os = require('node:os');
 const { execFileSync } = require('node:child_process');
 
 const electron = process.env.UNBOUND_ELECTRON_VERSION || '43.8.3';
-const lilyframe = '0.1.0';
+const lilyframe = '0.0.1';
 const chrome = '0.0.0.0';
 
 let system = null;

@@ -1,6 +1,6 @@
 [package]
 name = "lilyframe_webview"
-version = "0.1.0"
+version = "0.0.1"
 license = "AGPL-3.0-only"
 edition = "2024"
 publish = false

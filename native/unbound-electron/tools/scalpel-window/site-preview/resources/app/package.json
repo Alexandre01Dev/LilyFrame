@@ -2,7 +2,7 @@
   "license": "AGPL-3.0-only",
   "name": "scalpel-site-preview",
   "productName": "Scalpel Site Preview",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "main": "main.cjs"
 }

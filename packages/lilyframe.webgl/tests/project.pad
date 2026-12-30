@@ -1,7 +1,7 @@
 // The tests of lilyframe.webgl: sh ../build-native.sh, sh ../../graphic.angle/build-native.sh "$PWD",
 // frog install --allow-capability ffi, frog test.
 project webgltests {
-    version = "0.1.0"
+    version = "0.0.1"
     include std
     dependencies {
         graphic.angle { path = "../../graphic.angle" }

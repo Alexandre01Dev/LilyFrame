@@ -24,7 +24,7 @@ printf '.frog/\n' >> .gitignore
 
 - `frog add` needs a `froglet.fletproj`; a comment line is enough. `frog init` would also add a Froglet program
   (`main.flet`, a README), which an Electron app does not need.
-- `frog add` writes the `dependency unbound_electron ^0.1.0` line and `frog.lock`, and unpacks the package into
+- `frog add` writes the `dependency unbound_electron ^0.0.1` line and `frog.lock`, and unpacks the package into
   `.frog/packages/unbound_electron/`.
 - Commit `froglet.fletproj` and `frog.lock`. On another machine, `frog install` recreates `.frog/`.
 

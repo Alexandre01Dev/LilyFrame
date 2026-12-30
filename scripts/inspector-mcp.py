@@ -33,7 +33,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "0.1.0"
+VERSION = "0.0.1"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # How long a request waits for its answer. The host answers at its next frame; a window that is not drawing (minimised,

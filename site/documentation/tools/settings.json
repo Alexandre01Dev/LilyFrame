@@ -1,6 +1,6 @@
 {
     "name": "LilyFrame",
-    "version": "0.1.0",
+    "version": "0.0.1",
     "address": "https://lilyframe.dev/docs",
     "languages": ["en", "fr"],
     "icon": "shell/icon.svg",

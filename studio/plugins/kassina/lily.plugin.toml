@@ -3,7 +3,7 @@
 # mêmes noms) : brancher("kassina", ka.KassinaSpec), modele.listen("kassina", …), ka.onModuleMessage → depuisModule.
 [module]
 id = "kassina"
-version = "0.1.0"
+version = "0.0.1"
 runtime = "froglet"
 module = "spec"
 

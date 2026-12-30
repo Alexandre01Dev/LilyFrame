@@ -1,6 +1,6 @@
 // One material drawn by the engine and by a page's WebGL2, and the pictures compared: node check.mjs says how.
 project engineshadertests {
-    version = "0.1.0"
+    version = "0.0.1"
     include std
     capabilities env, ffi, fs
     native c

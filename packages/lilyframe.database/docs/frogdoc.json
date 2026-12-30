@@ -2,7 +2,7 @@
   "format": "frogdoc/0",
   "package": {
     "name": "lilyframe.database",
-    "version": "0.1.0"
+    "version": "0.0.1"
   },
   "pages": [
     {

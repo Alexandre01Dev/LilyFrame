@@ -13,7 +13,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { parseChromeArgs } = require('../lib/chrome-args.cjs');
 
-const VERSION = '0.1.0';
+const VERSION = '0.0.1';
 const ROOT = path.resolve(__dirname, '..', '..');
 
 function main(argv) {

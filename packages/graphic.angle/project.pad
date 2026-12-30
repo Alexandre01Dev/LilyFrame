@@ -6,7 +6,7 @@
 //     native graphic_angle { osx-arm64 = "native/libgraphic_angle.dylib" }
 // It draws nothing itself: lilyframe.webgl does.
 project graphic.angle {
-    version     = "0.1.0"
+    version     = "0.0.1"
     froglet     = "0.1"
     description = "ANGLE loaded at run time (the system's own on macOS): whether it is there, what it is, its renderer"
     license     = "AGPL-3.0-only"

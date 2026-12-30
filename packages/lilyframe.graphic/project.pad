@@ -1,7 +1,7 @@
 // lilyframe.graphic: WebGL2 with helpers, for your own renderer in a page. The shaders are .dew files or GLSL written
 // by hand (graphic.shader, in frog); the raw context is always there (std.webgl, in frog).
 project lilyframe.graphic {
-    version     = "0.1.0"
+    version     = "0.0.1"
     froglet     = "0.1"
     description = "WebGL2 with helpers: programs, geometry, textures, targets and passes, and the raw context under them"
     license     = "AGPL-3.0-only"

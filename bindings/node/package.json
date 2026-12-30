@@ -1,7 +1,7 @@
 {
   "license": "AGPL-3.0-only",
   "name": "lilyframe",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "LilyFrame pages in Node and Deno: laid out, run and drawn in memory",
   "type": "module",
   "exports": { "types": "./lilyframe.d.ts", "default": "./lilyframe.mjs" },

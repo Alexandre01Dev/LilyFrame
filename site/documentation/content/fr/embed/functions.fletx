@@ -1,4 +1,4 @@
-// from: d4656d5c
+// from: 8b4c9b24
 include std.dom;
 import site.{Page, Lead, Code, Xref};
 
@@ -14,7 +14,7 @@ export fun App(): Node {
             <thead><tr><th>Fonction</th><th>Paramètres</th><th>Ce qu’elle fait</th></tr></thead>
             <tbody>
                 <tr><td><code>lfe_abi_version</code></td><td><code>uint32_t (void)</code></td><td>L’ABI avec laquelle la bibliothèque a été construite. Comparez-la à <code>LFE_ABI_VERSION</code>.</td></tr>
-                <tr><td><code>lfe_version</code></td><td><code>const char *(void)</code></td><td>La version de la bibliothèque, <code>"0.1.0"</code>.</td></tr>
+                <tr><td><code>lfe_version</code></td><td><code>const char *(void)</code></td><td>La version de la bibliothèque, <code>"0.0.1"</code>.</td></tr>
                 <tr><td><code>lfe_status_text</code></td><td><code>(status)</code></td><td>Ce que veut dire un statut, en anglais. Jamais <code>NULL</code>.</td></tr>
                 <tr><td><code>lfe_last_error</code></td><td><code>(buffer, capacity, length)</code></td><td>La phrase du dernier échec de ce fil, coupée à <code>capacity - 1</code> octets, terminée par un NUL.</td></tr>
                 <tr><td><code>lfe_init</code></td><td><code>(abi, options)</code></td><td>Facultatif, une fois, avant la première vue : où sont la bibliothèque des scripts, le dossier de stockage, <code>frog</code> et le programme des pages du web. <code>NULL</code> garde les réglages par défaut. Un second appel, ou un appel après une vue, dit <code>LFE_ALREADY_SET</code>.</td></tr>

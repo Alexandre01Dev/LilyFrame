@@ -2,7 +2,7 @@
 // navigation (go, replace, back, the browser's Back), links, the current page's view and guard hooks. It knows no
 // role, no page syntax and no layout: an app adds those on top.
 project lily.router {
-    version     = "0.1.0"
+    version     = "0.0.1"
     froglet     = "0.1"
     description = "LilyFrame's router: address patterns with typed parameters, navigation, links, guards"
     license = "AGPL-3.0-only"

@@ -121,7 +121,7 @@ typedef struct lfe_machine {
 
 /* The ABI the library was built with: compare it with LFE_ABI_VERSION. */
 LFE_API uint32_t lfe_abi_version(void);
-/* The library's version, "0.1.0": a constant. */
+/* The library's version, "0.0.1": a constant. */
 LFE_API const char *lfe_version(void);
 /* What a status means, in English: a constant, never NULL. */
 LFE_API const char *lfe_status_text(uint32_t status);

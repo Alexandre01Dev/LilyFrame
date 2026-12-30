@@ -2,7 +2,7 @@
 # plateforme, et enregistrer un parcours dans l'app lancée.
 [module]
 id = "lily.tests"
-version = "0.1.0"
+version = "0.0.1"
 runtime = "data"
 
 [contributes]
