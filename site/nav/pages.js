@@ -17,6 +17,8 @@ export const PAGES = {
   compare: { url: 'compare/', ready: true, next: 'demos', en: ['Compare', 'Less memory, one engine, the same app.'], fr: ['Comparer', 'Moins de mémoire, un seul moteur, la même app.'] },
   demos: { url: 'demos/', ready: false, next: 'unbound', en: ['Demos', 'Real programs, filmed as they run.'], fr: ['Démonstrations', 'De vrais programmes, filmés en marche.'] },
   enterprise: { url: 'enterprise/', ready: true, next: 'compare', en: ['Enterprise', 'Keep your PCs, change the software.'], fr: ['Entreprises', 'Gardez vos PC, changez vos logiciels.'] },
+  // (in the bar where there is room for it, and in the menu of a phone and at the foot everywhere: nav.css and design/nav/nav.fletx)
+  licence: { url: 'licence/', ready: true, next: 'enterprise', en: ['Licences', 'Free, or on quote: find yours.'], fr: ['Licences', 'Gratuite, ou sur devis\u00a0: trouvez la vôtre.'] },
   // (the documentation is a site of its own, built beside this one: the language is in its path. On a page that has a guide, below, that one takes its place)
   docs: { url: 'docs/{lang}/learn/index.html', near: 'make', ready: true, en: ['Documentation', 'Your first app, then all the rest.'], fr: ['Documentation', 'Votre première app, puis tout le reste.'] },
   unbound: { url: 'computer/page/', beside: true, ready: true, next: 'scalpel', en: ['Unbound', 'For the app you already have.'], fr: ['Unbound', 'Pour l’application que vous avez déjà.'] },
@@ -27,7 +29,7 @@ export const PAGES = {
 }
 export const GROUPS = { make: { en: 'Create', fr: 'Créer' }, place: { en: 'Embed', fr: 'Intégrer' } }
 /** The bar from left to right: a group opens its pages, a page is a link. */
-export const BAR = ['make', 'place', 'froglet', 'compare', 'demos', 'enterprise', 'docs'], BESIDE = ['unbound', 'scalpel'], GUIDES = ['invisible', 'guide']
+export const BAR = ['make', 'place', 'froglet', 'compare', 'demos', 'enterprise', 'licence', 'docs'], BESIDE = ['unbound', 'scalpel'], GUIDES = ['invisible', 'guide']
 
 const plan = new URLSearchParams(location.search).has('plan')
 export const ready = id => plan || PAGES[id].ready

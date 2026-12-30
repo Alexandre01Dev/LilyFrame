@@ -23,7 +23,7 @@ export const strings = {
       album: { name: 'Software', title: 'See what stays in memory', text: 'A closed album should keep nothing. Here, the pictures it forgets pile up.', links: [['scalpel/', 'Try Scalpel']] },
     },
     partner: { title: 'Let’s start with one screen.', text: ['A program made in-house years ago, one you sell to your customers, an Electron app that has grown heavy: show us the one you would like to change.', 'You pick the screen and the action that matters. We rebuild it with you, we measure before and after on one of your PCs, and you keep the results.'], write: 'Write to us', bring: 'What helps us answer', list: ['a picture of the screen', 'what the program is written in', 'the age of your PCs and their memory', 'the number of machines'] },
-    licence: { title: 'Licensing and pricing', text: 'LilyFrame, Unbound and Scalpel are available under AGPLv3 regardless of revenue. For proprietary apps, Community is free in production below €1 million in consolidated group revenue for the last completed financial year. Enterprise pricing and any support depend on your agreement.', link: 'Compare licences and see examples' },
+    licence: { title: 'Licensing and pricing', text: 'LilyFrame, Unbound and Scalpel are available under AGPLv3 regardless of revenue. For proprietary apps, Community is free in production below €1 million in consolidated group revenue for the last completed financial year. Enterprise comes with priority support: your agreement sets the price and the time to answer.', link: 'Compare licences and see examples' },
   },
   fr: {
     page: 'LilyFrame pour les entreprises', about: 'Des logiciels métier neufs, assez légers pour les PC que vous avez déjà. Nous les construisons avec votre équipe, en commençant par un écran.',
@@ -45,7 +45,7 @@ export const strings = {
       album: { name: 'Logiciels', title: 'Repérez la mémoire retenue', text: 'Un album fermé ne devrait rien garder. Ici, les photos oubliées s’empilent.', links: [['scalpel/', 'Essayer Scalpel']] },
     },
     partner: { title: 'Commençons par un écran.', text: ['Un logiciel fait en interne il y a des années, un logiciel que vous vendez, une app Electron devenue lourde : montrez-nous celui que vous aimeriez changer.', 'Vous choisissez l’écran et le geste qui compte. Nous le refaisons avec vous, nous mesurons avant et après sur un de vos PC, et vous gardez les résultats.'], write: 'Nous écrire', bring: 'Ce qui nous aide à répondre', list: ['une image de l’écran', 'le langage du logiciel', 'l’âge de vos PC et leur mémoire', 'le nombre de postes'] },
-    licence: { title: 'Licences et tarifs', text: 'LilyFrame, Unbound et Scalpel sont disponibles sous AGPLv3 sans plafond de chiffre d’affaires. Pour une application propriétaire, Community est gratuite en production si le chiffre d’affaires consolidé du groupe est inférieur à un million d’euros sur le dernier exercice clos. Le contrat Enterprise précise le tarif et le support éventuel.', link: 'Comparer les licences et voir des exemples' },
+    licence: { title: 'Licences et tarifs', text: 'LilyFrame, Unbound et Scalpel sont disponibles sous AGPLv3 sans plafond de chiffre d’affaires. Pour une application propriétaire, Community est gratuite en production si le chiffre d’affaires consolidé du groupe est inférieur à un million d’euros sur le dernier exercice clos. Enterprise comprend un support prioritaire : le contrat fixe le tarif et le délai de réponse.', link: 'Comparer les licences et voir des exemples' },
   },
 }
 export { MAIL }
