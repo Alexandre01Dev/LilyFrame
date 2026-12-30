@@ -1078,13 +1078,13 @@ impl Driver {
                     }
                     "fill" => {
                         let text = t(0).ok_or("fill: a text")?;
-                        let mut v = vec![Do::Click(cx, cy, 0, 1), Do::Press("Control+A".into()), Do::Press("Backspace".into())];
+                        let mut v = vec![Do::Click(cx, cy, 0, 1), Do::Press("ControlOrMeta+A".into()), Do::Press("Backspace".into())];
                         if !text.is_empty() {
                             v.push(Do::Type(text));
                         }
                         Outcome::Done(v, 2)
                     }
-                    "clear" => Outcome::Done(vec![Do::Click(cx, cy, 0, 1), Do::Press("Control+A".into()), Do::Press("Backspace".into())], 2),
+                    "clear" => Outcome::Done(vec![Do::Click(cx, cy, 0, 1), Do::Press("ControlOrMeta+A".into()), Do::Press("Backspace".into())], 2),
                     "type" | "pressSequentially" => Outcome::Done(vec![Do::Click(cx, cy, 0, 1), Do::Type(t(0).ok_or("a text")?)], 2),
                     "press" => Outcome::Done(vec![Do::Click(cx, cy, 0, 1), Do::Press(t(0).ok_or("a key")?)], 2),
                     other => return Err(format!("{loc}.{other}() is not supported")),
