@@ -4,6 +4,7 @@ import site.{Page, Lead, Run, Code, Excerpt, Shot};
 export fun App(): Node {
     return <Page>
         <Lead>One node, <code>LilyFrameView</code>, shows a page over a 2D or a 3D scene. It works from C# and from GDScript.</Lead>
+        <p>Check that <code>frog help</code> lists <code>embed</code> before using these commands. The B17 native CLI does not include it.</p>
         <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion">
             The page that the Godot example shows, as the library draws it.
         </Shot>
@@ -29,6 +30,6 @@ export fun App(): Node {
         <h2>The whole example</h2>
         <Excerpt id="embed/godot" file="World.cs"/>
         <Run command={"bash bindings/run.sh godot hud"} on="macOS"/>
-        <p>An exported game reads its pages from the disk, beside the executable. Build them there with <code>frog embed --release</code>.</p>
+        <p>An exported game reads its pages from the disk, beside the executable. Build them there with <code>frog embed --release ui</code>.</p>
     </Page>;
 }

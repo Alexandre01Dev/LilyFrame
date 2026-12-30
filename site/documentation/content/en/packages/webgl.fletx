@@ -13,6 +13,7 @@ export fun App(): Node {
         <p>Built and tested on macOS with Apple silicon. Build the two small libraries into your project, from the folder of your project:</p>
         <Run command={"sh ../LilyFrame/packages/graphic.angle/build-native.sh \"$PWD\"\nsh ../LilyFrame/packages/lilyframe.webgl/build-native.sh \"$PWD\""} on="macOS"/>
         <Excerpt id="packages/webgl" file="project.pad"/>
+        <p>Run both commands from <code>notes</code> with Cargo and its dependencies cached. Use the same revision for the libraries and packages. An older library can lack <code>ga_owner</code> and trigger <code>FLET3103</code>. Return to the parent folder before running the example commands.</p>
         <p>They load ANGLE, the library that browsers draw with, from the copy that macOS keeps.</p>
 
         <h2>Draw</h2>

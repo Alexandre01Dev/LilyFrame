@@ -17,7 +17,7 @@ export const strings = {
     asks: { title: 'What each app needs', say: 'In pink, what changes. The rest stays as it is.', pick: 'The kind of app', families: {
       electron: ['Electron', 'Nothing to change in its code: one command opens its folder.', 'macOS first'],
       tauri: ['Tauri 2', 'Change the runtime: two lines in Cargo.toml, two in main.rs. Then build again.', 'Windows'],
-      webview2: ['WebView2', 'Tell the app where Unbound is. The app itself is not modified.', 'Windows'],
+      webview2: ['WebView2', 'On Windows, point the app to the separate WebView2 runtime. The general launcher can detect WebView2 but cannot start it.', 'Windows'],
       cef: ['CEF', 'CEF is the Chromium that some programs carry. Unbound’s library takes the place of <code>libcef.dll</code>.', 'Windows, with OBS Studio'] } },
     stream: { name: 'OBS Studio, lighter', say: 'The chat and the alert are a web page, laid over the game. OBS draws it with CEF. Here, Unbound takes its place.', sides: ['With Unbound', 'With CEF'], unit: 'MB', many: 'processes',
       note: 'One web page in the scene. Private memory, OBS included, measured on 12 December 2026 on Windows 11. The scene is drawn for this page.', picture: 'The window of OBS Studio: a game, and over it a chat and an alert that are a web page',
@@ -33,7 +33,7 @@ export const strings = {
     asks: { title: 'Ce qu’il faut à chaque application', say: 'En rose, ce qui change. Le reste ne bouge pas.', pick: 'Le genre d’application', families: {
       electron: ['Electron', 'Rien à changer dans son code\u00a0: une commande ouvre son dossier.', 'macOS d’abord'],
       tauri: ['Tauri 2', 'Changez le moteur d’exécution\u00a0: deux lignes dans Cargo.toml, deux dans main.rs. Puis recompilez.', 'Windows'],
-      webview2: ['WebView2', 'Dites à l’application où se trouve Unbound. Elle n’est pas modifiée.', 'Windows'],
+      webview2: ['WebView2', 'Sous Windows, indiquez à l’application le dossier du moteur WebView2 séparé. Le lanceur général détecte WebView2 sans pouvoir le démarrer.', 'Windows'],
       cef: ['CEF', 'CEF est le Chromium que certains logiciels embarquent. La bibliothèque d’Unbound prend la place de <code>libcef.dll</code>.', 'Windows, avec OBS Studio'] } },
     stream: { name: 'OBS Studio, allégé', say: 'Le chat et l’alerte sont une page web, posée sur le jeu. OBS la dessine avec CEF. Ici, Unbound prend sa place.', sides: ['Avec Unbound', 'Avec CEF'], unit: 'Mo', many: 'processus',
       note: 'Une page web dans la scène. Mémoire privée, OBS compris, mesurée le 12\u00a0décembre\u00a02026 sous Windows 11. La scène est dessinée pour cette page.', picture: 'La fenêtre d’OBS Studio\u00a0: un jeu, et par-dessus un chat et une alerte qui sont une page web',

@@ -1,4 +1,4 @@
-// from: a0903606
+// from: f2ffdcf9
 include std.dom;
 import site.{Page, Lead, Window, Example, Excerpt, Change, Folder, Term, Xref, Recap, Try, Answer};
 
@@ -17,8 +17,7 @@ export fun App(): Node {
         <h2>Un cadran immobile</h2>
         <Example id="learn/02-timer/1-dial"/>
         <p>
-            <strong>À vous.</strong> Cliquez sur le nombre <code>240</code> dans le code, et écrivez <code>90</code> à la
-            place. Le temps et le cercle changent ensemble.
+            <strong>À vous.</strong> Cliquez dans le code pour ouvrir l’éditeur. Sélectionnez <code>240</code> sur la ligne de <code>left</code> et tapez <code>90</code>. Le cadran de cette étape passe de <em>4:00</em> à <em>1:30</em> et le cercle se raccourcit. Le minuteur complet en haut de la page garde son propre réglage.
         </p>
         <p>
             <code>state left = 240;</code> garde le nombre de secondes qui restent. Un <Term id="state">état</Term> est une

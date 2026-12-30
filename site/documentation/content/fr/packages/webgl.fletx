@@ -1,4 +1,4 @@
-// from: e5ffc473
+// from: 1f374b6a
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Shot, Xref};
 
@@ -14,6 +14,7 @@ export fun App(): Node {
         <p>Construit et essayé sur macOS avec une puce Apple. Construisez les deux petites bibliothèques dans votre projet, depuis son dossier :</p>
         <Run command={"sh ../LilyFrame/packages/graphic.angle/build-native.sh \"$PWD\"\nsh ../LilyFrame/packages/lilyframe.webgl/build-native.sh \"$PWD\""} on="macOS"/>
         <Excerpt id="packages/webgl" file="project.pad"/>
+        <p>Lancez les deux commandes depuis <code>notes</code> avec Cargo et ses dépendances en cache. Utilisez la même révision pour les bibliothèques et les paquets. Une ancienne bibliothèque peut manquer du symbole <code>ga_owner</code> et produire <code>FLET3103</code>. Revenez dans le dossier parent avant les commandes de l’exemple.</p>
         <p>Elles chargent ANGLE, la bibliothèque avec laquelle dessinent les navigateurs, depuis la copie que garde macOS.</p>
 
         <h2>Dessiner</h2>

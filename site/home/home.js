@@ -107,6 +107,8 @@ document.addEventListener('visibilitychange', turn)
 const aim = back > 0 ? null : document.getElementById(location.hash.slice(1)); if (aim) aim.scrollIntoView()
 // (the machine is measured first, alone: twelve pictures. What it can do decides how the first screen begins, and how the sections below are drawn)
 for (const t0 = performance.now(); perf.why === 'the beginning' && performance.now() - t0 < 900 && !document.hidden;) await new Promise(r => requestAnimationFrame(r))
+// A link to the editor should not wait for the full illustration above it.
+if (aim?.id === 'start') void bring('start')
 page.pond = await script('./top/top.js').then(() => ({})).catch(e => { console.warn('top: the first screen stays still,', e); return {} }); visibility()
 await rest()
 for (const id in WHERE) { const e = $('#' + id); away.observe(e); perf.near(e, () => { wanted.add(id); next() }, '1100px 0px') }

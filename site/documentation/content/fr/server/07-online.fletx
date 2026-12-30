@@ -1,4 +1,4 @@
-// from: 1d0aaecb
+// from: aa83624b
 include std.dom;
 import site.{Page, Lead, Example, Excerpt, Code, Run, Care, Folder, Recap, Try, Answer, Xref};
 
@@ -14,7 +14,7 @@ export fun App(): Node {
             l’extérieur, au démarrage du serveur.
         </p>
         <p>
-            <code>frog build --role server</code> fait <code>notes-server</code>. Il n’a besoin ni de frog, ni de Node, ni de Go. Gardez les dossiers <code>web</code> et <code>build</code> à
+            <code>frog build --role server -o notes-server</code> fait <code>notes-server</code>. Il n’a besoin ni de frog, ni de Node, ni de Go. Gardez les dossiers <code>web</code> et <code>build</code> à
             côté de lui, et construisez-le dans le dossier où il restera : la permission de charger <code>liblilykit</code> nomme cet endroit.
         </p>
 

@@ -3,6 +3,7 @@
 // page change when only the frame or another page did.
 import path from "node:path";
 import { Element, Text, parse, serialize } from "./document.mjs";
+import { inlineType, paint } from "../shell/parts/paint.js";
 import { hold } from "./french.mjs";
 
 /**
@@ -21,6 +22,15 @@ export async function finish(id, { html, facts }, { pages, frame, block, live, t
     const words = pages.wordsOf(id);
     const content = parse(html).firstElementChild;
     for (const place of content.querySelectorAll("[data-fill]")) place.replaceWith(...(await frame.call(place.getAttribute("data-fill"))).childNodes);
+    // Paint short expressions before inserting the numbered blocks. File names,
+    // keyboard labels and other literal words keep their ordinary code style.
+    for (const code of content.querySelectorAll("code")) {
+        if (code.parentElement?.localName === "pre" || code.firstElementChild) continue;
+        const text = code.textContent, type = inlineType(text);
+        if (!type) continue;
+        const ink = parse(paint(text, type));
+        if (ink.textContent === text) code.replaceChildren(...ink.childNodes);
+    }
     for (const figure of content.querySelectorAll("figure[data-example], figure[data-code]")) {
         const drawn = await block(figure);
         if (drawn) figure.replaceWith(parse(drawn));
@@ -70,7 +80,7 @@ export async function finish(id, { html, facts }, { pages, frame, block, live, t
     const filed = new Set();
     const planned = new Set();
     const folder = path.posix.dirname(id);
-    const place = (target) => (root ? `${root}${language}/${target}.html` : `${path.posix.relative(folder, target)}.html`);
+    const place = (target) => (root ? `${root}${language}/${target}.html` : path.posix.relative(folder, target + ".html"));
     /** The way to a page or a code of the site, "" when the page is only planned, null when it is no address of ours. */
     const way = (address, element) => {
         const [, kind, name, anchor] = /^(page|diag|lang|site):([^#]*)(#.*)?$/.exec(address) ?? [];

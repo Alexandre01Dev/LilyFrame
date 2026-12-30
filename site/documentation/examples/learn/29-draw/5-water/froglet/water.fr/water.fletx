@@ -6,7 +6,9 @@ export fun App(): Node {
     const canvas = <canvas role="img"
         aria-label="De l’eau. Cliquez pour jeter une pierre."/>;
     const gl = webgl2(canvas);
-    if (gl == null) { return canvas; }
+    if (gl == null) {
+        return <p>WebGL 2 est indisponible. Essayez un autre navigateur.</p>;
+    }
     const card = prepare(gl);
     var x = 0.8;
     var y = 0.5;

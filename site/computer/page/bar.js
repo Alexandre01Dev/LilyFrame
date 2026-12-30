@@ -38,6 +38,7 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
   const group = (name, links) => `<details class="tool-group"><summary>${name}</summary><div class="tool-links">${links.join('')}</div></details>`
   const tools = [
     group('Applications', [
+      link('tools', 'Frog Tools', guide('tools')),
       link('detect', say('Identifier le moteur', 'Identify the engine'), guide('detect')),
       link('electron', say('Intégrer Electron', 'Integrate Electron'), guide('electron')),
       link('hosts', say('Tauri et autres applications', 'Tauri and other apps'), guide('hosts')),

@@ -1,4 +1,4 @@
-// from: 2eb891b2
+// from: 099645a5
 include std.dom;
 import site.{Page, Lead, Run, Care, Xref};
 
@@ -14,18 +14,19 @@ export fun App(): Node {
         <p><code>frog new</code> écrit un projet avec un premier écran. Pour une page à vous en HTML, il n’y a rien à créer : <code>froglight --site notes</code> ouvre le dossier.</p>
 
         <h2>Pendant que vous écrivez</h2>
-        <Run command={"frog check --no-fix notes/notes.fletx"} answer={"OK notes.fletx (132 functions, 3277 instructions)"}/>
+        <p>Placez-vous dans le dossier qui contient <code>notes</code> de la <Xref page="learn/01-window">leçon 1</Xref>. Cherchez <code>OK notes.fletx</code>. Les nombres dépendent de la version du compilateur.</p>
+        <Run command={"frog check --no-fix notes/notes.fletx"} answer={"OK notes.fletx (124 functions, 3005 instructions)"}/>
         <Run command={"frog build --target web notes -o out"}/>
-        <Run command={"froglight --site notes --watch"}/>
-        <p><code>--watch</code> suit le dossier : enregistrez un fichier et la fenêtre suit.</p>
-        <Care><code>frog check</code> sans <code>--no-fix</code> répare ce dont il est sûr, et l’écrit dans vos fichiers. Avec <code>--no-fix</code>, il ne fait que lire. Pour voir les réparations d’abord, employez <code>frog check --dry-run</code>.</Care>
+        <Run command={"froglight --site out --watch"}/>
+        <p><code>--watch</code> surveille <code>out</code>. Après avoir enregistré un fichier Froglet, relancez la compilation dans un autre terminal. En HTML seul, surveillez directement <code>notes</code>.</p>
+        <Care><code>frog check</code> sans <code>--no-fix</code> répare ce dont il est sûr, et l’écrit dans vos fichiers. Avec <code>--no-fix</code>, il ne fait que lire. Vérifiez vous-même les propositions marquées <code>not applied</code>. Après la modification, relancez la vérification. Pour voir les changements avant de les appliquer, employez <code>frog check --dry-run notes/notes.fletx</code>.</Care>
 
         <h2>Quand quelque chose est refusé</h2>
         <table>
             <thead><tr><th>Commande</th><th>Ce qu’elle fait</th></tr></thead>
             <tbody>
                 <tr><td><code>frog explain FLET1771</code></td><td>dit ce que veut dire un code d’erreur, avec un exemple</td></tr>
-                <tr><td><code>frog fix --dry-run notes/notes.fletx</code></td><td>montre les réparations certaines, n’écrit rien</td></tr>
+                <tr><td><code>frog fix --dry-run notes/notes.fletx</code></td><td>affiche les corrections et les suggestions sans écrire</td></tr>
                 <tr><td><code>frog doctor</code></td><td>vérifie que les outils de votre ordinateur sont là</td></tr>
             </tbody>
         </table>
@@ -48,14 +49,16 @@ export fun App(): Node {
         <p>Elles se font dans l’ordre où vous les écrivez. Voir <Xref page="froglight/hands">par commande</Xref>.</p>
 
         <h2>Essayer et mesurer</h2>
-        <Run command={"froglight --site notes --test notes.test.flet"}/>
-        <Run command={"frog test"}/>
-        <Run command={"froglight --site notes --memory"}/>
-        <Run command={"froglight --site notes --inspect"} on="macOS, Windows"/>
+        <p>Enregistrez <code>notes.test.flet</code> à côté de <code>out</code> comme dans <Xref page="froglight/tests">les tests de page</Xref>.</p>
+        <Run command={"froglight --site out --test notes.test.flet"}/>
+        <p>Pour les fonctions Froglet, utilisez <code>frog test</code>. Avec le dossier <code>crossing</code> de la <Xref page="learn/14-modules">leçon 14</Xref>, lancez cette commande depuis son dossier parent.</p>
+        <Run command={"frog test crossing"}/>
+        <Run command={"froglight --site out --memory"}/>
+        <Run command={"froglight --site out --inspect"} on="macOS, Windows"/>
         <p>La première lance un test qui clique dans la fenêtre, la deuxième les fonctions <code>test…</code> de vos fichiers <code>_test.flet</code>, la troisième dit ce que la fenêtre garde, la dernière ouvre <Xref page="froglight/inspector">l’inspecteur</Xref>.</p>
 
         <h2>Donner</h2>
-        <Run command={"froglight --site notes --app --build notes.lfb"}/>
+        <Run command={"froglight --site out --app --build notes.lfb"}/>
         <Run command={"froglight notes.lfb --app"}/>
         <p>Les étapes autour de ces deux-là sont dans <Xref page="guides/release">Préparer une version</Xref>. Toutes les options de la fenêtre sont dans <Xref page="froglight/options">les options</Xref>, et les permissions dans <Xref page="reference/permissions">leur liste</Xref>.</p>
     </Page>;

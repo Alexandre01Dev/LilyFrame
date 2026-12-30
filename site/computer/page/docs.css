@@ -46,3 +46,70 @@ body[data-section=docs] .site-bar{background:var(--ground);border-bottom:1px sol
  .manual dd{padding:3px 0 15px;border:none}
  .chapters a{padding:8px 6px}
 }
+
+.manual figure:has(.stock-example){container-type:inline-size}
+.manual .stock-example{display:block;width:100%;height:100px;border:0;background:#051014}
+@container(max-width:540px){.manual .stock-example{height:158px}}
+@container(max-width:320px){.manual .stock-example{height:214px}}
+
+/* The same token names as LilyFrame's documentation, on Unbound's dark surface. */
+.manual .c-kw{color:#d1b3ff}
+.manual .c-ty{color:#8ed6ff}
+.manual .c-fn{color:#ffda8b}
+.manual .c-at,.manual .c-tg{color:#ff9ac4}
+.manual .c-st,.manual .c-good{color:#99edb6}
+.manual .c-nu{color:#ffb88a}
+.manual .c-co{color:#8fafb6;font-style:italic}
+.manual .c-op,.manual .c-pu{color:#acc5cc}
+.manual .c-pr{color:#81e6dd}
+.manual .c-bad{color:#ff998b}
+.manual :is(p,aside,dd) code{font: .88em/1.5 JB,monospace;letter-spacing:-.02em;color:#a6e2fc;background:#79bdea12;padding:.08em .3em;border-radius:5px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.manual :is(aside,details){font-size:17px;line-height:1.55}
+.manual aside{background:#122c30}
+.manual .snippet{background:#0e272c;border:1px solid #78cdbd3b;box-shadow:0 6px 24px #020e122b}
+.manual .snippet figcaption{color:#e0edea;gap:12px;min-height:44px;padding-block:6px;border-bottom:1px solid #96d4c31c}
+.manual .snippet figcaption span{min-width:0}
+.manual .snippet small{color:#a7c7c5;font:14px Fira,sans-serif}
+.manual .prompt::before{content:">_";font-weight:600;color:#89edb2;margin-right:10px}
+.manual .snippet button{margin-left:auto;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;color:#b5eddd;border:1px solid #a4d8cc33;border-radius:8px;padding:5px 11px;background:#0a1e23;white-space:nowrap;cursor:pointer}
+.manual .snippet button::before{content:"";width:10px;height:12px;border:1.5px solid;border-radius:2px;box-shadow:-3px -3px 0 -1px #0a1e23,-3px -3px 0 0 currentColor;margin-left:3px}
+.manual .snippet button:hover{background:#174039;color:#eefff6}
+.manual .copy-status{position:absolute;height:1px;width:1px;overflow:hidden;clip-path:inset(50%)}
+.manual .snippet pre{font-variant-ligatures:none;scrollbar-color:#77b7b0 #051014;scrollbar-width:thin}
+.manual .snippet pre:focus-visible{outline-offset:-3px}
+.manual .snippet pre:has([data-language=sh]){white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}
+.manual .snippet:has([data-language=answer]){border-color:#75dda139}
+.manual article details{margin:8px 0 24px;border-left:2px solid #63878c;padding-left:16px}
+.manual article summary{color:#b4d7f0;cursor:pointer}
+.manual article details p{font-size:17px}
+.manual .kit{display:flex;flex-wrap:wrap;align-items:center;gap:14px 20px;margin-top:24px}
+.manual .kit a,.manual .tool-entry{display:inline-flex;gap:12px;align-items:center;color:#0b2627;background:#a6f1c0;padding:13px 18px;font:500 17px/1.25 Fira,sans-serif;border-radius:10px;text-decoration:none}
+.manual .kit a:hover,.manual .tool-entry:hover{background:#c9ffdb;text-decoration:none}
+.manual .tool-entry::after{content:"→";font-size:22px}
+.manual .kit a::before{content:"";width:18px;height:18px;background:currentColor;clip-path:polygon(45% 0,55% 0,55% 52%,78% 29%,85% 36%,50% 71%,15% 36%,22% 29%,45% 52%,45% 0,0 0,0 75%,10% 75%,10% 90%,90% 90%,90% 75%,100% 75%,100% 100%,0 100%,0 0)}
+.manual .kit span{color:#b3cbc9;font-size:15px}
+@media(max-width:550px){
+ .manual .snippet small{display:none}
+ .manual .snippet figcaption{gap:7px;font-size:13px}
+ .manual .snippet button{padding-inline:9px;min-height:40px}
+ .manual .kit{gap:11px}
+ .manual .kit a,.manual .tool-entry{font-size:16px}
+ .manual .kit span{font-size:14px}
+ .manual article h2{scroll-margin-top:78px}
+}
+.topic-toggle{display:none}
+@media(max-width:890px){
+ .chapters{display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px}
+ .chapters strong{margin:0;font-size:17px}
+ .topic-toggle{display:flex;align-items:center;gap:10px;justify-content:space-between;font:500 15px/1.35 Fira,sans-serif;background:#153235;border-radius:8px;padding:10px 12px;color:#b1f5ce;cursor:pointer;text-align:left;max-width:51vw}
+ .topic-toggle::after{content:"";flex:none;width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+ .topic-toggle[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
+ .topic-toggle[aria-expanded=false]+div{display:none}
+ .chapters div{grid-column:1/-1}
+ .manual .snippet pre{white-space:pre-wrap;overflow-wrap:anywhere}
+ /* Move short tokens to a new line as a unit. Long strings can still wrap. */
+ .manual .snippet :is(.c-st,.c-pr,.c-kw,.c-ty,.c-fn,.c-at){display:inline-block;max-width:100%;vertical-align:top}
+ .manual article>small{display:none}
+ .manual h1{margin-top:0}
+ .manual{gap:26px;padding-top:88px}
+}

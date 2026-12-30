@@ -25,6 +25,7 @@ export function script(root, { lang = 'en' } = {}) {
   <div class="lines"><p class="name"><code>order.js</code><span>${t.change}</span></p>
     <div class="paper"><ol aria-hidden="true"></ol><textarea aria-label="${t.editor}" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="soft"></textarea><button class="attempt" type="button">${t.attempt}</button>
       <p class="foot"><span class="said"></span><button class="again" type="button" hidden>${t.back}</button></p></div></div>
+  <button type="button" class="see-order" hidden>${lang === 'fr' ? 'Voir le résultat' : 'See the result'}</button>
   <p class="heard" role="status"></p>
 </div>
 <p class="behind">${t.behind}</p><p class="quiet">${t.quiet}</p>`
@@ -68,6 +69,7 @@ export function script(root, { lang = 'en' } = {}) {
     list.innerHTML = colour(text).map((line) => `<li><span>${line || ' '}</span></li>`).join('')
     lit.forEach((line) => list.children[line - 1]?.classList.add('on'))
     $('.again').hidden = text === t.code
+    $('.see-order').hidden = text === t.code
     placed()
   }
   function say(text = '', wrong = false) { $('.said').textContent = text || t.yours; $('.foot').classList.toggle('wrong', wrong) }
@@ -170,6 +172,12 @@ export function script(root, { lang = 'en' } = {}) {
   field.addEventListener('focus', () => frame.ready(stage, address(), t.page), { once: true })
   field.addEventListener('input', () => { touched = true; code = field.value; lit = []; write(code); clearTimeout(later); later = setTimeout(() => { dark(); run() }, 420) })
   /** The word is changed under one's eyes, then the order is given again. */
+  $('.see-order').addEventListener('click', () => {
+    const sheet = $('.sheet')
+    sheet.tabIndex = -1
+    sheet.focus({ preventScroll: true })
+    sheet.scrollIntoView({ block: 'center' })
+  })
   attempt.addEventListener('click', async () => {
     const at = code.indexOf(`'${GOOD}'`) + 1, before = code.slice(0, at), after = code.slice(at + GOOD.length), letters = [...GOOD].map((_, i) => GOOD.slice(0, -1 - i)).concat([...BAD].map((_, i) => BAD.slice(0, i + 1)))
     const had = document.activeElement === attempt

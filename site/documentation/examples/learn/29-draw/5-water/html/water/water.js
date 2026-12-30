@@ -27,41 +27,52 @@ void main() {
 
 const canvas = document.querySelector("canvas");
 const gl = canvas.getContext("webgl2");
-
-// Hands the two programs to the card.
-const program = gl.createProgram();
-for (const [kind, text] of [[gl.VERTEX_SHADER, PLACES],
-  [gl.FRAGMENT_SHADER, COLOURS]]) {
-  const part = gl.createShader(kind);
-  gl.shaderSource(part, text);
-  gl.compileShader(part);
-  gl.attachShader(program, part);
+if (gl) {
+  drawWater(gl);
+} else {
+  const message = document.createElement("p");
+  message.textContent = document.documentElement.lang === "fr"
+    ? "WebGL 2 est indisponible. Essayez un autre navigateur."
+    : "WebGL 2 is unavailable. Try another browser.";
+  canvas.replaceWith(message);
 }
-gl.linkProgram(program);
-gl.useProgram(program);
-const place = (name) => gl.getUniformLocation(program, name);
-const [size, stone, age] = ["size", "stone", "age"].map(place);
-let x = 0.8, y = 0.5, thrown = -1;
 
-// The ring grows for four seconds, then the water rests.
-function turn(now) {
-  if (thrown < 0) thrown = now;
-  const seconds = (now - thrown) / 1000;
-  gl.viewport(0, 0, canvas.width, canvas.height);
-  gl.uniform2f(size, canvas.width, canvas.height);
-  gl.uniform2f(stone, x, y);
-  gl.uniform1f(age, seconds);
-  gl.drawArrays(gl.TRIANGLES, 0, 3);
-  if (seconds < 4) requestAnimationFrame(turn);
+function drawWater(gl) {
+  // Hands the two programs to the card.
+  const program = gl.createProgram();
+  for (const [kind, text] of [[gl.VERTEX_SHADER, PLACES],
+    [gl.FRAGMENT_SHADER, COLOURS]]) {
+    const part = gl.createShader(kind);
+    gl.shaderSource(part, text);
+    gl.compileShader(part);
+    gl.attachShader(program, part);
+  }
+  gl.linkProgram(program);
+  gl.useProgram(program);
+  const place = (name) => gl.getUniformLocation(program, name);
+  const [size, stone, age] = ["size", "stone", "age"].map(place);
+  let x = 0.8, y = 0.5, thrown = -1;
+
+  // The ring grows for four seconds, then the water rests.
+  function turn(now) {
+    if (thrown < 0) thrown = now;
+    const seconds = (now - thrown) / 1000;
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.uniform2f(size, canvas.width, canvas.height);
+    gl.uniform2f(stone, x, y);
+    gl.uniform1f(age, seconds);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (seconds < 4) requestAnimationFrame(turn);
+  }
+  new ResizeObserver(() => {
+    canvas.width = canvas.clientWidth * devicePixelRatio;
+    canvas.height = canvas.clientHeight * devicePixelRatio;
+    requestAnimationFrame(turn);
+  }).observe(canvas);
+  canvas.addEventListener("click", (e) => {
+    x = e.clientX / canvas.clientHeight;
+    y = 1 - e.clientY / canvas.clientHeight;
+    thrown = -1;
+    requestAnimationFrame(turn);
+  });
 }
-new ResizeObserver(() => {
-  canvas.width = canvas.clientWidth * devicePixelRatio;
-  canvas.height = canvas.clientHeight * devicePixelRatio;
-  requestAnimationFrame(turn);
-}).observe(canvas);
-canvas.addEventListener("click", (e) => {
-  x = e.clientX / canvas.clientHeight;
-  y = 1 - e.clientY / canvas.clientHeight;
-  thrown = -1;
-  requestAnimationFrame(turn);
-});

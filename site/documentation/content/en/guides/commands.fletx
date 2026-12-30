@@ -13,18 +13,19 @@ export fun App(): Node {
         <p><code>frog new</code> writes a project with a first screen. For a page of your own in HTML, there is nothing to create: <code>froglight --site notes</code> opens the folder.</p>
 
         <h2>While you write</h2>
-        <Run command={"frog check --no-fix notes/notes.fletx"} answer={"OK notes.fletx (132 functions, 3277 instructions)"}/>
+        <p>Start in the folder containing <code>notes</code> from <Xref page="learn/01-window">lesson 1</Xref>. Look for <code>OK notes.fletx</code>. The counts depend on the compiler version.</p>
+        <Run command={"frog check --no-fix notes/notes.fletx"} answer={"OK notes.fletx (124 functions, 3005 instructions)"}/>
         <Run command={"frog build --target web notes -o out"}/>
-        <Run command={"froglight --site notes --watch"}/>
-        <p><code>--watch</code> follows the folder: save a file and the window follows.</p>
-        <Care><code>frog check</code> without <code>--no-fix</code> repairs what it is sure of, and writes it in your files. With <code>--no-fix</code> it only reads. To see the repairs first, use <code>frog check --dry-run</code>.</Care>
+        <Run command={"froglight --site out --watch"}/>
+        <p><code>--watch</code> watches <code>out</code>. After saving a Froglet file, repeat the build in another terminal. For plain HTML, watch <code>notes</code> directly.</p>
+        <Care><code>frog check</code> without <code>--no-fix</code> repairs what it is sure of, and writes it in your files. With <code>--no-fix</code> it only reads. A suggestion marked <code>not applied</code> still needs your review. After editing the file, check it again. To preview changes, use <code>frog check --dry-run notes/notes.fletx</code>.</Care>
 
         <h2>When something is refused</h2>
         <table>
             <thead><tr><th>Command</th><th>What it does</th></tr></thead>
             <tbody>
                 <tr><td><code>frog explain FLET1771</code></td><td>says what an error code means, with an example</td></tr>
-                <tr><td><code>frog fix --dry-run notes/notes.fletx</code></td><td>shows the repairs that are certain, writes nothing</td></tr>
+                <tr><td><code>frog fix --dry-run notes/notes.fletx</code></td><td>previews changes and suggestions without writing</td></tr>
                 <tr><td><code>frog doctor</code></td><td>checks that the tools of your computer are there</td></tr>
             </tbody>
         </table>
@@ -47,14 +48,16 @@ export fun App(): Node {
         <p>They are done in the order in which you write them. See <Xref page="froglight/hands">by command</Xref>.</p>
 
         <h2>Try and measure</h2>
-        <Run command={"froglight --site notes --test notes.test.flet"}/>
-        <Run command={"frog test"}/>
-        <Run command={"froglight --site notes --memory"}/>
-        <Run command={"froglight --site notes --inspect"} on="macOS, Windows"/>
+        <p>Save <code>notes.test.flet</code> beside <code>out</code> as shown in <Xref page="froglight/tests">page tests</Xref>.</p>
+        <Run command={"froglight --site out --test notes.test.flet"}/>
+        <p>Use <code>frog test</code> for Froglet functions. With the <code>crossing</code> folder from <Xref page="learn/14-modules">lesson 14</Xref>, run this command from its parent folder.</p>
+        <Run command={"frog test crossing"}/>
+        <Run command={"froglight --site out --memory"}/>
+        <Run command={"froglight --site out --inspect"} on="macOS, Windows"/>
         <p>The first runs a test that clicks in the window, the second the <code>test…</code> functions of your <code>_test.flet</code> files, the third says what the window holds, the last opens <Xref page="froglight/inspector">the inspector</Xref>.</p>
 
         <h2>Hand over</h2>
-        <Run command={"froglight --site notes --app --build notes.lfb"}/>
+        <Run command={"froglight --site out --app --build notes.lfb"}/>
         <Run command={"froglight notes.lfb --app"}/>
         <p>The steps around these two are in <Xref page="guides/release">Prepare a release</Xref>. Every option of the window is in <Xref page="froglight/options">the options</Xref>, and the permissions in <Xref page="reference/permissions">their list</Xref>.</p>
     </Page>;

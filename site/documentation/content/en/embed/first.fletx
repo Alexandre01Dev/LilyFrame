@@ -4,6 +4,7 @@ import site.{Page, Lead, Run, Excerpt, Folder, Shot, Xref, Care};
 export fun App(): Node {
     return <Page>
         <Lead>Forty lines of C open a page and write its picture in a file. It takes about five minutes.</Lead>
+        <p>Check that <code>frog help</code> lists <code>embed</code> before using these commands. The B17 native CLI does not include it.</p>
         <Shot src="examples/embed/first/output/first.png" alt="A dark green card that says Hello, Lily, and under it: This page is inside a C program">
             The picture that the program below writes.
         </Shot>
