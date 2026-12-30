@@ -1,0 +1,8 @@
+import haptics.{vibrate};
+
+fun save(name: String): String {
+    const felt = vibrate(20)
+    return if (felt) name + " saved, with a tap" else name + " saved"
+}
+
+print(save("Lotus"))

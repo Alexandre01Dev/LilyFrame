@@ -1,0 +1,29 @@
+/* This site is made in LilyFrame, and in Froglet: one button, as it is written, as it is compiled, as it is received. The panel at the left, the words at the right. */
+.made{position:relative;overflow:hidden;display:grid;grid-template-columns:minmax(0,1.28fr) minmax(0,.72fr);gap:36px clamp(36px,5vw,90px);align-items:center;padding:clamp(64px,9vh,110px) var(--marge);background:#07161B;color:#EFF7F2}
+.made h2{font-weight:500;font-size:clamp(36px,4.1vw,62px);line-height:1.04;letter-spacing:-.036em;text-wrap:balance}.made h2 small{display:block;margin-top:.22em;font-weight:500;font-size:.56em;line-height:1.15;letter-spacing:-.028em;color:#F78BB6}
+.made .lead{margin-top:22px;max-width:29em;font-size:clamp(18px,1.4vw,20.5px);line-height:1.55;color:#D5E6E2;text-wrap:pretty}.made .lead code{font:400 .9em/1 JB,monospace;color:#FFD27A}
+.made .links{display:flex;flex-wrap:wrap;gap:12px 26px;margin-top:24px;font-size:16.5px}.made .links a{color:#EFF7F2;text-decoration:underline;text-decoration-color:#A9C6C380;text-underline-offset:5px}
+.made :is(a,button):focus-visible{outline:3px solid #FFCF5C;outline-offset:3px;border-radius:9px}
+
+.made .panel{display:grid;grid-template-rows:auto minmax(0,1fr);height:clamp(500px,39vw,600px);overflow:hidden;border-radius:18px;background:radial-gradient(ellipse at 26% 0%,#2E8C97,#17414A 46%,#12333C)}
+.made .drawn{display:flex;align-items:center;justify-content:center;gap:20px;padding:20px 24px;font-size:16px;color:#D5E6E2}.made .drawn a{display:grid;place-items:center;height:52px;padding:0 24px;border-radius:14px;background:#F78BB6;color:#3B0B22;font-weight:500;font-size:18px}.made .drawn a:hover{background:#FFA3C6}.made .drawn a:focus-visible{border-radius:14px}
+.made .sheets{position:relative;margin:0 14px 14px;overflow:hidden;border-radius:12px;background:#06191F}
+.made .sheet{position:absolute;inset:0;padding:18px 22px;opacity:0;transform:scale(1.03);transition:opacity .45s,transform .7s cubic-bezier(.3,.8,.3,1),filter .45s}.made .past{transform:scale(.9,.72);filter:blur(5px)}
+.made [data-stage="0"] .source,.made [data-stage="1"] .output,.made [data-stage="2"] .packed{opacity:1;transform:none;filter:none}
+.made .sheet p{margin-bottom:6px;font-size:14.5px;line-height:1.4;color:#A9C6C3}.made pre{margin:0;font:400 13.5px/1.6 JB,monospace;font-variant-ligatures:none;white-space:pre-wrap;overflow-wrap:anywhere;color:#D5E6E2}
+.made pre i{font-style:normal}.made .key{color:#FF9CC2}.made .str{color:#FFE0A6}.made .tag{color:#8AE0A4}.made .off{color:#7F9CA3}
+.made mark{margin:0 -.1em;padding:.08em .22em;border-radius:.34em;background:#F78BB6;color:#3B0B22;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.made .source{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);grid-template-rows:auto 1fr;gap:18px 30px;overflow:auto}.made .source>:last-child{grid-column:2;grid-row:1/3}
+.made .output{display:grid;grid-template-rows:auto minmax(0,1fr)}.made .output pre{position:relative;overflow:hidden;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere;word-break:break-all;color:#5E8088;-webkit-mask:linear-gradient(transparent,#000 12%,#000 86%,transparent);mask:linear-gradient(transparent,#000 12%,#000 86%,transparent)}.made .output b{font-weight:400;color:#DDF7E4}.made .output em{font-style:normal;color:#FFD27A}
+.made .packed{display:grid;grid-template-rows:auto minmax(0,1fr) auto}.made .bytes{position:relative;min-height:0}.made canvas{position:absolute;inset:0;width:100%;height:100%}.made .packed small{margin-top:12px;font-size:14.5px;color:#A9C6C3}
+
+/* the three of them, one after the other: they are the buttons that show them */
+.made .stages{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px clamp(14px,1.6vw,24px)}
+.made .stages button{display:grid;grid-template-columns:auto 1fr;gap:0 14px;align-items:baseline;padding:16px 20px 18px;border-radius:14px;text-align:left;box-shadow:inset 0 0 0 1.5px #CFE9E424;transition:background-color .25s,box-shadow .25s}.made .stages button:hover{background:#CFE9E40F}.made .stages button:focus-visible{border-radius:14px}
+.made .stages i{grid-row:1/4;align-self:start;font-style:normal;font-weight:500;font-size:34px;line-height:1.05;color:#4FB36B}.made .stages span{font-size:17px;color:#C9DEDB}.made .stages b{font-weight:500;font-size:clamp(27px,2.7vw,42px);line-height:1.14;letter-spacing:-.032em;font-variant-numeric:tabular-nums;color:#EFF7F2;transition:color .25s}.made .stages small{font-size:16px;color:#A9C6C3}
+.made .stages [aria-checked=true]{background:#123A44;box-shadow:inset 0 0 0 1.5px #4FB36B}.made .stages [aria-checked=true] b{color:#7ED99A}
+.made .small{grid-column:1/-1;padding-top:24px;border-top:1px solid #CFE9E424;font-size:15.5px;line-height:1.5;color:#A9C6C3}.made .small p{max-width:66em;text-wrap:pretty}
+@media(min-width:981px){.made .panel{order:-1}}
+@media(max-width:980px){.made{grid-template-columns:minmax(0,1fr)}.made .panel{height:560px}}
+@media(max-width:700px){.made .panel{height:600px;border-radius:16px}.made .drawn{padding:16px;gap:14px}.made .sheets{margin:0 8px 8px}.made .sheet{padding:14px}.made .source{display:block}.made .source>*+*{margin-top:16px}.made pre{font-size:12.5px}.made .output pre{font-size:11.5px}.made .stages{grid-template-columns:minmax(0,1fr)}.made .stages button{padding:12px 16px 14px}}
+@media(prefers-reduced-motion:reduce){.made *{transition:none!important}}

@@ -1,0 +1,14 @@
+export abstract fun vibrate(ms: Int32): Bool
+
+@platform(ios)
+extern "swift:Haptics" fun tap(ms: Int32): Bool
+@platform(ios)
+export fun vibrate(ms: Int32): Bool { return tap(ms) }
+
+@platform(android)
+extern "kotlin:pond.Haptics" fun buzz(ms: Int32): Bool
+@platform(android)
+export fun vibrate(ms: Int32): Bool { return buzz(ms) }
+
+@platform(desktop, web)
+export fun vibrate(ms: Int32): Bool { return false }

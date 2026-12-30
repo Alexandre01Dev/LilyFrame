@@ -1,0 +1,5 @@
+project pond {
+    include std
+    startup = "main.flet"
+    platforms desktop, mobile, web
+}

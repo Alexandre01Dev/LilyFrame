@@ -12,3 +12,5 @@ node -e '
 const fs = require("fs"), [from, to] = process.argv.slice(1), page = fs.readFileSync(from + "/index.html", "utf8"), all = page.match(/<!--fletx-templates-->([\s\S]*?)<!--\/fletx-templates-->/); if (!all) throw Error("no templates in the built page")
 fs.writeFileSync(to + "/main.js", `{const t=document.createElement("div");t.hidden=true;t.innerHTML=${JSON.stringify(all[1].trim())};document.body.append(t)}\n` + fs.readFileSync(from + "/main.js", "utf8"))' $B $A
 cp $D/ecrans/froglet/mirrors.webp $D/ecrans/froglet/map-wide.jpg $D/ecrans/froglet/map-tall.jpg $D/ecrans/froglet/game-lit.webp $D/ecrans/froglet/game-dark.webp $A/
+# the section that says how this page is made shows these very files
+node $A/../tools/made.mjs | head -1
