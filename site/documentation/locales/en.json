@@ -59,7 +59,7 @@
     "window.pixels": "{name} pixels wide",
     "window.light": "The light of the page",
     "yet.label": "Coming soon.",
-    "install.notYet": "LilyFrame and Froglet cannot be downloaded yet.",
+    "install.notYet": "FrogLight, the engine of LilyFrame, cannot be downloaded yet. Froglet can: https://froglet.run/en/install",
     "install.since": "Released on {date}.",
     "install.files": "All the files",
     "theme.label": "Night or day",
