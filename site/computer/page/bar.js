@@ -1,4 +1,5 @@
 // Unbound has its own section navigation. The footer leads back to the LilyFrame project.
+import { names } from '../../nav/names.js'
 const LANGUAGES = { en: 'English', fr: 'Français' }
 const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>'
 const strings = {
@@ -102,4 +103,5 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
   const examples = ['script','depth','motion','soon'].map(id => link(id, labels[sections.indexOf(id)]))
   const demos = `<nav class="demo-links" aria-label="${say('Démonstrations','Demos')}"><strong>${say('Démonstrations','Demos')}</strong>${examples.join('')}</nav>`
   foot.innerHTML = `${demos}<div class="rows"><div><div class="logo">${LOGO}LilyFrame</div><p>${f.say}</p><p class="by">${f.by}</p></div>${[f.learn, f.around, f.project].map(list).join('')}</div><p class="last"><span>© 2026 Alexandre Taillet</span><span>${f.licence}</span><span>${f.made}</span></p>`
+  names(lang)
 }

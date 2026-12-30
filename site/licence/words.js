@@ -1,7 +1,7 @@
 // The words of the licence page. They sum up LICENSE and LICENSES/ of the repository: when those change, read this again. The texts there decide.
 export const words = {
   en: {
-    title: 'LilyFrame licences', h1: 'Open source. <span>And free to begin with.</span>',
+    title: 'LilyFrame licences', h1: 'Open source. <span>Free to begin with.</span>',
     lead: 'LilyFrame, Unbound and Scalpel come with three licences. You only need one.',
     pick: 'Choose a licence', first: 'Choose the one that looks like you.', money: 'Your yearly revenue', more: '+', limit: '€1 million in revenue', open: { agpl: 'No limit here. AGPLv3 does not look at your revenue.', enterprise: 'No minimum here. Enterprise is open to every size, from day one.' }, over: 'Over €1 million in revenue',
     names: { agpl: 'AGPLv3', community: 'Community', enterprise: 'Enterprise' },
@@ -42,7 +42,7 @@ export const words = {
     small: { title: 'What has its own licence', text: 'Froglet’s library is under MIT or Apache 2.0, at your choice; its tools are under MPL 2.0. Nano is not offered to the public. Parts made by others keep their licence.', last: 'This page sums up. The texts of the licences decide.', links: [['AGPLv3', 'agpl'], ['Community', 'community'], ['Enterprise', 'enterprise'], ['More examples, in the documentation', 'docs']] },
   },
   fr: {
-    title: 'Les licences de LilyFrame', h1: 'Open source. <span>Et gratuit pour se lancer.</span>',
+    title: 'Les licences de LilyFrame', h1: 'Open source. <span>Gratuit pour se lancer.</span>',
     lead: 'LilyFrame, Unbound et Scalpel ont trois licences. Une seule vous suffit.',
     pick: 'Choisir une licence', first: 'Choisissez celle qui vous ressemble.', money: 'Votre chiffre d’affaires annuel', more: '+', limit: '1 million d’euros de CA', open: { agpl: 'Ici, pas de plafond. L’AGPLv3 ne regarde pas votre chiffre d’affaires.', enterprise: 'Ici, pas de minimum. Enterprise est ouverte à toutes les tailles, dès le premier jour.' }, over: 'Plus d’1 million d’euros de CA',
     names: { agpl: 'AGPLv3', community: 'Community', enterprise: 'Enterprise' },

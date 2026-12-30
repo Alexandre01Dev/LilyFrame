@@ -4,6 +4,7 @@ import { LOGO } from './logo.js'
 import { PAGES, GROUPS, BAR, BESIDE, GUIDES, ready, inside, listed, after } from './pages.js'
 import { PICTURES } from './pictures.js'
 import { choice } from '../design/choice/choice.js'
+import { names } from './names.js'
 const DOWN = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>', LANGUAGES = { en: ['EN', 'English'], fr: ['FR', 'Français'] }
 const WORDS = {
   en: { home: 'LilyFrame, home page', stage: 'experimental', site: 'The site', beside: 'Beside it', menu: 'Menu', close: 'Close', language: 'Language', next: 'Next', say: 'Interfaces in HTML and CSS, in your own programs.', compare: 'Make up your mind', by: 'Created by Alexandre Taillet', marks: 'Apple, Windows and Electron are trademarks of their owners.' },
@@ -55,4 +56,5 @@ export function nav({ lang = 'en', here = '', root = '../' } = {}) {
   if (next && n) next.innerHTML = `<a ${to(n, true)}>${PICTURES[n]}<span><small>${t.next}</small><b>${name(n)}</b><span>${line(n)}</span></span></a>`
   const foot = document.querySelector('.nav-foot'), column = (title, ids) => ids.length ? `<div><h2>${title}</h2><ul>${ids.map(id => `<li><a ${to(id)}>${full(id)}</a></li>`).join('')}</ul></div>` : ''
   if (foot) foot.innerHTML = `<div class="rows"><div>${logo}<p>${t.say}</p></div>${groups.map(g => column(GROUPS[g][lang], listed(g))).join('')}${column(t.compare, alone)}${column(t.beside, aside)}</div><p class="last"><span>© 2026 Alexandre Taillet</span><span>${t.by}</span><span>${t.marks}</span></p>`
+  names(lang)
 }

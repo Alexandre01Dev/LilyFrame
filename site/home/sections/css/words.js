@@ -12,7 +12,6 @@ export const strings = {
     each: { pages: 'One square, one page.', values: 'One square, one question.' }, same: { pages: 'pages laid out like Chrome', values: 'answers the same as Edge' }, left: { pages: 'not yet', values: 'differ' },
     known: 'The CSS that each one knows', kinds: { all: 'All', properties: 'Properties', values: 'Values', selectors: 'Selectors', rules: 'Rules', functions: 'Functions' }, kind: 'Kind of CSS',
     how: 'How it is measured', list: 'CSS beside the browsers', percent: v => v + '%',
-    note: 'Pages: 24 December 2026, beside Chromium 152. Every box is compared, not the colours nor the shapes of the letters. Values: 28 December 2026 on Windows, beside Edge 159. The CSS that Chrome 159, Safari 27.3 and Firefox 162 know comes from MDN’s table; LilyFrame was asked, entry by entry.',
   },
   fr: {
     title: 'Votre CSS, au&nbsp;demi&#8209;pixel.', views: { pages: 'Page par page', values: 'Valeur par valeur' }, choose: 'Ce qui est comparé',
@@ -20,6 +19,5 @@ export const strings = {
     each: { pages: 'Un carré, une page.', values: 'Un carré, une question.' }, same: { pages: 'pages placées comme Chrome', values: 'réponses identiques à Edge' }, left: { pages: 'pas encore', values: 'différentes' },
     known: 'Le CSS que chacun connaît', kinds: { all: 'Tout', properties: 'Propriétés', values: 'Valeurs', selectors: 'Sélecteurs', rules: 'Règles', functions: 'Fonctions' }, kind: 'Genre de CSS',
     how: 'Comment c’est mesuré', list: 'Le CSS face aux navigateurs', percent: v => v + ' %',
-    note: 'Pages : 24 décembre 2026, face à Chromium 152. Chaque boîte est comparée, pas les couleurs ni la forme des lettres. Valeurs : 28 décembre 2026 sous Windows, face à Edge 159. Le CSS que connaissent Chrome 159, Safari 27.3 et Firefox 162 vient de la table de MDN ; LilyFrame a été interrogé, entrée par entrée.',
   },
 }

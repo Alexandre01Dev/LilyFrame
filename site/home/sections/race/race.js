@@ -10,8 +10,7 @@ export function race(root, { lang = 'en' } = {}) {
   root.classList.add('race-section')
   root.innerHTML = `<div class="words"><h2>${t.title.map(s => `<span>${s}</span>`).join(' ')}</h2><p class="lead">${t.lead}</p>${calm ? '' : `<button type="button" class="again">${t.again}</button>`}<p class="js">${t.js} <a href="../computer/page/?lang=${lang}">${t.unbound}</a></p></div>
   <div class="sides"><p class="aloud">${t.aloud}</p>${FIGURES.map((f, i) => `<div class="side s${i}" aria-hidden="true"><p class="name">${t.sides[i]}</p><div class="screen">${hud(t.hud)}</div>
-    <p class="clock"><b>${range(f)}</b> ${t.ms}</p><div class="track"><i style="--at:${mid(f.open) / LAST}"></i></div></div>`).join('')}<p class="slow" aria-hidden="true">${t.slow}</p></div>
-  <div class="small"><p>${t.note}</p></div>`
+    <p class="clock"><b>${range(f)}</b> ${t.ms}</p><div class="track"><i style="--at:${mid(f.open) / LAST}"></i></div></div>`).join('')}<p class="slow" aria-hidden="true">${t.slow}</p></div>`
   const both = root.querySelector('.sides'), sides = [...root.querySelectorAll('.side')], clocks = sides.map(s => s.querySelector('.clock b')), bars = sides.map(s => s.querySelector('.track i'))
   let start = 0, frame = 0
   const put = ms => sides.forEach((s, i) => { const at = mid(FIGURES[i].open), open = ms >= at; s.classList.toggle('opening', !open); clocks[i].textContent = open ? range(FIGURES[i]) : Math.max(0, Math.floor(ms)); bars[i].style.setProperty('--now', Math.min(1, ms / at)) })

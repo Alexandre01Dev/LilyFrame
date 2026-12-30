@@ -11,11 +11,10 @@ export function css(root, { lang = 'en' } = {}) {
   const t = strings[lang] ?? strings.en, calm = matchMedia('(prefers-reduced-motion:reduce)').matches || document.documentElement.dataset.level === 'still', number = v => v.toLocaleString(lang)
   const radios = (o, on) => Object.entries(o).map(([v, name]) => `<button type="button" role="radio" data-v="${v}" aria-checked="${v === on}">${name}</button>`).join('')
   root.classList.add('css-section')
-  root.innerHTML = `<div class="words"><h2>${t.title}</h2><div class="choice" data-pick="wall" role="radiogroup" aria-label="${t.choose}">${radios(t.views, 'pages')}</div><p class="lead" aria-live="polite"></p><p class="links"><a href="../docs/${lang}/inside/fidelity.html">${t.how}</a></p></div>
+  root.innerHTML = `<div class="words"><h2>${t.title}</h2><div class="choice" data-pick="wall" role="radiogroup" aria-label="${t.choose}">${radios(t.views, 'pages')}</div><p class="lead" aria-live="polite"></p><p class="links"><a href="../docs/${lang}/inside/fidelity.html">${t.how}</a> <a href="../docs/${lang}/reference/css/browsers.html">${t.list}</a></p></div>
   <div class="wall"><div class="panel"><canvas aria-hidden="true"></canvas></div><p class="count" aria-hidden="true"><b></b> <span></span></p><p class="rest"><i></i><span></span></p></div>
   <div class="known"><h3 id="css-known">${t.known}</h3><div class="choice" data-pick="kind" role="radiogroup" aria-label="${t.kind}">${radios(t.kinds, 'all')}</div>
-    <ul aria-labelledby="css-known">${ENGINES.map(n => `<li${n === 'LilyFrame' ? ' class="ours"' : ''}><span>${n}</span><i><u></u></i><b></b></li>`).join('')}</ul></div>
-  <div class="small"><p>${t.note} <a href="../docs/${lang}/reference/css/browsers.html">${t.list}</a></p></div>`
+    <ul aria-labelledby="css-known">${ENGINES.map(n => `<li${n === 'LilyFrame' ? ' class="ours"' : ''}><span>${n}</span><i><u></u></i><b></b></li>`).join('')}</ul></div>`
   const $ = s => root.querySelector(s), canvas = $('canvas'), pen = canvas.getContext('2d'), panel = $('.panel'), rows = [...root.querySelectorAll('.known li')]
   let view = 'pages', W = 0, H = 0, D = 1, grid = null, lit = null, dark = null, frame = 0, start = 0, seen = calm, rings = [], over = null
 

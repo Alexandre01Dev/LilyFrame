@@ -4,6 +4,7 @@ import { perf } from '../computer/perf/perf.js'
 import { HEIGHTS } from './heights.js'
 import { keys } from './key.js'
 import './depth/depth.js'
+import { names } from '../nav/names.js'
 const $ = s => document.querySelector(s), lang = document.documentElement.lang
 const t = {
   en: {
@@ -31,6 +32,7 @@ const LETTER = false, there = n => (DOCS || /^(#|\.\.\/(computer|enterprise|lice
 if (!DOCS) { t.foot.learn[1] = [t.attempt, t.weight]; to[t.attempt] = '#start'; to[t.weight] = '#weights' }
 const list = ([title, items]) => `<div><h3>${title}</h3><ul>${items.filter(there).map(n => `<li><a href="${to[n]}">${n}</a></li>`).join('')}</ul></div>`
 $('.site-foot').innerHTML = `<div class="rows"><div><div class="logo">${LOGO}LilyFrame</div><p>${t.foot.say}</p><p class="by">${t.foot.by}</p></div>${[t.foot.learn, t.foot.around, t.foot.project].map(list).join('')}</div><p class="last"><span>© 2026 Alexandre Taillet</span><span>${t.foot.licence}</span><span>${t.foot.made}</span></p>`
+names(lang)
 
 // ---- the sections. The pond begins alone. Each of the others comes when one is less than two windows away from it: one at a time, the nearest
 // first, between two movements of the page. Until then its place is kept (heights.js), so nothing jumps when it comes
