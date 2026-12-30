@@ -76,11 +76,11 @@ FrogEngine-Csharp repository; its locked decisions prevail.
 | Option | What it lets you do |
 | --- | --- |
 | [GNU AGPLv3 only](LICENSES/AGPL-3.0-only.txt) | Use, modify and sell software at any revenue level under the AGPL. Follow the source and notice requirements when distributing covered work. If people interact remotely with your modified version over a network, prominently offer them its corresponding source free of charge under section 13. |
-| [Community](LICENSES/Community.md) | Build and ship your own closed application with the necessary runtime. Testing outside production is free for everyone. Production requires group revenue strictly below EUR 1 million in the last completed financial year. |
+| [Community](LICENSES/Community.md) | Build and ship your own closed application with the necessary runtime. Testing outside production is free for everyone. Production requires group revenue strictly below EUR 1 million in the last completed financial year. Once you pass it, you have 90 days to choose another option. |
 | [Enterprise](LICENSES/Enterprise.md) | Agree on proprietary rights, deployment terms or support in writing. Available to organisations of any size. |
 
 For example, a shop that modifies a LilyFrame server its customers use online can offer those customers the source of the modified version under the AGPL, use Community if eligible or negotiate Enterprise. Customer records are not source code. Simply opening an app with Unbound does not put that app under the AGPL.
 
 The revenue limit applies only to Community. Earlier grants remain in effect for the versions they cover. [LilyFrame Studio](studio/README.md#license) follows the same three options. Nano, third-party material and other exceptions have separate terms.
 
-See [how to contribute](CONTRIBUTING.md), [CLA 2.1](CLA.md), the [corporate schedule](LICENSES/Corporate-CLA.md) and the [release checklist](LICENSES/Review.md).
+The code does not take outside changes for now; reports, ideas and what you build around LilyFrame are welcome. See [how to help](CONTRIBUTING.md), [CLA 2.1](CLA.md), the [corporate schedule](LICENSES/Corporate-CLA.md) and the [release checklist](LICENSES/Review.md).

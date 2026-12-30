@@ -14,7 +14,7 @@ export fun App(): Node {
             <tbody>
                 <tr><td><a href="site:copyleft">AGPLv3</a></td><td>Vous respectez les obligations de partage du code. Aucun plafond de chiffre d’affaires.</td><td>Gratuit</td></tr>
                 <tr><td><a href="site:community">Community</a></td><td>Vous livrez une application propriétaire. En production, le groupe reste sous un million d’euros par an.</td><td>Gratuit</td></tr>
-                <tr><td><a href="site:enterprise-terms">Enterprise</a></td><td>Vous négociez des droits de distribution ou un accompagnement.</td><td><Xref page="enterprise">Sur devis</Xref></td></tr>
+                <tr><td><a href="site:enterprise-terms">Enterprise</a></td><td>Vous avez besoin d’un contrat, de droits de distribution ou d’un support prioritaire.</td><td><Xref page="enterprise">Sur devis</Xref></td></tr>
             </tbody>
         </table>
         <h2>Que faut-il partager avec l’AGPLv3 ?</h2>
@@ -27,11 +27,11 @@ export fun App(): Node {
         <p>Les essais hors production sont gratuits pour tous. Un service en ligne, une utilisation interne en exploitation ou la diffusion d’une application, même gratuite, comptent comme de la production pour Community.</p>
         <h2>Puis-je distribuer le moteur avec mon application ?</h2>
         <p>Community permet de livrer avec votre application les composants nécessaires à son fonctionnement, y compris vos modifications. Conservez les mentions, signalez vos changements et joignez les conditions applicables. La redistribution d’un navigateur ou d’un kit de développement autonome exige d’autres droits.</p>
-        <p>Les utilisateurs conservent le droit d’utiliser les copies reçues légalement si votre groupe dépasse ensuite le seuil. Pour les nouvelles versions, vérifiez les <a href="site:community">conditions Community</a>.</p>
+        <p>Les utilisateurs conservent le droit d’utiliser les copies reçues légalement si votre groupe dépasse ensuite le seuil. Vous avez 90 jours, à partir de la fin de cet exercice, pour choisir Enterprise ou l’AGPLv3, et vos applications restent en production jusque-là. Les <a href="site:community">conditions Community</a> le disent en détail.</p>
         <h2>Quels fichiers sont couverts ?</h2>
         <p>Les projets LilyFrame, dont Studio, FrogLight, Embed, Unbound Web et Unbound Browser, suivent ces règles pour les versions qui les adoptent. Consultez la <a href="site:scope">licence de la version</a> et la <a href="site:exclusions">liste des exceptions</a>. Froglet et les composants tiers gardent leurs propres licences. Nano reste privé. Les versions antérieures conservent leurs conditions d’origine.</p>
         <h2>Faut-il signer un accord pour contribuer ?</h2>
-        <p>Vous conservez vos droits d’auteur. Pour proposer du code à LilyFrame ou à Unbound, consultez <a href="site:contributor">l’accord de contribution 2.1</a> et, si une organisation détient les droits, <a href="site:corporate-contributor">son annexe pour les entreprises</a>. Aucune signature n’est nécessaire pour utiliser l’AGPLv3, signaler un problème ou créer votre propre copie.</p>
+        <p>Le code de LilyFrame et d’Unbound ne reçoit pas de changements de l’extérieur pour l’instant. Les problèmes signalés, les idées et ce que vous créez autour sont les bienvenus, sans aucun accord. Quand le code s’ouvrira, vous garderez vos droits d’auteur : consultez <a href="site:contributor">l’accord de contribution 2.1</a> et, si une organisation détient les droits, <a href="site:corporate-contributor">son annexe pour les entreprises</a>. Aucune signature n’est nécessaire pour utiliser l’AGPLv3, signaler un problème ou créer votre propre copie.</p>
         <p>Pour une question de distribution, de maintenance ou de support, <Xref page="enterprise">demandez un devis</Xref>. Le contrat signé précise les engagements.</p>
     </Page>;
 }
