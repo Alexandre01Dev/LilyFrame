@@ -38,7 +38,7 @@
 .multi .pressed output{animation:multi-says .45s cubic-bezier(.3,1.5,.5,1) both}@keyframes multi-says{from{opacity:0;transform:translateY(8px)}}
 /* a telephone answers under the finger */
 .multi .panel:is([data-os=ios],[data-os=android]) .pressed{animation:multi-tap .36s linear}@keyframes multi-tap{12%{transform:translateX(-4px) rotate(-.5deg)}28%{transform:translateX(4px) rotate(.5deg)}44%{transform:translateX(-3px)}60%{transform:translateX(3px)}78%{transform:translateX(-1px)}}
-.multi .small{margin-top:26px;font-size:15.5px;line-height:1.5;color:#A9C6C3}.multi .small p{max-width:66em;text-wrap:pretty}
+
 @media(max-width:1180px){.multi .panel{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.multi .place{grid-column:1/-1;grid-row:1}}
 @media(max-width:980px){.multi header{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){.multi .choice{display:grid;grid-template-columns:repeat(3,1fr)}.multi .panel{grid-template-columns:minmax(0,1fr);gap:8px;padding:8px;border-radius:16px}.multi .sheet{padding:14px}.multi pre{font-size:12.5px}.multi .side{display:contents}.multi .shared{order:1}.multi .parts{order:2}.multi .native{order:3;min-height:0}.multi .says{order:4;flex-direction:column-reverse;align-items:stretch;min-height:0}.multi .says span:not(.on){display:none}}

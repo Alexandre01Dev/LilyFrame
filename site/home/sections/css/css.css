@@ -4,7 +4,7 @@
 .css-section .choice{display:inline-flex;gap:4px;max-width:100%;padding:4px;border-radius:12px;background:#06191FE6;box-shadow:inset 0 0 0 1.5px #CFE9E440}.css-section .choice button{min-height:38px;padding:4px clamp(9px,1vw,14px);border-radius:9px;font-weight:500;font-size:15.5px;line-height:1.25;white-space:nowrap;color:#EFF7F2;transition:background-color .16s ease-out,color .16s ease-out}.css-section .choice button:hover{background:#CFE9E41C}.css-section .choice button[aria-checked=true]{background:#EFF7F2;color:#07161B}
 .css-section :is(button,a):focus-visible{outline:3px solid #FFCF5C;outline-offset:3px;border-radius:9px}
 .css-section .words .choice{margin-top:28px}.css-section .lead{margin-top:22px;max-width:29em;min-height:6.2em;font-size:clamp(18px,1.4vw,20.5px);line-height:1.55;color:#D5E6E2;text-wrap:pretty}
-.css-section a{color:#EFF7F2;text-decoration:underline;text-decoration-color:#A9C6C380;text-underline-offset:5px}.css-section .links{margin-top:16px;font-size:16.5px}
+.css-section a{color:#EFF7F2;text-decoration:underline;text-decoration-color:#A9C6C380;text-underline-offset:5px}.css-section .links{display:flex;flex-wrap:wrap;gap:6px 26px;margin-top:16px;font-size:16.5px}
 
 .css-section .panel{position:relative;overflow:hidden;aspect-ratio:1.86;border-radius:18px;background:radial-gradient(ellipse at 26% 120%,#1F6570,#123A44 58%,#0D2A33)}.css-section canvas{position:absolute;inset:0;width:100%;height:100%}
 .css-section .wall{display:grid;grid-template-columns:1fr auto;gap:0 24px;align-items:baseline}.css-section .panel{grid-column:1/-1}
@@ -17,7 +17,7 @@
 .css-section ul{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px clamp(18px,2.6vw,44px)}
 .css-section li{display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:10px 12px;font-size:17.5px;color:#C9DEDB}.css-section li i{grid-column:1/-1;grid-row:2;height:12px;border-radius:6px;background:#CFE9E41C;overflow:hidden}.css-section li u{display:block;height:100%;border-radius:6px;background:#7F9CA3;width:0;transition:width .9s cubic-bezier(.2,.8,.25,1)}.css-section.seen li u{width:calc(var(--v)*1%)}
 .css-section li b{font-weight:500;font-size:clamp(22px,1.9vw,28px);letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:#EFF7F2}.css-section .ours{font-weight:500;color:#EFF7F2}.css-section .ours u{background:#4FB36B}.css-section .ours b{color:#7ED99A}
-.css-section .small{grid-column:1/-1;margin-top:-8px;font-size:15.5px;line-height:1.5;color:#A9C6C3}.css-section .small p{max-width:66em;text-wrap:pretty}
+
 @media(max-width:980px){.css-section{grid-template-columns:minmax(0,1fr);gap:36px}.css-section .lead{min-height:0}.css-section .known{grid-template-columns:minmax(0,1fr);justify-items:start}.css-section ul{width:100%;grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(min-width:981px) and (max-width:1240px){.css-section .wall{grid-template-columns:minmax(0,1fr)}.css-section .rest{margin-top:4px}}
 @media(max-width:620px){.css-section .panel{aspect-ratio:1.15;border-radius:16px}.css-section .wall{grid-template-columns:minmax(0,1fr)}.css-section .rest{margin-top:6px}.css-section .known .choice{display:flex;flex-wrap:wrap}.css-section .known .choice button{flex:1 0 auto}.css-section .choice button{min-height:44px}.css-section ul{grid-template-columns:minmax(0,1fr);gap:14px}}

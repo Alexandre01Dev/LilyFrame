@@ -13,7 +13,7 @@ export fun App(): Node {
             outside, when the server starts.
         </p>
         <p>
-            <code>frog build --role server</code> makes <code>notes-server</code>. It needs neither frog, nor Node, nor Go. Keep the folders <code>web</code> and <code>build</code> beside
+            <code>frog build --role server -o notes-server</code> makes <code>notes-server</code>. It needs neither frog, nor Node, nor Go. Keep the folders <code>web</code> and <code>build</code> beside
             it, and build it in the folder where it will stay: the permission to load <code>liblilykit</code> names that place.
         </p>
 

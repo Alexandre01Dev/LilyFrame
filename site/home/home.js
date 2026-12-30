@@ -4,6 +4,7 @@ import { perf } from '../computer/perf/perf.js'
 import { HEIGHTS } from './heights.js'
 import { keys } from './key.js'
 import './depth/depth.js'
+import { names } from '../nav/names.js'
 const $ = s => document.querySelector(s), lang = document.documentElement.lang
 const t = {
   en: {
@@ -21,20 +22,21 @@ const t = {
 // say what one can do here, and Enterprise writes to us.
 const DOCS = true
 document.documentElement.classList.toggle('no-docs', !DOCS)
-const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>', learn = DOCS ? `../docs/${lang}/learn/index.html` : '#start', firms = DOCS ? `../docs/${lang}/enterprise.html` : `../enterprise/?lang=${lang}`, to = { [t.foot.learn[1][2]]: `../docs/${lang}/reference/index.html`, [t.foot.learn[1][0]]: learn, [t.foot.learn[1][1]]: `../docs/${lang}/guides/index.html`, [t.foot.around[1][0]]: '#studio', [t.foot.around[1][1]]: `../computer/page/?lang=${lang}`, [t.foot.around[1][2]]: `../froglet/?lang=${lang}`, [t.foot.project[1][0]]: `../docs/${lang}/measures.html`, [t.foot.project[1][1]]: firms, [t.foot.project[1][2]]: `../docs/${lang}/licence.html`, [t.foot.project[1][3]]: `/${lang}/ai.html` }
+const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>', learn = DOCS ? `../docs/${lang}/learn/index.html` : '#start', firms = DOCS ? `../docs/${lang}/enterprise.html` : `../enterprise/?lang=${lang}`, to = { [t.foot.learn[1][2]]: `../docs/${lang}/reference/index.html`, [t.foot.learn[1][0]]: learn, [t.foot.learn[1][1]]: `../docs/${lang}/guides/index.html`, [t.foot.around[1][0]]: '#studio', [t.foot.around[1][1]]: `../computer/page/?lang=${lang}`, [t.foot.around[1][2]]: `../froglet/?lang=${lang}`, [t.foot.project[1][0]]: `../docs/${lang}/measures.html`, [t.foot.project[1][1]]: firms, [t.foot.project[1][2]]: `../licence/?lang=${lang}`, [t.foot.project[1][3]]: `/${lang}/ai.html` }
 
 // ---- the door to Unbound, the first page, the footer
-$('#unbound').innerHTML = `<img src="door.webp" width="1760" height="900" alt="${t.door.picture}" loading="lazy" decoding="async"><div><h2>${t.door.title}</h2><p>${t.door.text}</p><p class="links"><a href="../computer/page/?lang=${lang}">${t.door.go}</a></p></div>`; keys($('#unbound'))
+$('#unbound').innerHTML = `<img src="${lang === 'fr' ? 'door-fr' : 'door'}.webp" width="1760" height="900" alt="${t.door.picture}" loading="lazy" decoding="async"><div><h2>${t.door.title}</h2><p>${t.door.text}</p><p class="links"><a href="../computer/page/?lang=${lang}">${t.door.go}</a></p></div>`; keys($('#unbound'))
 // (the letter about AI has no page yet: its name comes back with it. Enterprise is the page of this site, the one that the bar opens)
 to[t.foot.project[1][1]] = `../enterprise/?lang=${lang}`
-const LETTER = false, there = n => (DOCS || /^(#|\.\.\/(computer|enterprise|froglet))/.test(to[n] ?? '')) && (LETTER || !/\/ai\.html$/.test(to[n]))
+const LETTER = false, there = n => (DOCS || /^(#|\.\.\/(computer|enterprise|licence|froglet))/.test(to[n] ?? '')) && (LETTER || !/\/ai\.html$/.test(to[n]))
 if (!DOCS) { t.foot.learn[1] = [t.attempt, t.weight]; to[t.attempt] = '#start'; to[t.weight] = '#weights' }
 const list = ([title, items]) => `<div><h3>${title}</h3><ul>${items.filter(there).map(n => `<li><a href="${to[n]}">${n}</a></li>`).join('')}</ul></div>`
 $('.site-foot').innerHTML = `<div class="rows"><div><div class="logo">${LOGO}LilyFrame</div><p>${t.foot.say}</p><p class="by">${t.foot.by}</p></div>${[t.foot.learn, t.foot.around, t.foot.project].map(list).join('')}</div><p class="last"><span>© 2026 Alexandre Taillet</span><span>${t.foot.licence}</span><span>${t.foot.made}</span></p>`
+names(lang)
 
 // ---- the sections. The pond begins alone. Each of the others comes when one is less than two windows away from it: one at a time, the nearest
 // first, between two movements of the page. Until then its place is kept (heights.js), so nothing jumps when it comes
-const WHERE = { same: 'sections/same/same', weights: 'weights/weights', css: 'sections/css/css', compile: 'sections/compile/compile', race: 'sections/race/race', made: 'sections/made/made', embed: 'sections/embed/live/embed', ai: 'sections/ai/ai', studio: 'sections/studio/studio', multi: 'sections/multi/multi', start: 'start' }
+const WHERE = { same: 'sections/same/same', weights: 'weights/weights', css: 'sections/css/css', compile: 'sections/compile/compile', race: 'sections/race/race', made: 'sections/made/made', embed: 'sections/embed/live/embed', ai: 'sections/ai/ai', studio: 'sections/studio/studio', multi: 'sections/multi/multi', help: 'sections/help/help', start: 'start' }
 const page = window.page = {}, coming = {}, wanted = new Set(), wait = ms => new Promise(ok => setTimeout(ok, ms)), rest = () => new Promise(ok => window.requestIdleCallback ? requestIdleCallback(ok, { timeout: 400 }) : setTimeout(ok, 30))
 // A file can get lost on the way: it is asked for twice more before the section gives up. (An address that failed is remembered by the
 // browser as a failed module, so a second try of a script has an address of its own.)
@@ -105,6 +107,8 @@ document.addEventListener('visibilitychange', turn)
 const aim = back > 0 ? null : document.getElementById(location.hash.slice(1)); if (aim) aim.scrollIntoView()
 // (the machine is measured first, alone: twelve pictures. What it can do decides how the first screen begins, and how the sections below are drawn)
 for (const t0 = performance.now(); perf.why === 'the beginning' && performance.now() - t0 < 900 && !document.hidden;) await new Promise(r => requestAnimationFrame(r))
+// A link to the editor should not wait for the full illustration above it.
+if (aim?.id === 'start') void bring('start')
 page.pond = await script('./top/top.js').then(() => ({})).catch(e => { console.warn('top: the first screen stays still,', e); return {} }); visibility()
 await rest()
 for (const id in WHERE) { const e = $('#' + id); away.observe(e); perf.near(e, () => { wanted.add(id); next() }, '1100px 0px') }

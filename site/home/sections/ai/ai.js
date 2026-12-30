@@ -5,7 +5,7 @@ const { code } = await import(import.meta.url.includes('/next/') ? '../../../cod
 export const strings = {
   en: {
     title: 'Your AI assistant already knows how to write this.', ai: 'AI', quotes: ['“', '”'],
-    why: 'LilyFrame’s pages are <b data-strong>HTML</b> and <b data-strong=leaf>CSS</b>, and it knows both. Froglet is new to it, so the compiler guides it. Pick a request.',
+    why: 'LilyFrame’s pages are <b data-strong>HTML</b> and <b data-strong=leaf>CSS</b>, and it knows both. Froglet is new to it, so the compiler guides it. Pick a request and watch the demonstration.',
     asks: {
       timer: ['A timer for my lily pad delivery.', 'Eight minutes, and it says where the pad is. I want to read it from across the pond.'],
       table: ['One pad for five.', 'Who sits where, and one more slice when somebody sits down.'],
@@ -20,11 +20,10 @@ export const strings = {
     faults: { timer: ['On a phone, the digits run off the screen.', 'Now they fit.'], table: ['The names are too pale to read.', 'Now they can be read.'], snake: ['A black shape is stuck to the snake.', 'Now there is only the snake.'] },
     yours: { timer: 'Your turn. Press 3:00: it gets cut in five.', table: 'Your turn. One seat is free: write your name, and the pad is cut again.', snake: 'Your turn. Touch the game, then steer with the arrows or a finger.' },
     lines: 'lines', line: 'line', of: 'of', passed: 'tests passed', pause: 'Pause', play: 'Go on', skip: 'Try it now', again: 'Watch again', before: 'before', after: 'after',
-    note: 'These three applications were written beforehand by an AI assistant, and your browser plays them back here. The tools’ answers are their own words, from runs of 24 December 2026. The mistakes were put in on purpose.',
   },
   fr: {
     title: 'Votre assistant IA sait déjà écrire ça.', ai: 'IA', quotes: ['« ', ' »'],
-    why: 'Les pages de LilyFrame sont en <b data-strong>HTML</b> et en <b data-strong=leaf>CSS</b>, qu’il connaît. Froglet est nouveau pour lui : le compilateur le guide. Choisissez une demande.',
+    why: 'Les pages de LilyFrame sont en <b data-strong>HTML</b> et en <b data-strong=leaf>CSS</b>, qu’il connaît. Froglet est nouveau pour lui : le compilateur le guide. Choisissez une demande, et regardez la démonstration.',
     asks: {
       timer: ['Un minuteur pour ma livraison de nénuphar.', 'Huit minutes, et il dit où elle en est. Il doit se lire depuis l’autre bout de l’étang.'],
       table: ['Un nénuphar pour cinq.', 'Qui est assis où, et une part de plus quand quelqu’un s’assied.'],
@@ -39,7 +38,6 @@ export const strings = {
     faults: { timer: ['Sur un téléphone, les chiffres sortent de l’écran.', 'Maintenant, ils y tiennent.'], table: ['Les noms sont écrits trop pâles.', 'Maintenant, ils se lisent.'], snake: ['Une tache noire colle au serpent.', 'Maintenant, il n’y a plus que le serpent.'] },
     yours: { timer: 'À vous. Appuyez sur 3:00 : on le coupe en cinq.', table: 'À vous. Il reste une place : écrivez votre nom, et on recoupe le nénuphar.', snake: 'À vous. Touchez le jeu, puis dirigez avec les flèches ou le doigt.' },
     lines: 'lignes', line: 'ligne', of: 'sur', passed: 'tests réussis', pause: 'Pause', play: 'Reprendre', skip: 'L’essayer', again: 'Revoir', before: 'avant', after: 'après',
-    note: 'Ces trois applications ont été écrites à l’avance par un assistant IA, et votre navigateur les rejoue ici. Les réponses des outils sont leurs propres mots, relevés le 24 décembre 2026. Les fautes ont été mises exprès.',
   },
 }
 
@@ -121,7 +119,7 @@ export function ai(root, { lang = document.documentElement.lang, apps = ['timer'
   <div class="times"><button type="button" class="play" aria-label="${t.pause}"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path class="bars" d="M5 3.5h3.4v13H5zM11.6 3.5H15v13h-3.4z"/><path class="arrow" d="M6 3.2l10 6.8-10 6.8z"/></svg></button>
     <div class="track"><input type="range" min="0" step="1" value="0" aria-label="${t.making}"><div class="parts">${Object.entries(t.chapters).map(([k, v]) => `<button type="button" data-part="${k}" tabindex="-1"><i></i>${v}</button>`).join('')}</div></div>
     <button type="button" class="skip">${t.skip}</button></div>
-  <p class="note">${t.note}</p><p class="aloud" aria-live="polite"></p>`
+  <p class="aloud" aria-live="polite"></p>`
   const $ = s => root.querySelector(s), [draft, real, mark, flash, stream, roll, answers, sum, range, sheet, desk] = ['.draft', '.real', '.mark', '.flash', '.stream', '.roll', '.answers', '.sum', '.track input', '.sheet', '.desk'].map($)
   let story = null, player = null, now = 0, step = -1, playing = false, begun = false, seen = false, held = false, load = 0, over = false // `over`: it was told to its end, the window is the visitor's
   let frame = 0, last = 0, settle = 0, hint = 0, alarm = 0, picture = 0, inside = true, told = -1e9, box = null, goal = null, room = 3 // `told`: when the story came to its end

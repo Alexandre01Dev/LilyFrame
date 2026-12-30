@@ -16,7 +16,7 @@ export fun App(): Node {
         <p>These are web simulations. For embedded devices, verify platform support, graphics drivers, startup and offline operation with your team. The automotive demo only illustrates cabin comfort information.</p>
         <h2>Do we need an Enterprise agreement?</h2>
         <p>Teams of any size can evaluate LilyFrame, Unbound and Scalpel for free. You can also use AGPLv3 in production at any revenue level if you meet its terms.</p>
-        <p>Want to ship a proprietary app and keep its code private? Community allows this for free if consolidated group revenue was below €1 million in the last completed financial year. At €1 million or more, ask about Enterprise if AGPLv3 does not suit your use.</p>
+        <p>Want to ship a proprietary app and keep its code private? Community allows this for free if consolidated group revenue was below €1 million in the last completed financial year. At €1 million in revenue or more, ask about Enterprise if AGPLv3 does not suit your use.</p>
         <p><Xref page="licence">Compare the three licences and see the online shop example</Xref></p>
         <h2>What does a quote cover?</h2>
         <p>Tell us which apps, companies and platforms to cover. Include your distribution channels, expected device count and the versions you plan to maintain. Your signed agreement sets the price, redistribution rights, duration and renewal terms.</p>

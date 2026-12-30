@@ -1,4 +1,4 @@
-// from: d2e87a75
+// from: d9f8b3ca
 include std.dom;
 import site.{Page, Lead, Run, Code, Care, Xref};
 
@@ -7,7 +7,8 @@ export fun App(): Node {
         <Lead>Avant d’envoyer votre application, faites un tour : il vérifie, il regarde, il essaie, il range tout, et il ouvre le résultat sans votre projet.</Lead>
 
         <h2>Le tour, dans l’ordre</h2>
-        <Run command={"frog check --no-fix notes/notes.fletx"} answer={"OK notes.fletx (132 functions, 3277 instructions)"}/>
+        <p>Placez-vous dans le dossier qui contient <code>notes</code> de la <Xref page="learn/01-window">leçon 1</Xref>. Cherchez <code>OK notes.fletx</code>. Les nombres dépendent de la version du compilateur. Avant de commencer, enregistrez le test ci-dessous dans <code>notes.test.flet</code> à côté de <code>notes</code>.</p>
+        <Run command={"frog check --no-fix notes/notes.fletx"} answer={"OK notes.fletx (124 functions, 3005 instructions)"}/>
         <Run command={"frog build --target web notes -o out"}/>
         <Run command={"froglight --site out --app --size 720x480 --capture light.bmp"}/>
         <Run command={"froglight --site out --app --color-scheme dark --size 720x480 --capture dark.bmp"}/>
@@ -20,8 +21,8 @@ export fun App(): Node {
         <p>Ouvrez les trois images. Chaque mot se lit-il la nuit ? À 200 pour cent, chaque bouton est-il encore là ? <Xref page="guides/picture-of-a-page">Prendre une page en photo</Xref> en compare deux.</p>
 
         <h2>Garder un test</h2>
-        <p>Un test clique et lit, pour que vous n’ayez pas à le faire à la main à chaque version :</p>
-        <Code file="notes.test.flet" text={"test(\"saving says so\") {\n    page.locator(\"button\").click();\n    expect(page.locator(\"#said\")).toHaveText(\"Enregistré.\");\n}"}/>
+        <p>Le test remplit le champ de texte puis relit sa valeur.</p>
+        <Code file="notes.test.flet" text={"test(\"notes\") {\n    const field = page.locator(\"textarea\");\n    expect(field).toBeVisible();\n    field.fill(\"Lily\");\n    expect(field).toHaveValue(\"Lily\");\n}"}/>
         <p>Le terminal finit par <code>1 passed, 0 failed</code>. Voir <Xref page="reference/tests">les tests</Xref>.</p>
 
         <h2>Ouvrir le fichier sans votre dossier</h2>

@@ -4,10 +4,11 @@ import { LOGO } from './logo.js'
 import { PAGES, GROUPS, BAR, BESIDE, GUIDES, ready, inside, listed, after } from './pages.js'
 import { PICTURES } from './pictures.js'
 import { choice } from '../design/choice/choice.js'
+import { names } from './names.js'
 const DOWN = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>', LANGUAGES = { en: ['EN', 'English'], fr: ['FR', 'Français'] }
 const WORDS = {
-  en: { home: 'LilyFrame, home page', stage: 'experimental', site: 'The site', beside: 'Beside it', menu: 'Menu', close: 'Close', language: 'Language', next: 'Next', say: 'Interfaces in HTML and CSS, in your own programs.', compare: 'Make up your mind', by: 'Created by Alexandre Taillet', licence: 'Licensing and pricing', marks: 'Apple, Windows and Electron are trademarks of their owners.' },
-  fr: { home: 'LilyFrame, page d’accueil', stage: 'expérimental', site: 'Le site', beside: 'À côté', menu: 'Menu', close: 'Fermer', language: 'Langue', next: 'La suite', say: 'Des interfaces en HTML et CSS, dans vos programmes.', compare: 'Se décider', by: 'Créé par Alexandre Taillet', licence: 'Licences et tarifs', marks: 'Apple, Windows et Electron sont des marques de leurs propriétaires.' },
+  en: { home: 'LilyFrame, home page', stage: 'experimental', site: 'The site', beside: 'Beside it', menu: 'Menu', close: 'Close', language: 'Language', next: 'Next', say: 'Interfaces in HTML and CSS, in your own programs.', compare: 'Make up your mind', by: 'Created by Alexandre Taillet', marks: 'Apple, Windows and Electron are trademarks of their owners.' },
+  fr: { home: 'LilyFrame, page d’accueil', stage: 'expérimental', site: 'Le site', beside: 'À côté', menu: 'Menu', close: 'Fermer', language: 'Langue', next: 'La suite', say: 'Des interfaces en HTML et CSS, dans vos programmes.', compare: 'Se décider', by: 'Créé par Alexandre Taillet', marks: 'Apple, Windows et Electron sont des marques de leurs propriétaires.' },
 }
 export function nav({ lang = 'en', here = '', root = '../' } = {}) {
   const t = WORDS[lang] ?? WORDS.en, keep = new URLSearchParams(location.search).has('plan') ? '&plan' : '', name = id => PAGES[id][lang][0], line = id => PAGES[id][lang][1], group = PAGES[here]?.group
@@ -54,5 +55,6 @@ export function nav({ lang = 'en', here = '', root = '../' } = {}) {
   const next = document.querySelector('.nav-next'), n = after(here)
   if (next && n) next.innerHTML = `<a ${to(n, true)}>${PICTURES[n]}<span><small>${t.next}</small><b>${name(n)}</b><span>${line(n)}</span></span></a>`
   const foot = document.querySelector('.nav-foot'), column = (title, ids) => ids.length ? `<div><h2>${title}</h2><ul>${ids.map(id => `<li><a ${to(id)}>${full(id)}</a></li>`).join('')}</ul></div>` : ''
-  if (foot) foot.innerHTML = `<div class="rows"><div>${logo}<p>${t.say}</p><p><a href="${root}docs/${lang}/licence.html">${t.licence}</a></p></div>${groups.map(g => column(GROUPS[g][lang], listed(g))).join('')}${column(t.compare, alone)}${column(t.beside, aside)}</div><p class="last"><span>© 2026 Alexandre Taillet</span><span>${t.by}</span><span>${t.marks}</span></p>`
+  if (foot) foot.innerHTML = `<div class="rows"><div>${logo}<p>${t.say}</p></div>${groups.map(g => column(GROUPS[g][lang], listed(g))).join('')}${column(t.compare, alone)}${column(t.beside, aside)}</div><p class="last"><span>© 2026 Alexandre Taillet</span><span>${t.by}</span><span>${t.marks}</span></p>`
+  names(lang)
 }

@@ -22,7 +22,7 @@
 .made .stages button{display:grid;grid-template-columns:auto 1fr;gap:0 14px;align-items:baseline;padding:16px 20px 18px;border-radius:14px;text-align:left;box-shadow:inset 0 0 0 1.5px #CFE9E424;transition:background-color .25s,box-shadow .25s}.made .stages button:hover{background:#CFE9E40F}.made .stages button:focus-visible{border-radius:14px}
 .made .stages i{grid-row:1/4;align-self:start;font-style:normal;font-weight:500;font-size:34px;line-height:1.05;color:#4FB36B}.made .stages span{font-size:17px;color:#C9DEDB}.made .stages b{font-weight:500;font-size:clamp(27px,2.7vw,42px);line-height:1.14;letter-spacing:-.032em;font-variant-numeric:tabular-nums;color:#EFF7F2;transition:color .25s}.made .stages small{font-size:16px;color:#A9C6C3}
 .made .stages [aria-checked=true]{background:#123A44;box-shadow:inset 0 0 0 1.5px #4FB36B}.made .stages [aria-checked=true] b{color:#7ED99A}
-.made .small{grid-column:1/-1;padding-top:24px;border-top:1px solid #CFE9E424;font-size:15.5px;line-height:1.5;color:#A9C6C3}.made .small p{max-width:66em;text-wrap:pretty}
+
 @media(min-width:981px){.made .panel{order:-1}}
 @media(max-width:980px){.made{grid-template-columns:minmax(0,1fr)}.made .panel{height:560px}}
 @media(max-width:700px){.made .panel{height:600px;border-radius:16px}.made .drawn{padding:16px;gap:14px}.made .sheets{margin:0 8px 8px}.made .sheet{padding:14px}.made .source{display:block}.made .source>*+*{margin-top:16px}.made pre{font-size:12.5px}.made .output pre{font-size:11.5px}.made .stages{grid-template-columns:minmax(0,1fr)}.made .stages button{padding:12px 16px 14px}}

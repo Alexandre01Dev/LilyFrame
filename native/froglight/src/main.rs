@@ -739,7 +739,8 @@ fn playwright_chord(v: &str) -> Option<(i32, i32)> {
     let parts: Vec<&str> = if v == "+" { vec!["+"] } else { v.split('+').collect() };
     for part in parts {
         match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" | "controlormeta" => mods |= keys::MOD_CONTROL,
+            "ctrl" | "control" => mods |= keys::MOD_CONTROL,
+            "controlormeta" => mods |= if cfg!(target_os = "macos") { keys::MOD_SUPER } else { keys::MOD_CONTROL },
             "shift" => mods |= keys::MOD_SHIFT,
             "alt" => mods |= keys::MOD_ALT,
             "meta" | "super" | "win" => mods |= keys::MOD_SUPER,
@@ -8549,6 +8550,16 @@ mod tests {
     fn an_electron_page_has_the_network_of_a_renderer() {
         let line = super::capabilities(&lilyframe_host::grants::Grants::default(), Some(super::ELECTRON_NET));
         assert_eq!(line.trim(), "capability net * localNetwork=true maxResponseBytes=17179869184 idleTimeoutMs=3600000");
+    }
+
+    #[test]
+    fn select_all_uses_the_platform_shortcut() {
+        use super::{key_code, keys, playwright_chord};
+        let a = key_code("a").unwrap();
+        let select = if cfg!(target_os = "macos") { keys::MOD_SUPER } else { keys::MOD_CONTROL };
+        assert_eq!(playwright_chord("ControlOrMeta+A"), Some((a, select)));
+        assert_eq!(playwright_chord("Control+A"), Some((a, keys::MOD_CONTROL)));
+        assert_eq!(playwright_chord("Meta+A"), Some((a, keys::MOD_SUPER)));
     }
 
     /// `--key`/`--chord`: each part a modifier (cmd, option… as macOS names them too) or the one key.

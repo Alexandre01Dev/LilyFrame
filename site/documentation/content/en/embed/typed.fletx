@@ -4,10 +4,12 @@ import site.{Page, Lead, Run, Code, Shot};
 export fun App(): Node {
     return <Page>
         <Lead><code>page.set("health", 73)</code> names a value in a text, so a mistake is told while the program runs. A written type of the page lets your editor and compiler tell it.</Lead>
+        <p>Check that <code>frog help</code> lists <code>embed</code> before using these commands. The B17 native CLI does not include it.</p>
         <Shot src="examples/embed/python/output/bag.png" alt="A dark panel with a health bar at 75, a purple Sword and a Potion"/>
 
         <h2>Write the types</h2>
         <p><code>frog embed --types</code> writes what a page or a script exports, in your language.</p>
+        <p>Copy <code>hud.fletx</code> and <code>hud.moss</code> from <code>LilyFrame/bindings/examples</code> into <code>ui</code>. Run the command from the folder containing <code>ui</code>.</p>
         <Run command={"frog embed ui/hud.fletx --types python,csharp,cpp,rust --types-out src/"} on="macOS"/>
         <table>
             <thead><tr><th>Language</th><th>Written</th><th>A value</th><th>A function of the page</th></tr></thead>

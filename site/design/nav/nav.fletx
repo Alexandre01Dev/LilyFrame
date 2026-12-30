@@ -24,7 +24,7 @@ fun listed(group: String): List<Page> { return allPages().filter(fun(p: Page): B
 fun alone(): List<Page> { return allPages().filter(fun(p: Page): Bool { return inBar().contains(p.id); }); }
 
 /// The same, in the bar: a page that has a guide of its own names that one, beside itself, and not the documentation of everything.
-fun words(here: String): List<Page> { return alone().filter(fun(p: Page): Bool { return p.id != "docs" || guides(here).length == 0; }); }
+fun words(here: String): List<Page> { return alone().filter(fun(p: Page): Bool { return if (p.id == "licence") room() > 1300 else p.id != "docs" || guides(here).length == 0; }); }
 
 // ---- the panels
 var timer: Int = 0;

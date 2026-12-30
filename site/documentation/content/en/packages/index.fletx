@@ -11,7 +11,7 @@ export fun App(): Node {
         <p>Put a copy of LilyFrame beside your folder, then name the package and its place in <code>project.pad</code>:</p>
         <Code file="notes/project.pad" text={"project notes {\n    include std\n    dependencies {\n        lily.router { path = \"../LilyFrame/packages/lily.router\" }\n    }\n}"}/>
         <p>In your program, <code>import lily.router.{"{"}route, startRouter{"}"};</code> takes the names that you need.</p>
-        <p>A package that calls native code, or reads and writes files, has to be allowed once. <code>frog</code> never does it by itself:</p>
+        <p><code>lily.router</code> needs no extra permission. For a package that calls native code, inspect the package first. If you trust it, run this command from the folder containing your <code>project.pad</code>. File access requires a separate permission.</p>
         <Run command="frog install --allow-capability ffi"/>
 
         <h2>Choose the one that you need</h2>

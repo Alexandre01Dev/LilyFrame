@@ -60,3 +60,8 @@
   .script{--row:19.5px}.script .way{gap:12px;padding:30px 0 10px}.script .station,.script .lily{gap:14px}.script .station svg{width:66px}.script .station b{font-size:18px}.script .station span{font-size:16px}.script .station small{margin-top:1px;font-size:13.5px}
 }
 @media (prefers-reduced-motion:reduce){.script *{transition:none!important}.script .touched{animation-timing-function:step-start}}
+
+.script .see-order{display:none}
+@media(max-width:1019px){
+  .script .see-order:not([hidden]){display:block;color:#a6f1c0;min-height:44px;font:500 17px Fira,sans-serif;text-decoration:underline;text-underline-offset:.2em}
+}

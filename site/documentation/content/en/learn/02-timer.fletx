@@ -16,8 +16,7 @@ export fun App(): Node {
         <h2>A dial that stands still</h2>
         <Example id="learn/02-timer/1-dial"/>
         <p>
-            <strong>Your turn.</strong> Click on the number <code>240</code> in the code, and write <code>90</code> in its
-            place. The time and the circle change together.
+            <strong>Your turn.</strong> Click the code to open the editor. Select <code>240</code> on the line that sets <code>left</code> and type <code>90</code>. The dial in this step changes from <em>4:00</em> to <em>1:30</em> and the ring gets shorter. The timer at the top of the page keeps its own setting.
         </p>
         <p>
             <code>state left = 240;</code> keeps the number of seconds that are left. A <Term id="state">state</Term> is a

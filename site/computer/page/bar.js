@@ -1,4 +1,5 @@
 // Unbound has its own section navigation. The footer leads back to the LilyFrame project.
+import { names } from '../../nav/names.js'
 const LANGUAGES = { en: 'English', fr: 'Français' }
 const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>'
 const strings = {
@@ -37,6 +38,7 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
   const group = (name, links) => `<details class="tool-group"><summary>${name}</summary><div class="tool-links">${links.join('')}</div></details>`
   const tools = [
     group('Applications', [
+      link('tools', 'Frog Tools', guide('tools')),
       link('detect', say('Identifier le moteur', 'Identify the engine'), guide('detect')),
       link('electron', say('Intégrer Electron', 'Integrate Electron'), guide('electron')),
       link('hosts', say('Tauri et autres applications', 'Tauri and other apps'), guide('hosts')),
@@ -95,11 +97,12 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
   const mark = Object.assign(document.createElement('i'), { ariaHidden: 'true' }); mark.style.cssText = 'position:absolute;top:0;left:0;width:1px;height:24px;pointer-events:none'; document.body.prepend(mark)
   new IntersectionObserver((seen) => top.classList.toggle('follows', !seen.at(-1).isIntersecting)).observe(mark)
 
-  const f = t.foot, to = { [f.learn[1][2]]: `../../docs/${lang}/reference/index.html`, [f.learn[1][0]]: `../../docs/${lang}/learn/index.html`, [f.learn[1][1]]: `../../docs/${lang}/guides/index.html`, [f.around[1][0]]: `${start}#studio`, [f.around[1][1]]: visit(), [f.around[1][2]]: `/${lang}/index.html`, [f.project[1][0]]: `../../docs/${lang}/measures.html`, [f.project[1][1]]: `../../enterprise/?lang=${lang}`, [f.project[1][2]]: `../../docs/${lang}/licence.html`, [f.project[1][3]]: `/${lang}/ai.html` }
+  const f = t.foot, to = { [f.learn[1][2]]: `../../docs/${lang}/reference/index.html`, [f.learn[1][0]]: `../../docs/${lang}/learn/index.html`, [f.learn[1][1]]: `../../docs/${lang}/guides/index.html`, [f.around[1][0]]: `${start}#studio`, [f.around[1][1]]: visit(), [f.around[1][2]]: `/${lang}/index.html`, [f.project[1][0]]: `../../docs/${lang}/measures.html`, [f.project[1][1]]: `../../enterprise/?lang=${lang}`, [f.project[1][2]]: `../../licence/?lang=${lang}`, [f.project[1][3]]: `/${lang}/ai.html` }
   // The course, the guides, the reference and Froglet's site are not published beside this one yet: no link goes to a page that is not there.
   const there = (name) => name === f.project[1][2] || /^(\.\/|\.\.\/\.\.\/(home|enterprise|scalpel)\/)/.test(to[name] ?? '')
   const list = ([title, items]) => items.some(there) ? `<div><h3>${title}</h3><ul>${items.filter(there).map((name) => `<li><a href="${to[name] ?? '#'}">${name}</a></li>`).join('')}</ul></div>` : ''
   const examples = ['script','depth','motion','soon'].map(id => link(id, labels[sections.indexOf(id)]))
   const demos = `<nav class="demo-links" aria-label="${say('Démonstrations','Demos')}"><strong>${say('Démonstrations','Demos')}</strong>${examples.join('')}</nav>`
   foot.innerHTML = `${demos}<div class="rows"><div><div class="logo">${LOGO}LilyFrame</div><p>${f.say}</p><p class="by">${f.by}</p></div>${[f.learn, f.around, f.project].map(list).join('')}</div><p class="last"><span>© 2026 Alexandre Taillet</span><span>${f.licence}</span><span>${f.made}</span></p>`
+  names(lang)
 }

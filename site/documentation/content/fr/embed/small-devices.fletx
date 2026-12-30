@@ -1,10 +1,11 @@
-// from: 8348219d
+// from: 098bf219
 include std.dom;
 import site.{Page, Lead, Code, Aside};
 
 export fun App(): Node {
     return <Page>
         <Lead>Une page n’a besoin d’aucune carte graphique : le processeur la dessine. Une petite interface prend quelques mégaoctets, et trois choix décident combien.</Lead>
+        <p>Avant de suivre ces commandes, vérifiez que <code>frog help</code> indique <code>embed</code>. Cette commande est absente du CLI natif B17.</p>
 
         <h2>Les chiffres</h2>
         <table>

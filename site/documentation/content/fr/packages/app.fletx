@@ -1,10 +1,11 @@
-// from: 1dee3929
+// from: b70279fa
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Xref};
 
 export fun App(): Node {
     return <Page>
         <Lead><code>lily.app</code> vous donne la charpente d’une application : un espace de travail qui ne change jamais de page, des fenêtres au-dessus, des rôles, deux langues et un thème tiré d’une seule couleur.</Lead>
+        <p>Essayez d’abord l’aperçu. Le CLI natif B17 installe la dépendance locale puis refuse de lancer ce générateur qui demande un accès aux fichiers. Les commandes ci-dessous exigent un CLI qui prend en charge cette permission pour les outils locaux.</p>
         <Example id="packages/app"/>
         <p>Cliquez sur <em>Entrer comme Lily</em>, puis sur <em>Réglages</em>. Tapez Ctrl+K, ou cliquez sur <em>Commandes</em>. Appuyez sur Échap : la fenêtre du dessus se ferme et le curseur revient là où il était.</p>
         <p>La fenêtre de cette page ne garde pas d’historique ; construite dans un dossier à vous, Retour ferme la fenêtre du dessus.</p>
@@ -19,6 +20,7 @@ export fun App(): Node {
         <p>Vous écrivez les composants qu’il nomme, dans <code>src/</code>. La section d’une feuille s’appelle <code>{"{"}Fenêtre{"}"}{"{"}Section{"}"}</code>, par exemple <code>SettingsAccount</code>. Un dialogue ou un tiroir s’appelle <code>{"{"}Fenêtre{"}"}Content</code>.</p>
 
         <h2>Générer et construire</h2>
+        <p>Exécutez ces commandes dans <code>notes</code>. Attendez que les fichiers générés apparaissent dans <code>src/gen</code> avant de compiler.</p>
         <Run command={"frog install --allow-capability fs\nfrog x lily gen"}/>
         <p><code>lily</code> lit <code>app.flet</code>, les textes de <code>locales/</code>, les extensions de <code>plugins/</code> et vos sources, puis écrit <code>src/gen/</code>. Quand quelque chose ne va pas, il n’écrit rien et donne le fichier, la ligne, la raison et ce qu’il faut écrire. <code>frog x lily check</code> se contente de vérifier.</p>
         <p>Ce qu’il écrit est typé. <code>open(Settings.Account)</code> compile ; une section qui n’existe pas, non.</p>

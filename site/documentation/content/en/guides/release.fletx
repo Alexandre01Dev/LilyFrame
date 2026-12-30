@@ -6,7 +6,8 @@ export fun App(): Node {
         <Lead>Before you send your application, run one pass: it checks, it looks, it tries, it packs, and it opens the result without your project.</Lead>
 
         <h2>The pass, in order</h2>
-        <Run command={"frog check --no-fix notes/notes.fletx"} answer={"OK notes.fletx (132 functions, 3277 instructions)"}/>
+        <p>Start in the folder containing <code>notes</code> from <Xref page="learn/01-window">lesson 1</Xref>. Look for <code>OK notes.fletx</code>. The counts depend on the compiler version. Save the test below as <code>notes.test.flet</code> alongside <code>notes</code> before you start.</p>
+        <Run command={"frog check --no-fix notes/notes.fletx"} answer={"OK notes.fletx (124 functions, 3005 instructions)"}/>
         <Run command={"frog build --target web notes -o out"}/>
         <Run command={"froglight --site out --app --size 720x480 --capture light.bmp"}/>
         <Run command={"froglight --site out --app --color-scheme dark --size 720x480 --capture dark.bmp"}/>
@@ -19,8 +20,8 @@ export fun App(): Node {
         <p>Open the three images. Is every word readable at night? At 200 percent, is every button still there? <Xref page="guides/picture-of-a-page">Take a picture of a page</Xref> compares two of them.</p>
 
         <h2>Keep one test</h2>
-        <p>A test clicks and reads, so that you do not have to do it by hand for each version:</p>
-        <Code file="notes.test.flet" text={"test(\"saving says so\") {\n    page.locator(\"button\").click();\n    expect(page.locator(\"#said\")).toHaveText(\"Saved.\");\n}"}/>
+        <p>The test fills the text field and checks its value.</p>
+        <Code file="notes.test.flet" text={"test(\"notes\") {\n    const field = page.locator(\"textarea\");\n    expect(field).toBeVisible();\n    field.fill(\"Lily\");\n    expect(field).toHaveValue(\"Lily\");\n}"}/>
         <p>The terminal ends with <code>1 passed, 0 failed</code>. See <Xref page="reference/tests">the tests</Xref>.</p>
 
         <h2>Open the file without your folder</h2>

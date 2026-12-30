@@ -1,10 +1,11 @@
-// from: cf00d898
+// from: f245a55a
 include std.dom;
 import site.{Page, Lead, Run, Excerpt, Folder, Shot, Xref, Care};
 
 export fun App(): Node {
     return <Page>
         <Lead>Quarante lignes de C ouvrent une page et écrivent son image dans un fichier. Comptez cinq minutes.</Lead>
+        <p>Avant de suivre ces commandes, vérifiez que <code>frog help</code> indique <code>embed</code>. Cette commande est absente du CLI natif B17.</p>
         <Shot src="examples/embed/first/output/first.fr.png" alt="Un panneau vert sombre où on lit Bonjour, Lily, et dessous : Cette page vit dans un programme C">
             L’image que le programme ci-dessous écrit.
         </Shot>

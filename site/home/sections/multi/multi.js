@@ -25,8 +25,7 @@ export function multi(root, { lang = 'en' } = {}) {
     <div class="sheet says"><pre aria-live="polite"></pre><button type="button" class="forget"></button></div></div>
     <div class="side"><div class="sheet parts"><p><b>haptics.flet</b> ${t.own}</p>${parts.map((p, i) => `<pre data-part="${i}">${colour(p)}</pre>`).join('')}</div><div class="sheet native"></div></div>
     <div class="place"><div class="device"><div class="top" aria-hidden="true"><i></i><i></i><i></i><span></span></div><div class="screen"><p>${t.app}</p>${LOTUS}<b>${t.drawing}</b><button type="button">${t.save}</button><output></output></div><span class="off">${t.off}</span></div></div>
-  </div>
-  <div class="small"><p>${t.note}</p></div>`
+  </div>`
   const $ = s => root.querySelector(s), panel = $('.panel'), device = $('.device'), out = $('.device output'), save = $('.screen button'), forget = $('.forget'), says = $('.says pre'); let os = 'ios', lost = false, wait = 0
   const press = () => { if (lost) return; out.textContent = printed(os); if (calm) return; device.classList.remove('pressed'); void device.offsetWidth; device.classList.add('pressed') }
   const show = play => {

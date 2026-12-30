@@ -1,4 +1,4 @@
-// from: 2561e5b6
+// from: 0f7b641b
 include std.dom;
 import site.{Page, Lead, Run, Example, Code, Xref};
 
@@ -12,7 +12,7 @@ export fun App(): Node {
         <p>Placez une copie de LilyFrame à côté de votre dossier, puis nommez le paquet et sa place dans <code>project.pad</code> :</p>
         <Code file="notes/project.pad" text={"project notes {\n    include std\n    dependencies {\n        lily.router { path = \"../LilyFrame/packages/lily.router\" }\n    }\n}"}/>
         <p>Dans votre programme, <code>import lily.router.{"{"}route, startRouter{"}"};</code> prend les noms qu’il vous faut.</p>
-        <p>Un paquet qui appelle du code natif, ou qui lit et écrit des fichiers, doit être autorisé une fois. <code>frog</code> ne le fait jamais de lui-même :</p>
+        <p><code>lily.router</code> ne demande aucune permission supplémentaire. Pour un paquet qui appelle du code natif, examinez d’abord son contenu. Si vous lui faites confiance, lancez cette commande depuis le dossier de votre <code>project.pad</code>. L’accès aux fichiers demande une autorisation distincte.</p>
         <Run command="frog install --allow-capability ffi"/>
 
         <h2>Choisir celui qu’il vous faut</h2>

@@ -5,3 +5,4 @@ canvas {
   height: 100vh;
   cursor: pointer;
 }
+p { margin: 1rem; color: white; font: 16px/1.5 system-ui, sans-serif; }

@@ -1,4 +1,4 @@
-// from: ed0b2136
+// from: a7fa5b71
 include std.dom;
 import site.{Page, Lead, Run, Example, Excerpt, Code, Aside, Xref};
 
@@ -28,6 +28,8 @@ export fun App(): Node {
 
         <h2>Connaître d’abord la carte : graphic.angle</h2>
         <p>Avant de dessiner sans fenêtre, <code>graphic.angle</code> dit si cette machine le peut, et avec quelle carte. <Xref page="packages/webgl">lilyframe.webgl</Xref> s’en sert.</p>
+        <p>Ouvrez <code>notes</code> dans un terminal. Avant de compiler, construisez la bibliothèque avec les sources de LilyFrame qui fournissent le paquet. Il faut Cargo et ses dépendances en cache. Si <code>FLET3103</code> mentionne <code>ga_owner</code>, vérifiez que la bibliothèque correspond au paquet. Revenez ensuite dans le dossier parent pour suivre les commandes de l’exemple.</p>
+        <Run command={"sh ../LilyFrame/packages/graphic.angle/build-native.sh \"$PWD\""} on="macOS"/>
         <Example id="packages/angle"/>
         <Run command="./card" output="packages/angle/output/card.txt" on="macOS"/>
         <table>

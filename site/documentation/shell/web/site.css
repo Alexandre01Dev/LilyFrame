@@ -174,8 +174,11 @@ h1 { font-weight: 500; font-size: clamp(36px, 3.5vw, 50px); line-height: 1.06; l
 .text strong { color: var(--lf-ink); }
 /* <em>: words that one reads on a button or in a field. */
 .text em { padding: .1em .42em .14em; border-radius: 5px; background: var(--lf-veil); font-style: normal; font-size: .94em; color: var(--lf-ink); }
-:is(.text > p, .text > ul, .text > ol, .recap > :is(p, ul, ol), .answer > p, .text > h2, .text > h3, td) code { padding: .14em .36em .16em; border-radius: 5px; background: var(--lf-veil); color: var(--lf-ink); white-space: nowrap; }
-a > code { color: inherit; }
+:is(.text > p, .text > ul, .text > ol, .recap > :is(p, ul, ol), .answer > p, .text > h2, .text > h3, td) code { padding: .14em .36em .16em; border-radius: 5px; background: var(--lf-veil); color: var(--lf-codeType); white-space: normal; overflow-wrap: anywhere; }
+/* Short names are easier to scan in prose. Preserve link and focus colours. */
+.text :is(p, li, dd, td, .note, .caption) > code { color: var(--lf-codeType); }
+.text a > code { color: inherit; }
+.text :is(p, li, dd, td) code { font-variant-ligatures: none; }
 .anchor::before { content: "#"; margin-left: .35em; color: var(--lf-link); opacity: 0; }
 h2:hover > .anchor::before, .anchor:focus-visible::before { opacity: 1; }
 /* What a person asks, in the hand of a person. */
@@ -387,6 +390,9 @@ td { padding: 11px 26px 11px 0; vertical-align: top; border-top: 1px solid var(-
 td:last-child, th:last-child { padding-right: 0; }
 tbody tr:last-child td { border-bottom: 1px solid var(--lf-thin); }
 td:first-child { color: var(--lf-ink); }
+/* A long signature may wrap inside its column without widening the whole page. */
+th, td { overflow-wrap: anywhere; }
+.text td code { white-space: normal; overflow-wrap: anywhere; }
 /* A cell with several things, each with its word. */
 td dl { display: grid; grid-template-columns: 182px minmax(0, 1fr); gap: 6px 14px; }
 td dt { display: flex; flex-wrap: wrap; align-content: start; gap: 5px; }

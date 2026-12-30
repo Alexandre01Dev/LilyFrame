@@ -51,6 +51,9 @@ while (todo.length) {
   for (const w of words) for (const f of named(w, from)) if (!kept.has(f)) todo.push(f)
 }
 
+// The editable script fetches this file relative to order.{lang}.html, not to words.js.
+if (kept.has('computer/page/script/words.js')) kept.add('computer/page/script/order/pond.json')
+
 // The demo loads these resources indirectly. Keep their notices with the exact files.
 if ([...kept].some(file => file.endsWith('.woff2'))) {
   for (const notice of ['FiraSans-LICENSE.txt', 'JetBrainsMono-OFL.txt', 'Newsreader-OFL.txt']) kept.add('polices/' + notice)

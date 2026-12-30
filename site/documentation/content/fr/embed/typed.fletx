@@ -1,14 +1,16 @@
-// from: a5f5c094
+// from: e86e5aca
 include std.dom;
 import site.{Page, Lead, Run, Code, Shot};
 
 export fun App(): Node {
     return <Page>
         <Lead><code>page.set("health", 73)</code> nomme une valeur dans un texte : une faute est donc signalée pendant l’exécution. Un type écrit d’après la page laisse votre éditeur et votre compilateur la voir.</Lead>
+        <p>Avant de suivre ces commandes, vérifiez que <code>frog help</code> indique <code>embed</code>. Cette commande est absente du CLI natif B17.</p>
         <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion"/>
 
         <h2>Écrire les types</h2>
         <p><code>frog embed --types</code> écrit, dans votre langage, ce qu’une page ou un script exporte.</p>
+        <p>Copiez <code>hud.fletx</code> et <code>hud.moss</code> de <code>LilyFrame/bindings/examples</code> dans <code>ui</code>. Lancez la commande depuis le dossier qui contient <code>ui</code>.</p>
         <Run command={"frog embed ui/hud.fletx --types python,csharp,cpp,rust --types-out src/"} on="macOS"/>
         <table>
             <thead><tr><th>Langage</th><th>Fichier</th><th>Une valeur</th><th>Une fonction de la page</th></tr></thead>

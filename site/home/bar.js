@@ -16,5 +16,5 @@ export function bar(top, foot, { lang = 'en', here = '' } = {}) {
   addEventListener('pointerdown', e => { if (!top.contains(e.target)) open(false) })
   addEventListener('keydown', e => { if (e.key === 'Escape' && top.classList.contains('open')) { open(false); menu.focus() } })
   const follow = () => top.classList.toggle('follows', scrollY > 24); addEventListener('scroll', follow, { passive: true }); follow()
-  if (foot) foot.innerHTML = `<p class="last"><span>© 2026 Alexandre Taillet</span><a href="../docs/${lang}/licence.html">${lang === 'fr' ? 'Licences et tarifs' : 'Licensing and pricing'}</a><span>${t.made}</span></p>`
+  if (foot) foot.innerHTML = `<p class="last"><span>© 2026 Alexandre Taillet</span><a href="../licence/?lang=${lang}">${lang === 'fr' ? 'Licences' : 'Licences'}</a><span>${t.made}</span></p>`
 }

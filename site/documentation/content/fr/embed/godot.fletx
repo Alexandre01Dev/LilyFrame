@@ -1,10 +1,11 @@
-// from: a0dc1dcf
+// from: 9f873223
 include std.dom;
 import site.{Page, Lead, Run, Code, Excerpt, Shot};
 
 export fun App(): Node {
     return <Page>
         <Lead>Un seul nœud, <code>LilyFrameView</code>, montre une page sur une scène en 2D ou en 3D. Il marche depuis C# et depuis GDScript.</Lead>
+        <p>Avant de suivre ces commandes, vérifiez que <code>frog help</code> indique <code>embed</code>. Cette commande est absente du CLI natif B17.</p>
         <Shot src="examples/embed/python/output/bag.fr.png" alt="Un panneau sombre avec une barre de santé à 75, une Épée violette et une Potion">
             La page que montre l’exemple Godot, telle que la bibliothèque la dessine.
         </Shot>
@@ -30,6 +31,6 @@ export fun App(): Node {
         <h2>Tout l’exemple</h2>
         <Excerpt id="embed/godot" file="World.cs"/>
         <Run command={"bash bindings/run.sh godot hud"} on="macOS"/>
-        <p>Un jeu exporté lit ses pages sur le disque, à côté de l’exécutable. Compilez-les là avec <code>frog embed --release</code>.</p>
+        <p>Un jeu exporté lit ses pages sur le disque, à côté de l’exécutable. Compilez-les là avec <code>frog embed --release ui</code>.</p>
     </Page>;
 }

@@ -13,7 +13,7 @@ export fun App(): Node {
             <tbody>
                 <tr><td><a href="site:copyleft">AGPLv3</a></td><td>You meet the source sharing obligations. There is no revenue limit.</td><td>Free</td></tr>
                 <tr><td><a href="site:community">Community</a></td><td>You ship a proprietary application. For production, group revenue stays below €1 million a year.</td><td>Free</td></tr>
-                <tr><td><a href="site:enterprise-terms">Enterprise</a></td><td>You negotiate distribution rights or support.</td><td><Xref page="enterprise">By quote</Xref></td></tr>
+                <tr><td><a href="site:enterprise-terms">Enterprise</a></td><td>You need a contract, distribution rights or priority support.</td><td><Xref page="enterprise">By quote</Xref></td></tr>
             </tbody>
         </table>
         <h2>What do I share under AGPLv3?</h2>
@@ -22,15 +22,15 @@ export fun App(): Node {
         <p>Have you modified the LilyFrame server that your customers interact with over a network? Section 13 requires you to clearly offer those users free access to the corresponding source of your modified version, even if the server stays with you. For example, put a visible “Source code” link in the shop. This does not require sharing customer orders or the code of an independent payment service.</p>
         <p>Sending the JavaScript or WebAssembly runtime to a browser delivers a copy. Using the compiler to produce HTML does not automatically put that page under AGPLv3. Check any code and assets that the output includes.</p>
         <h2>How does the Community threshold work?</h2>
-        <p>Each year, check your group’s consolidated revenue for the last completed financial year. Count all activities and eliminate sales between group companies. Production requires revenue strictly below €1,000,000. At €1,000,000 or more, choose AGPLv3 or obtain an Enterprise agreement before continuing. If you have not completed your first financial year, <a href="mailto:ata@taillet.net">contact us</a> before relying on Community for production.</p>
+        <p>Each year, check your group’s consolidated revenue for the last completed financial year. Count all activities and eliminate sales between group companies. Convert another currency into euros at the reference rate of the European Central Bank for the last day of that year. Production requires revenue strictly below €1,000,000. At €1,000,000 in revenue or more, you need AGPLv3 or an Enterprise agreement. If you already used Community in production, you have 90 days to change. If you have not completed your first financial year, <a href="mailto:ata@taillet.net">contact us</a> before relying on Community for production.</p>
         <p>Everyone can evaluate the software for free outside production. Under Community, running a live service, deploying internally for operations and distributing an application, even at no charge, count as production.</p>
         <h2>Can I ship the engine with my app?</h2>
         <p>Community lets you ship the components your application needs, including your changes. Keep notices, identify changes and include the applicable terms. Redistributing a standalone browser or development kit requires other rights.</p>
-        <p>Users can keep using copies they lawfully received if your group later crosses the threshold. For new releases, check the <a href="site:community">Community terms</a>.</p>
+        <p>Users can keep using copies they lawfully received if your group later crosses the threshold. You have 90 days from the end of that financial year to choose Enterprise or AGPLv3, and your applications stay in production until then. The <a href="site:community">Community terms</a> say it in full.</p>
         <h2>Which files are covered?</h2>
         <p>LilyFrame projects, including Studio, FrogLight, Embed, Unbound Web and Unbound Browser, follow these terms for releases that adopt them. Read the <a href="site:scope">release licence</a> and the <a href="site:exclusions">list of exceptions</a>. Froglet and third-party components keep their own licences. Nano remains private. Earlier releases keep their original terms.</p>
         <h2>Do I need to sign an agreement to contribute?</h2>
-        <p>You keep your copyright. To submit code to LilyFrame or Unbound, read the <a href="site:contributor">contributor agreement 2.1</a> and, if an organisation holds the rights, the <a href="site:corporate-contributor">corporate schedule</a>. You do not need to sign to use the AGPLv3 option, report an issue or create a fork.</p>
+        <p>The code of LilyFrame and Unbound does not take outside changes for now. Reports, ideas and what you make around them are welcome, and need no agreement. When the code opens, you will keep your copyright: read the <a href="site:contributor">contributor agreement 2.1</a> and, if an organisation holds the rights, the <a href="site:corporate-contributor">corporate schedule</a>. You do not need to sign to use the AGPLv3 option, report an issue or create a fork.</p>
         <p>For distribution, maintenance or support, <Xref page="enterprise">request a quote</Xref>. Your signed agreement specifies all commitments.</p>
     </Page>;
 }

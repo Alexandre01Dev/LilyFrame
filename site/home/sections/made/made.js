@@ -18,8 +18,7 @@ export function made(root, { lang = 'en' } = {}) {
     <div class="sheet source">${file('first.fletx', F.first)}${file('button.fletx', F.makes)}${file('button.moss', F.worn)}</div>
     <div class="sheet output" aria-hidden="true"><p>main.js, main.css${t.cut}</p><pre>${safe(F.around[0])}${own(F.call)}${safe(F.around[1].slice(0, 640))}${GAP}${own(F.maker)}${GAP}${own(F.face)}${GAP}${own(F.rules)}${GAP}${safe(F.around[1].slice(640))}</pre></div>
     <div class="sheet packed" aria-hidden="true"><p>main.js.gz</p><div class="bytes"><canvas></canvas></div><small>${t.bytes}</small></div></div></div>
-  <div class="stages" role="radiogroup" aria-label="${t.stages}">${t.parts.map((n, i) => `<button type="button" role="radio" data-v="${i}" aria-checked="${!i}"><i>${i + 1}</i><span>${n}</span><b>${figures[i]}</b><small>${t.of[i]}</small></button>`).join('')}</div>
-  <div class="small"><p>${t.note}</p></div>`
+  <div class="stages" role="radiogroup" aria-label="${t.stages}">${t.parts.map((n, i) => `<button type="button" role="radio" data-v="${i}" aria-checked="${!i}"><i>${i + 1}</i><span>${n}</span><b>${figures[i]}</b><small>${t.of[i]}</small></button>`).join('')}</div>`
   const $ = s => root.querySelector(s), panel = $('.panel'), sheets = [...root.querySelectorAll('.sheet')], stages = $('.stages'), canvas = $('canvas'), wall = $('.output pre'); let waits = []
 
   // the bytes themselves, one square each

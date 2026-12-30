@@ -19,3 +19,6 @@ html[data-devant] #relief { background: none; }
   .moss-engine, .moss-moves > button:nth-of-type(2) { display: none; }
   .moss-sheetsFoot { flex-wrap: wrap; gap: 6px; padding: 0 8px; }
 }
+
+/* Reserve the width of a horizontal tab before its title arrives. */
+.moss-tabs:not(.moss-tabs-side, .moss-tabs-tiles) > .moss-tab:not(.moss-tab-pinned) { width: 210px; }

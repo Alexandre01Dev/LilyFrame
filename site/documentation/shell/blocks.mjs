@@ -32,12 +32,17 @@ export function ready(data) {
     // What a compiler made is for the window alone: dress() puts it there.
     if (folder) return { ...data, built: undefined, draw: form || "lesson", files: files.map((file) => ({ ...file, count: count(file.text) })) };
     let text = files[0].text.replace(/\s+$/, "");
+    // A standalone shell excerpt has no "$ " prompt. It is editable as text
+    // and must not be sent to the output formatter as a terminal response.
+    if (kind === "sh" && !/^\$ /m.test(text)) return { ...data, draw: "excerpt", type: "sh", files: [{ name: "", text, count: count(text) }] };
     if (kind === "sh" || kind === "ask") return { ...data, draw: "typed", asks: kind === "ask", ...typed(text), files: [{ name: "", text, count: count(text) }] };
     // In a change, the first sign of a line, a blank, "-" or "+", goes in the place of its number. The file says the language.
     const signs = kind === "diff" ? text.split("\n").map((line) => line[0] ?? " ").join("") : undefined;
     if (signs) text = text.split("\n").map((line) => line.slice(1)).join("\n");
     const all = count(text), short = Number(fold) > 0 && all > Number(fold) + 6 ? fold : "";
-    return { ...data, draw: "excerpt", files: [{ name: "", text, count: all }], signs, short, type: signs ? typeOf(data.name) : kind };
+    // An HTML diff can show just the inside of a script tag.
+    const script = signs && typeOf(data.name) === "html" && /^\s*(const|let|var|function)\s/.test(text);
+    return { ...data, draw: "excerpt", files: [{ name: "", text, count: all }], signs, short, type: script ? "js" : signs ? typeOf(data.name) : kind };
 }
 
 export function dress(block, data) {
