@@ -29,7 +29,7 @@ export fun cellOf(app: String, kind: String): Cell? {
     if (key == "talk web") { return Cell(x: 0.425781, y: 0.409651, wide: 0.154688, high: 0.154004); }
     if (key == "notebook web") { return Cell(x: 0.582812, y: 0.409651, wide: 0.154688, high: 0.154004); }
     if (key == "heat web") { return Cell(x: 0.739844, y: 0.409651, wide: 0.154688, high: 0.154004); }
-    if (key == "charge web") { return Cell(x: 0.000000, y: 0.578029, wide: 0.154688, high: 0.154004); }
+    if (key == "game console" || key == "game web") { return Cell(x: 0.000000, y: 0.578029, wide: 0.154688, high: 0.127310); }
     if (key == "run mac") { return Cell(x: 0.157031, y: 0.578029, wide: 0.179688, high: 0.151951); }
     if (key == "talk windows") { return Cell(x: 0.339062, y: 0.578029, wide: 0.179688, high: 0.151951); }
     if (key == "notebook mac") { return Cell(x: 0.521094, y: 0.578029, wide: 0.179688, high: 0.151951); }

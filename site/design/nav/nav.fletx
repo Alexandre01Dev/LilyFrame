@@ -42,6 +42,28 @@ fun isIn(e: Element?): Bool { return e != null && e.closest("[data-nav]") != nul
 
 fun Word(p: Page, here: String): Node { return <a class={s.navWord(here: p.id == here)} href={to(p)} aria-current={if (p.id == here) "page" else null}>{pageName(p.id)}</a>; }
 
+/// The left and right arrows go along the bar, or along the panel one is in; an open panel follows.
+fun along(e: Event) {
+    const by: Int = if (e.key == "ArrowLeft") -1 else if (e.key == "ArrowRight") 1 else 0;
+    const at = document.activeElement;
+    if (by == 0 || at == null || e.metaKey || e.altKey || e.ctrlKey) { return; }
+    const panel = at.closest("[id^=nav-]");
+    const place = if (panel != null) panel else at.closest("[data-nav]");
+    if (place == null) { return; }
+    var all: List<Element> = [];
+    var n = -1;
+    for (one in place.querySelectorAll("a,button")) {
+        if (one.closest("[inert]") != null || (panel == null && one.closest("[id^=nav-]") != null)) { continue; }
+        if (one.matches(":focus")) { n = all.length; }
+        all.add(one);
+    }
+    if (all.length == 0) { return; }
+    e.preventDefault();
+    const next = all[if (n < 0) 0 else if (n + by < 0) all.length - 1 else if (n + by >= all.length) 0 else n + by];
+    next.focus();
+    if (panel == null && shown() != "") { show(next.getAttribute("data-group") ?? ""); }
+}
+
 fun Group(id: String, here: String): Node {
     const first = page(here);
     const holds = first != null && first.group == id;
@@ -108,7 +130,7 @@ export fun Nav(here: String, site: String): Node {
     });
     // (the keyboard left the bar: one looks where it is once it is there)
     const left = fun(e: Event) { setTimeout(fun() { const now = document.activeElement; if (shown() != "" && now != null && now.tagName != "BODY" && !isIn(now)) { show(""); } }, 0); };
-    return <header class={s.navBar(solid: below() || sheet() || shown() != "")} data-nav="" onFocusOut={left}>
+    return <header class={s.navBar(solid: below() || sheet() || shown() != "")} data-nav="" onFocusOut={left} onKeyDown={along}>
         <Logo here={here}/>
         {if (broad()) <nav class={s.navMain(close: room() <= 1300)} aria-label={tr(fr: "Le site", en: "The site")}>{for (b in groups()) <div class={s.navGroup}><Group id={b} here={here}/><Panel id={b} here={here}/></div>}{for (p in words(here)) <Word p={p} here={here}/>}</nav>}
         {if (broad()) <nav class={s.navMain(beside: true, close: room() <= 1300)} aria-label={tr(fr: "À côté", en: "Beside it")}>{for (p in beside()) <Word p={p} here={here}/>}{for (p in guides(here)) <Word p={p} here={here}/>}<Tongues tall={false}/></nav>}

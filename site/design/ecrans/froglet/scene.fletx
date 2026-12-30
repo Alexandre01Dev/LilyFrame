@@ -1,7 +1,7 @@
 include std.dom;
 include std.webgl;
-import sums.{root, pi, mix, held, size, sine, cosine, grown, power, bent, ease, sunk, unsunk, below, left, px, Spring};
-import shapes.{Shape, apps, shapesOf, shapeOf, devicesOf, whole, score, line, isThing, glowOf, standsAs};
+import sums.{root, pi, mix, held, size, sine, cosine, grown, power, bent, ease, below, left, px, Spring};
+import shapes.{Shape, apps, flatOf, devicesOf, everywhere, whole, score, SOLO, glowOf, standsAs};
 import space.{Device, Stood, Pose, deviceOf, poseOf, stand};
 import devices.{Solid, solidOf};
 import solid.{Bench, Sight, benchOn};
@@ -12,25 +12,26 @@ import run.{runs, runsAgain, runLooks};
 import cockpit.{cockpitAgain};
 import drive.{drives, drivesAgain};
 import town.{townGoes, townSteer};
-import charge.{charges, chargeAgain};
+import game.{gameGoes, gameWaits, gameAgain};
 import talk.{talkWrites};
 import dial.{dialTurns, dialAgain, dialAngle, dialLight, dialBy, dialPitch};
 import screen.{inApp, Spot};
 import notebook.{paperHand, paperFree, paperDrop, menuShut};
-import hand.{handPulls, wasUsed};
+import hand.{handPulls, handUses};
 
 // The scene, which plays by itself. The same rules and the same times as site/design/ecrans/d.js.
-//   wide     the six apps, each on the device it is made for, which stands on the water. Then one app takes the six windows: a wave goes out from its own window, each goes down into the water and comes back as another screen.
+//   one      a computer alone in the middle, large. Then it goes to the left, and the others come up out of the water beside it.
+//   every    one app on every kind of screen.
+//   six      then six apps, each on the device it is made for: a wave goes out from the computer, each goes down into the water and comes back as another. The title changes with each.
+//   room     no device goes through another, whenever one asks for another scene, even in the middle of one: a device comes up only where nothing stands, and the computer goes only as far as its way is clear.
 //   to       from one scene to another, by itself or by the dots: they say where one is, and take one anywhere, at once and in either direction.
-//   alone    then all of them go under, and whole objects come by from the right, one after the other. The title changes with them.
 //   narrow   one row that glides slowly past, without an end. A finger can push it.
 //   hand     a window under the mouse holds everything still. Pressed, it comes forward; then a press uses the app and a pull turns its device; the others go half under, and can still be chosen.
 // The water and what stands in it are water.fletx and fore.fletx, the devices solid.fletx, devices.fletx and space.fletx.
 
-/// What the page shows of the scene. free: whole objects are on the water, and the words are theirs. up: something is open. hushed: one has stopped the animation.
-store { marked: String = ""; dotsAt: Float = 0.0; free: Bool = false; up: Bool = false; hushed: Bool = false; thin: Bool = false; stands: Bool = false }
+/// What the page shows of the scene. up: something is open. hushed: one has stopped the animation.
+store { marked: String = SOLO; dotsAt: Float = 0.0; up: Bool = false; hushed: Bool = false; thin: Bool = false; stands: Bool = false }
 
-export fun isFree(): Bool { return free(); }
 export fun isUp(): Bool { return up(); }
 export fun isHushed(): Bool { return hushed(); }
 export fun isThin(): Bool { return thin(); }
@@ -56,21 +57,16 @@ export class Win {
     var foot: Float = 0.0
     var s: Float = 1.0
     var lined: Bool = false
-    // how deep it is: dip in the wave, hide when it makes room, duck and rise under the mouse
-    var dip: Float = 1.0
+    // how deep it is: hide in the scenes and when it makes room, duck and rise under the mouse
     var hide: Spring
     var duck: Spring
     var rise: Spring
     var goal: Float = 0.0
     var late: Float = 0.0
     var part: Float = 0.0
-    // the wave: what it becomes, and when
-    var clock: Float
-    var wait: Float = 0.0
-    var follows: Bool = false
-    var next: Face
-    var there: Place
-    var later: Bool = false
+    // what the scene wants of it, and where: it goes under first when it is something else
+    var want: Face
+    var spot: Place
     // open: 1 when it stands in front
     var o: Spring
     var dev: Device
@@ -83,8 +79,6 @@ export class Win {
     var lefts: List<Float> = []
     var rights: List<Float> = []
     var spilt: Bool = false
-    /// It has changed once it is back: the others wait for it.
-    var tells: Bool = false
     /// What the water is told of it, and where it stands in space when it is open.
     var now: Standing
     var stood: Stood? = null
@@ -102,18 +96,15 @@ export class Win {
     var k1: Float = 1.0
     var ox: Float = 0.0
     var oy: Float = 0.0
-    var slides: Bool = false
-    var slide: Float = 0.0
     var seen: Bool = true
     init(i: Int, face: Face, show: fun(Face): Void) {
         this.i = i;
-        this.clock = -1.0;
         this.under = -1.0;
         this.n = i;
         this.face = face;
-        this.next = face;
+        this.want = face;
         this.show = show;
-        this.there = Place(x: 0.0, foot: 0.0, s: 1.0);
+        this.spot = Place(x: 0.0, foot: 0.0, s: 1.0);
         this.hide = Spring(v: 0.0, stiff: 9.0, slow: 6.0);
         this.duck = Spring(v: 0.0, stiff: 60.0, slow: 15.5);
         this.rise = Spring(v: 0.0, stiff: 60.0, slow: 13.0);
@@ -137,12 +128,9 @@ class Plant {
 
 const MOST = 0.78;
 const LOW = 0.56;
-const DOWN = 1.55;
-const UNDER = 0.3;
-const UP = 2.1;
+/// Wholly under: a little more than its height, so that the last of it goes without slowing down.
+const SUNK = 1.08;
 const STEP = 0.17;
-const COME = 2.2;
-const LEAVE = 1.5;
 
 var wins: List<Win> = [];
 /// The page makes the windows; the scene moves them.
@@ -165,15 +153,18 @@ var low: Float = 0.0;
 var narrow: Bool = false;
 var bodies: Bool = true;
 var placed: Bool = false;
+var placedW: Float = 0.0;
+var placedH: Float = 0.0;
 
 var time: Float = 40.0;
 var ticks: Int = 0;
 var rest: Float = 0.0;
-var shown: String = "";
 var moving: Bool = false;
 var open: Win? = null;
 var over: Win? = null;
 var queued: Win? = null;
+/// The last one that was open: the others come back up around it.
+var last: Win? = null;
 
 const cam: Spring = Spring(v: 0.0, stiff: 7.0, slow: 5.3);
 const quiet: Spring = Spring(v: 1.0, stiff: 14.0, slow: 7.5);
@@ -184,27 +175,15 @@ var eye: Float = -1.0;
 
 // ---- the place
 
-/// What a window of the row that goes past shows: the six apps, then three screens for an app, then the next app.
-fun appOf(n: Int): String { const k = left(n, 24); return if (k < 6) "" else line()[k / 3 - 2]; }
-fun passing(n: Int): Face {
-    const k = left(n, 24);
-    const app = appOf(n);
-    return if (app == "") first(k) else Face(app: app, shape: shapesOf("run")[k % 6], body: false);
-}
 /// One of the six apps. Without a graphics card nothing draws the devices: windows take their place.
-export fun first(i: Int): Face { return Face(app: apps()[i], shape: if (bodies) devicesOf(narrow)[i] else shapesOf("")[i], body: bodies); }
+export fun first(i: Int): Face { return Face(app: apps()[i], shape: if (bodies) devicesOf(narrow)[i] else flatOf()[i], body: bodies); }
 /// How wide it is in the row.
 fun wideOf(w: Win): Float { return broad(w.face) * w.s; }
 fun broad(f: Face): Float { const p = poseOf(f.shape.kind); return if (f.body) (p.left + p.right) * p.c else f.shape.wide; }
 fun same(a: Win?, b: Win?): Bool { return a != null && b != null && a.i == b.i; }
-fun faceOf(app: String, i: Int): Face { return if (app == "") first(i) else Face(app: app, shape: shapesOf(app)[i], body: false); }
+/// What a window shows in a scene: its own app, or the app of the scene on its own kind of screen.
+fun faceOf(k: String, i: Int): Face { return if (k == "" || k == SOLO) first(i) else Face(app: k, shape: everywhere()[i], body: bodies); }
 fun facesOf(app: String): List<Face> { var out: List<Face> = []; for (i in 0..6) { out.add(faceOf(app, i)); }; return out; }
-fun rankOf(app: String): Int {
-    const all = apps();
-    for (i in 0..6) { if (all[i] == app) { return i; } }
-    return 0;
-}
-
 /// Where these six stand: the near ones come lower, and a little larger.
 fun row(faces: List<Face>): List<Place> {
     var all: Float = 45.0;
@@ -216,6 +195,30 @@ fun row(faces: List<Face>): List<Place> {
         const k: Float = if (f.body || f.shape.near) 1.0 else 0.95;
         out.add(Place(x: x, foot: top + (if (f.body) poseOf(f.shape.kind).foot else if (f.shape.near) 321.0 else 281.0) * scale, s: s * k));
         x = x + (broad(f) * k + 9.0) * s;
+    }
+    return out;
+}
+/// Where the computer stands alone: in the middle, larger, nearer to us.
+fun solo(): Place {
+    const w = wins[0];
+    const foot: Float = horizon + (low - horizon) * (if (narrow) 0.2 else 0.42);
+    const tall: Float = if (w.face.body) w.dev.tall * w.pose.c else w.face.shape.high;
+    const s: Float = min((foot - (if (narrow) 88.0 else 122.0)) / tall, wide * (if (narrow) 0.92 else 0.52) / broad(w.face));
+    // (its screen stays near the middle, though its keyboard goes further on one side)
+    const more: Float = if (w.face.body && !narrow) (w.pose.right - w.pose.left) * w.pose.c * s / 4.0 else 0.0;
+    return Place(x: (wide - broad(w.face) * s) / 2.0 + more, foot: foot, s: s);
+}
+/// How large a device stands in the line of a phone: the computers leave room for the others.
+fun sizeOf(f: Face): Float { return if (f.shape.kind == "mac" || f.shape.kind == "windows" || f.shape.kind == "web") 0.78 else 1.0; }
+/// Where the six stand in a scene: in a row, or on a phone in a line that goes past.
+fun placesOf(k: String): List<Place> {
+    const faces = facesOf(k);
+    if (!narrow) { return row(faces); }
+    var x: Float = 14.0;
+    var out: List<Place> = [];
+    for (f in faces) {
+        out.add(Place(x: x, foot: top + (if (f.body) poseOf(f.shape.kind).foot - 8.0 else 286.0 + (if (f.shape.near) 20.0 else 0.0)) * scale, s: scale * sizeOf(f)));
+        x = x + (broad(f) * sizeOf(f) + 13.0) * scale;
     }
     return out;
 }
@@ -268,29 +271,42 @@ fun place() {
         if (open != null) { shut(true); }
         narrow = one;
         for (w in wins) {
-            w.clock = -1.0;
-            w.follows = false;
             w.n = w.i;
             w.lined = false;
-            put(w, if (one) passing(w.i) else faceOf(shown, w.i));
+            w.want = faceOf(scene, w.i);
+            put(w, w.want);
+            w.goal = rests(w);
+            w.hide.put(w.goal);
         }
+        sail.put(if (scene == SOLO) 1.0 else 0.0);
+        lead = sail.v;
+        sinks = false;
     }
     if (one) {
         const line = inLine();
         var x: Float = if (line[0].lined) min(14.0, line[0].x) else 14.0;
         for (w in line) {
             w.lined = true;
-            w.s = scale;
+            w.s = scale * sizeOf(w.face);
             w.x = x;
             w.foot = footOf(w);
             x = x + wideOf(w) + 13.0 * scale;
         }
     } else {
-        var now: List<Face> = [];
-        for (w in wins) { now.add(w.face); }
-        const at = row(now);
-        for (w in wins) { set(w, at[w.i]); }
+        // (one that is still something else goes on under; when the page has another size, it is what it will be at once)
+        const other = size(wide - placedW) > 0.5 || size(high - placedH) > 0.5;
+        const at = placesOf(if (scene == SOLO) after() else scene);
+        for (w in wins) {
+            const right = isRight(w);
+            w.spot = at[w.i];
+            if (right) { set(w, w.spot); } else if (other) { put(w, w.want); set(w, w.spot); w.hide.put(SUNK); w.goal = SUNK; }
+        }
     }
+    placedW = wide;
+    placedH = high;
+    home = if (one && scene != SOLO) Place(x: wins[0].x, foot: wins[0].foot, s: wins[0].s) else placesOf(if (scene == SOLO) after() else scene)[0];
+    if (sail.v > 0.0 || !one) { sailed(); }
+    if (scene == SOLO) { wins[0].lined = false; }
     const space: Float = low - foot;
     const side: Float = min(32.0, wide * 0.024);
     const gap: Float = min(26.0, wide * 0.03);
@@ -302,16 +318,16 @@ fun place() {
     const xs = [right - 260.76 * unit - gap, right, left, left + 205.64 * unit + gap, right - 260.76 * unit - gap];
     const ys = [front, back, front - 10.0 * unit, back, front - 6.0 * unit];
     for (i in 0..plants.length) { plants[i].x = xs[i]; plants[i].y = ys[i]; plants[i].k = unit; }
-    setDotsAt(low - (if (one) 47.0 else 46.0));
+    // (on a phone they leave room for what is written over the title)
+    setDotsAt(low - (if (one) 64.0 else 46.0));
     placed = true;
     const w: Win? = open;
     if (w != null) { aim(w); }
 }
 
-// ---- the scenes. One app takes the six windows, from its own window outwards; "" gives each its own again
+// ---- the scenes: the computer alone, one app on the six screens, then the six apps
 
-var scene: String = "";
-var lastRow: String = "";
+var scene: String = SOLO;
 var wish: String = "";
 var wished: Bool = false;
 /// Faster, once someone has asked for a scene.
@@ -322,71 +338,153 @@ fun placeOf(k: String): Int {
     for (i in 0..all.length) { if (all[i] == k) { return i; } }
     return 0;
 }
-fun nextOf(k: String): String {
-    if (narrow) {
-        if (!isThing(k)) { return "!drive"; }
-        if (k != "!run") { return score()[placeOf(k) + 1]; }
-        const all = line();
-        for (i in 0..6) { if (all[i] == lastRow) { return if (i == 5) "" else all[i + 1]; } }
-        return all[0];
-    }
-    return score()[(placeOf(k) + 1) % score().length];
-}
+fun nextOf(k: String): String { return score()[(placeOf(k) + 1) % score().length]; }
+fun mark(k: String) { setMarked(k); swapWords(); }
 /// To a scene. asked: someone chose it, so it comes sooner, and stays longer.
 export fun to(k: String, asked: Bool) {
     if (asked) { quick = 1.9; rest = -7.0; }
-    if (open != null && !alone) {
-        if (calm) { shut(true); } else { wish = k; wished = true; setMarked(k); shut(false); return; }
+    // (one is open, or still on its way back: the scene changes once it is in its place)
+    var home_ = true;
+    for (w in wins) { if (w.solid) { home_ = false; } }
+    if (!home_) {
+        if (calm) { shut(true); } else { queued = null; wish = k; wished = true; mark(k); if (open != null) { shut(false); }; return; }
     }
+    wished = false;
     if (k == scene) { return; }
-    const back = asked && placeOf(k) < placeOf(scene);
+    const was = scene;
     scene = k;
-    setMarked(k);
-    if (!isThing(k)) { lastRow = k; }
+    mark(k);
     if (calm) { atOnce(k); return; }
-    if (alone) {
-        next = k;
-        way = if (back) -1.0 else 1.0;
-        if (star != null) { leave(); }
+    // (on a phone the line may have gone anywhere: all of it goes under, and the next comes up from its start)
+    if (narrow && (sinks || was != SOLO)) {
+        sinks = true;
+        hover(null);
+        for (w in wins) { w.late = max(0.0, middle(w) + wide / 2.0) / wide * 0.2; w.goal = SUNK; }
         return;
     }
-    if (isThing(k) || narrow) { begin(k, back); } else { spread(k); }
+    stage(k);
 }
 /// One scene before, or after.
 export fun step(by: Int) { to(score()[left(placeOf(if (wished) wish else scene) + by, score().length)], true); }
 
 fun coolAgain() { setHeat(0); warmer = false; }
-fun spread(app: String) {
-    if (app == shown) { return; }
-    const first = rankOf(if (app == "") shown else app);
-    const at = row(facesOf(app));
-    if (app == "heat") { coolAgain(); }
-    shown = app;
-    moving = true;
+/// The scene that comes after the computer alone.
+fun after(): String { return nextOf(SOLO); }
+/// The scene wants something else of each: the rule below brings them there, wherever they are now.
+fun stage(k: String) {
+    alone = scene != SOLO && sail.v > 0.5;
+    if (k == SOLO) { if (over != null && !same(over, wins[0])) { hover(null); }; return; }
+    if (k == "") { coolAgain(); }
+    const at = placesOf(k);
     for (w in wins) {
-        w.next = faceOf(app, w.i);
-        w.there = at[w.i];
-        w.follows = true;
-        // (a window that is on its way goes back under from where it is)
-        const wet = w.dip > 0.001;
-        w.wait = if (wet) 0.0 else Float(if (w.i > first) w.i - first else first - w.i) * STEP;
-        w.clock = if (wet) unsunk(w.dip) * DOWN else 0.0;
+        w.want = faceOf(k, w.i);
+        w.spot = at[w.i];
+        // (on a phone they are all under, but the computer)
+        if (narrow) { w.n = w.i; w.lined = true; if (w.i > 0) { change(w); } }
     }
+    if (narrow) { home = at[0]; }
 }
+/// It becomes what the scene wants, where the scene wants it: under the water, where nobody sees it.
 fun change(w: Win) {
-    w.follows = false;
     var runner = false;
     for (one in wins) { if (one.face.app == "run") { runner = true; } }
-    if (w.next.app == "run" && !runner) { runsAgain(); }
-    put(w, w.next);
-    set(w, w.there);
-    if (w.tells) { w.tells = false; comeBack(w); }
+    if (w.want.app == "run" && !runner) { runsAgain(); }
+    if (same(over, w)) { hover(null); }
+    if (!shows(w)) { put(w, w.want); }
+    set(w, w.spot);
 }
-/// The others come back up, the nearest first.
-fun comeBack(w: Win) { for (one in wins) { if (one.i != w.i) { one.late = 0.15 + size(one.x - w.x) / wide * 0.7; one.goal = 0.0; } } }
+
+// ---- the rule: what goes where, looked at again at each picture. It holds from any moment, also when one scene is asked for in the middle of another
+
+/// The computer: 1 alone in the middle, 0 in its place in the row. What it follows goes there without a jerk.
+const sail: Spring = Spring(v: 1.0, stiff: 21.0, slow: 9.2);
+var lead: Float = 1.0;
+var home: Place = Place(x: 0.0, foot: 0.0, s: 1.0);
+/// The others come up in the wake of the computer.
+var alone: Bool = true;
+fun sails(): Bool { return size(sail.v - (if (scene == SOLO) 1.0 else 0.0)) > 0.003 || size(sail.d) > 0.01; }
+fun sailed() { const z = solo(); set(wins[0], Place(x: mix(home.x, z.x, sail.v), foot: mix(home.foot, z.foot, sail.v), s: mix(home.s, z.s, sail.v))); }
+
+fun shows(w: Win): Bool { return w.face.app == w.want.app && w.face.shape.kind == w.want.shape.kind; }
+fun isRight(w: Win): Bool { return shows(w) && (narrow || (size(w.x - w.spot.x) < 0.5 && size(w.foot - w.spot.foot) < 0.5)); }
+/// Something of it is out of the water, or is about to be.
+fun isOut(w: Win): Bool { return w.part > 0.01 || w.hide.to < 1.0; }
+/// Not a dot of it is seen: it can become something else.
+fun isUnder(w: Win): Bool { return w.part <= 0.0 && w.hide.to >= 1.0; }
+/// The computer goes to its place, as far as the nearest that still stands in its way.
+fun sailOn(h: Float) {
+    const w = wins[0];
+    const goal: Float = if (scene == SOLO) 1.0 else 0.0;
+    if (!narrow && goal == 0.0) { const k: Float = 1.0 - grown(-h * quick * 5.0); home = Place(x: mix(home.x, w.spot.x, k), foot: mix(home.foot, w.spot.foot, k), s: mix(home.s, w.spot.s, k)); }
+    if (goal == 0.0 && !sails()) { if (sail.v != 0.0) { sail.put(0.0); lead = 0.0; sailed(); } else if (!narrow) { sailed(); }; return; }
+    lead = lead + (goal - lead) * (1.0 - grown(-h * quick * 8.0));
+    const z = solo();
+    const from: Float = home.x + broad(w.face) * home.s;
+    const far: Float = z.x + broad(w.face) * z.s - from;
+    var most: Float = 1.0;
+    if (far > 1.0) { for (v in wins) { if (v.i > 0 && !v.solid && isOut(v)) { most = min(most, (v.x - 4.0 * scale - from) / far); } } }
+    sail.to = max(0.0, min(lead, most));
+    sail.step(h * quick);
+    if (goal == 1.0 && !sails()) { sail.put(1.0); lead = 1.0; }
+    sailed();
+}
+/// Nothing stands where it comes up, and nothing is on its way there.
+fun isFree(w: Win): Bool {
+    const a: Float = w.x - 4.0 * scale;
+    const z: Float = w.x + wideOf(w) + 4.0 * scale;
+    for (v in wins) {
+        if (v.i == w.i || v.solid || (v.i > 0 && !isOut(v))) { continue; }
+        var l: Float = v.x;
+        var r: Float = v.x + wideOf(v);
+        if (v.i == 0 && sails()) {
+            const e = solo();
+            const u: Float = held(max(sail.v, sail.to) + max(0.0, sail.d) * 0.2, 0.0, 1.0);
+            r = max(r, mix(home.x + broad(v.face) * home.s, e.x + broad(v.face) * e.s, u));
+        }
+        if (l < z && r > a) { return false; }
+    }
+    return true;
+}
+/// How deep it is when nothing is on its way: out of the water, half under when another is in front, or wholly.
+fun rests(w: Win): Float {
+    if (scene == SOLO && w.i > 0) { return SUNK; }
+    return if (open != null || queued != null || wished) LOW else 0.0;
+}
+/// How long it waits before it goes there: one after the other, from the one that began.
+fun lateOf(w: Win, goal: Float): Float {
+    if (goal >= 1.0) { return if (w.part < 0.5) 0.0 else Float(w.i - 1) * (if (scene == SOLO) 0.07 else STEP); }
+    const by: Win? = if (open != null) open else last;
+    const away: Float = if (by == null) 0.0 else size(by.x - w.x) / wide;
+    if (goal == LOW) { return 0.05 + away * 0.5; }
+    if (w.hide.to < 1.0) { return 0.15 + away * 0.7; }
+    if (w.part > 0.05) { return 0.0; }
+    if (time < 41.0) { return 0.35 + Float(w.i) * STEP; }
+    return if (narrow) 0.1 + Float(w.i) * 0.14 else if (alone) 0.05 + Float(5 - w.i) * 0.08 else 0.1;
+}
+fun steer(h: Float) {
+    sailOn(h);
+    for (w in wins) {
+        if (w.solid) { continue; }
+        var goal: Float = rests(w);
+        if (w.i > 0 && goal < 1.0) {
+            if (!isRight(w)) {
+                goal = SUNK;
+                if (isUnder(w)) { change(w); }
+            } else if (w.hide.to >= 1.0 && !isFree(w)) { goal = SUNK; }
+        }
+        if (goal != w.goal) { w.late = lateOf(w, goal); w.goal = goal; }
+    }
+}
+/// Everything is where the scene wants it.
+fun isSettled(): Bool {
+    if (sails()) { return false; }
+    for (w in wins) { if (w.solid) { continue; }; if (w.goal != rests(w) || w.hide.to != w.goal || size(w.hide.v - w.goal) > 0.02 || (w.i > 0 && scene != SOLO && !isRight(w))) { return false; } }
+    return true;
+}
 /// The pond's own rings, faint: one where a window goes under or comes out.
 fun splash(w: Win, force: Float) { sea?.touch(w.x + wideOf(w) / 2.0, w.foot + 4.0, time, force); }
-fun restOf(app: String): Float { return if (app == "heat") 5.0 else if (app == "") 5.4 else 3.0; }
+/// How long a scene stays, once everything has come.
+fun restOf(k: String): Float { return if (k == SOLO) (if (narrow) 5.6 else 4.4) else if (narrow) 11.0 else 6.4; }
 fun quietHand(): Bool { return !hushed() && open == null && over == null; }
 
 fun go(h: Float) {
@@ -395,236 +493,101 @@ fun go(h: Float) {
         for (w in wins) { if (w.solid) { home = false; } }
         if (home) { wished = false; to(wish, true); return; }
     }
-    if (alone) { parade(h); return; }
+    if (sinks) {
+        for (w in wins) { if (w.hide.v < 0.985) { return; } }
+        again(scene);
+        return;
+    }
+    steer(h);
     if (narrow) {
+        if (!sails()) { quick = 1.0; }
         if (quietHand() && !calm && !pulls) {
             rest = rest + h;
-            if (rest > 12.0) { rest = 0.0; to(nextOf(scene), false); return; }
+            if (rest > restOf(scene)) { rest = 0.0; to(nextOf(scene), false); return; }
         }
         glide(h);
         return;
     }
-    moving = false;
-    for (w in wins) {
-        if (w.clock < 0.0) { continue; }
-        moving = true;
-        w.clock = w.clock + h * quick;
-        const c: Float = w.clock - w.wait;
-        if (c < 0.0) { continue; }
-        if (c < DOWN && w.follows) { w.dip = sunk(c / DOWN); continue; }
-        if (w.follows) { change(w); w.dip = 1.0; w.clock = w.wait + DOWN; }
-        const k = held((w.clock - w.wait - DOWN - UNDER) / UP, 0.0, 1.0);
-        w.dip = 1.0 - sunk(power(k, 0.8));
-        if (k >= 1.0) { w.clock = -1.0; w.dip = 0.0; }
-    }
+    moving = !isSettled();
     if (!moving) { quick = 1.0; }
     if (!moving && quietHand()) {
         rest = rest + h;
-        if (rest > restOf(shown)) { rest = 0.0; to(nextOf(scene), false); }
+        if (rest > restOf(scene)) { rest = 0.0; to(nextOf(scene), false); }
     }
 }
 
-// ---- narrow: the row goes by. What leaves on one side comes back on the other as the next screen
+// ---- narrow: the row goes by. What leaves on one side comes back on the other
 
 var pulls: Bool = false;
 var pulled: Float = 0.0;
 var push: Float = 0.0;
 
-var looked: Int = 0;
 fun middle(w: Win): Float { return w.x + wideOf(w) / 2.0 - wide / 2.0; }
-fun turnTo(w: Win, n: Int) { w.n = n; put(w, passing(n)); w.foot = footOf(w); }
 fun glide(h: Float) {
-    for (w in wins) { if (w.dip > 0.0) { w.dip = if (w.dip < 0.002) 0.0 else w.dip * grown(-h * 4.2); } }
+    if (scene == SOLO || sails()) { pulled = 0.0; push = 0.0; return; }
     push = push * grown(-h * 2.6);
     var d: Float = 0.0;
     if (pulls) { d = pulled; push = mix(push, pulled / max(h, 0.008), 0.4); pulled = 0.0; } else { d = (if (hushed() || calm || open != null || over != null) 0.0 else 30.0 * h) + push * h; }
     if (d == 0.0 || open != null) { return; }
-    looked = looked + 1;
-    if (looked > 19) {
-        // the dots follow the app that is in the middle
-        looked = 0;
-        var mid = wins[0];
-        for (w in wins) { if (size(middle(w)) < size(middle(mid))) { mid = w; } }
-        const key = appOf(mid.n);
-        if (key != scene) { scene = key; lastRow = key; setMarked(key); }
-    }
     for (w in wins) { w.x = w.x - d; }
     const line = inLine();
     const gap: Float = 13.0 * scale;
     const a = line[0];
     const z = line[5];
     if (d > 0.0) {
-        if (a.x + wideOf(a) < -40.0) { turnTo(a, z.n + 1); a.x = z.x + wideOf(z) + gap; }
+        if (a.x + wideOf(a) < -40.0) { a.n = z.n + 1; a.x = z.x + wideOf(z) + gap; }
     } else if (a.x > -40.0) {
-        turnTo(z, a.n - 1);
+        z.n = a.n - 1;
         z.x = a.x - gap - wideOf(z);
     }
 }
 
-// ---- alone: when every window is under the water, whole objects come by, from the right to the left, one after the other
+// ---- from one scene to the next: what is under the water changes there, and the title with it
 
-var alone: Bool = false;
-var star: Win? = null;
-/// What comes after this one, and from which side.
-var next: String = "";
-var way: Float = 1.0;
-var from: Float = 1.0;
-var leftAt: Float = 0.0;
-var clock: Float = 0.0;
-var leaves: Bool = false;
-var touched: Bool = false;
-var wake: Float = 0.0;
+/// All of them go under, to come back as the scene that was asked for (on a phone).
+var sinks: Bool = false;
 
-fun begin(k: String, back: Bool) {
-    alone = true;
-    next = k;
-    way = if (back) -1.0 else 1.0;
-    star = null;
-    clock = 0.0;
-    leaves = false;
-    hover(null);
-    for (w in wins) { w.late = size(Float(w.i) - 2.5) * 0.13; w.goal = 1.0; }
-}
-fun parade(h: Float) {
-    const w: Win? = star;
-    if (w == null) {
-        for (one in wins) { if (one.hide.v < 0.985) { return; } }
-        enter();
-        return;
-    }
-    if (wasUsed() && !leaves && clock > COME) { clock = COME; }
-    if (leaves || clock < COME || !(hushed() || pressed || touched)) { clock = clock + h * (if (leaves) quick else 1.0); }
-    const was = w.slide;
-    if (!leaves) {
-        const k: Float = 1.0 - held(clock / COME, 0.0, 1.0);
-        w.slide = from * k * k * k;
-        if (clock > COME + w.dev.stay - min(0.0, rest)) { rest = 0.0; to(nextOf(scene), false); }
-    } else {
-        w.slide = mix(leftAt, -way, power(held(clock / LEAVE, 0.0, 1.0), 2.4));
-        if (clock >= LEAVE) { drop(); enter(); return; }
-    }
-    // (what it leaves on the water)
-    if (size(was - w.slide) > h * 0.12) {
-        wake = wake + h;
-        if (wake > 0.32) { wake = 0.0; sea?.touch(w.ox + w.slide * wide * 0.7, w.oy, time, 0.3); }
-    }
-}
-/// The shape in which an object comes by: the screen of the car, the thermostat, the watch for the run.
-fun shapeAlone(app: String): Shape {
-    if (app == "drive") { return shapeOf(if (narrow) "car-tall" else "car"); }
-    if (app == "heat") { return shapeOf("dial"); }
-    return shapeOf("watch-whole");
-}
-/// The words of the row, or those of the objects. Once the others are gone they are hidden: even clear, a blur is paid for at each picture.
+/// The words of each scene. Once the others are gone they are hidden: even clear, a blur is paid for at each picture.
 var spoken: Int = 0;
-fun says(free: Bool) {
-    setFree(free);
+fun swapWords() {
     spoken = spoken + 1;
     const turn = spoken;
     sayOnly("");
-    setTimeout(fun() { if (turn == spoken) { sayOnly(if (free) "alone" else "row"); } }, 900);
+    setTimeout(fun() { if (turn == spoken) { sayOnly(saying(marked())); } }, 900);
 }
+/// Which words a scene has.
+export fun saying(k: String): String { return if (k == SOLO) "one" else if (k == "") "six" else "every"; }
 fun sayOnly(which: String) {
     const p = pond;
     if (p == null) { return; }
-    for (e in p.querySelectorAll("[data-said]")) { e.style.setProperty("visibility", if (which == "" || e.getAttribute("data-said") == which) "visible" else "hidden"); }
+    for (e in p.querySelectorAll("[data-said]")) { e.style.setProperty("visibility", if (which == "" || (e.getAttribute("data-said") ?? "").contains(which)) "visible" else "hidden"); }
 }
-fun enter() {
-    if (!isThing(next)) { again(next); return; }
-    quick = 1.0;
-    const app = next.substring(1, next.length - 1);
-    // (the window that has this object already: the town is one picture, for one place)
-    var w = wins[rankOf(app)];
-    for (one in wins) { if (one.face.app == app && one.face.body) { w = one; } }
-    if (app == "run") { runsAgain(); }
-    if (app == "heat") { dialAgain(); }
-    put(w, Face(app: app, shape: shapeAlone(app), body: false));
-    star = w;
-    clock = 0.0;
-    leaves = false;
-    touched = false;
-    from = way;
-    straight = false;
-    open = w;
-    aim(w);
-    w.hide.put(0.0);
-    w.goal = 0.0;
-    w.dip = 0.0;
-    w.slides = true;
-    w.slide = way;
-    w.o.put(1.0);
-    turn.put(-0.7);
-    come(w);
-    setUp(true);
-    says(true);
-}
-fun leave() {
-    const w: Win? = star;
-    if (leaves || w == null) { return; }
-    leaves = true;
-    clock = 0.0;
-    leftAt = w.slide;
-}
-fun drop() {
-    const w: Win? = star;
-    star = null;
-    open = null;
-    setUp(false);
-    if (w == null) { return; }
-    w.slides = false;
-    w.slide = 0.0;
-    w.o.put(0.0);
-    back(w);
-    w.hide.put(1.0);
-    w.goal = 1.0;
-}
-/// The windows come back, with this app.
-fun again(app: String) {
-    alone = false;
+/// The windows come back, as this scene.
+fun again(k: String) {
+    sinks = false;
     rest = min(0.0, rest);
-    says(false);
-    if (app == "heat" || app == "") { coolAgain(); }
-    if (app == "run") { runsAgain(); }
-    if (narrow) {
-        // (the row goes on from the next screens that show this app)
-        const all = inLine();
-        var n = all[0].n;
-        while (left(n, 3) != 0) { n = n + 1; }
-        for (i in 0..9) { if (appOf(n) != app || (app == "" && left(n, 24) != 0)) { n = n + 3; } }
-        var x: Float = 14.0;
-        for (w in all) {
-            w.n = n;
-            put(w, passing(n));
-            w.foot = footOf(w);
-            w.x = x;
-            x = x + wideOf(w) + 13.0 * scale;
-            n = n + 1;
-        }
-    } else {
-        const at = row(facesOf(app));
-        shown = app;
-        for (w in wins) { put(w, faceOf(app, w.i)); set(w, at[w.i]); }
+    if (k == "") { coolAgain(); runsAgain(); }
+    const at = placesOf(k);
+    alone = false;
+    for (w in wins) {
+        w.n = w.i;
+        w.lined = narrow;
+        w.want = faceOf(k, w.i);
+        w.spot = at[w.i];
+        put(w, w.want);
+        set(w, w.spot);
+        w.hide.put(SUNK);
+        w.goal = SUNK;
     }
-    for (w in wins) { w.hide.put(1.0); w.late = 0.1 + size(Float(w.i) - 2.5) * 0.14; w.goal = 0.0; }
+    sail.put(if (k == SOLO) 1.0 else 0.0);
+    lead = sail.v;
+    home = placesOf(if (k == SOLO) after() else k)[0];
+    if (k == SOLO) { sailed(); wins[0].lined = false; }
 }
 /// Without movement, the scene is simply another one.
 fun atOnce(k: String) {
-    if (star != null) { drop(); }
-    if (isThing(k)) {
-        alone = true;
-        next = k;
-        way = 1.0;
-        for (w in wins) { w.late = 0.0; w.goal = 1.0; w.hide.put(1.0); }
-        enter();
-        clock = COME;
-        const w: Win? = star;
-        if (w != null) { w.slide = 0.0; }
-        turn.put(0.12);
-    } else {
-        alone = false;
-        again(k);
-        for (w in wins) { w.late = 0.0; w.dip = 0.0; w.hide.put(0.0); }
-    }
+    again(k);
+    for (w in wins) { w.late = 0.0; w.goal = rests(w); w.hide.put(w.goal); }
     draw(0.0);
     // (a screen that is only being put in place has nothing to paint on yet)
     setTimeout(fun() { draw(0.0); }, 30);
@@ -635,28 +598,23 @@ fun atOnce(k: String) {
 /// Where it stands when it is open: in the middle, large, nearer to us than anything else.
 fun aim(w: Win) {
     const roof: Float = if (narrow) 76.0 else 86.0;
-    const floor: Float = low - (if (narrow) 34.0 else 26.0) - (if (narrow) (if (alone) 14.0 else 0.0) else 34.0) - (if (w.dev.afloat > 0.0 && !narrow) 24.0 else 0.0);
+    const floor: Float = low - (if (narrow) 34.0 else 60.0) - (if (w.dev.afloat > 0.0 && !narrow) 24.0 else 0.0);
     const d = w.dev;
-    w.c = min(d.most, min((floor - roof) / d.tall, wide * (if (d.fill > 0.0) d.fill else if (narrow) 0.84 else 0.62) / d.wide));
+    w.c = min(d.most, min((floor - roof) / d.tall, wide * (if (narrow && w.face.shape.kind == "console") 0.99 else if (d.fill > 0.0) d.fill else if (narrow) 0.84 else 0.62) / d.wide));
     w.ox = wide / 2.0;
     w.oy = floor - max(0.0, floor - roof - d.tall * w.c) * 0.3;
     w.k1 = w.c * d.screen / w.face.shape.wide;
 }
+/// It is what the scene wants, and stays there: it can come forward.
+fun stays(w: Win): Bool { return if (w.i == 0) !sails() else scene != SOLO && isRight(w); }
 export fun choose(w: Win) {
-    if (open != null || alone || w.solid || w.part < 0.2) { return; }
+    if (open != null || sinks || wished || w.solid || w.part < 0.2 || !stays(w)) { return; }
     w.solid = true;
     straight = false;
     open = w;
     over = null;
     turn.put(0.0);
     aim(w);
-    if (w.clock >= 0.0) {
-        // the wave had not come to it yet: it changes when it is back
-        if (w.follows) { w.later = true; w.follows = false; }
-        w.clock = -1.0;
-        w.hide.put(w.dip);
-        w.dip = 0.0;
-    }
     w.hide.to = 0.0;
     w.goal = 0.0;
     w.o.to = 1.0;
@@ -664,7 +622,6 @@ export fun choose(w: Win) {
     for (one in wins) {
         one.duck.to = 0.0;
         one.rise.to = 0.0;
-        if (one.i != w.i) { one.late = 0.05 + size(one.x - w.x) / wide * 0.5; one.goal = LOW; }
     }
     frame(w);
     setUp(true);
@@ -674,25 +631,19 @@ export fun shut(now: Bool) {
     const w: Win? = open;
     if (w == null) { return; }
     lean.to = 0.0;
-    if (alone) {
-        // (the object goes, and the row that comes after it comes back)
-        const all = score();
-        var k = "";
-        for (i in 0..all.length) { const at = all.length - 1 - i; if (at >= placeOf(scene) && !isThing(all[at])) { k = all[at]; } }
-        if (now) { drop(); scene = k; lastRow = k; setMarked(k); next = k; enter(); } else { to(k, true); }
-        return;
-    }
     open = null;
+    last = w;
     flat(w);
+    // (its app lets go of the hand as soon as the device leaves)
+    frame(w);
     w.o.to = 0.0;
     setUp(false);
-    if (queued == null) { if (w.later) { w.tells = true; } else { comeBack(w); } }
-    if (now || calm) { w.o.put(0.0); back(w); if (w.follows) { w.clock = -1.0; change(w); }; still(); }
+    if (now || calm) { w.o.put(0.0); back(w); still(); }
 }
 /// Another window is chosen while one is open.
 export fun swap(w: Win) {
     const now: Win? = open;
-    if (now == null || alone || w.i == now.i || w.part < 0.2) { return; }
+    if (now == null || w.i == now.i || w.part < 0.2 || !stays(w)) { return; }
     queued = w;
     shut(false);
 }
@@ -700,6 +651,8 @@ export fun swap(w: Win) {
 fun come(w: Win) {
     w.solid = true;
     w.peeled = true;
+    // (someone takes the console: there is a lamp to light)
+    if (w.face.app == "game") { gameWaits(); }
     gather(w);
     frame(w);
     const e = w.e;
@@ -753,11 +706,10 @@ fun back(w: Win) {
     frame(w);
     // (what one has changed goes back to what it was before it plays again; what one has written or drawn stays)
     if (w.face.app == "heat") { dialAgain(); }
-    if (w.face.app == "charge") { chargeAgain(); }
+    if (w.face.app == "game") { gameAgain(); }
     if (w.face.app == "drive") { drivesAgain(); cockpitAgain(); }
     if (w.face.app == "run") { runLooks(); }
     if (w.face.app == "notebook") { menuShut(); }
-    if (w.later) { w.later = false; w.follows = true; w.clock = 0.0; w.wait = 0.0; }
     const next: Win? = queued;
     queued = null;
     if (next != null) { choose(next); } else if (w.keyed) {
@@ -770,6 +722,7 @@ fun back(w: Win) {
 fun still() {
     for (w in wins) {
         w.late = 0.0;
+        w.goal = if (w.solid) 0.0 else rests(w);
         w.hide.put(w.goal);
         w.o.put(w.o.to);
     }
@@ -796,7 +749,8 @@ fun frame(w: Win) {
     e.style.setProperty("width", str(v.wide) + "px");
     e.style.setProperty("height", str(v.high) + "px");
     e.style.setProperty("z-index", if (!w.solid) "1" else if (whole(v.kind)) "3" else "4");
-    e.style.setProperty("background", if (whole(v.kind) || w.face.body) "none" else "#0A1A20");
+    // (the glass of a telephone goes around its page: without it one sees the water through the device)
+    e.style.setProperty("background", if (whole(v.kind) || (w.face.body && v.edge == 0.0)) "none" else "#0A1A20");
     // (open and arrived, its app answers; in the row, and on its way, a press is for the device)
     const face = e.querySelector("[data-screen]");
     const here = w.solid && w.peeled;
@@ -970,14 +924,19 @@ fun onBody(x: Float, y: Float): Bool {
     const at = y - topOf();
     if (x < areaX || at < areaY || x > areaX + areaW || at > areaY + areaH) { return false; }
     body(w);
+    const hit = b.solid(Int((x - areaX) * areaK), Int((at - areaY) * areaK));
+    // (the others are drawn again at once: they would be gone for a picture)
     solidsStale = true;
-    return b.solid(Int((x - areaX) * areaK), Int((at - areaY) * areaK));
+    solidsNow(standing, w);
+    return hit;
 }
 fun downOn(e: Event) {
     // (a second finger: what the first one was doing ends there)
     if (pressed) { paperDrop(); lift(true); return; }
     if (e.button != 0 || (e.target as Element).closest("a,[data-aside]") != null) { return; }
     var w: Win? = winOf(e);
+    // (a whole app is on the open device, site/home/top/apps.js: what is on the glass is its own, one turns the device by its body or beside it)
+    if ((e.target as Element).closest("[data-rich]") != null) { straight = true; handUses(); return; }
     if (w == null && !onBody(Float(e.clientX), Float(e.clientY))) { w = deviceAt(Float(e.clientX), Float(e.clientY) - topOf()); }
     pressed = true;
     moved = false;
@@ -1028,7 +987,6 @@ fun moveTo(e: Event) {
     // (under the mouse an open device stands straight: one uses it)
     straight = o != null && (same(w, o) || onBody(x, y));
     pond?.style.setProperty("cursor", if (w != null && !same(w, o)) "pointer" else "");
-    if (alone) { const at: Win? = star; touched = same(w, at); }
     if (o != null) {
         for (one in wins) { one.rise.to = if (same(one, w) && !same(one, o)) 1.0 else 0.0; }
         return;
@@ -1055,9 +1013,19 @@ export fun press(w: Win) {
     w.keyed = true;
     if (open != null) { swap(w); } else { choose(w); }
 }
+/// The arrows of the keyboard go from one scene to the next while the first screen is what one looks at, unless what is chosen has arrows of its own.
+fun keySteps(e: Event) {
+    const by: Int = if (e.key == "ArrowLeft") -1 else if (e.key == "ArrowRight") 1 else 0;
+    const p = pond;
+    if (by == 0 || p == null || e.metaKey || e.altKey || e.ctrlKey || topOf() < -0.5 * high) { return; }
+    const at = document.activeElement;
+    if (at != null && at.tagName != "BODY" && at.tagName != "HTML" && (at.closest("#pond") == null || at.closest("[role=radiogroup],input,textarea,[data-keys]") != null)) { return; }
+    e.preventDefault();
+    step(by);
+}
 fun keyOn(e: Event) {
     const w: Win? = open;
-    if (w == null) { return; }
+    if (w == null) { keySteps(e); return; }
     if (e.key == "Escape") { if (!menuShut()) { shut(false); }; return; }
     const d: Float = if (e.key == "ArrowLeft") -1.0 else if (e.key == "ArrowRight") 1.0 else 0.0;
     if (d == 0.0) { return; }
@@ -1083,19 +1051,18 @@ fun each(i: Int, h: Float, every: Float): Float {
 }
 var warmer: Bool = false;
 var warm: Float = 0.0;
-var filled: Float = 0.0;
 fun live(h: Float) {
     var heats = false;
     var goes = false;
     var rides = false;
     var dials = false;
-    var fills = false;
+    var games = false;
     var writes = false;
     for (w in wins) {
         if (w.part < 0.05) { continue; }
         if (w.face.shape.kind == "dial") { dials = true; } else if (w.face.app == "heat") { heats = true; }
         if (w.face.app == "run") { goes = true; }
-        if (w.face.app == "charge") { fills = true; }
+        if (w.face.app == "game") { games = true; }
         if (w.face.app == "talk") { writes = true; }
         if (w.face.app == "drive" && !whole(w.face.shape.kind)) { rides = true; }
     }
@@ -1104,7 +1071,7 @@ fun live(h: Float) {
     if (goes) { const t = each(1, h, 0.16); if (t > 0.0) { runs(t * 0.0128); } }
     if (rides) { const t = each(2, h, 0.08); if (t > 0.0) { drives(t * 2.448); } }
     if (writes && each(3, h, 0.33) > 0.0) { talkWrites(); }
-    if (fills) { filled = filled + h; if (filled >= 0.8) { filled = 0.0; charges(); } }
+    if (games) { gameGoes(h); }
     if (dials) { const t = each(4, h, 0.03); if (t > 0.0) { dialTurns(t); } }
     if (!heats || moving || open != null || over != null) { return; }
     warm = warm + h;
@@ -1172,6 +1139,8 @@ fun area(s: Stood, all: Bool): Bool {
 }
 /// Something of the devices has changed since they were drawn.
 var solidsStale: Bool = true;
+/// The devices of the row that are drawn now.
+var standing: List<Win> = [];
 /// The devices, over their pages: those of the row, then the one that is open.
 fun solidsNow(all: List<Win>, front: Win?) {
     const b = bench;
@@ -1201,7 +1170,7 @@ fun body(w: Win) {
     const s = w.stood;
     const b = bench;
     if (s == null || b == null) { return; }
-    area(s, w.slides);
+    area(s, false);
     wipe(b);
     one(w, b);
 }
@@ -1238,6 +1207,7 @@ fun drawWater(h: Float) {
         if (inside) { here.add(n); }
         if (n.changed(inside)) { news = true; if (n.body || n.open || w.wasBody) { solidsStale = true; }; w.wasBody = n.body || n.open; }
     }
+    standing = stand;
     if (deep != null || stand.length > 0) { solidsNow(stand, deep); } else if (areaW > 0.0) { areaW = 0.0; solidsStale = true; solids?.style.setProperty("display", "none"); }
     front?.draw(here, time, scale);
     const s = sea;
@@ -1252,8 +1222,9 @@ fun drawWater(h: Float) {
 fun drawWin(w: Win, h: Float) {
     const e = w.e;
     if (e == null) { return; }
-    if (w.hide.to != w.goal) { w.late = w.late - h; if (w.late <= 0.0) { w.hide.to = w.goal; } }
-    w.hide.step(h * quick);
+    if (w.hide.to != w.goal) { w.late = w.late - h * quick; if (w.late <= 0.0) { w.hide.to = w.goal; } }
+    // (they leave the way to the computer a little faster)
+    w.hide.step(h * quick * (if (scene == SOLO && w.goal >= 1.0) 1.3 else 1.0));
     w.duck.step(h);
     w.rise.step(h);
     w.o.step(if (queued != null) h * 1.5 else h);
@@ -1263,21 +1234,25 @@ fun drawWin(w: Win, h: Float) {
     const c0: Float = k * w.pose.c;
     const a: Float = if (body) broad(w.face) else w.face.shape.wide;
     const b: Float = if (body) w.dev.tall * w.pose.c else w.face.shape.high;
+    // (the light and the water go by the screen of a computer, not by its keyboard)
+    const more: Float = if (body) w.pose.left - w.pose.right else 0.0;
+    const keys: Float = if (size(more) > 60.0) size(more) * c0 else 0.0;
+    const from: Float = if (more > 0.0) keys else 0.0;
     const o = held(w.o.v, 0.0, 1.0);
-    const deep: Float = 1.0 - (1.0 - w.dip) * (1.0 - held(w.hide.v, 0.0, 1.0)) * (1.0 - 0.055 * held(w.duck.v, 0.0, 1.0));
+    const deep: Float = 1.0 - (1.0 - held(w.hide.v, 0.0, 1.0)) * (1.0 - 0.055 * held(w.duck.v, 0.0, 1.0));
     const swell: Float = if (body) (if (calm) 0.0 else 1.0 + sine(time * 1.15 + Float(w.i) * 1.9) * quiet.v) else if (calm) 5.0 else 5.0 + 1.5 * sine(time * 1.15 + Float(w.i) * 1.9) * quiet.v - (3.2 + 34.0 * min(1.0, w.hide.v * 2.0)) * w.rise.v;
     const under: Float = swell * k + deep * b * k;
     const x: Float = w.x + (if (narrow) 0.0 else cam.v * (if (w.face.shape.near) 1.0 else 0.34)) * (1.0 - o);
-    w.part = if (w.slides) 1.0 else max(0.0, 1.0 - under / (b * k));
+    w.part = max(0.0, 1.0 - under / (b * k));
     const n = w.now;
     if (!w.solid) {
         const was = n.out;
-        n.left = x;
+        n.left = x + from;
         n.foot = w.foot;
-        n.wide = a * k;
+        n.wide = a * k - keys;
         n.high = b * k;
         n.out = w.part;
-        n.omen = mix(n.omen, power(1.0 - w.part, 1.4) * mix(0.9, 0.5, held(w.hide.v, 0.0, 1.0)), 1.0 - grown(-h * 6.0));
+        n.omen = mix(n.omen, power(1.0 - w.part, 1.4) * (if (scene == SOLO) 0.5 else 0.9), 1.0 - grown(-h * 6.0));
         if (w.part > 0.3) { n.drip = max(0.0, n.drip - h / 1.7); }
         const seen = w.part > 0.01 && x < wide && x + a * k > 0.0;
         if (h > 0.0 && x < wide && x + a * k > 0.0) {
@@ -1300,7 +1275,7 @@ fun drawWin(w: Win, h: Float) {
     if (w.face.app == "drive" && whole(w.face.shape.kind)) { townGoes(h, narrow, min(2.0, dots()), calm); s.hand = townSteer(); }
     const foot = mix(w.foot, w.oy, o);
     const yaw: Float = d.yaw * ease(0.0, 1.0, o) * (1.0 - ease(0.86, 1.0, o)) + d.swing * sine(pi() * power(o, 0.8)) * 1.15 + MOST * bent(turn.v / MOST) * ease(0.5, 1.0, o);
-    const mid: Float = w.ox + w.slide * (if (w.slides) wide / 2.0 + d.wide * w.c * 0.8 else 0.0);
+    const mid: Float = w.ox;
     // (a device of the row only comes nearer: it is one already)
     const c: Float = if (body) mix(c0, w.c, o) else w.c;
     const at = if (body) stand(d, w.face.shape, 1.0, mix(x + w.pose.left * c0, mid, o), foot, foot - horizon, 0.0, k, c * d.screen / w.face.shape.wide, c, w.pose.yaw * (1.0 - ease(0.0, 0.8, o)) + d.swing * 0.4 * sine(pi() * power(o, 0.8)) + MOST * bent(turn.v / MOST) * ease(0.5, 1.0, o), d.pitch + lean.v, under * (1.0 - o))
@@ -1309,9 +1284,9 @@ fun drawWin(w: Win, h: Float) {
     w.under = -1.0;
     n.moves = n.moves + 1;
     // (an open device counts as one that is out of the water: its foot is on it)
-    n.left = mix(x, mid - d.wide * w.c / 2.0, o);
+    n.left = mix(x + from, mid - d.wide * w.c / 2.0, o);
     n.foot = foot;
-    n.wide = mix(a * k, d.wide * w.c, o);
+    n.wide = mix(a * k - keys, d.wide * w.c, o);
     n.high = at.high;
     n.out = 1.0;
     n.omen = 0.0;
@@ -1373,6 +1348,14 @@ fun drawPlants(h: Float) {
         const some = if (right) [0, 1, 4] else [2, 3];
         var away: Float = 0.0;
         if (w != null) { for (i in some) { const p = plants[i]; away = max(away, w.dev.wide * w.c / 2.0 + p.wide * p.k * 1.06 + 12.0 + (if (right) w.ox - p.x else p.x - w.ox)); } }
+        // (and for the computer alone)
+        if (w == null && scene == SOLO && !narrow) {
+            const at = solo();
+            for (i in some) { const p = plants[i]; away = max(away, (if (right) at.x + broad(wins[0].face) * at.s - p.x else p.x - at.x) + p.wide * p.k + 12.0); }
+            // (the one further out only goes as far as it must)
+            for (i in some) { const p = plants[i]; const far: Float = if (i == 1 || i == 2) max(0.0, away - 40.0 * p.k) else away; p.away.to = if (right) far else -far; }
+            continue;
+        }
         for (i in some) { plants[i].away.to = if (right) away else -away; }
     }
     for (i in 0..plants.length) {
@@ -1456,8 +1439,8 @@ var reads: Bool = false;
 /// Something is on its way: it goes to its end, with all its pictures.
 fun busy(): Bool {
     if (pressed || wished || queued != null || (moving && !narrow) || size(push) > 4.0) { return true; }
-    if (alone) { const w: Win? = star; if (w == null || leaves || clock < COME) { return true; } }
-    for (w in wins) { if (w.hide.to != w.goal || size(w.hide.v - w.goal) > 0.01 || size(w.o.v - w.o.to) > 0.004 || (narrow && w.dip > 0.0)) { return true; } }
+    if (sinks || sails()) { return true; }
+    for (w in wins) { if (w.hide.to != w.goal || size(w.hide.v - w.goal) > 0.01 || size(w.o.v - w.o.to) > 0.004) { return true; } }
     return false;
 }
 fun goesOn() { if (loops || calm || !seen) { return; }; loops = true; before = 0.0; requestAnimationFrame(tick); }
@@ -1470,7 +1453,7 @@ fun picture(at: Float): Bool {
     const gap: Float = at - before;
     const acts = busy();
     // (the row of a phone goes by without end: it keeps all its pictures)
-    reads = idle > READING && !acts && (!narrow || alone || open != null);
+    reads = idle > READING && !acts && (!narrow || scene == SOLO || open != null);
     if (gap < (if (reads) 28.0 else 14.0)) { return true; }
     const h: Float = if (before == 0.0) 0.0 else min(0.05, gap / 1000.0);
     before = at;
@@ -1513,21 +1496,18 @@ export fun awaken(root: Element, ready: fun(): Void) {
     const picture = mirrors;
     if (picture != null) { sea?.learn(picture); }
     // ?app=run: this app, and nothing changes; ?rest: the six apps, and nothing changes
-    for (app in apps()) { if (location.search.contains("app=" + app)) { shown = app; scene = app; setMarked(app); setHushed(true); } }
-    if (location.search.contains("rest")) { setHushed(true); }
-    if (calm) { for (w in wins) { w.dip = 0.0; } }
-    sayOnly("row");
+    for (app in apps()) { if (location.search.contains("app=" + app)) { scene = app; setHushed(true); } }
+    if (location.search.contains("rest")) { scene = ""; setHushed(true); }
+    setMarked(scene);
+    sayOnly(saying(scene));
     measure();
     for (p in plants) { const e = p.e; if (e != null) { e.style.setProperty("opacity", "1"); } }
-    if (!calm && !narrow) {
-        // they come up out of the water, one after the other
-        const order = [3, 1, 0, 2, 4, 5];
-        for (w in wins) { w.clock = 0.0; w.wait = 0.35 + Float(order[w.i]) * STEP - DOWN; }
-    }
+    // they come up out of the water, one after the other
+    if (!calm) { for (w in wins) { w.hide.put(SUNK); w.goal = SUNK; } }
     setStands(true);
     draw(0.0);
     root.addEventListener("pointerdown", downOn);
-    root.addEventListener("pointerleave", fun(e: Event) { eye = -1.0; touched = false; if (!pressed && open == null) { hover(null); } });
+    root.addEventListener("pointerleave", fun(e: Event) { eye = -1.0; if (!pressed && open == null) { hover(null); } });
     // (a finger that goes sideways moves the row, not the page)
     root.addEventListener("touchmove", fun(e: Event) { if (pressed && (grip != "" || (moved && sideways))) { e.preventDefault(); } });
     window.addEventListener("pointermove", moveTo);

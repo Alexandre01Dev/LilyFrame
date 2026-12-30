@@ -26,21 +26,25 @@ export fun deviceOf(v: Shape): Device {
     if (v.kind == "dial") { return Device(wide: 372.0, tall: 392.0, most: 1.3, yaw: 0.42, swing: 0.8, lens: 1500.0, screen: 266.0, high: 266.0, round_: 133.0, y: 208.0, z: 0.0, lean: 0.12, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 7.4); }
     if (v.kind == "car") { return Device(wide: 1022.0, tall: 419.0, most: 1.24, yaw: 0.1, swing: 0.42, lens: 2900.0, screen: 940.0, high: 271.0, round_: 26.0, y: 269.5, z: 0.0, lean: 0.07, pitch: 0.0, afloat: 0.0, fill: 0.76, stay: 8.2); }
     if (v.kind == "car-tall") { return Device(wide: 502.0, tall: 520.0, most: 1.24, yaw: 0.1, swing: 0.42, lens: 2900.0, screen: 420.0, high: 372.0, round_: 26.0, y: 320.0, z: 0.0, lean: 0.07, pitch: 0.0, afloat: 0.0, fill: 0.92, stay: 8.2); }
-    if (v.kind == "post") { return Device(wide: 404.0, tall: 488.0, most: 1.14, yaw: 0.42, swing: 0.8, lens: 1700.0, screen: 206.0, high: 234.0, round_: 18.0, y: 338.0, z: 0.0, lean: 0.0, pitch: 0.0, afloat: 0.0, fill: 0.0, stay: 4.6); }
+    if (v.kind == "console") { return Device(wide: 700.0, tall: 396.0, most: 1.36, yaw: 0.2, swing: 0.6, lens: 2300.0, screen: 400.0, high: 250.0, round_: 12.0, y: 212.0, z: 0.0, lean: 0.12, pitch: 0.0, afloat: 0.0, fill: 0.62, stay: 6.4); }
     return Device(wide: 756.0, tall: 500.0, most: 1.2, yaw: 0.3, swing: 0.5, lens: 2900.0, screen: 624.0, high: 390.0, round_: 6.0, y: 16.0 + 212.0 * cosine(0.2), z: -212.0 * sine(0.2), lean: 0.2, pitch: 0.17, afloat: 418.0, fill: 0.0, stay: 4.6);
 }
 
 /// How a device stands in the row of the six: how large, how far it goes to the left and to the right of its axis, how it is turned, how far below the horizon its foot is.
+/// (A computer is not the same on both sides: its keyboard comes towards us, further than its screen.)
 export record Pose { c: Float, left: Float, right: Float, yaw: Float, foot: Float }
 export fun poseOf(kind: String): Pose {
-    if (kind == "mac") { return Pose(c: 0.47, left: 334.0, right: 334.0, yaw: 0.2, foot: 330.0); }
+    if (kind == "mac") { return Pose(c: 0.47, left: 332.0, right: 448.0, yaw: 0.2, foot: 330.0); }
     if (kind == "dial") { return Pose(c: 0.54, left: 168.0, right: 168.0, yaw: 0.2, foot: 304.0); }
     if (kind == "iphone") { return Pose(c: 0.5, left: 142.0, right: 142.0, yaw: 0.14, foot: 326.0); }
+    if (kind == "windows") { return Pose(c: 0.47, left: 440.0, right: 332.0, yaw: -0.18, foot: 330.0); }
+    if (kind == "android") { return Pose(c: 0.5, left: 142.0, right: 142.0, yaw: -0.12, foot: 322.0); }
+    if (kind == "web") { return Pose(c: 0.47, left: 288.0, right: 288.0, yaw: -0.2, foot: 318.0); }
     if (kind == "tablet") { return Pose(c: 0.5, left: 202.0, right: 202.0, yaw: 0.16, foot: 326.0); }
     if (kind == "watch") { return Pose(c: 0.56, left: 128.0, right: 144.0, yaw: -0.16, foot: 306.0); }
-    if (kind == "car") { return Pose(c: 0.425, left: 500.0, right: 500.0, yaw: -0.06, foot: 332.0); }
+    if (kind == "car") { return Pose(c: 0.4, left: 500.0, right: 500.0, yaw: -0.06, foot: 332.0); }
     if (kind == "car-tall") { return Pose(c: 0.5, left: 248.0, right: 248.0, yaw: -0.08, foot: 326.0); }
-    return Pose(c: 0.55, left: 128.0, right: 200.0, yaw: -0.2, foot: 312.0);
+    return Pose(c: 0.43, left: 338.0, right: 338.0, yaw: -0.2, foot: 324.0);
 }
 
 const GLASS: Look = Look(128, 128, 128, [0.5, 0.0, 0.0, 0.0]);

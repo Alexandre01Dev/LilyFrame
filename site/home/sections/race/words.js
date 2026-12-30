@@ -3,7 +3,7 @@ export const FIGURES = [{ open: [46, 52] }, { open: [208, 231] }]
 export const strings = {
   en: {
     title: ['Compiled before.', 'Open sooner.'],
-    lead: 'An interface written in Froglet is compiled before you ship it, like a program. On the user’s machine there is no JavaScript to start.',
+    lead: 'An interface written in Froglet is <b data-strong>compiled</b> before you ship it, like a program. On the user’s machine there is <b data-strong=leaf>no JavaScript</b> to start.',
     sides: ['In Froglet, compiled', 'With JavaScript'], to: 'to', ms: 'ms',
     again: 'Watch again, slowed down', slow: 'Slowed down 15 times', hud: { health: 'Health', items: [['Healing potion', 3, 'rare'], ['Water lily', 1, 'epic']] },
     note: 'The same health bar and the same bag, written in Froglet, then in HTML, CSS and JavaScript, both shown by LilyFrame. Measured on 23 December 2026 on an Apple silicon Mac with macOS 27, busy with other work: 300 by 260, drawn in memory by the processor.',
@@ -12,7 +12,7 @@ export const strings = {
   },
   fr: {
     title: ['Compilé avant.', 'Ouvert plus vite.'],
-    lead: 'Une interface écrite en Froglet est compilée avant la livraison, comme un programme. Sur la machine de l’utilisateur, il n’y a pas de JavaScript à démarrer.',
+    lead: 'Une interface écrite en Froglet est <b data-strong>compilée</b> avant la livraison, comme un programme. Sur la machine de l’utilisateur, il n’y a <b data-strong=leaf>pas de JavaScript</b> à démarrer.',
     sides: ['En Froglet, compilé', 'Avec JavaScript'], to: 'à', ms: 'ms',
     again: 'Revoir au ralenti', slow: 'Ralenti 15 fois', hud: { health: 'Vie', items: [['Potion de soin', 3, 'rare'], ['Nénuphar', 1, 'epic']] },
     note: 'La même barre de vie et le même sac, écrits en Froglet, puis en HTML, CSS et JavaScript, affichés les deux fois par LilyFrame. Mesuré le 23\u00a0décembre\u00a02026 sur un Mac Apple silicon sous macOS 27, occupé par d’autres travaux\u00a0: 300 par 260, dessinés en mémoire par le processeur.',

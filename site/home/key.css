@@ -1,0 +1,9 @@
+/* The words that matter in a text: a little larger, a little bolder, on a ground that draws itself when one comes to them (key.js). Two or three in a section at most.
+   data-strong: pink, as a tag is in the editor; data-strong=leaf: green, as a property is; data-strong=sun: yellow, as what is written by hand. */
+[data-strong]{--tint:#F78BB6;display:inline-block;margin:0 .04em;padding:0 .24em .03em;border-radius:.34em;font-weight:500;font-size:1.09em;line-height:1.26;letter-spacing:-.005em;white-space:nowrap;color:#FFE3EE;background:linear-gradient(color-mix(in srgb,var(--tint) 30%,transparent) 0 0) no-repeat 0 0/100% 100%;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tint) 26%,transparent);
+  transition:background-size .62s cubic-bezier(.2,.8,.25,1) var(--late,.3s),transform .62s cubic-bezier(.3,1.9,.5,1) var(--late,.3s),color .3s linear var(--late,.3s),box-shadow .3s linear calc(var(--late,.3s) + .3s)}
+[data-strong=leaf]{--tint:#5FC67C;--late:.5s;color:#DDF7E4}
+[data-strong=sun]{--tint:#FFCF6B;--late:.2s;color:#FFF1D2}
+[data-waits=yes]{color:inherit;background-size:0% 100%;box-shadow:inset 0 0 0 1px transparent;transform:scale(.93);transition-duration:.2s;transition-delay:0s;transition-timing-function:linear}
+@media(prefers-reduced-motion:reduce){[data-strong]{transition:none!important;transform:none!important}}
+@media print{[data-strong]{color:inherit;box-shadow:none}}

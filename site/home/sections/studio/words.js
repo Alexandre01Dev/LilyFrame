@@ -2,7 +2,7 @@
 export const strings = {
   en: {
     title: 'Ask for a change, keep what you like.', soon: 'Coming soon',
-    lead: 'In LilyFrame Studio, AI assistants work on the page with you. Each change shows on the page and in your own files, and nothing stays unless you keep it.',
+    lead: 'In LilyFrame Studio, AI assistants work on the page with you. Each change shows on the page and in your own files, and nothing stays unless <b data-strong>you keep it</b>.',
     desk: 'Desktop', phone: 'Phone', page: 'The page on {0}. Arrows choose an element, Enter changes its words.', rest: ['See the rest of the page', 'Back to the top of the page'],
     // asking
     ask: 'What should change?', send: 'Send', note: 'The answers are prepared: no model runs here, and nothing you type leaves this page.',
@@ -24,7 +24,7 @@ export const strings = {
   },
   fr: {
     title: 'Demandez, et gardez ce qui vous plaît.', soon: 'Bientôt',
-    lead: 'Dans LilyFrame Studio, des assistants IA travaillent sur la page avec vous. Chaque changement se voit sur la page et dans vos propres fichiers, et rien ne reste sans votre accord.',
+    lead: 'Dans LilyFrame Studio, des assistants IA travaillent sur la page avec vous. Chaque changement se voit sur la page et dans vos propres fichiers, et rien ne reste sans <b data-strong>votre accord</b>.',
     desk: 'Ordinateur', phone: 'Téléphone', page: 'La page sur {0}. Les flèches choisissent un élément, Entrée change ses mots.', rest: ['Voir la suite de la page', 'Revenir en haut de la page'],
     ask: 'Que faut-il changer ?', send: 'Envoyer', note: 'Les réponses sont préparées : aucun modèle ne tourne ici, et rien de ce que vous tapez ne quitte cette page.',
     nothing: 'Aucune réponse n’est prête pour cela. Celles-ci marcheraient.', which: 'Quelle partie de la page ? Cliquez dessus, ou nommez-la comme ici.', examples: ['un titre plus grand', 'le bouton en vert', 'sans la roue sur le téléphone'], already: 'La page est déjà ainsi.',

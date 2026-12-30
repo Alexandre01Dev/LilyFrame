@@ -1,0 +1,17 @@
+/* From the pond to the section under it, and nowhere else: the pond stays a little behind, and what is under it comes up to its place, as one goes down.
+   The scroll itself moves them (a scroll timeline), so they follow the finger or the wheel exactly. Without scroll timelines, --go does it (depth.js). */
+#same{position:relative;z-index:1}
+#edge{position:relative;z-index:2;height:0;pointer-events:none}
+#edge::before{content:"";position:absolute;left:0;right:0;bottom:-1px;height:26vh;background:linear-gradient(#07161B00,#07161Bb0 62%,#07161B);opacity:0}
+@keyframes depth-far{to{translate:0 36vh}}
+@keyframes depth-words{44%,to{filter:opacity(0)}to{translate:0 -44vh}}
+@keyframes depth-mist{30%,to{opacity:1}}
+@keyframes depth-near{from{translate:0 var(--from)}to{translate:0 var(--to)}}
+@media(prefers-reduced-motion:no-preference){
+  #pond>div,#pond :is([data-words],[data-aside]),#edge::before,#same header,#same .three,#same .why{animation:depth-near 1s linear both paused;animation-delay:calc(var(--go,0)*-1s)}
+  #pond>div{animation-name:depth-far}#pond :is([data-words],[data-aside]){animation-name:depth-words}#edge::before{animation-name:depth-mist}
+  #same header{--from:13vh;--to:0vh}#same .three,#same .why{--from:27vh;--to:0vh}
+  @supports(animation-timeline:scroll()){#pond>div,#pond :is([data-words],[data-aside]),#edge::before,#same header,#same .three,#same .why{animation-duration:auto;animation-delay:0s;animation-play-state:running;animation-timeline:scroll(root);animation-range:0px max(100vh,660px)}}
+}
+@media(prefers-reduced-motion:reduce){#edge{display:none}}
+@media print{#edge{display:none}}

@@ -13,3 +13,5 @@ main{position:relative;overflow-x:clip}
   .view{min-height:0;padding:54px 18px 34px;scroll-margin-top:130px}
 }
 @media(max-width:430px){.against .choice button{padding-inline:10px;white-space:nowrap}}
+/* the side of LilyFrame: its mark, its name in large, and the green of its ropes */
+.against [data-side=ours] p{display:flex;align-items:center;justify-content:center;gap:8px;font-weight:600;font-size:23px;line-height:28px;letter-spacing:-.01em}.against [data-side=ours] p svg{width:26px;height:26px}.against [data-side=ours] [aria-checked=true]{background:#7FDB98;color:#06191F}

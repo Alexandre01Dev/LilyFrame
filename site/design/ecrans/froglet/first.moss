@@ -30,19 +30,23 @@ style first-words {
     right: max(clamp(18px, 4vw, 60px), calc(50% - 780px))
     bottom: clamp(26px, 5.2vh, 56px)
     display: grid
-    grid: minmax(0, 1.25fr) minmax(0, 1fr)
+    grid: minmax(0, 1.42fr) minmax(0, 1fr)
     gap: clamp(24px, 5vw, 90px)
     align: end
     pointer-events: none
     variant thin { grid: minmax(0, 1fr); gap: 14px; bottom: 24px }
 }
-style first-title { position: relative; margin: 0; font-weight: 500; font-size: clamp(40px, min(5.9vw, 10.4vh), 104px); line-height: 1; letter-spacing: -0.042em; variant thin { font-size: clamp(34px, 9.4vw, 52px) } }
-style first-text { position: relative; margin: 0; max-width: 34em; color: soft; font-size: clamp(17px, 1.32vw, 20px); line-height: 1.55; variant thin { font-size: 16.5px; line-height: 1.5 } }
+style first-title { display: grid; align: end; margin: 0; font-weight: 500; font-size: clamp(40px, min(5.9vw, 10.4vh), 104px); line-height: 1; letter-spacing: -0.042em; variant thin { font-size: clamp(34px, 9.4vw, 52px) } }
+style first-text { display: grid; align: end; margin: 0; max-width: 34em; color: soft; font-size: clamp(17px, 1.32vw, 20px); line-height: 1.55; variant thin { font-size: 16.5px; line-height: 1.5 } }
 style first-links { display: flex; direction: row; wrap: wrap; gap: 12px; margin: 22px 0 0; pointer-events: auto; variant thin { margin-top: 16px } }
 
-// the words change with what one sees: the windows, then the whole objects
-style first-said { display: block; transition: opacity 500ms 280ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1) 280ms, filter 500ms 280ms; variant away { opacity: 0; transform: translate(0, -0.34em); filter: blur(7px); transition: opacity 500ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1), filter 500ms } }
-style first-then { position: absolute; left: 0; right: 0; top: 0; opacity: 0; transform: translate(0, 0.34em); filter: blur(7px); transition: opacity 500ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1), filter 500ms; variant here { opacity: 1; transform: none; filter: none; transition: opacity 500ms 280ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1) 280ms, filter 500ms 280ms } }
+// the words change with the scene. They stand in one and the same place, as high as the longest of them
+style first-said { display: block; transition: opacity 500ms 280ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1) 280ms, filter 500ms 280ms; variant away { transform: translate(0, -0.34em); opacity: 0; filter: blur(7px); transition: opacity 500ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1), filter 500ms } variant later { transform: translate(0, 0.34em); opacity: 0; filter: blur(7px); transition: opacity 500ms, transform 900ms cubic-bezier(0.2, 0.8, 0.25, 1), filter 500ms } }
+// (each line of a title stays whole: there is room beside it)
+style first-title-line { display: flex; direction: row; gap: 0.24em; white-space: nowrap }
+// (what is after the comma changes with the scene, in one and the same place; the Web stays)
+style first-turns { display: grid; color: #F9A9C8 }
+style first-under { display: grid; white-space: nowrap; margin: 0.14em 0 0; font-size: 0.6em; line-height: 1.15; letter-spacing: -0.032em }
 
 // where one is among the scenes: small, on the water, under what it changes
 style first-scenes { position: absolute; z-index: 5; left: 50%; transform: translate(-50%, 0); display: flex; direction: row; align: center; gap: 2px; radius: 16px; background: #07161BB8; color: #CFE3DF; variant thin { background: #07161B8C } }

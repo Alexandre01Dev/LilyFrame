@@ -14,6 +14,8 @@ import sums.{power};
 const WALL = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }";
 /// A piece laid on the picture: box is its place in pixels of the page, y goes down.
 const PIECE = "#version 300 es\nin vec2 p; uniform vec4 box; uniform vec2 D; uniform float way; out vec2 u; void main() { u = p * .5 + .5; vec2 at = (box.xy + u * box.zw) / D * 2. - 1.; gl_Position = vec4(at.x, at.y * way, 0., 1.); }";
+/// The small picture of an app. The two computers show the same one.
+fun pictureOf(app: String, kind: String): Cell? { return if (kind == "windows" && app == "notebook") cellOf(app, "mac") else cellOf(app, kind); }
 /// kind 0: a picture, upside down, up to where it stands out of the water; 1: one colour with round corners; 2: a soft round spot.
 const PAINT = "#version 300 es\n" +
     "precision highp float; in vec2 u; out vec4 o; uniform int kind; uniform sampler2D page; uniform vec4 cell, ink, box, at, much; uniform float seen, round_, below, light;\n" +
@@ -233,7 +235,7 @@ export class Water {
         }
         for (one in all) {
             if (one.open || one.body || one.out <= 0.01 || !this.known) { continue; }
-            const cell: Cell? = cellOf(one.app, one.kind);
+            const cell: Cell? = pictureOf(one.app, one.kind);
             if (cell == null) { continue; }
             const up: Float = one.high * one.out;
             const ground = one.ground;
@@ -273,8 +275,7 @@ export class Water {
         const gl = this.gl;
         const front = one.stood;
         if (front != null) {
-            // (the post shows what the tablet does)
-            const cell: Cell? = cellOf(one.app, if (one.kind == "post") "tablet" else one.kind);
+            const cell: Cell? = pictureOf(one.app, one.kind);
             const ground = one.ground;
             const sight = front.sight(0.0, 0.0, Float(this.mapW) / this.q, Float(this.mapH) / this.q, true);
             sight.dim = 0.84;

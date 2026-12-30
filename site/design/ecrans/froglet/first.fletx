@@ -6,7 +6,7 @@ import shapes.{opens, score, sceneName};
 import screen.{Screen};
 import flora.{Flora};
 import way.{way, atHome, picture};
-import scene.{Win, Face, first, join, foresee, awaken, settle, hush, shut, press, hover, isFree, isUp, isHushed, isThin, isStanding, sceneNow, dotsTop, to, step, learnt};
+import scene.{Win, Face, first, join, foresee, awaken, settle, hush, shut, press, hover, isUp, isHushed, isThin, isStanding, sceneNow, saying, dotsTop, to, step, learnt};
 
 // The first screen of the home page: one app on every screen, at night, standing in the water.
 
@@ -53,6 +53,33 @@ fun Scenes(): Node {
     return e;
 }
 
+/// Which scene's words are there: before their turn the others wait below, after it they are gone above.
+fun turnNow(): Int { return ["one", "every", "six"].indexOf(saying(sceneNow())); }
+/// The words that matter in a text get their ground when their scene comes (site/home/key.css).
+store { came: Bool = false }
+fun waits(i: Int): String { return if (came() && turnNow() == i) "no" else "yes"; }
+
+/// The name of Froglet leads to its site. Its head shows a little from behind it, and comes up when one is near (site/home/top/top.css). The drawing is the one of froglet.run.
+fun Named(): Node {
+    return <a data-perch={waits(0)} href={"https://froglet.run/" + speaks() + "/"} title={tr(fr: "Le site de Froglet", en: "The website of Froglet")}><span aria-hidden="true"><svg viewBox="90 30 510 310" width="46" height="28" aria-hidden="true"><path fill="#86C440" d="M102.3 292C111.4 236.1 123.2 181.5 137.1 128.5C143.9 102.7 166.9 84.5 193.6 83.8L568.4 74C577.7 73.8 586.2 79.4 589.5 88.1C592.9 96.8 590.4 106.7 583.3 112.7C512 172 343.7 238.9 215.4 283.7C189.4 292.7 178 302 170 324V345H98Z"/><circle fill="#FFD25A" cx="282" cy="104" r="62"/><rect fill="#173D2B" x="272" y="78" width="54" height="54" rx="9"/><circle fill="#ffffff" cx="312" cy="92" r="8.8"/></svg></span><b data-strong="" data-waits={waits(0)}>{"Froglet"}</b></a>;
+}
+
+/// What someone adds by hand to the title of the last scene: a mark that falls between the two words like a wedge and pushes the second one, then a word over it, which lands with a bounce.
+fun Added(): Node {
+    const lines: List<String> = if (speaks() == "fr") ["M2 24C4 20 7 20 8 25C9 31 10 36 12 39C16 34 20 28 21 20", "M27 21C27 27 26 34 26 39C27 31 30 23 36 22", "M51 24C47 20 39 21 38 30C37 38 42 41 46 37C49 34 51 28 52 22C51 29 50 35 52 38C54 41 57 38 59 34C61 30 62 26 62 22C61 29 60 35 62 38C64 40 66 37 68 33C69 29 70 25 70 21C70 28 69 34 69 39C70 31 73 22 77 22C81 22 79 32 79 39C80 31 84 22 88 22C92 22 89 33 90 37C91 41 95 38 98 34C102 31 107 27 106 23C105 19 99 22 99 30C99 38 105 41 111 35C113 31 114 26 114 21C114 28 113 34 113 39C114 31 118 22 122 22C126 22 123 33 124 37C125 41 129 38 132 33C135 27 137 18 138 9C136 18 133 30 134 36C135 41 140 39 143 35", "M64 11C65 11 65.5 12 65 13", "M128 20C134 18 140 18 147 17"] else ["M4 21C4 27 3 34 3 39C4 31 7 23 13 22", "M15 33C20 31 25 27 24 23C23 19 16 22 16 30C16 38 22 41 28 36", "M43 24C39 20 31 21 30 30C29 38 34 41 38 37C41 34 43 28 44 22C43 29 42 35 44 38C46 41 49 37 52 31C56 23 59 12 57 6C55 2 51 9 51 20C51 30 51 40 56 39C60 38 63 31 66 24C69 16 70 9 68 5C66 2 62 9 62 20C62 31 62 40 67 39C71 38 74 30 75 22C74 29 74 37 79 37C84 36 87 29 88 21C87 32 86 46 81 52C77 56 73 52 76 47C79 43 90 40 97 34"];
+    // (from the left of the word it pushes, and from the foot of the title)
+    return <svg data-added="" viewBox="-90 -150 200 160" aria-hidden="true"><g transform="translate(8 0)"><path data-wedge="" d="M-21 -66C-18 -70 -13 -69 -11 -63C-6 -49 -2 -32 1.500 -18C5.500 -35 11.500 -54 19 -70C20.500 -73.500 24.500 -72 23.500 -68C16.500 -48 10 -27 6 -8C4.700 -2.500 -2 -2.500 -3.600 -8C-8.500 -27 -14.500 -45 -20.500 -59C-21.800 -62 -22.200 -64.400 -21 -66Z"/></g><g data-word=""><g transform={tr(fr: "translate(-66 -138) rotate(-4 74 39)", en: "translate(-41 -139) rotate(-4 50 39)")}>{for (line in lines) <path d={line}/>}</g></g></svg>;
+}
+
+/// The word that stays for the last scene: there a lens goes through it, its middle stays a little larger, and it turns from pink to gold (site/home/top/top.css).
+/// Each letter: how much larger it stays, and how far it moves to the right, in its own height, so that its neighbours have room. From the widths of the letters in Fira 500.
+fun Everywhere(): Node {
+    const word = tr(fr: "partout.", en: "anywhere.");
+    const large: List<Float> = if (speaks() == "fr") [1.034, 1.122, 1.178, 1.199, 1.187, 1.121, 1.048, 1.009] else [0.968, 1.021, 1.07, 1.105, 1.105, 1.073, 1.033, 0.987, 0.955];
+    const aside: List<Float> = if (speaks() == "fr") [0.429, 0.476, 0.544, 0.615, 0.704, 0.794, 0.84, 0.855] else [0.412, 0.411, 0.435, 0.49, 0.556, 0.605, 0.632, 0.636, 0.63];
+    return <b data-grows={if (turnNow() == 2) "yes" else ""}><Added/>{for (i in 0..word.length) <i style={{"--s": str(large[i]), "--x": str(aside[i]) + "em", "--i": str(i), "--at": str(100.0 * Float(i) / Float(word.length - 1)) + "%"}}>{word.substring(i, 1)}</i>}</b>;
+}
+
 /// ready: once, when its first picture is there. Until then what was in its place can stay.
 export fun First(ready: fun(): Void): Node {
     foresee();
@@ -67,14 +94,22 @@ export fun First(ready: fun(): Void): Node {
         <canvas class={s.firstSolid} data-solid="" aria-hidden="true"></canvas>
         <Flora/>
         <div class={s.firstWords(thin: isThin())} data-words="">
-            <h1 class={s.firstTitle(thin: isThin())}>
-                <span class={s.firstSaid(away: isFree())} data-said="row">{tr(fr: "Une app.", en: "One app.")}<br/>{tr(fr: "Tous vos écrans.", en: "Every screen.")}</span>
-                <span class={s.firstThen(here: isFree())} data-said="alone" aria-hidden="true">{tr(fr: "Possibilités", en: "Unlimited")}<br/>{tr(fr: "illimitées.", en: "possibilities.")}</span>
+            <h1 class={s.firstTitle(thin: isThin())} aria-label={tr(fr: "Le Web, compilé, sans Chromium, sans WebKit. Le Web, partout : une app, tous vos écrans. Le Web, vraiment partout : une infinité de possibilités.", en: "The Web, compiled, no Chromium, no WebKit. The Web, anywhere: one app, every screen. The Web, really anywhere: endless possibilities.")}>
+                <span class={s.firstTitleLine} aria-hidden="true"><span>{tr(fr: "Le Web,", en: "The Web,")}</span><span class={s.firstTurns}>
+                    <span class={s.firstSaid(away: 0 < turnNow(), later: 0 > turnNow())} style={{"grid-area": "1 / 1"}} data-said="one">{tr(fr: "compilé.", en: "compiled.")}</span>
+                    <span class={s.firstSaid(later: 1 > turnNow())} style={{"grid-area": "1 / 1"}} data-said="every six"><Everywhere/></span>
+                </span></span>
+                <small class={s.firstUnder} aria-hidden="true">
+                    <span class={s.firstSaid(away: 0 < turnNow(), later: 0 > turnNow())} style={{"grid-area": "1 / 1"}} data-said="one">{tr(fr: "Sans Chromium, sans WebKit.", en: "No Chromium, no WebKit.")}</span>
+                    <span class={s.firstSaid(away: 2 < turnNow(), later: 2 > turnNow())} style={{"grid-area": "1 / 1"}} data-said="six">{tr(fr: "Une infinité de possibilités.", en: "Endless possibilities.")}</span>
+                    <span class={s.firstSaid(away: 1 < turnNow(), later: 1 > turnNow())} style={{"grid-area": "1 / 1"}} data-said="every">{tr(fr: "Une app, tous vos écrans.", en: "One app, every screen.")}</span>
+                </small>
             </h1>
             <div>
                 <p class={s.firstText(thin: isThin())}>
-                    <span class={s.firstSaid(away: isFree())} data-said="row">{tr(fr: "Gardez votre HTML et votre CSS. LilyFrame les dessine avec son propre moteur, sans embarquer Chromium. Windows, macOS, iOS, Android et le web : c’est la même app.", en: "Keep your HTML and your CSS. LilyFrame draws them with its own engine, with no Chromium inside. Windows, macOS, iOS, Android and the web: it is the same app.")}</span>
-                    <span class={s.firstThen(here: isFree())} data-said="alone" aria-hidden="true">{tr(fr: "Un tableau de bord, un thermostat, une montre : ces exemples sont en HTML et en CSS, comme vos apps.", en: "A dashboard, a thermostat, a watch: these examples are HTML and CSS, like your apps.")}</span>
+                    <span class={s.firstSaid(away: 0 < turnNow(), later: 0 > turnNow())} style={{"grid-area": "1 / 1"}} data-said="one"><b data-strong="" data-waits={waits(0)}>{"HTML"}</b>{", "}<b data-strong="leaf" data-waits={waits(0)}>{"CSS"}</b>{tr(fr: " et logique ", en: " and ")}<span data-tied=""><Named/>{tr(fr: ",", en: " logic,")}</span>{tr(fr: " compilés avant la livraison. Ou gardez ", en: " compiled before you ship. Or keep ")}<span data-tied=""><b data-strong="leaf" data-waits={waits(0)}>{tr(fr: "la vôtre", en: "your own")}</b>{tr(fr: " :", en: ":")}</span>{tr(fr: " C++, Rust, C#, Python…", en: " C++, Rust, C#, Python…")}</span>
+                    <span class={s.firstSaid(away: 2 < turnNow(), later: 2 > turnNow())} style={{"grid-area": "1 / 1"}} data-said="six"><b data-strong="sun" data-waits={waits(2)}>{tr(fr: "À terme", en: "In time")}</b>{tr(fr: ", le Web passe à ", en: ", the Web goes ")}<span data-tied="">{tr(fr: "l’", en: "")}<b data-strong="" data-waits={waits(2)}>{tr(fr: "embarqué", en: "embedded")}</b>{tr(fr: " :", en: ":")}</span>{tr(fr: " thermostat, montre, voiture, interface de jeu, toujours en ", en: " thermostat, watch, car, game interface, still in ")}<b data-strong="" data-waits={waits(2)}>{"HTML"}</b>{tr(fr: " et en ", en: " and ")}<b data-strong="leaf" data-waits={waits(2)}>{"CSS"}</b>{"."}<small data-ahead="">{tr(fr: "C’est la suite de LilyFrame, et nous la construisons déjà.", en: "This is where LilyFrame is going, and we are already building it.")}</small></span>
+                    <span class={s.firstSaid(away: 1 < turnNow(), later: 1 > turnNow())} style={{"grid-area": "1 / 1"}} data-said="every">{tr(fr: "Du ", en: "From a ")}<b data-strong="" data-waits={waits(1)}>{tr(fr: "site web", en: "website")}</b>{tr(fr: " au logiciel Windows, macOS et bientôt Linux, jusqu’à ", en: " to software for Windows, macOS and soon Linux, and on to a ")}<span data-tied="">{tr(fr: "l’", en: "")}<b data-strong="" data-waits={waits(1)}>{tr(fr: "app de téléphone", en: "phone app")}</b>{"."}</span>{tr(fr: " Vous l’écrivez une fois, votre ", en: " You write it once, your ")}<b data-strong="leaf" data-waits={waits(1)}>{"CSS"}</b>{tr(fr: " l’adapte à chaque écran.", en: " fits it to each screen.")}</span>
                 </p>
                 <p class={s.firstLinks(thin: isThin())}>
                     <ButtonTo says={tr(fr: "Modifier une page", en: "Change a page")} href={(if (atHome()) "" else way() + "home/?lang=" + speaks()) + "#start"} main={true}/>
@@ -88,5 +123,6 @@ export fun First(ready: fun(): Void): Node {
     effect { if (speaks() != "") { settle(); } }
     // (once it is in the page)
     setTimeout(fun() { awaken(root, ready); }, 0);
+    setTimeout(fun() { setCame(true); }, 700);
     return root;
 }

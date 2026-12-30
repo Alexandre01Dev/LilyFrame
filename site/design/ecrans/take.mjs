@@ -30,6 +30,8 @@ try {
     for (const k of scenes) { await run(`scene.to('${k}')`); await nap(900); for (const p of await run(k === '!drive' ? WHOLE(4, 'drive', w < 860 ? 'car-tall' : 'car', FINE) : k === '!heat' ? WHOLE(1, 'heat', 'dial', FINE) : ONE.replaceAll('FINE', FINE))) got.set(p.app + ' ' + p.kind, p.url) }
     ws.close()
   }
+  // (the game of the console is of the Froglet version alone: its picture is kept beside it)
+  for (const kind of ['console', 'web']) got.set('game ' + kind, 'data:image/png;base64,' + readFileSync(join(out, 'game-mirror.png')).toString('base64'))
   // laid in rows, the tall ones first
   const t = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json(), ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise(r => ws.onopen = r); let n = 0; const wait = new Map; ws.onmessage = m => { const d = JSON.parse(m.data); wait.get(d.id)?.(d.result) }
   const send = (method, params = {}) => new Promise(r => { wait.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })) }); await send('Runtime.enable')

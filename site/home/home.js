@@ -2,16 +2,18 @@
 // the bar and the first screen are a Froglet app (top/).
 import { perf } from '../computer/perf/perf.js'
 import { HEIGHTS } from './heights.js'
+import { keys } from './key.js'
+import './depth/depth.js'
 const $ = s => document.querySelector(s), lang = document.documentElement.lang
 const t = {
   en: {
     attempt: 'Try it', weight: 'What it weighs',
-    door: { title: 'You already have an app?', text: 'Electron, Tauri, WebView2 or CEF: Unbound takes the app you have and draws its windows with LilyFrame. Your JavaScript stays as it is.', go: 'See Unbound', picture: 'An old computer on a wooden pier, at night. A web page is open on its screen and lights the water.' },
+    door: { title: 'You already have an app?', text: 'Electron, Tauri, WebView2 or CEF: Unbound takes the app you have and draws its windows with LilyFrame. Your JavaScript <b data-strong=leaf>stays as it is</b>.', go: 'See Unbound', picture: 'An old computer on a wooden pier, at night. A web page is open on its screen and lights the water.' },
     foot: { say: 'Interfaces in HTML and CSS, in your own programs.', by: 'Created by Alexandre Taillet', learn: ['Learn', ['The course', 'The guides', 'The reference']], around: ['Around it', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['The project', ['The measures', 'Enterprise', 'The licence', 'Where I stand on AI']], licence: 'LilyFrame, Unbound and Scalpel · AGPLv3, Community or Enterprise.', made: 'This site is made with Froglet and LilyFrame.' },
   },
   fr: {
     attempt: 'Essayer', weight: 'Ce que ça pèse',
-    door: { title: 'Vous avez déjà une application ?', text: 'Electron, Tauri, WebView2 ou CEF : Unbound reprend votre application et dessine ses fenêtres avec LilyFrame. Votre JavaScript reste tel quel.', go: 'Voir Unbound', picture: 'Un vieil ordinateur sur un ponton en bois, la nuit. Une page web est ouverte sur son écran et éclaire l’eau.' },
+    door: { title: 'Vous avez déjà une application ?', text: 'Electron, Tauri, WebView2 ou CEF : Unbound reprend votre application et dessine ses fenêtres avec LilyFrame. Votre JavaScript <b data-strong=leaf>reste tel quel</b>.', go: 'Voir Unbound', picture: 'Un vieil ordinateur sur un ponton en bois, la nuit. Une page web est ouverte sur son écran et éclaire l’eau.' },
     foot: { say: 'Des interfaces en HTML et CSS, dans vos programmes.', by: 'Créé par Alexandre Taillet', learn: ['Apprendre', ['Le cours', 'Les guides', 'La référence']], around: ['Autour', ['LilyFrame Studio', 'Unbound', 'Froglet']], project: ['Le projet', ['Les mesures', 'Entreprises', 'La licence', 'Mon rapport à l’IA']], licence: 'LilyFrame, Unbound et Scalpel · AGPLv3, Community ou Enterprise.', made: 'Ce site est fait avec Froglet et LilyFrame.' },
   },
 }[lang]
@@ -22,7 +24,7 @@ document.documentElement.classList.toggle('no-docs', !DOCS)
 const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>', learn = DOCS ? `../docs/${lang}/learn/index.html` : '#start', firms = DOCS ? `../docs/${lang}/enterprise.html` : `../enterprise/?lang=${lang}`, to = { [t.foot.learn[1][2]]: `../docs/${lang}/reference/index.html`, [t.foot.learn[1][0]]: learn, [t.foot.learn[1][1]]: `../docs/${lang}/guides/index.html`, [t.foot.around[1][0]]: '#studio', [t.foot.around[1][1]]: `../computer/page/?lang=${lang}`, [t.foot.around[1][2]]: `../froglet/?lang=${lang}`, [t.foot.project[1][0]]: `../docs/${lang}/measures.html`, [t.foot.project[1][1]]: firms, [t.foot.project[1][2]]: `../docs/${lang}/licence.html`, [t.foot.project[1][3]]: `/${lang}/ai.html` }
 
 // ---- the door to Unbound, the first page, the footer
-$('#unbound').innerHTML = `<img src="door.webp" width="1760" height="900" alt="${t.door.picture}" loading="lazy" decoding="async"><div><h2>${t.door.title}</h2><p>${t.door.text}</p><p class="links"><a href="../computer/page/?lang=${lang}">${t.door.go}</a></p></div>`
+$('#unbound').innerHTML = `<img src="door.webp" width="1760" height="900" alt="${t.door.picture}" loading="lazy" decoding="async"><div><h2>${t.door.title}</h2><p>${t.door.text}</p><p class="links"><a href="../computer/page/?lang=${lang}">${t.door.go}</a></p></div>`; keys($('#unbound'))
 // (the letter about AI has no page yet: its name comes back with it. Enterprise is the page of this site, the one that the bar opens)
 to[t.foot.project[1][1]] = `../enterprise/?lang=${lang}`
 const LETTER = false, there = n => (DOCS || /^(#|\.\.\/(computer|enterprise|froglet))/.test(to[n] ?? '')) && (LETTER || !/\/ai\.html$/.test(to[n]))
@@ -32,7 +34,7 @@ $('.site-foot').innerHTML = `<div class="rows"><div><div class="logo">${LOGO}Lil
 
 // ---- the sections. The pond begins alone. Each of the others comes when one is less than two windows away from it: one at a time, the nearest
 // first, between two movements of the page. Until then its place is kept (heights.js), so nothing jumps when it comes
-const WHERE = { weights: 'weights/weights', compile: 'sections/compile/compile', race: 'sections/race/race', embed: 'sections/embed/live/embed', ai: 'sections/ai/ai', studio: 'sections/studio/studio', start: 'start' }
+const WHERE = { same: 'sections/same/same', weights: 'weights/weights', compile: 'sections/compile/compile', race: 'sections/race/race', embed: 'sections/embed/live/embed', ai: 'sections/ai/ai', studio: 'sections/studio/studio', start: 'start' }
 const page = window.page = {}, coming = {}, wanted = new Set(), wait = ms => new Promise(ok => setTimeout(ok, ms)), rest = () => new Promise(ok => window.requestIdleCallback ? requestIdleCallback(ok, { timeout: 400 }) : setTimeout(ok, 30))
 // A file can get lost on the way: it is asked for twice more before the section gives up. (An address that failed is remembered by the
 // browser as a failed module, so a second try of a script has an address of its own.)
@@ -45,13 +47,19 @@ let moved = 0; addEventListener('scroll', () => { moved = performance.now() }, {
 /** How tall a section will be at this width: between the two widths that were measured. */
 const tall = id => { if (id === 'weights' && innerWidth > 860) return Math.max(640, Math.min(innerHeight - 62, 900)); const l = HEIGHTS[lang][id] ?? [], W = HEIGHTS.widths, w = innerWidth, i = W.findIndex(v => v >= w); return i < 0 ? l.at(-1) : !i ? l[0] : Math.round(l[i - 1] + (l[i] - l[i - 1]) * (w - W[i - 1]) / (W[i] - W[i - 1])) }
 const keep = () => { for (const id in WHERE) if (!page[id]) $('#' + id).style.minHeight = (tall(id) ?? 900) + 'px' }; keep(); addEventListener('resize', keep)
+// A page that is loaded again goes back to where one was. The browser would do it before the places are kept, and Safari then ends at the foot of
+// the page: so it is done here, once the page is as tall as it will be.
+history.scrollRestoration = 'manual'
+const PLACE = 'lilyframe-home-place', back = (() => { try { const y = +sessionStorage.getItem(PLACE); return ['reload', 'back_forward'].includes(performance.getEntriesByType('navigation')[0]?.type) ? y : 0 } catch { return 0 } })()
+addEventListener('pagehide', () => { try { sessionStorage.setItem(PLACE, Math.round(scrollY)) } catch {} })
+if (back > 0) scrollTo({ top: back, behavior: 'instant' })
 
 /** Brings a section, once: its files, then, when the page is quiet, the section itself. One that cannot start leaves the rest of the page alone. */
 const bring = id => coming[id] ??= (async () => {
   const root = $('#' + id), at = `./${WHERE[id]}`
   try {
     const [m] = await Promise.all([script(at + '.js'), sheet(at + '.css')]); if (distance(id) > innerHeight) await rest()
-    page[id] = await m[id](root, { lang }) ?? {}; root.style.minHeight = ''; turn()
+    page[id] = await m[id](root, { lang }) ?? {}; root.style.minHeight = ''; keys(root); turn()
   } catch (e) { root.hidden = true; console.warn(`${id}: not shown,`, e) }
 })()
 let busy = false; const distance = id => { const r = $('#' + id).getBoundingClientRect(); return Math.max(0, r.top - innerHeight, -r.bottom) }
@@ -94,7 +102,7 @@ away.observe($('#pond'))
 document.addEventListener('visibilitychange', turn)
 
 // ---- it begins. An address that names a section goes to it first
-const aim = document.getElementById(location.hash.slice(1)); if (aim) aim.scrollIntoView()
+const aim = back > 0 ? null : document.getElementById(location.hash.slice(1)); if (aim) aim.scrollIntoView()
 // (the machine is measured first, alone: twelve pictures. What it can do decides how the first screen begins, and how the sections below are drawn)
 for (const t0 = performance.now(); perf.why === 'the beginning' && performance.now() - t0 < 900 && !document.hidden;) await new Promise(r => requestAnimationFrame(r))
 page.pond = await script('./top/top.js').then(() => ({})).catch(e => { console.warn('top: the first screen stays still,', e); return {} }); visibility()

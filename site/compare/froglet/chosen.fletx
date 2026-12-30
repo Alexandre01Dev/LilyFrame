@@ -21,7 +21,7 @@ export fun Sides(): Node {
     const others = [option("electron", "Electron"), option("tauri", "Tauri"), option("cef", "CEF 127")];
     return <div class={s.chosenSides(broad: roomy(), stuck: scrolled())}>
         <div class={s.chosenOurs(broad: roomy())}><Picker label="LilyFrame" value={fun(): String { return left(); }} onChoose={fun(v: String): Void { setLeft(v); remember(); }}
-            options={[option("froglet", tr(fr: "Sans JavaScript", en: "Without JavaScript")), option("unbound", tr(fr: "Avec JavaScript", en: "With JavaScript"))]}/></div>
+            options={[option("froglet", tr(fr: "Tout compilé", en: "Fully compiled")), option("unbound", tr(fr: "Avec Unbound", en: "With Unbound"))]}/></div>
         {if (roomy()) <Picker label={against()} value={fun(): String { return right(); }} onChoose={choose} options={others}/>
         else <div class={s.chosenRival(stuck: scrolled())}><p class={s.chosenLabel} aria-hidden="true">{against()}</p><Choice label={against()} value={fun(): String { return right(); }} onChoose={choose} options={others}/></div>}
     </div>;

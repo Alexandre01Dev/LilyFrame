@@ -1,0 +1,60 @@
+include std.dom;
+include "game.moss" as s;
+import kit.{tr};
+import way.{picture};
+import hand.{tapped};
+
+// The game of the console: Five Lamps, the small game of site/games/. Its world is two pictures of the real one, with its lamp out and with its lamp lit
+// (design/gaming/view.html, from eye 31.6 2.5 34.4, turn -0.52, nod 0.1, zoom 1); the lamps, the life and the bag over it are this page.
+
+/// lit: whether the lamp in front of us is lit. life: from 0 to 100. holds: the thing in the hand, from 0. oranges: how many are left.
+/// touched: someone plays, so it no longer plays by itself.
+store { lit: Bool = true; life: Int = 100; holds: Int = 0; oranges: Int = 3; touched: Bool = false }
+var since: Float = 0.0;
+
+/// It plays by itself: the lamp stays lit, a gust blows it out, the button lights it again.
+export fun gameGoes(by: Float) {
+    if (touched()) { return; }
+    since = since + by;
+    if (lit() && since > 5.2) { since = 0.0; setLit(false); setLife(64); } else if (!lit() && since > 2.8) { since = 0.0; setLit(true); setLife(100); }
+}
+/// The console opens: there is something to light.
+export fun gameWaits() { since = 0.0; setLit(false); setLife(64); }
+export fun gameAgain() { since = 0.0; setTouched(false); setLit(true); setLife(100); setHolds(0); setOranges(3); }
+
+fun lights(e: Event) { if (tapped() && !lit()) { setTouched(true); setHolds(0); setLit(true); setLife(min(100, life() + 20)); } }
+/// A thing of the bag goes into the hand. The orange is eaten there; the net puts the lamp out again, for the pleasure of it.
+fun takes(i: Int): fun(Event): Void { return fun(e: Event): Void {
+    if (!tapped()) { return; }
+    setTouched(true);
+    if (i == 1 && holds() == 1 && oranges() > 0) { setOranges(oranges() - 1); setLife(min(100, life() + 16)); }
+    if (i == 0 && lit()) { setLit(false); setLife(max(16, life() - 24)); }
+    setHolds(i);
+}; }
+
+fun Lantern(size: String): Node { return <svg viewBox="7 3 34 42" width={size} height={size} aria-hidden="true"><path fill="none" stroke="#3E4C57" stroke-width="3" d="M15 14A9 9 0 0 1 33 14"/><path fill="#3E4C57" d="M12 13H36L33 19H15ZM12 38H36V43H12Z"/><path fill="#FFDE86" stroke="#3E4C57" stroke-width="2.4" d="M16 18.5H32V38.5H16Z"/><path fill="#FF7A2F" d="M24 22C29 28 29 31 28 33A4.6 4.6 0 0 1 20 33C19 30 22 28 24 22Z"/></svg>; }
+fun Lotus(): Node { return <svg viewBox="8 16 84 68" width="27" height="22" aria-hidden="true"><path fill="#2FA96A" d="M10 77A40 7 0 1 0 90 77A40 7 0 1 0 10 77Z"/><path fill="#FFD0C9" d="M50 78C28 74 18 56 20 38C38 42 50 58 50 78ZM50 78C72 74 82 56 80 38C62 42 50 58 50 78Z"/><path fill="#F78BB6" d="M50 79C30 82 14 74 9 58C28 55 44 64 50 79ZM50 79C70 82 86 74 91 58C72 55 56 64 50 79Z"/><path fill="#F78BB6" d="M50 78C35 62 36 36 50 19C64 36 65 62 50 78Z"/></svg>; }
+fun Orange(): Node { return <svg viewBox="4 3 38 42" width="27" height="29" aria-hidden="true"><circle cx="24" cy="27" r="16" fill="#FF7A14"/><path fill="#FFA24D" d="M14 22A12 12 0 0 1 24 15.5V19A8.5 8.5 0 0 0 17.5 24Z"/><path fill="#2FA96A" d="M24 12C27 4 34 4 38 6C36 12 31 14 24 12Z"/></svg>; }
+fun Net(): Node { return <svg viewBox="3 1 44 44" width="29" height="29" aria-hidden="true"><path fill="none" stroke="#B9824A" stroke-width="4" stroke-linecap="round" d="M7 41L24 24"/><circle cx="31" cy="17" r="11.5" fill="#D5FFF4"/><path fill="none" stroke="#2AB99F" stroke-width="2" d="M23 12L36 26M29 7L41 20M23 24L38 9M21 18L31 7M28 28L42 15"/><circle cx="31" cy="17" r="11.5" fill="none" stroke="#2AB99F" stroke-width="3.5"/></svg>; }
+fun pressed(i: Int): String { return if (holds() == i) "true" else "false"; }
+
+/// wide, high: the size of its screen, in its own pixels.
+export fun Game(wide: Float, high: Float): Node {
+    const full = <i class={s.gameFull}></i>;
+    effect { full.style.setProperty("transform", "scaleX(" + (Float(life()) / 100.0).toFixed(2) + ")"); }
+    return <div class={s.gameFace} style={{"width": wide.toFixed(1) + "px", "height": high.toFixed(1) + "px"}}>
+        <img class={s.gameWorld} alt="" draggable="false" style={{"object-fit": "cover"}} src={picture("game-dark.webp")}/>
+        <img class={s.gameLight(lit: lit())} alt="" draggable="false" style={{"object-fit": "cover"}} src={picture("game-lit.webp")}/>
+        <div class={s.gameTask} role="img" aria-label={(if (lit()) "5" else "4") + tr(fr: " lampes allumées sur 5", en: " lamps lit out of 5")} data-lift="30">
+            {for (i in 0..5) <i class={s.gameLamp(lit: i < 4 || lit())}><Lantern size="19"/></i>}
+            <b class={s.gameCount}>{if (lit()) "5/5" else "4/5"}</b>
+        </div>
+        <div class={s.gamePrompt} data-lift="62"><button type="button" class={s.gameLightUp(gone: lit())} inert={lit()} onClick={lights}><b class={s.gameKey}>{"A"}</b>{tr(fr: "Allumer", en: "Light it")}</button></div>
+        <div class={s.gameLife} role="img" aria-label={tr(fr: "Vie : ", en: "Life: ") + str(life())} data-lift="34"><b class={s.gameMuch}><Lotus/>{str(life())}</b><i class={s.gameBar}>{full}</i></div>
+        <div class={s.gameBag} data-lift="34">
+            <button type="button" class={s.gameThing(held: holds() == 0)} aria-label={tr(fr: "La lanterne", en: "The lantern")} aria-pressed={pressed(0)} onClick={takes(0)}><Lantern size="29"/></button>
+            <button type="button" class={s.gameThing(held: holds() == 1)} aria-label={tr(fr: "Les oranges : ", en: "Oranges: ") + str(oranges())} aria-pressed={pressed(1)} onClick={takes(1)}><Orange/><b class={s.gameMany}>{str(oranges())}</b></button>
+            <button type="button" class={s.gameThing(held: holds() == 2)} aria-label={tr(fr: "Le filet", en: "The net")} aria-pressed={pressed(2)} onClick={takes(2)}><Net/></button>
+        </div>
+    </div>;
+}

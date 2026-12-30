@@ -109,7 +109,7 @@ export default {
 
     // the hand and the keys
     const back = () => { if (up) lay(''); else if (to) cite(null); else if (!gifts.inert) draws(false); else if (open) touch(open); else return false; return true }
-    const seek = (m, p) => { m.p = clamp(p, 0, .999); sound(m); changed() }, spot = v => [(v.offsetX * .827 - 114) / 1.32, (v.offsetY * .827 - 256) / 1.32]
+    const seek = (m, p) => { m.p = clamp(p, 0, .999); sound(m); changed() }, spot = v => { const W = view.clientWidth, H = view.clientHeight, s = min(W / 248, H / 512.5); return [((v.offsetX - W / 2) / s + 10) / 1.32, (v.offsetY - H / 2) / s / 1.32] }
     const hold = v => { if (from.m) return seek(from.m, v.offsetX / 114); const [x, y] = spot(v), a = x - from.x, b = y - from.y; from.far = Math.hypot(a, b); drag(from.i, from.p[0] + a, from.p[1] + b) }
     const DO = {
       touch, look, shut: back, about: () => lay('about'), list: () => { find.value = ''; tell(); lay('list') }, drop: () => { cite(null); aim(input) }, draw: () => draws(gifts.inert), give: (m, k) => { draws(false); aim($('.draw', e)); send(t[k], k) }, answer: m => { touch(m); cite(m) }, stamp: (m, k) => { m.mark = m.mark === k ? '' : k; touch(m) }, take: () => eat(plate.findIndex(p => !p.gone)),

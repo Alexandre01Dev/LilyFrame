@@ -1,0 +1,52 @@
+/* The same window on three systems: crooked and different with the browser of each, straight and identical with LilyFrame. */
+.same{position:relative;overflow:hidden;padding:clamp(86px,11.5vh,150px) var(--marge) clamp(44px,6vh,90px);background:#07161B}
+.same header{position:relative;z-index:1;text-align:center}
+.same h2{font-weight:500;font-size:clamp(48px,min(7.4vw,12.2vh),142px);line-height:.96;letter-spacing:-.045em}
+/* the two words under it are as crooked as the windows, then straight with them */
+.same h2 small{display:block;margin-top:.2em;font-size:.44em;line-height:1.1;letter-spacing:-.03em;font-weight:500;color:#F9A9C8}
+.same h2 small span{display:inline-block;transform:rotate(-3.4deg) translateY(.06em);transition:transform .95s cubic-bezier(.25,1.5,.4,1)}.same h2 small span+span{transform:rotate(2.8deg) translateY(.1em);transition-delay:.2s}.same.alike h2 small span{transform:none}
+.same .say{display:flex;flex-wrap:wrap;justify-content:center;gap:.1em .5em;margin-top:clamp(14px,2vh,26px);color:#EFF7F2;font-size:clamp(21px,2.05vw,32px);line-height:1.4;letter-spacing:-.012em}.same .say span:first-child{color:#A9C6C3}
+/* Chrome is crossed out */
+.same .say i{font-style:normal;background:linear-gradient(#F78BB6 0 0) no-repeat 0 56%/0% .085em;transition:background-size .5s cubic-bezier(.6,0,.2,1) .9s}.same.seen .say i{background-size:100% .085em}
+.same .three{position:relative;margin-top:clamp(36px,5.4vh,64px)}
+/* the light behind them: it comes when they are one */
+.same .three::before{content:"";position:absolute;inset:-30% -10%;background:radial-gradient(40% 42% at 50% 44%,#F78BB62e,#F78BB600),radial-gradient(50% 48% at 50% 52%,#2A8A7A52,#2A8A7A00);opacity:.28;transition:opacity 1.2s .3s}.same.alike .three::before{opacity:1}
+.same .wins{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(16px,2.8vw,46px);max-width:min(1290px,124vh);margin:0 auto}
+/* --late: when LilyFrame comes to this window */
+/* a window comes from under, small, and grows to its size */
+.same .win{container-type:inline-size;opacity:0;transform:translateY(130px) scale(.5) rotate(calc(var(--turn)*4))}
+.same .win.here{opacity:1;transform:translateY(var(--down)) scale(1) rotate(var(--turn));transition:opacity .3s linear var(--late),transform 1s cubic-bezier(.2,1.42,.36,1) var(--late)}
+.same [data-on=windows]{--late:0s;--turn:-2.6deg;--down:10px}.same [data-on=macos]{--late:.16s;--turn:1.7deg;--down:-18px}.same [data-on=linux]{--late:.32s;--turn:3.1deg;--down:24px}
+.same .win.alike{--turn:0deg;--down:0px}
+.same .frame{--p:calc(100cqw/320);position:relative;overflow:hidden;border-radius:var(--corner);background:#FFF6E3;color:#2B2415;box-shadow:0 1px 0 #ffffff30 inset,0 22px 36px -20px #000a,0 3px 10px #0004;font-size:calc(17*var(--p));line-height:1.4}
+/* LilyFrame's light, which goes over each */
+.same .frame::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,#fff0 34%,#F78BB680 47%,#ffffffd0 50%,#8FE3A780 53%,#fff0 66%);transform:translateX(-101%);pointer-events:none}.same .win.alike .frame::after{transform:translateX(101%);transition:transform 1s cubic-bezier(.45,.1,.4,1) var(--late)}
+/* the bar of the window stays the one of its system */
+.same .top{display:flex;align-items:center;height:calc(34*var(--p));padding:0 calc(12*var(--p));background:#F1EBDF;color:#4A4334;font-size:calc(13.5*var(--p))}.same .top i{flex:none;position:relative}
+.same [data-on=windows]{--corner:calc(8*100cqw/320)}.same [data-on=windows] .frame{border-radius:8px}.same [data-on=windows] .top span{margin-right:auto}.same [data-on=windows] .top i{width:calc(10*var(--p));height:calc(10*var(--p));margin-left:calc(20*var(--p))}
+.same .min::before{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px solid}.same .max::before{content:"";position:absolute;inset:0;border:1px solid;border-radius:2px}.same .shut::before,.same .shut::after{content:"";position:absolute;left:50%;top:-10%;height:120%;border-left:1.2px solid;transform:rotate(45deg)}.same .shut::after{transform:rotate(-45deg)}
+.same [data-on=macos] .frame{border-radius:16px}.same [data-on=macos] .top i{width:calc(11.5*var(--p));height:calc(11.5*var(--p));margin-right:calc(7.5*var(--p));border-radius:50%;background:#FF6058}.same [data-on=macos] .top i:nth-child(2){background:#FFBD2E}.same [data-on=macos] .top i:nth-child(3){background:#29C940}.same [data-on=macos] .top span{margin:0 auto;padding-right:calc(57*var(--p));font-weight:500}
+.same [data-on=linux] .frame{border-radius:13px}.same [data-on=linux] .top{background:#E9E3D7}.same [data-on=linux] .top span{margin:0 auto;padding-left:calc(22*var(--p));font-weight:500}.same [data-on=linux] .shut{width:calc(9*var(--p));height:calc(9*var(--p));box-shadow:0 0 0 calc(6.5*var(--p)) #2B241514;border-radius:50%;background:#2B241514}
+.same .sheet{padding:calc(16*var(--p)) calc(22*var(--p)) calc(22*var(--p))}.same .sheet>b{display:block;margin-bottom:calc(8*var(--p));font-weight:500;font-size:calc(26*var(--p));line-height:1.1}
+.same .row{display:flex;align-items:center;justify-content:space-between;height:calc(42*var(--p))}.same .save{display:grid;place-items:center;height:calc(46*var(--p));margin-top:calc(12*var(--p));border-radius:calc(12*var(--p));background:#E2558E;color:#fff;font-weight:500}
+/* the four controls. First as LilyFrame draws them; below, as each system does */
+.same .frame{--ink:#E2558E;--list:#fff;--rim:#767676;--round:2.5;--tall:22.5;--in:4.5;--out:18;--say:#000;--box:13;--bend:2;--off:3;--rail:8;--railed:#EFEFEF;--edge:#B2B2B2;--grip:15;--high:15;--hold:#E2558E;--lift:0 0 0 0 #0000;--end:0;--a1:1;--a2:0;--a3:0}
+.same.same [data-on=windows]:not(.alike) .frame{--tall:23;--out:15}
+.same.same [data-on=macos]:not(.alike) .frame{--list:#EBEBEB;--rim:#fff;--round:7;--tall:25;--in:9;--out:25;--say:#262626;--box:12;--bend:4.2;--off:2;--railed:#E6E6E6;--edge:#fff;--grip:24;--high:16;--hold:#fff;--lift:0 .5px 3px #0005;--end:4;--a1:0;--a2:1}
+.same.same [data-on=linux]:not(.alike) .frame{--list:#F4F4F4;--rim:#0003;--round:5;--tall:29;--in:6;--out:23;--say:#000c;--box:14;--bend:4.2;--rail:6;--railed:#00000028;--edge:#0000;--grip:20;--high:20;--hold:#fff;--lift:0 0 0 1px #0003;--end:3;--a1:0;--a3:1}
+.same .row i,.same .row u,.same .row s,.same .row em,.same .row svg{transition:all .5s cubic-bezier(.3,.9,.3,1) calc(var(--late) + .28s);text-decoration:none;font-style:normal}
+.same .list{position:relative;display:flex;align-items:center;height:calc(var(--tall)*var(--p));padding:0 calc(var(--out)*var(--p)) 0 calc(var(--in)*var(--p));border-radius:calc(var(--round)*var(--p));background:var(--list);box-shadow:0 0 0 calc(1*var(--p)) var(--rim);color:var(--say);margin-right:calc(1*var(--p))}
+.same .list svg{position:absolute;right:calc(1*var(--p));top:50%;width:calc(15*var(--p));height:calc(15*var(--p));transform:translateY(-50%)}.same .list .a2{right:calc(5*var(--p))}.same .list .a3{right:calc(4*var(--p))}
+.same .a1{opacity:var(--a1)}.same .a2{opacity:var(--a2)}.same .a3{opacity:var(--a3)}
+.same .check{position:relative;width:calc(var(--box)*var(--p));height:calc(var(--box)*var(--p));margin-right:calc(var(--off)*var(--p));border-radius:calc(var(--bend)*var(--p));background:var(--ink)}.same .check svg{position:absolute;inset:0;width:100%;height:100%}
+.same .range,.same .bar{position:relative;width:calc(127*var(--p));height:calc(var(--rail)*var(--p));margin-right:calc(2.5*var(--p));border-radius:calc(4*var(--p));background:var(--railed);box-shadow:inset 0 0 0 calc(1*var(--p)) var(--edge)}.same .bar{width:calc(168*var(--p));margin-right:0}
+.same u{position:absolute;left:0;top:0;bottom:0;width:60%;border-radius:calc(4*var(--p)) calc(var(--end)*var(--p)) calc(var(--end)*var(--p)) calc(4*var(--p));background:var(--ink)}
+.same s{position:absolute;left:calc((127 - var(--grip))*.6*var(--p));top:50%;width:calc(var(--grip)*var(--p));height:calc(var(--high)*var(--p));border-radius:calc(var(--high)/2*var(--p));background:var(--hold);box-shadow:var(--lift);transform:translateY(-50%)}
+/* under each: its system, and who draws the page */
+.same .win>p{display:flex;justify-content:center;align-items:center;gap:12px;margin-top:22px;font-size:clamp(16px,1.25vw,19px);line-height:1.3}.same .win>p b{color:#EFF7F2;font-weight:500}
+.same .who{display:grid;justify-items:start;color:#A9C6C3}.same .who i{grid-area:1/1;font-style:normal;transition:opacity .35s calc(var(--late) + .3s),transform .6s cubic-bezier(.2,1.2,.3,1) calc(var(--late) + .3s)}.same .who i+i{padding:0 .42em .05em;border-radius:.34em;background:#F78BB64d;color:#FFE3EE;font-weight:500;opacity:0;transform:translateY(.6em)}
+.same .alike .who i:first-child{opacity:0;transform:translateY(-.6em)}.same .alike .who i+i{opacity:1;transform:none}
+.same .why{position:relative;display:flex;flex-wrap:wrap;justify-content:center;gap:.1em .45em;margin-top:clamp(28px,3.9vh,50px);color:#EFF7F2;font-size:clamp(17.5px,1.45vw,22px);line-height:1.5;text-align:center}.same .why span:first-child{color:#A9C6C3}
+@media(max-width:860px){.same h2{font-size:clamp(46px,13.4vw,96px)}.same h2 small{font-size:.56em}.same .three{margin-top:40px}.same .wins{grid-template-columns:min(100%,360px);justify-content:center;gap:26px}.same .last,.same .save,.same .sheet>b{display:none}.same .sheet{padding:calc(8*var(--p)) calc(20*var(--p)) calc(10*var(--p))}.same .win>p{margin-top:12px}
+.same [data-on=windows]{--turn:-2deg;--down:0px}.same [data-on=macos]{--turn:1.6deg;--down:0px}.same [data-on=linux]{--turn:-1.4deg;--down:0px}}
+@media(prefers-reduced-motion:reduce){.same *,.same *::before,.same *::after{transition:none!important}.same .frame::after{display:none}}

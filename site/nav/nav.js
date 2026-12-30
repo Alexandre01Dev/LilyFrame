@@ -1,9 +1,9 @@
 // The bar, the end of the page and the foot, the same on every page: nav({ lang, here, root }). `here`: the id of the page in pages.js. `root`: the way
 // from the page to the folder of the site ('../' for most). It fills <header class="nav">, <div class="nav-next"> and <footer class="nav-foot">.
+import { LOGO } from './logo.js'
 import { PAGES, GROUPS, BAR, BESIDE, GUIDES, ready, inside, listed, after } from './pages.js'
 import { PICTURES } from './pictures.js'
 import { choice } from '../design/choice/choice.js'
-const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>'
 const DOWN = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>', LANGUAGES = { en: ['EN', 'English'], fr: ['FR', 'Français'] }
 const WORDS = {
   en: { home: 'LilyFrame, home page', stage: 'experimental', site: 'The site', beside: 'Beside it', menu: 'Menu', close: 'Close', language: 'Language', next: 'Next', say: 'Interfaces in HTML and CSS, in your own programs.', compare: 'Make up your mind', by: 'Created by Alexandre Taillet', licence: 'Licensing and pricing', marks: 'Apple, Windows and Electron are trademarks of their owners.' },
@@ -40,6 +40,12 @@ export function nav({ lang = 'en', here = '', root = '../' } = {}) {
   }
   menu.addEventListener('click', () => sheet(menu.getAttribute('aria-expanded') !== 'true'))
   addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (shown) { const b = buttons.find(b => b.dataset.group === shown); show(null); b.focus() } else if (menu.getAttribute('aria-expanded') === 'true') { sheet(false); menu.focus() } })
+  // the left and right arrows go along the bar, or along the panel one is in; an open panel follows
+  bar.addEventListener('keydown', e => {
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key], at = document.activeElement; if (!by || e.metaKey || e.altKey || e.ctrlKey || at.closest('[role=radiogroup]')) return
+    const panel = at.closest('.nav-panel,.nav-sheet'), l = [...(panel ?? bar).querySelectorAll('a,button')].filter(x => x.offsetWidth && (panel || !x.closest('.nav-panel,.nav-sheet,[role=radiogroup]'))), i = l.indexOf(at); if (i < 0) return
+    e.preventDefault(); const to = l[(i + by + l.length) % l.length]; to.focus(); if (!panel && shown) show(to.dataset.group ?? null)
+  })
   addEventListener('pointerdown', e => { if (shown && !bar.contains(e.target)) show(null) })
   bar.addEventListener('focusout', e => { if (shown && e.relatedTarget && !bar.contains(e.relatedTarget)) show(null) })
   matchMedia('(min-width:1121px)').addEventListener('change', () => { sheet(false); show(null) })

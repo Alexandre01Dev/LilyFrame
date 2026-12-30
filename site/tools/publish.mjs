@@ -37,12 +37,13 @@ function named(text, from) {
   })
 }
 const todo = [...entries, ...(asked.length ? [] : every.filter(f => WHOLE.some(w => w.test(f)) && !/\/tests?\//.test(f)))]
-// The Nano firmware and demo are private, including both language variants.
-for (const e of entries) if (e.startsWith('nano/')) throw new Error('Nano requires separate authorisation.')
+// Nano is reserved (LICENSES/EXCLUSIONS.md). Its author authorised this public demonstration on 30 December 2026: the page and these files, nothing else of Nano.
+const NANO = new Set(['index.html', 'nano.css', 'nano.js', 'chip.js', 'house.js', 'thing.js', 'travel.js', 'words.js', 'thermostat.wasm', 'thermostat-en.wasm'].map(f => 'nano/' + f)), closed = f => f.startsWith('nano/') && !NANO.has(f)
+for (const e of entries) if (closed(e)) throw new Error(`${e}: Nano requires separate authorisation.`)
 for (const e of entries) if (!known.has(e)) { console.error(`no ${e}`); process.exit(1) }
 while (todo.length) {
   const file = todo.pop()
-  if (file.startsWith('nano/') || kept.has(file) || WAITS.has(file) || (NEVER.test(file) && !entries.includes(file))) continue
+  if (closed(file) || kept.has(file) || WAITS.has(file) || (NEVER.test(file) && !entries.includes(file))) continue
   kept.add(file)
   if (!TEXT.has(extname(file)) || statSync(join(site, file)).size > 3e6) continue
   const text = readFileSync(join(site, file), 'utf8'), from = dirname(file)

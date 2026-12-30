@@ -1,7 +1,7 @@
 export const WORDS = {
   en: {
     title: 'A page in your own program.',
-    lead: 'The lamp is a page. The rest of the window is your program, and one line puts one inside the other.',
+    lead: 'The lamp is a page. The rest of the window is your program, and <b data-strong>one line</b> puts one inside the other.',
     sides: 'What your program is written in', own: 'In Froglet', both: 'Here the whole window is in Froglet, LilyFrame\u2019s own language.',
     app: 'Lights', rooms: ['Living room', 'Kitchen', 'Hall', 'Bedroom', 'Study'], percent: '%', off: 'Off', less: n => `Dim by ${n}`, colours: ['Gold', 'Pink', 'Green', 'White'],
     more: n => `${n} more lines`, fold: 'Show less', out: 'Remove this line', back: 'Put the line back',
@@ -16,7 +16,7 @@ export const WORDS = {
   },
   fr: {
     title: 'Une page dans votre programme.',
-    lead: 'La lampe est une page. Le reste de la fenêtre est votre programme, et une seule ligne met l’une dans l’autre.',
+    lead: 'La lampe est une page. Le reste de la fenêtre est votre programme, et <b data-strong>une seule ligne</b> met l’une dans l’autre.',
     sides: 'Dans quoi votre programme est écrit', own: 'En Froglet', both: 'Ici, toute la fenêtre est en Froglet, le langage de LilyFrame.',
     app: 'Lumières', rooms: ['Salon', 'Cuisine', 'Entrée', 'Chambre', 'Bureau'], percent: '\u00a0%', off: 'Éteinte', less: n => `Baisser de ${n}`, colours: ['Or', 'Rose', 'Vert', 'Blanc'],
     more: n => `${n} lignes de plus`, fold: 'Replier', out: 'Retirer cette ligne', back: 'Remettre la ligne',

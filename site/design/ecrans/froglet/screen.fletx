@@ -7,7 +7,7 @@ import heat.{Heat, heatColour};
 import talk.{Talk, TalkLarge};
 import notebook.{Notebook, NotebookLarge};
 import drive.{Drive};
-import charge.{Charge};
+import game.{Game};
 import dial.{Dial};
 import cockpit.{Cockpit};
 
@@ -39,14 +39,12 @@ fun fit(app: String, shape: Shape, notch: Float): Fit {
     const w: Float = shape.wide - 2.0 * shape.edge;
     const h: Float = shape.high - shape.edge - shape.top - notch;
     if (whole(shape.kind)) {
-        // (the post shows its app a little larger than its own pixels)
-        if (shape.kind == "post") { const k: Float = shape.wide / 262.0; return Fit(wide: 262.0, high: shape.high / k, x: 0.0, y: 0.0, k: k, large: false); }
         const own = shapeOf(shape.kind);
         return Fit(wide: own.wide, high: own.high, x: 0.0, y: 0.0, k: shape.wide / own.wide, large: false);
     }
-    if (app == "run" || app == "drive") {
-        // (these two have any shape: this is how wide they are at least)
-        const k: Float = min(1.0, w / (if (app == "run") 165.0 else 200.0));
+    if (app == "run" || app == "drive" || app == "game") {
+        // (these three have any shape: this is how wide they are at least)
+        const k: Float = min(1.0, w / (if (app == "run") 165.0 else if (app == "game") 320.0 else 200.0));
         return Fit(wide: w / k, high: h / k, x: 0.0, y: notch, k: k, large: true);
     }
     const own = small(app);
@@ -64,7 +62,7 @@ fun fit(app: String, shape: Shape, notch: Float): Fit {
 
 fun Inside(app: String, shape: Shape, at: Fit): Node {
     if (shape.kind == "dial") { return Dial(); }
-    if (shape.kind == "post") { return Charge(high_: at.high); }
+    if (app == "game") { return Game(wide: at.wide, high: at.high); }
     if (shape.kind == "car") { return Cockpit(tall: false); }
     if (shape.kind == "car-tall") { return Cockpit(tall: true); }
     if (app == "notebook") { return if (at.large) NotebookLarge() else Notebook(); }
@@ -72,8 +70,7 @@ fun Inside(app: String, shape: Shape, at: Fit): Node {
     const round_: Float = max(0.0, shape.corner - shape.edge) / at.k;
     if (app == "talk") { return if (at.large) TalkLarge(island: shape.kind == "iphone", corner: round_) else Talk(); }
     if (app == "run") { return Run(wide: at.wide, high: at.high, tall: shape.kind == "iphone" || shape.kind == "android"); }
-    if (app == "drive") { return Drive(wide: at.wide, high: at.high, corner: round_); }
-    return Charge();
+    return Drive(wide: at.wide, high: at.high, corner: round_);
 }
 
 /// Where a point of the page is in its app.
@@ -91,10 +88,10 @@ export fun Screen(app: String, shape: Shape): Node {
     const edge = str(shape.edge) + "px";
     const inner = str(max(0.0, shape.corner - shape.edge)) + "px";
     const live = app == "heat" && !whole(shape.kind);
-    return <div class={s.screenFace} inert={true} data-screen={app}>
+    return <div class={s.screenFace} inert={true} data-screen={app} data-kind={shape.kind}>
         {if (shape.top > 0.0) <Bar shape={shape} app={app}/>}
         <div class={s.screenHold} data-hold="" style={{"left": edge, "right": edge, "top": str(shape.edge + shape.top) + "px", "border-radius": if (shape.top > 0.0) "0" else inner + " " + inner + " 0 0"}}>
-            <svg class={s.screenGround} aria-hidden="true"><rect width="100%" height="100%" fill={if (whole(shape.kind) && shape.kind != "post") "#0B0B0C" else if (live) heatColour() else colourOf(app)}/></svg>
+            <svg class={s.screenGround} aria-hidden="true"><rect width="100%" height="100%" fill={if (whole(shape.kind)) "#0B0B0C" else if (live) heatColour() else colourOf(app)}/></svg>
             <div class={s.screenApp} data-app="" style={{"width": str(at.wide) + "px", "height": str(at.high) + "px", "transform": "translate(" + at.x.toFixed(2) + "px, " + at.y.toFixed(2) + "px) scale(" + at.k.toFixed(4) + ")"}}>{Inside(app, shape, at)}</div>
         </div>
         {if (phone && !(app == "talk")) <i class={s.screenEye(island: shape.kind == "iphone")}></i>}

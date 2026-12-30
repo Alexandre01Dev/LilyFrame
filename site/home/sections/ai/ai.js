@@ -5,7 +5,7 @@ const { code } = await import(import.meta.url.includes('/next/') ? '../../../cod
 export const strings = {
   en: {
     title: 'Your AI assistant already knows how to write this.', ai: 'AI', quotes: ['“', '”'],
-    why: 'LilyFrame’s pages are HTML and CSS, and it knows both. Froglet is new to it, so the compiler guides it. Pick a request.',
+    why: 'LilyFrame’s pages are <b data-strong>HTML</b> and <b data-strong=leaf>CSS</b>, and it knows both. Froglet is new to it, so the compiler guides it. Pick a request.',
     asks: {
       timer: ['A timer for my lily pad delivery.', 'Eight minutes, and it says where the pad is. I want to read it from across the pond.'],
       table: ['One pad for five.', 'Who sits where, and one more slice when somebody sits down.'],
@@ -24,7 +24,7 @@ export const strings = {
   },
   fr: {
     title: 'Votre assistant IA sait déjà écrire ça.', ai: 'IA', quotes: ['« ', ' »'],
-    why: 'Les pages de LilyFrame sont en HTML et en CSS, qu’il connaît. Froglet est nouveau pour lui : le compilateur le guide. Choisissez une demande.',
+    why: 'Les pages de LilyFrame sont en <b data-strong>HTML</b> et en <b data-strong=leaf>CSS</b>, qu’il connaît. Froglet est nouveau pour lui : le compilateur le guide. Choisissez une demande.',
     asks: {
       timer: ['Un minuteur pour ma livraison de nénuphar.', 'Huit minutes, et il dit où elle en est. Il doit se lire depuis l’autre bout de l’étang.'],
       table: ['Un nénuphar pour cinq.', 'Qui est assis où, et une part de plus quand quelqu’un s’assied.'],

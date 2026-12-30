@@ -162,7 +162,7 @@ fun Three(large: Bool): Node {
 /// The poster, 200 by 290: the sheet, three tools and the inks.
 export fun Notebook(): Node {
     return <div class={s.notebookApp}>
-        <div class={s.notebookTop} data-lift="14"><p class={s.notebookName}>{tr(fr: "Carnet", en: "Notebook")}</p>{Three(false)}</div>
+        <div class={s.notebookTop} data-lift="14"><p class={s.notebookName} style={{"font-size": tr(fr: "23px", en: "19px")}}>{tr(fr: "Carnet", en: "Notebook")}</p>{Three(false)}</div>
         <div class={s.notebookSheet} data-hand="paper" data-lift="40">{Sheet(sheet(), "136.2 0 407.6 440", true)}</div>
         <div class={s.notebookInks} data-lift="46">{for (one in inks()) <Ink colour={one} large={false}/>}</div>
     </div>;
