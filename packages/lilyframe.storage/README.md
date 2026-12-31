@@ -8,6 +8,9 @@ application/octet-stream body to /files/ and retain the returned id and byte cou
 local disk. A person keeps 1,000 files at most, the third argument: one more gets 507. Configure both bounds and a retention
 policy for the application.
 
+An application that already keeps more than a thousand files for one person must give its own `maxFiles` when it takes this version:
+`attachments("data/files", 8388608, 20000)`.
+
 [Integration example](../../examples/LilyDataDemo/README.md)
 
 ## License
