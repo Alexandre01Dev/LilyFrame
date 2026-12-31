@@ -1281,6 +1281,17 @@ impl Node {
                     }
                 }
             }
+            prop::ANIMATION_ALONG => {
+                let mut all: Vec<Option<Box<lilyframe_compiler::motion::Along>>> = Vec::new();
+                for _ in 0..r.i32().filter(|&count| count >= 0)? {
+                    all.push(if r.u8()? == 0 { None } else { Some(Box::new(lilyframe_compiler::motion::Along { timeline: r.str()?, from: r.str()?, to: r.str()? })) });
+                }
+                if let Some(animations) = self.motion.as_mut().and_then(|m| m.animations.as_mut())
+                    && animations.len() == all.len()
+                {
+                    animations.iter_mut().zip(all).for_each(|(a, along)| a.along = along);
+                }
+            }
             prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
             prop::FILTER => {
                 // Its colour matrix, unless its steps were read (FILTER_STEPS comes after it and wins).
@@ -1561,6 +1572,7 @@ fn animations(bytes: &[u8], format: u32) -> Option<(Vec<lilyframe_compiler::moti
             easing: lilyframe_compiler::motion::Easing::linear(),
             discrete: Vec::new(),
             gaps: Vec::new(),
+            along: None,
         });
     }
     r.at_end().then_some((animations, animated_opacity))
@@ -1636,7 +1648,7 @@ impl Node {
             }
             prop::IFRAME => self.iframe = from.iframe.clone(),
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
-            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS | prop::ANIMATION_CUSTOM | prop::ANIMATION_GAPS => {
+            prop::TRANSITIONS | prop::ANIMATIONS | prop::ANIMATION_TRANSFORMS | prop::ANIMATION_VISIBILITY | prop::ANIMATION_SHADOWS | prop::ANIMATION_CUSTOM | prop::ANIMATION_GAPS | prop::ANIMATION_ALONG => {
                 self.motion = from.motion.clone()
             }
             prop::TRANSFORM_SOURCE => (self.transform_source, self.factors) = (from.transform_source.clone(), from.factors.clone()),
@@ -2961,6 +2973,7 @@ mod animation_record_tests {
             easing: lilyframe_compiler::motion::Easing::linear(),
             discrete: Vec::new(),
             gaps: Vec::new(),
+            along: None,
         }
     }
 
