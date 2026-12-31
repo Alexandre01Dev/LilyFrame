@@ -13,10 +13,29 @@ import (
 
 var fileKey = regexp.MustCompile("^[a-f0-9]{32}$")
 
+// Whether a person's folder holds `most` files or more. (Two that come at the same moment may pass together.)
+func full(base *os.Root, folder string, most int) (bool, error) {
+	f, err := base.Open(folder)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(most)
+	if err == io.EOF {
+		err = nil
+	}
+	return len(names) >= most, err
+}
+
 func init() {
-	methods["files"] = func(folder, limit string) (string, error) {
-		size, err := strconv.ParseInt(limit, 10, 64)
+	methods["files"] = func(folder, limits string) (string, error) {
+		bytes, files, _ := strings.Cut(limits, " ")
+		size, err := strconv.ParseInt(bytes, 10, 64)
 		if err != nil || size < 1 || folder == "" {
+			return "", invalid
+		}
+		most, err := strconv.Atoi(files)
+		if err != nil || most < 1 {
 			return "", invalid
 		}
 		if err = os.MkdirAll(folder, 0700); err != nil {
@@ -42,6 +61,13 @@ func init() {
 					}
 					if err = base.MkdirAll(prefix, 0700); err != nil {
 						http.Error(w, "storage", 500)
+						return
+					}
+					if there, err := full(base, prefix, most); err != nil {
+						http.Error(w, "storage", 500)
+						return
+					} else if there {
+						http.Error(w, "too many files", http.StatusInsufficientStorage)
 						return
 					}
 					id = nonce(16)
