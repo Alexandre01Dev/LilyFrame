@@ -42,18 +42,22 @@ linked! {
     engine_bind_render_target
     engine_bind_window_framebuffer
     engine_cancel_prepared_context
+    engine_copy_target_part
     engine_create_render_target
     engine_create_render_target_ex
+    engine_create_surface_target
     engine_debug_capture_framebuffer
     engine_debug_post_magnify
     engine_debug_post_scroll
     engine_destroy_render_target_ex
+    engine_frame_progress
     engine_get_builtin_shader
     engine_graphics_back
     engine_guest_enter
     engine_guest_leave
     engine_init
     engine_init_headless
+    engine_init_headless_metal
     engine_lend_graphics
     engine_open_shared_texture
     engine_prepare_context
@@ -69,12 +73,14 @@ linked! {
     engine_set_threading_mode
     engine_set_ui_memory_profile
     engine_share_framebuffer
+    engine_submit_frame
     engine_suspend_graphics
     engine_take_shared_texture
     engine_trim_gpu_memory
     engine_trim_working_set
     engine_ui_shader_modes
     engine_ui_shader_rounded_clip
+    engine_wait_frame
     engine_wait_shared_event
     engine_window_room
     font_cache_char_range
@@ -214,8 +220,8 @@ mod tests {
         let table = sources[0].split("\nengine! {\n").nth(1).unwrap().split("\n}").next().unwrap();
         asked.extend(table.lines().filter_map(|l| l.trim().split_once(": fn(")).map(|(name, _)| name));
         assert!(asked.len() > 150, "{} names read", asked.len());
-        // (Two selectors of NSScreen's.)
-        let missing: Vec<_> = asked.into_iter().filter(|n| !super::NAMES.contains(n) && !["frame", "visibleFrame"].contains(n)).collect();
+        // (Two selectors of NSScreen's, and the end of a name alone.)
+        let missing: Vec<_> = asked.into_iter().filter(|n| !super::NAMES.contains(n) && !["frame", "visibleFrame", ""].contains(n)).collect();
         assert!(missing.is_empty(), "looked up and not linked: {missing:?}");
     }
 }

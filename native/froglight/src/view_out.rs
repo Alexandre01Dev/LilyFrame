@@ -52,6 +52,9 @@ pub struct ViewOut {
     early: Polled,
     /// The page was laid out and nothing of it drawn yet, nobody seeing it (`withhold`).
     withheld: bool,
+    /// The surfaces whose frame the graphics card did not draw, told by the thread that waits for it: never said to the
+    /// window, given back at the next `poll`, the page drawn again.
+    lost: Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
 /// How long a page laid out waits, before its scripts start, for what its window is about to say (`ViewOut::drawn_first`):
@@ -97,6 +100,7 @@ impl ViewOut {
             pointer_in: false,
             early: Polled::default(),
             withheld: false,
+            lost: Arc::default(),
         })
     }
 
@@ -231,13 +235,22 @@ impl ViewOut {
     pub fn with_last(&mut self, done: Box<dyn FnOnce(crate::view_surface::Shot) + Send>) {
         let Some(shot) = self.pool.last() else { return };
         if let Some(Some(gpu)) = &self.gpu {
-            gpu.after(Box::new(move || done(shot)));
+            gpu.after(Box::new(move |drawn| {
+                if drawn {
+                    done(shot);
+                }
+            }));
         }
     }
 
     /// What the window said since the last turn (a new window taking the view first: the last connected wins).
     pub fn poll(&mut self) -> Polled {
         let mut out = std::mem::take(&mut self.early);
+        for surface in std::mem::take(&mut *self.lost.lock().unwrap_or_else(|e| e.into_inner())) {
+            trace_sent("lost: surface", surface.into());
+            self.pool.release(surface);
+            out.unstarved = true;
+        }
         for (hello, channel) in self.listener.accept() {
             if let Some(old) = self.link.take() {
                 old.close();
@@ -420,13 +433,29 @@ impl ViewOut {
         self.sent_at = Some(Instant::now());
         trace_sent("sent: frame", self.seq);
         let frame = view_link::Frame { surface: id, width: w, height: h, seq: self.seq, input: std::mem::take(&mut self.input_sent), dropped, page, scale, apart: apart.to_vec() };
+        #[cfg(target_os = "macos")]
+        let shot = shot_of(self.seq).zip(self.pool.last());
+        let (lost, dropped) = (self.lost.clone(), frame.dropped.clone());
         let (link, frame) = (link.clone(), frame.to_json());
-        let done = move || link.send(kind::FRAME, &frame);
+        let done = move |drawn: bool| {
+            // (Not whole, the graphics card stuck or gone: the window keeps the one it shows, the surface is free again.)
+            if !drawn {
+                if !dropped.is_empty() {
+                    link.send(kind::DROP, &view_link::drop_to_json(&dropped));
+                }
+                return lost.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some((path, shot)) = shot {
+                keep_shot(&path, &shot);
+            }
+            link.send(kind::FRAME, &frame);
+        };
         match self.gpu.get_or_insert_with(GpuWaiter::start) {
             Some(gpu) => gpu.after(Box::new(done)),
             None => {
                 crate::view_surface::finish();
-                done();
+                done(true);
             }
         }
         true
@@ -475,6 +504,39 @@ fn trace_sent(what: &str, seq: u64) {
         if let Err(why) = file.write_all(format!("{what} {seq} at {:.1} ms\n", view_link::now_us() as f64 / 1000.0).as_bytes()) {
             eprintln!("view out: the trace of the frames sent is not written: {why}");
         }
+    }
+}
+
+/// FROGLIGHT_VIEW_SHOTS=<prefix>: each frame as it is in its surface when its window is told of it, in `<prefix>-<frame>.bmp`
+/// (a frame told before the GPU was done with it shows there what it lacks).
+#[cfg(target_os = "macos")]
+fn shot_of(seq: u64) -> Option<String> {
+    static PREFIX: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let prefix = PREFIX.get_or_init(|| std::env::var("FROGLIGHT_VIEW_SHOTS").ok().filter(|p| !p.is_empty())).as_ref()?;
+    Some(format!("{prefix}-{seq:06}.bmp"))
+}
+
+/// A surface's picture in a file: 32-bit BMP, whose rows go up as the surface's do on macOS.
+#[cfg(target_os = "macos")]
+fn keep_shot(path: &str, shot: &crate::view_surface::Shot) {
+    let (w, h) = (shot.io.width(), shot.io.height());
+    let kept = shot.io.read(|pixels, stride| {
+        let row = w as usize * 4;
+        let mut file = Vec::with_capacity(54 + row * h as usize);
+        file.extend(*b"BM");
+        file.extend((54 + row as u32 * h as u32).to_le_bytes());
+        file.extend([0; 4]);
+        file.extend([54u32, 40].map(u32::to_le_bytes).concat());
+        file.extend([w, h].map(i32::to_le_bytes).concat());
+        file.extend([1u16, 32].map(u16::to_le_bytes).concat());
+        file.extend([0; 24]);
+        for line in pixels.chunks(stride).take(h as usize) {
+            file.extend(&line[..row]);
+        }
+        std::fs::write(path, file)
+    });
+    if !matches!(kept, Some(Ok(()))) {
+        eprintln!("view out: {path} not written");
     }
 }
 

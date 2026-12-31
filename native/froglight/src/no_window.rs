@@ -1,15 +1,15 @@
 //! A page host without a window (macOS). Its page is drawn into surfaces its window shows (`view_surface`), its input
 //! and its answers come by its link: of the engine's window it only ever used the OpenGL context. That window, hidden,
 //! cost AppKit's start, an NSWindow and the drawable of a context that shows on a screen, in each page's process and in
-//! the spare one. Here the context is made alone (CGL) and the engine started without a window
-//! (`engine_init_headless`); what FrogLight asks of a window is answered by the functions below, put in the engine's
-//! table in place of its own before anything uses it.
+//! the spare one. Here the engine is started without a window, on Metal (`engine_init_headless_metal`), or where that
+//! cannot be on an OpenGL context made alone (CGL, `engine_init_headless`); what FrogLight asks of a window is answered by
+//! the functions below, put in the engine's table in place of its own before anything uses it.
 
 use crate::engine::{CharFn, CursorPosFn, Engine, GlfwWindow, KeyFn, MouseButtonFn, ResizeFn, ScrollFn};
 use crate::window_motion::mac;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 
 /// The window FrogLight believes it has: its number, and its side in points.
@@ -34,6 +34,7 @@ unsafe extern "C" {
 }
 
 static CONTEXT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static HERE: AtomicBool = AtomicBool::new(false);
 
 /// An OpenGL context that shows nowhere, current on this thread; None when the system has none.
 fn make_context() -> Option<*mut c_void> {
@@ -57,22 +58,17 @@ fn make_context() -> Option<*mut c_void> {
     }
 }
 
-/// Starts the engine without a window and has `e` say so to whoever asks for one. False when it cannot (an engine without
-/// that mode, no context): nothing is changed then, and the page host has its hidden window.
-pub fn take_over(e: &mut Engine, memory_profile: bool) -> bool {
-    let Some(init) = crate::engine::symbol(b"engine_init_headless\0") else { return false };
+/// Starts the engine without a window by its export `init`: whether it did.
+pub(crate) fn start(init: &[u8]) -> bool {
+    let Some(init) = crate::engine::symbol(init) else { return false };
+    // SAFETY: the engine's export, of that signature, on the thread that will draw, once.
+    unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32) -> i32>(init)(SIDE, SIDE) == 0 }
+}
+
+/// The same on an OpenGL context of its own.
+fn start_on_opengl() -> bool {
     let Some(context) = make_context() else { return false };
-    // (Its thread mode and its memory profile first: what it makes with the context goes by them.)
-    // SAFETY: the engine's exports, on the thread the context is current on, once.
-    unsafe {
-        (e.engine_set_threading_mode)(1);
-        if let Some(profile) = e.optional.engine_set_ui_memory_profile {
-            profile(memory_profile as i32);
-        }
-    }
-    // SAFETY: as above.
-    let started = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32) -> i32>(init)(SIDE, SIDE) } == 0;
-    if !started {
+    if !start(b"engine_init_headless\0") {
         // SAFETY: the context made above, used by nothing.
         unsafe {
             CGLSetCurrentContext(std::ptr::null_mut());
@@ -81,6 +77,28 @@ pub fn take_over(e: &mut Engine, memory_profile: bool) -> bool {
         return false;
     }
     CONTEXT.store(context, Ordering::Relaxed);
+    true
+}
+
+/// Starts the engine without a window, on Metal if `metal` and it can be had, else on OpenGL, and has `e` say so to whoever
+/// asks for a window. False when it cannot (an engine without that mode, no context): nothing is changed then, and the page
+/// host has its hidden window.
+pub fn take_over(e: &mut Engine, memory_profile: bool, metal: bool) -> bool {
+    // (Its thread mode and its memory profile first: what it makes goes by them.)
+    // SAFETY: the engine's exports, on the thread that will draw.
+    unsafe {
+        (e.engine_set_threading_mode)(1);
+        if let Some(profile) = e.optional.engine_set_ui_memory_profile {
+            profile(memory_profile as i32);
+        }
+    }
+    let on_metal = metal && crate::view_surface::Metal::has(e) && start(b"engine_init_headless_metal\0");
+    if on_metal {
+        crate::view_surface::Metal::take(e);
+    } else if !start_on_opengl() {
+        return false;
+    }
+    HERE.store(true, Ordering::Relaxed);
     e.engine_init = started_already;
     e.window_create = create;
     e.window_make_context_current = make_current;
@@ -196,7 +214,7 @@ pub fn scale() -> Option<f64> {
 
 /// Whether this process has no window (`take_over`).
 pub fn here() -> bool {
-    !CONTEXT.load(Ordering::Relaxed).is_null()
+    HERE.load(Ordering::Relaxed)
 }
 
 unsafe extern "C" fn started_already() -> i32 {
@@ -206,8 +224,11 @@ unsafe extern "C" fn create(_: i32, _: i32, _: *const c_char, _: i32) -> i32 {
     WINDOW
 }
 unsafe extern "C" fn make_current(_: i32) {
-    // SAFETY: the process's one context, which lives as long as it.
-    unsafe { CGLSetCurrentContext(CONTEXT.load(Ordering::Relaxed)) };
+    let context = CONTEXT.load(Ordering::Relaxed);
+    if !context.is_null() {
+        // SAFETY: the process's one context, which lives as long as it.
+        unsafe { CGLSetCurrentContext(context) };
+    }
 }
 unsafe extern "C" fn make_current_said(window: i32) -> i32 {
     // SAFETY: as above.
