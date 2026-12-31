@@ -473,8 +473,9 @@
     performance: performanceObject, crypto: cryptoObject, customElements: (() => { allowConstruct++; try { return new CustomElementRegistry(); } finally { allowConstruct--; } })(),
     localStorage: makeStorage('local'), sessionStorage: makeStorage('session'), CSS, visualViewport: visualViewportObject, isSecureContext: true,
     crossOriginIsolated: false, origin: undefined, clientInformation: navigatorObject, styleMedia: { type: 'screen', matchMedium: (q) => evaluateMedia(q) },
-    setTimeout: (handler, delay, ...args) => addTimer(handler, delay, args, false),
-    setInterval: (handler, delay, ...args) => addTimer(handler, delay, args, true),
+    // (Nothing a window without scripts is asked to run later is run, a text nor a function: Blink's ScheduledAction.)
+    setTimeout: (handler, delay, ...args) => (scriptless(mainDocument) ? nextTimer++ : addTimer(handler, delay, args, false)),
+    setInterval: (handler, delay, ...args) => (scriptless(mainDocument) ? nextTimer++ : addTimer(handler, delay, args, true)),
     clearTimeout: clearTimer, clearInterval: clearTimer,
     requestAnimationFrame, cancelAnimationFrame,
     // An idle period of 10 ms of real time from when the callback runs: a loop that works while time remains (VS Code's

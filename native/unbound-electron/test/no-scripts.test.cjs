@@ -11,8 +11,8 @@ const FILLED = ["a sheet's onload", "an iframe's onload"];
 // (A page of no script of its own but these: its host gives it a window without scripts.)
 const ADDRESSES = ['a javascript: form', 'a javascript: link', 'a javascript: link of an area', 'an iframe of a javascript: address', "an svg's onload"];
 const LACKING = {
-  // (The page here reaches no iframe within such an iframe, which is not drawn while nothing runs in it.)
-  'no scripts, by hand': ["a listener of the page's, an animation's end", "in its own iframe, a listener of the page's"],
+  // (The page here reaches no iframe within such an iframe.)
+  'no scripts, by hand': ["in its own iframe, a listener of the page's"],
   'scripts, innerHTML': FILLED,
   'scripts, insertAdjacentHTML': FILLED,
   'scripts, nodes brought in': FILLED,
