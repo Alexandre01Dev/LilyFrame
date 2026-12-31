@@ -1,15 +1,21 @@
 // The pages of the web that float in the scene « sites » (source/sites.fletx): each is a real one, in a view of its own. The page says where each stands, on the
-// channel « sites », and this puts it there; what the views learn goes back the same way. The profile is a folder of this run alone, removed at the end;
+// channel « sites », and this puts it there; what the views learn goes back the same way. The profile is a folder of this run alone, removed at the end, or at the next start after a crash;
 // nothing a site asks for is granted.
 const { app, ipcMain, View, WebContentsView, session } = require('electron')
-const { mkdtempSync, rmSync } = require('node:fs')
+const { mkdtempSync, readdirSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
+
+// A folder is named with the number of the process it belongs to: one whose process ended without a word (a crash) goes at the next start.
+const MINE = 'lilyframe-visit-'
+const away = (folder) => { try { rmSync(folder, { recursive: true, force: true }) } catch {} }
+const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
+for (const name of readdirSync(tmpdir())) if (name.startsWith(MINE) && !alive(+name.slice(MINE.length).split('-')[0])) away(join(tmpdir(), name))
 
 const isWeb = (url) => /^https?:\/\//i.test(url)
 
 exports.sites = (win) => {
-  const views = new Map(), folder = mkdtempSync(join(tmpdir(), 'lilyframe-visit-'))
+  const views = new Map(), folder = mkdtempSync(join(tmpdir(), `${MINE}${process.pid}-`))
   let profile = null, order = ''
   const own = () => {
     if (profile) return profile
@@ -20,7 +26,7 @@ exports.sites = (win) => {
     profile.setCompileCache?.({ folder: join(folder, 'compiled') })
     return profile
   }
-  const forget = () => { try { rmSync(folder, { recursive: true, force: true }) } catch {} }
+  const forget = () => away(folder)
   const tell = (what) => { if (!win.isDestroyed()) win.webContents.send('sites', JSON.stringify(what)) }
 
   const made = (id, url) => {
@@ -76,5 +82,6 @@ exports.sites = (win) => {
   }
   ipcMain.on('sites', (event, text) => { if (event.sender !== win.webContents) return; const { do: what, ...given } = JSON.parse(text); does[what]?.(given) })
   win.on('closed', () => { views.clear(); forget() })
-  app.on('will-quit', forget)
+  // (Once more at the very end: the cookies are written once more as the process ends, and brought the folder back.)
+  app.on('will-quit', () => { forget(); process.once('exit', forget) })
 }
