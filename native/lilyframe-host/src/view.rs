@@ -720,7 +720,7 @@ pub struct View {
     /// vectors, 155 to 216 MB a minute while Scalpel's divider was dragged).
     glyph_buf: Vec<core::PaintGlyph>,
     /// The scaled texts' sizes as last drawn (`moving_raster`), by node.
-    moving_texts: HashMap<usize, MovingText>,
+    moving_texts: HashMap<u64, MovingText>,
     quad_buf: Vec<GlyphQuad>,
     /// The canvases a page's scripts drew into, by their element's id (`set_canvas`), and the node each is now.
     pub canvases: HashMap<i32, CanvasPicture>,
@@ -932,6 +932,8 @@ pub struct View {
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
+    /// The last large shapes drawn in parts (`paint_shape_parts`).
+    shape_parts: Vec<ShapeParts>,
     pub(crate) strokes: crate::text_stroke::Strokes,
     /// Whether the text being drawn is the first of its element's lines, and the last; and how wide the lines of the box its
     /// decoration is of are together (`TextInset`).
@@ -1644,7 +1646,7 @@ impl View {
             least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
             refocus: _, focus_watch: _, caret_shown: _, reveal_caret: _, hold: _, scrollports: _, clip_commands: _, planes: _, turned: _, plane_places: _, lately_found: _, dark_bars: _,
-            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, strokes: _, line_ends: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
+            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, shape_parts: _, strokes: _, line_ends: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
             native_gutter: _, rest_look: _, cursor_key: _, cursor_generation: _,
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
@@ -2291,6 +2293,7 @@ impl View {
             page_bar: false,
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
+            shape_parts: Vec::new(),
             strokes: Default::default(),
             line_ends: ([true; 2], 0.0),
             clip_texts: Default::default(),
@@ -5877,7 +5880,7 @@ impl View {
                         // A clip-path: the box, and all it holds, one picture (an isolated layer) seen only through the
                         // shape's coverage in its border box (a mask layer around it; the C# host's 9f49e900).
                         list.push_mask_layer();
-                        self.paint_clip_shape(host, list, &shape, clip_box, (laid.w, laid.h), scale);
+                        self.paint_clip_shape(host, list, faded, &shape, clip_box, (laid.w, laid.h), scale);
                         list.begin_masked_content();
                         list.push_isolated_layer(alpha, filter.as_ref());
                         layers += 2;
@@ -5888,7 +5891,7 @@ impl View {
                         // shape, its content is cut by it; §7.5.3), as a clip-path.
                         self.paint_shape_shadows(host, list, faded, &shape, clip_box, scale, false);
                         list.push_mask_layer();
-                        self.paint_border_shape(host, list, &shape, clip_box, scale, false);
+                        self.paint_border_shape(host, list, faded, &shape, clip_box, scale, false);
                         list.begin_masked_content();
                         list.push_isolated_layer(alpha, filter.as_ref());
                         layers += 2;
@@ -6081,7 +6084,7 @@ impl View {
                     if let Some((n, shape)) = owner.and_then(|n| Some((n, self.page.nodes[n].border_shape.clone()?))) {
                         self.paint_shape_shadows(host, list, n, &shape, rect, scale, false);
                         list.push_mask_layer();
-                        self.paint_border_shape(host, list, &shape, rect, scale, false);
+                        self.paint_border_shape(host, list, n, &shape, rect, scale, false);
                         list.begin_masked_content();
                         list.push_isolated_layer(1.0, None);
                         self.paint_fill(host, list, c, owner, rect, scale, view, &commands);
@@ -6099,7 +6102,7 @@ impl View {
                 // A border-shape's border: the shape's stroke instead of the box's sides (CSS Borders 4 §7.2).
                 core::PAINT_BORDER if owner.is_some_and(|n| self.page.nodes[n].border_shape.is_some()) => {
                     if let Some(shape) = owner.and_then(|n| self.page.nodes[n].border_shape.clone()) {
-                        self.paint_border_shape(host, list, &shape, rect, scale, true);
+                        self.paint_border_shape(host, list, owner.unwrap_or(0), &shape, rect, scale, true);
                     }
                 }
                 // A border-image in place of the border's styles, which show while its picture is not there (CSS
@@ -6392,7 +6395,8 @@ impl View {
     /// as one, without an image.
     ///
     /// The box is `size` large, and drawn in `b`; the shape may go past it, and shows what overflows there.
-    fn paint_clip_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, shape: &lilyframe_compiler::clip_path::ClipPath, b: Rect, size: (f32, f32), scale: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn paint_clip_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, shape: &lilyframe_compiler::clip_path::ClipPath, b: Rect, size: (f32, f32), scale: f32) {
         let (width, height) = (f64::from(size.0), f64::from(size.1));
         let (kx, ky) = (b.w / size.0, b.h / size.1);
         if !(kx > 0.0 && ky > 0.0 && kx.is_finite() && ky.is_finite()) {
@@ -6420,7 +6424,8 @@ impl View {
             return;
         }
         let path = || shape.outline(width, height).and_then(|d| lilyframe_svg::path_reach(&d)).map(|r| r.map(f64::from));
-        let mut area = on_page(shape.reach(width, height).or_else(path).unwrap_or([0.0, 0.0, width, height]));
+        let whole = on_page(shape.reach(width, height).or_else(path).unwrap_or([0.0, 0.0, width, height]));
+        let mut area = whole;
         // One far larger than the window: what of it shows, and what a picture held to be scrolled shows past it.
         let window = self.bounds;
         if area.w * area.h > 4.0 * window.w * window.h {
@@ -6428,17 +6433,18 @@ impl View {
             let around = if list.has_matrix() { window.w.max(window.h) } else { 64.0 };
             area = area.intersect(&Rect::new(window.x - around, window.y - around - above, window.w + 2.0 * around, window.h + 2.0 * around + above + below));
         }
-        self.paint_shape(host, list, b, area, size, scale, 0xFFFF_FFFF, &|w, h, view| shape.svg(w, h, Some(view)));
+        self.paint_shape(host, list, n, b, (area, whole), size, scale, 0xFFFF_FFFF, &|w, h, view| shape.svg(w, h, Some(view)));
     }
 
     /// A border-shape (CSS Borders 4 §7) in its border box `b`: its coverage, the shape filled and stroked, as a
     /// clip-path's (`stroke` false: what its element is drawn through), or its border, the shape's stroke in its colour.
-    fn paint_border_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, shape: &lilyframe_compiler::clip_path::BorderShape, b: Rect, scale: f32, stroke: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn paint_border_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, shape: &lilyframe_compiler::clip_path::BorderShape, b: Rect, scale: f32, stroke: bool) {
         if stroke && (shape.width <= 0.0 || shape.rgba & 0xFF == 0) {
             return;
         }
         let tint = if stroke { shape.rgba } else { 0xFFFF_FFFF };
-        self.paint_shape(host, list, b, b, (b.w, b.h), scale, tint, &|w, h, view| shape.svg(w, h, Some(view), stroke));
+        self.paint_shape(host, list, n, b, (b, b), (b.w, b.h), scale, tint, &|w, h, view| shape.svg(w, h, Some(view), stroke));
     }
 
     /// A border-shape's box-shadows (`inset` or outer ones) for its border box `b`: each one an SVG picture of the shape
@@ -6458,35 +6464,80 @@ impl View {
             let mf = m as f32;
             let grown = Rect::new(b.x - mf, b.y - mf, b.w + 2.0 * mf, b.h + 2.0 * mf);
             let (x, y, blur, spread) = (sh.x, sh.y, sh.blur, sh.spread);
-            self.paint_shape(host, list, grown, grown, (grown.w, grown.h), scale, rgba, &|w, h, view| {
+            self.paint_shape(host, list, n, grown, (grown, grown), (grown.w, grown.h), scale, rgba, &|w, h, view| {
                 shape.shadow_svg(w - 2.0 * m, h - 2.0 * m, m, Some(view), x, y, blur, spread, inset)
             });
         }
     }
 
-    /// An SVG image of a box `size` large drawn in `b` (`svg`, given the box's size and its view on the window's pixels),
-    /// white, tinted by `tint`, as much of it as `area` holds: rasterized as `paint_clip_shape` tells.
+    /// An SVG image of a box of `n`, `size` large, drawn in `b` (`svg`, given the box's size and its view on the window's pixels),
+    /// white, tinted by `tint`, as much of it as `area` holds, of the `whole` of it: rasterized as `paint_clip_shape` tells.
+    ///
+    /// Its raster is on the window's pixels, so another fraction of a pixel is another raster, and a page scrolled by its
+    /// trackpad is at another one at each frame: the same shape was made and sent again each time, 21 MB of it for one larger
+    /// than the window, and the last 48 kept. A large one is drawn in parts, its flat squares as rectangles and its outline alone
+    /// as pixels (`plain::parts`: the same picture to the bit). A smaller one that moves (`size_moves`) keeps one raster, on its
+    /// box's own pixels, drawn where the box is; and is on the window's again once it stands still.
     #[allow(clippy::too_many_arguments)]
-    fn paint_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, b: Rect, area: Rect, size: (f32, f32), scale: f32, tint: u32, svg: &dyn Fn(f64, f64, (f64, f64, f64, f64)) -> String) {
-        const KEPT: usize = 48;
-        const LARGEST: i32 = 8192;
+    fn paint_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, b: Rect, (area, whole): (Rect, Rect), size: (f32, f32), scale: f32, tint: u32, svg: &dyn Fn(f64, f64, (f64, f64, f64, f64)) -> String) {
+        const LARGEST: f64 = 8192.0;
         if b.w <= 0.0 || b.h <= 0.0 || area.w <= 0.0 || area.h <= 0.0 || scale <= 0.0 {
-            return;
-        }
-        let (x0, y0) = (f64::from(area.x * scale).floor(), f64::from(area.y * scale).floor());
-        let (x1, y1) = (f64::from(area.right() * scale).ceil(), f64::from(area.bottom() * scale).ceil());
-        let (width, height) = ((x1 - x0) as i32, (y1 - y0) as i32);
-        if width <= 0 || height <= 0 || width > LARGEST || height > LARGEST {
             return;
         }
         let s = f64::from(scale);
         // In the box's own pixels: the raster starts a fraction of a pixel left of and above the area.
         let (kx, ky) = (s * f64::from(b.w / size.0), s * f64::from(b.h / size.1));
-        let (view_x, view_y) = ((x0 - f64::from(b.x * scale)) / kx, (y0 - f64::from(b.y * scale)) / ky);
-        let svg = svg(f64::from(size.0), f64::from(size.1), (view_x, view_y, f64::from(width) / kx, f64::from(height) / ky));
-        let key = format!("clip-path:{width}x{height}:{svg}");
-        let (w, h) = (width as u32, height as u32);
-        let texture = host.texture(&key, w, h, &mut || white_raster(&svg, w, h));
+        let corner = (f64::from(b.x * scale), f64::from(b.y * scale));
+        let drawn = |from: (f64, f64), wide: f64, high: f64| {
+            let view = ((from.0 - corner.0) / kx, (from.1 - corner.1) / ky, wide / kx, high / ky);
+            svg(f64::from(size.0), f64::from(size.1), view)
+        };
+        let mut from = (f64::from(area.x * scale).floor(), f64::from(area.y * scale).floor());
+        let mut wide = f64::from(area.right() * scale).ceil() - from.0;
+        let mut high = f64::from(area.bottom() * scale).ceil() - from.1;
+        let fits = |wide: f64, high: f64| wide >= 1.0 && high >= 1.0 && wide <= LARGEST && high <= LARGEST;
+        if !fits(wide, high) {
+            return;
+        }
+        let name = shape_name(n, tint, &svg(f64::from(size.0), f64::from(size.1), (0.0, 0.0, 1.0, 1.0)));
+        if wide * high > FINE_SHAPE && !list.has_matrix() && self.paint_shape_parts(host, list, name, drawn(from, wide, high), from, (wide as u32, high as u32), s, tint) {
+            return;
+        }
+        if let Some(until) = self.size_moves(name, shape_phase(corner)) {
+            // (What the window shows of a larger one, by steps of the box's own pixels: the same raster for a while.)
+            const STEP: f64 = 512.0;
+            let from_corner = |r: Rect| {
+                [f64::from((r.x - b.x) * scale).floor(), f64::from((r.y - b.y) * scale).floor(), f64::from((r.right() - b.x) * scale).ceil(), f64::from((r.bottom() - b.y) * scale).ceil()]
+            };
+            let (mut part, all) = (from_corner(area), from_corner(whole));
+            if area != whole {
+                part = [(part[0] / STEP).floor() * STEP, (part[1] / STEP).floor() * STEP, (part[2] / STEP).ceil() * STEP, (part[3] / STEP).ceil() * STEP];
+                part = [part[0].max(all[0]), part[1].max(all[1]), part[2].min(all[2]), part[3].min(all[3])];
+            }
+            if fits(part[2] - part[0], part[3] - part[1]) {
+                (from, wide, high) = ((corner.0 + part[0], corner.1 + part[1]), part[2] - part[0], part[3] - part[1]);
+                self.wake = Some(self.wake.map_or(until, |wake| wake.min(until)));
+            }
+        }
+        let text = drawn(from, wide, high);
+        let (w, h) = (wide as u32, high as u32);
+        let texture = self.shape_texture(host, format!("clip-path:{w}x{h}:{text}"), w, h, &mut || {
+            if crate::trace::enabled() {
+                eprintln!("trace: shape made: {w}x{h} at {},{}{}: {}", b.x, b.y, if list.has_matrix() { " under a matrix" } else { "" }, text.chars().take(200).collect::<String>());
+            }
+            white_raster(&text, w, h)
+        });
+        if texture == 0 {
+            return;
+        }
+        let r = Rect::new((from.0 / s) as f32, (from.1 / s) as f32, (wide / s) as f32, (high / s) as f32);
+        list.image(texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), tint);
+    }
+
+    /// The texture of a shape by its name, made when it is not there, and kept with the last ones.
+    fn shape_texture(&mut self, host: &mut dyn Host, key: String, w: u32, h: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        const KEPT: usize = 48;
+        let texture = host.texture(&key, w, h, make);
         if !self.clip_textures.contains(&key) {
             self.clip_textures.push_back(key);
             while self.clip_textures.len() > KEPT {
@@ -6495,11 +6546,47 @@ impl View {
                 }
             }
         }
-        if texture == 0 {
-            return;
+        texture
+    }
+
+    /// The shape `name`, `text` as this frame has it, `size` pixels large from the window's pixel `from`, in parts; false when it
+    /// is not mostly flat.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_shape_parts(&mut self, host: &mut dyn Host, list: &mut DrawList, name: u64, text: String, from: (f64, f64), size: (u32, u32), scale: f64, tint: u32) -> bool {
+        // (One a shape: a page at rest asks for the same at each frame, one that scrolls for the next.)
+        const KEPT: usize = 8;
+        let key = format!("clip-path parts:{}x{}:{text}", size.0, size.1);
+        let known = self.shape_parts.iter().position(|p| p.name == name).map(|at| self.shape_parts.swap_remove(at));
+        let shape = match known {
+            // (Not mostly flat once: nor at the next step.)
+            Some(known) if known.key == key || known.parts.is_none() => known,
+            _ => {
+                let parts = crate::svg::plain::parts(&text, size.0, size.1, 0.0, 0.0).filter(|parts| parts.flat.iter().all(|&(_, rgba)| rgba == 0xFFFF_FFFF));
+                ShapeParts { name, key, parts }
+            }
+        };
+        let shown = shape.parts.as_ref().is_some_and(|parts| {
+            let texture = if parts.crossed.is_empty() { 0 } else { self.shape_texture(host, shape.key.clone(), parts.width, parts.height, &mut || parts.pixels.clone()) };
+            if texture == 0 && !parts.crossed.is_empty() {
+                return false;
+            }
+            let place = |[x, y, w, h]: [u32; 4]| {
+                Rect::new(((from.0 + f64::from(x)) / scale) as f32, ((from.1 + f64::from(y)) / scale) as f32, (f64::from(w) / scale) as f32, (f64::from(h) / scale) as f32)
+            };
+            for &(r, _) in &parts.flat {
+                list.rect(place(r), tint, 0.0, None);
+            }
+            let (tw, th) = (parts.width as f32, parts.height as f32);
+            for &(r, [left, top]) in &parts.crossed {
+                list.image(texture, place(r), Rect::new(left as f32 / tw, top as f32 / th, r[2] as f32 / tw, r[3] as f32 / th), tint);
+            }
+            true
+        });
+        if self.shape_parts.len() >= KEPT {
+            self.shape_parts.remove(0);
         }
-        let r = Rect::new((x0 / s) as f32, (y0 / s) as f32, (f64::from(width) / s) as f32, (f64::from(height) / s) as f32);
-        list.image(texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), tint);
+        self.shape_parts.push(shape);
+        shown
     }
 
     /// A box's corner radii in its border box `rect` (top-left, top-right, bottom-right, bottom-left): its percentages
@@ -6582,7 +6669,7 @@ impl View {
         let border = Rect::new(rect.x - left, rect.y - top, rect.w + left + right, rect.h + top + bottom);
         list.push_clip(rect);
         list.push_mask_layer();
-        self.paint_shape(host, list, border, border, (border.w, border.h), scale, 0xFFFF_FFFF, &|w, h, view| shape.inner_svg(w, h, Some(view)));
+        self.paint_shape(host, list, n, border, (border, border), (border.w, border.h), scale, 0xFFFF_FFFF, &|w, h, view| shape.inner_svg(w, h, Some(view)));
         list.begin_masked_content();
         list.push_isolated_layer(1.0, None);
         ClipMask::Shaped
@@ -8672,7 +8759,22 @@ impl View {
         if self.motion_virtual_clock || self.motion_clock.is_some() || !(scale > 0.0) {
             return None;
         }
-        let (bits, frame) = (drawn.to_bits(), self.frames);
+        let until = self.size_moves(owner as u64, drawn.to_bits())?;
+        let physical = drawn * scale;
+        if physical < MOVING_TEXT {
+            return None;
+        }
+        self.wake = Some(self.wake.map_or(until, |w| w.min(until)));
+        Some(moving_step(physical) / scale)
+    }
+
+    /// Until when the size of what `owner` shows counts as moving, `bits` that size as it is drawn now; None for one that
+    /// stands still.
+    fn size_moves(&mut self, owner: u64, bits: u32) -> Option<Instant> {
+        if self.motion_virtual_clock || self.motion_clock.is_some() {
+            return None;
+        }
+        let frame = self.frames;
         if self.moving_texts.len() > 512 {
             self.moving_texts.retain(|_, text| frame.saturating_sub(text.frame) <= 30);
         }
@@ -8689,12 +8791,7 @@ impl View {
             text.until = None;
             return None;
         }
-        let physical = drawn * scale;
-        if physical < MOVING_TEXT {
-            return None;
-        }
-        self.wake = Some(self.wake.map_or(until, |w| w.min(until)));
-        Some(moving_step(physical) / scale)
+        Some(until)
     }
 
     /// A text command's glyphs; with `mask`, as a background-clip: text mask (`paint_text_mask`): in white, in grayscale
@@ -10124,6 +10221,30 @@ const MOVING_TEXT: f32 = 64.0;
 /// How long after its size last changed a text still counts as moving.
 const MOVING_TEXT_FOR: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// A shape of more device pixels than this is rastered once, not at twice its size and averaged (`white_raster`), and is drawn in
+/// parts where it can be.
+const FINE_SHAPE: f64 = 1_000_000.0;
+
+/// A large shape as it was drawn last (`key`: its picture's name) in the parts a graphics card draws at once; None: it is not
+/// mostly flat.
+struct ShapeParts {
+    name: u64,
+    key: String,
+    parts: Option<crate::svg::plain::Parts>,
+}
+
+/// What tells a shape `n` draws from the others, beside the nodes' own numbers in `moving_texts`.
+fn shape_name(n: usize, tint: u32, svg: &str) -> u64 {
+    use std::hash::BuildHasher;
+    lilyframe_compiler::fast::Seeded::default().hash_one((n, tint, svg)) | 1 << 63
+}
+
+/// Where in a pixel of the window a box's corner is, to a 64th of one.
+fn shape_phase(corner: (f64, f64)) -> u32 {
+    let part = |v: f64| ((v - v.floor()) * 64.0).round() as u32 % 64;
+    part(corner.0) << 8 | part(corner.1)
+}
+
 /// The size (device pixels) a text whose size moves is rasterized at, drawn from there at its own: one of eight steps
 /// between a power of two and the next, never smaller than the text. A word that grows from nothing to 150 px went through
 /// a face of its own, its atlas and its letters made again, at each frame: 37 % of the page's thread in the film of
@@ -10357,7 +10478,7 @@ fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
 
 /// A white svg drawn `w` by `h` pixels: at twice that where it is not large, each 2 × 2 averaged (its alpha; white stays white).
 pub(crate) fn white_raster(svg: &str, w: u32, h: u32) -> Vec<u8> {
-    let factor = if u64::from(w) * u64::from(h) <= 1_000_000 { 2 } else { 1 };
+    let factor = if f64::from(w) * f64::from(h) <= FINE_SHAPE { 2 } else { 1 };
     let Some(fine) = crate::svg::render(svg, w * factor, h * factor) else { return Vec::new() };
     if factor == 1 {
         return fine;
