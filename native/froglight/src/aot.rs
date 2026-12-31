@@ -834,11 +834,9 @@ impl Application {
     }
 
     fn mount(&mut self, files: Assets<'_>, _native: bool) -> Result<(), String> {
-        let dir = std::env::temp_dir().join(crate::private_dir::temporary_name("froglight-app"));
-        if dir.symlink_metadata().is_ok() || !crate::private_dir::claim(&dir) {
-            return Err("cannot create private site for bundle".into());
-        }
-        self.root = dir;
+        self.root = crate::app_folder::make().ok_or("cannot create private site for bundle")?;
+        #[cfg(windows)]
+        crate::app_folder::clean();
         let _ = self.data.root.set(lilyframe_host::full_path(&self.site()));
         for (name, data) in files {
             let name = std::str::from_utf8(name).map_err(|_| "invalid resource")?;
