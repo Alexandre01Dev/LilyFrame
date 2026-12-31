@@ -96,7 +96,7 @@ export fun Bench(): Node {
 /// What one must know to compare the three tables of numbers fairly.
 fun tables(): String {
     if (work() != 5) { return ""; }
-    return tr(fr: " Le dictionnaire standard de Rust protège aussi contre des clés choisies pour le ralentir, et cela lui coûte du temps ; celui du C est écrit à la main.", en: " Rust’s standard map also guards against keys chosen to slow it down, and that costs it time; the C one is written by hand.");
+    return tr(fr: " En Rust, la table se protège aussi des clés hostiles, et cela coûte ; en C, elle est écrite à la main.", en: " Rust’s map also guards against hostile keys, which costs time; the C one is written by hand.");
 }
 fun note(): String {
     if (!raceThere()) { return tr(fr: "Un navigateur ne lance pas de programmes : la course se court dans l’application.", en: "A browser can’t run native programs: the race takes place in the app."); }
