@@ -2,6 +2,7 @@
 /// browser, demo.native.fletx in LilyFrame's native host.
 include std.dom;
 include std.ui;
+include "demo.css" as css;
 import lily.router.{Route, Match, Decision, route, startRouter, guard, go, back, param, intParam, query, currentPath,
     RouterView, RouteLink};
 

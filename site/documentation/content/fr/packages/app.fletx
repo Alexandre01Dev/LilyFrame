@@ -20,9 +20,11 @@ export fun App(): Node {
         <p>Vous écrivez les composants qu’il nomme, dans <code>src/</code>. La section d’une feuille s’appelle <code>{"{"}Fenêtre{"}"}{"{"}Section{"}"}</code>, par exemple <code>SettingsAccount</code>. Un dialogue ou un tiroir s’appelle <code>{"{"}Fenêtre{"}"}Content</code>.</p>
 
         <h2>Générer et construire</h2>
+        <p>Le générateur est la commande de <code>lily.app</code> lui-même. Ce fichier de votre projet la lance :</p>
+        <Excerpt id="packages/app" file="tools/lily.flet"/>
         <p>Exécutez ces commandes dans <code>notes</code>. Attendez que les fichiers générés apparaissent dans <code>src/gen</code> avant de compiler.</p>
-        <Run command={"frog install --allow-capability fs\nfrog x lily gen"}/>
-        <p><code>lily</code> lit <code>app.flet</code>, les textes de <code>locales/</code>, les extensions de <code>plugins/</code> et vos sources, puis écrit <code>src/gen/</code>. Quand quelque chose ne va pas, il n’écrit rien et donne le fichier, la ligne, la raison et ce qu’il faut écrire. <code>frog x lily check</code> se contente de vérifier.</p>
+        <Run command={"frog install --allow-capability fs\nfrog run tools/lily.flet -- gen"}/>
+        <p><code>lily</code> lit <code>app.flet</code>, les textes de <code>locales/</code>, les extensions de <code>plugins/</code> et vos sources, puis écrit <code>src/gen/</code>. Quand quelque chose ne va pas, il n’écrit rien et donne le fichier, la ligne, la raison et ce qu’il faut écrire. <code>frog run tools/lily.flet -- check</code> se contente de vérifier.</p>
         <p>Ce qu’il écrit est typé. <code>open(Settings.Account)</code> compile ; une section qui n’existe pas, non.</p>
 
         <h2>Quatre pages</h2>

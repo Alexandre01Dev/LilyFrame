@@ -5,8 +5,8 @@
 /// lily.app.color (themes), lily.app.strings and lily.app.plural (texts), lily.app.generate (the generated files).
 ///
 /// ```
-/// frog x lily gen [app.flet] [--out src/gen] [--module gen] [--sources src] [--json]
-/// frog x lily check [app.flet] [--json]
+/// frog run tools/lily.flet -- gen [app.flet] [--out src/gen] [--module gen] [--sources src] [--json]
+/// frog run tools/lily.flet -- check [app.flet] [--json]
 /// ```
 ///
 /// `gen` reads the app file (`use lily.app;` then `app Name { … }`), its locales (`locales/<locale>.json` beside it)

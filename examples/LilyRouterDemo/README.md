@@ -7,7 +7,7 @@ LilyFrame (la même page sans `App`, qu'une bibliothèque C ne peut pas exporter
 ```
 frog install                                # lily.router, par chemin
 frog test ../../packages/lily.router        # 25 tests du paquet (VM)
-frog build --target web . -o <dossier>      # le site pour un navigateur : src/demo.html
+frog build --target web src -o <dossier>    # le site pour un navigateur : demo.html
 frog build --lib src/demo.fletx --shared    # la logique en C pour FrogLight : dist/demo.html et dist/.lily/froglet/demo.dll
 ```
 
@@ -26,7 +26,7 @@ la logique compilée en C ou sur le site web :
 
 ```
 froglight --site dist --page demo.html --grant froglet-native --test tests/router.spec.ts
-froglight --site <dossier web> --page src/demo.html --test tests/router.spec.ts
+froglight --site <dossier web> --page demo.html --test tests/router.spec.ts
 ```
 
 Il faut `FROG_ENGINE`, et pour le site web le pont JS (`FROG_JSBRIDGE`).

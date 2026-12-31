@@ -19,9 +19,11 @@ export fun App(): Node {
         <p>You write the components that it names, in <code>src/</code>. A section of a sheet is <code>{"{"}Window{"}"}{"{"}Section{"}"}</code>, such as <code>SettingsAccount</code>. A dialog or a drawer is <code>{"{"}Window{"}"}Content</code>.</p>
 
         <h2>Generate and build</h2>
+        <p>The generator is <code>lily.app</code>’s own command. This file of your project runs it:</p>
+        <Excerpt id="packages/app" file="tools/lily.flet"/>
         <p>Run these commands from <code>notes</code>. Continue only when <code>src/gen</code> contains the generated files.</p>
-        <Run command={"frog install --allow-capability fs\nfrog x lily gen"}/>
-        <p><code>lily</code> reads <code>app.flet</code>, the texts in <code>locales/</code>, the plugins in <code>plugins/</code> and your sources, then writes <code>src/gen/</code>. When something is wrong it writes nothing and says the file, the line, why and what to write. <code>frog x lily check</code> only reports.</p>
+        <Run command={"frog install --allow-capability fs\nfrog run tools/lily.flet -- gen"}/>
+        <p><code>lily</code> reads <code>app.flet</code>, the texts in <code>locales/</code>, the plugins in <code>plugins/</code> and your sources, then writes <code>src/gen/</code>. When something is wrong it writes nothing and says the file, the line, why and what to write. <code>frog run tools/lily.flet -- check</code> only reports.</p>
         <p>What it writes is typed. <code>open(Settings.Account)</code> compiles; a section that does not exist does not.</p>
 
         <h2>Four pages</h2>
