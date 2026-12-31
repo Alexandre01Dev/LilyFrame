@@ -233,11 +233,12 @@
   function awaitPage(iframe) {
     let entry = frames.get(iframe);
     if (!entry) {
-      const doc = blankDocument('about:blank');
+      const doc = blankDocument('about:blank'), scriptsAllowed = mayRunIn(iframe);
+      if (!scriptsAllowed) scriptlessDocuments.add(doc);
       entry = { doc, window: null, proxy: null };
       holdNode(iframe);
       frames.set(iframe, entry);
-      entry.window = entry.proxy = frameWindow(iframe, doc, 'about:blank');
+      entry.window = entry.proxy = frameWindow(iframe, doc, scriptsAllowed ? 'about:blank' : null);
       documents.get(doc).readyState = 'complete';
     }
     if (holdsLoad) { whenFrameLoads(iframe, entry, true, () => pageLoaded(iframe)); return; }

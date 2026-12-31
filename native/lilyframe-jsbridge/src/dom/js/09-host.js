@@ -1600,7 +1600,11 @@
     const previous = connectedSteps;
     connectedSteps = (id) => {
       previous(id);
-      if (!isScriptElement(id) || alreadyStarted.has(id) || parserInserted.has(id) || inDocument(id) !== mainDocument) return;
+      if (!isScriptElement(id) || alreadyStarted.has(id) || parserInserted.has(id)) return;
+      const its = inDocument(id);
+      // (Put where nothing runs, it is no script any more, wherever it goes next.)
+      if (scriptless(its)) alreadyStarted.add(id);
+      if (its !== mainDocument || scriptless(its)) return;
       const kind = scriptKind(id);
       if (!kind) return;
       // An import map a script inserts is registered then, as HTML's are, merged with those before it (VS Code's

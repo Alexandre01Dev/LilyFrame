@@ -674,8 +674,9 @@
     throw fail('SyntaxError', `'${where}' is not a valid position.`);
   }
 
-  // Documents shown without scripts: an iframe's page of another origin, kept in this realm without one of its own
-  // (086-frames.js). Nothing of theirs runs here: no inline handler (05-events.js), no javascript: link (07-window.js),
+  // Documents shown without scripts: an iframe's page of another origin, kept in this realm without one of its own, one whose
+  // sandbox gives none, and those within it (086-frames.js). Nothing of theirs runs here: no inline handler (05-events.js), no
+  // javascript: link (07-window.js), no script element (09-host.js), not once it is moved to a page that has scripts either,
   // and they parse with scripting off. Shared by the realms of the world (audit R2 of lily/indexeddb).
   const scriptlessDocuments = shared.scriptlessDocuments || (shared.scriptlessDocuments = new Set());
   const scriptless = (doc) => doc !== 0 && doc !== undefined && scriptlessDocuments.has(doc);

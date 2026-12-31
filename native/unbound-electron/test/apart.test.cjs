@@ -76,8 +76,16 @@ const OURS = {
   'its page': SHEET,
   // (A srcdoc's own address is not its page's here: its `origin` is `null`, it has no storage nor cookies of its own.)
   srcdoc: { ...SHEET, 'document.cookie': 'refused', localStorage: 'refused' },
-  // (Neither runs a script here.)
-  'about:blank': NOT_RUN,
+  // (Its own address is not its page's here, as a srcdoc's; and it starts no worker.)
+  'about:blank': {
+    ...SHEET,
+    'document.cookie': 'refused',
+    localStorage: 'refused',
+    ...Object.fromEntries(["the site's worker", "a data: worker's", "a blob: worker's", "a data: worker's of a blob: one's", "a blob: worker's of a data: one's"].map((k) => [k, 'refused'])),
+  },
+  // (The page around it reaches it here, and writes it; in Chromium it is of no origin but its own. It reads nothing of the site.)
+  'about:blank in a sandboxed srcdoc': NOTHING,
+  // (Runs no script here.)
   'blob:': NOT_RUN,
   'blob: in a sandboxed srcdoc': NOT_RUN,
   // (Chromium keeps a storage of its own for a site's page in another's; ours is that site's one.)
@@ -151,7 +159,7 @@ const OTHERWISE = new Set(['private.png?cors', 'private.classic?worker', 'privat
 async function read(kinds) {
   const seen = await appReport('apart', 'APART', { APART_ONLY: kinds.join('|') });
   for (const kind of kinds) {
-    const ours = kind in OURS && OURS[kind] === NOT_RUN ? NOT_RUN : READ[kind] && { ...READ[kind], ...OURS[kind] };
+    const ours = kind in OURS && OURS[kind] === NOT_RUN ? NOT_RUN : (READ[kind] || OURS[kind]) && { ...READ[kind], ...OURS[kind] };
     const steps = Object.keys(seen[kind].read);
     if (ours === NOT_RUN) assert.deepEqual(steps, [], `${kind}: its script ran`);
     else assert.deepEqual(seen[kind].read, Object.fromEntries(steps.concat(Object.keys(ours)).map((k) => [k, ours[k] || 'refused'])), kind);
