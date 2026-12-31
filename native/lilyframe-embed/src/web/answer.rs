@@ -26,6 +26,8 @@ use crate::said::Line;
 mod csp;
 #[path = "answer/fetch.rs"]
 mod fetch;
+#[path = "answer/orb.rs"]
+mod orb;
 #[cfg(test)]
 #[path = "answer/tests.rs"]
 mod tests;

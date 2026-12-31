@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use super::super::cookies::Near;
 use super::super::net::cors::{self, Crossing, Passed};
 use super::csp::Policies;
+use super::orb;
 use super::super::net::{self, Ask, Body, Got, Head, Host, Reach, Url};
 use super::Web;
 
@@ -446,6 +447,9 @@ pub fn may_be_held(answer: &Answer, destination: Destination) -> bool {
         return false;
     }
     let kind = super::text::kind(&answer.head).0;
+    if orb::refused(answer.head.status, &kind, |name| answer.head.header(name), &answer.body, destination == Destination::Media) {
+        return false;
+    }
     let start = answer.body.iter().position(|b| !b.is_ascii_whitespace()).map_or(&[][..], |i| &answer.body[i..]);
     let start = start.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(start);
     if matches!(destination, Destination::Image | Destination::Media) {
