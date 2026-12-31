@@ -2775,8 +2775,9 @@ fn prepare_page(args: &Args) -> Result<(), String> {
     }
     let lite = args.lite || args.auto_profile || args.package == Some(package::Mode::Standalone);
     let build = args.build.as_ref().map(|_| aot::Build::new(lite, args.carry.clone()));
-    if build.is_some() && lite {
-        // (FrogLight Lite draws each text in the font chosen here.)
+    if build.is_some() && (lite || cfg!(feature = "static-engine")) {
+        // (FrogLight Lite draws each text in the font chosen here. With the engine linked in, no FROG_ENGINE names a file to
+        // ask: a page's characters its fonts lack were laid out as boxes.)
         engine::install_font_fallback();
     }
     if build.is_some() && (!lilyframe_host::files::page_of_site(site, &args.page) || !launch.fully_compiled()) {
