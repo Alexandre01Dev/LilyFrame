@@ -90,3 +90,9 @@ Comment marked `LilyFrame (a Proxy's accessor)`. Test: `a_proxy_tells_an_accesso
 callers read the property's kind: an accessor was told as `{ value: undefined, writable: false }`, and one that cannot be
 reconfigured was refused with a TypeError ("proxy: inconsistent getOwnPropertyDescriptor"), the trap giving it unchanged.
 The window of an iframe is such a Proxy (`location`, 086-frames.js). Bellard's QuickJS converts them, and so do we.
+
+## What the allocator has given out (2026-12-31)
+
+`JS_LilyMallocSize` (and in `quickjs-bellard/quickjs.c`): `JSMemoryUsage`'s `malloc_size` alone. `JS_ComputeMemoryUsage`
+goes through every object to say the rest, and a window with a memory budget asks for this one number twice a second.
+Test: `what_a_world_uses_is_said_without_going_through_it` (`src/tests.rs`).
