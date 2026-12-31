@@ -971,6 +971,12 @@ pub extern "C" fn lfdom_set_native_budget(ms: u64) {
     super::set_native_budget(ms);
 }
 
+/// The clock the scripts' budgets are told on, in milliseconds (lilyjs.c, scripts_ms).
+#[unsafe(no_mangle)]
+pub extern "C" fn lfdom_scripts_ms() -> u64 {
+    super::scripts_now().as_millis() as u64
+}
+
 /// 1 when the script being run on this thread is past its budget, as the native operations see it.
 #[unsafe(no_mangle)]
 pub extern "C" fn lfdom_past_budget() -> u32 {

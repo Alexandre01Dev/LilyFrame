@@ -447,7 +447,7 @@ impl LiveScripts {
                     self.grants.clone(),
                     preload.as_ref().map(|(name, code)| (name.as_str(), code.as_str())),
                 );
-                w.set_budget(250);
+                w.set_budget(crate::scripts::ENTRY_MS);
                 // The DOM's JSON and the bytecode are in the world now: given back.
                 self.bytecode = Vec::new();
                 self.viewport = Some(size);

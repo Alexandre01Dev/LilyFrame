@@ -206,8 +206,8 @@ fn current_realm(scope: &v8::PinScope) -> (i32, i32, *mut DomWorld) {
     (w.realms.len() as i32 + 1, crate::trust::REALM_FRAME, std::ptr::null_mut())
 }
 
-/// Stops a script that runs past its entry's deadline (`lilyjs_set_budget`): a thread waits for the deadline and asks
-/// V8 to terminate the execution.
+/// Stops a script that runs past its entry's deadline (`lilyjs_set_budget`): a thread waits until its own has had its budget of a
+/// processor's time, and asks V8 to terminate the execution.
 struct Watchdog {
     state: Mutex<WatchState>,
     wake: Condvar,
@@ -218,12 +218,14 @@ struct Watchdog {
 
 struct WatchState {
     armed: bool,
-    deadline: Option<Instant>,
+    /// On the clock of the scripts of `thread` (dom/mod.rs, `scripts_now`), the one that entered the world.
+    deadline: Option<Duration>,
+    thread: Option<crate::cputime::Thread>,
     fired: bool,
     quit: bool,
     /// The native operations' deadline when the world was entered (another world's around it on this thread), put back
     /// when it is left.
-    outer_native: Option<Instant>,
+    outer_native: Option<Duration>,
     /// Its script waits for the user (`stand_by`): not stopped meanwhile; and what such waits took on its thread, which its
     /// deadline does not count (dom/mod.rs, `scripts_now`).
     held: bool,
@@ -257,7 +259,7 @@ const MEMORY_CHECK: Duration = Duration::from_millis(20);
 
 impl Watchdog {
     fn start(handle: v8::IsolateHandle) -> Arc<Watchdog> {
-        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, outer_native: None, held: false, put_off: Duration::ZERO, memory: None, next_check: Instant::now(), checking: false };
+        let state = WatchState { armed: false, deadline: None, thread: None, fired: false, quit: false, outer_native: None, held: false, put_off: Duration::ZERO, memory: None, next_check: Instant::now(), checking: false };
         let dog = Arc::new(Watchdog {
             state: Mutex::new(state),
             wake: Condvar::new(),
@@ -276,16 +278,18 @@ impl Watchdog {
                     continue;
                 }
                 let now = Instant::now();
-                let deadline = s.deadline.filter(|_| !s.held).map(|at| at + s.put_off);
-                if let Some(at) = deadline
-                    && now >= at
-                {
+                // What its script has left of its budget; no less time than that on the wall goes by before it is spent. (One that
+                // has nearly none and is given nothing to run on is not asked about without end.)
+                const LEAST: Duration = Duration::from_millis(4);
+                let had = s.thread.as_ref().and_then(crate::cputime::Thread::time).unwrap_or_default();
+                let left = s.deadline.filter(|_| !s.held).map(|at| (at + s.put_off).saturating_sub(had));
+                if left == Some(Duration::ZERO) {
                     s.deadline = None;
                     s.fired = true;
                     handle.terminate_execution();
                     continue;
                 }
-                let mut wait = deadline.map(|at| at - now);
+                let mut wait = left.map(|left| left.max(LEAST));
                 if let Some(world) = s.memory.filter(|_| !s.checking) {
                     if now >= s.next_check {
                         s.checking = true;
@@ -311,6 +315,7 @@ impl Watchdog {
         s.put_off = crate::dom::put_off();
         s.armed = true;
         s.fired = false;
+        s.thread = Some(crate::cputime::Thread::current());
         // No later than a world entered around this one on this thread (lilyjs.c's enter does the same; the audit's
         // counter-check of 2026-11-26, a weak point: the innermost world's budget replaced the outer one's).
         let outer = crate::dom::native_deadline();

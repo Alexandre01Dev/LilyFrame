@@ -19,13 +19,13 @@ pub const RECORD_DEPTH: usize = 200;
 
 thread_local! {
     /// When the script being run on this thread runs out of its budget (`lfdom_set_native_budget`), None for never.
-    static NATIVE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    static NATIVE_DEADLINE: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
     /// The selector matcher's steps, all its nested calls together (`:is()`, `:not()`, `:has()`, `:nth-child(… of
     /// S)`), and the deadline it found spent: it stops while that deadline holds (`match_step`), and not past another
     /// one (a world set its own budget, or none).
     static MATCH_STEPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    static MATCH_STOPPED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
-    /// The time this thread's scripts have spent waiting for the user (`put_off`), none of it theirs.
+    static MATCH_STOPPED: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+    /// The time this thread has had of a processor while its scripts waited for the user (`put_off`), none of it theirs.
     static PUT_OFF: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
 }
 
@@ -72,10 +72,11 @@ pub fn set_native_budget(ms: u64) {
     set_native_deadline((ms > 0).then(|| scripts_now() + std::time::Duration::from_millis(ms)));
 }
 
-/// The clock the scripts' deadlines are told on: it stands still while a script waits for the user, whichever worlds are
-/// entered around it on this thread.
-pub(crate) fn scripts_now() -> std::time::Instant {
-    std::time::Instant::now() - put_off()
+/// The clock the scripts' deadlines are told on: what this thread has had of a processor since it began (`cputime`: a script that
+/// is given none, on a machine at work, does nothing wrong). It stands still while a script waits for the user, whichever worlds
+/// are entered around it on this thread.
+pub(crate) fn scripts_now() -> std::time::Duration {
+    crate::cputime::now().saturating_sub(put_off())
 }
 
 pub(crate) fn put_off() -> std::time::Duration {
@@ -87,13 +88,13 @@ pub(crate) fn put_off_by(waited: std::time::Duration) {
 }
 
 /// The deadline the native operations stop at on this thread (None: never), on the scripts' clock.
-pub fn native_deadline() -> Option<std::time::Instant> {
+pub fn native_deadline() -> Option<std::time::Duration> {
     NATIVE_DEADLINE.with(|d| d.get())
 }
 
 /// The deadline the native operations stop at on this thread, as an engine sets it when its world is entered and puts
 /// the one before back when it is left (v8world.rs, Watchdog).
-pub fn set_native_deadline(at: Option<std::time::Instant>) {
+pub fn set_native_deadline(at: Option<std::time::Duration>) {
     NATIVE_DEADLINE.with(|d| d.set(at));
     MATCH_STEPS.with(|s| s.set(0));
     MATCH_STOPPED.with(|s| s.set(None));
@@ -103,7 +104,7 @@ pub fn set_native_deadline(at: Option<std::time::Instant>) {
 /// than the one around it may (the audit's counter-check of 2026-11-26, a weak point: the innermost world's budget
 /// replaced the outer one's, an outer world of 3 s waited 60 s for an inner one, and without an inner budget a query
 /// went to its end).
-pub fn earliest(a: Option<std::time::Instant>, b: Option<std::time::Instant>) -> Option<std::time::Instant> {
+pub fn earliest(a: Option<std::time::Duration>, b: Option<std::time::Duration>) -> Option<std::time::Duration> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),

@@ -8,18 +8,17 @@ const CHROMIUM = require('./fixtures/no-scripts/chromium.json');
 
 /** What runs in Chromium and not here: never more there than here. */
 const FILLED = ["a sheet's onload", "an iframe's onload"];
-// (A page of no script of its own but these: its host gives it a window without scripts.)
-const ADDRESSES = ['a javascript: form', 'a javascript: link', 'a javascript: link of an area', 'an iframe of a javascript: address', "an svg's onload"];
 const LACKING = {
-  // (The page here reaches no iframe within such an iframe, which is not drawn while nothing runs in it.)
-  'no scripts, by hand': ["a listener of the page's, an animation's end", "in its own iframe, a listener of the page's"],
+  // (The page here reaches no iframe within such an iframe.)
+  'no scripts, by hand': ["in its own iframe, a listener of the page's"],
   'scripts, innerHTML': FILLED,
   'scripts, insertAdjacentHTML': FILLED,
   'scripts, nodes brought in': FILLED,
   'scripts, nodes moved in': FILLED,
   'scripts, write': ["a sheet's onload", "an svg's onload"],
-  'scripts, srcdoc': ADDRESSES,
-  'scripts, a page': ADDRESSES,
+  'scripts, srcdoc': ["an svg's onload"],
+  // (There a form of a `javascript:` address is told to who sends the forms of a page of the web, and to nobody else.)
+  'scripts, a page': ['a javascript: form', "an svg's onload"],
   'scripts, by hand': ["a body's handler", 'a file made there', 'a module made there', 'a script made in the page', 'a script made there', "a script's onload", 'in its own iframe, a click',
     "in its own iframe, a listener of the page's", 'in its own iframe, a script', 'its location, a javascript: address', 'its src, a javascript: address'],
 };

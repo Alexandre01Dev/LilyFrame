@@ -1538,6 +1538,8 @@ impl Transitions {
                     hold: r.frozen,
                     rate: r.rate,
                     scripted: r.scripted,
+                    along: None,
+                    untold: false,
                 });
             }
         }
@@ -1641,6 +1643,10 @@ pub struct CssListed {
     pub hold: Option<f64>,
     pub rate: f64,
     pub scripted: bool,
+    /// What it goes along when that is not the clock (`motion::Along`); and whether it may go along something its page does not
+    /// say: one compiled before that was kept is at rest, a second long (`DRIVEN`), and its style tells.
+    pub along: Option<Box<lilyframe_compiler::motion::Along>>,
+    pub untold: bool,
 }
 
 fn direction_name(d: Direction) -> &'static str {
@@ -2595,6 +2601,8 @@ impl Animations {
                     hold: p.frozen,
                     rate: p.rate,
                     scripted: p.scripted,
+                    along: a.along.clone(),
+                    untold: a.along.is_none() && a.paused && a.delay == 0.0 && a.duration == lilyframe_compiler::motion::DRIVEN,
                 }
             })
             .collect()
@@ -2862,6 +2870,7 @@ mod tests {
             easing: Easing::linear(),
             discrete: Vec::new(),
             gaps: Vec::new(),
+            along: None,
         }
     }
 

@@ -1,0 +1,4 @@
+project launcher {
+    include std
+    native kernel32, user32
+}
