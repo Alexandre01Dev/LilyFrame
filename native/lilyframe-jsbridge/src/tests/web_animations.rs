@@ -509,6 +509,30 @@ fn an_animation_along_a_scroll_is_told_where_it_is() {
     at(&w);
     w.call("__lily_scrolled", "[null,0,350]");
     assert_eq!(at(&w), Some(500.0), "half of what can be scrolled");
+    // (The host is asked for those that may follow one, not for every animation of the page.)
+    let lists: Vec<&str> = w.host.asked.iter().filter(|(op, _)| *op == "anim.list").map(|(_, arg)| arg.as_str()).collect();
+    assert!(!lists.is_empty() && lists.iter().all(|arg| *arg == r#"{"driven":1}"#), "{lists:?}");
+    // One of the clock's beside it, from a host that gives them all: its style is not asked.
+    let clock = entry("a").replace(r#""u":"a7""#, r#""u":"a8""#).replace(r#""i":5"#, r#""i":4"#).replace(r#""d":1000"#, r#""d":300"#);
+    w.host.anim_list = Some(format!("[{},{}]", &entry("a")[1..entry("a").len() - 1], &clock[1..clock.len() - 1]));
+    let before = w.host.asked.len();
+    w.call("__lily_scrolled", "[null,0,350]");
+    assert!(!w.host.asked[before..].iter().any(|(op, arg)| op == "computed" && arg.starts_with("4\t") && arg.ends_with("animation-timeline")));
+    w.host.anim_list = Some(entry("a"));
+    // From a host that says what it goes along: no style of it is asked, and the writing mode of the box it follows once for all
+    // that follow it.
+    let told = |uid: &str, range: &str| entry("a").replace(r#""u":"a7""#, &format!(r#""u":"{uid}""#)).replace(r#""c":0}"#, &format!(r#""c":0,"al":["scroll(root)",{range}]}}"#));
+    let both = [told("a7", r#""350px","100%""#), told("a9", r#""normal","normal""#)].map(|list| list[1..list.len() - 1].to_string()).join(",");
+    w.host.anim_list = Some(format!("[{both}]"));
+    let before = w.host.asked.len();
+    w.call("__lily_scrolled", "[null,0,385]");
+    assert_eq!(at(&w), Some(100.0), "a tenth of the range the host says");
+    let asked: Vec<&str> = w.host.asked[before..].iter().filter(|(op, _)| *op == "computed").map(|(_, arg)| arg.as_str()).collect();
+    assert!(!asked.iter().any(|arg| arg.contains("animation-")), "{asked:?}");
+    // (Once each time they are all told where they are: at the scroll, and once the page has heard of it.)
+    let times = w.host.asked[before..].iter().filter(|(op, _)| *op == "anim.list").count();
+    assert!((1..=times).contains(&asked.iter().filter(|arg| **arg == "1\t\twriting-mode").count()), "{times}: {asked:?}");
+    w.host.anim_list = Some(entry("a"));
     // Between two places of it.
     w.host.computed.insert("5\t", style("scroll()", "350px", "100%"));
     w.call("__lily_scrolled", "[null,0,420]");

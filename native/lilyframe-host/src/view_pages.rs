@@ -614,6 +614,7 @@ impl ViewPage {
         if swapped {
             host.swap_images(&mut self.images);
         }
+        self.images.forget_redrawn();
         if !self.seen() {
             host.release_images(&mut self.images, photos);
         }

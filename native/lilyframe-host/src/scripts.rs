@@ -87,6 +87,10 @@ use crate::view::View;
 use lilyframe_compiler::compiler::UsedBox;
 use lilyframe_compiler::site::{AskedAs, asking};
 
+/// How long each call of a page's scripts may run once it is loaded, in milliseconds of a processor given to their thread: past it,
+/// its window has been still for longer than anyone waits. (A page of the web, in a process of its own, has no limit.)
+pub const ENTRY_MS: u32 = 2000;
+
 /// A world of the JS bridge, as a host binds it (FrogLight loads `lilyframe_jsbridge.dll`).
 pub trait JsWorld {
     /// `lfjs_call(name, arg)`: the function's text on success, its error otherwise.
@@ -101,7 +105,7 @@ pub trait JsWorld {
     fn loads_bytecode_files(&self) -> bool {
         false
     }
-    /// `lfjs_set_budget`: how long a call may run, in milliseconds (a world that cannot say ignores it).
+    /// `lfjs_set_budget`: how long a call may run, in milliseconds of a processor (a world that cannot say ignores it).
     fn set_budget(&mut self, _ms: u32) {}
     /// `lfjs_trim`: hints the JS engine to compact its heap when idle.
     fn trim(&mut self) {}
@@ -987,8 +991,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     }
     if op == "anim.list" {
         // `Document.getAnimations()`, `Element.getAnimations()`: the page's CSS transitions and animations (`{}`: all;
-        // `{"u": uid}`: that one), their times on the page's timeline.
-        let only = json::parse(arg).and_then(|a| a.get("u").and_then(Json::str).map(str::to_string));
+        // `{"u": uid}`: that one; `{"driven": 1}`: those that go along something else than the clock, `al` what, or may), their times on the
+        // page's timeline.
+        let asked = json::parse(arg);
+        let only = asked.as_ref().and_then(|a| a.get("u").and_then(Json::str).map(str::to_string));
+        let driven = asked.as_ref().is_some_and(|a| a.get("driven").is_some());
         let lead = view.motion_now() - unsafe { &*scripts }.clock(view);
         let data = data.borrow();
         let number = |v: f64| if v.is_finite() { format!("{v}") } else { "null".to_string() };
@@ -996,7 +1003,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         let entries: Vec<String> = view
             .css_animation_list()
             .into_iter()
-            .filter(|l| only.as_ref().is_none_or(|u| *u == l.uid))
+            .filter(|l| only.as_ref().is_none_or(|u| *u == l.uid) && (!driven || l.along.is_some() || l.untold))
             .filter_map(|l| {
                 let part = lilyframe_compiler::motion::part_of(&l.name);
                 let element = match part {
@@ -1005,7 +1012,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 };
                 let name = part.map_or(l.name.as_str(), |(_, name)| name);
                 Some(format!(
-                    r#"{{"u":{},"k":"{}","i":{element},"p":"{}","n":{},"x":{},"g":{},"t":{{"d":{},"de":{},"n":{},"di":"{}","fi":"{}"}},"s":{{"st":{},"h":{},"r":{}}},"c":{}}}"#,
+                    r#"{{"u":{},"k":"{}","i":{element},"p":"{}","n":{},"x":{},"g":{},"t":{{"d":{},"de":{},"n":{},"di":"{}","fi":"{}"}},"s":{{"st":{},"h":{},"r":{}}},"c":{}{}}}"#,
                     json::quote(&l.uid),
                     if l.animation { 'a' } else { 't' },
                     if part.is_some() { "" } else { pseudo_of(&view.page, l.node) },
@@ -1021,6 +1028,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                     time(l.hold, false),
                     number(l.rate),
                     l.scripted as u8,
+                    l.along.as_deref().map_or(String::new(), |a| format!(",\"al\":[{},{},{}]", json::quote(&a.timeline), json::quote(&a.from), json::quote(&a.to))),
                 ))
             })
             .collect();

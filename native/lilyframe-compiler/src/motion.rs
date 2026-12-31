@@ -869,6 +869,18 @@ pub struct Animation {
     pub discrete: Vec<Discrete>,
     /// What each of its keyframes leaves out of what it moves (record ANIMATION_GAPS); empty when each gives all of it.
     pub gaps: Vec<Gap>,
+    /// What it goes along when that is not the clock (record ANIMATION_ALONG).
+    pub along: Option<Box<Along>>,
+}
+
+/// The timeline of an animation that goes along something else than the clock (Scroll-driven Animations 1), and the part of it
+/// that it goes along, each as `getComputedStyle` tells it of its element: `animation-timeline`, `animation-range-start` and
+/// `animation-range-end`, the one of each list that is this animation's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Along {
+    pub timeline: String,
+    pub from: String,
+    pub to: String,
 }
 
 /// What a keyframe leaves out of what its animation moves, a bit for each value (`given`).
@@ -937,6 +949,7 @@ pub fn same_animations(a: Option<&[Animation]>, b: Option<&[Animation]>) -> bool
                 && x.fields == y.fields
                 && x.discrete == y.discrete
                 && x.gaps == y.gaps
+                && x.along == y.along
                 && x.frames == y.frames
         })
 }
@@ -1408,6 +1421,7 @@ impl ScriptTiming {
             easing: self.easing.clone(),
             discrete: Vec::new(),
             gaps: Vec::new(),
+            along: None,
         }
     }
 }

@@ -109,6 +109,7 @@ fn prop_name(tag: u16) -> &'static str {
         prop::SCROLL_SNAP => "scroll snap",
         prop::ANIMATION_CUSTOM => "animation custom properties",
         prop::ANIMATION_GAPS => "animation gaps",
+        prop::ANIMATION_ALONG => "animation timelines",
         prop::GROUP_OPACITY => "group opacity",
         prop::FILTER => "filter",
         prop::BACKGROUND_CLIP => "background clip",

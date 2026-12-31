@@ -2,7 +2,7 @@
 //! same engine through the core's `lf_svg_*` exports, so a bundle's SVG rasters and FrogLight's are drawn by one code.
 
 pub use lilyframe_svg::plain;
-pub use lilyframe_svg::{accent_in_dark, chevron_svg, image_hrefs, is_svg, is_svg_text, natural_size, on_this_thread, overflow_area, part_at, part_count, path_reach, recycle, render, sides, sizeless_in, styled_toggle_svg, toggle_svg, with_images, Parts, Picture};
+pub use lilyframe_svg::{accent_in_dark, chevron_svg, image_hrefs, is_svg, is_svg_text, natural_size, on_this_thread, overflow_area, part_at, part_count, path_reach, recycle, render, sides, sizeless_in, styled_toggle_svg, toggle_svg, with_images, Drawn, Parts, Picture};
 
 /// The outline of a character of a face at `size` pixels an em, as a path's data from its pen; None where the platform has none.
 pub fn glyph_outline(face: &str, size: f32, character: u32) -> Option<String> {
@@ -16,6 +16,12 @@ pub fn glyph_outline(face: &str, size: f32, character: u32) -> Option<String> {
 pub fn render_in(text: &str, w: u32, h: u32, box_w: f64, box_h: f64) -> Option<Vec<u8>> {
     know_site_faces(text);
     lilyframe_svg::render_in(text, w, h, box_w, box_h)
+}
+
+/// `lilyframe_svg::render_from`, its texts in the page's own fonts too.
+pub fn render_from(text: &str, w: u32, h: u32, box_w: f64, box_h: f64, before: Option<Drawn>) -> Option<Drawn> {
+    know_site_faces(text);
+    lilyframe_svg::render_from(text, w, h, box_w, box_h, before)
 }
 
 /// `lilyframe_svg::render_area`, its texts in the page's own fonts too.
