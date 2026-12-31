@@ -315,7 +315,8 @@ impl Compilation {
                 }
             };
         }
-        c.zoom = parent.zoom * own.unwrap_or(1.0);
+        // (Within the bounds of Blink's SetEffectiveZoom: past them, what is made of it no longer is a number.)
+        c.zoom = (parent.zoom * own.unwrap_or(1.0)).clamp(1e-6, 1e6);
         if c.zoom != 1.0 {
             let medium = 3.0 * c.zoom as f64;
             (c.border_left, c.border_top, c.border_right, c.border_bottom, c.outline_width) = (medium, medium, medium, medium, medium);

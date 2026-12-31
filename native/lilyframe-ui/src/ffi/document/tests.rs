@@ -1089,6 +1089,25 @@ fn without_its_scene_commands_a_batch_is_the_same_and_asks_for_no_buffer() {
     doc.assert_mirror();
 }
 
+/// Asked to, a document stops a box at the end of the coordinates and keeps the batch; at first it refuses it.
+#[test]
+fn a_box_past_the_coordinates_stops_at_their_bound_when_asked_to() {
+    let mut doc = Doc::new(0);
+    let (root, panels, _) = build_panels(&mut doc, 3, 1);
+    let wide = |id| width_op(existing(id), MAX_COORDINATE * 0.7);
+    assert_eq!(doc.apply(&[wide(root), wide(panels[0]), wide(panels[1])]).0, GEOMETRY_LIMIT);
+    // SAFETY: the test owns the handle.
+    assert_eq!(unsafe { lf_ui_document_bound_boxes(doc.handle, 1) }, OK);
+    doc.apply_ok(&[wide(root), wide(panels[0]), wide(panels[1])]);
+    let boxes = doc.scene();
+    assert!(boxes.iter().all(|i| i.x.abs() <= MAX_COORDINATE && i.x + i.width <= MAX_COORDINATE && i.y + i.height <= MAX_COORDINATE));
+    assert!(boxes.iter().any(|i| i.x + i.width == MAX_COORDINATE), "none reaches the bound");
+    // Back within them, each has the size it was given.
+    let near = |id| width_op(existing(id), 20.0);
+    doc.apply_ok(&[near(root), near(panels[0]), near(panels[1])]);
+    assert!(doc.scene().iter().all(|i| i.x + i.width <= 200.0));
+}
+
 #[test]
 fn invalid_arguments_are_rejected_before_any_write() {
     let mut doc = Doc::new(0);

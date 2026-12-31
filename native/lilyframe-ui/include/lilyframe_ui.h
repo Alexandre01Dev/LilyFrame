@@ -2129,6 +2129,11 @@ uint32_t lf_ui_document_hold_layout(lf_ui_document *document, uint32_t held);
  * counts no command; the scene's revision, the boxes and the paint are what they are with them. */
 uint32_t lf_ui_document_want_scene(lf_ui_document *document, uint32_t wanted);
 
+/* Whether a box past the coordinates stops at their bound, as a browser's lengths stop at their longest (bounded 1), or
+ * refuses its batch with LF_UI_GEOMETRY_LIMIT (0, as in a new document): a page of the web is laid out whatever its author
+ * wrote. A box that is no number is refused either way. Added in version 52, no member changes. */
+uint32_t lf_ui_document_bound_boxes(lf_ui_document *document, uint32_t bounded);
+
 /*
  * Anchor positioning (CSS Anchor Positioning 1; document ABI 52, no member changes). A node's anchor record: the
  * names it is an anchor by and how its anchors place it, read by the layout where its containing block lays out
