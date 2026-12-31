@@ -16,6 +16,7 @@ p:hover { color: red }
 @keyframes turn { to { transform: rotate(1turn) } }
 .zoomed { zoom: 2 }
 .deep { transform-style: preserve-3d; perspective: 300px }
+.card { backface-visibility: hidden }
 .content { transform-box: content-box; padding: 10px 30px }
 .origin { transform-origin: 10px 90% }
 .faint { filter: opacity(.5) }
@@ -62,6 +63,12 @@ fn a_transform_or_an_opacity_that_moves_is_given_to_the_node() {
         ("transform: translate3d(1px, 2px, 0) scale(.5)", "transform: translate3d(3px, 4px, 0) scale(.6)"),
         ("transform: translateX(1px)", "transform: matrix(1, .2, 0, 1, 5, 6)"),
         ("transform: scale(2)", "transform: translateX(0px)"),
+        // (In depth: cards that turn, windows that float.)
+        ("transform: rotateY(10deg)", "transform: rotateY(20deg)"),
+        ("transform: scale(2)", "transform: rotateX(20deg)"),
+        ("transform: perspective(900px) rotate3d(1, 1, 0, 30deg)", "transform: perspective(900px) rotate3d(1, 1, 0, 45deg) translateZ(20px)"),
+        ("transform: rotateX(20deg)", "transform: rotateX(0deg)"),
+        ("transform: matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,-.001, 5,6,7,1)", "transform: matrix3d(.9,0,.1,0, 0,1,0,0, -.1,0,.9,-.001, 8,9,-7,1)"),
         ("opacity: 0.5", "opacity: .25"),
         ("opacity: 0.5", "opacity: 0"),
         ("opacity: 50%", "opacity: 0.75"),
@@ -71,6 +78,10 @@ fn a_transform_or_an_opacity_that_moves_is_given_to_the_node() {
     }
     check("", "class=origin", "transform: rotate(3deg)", "transform: rotate(4deg)", true);
     check("", "class=content", "transform: rotate(3deg)", "transform: rotate(4deg)", true);
+    // (One that holds others in depth, that sees them from near, or whose back is not drawn: its style says so, still.)
+    check("", "class=deep", "transform: rotateY(10deg)", "transform: rotateY(100deg)", true);
+    check("", "class=card", "transform: rotateY(10deg)", "transform: rotateY(100deg)", true);
+    check("", "class=card", "transform: translateX(3px); opacity: .5", "transform: translateX(4px); opacity: .6", true);
 }
 
 #[test]
@@ -91,8 +102,6 @@ fn a_change_that_may_be_more_is_built_again() {
         ("transform: scale(2)", "transform: scale(3); width: 40px"),
         ("transform: scale(2); transform: scale(3)", "transform: scale(4); transform: scale(3)"),
         ("transform: scale(2) !important", "transform: scale(3) !important"),
-        ("transform: rotateY(10deg)", "transform: rotateY(20deg)"),
-        ("transform: scale(2)", "transform: rotateX(20deg)"),
         ("translate: 3px", "translate: 4px"),
         // (A transition or an animation that comes with the change: it starts from the value before.)
         ("transform: scale(2)", "transition: transform 1s; transform: scale(3)"),
