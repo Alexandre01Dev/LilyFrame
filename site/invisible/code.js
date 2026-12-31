@@ -1,6 +1,6 @@
 // What works today: a page that is empty until its JavaScript has run, the four lines that wait for it and read it, and what they print.
 // The four programs were run as they are here on 28 December 2026, and the pictures are the engine's (shop/ is the page; pictures/ what it drew).
-//   code(root, { lang, calm, words }) → { resume(), pause() }
+//   code(root, { lang, calm, words }) → { resume(), pause(), over: it is told whole }
 import { choice } from '../design/choice/choice.js'
 import { clock, pane } from './pane.js'
 // the shop's own address, wherever this page is served from
@@ -23,13 +23,13 @@ export function code(root, { lang, calm, words: w }) {
   const $ = q => root.querySelector(q), time = clock(calm), box = $('code'), out = $('samp'), glass = $('.glass')
   const src = k => `pictures/shop-${k}-${lang}.webp`, p = pane(glass, { site: SHOP.host, tint: '#2E8B62', html: `<img class="before" src="${src('empty')}" width="720" height="412" alt=""><img class="after" src="${src('full')}" width="720" height="412" alt="">${SPOTS[lang].map(([x, y, b]) => `<i class="mark" style="left:${x / 7.2}%;top:${y / 4.12}%;width:${b / 7.2}%;height:${30 / 4.12}%"></i>`).join('')}` }, time)
   const now = n => { for (const l of box.children) l.classList.toggle('now', +l.dataset.n === n || n === 9 && l.dataset.n !== '0') }
-  let which = 'python', begun = false
+  let which = 'python', begun = false, turn = 0, over = false
   const write = () => { const [, lines] = PROGRAMS[which]; box.innerHTML = lines(at(lang)).map(([n, s]) => `<span data-n="${n}">${html(s)}</span>`).join('') }
   async function run() {
-    time.drop(); begun = true; for (const m of p.page.querySelectorAll('.mark')) m.classList.remove('on'); p.root.classList.remove('full', 'busy'); out.textContent = ''; now(-1); await time.wait(500)
+    time.drop(); begun = true; over = false; const me = ++turn; for (const m of p.page.querySelectorAll('.mark')) m.classList.remove('on'); p.root.classList.remove('full', 'busy'); out.textContent = ''; now(-1); await time.wait(500)
     now(1); await p.play([['open'], ['wait', 1100]]); now(2); await p.play([['load', 1500], ['wait', 500]]); now(3)
-    for (const m of p.page.querySelectorAll('.mark')) { m.classList.add('on'); await time.wait(300) } await time.wait(300); now(4); await time.wait(300); out.textContent = PROGRAMS[which][2](PRICES[lang]); await time.wait(1200); now(9)
+    for (const m of p.page.querySelectorAll('.mark')) { m.classList.add('on'); await time.wait(300) } await time.wait(300); now(4); await time.wait(300); out.textContent = PROGRAMS[which][2](PRICES[lang]); await time.wait(1200); now(9); over = me === turn
   }
   choice($('.choice'), v => { which = v; write(); run() }, which); write(); out.textContent = PROGRAMS[which][2](PRICES[lang]); now(9)
-  return { resume() { time.hold(false); if (!begun) run() }, pause() { time.hold(true) } }
+  return { resume() { time.hold(false); if (!begun) run() }, pause() { time.hold(true) }, get over() { return over } }
 }

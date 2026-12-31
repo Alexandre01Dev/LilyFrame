@@ -6,6 +6,7 @@ import { PICTURES } from './pictures.js'
 import { choice } from '../design/choice/choice.js'
 import { names } from './names.js'
 import { DISCORD, dress } from './social.js'
+import '../design/rest/rest.js' // (with nobody there, what turns without end on the page stands still)
 const DOWN = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>', LANGUAGES = { en: ['EN', 'English'], fr: ['FR', 'Français'] }
 const WORDS = {
   en: { home: 'LilyFrame, home page', stage: 'experimental', site: 'The site', beside: 'Beside it', menu: 'Menu', close: 'Close', language: 'Language', next: 'Next', say: 'Interfaces in HTML and CSS, in your own programs.', discord: 'Join LilyFrame on Discord', compare: 'Make up your mind', by: 'Created by Alexandre Taillet', marks: 'Apple, Windows and Electron are trademarks of their owners.' },

@@ -56,6 +56,6 @@ export function farm(stage, { lang, calm }) {
       if (pour > 0) { pour -= h; level = min(82, level + h * 13); if (pour <= 0) { said = ''; next = 6 } } else { level = max(41, level - h * .55); if (!mine && (next -= h) < 0) water(true); else if (mine && level < 41.5) level = 41 }
       const was = shown; shown = near(shown, level, 4, h); if (first || Math.abs(was - shown) > .004) { first = false; show() }
     }, always: !i })),
-    resume() { last = performance.now(); for (const e of els) e.classList.remove('rests') }, pause() { for (const e of els) e.classList.add('rests') },
+    get fine() { return pour <= 0 && Math.abs(shown - level) < .3 }, resume() { last = performance.now(); for (const e of els) e.classList.remove('rests') }, pause() { for (const e of els) e.classList.add('rests') },
   }
 }

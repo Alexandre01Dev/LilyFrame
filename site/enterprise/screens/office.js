@@ -38,7 +38,7 @@ function week(w) {
 const WIDE = [[-548, 416, -40, 20, 336, 226], [-668, 176, 40, 24, 336, 226], [548, 416, -40, -20, 336, 226], [668, 176, 40, -24, 336, 226]]
 export function office(_, { lang, calm }) {
   const w = WORDS[lang], el = document.createElement('div'), list = REQUESTS(lang); el.className = 'office'; el.innerHTML = '<div></div>'
-  const d = desk(el.firstChild, { lang, calm, words: w, requests: list, work: week(w), wide: WIDE, at: (W, H) => ({ x: W / 2, foot: H - 34, c: min(W / 1700, (H - 40) / 535, 1) }) }); let i = 0, on = false
-  const play = async () => { await d.play(i); if (calm) return; await d.time.wait(4200); i = (i + 1) % list.length; play() }
-  return { things: [{ flat: true, el, at: () => ({}) }], resume() { d.resume(); if (!on) { on = true; play() } }, pause() { d.pause() } }
+  const d = desk(el.firstChild, { lang, calm, words: w, requests: list, work: week(w), wide: WIDE, at: (W, H) => ({ x: W / 2, foot: H - 34, c: min(W / 1700, (H - 40) / 535, 1) }) }); let i = 0, on = false, over = false
+  const play = async () => { over = false; await d.play(i); over = true; if (calm) return; await d.time.wait(4200); i = (i + 1) % list.length; play() }
+  return { things: [{ flat: true, el, at: () => ({}) }], get fine() { return over }, resume() { d.resume(); if (!on) { on = true; play() } }, pause() { d.pause() } }
 }

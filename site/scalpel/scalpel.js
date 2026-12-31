@@ -5,6 +5,7 @@
 import { paint } from "./photos.js";
 import { print } from "./print.js";
 import { water } from "./water.js";
+import { hear, rest } from "../design/rest/rest.js";
 
 export const strings = {
     en: {
@@ -110,7 +111,7 @@ export function scalpel(root, { lang = "en" } = {}) {
 
     // ---- The water: the windows upside down, as they are now. It keeps the photos that were closed, a little more each time. ----
     const pond = water(shore.querySelector("canvas"));
-    const born = performance.now(), seconds = () => (performance.now() - born) / 1000;
+    let born = performance.now(); const seconds = () => (performance.now() - born) / 1000;
     let ghost = null;
     let stale = true, painted = 0;
     /** A window's place on the shore: its left edge, its foot under the water's edge, its width. */
@@ -163,7 +164,7 @@ export function scalpel(root, { lang = "en" } = {}) {
         pond.draw(still.matches ? 40 : seconds(), fresh);
     };
     const work = () => {
-        const on = near && !held && !document.hidden;
+        const on = near && !held && !away && !document.hidden;
         if (near && !frame.src) frame.src = new URL(`window/?lang=${lang}`, here);
         frame.contentWindow?.hold?.(!on);
         clearInterval(watch);
@@ -177,6 +178,7 @@ export function scalpel(root, { lang = "en" } = {}) {
     frame.addEventListener("load", () => {
         const page = frame.contentDocument;
         if (!page?.body) return;
+        hear(frame.contentWindow);                     // (whoever uses Scalpel is there)
         if (isOpen()) machine()?.openPhotos();         // (they were opened before Scalpel was there)
         page.addEventListener("scroll", () => { stale = true; }, { capture: true, passive: true });
         // A new mark is a new start: what was left behind before it does not count.
@@ -189,6 +191,8 @@ export function scalpel(root, { lang = "en" } = {}) {
     new ResizeObserver(() => { pond?.size(shore.offsetWidth, shore.offsetHeight); stale = true; painted = 0; }).observe(shore);
     new IntersectionObserver(([entry]) => { near = entry.isIntersecting; work(); }, { rootMargin: "300px" }).observe(root);
     document.addEventListener("visibilitychange", work);
+    let away = false, left = 0;                        // (nobody there: the water stands still, and the chat too; later they go on from there)
+    rest((v) => { away = v; if (v) left = performance.now(); else born += performance.now() - left; work(); });
     follow();
     return { pause() { held = true; work(); }, resume() { held = false; work(); } };
 }

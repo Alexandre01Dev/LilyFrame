@@ -17,7 +17,7 @@ export function travel(root, { t, lang, calm, chip }) {
   const canvas = `<canvas width="${SIZE}" height="${SIZE}"></canvas>`; page.className = 'desk'; page.setAttribute('role', 'img'); page.setAttribute('aria-label', t.drawn.laptop); face.className = 'face'; face.setAttribute('role', 'img'); face.setAttribute('aria-label', t.drawn.board)
   page.innerHTML = `<p>thermostat.html</p><pre>${CODE.map(l => l.join('').replace('R', t.house.rooms[0])).join('\n')}</pre><div>${canvas}</div>`; face.innerHTML = canvas
   const [whole, own] = [page, face].map(e => e.querySelector('canvas').getContext('2d')), bands = chip.start().bands.map(b => { const c = document.createElement('canvas'); c.width = b.w; c.height = b.h; c.getContext('2d').putImageData(b.picture, 0, 0); return { ...b, c } }); for (const b of bands) whole.drawImage(b.c, b.x, b.y)
-  let from = null, to = null, time = 0, painted = 0; const EACH = .085, FLY = .95, REST = 3.4, LONG = bands.length * EACH + FLY + REST, soft = k => k * k * k * (k * (6 * k - 15) + 10)
+  let from = null, to = null, time = 0, painted = 0, rounds = 0; const EACH = .085, FLY = .95, REST = 3.4, LONG = bands.length * EACH + FLY + REST, soft = k => k * k * k * (k * (6 * k - 15) + 10)
   const corners = spot => [spot(-103, 393, 0), spot(103, 393, 0), spot(-103, 187, 0)], desk = { ...gadget('mac', [760, 475, 0, 7]) }, K = 624 / 760
   if (calm) for (const b of bands) own.drawImage(b.c, b.x, b.y)
   const paint = () => {
@@ -36,7 +36,7 @@ export function travel(root, { t, lang, calm, chip }) {
       placed(spot) { const s = (px, py) => spot((px / 760 - .5) * 624, 16 + 212 * Math.cos(.2) + (.5 - py / 475) * 390 * Math.cos(.2), (.5 - py / 475) * -390 * Math.sin(.2) - 212 * Math.sin(.2)); from = [s(444, 118), s(724, 118), s(444, 398)] } },
     { dev: board(), el: face, yaw: -.24, at: (W, H) => ({ x: narrow(W) ? W * .5 : W * .79, foot: narrow(W) ? H - 20 : H - 34, c: narrow(W) ? min(.62, H * .4 / 420) : c(W, H) * 1.02 }), glow: () => '#C8653F', picture: () => face.firstChild, stamp: () => painted, always: () => time < LONG - REST + .4,
       placed(spot) { to = corners(spot); paint() },
-      tick(h) { time += h; if (time > LONG) { time = 0; painted++; own.fillStyle = '#05080A'; own.fillRect(0, 0, SIZE, SIZE); for (const b of bands) b.there = false } if (time < LONG - REST) stage.wake(1) } },
+      tick(h) { time += h; if (time > LONG) { time = 0; rounds++; painted++; own.fillStyle = '#05080A'; own.fillRect(0, 0, SIZE, SIZE); for (const b of bands) b.there = false } if (time < LONG - REST) stage.wake(1) } },
   ])
-  own.fillStyle = '#05080A'; if (!calm) own.fillRect(0, 0, SIZE, SIZE); root.append(sky); seen(root, v => v ? stage.resume() : stage.pause()); if (calm) stage.draw()
+  own.fillStyle = '#05080A'; if (!calm) own.fillRect(0, 0, SIZE, SIZE); root.append(sky); seen(root, v => v ? stage.resume() : stage.pause(), '0px', () => rounds > 0 && time > LONG - REST + .6); if (calm) stage.draw()
 }

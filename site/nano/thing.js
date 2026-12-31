@@ -26,6 +26,6 @@ export function thing(root, { t, calm, chip, changed, sent, place }) {
       const was = angle; angle = near(angle, (mine ? pulled : value) * NOTCH, 14, h); hand.angle = angle
     },
     placed(spot, c) { const [x, y] = spot(0, 208, 6), r = 180 * c; over.style.cssText = `left:${(x - r).toFixed(1)}px;top:${(y - r).toFixed(1)}px;width:${(2 * r).toFixed(1)}px` } }])
-  root.append(over); slowly(chip.start()); seen(root, v => v ? stage.resume() : stage.pause()); if (calm) stage.draw()
+  root.append(over); slowly(chip.start()); seen(root, v => v ? stage.resume() : stage.pause(), '0px', () => !slow && (mine || turn >= PLAN.length && wait > .5 && wait < 2)); if (calm) stage.draw()
   return { again() { mine = true; slowly(chip.start()); pulled = value }, get value() { return value } }
 }

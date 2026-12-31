@@ -22,16 +22,16 @@ main.innerHTML = `<section class="hero"><div class="say"><h1>${t.title}</h1><p>$
 const $ = q => main.querySelector(q)
 
 // ---- the first scene: a request after the other, until somebody chooses one
-const group = $('.hero .choice'), aloud = $('.aloud'), hold = $('.hold'), d = desk($('.scene'), { lang, calm, words: t.desk }); let now = 0, mine = false, stopped = false, run = 0, near = false
-async function play() { const me = ++run, i = now; await d.play(i); if (me !== run) return; if (mine) { aloud.textContent = `${asks[i].title}. ${asks[i].end.replace(/<[^>]+>/g, '')}`; return } if (calm) return; await d.time.wait(4600); if (me !== run || mine) return; now = (i + 1) % asks.length; choice(group, pick, asks[now].id); play() }
+const group = $('.hero .choice'), aloud = $('.aloud'), hold = $('.hold'), d = desk($('.scene'), { lang, calm, words: t.desk }); let now = 0, mine = false, stopped = false, run = 0, near = false, told = 0, over = false // (over: the list is full, and nothing moves)
+async function play() { const me = ++run, i = now; over = false; await d.play(i); if (me !== run) return; over = true; told++; if (mine) { aloud.textContent = `${asks[i].title}. ${asks[i].end.replace(/<[^>]+>/g, '')}`; return } if (calm) return; await d.time.wait(4600); if (me !== run || mine) return; now = (i + 1) % asks.length; choice(group, pick, asks[now].id); play() }
 const pick = v => { mine = true; now = asks.findIndex(r => r.id === v); aloud.textContent = ''; if (stopped) halt(false); play() }
 const halt = v => { stopped = v; hold.classList.toggle('off', v); hold.setAttribute('aria-label', v ? t.go : t.stop); if (near) d.resume(v) }
 choice(group, pick, asks[0].id); hold.addEventListener('click', () => halt(!stopped)); if (calm) hold.hidden = true
 // a touch stops it, another lets it go on; a pull turns the table
 let from = null; const scene = $('.scene'); scene.addEventListener('pointerdown', e => { from = e.button ? null : [e.clientX, e.clientY] }); scene.addEventListener('click', e => { if (!calm && from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 6) halt(!stopped) })
-seen(scene, v => { near = v; v ? d.resume(stopped) : d.pause() }); play()
+seen(scene, v => { near = v; v ? d.resume(stopped) : d.pause() }, '0px', () => stopped || over && (mine || told >= asks.length)); play()
 
-const watch = (q, make) => { const e = $(q); let live = null; seen(e, v => { if (v) (live ??= make(e)).resume(); else live?.pause() }, '-15% 0px') }
+const watch = (q, make) => { const e = $(q); let live = null; seen(e, v => { if (v) (live ??= make(e)).resume(); else live?.pause() }, '-15% 0px', () => !live || live.over) }
 const real = code($('.today'), { lang, calm, words: { ...t.code, docs } }), jobs = work($('.work'), { lang, calm, words: t.work })
-{ const there = new Set(); for (const q of ['.real', '.lines']) seen($(q), v => { v ? there.add(q) : there.delete(q); there.size ? real.resume() : real.pause() }, '-15% 0px') } watch('.bench', () => jobs)
-const ask = agent($('.ask'), { lang, calm, scene: 'support' }); seen($('.ask'), v => v ? ask.resume() : ask.pause())
+{ const there = new Set(); for (const q of ['.real', '.lines']) seen($(q), v => { v ? there.add(q) : there.delete(q); there.size ? real.resume() : real.pause() }, '-15% 0px', () => real.over) } watch('.bench', () => jobs)
+const ask = agent($('.ask'), { lang, calm, scene: 'support' }); seen($('.ask'), v => v ? ask.resume() : ask.pause(), '0px', () => !['work', 'note', 'yours'].includes($('.ask').dataset.phase)) // (not begun, or it waits for a yes, or it is over)

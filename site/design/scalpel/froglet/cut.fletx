@@ -221,6 +221,8 @@ export fun Cut(): Node {
     const inView = fun(): Bool { const r = view.getBoundingClientRect(); return Float(r.bottom) > 160.0 && Float(r.top) < Float(window.innerHeight) - 160.0; };
     const next = fun() {
         if (!inView() || keyed || pointed) { return; }
+        // (nobody has been there for a while: design/rest/rest.js says so on the page. It has gone where it was going, and stays)
+        if (document.documentElement.getAttribute("data-rest") != null) { return; }
         if (quiet > 0) { quiet = quiet - 1; return; }
         step = (step + 1) % stops().length;
         stiff = 3.2;

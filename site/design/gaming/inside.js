@@ -3,6 +3,7 @@
 import { Screen } from '../../home/sections/game/pc/frogs/screen.js'
 import { SCREEN, caps } from '../../home/sections/game/pc/frogs/computer.js'
 import { clamp, mix, soft } from './flights.js'
+import { hear } from '../rest/rest.js'
 const CORAL = [255, 142, 114], SUN = [255, 207, 92], SKY = [122, 176, 255], BACK = [CORAL, SUN, SKY, CORAL, SUN, SKY]
 /** A round of it, in seconds: over the picture, into the scene, out again. And when the pointer presses which lamp. */
 const ROUND = 16, IN = 5.6, OUT = 14.4, WAY = 1.3, PRESS = [[1.5, 0], [2.9, 3], [4.3, 1], [8.6, 2], [10, 4]]
@@ -21,13 +22,13 @@ export function inside(world, t, lang, calm) {
   /** While the page lies flat over the game, the pointer may take it: what it passes over answers, a click lights a lamp or puts it out. */
   const press = i => { if (k < .02) lamps[i] = 1 - lamps[i] }
   return {
-    desk, lamps, off() { sheet.style.visibility = 'hidden'; sheet.inert = true; frame.style.pointerEvents = 'none' }, get k() { return k },
+    desk, lamps, off() { sheet.style.visibility = 'hidden'; sheet.inert = true; frame.style.pointerEvents = 'none' }, get k() { return k }, /** A whole round is told, and the page is on the glass with nothing left to press. */ get fine() { return round > 0 && k === 1 && clock > 10.8 && clock < OUT - .4 },
     /** Back to the start of a round, on the glass. */
     begin() { clock = OUT - 3.2; round = 0; was = -1; lamps.fill(0); back = BACK[0] },
     /** `here`: the view is this one. Else the computer stands in the world as it is, and shows the lamps that burn. */
     step(s, here, burn, W, H, narrow, gap = 0) {
       const page = frame.contentWindow, ready = desk.known && page.show; desk.fit(); sheet.style.clipPath = 'none'; if (!ready) { desk.lit = 0; return }
-      spots ??= [0, 1, 2, 3, 4].map(i => page.spot(i))
+      if (!spots) { hear(page); spots = [0, 1, 2, 3, 4].map(i => page.spot(i)) }
       if (here && !calm) {
         const flat = k < .02; if (flat === sheet.inert) { sheet.inert = !flat; frame.style.pointerEvents = flat ? 'auto' : 'none' } page.press ??= press; if (!(flat && page.hand && clock < IN)) clock += s; if (clock >= ROUND) { clock -= ROUND; round++; was = -1 } k = clock < IN + WAY ? soft((clock - IN) / WAY) : 1 - soft((clock - OUT) / WAY)
         let n = -1; while (n < 4 && clock >= PRESS[n + 1][0]) n++; const lit = +(round % 2 === 0); if (n !== was && clock < OUT) { for (let i = 0; i <= n; i++) lamps[PRESS[i][1]] = lit; was = n }

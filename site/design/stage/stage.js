@@ -5,6 +5,7 @@
 import { bench } from '../../home/pond/solid.js'
 import { stand } from '../../home/pond/stand.js'
 import { layers } from '../ecrans/gadgets.js'
+import { rest } from '../rest/rest.js'
 const { PI, min, max, abs, round, tanh, exp } = Math, light = c => [1, 3, 5].map(i => (parseInt(c.slice(i, i + 2), 16) / 255) ** 2.2)
 const ONE = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 const MOST = .62 // how far a hand turns a thing, however hard it pulls
@@ -61,8 +62,8 @@ export function stage(root, { calm = matchMedia('(prefers-reduced-motion: reduce
     resume() { need = max(need, 2); if (calm) { live = false; return draw() } if (live) return; live = true; then = performance.now(); run ||= requestAnimationFrame(step) },
   }
 }
-/** Tells `on` whether `e` is seen, in a page that is itself in front. */
-export const seen = (e, on, margin = '0px') => { let near = false, was = null; const say = () => { const v = near && !document.hidden; if (v !== was) on(was = v) }; new IntersectionObserver(l => { near = l.at(-1).isIntersecting; say() }, { rootMargin: margin }).observe(e); document.addEventListener('visibilitychange', say) }
+/** Tells `on` whether `e` is seen, in a page that is itself in front. `fine`: what it shows goes round by itself; it stops as well when nobody has been there for a while, once `fine()` says that it may (rest.js): then `on` is told `true` after it. */
+export const seen = (e, on, margin = '0px', fine) => { let near = false, was = null, still = false; const say = rests => { const v = near && !still && !document.hidden; if (v !== was) on(was = v, !!rests) }; if (fine) rest(v => { still = v; say(true) }, () => !near || fine()); new IntersectionObserver(l => { near = l.at(-1).isIntersecting; say() }, { rootMargin: margin }).observe(e); document.addEventListener('visibilitychange', () => say()) }
 
 /** A thing that a finger turns around its middle, as a ring or a knob: gives how far, in radians. `on(d, first)`; the arrows are the caller's. */
 export function twist(e, on, done) {

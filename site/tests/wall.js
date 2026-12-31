@@ -14,10 +14,10 @@ const HANDS = l => ({
 })
 const SMALL = { sizes: [[142, 0, 130], [0, 72, 134], [222, 142, 172], [184, 236, 176], [84, 262, 205], [0, 238, 218]], langs: [0, 1, 2, 3, 4, 5].map(i => [(i % 3) * 122, i < 3 ? 0 : 262, 214]), form: [[0, 0, 214], [176, 0, 214], [66, 226, 240]], bug: [[0, 0, 102], [184, 0, 102], [0, 116, 102], [6, 236, 212]], posters: [0, 1, 2, 3].map(i => [(i % 2) * 178, i < 2 ? 0 : 238, 228]), guide: [[0, 0, 122], [150, 158, 122], [0, 316, 122]] }
 export function wall(root, { lang, calm, t }) {
-  const table = root.querySelector('.prints'), pick = root.querySelector('.choice'), say = root.querySelector('.say'), hands = HANDS(lang), ids = Object.keys(hands); let now = null, mine = false, live = false, timer = 0, W = 0
+  const table = root.querySelector('.prints'), pick = root.querySelector('.choice'), say = root.querySelector('.say'), hands = HANDS(lang), ids = Object.keys(hands); let now = null, mine = false, live = false, timer = 0, W = 0, dealt = 0, when = 0
   const lay = () => { W = table.clientWidth; const small = W < 700, k = small ? W / 350 : W / 1290; table.style.height = `${(small ? 480 : 440) * k}px`; for (const e of table.querySelectorAll('figure:not(.gone)')) { const i = +e.dataset.i, p = hands[now][i], [x, y, h] = small ? SMALL[now][i] : [p[2], p[3], p[4]], r = p[1] === 'crop' ? 1.24 : p[1] === 'phone low' ? .72 : R[p[1]]; Object.assign(e.style, { left: (x + (small ? 0 : 45)) * k + 'px', top: y * k + 'px', width: h * r * k + 'px', height: h * k + 'px' }); e.style.setProperty('--turn', p[5] * (small ? .7 : 1) + 'deg') } }
   const deal = id => {
-    now = id; const [, text, alt, more] = t.kinds[id]; for (const e of table.querySelectorAll('figure:not(.gone)')) { const { opacity, transform } = getComputedStyle(e); e.style.setProperty('--seen', opacity); e.style.setProperty('--from', transform); e.classList.add('gone'); setTimeout(() => e.remove(), calm ? 0 : 520) }
+    dealt++; when = performance.now(); now = id; const [, text, alt, more] = t.kinds[id]; for (const e of table.querySelectorAll('figure:not(.gone)')) { const { opacity, transform } = getComputedStyle(e); e.style.setProperty('--seen', opacity); e.style.setProperty('--from', transform); e.classList.add('gone'); setTimeout(() => e.remove(), calm ? 0 : 520) }
     table.setAttribute('aria-label', alt); say.textContent = text
     hands[id].forEach(([src, shape, , , , , ring, n], i) => { const f = document.createElement('figure'); f.dataset.i = i; f.className = shape; f.style.setProperty('--i', i); f.innerHTML = `<div><img src="pictures/${src}.webp" alt="" draggable="false"></div>${ring ? `<i style="left:${ring[0]}%;top:${ring[1]}%;width:${ring[2]}%;height:${ring[3]}%"></i><figcaption>${more}</figcaption>` : ''}${n === undefined ? '' : `<figcaption>${more[n]}</figcaption>`}`; f.classList.toggle('right', id === 'form'); table.append(f) }); lay()
   }
@@ -25,5 +25,5 @@ export function wall(root, { lang, calm, t }) {
   choice(pick, change, ids[0]); new ResizeObserver(() => { if (table.clientWidth !== W && now) lay() }).observe(table)
   // whoever looks at a print keeps it
   for (const [n, v] of [['pointerenter', true], ['pointerleave', false]]) table.addEventListener(n, e => { if (e.pointerType === 'touch' || mine) return; clearTimeout(timer); if (!v && live) timer = setTimeout(next, 3000) })
-  return seen(table, v => { live = v; clearTimeout(timer); if (!v) return; if (!now) deal(ids[0]); if (!mine) timer = setTimeout(next, 6500) }, '-12% 0px')
+  return seen(table, v => { live = v; clearTimeout(timer); if (!v) return; if (!now) deal(ids[0]); if (!mine) timer = setTimeout(next, 6500) }, '-12% 0px', () => (mine || dealt >= ids.length) && performance.now() - when > 1500)
 }

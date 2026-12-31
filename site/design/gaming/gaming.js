@@ -14,6 +14,7 @@ import { huds } from './huds.js'
 import { inside } from './inside.js'
 import { yours, drift } from './yours.js'
 import { peeks } from './peek.js'
+import { rest } from '../rest/rest.js'
 import { words } from './words.js'
 const lang = document.documentElement.lang === 'fr' ? 'fr' : 'en', t = words[lang], calm = matchMedia('(prefers-reduced-motion: reduce)').matches, main = document.querySelector('main'), { sin, min, max, PI, abs, exp } = Math
 // (whole and between quotes, for tools/publish.mjs, which follows the files that a page names)
@@ -189,7 +190,11 @@ const drawClocks = () => {
 const look = new IntersectionObserver(l => { for (const e of l) e.target.share = e.intersectionRatio; const best = all('[data-view]').reduce((a, b) => (b.share ?? 0) > (a.share ?? 0) ? b : a); const is = best.dataset.view; if (is === view.is || !best.share) return; if (me.on) { view.is = is; leave() } view.is = is; stage.dataset.view = is; tall(); if (is === 'top') { want = null; if (!calm) fly('adventure') } else fly(is === 'in' ? 'desk' : 'still'); if (is === 'in') one.begin(); if (is === 'over') want = [1, 1, 1, 1, 1]; if (calm) { way = 1; from = null; if (is === 'top') { scene = 'adventure'; clock = 9.4 } frame(0); play(0); pose(0); frame(0) } }, { threshold: [0, .2, .4, .5, .6, .8, 1] }); for (const e of all('[data-view]')) look.observe(e)
 new IntersectionObserver(l => { seen = l.at(-1).isIntersecting; if (!seen && me.on) leave() }).observe(stage); new IntersectionObserver(l => { shownAt = l.at(-1).isIntersecting }, { threshold: .4 }).observe(five); new IntersectionObserver(l => { ticking = l.at(-1).isIntersecting }).observe(clocks)
 stage.dataset.view = 'top'; $('[data-flight=adventure]').classList.add('now'); if (calm) { clock = 24; flow = 12.6 } size(); new ResizeObserver(size).observe(stage); drawClocks(); new ResizeObserver(drawClocks).observe(clocks)
-let last = 0; ready = true; const loop = now => { if (calm && !me.on) { last = 0; return } const gap = now - last; if (!document.hidden && gap > 14) { const s = last ? min(.05, gap / 1000) : 0; last = now; if (seen) { play(s); frame(s); pose(s); through(s) } line5(s); if (ticking && !calm) { flow += s * .95; drawClocks() } } requestAnimationFrame(loop) }
+// With nobody there it all slows down and stands still, on a fine picture and after a whole round (rest.js): the marsh from above, once the two friends are on the
+// other islands; the page on the glass, its last lamp pressed; the four lines told; the message answered. At the first movement of a hand it goes on from there.
+const FINE = { top: () => scene === 'board' && way === 1 && clock > 10.8, in: () => one.fine, value: () => step === 3 && since > 2.2, over: () => beat % 9 > 8.4 }
+let still = false, pace = 1, going_ = true; if (!calm) rest(v => { still = v; if (!v && !going_) { going_ = true; requestAnimationFrame(loop) } }, () => !me.on && !press && !peek.on && !(seen && !FINE[view.is]()) && !(shownAt && !(n5 > 3 && wait5 > 1)))
+let last = 0; ready = true; const loop = now => { if (calm && !me.on) { last = 0; return } const gap = now - last; if (!document.hidden && gap > 14) { let s = last ? min(.05, gap / 1000) : 0; last = now; pace = clamp(pace + (still ? -s / 1.2 : s / .6), 0, 1); if (still && !pace) { last = 0; going_ = false; return } s *= pace * pace * (3 - 2 * pace); if (seen) { play(s); frame(s); pose(s); through(s) } line5(s); if (ticking && !calm) { flow += s * .95; drawClocks() } } requestAnimationFrame(loop) }
 if (calm) { const again = () => { frame(0); if (!world.picture.set) setTimeout(again, 120); else setTimeout(() => frame(0), 700) }; again() } else requestAnimationFrame(loop)
 enter = begin; if (wish) begin()
 window.gaming = { me, peek, begin, leave, hand, POSES, fly, view, world, get scene() { return scene }, skip(v) { clock = v; way = 1; from = null } }; window.done = true
