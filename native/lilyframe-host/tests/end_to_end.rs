@@ -1206,6 +1206,103 @@ fn a_hover_restyles_a_page_compiled_in_the_process() {
     }
 }
 
+/// Seven rows of 30 pixels, each with something of its own at 20 pixels from the left.
+const ROWS: &str = r##"<style>body{margin:0;font:16px/30px sans-serif}div{height:30px}</style>
+<div>Words before the buttons.</div>
+<div><button>Add one</button> <button>Reset</button></div>
+<div><button disabled>Off</button> after it</div>
+<div><input type="button" value="An input"> after it</div>
+<div><a href="#x">A link</a> after it</div>
+<div><span style="user-select:none">No select</span> after it</div>
+<div>Words after them.</div>"##;
+
+struct Rows {
+    opened: lilyframe_host::Opened,
+    host: FakeHost,
+}
+
+impl Rows {
+    fn open(name: &str) -> Rows {
+        let folder = std::env::temp_dir().join(format!("lilyframe-host-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.html"), ROWS).unwrap();
+        let mut opened = lilyframe_host::open_site(folder.to_str().unwrap(), "index.html", 400.0, 300.0, Some(options())).unwrap();
+        std::fs::remove_dir_all(&folder).ok();
+        let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+        opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        Rows { opened, host }
+    }
+
+    fn does(&mut self, kind: PointerKind, (x, y): (f32, f32)) {
+        self.opened.view.pointer(&mut self.host, Pointer { kind, x, y, button: 0, notches: 0.0, shift: false });
+    }
+
+    /// One press in a row, and what is selected then.
+    fn press(&mut self, row: usize) -> String {
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            self.does(kind, (20.0, 30.0 * row as f32 + 15.0));
+        }
+        self.opened.view.selected_text()
+    }
+
+    /// Two quick presses in a row, the second held and drawn to another row.
+    fn draw_by_words(&mut self, from: usize, to: usize) -> String {
+        self.does(PointerKind::Down, (300.0, 285.0));
+        self.does(PointerKind::Up, (300.0, 285.0));
+        assert_eq!(self.press(from), "");
+        let at = |row: usize| 30.0 * row as f32 + 15.0;
+        self.does(PointerKind::Down, (20.0, at(from)));
+        for step in 1..=4 {
+            self.does(PointerKind::Move, (20.0, at(from) + (at(to) - at(from)) * step as f32 / 4.0));
+        }
+        self.does(PointerKind::Up, (20.0, at(to)));
+        self.opened.view.selected_text()
+    }
+}
+
+/// Presses on a button, a link or what is not to be selected neither select nor clear, however many (Chrome 152 was asked: one to
+/// six at one place, with a word selected before and without).
+#[test]
+fn presses_on_a_button_select_nothing() {
+    let mut rows = Rows::open("button-presses");
+    for had in ["", "Words"] {
+        for row in 1..=5 {
+            // (Another place each time: the count begins again.)
+            rows.press(6);
+            if !had.is_empty() {
+                rows.press(0);
+                assert_eq!(rows.press(0), "Words");
+            }
+            for n in 1..=6 {
+                assert_eq!(rows.press(row), had, "row {row}, press {n}");
+            }
+        }
+    }
+    // Beside them it selects as ever; Escape leaves what is selected, a press in plain text does not.
+    assert_eq!(rows.press(6), "");
+    assert_eq!((rows.press(6), rows.press(6)), ("Words".into(), "Words after them.".into()));
+    let Rows { opened, host } = &mut rows;
+    opened.view.key(host, keys::ESCAPE, keys::PRESS, 0);
+    assert_eq!(opened.view.selected_text(), "Words after them.");
+    assert_eq!(rows.press(0), "");
+}
+
+/// A double press that is held and drawn goes by whole words, into a button's text too, whichever way (Chrome 152's answers).
+#[test]
+fn a_double_press_draws_by_words() {
+    let mut rows = Rows::open("draws-by-words");
+    let all = "Words before the buttons.\nAdd one Reset\nOff after it\n after it\nA link after it\n after it\nWords";
+    for (from, to, selected) in [
+        (0, 1, "Words before the buttons.\nAdd"),
+        (0, 2, "Words before the buttons.\nAdd one Reset\nOff"),
+        (0, 6, all),
+        (6, 0, all),
+        (6, 1, all.strip_prefix("Words before the buttons.\n").unwrap()),
+    ] {
+        assert_eq!(rows.draw_by_words(from, to), selected, "from the row {from} to the row {to}");
+    }
+}
+
 #[test]
 fn dragging_an_unselectable_overlay_does_not_highlight_editor_or_sticky_text() {
     if !std::path::Path::new(ARIAL).exists() {

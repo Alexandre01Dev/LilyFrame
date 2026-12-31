@@ -1121,10 +1121,8 @@ impl View {
                 self.presses = if again { self.presses % 3 + 1 } else { 1 };
                 (self.down_at, self.down_point, self.drag_point, self.held) = (now, p, p, false);
                 let hit = self.deepest_at(local.0, local.1).or(over).unwrap_or(self.page.root());
-                if !self.page.nodes[hit].selectable {
-                    if !e.shift {
-                        self.selection.clear();
-                    }
+                // (What is selected stays, however many the presses: Blink's mouse_down_may_start_select_.)
+                if !self.page.nodes[hit].selectable || self.button_of(hit).is_some() {
                     self.selecting = false;
                     let f = self.focusable_at(local.0, local.1);
                     self.doc.focus(&self.page, f, false);
@@ -1142,6 +1140,7 @@ impl View {
                     (3, Some(a)) => self.selection.select_text(a.place),
                     _ => self.selection.set(place, e.shift),
                 }
+                self.pressed_text = self.selection.ends().filter(|_| self.presses > 1);
                 self.selecting = true;
                 let f = self.focusable_at(local.0, local.1);
                 self.doc.focus(&self.page, f, false);
@@ -1152,9 +1151,14 @@ impl View {
                 if distance(p, self.down_point) >= 4.0 {
                     self.held = true;
                 }
-                if self.presses == 1 && self.held {
-                    let place = self.selection_at(p).map(|a| a.place);
-                    self.selection.set(place, true);
+                if self.held {
+                    // (Into the text of a button too, on which no press selects.)
+                    let node = self.deepest_at(p.0 - self.bounds.x, p.1 - self.bounds.y).unwrap_or(self.page.root());
+                    match (self.position_for_point(node, p).map(|a| a.place), self.pressed_text) {
+                        (Some(place), Some(held)) => self.selection.extend_whole(held, place, self.presses == 2),
+                        (place, None) if self.presses == 1 => self.selection.set(place, true),
+                        _ => {}
+                    }
                 }
                 self.cursor = CursorShape::Keyword(CURSOR_TEXT);
                 true
@@ -1249,14 +1253,16 @@ impl View {
 
     fn selection_at(&self, p: (f32, f32)) -> Option<SelectionPoint> {
         let node = self.deepest_at(p.0 - self.bounds.x, p.1 - self.bounds.y).unwrap_or(self.page.root());
-        let mut at = Some(node);
-        while let Some(n) = at {
-            if self.page.nodes[n].control == Control::Button || self.page.nodes[n].tag.as_deref() == Some("button") {
-                return self.place_after(n).map(|b| SelectionPoint { inert: true, ..b });
-            }
-            at = self.page.nodes[n].parent;
+        match self.button_of(node) {
+            Some(n) => self.place_after(n).map(|b| SelectionPoint { inert: true, ..b }),
+            None => self.position_for_point(node, p),
         }
-        self.position_for_point(node, p)
+    }
+
+    /// The button a node is, or is in.
+    fn button_of(&self, node: usize) -> Option<usize> {
+        let is = |n: &usize| self.page.nodes[*n].control == Control::Button || self.page.nodes[*n].tag.as_deref() == Some("button");
+        std::iter::successors(Some(node), |n| self.page.nodes[*n].parent).find(is)
     }
 
     fn position_for_point(&self, n: usize, p: (f32, f32)) -> Option<SelectionPoint> {
