@@ -1371,6 +1371,53 @@ fn six_at_a_host_and_the_view_before_all() {
     assert!(ids.iter().all(|id| page.link.times.lock().unwrap()[id] == 1));
 }
 
+/// What a page sends is in the application's memory while its server takes it: so much at once, the rest waits, and nothing is refused.
+#[test]
+fn what_a_page_sends_has_an_end_too() {
+    let (there, open) = (Arc::new(Mutex::new((0, 0))), Arc::new(AtomicBool::new(false)));
+    let (count, until) = (there.clone(), open.clone());
+    let server = Server::public(move |asked, out| {
+        if asked.path() == "/up" {
+            let mut n = count.lock().unwrap();
+            *n = (n.0 + 1, n.1.max(n.0 + 1));
+            drop(n);
+            while !until.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            count.lock().unwrap().0 -= 1;
+        }
+        html(out, "x");
+    });
+    let view = View::new();
+    let page = view.open(&server.at("/"));
+    let body = "x".repeat(10 << 20);
+    let ask = |method: &str, body: &str| {
+        page.start(&format!(
+            r#"{{"t":"protocol-fetch","request":{{"url":{},"method":"{method}","body":"{body}"}}}}"#,
+            quote(&server.at(if body.is_empty() { "/small" } else { "/up" }))
+        ))
+    };
+    let large: Vec<u64> = (0..6).map(|_| ask("POST", &body)).collect();
+    let since = Instant::now();
+    while there.lock().unwrap().0 < 4 && since.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // (A small one goes before those that wait.)
+    assert!(page.link.wait(ask("GET", "")).0.contains("\"status\":200"));
+    assert_eq!((*there.lock().unwrap(), view.web.state().working), ((4, 4), 4));
+    open.store(true, Ordering::Relaxed);
+    for id in large {
+        assert!(page.link.wait(id).0.contains("\"status\":200"));
+    }
+    assert!(there.lock().unwrap().1 <= 4 && page.link.ended().is_none());
+    let since = Instant::now();
+    while view.web.state().working > 0 && since.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let state = view.web.state();
+    assert_eq!((state.bytes_asked, state.bytes_waiting), (0, 0));
+}
+
 #[test]
 fn a_page_host_that_breaks_a_rule_is_ended() {
     let server = Server::public(|_, out| html(out, "page"));
