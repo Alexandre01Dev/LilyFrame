@@ -2820,7 +2820,9 @@ impl Canvas {
             self.raster.msaa = true;
         }
         let within = clip.map_or(0..usize::MAX, |m| m.y0..m.y1);
-        self.raster.rows(contours, even_odd, within, |row, left, coverage| {
+        // An opaque colour, cut by nothing: where it covers its pixels whole, they are that colour.
+        let opaque = solid.filter(|s| s.3 >= 1.0 && clip.is_none()).map(|(r, g, b, _)| [r as u8, g as u8, b as u8, 255]);
+        let paint_part = |rgba: &mut [u8], row: usize, left: usize, coverage: &[f32]| {
             // The columns the shape and its clip both reach.
             let (from, to) = match clip {
                 Some(m) => (left.max(m.x0), (left + coverage.len()).min(m.x1)),
@@ -2916,6 +2918,14 @@ impl Canvas {
                     blend(px, r, g, b, alpha * coverage as f64);
                 }
             }
+        };
+        self.raster.runs(contours, even_odd, within, opaque.is_some(), |row, left, coverage, solid| match opaque {
+            Some(colour) if !solid.is_empty() => {
+                paint_part(rgba, row, left, &coverage[..solid.start - left]);
+                filled(&mut rgba[(row * width + solid.start) * 4..(row * width + solid.end) * 4], colour);
+                paint_part(rgba, row, solid.end, &coverage[solid.end - left..]);
+            }
+            _ => paint_part(rgba, row, left, coverage),
         });
         self.raster.msaa = sampled;
     }
@@ -3005,6 +3015,17 @@ impl Canvas {
 
 /// The pixels `Canvas::paint` looks at together.
 const RUN: usize = 8;
+
+/// Pixels all of one colour, eight at a time.
+fn filled(pixels: &mut [u8], colour: [u8; 4]) {
+    let mut eight = [0u8; 32];
+    eight.as_chunks_mut::<4>().0.fill(colour);
+    let (runs, rest) = pixels.as_chunks_mut::<32>();
+    for run in runs {
+        *run = eight;
+    }
+    rest.as_chunks_mut::<4>().0.fill(colour);
+}
 
 /// Source over in straight alpha: a colour (0..255 a channel) at `source` alpha over the pixel `px`.
 #[inline]
@@ -3161,8 +3182,12 @@ struct Raster {
     coverage: Vec<f32>,
     /// Where the runs of pixels a sub-row covers whole start (one more) and end (one less), and past the last pixel.
     whole: Vec<i32>,
-    /// The first pixel the spans of the row under way reach, and the one after their last.
+    /// The first pixel the spans of the row under way reach, and the one after their last; and those each reaches.
     reached: (usize, usize),
+    pieces: Vec<(usize, usize)>,
+    /// How many runs of whole pixels the sub-row under way has, and the columns all those of the row have in common.
+    runs: u32,
+    common: (usize, usize),
     crossings: Vec<(f32, i32)>,
     /// The edges by the first row they reach, with the last; and those that reach the row under way.
     edges: Vec<(usize, usize, V2, V2)>,
@@ -3171,16 +3196,22 @@ struct Raster {
 
 impl Raster {
     fn new(width: usize, height: usize) -> Raster {
-        Raster { width, height, band: 0..height, region: None, msaa: false, coverage: vec![0.0; width], whole: vec![0; width + 1], reached: (width, 0), crossings: Vec::with_capacity(64), edges: Vec::new(), near: Vec::with_capacity(64) }
+        Raster { width, height, band: 0..height, region: None, msaa: false, coverage: vec![0.0; width], whole: vec![0; width + 1], reached: (width, 0), pieces: Vec::with_capacity(16), runs: 0, common: (0, 0), crossings: Vec::with_capacity(64), edges: Vec::new(), near: Vec::with_capacity(64) }
     }
 
-    /// Calls `each` with every pixel row `contours` (pixel space) reach, the first pixel they reach in it, and the
-    /// coverage of the pixels from it to the last they reach (summed over the sub-rows, not clamped): the work is the
-    /// shape's box on the canvas at most, not its rows times the canvas's width (`Context::paint_charge`).
+    /// Calls `each` with every pixel row `contours` (pixel space) reach, for each piece of it they reach (a ring's two sides:
+    /// not what is between them), its first pixel and the coverage of its pixels (summed over the sub-rows, not clamped): the
+    /// work is the shape's box on the canvas at most, not its rows times the canvas's width (`Context::paint_charge`).
     ///
     /// Only the rows `within` (a clip's: nothing is drawn of the others). A pixel a sub-row covers whole is counted, not
     /// added to: a run costs its two ends, however long it is (an icon's background, its clip's rectangle).
     fn rows(&mut self, contours: &[Vec<V2>], even_odd: bool, within: std::ops::Range<usize>, mut each: impl FnMut(usize, usize, &[f32])) {
+        self.runs(contours, even_odd, within, false, |row, left, coverage, _| each(row, left, coverage));
+    }
+
+    /// `rows`, and with `apart` the columns of the row surely covered whole, whose coverage is then not given (it says 0): of
+    /// a shape without a hole there, all but its two ends.
+    fn runs(&mut self, contours: &[Vec<V2>], even_odd: bool, within: std::ops::Range<usize>, apart: bool, mut each: impl FnMut(usize, usize, &[f32], std::ops::Range<usize>)) {
         let Some(reach) = Reach::of(contours, self.width, self.height) else { return };
         let region = self.region.clone();
         if region.as_ref().is_some_and(|region| !region.meets(reach.top..reach.bottom, reach.left..reach.right)) {
@@ -3228,7 +3259,13 @@ impl Raster {
                 continue;
             }
             self.reached = (self.width, 0);
-            for sub in 0..(if self.msaa { SAMPLES.len() } else { SUB_ROWS }) {
+            self.pieces.clear();
+            let subs = if self.msaa { SAMPLES.len() } else { SUB_ROWS };
+            // (Of the sub-rows covered in one run, how many, and the columns in all of them.)
+            let mut single = 0;
+            self.common = (0, usize::MAX);
+            for sub in 0..subs {
+                self.runs = 0;
                 let y = if self.msaa { row as f32 + 0.5 + SAMPLES[sub].1 } else { row as f32 + (sub as f32 + 0.5) / SUB_ROWS as f32 };
                 self.crossings.clear();
                 for (_, a, c) in &self.near {
@@ -3260,36 +3297,81 @@ impl Raster {
                         }
                     }
                 }
+                single += usize::from(self.runs == 1);
             }
             let (left, right) = self.reached;
             if left >= right {
                 continue;
             }
+            let solid = if apart && single == subs && sums[subs] >= 1.0 && self.common.0 < self.common.1 { self.common.0..self.common.1 } else { right..right };
+            if solid.is_empty() {
+                self.pieces.sort_unstable();
+                let mut at = 0;
+                while let Some(&(from, mut to)) = self.pieces.get(at) {
+                    at += 1;
+                    // (Those near each other as one: `each` looks at eight pixels at once.)
+                    while let Some(&(next, end)) = self.pieces.get(at).filter(|next| next.0 <= to + RUN) {
+                        debug_assert!(next >= from);
+                        to = to.max(end);
+                        at += 1;
+                    }
+                    let mut whole = 0;
+                    for (c, at) in self.coverage[from..to].iter_mut().zip(&mut self.whole[from..to]) {
+                        whole += std::mem::take(at);
+                        *c += sums[(whole.max(0) as usize).min(SUB_ROWS)];
+                    }
+                    // (Where a run ends with the piece.)
+                    self.whole[to] = 0;
+                    match &region {
+                        None => each(row, from, &self.coverage[from..to], to..to),
+                        Some(region) => {
+                            for columns in region.columns(row) {
+                                let (from, to) = (from.max(columns.start), to.min(columns.end));
+                                if from < to {
+                                    each(row, from, &self.coverage[from..to], to..to);
+                                }
+                            }
+                        }
+                    }
+                    // Only these pixels were written: the next row, or shape, finds them clear.
+                    self.coverage[from..to].fill(0.0);
+                }
+                continue;
+            }
             let mut whole = 0;
-            for (c, at) in self.coverage[left..right].iter_mut().zip(&mut self.whole[left..right]) {
-                whole += std::mem::take(at);
-                *c += sums[(whole.max(0) as usize).min(SUB_ROWS)];
+            for ends in [left..solid.start, solid.end..right] {
+                for (c, at) in self.coverage[ends.clone()].iter_mut().zip(&mut self.whole[ends.clone()]) {
+                    whole += std::mem::take(at);
+                    *c += sums[(whole.max(0) as usize).min(SUB_ROWS)];
+                }
+                // (Where the first ends, every sub-row's run has begun, and none ends before the other.)
+                if ends.end == solid.start {
+                    whole += std::mem::take(&mut self.whole[solid.start]);
+                }
             }
             self.whole[right] = 0;
+            let shared = |from: usize, to: usize| solid.start.clamp(from, to)..solid.end.clamp(from, to);
             match &region {
-                None => each(row, left, &self.coverage[left..right]),
+                None => each(row, left, &self.coverage[left..right], shared(left, right)),
                 Some(region) => {
                     for columns in region.columns(row) {
                         let (from, to) = (left.max(columns.start), right.min(columns.end));
                         if from < to {
-                            each(row, from, &self.coverage[from..to]);
+                            each(row, from, &self.coverage[from..to], shared(from, to));
                         }
                     }
                 }
             }
-            // Only these pixels were written: the next row, or shape, finds them clear.
-            self.coverage[left..right].fill(0.0);
+            self.coverage[left..solid.start].fill(0.0);
+            self.coverage[solid.end..right].fill(0.0);
         }
     }
 
     /// The pixels from `first` to `end` (excluded) covered whole by the sub-row under way.
     fn run(&mut self, first: usize, end: usize) {
         if first < end {
+            self.runs += 1;
+            self.common = (self.common.0.max(first), self.common.1.min(end));
             self.whole[first] += 1;
             self.whole[end] -= 1;
             self.reached = (self.reached.0.min(first), self.reached.1.max(end));
@@ -3300,6 +3382,9 @@ impl Raster {
     fn sampled(&mut self, x0: f32, x1: f32, offset: f32) {
         let first = ((x0 - offset).ceil() as i64).max(0) as usize;
         let end = ((x1 - offset).ceil() as i64).min(self.width as i64).max(0) as usize;
+        if first < end {
+            self.pieces.push((first, end));
+        }
         self.run(first, end);
     }
 
@@ -3313,6 +3398,7 @@ impl Raster {
         let share = 1.0f32 / SUB_ROWS as f32;
         let (a, b) = (x0 as usize, x1 as usize);
         self.reached = (self.reached.0.min(a.min(self.width - 1)), self.reached.1.max((b + 1).min(self.width)));
+        self.pieces.push((a.min(self.width - 1), (b + 1).min(self.width)));
         if a == b {
             self.coverage[a.min(self.width - 1)] += (x1 - x0) * share;
             return;
@@ -3369,61 +3455,67 @@ pub fn bleed(width: usize, height: usize, rgba: &mut [u8]) {
         return;
     }
     let stride = width * 4;
-    let mut rows = [SeenRow::new(width), SeenRow::new(width), SeenRow::new(width)];
-    let mut around = vec![0u8; width + 2];
-    // The pixels to colour: not seen, beside one that is.
-    let mut edge = vec![0u8; width];
+    let words = width.div_ceil(64);
+    // Which pixels are seen, a bit each, 64 to a word: in the first pass by their alpha, in the second by their colour too
+    // (those the first coloured). Sixty-four at once: a drawing as large as a window has four million, looked at twice.
+    let mut seen = [vec![0u64; words * height], vec![0u64; words * height]];
+    let [by_alpha, by_any] = &mut seen;
+    for ((row, alpha), any) in rgba.chunks_exact(stride).zip(by_alpha.chunks_exact_mut(words)).zip(by_any.chunks_exact_mut(words)) {
+        for ((piece, alpha), any) in row.chunks(256).zip(alpha).zip(any) {
+            (*alpha, *any) = seen_of(piece);
+        }
+    }
+    let none = vec![0u64; words];
     for pass in 0..2 {
         let mut changed = false;
-        rows[0].clear();
-        rows[1].look(&rgba[..stride], pass);
         for y in 0..height {
-            if y + 1 < height {
-                rows[2].look(&rgba[(y + 1) * stride..(y + 2) * stride], pass);
-            } else {
-                rows[2].clear();
-            }
-            // (Of a line across a window, most of each row has nothing near.)
-            let near = rows.iter().filter(|r| !r.at.is_empty()).map(|r| &r.at);
-            let near = near.fold(width..0, |all, at| all.start.min(at.start)..all.end.max(at.end));
-            if !near.is_empty() {
-                let span = near.start.saturating_sub(1)..(near.end + 1).min(width);
-                let [above, here, below] = &rows;
-                let wide = span.start..span.end + 2;
-                for (((a, &p), &q), &r) in around[wide.clone()].iter_mut().zip(&above.seen[wide.clone()]).zip(&here.seen[wide.clone()]).zip(&below.seen[wide]) {
-                    *a = p | q | r;
+            for word in 0..words {
+                let own = &seen[pass];
+                let line = |y: usize| if y < height { &own[y * words..(y + 1) * words] } else { &none };
+                let (above, here, below) = (line(y.wrapping_sub(1)), line(y), line(y + 1));
+                let of = |word: usize| above[word] | here[word] | below[word];
+                let near = of(word);
+                let left = if word > 0 { of(word - 1) >> 63 } else { 0 };
+                let right = if word + 1 < words { of(word + 1) << 63 } else { 0 };
+                // The pixels to colour: not seen, beside one that is.
+                let mut edge = (near | near << 1 | near >> 1 | left | right) & !here[word];
+                if word + 1 == words && width % 64 != 0 {
+                    edge &= (1 << (width % 64)) - 1;
                 }
-                let beside = around[span.clone()].iter().zip(&around[span.start + 1..]).zip(&around[span.start + 2..]);
-                for ((e, &h), ((&a, &b), &c)) in edge[span.clone()].iter_mut().zip(&here.seen[span.start + 1..]).zip(beside) {
-                    *e = (h ^ 1) & (a | b | c);
+                if edge == 0 {
+                    continue;
                 }
+                let (given, mut coloured) = (edge, 0u64);
                 // (A pixel coloured here was not seen in this pass, and those read are: the picture is changed in place.)
-                for (at, eight) in edge[span.clone()].chunks(8).enumerate() {
-                    if eight.iter().fold(0, |any, e| any | e) == 0 {
-                        continue;
-                    }
-                    let from = span.start + at * 8;
-                    for x in (from..from + eight.len()).filter(|&x| edge[x] != 0) {
-                        let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-                        for (row, ny) in [(above, y.wrapping_sub(1)), (here, y), (below, y + 1)] {
-                            for (px, &near) in row.seen[x..x + 3].iter().enumerate() {
-                                if near == 0 {
-                                    continue;
-                                }
-                                let p = ny * stride + (x + px - 1) * 4;
-                                r += u32::from(rgba[p]);
-                                g += u32::from(rgba[p + 1]);
-                                b += u32::from(rgba[p + 2]);
-                                n += 1;
+                while edge != 0 {
+                    let bit = edge.trailing_zeros() as usize;
+                    edge &= edge - 1;
+                    let x = word * 64 + bit;
+                    let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                    for (row, ny) in [(above, y.wrapping_sub(1)), (here, y), (below, y + 1)] {
+                        for nx in x.saturating_sub(1)..(x + 2).min(width) {
+                            if row[nx / 64] >> (nx % 64) & 1 == 0 {
+                                continue;
                             }
+                            let p = ny * stride + nx * 4;
+                            r += u32::from(rgba[p]);
+                            g += u32::from(rgba[p + 1]);
+                            b += u32::from(rgba[p + 2]);
+                            n += 1;
                         }
-                        let p = y * stride + x * 4;
-                        (rgba[p], rgba[p + 1], rgba[p + 2]) = ((r / n) as u8, (g / n) as u8, (b / n) as u8);
-                        changed = true;
                     }
+                    let p = y * stride + x * 4;
+                    let colour = [(r / n) as u8, (g / n) as u8, (b / n) as u8];
+                    rgba[p..p + 3].copy_from_slice(&colour);
+                    coloured |= u64::from(colour != [0; 3]) << bit;
+                    changed = true;
+                }
+                if pass == 0 {
+                    // (One left some colour under no alpha has this one now, which may be none.)
+                    let any = &mut seen[1][y * words + word];
+                    *any = *any & !given | coloured;
                 }
             }
-            rows.rotate_left(1);
         }
         if !changed {
             break;
@@ -3431,40 +3523,30 @@ pub fn bleed(width: usize, height: usize, rgba: &mut [u8]) {
     }
 }
 
-/// Which pixels of a row are seen (`bleed`).
-struct SeenRow {
-    /// A byte a pixel, one more at each end that is not: its alpha, in the second pass its colour too (one the first pass
-    /// coloured).
-    seen: Vec<u8>,
-    /// Where those that are may be: nothing is seen out of it.
-    at: std::ops::Range<usize>,
-}
-
-impl SeenRow {
-    /// The pixels looked at together.
-    const PIECE: usize = 64;
-
-    fn new(width: usize) -> SeenRow {
-        SeenRow { seen: vec![0; width + 2], at: 0..0 }
-    }
-
-    fn clear(&mut self) {
-        self.seen[self.at.start + 1..self.at.end + 1].fill(0);
-        self.at = 0..0;
-    }
-
-    fn look(&mut self, row: &[u8], pass: usize) {
-        self.clear();
-        let holds = |piece: &[u8]| piece.iter().fold(0, |any, b| any | b) != 0;
-        let mut pieces = row.chunks(Self::PIECE * 4);
-        let Some(first) = pieces.position(holds) else { return };
-        let last = pieces.rposition(holds).map_or(first, |i| first + 1 + i);
-        self.at = first * Self::PIECE..((last + 1) * Self::PIECE).min(row.len() / 4);
-        let pixels = &row.as_chunks::<4>().0[self.at.clone()];
-        for (s, p) in self.seen[self.at.start + 1..].iter_mut().zip(pixels) {
-            *s = if pass == 0 { u8::from(p[3] != 0) } else { u8::from(u32::from_ne_bytes(*p) != 0) };
+/// Which of up to 64 pixels are not clear, and which are not nothing at all, a bit each.
+fn seen_of(pixels: &[u8]) -> (u64, u64) {
+    const ALPHAS: u64 = u64::from_ne_bytes([0, 0, 0, 255, 0, 0, 0, 255]);
+    let (pairs, _) = pixels.as_chunks::<8>();
+    if pixels.len() == 256 {
+        let (mut any, mut all) = (0, !0);
+        for pair in pairs {
+            let pair = u64::from_ne_bytes(*pair);
+            any |= pair;
+            all &= pair;
+        }
+        if any == 0 {
+            return (0, 0);
+        }
+        if all & ALPHAS == ALPHAS {
+            return (!0, !0);
         }
     }
+    let (mut alpha, mut any) = (0u64, 0u64);
+    for (at, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        alpha |= u64::from(pixel[3] != 0) << at;
+        any |= u64::from(u32::from_ne_bytes(*pixel) != 0) << at;
+    }
+    (alpha, any)
 }
 
 // ---- Paths (FrogUI's SvgPathParser). ----

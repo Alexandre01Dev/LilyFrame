@@ -8248,16 +8248,15 @@ impl View {
             if let Some((across, down)) = copies {
                 (w, h) = (w * across as f32, h * down as f32);
             }
-            // (More than that: only those within a window's size of the window, where nothing moves them.)
-            const MOST_TILES: u32 = 16384;
-            if ((end_x - start_x) / w).ceil() * ((end_y - start_y) / h).ceil() > 1024.0 && !list.has_matrix() {
+            // (More than that: only those that can show, where that is known. A tile that covers no whole number of pixels is drawn
+            // one by one, and the first 16,384 of them began a window above the window: a page's dots every 10 px, at 125 %,
+            // were gone once it had scrolled.)
+            const MOST_TILES: u32 = 1 << 18;
+            if let Some(seen) = list.seen.filter(|_| ((end_x - start_x) / w).ceil() * ((end_y - start_y) / h).ceil() > 1024.0) {
                 stays = false;
-                let b = self.bounds;
-                let near = |start: f32, end: f32, size: f32, from: f32, length: f32| {
-                    (start + ((from - length - start) / size).floor().max(0.0) * size, end.min(from + 2.0 * length))
-                };
-                (start_x, end_x) = near(start_x, end_x, w, b.x, b.w);
-                (start_y, end_y) = near(start_y, end_y, h, b.y, b.h);
+                let near = |start: f32, end: f32, size: f32, from: f32, to: f32| (start + ((from - start) / size).floor().max(0.0) * size, end.min(to));
+                (start_x, end_x) = near(start_x, end_x, w, seen.x, seen.right());
+                (start_y, end_y) = near(start_y, end_y, h, seen.y, seen.bottom());
             }
             let mut picture = painted::DrawnPicture {
                 clip,
