@@ -1,0 +1,46 @@
+include std.dom;
+include std.webgl;
+import sums.{px, sine, below};
+
+// What every scene shares: the window, the hand, and the one graphics card they draw with in turn.
+
+export class Stage {
+    var root: Element? = null
+    var w: Float = 1.0
+    var h: Float = 1.0
+    /// The hand, and how fast it goes, in pixels a second. here: it is over the page.
+    var x: Float = 0.0
+    var y: Float = 0.0
+    var u: Float = 0.0
+    var v: Float = 0.0
+    var here: Bool = false
+    var down: Bool = false
+    /// How many times it was pressed: a very short one may begin and end between two pictures.
+    var taps: Int = 0
+    var tapX: Float = 0.0
+    var tapY: Float = 0.0
+    /// How fast it went lately: what it throws goes on at that speed.
+    var pastU: Float = 0.0
+    var pastV: Float = 0.0
+    var calm: Bool = false
+    var gl: WebGL2RenderingContext? = null
+    var canvas: Element? = null
+    /// Where the yellow dot of the scene is: the next scene comes out of it.
+    var dotX: Float = 0.0
+    var dotY: Float = 0.0
+    init() { }
+    fun one(q: String): Element? { return this.root?.querySelector(q); }
+}
+var only: Stage = Stage();
+export fun stage(): Stage { return only; }
+
+export fun set(e: Element?, k: String, v: String) { e?.setAttribute(k, v); }
+export fun style(e: Element?, k: String, v: String) { e?.style.setProperty(k, v); }
+export fun moved(x: Float, y: Float): String { return "translate(" + px(x) + "," + px(y) + ")"; }
+/// Numbers that look like chance: always the same one for the same seed.
+export fun chance(seed: Float): Float { const v: Float = sine(seed * 127.1 + 311.7) * 43758.5453; return v - Float(below(v)); }
+/// Makes the shared picture as large as the window.
+export fun fit() {
+    set(stage().canvas, "width", str(Int(stage().w + 0.5)));
+    set(stage().canvas, "height", str(Int(stage().h + 0.5)));
+}

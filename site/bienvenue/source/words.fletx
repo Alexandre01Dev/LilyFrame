@@ -1,0 +1,76 @@
+include std.dom;
+
+// Every text of the visit, in both languages. Each is written for its reader: neither is a translation of the other.
+
+// french: the reader's language. line: which sentence is there; seen: one can read it. written: what one can press is there. scene: which style. clip: which cut of the film (0 the dive, 1 the first one, 2 the journey, 3 the blend, 4 the saucer). open: the menu.
+store { french: Bool = false; line: String = ""; seen: Bool = false; written: Bool = false; scene: Int = 0; clip: Int = 0; open: Bool = false; thin: Bool = false }
+
+export fun tr(fr: String, en: String): String { return if (french()) fr else en; }
+export fun inFrench(): Bool { return french(); }
+export fun speak(fr: Bool) {
+    setFrench(fr);
+    document.documentElement.setAttribute("lang", if (fr) "fr" else "en");
+    document.title = tr(fr: "Bienvenue dans LilyFrame", en: "Welcome to LilyFrame");
+}
+/// The address says the language: ?lang=fr, English otherwise. (Froglet has no navigator.language.)
+export fun listen() { speak(location.search.contains("lang=fr")); for (i in 1..5) { if (location.search.contains("clip=" + str(i))) { setClip(i); } } }
+export fun clipNow(): Int { return clip(); }
+export fun nowClip(i: Int) { setClip(i); }
+export fun isOpen(): Bool { return open(); }
+export fun opens_(so: Bool) { setOpen(so); }
+
+/// The bar makes itself small: a browser has its tabs there.
+export fun isThin(): Bool { return thin(); }
+export fun nowThin(so: Bool) { setThin(so); }
+
+export fun lineNow(): String { return line(); }
+export fun lineSeen(): Bool { return seen(); }
+export fun isWritten(): Bool { return written(); }
+export fun nowWritten() { setWritten(true); }
+
+/// The order in which one sees them.
+/// (the live pages are for a window that can show them)
+export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 0, 5, 4, 2, 3, 7] else [6, 0, 5, 4, 2, 3]; }
+export fun sceneNow(): Int { return scene(); }
+export fun nowScene(i: Int) { setScene(i); }
+export fun hush() { turn = turn + 1; setSeen(false); }
+
+var turn: Int = 0;
+/// Another sentence takes the place of the one that is there.
+export fun say(what: String) {
+    if (line() == what && seen()) { return; }
+    turn = turn + 1;
+    const mine = turn;
+    const wait: Int = if (seen()) 320 else 0;
+    setSeen(false);
+    setTimeout(fun() { if (turn == mine) { setLine(what); setSeen(true); } }, wait);
+}
+export fun sentence(): String {
+    const k = line();
+    if (k == "touch") { return tr(fr: "Elles n’aiment pas qu’on les touche. Essayez.", en: "They don’t like being touched. Try it."); }
+    if (k == "gust") { return tr(fr: "Cliquez : ça fait du vent.", en: "Now click. That makes wind."); }
+    if (k == "ate") { return tr(fr: "Elle a mangé le point du i.", en: "She ate the dot on the i."); }
+    if (k == "sorry") { return tr(fr: "Elle s’excuse.", en: "She’s very sorry."); }
+    if (k == "touch-all") { return tr(fr: "Touchez à tout.", en: "Touch everything."); }
+    if (k == "again") { return tr(fr: "Et les autres ?", en: "Now the others."); }
+    if (k == "springs") { return tr(fr: "Ça détend, non ?", en: "Oddly calming, isn’t it?"); }
+    if (k == "flat") { return tr(fr: "Essayez d’attraper le point.", en: "Try to catch the dot."); }
+    if (k == "jump") { return tr(fr: "Raté. Cliquez, pour voir.", en: "Nope. Now click somewhere."); }
+    if (k == "pixels") { return tr(fr: "Elle a faim. Cliquez sur une luciole.", en: "She’s hungry. Click a firefly."); }
+    if (k == "first") { return tr(fr: "Encore.", en: "More."); }
+    if (k == "ten") { return tr(fr: "Dix. Elle en veut toujours.", en: "Ten. Still hungry."); }
+    if (k == "fluid") { return tr(fr: "Passez la main dedans.", en: "Run your hand through it."); }
+    if (k == "splash") { return tr(fr: "Un clic change d’encre.", en: "Each click changes the ink."); }
+    if (k == "board") { return tr(fr: "Changez sa carte.", en: "Change her card."); }
+    if (k == "same") { return tr(fr: "Du HTML et du CSS, sans navigateur caché.", en: "Plain HTML and CSS, no hidden browser."); }
+    if (k == "sites") { return tr(fr: "De vrais sites, en direct. Attrapez-en un.", en: "Real sites, live. Grab one."); }
+    if (k == "sitesgo") { return tr(fr: "Il marche vraiment. Suivez un lien.", en: "It really works. Follow a link."); }
+    if (k == "replay") { return tr(fr: "Fin. On le revoit ?", en: "The end. Again?"); }
+    if (k == "next") { return tr(fr: "La suite reste à dessiner.", en: "The rest is still being drawn."); }
+    if (k == "none") { return tr(fr: "Cet écran a besoin de WebGL 2, absent ici.", en: "This one needs WebGL 2, missing here."); }
+    return "";
+}
+/// The names of the scenes, by their number.
+export fun steps(): List<String> {
+    return if (french()) ["La nuit", "À plat", "Pixels", "Fluide", "Sa carte", "Petits gestes", "Le film", "Sites en direct"] else ["Night", "Flat", "Pixels", "Fluid", "Her card", "Small gestures", "The film", "Live sites"];
+}

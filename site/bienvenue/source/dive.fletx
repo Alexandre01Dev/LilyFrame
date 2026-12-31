@@ -1,0 +1,73 @@
+import sums.{mix, held, sine, cosine, ease};
+import lily.{Pose};
+import space.{V};
+import acting.{knock, part, lands, leaps, swims, waves, robot, flails, hump};
+import ways.{put, arrow, squashes};
+import cut.{Cut};
+
+// The dive: from the sky she falls into the pond, and it is under the water that everything changes, as liquids do (setsLiquid); then the water throws her out, into the
+// evening, and she comes down on her leaf.
+
+/// The ways of a liquid are its kind and ten: 10 a wave, 11 bubbles, 12 a drop of ink, 13 a card that opens, 14 paint that runs, 15 cells, 16 dots.
+export fun diveCut(): Cut {
+    return Cut(
+        [30.99, 32.0, 35.0, 37.5, 40.0, 42.0, 44.0, 50.0, 52.0, 54.0, 56.0, 58.0],
+        [-1, 12, 10, 12, 11, 15, 13, 14, 16, 10, 11, 12],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0, 0, 1, 13, 10, 2, 0, 5, 20, 6, 0, 0],
+        [8, 8, 1, 9, 2, 7, -100, 4, 8, 6, 0, 10],
+        [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 26.0]);
+}
+/// Is the world i under the water?
+export fun diveDeep(i: Int): Bool { return i > 0 && i != 6 && i != 11; }
+/// Where she is and what she does at the beat b.
+export fun diveActs(b: Float): Pose {
+    const x: Float = 1.6 * (held(b, 32.0, 58.0) - 32.0);
+    const y: Float = 4.0 + 0.5 * sine(b * 1.7);
+    if (b < 32.0) { const q: Float = (b - 30.99) / 1.01; const p = if (q < 0.45) flails(b * 0.63, -10.0) else arrow(mix(90.0, 172.0, ease(0.45, 0.85, q))); if (q < 0.45) { p.rot = 200.0 * q; }; return put(p, 0.0, mix(54.0, -3.0, 0.35 * q + 0.65 * q * q)); }
+    // down among the bubbles, then she swims
+    if (b < 33.4) { const q = lands(b, 32.0, 33.4); const p = arrow(mix(172.0, 92.0, ease(0.3, 1.0, q))); p.ferme = if (b < 32.8) 1.0 else 0.0; return put(p, x, mix(13.0, y, q)); }
+    if (b < 37.5) { return put(swims((b - 33.4) / 1.7, 86.0, -6.0), x, y); }
+    if (b < 40.0) { const p = leaps(82.0, -6.0); p.spin = 360.0 * ease(38.0, 39.3, b); p.m1y = -250.0; p.m1x = 60.0; return put(p, x, y); }
+    if (b < 42.0) { return put(swims((b - 39.6) / 1.5, 80.0, -4.0), x, y); }
+    if (b < 44.0) { const p = robot(b - 42.0, 0.0); return put(p, x, y + 0.4); }
+    // through the interface, from one side of the window to the other
+    if (b < 48.0) { const q: Float = part(b, 44.1, 47.9); const p = leaps(84.0 + 10.0 * cosine(q * 12.0), -6.0); p.m1y = -250.0; p.m1x = 50.0; p.m2x = -150.0; p.m2y = 30.0 + 50.0 * sine(b * 9.0); p.p1y = 10.0 + 30.0 * sine(b * 11.0); p.p2y = 4.0 - 30.0 * sine(b * 11.0); p.gueule = 0.35 * hump(b, 44.8, 46.4); return put(p, 19.2 + mix(-15.0, 15.0, q), 4.0 + 1.5 * sine(q * 9.4)); }
+    if (b < 50.4 && b > 49.0) { const p = Pose(); return put(p, 19.2, 4.0); }
+    if (b < 50.4) { return put(Pose(), 19.2, 60.0); }
+    if (b < 52.0) { const p = leaps(84.0, -6.0); p.spin = 360.0 * ease(50.6, 51.6, b); p.gueule = 0.4; return put(p, x, y); }
+    if (b < 54.0) { return put(waves(b, 18.0), x, y); }
+    if (b < 56.0) { return put(swims((b - 54.0) / 1.0, mix(84.0, 40.0, ease(54.3, 56.0, b)), 10.0), x, y); }
+    // up, faster and faster
+    if (b < 58.0) { const p = arrow(mix(40.0, 0.0, ease(56.0, 56.8, b))); p.spin = 300.0 * part(b, 56.4, 58.0) * part(b, 56.4, 58.0); const q: Float = part(b, 57.0, 58.0); return put(p, x, y + 13.0 * q * q); }
+    // out of the water, before the evening sun: a long flight; and her leaf
+    const q: Float = part(b, 58.1, 64.0);
+    if (q >= 1.0) { const p = Pose(); p.x = 2600.0; p.m1x = 60.0; p.m2x = -60.0; return squashes(p, b, 64.0); }
+    const p = if (q < 0.34) arrow(0.0) else Pose();
+    if (q >= 0.34) { const w: Float = 14.0 * sine(b * 5.0); p.hh = 226.0; p.m1x = 40.0; p.m1y = -60.0 + w; p.m1z = 210.0; p.m2x = -20.0; p.m2y = -60.0 - w; p.m2z = -210.0; p.p1x = 30.0; p.p1z = 96.0; p.p2x = -20.0; p.p2z = -96.0; p.tete = -8.0; if (q > 0.90) { p.p1z = 40.0; p.p2z = -40.0; } }
+    // (from behind, then from the side against the sun, and from behind again)
+    p.yaw = 82.0 * hump(q, 0.30, 0.68);
+    return put(p, 26.0 * q, mix(-5.0, 4.0, q) + 62.0 * q * (1.0 - q));
+}
+/// From which side one looks, how high. (Never from in front.)
+export fun diveSide(b: Float): Float {
+    if (b < 32.0) { return 34.0; }
+    if (b < 40.0) { return 8.0 + 24.0 * sine((b - 32.0) * 0.72); }
+    if (b < 42.0) { return mix(-34.0, -20.0, (b - 40.0) / 2.0); }
+    if (b < 50.0) { return 0.0; }
+    if (b < 52.0) { return mix(30.0, 14.0, (b - 50.0) / 2.0); }
+    if (b < 54.0) { return 16.0; }
+    if (b < 58.0) { return mix(10.0, -58.0, ease(54.0, 57.4, b)); }
+    return -90.0;
+}
+export fun diveHigh(b: Float): Float { return if (b < 32.0) mix(70.0, 60.0, part(b, 31.0, 32.0)) else if (b < 56.0) 0.0 else if (b < 58.0) mix(0.0, -13.0, ease(56.0, 57.6, b)) else 2.0; }
+/// What the camera looks at, and from how far.
+export fun diveAim(b: Float, p: Pose): V {
+    const y: Float = p.y / 100.0 + 4.0;
+    if (b < 32.0) { return V(0.6, 2.0 + 0.80 * (if (y > 0.0) y else 0.0), 0.0); }
+    if (b >= 58.0) { return V(0.55 * p.x / 100.0, 3.6 + 0.62 * (y - 4.0), 0.0); }
+    if (b >= 44.0 && b < 50.0) { return V(19.2, 4.4, 0.0); }
+    // (she comes from above, then the camera has her; at the end she leaves it behind)
+    return V(1.6 * (b - 32.0) + 0.7, 4.2, 0.0);
+}
+export fun diveFar(b: Float): Float { return if (b < 32.0) 27.0 else if (b < 40.0) mix(28.0, 24.0, part(b, 32.0, 34.0)) else if (b < 42.0) 18.0 else if (b < 44.0) 24.0 else if (b < 50.0) 29.0 else if (b < 58.0) 25.0 else 31.0; }

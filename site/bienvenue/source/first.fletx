@@ -1,0 +1,59 @@
+import sums.{mix, held, sine, cosine, ease};
+import lily.{Pose};
+import acting.{disco, waves, robot, jumps, turns, moonwalks};
+import ways.{cheers, landsThere};
+import cut.{Cut};
+
+// The first cut: she stays on one leaf, and everything changes on the beat.
+
+export fun firstCut(): Cut {
+    return Cut(
+        [32.0, 36.0, 38.0, 40.0, 42.0, 48.0, 50.5, 52.0, 54.0, 56.0, 58.0],
+        [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0, 1, 10, 2, 11, 4, 9, 5, 12, 6, 0],
+        [-7, -18, -23, -21, -24, -2, -22, -1, -25, -19, 0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+}
+/// Where she is and what she does at the beat b.
+export fun firstActs(b: Float): Pose {
+    if (b < 33.0) { return landsThere(b); }
+    if (b < 34.0) { return cheers(b); }
+    if (b < 36.0) { return disco(b, 34.0); }
+    if (b < 38.0) { return waves(b, 24.0); }
+    if (b < 40.0) { return disco(b, 30.0); }
+    if (b < 42.0) { return robot(b - 40.0, 0.0); }
+    if (b < 44.0) { return waves(b, 10.0); }
+    if (b < 50.5) { return turns(b - 48.0, 20.0); }
+    if (b < 52.0) { return robot(b - 50.0, 10.0); }
+    if (b < 54.0) { const p = moonwalks(b - 52.0); p.x = p.x + 110.0; return p; }
+    if (b < 56.0) { return jumps(b - 54.0, 30.0); }
+    if (b < 58.0) { return waves(b, 26.0); }
+    return disco(b, 20.0);
+}
+/// From which side one looks, how high, from how far.
+export fun firstSide(b: Float): Float {
+    if (b < 36.0) { return mix(46.0, 20.0, ease(32.0, 36.0, b)); }
+    if (b < 38.0) { return mix(22.0, -18.0, (b - 36.0) / 2.0); }
+    if (b < 40.0) { return mix(34.0, 26.0, (b - 38.0) / 2.0); }
+    if (b < 42.0) { return 0.0; }
+    if (b < 44.0) { return mix(-30.0, -10.0, (b - 42.0) / 2.0); }
+    if (b < 50.5) { return 20.0; }
+    if (b < 52.0) { return mix(0.0, 30.0, ease(50.8, 51.7, b)); }
+    if (b < 54.0) { return 0.0; }
+    if (b < 56.0) { return 36.0; }
+    return mix(28.0, 44.0, held((b - 56.0) / 2.0, 0.0, 1.0));
+}
+export fun firstHigh(b: Float): Float {
+    if (b < 36.0) { return mix(-3.0, 9.0, ease(32.0, 35.0, b)); }
+    if (b < 38.0) { return 5.0; }
+    if (b < 40.0) { return 2.0; }
+    if (b < 42.0) { return 3.0; }
+    if (b < 44.0) { return 12.0; }
+    if (b < 50.5) { return mix(0.0, 22.0, ease(48.0, 50.2, b)); }
+    if (b < 52.0) { return mix(0.0, 14.0, ease(50.8, 51.7, b)); }
+    if (b < 54.0) { return 4.0; }
+    if (b < 56.0) { return -2.0; }
+    return 1.0;
+}
+export fun firstFar(b: Float): Float { return if (b < 33.2) mix(17.0, 28.0, ease(32.0, 33.2, b)) else if (b >= 38.0 && b < 40.0) 17.0 else if (b >= 48.0 && b < 50.5) mix(23.0, 28.0, (b - 48.0) / 2.5) else if (b >= 50.5 && b < 52.0) 28.0 else if (b >= 54.0 && b < 56.0) 31.0 else if (b >= 56.0) 24.0 else 27.0; }

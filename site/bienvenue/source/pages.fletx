@@ -1,0 +1,70 @@
+include std.dom;
+include std.json as json;
+import words.{tr};
+
+// The pages of the web this window shows, as its host tells of them (window/sites.cjs): each is a live one, in a view of its own.
+
+/// What the engine said of a load: the page's elements, how many it took up as compiled before, and how long the rest took.
+export record Made { total: Int, again: Int, ms: Int }
+export record Page { id: Int, name: String, url: String, title: String, tone: String, busy: Bool, back: Bool, ahead: Bool, failed: String, first: Made, last: Made, loads: Int, of: String }
+
+store { pages: List<Page> = []; lit: Int = 1; phase: Int = 0; asked: Bool = false }
+
+export fun all(): List<Page> { return pages(); }
+export fun litNow(): Int { return lit(); }
+export fun nowLit(id: Int) { setLit(id); }
+export fun phaseNow(): Int { return phase(); }
+export fun nowPhase(i: Int) { setPhase(i); }
+export fun isAsked(): Bool { return asked(); }
+export fun nowAsked(so: Bool) { setAsked(so); }
+
+fun none(): Made { return Made(total: 0, again: 0, ms: 0); }
+export fun fresh(id: Int, name: String, url: String, tone: String): Page { return Page(id: id, name: name, url: url, title: name, tone: tone, busy: url != "", back: false, ahead: false, failed: "", first: none(), last: none(), loads: 0, of: ""); }
+/// Those one begins with.
+export fun begin() {
+    setPages([
+        fresh(1, "Hacker News", "https://news.ycombinator.com/", "#F47230"),
+        fresh(2, "Wikipedia", tr(fr: "https://fr.wikipedia.org/wiki/Grenouille", en: "https://en.wikipedia.org/wiki/Frog"), "#173D2B"),
+        fresh(3, "Lobsters", "https://lobste.rs/", "#AC130D"),
+        fresh(4, "Rust", tr(fr: "https://rust-lang.org/fr/", en: "https://rust-lang.org/"), "#B04A2F")
+    ]);
+    setLit(1);
+}
+export fun one(id: Int): Page { for (p in pages()) { if (p.id == id) { return p; } }; return fresh(0, "", "", "#4F6675"); }
+export fun litPage(): Page { return one(lit()); }
+export fun adds(p: Page) { const out: List<Page> = []; for (o in pages()) { out.add(o); }; out.add(p); setPages(out); }
+export fun drops(id: Int) { const out: List<Page> = []; for (o in pages()) { if (o.id != id) { out.add(o); } }; setPages(out); }
+export fun puts(p: Page) { const out: List<Page> = []; for (o in pages()) { out.add(if (o.id == p.id) p else o); }; setPages(out); }
+
+export fun tells(what: String, id: Int, more: String) { send("sites", "{\"do\":\"" + what + "\",\"id\":" + str(id) + more + "}"); }
+/// Text as JSON writes it.
+export fun quoted(v: String): String { return json.quote(v); }
+
+fun text(from: Json, k: String): String { return from.get(k)?.text ?? ""; }
+fun number(from: Json, k: String): Int { return from.get(k)?.int ?? 0; }
+fun yes(from: Json, k: String): Bool { return from.get(k)?.bool ?? false; }
+/// An address without the place in the page.
+fun bare(url: String): String { const i: Int = url.indexOf("#"); return if (i < 0) url else url.substring(0, i); }
+/// What the host learned of a page.
+export fun heard(payload: String) {
+    const from = json.tryParse(payload);
+    if (from == null) { return; }
+    const p = one(number(from, "id"));
+    if (p.id == 0) { return; }
+    const url: String = text(from, "url");
+    const title: String = text(from, "title");
+    var first = p.first;
+    var last = p.last;
+    var loads: Int = p.loads;
+    const made = from.get("compiled");
+    if (made != null) {
+        // (another address: nothing to compare it with)
+        if (bare(url) != p.of) { loads = 0; }
+        last = Made(total: number(made, "total"), again: number(made, "reused"), ms: number(made, "ms"));
+        if (loads == 0) { first = last; }
+        loads = loads + 1;
+    }
+    const failed: String = if (yes(from, "busy")) "" else if (text(from, "failed") != "") text(from, "failed") else p.failed;
+    puts(Page(id: p.id, name: p.name, url: if (url == "" || url == "about:blank") p.url else url, title: if (title == "") p.title else title, tone: p.tone, busy: if (from.get("busy") != null) yes(from, "busy") else p.busy,
+        back: yes(from, "back"), ahead: yes(from, "ahead"), failed: failed, first: first, last: last, loads: loads, of: if (made != null) bare(url) else p.of));
+}

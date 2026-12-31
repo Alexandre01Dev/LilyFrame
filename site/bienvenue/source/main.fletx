@@ -1,0 +1,52 @@
+include std.dom;
+include "main.moss" as s;
+import words.{tr, listen, inFrench, sentence, lineSeen, isWritten, steps, sceneNow, order};
+import frog.{Seated};
+import board.{Board};
+import gestures.{Gestures};
+import film.{Film};
+import bar.{Bar};
+import sites.{Sites, sitesThere};
+import visit.{awaken, onward, go, skips, plays};
+
+// Welcome to LilyFrame: a frog, a word, and one style after the other over the whole window. visit.fletx leads from one to the next; each has its own file.
+
+/// The tongue, and the dot it carries.
+fun Lash(): Node {
+    return <svg class={s.lash} aria-hidden="true"><path data-tongue="" fill="none" stroke="#FF6F61" stroke-width="10" stroke-linecap="round" opacity="0"/><circle data-tip="" r="10" fill="#FF6F61" opacity="0"/><circle data-spark="" data-spot="" r="9" fill="#FFCF5C" opacity="0"/></svg>;
+}
+fun Flat(): Node {
+    const name = "LılyFrame";
+    return <div class={s.scene} data-scene="1">
+        <div class={s.water} data-water="">{for (i in 0..5) <i class={s.streak} data-streak=""></i>}<i class={s.ring} data-ring=""></i></div>
+        <div class={s.title} data-title="">{for (i in 0..name.length) <span class={s.letter} data-letter="">{name.substring(i, 1)}</span>}<i class={s.footLine} data-base=""></i></div>
+        <span class={s.welcome} data-welcome="">{tr(fr: "Bienvenue dans", en: "Welcome to")}</span>
+        <div class={s.seat} data-seat=""><Seated/></div>
+        <Lash/>
+    </div>;
+}
+
+export fun App(): Node {
+    listen();
+    const root = <main class={s.visit} aria-label={tr(fr: "Bienvenue dans LilyFrame", en: "Welcome to LilyFrame")}>
+        <canvas class={s.lake} data-lake="" aria-hidden="true"></canvas>
+        <div class={s.scene} data-scene="0"><div class={s.seat} data-seat="" style={{"opacity": "0"}}><Seated/></div><Lash/></div>
+        <Flat/>
+        <div class={s.scene} data-scene="2"></div>
+        <div class={s.scene} data-scene="3"><p class={s.big}>{"LilyFrame"}</p></div>
+        <div class={s.scene} data-scene="4"><Board/></div>
+        <div class={s.scene} data-scene="5"><Gestures/></div>
+        <div class={s.scene} data-scene="6"><Film over={skips}/></div>
+        <div class={s.scene} data-scene="7">{if (sitesThere()) <Sites/>}</div>
+        <div class={s.quiet} data-sounds=""></div>
+        <svg class={s.veil} data-cover="" aria-hidden="true"><path data-veil="0"/><path data-veil="1"/></svg>
+        <Bar plays={plays}/>
+        <div data-aside="" class={s.aside(here: isWritten())}>
+            <p class={s.says(seen: lineSeen())} role="status">{sentence()}</p>
+            <div class={s.dots} role="group" aria-label={tr(fr: "Les styles", en: "The styles")}>{for (i in order()) <button type="button" class={s.dot(here: sceneNow() == i)} aria-label={steps()[i]} aria-current={if (sceneNow() == i) "step" else "false"} title={steps()[i]} onClick={fun(e: Event) { go(i); }}><i class={s.mark(here: sceneNow() == i)}></i></button>}</div>
+            <button type="button" class={s.go} onClick={fun(e: Event) { onward(); }}>{tr(fr: "Continuer", en: "Continue")}</button>
+        </div>
+    </main>;
+    effect { awaken(root, inFrench()); }
+    return root;
+}

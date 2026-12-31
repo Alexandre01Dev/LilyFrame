@@ -1,0 +1,50 @@
+import sums.{mix, held, sine, cosine, grown, ease};
+import lily.{Pose};
+import acting.{hump, knock, leaps};
+
+// How she goes from one world to another, in beats of the music: into a pond and out of the next, through a hoop. The three cuts of the clip are made with it
+// (first.fletx, journey.fletx, blend.fletx).
+
+/// How long before the beat a way opens, and how long after it the new world is everywhere.
+export const OPENS = 1.1;
+export const DONE = 0.62;
+/// How high the middle of a hoop is, how wide it is; how wide a pond is.
+export const HOOP_Y = 7.0;
+export const HOOP = 4.7;
+export const POND = 3.3;
+
+/// Her middle is at (x, y).
+export fun put(p: Pose, x: Float, y: Float): Pose { p.x = 100.0 * x; p.y = 100.0 * y - 400.0; return p; }
+export fun arrow(rot: Float): Pose { const p = leaps(rot, 0.0); p.tete = -14.0; p.m1x = 40.0; p.m1y = -262.0; p.m1z = 44.0; p.m2x = 10.0; p.m2y = -255.0; p.m2z = -44.0; p.p1x = -16.0; p.p1y = -10.0; p.p2x = 10.0; p.p2y = -20.0; return p; }
+/// She gathers herself; until: when she leaves.
+export fun crouches(x: Float): Pose { const p = Pose(); p.hh = 142.0; p.lean = 15.0; p.tete = -10.0; p.m1x = -100.0; p.m1y = 120.0; p.m2x = -140.0; p.m2y = 110.0; p.px = 14.0; return put(p, x, 4.0); }
+/// Head first into the pond, at the beat w.
+export fun dives(b: Float, w: Float, x0: Float, x1: Float): Pose {
+    const q: Float = (b - w + 0.75) / 0.75;
+    const p = arrow(mix(8.0, 172.0, ease(0.12, 0.92, q)));
+    p.ferme = if (q > 0.8) 1.0 else 0.0;
+    p.gueule = 0.4 * hump(q, 0.0, 0.8);
+    return put(p, mix(x0, x1, held(q, 0.0, 1.0)), if (q < 1.0) mix(4.0, 1.0, q) + 25.0 * q * (1.0 - q) else 1.0 - 34.0 * (q - 1.0));
+}
+/// Out of the pond of the other world, once over, and onto her leaf.
+export fun bursts(b: Float, w: Float, x1: Float, x2: Float): Pose {
+    const q: Float = held((b - w - 0.42) / 0.98, 0.0, 1.0);
+    const p = arrow(360.0 * ease(0.38, 0.92, q));
+    if (q > 0.40) { p.hh = 200.0; p.p1x = 70.0; p.p1y = 90.0; p.p2x = 40.0; p.p2y = 96.0; p.m1x = 120.0; p.m1y = 40.0; p.m2x = 90.0; p.m2y = 60.0; }
+    p.gueule = 0.5 * hump(q, 0.05, 0.7);
+    return put(p, mix(x1, x2, ease(0.0, 1.0, q) * 0.4 + 0.6 * q), mix(-5.0, 4.0, q) + 43.0 * q * (1.0 - q));
+}
+/// Through a hoop that stands between two leaves.
+export fun hops(b: Float, w: Float, x1: Float, x2: Float): Pose {
+    const q: Float = held((b - w + 0.75) / 1.5, 0.0, 1.0);
+    const p = leaps(82.0 * ease(0.0, 0.34, q) * (1.0 - ease(0.66, 0.98, q)), -6.0);
+    p.gueule = 0.45 * hump(q, 0.1, 0.9);
+    return put(p, mix(x1, x2, q), 4.0 + 12.0 * q * (1.0 - q));
+}
+/// She has just landed: squashed, then up again.
+export fun squashes(p: Pose, b: Float, w: Float): Pose { const k: Float = knock(b, w, 4.5); p.ec = max(p.ec, 1.1 * k); p.hh = p.hh - 70.0 * k; return p; }
+export fun cheers(b: Float): Pose { const p = Pose(); p.m1x = 170.0; p.m1y = -206.0; p.m2x = -160.0; p.m2y = -206.0; p.m1z = 90.0; p.m2z = -90.0; p.h1 = 0.12; p.h2 = -0.12; p.tete = -12.0; p.ferme = 2.0; p.gueule = 0.65; p.hh = 246.0; p.p1x = 88.0; p.p2x = -76.0; p.y = 70.0 * hump(b, 33.0, 33.6); return p; }
+
+/// The end of the fall, and the first two beats on the leaf.
+export fun falls(b: Float): Pose { const q: Float = (b - 31.4) / 0.6; const p = arrow(mix(200.0, 360.0, ease(0.0, 0.85, q))); p.gueule = 0.9; return put(p, 0.0, 4.0 + 26.0 * (1.0 - q)); }
+export fun landsThere(b: Float): Pose { const p = Pose(); p.m1x = 170.0; p.m1y = 30.0; p.m1z = 60.0; p.m2x = -160.0; p.m2y = 36.0; p.m2z = -60.0; p.p1x = 104.0; p.p2x = -92.0; p.ir = 1.12; return squashes(p, b, 32.0); }

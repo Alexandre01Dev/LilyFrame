@@ -1,0 +1,94 @@
+include std.dom;
+
+// The music of the film; and the small sounds, when there are any (HAVE: which files there are in sounds/, « pop » for pop.wav. None for now: those that were made
+// by calculation were not good enough, and silence is better.) Froglet has no word for "play": a sound that is loaded plays as soon as it is told it may (autoplay), at once, and only once; so each one that has
+// been heard is replaced by a new one, ready for the next time. LilyFrame keeps sixteen players at most: only what the scene needs is kept ready.
+// In the canvas version nothing plays inside the page: it says the name of the sound in its title, and the page around it plays it (voir.html).
+
+store { loud: Bool = false }
+export fun isLoud(): Bool { return loud(); }
+
+/// Those there are (sounds/*.wav, made by Codex).
+const HAVE: List<String> = ["pop", "press", "hold", "done", "tick0", "tick1", "day", "moon", "boing", "pick", "throw", "letter0", "letter1", "letter2", "letter3", "letter4", "letter5", "letter6", "letter7", "letter8", "string0", "string1", "string2", "string3", "string4", "string5", "tongue", "gulp", "croak", "gust", "shoot", "bite", "plop", "splash", "veil0", "veil1", "veil2", "veil3", "veil4", "veil5"];
+
+var room: Element? = null;
+var ready: Map<String, Element> = {};
+var wanted: List<String> = [];
+var said: Int = 0;
+var title: String = "";
+var lately: String = "";
+var music: Element? = null;
+var musicAt: Float = -1.0;
+var now: Float = 0.0;
+fun apart(): Bool { return location.search.contains("canvas"); }
+
+export fun soundMade(root: Element) { room = root; }
+fun made(name: String): Element? {
+    const r = room;
+    if (r == null) { return null; }
+    const e: Element = <audio preload="auto" src={"sounds/" + name + (if (name.contains(".")) "" else ".wav")}></audio>;
+    r.append(e);
+    return e;
+}
+/// (what was said a moment ago stays in the title: two sounds may come in one picture)
+fun tells(what: String) {
+    if (title == "") { title = document.title; }
+    said = said + 1;
+    const mine = said;
+    lately = lately + " " + str(said) + ":" + what;
+    document.title = "sound" + lately;
+    setTimeout(fun() { if (said == mine) { lately = ""; document.title = title; } }, 160);
+}
+/// These will be needed.
+export fun prime(needed: List<String>) {
+    const names: List<String> = [];
+    for (n in needed) { if (HAVE.contains(n)) { names.add(n); } }
+    wanted = names;
+    if (!loud() || apart()) { return; }
+    const old: List<String> = [];
+    for (n in ready) { if (!names.contains(n)) { old.add(n); } }
+    for (n in old) { const e = ready.get(n); e?.removeAttribute("src"); e?.remove(); ready.remove(n); }
+    for (n in names) { if (ready.get(n) == null) { const e = made(n); if (e != null) { ready.set(n, e); } } }
+}
+export fun sfx(name: String) {
+    if (!loud() || !HAVE.contains(name)) { return; }
+    if (apart()) { tells(name); return; }
+    const e = ready.get(name) ?? made(name);
+    if (e == null) { return; }
+    e.setAttribute("autoplay", "");
+    ready.remove(name);
+    setTimeout(fun() { if (wanted.contains(name) && ready.get(name) == null) { const next = made(name); if (next != null) { ready.set(name, next); } } }, 60);
+    setTimeout(fun() { e.removeAttribute("src"); e.remove(); }, 2600);
+}
+export fun loudly(so: Bool) {
+    setLoud(so);
+    if (so) { prime(wanted); }
+    // (the film goes on without its music; when one wants it back, it is taken up where the film is)
+    if (apart()) { tells(if (so) "aloud" else "hush"); return; }
+    if (!so) { stopMusic(); } else if (upTo >= 0.0) { playsFrom(upTo + 0.12); }
+}
+/// Where the film is, in seconds; below zero: it is not there.
+var upTo: Float = -1.0;
+export fun musicIs(at: Float) { upTo = at; }
+
+/// The film's music. It is asked for by a click, so it may be heard whatever was chosen for the small sounds.
+export fun playMusic() {
+    stopMusic();
+    setLoud(true);
+    if (apart()) { tells("music"); musicAt = now + 0.12; return; }
+    playsFrom(0.0);
+}
+fun playsFrom(at: Float) {
+    const e = made(if (at > 0.0) "music.m4a#t=" + at.toFixed(2) else "music.m4a");
+    if (e == null) { return; }
+    music = e;
+    musicAt = -1.0;
+    e.addEventListener("playing", fun(x: Event) { if (musicAt < 0.0 && music == e) { musicAt = now + 0.05 - at; } });
+    e.setAttribute("autoplay", "");
+}
+export fun stopMusic() { if (musicAt >= 0.0 && apart()) { tells("silence"); }; musicAt = -1.0; const e = music; music = null; if (e != null) { e.removeAttribute("src"); e.remove(); } }
+/// In the canvas version the page around it is asked first: it lets a sound be heard only after a click.
+export fun musicWaits(): Bool { return apart(); }
+/// Where the music is, in seconds; below zero when there is none.
+export fun musicTime(): Float { return if (musicAt < 0.0) -1.0 else now - musicAt; }
+export fun soundLive(at: Float) { now = at; }

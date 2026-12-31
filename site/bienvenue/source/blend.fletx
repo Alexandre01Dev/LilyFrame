@@ -1,0 +1,72 @@
+import sums.{mix, held, sine, cosine, ease};
+import lily.{Pose};
+import acting.{leaps, disco, waves, robot, jumps};
+import ways.{HOOP_Y, put, crouches, dives, bursts, hops, squashes, cheers, falls, landsThere};
+import cut.{Cut};
+
+// The blend: the styles that change where she stands, on the beat, as in the first cut; and between the great moments a pond or a hoop, as in the journey.
+
+export fun blendCut(): Cut {
+    return Cut(
+        [31.585, 36.0, 38.0, 40.0, 42.0, 44.0, 51.0, 53.0, 56.0, 57.0, 58.0],
+        [0, 1, -1, 2, -1, 2, 2, 2, -1, -1, -1],
+        [0.0, 9.0, 0.0, 27.0, 0.0, 45.0, 67.0, 95.0, 0.0, 0.0, 0.0],
+        [0, 1, 13, 10, 2, 0, 5, 20, 6, 4, 0],
+        [-7, 1, 9, -23, -21, -100, 4, 8, -19, -2, 0],
+        [0.0, 18.0, 18.0, 36.0, 36.0, -1.0, -1.0, 107.0, 107.0, 107.0, 107.0]);
+}
+/// Where she is and what she does at the beat b.
+export fun blendActs(b: Float): Pose {
+    // a clear day
+    if (b < 32.0) { return falls(b); }
+    if (b < 33.0) { return landsThere(b); }
+    if (b < 34.0) { return cheers(b); }
+    if (b < 34.95) { return disco(b, 24.0); }
+    if (b < 35.25) { return crouches(0.0); }
+    if (b < 36.42) { return dives(b, 36.0, 0.0, 9.0); }
+    // ink, then cubes
+    if (b < 37.4) { return bursts(b, 36.0, 9.0, 18.0); }
+    if (b < 38.0) { const p = waves(b, 24.0); p.x = 1800.0; return squashes(p, b, 37.4); }
+    if (b < 38.95) { const p = robot(b - 38.0 + 4.0, 10.0); p.x = p.x + 1800.0; return p; }
+    if (b < 39.25) { return crouches(18.0); }
+    if (b < 40.75) { return hops(b, 40.0, 18.0, 36.0); }
+    // wool, then the pocket console
+    if (b < 42.0) { const p = disco(b, 26.0); p.x = 3600.0; return squashes(p, b, 40.75); }
+    if (b < 42.95) { const p = robot(b - 42.0, 0.0); p.x = p.x + 3600.0; return p; }
+    if (b < 43.25) { return crouches(36.0); }
+    if (b < 44.75) { return hops(b, 44.0, 36.0, 54.0); }
+    // the page of her drawings
+    if (b < 50.0) { const p = Pose(); p.x = 100.0 * 54.0; return squashes(p, b, 44.75); }
+    if (b < 50.25) { return crouches(54.0); }
+    if (b < 51.0) { const q: Float = (b - 50.25) / 0.75; const p = leaps(82.0 * ease(0.0, 0.7, q), -6.0); p.gueule = 0.4; return put(p, mix(54.0, 67.0, q), mix(4.0, HOOP_Y, q) + 3.0 * q * (1.0 - q)); }
+    // cut paper, in one flight
+    if (b < 53.0) { const p = leaps(82.0, -6.0); p.spin = 360.0 * ease(51.5, 52.6, b); p.gueule = 0.4; return put(p, 67.0 + 14.0 * (b - 51.0), HOOP_Y + 0.7 * sine(3.14159265 * (b - 51.0))); }
+    if (b < 53.85) { const q: Float = (b - 53.0) / 0.85; const p = leaps(82.0 * (1.0 - ease(0.2, 0.95, q)), -6.0); return put(p, mix(95.0, 107.0, q), mix(HOOP_Y, 4.0, q * q)); }
+    // letters, light, chrome; then all of them
+    if (b < 56.0) { const p = waves(b, 18.0); p.x = 10700.0; return squashes(p, b, 53.85); }
+    if (b < 57.0) { const p = robot(b - 56.0 + 2.0, 16.0); p.x = p.x + 10700.0; return p; }
+    if (b < 58.0) { const p = jumps(b - 57.0 + 0.36, 24.0); p.x = 10700.0; return p; }
+    const p = disco(b, 20.0);
+    p.x = 10700.0;
+    return p;
+}
+
+/// From where one looks: from which side, how high. It is the same for the two worlds of a crossing, so that they lie on each other.
+export fun blendSide(b: Float): Float {
+    if (b > 50.9 && b < 53.1) { return -41.0 - 10.0 * cosine(3.14159265 * (b - 51.0)); }
+    var side: Float = 20.0;
+    if (b < 36.0) { side = mix(46.0, 20.0, ease(32.0, 35.0, b)); }
+    if (b >= 38.0 && b < 39.0) { side = 8.0; }
+    if (b >= 42.0 && b < 43.0) { side = 0.0; }
+    // (from the side she is the drawing itself)
+    if (b > 44.0 && b < 51.0) { side = 0.0; }
+    if (b > 53.0) { side = if (b < 56.0) mix(14.0, 30.0, ease(54.4, 56.0, b)) else if (b < 57.0) 34.0 else 20.0; }
+    var behind: Float = ease(38.9, 39.75, b) * (1.0 - ease(40.45, 41.5, b)) + ease(42.9, 43.75, b) * (1.0 - ease(44.4, 45.0, b));
+    if (b > 49.9) { behind = ease(49.95, 50.8, b) * (1.0 - ease(53.3, 54.4, b)); }
+    return mix(side, -51.0, behind);
+}
+export fun blendHigh(b: Float): Float {
+    if (b < 33.0) { return mix(5.0, 58.0, 1.0 - ease(31.8, 32.8, b)); }
+    if (b >= 57.0 && b < 58.0) { return mix(0.0, 20.0, b - 57.0); }
+    return mix(5.0, 31.0, ease(34.85, 35.65, b) * (1.0 - ease(36.40, 37.15, b)));
+}

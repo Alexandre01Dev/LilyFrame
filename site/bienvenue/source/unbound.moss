@@ -1,0 +1,39 @@
+// The window of Unbound Browser, with its own measures (its styles/window.moss): a strip of 40, a bar of 44, tabs of 210 by 32.
+@keyframes along { from { left: -35% } to { left: 100% } }
+style window { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: none; direction: column; color: #10202B; font: 400 15px 1.4 Fira, sans-serif; variant there { display: flex } }
+style sheet { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #F3FAFD; opacity: 0; transition: opacity 420ms 260ms; variant set { opacity: 1 } }
+style strip { position: relative; display: flex; align: center; flex: none; height: 40px; padding: 4px 132px 0 70px; gap: 4px; background: linear-gradient(90deg, #A9D3F5, #A8E3D6); app-region: drag; transform: translate(0, -44px); transition: transform 460ms cubic-bezier(0.2, 1.2, 0.4, 1); variant set { transform: translate(0, 0) } }
+style tabs { display: flex; align: center; flex: 0 1 auto; min-width: 0; gap: 3px }
+style tab { app-region: no-drag; flex: 0 1 auto; width: 210px; min-width: 60px; display: flex; align: center; height: 32px; padding: 0 5px 0 11px; radius: 10px; color: #33505F; cursor: default; position: relative; opacity: 0; transform: translate(0, 14px) scale(0.7); transition: opacity 180ms, transform 420ms cubic-bezier(0.3, 1.7, 0.5, 1), background 160ms
+    :hover { background: rgba(255, 255, 255, 0.35) }
+    :focus { outline: 2px solid #1767B3 }
+    variant set { opacity: 1; transform: translate(0, 0) scale(1) }
+    variant lit { background: rgba(255, 255, 255, 0.82); color: #10202B; shadow: 0 1px 3px rgba(16, 32, 43, 0.2); :hover { background: rgba(255, 255, 255, 0.82) } }
+}
+style chip { flex: none; width: 16px; height: 16px; margin-right: 8px; radius: 4px; color: #FFFFFF; font-size: 11px; font-weight: 500; line-height: 16px; text-align: center }
+style name { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+style shut { flex: none; width: 22px; height: 22px; padding: 1px; border: 0; radius: 6px; background: none; color: inherit; opacity: 0.65; cursor: pointer; :hover { background: rgba(16, 32, 43, 0.12); opacity: 1 } :focus { outline: 2px solid #1767B3 } }
+style plus { app-region: no-drag; flex: none; width: 30px; height: 30px; padding: 5px; border: 0; radius: 10px; background: none; color: #33505F; cursor: pointer; opacity: 0; transform: scale(0.2); transition: opacity 160ms, transform 420ms cubic-bezier(0.3, 1.9, 0.5, 1); :hover { background: rgba(255, 255, 255, 0.4) } :active { transform: scale(0.86) } :focus { outline: 2px solid #1767B3 } variant set { opacity: 1; transform: scale(1) } }
+style bar { position: relative; display: flex; align: center; flex: none; gap: 4px; height: 44px; padding: 0 8px; background: #EAF6FB; border-bottom: 1px solid #C9DEE8; transform: translate(0, -90px); transition: transform 520ms cubic-bezier(0.2, 1.2, 0.4, 1) 120ms; variant set { transform: translate(0, 0) } }
+style tool { flex: none; width: 32px; height: 32px; padding: 6px; border: 0; radius: 10px; background: none; color: #10202B; cursor: pointer; opacity: 0; transform: scale(0.2); transition: opacity 160ms, transform 460ms cubic-bezier(0.3, 1.9, 0.5, 1); :hover { background: #D3E8F1 } :active { transform: scale(0.86) } :focus { outline: 2px solid #1767B3 } variant set { opacity: 1; transform: scale(1) } variant off { opacity: 0.35 } }
+style icon { display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5px }
+style field { flex: 1 1 0; min-width: 120px; display: flex; align: center; height: 33px; margin: 0 4px; padding: 0 9px 0 5px; background: #FFFFFF; border: 1px solid #C9DEE8; radius: 10px; opacity: 0; transform: scale(0.04, 1); transform-origin: 0 50%; transition: opacity 120ms, transform 620ms cubic-bezier(0.2, 0.9, 0.2, 1); :focus-within { border-color: #1767B3 } variant set { opacity: 1; transform: scale(1, 1) } }
+style lock { flex: none; width: 27px; height: 27px; padding: 3px; color: #4F6675 }
+style text { flex: 1 1 0; min-width: 0; height: 29px; padding: 0 6px; border: 0; background: none; outline: none; color: #10202B; font: 400 15px 1.3 Fira, sans-serif }
+style engine { flex: none; height: 24px; margin: 0 2px; padding: 0 10px; radius: 12px; background: #D3E8F1; font-size: 13px; line-height: 24px; opacity: 0; transition: opacity 400ms; variant set { opacity: 1 } }
+style progress { position: absolute; left: 0; bottom: -1px; width: 35%; height: 2px; radius: 1px; background: #1767B3; animation: along 1.1s ease-in-out infinite }
+style place { position: relative; flex: 1 1 0; min-height: 0 }
+style none { position: absolute; left: 0; right: 0; top: 38%; margin: 0; text-align: center; color: #33505F; font-size: 24px }
+
+// ---- What is said over it. ----
+style scrim { position: absolute; z-index: 1; left: 0; top: 0; width: 100%; height: 100% }
+style card { display: block; position: absolute; z-index: 3; right: 6vw; top: 50%; width: min(460px, 88vw); padding: 34px 34px 28px; radius: 28px; background: #07161B; color: #EFF7F2; opacity: 0; transform: translate(60px, -50%) scale(0.9); pointer-events: none; transition: opacity 200ms, transform 520ms cubic-bezier(0.2, 1.4, 0.4, 1); variant set { opacity: 1; transform: translate(0, -50%) scale(1); pointer-events: auto } }
+style title { margin: 0 0 14px; font-size: 30px; line-height: 1.15; font-weight: 500; letter-spacing: -0.02em }
+style words { margin: 0 0 14px; font-size: 18px; line-height: 1.5; color: #D5E6DF }
+style push { height: 48px; padding: 0 24px; margin: 8px 0 0; border: 0; radius: 24px; background: #FFCF5C; color: #07161B; font: 500 18px 1 Fira, sans-serif; cursor: pointer; transition: transform 260ms cubic-bezier(0.3, 1.6, 0.5, 1); :hover { transform: scale(1.05) } :active { transform: scale(0.95) } :focus { outline: 3px solid #EFF7F2 } variant quiet { background: #12303A; color: #EFF7F2 } }
+style guide { display: block; position: absolute; z-index: 2; right: 0; top: 85px; bottom: 0; width: 320px; padding: 26px 24px; overflow-y: auto; background: #07161B; color: #EFF7F2; transform: translate(340px, 0); transition: transform 460ms cubic-bezier(0.2, 1, 0.3, 1); variant set { transform: translate(0, 0) } }
+style part { display: block; margin: 0 0 26px; opacity: 0.4; transition: opacity 300ms; variant lit { opacity: 1 } }
+style head { margin: 0 0 8px; font-size: 21px; line-height: 1.25; font-weight: 500 }
+style small { margin: 0; font-size: 16px; line-height: 1.5; color: #D5E6DF }
+style figure { display: block; margin: 12px 0 0; font-size: 34px; line-height: 1.1; font-weight: 500; color: #FFCF5C; letter-spacing: -0.02em }
+style about { display: block; font-size: 15px; line-height: 1.4; color: #D5E6DF }

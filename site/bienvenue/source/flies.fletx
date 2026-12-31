@@ -1,0 +1,187 @@
+include std.dom;
+include std.webgl;
+include std.webgl.names as GL;
+import tool.{Tool};
+
+// The fireflies. Each one is a point that the graphics card moves by itself: it wanders, or holds its place in a letter, and goes away
+// from the hand. The program only says where the places are, where the hand is, and what time it is.
+
+/// Eight numbers for each: its place in a letter (x below zero: none), when it lights up, how long it waits before it goes there, what makes it
+/// unlike the others, its size, whether it is the dot that the frog wants, nothing.
+export const EACH = 8;
+
+const MOVE = "#version 300 es\n" +
+    "precision highp float; in vec4 was, home, own; out vec4 now;\n" +
+    "uniform float T, dt, G, near_, still; uniform vec4 hand, gust; uniform vec2 D; uniform float Y;\n" +
+    "void main() {\n" +
+    "  gl_Position = vec4(0.); gl_PointSize = 1.; vec2 p = was.xy, v = was.zw; float s = own.x;\n" +
+    "  if (T < home.z || still > .5) { now = was; return; }\n" +
+    "  vec2 a; float u = T - G - home.w;\n" +
+    "  if (home.x < 0. || u < 0.) {\n" +
+    "    float w = 6.283 * (sin(p.x * .0042 + T * .27 + s * 5.) + cos(p.y * .0061 - T * .21 + s * 9.)) * .5; vec2 to = vec2(cos(w), sin(w) * .7) * (16. + 26. * fract(s * 7.31));\n" +
+    "    a = (to - v) * 1.7; a.x += (max(0., 30. - p.x) - max(0., p.x - D.x + 30.)) * 3.; a.y += (max(0., 34. - p.y) - max(0., p.y - Y + 16.)) * 4.;\n" +
+    "  } else {\n" +
+    "    vec2 to = home.xy + vec2(sin(T * 1.7 + s * 40.), cos(T * 1.3 + s * 23.)) * 1.1 - p; float l = length(to) + 1e-3;\n" +
+    // it gathers itself first, a little backwards, then goes
+    "    if (u < .30) a = -to / l * 420. - v * 3.; else { float k = mix(7., 40., smoothstep(.3, 1.3, u)); a = to * k - v * 1.42 * sqrt(k); }\n" +
+    "  }\n" +
+    "  vec2 off = p - hand.xy; float l = length(off) + 1e-3, q = max(0., 1. - l / 104.) * near_; a += (off / l * 9200. + hand.zw * 5.) * q * q;\n" +
+    "  off = p - gust.xy; l = length(off) + 1e-3; float age = T - gust.z, f = (l - age * 900.) / 80.; if (age < 1.6) a += off / l * gust.w * 9500. * exp(-f * f) * exp(-age * 2.);\n" +
+    "  v += a * dt; float fast = length(v); if (fast > 1500.) v *= 1500. / fast; now = vec4(p + v * dt, v);\n" +
+    "}";
+const NOTHING = "#version 300 es\nprecision highp float; out vec4 o; void main() { o = vec4(0.); }";
+
+const SHOW = "#version 300 es\n" +
+    "precision highp float; in vec4 was, home, own; out vec4 ink; uniform float T, K, Y, back, dot_, still, G; uniform vec2 D; uniform vec3 eye; uniform vec3 sheen;\n" +
+    "void main() {\n" +
+    "  float s = own.x, age = T - home.z, lit = smoothstep(0., .5, age) * (1. + 1.6 * exp(-max(age, 0.) * 3.2)), sits = home.x < 0. ? 0. : smoothstep(.6, 1.7, T - G - home.w);\n" +
+    "  float beat = .5 + .5 * sin(T * (1.1 + 1.7 * fract(s * 3.7)) + s * 60.), a = lit * mix(.16 + .84 * beat * beat, .80 + .20 * beat, max(sits, still)) * (own.z > .5 ? dot_ : 1.);\n" +
+    "  vec2 p = was.xy; float r = own.y * mix(1., 1. + length(was.zw) / 1700., 1. - sits);\n" +
+    "  if (back > .5) { p.y = 2. * Y - p.y; a *= 1.5; r *= 1.25; }\n" +
+    "  vec3 c = mix(vec3(1., .81, .36), mix(vec3(1., .62, .27), vec3(.80, .92, .42), step(.5, fract(s * 13.7))), .55 * fract(s * 29.3)); ink = vec4(c, a);\n" +
+    // one light goes through the name, once, when the last of them has landed
+    "  float band = (p.x + (p.y - sheen.y) * .5 - sheen.x) / 88.; if (sheen.z > 0. && home.x > 0.) { float g = exp(-band * band) * sheen.z; ink.a *= 1. + 1.5 * g; ink.rgb = mix(ink.rgb, vec3(1., .98, .9), .6 * g); r *= 1. + .55 * g; }\n" +
+    "  p = (p - eye.xy) * eye.z + D * .5; r *= eye.z; gl_Position = vec4(p.x / D.x * 2. - 1., (p.y / D.y * 2. - 1.) * (back > .5 ? 1. : -1.), 0., 1.); gl_PointSize = a < .004 ? 0. : r * K;\n" +
+    "}";
+const GLOW = "#version 300 es\n" +
+    "precision highp float; in vec4 ink; out vec4 o; void main() {\n" +
+    "  float r = length(gl_PointCoord - .5) * 2.; if (r > 1.) discard; float d = 1. - r, halo = .30 * d * d * exp(-r * r * 3.), core = exp(-r * r * 26.);\n" +
+    "  vec3 c = ink.rgb * halo + mix(ink.rgb, vec3(1., .97, .84), .72) * core; o = vec4(c * ink.a, 0.);\n" +
+    "}";
+
+/// A program that says where the points go next, and draws nothing.
+class Mover {
+    var tool: Tool
+    init(gl: WebGL2RenderingContext) {
+        this.tool = Tool(gl, MOVE, NOTHING);
+        const p = this.tool.program;
+        if (p != null) { gl.transformFeedbackVaryings(p, ["now"], GL.INTERLEAVED_ATTRIBS); name(gl, p); }
+    }
+}
+fun name(gl: WebGL2RenderingContext, p: WebGLProgram) {
+    gl.bindAttribLocation(p, 0, "was");
+    gl.bindAttribLocation(p, 1, "home");
+    gl.bindAttribLocation(p, 2, "own");
+    gl.linkProgram(p);
+    if (gl.getProgramParameter(p, GL.LINK_STATUS) != true) { console.error(gl.getProgramInfoLog(p) ?? ""); }
+}
+
+export class Flies {
+    var gl: WebGL2RenderingContext
+    var mover: Mover
+    var shown: Tool
+    var states: List<WebGLBuffer?> = []
+    var homes: WebGLBuffer?
+    var ways: List<WebGLVertexArrayObject?> = []
+    var plain: WebGLVertexArrayObject?
+    var turn: Int = 0
+    var count: Int = 0
+    var w: Float = 1.0
+    var h: Float = 1.0
+    var horizon: Float = 1.0
+    /// The hand: where, how fast, and whether it is there; the last gust: where, when, how strong.
+    var handX: Float
+    var handY: Float
+    var handU: Float = 0.0
+    var handV: Float = 0.0
+    var here: Float = 0.0
+    var gustX: Float = 0.0
+    var gustY: Float = 0.0
+    var gustAt: Float
+    var gustBy: Float = 0.0
+    /// The camera (Pond), and the light that goes through the name: where it is, and how strong.
+    var eyeX: Float = 0.0
+    var eyeY: Float = 0.0
+    var eyeZ: Float = 1.0
+    var sheenX: Float = 0.0
+    var sheenY: Float = 0.0
+    var sheen: Float = 0.0
+    /// When they gather, how much of the dot is there, and nothing moves (1) for who wants less motion.
+    var gather: Float = 1000000.0
+    var spot: Float = 1.0
+    var still: Float = 0.0
+
+    init(gl: WebGL2RenderingContext) {
+        this.gl = gl;
+        this.handX = -999.0;
+        this.handY = -999.0;
+        this.gustAt = -9.0;
+        this.mover = Mover(gl);
+        this.shown = Tool(gl, SHOW, GLOW);
+        const p = this.shown.program;
+        if (p != null) { name(gl, p); }
+        this.homes = gl.createBuffer();
+        for (i in 0..2) { this.states.add(gl.createBuffer()); this.ways.add(gl.createVertexArray()); }
+        this.plain = null;
+    }
+    /// Those there are: where each begins (four numbers: its place, its speed), and its eight numbers. began: their places are new too.
+    fun give(places: List<Float>, homes: List<Float>, began: Bool) {
+        const gl = this.gl;
+        this.count = Int(Float(homes.length) / Float(EACH) + 0.5);
+        gl.bindBuffer(GL.ARRAY_BUFFER, this.homes);
+        gl.bufferData(GL.ARRAY_BUFFER, Float32Array(homes), GL.STATIC_DRAW);
+        if (!began) { gl.bindBuffer(GL.ARRAY_BUFFER, null); return; }
+        const all = Float32Array(places);
+        for (i in 0..2) {
+            gl.bindVertexArray(this.ways[i]);
+            gl.bindBuffer(GL.ARRAY_BUFFER, this.states[i]);
+            gl.bufferData(GL.ARRAY_BUFFER, all, GL.DYNAMIC_COPY);
+            gl.enableVertexAttribArray(0);
+            gl.vertexAttribPointer(0, 4, GL.FLOAT, false, 0, 0);
+            gl.bindBuffer(GL.ARRAY_BUFFER, this.homes);
+            gl.enableVertexAttribArray(1);
+            gl.vertexAttribPointer(1, 4, GL.FLOAT, false, EACH * 4, 0);
+            gl.enableVertexAttribArray(2);
+            gl.vertexAttribPointer(2, 4, GL.FLOAT, false, EACH * 4, 16);
+        }
+        gl.bindVertexArray(null);
+        gl.bindBuffer(GL.ARRAY_BUFFER, null);
+    }
+    fun look(x: Float, y: Float, z: Float) { this.eyeX = x; this.eyeY = y; this.eyeZ = z; }
+    fun step(time: Float, dt: Float) {
+        const gl = this.gl;
+        const t = this.mover.tool;
+        t.begin();
+        t.one("T", time);
+        t.one("dt", dt);
+        t.one("G", this.gather);
+        t.one("Y", this.horizon);
+        t.one("near_", this.here);
+        t.one("still", this.still);
+        t.two("D", this.w, this.h);
+        t.four("hand", this.handX, this.handY, this.handU, this.handV);
+        t.four("gust", this.gustX, this.gustY, this.gustAt, this.gustBy);
+        gl.bindVertexArray(this.ways[this.turn]);
+        gl.bindBufferBase(GL.TRANSFORM_FEEDBACK_BUFFER, 0, this.states[1 - this.turn]);
+        gl.enable(GL.RASTERIZER_DISCARD);
+        gl.beginTransformFeedback(GL.POINTS);
+        gl.drawArrays(GL.POINTS, 0, this.count);
+        gl.endTransformFeedback();
+        gl.disable(GL.RASTERIZER_DISCARD);
+        gl.bindBufferBase(GL.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+        gl.bindVertexArray(null);
+        this.turn = 1 - this.turn;
+    }
+    /// Draws them over what is there; back: as the water sees them. dots: how many of the picture's pixels in a pixel of the page.
+    fun draw(time: Float, dots: Float, back: Bool) {
+        const gl = this.gl;
+        const t = this.shown;
+        t.begin();
+        t.one("T", time);
+        t.one("K", dots);
+        t.one("Y", this.horizon);
+        t.one("G", this.gather);
+        t.one("back", if (back) 1.0 else 0.0);
+        t.one("dot_", this.spot);
+        t.one("still", this.still);
+        t.two("D", this.w, this.h);
+        gl.uniform3f(t.at("eye"), this.eyeX, this.eyeY, this.eyeZ);
+        gl.uniform3f(t.at("sheen"), this.sheenX, this.sheenY, this.sheen);
+        gl.enable(GL.BLEND);
+        gl.blendFunc(GL.ONE, GL.ONE);
+        gl.bindVertexArray(this.ways[this.turn]);
+        gl.drawArrays(GL.POINTS, 0, this.count);
+        gl.bindVertexArray(null);
+        gl.disable(GL.BLEND);
+    }
+}

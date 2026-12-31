@@ -1,0 +1,17 @@
+// Seven tiles to touch (gestures.fletx puts them in place and moves them).
+page { * { box-sizing: border-box } }
+style all { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #FFCF5C; overflow: hidden }
+style tile { position: absolute; left: 0; top: 0; overflow: hidden; border: 0; padding: 0; margin: 0; color: #07161B; font-family: Fira, sans-serif; cursor: pointer; :focus { outline: 4px solid #07161B; outline-offset: 3px } }
+style track { position: absolute; left: 0; top: 0; overflow: hidden; pointer-events: none }
+style letter { position: absolute; left: 0; top: 0; width: 100px; height: 100px; radius: 26px; display: flex; align: center; justify: center; font-weight: 500; font-size: 58px; line-height: 1; color: #07161B; pointer-events: none }
+style round { position: absolute; left: 0; top: 0; width: 200px; height: 200px; radius: 100px; pointer-events: none }
+style bit { position: absolute; left: 0; top: 0; width: 20px; height: 20px; radius: 10px; opacity: 0; pointer-events: none }
+style drawn { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none }
+style bar { position: absolute; left: 0; top: 0; overflow: hidden; background: #0A3B40; pointer-events: none }
+style fill { position: absolute; left: 0; bottom: 0; width: 100%; background: #EFF7F2 }
+style value { position: absolute; left: 0; width: 100%; bottom: 14px; text-align: center; font-weight: 500; font-size: 26px; line-height: 1; color: #2BB3A3; font-variant-numeric: tabular-nums }
+style card { position: absolute; left: 0; top: 0; radius: 22px; display: flex; align: center; justify: center; font-weight: 500; line-height: 1; color: #07161B; pointer-events: none }
+style reel { position: absolute; left: 0; top: 0; overflow: hidden; pointer-events: none }
+style digits { position: absolute; left: 0; top: 0; width: 100%; font-weight: 500; text-align: center }
+style digit { display: block; width: 100% }
+style sign { position: absolute; left: 0; top: 0; width: 56px; height: 56px; radius: 28px; display: flex; align: center; justify: center; background: #07161B; color: #FFFDF8; font-weight: 500; font-size: 32px; line-height: 1; pointer-events: none }

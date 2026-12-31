@@ -1,0 +1,126 @@
+include std.dom;
+include std.webgl;
+include std.webgl.names as GL;
+import light.{waterLight};
+import tool.{Tool, sheet, texture};
+import flies.{Flies};
+
+// The pond under the visit: the water of LilyFrame's home page, with its own light (light.fletx), and the fireflies over it. What stands over the water is
+// painted a second time, upside down, in a small picture: the water bends it and gives it back.
+
+const WALL = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }";
+/// The lamps of the far shore: where from left to right, how high, how warm, how strong (as in site/home/pond).
+const LAMPS: List<Float> = [0.045, 9.0, 0.9, 0.9, 0.118, 15.0, 0.75, 0.5, 0.332, 7.0, 1.0, 0.75, 0.655, 11.0, 0.2, 0.55, 0.742, 8.0, 0.95, 1.0, 0.872, 13.0, 0.85, 0.6, 0.958, 7.0, 0.1, 0.5];
+
+export class Pond {
+    var gl: WebGL2RenderingContext
+    var canvas: Element
+    var night: Tool
+    var flies: Flies
+    var wall: WebGLVertexArrayObject?
+    var map: WebGLTexture? = null
+    var plate: WebGLFramebuffer? = null
+    var rings: List<Float> = []
+    var ring: Int = 0
+    var w: Float = 1.0
+    var h: Float = 1.0
+    var k: Float = 1.0
+    var q: Float = 0.5
+    var mapW: Int = 1
+    var mapH: Int = 1
+    var horizon: Float = 1.0
+    /// The camera: the point in the middle of the window, and how close it is.
+    var eyeX: Float = 0.0
+    var eyeY: Float = 0.0
+    var eyeZ: Float = 1.0
+    /// How much of the night one sees: 0, only the fireflies.
+    var night_: Float = 1.0
+
+    init(gl: WebGL2RenderingContext, canvas: Element, night: Tool, flies: Flies) {
+        this.gl = gl;
+        this.canvas = canvas;
+        this.night = night;
+        this.wall = gl.createVertexArray();
+        gl.bindVertexArray(this.wall);
+        sheet(gl);
+        gl.bindVertexArray(null);
+        this.map = texture(gl, GL.LINEAR_MIPMAP_LINEAR);
+        this.plate = gl.createFramebuffer();
+        this.flies = flies;
+        for (i in 0..48) { this.rings.add(0.0); }
+    }
+    fun size(w: Float, h: Float, dots: Float) {
+        const gl = this.gl;
+        this.w = w;
+        this.h = h;
+        this.k = dots;
+        this.q = max(0.4, min(1.0, 720.0 / w));
+        this.horizon = Float(Int(h * 0.6));
+        this.canvas.setAttribute("width", str(Int(w * dots + 0.5)));
+        this.canvas.setAttribute("height", str(Int(h * dots + 0.5)));
+        this.mapW = Int(w * this.q) + 1;
+        this.mapH = Int(h * this.q) + 1;
+        gl.bindTexture(GL.TEXTURE_2D, this.map);
+        gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA, this.mapW, this.mapH, 0, GL.RGBA, GL.UNSIGNED_BYTE, null);
+        gl.bindFramebuffer(GL.FRAMEBUFFER, this.plate);
+        gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, this.map, 0);
+        gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+        this.flies.w = w;
+        this.flies.h = h;
+        this.flies.horizon = this.horizon;
+    }
+    /// A ring on the water, where something touches it. It keeps twelve of them.
+    fun touch(x: Float, y: Float, time: Float, strength: Float) {
+        const n = this.ring * 4;
+        this.rings[n] = x;
+        this.rings[n + 1] = y;
+        this.rings[n + 2] = time;
+        this.rings[n + 3] = strength;
+        this.ring = if (this.ring > 10) 0 else this.ring + 1;
+    }
+    fun draw(time: Float) {
+        const gl = this.gl;
+        const scale: Float = max(0.7, min(1.2, this.w / 1440.0));
+        // what the water sees
+        gl.bindTexture(GL.TEXTURE_2D, null);
+        gl.bindFramebuffer(GL.FRAMEBUFFER, this.plate);
+        gl.viewport(0, 0, this.mapW, this.mapH);
+        gl.clearColor(0.0, 0.0, 0.0, 0.0);
+        gl.clear(GL.COLOR_BUFFER_BIT);
+        this.flies.look(this.w / 2.0, this.h / 2.0, 1.0);
+        this.flies.draw(time, this.q, true);
+        gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+        gl.bindTexture(GL.TEXTURE_2D, this.map);
+        gl.generateMipmap(GL.TEXTURE_2D);
+        // the night, the shore, the water
+        gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+        const n = this.night;
+        n.begin();
+        n.whole("R", 0);
+        n.two("D", this.w, this.h);
+        n.one("seen", this.night_);
+        n.one("T", time);
+        gl.uniform3f(n.at("eye"), this.eyeX, this.eyeY, this.eyeZ);
+        n.one("K", this.k);
+        n.one("Y", this.horizon);
+        n.one("S", scale);
+        n.one("F", this.h * 1.24);
+        n.one("M", (this.h - this.horizon) / 430.0 * 1.5);
+        n.one("N", 0.0);
+        n.four("U", 0.0, 0.0, 0.0, 0.0);
+        gl.uniform4fv(n.at("O"), Float32Array(this.rings));
+        const lamps: List<Float> = [];
+        for (i in 0..7) { lamps.add(LAMPS[i * 4] * this.w); lamps.add(LAMPS[i * 4 + 1] * scale); lamps.add(LAMPS[i * 4 + 2]); lamps.add(LAMPS[i * 4 + 3]); }
+        gl.uniform4fv(n.at("lamp"), Float32Array(lamps));
+        gl.bindVertexArray(this.wall);
+        gl.drawArrays(GL.TRIANGLES, 0, 6);
+        gl.bindVertexArray(null);
+        this.flies.look(this.eyeX, this.eyeY, this.eyeZ);
+        this.flies.draw(time, this.k, false);
+    }
+}
+/// The water's program. It is the longest to compile: whoever makes a pond asks for it apart.
+/// Its light is the home page's, word for word: only the point it looks at goes through the camera first (eye: where it looks, how close).
+export fun waterTool(gl: WebGL2RenderingContext): Tool {
+    return Tool(gl, WALL, waterLight().replace("uniform vec4 U;", "uniform vec3 eye; uniform float seen; uniform vec4 U;").replace("vec2(gl_FragCoord.x / K, D.y - gl_FragCoord.y / K);", "eye.xy + (vec2(gl_FragCoord.x / K, D.y - gl_FragCoord.y / K) - D * .5) / eye.z;").replace("o = vec4((p.y", "o = vec4(seen * (p.y"));
+}

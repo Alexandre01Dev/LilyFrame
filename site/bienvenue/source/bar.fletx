@@ -1,0 +1,66 @@
+include std.dom;
+include "bar.moss" as looks;
+import sums.{held, px};
+import stage.{stage, Stage, style};
+import words.{tr, inFrench, speak, clipNow, isOpen, opens_, isThin};
+import sound.{isLoud, loudly};
+
+// The window's bar. The page draws all of it, buttons too; what it cannot do itself (put the window away, close it) it asks for in its title, « window:close »,
+// and the few lines that open the window do it (window/main.js).
+
+/// In a window of its own the page has buttons for it; in a browser the browser has them.
+fun framed(): Bool { return location.search.contains("window"); }
+fun asks(what: String) {
+    const title = document.title;
+    if (title.startsWith("window:")) { return; }
+    document.title = "window:" + what;
+    setTimeout(fun() { document.title = title; }, 220);
+}
+fun Pick(here: Bool, says: String, does: fun(): Void): Node { return <button type="button" class={looks.pick(here: here)} aria-pressed={here} onClick={fun(e: Event) { does(); }}>{says}</button>; }
+
+export fun Bar(plays: fun(Int): Void): Node {
+    return <header class={looks.bar} data-bar="">
+        <div class={looks.grip(thin: isThin())} data-grip=""></div>
+        <button type="button" class={looks.ball(thin: isThin())} data-ball="" aria-expanded={isOpen()} aria-label={tr(fr: "Menu", en: "Menu")} onClick={fun(e: Event) { opens_(!isOpen()); }}><i class={looks.sight} data-sight=""><i class={looks.light}></i></i></button>
+        {if (framed()) <div class={looks.ends(thin: isThin())}>
+            <button type="button" class={looks.act} data-act="0" aria-label={tr(fr: "Réduire la fenêtre", en: "Minimise the window")} title={tr(fr: "Plonger", en: "Dive")} onClick={fun(e: Event) { asks("minimize"); }}><svg viewBox="0 0 46 46" width="46" height="46" aria-hidden="true"><g data-dive=""><circle cx="17" cy="21" r="5.5" fill="#FFCF5C"/><circle cx="29" cy="21" r="5.5" fill="#FFCF5C"/><circle cx="18.5" cy="20.5" r="2.4" fill="#07161B"/><circle cx="30.5" cy="20.5" r="2.4" fill="#07161B"/></g><path d="M0 26H46V46H0Z" fill="#07161B"/><path d="M11 26.5H35" stroke="#35C2AE" stroke-width="3" stroke-linecap="round"/></svg></button>
+            <button type="button" class={looks.act} data-act="1" aria-label={tr(fr: "Agrandir la fenêtre", en: "Enlarge the window")} title={tr(fr: "Agrandir", en: "Enlarge")} onClick={fun(e: Event) { asks("zoom"); }}><svg viewBox="0 0 46 46" width="46" height="46" aria-hidden="true"><g data-grow=""><path d="M23 23L28.6 15.4A9.4 9.4 0 1 1 20.2 14Z" fill="#35C2AE" stroke="#35C2AE" stroke-width="2" stroke-linejoin="round"/></g></svg></button>
+            <button type="button" class={looks.act(ends: true)} data-act="2" aria-label={tr(fr: "Fermer la fenêtre", en: "Close the window")} title={tr(fr: "Fermer", en: "Close")} onClick={fun(e: Event) { asks("close"); }}><svg viewBox="0 0 46 46" width="46" height="46" aria-hidden="true"><g data-cross="" fill="none" stroke="#EFF7F2" stroke-width="3.4" stroke-linecap="round"><path d="M17 17L29 29"/><path d="M29 17L17 29"/></g></svg></button>
+        </div> else <i></i>}
+        <nav class={looks.panel(open: isOpen())} data-panel="" aria-label={tr(fr: "Menu", en: "Menu")}>
+            <span class={looks.name}>{tr(fr: "Le clip", en: "The clip")}</span>
+            <div class={looks.line}><Pick here={clipNow() == 0} says={tr(fr: "Plongeon", en: "Dive")} does={fun() { plays(0); }}/><Pick here={clipNow() == 4} says={tr(fr: "Soucoupe", en: "Saucer")} does={fun() { plays(4); }}/></div>
+            <div class={looks.more}><Pick here={clipNow() == 1} says={tr(fr: "Premier", en: "First")} does={fun() { plays(1); }}/><Pick here={clipNow() == 3} says={tr(fr: "Mélange", en: "Blend")} does={fun() { plays(3); }}/><Pick here={clipNow() == 2} says={tr(fr: "Voyage", en: "Journey")} does={fun() { plays(2); }}/></div>
+            <span class={looks.name}>{tr(fr: "Le son", en: "Sound")}</span>
+            <div class={looks.line}><Pick here={isLoud()} says={tr(fr: "Activé", en: "On")} does={fun() { if (!isLoud()) { loudly(true); } }}/><Pick here={!isLoud()} says={tr(fr: "Coupé", en: "Off")} does={fun() { if (isLoud()) { loudly(false); } }}/></div>
+            <span class={looks.name}>{tr(fr: "La langue", en: "Language")}</span>
+            <div class={looks.line}><Pick here={!inFrench()} says="English" does={fun() { speak(false); }}/><Pick here={inFrench()} says="Français" does={fun() { speak(true); }}/></div>
+        </nav>
+    </header>;
+}
+var eyeX: Float = 0.0;
+var eyeY: Float = 0.0;
+var over: List<Float> = [0.0, 0.0, 0.0];
+var shut: Float = 1.0;
+var wasHidden: Bool = false;
+/// Her eye follows the pointer; under it the buttons do what they say: the frog goes under, the leaf grows, the cross turns.
+export fun barLive(dt: Float) {
+    // (closed, the menu is not there for the keyboard either)
+    shut = if (isOpen()) 0.0 else shut + dt;
+    const hidden = shut > 0.22;
+    if (hidden != wasHidden) { wasHidden = hidden; style(stage().one("[data-panel]"), "visibility", if (hidden) "hidden" else "visible"); }
+    const x: Float = held((stage().x - 39.0) / 300.0, -1.0, 1.0) * 7.0;
+    const y: Float = held((stage().y - 37.0) / 300.0, -1.0, 1.0) * 7.0;
+    const k: Float = held(dt * 14.0, 0.0, 1.0);
+    eyeX = eyeX + ((if (stage().here) x else 3.0) - eyeX) * k;
+    eyeY = eyeY + ((if (stage().here) y else 0.0) - eyeY) * k;
+    style(stage().one("[data-sight]"), "transform", "translate(" + px(eyeX) + "," + px(eyeY) + ")");
+    if (!framed()) { return; }
+    for (i in 0..3) {
+        const near = stage().here && stage().y < 66.0 && stage().x > stage().w - 14.0 - 54.0 * Float(3 - i) && stage().x < stage().w - 14.0 - 54.0 * Float(2 - i);
+        over[i] = over[i] + ((if (near) 1.0 else 0.0) - over[i]) * k;
+    }
+    style(stage().one("[data-dive]"), "transform", "translate(0px," + px(over[0] * 9.0) + ")");
+    stage().one("[data-grow]")?.setAttribute("transform", "translate(23 23) scale(" + (1.0 + 0.55 * over[1]).toFixed(3) + ") translate(-23 -23)");
+    stage().one("[data-cross]")?.setAttribute("transform", "rotate(" + (90.0 * over[2]).toFixed(1) + " 23 23)");
+}

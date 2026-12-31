@@ -1,0 +1,139 @@
+include std.dom;
+include "board.moss" as s;
+import sums.{mix, held, sine, cosine, px, Spring};
+import stage.{stage, Stage, set, style};
+import words.{tr, say, lineNow};
+import sound.{sfx};
+import frog.{Seated, Frog, Pose};
+include std.math as math;
+
+// An interface that changes itself: the card on the right is made of ordinary HTML and CSS, and what is on the left changes its colour, its shape, its letters and
+// its light, at once. The switch, the slider and the buttons are changed by it too.
+
+// tint: which colour. round: how round, from 0 to 100. dark: at night. face: which letters. croaks: how many times.
+store { tint: Int = 0; round: Int = 64; dark: Bool = false; face: Int = 0; croaks: Int = 0 }
+
+/// For each colour: the page, the field behind the frog, the ink of the strong things; and the same at night.
+const PAGE: List<String> = ["#F6D9E4", "#FFE7AE", "#CDEBDD", "#FFD3C9"];
+const PAGE_DARK: List<String> = ["#3B1428", "#3A2A08", "#0B3029", "#3D1712"];
+const FIELD: List<String> = ["#F58FBA", "#FFCF5C", "#5CC9A7", "#FF7A6B"];
+const STRONG: List<String> = ["#8E2A5C", "#7A4B00", "#0F5C4A", "#9C2C20"];
+const STRONG_DARK: List<String> = ["#F8A9C9", "#FFD777", "#7FDDBF", "#FF9C90"];
+const FACES: List<String> = ["Fira, sans-serif", "Georgia, serif", "Menlo, monospace"];
+fun strong(): String { return if (dark()) STRONG_DARK[tint()] else STRONG[tint()]; }
+fun paper(): String { return if (dark()) "#101C20" else "#FFFDF8"; }
+fun inked(): String { return if (dark()) "#F3EFE6" else "#1B1A17"; }
+
+var frog: Frog? = null;
+var box: Element? = null;
+var pop: Spring = Spring(v: 1.0, stiff: 300.0, slow: 13.0);
+var time: Float = 0.0;
+var croaked: Float = -9.0;
+var ticked: Float = -9.0;
+fun shaken() { pop.d = 1.1; if (time - ticked > 0.07) { ticked = time; sfx("tick1"); }; if (lineNow() == "board") { say("same"); } }
+
+fun Turn(): Node {
+    const track: Element = <div class={s.track} role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow={str(round())} aria-label={tr(fr: "Arrondi", en: "Roundness")}><i class={s.rail}></i><i class={s.full} data-full=""></i><i class={s.knob} data-knob=""></i></div>;
+    const to = fun(x: Float) { const r = track.getBoundingClientRect(); const was = round(); setRound(Int(held((x - Float(r.left)) / max(1.0, Float(r.width)), 0.0, 1.0) * 100.0 + 0.5)); if (round() != was) { shaken(); } };
+    var holds = false;
+    track.addEventListener("pointerdown", fun(e: Event) { holds = true; to(Float(e.clientX)); });
+    window.addEventListener("pointermove", fun(e: Event) { if (holds) { to(Float(e.clientX)); } });
+    window.addEventListener("pointerup", fun(e: Event) { holds = false; });
+    track.addEventListener("keydown", fun(e: Event) {
+        const by: Int = if (e.key == "ArrowRight" || e.key == "ArrowUp") 5 else if (e.key == "ArrowLeft" || e.key == "ArrowDown") -5 else 0;
+        if (by != 0) { e.preventDefault(); e.stopPropagation(); setRound(Int(held(Float(round() + by), 0.0, 100.0))); shaken(); }
+    });
+    effect {
+        const at = str(round()) + "%";
+        style(track.querySelector("[data-full]"), "width", at);
+        style(track.querySelector("[data-full]"), "background", strong());
+        style(track.querySelector("[data-knob]"), "left", at);
+        style(track.querySelector("[data-knob]"), "background", strong());
+        style(track.querySelector("[data-knob]"), "border-radius", str(4 + round() / 7) + "px");
+    }
+    return track;
+}
+fun Line(says: fun(): String, children: List<Node>): Node { return <div class={s.line} data-in=""><span class={s.label}>{says()}</span>{children}</div>; }
+
+export fun Board(): Node {
+    const card: Element = <article class={s.card} data-card="">
+        <div class={s.field} data-field=""><div class={s.portrait} data-portrait=""><Seated/></div></div>
+        <div class={s.about}>
+            <h2 class={s.name}>{"Lily"}</h2>
+            <p class={s.text}>{tr(fr: "Grenouille. Mange les points sur les i.", en: "Frog. Eats the dots off your i’s.")}</p>
+            <button type="button" class={s.croak} data-croak="" onClick={fun(e: Event) { setCroaks(croaks() + 1); croaked = time; pop.d = 1.6; sfx("croak"); }}>{if (croaks() == 0) tr(fr: "Croasser", en: "Croak") else tr(fr: "Croâ × ", en: "Ribbit × ") + str(croaks())}</button>
+        </div>
+    </article>;
+    const root: Element = <section class={s.board}>
+        <div class={s.tools}>
+            <h2 class={s.head} data-in="">{tr(fr: "Refaites-la.", en: "Restyle her.")}</h2>
+            <Line says={fun(): String { return tr(fr: "Couleur", en: "Colour"); }}><div class={s.swatches}>{for (i in 0..4) <button type="button" class={s.swatch(here: tint() == i)} style={{"background": FIELD[i]}} aria-label={str(i + 1)} aria-pressed={tint() == i} onClick={fun(e: Event) { setTint(i); shaken(); }}></button>}</div></Line>
+            <Line says={fun(): String { return tr(fr: "Arrondi", en: "Corners"); }}><Turn/></Line>
+            <Line says={fun(): String { return tr(fr: "Lettres", en: "Type"); }}><div class={s.faces}>{for (i in 0..3) <button type="button" class={s.face(here: face() == i)} style={{"font-family": FACES[i]}} aria-label={["Sans", "Serif", "Mono"][i]} aria-pressed={face() == i} onClick={fun(e: Event) { setFace(i); shaken(); }}>{"Aa"}</button>}</div></Line>
+            <Line says={fun(): String { return tr(fr: "Nuit", en: "Night"); }}><button type="button" role="switch" class={s.toggle} data-toggle="" aria-checked={dark()} aria-label={tr(fr: "Nuit", en: "Night")} onClick={fun(e: Event) { setDark(!dark()); shaken(); }}><i class={s.bead(there: dark())} data-bead=""></i></button></Line>
+        </div>
+        <div class={s.show}>{card}</div>
+    </section>;
+    effect {
+        const r = Float(round());
+        style(root, "background", boardPage());
+        style(root, "color", inked());
+        style(root, "font-family", FACES[face()]);
+        style(card, "background", paper());
+        style(card, "border-radius", px(r * 0.64));
+        style(card.querySelector("[data-field]"), "background", FIELD[tint()]);
+        style(card.querySelector("[data-field]"), "border-radius", px(held(r * 0.64 - 16.0, 0.0, 64.0)));
+        style(card.querySelector("[data-croak]"), "background", strong());
+        style(card.querySelector("[data-croak]"), "color", paper());
+        style(card.querySelector("[data-croak]"), "border-radius", px(r * 0.26));
+        style(card.querySelector("[data-croak]"), "font-family", "inherit");
+        style(root.querySelector("[data-toggle]"), "background", if (dark()) strong() else "#1B1A1733");
+        style(root.querySelector("[data-toggle]"), "border-radius", px(r * 0.18));
+        style(root.querySelector("[data-bead]"), "border-radius", px(r * 0.14));
+        for (e in root.querySelectorAll("[aria-pressed]")) { style(e, "border-radius", px(r * 0.22)); }
+    }
+    return root;
+}
+/// The colour of its page, now.
+export fun boardPage(): String { return if (dark()) PAGE_DARK[tint()] else PAGE[tint()]; }
+/// What comes in one after the other.
+var comes: List<Spring> = [];
+var lines: List<Element> = [];
+export fun boardMade(root: Element) { box = root; const at = root.querySelector("[data-portrait]"); if (at != null) { frog = Frog(at); }; for (e in root.querySelectorAll("[data-in]")) { lines.add(e); comes.add(Spring(v: 0.0, stiff: 170.0, slow: 16.0)); } }
+export fun boardEnter() { time = 0.0; croaked = -9.0; pop.v = 0.5; for (i in 0..lines.length) { comes[i].put(if (stage().calm) 1.0 else 0.0); comes[i].to = 1.0; style(lines[i], "opacity", if (stage().calm) "1" else "0"); }; say("board"); }
+export fun boardLive(dt: Float) {
+    const f = frog;
+    const b = box;
+    if (f == null || b == null) { return; }
+    time = time + dt;
+    const t = time;
+    const card = b.querySelector("[data-card]");
+    if (card != null && !stage().calm) {
+        pop.to = 1.0;
+        pop.step(dt);
+        style(card, "transform", "scale(" + pop.v.toFixed(4) + ")");
+    }
+    for (i in 0..lines.length) { if (t > 0.04 + Float(i) * 0.06 && !stage().calm) { comes[i].step(dt); style(lines[i], "opacity", held(comes[i].v * 1.4, 0.0, 1.0).toFixed(3)); style(lines[i], "transform", "translate(" + px((comes[i].v - 1.0) * 90.0) + ",0px)"); } }
+    const q: Pose = f.to;
+    f.lit(1.0);
+    const at = b.querySelector("[data-portrait]");
+    if (at != null) {
+        const r = at.getBoundingClientRect();
+        const k: Float = Float(r.width) / 1040.0;
+        const goX: Float = if (stage().here) stage().x else Float(r.left);
+        const goY: Float = if (stage().here) stage().y else Float(r.top) + 300.0 * k;
+        const a: Float = math.atan2(goY - Float(r.top) - 220.0 * k, goX - Float(r.left) - 560.0 * k);
+        q.px = 15.0 * cosine(a);
+        q.py = 15.0 * sine(a);
+        q.tilt = held(-9.0 + 14.0 * sine(a), -26.0, 6.0) + 2.0 * sine(t * 0.8);
+        stage().dotX = Float(r.left) + 520.0 * k;
+        stage().dotY = Float(r.top) + 150.0 * k;
+    }
+    const since: Float = t - croaked;
+    q.mouth = if (since < 0.34) 1.0 else 0.0;
+    q.rise = if (since < 0.34) 0.6 else 0.08 * sine(t * 1.1);
+    q.gulp = if (since < 0.7) sine(3.14159 * since / 0.7) else 0.0;
+    q.breath = sine(t * 1.9);
+    f.quick = since < 0.5;
+    f.step(dt);
+}

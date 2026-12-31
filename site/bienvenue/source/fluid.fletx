@@ -1,0 +1,182 @@
+include std.dom;
+include std.webgl;
+include std.webgl.names as GL;
+include std.math as math;
+import tool.{Tool, sheet, texture};
+import sums.{mix, held, sine, cosine, px};
+import words.{say, lineNow};
+import stage.{stage, Stage};
+import sound.{sfx};
+
+// Inks that fill the window. The liquid is a real one: a small picture keeps, for each point, where it flows and how it is pressed, and works it out anew each time
+// from its neighbours; a second one keeps three inks that the flow carries. On the page each point takes the colour of the ink that wins: flat, with a clean edge.
+
+const WALL = "#version 300 es\nin vec2 p; out vec2 u; void main() { u = p * .5 + .5; gl_Position = vec4(p, 0., 1.); }";
+/// xy: the flow, in cells a step; z: how much there is; w: how it turns.
+const FLOW = "#version 300 es\nprecision highp float; in vec2 u; out vec4 o; uniform sampler2D was; uniform vec2 cells; uniform vec4 hand, burst; uniform float still;\n" +
+    "void main() {\n" +
+    "  vec2 e = 1. / cells; vec4 c = texture(was, u), r = texture(was, u + vec2(e.x, 0.)), l = texture(was, u - vec2(e.x, 0.)), t = texture(was, u + vec2(0., e.y)), b = texture(was, u - vec2(0., e.y));\n" +
+    "  vec2 slope = vec2(r.z - l.z, t.z - b.z) * .5; float spread = (r.x - l.x + t.y - b.y) * .5; vec4 from = texture(was, u - c.xy * e); vec2 v = from.xy; float d = from.z - .12 * (dot(slope, c.xy) + spread * c.z);\n" +
+    "  v += .10 * (r.xy + l.xy + t.xy + b.xy - 4. * c.xy) - .30 * slope;\n" +
+    "  vec2 q = u * cells - hand.xy; v += hand.zw * exp(-dot(q, q) / 60.); q = u * cells - burst.xy; v += normalize(q + 1e-4) * burst.z * exp(-dot(q, q) / 260.);\n" +
+    "  float turn = (r.y - l.y - t.x + b.x) * .5; vec2 k = vec2(abs(t.w) - abs(b.w), abs(l.w) - abs(r.w)); v += .16 * k / (length(k) + 1e-3) * turn;\n" +
+    "  v *= .994; vec2 wall = smoothstep(vec2(0.), 3. * e, u) * smoothstep(vec2(0.), 3. * e, 1. - u); v *= wall; o = vec4(clamp(v, -7., 7.), clamp(mix(d, 1., .002), .4, 2.4), turn);\n" +
+    "}";
+/// Three inks, carried by the flow. What the flow blurs is drawn back to all or nothing: an ink neither fades nor spreads by itself.
+const CARRY = "#version 300 es\nprecision highp float; in vec2 u; out vec4 o; uniform sampler2D was, flow; uniform vec2 cells; uniform vec4 hand, burst, ink, sown; uniform float wide;\n" +
+    "void main() {\n" +
+    "  vec2 v = texture(flow, u).xy; vec4 c = texture(was, u - v / cells); c.rgb += .07 * c.rgb * (1. - c.rgb) * (c.rgb - .36); vec2 q = u * cells - hand.xy; float a = hand.z * smoothstep(wide, wide * .55, length(q));\n" +
+    "  q = u * cells - burst.xy; a = max(a, burst.w * smoothstep(19., 12., length(q))); c.rgb = mix(c.rgb, ink.rgb, a);\n" +
+    "  if (sown.w > .5) { vec2 p = u * cells; float s = sin(p.x * .035 + 1.) * 9. + sin(p.x * .013) * 12.; c = vec4(smoothstep(2., -2., p.y - cells.y * .20 - s), smoothstep(-2., 2., p.y - cells.y * .74 - s * .7), 0., 1.); }\n" +
+    "  o = vec4(clamp(c.rgb, 0., 1.), 1.);\n" +
+    "}";
+const SHOW = "#version 300 es\nprecision highp float; in vec2 u; out vec4 o; uniform sampler2D ink; uniform vec2 cells;\n" +
+    // (four soft looks for one: the edge between two inks stays round however few points the small picture has)
+    "vec4 soft(vec2 u) { vec2 p = u * cells - .5, f = fract(p), i = p - f + .5, g = 1. - f, w0 = g * g * g / 6., w3 = f * f * f / 6., w1 = (4. - 6. * f * f + 3. * f * f * f) / 6., w2 = 1. - w0 - w1 - w3, a = w0 + w1, b = w2 + w3, s = i - 1. + w1 / a, t = i + 1. + w3 / b;\n" +
+    "  return a.y * (a.x * texture(ink, s / cells) + b.x * texture(ink, vec2(t.x, s.y) / cells)) + b.y * (a.x * texture(ink, vec2(s.x, t.y) / cells) + b.x * texture(ink, t / cells)); }\n" +
+    "void main() {\n" +
+    "  vec3 c = soft(u).rgb; float ground = .34; vec3 col = vec3(.169, .702, .624); float best = ground;\n" +
+    "  vec3 INK[3] = vec3[3](vec3(1., .812, .361), vec3(.969, .545, .714), vec3(.941, .392, .345));\n" +
+    "  for (int i = 0; i < 3; i++) { float d = c[i] - best, w = max(fwidth(d), 1e-4); col = mix(col, INK[i], clamp(d / w + .5, 0., 1.)); best = max(best, c[i]); }\n" +
+    "  o = vec4(col, 1.);\n" +
+    "}";
+
+class Pair {
+    var a: WebGLTexture? = null
+    var b: WebGLTexture? = null
+    init() { }
+    fun swap() { const c = this.a; this.a = this.b; this.b = c; }
+}
+var flow: Tool? = null;
+var carry: Tool? = null;
+var show: Tool? = null;
+var moves: Pair = Pair();
+var inks: Pair = Pair();
+var plate: WebGLFramebuffer? = null;
+var wall: WebGLVertexArrayObject? = null;
+var cols: Float = 240.0;
+var rows: Float = 150.0;
+var time: Float = 0.0;
+var sown: Bool = false;
+var touched: Float = -99.0;
+var oldX: Float = 0.0;
+var oldY: Float = 0.0;
+var burstX: Float = 0.0;
+var burstY: Float = 0.0;
+var burst: Float = 0.0;
+/// Which ink the hand has: yellow, pink, red, or clear water.
+var colour: Int = 0;
+export fun fluidMade(): Bool {
+    const gl = stage().gl;
+    if (gl == null) { return true; }
+    if (flow == null) { flow = Tool(gl, WALL, FLOW); return false; }
+    if (carry == null) { carry = Tool(gl, WALL, CARRY); return false; }
+    if (show == null) { show = Tool(gl, WALL, SHOW); return false; }
+    // (what a picture needs to keep numbers that are not colours)
+    gl.getExtension("EXT_color_buffer_float");
+    gl.getExtension("EXT_color_buffer_half_float");
+    wall = gl.createVertexArray();
+    gl.bindVertexArray(wall);
+    sheet(gl);
+    gl.bindVertexArray(null);
+    plate = gl.createFramebuffer();
+    for (p in [moves, inks]) { p.a = texture(gl, GL.LINEAR); p.b = texture(gl, GL.LINEAR); }
+    fluidSize();
+    return true;
+}
+export fun fluidSize() {
+    const gl = stage().gl;
+    if (gl == null || plate == null) { return; }
+    const s: Float = root2(36000.0 / (stage().w * stage().h));
+    cols = Float(Int(stage().w * s));
+    rows = Float(Int(stage().h * s));
+    for (t in [moves.a, moves.b, inks.a, inks.b]) {
+        gl.bindTexture(GL.TEXTURE_2D, t);
+        gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA16F, Int(cols), Int(rows), 0, GL.RGBA, GL.HALF_FLOAT, null);
+        // (still water: nothing flows, and there is as much of it everywhere)
+        gl.bindFramebuffer(GL.FRAMEBUFFER, plate);
+        gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, t, 0);
+        gl.clearColor(0.0, 0.0, 1.0, 0.0);
+        gl.clear(GL.COLOR_BUFFER_BIT);
+    }
+    gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    sown = false;
+}
+fun root2(v: Float): Float { return math.sqrt(v); }
+export fun fluidEnter() { time = 0.0; sown = false; touched = -99.0; say("fluid"); }
+export fun fluidKnock(x: Float, y: Float) { burstX = x; burstY = y; burst = 1.0; sfx("splash"); colour = if (colour > 2) 0 else colour + 1; if (lineNow() == "fluid") { say("splash"); } }
+
+fun pass(gl: WebGL2RenderingContext, to: WebGLTexture?) {
+    gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, to, 0);
+    gl.drawArrays(GL.TRIANGLES, 0, 6);
+}
+export fun fluidLive(dt: Float) {
+    const gl = stage().gl;
+    const f = flow;
+    const c = carry;
+    const s = show;
+    if (gl == null || f == null || c == null || s == null || plate == null) { return; }
+    time = time + dt;
+    const by: Float = cols / stage().w;
+    if (stage().here && (stage().u != 0.0 || stage().v != 0.0)) { touched = time; }
+    // left alone, the yellow dot stirs it
+    const own = time - touched > 1.6;
+    const x: Float = if (own) stage().w * (0.5 + 0.34 * sine(time * 0.83)) else stage().x;
+    const y: Float = if (own) stage().h * (0.48 + 0.30 * sine(time * 1.31 + 0.6)) else stage().y;
+    if (time < 0.05) { oldX = x; oldY = y; }
+    const u: Float = held((x - oldX) * by, -9.0, 9.0);
+    const v: Float = held((y - oldY) * by, -9.0, 9.0);
+    oldX = x;
+    oldY = y;
+    if (own && stage().calm) { return; }
+    gl.bindVertexArray(wall);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, plate);
+    gl.viewport(0, 0, Int(cols), Int(rows));
+    const hx: Float = x * by;
+    const hy: Float = rows - y * by;
+    const bx: Float = burstX * by;
+    const byy: Float = rows - burstY * by;
+    // twice a picture: it flows as fast on a slow machine as one can see
+    for (i in 0..2) {
+        f.begin();
+        f.whole("was", 0);
+        f.two("cells", cols, rows);
+        f.four("hand", hx, hy, u * 0.30, -v * 0.30);
+        f.four("burst", bx, byy, burst * 2.6, 0.0);
+        gl.bindTexture(GL.TEXTURE_2D, moves.a);
+        pass(gl, moves.b);
+        moves.swap();
+        c.begin();
+        c.whole("was", 0);
+        c.whole("flow", 1);
+        c.two("cells", cols, rows);
+        c.one("wide", if (own) 7.0 else 8.5);
+        const speed: Float = if (u * u + v * v > 0.02) 1.0 else 0.0;
+        const k = if (own) [0, 2, 1, 3][Int(time / 2.4) % 4] else colour;
+        c.four("hand", hx, hy, speed, 0.0);
+        c.four("burst", bx, byy, 0.0, if (burst > 0.9) 1.0 else 0.0);
+        c.four("ink", if (k == 0) 1.0 else 0.0, if (k == 1) 1.0 else 0.0, if (k == 2) 1.0 else 0.0, 0.0);
+        c.four("sown", 0.0, 0.0, 0.0, if (sown) 0.0 else 1.0);
+        gl.activeTexture(GL.TEXTURE1);
+        gl.bindTexture(GL.TEXTURE_2D, moves.a);
+        gl.activeTexture(GL.TEXTURE0);
+        gl.bindTexture(GL.TEXTURE_2D, inks.a);
+        pass(gl, inks.b);
+        inks.swap();
+        sown = true;
+        burst = burst * 0.72;
+    }
+    gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    s.begin();
+    s.whole("ink", 0);
+    s.two("cells", cols, rows);
+    gl.bindTexture(GL.TEXTURE_2D, inks.a);
+    gl.drawArrays(GL.TRIANGLES, 0, 6);
+    gl.activeTexture(GL.TEXTURE1);
+    gl.bindTexture(GL.TEXTURE_2D, null);
+    gl.activeTexture(GL.TEXTURE0);
+    gl.bindVertexArray(null);
+    stage().dotX = x;
+    stage().dotY = y;
+}

@@ -1,0 +1,352 @@
+include std.dom;
+include std.math as math;
+import sums.{mix, held, sine, cosine, grown, ease, px, Spring};
+import colour.{painted, between};
+import words.{say, lineNow};
+import stage.{stage, Stage, set, style, moved};
+import frog.{Frog, Pose};
+
+// Flat colours and one large word. The yellow dot hops, faster and faster; each hop throws up a letter and lights the scene a little more. Then it comes back and sits
+// down: it is the dot of the i. It runs from the hand, the letters rise under it, a click makes them jump.
+
+/// How high each letter is, in ems; and when the dot meets it.
+const HIGH: List<Float> = [0.69, 0.53, 0.75, 0.53, 0.69, 0.53, 0.53, 0.53, 0.53];
+const MEETS: List<Float> = [1.15, 1.53, 1.87, 2.17, 2.44, 2.68, 2.90, 3.10, 3.28];
+const FALLS = 0.6;
+const LANDS = 3.98;
+/// One can read.
+const READ = 5.1;
+const NIGHT: List<Float> = [7.0, 22.0, 27.0];
+const SKY: List<Float> = [14.0, 62.0, 68.0];
+const WATER: List<Float> = [9.0, 42.0, 49.0];
+/// The four times of a catch, in seconds: she aims, the tongue goes, holds, comes back.
+const AIM = 0.16;
+const OUT = 0.13;
+const STICK = 0.05;
+const BACK = 0.24;
+
+class Letter {
+    var e: Element
+    var x: Float = 0.0
+    var top: Float = 0.0
+    /// How much of it is up, and how far it has jumped.
+    var up: Spring
+    var hop: Spring
+    var met: Bool = false
+    init(e: Element) { this.e = e; this.up = Spring(v: 0.0, stiff: 420.0, slow: 19.0); this.hop = Spring(v: 0.0, stiff: 260.0, slow: 15.0); }
+}
+
+var box: Element? = null;
+var frog: Frog? = null;
+var written: Bool = false;
+var letters: List<Letter> = [];
+var w: Float = 0.0;
+var h: Float = 0.0;
+/// The size of the word, the line it stands on, its left edge.
+var size: Float = 100.0;
+var base: Float = 0.0;
+var side: Float = 0.0;
+var horizon: Float = 0.0;
+var time: Float = 0.0;
+/// The dot, and its place on the i.
+var dotX: Spring = Spring(v: 0.0, stiff: 90.0, slow: 11.0);
+var dotY: Spring = Spring(v: 0.0, stiff: 90.0, slow: 11.0);
+var homeX: Float = 0.0;
+var homeY: Float = 0.0;
+var there: Bool = true;
+var shone: Float = -1.0;
+/// The frog's drawing on the page: its left edge, its top, how large.
+var sitX: Float = 0.0;
+var sitY: Float = 0.0;
+var sit: Float = 1.0;
+var fled: Bool = false;
+var caught: Float = -1.0;
+var holds: Bool = false;
+var gives: Float = -1.0;
+var idle: Float = 0.0;
+var fright: Float = -9.0;
+var fed: Bool = false;
+var ringX: Float = 0.0;
+var ringY: Float = 0.0;
+var ringAt: Float = -9.0;
+
+fun one(q: String): Element? { return box?.querySelector(q); }
+fun all(q: String): List<Element> { const b = box; if (b == null) { const none: List<Element> = []; return none; }; return b.querySelectorAll(q); }
+
+export fun flatSize() {
+    const title = one("[data-title]");
+    const foot = one("[data-base]");
+    if (title == null || foot == null) { return; }
+    w = stage().w;
+    h = stage().h;
+    // the word as large as the window lets it, from one margin to the other
+    for (l in letters) { style(l.e, "transform", "none"); }
+    style(title, "transform", "none");
+    style(title, "font-size", "100px");
+    const from = title.getBoundingClientRect();
+    const wide: Float = Float(foot.getBoundingClientRect().left) - Float(from.left);
+    side = max(20.0, w * 0.06);
+    size = min((w - side * 2.0) / max(1.0, wide) * 100.0, h * 0.42);
+    style(title, "font-size", px(size));
+    horizon = h * 0.6;
+    base = horizon - size * 0.24;
+    const own = title.getBoundingClientRect();
+    const down: Float = Float(foot.getBoundingClientRect().bottom) - Float(own.top);
+    const left: Float = side - size * 0.075;
+    for (i in 0..letters.length) {
+        const l = letters[i];
+        const r = l.e.getBoundingClientRect();
+        l.x = left + Float(r.left) - Float(own.left) + Float(r.width) / 2.0;
+        l.top = base - HIGH[i] * size;
+        style(l.e, "transform-origin", "50% " + (100.0 * down / max(1.0, Float(own.height))).toFixed(1) + "%");
+    }
+    style(title, "transform", moved(left, base - down));
+    homeX = letters[1].x;
+    homeY = base - 0.67 * size;
+    const small: Float = max(18.0, size * 0.17);
+    const welcome = one("[data-welcome]");
+    style(welcome, "font-size", px(small));
+    style(welcome, "transform", moved(side, base - size * 0.80 - small * 1.6));
+    set(one("[data-spot]"), "r", (size * 0.078).toFixed(1));
+    style(one("[data-water]"), "top", px(horizon));
+    // the frog, low on the left; the words, low on the right
+    sit = held(min(w / 1280.0, h / 800.0), 0.4, 1.6) * 0.36;
+    sitX = side - 10.0 * sit;
+    sitY = h - 26.0 * sit / 0.36 - 890.0 * sit;
+    const seat = one("[data-seat]");
+    style(seat, "width", px(1040.0 * sit));
+    style(seat, "height", px(890.0 * sit));
+    style(seat, "transform", moved(sitX, sitY));
+    const streaks = all("[data-streak]");
+    for (i in 0..streaks.length) { style(streaks[i], "width", px(w * [0.10, 0.05, 0.14, 0.04, 0.08][i])); }
+}
+/// A point of the frog's drawing, on the page.
+fun pageX(x: Float): Float { return sitX + (x + 270.0) * sit; }
+fun pageY(y: Float): Float { return sitY + y * sit; }
+
+/// Each hop lights the scene a little more: k from 0 to 1.
+fun shine(k: Float) {
+    if (k == shone) { return; }
+    shone = k;
+    style(box, "background", painted(between(NIGHT, SKY, k)));
+    style(one("[data-water]"), "background", painted(between(NIGHT, WATER, k)));
+}
+
+/// The dot on its way: it falls, hops from letter to letter, and comes back to the i.
+fun travel(t: Float) {
+    var x: Float = letters[0].x;
+    var y: Float = -size * 0.2;
+    const r: Float = size * 0.078;
+    var k = -1;
+    for (i in 0..MEETS.length) { if (t >= MEETS[i]) { k = i; } }
+    if (k < 0) {
+        const s: Float = held((t - FALLS) / (MEETS[0] - FALLS), 0.0, 1.0);
+        y = mix(y, letters[0].top - r, s * s);
+    } else {
+        const back = k == MEETS.length - 1;
+        const ax = letters[k].x;
+        const ay: Float = letters[k].top - r;
+        const bx: Float = if (back) homeX else letters[k + 1].x;
+        const by: Float = if (back) homeY else letters[k + 1].top - r;
+        const long: Float = (if (back) LANDS else MEETS[k + 1]) - MEETS[k];
+        const s: Float = held((t - MEETS[k]) / long, 0.0, 1.0);
+        x = mix(ax, bx, s);
+        y = mix(ay, by, s) - 4.0 * (if (back) 0.95 * size else 20.0 * size * long * long / 8.0) * s * (1.0 - s);
+    }
+    dotX.put(x);
+    dotY.put(y);
+}
+fun meet(i: Int) {
+    const l = letters[i];
+    l.met = true;
+    style(l.e, "opacity", "1");
+    l.up.v = if (stage().calm) 1.0 else 0.35;
+    l.up.to = 1.0;
+    if (stage().calm) { l.up.put(1.0); } else { l.up.d = 9.0; }
+}
+
+fun act(t: Float, dt: Float) {
+    const f = frog;
+    if (f == null) { return; }
+    const q: Pose = f.to;
+    f.lit(if (stage().calm) 1.0 else shone);
+    const hunts = caught >= 0.0;
+    // she follows the dot, whatever it does
+    const looks = there || t < LANDS;
+    var tilt: Float = -11.0 + 3.0 * sine(t * 0.7);
+    var ex: Float = 6.0 + 8.0 * sine(t * 0.43);
+    var ey: Float = -2.0 + 5.0 * sine(t * 0.61);
+    if (looks) {
+        const a: Float = math.atan2(dotY.v - pageY(f.pointY(420.0, 190.0)), dotX.v - pageX(f.pointX(420.0, 190.0)));
+        const aim: Float = held(a * 57.29578 + 11.0, -44.0, 22.0);
+        tilt = if (hunts) aim else mix(-11.0, aim, 0.7);
+        ex = 15.0 * cosine(a);
+        ey = 15.0 * sine(a);
+    }
+    const since: Float = t - caught;
+    const all: Float = AIM + OUT + STICK + BACK;
+    const aims = hunts && since < AIM;
+    const shoots = hunts && since >= AIM && since < all;
+    const scared = t - fright;
+    const sleeps = t - idle > 40.0 && !hunts && gives < 0.0;
+    q.rise = if (aims) -0.42 else if (shoots) 0.62 else if (scared < 0.5) -0.5 + 1.4 * scared else if (sleeps) -0.3 + 0.08 * sine(t * 0.9) else 0.1 * sine(t * 1.1);
+    q.dx = if (aims) -16.0 else if (shoots) 16.0 else if (scared < 0.4) -18.0 else 0.0;
+    q.tilt = if (sleeps) 7.0 + 2.0 * sine(t * 0.9) else tilt - (if (aims) 5.0 else 0.0);
+    q.mouth = if (shoots && since < all - 0.03) 1.0 else 0.0;
+    q.px = ex;
+    q.py = ey;
+    q.shut = if (sleeps || (t < FALLS + 0.2 && !stage().calm) || (hunts && since > all && since < all + 0.26)) 1.0 else 0.0;
+    q.iris = if (hunts) 1.16 else if (scared < 0.9) 1.22 else if (looks) 1.07 else 1.0;
+    q.breath = if (hunts && since < all) 0.0 else sine(t * 1.9);
+    q.gulp = if (hunts) sine(3.14159 * held((since - all) / 0.42, 0.0, 1.0)) else 0.0;
+    f.quick = aims || shoots || scared < 0.5;
+    if (hunts) { lash(f, since); }
+    if (gives >= 0.0) { giveBack(f, t - gives); }
+    f.step(dt);
+}
+/// The tongue, and what it brings back.
+fun lash(f: Frog, q: Float) {
+    const tongue = one("[data-tongue]");
+    const tip = one("[data-tip]");
+    const all: Float = AIM + OUT + STICK + BACK;
+    if (q >= all) {
+        for (e in [tongue, tip]) { set(e, "opacity", "0"); }
+        there = false;
+        f.put("glow", "opacity", ease(all + 0.1, all + 0.3, q).toFixed(3));
+        if (!holds) { holds = true; say("ate"); }
+        if (q > all + 3.4) { caught = -1.0; gives = time; }
+        return;
+    }
+    const mx: Float = pageX(f.pointX(f.mouthX, f.mouthY));
+    const my: Float = pageY(f.pointY(f.mouthX, f.mouthY));
+    var e: Float = 0.0;
+    var has = false;
+    if (q >= AIM && q < AIM + OUT) { const z: Float = 1.0 - (q - AIM) / OUT; e = 1.0 - z * z * z; }
+    else if (q >= AIM + OUT && q < AIM + OUT + STICK) { e = 1.0; has = true; }
+    else if (q >= AIM + OUT + STICK) { const z: Float = (q - AIM - OUT - STICK) / BACK; e = 1.0 - z * z * (0.35 + 0.65 * z); has = true; }
+    if (e <= 0.0) { return; }
+    const x: Float = mix(mx, homeX, e);
+    const y: Float = mix(my, homeY, e);
+    if (has) { dotX.put(x); dotY.put(y); }
+    set(tongue, "opacity", "1");
+    set(tongue, "d", "M" + mx.toFixed(1) + "," + my.toFixed(1) + "L" + x.toFixed(1) + "," + y.toFixed(1));
+    set(tip, "opacity", "1");
+    set(tip, "cx", x.toFixed(1));
+    set(tip, "cy", y.toFixed(1));
+}
+/// She opens her mouth, and it goes home in one jump.
+fun giveBack(f: Frog, q: Float) {
+    f.to.mouth = if (q > 0.15 && q < 0.9) 0.7 else 0.0;
+    f.to.tilt = if (q < 1.2) -16.0 else 4.0;
+    if (q < 0.4) { return; }
+    f.put("glow", "opacity", "0");
+    there = true;
+    const s: Float = held((q - 0.4) / 0.8, 0.0, 1.0);
+    dotX.put(mix(pageX(f.pointX(f.mouthX, f.mouthY)), homeX, s));
+    dotY.put(mix(pageY(f.pointY(f.mouthX, f.mouthY)), homeY, s) - 4.0 * size * 0.5 * s * (1.0 - s));
+    if (s >= 1.0) { gives = -1.0; holds = false; idle = time; letters[1].up.d = -5.0; dotY.d = 500.0; say("sorry"); }
+}
+
+export fun flatLive(dt: Float) {
+    time = time + dt;
+    const t = time;
+    const hx: Float = if (stage().here) stage().x else -9999.0;
+    const hy: Float = if (stage().here) stage().y else -9999.0;
+    if (stage().here && caught < 0.0 && (stage().u != 0.0 || stage().v != 0.0)) { idle = t; }
+    var up: Float = 0.0;
+    for (i in 0..letters.length) {
+        const l = letters[i];
+        // (a little before the dot is there: the letter comes up to meet it)
+        if (!l.met && (stage().calm || t >= MEETS[i] - 0.05)) { meet(i); }
+        if (l.met) { up = up + 1.0; }
+        // near the hand they rise, as grass does
+        const far: Float = (hx - l.x) / (size * 0.42);
+        const near = written && hy > base - size * 1.1 && hy < base + size * 0.35;
+        l.hop.to = if (near) size * 0.085 * grown(-far * far) else 0.0;
+        l.up.step(dt);
+        l.hop.step(dt);
+        const s = l.up.v;
+        if (l.met) { style(l.e, "transform", "translate(0px," + px(-l.hop.v) + ") scale(" + (1.0 + (1.0 - s) * 0.22).toFixed(4) + "," + held(s, 0.02, 3.0).toFixed(4) + ")"); }
+    }
+    shine(up / Float(letters.length));
+    // the dot
+    if (stage().calm) { dotX.put(homeX); dotY.put(homeY); }
+    else if (t < LANDS) { travel(t); if (t + dt >= LANDS) { letters[1].up.d = -7.0; dotY.d = 700.0; } }
+    else if (there && caught < 0.0 && gives < 0.0) {
+        // it sits on the i, and runs from the hand
+        const dx: Float = dotX.v - hx;
+        const dy: Float = dotY.v - hy;
+        const l: Float = math.sqrt(dx * dx + dy * dy) + 0.01;
+        const flee: Float = max(0.0, size * 0.62 - l);
+        dotX.to = homeX + dx / l * flee * 1.5;
+        dotY.to = homeY - letters[1].hop.v + (letters[1].up.v - 1.0) * -0.53 * size + dy / l * flee * 1.5;
+        if (flee > size * 0.2 && !fled && written) { fled = true; setTimeout(fun() { if (lineNow() == "flat") { say("jump"); } }, 2600); }
+        dotX.step(dt);
+        dotY.step(dt);
+    }
+    act(t, dt);
+    const spot = one("[data-spot]");
+    set(spot, "opacity", if (there && (stage().calm || t > FALLS)) "1" else "0");
+    set(spot, "cx", dotX.v.toFixed(1));
+    set(spot, "cy", dotY.v.toFixed(1));
+    // the water: a few flat strokes that come and go
+    const streaks = all("[data-streak]");
+    for (i in 0..streaks.length) {
+        const n = Float(i);
+        style(streaks[i], "opacity", (0.5 * shone).toFixed(2));
+        style(streaks[i], "transform", moved(w * [0.52, 0.80, 0.66, 0.36, 0.90][i] + 26.0 * sine(t * 0.35 + n * 1.9), (h - horizon) * [0.16, 0.12, 0.34, 0.25, 0.44][i]));
+    }
+    const age: Float = t - ringAt;
+    if (age < 1.3) {
+        const ring = one("[data-ring]");
+        style(ring, "opacity", (1.0 - ease(0.4, 1.2, age)).toFixed(3));
+        style(ring, "transform", moved(ringX - 100.0, ringY - horizon - 30.0) + " scale(" + (0.1 + 1.5 * (1.0 - grown(-age * 3.2))).toFixed(3) + ")");
+    }
+    if (!written && (stage().calm || t > READ)) { written = true; if (!stage().calm) { say("flat"); }; idle = t; }
+    stage().dotX = if (t < FALLS + 0.02) letters[0].x else homeX;
+    stage().dotY = if (t < FALLS + 0.02) 0.0 else homeY;
+    // left alone, she cannot resist
+    if (!stage().calm && !fed && written && caught < 0.0 && t - idle > 8.0) { fed = true; dotX.put(homeX); dotY.put(homeY); caught = t; }
+}
+/// A click: the letters jump, the nearest first; the water makes a ring; the frog starts.
+export fun flatKnock(x: Float, y: Float) {
+    if (stage().calm) { return; }
+    if (time < LANDS) { flatSkip(); return; }
+    if (caught >= 0.0 || gives >= 0.0) { return; }
+    for (l in letters) {
+        const far: Float = (if (l.x > x) l.x - x else x - l.x) / w;
+        setTimeout(fun() { l.hop.d = size * 7.0 * (1.0 - 0.6 * far); }, Int(far * 420.0));
+    }
+    dotY.d = -size * 16.0;
+    if (y > horizon) { ringX = x; ringY = y; ringAt = time; }
+    fright = time;
+    idle = time;
+}
+/// Everything is there now.
+export fun flatSkip() {
+    if (stage().calm || time >= LANDS) { return; }
+    time = LANDS;
+    for (i in 0..letters.length) { if (!letters[i].met) { meet(i); } }
+    dotX.put(homeX);
+    dotY.put(homeY);
+}
+/// It begins again each time one comes here: the dot falls.
+export fun flatEnter() {
+    time = if (stage().calm) READ else FALLS;
+    written = false;
+    caught = -1.0;
+    gives = -1.0;
+    holds = false;
+    there = true;
+    fed = false;
+    fright = -9.0;
+    shine(0.0);
+    for (l in letters) { l.met = false; l.up.put(0.0); l.hop.put(0.0); style(l.e, "opacity", "0"); }
+    for (q in ["[data-tongue]", "[data-tip]", "[data-spot]"]) { set(one(q), "opacity", "0"); }
+    frog?.put("glow", "opacity", "0");
+}
+export fun flatMade(root: Element) {
+    box = root;
+    frog = Frog(root);
+    for (e in root.querySelectorAll("[data-letter]")) { letters.add(Letter(e)); }
+}

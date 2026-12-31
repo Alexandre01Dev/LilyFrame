@@ -1,0 +1,8 @@
+@layer base {
+  html, body { margin: 0; height: 100%; background: #03090C; }
+}
+@font-face { font-family: Fira; src: url(fonts/FiraSans-Regular.woff2); font-weight: 400; }
+@font-face { font-family: Fira; src: url(fonts/FiraSans-Medium.woff2); font-weight: 500 700; }
+/* where the window can be taken hold of (window/main.js opens it without the system's bar): anywhere in the film, by the top in what one plays with */
+[data-grip], [data-hold] { -webkit-app-region: drag; app-region: drag }
+[data-ball], [data-act], [data-panel], [data-skip], [data-press] { -webkit-app-region: no-drag; app-region: no-drag }

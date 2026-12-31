@@ -1,0 +1,59 @@
+include std.dom;
+include "widgets.moss" as looks;
+import sums.{held, px, mix, sine, grown};
+import stage.{stage, Stage, set, style};
+import acting.{springs, part, knock};
+import words.{tr};
+
+// She swims past the pieces of an interface, and each does what it is for: a switch, a box to tick, a slider, a button, a shape, the time that has passed.
+
+/// Where each is, in parts of the window; and how large, for a window 800 high.
+const X: List<Float> = [0.17, 0.31, 0.45, 0.59, 0.74, 0.85];
+const Y: List<Float> = [0.25, 0.76, 0.18, 0.80, 0.24, 0.74];
+const W: List<Float> = [168.0, 104.0, 320.0, 200.0, 150.0, 300.0];
+const H: List<Float> = [92.0, 104.0, 26.0, 92.0, 150.0, 92.0];
+var there: Bool = false;
+
+export fun Widgets(): Node {
+    return <div class={looks.over} data-widgets="" aria-hidden="true">
+        <div class={looks.switch} data-piece="0"><i class={looks.knob} data-in="0"></i></div>
+        <div class={looks.tick} data-piece="1"><svg viewBox="0 0 92 92" width="92" height="92"><path data-in="1" d="M22 48L40 66L72 28" fill="none" stroke="#138A7A" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="80" stroke-dashoffset="80"/></svg></div>
+        <div class={looks.slide} data-piece="2"><i class={looks.full} data-in="2"></i><i class={looks.bead} data-bead=""></i></div>
+        <div class={looks.push} data-piece="3">{tr(fr: "Plonger", en: "Dive")}</div>
+        <div class={looks.morph} data-piece="4"><span class={looks.says} data-in="4"></span></div>
+        <div class={looks.bar} data-piece="5"><span data-time=""></span><i class={looks.track}><i class={looks.done} data-in="5"></i></i></div>
+    </div>;
+}
+export fun widgetsAway() { if (there) { there = false; style(stage().one("[data-widgets]"), "display", "none"); } }
+/// b: beats since the first came; at: where she is, from 0 (left) to 1; ends: when they burst; t: the time of the film, whole: how long it is.
+export fun widgets(b: Float, at: Float, ends: Float, t: Float, whole: Float) {
+    const all = stage().one("[data-widgets]");
+    if (all == null) { return; }
+    if (!there) { there = true; style(all, "display", "block"); passed = [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0]; }
+    const z: Float = stage().h / 800.0;
+    const small: Float = held(stage().w / (1280.0 * z), 0.5, 1.0);
+    for (i in 0..6) {
+        const e = all.querySelector("[data-piece='" + str(i) + "']");
+        if (e == null) { continue; }
+        // (she touches it when she is over it)
+        if (passed[i] < 0.0 && at > X[i] - 0.02) { passed[i] = b; }
+        const since: Float = if (passed[i] < 0.0) -1.0 else b - passed[i];
+        const come: Float = springs(b, 0.16 * Float(i), 13.0, 6.0);
+        const gone: Float = part(b, ends + 0.06 * Float(i), ends + 0.06 * Float(i) + 0.22);
+        const hit: Float = if (since < 0.0) 0.0 else knock(since, 0.0, 4.0);
+        const size: Float = come * z * small * (1.0 + 0.35 * gone) * (1.0 + 0.16 * hit * sine(since * 14.0));
+        const x: Float = stage().w * X[i] - W[i] / 2.0;
+        const y: Float = stage().h * (Y[i] + 0.012 * sine(b * 2.6 + Float(i) * 1.7) + 0.05 * hit * (if (Y[i] > 0.5) 1.0 else -1.0)) - H[i] / 2.0;
+        style(e, "opacity", (held(come * 3.0, 0.0, 1.0) * (1.0 - gone)).toFixed(3));
+        style(e, "transform", "translate(" + px(x) + "," + px(y) + ") rotate(" + (4.0 * sine(b * 1.9 + Float(i) * 2.1) + 14.0 * hit * sine(since * 11.0)).toFixed(2) + "deg) scale(" + max(0.001, size).toFixed(4) + ")");
+        const done: Float = if (since < 0.0) 0.0 else held(springs(since, 0.0, 12.0, 7.0), 0.0, 1.2);
+        const part_ = e.querySelector("[data-in]");
+        if (i == 0) { style(part_, "transform", "translate(" + px(10.0 + 76.0 * done) + ", 10px)"); style(e, "background", if (done > 0.5) "#138A7A" else "#F0604F"); }
+        if (i == 1) { set(part_, "stroke-dashoffset", (80.0 - 80.0 * held(done, 0.0, 1.0)).toFixed(1)); }
+        if (i == 2) { const v: Float = 0.12 + 0.76 * done; style(part_, "width", px(320.0 * v)); style(e.querySelector("[data-bead]"), "transform", "translate(" + px(320.0 * v - 30.0) + ", 0px)"); }
+        if (i == 3) { style(e, "background", if (since >= 0.0 && since < 0.3) "#07161B" else "#FFCF5C"); style(e, "color", if (since >= 0.0 && since < 0.3) "#FFCF5C" else "#07161B"); }
+        if (i == 4) { const r: Float = 12.0 + 63.0 * held(done, 0.0, 1.0); style(e, "border-radius", px(r)); if (part_ != null) { part_.textContent = "border-radius: " + r.toFixed(0) + "px"; } }
+        if (i == 5) { style(part_, "width", (100.0 * t / whole).toFixed(1) + "%"); const s = e.querySelector("[data-time]"); if (s != null) { s.textContent = tr(fr: t.toFixed(1).replace(".", ",") + " s sur " + whole.toFixed(0), en: t.toFixed(1) + " s of " + whole.toFixed(0)); } }
+    }
+}
+var passed: List<Float> = [];

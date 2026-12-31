@@ -1,0 +1,304 @@
+include std.webgl;
+include std.webgl.names as GL;
+include std.math as math;
+import sums.{mix, held, sine, cosine};
+import tool.{Tool};
+import space.{V, Eye, times, placed, scaled, turned, goes, aims};
+import lily.{Pose, Limbs, limbsOf, ringsOf, tongueOf};
+import shaders.{lilyPlace, skinPaint};
+
+// Draws the frog of lily.fletx, in fourteen styles, and the plain things around her. All with one program: lily.vert makes every corner by itself.
+// Styles: 0 her own drawing, 1 ink on paper, 3 two inks, 4 chrome, 5 cut paper, 6 light, 7 clay, 8 the lines of a map, 9 an
+// architect's plan, 10 wool, 11 heat, 12 dots, 13 cubes. (2, the pocket console, is style 0 seen through cells.)
+
+/// How many corners each piece has: rings, times sides, times six. (No more than one can see: the card keeps room for them all.)
+const LIMB = 5280;
+const HEAD = 20520;
+const JAW = 6696;
+const MOUTH = 3024;
+const BALL = 3072;
+const LATHE = 5760;
+const PAD = 1152;
+
+/// A colour, from 0 to 255.
+export fun hue(r: Float, g: Float, b: Float): List<Float> { const c: List<Float> = [r / 255.0, g / 255.0, b / 255.0]; return c; }
+export fun darker(c: List<Float>, k: Float): List<Float> { const d: List<Float> = [c[0] * k, c[1] * k, c[2] * k]; return d; }
+
+/// The rings of her head never change: they are written into the program. (Sent again with each piece that is drawn, they took 300 MB of the graphics card.)
+fun ringsText(): String {
+    const l = ringsOf();
+    var t = "const vec4 H[128] = vec4[128](";
+    for (i in 0..(l.length / 4)) { t = t + (if (i > 0) ", vec4(" else "vec4(") + l[i * 4].toFixed(4) + ", " + l[i * 4 + 1].toFixed(4) + ", " + l[i * 4 + 2].toFixed(4) + ", " + l[i * 4 + 3].toFixed(4) + ")"; }
+    return t + ");";
+}
+export class Frog {
+    var gl: WebGL2RenderingContext
+    var tool: Tool? = null
+    var way: WebGLVertexArrayObject? = null
+    var place: String = ""
+    var limbs: Limbs? = null
+    /// All of her, and her head, in the world.
+    var self_: List<Float> = []
+    var skull: List<Float> = []
+    var eye: Eye
+    var long: Float = 1.0
+    var cubes: Bool = false
+    init(gl: WebGL2RenderingContext) { this.gl = gl; this.eye = Eye(); }
+    /// One piece at a time: true once all is there.
+    fun made(): Bool {
+        if (this.way == null) { this.way = this.gl.createVertexArray(); this.place = lilyPlace().replace("RINGS", ringsText()); return false; }
+        if (this.tool == null) { this.tool = Tool(this.gl, this.place, skinPaint()); return false; }
+        return true;
+    }
+    fun pose(p: Pose) {
+        const l = limbsOf(p);
+        this.limbs = l;
+        // as in puppet.js: squashed over her feet, turned around her middle
+        var m = times(placed(p.x / 100.0, p.y / 100.0 + 4.0, p.z / 100.0), times(turned(1, p.yaw), times(turned(0, p.roll), times(turned(2, -p.rot), turned(1, p.spin)))));
+        m = times(m, placed(0.0, -4.0, 0.0));
+        m = times(m, scaled((1.0 + 0.16 * p.ec) * p.big, (1.0 - 0.22 * p.ec) * p.big, (1.0 + 0.16 * p.ec) * p.big));
+        this.self_ = m;
+        this.skull = times(m, times(placed(l.neck.x / 100.0 + 0.07, l.neck.y / 100.0 + 0.13, 0.0), times(turned(1, p.hyaw), times(turned(2, -(p.tete + p.lean * 0.3)), turned(0, p.hroll)))));
+    }
+    /// From where all that follows is seen, and in which light. b: beats since the bar began; k: the kick; seed: which trembling of a line drawn by hand.
+    fun sees(eye: Eye, sun: V, style: Int, time: Float, b: Float, k: Float) {
+        const gl = this.gl;
+        const t = this.tool;
+        if (t == null) { return; }
+        this.eye = eye;
+        gl.bindVertexArray(this.way);
+        t.begin();
+        gl.uniformMatrix4fv(t.at("VP"), false, Float32Array(eye.both));
+        gl.uniform3f(t.at("eye"), eye.from.x, eye.from.y, eye.from.z);
+        gl.uniform3f(t.at("Cr"), eye.right.x, eye.right.y, eye.right.z);
+        gl.uniform3f(t.at("Cu"), eye.up.x, eye.up.y, eye.up.z);
+        gl.uniform3f(t.at("Sun"), sun.x, sun.y, sun.z);
+        gl.uniform3f(t.at("Morph"), 1.0, 0.0, 0.0);
+        t.whole("style", style);
+        t.one("T", time);
+        t.one("b", b);
+        t.one("k", k);
+        t.one("seed", Float(Int(time * 10.0) % 7));
+        t.one("only", 0.0);
+        t.one("fat", 0.0);
+        t.one("jaw", 0.0);
+        t.one("boil", 0.0);
+        t.one("slim", 1.0);
+        t.one("sea", 0.0);
+        t.two("shift", 0.0, 0.0);
+        t.four("Haze", 0.0, 0.0, 0.0, 0.0);
+        t.four("Wave", 0.0, 0.0, -1.0, 0.0);
+        gl.enable(GL.DEPTH_TEST);
+    }
+    fun ends() { this.gl.disable(GL.DEPTH_TEST); this.gl.bindVertexArray(null); }
+
+    // ---- things
+    fun thing(what: Int, count: Int, m: List<Float>, ink: List<Float>, two: List<Float>, tint: Float) {
+        const gl = this.gl;
+        const t = this.tool;
+        if (t == null) { return; }
+        gl.uniform3f(t.at("Ink"), ink[0], ink[1], ink[2]);
+        gl.uniform3f(t.at("Ink2"), two[0], two[1], two[2]);
+        t.one("tint", tint);
+        t.whole("what", what);
+        gl.uniformMatrix4fv(t.at("M"), false, Float32Array(m));
+        gl.drawArrays(GL.TRIANGLES, 0, count);
+    }
+    /// A disc that lies flat, or a ball, of the size of 1, put where m says.
+    fun disc(m: List<Float>, ink: List<Float>, two: List<Float>, tint: Float) { this.tool?.two("S", 0.0, 0.0); this.thing(6, PAD, m, ink, two, tint); }
+    fun globe(m: List<Float>, ink: List<Float>, two: List<Float>, tint: Float) { this.thing(3, BALL, m, ink, two, tint); }
+    /// Only the inside of what follows is painted: a little larger than a thing, it is a line around it.
+    fun inside(so: Bool) { const gl = this.gl; if (so) { gl.enable(GL.CULL_FACE); gl.cullFace(GL.BACK); } else { gl.disable(GL.CULL_FACE); } }
+    /// What follows is light: one sees through it (Ink2's first number says how strong it is).
+    fun glows(so: Bool) {
+        const gl = this.gl;
+        this.tool?.one("only", if (so) 4.0 else 0.0);
+        gl.depthMask(!so);
+        if (so) { gl.enable(GL.BLEND); gl.blendFunc(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA); } else { gl.disable(GL.BLEND); }
+    }
+    fun ball(x: Float, y: Float, z: Float, rx: Float, ry: Float, rz: Float, ink: List<Float>, two: List<Float>) { this.thing(3, BALL, times(placed(x, y, z), scaled(rx, ry, rz)), ink, two, 10.0); }
+    /// Something long and round: points (x, y, z, half its width each).
+    fun rod(points: List<Float>, m: List<Float>, ink: List<Float>, two: List<Float>, tint: Float) { const t = this.tool; if (t == null) { return; }; this.gl.uniform4fv(t.at("K"), Float32Array(points)); t.two("S", 0.0, Float(points.length / 4 - 1)); this.thing(0, LIMB, m, ink, two, tint); }
+    /// Something turned on a lathe, along x: points (x, how far from the middle, 0, 0 each).
+    fun lathe(points: List<Float>, m: List<Float>, ink: List<Float>, two: List<Float>) { const t = this.tool; if (t == null) { return; }; this.gl.uniform4fv(t.at("K"), Float32Array(points)); t.two("S", 0.0, Float(points.length / 4 - 1)); this.thing(4, LATHE, m, ink, two, 10.0); }
+    fun ring(m: List<Float>, wide: Float, thick: Float, ink: List<Float>, two: List<Float>) { this.tool?.two("S", wide, thick); this.thing(5, LATHE, m, ink, two, 10.0); }
+    /// A lily pad, or a plain disc: how wide its cut is, how wavy its edge is.
+    fun pad(x: Float, y: Float, z: Float, r: Float, turn: Float, cut: Float, wavy: Float, ink: List<Float>, two: List<Float>, tint: Float) { this.tool?.two("S", cut, wavy); this.thing(6, PAD, times(placed(x, y, z), times(turned(1, turn), scaled(r, 1.0, r))), ink, two, tint); }
+    fun box(m: List<Float>, ink: List<Float>, two: List<Float>) { this.thing(7, 36, m, ink, two, 10.0); }
+    fun clouds(many: Int, sea: Float, x: Float, y: Float, haze: List<Float>, far: Float, ink: List<Float>, two: List<Float>) {
+        const t = this.tool;
+        if (t == null) { return; }
+        t.one("sea", sea);
+        this.gl.uniform3f(t.at("Go"), x, y, 0.0);
+        t.four("Haze", haze[0], haze[1], haze[2], far);
+        this.thing(8, many * 3456, placed(0.0, 0.0, 0.0), ink, two, 10.0);
+        t.four("Haze", 0.0, 0.0, 0.0, 0.0);
+    }
+
+    // ---- her
+    fun part(t: Tool, what: Int, count: Int) { t.whole("what", what); this.gl.drawArrays(GL.TRIANGLES, 0, count); }
+    fun stands(t: Tool, m: List<Float>) { this.gl.uniformMatrix4fv(t.at("M"), false, Float32Array(m)); }
+    fun limb(t: Tool, l: Limbs, i: Int) { t.two("S", l.spans[i * 2], l.spans[i * 2 + 1]); this.part(t, 0, LIMB); }
+    fun jaws(t: Tool, p: Pose) {
+        const x: Float = (200.0 - 135.0) / 100.0 * this.long;
+        const y: Float = (285.0 - 306.0) / 100.0;
+        this.stands(t, times(this.skull, times(placed(x, y, 0.0), times(turned(2, -25.0 * p.gueule), placed(-x, -y, 0.0)))));
+        t.two("S", 96.0, 31.0);
+        this.part(t, 1, JAW);
+    }
+    fun eyes(t: Tool, p: Pose, muzzle: Float) {
+        const gl = this.gl;
+        const h = this.skull;
+        const f = aims(h, V(1.0, 0.0, 0.0)).unit();
+        const u = aims(h, V(0.0, 1.0, 0.0)).unit();
+        gl.uniform3f(t.at("Fw"), f.x, f.y, f.z);
+        gl.uniform3f(t.at("Up"), u.x, u.y, u.z);
+        t.four("Look", p.px, -p.py, if (p.ferme > 0.5) 1.0 else 0.0, if (p.ferme > 1.5) 1.0 else 0.0);
+        for (i in 0..2) {
+            const r: Float = (if (p.ferme > 0.5) 0.61 else 0.62 * p.ir) * p.big * (if (this.cubes && i == 1) 0.80 else 1.0);
+            // (the cubists show both eyes on the same side)
+            const both = this.cubes && i == 1;
+            const c = goes(h, V((258.0 - 135.0) / 100.0 * this.long + (if (both) 1.02 else 0.0), (285.0 - 142.0) / 100.0 - (if (both) 0.16 else 0.0), (0.59 + 0.07 * muzzle) * (if (i == 0 || both) 1.0 else -1.0)));
+            t.four("Ball", c.x, c.y, c.z, r);
+            this.stands(t, times(placed(c.x, c.y, c.z), scaled(r, r, r)));
+            this.part(t, 3, BALL);
+        }
+    }
+    /// Everything of her once more, a little larger, one of its sides only: what sticks out of her is a line all around.
+    fun outline(t: Tool, p: Pose, l: Limbs, fat: Float, muzzle: Float) {
+        t.one("fat", fat);
+        this.stands(t, this.self_);
+        this.gl.uniform4fv(t.at("K"), Float32Array(l.points));
+        for (i in 0..4) { this.limb(t, l, i); }
+        this.stands(t, this.skull);
+        t.two("S", 0.0, 95.0);
+        this.part(t, 1, HEAD);
+        if (p.gueule > 0.01) { this.jaws(t, p); }
+        // (a ball has a radius of 1: it is made larger by its own measure)
+        t.one("fat", fat / 0.62);
+        this.eyes(t, p, muzzle);
+        t.one("fat", 0.0);
+    }
+    fun draw(p: Pose, style: Int) {
+        const gl = this.gl;
+        const t = this.tool;
+        const l = this.limbs;
+        if (t == null || l == null) { return; }
+        const eye = this.eye;
+        const h = this.skull;
+        this.cubes = style == 13;
+        const to = V(eye.from.x - this.self_[12], eye.from.y - this.self_[13], eye.from.z - this.self_[14]).unit();
+        // what is on the far side of her is darker and a little thinner, as in the drawing; and the drawing itself changes with the side (Morph, in lily.vert)
+        const aside: Float = aims(this.self_, V(0.0, 0.0, 1.0)).unit().dot(to);
+        const front: Float = aims(h, V(1.0, 0.0, 0.0)).unit().dot(to);
+        const across: Float = math.sqrt(max(0.0, 1.0 - front * front));
+        const step = fun(a: Float, b: Float, v: Float): Float { const k = held((v - a) / (b - a), 0.0, 1.0); return k * k * (3.0 - 2.0 * k); };
+        this.long = 1.0 + 0.17 * step(1.0, 0.76, across) * step(0.40, 0.66, across) - 0.20 * step(0.45, 0.05, across);
+        const muzzle: Float = step(0.58, 0.96, front);
+        gl.uniform3f(t.at("Morph"), this.long, muzzle, step(0.16, 0.60, if (front < 0.0) -front else front));
+        t.one("jaw", 25.0 * p.gueule * 0.017453293);
+        const lines = style == 1 || style == 3 || style == 4 || style == 8 || style == 9 || style == 13;
+        if (style == 5) {
+            // her shadow on the paper behind, once wherever two pieces lie over each other
+            gl.disable(GL.DEPTH_TEST);
+            gl.enable(GL.STENCIL_TEST);
+            gl.stencilFunc(GL.NOTEQUAL, 2, 255);
+            gl.stencilOp(GL.KEEP, GL.KEEP, GL.REPLACE);
+            gl.enable(GL.BLEND);
+            gl.blendFunc(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA);
+            gl.uniform3f(t.at("Ink"), 0.03, 0.09, 0.11);
+            gl.uniform3f(t.at("Ink2"), 0.34, 0.0, 0.0);
+            t.one("only", 4.0);
+            t.two("shift", 0.012, -0.026);
+            this.outline(t, p, l, 0.0, muzzle);
+            t.two("shift", 0.0, 0.0);
+            t.one("only", 0.0);
+            gl.disable(GL.BLEND);
+            gl.disable(GL.STENCIL_TEST);
+            gl.enable(GL.DEPTH_TEST);
+        }
+        gl.enable(GL.STENCIL_TEST);
+        gl.stencilFunc(GL.ALWAYS, 1, 255);
+        gl.stencilOp(GL.KEEP, GL.KEEP, GL.REPLACE);
+        gl.uniform4fv(t.at("K"), Float32Array(l.points));
+        this.stands(t, this.self_);
+        for (i in 0..4) {
+            const d: Float = step(0.18, 0.52, -(if (i == 0 || i == 2) 1.0 else -1.0) * aside);
+            t.one("tint", d);
+            t.one("slim", 1.0 - 0.11 * d);
+            this.limb(t, l, i);
+        }
+        t.one("tint", 0.0);
+        t.one("slim", 1.0);
+        this.stands(t, h);
+        t.two("S", 0.0, 95.0);
+        this.part(t, 1, HEAD);
+        gl.enable(GL.CULL_FACE);
+        gl.cullFace(GL.BACK);
+        gl.depthMask(false);
+        gl.enable(GL.BLEND);
+        gl.blendFunc(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA);
+        if (style == 0 || style == 7) {
+            // the thin darker line where an arm passes over her body: only on her, never around her
+            gl.stencilFunc(GL.EQUAL, 1, 255);
+            gl.stencilOp(GL.KEEP, GL.KEEP, GL.KEEP);
+            t.one("only", 2.0);
+            t.one("fat", 0.07);
+            if (front > 0.3 || front < -0.6) { this.part(t, 1, HEAD); }
+            this.stands(t, this.self_);
+            t.one("only", 1.0);
+            t.one("fat", 0.085);
+            for (i in 2..4) { this.limb(t, l, i); }
+            t.one("only", 0.0);
+            t.one("fat", 0.0);
+        }
+        gl.disable(GL.CULL_FACE);
+        gl.disable(GL.BLEND);
+        gl.disable(GL.STENCIL_TEST);
+        gl.depthMask(true);
+        // her mouth, when it is open: the jaw, what is behind it, the tongue
+        if (p.gueule > 0.01) {
+            this.stands(t, h);
+            t.one("tint", 2.0);
+            this.part(t, 2, MOUTH);
+            if (p.gueule > 0.08) {
+                gl.uniform4fv(t.at("K"), Float32Array(tongueOf(p.gueule, this.long)));
+                t.two("S", 0.0, 4.0);
+                t.one("tint", 3.0);
+                this.part(t, 0, LIMB);
+            }
+            t.one("tint", 0.0);
+            this.jaws(t, p);
+        }
+        this.eyes(t, p, muzzle);
+        if (lines || style == 6) {
+            gl.enable(GL.CULL_FACE);
+            gl.cullFace(GL.BACK);
+            if (lines) {
+                const c: List<Float> = if (style == 3) [0.13, 0.20, 0.52] else if (style == 9) [0.86, 0.95, 1.0] else [0.027, 0.086, 0.106];
+                gl.uniform3f(t.at("Ink"), c[0], c[1], c[2]);
+                t.one("only", 3.0);
+                t.one("boil", if (style == 1) 0.020 else 0.0);
+                // (the second ink is never quite where the first one is)
+                if (style == 3) { t.two("shift", 0.004, -0.007); }
+                this.outline(t, p, l, if (style == 1) 0.060 else if (style == 9) 0.036 else if (style == 13) 0.085 else 0.055, muzzle);
+                t.one("boil", 0.0);
+                t.two("shift", 0.0, 0.0);
+            } else {
+                gl.enable(GL.BLEND);
+                gl.blendFunc(GL.SRC_ALPHA, GL.ONE);
+                gl.depthMask(false);
+                t.one("only", 5.0);
+                gl.uniform3f(t.at("Ink"), 0.30, 0.98, 0.92);
+                const fat: List<Float> = [0.04, 0.12, 0.24, 0.42];
+                const much: List<Float> = [0.90, 0.26, 0.15, 0.08];
+                for (i in 0..4) { gl.uniform3f(t.at("Ink2"), much[i], 0.0, 0.0); this.outline(t, p, l, fat[i], muzzle); }
+                gl.disable(GL.BLEND);
+                gl.depthMask(true);
+            }
+            t.one("only", 0.0);
+            gl.disable(GL.CULL_FACE);
+        }
+        t.one("jaw", 0.0);
+    }
+}

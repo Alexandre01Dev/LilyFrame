@@ -1,0 +1,145 @@
+include std.dom;
+include "unbound.moss" as u;
+import stage.{stage, Stage};
+import words.{tr};
+import sound.{sfx};
+import pages.{Page, all, one, fresh, adds, drops, tells, quoted, litNow, nowLit, phaseNow, litPage};
+
+// The window of Unbound Browser, as it builds itself around the pages that floated. Its drawings and its measures are the browser's own; every button there is here works.
+
+/// What the browser takes at the top, and the guide at the side, in pixels.
+export const STRIP: Float = 84.0;
+export const GUIDE: Float = 320.0;
+
+const DRAWN: Map<String, String> = {
+    "back": "M12.5 4.5 7 10l5.5 5.5", "ahead": "M7.5 4.5 13 10l-5.5 5.5", "again": "M15.5 10a5.5 5.5 0 1 1-1.6-3.9L15.5 7.7M15.5 4v3.7h-3.7", "minus": "M5 10h10",
+    "plus": "M10 4.5v11M4.5 10h11", "close": "M6.5 6.5l7 7M13.5 6.5l-7 7", "lock": "M6 9.5h8v6H6zM7.5 9.5V7a2.5 2.5 0 0 1 5 0v2.5", "search": "M9 4.5a4.5 4.5 0 1 1 0 9a4.5 4.5 0 0 1 0-9M12.3 12.3l3.7 3.7"
+};
+export fun Drawn(name: String): Node { return <svg class={u.icon} viewBox="0 0 20 20" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={DRAWN.get(name, "")}/></svg>; }
+
+/// How far it is built, and how much of the address is written.
+store { built: Bool = false; letters: Int = 0; writing: Bool = false; again: Bool = false }
+var last: Int = 5;
+var was: Int = -1;
+/// The address was not touched yet: a press takes all of it.
+var fresh_: Bool = true;
+
+fun late(ms: Int): Map<String, String> { return { "transition-delay": str(if (phaseNow() == 2) ms else 0) + "ms" }; }
+export fun shownAddress(): String { const a: String = litPage().url; return if (letters() >= a.length || phaseNow() > 2) a else a.substring(0, letters()); }
+/// While it builds itself the address is written, a letter after the other.
+export fun types(on: Bool, since: Float) {
+    if (phaseNow() != was) {
+        was = phaseNow();
+        if (was < 2) { setBuilt(false); setLetters(0); setAgain(false); last = 5; }
+        if (was == 2) { setTimeout(fun() { setBuilt(true); }, 30); }
+        if (was > 2) { follows(); }
+    }
+    if (on) { const n: Int = Int((since - 1.0) * 70.0); if (n > letters()) { setLetters(n); follows(); } }
+}
+fun field(): Element? { return stage().one("[data-address]"); }
+export fun follows() { if (!writing()) { const f = field(); if (f != null) { f.value = shownAddress(); } } }
+
+fun first(p: Page): String { return if (p.name == "") "·" else p.name.substring(0, 1).toUpper(); }
+fun picks(id: Int) { if (id != litNow()) { sfx("tick0"); nowLit(id); }; follows(); setTimeout(follows, 0); }
+fun shuts(id: Int) {
+    if (all().length < 2) { return; }
+    sfx("tick1");
+    if (id == litNow()) { var next: Int = 0; for (p in all()) { if (p.id != id) { next = p.id; } }; nowLit(next); }
+    tells("shut", id, "");
+    drops(id);
+    setTimeout(follows, 0);
+}
+fun opens() {
+    sfx("pop");
+    last = last + 1;
+    adds(fresh(last, tr(fr: "Nouvel onglet", en: "New tab"), "", "#4F6675"));
+    nowLit(last);
+    const f = field();
+    if (f != null) { f.value = ""; f.focus(); }
+}
+/// An address, or words to look for.
+fun goes(typed: String) {
+    const t: String = typed.trim();
+    if (t == "") { return; }
+    const url: String = if (t.startsWith("http://") || t.startsWith("https://")) t else if (t.contains(".") && !t.contains(" ")) "https://" + t else "https://html.duckduckgo.com/html/?q=" + asked(t);
+    visits(url);
+}
+fun asked(t: String): String { return t.replace("%", "%25").replace("&", "%26").replace("#", "%23").replace("+", "%2B").replace(" ", "+"); }
+var visits_: fun(String): Void = fun(url: String) { };
+fun visits(url: String) { visits_(url); }
+export fun onVisit(does: fun(String): Void) { visits_ = does; }
+
+fun Tab(id: Int, n: Int): Node {
+    return <div class={u.tab(set: built(), lit: litNow() == id)} style={late(560 + n * 130)} data-tab={str(id)} role="tab" tabindex="0" aria-selected={if (litNow() == id) "true" else "false"} onPointerDown={fun(e: Event) { picks(id); }} onKeyDown={fun(e: Event) { if (e.key == "Enter") { picks(id); } }}>
+        <i class={u.chip} style={{"background": one(id).tone}}>{first(one(id))}</i>
+        <span class={u.name}>{one(id).title}</span>
+        <button type="button" class={u.shut} aria-label={tr(fr: "Fermer l’onglet", en: "Close the tab")} onPointerDown={fun(e: Event) { e.stopPropagation(); }} onClick={fun(e: Event) { e.stopPropagation(); shuts(id); }}><Drawn name="close"/></button>
+    </div>;
+}
+fun ids(): List<Int> { const out: List<Int> = []; for (p in all()) { out.add(p.id); }; return out; }
+fun Tool(name: String, n: Int, says: String, off: Bool, does: fun(): Void): Node {
+    return <button type="button" class={u.tool(set: built(), off: off)} style={late(420 + n * 110)} aria-label={says} title={says} disabled={off} onClick={fun(e: Event) { sfx("press"); does(); }}><Drawn name={name}/></button>;
+}
+fun isWeb(): Bool { return litPage().url.startsWith("https://"); }
+
+/// (The figures are what the engine measured, as it said it; none while it said nothing.)
+fun Figure(big: String, about: String): Node { return <p class={u.small}><b class={u.figure}>{big}</b><span class={u.about}>{about}</span></p>; }
+fun reloads() { sfx("press"); setAgain(true); tells("again", litNow(), ""); }
+fun isBack(): Bool { return again() && !litPage().busy && litPage().loads > 1; }
+
+fun Guide(over: fun(): Void): Node {
+    return <aside class={u.guide(set: phaseNow() == 4)} aria-label={tr(fr: "Comment cette page est arrivée ici", en: "How this page got here")}>
+        <div class={u.part(lit: true)}>
+            <h2 class={u.head}>{tr(fr: "Compilée pendant qu’elle chargeait", en: "Compiled while it loaded")}</h2>
+            <p class={u.small}>{tr(fr: "LilyFrame a lu le HTML et le CSS de cette page, puis cherché quelles règles vont à chaque élément.", en: "LilyFrame read this page’s HTML and CSS, then worked out which rules apply to each element.")}</p>
+            {if (litPage().first.total > 0) <Figure big={str(litPage().first.ms) + " ms"} about={tr(fr: "de compilation, pour " + str(litPage().first.total) + " éléments", en: "to compile " + str(litPage().first.total) + " elements")}/>}
+        </div>
+        <div class={u.part(lit: true)}>
+            <h2 class={u.head}>{tr(fr: "Gardée pour la prochaine fois", en: "Kept for next time")}</h2>
+            <p class={u.small}>{tr(fr: "Ce travail est enregistré. Rechargez la page : ce qui n’a pas changé est repris.", en: "That work is saved. Load the page again and whatever hasn’t changed is reused.")}</p>
+            {if (isBack() && litPage().last.total > 0) <Figure big={str(litPage().last.again) + tr(fr: " sur ", en: " of ") + str(litPage().last.total)} about={tr(fr: "éléments repris. La page est compilée en " + str(litPage().last.ms) + " ms cette fois.", en: "elements reused. The page compiled in " + str(litPage().last.ms) + " ms this time.")}/>}
+            <button type="button" class={u.push(quiet: isBack())} onClick={fun(e: Event) { reloads(); }}>{tr(fr: "Recharger la page", en: "Reload the page")}</button>
+        </div>
+        <div class={u.part(lit: isBack())}>
+            <h2 class={u.head}>{tr(fr: "À vous", en: "Your turn")}</h2>
+            <p class={u.small}>{tr(fr: "Tapez une adresse, ouvrez un onglet, suivez un lien.", en: "Type an address, open a tab, follow a link.")}</p>
+            <button type="button" class={u.push(quiet: !isBack())} onClick={fun(e: Event) { over(); }}>{tr(fr: "Fermer le guide", en: "Close the guide")}</button>
+        </div>
+    </aside>;
+}
+fun Card(over: fun(): Void): Node {
+    return <section class={u.card(set: phaseNow() == 3)} role="dialog" aria-label="Unbound Browser">
+        <h2 class={u.title}>{tr(fr: "Unbound Browser, en démonstration", en: "Unbound Browser, a demo")}</h2>
+        <p class={u.words}>{tr(fr: "C’est une preuve de concept, pas un navigateur pour tous les jours. Des sites s’afficheront mal.", en: "This is a proof of concept, not an everyday browser. Some sites will look wrong.")}</p>
+        <p class={u.words}>{tr(fr: "N’y entrez pas vos mots de passe. Ce qu’il garde est effacé quand vous fermez l’application.", en: "Don’t type your passwords here. Whatever it keeps is erased when you close the app.")}</p>
+        <button type="button" class={u.push} onClick={fun(e: Event) { over(); }}>{tr(fr: "J’ai compris", en: "Got it")}</button>
+    </section>;
+}
+export fun Unbound(over: fun(): Void): Node {
+    return <div class={u.window(there: phaseNow() >= 2)}>
+        <div class={u.sheet(set: built())}></div>
+        <div class={u.strip(set: built())} role="tablist">
+            <div class={u.tabs}>{for (id in ids()) key(str(id)) <Tab id={id} n={ids().indexOf(id)}/>}</div>
+            <button type="button" class={u.plus(set: built())} style={late(1150)} aria-label={tr(fr: "Nouvel onglet", en: "New tab")} onClick={fun(e: Event) { opens(); }}><Drawn name="plus"/></button>
+        </div>
+        <div class={u.bar(set: built())} role="toolbar">
+            <Tool name="back" n={0} says={tr(fr: "Page précédente", en: "Back")} off={!litPage().back} does={fun() { tells("back", litNow(), ""); }}/>
+            <Tool name="ahead" n={1} says={tr(fr: "Page suivante", en: "Forward")} off={!litPage().ahead} does={fun() { tells("ahead", litNow(), ""); }}/>
+            <Tool name="again" n={2} says={tr(fr: "Recharger", en: "Reload")} off={false} does={fun() { reloads(); }}/>
+            <div class={u.field(set: built())} style={late(700)}>
+                <span class={u.lock}><Drawn name={if (isWeb()) "lock" else "search"}/></span>
+                <input class={u.text} data-address="" type="text" spellcheck="false" autocomplete="off" aria-label={tr(fr: "Adresse ou recherche", en: "Address or search")} placeholder={tr(fr: "Adresse ou recherche", en: "Address or search")}
+                    onFocus={fun(e: Event) { setWriting(true); }}
+                    onPointerUp={fun(e: Event) { if (fresh_) { fresh_ = false; tells("whole", 0, ""); } }}
+                    onBlur={fun(e: Event) { setWriting(false); fresh_ = true; }}
+                    onKeyDown={fun(e: Event) { if (e.key == "Enter") { e.preventDefault(); setWriting(false); goes(e.currentTarget.value); } else if (e.key == "Escape") { setWriting(false); follows(); } }}/>
+            </div>
+            <span class={u.engine(set: built())} style={late(1500)}>LilyFrame</span>
+            {if (litPage().busy) <i class={u.progress}></i>}
+        </div>
+        <div class={u.place}>{if (litPage().url == "") <p class={u.none}>{tr(fr: "Où va-t-on ?", en: "Where to?")}</p>}</div>
+        {if (phaseNow() < 4) <div class={u.scrim}></div>}
+        <Guide over={over}/>
+        <Card over={over}/>
+    </div>;
+}

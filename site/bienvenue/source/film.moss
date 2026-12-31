@@ -1,0 +1,10 @@
+// The film: the drawings (cards.fletx), the words, and what one presses while it plays.
+style film { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden }
+style cards { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: none; pointer-events: none }
+style card { position: absolute; left: 0; top: 0; display: none }
+style said { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; align: center; justify: center; font-weight: 700; line-height: 1; opacity: 0; text-align: center; white-space: nowrap; pointer-events: none }
+style ground { display: block; padding: 0.04em 0.16em 0.1em; letter-spacing: -0.03em }
+style skip { position: absolute; z-index: 6; right: max(16px, 3vw); bottom: max(16px, 3.4vh); height: 48px; padding: 0 22px; radius: 24px; border: 0; background: #07161BCC; color: #EFF7F2; font: 500 17px 1 Fira, sans-serif; cursor: pointer; transition: transform 260ms cubic-bezier(0.3, 1.6, 0.5, 1), background 160ms; :hover { background: #07161B; transform: scale(1.05) } :active { transform: scale(0.95) } :focus { outline: 3px solid #FFCF5C; outline-offset: 3px } }
+style gate { position: absolute; z-index: 5; left: 0; top: 0; width: 100%; height: 100%; display: none; background: #07161B }
+style play { position: absolute; left: 50%; top: 50%; width: 148px; height: 148px; margin: -96px 0 0 -74px; padding: 0; radius: 74px; border: 0; background: #FFCF5C; color: #07161B; cursor: pointer; transition: transform 320ms cubic-bezier(0.3, 1.8, 0.5, 1); :hover { transform: scale(1.10) } :active { transform: scale(0.92) } :focus { outline: 4px solid #EFF7F2; outline-offset: 5px } }
+style tell { position: absolute; left: 0; right: 0; top: 50%; margin: 76px 0 0; text-align: center; color: #EFF7F2; font: 400 20px 1.4 Fira, sans-serif; pointer-events: none }

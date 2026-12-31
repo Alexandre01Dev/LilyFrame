@@ -1,0 +1,250 @@
+include std.dom;
+include std.webgl;
+include std.webgl.names as GL;
+import tool.{Tool, texture};
+import sums.{mix, held, sine, cosine, below, left, root};
+import sprites.{frogs, word};
+import stage.{stage, Stage, chance};
+import words.{say, lineNow};
+import sound.{sfx};
+
+// A pocket console. The frog and the word are the real ones, counted in cells (sprites.fletx); all is drawn cell by cell in a small picture, then shown large, with
+// the thin dark line between two cells that such a screen has. A game: she looks where the hand is, a click shoots her tongue, and she eats what it meets.
+
+const PLACE = "#version 300 es\nin vec3 p; uniform vec2 size, at; uniform float way; out vec2 u; flat out int tone; void main() { u = p.xy; tone = int(p.z); vec2 q = floor(vec2(way < 0. ? 60. - p.x : p.x, p.y) + at + .5); gl_Position = vec4(q.x / size.x * 2. - 1., q.y / size.y * 2. - 1., 0., 1.); }";
+const PAINT = "#version 300 es\nprecision highp float; flat in int tone; out vec4 o; uniform float dim;\n" +
+    "const vec3 INK[6] = vec3[6](vec3(.055, .149, .094), vec3(.545, .776, .290), vec3(.153, .420, .243), vec3(1., .812, .361), vec3(.835, .941, .627), vec3(1., .435, .380));\n" +
+    "void main() { o = vec4(mix(INK[0], INK[tone], dim), 1.); }";
+const WALL = "#version 300 es\nin vec3 p; void main() { gl_Position = vec4(p.xy, 0., 1.); }";
+const GLASS = "#version 300 es\nprecision highp float; out vec4 o; uniform sampler2D cells; uniform vec2 size; uniform float cell, high; void main() {\n" +
+    "  vec2 q = vec2(gl_FragCoord.x, high - gl_FragCoord.y) / cell; vec3 c = texelFetch(cells, ivec2(clamp(q, vec2(0.), size - 1.)), 0).rgb; vec2 f = fract(q) * cell;\n" +
+    "  float line = step(1., f.x) * step(1., f.y); o = vec4(mix(vec3(.040, .115, .072), c, line), 1.);\n}";
+
+/// The figures from 0 to 9, three cells by five.
+const FIGURES: List<String> = ["111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001", "111100111001111", "111100111101111", "111001010010010", "111101111101111", "111101111001111"];
+
+class Fly {
+    var x: Float = 0.0
+    var y: Float = 0.0
+    var a: Float = 0.0
+    var seed: Float = 0.0
+    /// It is there again after this.
+    var gone: Float = 0.0
+    init(seed: Float) { this.seed = seed; }
+}
+class Shape {
+    var way: WebGLVertexArrayObject?
+    var count: Int = 0
+    init(way: WebGLVertexArrayObject?, count: Int) { this.way = way; this.count = count; }
+}
+
+var gl_: WebGL2RenderingContext? = null;
+var ink: Tool? = null;
+var glass: Tool? = null;
+var shapes: List<Shape> = [];
+var free: WebGLBuffer? = null;
+var freeWay: WebGLVertexArrayObject? = null;
+var wall: WebGLVertexArrayObject? = null;
+var small: WebGLTexture? = null;
+var plate: WebGLFramebuffer? = null;
+var cell: Float = 6.0;
+var cols: Float = 160.0;
+var rows: Float = 100.0;
+var flies: List<Fly> = [];
+var time: Float = 0.0;
+var score: Int = 0;
+/// The tongue: when it left, where it goes; what it holds.
+var shot: Float = -9.0;
+var aimX: Float = 0.0;
+var aimY: Float = 0.0;
+var bite: Int = -1;
+var frogX: Float = 0.0;
+var flips: Bool = false;
+var pose: Int = 1;
+/// The cells that move, in this picture: three numbers for each corner.
+var loose: List<Float> = [];
+
+fun quad(to: List<Float>, x: Float, y: Float, w: Float, h: Float, tone: Float) {
+    for (v in [x, y, tone, x + w, y, tone, x + w, y + h, tone, x, y, tone, x + w, y + h, tone, x, y + h, tone]) { to.add(v); }
+}
+fun laid(gl: WebGL2RenderingContext, all: List<Float>, buffer: WebGLBuffer?): WebGLVertexArrayObject? {
+    const way = gl.createVertexArray();
+    gl.bindVertexArray(way);
+    gl.bindBuffer(GL.ARRAY_BUFFER, buffer);
+    gl.bufferData(GL.ARRAY_BUFFER, Float32Array(all), GL.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, GL.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+    return way;
+}
+fun shaped(gl: WebGL2RenderingContext, runs: List<Float>, tone: Float): Shape {
+    const all: List<Float> = [];
+    for (i in 0..(runs.length / 4)) { quad(all, runs[i * 4], runs[i * 4 + 1], runs[i * 4 + 2], 1.0, if (tone < 0.0) runs[i * 4 + 3] else tone); }
+    return Shape(laid(gl, all, gl.createBuffer()), all.length / 3);
+}
+/// Piece by piece, as the night is: true once all is there.
+export fun pixelsMade(): Bool {
+    const gl = stage().gl;
+    if (gl == null) { return true; }
+    if (ink == null) { ink = Tool(gl, PLACE, PAINT); return false; }
+    if (glass == null) { glass = Tool(gl, WALL, GLASS); return false; }
+    if (shapes.length < 7) {
+        const n = shapes.length;
+        shapes.add(if (n < 6) shaped(gl, frogs()[n], -1.0) else shaped(gl, word(), 4.0));
+        return false;
+    }
+    free = gl.createBuffer();
+    freeWay = laid(gl, [0.0, 0.0, 0.0], free);
+    wall = laid(gl, [-1.0, -1.0, 0.0, 3.0, -1.0, 0.0, -1.0, 3.0, 0.0], gl.createBuffer());
+    small = texture(gl, GL.NEAREST);
+    gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    plate = gl.createFramebuffer();
+    for (i in 0..9) { flies.add(Fly(Float(i) * 7.3 + 1.0)); }
+    pixelsSize();
+    return true;
+}
+export fun pixelsSize() {
+    const gl = stage().gl;
+    if (gl == null || small == null) { return; }
+    cell = max(2.0, Float(below(min(stage().w / 168.0, stage().h / 100.0) + 0.5)));
+    cols = Float(Int(stage().w / cell) + 1);
+    rows = Float(Int(stage().h / cell) + 1);
+    gl.bindTexture(GL.TEXTURE_2D, small);
+    gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA, Int(cols), Int(rows), 0, GL.RGBA, GL.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, plate);
+    gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, small, 0);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    frogX = Float(Int(cols * 0.10));
+    for (f in flies) { place(f); }
+}
+fun place(f: Fly) {
+    f.x = cols * (0.12 + 0.82 * chance(f.seed + time));
+    f.y = rows * (0.36 + 0.34 * chance(f.seed * 3.1 + time));
+    f.a = 6.283 * chance(f.seed * 5.7 + time);
+}
+export fun pixelsEnter() { time = 0.0; score = 0; shot = -9.0; bite = -1; for (f in flies) { place(f); f.gone = 0.0; }; say("pixels"); }
+export fun pixelsKnock(x: Float, y: Float) {
+    if (time - shot < 0.42) { return; }
+    shot = time;
+    sfx("shoot");
+    aimX = x / cell;
+    aimY = min(y / cell, rows - 30.0);
+    bite = -1;
+}
+/// Space shoots at the nearest one.
+export fun pixelsAim() {
+    var best = 0;
+    var far: Float = 1000000.0;
+    for (i in 0..flies.length) { const f = flies[i]; const d: Float = root((f.x - mouthX()) * (f.x - mouthX()) + (f.y - mouthY()) * (f.y - mouthY())); if (f.gone <= time && d < far) { far = d; best = i; } }
+    pixelsKnock(flies[best].x * cell, flies[best].y * cell);
+}
+fun mouthX(): Float { return frogX + (if (flips) 60.0 - [44.0, 49.0, 51.0][pose] else [44.0, 49.0, 51.0][pose]); }
+fun mouthY(): Float { return rows - 60.0 + [12.0, 20.0, 30.0][pose]; }
+
+fun shape(gl: WebGL2RenderingContext, t: Tool, s: Shape, x: Float, y: Float, back: Bool, dim: Float) {
+    t.two("at", x, y);
+    t.one("way", if (back) -1.0 else 1.0);
+    t.one("dim", dim);
+    gl.bindVertexArray(s.way);
+    gl.drawArrays(GL.TRIANGLES, 0, s.count);
+}
+fun number(n: Int, x: Float, y: Float) {
+    const says = str(n);
+    for (i in 0..says.length) {
+        const f = FIGURES["0123456789".indexOf(says.substring(i, 1))];
+        for (j in 0..15) { if (f.substring(j, 1) == "1") { quad(loose, x + Float(i) * 8.0 + Float(left(j, 3)) * 2.0, y + Float(j / 3) * 2.0, 2.0, 2.0, 3.0); } }
+    }
+}
+export fun pixelsLive(dt: Float) {
+    const gl = stage().gl;
+    const t = ink;
+    const g = glass;
+    if (gl == null || t == null || g == null || shapes.length < 7) { return; }
+    time = time + dt;
+    loose = List<Float>();
+    // a console thinks twelve times a second: what moves goes by whole cells
+    const beat: Float = Float(Int(time * 12.0)) / 12.0;
+    const lookX: Float = if (time - shot < 0.42) aimX else if (stage().here) stage().x / cell else cols * 0.7;
+    const lookY: Float = if (time - shot < 0.42) aimY else if (stage().here) stage().y / cell else rows * 0.4;
+    flips = lookX < frogX + 24.0;
+    const rise: Float = (rows - 34.0 - lookY) / max(8.0, (if (flips) frogX - lookX else lookX - frogX - 30.0) + 8.0);
+    pose = if (rise > 0.75) 0 else if (rise > 0.18) 1 else 2;
+    const since: Float = time - shot;
+    // the tongue: out, then back with what it met
+    if (since < 0.40) {
+        const e: Float = if (since < 0.14) since / 0.14 else 1.0 - (since - 0.14) / 0.26;
+        const mx = mouthX();
+        const my = mouthY();
+        const tx: Float = mix(mx, aimX, e);
+        const ty: Float = mix(my, aimY, e);
+        const n = Int(max(if (tx > mx) tx - mx else mx - tx, if (ty > my) ty - my else my - ty) / 2.0) + 1;
+        for (i in 0..n) { const s: Float = Float(i) / Float(n); quad(loose, Float(Int(mix(mx, tx, s) / 2.0)) * 2.0, Float(Int(mix(my, ty, s) / 2.0)) * 2.0, 2.0, 2.0, 5.0); }
+        quad(loose, Float(Int(tx)) - 2.0, Float(Int(ty)) - 2.0, 4.0, 4.0, 5.0);
+        for (i in 0..flies.length) {
+            const f = flies[i];
+            if (bite < 0 && f.gone <= time && (f.x - tx) * (f.x - tx) + (f.y - ty) * (f.y - ty) < 34.0) { bite = i; shot = if (since < 0.14) time - 0.14 - 0.26 * (1.0 - e) else shot; }
+            if (bite == i) { f.x = tx; f.y = ty; }
+        }
+    } else if (bite >= 0) {
+        const f = flies[bite];
+        f.gone = time + 0.9;
+        place(f);
+        bite = -1;
+        score = score + 1;
+        sfx("bite");
+        if (score == 1) { say("first"); }
+        if (score == 10) { say("ten"); }
+    }
+    for (i in 0..flies.length) {
+        const f = flies[i];
+        if (f.gone > time) { continue; }
+        if (bite != i) {
+            f.a = f.a + dt * 2.6 * sine(time * 1.3 + f.seed * 4.0);
+            f.x = f.x + cosine(f.a) * 11.0 * dt;
+            f.y = f.y + sine(f.a) * 8.0 * dt;
+            if (f.x < 6.0 || f.x > cols - 6.0) { f.a = 3.1416 - f.a; f.x = held(f.x, 6.0, cols - 6.0); }
+            if (f.y < rows * 0.34 || f.y > rows * 0.72) { f.a = -f.a; f.y = held(f.y, rows * 0.34, rows * 0.72); }
+        }
+        const x: Float = Float(Int(f.x));
+        const y: Float = Float(Int(f.y));
+        const lit = chance(f.seed + beat) > 0.25 || bite == i;
+        quad(loose, x - 1.0, y - 1.0, 3.0, 3.0, if (lit) 3.0 else 2.0);
+        // two wings that beat
+        const wing: Float = if (left(Int(time * 12.0) + i, 2) == 0) -2.0 else -1.0;
+        quad(loose, x - 3.0, y + wing, 2.0, 1.0, 4.0);
+        quad(loose, x + 2.0, y + wing, 2.0, 1.0, 4.0);
+    }
+    // the water's edge, in strokes, and the score
+    for (i in 0..14) { quad(loose, Float(left(Int(chance(Float(i)) * cols + beat * (2.0 + 3.0 * chance(Float(i) * 2.0))), Int(cols))), rows - 4.0 - Float(Int(chance(Float(i) * 3.3) * 24.0)), 5.0 + Float(Int(chance(Float(i) * 1.7) * 9.0)), 1.0, 2.0); }
+    if (score > 0) { number(score, frogX, Float(Int(rows * 0.07))); }
+    gl.bindBuffer(GL.ARRAY_BUFFER, free);
+    gl.bufferData(GL.ARRAY_BUFFER, Float32Array(loose), GL.DYNAMIC_DRAW);
+    gl.bindBuffer(GL.ARRAY_BUFFER, null);
+    // the small picture
+    gl.bindTexture(GL.TEXTURE_2D, null);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, plate);
+    gl.viewport(0, 0, Int(cols), Int(rows));
+    gl.clearColor(0.055, 0.149, 0.094, 1.0);
+    gl.clear(GL.COLOR_BUFFER_BIT);
+    t.begin();
+    t.two("size", cols, rows);
+    // the word comes down line by line, as a console starts
+    const down: Float = Float(Int(held(time / 0.7, 0.0, 1.0) * rows * 0.16)) - 6.0;
+    const wide = cols > 150.0;
+    if (wide) { shape(gl, t, shapes[6], Float(Int((cols - 144.0) / 2.0)), down, false, 1.0); }
+    shape(gl, t, shapes[(if (since < 0.38) 3 else 0) + pose], frogX, rows - 60.0, flips, 1.0);
+    shape(gl, t, Shape(freeWay, loose.length / 3), 0.0, 0.0, false, 1.0);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    gl.bindTexture(GL.TEXTURE_2D, small);
+    g.begin();
+    g.whole("cells", 0);
+    g.two("size", cols, rows);
+    g.one("cell", cell);
+    g.one("high", stage().h);
+    gl.bindVertexArray(wall);
+    gl.drawArrays(GL.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+    stage().dotX = flies[0].x * cell;
+    stage().dotY = flies[0].y * cell;
+}

@@ -1,0 +1,1173 @@
+include std.dom;
+include "film.moss" as looks;
+include std.webgl;
+include std.webgl.names as GL;
+include std.math as math;
+import tool.{Tool, sheet, texture};
+import sums.{mix, held, sine, cosine, grown, ease, px};
+import stage.{stage, Stage, set, style, chance};
+import sound.{playMusic, stopMusic, musicTime, musicWaits, musicIs, sfx};
+import words.{tr, clipNow};
+import inspect.{Inspect, inspects, inspectAway};
+import space.{V, Eye, times, placed, scaled, turned};
+import lily.{Pose};
+import actress.{Frog, hue, darker};
+import acting.{Actor, part, lands, leaves, springs, hump, knock, tremor, leaps, walks, swims, flails};
+import cards.{Cards, card, cardStands, cardActs, cardsAway, WALKS, DRINKS, CODES, LEAPS, SLEEPS, GREETS, CHEERS, PUSHES};
+import shaders.{setsSky, setsVeil, setsWorld, setsPicture, setsLiquid, setsCells};
+import cut.{Cut};
+import ways.{OPENS, HOOP_Y, HOOP, POND};
+import first.{firstCut, firstActs, firstSide, firstHigh, firstFar};
+import journey.{journeyCut, journeyActs, journeySide, journeyHigh};
+import blend.{blendCut, blendActs, blendSide, blendHigh};
+import dive.{diveCut, diveDeep, diveActs, diveSide, diveHigh, diveAim, diveFar};
+import saucer.{saucerCut, saucerActs, saucerSide, saucerAim, ship, shipEyes, beamOf, ox, shipAt, oxAt};
+import widgets.{Widgets, widgets, widgetsAway};
+
+// The film that opens the visit. She sleeps; a cannon comes; she climbs into it, crosses the clouds, falls through a hoop, and travels from one world to the next,
+// through ponds and hoops (worlds.fletx), until she is back in her own pond.
+// It is cut to its music: sixteen bars at 95.6 beats a minute, a drop at 20.24 s; what throbs does so on the bass notes that were found in the file (KICKS). Some shots
+// are the mascot's own drawings (cards.fletx), the others the same frog made solid (lily.fletx), so that one can walk around her. She is never seen from the front.
+// With #12.5 at the end of the address the film stops at that second: for whoever wants to look at a picture.
+
+const FIRST_BEAT = 0.157;
+const BEAT = 0.62763;
+const ENDS = 41.3;
+const KICKS: List<Float> = [0.16, 0.56, 1.11, 1.59, 2.05, 2.51, 3.29, 3.61, 4.55, 5.18, 6.12, 6.44, 7.05, 7.69, 8.0, 8.31, 8.63, 9.1, 9.57, 9.89, 10.2, 10.83, 11.13, 11.45, 11.75, 12.07, 12.35, 12.71, 13.33, 13.97, 14.44, 14.76, 15.23, 15.84, 16.32, 16.63, 17.1, 17.58, 18.05, 18.36, 18.68, 18.99, 20.24, 20.5, 21.03, 21.32, 21.65, 22.11, 22.44, 22.75, 23.07, 23.38, 23.71, 24.17, 24.48, 24.95, 25.26, 25.67, 26.05, 26.52, 26.84, 27.14, 27.79, 28.26, 28.72, 29.19, 29.66, 30.29, 31.24, 31.55, 31.86, 32.17, 32.49, 32.81, 33.12, 33.42, 33.74, 34.21, 34.68, 35.31, 35.64, 35.94, 36.26, 36.58, 37.2, 37.5, 37.82, 38.11, 38.93, 39.24, 39.71, 40.03, 40.34];
+/// The clouds she bursts, on the stabs of the music.
+const HOLES: List<Float> = [10.83, 11.13, 11.45, 11.75, 12.07, 12.35];
+/// Small sounds, over the music.
+const CUES: List<Float> = [2.04, 3.29, 3.75, 7.05, 7.72, 10.2, 15.22, 19.62, 40.33];
+const HEARD: List<String> = ["pop", "boing", "press", "boing", "plop", "shoot", "pop", "gust", "splash"];
+fun at(beat: Float): Float { return FIRST_BEAT + beat * BEAT; }
+/// Which cut of the clip is played (?clip=1).
+const DIVE = 0;
+const FIRST = 1;
+const JOURNEY = 2;
+const BLEND = 3;
+const SAUCER = 4;
+var played: Int = 0;
+var the: Cut = diveCut();
+/// The last picture before she falls home shows them all: how she is drawn, and what is behind her.
+const ALL_SKINS: List<Int> = [0, 1, 13, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const ALL_BACKS: List<Int> = [-7, 1, 9, -4, -2, 4, -19, -20, -5, 5, -23, -24, -25];
+/// The colour of the floor for each way she is drawn.
+const FLOORS: List<Float> = [44.0, 138.0, 92.0, 251.0, 248.0, 242.0, 90.0, 130.0, 96.0, 77.0, 173.0, 168.0, 247.0, 139.0, 182.0, 255.0, 253.0, 248.0, 9.0, 16.0, 28.0, 143.0, 204.0, 176.0, 43.0, 179.0, 163.0, 10.0, 48.0, 112.0, 255.0, 253.0, 248.0, 70.0, 14.0, 120.0, 255.0, 253.0, 248.0, 222.0, 163.0, 66.0];
+const WALL = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }";
+
+// ---- what draws
+var skyTool: Tool? = null;
+var veilTool: Tool? = null;
+var landTool: Tool? = null;
+var picTool: Tool? = null;
+var liquidTool: Tool? = null;
+/// The world behind the way she takes: its picture.
+var other: WebGLTexture? = null;
+var otherW: Int = 0;
+var otherH: Int = 0;
+/// What the camera looks at in the worlds: it follows her, a little late.
+var camX: Float = 0.0;
+var camY: Float = 4.0;
+var cellTool: Tool? = null;
+var wall: WebGLVertexArrayObject? = null;
+var small: WebGLTexture? = null;
+var plate: WebGLFramebuffer? = null;
+var deep: WebGLRenderbuffer? = null;
+var smallW: Int = 0;
+var smallH: Int = 0;
+var her: Frog? = null;
+var actor: Actor = Actor();
+var eye: Eye = Eye();
+var lens: Float = 0.24;
+/// The part of the picture that is drawn on: where it begins, how large it is.
+var boxX: Float = 0.0;
+var boxY: Float = 0.0;
+var boxW: Float = 1.0;
+var boxH: Float = 1.0;
+
+// ---- where one is
+var time: Float = 0.0;
+var own: Float = 0.0;
+/// 0: it waits for the music; 1: it plays; 2: it asks to be started; 3: it is over.
+var state_: Int = 0;
+var waited: Float = 0.0;
+var frozen: String = "";
+var spoken: Int = -1;
+/// The cannon: where, how it aims, how long it is just now, the swelling that runs through it.
+var gunX: Float = 26.0;
+var gunAim: Float = 40.0;
+var gunLong: Float = 1.0;
+var gunSwell: Float = 1.0;
+
+export fun filmMade(): Bool {
+    const gl = stage().gl;
+    if (gl == null) { return true; }
+    if (her == null) { her = Frog(gl); return false; }
+    if (her?.made() != true) { return false; }
+    if (skyTool == null) { skyTool = Tool(gl, WALL, setsSky()); return false; }
+    if (veilTool == null) { veilTool = Tool(gl, WALL, setsVeil()); return false; }
+    if (landTool == null) { landTool = Tool(gl, WALL, setsWorld()); return false; }
+    if (picTool == null) { picTool = Tool(gl, WALL, setsPicture()); return false; }
+    if (liquidTool == null) { liquidTool = Tool(gl, WALL, setsLiquid()); return false; }
+    if (cellTool == null) { cellTool = Tool(gl, WALL, setsCells()); return false; }
+    if (wall == null) {
+        const way = gl.createVertexArray();
+        gl.bindVertexArray(way);
+        sheet(gl);
+        gl.bindVertexArray(null);
+        wall = way;
+        small = texture(gl, GL.NEAREST);
+        other = texture(gl, GL.LINEAR);
+        plate = gl.createFramebuffer();
+        deep = gl.createRenderbuffer();
+        return false;
+    }
+    return true;
+}
+export fun filmSize() { spoken = -1; smallW = 0; otherW = 0; }
+export fun filmEnter() {
+    played = clipNow();
+    the = if (played == FIRST) firstCut() else if (played == JOURNEY) journeyCut() else if (played == BLEND) blendCut() else if (played == SAUCER) saucerCut() else diveCut();
+    script();
+    own = 0.0;
+    time = 0.0;
+    waited = 0.0;
+    spoken = -1;
+    actor = Actor();
+    style(stage().one("[data-said]"), "opacity", "0");
+    style(stage().one("[data-gate]"), "display", "none");
+    style(stage().one("[data-skip]"), "display", "block");
+    state_ = if (stage().calm) 3 else if (musicWaits()) 2 else 0;
+    if (location.hash.length > 1) { state_ = 1; return; }
+    if (state_ == 0) { playMusic(); }
+    if (state_ == 2) { asks(); }
+}
+fun asks() { state_ = 2; style(stage().one("[data-gate]"), "display", "block"); }
+/// Asked for by a click: a browser lets a sound be heard only then.
+fun begins() { style(stage().one("[data-gate]"), "display", "none"); own = 0.0; state_ = 1; playMusic(); }
+export fun filmLeave() { stopMusic(); musicIs(-1.0); inspectAway(); widgetsAway(); cardsAway(); state_ = 3; }
+/// The space bar, or Enter, while it asks to be started.
+export fun filmPlay() { if (state_ == 2) { begins(); } }
+export fun filmSkip() { state_ = 3; }
+export fun filmOver(): Bool { return state_ == 3; }
+fun read(t: String): Float { var v: Float = 0.0; var under: Float = 0.0; for (i in 0..t.length) { const c = t.substring(i, 1); if (c == ".") { under = 1.0; } else if (c != "#") { v = v * 10.0 + Float("0123456789".indexOf(c)); under = under * 10.0; } }; return if (under > 0.0) v / under else v; }
+
+export fun filmLive(dt: Float) {
+    if (stage().gl == null || wall == null) { return; }
+    const hash = location.hash;
+    if (hash.length > 1) {
+        if (hash == frozen) { return; }
+        frozen = hash;
+        style(stage().one("[data-gate]"), "display", "none");
+        const to = read(hash);
+        actor = Actor();
+        for (i in 0..36) { time = to - 0.02 * Float(35 - i); if (time > 0.0) { acts(time, 0.02); } }
+        paints(time);
+        return;
+    }
+    if (state_ == 0) {
+        waited = waited + dt;
+        if (musicTime() >= 0.0) { state_ = 1; } else if (waited > 1.1) { asks(); }
+    }
+    // (A music that comes late, on a busy computer, starts the film by itself.)
+    if (state_ == 2 && musicTime() >= 0.0) { style(stage().one("[data-gate]"), "display", "none"); own = 0.0; state_ = 1; }
+    if (state_ == 2 || state_ == 0) { black(); return; }
+    if (state_ == 3) { return; }
+    const heard = musicTime();
+    own = if (heard >= 0.0) heard else own + dt;
+    for (i in 0..CUES.length) { if (time < CUES[i] && own >= CUES[i] && own - CUES[i] < 0.3) { sfx(HEARD[i]); } }
+    for (i in 1..the.from.length) { const c = at(the.from[i]); if (the.ways[i] > 0 && time < c && own >= c) { sfx(if (the.ways[i] == 1) "splash" else "gust"); } }
+    musicIs(own);
+    time = own;
+    if (time >= ENDS) { state_ = 3; return; }
+    acts(time, dt);
+    paints(time);
+}
+
+// ---- drawing
+fun black() { const gl = stage().gl; if (gl == null) { return; }; gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.clearColor(0.027, 0.086, 0.106, 1.0); gl.clear(GL.COLOR_BUFFER_BIT); cardsAway(); }
+fun look(to: V, side: Float, high: Float, far: Float, lean: Float, l: Float) {
+    const wide: Float = boxW / boxH;
+    // (in a window that is higher than wide one steps back)
+    lens = l * (if (wide < 1.45) 1.45 / wide else 1.0);
+    eye.look(to, side, high, far, lean, lens, wide);
+}
+fun sheets(t: Tool) { const gl = stage().gl; if (gl == null) { return; }; gl.bindVertexArray(wall); gl.drawArrays(GL.TRIANGLES, 0, 6); gl.bindVertexArray(null); }
+fun sky(place: Int, high: Float, flash: Float, t: Float) {
+    const gl = stage().gl;
+    const k = skyTool;
+    if (gl == null || k == null) { return; }
+    k.begin();
+    k.two("D", boxW, boxH);
+    gl.uniform3f(k.at("Cr"), eye.right.x * boxW / boxW, eye.right.y, eye.right.z);
+    gl.uniform3f(k.at("Cu"), eye.up.x, eye.up.y, eye.up.z);
+    gl.uniform3f(k.at("Cb"), eye.back.x, eye.back.y, eye.back.z);
+    k.one("lens", lens);
+    k.one("T", t);
+    k.one("high", high);
+    k.one("flash", flash);
+    k.whole("place", place);
+    sheets(k);
+}
+/// What is in front of all: strokes of speed (how many), a flash, black but for a circle (its radius; 0: no circle).
+fun veil(t: Float, strokes: Float, ink: List<Float>, flash: Float, x: Float, y: Float, hole: Float, dark: Float) {
+    const gl = stage().gl;
+    const k = veilTool;
+    if (gl == null || k == null || (strokes <= 0.0 && flash <= 0.004 && hole <= 0.0 && dark <= 0.0)) { return; }
+    k.begin();
+    k.two("D", boxW, boxH);
+    k.one("T", t);
+    k.one("lines_", strokes);
+    k.one("flash", flash);
+    k.one("black", dark);
+    k.four("Iris", x, y, hole, 0.0);
+    gl.uniform3f(k.at("Ink"), ink[0], ink[1], ink[2]);
+    gl.enable(GL.BLEND);
+    gl.blendFunc(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA);
+    sheets(k);
+    gl.disable(GL.BLEND);
+}
+/// The same place, made of what this world is made of. x, z, age: where something fell into the water, how long ago.
+/// sunk: under its water.
+var sunk: Bool = false;
+fun landscape(land: Int, t: Float, x: Float, z: Float, age: Float) {
+    const gl = stage().gl;
+    const k = landTool;
+    if (gl == null || k == null) { return; }
+    k.begin();
+    k.two("D", boxW, boxH);
+    k.two("From", boxX, boxY);
+    gl.uniform3f(k.at("Cr"), eye.right.x, eye.right.y, eye.right.z);
+    gl.uniform3f(k.at("Cu"), eye.up.x, eye.up.y, eye.up.z);
+    gl.uniform3f(k.at("Cb"), eye.back.x, eye.back.y, eye.back.z);
+    gl.uniform3f(k.at("eye"), eye.from.x, eye.from.y, eye.from.z);
+    k.one("lens", lens);
+    k.one("T", t);
+    k.whole("land", land);
+    k.one("deep", if (sunk) 1.0 else 0.0);
+    k.four("Wave", x, z, age, 0.0);
+    sheets(k);
+}
+/// Or a pattern that moves with the music.
+fun picture(shot: Int, t: Float, b: Float, k: Float) {
+    const gl = stage().gl;
+    const p = picTool;
+    if (gl == null || p == null) { return; }
+    p.begin();
+    p.two("D", boxW, boxH);
+    p.two("From", boxX, boxY);
+    p.one("b", b);
+    p.one("k", k);
+    p.one("T", t);
+    p.one("zoom", 1.0);
+    p.one("fade", 0.0);
+    p.whole("shot", shot);
+    sheets(p);
+}
+fun wipes() { const gl = stage().gl; if (gl == null) { return; }; gl.clearStencil(0); gl.clear(GL.DEPTH_BUFFER_BIT + GL.STENCIL_BUFFER_BIT); }
+fun whole() { const gl = stage().gl; if (gl == null) { return; }; boxX = 0.0; boxY = 0.0; boxW = max(1.0, Float(gl.drawingBufferWidth)); boxH = max(1.0, Float(gl.drawingBufferHeight)); gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight); }
+fun sun(x: Float, y: Float, z: Float): V { return eye.back.plus(eye.right, x).plus(eye.up, y).plus(V(0.0, 1.0, 0.0), z).unit(); }
+
+fun sinceKick(t: Float): Float { var last: Float = -9.0; for (k in KICKS) { if (k <= t) { last = k; } }; return t - last; }
+
+// ---- the pond at night
+/// fell: how long ago she fell in (less than 0: not yet). clear: her leaf is out of the way, for there she falls.
+fun pondSet(f: Frog, t: Float, fell: Float, clear: Bool) {
+    const water = hue(13.0, 66.0, 74.0);
+    f.tool?.four("Wave", 0.0, 0.0, fell, 0.0);
+    f.pad(0.0, -0.32, 0.0, 420.0, 0.0, 0.0, 0.0, water, hue(24.0, 92.0, 98.0), 20.0);
+    f.tool?.four("Wave", 0.0, 0.0, -1.0, 0.0);
+    const leaf = hue(19.0, 138.0, 122.0);
+    const vein = hue(32.0, 163.0, 146.0);
+    const at_: List<Float> = [3.0, 0.0, 13.0, 118.0, -21.0, -11.0, 5.2, 20.0, 27.0, -17.0, 6.4, 70.0, -15.0, 15.0, 4.0, 200.0, 13.0, -34.0, 5.5, 140.0, 24.0, 16.0, 4.4, 300.0, -6.0, -46.0, 7.0, 250.0];
+    for (i in 0..7) {
+        const n = i * 4;
+        const dx: Float = if (clear && i == 0) -20.0 else 0.0;
+        const dz: Float = if (clear && i == 0) -5.0 else 0.0;
+        f.pad(at_[n] + dx, -0.20, at_[n + 1] + dz + 0.25, at_[n + 2] * 1.012, at_[n + 3], 0.42, 0.010, hue(8.0, 44.0, 52.0), leaf, 13.0);
+        f.pad(at_[n] + dx, -0.02 * Float(if (i == 0) 0 else 1), at_[n + 1] + dz, at_[n + 2], at_[n + 3], 0.42, 0.010, leaf, vein, 15.0);
+    }
+}
+fun shade(f: Frog, x: Float, z: Float, r: Float, wide: Float) { f.disc(times(placed(x, 0.03, z), scaled(r * wide, 1.0, r)), hue(14.0, 104.0, 94.0), hue(14.0, 104.0, 94.0), 13.0); f.tool?.two("S", 0.0, 0.0); }
+fun cannon(f: Frog, t: Float) {
+    const coral = hue(255.0, 111.0, 97.0);
+    const red = hue(214.0, 76.0, 68.0);
+    const sunny = hue(255.0, 210.0, 90.0);
+    const gold = hue(224.0, 166.0, 58.0);
+    const wood = hue(233.0, 197.0, 144.0);
+    const oak = hue(203.0, 156.0, 98.0);
+    const deepGreen = hue(30.0, 81.0, 56.0);
+    f.tool?.two("S", 0.0, 0.0);
+    shade(f, gunX - 0.4, 0.1, 2.3, 1.7);
+    const m = times(placed(gunX, 1.75, 0.0), times(turned(2, gunAim), scaled(gunLong, gunSwell, gunSwell)));
+    f.lathe([-1.95, 0.02, 0.0, 0.0, -1.90, 0.50, 0.0, 0.0, -1.35, 0.96, 0.0, 0.0, 0.0, 1.04, 0.0, 0.0, 1.5, 0.95, 0.0, 0.0, 3.0, 0.86, 0.0, 0.0, 3.70, 0.86, 0.0, 0.0, 3.80, 0.80, 0.0, 0.0, 3.60, 0.72, 0.0, 0.0, 1.6, 0.70, 0.0, 0.0], m, coral, red);
+    f.tool?.two("S", 0.0, 0.0);
+    f.disc(times(m, times(placed(2.2, 0.0, 0.0), times(turned(2, -90.0), scaled(0.74, 1.0, 0.74)))), hue(40.0, 16.0, 24.0), hue(40.0, 16.0, 24.0), 13.0);
+    const across = turned(1, 90.0);
+    f.ring(times(m, times(placed(3.62, 0.0, 0.0), across)), 0.90, 0.19, sunny, gold);
+    f.ring(times(m, times(placed(1.0, 0.0, 0.0), across)), 0.96, 0.10, sunny, gold);
+    f.ring(times(m, times(placed(-1.0, 0.0, 0.0), across)), 1.02, 0.11, sunny, gold);
+    f.globe(times(m, times(placed(-2.10, 0.0, 0.0), scaled(0.32, 0.32, 0.32))), sunny, gold, 10.0);
+    // the carriage, and the wheels: they turn as it rolls
+    const roll: Float = -(gunX - 8.2) / 1.70 * 57.29578;
+    for (i in 0..2) {
+        const z: Float = if (i == 0) 1.42 else -1.42;
+        f.rod([0.3, 0.0, 0.0, 0.26, -1.6, -0.75, -z * 0.15, 0.25, -3.6, -1.46, -z * 0.45, 0.22], placed(gunX, 1.75, z * 0.70), deepGreen, hue(21.0, 60.0, 43.0), 10.0);
+        const w = times(placed(gunX, 1.72, z), turned(2, roll));
+        f.ring(w, 1.52, 0.20, wood, oak);
+        for (j in 0..3) { f.rod([-1.5, 0.0, 0.0, 0.10, 0.0, 0.0, 0.0, 0.12, 1.5, 0.0, 0.0, 0.10], times(w, turned(2, 60.0 * Float(j))), wood, oak, 10.0); }
+        f.globe(times(w, scaled(0.36, 0.36, 0.30)), sunny, gold, 10.0);
+    }
+    // the fuse, and its spark
+    const left: Float = 1.0 - part(t, 7.9, 10.15);
+    if (t < 10.2) {
+        const e: Float = 0.25 + 0.95 * left;
+        f.rod([-1.3, 0.9, 0.0, 0.07, -1.45, 0.95 + 0.45 * e, 0.0, 0.07, -1.55 - 0.55 * e, 1.0 + 0.9 * e, 0.0, 0.07], m, hue(255.0, 248.0, 234.0), hue(200.0, 190.0, 170.0), 10.0);
+        if (t > 7.9) {
+            const sp = times(m, placed(-1.55 - 0.55 * e, 1.0 + 0.9 * e, 0.0));
+            const j: Float = Float(Int(t * 18.0));
+            for (i in 0..4) { const l: Float = 0.42 + 0.34 * chance(j + Float(i) * 3.0); f.rod([-l, 0.0, 0.0, 0.035, 0.0, 0.0, 0.0, 0.11, l, 0.0, 0.0, 0.035], times(sp, turned(2, 45.0 * Float(i) + 40.0 * chance(j))), if (i % 2 == 0) sunny else coral, sunny, 13.0); }
+            f.globe(times(sp, scaled(0.20, 0.20, 0.20)), hue(255.0, 255.0, 255.0), hue(255.0, 255.0, 255.0), 13.0);
+        }
+    }
+}
+fun smoke(f: Frog, a: Float) {
+    if (a < 0.0 || a > 1.5) { return; }
+    const c = cosine(gunAim * 0.0174533);
+    const d = sine(gunAim * 0.0174533);
+    const g: Float = 1.0 - grown(-a * 5.0);
+    const z: Float = 1.0 - a / 1.5;
+    for (i in 0..11) {
+        const n: Float = Float(i) * 0.5712 * 1.1;
+        const r: Float = if (i > 7) 0.8 else 3.1;
+        const o: Float = 3.8 + 2.4 * g + (if (i > 7) Float(i - 7) * 1.5 * g else 0.3 * chance(Float(i)));
+        const s: Float = (0.6 + 1.0 * g) * z * (0.75 + 0.5 * chance(Float(i) + 4.0));
+        f.ball(gunX + c * o - d * cosine(n) * r * g, 1.75 + d * o + c * cosine(n) * r * g, sine(n) * r * g, s, s, s, hue(255.0, 250.0, 240.0), hue(214.0, 226.0, 220.0));
+    }
+}
+/// She is in the cannon: how far out of it (0: her head and her shoulders).
+fun inside(p: Pose, off: Float): Pose { const a: Float = gunAim * 0.0174533; const l: Float = 3.45 * gunLong + off; p.x = 100.0 * (gunX + cosine(a) * l); p.y = 100.0 * (1.75 + sine(a) * l) - 400.0; p.rot = 90.0 - gunAim; return p; }
+
+// ---- what she does, at each time
+/// When she begins to fall.
+fun tips(): Float { return if (played == FIRST) 19.80 else if (played == DIVE) at(the.from[0]) else 19.62; }
+fun acts(t: Float, dt: Float) {
+    var p = Pose();
+    var quick: Float = 16.0;
+    gunLong = 1.0;
+    gunSwell = 1.0;
+    // the cannon comes by itself, stops too far, comes back
+    gunX = 8.2 + 18.0 * (1.0 - lands(t, 2.45, 3.92)) - 0.35 * tremor(t, 3.85, 13.0, 5.0);
+    gunAim = 40.0 + 7.0 * tremor(t, 3.92, 15.0, 4.0) + 20.0 * ease(8.3, 8.9, t) + 5.0 * tremor(t, 7.69, 22.0, 6.0);
+    if (t < 5.18) {
+        // out of bed in one leap
+        if (t < 3.29) { p.hh = 150.0; p.lean = 14.0; p.tete = -14.0; p.m1x = 90.0; p.m1y = 150.0; p.m2x = -90.0; p.m2y = 150.0; p.x = -330.0; p.px = 14.0; p.ir = 1.2; }
+        else if (t < 3.75) { p.hh = 246.0; p.tete = -12.0; p.y = 190.0 * hump(t, 3.29, 3.75); p.m1x = 176.0; p.m1y = -190.0; p.m1z = 120.0; p.m2x = -150.0; p.m2y = -190.0; p.m2z = -120.0; p.p1x = 90.0; p.p2x = -100.0; p.p2y = 30.0; p.ir = 1.24; p.gueule = 0.75; p.x = -330.0; quick = 30.0; }
+        else if (t < 4.35) { p.ec = 0.9 * knock(t, 3.75, 9.0); p.x = -330.0; p.px = 14.0; p.tete = -3.0; p.ir = 1.1; p.gueule = 0.25; }
+        else if (t < 4.85) { p.x = -330.0; p.hyaw = -20.0; p.px = 2.0; p.tete = 3.0; p.m1y = 160.0; }
+        else { p.x = -330.0; p.ferme = 2.0; p.tete = -12.0; p.m1x = 120.0; p.m1y = -150.0; p.m1z = 90.0; p.m2x = -100.0; p.m2y = -140.0; p.m2z = -90.0; p.y = 46.0 * hump(t, 4.85, 5.18); p.gueule = 0.5; quick = 26.0; }
+    } else if (t < 7.69) {
+        if (t < 6.75) { p = walks((t - 5.18) / 0.157 * 0.5); p.x = mix(-330.0, 250.0, part(t, 5.18, 6.75)); p.lean = 13.0; quick = 40.0; }
+        else if (t < 7.05) { p.hh = 138.0; p.lean = 17.0; p.tete = -16.0; p.m1x = -110.0; p.m1y = 120.0; p.m2x = -140.0; p.m2y = 110.0; p.x = 250.0; quick = 22.0; }
+        else {
+            // up, once over, and down into the barrel feet first
+            const u: Float = part(t, 7.05, 7.69);
+            const v: Float = 1.0 - u;
+            const a: Float = gunAim * 0.0174533;
+            const ex: Float = gunX + cosine(a) * 2.6;
+            const ey: Float = 1.75 + sine(a) * 2.6;
+            p = leaps(mix(8.0, -310.0, u * u * (3.0 - 2.0 * u)), -8.0);
+            p.tete = mix(-16.0, -40.0, u);
+            p.x = 100.0 * (v * v * v * 2.5 + 3.0 * v * v * u * 5.0 + 3.0 * v * u * u * 14.2 + u * u * u * ex);
+            p.y = 100.0 * (v * v * v * 4.0 + 3.0 * v * v * u * 13.5 + 3.0 * v * u * u * 12.0 + u * u * u * ey) - 400.0;
+            p.gueule = 0.6;
+            quick = 34.0;
+        }
+    } else if (t < 10.2) {
+        p.m1x = 26.0; p.m1y = 26.0; p.m1z = 74.0; p.m2x = 26.0; p.m2y = 26.0; p.m2z = -74.0; p.h1 = 0.10; p.h2 = 0.10; p.p1x = 10.0; p.p2x = -10.0; p.p1z = 14.0; p.p2z = -14.0;
+        var off: Float = -3.2 * (1.0 - springs(t, 7.75, 12.0, 6.5));
+        const level: Float = -(90.0 - gunAim);
+        p.tete = level - 4.0;
+        if (t > 8.0 && t < 8.32) { p.px = 16.0; }
+        if (t >= 8.32 && t < 8.94) { p.px = -16.0; p.py = 12.0; p.tete = level + 9.0; p.ir = 1.1; }
+        if (t >= 8.94 && t < 9.57) { p.hyaw = -14.0; p.ir = 1.24; p.px = if (Int(t * 9.0) % 2 == 0) 6.0 else -4.0; p.gueule = 0.16 + 0.12 * hump(t, 9.1, 9.4); off = off + 0.03 * sine(t * 90.0); }
+        if (t >= 9.57) {
+            // the barrel gathers itself, then all goes to its mouth
+            const g: Float = ease(9.57, 10.0, t);
+            const e: Float = ease(10.02, 10.2, t);
+            gunLong = 1.0 - 0.30 * g + 0.42 * e;
+            gunSwell = 1.0 + 0.24 * g - 0.34 * e;
+            off = -2.3 * g + 1.2 * e;
+            p.ferme = 1.0;
+            p.tete = level + 6.0;
+        }
+        p = inside(p, off);
+        quick = 24.0;
+    } else if (t < 10.83) {
+        gunLong = 1.0 - 0.20 * grown(-(t - 10.2) * 7.0) * cosine((t - 10.2) * 26.0);
+        gunSwell = 1.0 + 0.16 * grown(-(t - 10.2) * 7.0) * cosine((t - 10.2) * 26.0);
+        gunX = gunX - 1.0 * grown(-(t - 10.2) * 4.0) * part(t, 10.2, 10.24);
+        p = inside(leaps(30.0, -30.0), 3.0 + 52.0 * (t - 10.2));
+        p.tete = -30.0; p.gueule = 1.0; p.ir = 1.3; p.ec = -1.5;
+        p.m1x = 60.0; p.m1y = -250.0; p.m2x = 40.0; p.m2y = -250.0; p.p1x = -10.0; p.p1y = -10.0; p.p2x = 6.0; p.p2y = -20.0;
+        quick = 60.0;
+    } else if (t < 12.71) {
+        p = leaps(86.0, -8.0);
+        p.m1x = 40.0; p.m1y = -262.0; p.m1z = 60.0; p.m2x = 10.0; p.m2y = -250.0; p.m2z = -64.0;
+        p.p1y = 10.0 + 34.0 * sine(t * 24.0); p.p2y = 4.0 - 34.0 * sine(t * 24.0); p.p1x = -30.0; p.p2x = -8.0;
+        p.y = -400.0 + 26.0 * sine(t * 9.0); p.z = 60.0 * sine(t * 3.3); p.roll = 12.0 * sine(t * 3.3 + 1.0); p.ir = 1.12;
+        var hit: Float = 0.0;
+        for (h in HOLES) { hit = max(hit, knock(t, h, 9.0)); }
+        p.ec = 0.9 * hit; p.gueule = if (t < 11.6) 0.85 else 0.35; p.tete = p.tete + 8.0 * hit;
+        quick = 30.0;
+    } else if (t < 15.22) {
+        p = swims((t - 12.71) / 1.2553, 84.0, -6.0);
+        p.y = -400.0 + 34.0 * sine(t * 2.5); p.ferme = if (t > 13.7 && t < 14.5) 2.0 else 0.0;
+        quick = 22.0;
+    } else if (played == SAUCER && t < at(32.0)) {
+        // over there: what is that?
+        p = leaps(82.0, -8.0);
+        p.m1x = 40.0; p.m1y = -255.0; p.m2x = -130.0; p.m2y = 30.0 + 30.0 * sine(t * 9.0);
+        p.y = -400.0 + 16.0 * sine(t * 4.0);
+        if (t >= 16.48) { p.rot = 40.0; p.tete = -44.0 + 4.0 * sine(t * 3.0); p.ir = 1.0 + 0.30 * springs(t, 16.9, 20.0, 9.0) * part(t, 16.9, 16.95); p.px = 8.0; p.gueule = 0.7 * springs(t, 17.1, 18.0, 9.0) * part(t, 17.1, 17.15); p.m1x = 90.0; p.m1y = 60.0; p.m2x = -90.0; p.m2y = 70.0; }
+        if (t >= 19.30) { p = leaps(88.0, 0.0); p.tete = -84.0; p.m1x = 30.0; p.m1y = -262.0; p.m1z = 30.0; p.m2x = 10.0; p.m2y = -258.0; p.m2z = -30.0; p.p1x = -10.0; p.p2x = 6.0; p.p1y = -10.0; p.p2y = -14.0; p.y = -400.0; }
+        quick = 24.0;
+    } else if (t < 17.73) {
+        // (the first half is a drawing) she rolls, and is very pleased
+        p = leaps(80.0, -8.0);
+        p.m1x = 60.0; p.m1y = -250.0; p.m1z = 80.0; p.m2x = -120.0; p.m2y = 40.0; p.m2z = -90.0;
+        p.spin = 360.0 * ease(16.55, 17.25, t); p.y = -400.0 + 20.0 * sine(t * 5.0); p.gueule = 0.45; p.rot = mix(80.0, 30.0, ease(17.2, 17.73, t)); p.tete = -6.0 - p.rot;
+        quick = 24.0;
+    } else if (t < 18.99) {
+        p = leaps(4.0, -14.0);
+        p.m1x = 40.0; p.m1y = -262.0; p.m1z = 50.0; p.m2x = 6.0; p.m2y = -252.0; p.m2z = -50.0; p.p1y = -10.0; p.p1x = -20.0; p.p2y = -20.0; p.p2x = 10.0; p.tete = -24.0;
+        const u: Float = 1.0 - part(t, 17.73, 18.99);
+        p.y = -400.0 - 2600.0 * u * u; p.spin = 220.0 * u; p.gueule = 0.3;
+        quick = 24.0;
+    } else if (t < tips()) {
+        // at the top of it nothing moves; she looks at us, down, at us again
+        p.y = -400.0 + 10.0 * sine((t - 18.99) * 5.0); p.hh = 226.0; p.p1x = 40.0 + 8.0 * sine(t * 6.0); p.p1y = 14.0; p.p2x = -20.0; p.p2y = 26.0; p.p1z = 40.0; p.p2z = -40.0; p.m1x = 205.0; p.m1y = 62.0 + 26.0 * sine(t * 7.0); p.m1z = 30.0; p.m2x = -190.0; p.m2y = 66.0 - 26.0 * sine(t * 7.0); p.m2z = -50.0; p.tete = 0.0;
+        if (t < 19.16) { p.hyaw = -14.0; p.px = 0.0; }
+        else if (t < 19.42) { p.tete = 24.0; p.py = 14.0; p.ir = 1.1; }
+        else { p.hyaw = -14.0; p.ir = 1.28; p.px = -2.0; p.gueule = 0.14; p.m1y = -30.0; p.m2y = -30.0; }
+        quick = 20.0;
+    } else if (t < at(the.from[0])) {
+        p = flails(t, -10.0);
+        const u: Float = t - tips();
+        p.y = -400.0 - (if (played == FIRST) 30000.0 else 17000.0) * u * u; p.rot = (if (played == FIRST) 420.0 else 300.0) * u; p.roll = 140.0 * u;
+        quick = 60.0;
+    } else if (played == SAUCER && t >= at(32.0)) {
+        p = saucerActs((t - FIRST_BEAT) / BEAT);
+        quick = 40.0;
+    } else if (played == DIVE) {
+        p = diveActs((t - FIRST_BEAT) / BEAT);
+        quick = 26.0;
+    } else if (t < at(60.0)) {
+        const b: Float = (t - FIRST_BEAT) / BEAT;
+        p = if (played == FIRST) firstActs(b) else if (played == JOURNEY) journeyActs(b) else blendActs(b);
+        quick = if (b < 33.0 || (b >= 42.0 && b < 43.0) || (b >= 56.0 && b < 57.0)) 46.0 else 28.0;
+        follows(p, b, dt);
+    } else if (t < at(64.0)) {
+        // down, head first
+        const u: Float = part(t, at(61.5), at(64.0));
+        p = leaps(180.0, 0.0);
+        p.tete = -20.0; p.m1x = 40.0; p.m1y = -262.0; p.m1z = 40.0; p.m2x = 10.0; p.m2y = -255.0; p.m2z = -40.0; p.p1x = -16.0; p.p2x = 10.0; p.p1y = -10.0; p.p2y = -20.0;
+        p.y = -400.0 + 100.0 * mix(74.0, -2.0, mix(u, u * u, 0.6)); p.spin = 300.0 * u; p.gueule = 0.4; p.ferme = if (u > 0.8) 1.0 else 0.0;
+        quick = 30.0;
+    }
+    actor.go(p, dt, quick);
+}
+/// The camera goes where she goes. In the first cut she stays where she is, and so does it.
+fun follows(p: Pose, b: Float, dt: Float) {
+    if (played == FIRST) { const near = b >= 38.0 && b < 40.0; camX = if (near) 1.6 else 0.9; camY = if (near) 5.4 else if (b >= 54.0 && b < 56.0) 4.9 else 4.0; return; }
+    const y: Float = p.y / 100.0 + 4.0;
+    const home = played == JOURNEY && b > 58.4;
+    const flies = if (played == JOURNEY) b > 47.2 && b < 54.6 else b > 50.2 && b < 53.6;
+    const x: Float = p.x / 100.0 + (if (flies) 2.6 else if (played != JOURNEY && b > 44.4 && b < 50.2) 0.0 else 1.0);
+    const h: Float = if (home) y + 0.4 else if (y < 1.0) 3.4 else 4.2 + 0.55 * (y - 4.0);
+    if (b < 32.0) { camX = 0.9; camY = h; return; }
+    const k: Float = 1.0 - grown(-dt * (if (home) 16.0 else 8.0));
+    camX = camX + (x - camX) * k;
+    camY = camY + (h - camY) * k;
+}
+
+// ---- the picture, at each time
+fun paints(t: Float) {
+    const gl = stage().gl;
+    const f = her;
+    if (gl == null || f == null) { return; }
+    whole();
+    wipes();
+    const b: Float = (t - FIRST_BEAT) / BEAT;
+    const k: Float = grown(-sinceKick(t) * 7.0);
+    const p = actor.now;
+    speaks(t);
+    if (t < 2.67) { asleep(t, k); return; }
+    if (t < 10.83) { nightShot(f, p, t, k); return; }
+    if (b < the.from[0] + done(0)) { skyShot(f, p, t, k); return; }
+    if (played == DIVE) { dived(f, p, t, b, k); return; }
+    if (played == SAUCER) { blows(f, p, t, b, k); return; }
+    if (b < 61.5) { journey(f, p, t, b, k); return; }
+    fallShot(f, p, t, b, k);
+}
+/// The first shot is her own drawing: 09-dort. It opens on her eye.
+fun asleep(t: Float, k: Float) {
+    const gl = stage().gl;
+    if (gl == null) { return; }
+    const awake: Float = springs(t, 2.04, 24.0, 12.0) * part(t, 2.04, 2.06);
+    look(V(0.0, 3.0, 0.0), 0.0, 3.0, 26.0, 0.0, 0.30);
+    sky(0, 0.0, 0.0, t);
+    const z: Float = 0.86 + 0.05 * t + 0.10 * ease(2.0, 2.2, t);
+    card(SLEEPS, 9.0, "transparent", z, 0.52, 0.62 - 0.02 * t, 0.0);
+    cardActs(SLEEPS, t, held(awake, 0.0, 1.2));
+    // (the black is over the drawing: it is a sheet of the page)
+    const hole: Float = if (t < FIRST_BEAT) 0.0 else 0.17 * springs(t, FIRST_BEAT, 14.0, 7.0) + 0.16 * springs(t, 0.56, 14.0, 7.0) + 2.4 * ease(1.05, 1.55, t);
+    iris(0.60, 0.47, hole);
+}
+/// Black, but for a circle: over the drawings too.
+var irisShown: Float = 0.0;
+fun iris(x: Float, y: Float, r: Float) {
+    if (r == irisShown) { return; }
+    irisShown = r;
+    const e = stage().one("[data-iris]");
+    if (r > 2.2) { style(e, "display", "none"); return; }
+    style(e, "display", "block");
+    const h = stage().h;
+    const one: Float = r * h;
+    style(e, "background", "radial-gradient(circle at " + (x * 100.0).toFixed(1) + "% " + (y * 100.0).toFixed(1) + "%, #07161B00 " + px(max(0.0, one - 1.0)) + ", #07161B " + px(one) + ")");
+}
+fun nightShot(f: Frog, p: Pose, t: Float, k: Float) {
+    cardsAway();
+    iris(0.0, 0.0, 9.0);
+    var flash: Float = 0.0;
+    if (t < 5.18) {
+        // from the side she is the drawing; then one goes round her
+        const u = ease(2.67, 5.0, t);
+        look(V(mix(1.4, 2.6, u), 4.0, 0.0), mix(2.0, 34.0, u), mix(3.0, 7.0, u), 29.0, 0.0, 0.26);
+    } else if (t < 7.05) {
+        // behind her
+        const u = part(t, 5.18, 7.05);
+        look(V(p.x / 100.0 + 2.6, 4.1, 0.0), mix(-128.0, -112.0, u), mix(15.0, 9.0, u), mix(20.0, 17.0, u), 0.0, 0.26);
+    } else if (t < 7.69) {
+        const u = ease(7.05, 7.55, t);
+        // (the cannon stays in the picture, and so does she)
+        look(V(mix(5.0, 8.8, u), 2.1 + 0.5 * (p.y / 100.0 + 4.0), 0.0), mix(-110.0, -28.0, u), mix(9.0, -2.0, u), mix(20.0, 28.0, ease(7.05, 7.25, t)), mix(0.0, -6.0, u), 0.26);
+    } else if (t < 8.32) { look(V(9.8, 5.4, 0.0), 22.0, 2.0, 21.0 - 1.4 * (t - 7.69), 0.0, 0.25); }
+    else if (t < 8.94) { look(V(9.4, 4.6, 0.0), -34.0, 12.0, 17.0 - 1.4 * (t - 8.32), 5.0, 0.25); }
+    else if (t < 9.57) { look(V(p.x / 100.0 + 1.6, p.y / 100.0 + 6.8, 0.0), 40.0, 3.0, 11.6 - 2.6 * (t - 8.94), -4.0, 0.25); }
+    else {
+        const s: Float = grown(-(t - 10.2) * 6.0) * part(t, 10.19, 10.2);
+        look(V(10.6 + 0.35 * s * sine(t * 71.0), 6.0 + 6.0 * ease(10.2, 10.7, t) + 0.35 * s * cosine(t * 63.0), 0.0), 14.0, 1.0, 31.0 - 2.0 * part(t, 9.57, 10.2) + 3.0 * s, 0.0, 0.26);
+        flash = 0.92 * grown(-(t - 10.2) * 9.0) * part(t, 10.19, 10.2);
+    }
+    sky(0, 0.0, 0.0, t);
+    f.sees(eye, sun(-0.6, 0.6, 0.5), 0, t, 0.0, k);
+    pondSet(f, t, -1.0, false);
+    // the blanket she threw off, and the pillow
+    if (t < 4.3) {
+        const u: Float = part(t, 3.25, 4.2);
+        const z: Float = 1.0 - 0.96 * u;
+        f.ball(-4.9 - 5.0 * u, -0.1 + 1.7 * hump(t, 3.25, 4.2) * 3.0, 0.0 - 2.0 * u, 2.2 * z, 1.9 * z, 1.7 * z, hue(53.0, 194.0, 174.0), hue(30.0, 158.0, 141.0));
+    }
+    f.rod([-6.9, 0.34, 0.0, 0.34, -5.4, 0.34, 0.0, 0.36, -3.9, 0.34, 0.0, 0.34], times(placed(-0.4, 0.0, -1.6), scaled(1.0, 1.0, 2.0)), hue(255.0, 231.0, 163.0), hue(233.0, 196.0, 116.0), 10.0);
+    if (t < 7.3) { shade(f, p.x / 100.0 + 0.1, 0.0, 0.85 / (1.0 + max(0.0, p.y) / 260.0), 1.35); }
+    cannon(f, t);
+    smoke(f, t - 10.2);
+    f.pose(p);
+    f.draw(p, 0);
+    f.ends();
+    if (t > 10.2) { veil(t, 0.42 * part(t, 10.24, 10.3), hue(255.0, 210.0, 90.0), flash, 0.25, 0.30, 0.0, 0.0); }
+}
+fun skyShot(f: Frog, p: Pose, t: Float, k: Float) {
+    const white = hue(255.0, 253.0, 248.0);
+    const sunLit = 0.0;
+    if (t < 12.71) {
+        // behind her, among the clouds
+        const u = part(t, 10.83, 12.71);
+        look(V(1.0, 0.2, 0.0), mix(-116.0, -134.0, u), mix(-16.0, 12.0, u), mix(15.0, 18.0, u), 14.0 * sine(t * 2.1), 0.36);
+        sky(1, 0.0, 0.0, t);
+        f.sees(eye, sun(-0.5, 0.9, 0.6), 0, t, 0.0, k);
+        f.clouds(34, 0.0, 52.0 * (t - 10.2), 0.0, hue(150.0, 220.0, 210.0), 74.0, white, hue(186.0, 226.0, 219.0));
+        for (h in HOLES) {
+            const a: Float = t - h;
+            if (a >= 0.0 && a < 0.5) { const z: Float = 1.0 - a / 0.5; for (i in 0..9) { const n: Float = 0.698 * Float(i) + h; const r: Float = 1.6 + 7.0 * (1.0 - grown(-a * 6.0)); const q: Float = 1.35 * z * (0.7 + 0.6 * chance(h + Float(i))); f.ball(1.5 - 26.0 * a, p.y / 100.0 + 4.0 + cosine(n) * r, sine(n) * r, q, q, q, white, hue(186.0, 226.0, 219.0)); } }
+        }
+        f.pose(p);
+        f.draw(p, 0);
+        f.ends();
+        var hit: Float = 0.0;
+        for (h in HOLES) { hit = max(hit, knock(t, h, 16.0)); }
+        veil(t, 0.34, white, 0.34 * hit, 0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+    if (played == SAUCER && t >= 15.22) { sights(f, p, t, k); return; }
+    const high: Float = ease(17.6, 18.9, t);
+    if (t < 15.22) {
+        const u = ease(12.71, 15.22, t);
+        look(V(0.8, 0.0, 0.0), mix(-26.0, 30.0, u), mix(14.0, 4.0, u), mix(22.0, 18.0, u), 0.0, 0.25);
+    } else if (t < 16.48) { look(V(0.0, 0.4, 0.0), mix(8.0, 0.0, part(t, 15.22, 16.48)), 6.0, 24.0, 0.0, 0.25); }
+    else if (t < 17.73) { look(V(0.9, 0.3, 0.0), mix(46.0, 32.0, part(t, 16.48, 17.73)), mix(-6.0, 6.0, part(t, 16.48, 17.73)), 15.5, -6.0, 0.25); }
+    else if (t < 18.99) { look(V(0.0, mix(-4.5, 0.4, ease(17.73, 18.9, t)), 0.0), mix(34.0, 24.0, part(t, 17.73, 18.99)), mix(58.0, 20.0, ease(17.9, 18.99, t)), 22.0, 0.0, 0.26); }
+    else if (t < tips()) { look(V(1.0, 1.4, 0.0), 30.0, 2.0, mix(15.0, 12.5, part(t, 18.99, tips())), 0.0, 0.25); }
+    else if (played == FIRST) { look(V(0.6, -1.0 - 30.0 * (t - 19.8), 0.0), 34.0, 66.0, 15.0, 30.0 * (t - 19.8), 0.36); }
+    else {
+        // the hoop is under her, and in it a clear day
+        const b: Float = (t - FIRST_BEAT) / BEAT;
+        view(b);
+        scene(f, 0, p, t, b, k, if (b < the.from[0]) NOBODY else ALL, 0);
+        keeps();
+        wipes();
+        look(V(0.6, -1.0 - 21.0 * part(t, 19.62, 20.04), 0.0), 34.0, 68.0, 19.0, 26.0 * (t - 19.62), 0.36);
+    }
+    sky(2, high, 0.0, t);
+    f.sees(eye, sun(-0.4, 0.7, 0.6), 0, t, 0.0, k);
+    const night = hue(24.0, 78.0, 92.0);
+    const far: Float = if (t < 17.73) 5.4 else if (t < 18.99) mix(8.0, 34.0, ease(17.73, 18.99, t)) else 34.0 - (if (t > tips()) 60.0 * (t - tips()) * (t - tips()) else 0.0);
+    const lit = [mix(1.0, 0.45, high), mix(0.95, 0.70, high), mix(0.90, 0.74, high)];
+    const dim = [mix(1.0, 0.16, high), mix(0.70, 0.42, high), mix(0.60, 0.48, high)];
+    const haze = [mix(1.0, 0.15, high), mix(0.84, 0.42, high), mix(0.56, 0.45, high)];
+    f.clouds(64, 1.0, 11.0 * (t - 12.7), far, haze, 110.0, lit, dim);
+    if (t >= 15.22 && t < 16.48) {
+        // a cup of chocolate on the way: her own drawing again (04-chocolat), on her leaf, among the solid clouds
+        f.ends();
+        card(DRINKS, t - 15.22, "transparent", 0.60, mix(0.40, 0.60, part(t, 15.22, 16.48)), 0.47 + 0.02 * sine(t * 4.0), 3.0 * sine(t * 3.0));
+        cardActs(DRINKS, t - 15.22, 0.0);
+        return;
+    }
+    cardsAway();
+    if (t < at(the.from[0])) { f.pose(p); f.draw(p, 0); }
+    f.ends();
+    if (t > tips() && played == FIRST) { veil(t, 0.55, white, ease(20.05, 20.24, t), 0.0, 0.0, 0.0, 0.0); }
+    else if (t > tips()) { way(f, 0, t, (t - FIRST_BEAT) / BEAT); veil(t, 0.30, white, 0.0, 0.0, 0.0, 0.0, 0.0); }
+    else if (t < 12.95) { veil(t, 0.0, white, 0.8 * grown(-(t - 12.71) * 10.0), 0.0, 0.0, 0.0, 0.0); }
+}
+// ---- from one world to the next
+/// Who is in the picture: nobody, she, what of her has not gone through yet, what of her has.
+const NOBODY = 0;
+const ALL = 1;
+const BEFORE = 2;
+const AFTER = 3;
+/// How long a way takes to be all there is, in beats after she went through: the hoop in the sky, a pond, a hoop.
+const SWALLOWS = 0.24;
+fun starts(i: Int): Float { return if (the.ways[i] == 0) 0.02 else if (the.ways[i] == 1) 0.14 else 0.28; }
+fun done(i: Int): Float { return if (the.ways[i] < 0) 0.0 else if (the.ways[i] == 0) SWALLOWS else if (the.ways[i] == 1) 0.62 else 0.76; }
+fun view(b: Float) {
+    const high: Float = if (played == FIRST) firstHigh(b) else if (played == JOURNEY) journeyHigh(b) else blendHigh(b);
+    const side: Float = if (played == FIRST) firstSide(b) else if (played == JOURNEY) journeySide(b) else blendSide(b);
+    var far: Float = if (played == FIRST) firstFar(b) else 25.0 + 6.0 * held((high - 5.0) / 26.0, 0.0, 1.0);
+    // (each change where she stands is a small blow to the camera)
+    for (i in 0..the.from.length) { if (the.ways[i] < 0 && b >= the.from[i] && b < the.from[i] + 1.0) { far = far * (1.0 - 0.10 * grown(-(b - the.from[i]) * BEAT * 9.0)); } }
+    if (played == BLEND && b >= 38.0 && b < 38.9) { far = far * 0.80; }
+    if (played == BLEND && b > 44.4 && b < 50.4) { far = 29.0; }
+    look(V(camX, camY, 0.0), side, high, far, 0.0, 0.24);
+}
+/// Its leaves: the edge, the leaf, the veins.
+fun leafInk(land: Int, n: Int): List<Float> {
+    const c: List<Float> = [28.0, 120.0, 92.0, 46.0, 160.0, 104.0, 104.0, 196.0, 132.0, 24.0, 32.0, 36.0, 252.0, 249.0, 242.0, 150.0, 152.0, 150.0, 186.0, 124.0, 60.0, 244.0, 190.0, 96.0, 255.0, 218.0, 146.0, 14.0, 100.0, 88.0, 19.0, 138.0, 122.0, 53.0, 194.0, 174.0, 150.0, 60.0, 110.0, 247.0, 139.0, 182.0, 255.0, 186.0, 208.0, 200.0, 230.0, 255.0, 16.0, 66.0, 140.0, 110.0, 160.0, 214.0, 77.0, 250.0, 235.0, 12.0, 18.0, 40.0, 40.0, 120.0, 130.0, 44.0, 44.0, 44.0, 88.0, 88.0, 88.0, 116.0, 116.0, 116.0, 8.0, 44.0, 52.0, 19.0, 138.0, 122.0, 32.0, 163.0, 146.0, 24.0, 26.0, 32.0, 222.0, 163.0, 66.0, 60.0, 50.0, 40.0, 60.0, 34.0, 62.0, 132.0, 62.0, 96.0, 196.0, 104.0, 112.0];
+    const i = land * 9 + n * 3;
+    return hue(c[i], c[i + 1], c[i + 2]);
+}
+fun leaf(f: Frog, land: Int, x: Float, y: Float, z: Float, r: Float, turn: Float) {
+    f.pad(x, y - 0.18, z + 0.22, r * 1.015, turn, 0.42, 0.010, leafInk(land, 0), leafInk(land, 0), 13.0);
+    f.pad(x, y, z, r, turn, 0.42, 0.010, leafInk(land, 1), leafInk(land, 2), 15.0);
+}
+/// What is behind her, and her leaf: a landscape with leaves on its water, or a pattern and a round floor. skin: how she is drawn; x0: where her leaf is; dip: how much it gives.
+fun place(f: Frog, back: Int, skin: Int, x0: Float, dip: Float, t: Float, b: Float, k: Float, x: Float, age: Float) {
+    const gl = stage().gl;
+    if (gl == null) { return; }
+    if (back == -100) { const c = page(b); gl.clearColor(c[0], c[1], c[2], 1.0); gl.clear(GL.COLOR_BUFFER_BIT); }
+    else if (back < 0) { picture(-back, t, b, k); }
+    else { landscape(back, t, x, 0.0, age); }
+    f.sees(eye, sun(-0.7, 0.8, 0.3), if (skin == 20) 7 else skin, t, b, k);
+    if (back >= 0) {
+        // (never where she comes and goes)
+        const near = Int(camX / 9.0);
+        for (j in (near - 6)..(near + 9)) {
+            if (j < -8) { continue; }
+            const q: Float = Float(j + 20) + Float(back) * 7.0;
+            leaf(f, back, Float(j) * 9.0 + 4.0 * chance(q + 3.0), -0.24, if (j % 4 == 0) 9.0 + 5.0 * chance(q + 5.0) else -9.5 - 30.0 * chance(q + 5.0), 1.8 + 2.6 * chance(q), 360.0 * chance(q + 9.0));
+        }
+        if (x0 >= 0.0) { leaf(f, back, x0, -dip, 0.0, 5.0, 118.0); }
+        if (back == 3) { for (j in 0..3) { leaf(f, back, 60.2 + 3.2 * Float(j), -0.02, 0.0, 2.6, 118.0 + 70.0 * Float(j)); } }
+    } else if (x0 >= 0.0) {
+        const c = floorInk(back, skin);
+        const r: Float = 5.0 + 0.14 * k;
+        f.pad(x0, -0.18 - dip, 0.12, r * 1.02, 118.0, 0.46, 0.010, if (skin == 6) hue(70.0, 240.0, 226.0) else darker(c, 0.62), c, 13.0);
+        f.pad(x0, -dip, 0.0, r, 118.0, 0.46, 0.010, c, if (skin == 0) hue(70.0, 165.0, 112.0) else c, if (skin == 0) 15.0 else 13.0);
+    }
+}
+fun floorInk(back: Int, skin: Int): List<Float> { if (back >= 0) { return leafInk(back, 1); }; const i = skin * 3; return hue(FLOORS[i], FLOORS[i + 1], FLOORS[i + 2]); }
+/// The plain page: the colour of its first drawing, then that of the last.
+fun page(b: Float): List<Float> { return if (b < 47.0) hue(255.0, 207.0, 92.0) else hue(255.0, 253.0, 248.0); }
+/// The world i, at this time.
+fun scene(f: Frog, i: Int, p: Pose, t: Float, b: Float, k: Float, who: Int, through: Int) {
+    const gl = stage().gl;
+    if (gl == null) { return; }
+    const skin = the.skins[i];
+    const tiny = skin == 2 || skin == 20;
+    if (tiny) { shrinks(skin); }
+    const pond = the.ways[i] == 1;
+    // what the water and the leaf still tell of: she came out of it, or she landed
+    const from: Float = if (pond) the.from[i] + 0.42 else if (i == 0) 32.0 else if (the.ways[i] < 0) the.from[i] + 90.0 else the.from[i] + 0.8;
+    const age: Float = (b - from) * BEAT;
+    const x0 = the.leaf[i];
+    view(b);
+    const landed: Float = if (pond) age - 0.98 * BEAT else age;
+    place(f, the.backs[i], skin, x0, if (landed > 0.0) 0.16 * grown(-landed * 5.0) * cosine(landed * 17.0) else 0.0, t, b, k, if (pond) the.where[i] else x0, if (x0 < 0.0 && !pond) -1.0 else age);
+    const floor_: Float = if (the.backs[i] == -100) 54.0 else x0;
+    const over: Float = p.x / 100.0 - floor_;
+    if (who != NOBODY && floor_ >= 0.0 && over > -5.0 && over < 5.0) {
+        const c: List<Float> = if (the.backs[i] == -100) darker(page(b), 0.94) else floorInk(the.backs[i], if (skin > 13) 7 else skin);
+        const z: Float = 0.92 / (1.0 + max(0.0, p.y) / 240.0);
+        f.tool?.two("S", 0.0, 0.0);
+        f.disc(times(placed(p.x / 100.0 + 0.05, 0.05, p.z / 100.0), scaled(z * 1.45, 1.0, z)), darker(c, 0.68), c, 13.0);
+    }
+    if (pond && age >= 0.0) { drops(f, the.where[i], age, if (skin == 1) hue(40.0, 50.0, 54.0) else hue(226.0, 246.0, 240.0)); }
+    if (who != NOBODY && !(played == JOURNEY && walking(b) >= 0)) {
+        if (who != ALL) {
+            const side: Float = if (who == BEFORE) -1.0 else 1.0;
+            if (the.ways[through] == 1) { f.tool?.four("Cut", 0.0, 1.0, 0.0, 0.32); } else { f.tool?.four("Cut", side, 0.0, 0.0, -side * the.where[through]); }
+        } else if (pond && age < 0.4) { f.tool?.four("Cut", 0.0, 1.0, 0.0, 0.32); }
+        f.pose(p);
+        f.draw(p, if (skin == 2) 0 else if (skin == 20) 7 else skin);
+        f.tool?.four("Cut", 0.0, 0.0, 0.0, 0.0);
+    }
+    f.ends();
+    if (tiny) { if (who == BEFORE && b < the.from[through]) { way(f, through, t, b); }; grows(skin); }
+}
+/// Drops, that go up and come back.
+fun drops(f: Frog, x: Float, a: Float, ink: List<Float>) {
+    for (i in 0..14) {
+        const n: Float = 0.4488 * Float(i);
+        const r: Float = 8.0 * a * (0.5 + 0.7 * chance(Float(i)));
+        const y: Float = 17.0 * a * (0.7 + 0.5 * chance(Float(i) + 5.0)) - 26.0 * a * a;
+        const z: Float = 0.60 * (1.0 - a / 1.1) * (0.5 + 0.8 * chance(Float(i) + 9.0));
+        if (z > 0.0 && y > -0.5) { f.ball(x + cosine(n) * r, y, sine(n) * r, z, z * 1.2, z, ink, darker(ink, 0.8)); }
+    }
+}
+/// What has just been painted is kept: it is what one sees through the way.
+fun keeps() {
+    const gl = stage().gl;
+    if (gl == null) { return; }
+    const w = gl.drawingBufferWidth;
+    const h = gl.drawingBufferHeight;
+    gl.bindTexture(GL.TEXTURE_2D, other);
+    if (w != otherW || h != otherH) { otherW = w; otherH = h; gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGB, w, h, 0, GL.RGB, GL.UNSIGNED_BYTE, null); }
+    gl.copyTexSubImage2D(GL.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    gl.bindTexture(GL.TEXTURE_2D, null);
+}
+/// The way into the world n: a hoop that stands in the air, or a pond. It opens; she goes through; then it grows over everything.
+fun way(f: Frog, n: Int, t: Float, b: Float) {
+    const gl = stage().gl;
+    const k = f.tool;
+    if (gl == null || k == null) { return; }
+    const u: Float = b - the.from[n];
+    const s0: Float = held((u - starts(n)) / (done(n) - starts(n)), 0.0, 1.0);
+    const opened: Float = if (the.ways[n] == 0) springs(b, the.from[n] - 0.66, 16.0, 9.0) else springs(b, the.from[n] - OPENS, 9.0, 5.0);
+    if (opened <= 0.0) { return; }
+    const wide: Float = opened * (if (the.ways[n] == 1) POND else if (the.ways[n] == 0) 6.0 else HOOP) * grown(s0 * s0 * (if (the.ways[n] == 1) 3.9 else 3.2));
+    f.sees(eye, sun(-0.7, 0.8, 0.3), 0, t, b, 0.0);
+    gl.bindTexture(GL.TEXTURE_2D, other);
+    k.whole("Else", 0);
+    k.two("Whole", boxW, boxH);
+    // (while it grows it goes over what stands before it: she is through)
+    if (s0 > 0.0) { gl.disable(GL.DEPTH_TEST); }
+    const calm: Float = 1.0 - s0;
+    const wet = the.ways[n] == 1;
+    const m = if (wet) placed(the.where[n], -0.20, 0.0) else if (the.ways[n] == 0) placed(0.0, -22.0, 0.0) else times(placed(the.where[n], HOOP_Y, 0.0), turned(2, 90.0));
+    k.two("S", 0.0, 0.0);
+    f.disc(times(m, scaled(wide, 1.0, wide)), hue((if (wet) 3.0 else 0.9) * calm, (if (wet) 90.0 else 40.0) * calm, 0.0), hue(0.0, 0.0, 0.0), 30.0);
+    gl.bindTexture(GL.TEXTURE_2D, null);
+    const lies = times(m, turned(0, 90.0));
+    if (wet) { f.ring(lies, wide, 0.20, hue(255.0, 210.0, 90.0), hue(224.0, 150.0, 58.0)); f.ring(lies, wide + 0.26, 0.09, hue(255.0, 111.0, 97.0), hue(214.0, 76.0, 68.0)); }
+    else { f.ring(lies, wide, 0.30, hue(255.0, 210.0, 90.0), hue(224.0, 150.0, 58.0)); f.ring(lies, wide * 1.0 + 0.34, 0.13, hue(255.0, 111.0, 97.0), hue(214.0, 76.0, 68.0)); }
+    f.ends();
+}
+fun journey(f: Frog, p: Pose, t: Float, b: Float, k: Float) {
+    iris(0.0, 0.0, 9.0);
+    if (b >= 60.0) {
+        // 07-ca-marche: on its own page; in the journey among the stars, for she is that high
+        const a: Float = (b - 60.0) * BEAT;
+        if (played == JOURNEY) { scene(f, 8, p, t, 59.99, 0.0, NOBODY, 0); }
+        card(CHEERS, a, if (played == JOURNEY) "transparent" else "#0E3E44", 0.92, 0.5, 0.52, 0.0);
+        cardActs(CHEERS, a, 0.0);
+        return;
+    }
+    if (played == FIRST && b >= 44.0 && b < 48.0) { pages(b, 44.0, [GREETS, CODES, WALKS, PUSHES, DRINKS, LEAPS, CHEERS, CHEERS], ["#FFCF5C", "#F78BB6", "#BFE6EA", "#FFFDF8", "#8E7BEA", "#0E3E44", "#07161B", "#07161B"], 6); return; }
+    if (played == BLEND && b >= 45.0 && b < 48.0) { pages(b, 45.0, [GREETS, CODES, DRINKS, PUSHES, LEAPS, LEAPS], ["#FFCF5C", "#F78BB6", "#8E7BEA", "#FFFDF8", "#0E3E44", "#0E3E44"], 4); return; }
+    if (played == BLEND && b >= 48.0 && b < 50.0) { apart(b); return; }
+    inspectAway();
+    if (played != JOURNEY && b >= 58.0) { cardsAway(); everyone(f, p, t, b, k); return; }
+    var i = 0;
+    for (j in 0..the.from.length) { if (b >= the.from[j] + done(j)) { i = j; } }
+    const n = i + 1;
+    const open = n < the.from.length && the.ways[n] >= 0 && b > the.from[n] - OPENS;
+    if (open) {
+        const under = the.ways[n] == 1 && b < the.from[n] + 0.42;
+        scene(f, n, p, t, b, k, if (under) NOBODY else AFTER, n);
+        keeps();
+        wipes();
+    }
+    const gone = open && the.ways[n] == 1 && b > the.from[n] + 0.40;
+    scene(f, i, p, t, b, k, if (gone) NOBODY else if (open) BEFORE else ALL, n);
+    if (open && (the.skins[i] != 2 || b >= the.from[n])) { view(b); way(f, n, t, b); }
+    if (played == FIRST && b < 33.2) { veil(t, 0.40 * grown(-(b - 32.0) * 2.5), hue(255.0, 253.0, 248.0), grown(-(b - 32.0) * BEAT * 8.0), 0.0, -0.2, 0.0, 0.0); }
+    const d = if (played == JOURNEY) walking(b) else -1;
+    if (d < 0) { cardsAway(); return; }
+    // she is one of her own drawings: it stands where the solid one stood
+    stands(d, p.x / 100.0);
+    cardActs(d, (b - 45.42) * BEAT, 0.0);
+}
+/// In the journey, which of her drawings stands for her; -1: none.
+fun walking(b: Float): Int { return if (b >= 45.42 && b < 46.25) WALKS else if (b >= 46.25 && b < 46.98) PUSHES else -1; }
+/// A drawing stands on the ground at x, as large as the solid one is.
+fun stands(d: Int, x: Float) { const at_ = eye.seen(V(x, 0.0, 0.0)); cardStands(d, stage().w * (0.5 + 0.5 * at_.x), stage().h * (0.5 - 0.5 * at_.y), stage().h / (2.0 * lens * at_.z) / 100.0); }
+/// Her own drawings, one for each half of a beat; the last one, from the place last on, stays.
+fun pages(b: Float, from: Float, which: List<Int>, ground: List<String>, last: Int) {
+    const n = Int((b - from) * 2.0);
+    const d = which[n];
+    const a: Float = (b - from - 0.5 * Float(if (n > last) last else n)) * BEAT;
+    card(d, a, ground[n], if (d == PUSHES) 0.70 else if (d == DRINKS || d == CODES) 0.74 else 0.84, 0.5, 0.52, (if (n % 2 == 0) -4.0 else 4.0) * grown(-a * 6.0));
+    cardActs(d, if (d == DRINKS) a + 0.1 else a, 0.0);
+}
+// ---- the saucer (saucer.fletx)
+/// What she sees over the clouds, and what she does about it.
+fun sights(f: Frog, p: Pose, t: Float, k: Float) {
+    const b: Float = (t - FIRST_BEAT) / BEAT;
+    const white = hue(255.0, 253.0, 248.0);
+    cardsAway();
+    // the saucer hangs a little above the clouds; the ox goes up in its light
+    const there = times(placed(0.0, 7.0 + 0.4 * sine(t * 2.0), 0.0), turned(2, 4.0 * sine(t * 1.7)));
+    const up: Float = part(t, 15.0, 19.2);
+    const beast = times(placed(0.35 * sine(t * 3.0), mix(-3.2, 2.0, up), 0.0), times(turned(1, 40.0 * t), turned(2, 10.0 * sine(t * 2.4))));
+    var gazeX: Float = 0.0;
+    var gazeY: Float = -1.0;
+    var wide = 1;
+    if (t < 16.48) { look(V(-6.0, 4.6, 0.0), 8.0, 5.0, 46.0 - 2.0 * (t - 15.22), 0.0, 0.25); }
+    else if (t < 17.73) { wide = 0; look(V(1.0, 1.0, 0.0), mix(26.0, 34.0, part(t, 16.48, 17.73)), 2.0, 17.0 - 2.4 * (t - 16.48), 0.0, 0.25); }
+    else if (t < 18.68) { look(V(0.0, 5.2, 0.0), mix(-26.0, -8.0, part(t, 17.73, 18.68)), 2.0, 32.0 - 2.0 * (t - 17.73), 0.0, 0.25); }
+    else if (t < 19.30) { look(V(0.0, 9.0, 0.0), 6.0, 4.0, 14.0 - 2.6 * (t - 18.68), 0.0, 0.25); gazeX = springs(t, 18.76, 14.0, 9.0); gazeY = -1.0 + 1.3 * springs(t, 18.76, 14.0, 9.0); }
+    else { const q: Float = part(t, 19.30, 20.24); look(V(mix(-30.0, -4.0, q * q), 8.4, 0.0), mix(-66.0, -56.0, q), 5.0, mix(20.0, 17.0, q), 8.0 * sine(t * 9.0) * q, 0.30); gazeX = -1.0; gazeY = 0.4; }
+    sky(2, 0.0, 0.0, t);
+    f.sees(eye, sun(-0.4, 0.7, 0.6), 0, t, 0.0, k);
+    f.clouds(64, 1.0, 11.0 * (t - 12.7), 6.2, hue(255.0, 214.0, 143.0), 110.0, hue(255.0, 242.0, 230.0), hue(255.0, 178.0, 153.0));
+    if (wide == 1) {
+        ox(f, beast, 0, t, hump(t, 17.9, 18.6));
+        ship(f, there, 0, b, 1.0, gazeX, gazeY, 0.0);
+        shipEyes(f, there, eye.right, eye.up, eye.back, gazeX, gazeY, if (t > 18.95 && t < 19.05) 1.0 else 0.0, 0);
+        beamOf(f, there, 0, 12.0, 0.30 + 0.05 * sine(t * 20.0));
+    }
+    if (t < 16.48) { p.x = 100.0 * mix(-30.0, -20.0, part(t, 15.22, 16.48)); p.y = p.y + 500.0; f.pose(p); f.draw(p, 0); }
+    else if (t < 17.73) { f.pose(p); f.draw(p, 0); }
+    else if (t >= 19.30) { const q: Float = part(t, 19.30, 20.24); p.x = 100.0 * mix(-28.0, -3.4, q * q); p.y = 100.0 * 8.9 - 400.0; f.pose(p); f.draw(p, 0); }
+    f.ends();
+    if (t >= 19.30) { veil(t, 0.50 * part(t, 19.30, 19.7), white, 0.0, 0.0, 0.0, 0.0, 0.0); }
+}
+/// On its roof: each blow is another world. Then all come down.
+fun blows(f: Frog, p: Pose, t: Float, b: Float, k: Float) {
+    const gl = stage().gl;
+    if (gl == null) { return; }
+    iris(0.0, 0.0, 9.0);
+    cardsAway();
+    var i = 0;
+    for (j in 0..the.from.length) { if (b >= the.from[j]) { i = j; } }
+    const skin = the.skins[i];
+    const tiny = skin == 2 || skin == 20;
+    const since: Float = (b - the.from[i]) * BEAT;
+    const hit: Float = grown(-since * 9.0);
+    if (tiny) { shrinks(skin); }
+    camX = 0.0;
+    look(saucerAim(b, p), saucerSide(b), if (b < 56.0) 7.0 else 6.0, (if (b < 56.0) 37.0 else 27.0) * (1.0 - 0.11 * hit), 5.0 * hit * sine(since * 40.0), 0.24);
+    const falls_ = i == 12;
+    const splash: Float = (b - 64.0) * BEAT;
+    const lifted: Float = if (splash > 0.0) 0.7 * hump(splash, 0.02, 0.5) + 0.16 * sine(splash * 13.0) * grown(-splash * 2.0) else if (b > 62.0) -0.16 * grown(-(b - 62.0) * 3.0) * cosine((b - 62.0) * 10.0) else 0.0;
+    place(f, the.backs[i], skin, if (falls_) 0.0 else -1.0, -lifted, t, b, k, 8.6, if (falls_ && splash >= 0.0) splash else -1.0);
+    const m = shipAt(b);
+    if (!falls_ || b < 60.0) {
+        ship(f, m, skin, b, 0.0, 0.0, 1.0, 0.0);
+        shipEyes(f, m, eye.right, eye.up, eye.back, 0.4 * sine(b * 3.0), 1.0, 0.0, skin);
+        if (!falls_ && the.backs[i] >= 0) { beamOf(f, m, skin, 9.0, 0.24); }
+    }
+    ox(f, oxAt(b), skin, t, if (falls_) 0.8 else hump(since, 0.1, 0.7));
+    if (splash >= 0.0) { drops(f, 8.6, splash, hue(214.0, 244.0, 238.0)); }
+    p.y = p.y + 100.0 * lifted;
+    if (falls_ && b > 61.0) { f.disc(times(placed(0.05, 0.05 + lifted, 0.0), scaled(1.3, 1.0, 0.9)), darker(leafInk(8, 1), 0.7), leafInk(8, 1), 13.0); }
+    // (the things around her take no light of their own: she has the style)
+    f.sees(eye, sun(-0.7, 0.8, 0.3), if (skin == 20) 7 else skin, t, b, k);
+    f.pose(p);
+    f.draw(p, if (skin == 2) 0 else if (skin == 20) 7 else skin);
+    f.ends();
+    if (tiny) { grows(skin); }
+    if (!falls_ || since < 0.5) { veil(t, 0.30 * hit, hue(255.0, 253.0, 248.0), (if (i == 0) 1.0 else 0.62) * grown(-since * 11.0), 0.0, 0.0, 0.0, 0.0); }
+    if (b > 64.75) { look(saucerAim(b, p), saucerSide(b), 6.0, 27.0, 0.0, 0.24); const c = eye.seen(V(1.0, 4.0, 0.0)); veil(t, 0.0, hue(0.0, 0.0, 0.0), 0.0, c.x * boxW / boxH, c.y, max(0.001, 2.4 * (1.0 - ease(64.75, 65.5, b))), 0.0); }
+}
+// ---- the dive (dive.fletx)
+/// Half of the time a change takes, in beats: its middle is on the beat.
+const HALF = 0.40;
+/// The edge of each liquid.
+const EDGES: List<Float> = [255.0, 253.0, 248.0, 255.0, 253.0, 248.0, 7.0, 22.0, 27.0, 222.0, 163.0, 66.0, 255.0, 240.0, 210.0, 139.0, 198.0, 74.0, 255.0, 253.0, 248.0, 255.0, 111.0, 97.0, 255.0, 253.0, 248.0, 77.0, 250.0, 235.0, 255.0, 253.0, 248.0, 255.0, 253.0, 248.0];
+fun diveView(b: Float, p: Pose) { look(diveAim(b, p), diveSide(b), diveHigh(b), diveFar(b), 0.0, 0.24); }
+fun dived(f: Frog, p: Pose, t: Float, b: Float, k: Float) {
+    iris(0.0, 0.0, 9.0);
+    var i = 0;
+    var n = -1;
+    for (j in 0..the.from.length) { if (b >= the.from[j]) { i = j; }; if (j > 0 && b > the.from[j] - HALF && b < the.from[j] + HALF) { n = j; } }
+    if (n < 0) { wet(f, i, p, t, b, k); }
+    else {
+        // both worlds are painted; the new one comes over the old one as a liquid. Where the camera jumps too, each keeps its own.
+        const c = the.from[n];
+        const jumps_ = n == 1 || n == 6 || n == 7 || n == 11;
+        const after: Float = if (jumps_ && b < c + 0.01) c + 0.01 else b;
+        const before: Float = if (jumps_ && b > c - 0.01) c - 0.01 else b;
+        wet(f, n, if (after == b) p else diveActs(after), t, after, k);
+        keeps();
+        wipes();
+        wet(f, n - 1, if (before == b) p else diveActs(before), t, before, k);
+        liquid(the.ways[n] - 10, (b - c + HALF) / (2.0 * HALF), t, Float(n), hue(EDGES[n * 3], EDGES[n * 3 + 1], EDGES[n * 3 + 2]));
+    }
+    // what is not painted but built: the interface she swims through, then her own drawing, taken to pieces
+    if (b >= 43.9 && b < 48.2) { widgets(b - 43.9, 0.5 + (p.x / 100.0 - 19.2) / (2.0 * 0.24 * 29.0 * boxW / boxH), 3.75, t, ENDS); } else { widgetsAway(); }
+    if (b >= 48.0 && b < 49.62) {
+        diveView(b, p);
+        stands(WALKS, 19.2);
+        cardActs(WALKS, (b - 48.0) * BEAT * 0.62, 0.0);
+        inspects(b - 48.0, 1.60);
+    } else { cardsAway(); inspectAway(); }
+    // the last picture closes on her
+    if (b > 64.45) { diveView(b, p); const c = eye.seen(V(p.x / 100.0, 3.2, 0.0)); veil(t, 0.0, hue(0.0, 0.0, 0.0), 0.0, c.x * boxW / boxH, c.y, max(0.001, 2.4 * (1.0 - ease(64.45, 65.35, b))), 0.0); }
+}
+/// The world i of the dive, at the beat b.
+fun wet(f: Frog, i: Int, p: Pose, t: Float, b: Float, k: Float) {
+    const gl = stage().gl;
+    if (gl == null) { return; }
+    const skin = the.skins[i];
+    const back = the.backs[i];
+    const tiny = skin == 2 || skin == 20;
+    const evening = i == 11;
+    if (tiny) { shrinks(skin); }
+    diveView(b, p);
+    const lands_: Float = (b - 64.0) * BEAT;
+    if (back == -100) { gl.clearColor(0.749, 0.902, 0.918, 1.0); gl.clear(GL.COLOR_BUFFER_BIT); }
+    else { sunk = diveDeep(i); landscape(back, t, if (lands_ >= 0.0) 26.0 else 0.0, 0.0, if (!evening) -1.0 else if (lands_ >= 0.0) lands_ else (b - 58.1) * BEAT); sunk = false; }
+    f.sees(eye, sun(-0.7, 0.8, 0.3), if (skin == 20) 7 else skin, t, b, k);
+    if (i == 0) { for (j in 0..9) { const q: Float = Float(j) * 3.7 + 2.0; const a: Float = Float(j) * 0.698 + 0.5 * chance(q); const r: Float = 9.0 + 9.0 * chance(q + 1.0); leaf(f, 8, cosine(a) * r, -0.2, sine(a) * r, 2.0 + 2.4 * chance(q + 2.0), 360.0 * chance(q + 3.0)); } }
+    if (evening) {
+        const dip: Float = if (lands_ > 0.0) 0.22 * grown(-lands_ * 4.0) * cosine(lands_ * 15.0) else 0.0;
+        leaf(f, 10, 26.0, -dip, 0.0, 5.0, 118.0);
+        for (j in 0..9) { const q: Float = Float(j) * 5.3 + 1.0; leaf(f, 10, 14.0 + 40.0 * chance(q), -0.24, (if (j % 2 == 0) 1.0 else -1.0) * (7.5 + 14.0 * chance(q + 1.0)), 1.4 + 2.2 * chance(q + 2.0), 360.0 * chance(q + 3.0)); }
+        const a: Float = (b - 58.1) * BEAT;
+        if (a >= 0.0 && a < 1.2) { drops(f, 0.0, a, hue(255.0, 236.0, 208.0)); }
+        if (b >= 64.0) { f.disc(times(placed(26.05, 0.05 - dip, 0.0), scaled(1.4, 1.0, 1.0)), hue(56.0, 40.0, 60.0), hue(56.0, 40.0, 60.0), 13.0); f.tool?.two("S", 0.0, 0.0); }
+    }
+    const hides = (i == 6 && b >= 47.95 && b < 49.62) || (evening && b < 58.1);
+    if (!hides) {
+        if (evening) { f.tool?.four("Cut", 0.0, 1.0, 0.0, 0.32); }
+        f.pose(p);
+        f.draw(p, if (skin == 2) 0 else if (skin == 20) 7 else skin);
+        f.tool?.four("Cut", 0.0, 0.0, 0.0, 0.0);
+        // what she breathes out
+        if (diveDeep(i)) {
+            const light = if (skin == 1) hue(252.0, 249.0, 242.0) else if (skin == 6) hue(77.0, 250.0, 235.0) else if (skin == 5) hue(255.0, 207.0, 92.0) else hue(214.0, 244.0, 238.0);
+            f.sees(eye, sun(-0.7, 0.8, 0.3), 0, t, b, k);
+            for (j in 0..9) { const q: Float = b * 0.55 + Float(j) * 0.111; const v: Float = q - Float(Int(q)); const h: Float = chance(Float(Int(q)) * 9.0 + Float(j)); const r: Float = (0.10 + 0.22 * h) * (0.4 + v) * (1.0 - part(v, 0.9, 1.0)); f.ball(p.x / 100.0 + 2.2 - 4.4 * v + 0.5 * sine(v * 9.0 + h * 6.0), p.y / 100.0 + 5.2 + 7.0 * v, 0.7 * (h - 0.5), r, r, r, light, darker(light, 0.86)); }
+        }
+    }
+    f.ends();
+    if (tiny) { grows(skin); }
+}
+/// The picture that was kept comes over the one that is there. u: from 0 to 1.
+fun liquid(kind: Int, u: Float, t: Float, seed: Float, ink: List<Float>) {
+    const gl = stage().gl;
+    const k = liquidTool;
+    if (gl == null || k == null) { return; }
+    k.begin();
+    k.two("D", boxW, boxH);
+    k.one("u", u);
+    k.one("T", t);
+    k.one("seed", seed);
+    k.whole("kind", kind);
+    k.whole("Else", 0);
+    gl.uniform3f(k.at("Ink"), ink[0], ink[1], ink[2]);
+    gl.bindTexture(GL.TEXTURE_2D, other);
+    gl.enable(GL.BLEND);
+    gl.blendFunc(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA);
+    sheets(k);
+    gl.disable(GL.BLEND);
+    gl.bindTexture(GL.TEXTURE_2D, null);
+}
+/// She stands on the plain page, and is taken to pieces (inspect.fletx).
+fun apart(b: Float) {
+    const gl = stage().gl;
+    if (gl == null) { return; }
+    const c = page(b);
+    gl.clearColor(c[0], c[1], c[2], 1.0);
+    gl.clear(GL.COLOR_BUFFER_BIT);
+    view(b);
+    stands(WALKS, 54.0);
+    cardActs(WALKS, (b - 48.0) * BEAT * 0.62, 0.0);
+    inspects(b - 48.0, 2.0);
+}
+/// All of them at once; they change places on the beat.
+fun everyone(f: Frog, p: Pose, t: Float, b: Float, k: Float) {
+    const gl = stage().gl;
+    if (gl == null) { return; }
+    const tall = boxH > boxW;
+    const cols = if (tall) 3 else 4;
+    const rows = if (tall) 4 else 3;
+    const w: Float = boxW / Float(cols);
+    const h: Float = boxH / Float(rows);
+    gl.enable(GL.SCISSOR_TEST);
+    for (r in 0..rows) {
+        for (c in 0..cols) {
+            const n = (r * cols + c + Int((b - 58.0) * 2.0) * 5) % 13;
+            boxX = Float(c) * w;
+            boxY = Float(r) * h;
+            boxW = w;
+            boxH = h;
+            gl.viewport(Int(boxX), Int(boxY), Int(w), Int(h));
+            gl.scissor(Int(boxX) + 2, Int(boxY) + 2, Int(w) - 4, Int(h) - 4);
+            look(V(camX, 4.2, 0.0), [18.0, -24.0, 38.0, 0.0, -40.0, 30.0, 8.0][n % 7], [6.0, 14.0, 3.0][n % 3], 30.0, 0.0, 0.22);
+            place(f, ALL_BACKS[n], ALL_SKINS[n], the.leaf[the.leaf.length - 1], 0.0, t, b, k, 0.0, -1.0);
+            f.pose(p);
+            f.draw(p, ALL_SKINS[n]);
+            f.ends();
+        }
+    }
+    gl.disable(GL.SCISSOR_TEST);
+    whole();
+}
+/// The pocket console and the letters: the same, very small, then shown large in five colours, or with a letter for each spot.
+fun shrinks(skin: Int) {
+    const gl = stage().gl;
+    if (gl == null) { return; }
+    const cell = cellOf(skin);
+    const w: Int = Int(boxW / cell) + 1;
+    const h: Int = Int(boxH / cell) + 1;
+    if (w != smallW || h != smallH) {
+        smallW = w;
+        smallH = h;
+        gl.bindTexture(GL.TEXTURE_2D, small);
+        gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+        gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA, w, h, 0, GL.RGBA, GL.UNSIGNED_BYTE, null);
+        gl.bindRenderbuffer(GL.RENDERBUFFER, deep);
+        gl.renderbufferStorage(GL.RENDERBUFFER, GL.DEPTH24_STENCIL8, w, h);
+        gl.bindFramebuffer(GL.FRAMEBUFFER, plate);
+        gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, small, 0);
+        gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_STENCIL_ATTACHMENT, GL.RENDERBUFFER, deep);
+    }
+    gl.bindTexture(GL.TEXTURE_2D, null);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, plate);
+    boxW = Float(w);
+    boxH = Float(h);
+    gl.viewport(0, 0, w, h);
+    wipes();
+}
+/// How large one of its points is: a letter is three of them wide and four high.
+fun cellOf(skin: Int): Float { if (skin == 20) { const g: Float = Float(Int(boxH / 530.0 + 0.5)); return 2.0 * (if (g < 1.0) 1.0 else g); }; const c: Float = Float(Int(boxH / 120.0)); return if (c < 3.0) 3.0 else c; }
+fun grows(skin: Int) {
+    const gl = stage().gl;
+    const c = cellTool;
+    if (gl == null || c == null) { return; }
+    gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    whole();
+    c.begin();
+    gl.bindTexture(GL.TEXTURE_2D, small);
+    c.whole("cells", 0);
+    c.two("size", Float(smallW), Float(smallH));
+    c.one("cell", cellOf(skin));
+    c.whole("kind", if (skin == 20) 1 else 0);
+    sheets(c);
+    gl.bindTexture(GL.TEXTURE_2D, null);
+}
+/// The long dive, and the pond.
+fun fallShot(f: Frog, p: Pose, t: Float, b: Float, k: Float) {
+    cardsAway();
+    const splash = at(64.0);
+    const u: Float = part(t, at(61.5), splash);
+    const after: Float = t - splash;
+    look(V(0.0, max(0.0, p.y / 100.0 + 4.0) * 0.88, 0.0), 24.0 + 10.0 * u, mix(74.0, 64.0, u), mix(26.0, 34.0, u), mix(-20.0, 0.0, u), 0.34);
+    sky(0, 0.0, 0.0, t);
+    f.sees(eye, sun(-0.6, 0.6, 0.5), 0, t, 0.0, k);
+    pondSet(f, t, if (after >= 0.0) after else -1.0, true);
+    if (after < 0.0) { f.pose(p); f.draw(p, 0); }
+    else {
+        drops(f, 0.0, after, hue(207.0, 238.0, 230.0));
+    }
+    f.ends();
+    veil(t, if (after < 0.0) 0.36 * u else 0.0, hue(191.0, 230.0, 219.0), 0.8 * grown(-after * 9.0) * part(after, -0.01, 0.0), 0.0, 0.0, if (after > 0.34) max(0.001, 2.1 * (1.0 - ease(0.34, 0.86, after))) else 0.0, 0.0);
+}
+
+// ---- the words
+/// at, until: seconds. big: how high, for a window 100 high. x, y: where its middle is, from the middle of the window, in parts of it. way: 0 lands, 1 a star that bursts.
+class Said {
+    var at: Float = 0.0
+    var until: Float = 0.0
+    var en: String = ""
+    var fr: String = ""
+    var big: Float = 40.0
+    var ink: String = ""
+    var x: Float = 0.0
+    var y: Float = 0.0
+    var way: Int = 0
+    init(at: Float, until: Float, en: String, fr: String, big: Float, ink: String, x: Float, y: Float, way: Int) { this.at = at; this.until = until; this.en = en; this.fr = fr; this.big = big; this.ink = ink; this.x = x; this.y = y; this.way = way; }
+}
+var said: List<Said> = [];
+fun script() {
+    said = List<Said>();
+    said.add(Said(7.69, 8.26, "3", "3", 58.0, "#EFF7F2", -0.30, -0.06, 0));
+    said.add(Said(8.32, 8.88, "2", "2", 58.0, "#EFF7F2", -0.30, -0.10, 0));
+    said.add(Said(8.94, 9.50, "1", "1", 58.0, "#EFF7F2", -0.32, -0.04, 0));
+    said.add(Said(10.2, 10.80, "BOOM!", "BOUM !", 22.0, "#07161B", -0.20, -0.12, 1));
+    if (played == SAUCER) { said.add(Said(20.24, 20.86, "BONK!", "BONG !", 18.0, "#07161B", 0.27, -0.24, 1)); said.add(Said(30.28, 30.80, "BOING!", "BOING !", 15.0, "#07161B", -0.27, -0.26, 1)); said.add(Said(35.30, 35.85, "BONK!", "BONG !", 16.0, "#07161B", 0.30, -0.26, 1)); }
+    if (played == DIVE) { said.add(Said(20.24, 20.90, "SPLASH!", "PLOUF !", 17.0, "#07161B", 0.24, -0.20, 1)); }
+    else { said.add(Said(40.33, 41.05, "SPLASH!", "PLOUF !", 13.0, "#07161B", 0.27, -0.25, 1)); }
+}
+fun speaks(t: Float) {
+    const e = stage().one("[data-said]");
+    const g = stage().one("[data-ground]");
+    if (e == null) { return; }
+    var n = -1;
+    for (i in 0..said.length) { if (t >= said[i].at && t < said[i].until) { n = i; } }
+    if (n < 0) { if (spoken >= 0) { spoken = -1; style(e, "opacity", "0"); }; return; }
+    const w = said[n];
+    const star = w.way == 1;
+    if (spoken != n) {
+        spoken = n;
+        const text = tr(fr: w.fr, en: w.en);
+        if (g != null) { g.textContent = text; }
+        style(e, "font-size", px(min(stage().h * w.big / 100.0, stage().w * 0.9 / Float(text.length))));
+        style(g, "color", w.ink);
+        style(g, "background", if (star) "#FFCF5C" else "transparent");
+        style(g, "padding", if (star) "1.05em 0.95em 1.15em" else "0");
+        style(g, "clip-path", if (star) burst() else "none");
+        style(e, "opacity", "1");
+    }
+    const a: Float = t - w.at;
+    const z: Float = if (star) springs(a, 0.0, 26.0, 11.0) else 1.0 + 0.8 * grown(-a * 15.0);
+    style(e, "transform", "translate(" + px(w.x * stage().w) + "," + px(w.y * stage().h) + ") rotate(" + (if (star) -8.0 + 5.0 * grown(-a * 7.0) else 0.0).toFixed(2) + "deg) scale(" + max(0.01, z).toFixed(4) + ")");
+}
+/// A star of fourteen points, no two alike.
+fun burst(): String {
+    var d = "polygon(";
+    for (i in 0..28) {
+        const a: Float = 6.2831853 * Float(i) / 28.0;
+        const r: Float = if (i % 2 == 0) 44.0 + 6.0 * chance(Float(i)) else 31.0 + 4.0 * chance(Float(i) + 3.0);
+        d = d + (if (i > 0) "," else "") + (50.0 + r * cosine(a)).toFixed(1) + "% " + (50.0 + r * sine(a)).toFixed(1) + "%";
+    }
+    return d + ")";
+}
+
+export fun Film(over: fun(): Void): Node {
+    return <div class={looks.film} data-hold="">
+        <Cards/>
+        <Inspect/>
+        <Widgets/>
+        <div class={looks.cards} data-iris=""></div>
+        <div class={looks.said} data-said=""><span class={looks.ground} data-ground=""></span></div>
+        <div class={looks.gate} data-gate="">
+            <button type="button" data-press="" class={looks.play} aria-label={tr(fr: "Lancer le film, avec le son", en: "Play the film, with sound")} onClick={fun(e: Event) { begins(); }}><svg viewBox="0 0 100 100" width="100%" height="100%" aria-hidden="true"><path d="M42 32L68 50L42 68Z" fill="#07161B" stroke="#07161B" stroke-width="7" stroke-linejoin="round"/></svg></button>
+            <p class={looks.tell}>{tr(fr: "40 secondes, avec le son", en: "40 seconds, sound on")}</p>
+        </div>
+        <button type="button" class={looks.skip} data-skip="" onClick={fun(e: Event) { over(); }}>{tr(fr: "Passer l’intro", en: "Skip the intro")}</button>
+    </div>;
+}

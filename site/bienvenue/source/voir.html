@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Welcome to LilyFrame</title>
+<style>html, body { margin: 0; height: 100%; background: #03090C; color: #EFF7F2; font: 18px/1.5 sans-serif } canvas { display: block; width: 100vw; height: 100vh; outline: none } p { max-width: 34em; margin: 0 auto; padding: 30vh 24px }</style>
+</head>
+<body>
+<!-- The canvas where LilyFrame draws the visit (index.html beside it). Nothing of the visit is here: these lines only start the engine. -->
+<canvas id="lake" tabindex="0"></canvas>
+<script type="module">
+import { Engine } from '../../unbound/gl/engine.js'
+import { Surface } from '../../unbound/gl/surface.js'
+const lake = document.getElementById('lake'), fr = location.search.includes('lang=fr')
+const sorry = why => { const p = document.createElement('p'); p.textContent = (fr ? 'Votre navigateur ne peut pas faire tourner LilyFrame ici : il lui faut WebAssembly, WebGL 2 et OffscreenCanvas. ' : 'Your browser can’t run LilyFrame here: it needs WebAssembly, WebGL 2 and OffscreenCanvas. ') + why; lake.replaceWith(p) }
+document.documentElement.lang = fr ? 'fr' : 'en'
+if (!Engine.possible) sorry('')
+else {
+  const surface = new Surface(lake, { scale: Math.min(devicePixelRatio, 2) })
+  const search = '?canvas&lang=' + (fr ? 'fr' : 'en') + (location.search.match(/&style=\d/)?.[0] ?? '')
+  const page = new Engine().open({ address: new URL('index.html' + search, location.href).href, width: innerWidth, height: innerHeight, scale: Math.min(devicePixelRatio, 2), dark: true, program: './page.js' })
+  surface.add(page, { x: 0, y: 0 }); surface.onsize = (w, h, scale) => page.resize(w, h, scale)
+  // The engine has no loudspeaker in a browser: the visit says in its title which sounds it wants, « sound 12:pop 13:gust », and they are played here (sound.fletx).
+  const air = new AudioContext(), kept = {}, out = air.createGain(); out.connect(air.destination); let done = 0, music = null
+  const load = name => kept[name] ??= fetch('sounds/' + name + (name === 'music' ? '.m4a' : '.wav')).then(r => r.arrayBuffer()).then(b => air.decodeAudioData(b))
+  load('music'); for (const e of ['pointerdown', 'keydown']) addEventListener(e, () => air.resume(), { capture: true })
+  const play = async name => {
+    if (name === 'silence' || name === 'music') { music?.stop(); music = null }
+    if (name === 'silence') return
+    if (name === 'hush' || name === 'aloud') { out.gain.value = name === 'hush' ? 0 : 1; return }
+    const asked = performance.now(), sound = air.createBufferSource(); if (name === 'music') music = sound
+    sound.buffer = await load(name); sound.connect(out)
+    const late = (performance.now() - asked) / 1000; if (name !== 'music') { if (late < 0.3) sound.start() } else if (music === sound) sound.start(0, late)
+  }
+  page.on('title', t => {
+    const says = typeof t === 'string' ? t : t?.title ?? ''
+    if (!says.startsWith('sound ')) { if (says) document.title = says; return }
+    for (const one of says.split(' ').slice(1)) { const [n, name] = one.split(':'); if (+n > done) { done = +n; play(name) } }
+  }); page.on('cursor', c => { lake.style.cursor = typeof c === 'string' ? c : c?.cursor ?? '' })
+  page.ready.then(() => lake.focus(), e => sorry(e.message))
+}
+</script>
+</body>
+</html>

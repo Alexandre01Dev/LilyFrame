@@ -1,0 +1,110 @@
+include std.dom;
+include "film.moss" as s;
+import sums.{mix, held, sine, cosine, grown, ease, px};
+import stage.{stage, Stage, set, style};
+import mascots.{Walks, Drinks, Codes, Leaps, Sleeps, Greets, Cheers, Pushes};
+
+// The mascot's own drawings, moved piece by piece around their own joints. In the film they come between two turns of the solid one: from the side both are the same.
+
+export const WALKS: Int = 0;
+export const DRINKS: Int = 1;
+export const CODES: Int = 2;
+export const LEAPS: Int = 3;
+export const SLEEPS: Int = 4;
+export const GREETS: Int = 5;
+export const CHEERS: Int = 6;
+export const PUSHES: Int = 7;
+
+/// Every card, one over the other; the film shows one at a time.
+export fun Cards(): Node {
+    return <div class={s.cards} data-cards="">
+        <div class={s.card} data-card="0"><Walks/></div><div class={s.card} data-card="1"><Drinks/></div><div class={s.card} data-card="2"><Codes/></div><div class={s.card} data-card="3"><Leaps/></div>
+        <div class={s.card} data-card="4"><Sleeps/></div><div class={s.card} data-card="5"><Greets/></div><div class={s.card} data-card="6"><Cheers/></div><div class={s.card} data-card="7"><Pushes/></div>
+    </div>;
+}
+var shown: Int = -1;
+var now: Element? = null;
+fun piece(name: String): Element? { return now?.querySelector("[data-m='" + name + "']"); }
+fun turn(name: String, a: Float, x: Float, y: Float) { set(piece(name), "transform", "rotate(" + a.toFixed(2) + " " + x.toFixed(0) + " " + y.toFixed(0) + ")"); }
+fun moves(name: String, x: Float, y: Float) { set(piece(name), "transform", "translate(" + x.toFixed(1) + " " + y.toFixed(1) + ")"); }
+fun shut(so: Bool) { set(piece("paupiere"), "opacity", if (so) "1" else "0"); set(piece("oeil-ouvert"), "opacity", if (so) "0" else "1"); }
+/// From 0 to 1 and back, once every d seconds.
+fun swing(t: Float, d: Float): Float { return 0.5 - 0.5 * cosine(3.14159265 * t / d); }
+
+/// None is there.
+export fun cardsAway() { if (shown == -1) { return; }; shown = -1; style(stage().one("[data-cards]"), "display", "none"); }
+fun shows(i: Int) {
+    const all = stage().one("[data-cards]");
+    if (all == null || shown == i) { return; }
+    shown = i;
+    style(all, "display", "block");
+    for (e in all.querySelectorAll("[data-card]")) { const here = e.getAttribute("data-card") == str(i); style(e, "display", if (here) "block" else "none"); if (here) { now = e; } }
+}
+/// How wide and how high each drawing is, and where in it her feet are: the middle of her body, the ground.
+const WIDE: List<Float> = [699.0, 700.0, 802.0, 823.0, 0.0, 668.0, 837.0, 985.0];
+const HIGH: List<Float> = [848.0, 799.0, 806.0, 972.0, 0.0, 850.0, 1000.0, 822.0];
+const FEET: List<Float> = [204.0, 794.0, 200.0, 740.0, 200.0, 740.0, 340.0, 920.0, 0.0, 0.0, 491.0, 796.0, 313.0, 948.0, 212.0, 780.0];
+/// This one stands at (x, y) on the window; k: how large a point of the drawing is.
+export fun cardStands(i: Int, x: Float, y: Float, k: Float) {
+    shows(i);
+    style(stage().one("[data-cards]"), "background", "transparent");
+    style(now, "width", px(WIDE[i] * k));
+    style(now, "height", px(HIGH[i] * k));
+    style(now, "transform", "translate(" + px(x - FEET[i * 2] * k) + "," + px(y - FEET[i * 2 + 1] * k) + ")");
+}
+/// This one is there, a seconds after it came. ground: the colour behind it, or nothing. big: how high, in parts of the window; x, y: where its middle is; tilt: degrees.
+export fun card(i: Int, a: Float, ground: String, big: Float, x: Float, y: Float, tilt: Float) {
+    const all = stage().one("[data-cards]");
+    if (all == null) { return; }
+    shows(i);
+    style(all, "background", ground);
+    const e = now;
+    const wide: Float = [0.824, 0.876, 0.995, 0.847, 0.93, 0.786, 0.837, 1.198][i];
+    const h: Float = stage().h * big;
+    style(e, "width", px(h * wide));
+    style(e, "height", px(h));
+    // it lands: a little too large, then right
+    const pop: Float = 1.0 + 0.22 * grown(-a * 16.0) - 0.05 * grown(-a * 9.0) * sine(a * 26.0);
+    style(e, "transform", "translate(" + px(stage().w * x - h * wide / 2.0) + "," + px(stage().h * y - h / 2.0) + ") rotate(" + tilt.toFixed(2) + "deg) scale(" + pop.toFixed(4) + ")");
+}
+/// What its pieces do at this time; w: something of its own (Sleeps: 1 once she is awake).
+export fun cardActs(i: Int, t: Float, w: Float) {
+    if (i == WALKS || i == PUSHES) {
+        const k = swing(t, 0.31);
+        const push = i == PUSHES;
+        if (push) { turn("leg-near", mix(0.0, 40.0, k), 213.0, 509.0); turn("leg-far", mix(0.0, -42.0, k), 211.0, 505.0); const q: Float = t / 1.25; turn("roue", 90.0 * q, 740.0, 543.9 - 13.0 * (if (sine(6.2831853 * 2.0 * q) < 0.0) 0.0 else sine(6.2831853 * 2.0 * q))); moves("sol", -240.0 * (t / 2.0 - Float(Int(t / 2.0))), 0.0); }
+        else { turn("leg-near", mix(0.0, 44.0, k), 202.0, 528.0); turn("leg-far", mix(0.0, -46.0, k), 204.0, 524.0); turn("arm-near", mix(0.0, -42.0, k), 222.0, 372.0); turn("arm-far", mix(0.0, 40.0, k), 215.0, 376.0); }
+        const up = sine(3.14159265 * t / 0.31);
+        moves("personnage", 0.0, -20.0 * up * up);
+    }
+    if (i == DRINKS) {
+        const k: Float = ease(0.10, 0.45, t) * (1.0 - ease(1.0, 1.3, t));
+        turn("arm-near", -19.0 * k, 163.0, 338.0);
+        turn("arm-far", -19.0 * k, 163.0, 338.0);
+        turn("tasse", -19.0 * k, 163.0, 338.0);
+        turn("head", 5.0 * k, 171.0, 264.0);
+        moves("vapeur", 0.0, -14.0 * (t * 0.8 - Float(Int(t * 0.8))));
+    }
+    if (i == CODES) { const k = sine(t * 30.0); turn("arm-near", -3.0 * (if (k > 0.0) k else 0.0), 163.0, 345.0); set(piece("curseur"), "opacity", if (Int(t * 5.0) % 2 == 0) "1" else "0"); }
+    if (i == LEAPS) { const k = sine(t * 5.0); turn("arm-near", -10.0 * k, 431.0, 470.0); turn("arm-far", 12.0 * k, 419.0, 480.0); turn("leg-near", 9.0 * k, 325.0, 586.0); turn("leg-far", -10.0 * k, 353.0, 564.0); }
+    if (i == SLEEPS) {
+        const b = sine(t * 2.5);
+        set(piece("couverture"), "transform", "translate(0 474) scale(1 " + (1.0 + 0.05 * b + 0.10 * w).toFixed(4) + ") translate(0 -474)");
+        turn("head", -1.2 * b - 9.0 * w, 390.0, 397.0);
+        shut(w < 0.02);
+        moves("regard", -8.0 * w, -14.0 * w);
+        for (j in 0..3) { const q: Float = t * 0.42 - Float(j) * 0.18 + 1.0; const f: Float = q - Float(Int(q)); const z = piece("z" + str(j + 1)); set(z, "opacity", (hill(f) * (1.0 - w)).toFixed(3)); set(z, "transform", "translate(0 " + (24.0 - 50.0 * f).toFixed(1) + ")"); }
+    }
+    if (i == GREETS) { turn("arm-near", 15.0 * swing(t, 0.157), 476.0, 374.0); turn("head", 3.0 * sine(t * 10.0), 468.0, 300.0); }
+    if (i == CHEERS) {
+        // (up there she has no shadow)
+        set(piece("ombre"), "opacity", "0");
+        const up = sine(3.14159265 * t / 0.6276);
+        moves("personnage", 0.0, -120.0 * (if (up < 0.0) -up else up));
+        turn("arm-near", 12.0 * sine(t * 20.0), 297.0, 504.0);
+        turn("arm-far", -12.0 * sine(t * 20.0), 289.0, 508.0);
+        const c = piece("confettis");
+        if (c != null) { var n = 0; for (e in c.querySelectorAll("*")) { const f: Float = t * 0.7 + Float(n * 7 % 11) / 11.0; const v: Float = f - Float(Int(f)); set(e, "transform", "translate(" + (18.0 * sine(v * 9.0 + Float(n))).toFixed(1) + " " + (-260.0 + 620.0 * v).toFixed(1) + ")"); n = n + 1; } }
+    }
+}
+fun hill(f: Float): Float { return ease(0.0, 0.25, f) * (1.0 - ease(0.65, 1.0, f)); }

@@ -1,0 +1,408 @@
+include std.dom;
+include "sites.moss" as s;
+import sums.{mix, held, sine, cosine, px, size, Spring};
+import stage.{stage, Stage, style, set};
+import words.{tr, say, hush, isThin, nowThin};
+import sound.{sfx};
+import pages.{Page, all, one, puts, begin, heard, tells, quoted, litNow, nowLit, phaseNow, nowPhase, isAsked, nowAsked, litPage};
+import unbound.{Unbound, Drawn, types, follows, onVisit, STRIP, GUIDE};
+
+// Real pages of the web, live, each in a window that floats in a room: one moves them, one steps into one and it works. Then a question, and the same pages
+// are the tabs of a browser that builds itself around them. The engine puts each page's own view where this says (window/sites.cjs); the frames are drawn here,
+// with the same sixteen numbers, so that both lean as one.
+
+/// How far the eye is from the glass.
+const EYE: Float = 1500.0;
+/// While they float: where, of the window, how deep, how they are turned, how large.
+const AT: List<List<Float>> = [[-0.262, -0.165, 40.0, 0.36, 0.05], [0.268, -0.215, -90.0, -0.40, 0.04], [-0.215, 0.245, -120.0, 0.30, -0.06], [0.235, 0.215, 60.0, -0.30, -0.05]];
+const SMALL: Float = 0.46;
+
+class Pane {
+    var id: Int = 0
+    var x: Spring
+    var y: Spring
+    var z: Spring
+    var turn: Spring
+    var lean: Spring
+    var large: Spring
+    var seen: Spring
+    /// Where it floats when nobody holds it.
+    var homeX: Float = 0.0
+    var homeY: Float = 0.0
+    var homeZ: Float = 0.0
+    var homeTurn: Float = 0.0
+    var homeLean: Float = 0.0
+    var flat: Bool = false
+    init(id: Int) {
+        this.id = id;
+        this.x = Spring(0.0, 60.0, 13.0);
+        this.y = Spring(0.0, 60.0, 13.0);
+        this.z = Spring(-900.0, 50.0, 12.0);
+        this.turn = Spring(0.0, 60.0, 10.5);
+        this.lean = Spring(0.0, 60.0, 10.5);
+        this.large = Spring(0.2, 70.0, 14.5);
+        this.seen = Spring(0.0, 60.0, 15.0);
+    }
+    fun all(): List<Spring> { return [this.x, this.y, this.z, this.turn, this.lean, this.large, this.seen]; }
+}
+var panes: List<Pane> = [];
+var box: Element? = null;
+/// The one that faces us and works, the one the hand holds; 0: none.
+var front: Int = 0;
+var held_: Int = 0;
+var moved: Float = 0.0;
+var offX: Float = 0.0;
+var offY: Float = 0.0;
+var time: Float = 0.0;
+/// Since the phase began.
+var since: Float = 0.0;
+var there: Bool = false;
+var told: String = "";
+var known: Bool = false;
+
+/// A page as large as it is when one uses it.
+fun wide(): Float { return if (phaseNow() >= 2) stage().w - (if (phaseNow() == 5) 0.0 else GUIDE) else held(stage().w * 0.62, 320.0, 940.0); }
+fun high(): Float { return if (phaseNow() >= 2) stage().h - STRIP else held(stage().h * 0.66, 260.0, 660.0); }
+fun paneOf(id: Int): Pane? { for (p in panes) { if (p.id == id) { return p; } }; return null; }
+
+export fun sitesThere(): Bool { return location.search.contains("sites"); }
+
+fun Word(what: String, n: Int): Node { return <span class={s.word(there: isAsked())} style={{"transition-delay": str(if (isAsked()) n * 55 else n * 16) + "ms"}}>{what}</span>; }
+fun words_(): List<String> { return if (tr(fr: "f", en: "e") == "f") ["Et", "si", "cette", "app", "était,", "en", "fait,", "un", "navigateur ?"] else ["What", "if", "this", "app", "was", "a", "browser", "all", "along?"]; }
+fun Frame(id: Int): Node {
+    return <div class={s.frame} data-pane={str(id)}>
+        <div class={s.head}>
+            <i class={s.chip(busy: one(id).busy)} style={{"background": one(id).tone}}></i>
+            <span class={s.said}>{one(id).title}</span>
+            <button type="button" class={s.step} data-step="" disabled={!one(id).back} aria-label={tr(fr: "Page précédente", en: "Back")} onClick={fun(e: Event) { sfx("press"); tells("back", id, ""); }}><Drawn name="back"/></button>
+            <button type="button" class={s.step} data-step="" aria-label={tr(fr: "Laisser flotter", en: "Let it float")} onClick={fun(e: Event) { lets(); }}><Drawn name="minus"/></button>
+        </div>
+        <span class={s.waits}>{if (one(id).failed != "") tr(fr: "Pas de réseau ?", en: "No network?") else one(id).name}</span>
+    </div>;
+}
+export fun Sites(): Node {
+    begin();
+    return <div class={s.room} data-room="">
+        <svg class={s.floor} aria-hidden="true"><path data-floor="" fill="none" stroke="#2F8F8A" stroke-width="1.5" opacity="0.34"/></svg>
+        <p class={s.asks} aria-hidden={if (isAsked()) "false" else "true"}>{for (i in 0..words_().length) <Word what={words_()[i]} n={i}/>}</p>
+        <div data-frames="">{for (i in 1..5) <Frame id={i}/>}</div>
+        <Unbound over={closes}/>
+    </div>;
+}
+
+export fun sitesMade(e: Element) {
+    box = e;
+    onVisit(visits);
+    onMessage(fun(channel: String, payload: String) { if (channel == "sites") { news(payload); } });
+}
+/// An address written in the browser: the page in front goes there, a new tab gets its page.
+fun visits(url: String) {
+    const p = litPage();
+    if (paneOf(p.id) == null) { const n = Pane(p.id); n.z.put(0.0); n.large.put(1.0); n.x.put(-(stage().w - wide()) * 0.5); n.y.put(STRIP * 0.5); panes.add(n); }
+    const fresh_: Bool = p.url == "";
+    puts(Page(id: p.id, name: if (fresh_) hostOf(url) else p.name, url: url, title: if (fresh_) hostOf(url) else p.title, tone: p.tone, busy: true, back: p.back, ahead: p.ahead, failed: "", first: p.first, last: p.last, loads: p.loads, of: p.of));
+    if (!fresh_) { tells("go", p.id, ",\"url\":" + quoted(url)); }
+}
+fun hostOf(url: String): String { const t: String = url.replace("https://", "").replace("http://", "").replace("www.", ""); const i: Int = t.indexOf("/"); return if (i > 0) t.substring(0, i) else t; }
+fun news(payload: String) {
+    heard(payload);
+    if (phaseNow() > 2) { follows(); }
+    // (one stepped into a page by the page itself)
+    if (phaseNow() == 0 && !known && payload.contains("\"focus\":true")) { known = true; say("sitesgo"); }
+}
+export fun sitesEnter() {
+    begin();
+    nowPhase(0);
+    nowAsked(false);
+    nowThin(false);
+    panes.clear();
+    front = 0;
+    held_ = 0;
+    since = 0.0;
+    told = "";
+    known = false;
+    for (i in 0..4) {
+        const p = Pane(i + 1);
+        p.homeX = AT[i][0] * stage().w;
+        p.homeY = AT[i][1] * stage().h;
+        p.homeZ = AT[i][2];
+        p.homeTurn = AT[i][3];
+        p.homeLean = AT[i][4];
+        p.x.put(p.homeX * 0.3);
+        p.y.put(p.homeY * 0.3 + stage().h * 0.5);
+        p.turn.put(p.homeTurn * 4.0);
+        panes.add(p);
+    }
+    there = true;
+    style(stage().one("[data-frames]"), "display", "block");
+    style(stage().one("[data-aside]"), "display", "flex");
+    sitesSize();
+    say("sites");
+}
+export fun sitesLeave() {
+    if (!there) { return; }
+    there = false;
+    tells("away", 0, "");
+    nowThin(false);
+    nowPhase(0);
+    nowAsked(false);
+    style(stage().one("[data-aside]"), "display", "flex");
+}
+/// The floor: lines that all go to one point, behind the glass.
+export fun sitesSize() {
+    const w = stage().w;
+    const h = stage().h;
+    const far: Float = h * 0.57;
+    var d = "";
+    for (i in 0..25) { const x: Float = Float(i - 12); d = d + "M" + (w * 0.5 + x * w * 0.035).toFixed(1) + "," + far.toFixed(1) + "L" + (w * 0.5 + x * w * 0.24).toFixed(1) + "," + h.toFixed(1); }
+    for (i in 1..9) { const y: Float = far + (h - far) * (1.0 / (1.0 + Float(9 - i) * 0.62)); d = d + "M0," + y.toFixed(1) + "H" + w.toFixed(1); }
+    set(stage().one("[data-floor]"), "d", d);
+    told = "";
+}
+/// Nobody holds one any more: it floats again.
+fun lets() { if (front > 0) { sfx("throw"); }; front = 0; }
+
+/// Continue: the question, then the browser. True: it was for this scene.
+export fun sitesNext(): Bool {
+    if (phaseNow() == 0) { asks(); return true; }
+    if (phaseNow() == 1) { composes(); return true; }
+    return phaseNow() < 5;
+}
+fun asks() {
+    if (front > 0) { nowLit(front); }
+    front = 0;
+    held_ = 0;
+    nowPhase(1);
+    since = 0.0;
+    hush();
+    style(stage().one("[data-aside]"), "display", "none");
+    nowAsked(true);
+    sfx("gust");
+}
+fun composes() {
+    nowAsked(false);
+    nowPhase(2);
+    nowThin(true);
+    since = 0.0;
+    told = "";
+    // (their pages take the room they will have; they are far away, and one does not see it)
+    sfx("throw");
+}
+/// The card is read; then the guide is over.
+fun closes() { if (phaseNow() == 3) { nowPhase(4); } else { nowPhase(5); }; since = 0.0; sfx("pop"); }
+/// In the browser the keys are the browser's.
+export fun sitesKey(e: Event): Bool {
+    if (phaseNow() == 0) { if (e.key == "Escape" && front > 0) { lets(); return true; }; return false; }
+    if (phaseNow() == 1 && (e.key == "Enter" || e.key == " " || e.key == "ArrowRight")) { composes(); }
+    return true;
+}
+
+/// Whose window is under the hand, the nearest first.
+fun under(x: Float, y: Float): Pane? {
+    var best: Pane? = null;
+    var near: Float = -99999.0;
+    for (p in panes) {
+        const w: Float = 1.0 - p.z.v / EYE;
+        const cx: Float = stage().w * 0.5 + p.x.v / w;
+        const cy: Float = stage().h * 0.5 + p.y.v / w;
+        const hw: Float = wide() * 0.5 * p.large.v * cosine(p.turn.v) / w;
+        const hh: Float = high() * 0.5 * p.large.v * cosine(p.lean.v) / w;
+        if (size(x - cx) < hw && y > cy - hh - 48.0 * p.large.v / w && y < cy + hh && p.z.v > near) { near = p.z.v; best = p; }
+    }
+    return best;
+}
+/// The hand is on the room: it takes the window there is, or lets the one in front float again.
+export fun sitesPress(what: Element, x: Float, y: Float) {
+    if (phaseNow() != 0 || what.closest("button") != null || what.closest("[data-aside]") != null) { return; }
+    const p = under(x, y);
+    if (p == null) { lets(); return; }
+    held_ = p.id;
+    moved = 0.0;
+    offX = p.x.v - (x - stage().w * 0.5);
+    offY = p.y.v - (y - stage().h * 0.5);
+    sfx("pick");
+}
+fun hand(dt: Float) {
+    if (held_ == 0) { return; }
+    const p = paneOf(held_);
+    if (p == null) { held_ = 0; return; }
+    moved = moved + (size(stage().u) + size(stage().v)) * dt;
+    if (stage().down) { return; }
+    // it is let go: a press steps into it, a throw goes on a little
+    if (moved < 7.0) { if (front != p.id) { front = p.id; sfx("pop"); if (!known) { known = true; say("sitesgo"); } } }
+    else if (front != p.id) {
+        p.homeX = held(p.x.v + stage().pastU * 0.16, -stage().w * 0.42, stage().w * 0.42);
+        p.homeY = held(p.y.v + stage().pastV * 0.16, -stage().h * 0.34, stage().h * 0.30);
+        p.homeTurn = held(-p.homeX / stage().w * 1.3, -0.5, 0.5);
+        sfx("throw");
+    } else {
+        p.homeX = held(p.x.v, -stage().w * 0.42, stage().w * 0.42);
+        p.homeY = held(p.y.v, -stage().h * 0.34, stage().h * 0.30);
+    }
+    held_ = 0;
+}
+/// The middle of a tab, from the middle of the window.
+fun tabAt(id: Int): List<Float> {
+    const e = stage().one("[data-tab='" + str(id) + "']");
+    if (e == null) { return [-stage().w * 0.3, -stage().h * 0.5 + 22.0]; }
+    const b = e.getBoundingClientRect();
+    return [Float(b.left) + Float(b.width) * 0.5 - stage().w * 0.5, Float(b.top) + Float(b.height) * 0.5 - stage().h * 0.5];
+}
+fun aims() {
+    const w = stage().w;
+    const h = stage().h;
+    const phase = phaseNow();
+    const eyeX: Float = if (stage().here) stage().x / w - 0.5 else 0.0;
+    const eyeY: Float = if (stage().here) stage().y / h - 0.5 else 0.0;
+    const hot = paneOf(if (held_ > 0) held_ else front);
+    var n: Int = 0;
+    for (p in panes) {
+        const t: Float = time + Float(p.id) * 2.1;
+        if (phase == 0) {
+            if (p.id == held_) {
+                p.x.to = stage().x - w * 0.5 + offX;
+                p.y.to = stage().y - h * 0.5 + offY;
+                p.z.to = if (front == p.id) 0.0 else 170.0;
+                p.turn.to = held(stage().pastU / 2600.0, -0.6, 0.6);
+                p.lean.to = held(-stage().pastV / 3200.0, -0.45, 0.45);
+                p.large.to = if (front == p.id) 1.0 else SMALL;
+            } else if (p.id == front) {
+                p.x.to = held(p.homeX * (if (size(p.homeX) > w * 0.19) 0.35 else 1.0), -(w - wide()) * 0.5, (w - wide()) * 0.5);
+                p.y.to = held(p.homeY * 0.3, -h * 0.05, h * 0.02);
+                p.z.to = 0.0;
+                p.turn.to = 0.0;
+                p.lean.to = 0.0;
+                p.large.to = 1.0;
+            } else {
+                p.x.to = p.homeX + 6.0 * sine(t * 0.7);
+                p.y.to = p.homeY + 8.0 * sine(t * 0.9 + 1.0);
+                p.z.to = p.homeZ + (if (front > 0) -260.0 else 0.0);
+                p.turn.to = p.homeTurn + 0.03 * sine(t * 0.6) + eyeX * 0.16;
+                p.lean.to = p.homeLean + 0.02 * sine(t * 0.8) - eyeY * 0.12;
+                p.large.to = SMALL;
+                // the others make room for the one in hand: none covers its bar
+                if (hot != null && hot.id != p.id) {
+                    const needX: Float = wide() * 0.5 * (hot.large.to + SMALL * 0.9) + 14.0;
+                    const needY: Float = high() * 0.5 * (hot.large.to + SMALL) + 40.0;
+                    const dx: Float = p.x.to - hot.x.v;
+                    const dy: Float = p.y.to - hot.y.v;
+                    if (size(dx) < needX && size(dy) < needY) { p.x.to = hot.x.v + (if (dx == 0.0 && p.homeX < 0.0 || dx < 0.0) -needX else needX); }
+                }
+            }
+            p.seen.to = if (one(p.id).busy && one(p.id).loads == 0) 0.0 else 1.0;
+        } else if (phase == 1) {
+            // they step back, on both sides of the question
+            const a: Float = Float(n) * 1.5708 + time * 0.12;
+            p.x.to = (if (p.homeX < 0.0) -1.0 else 1.0) * w * 0.82 + 20.0 * sine(t * 0.6);
+            p.y.to = p.homeY * 1.2 + 10.0 * sine(a);
+            p.z.to = -640.0;
+            p.turn.to = if (p.homeX < 0.0) 0.7 else -0.7;
+            p.lean.to = 0.0;
+            p.large.to = SMALL * 1.25;
+            p.seen.to = 0.55;
+        } else {
+            const mine: Bool = p.id == litNow();
+            const x: Float = -(w - wide()) * 0.5;
+            const y: Float = STRIP * 0.5;
+            if (mine) {
+                p.x.to = if (phase == 3) -w * 0.27 else x;
+                p.y.to = y;
+                p.z.to = if (phase == 3) -700.0 else 0.0;
+                p.turn.to = if (phase == 3) 0.42 else 0.0;
+                p.lean.to = 0.0;
+                p.large.to = if (phase == 2 && since < 0.75) 0.62 else 1.0;
+                p.seen.to = if (phase == 3) 0.75 else 1.0;
+            } else if (since > 0.55 + Float(n) * 0.13 || phase > 2) {
+                const at = tabAt(p.id);
+                p.x.to = at[0];
+                p.y.to = at[1];
+                p.z.to = 0.0;
+                p.turn.to = 0.0;
+                p.lean.to = 0.0;
+                p.large.to = 0.10;
+                p.seen.to = if (size(p.x.v - at[0]) < 60.0 && size(p.y.v - at[1]) < 40.0 || phase > 2) 0.0 else 1.0;
+            }
+        }
+        n = n + 1;
+    }
+}
+/// The sixteen numbers, as CSS writes them, of a thing whose middle is put at (bx, by) from the middle of the window.
+fun numbers(p: Pane, bx: Float, by: Float): List<Float> {
+    const c: Float = cosine(p.turn.v);
+    const n: Float = sine(p.turn.v);
+    const d: Float = cosine(p.lean.v);
+    const m: Float = sine(p.lean.v);
+    const k: Float = p.large.v;
+    const cols: List<List<Float>> = [[c * k, 0.0, -n * k], [n * m * k, d * k, c * m * k], [n * d, -m, c * d]];
+    const out: List<Float> = [];
+    for (q in cols) { const w: Float = -q[2] / EYE; out.add(q[0] - bx * w); out.add(q[1] - by * w); out.add(q[2]); out.add(w); }
+    const w: Float = 1.0 - p.z.v / EYE;
+    out.add(p.x.v - bx * w);
+    out.add(p.y.v - by * w);
+    out.add(p.z.v);
+    out.add(w);
+    return out;
+}
+fun listed(v: List<Float>): String { var t = ""; for (i in 0..v.length) { t = t + (if (i > 0) "," else "") + v[i].toFixed(7); }; return t; }
+
+/// The browser is there and nothing in it moves any more.
+export fun sitesRest(): Bool {
+    if (phaseNow() < 3 || since < 1.0) { return false; }
+    for (p in panes) { for (sp in p.all()) { if (size(sp.to - sp.v) > 0.03 || size(sp.d) > 0.03) { return false; } } }
+    return true;
+}
+export fun sitesLive(dt: Float) {
+    if (!there) { return; }
+    time = time + dt;
+    since = since + dt;
+    if (phaseNow() == 0) { hand(dt); }
+    if (phaseNow() == 1 && since > 3.1) { composes(); }
+    if (phaseNow() == 2 && since > 2.3) { nowPhase(3); since = 0.0; }
+    types(phaseNow() == 2, since);
+    aims();
+    const w: Float = wide();
+    const h: Float = high();
+    const order: List<Pane> = [];
+    for (p in panes) {
+        for (sp in p.all()) { var left: Float = dt; while (left > 0.0) { const step: Float = if (left > 0.008) 0.008 else left; sp.step(step); left = left - 0.008; } }
+        // it faces us and rests: it is put there exactly, and takes the hand
+        const calm: Bool = p.turn.to == 0.0 && p.lean.to == 0.0 && p.z.to == 0.0 && p.large.to == 1.0 && size(p.turn.v) < 0.004 && size(p.lean.v) < 0.004 && size(p.z.v) < 1.2 && size(p.large.v - 1.0) < 0.003;
+        p.flat = calm;
+        order.add(p);
+        var i: Int = order.length - 1;
+        while (i > 0 && order[i - 1].z.v > p.z.v) { order[i] = order[i - 1]; i = i - 1; }
+        order[i] = p;
+    }
+    const hot: Int = if (phaseNow() >= 2) litNow() else if (held_ > 0) held_ else front;
+    var said = "";
+    for (pass in 0..2) {
+        for (p in order) {
+            if ((p.id == hot) != (pass == 1)) { continue; }
+            // (its own place stays inside the window, where the engine draws all of it: the way there is in the sixteen numbers)
+            const roomX: Float = (stage().w - w) * 0.5;
+            const roomY: Float = (stage().h - h) * 0.5;
+            const bx: Float = Float(Int(held(p.x.v, -roomX, roomX) + 4000.5) - 4000);
+            const by: Float = Float(Int(held(p.y.v, -roomY, roomY) + 4000.5) - 4000);
+            const turn: String = if (p.flat) "" else listed(numbers(p, bx, by));
+            const left: Float = stage().w * 0.5 + bx - w * 0.5;
+            const top: Float = stage().h * 0.5 + by - h * 0.5;
+            const seen: Float = held(p.seen.v, 0.0, 1.0);
+            const page = one(p.id);
+            if (page.id > 0 && page.url != "") { said = said + (if (said == "") "" else ",") + "{\"id\":" + str(p.id) + ",\"url\":" + quoted(page.url) + ",\"x\":" + left.toFixed(0) + ",\"y\":" + top.toFixed(0) + ",\"w\":" + w.toFixed(0) + ",\"h\":" + h.toFixed(0) + ",\"seen\":" + (if (seen > 0.995) "1" else seen.toFixed(3)) + ",\"round\":" + (if (phaseNow() >= 3) "0" else "12") + (if (turn == "") "" else ",\"turn\":[" + turn + "]") + "}"; }
+            if (phaseNow() < 2) { frame(p, left, top, w, h, turn, seen, pass == 1); }
+        }
+    }
+    if (phaseNow() >= 2 && since < 0.1) { style(stage().one("[data-frames]"), "display", "none"); }
+    if (said != told) { told = said; tells("stand", 0, ",\"list\":[" + said + "]"); }
+}
+fun frame(p: Pane, left: Float, top: Float, w: Float, h: Float, turn: String, seen: Float, first: Bool) {
+    const e = stage().one("[data-pane='" + str(p.id) + "']");
+    if (e == null) { return; }
+    style(e, "width", px(w));
+    style(e, "height", px(h));
+    style(e, "left", px(left));
+    style(e, "top", px(top));
+    style(e, "z-index", if (first) "9" else str(Int(held(p.z.v / 200.0 + 5.0, 1.0, 8.0))));
+    style(e, "transform", if (turn == "") "none" else "matrix3d(" + turn + ")");
+    style(e, "opacity", if (phaseNow() == 1) "0.55" else "1");
+}

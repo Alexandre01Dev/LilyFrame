@@ -1,0 +1,380 @@
+export fun lilyPlace(): String {
+    return ""+
+    "#version 300 es\n" +
+    // All of her is made here, corner by corner, from the few points that say how she stands: nothing is prepared but those points.
+    // what: 0 a limb, 1 her head or her jaw, 2 the inside of her mouth, 3 a ball; and for the things around her: 4 something turned on a lathe, 5 a ring, 6 a lily pad
+    // (or a plain disc), 7 a box, 8 all the clouds at once (Go: how far one has flown; sea: 0 all around, 1 a floor of them). fat: how much larger. boil: how much a line drawn by hand trembles. shift: moved on the screen. K: the points of her limbs. S: which of them. H: the rings of her head and
+    // of her jaw: a point of the upper edge, a point of the lower edge.
+    "uniform int what; uniform vec4 K[48]; RINGS uniform vec2 S; uniform mat4 M, VP; uniform float fat, tint, slim, jaw, boil, seed, sea; uniform vec2 shift; uniform vec3 Morph; uniform vec3 Go; out vec3 at, nor, me; out vec4 is_;\n" +
+    "const float PI = 3.14159265;\n" +
+    // A drawn head is not the same drawing from every side. Morph.x: how long her nose is made (a little more at three quarters, where a true one would look short; less from
+    // the front). Morph.y: how much she is seen from the front: her nose and her lips are wider then. Morph.z: how
+    // far she is from her profile: the red between her jaws is cut deeper then, for one sees that of her lips.
+    "vec4 bone(float u, out vec3 d) {\n" +
+    "  float x = u * S.y, i = min(floor(x), S.y - 1.), t = x - i; int a = int(S.x) + int(i); vec4 b = K[a], c = K[a + 1], z = i < .5 ? b : K[a - 1], e = i > S.y - 1.5 ? c : K[a + 2];\n" +
+    "  vec4 A = c - z, B = 2. * z - 5. * b + 4. * c - e, C = 3. * b - z - 3. * c + e; d = (A + 2. * B * t + 3. * C * t * t).xyz; return vec4((b + .5 * (A * t + B * t * t + C * t * t * t)).xyz, mix(b.w, c.w, t * t * (3. - 2. * t)));\n" +
+    "}\n" +
+    // Half as wide as her head is, at a place of the drawing: as the neck, then as what holds two eyes, then as the nose.
+    "float wide(float x) { return x < 250. ? mix(50., 55., clamp((x - 81.) / 170., 0., 1.)) : x < 350. ? mix(55., 39., smoothstep(250., 350., x)) : mix(39., 22., clamp((x - 350.) / 195., 0., 1.)); }\n" +
+    // Around her head: round over the top, and flat underneath from one lip to the other, as wide there as a mouth is. Her jaw is the same, upside down. flat_: on that flat part, how far from its middle (0) to its edge (1); more elsewhere.
+    "vec3 ring(int i, float a, out float flat_) {\n" +
+    "  i = clamp(i, int(S.x), int(S.x + S.y)); vec4 h = H[i]; bool low = S.x > 0.; vec2 c = (h.xy + h.zw) * .5; float high = length(h.xy - h.zw) * .5, w = wide(c.x);\n" +
+    // at its foot her head goes into the neck; at the nose it is as wide as it is high
+    "  if (!low) { float o = c.x - 126., f = smoothstep(292., 222., c.y); w = mix(min(w, sqrt(max(100., 2300. - o * o)) - 4.), w, f); w *= 1. + .26 * Morph.y * smoothstep(250., 360., c.x); w = min(w, high * mix(9., mix(1.03, 1.75, Morph.y), smoothstep(505., 545., c.x))); } else { w *= .97 + .26 * Morph.y * smoothstep(250., 360., c.x); w = min(w, high * mix(7., mix(1.25, 2.1, Morph.y), smoothstep(470., 545., c.x))); }\n" +
+    "  float lip = w * mix(.80, .90, Morph.y) * smoothstep(196., 250., c.x) * smoothstep(552., 505., c.x), t = abs(PI - mod(low ? a + PI : a, 2. * PI)), g = .62, y, z; flat_ = t / g;\n" +
+    "  if (t < g) { y = -1.; z = lip * t / g; } else { y = -cos(PI * (t - g) / (PI - g)); z = (y < 0. ? lip : lip * sqrt(max(0., 1. - y * y))) + (w - lip) * sqrt(max(0., 1. - y * y)); }\n" +
+    "  if (low) y = -y; return vec3(mix(h.zw, h.xy, .5 + .5 * y), sin(a) < 0. ? -z : z);\n" +
+    "}\n" +
+    "vec2 bow(vec2 a, vec2 b, vec2 c, vec2 d, float t) { float u = 1. - t; return u * u * u * a + 3. * u * u * t * b + 3. * u * t * t * c + t * t * t * d; }\n" +
+    // Between her jaws, in the middle of her mouth: it goes along her lip and along her jaw (k 0 and 1), and is cut deep in front, like a bird's.
+    "vec2 swung(vec2 q, float a) { q -= vec2(200., 306.); return vec2(q.x * cos(a) - q.y * sin(a), q.x * sin(a) + q.y * cos(a)) + vec2(200., 306.); }\n" +
+    "vec2 above(float t) { return bow(vec2(196., 300.), vec2(332., 266.), vec2(492., 202.), vec2(556., 146.), t); }\n" +
+    "vec2 below(float t) { return bow(vec2(196., 296.), vec2(300., 263.), vec2(462., 197.), vec2(534., 142.), t); }\n" +
+    "vec3 fold(float k, float t) {\n" +
+    "  vec2 hinge = vec2(200., 300.), tip = above(mix(.66, .52, Morph.z)), low = swung(below(mix(.93, .56, Morph.z)), jaw), notch = swung(mix(above(mix(.40, .30, Morph.z)), below(mix(.40, .30, Morph.z)), .5), jaw * .5), front = k < .5 ? mix(tip, notch, k * 2.) : mix(notch, low, k * 2. - 1.), q = mix(hinge, front, t);\n" +
+    "  q = mix(q, above(t * mix(.66, .52, Morph.z)), smoothstep(.35, 0., k)); q = mix(q, swung(below(t * mix(.93, .56, Morph.z)), jaw), smoothstep(.62, 1., k)); return vec3(q, 0.);\n" +
+    "}\n" +
+    "float h1(float x) { return fract(sin(x * 127.1 + 311.7) * 43758.5453); }\n" +
+    "vec3 local(vec3 p) { return vec3((p.x - 135.) / 100. * (p.x > 135. ? Morph.x : 1.), (285. - p.y) / 100., p.z / 100.); }\n" +
+    "void main() {\n" +
+    "  int sides = what == 0 ? 20 : what == 3 ? 32 : what == 6 ? 96 : what == 4 || what == 5 ? 24 : 36, q = gl_VertexID / 6, c = gl_VertexID % 6, i = q / sides + (c == 1 || c == 2 || c == 4 ? 1 : 0), j = q % sides + (c == 2 || c == 4 || c == 5 ? 1 : 0); float a = 2. * PI * float(j) / float(sides); vec3 v, n; is_ = vec4(tint, 0., 0., 0.);\n" +
+    "  if (what == 0) {\n" +
+    // four rings round each end, thirty-six between them
+    "    float s = clamp(float(i - 4) / 36., 0., 1.), f = i < 4 ? float(i - 4) / 4. * PI * .5 : i > 40 ? float(i - 40) / 4. * PI * .5 : 0.; vec3 d; vec4 b = bone(s, d); d = normalize(d + 1e-6);\n" +
+    "    vec3 k = vec3(.36, .48, -.80), h = abs(dot(d, k)) > .96 ? vec3(.8, -.6, 0.) : k, x = normalize(cross(d, h)), y = cross(d, x); n = cos(f) * (cos(a) * x + sin(a) * y) + sin(f) * d; v = b.xyz + n * (b.w * slim + fat); is_.y = s;\n" +
+    "  } else if (what == 1) { is_.w = -1.;\n" +
+    "    int r = int(S.x) + i; float g, z; vec3 q0 = ring(r, a, g); v = local(q0); is_.yz = vec2(q0.x + (S.x > 0. ? -46. : 0.), jaw > .005 ? g : 9.); vec3 x = local(ring(r + 1, a, z)) - local(ring(r - 1, a, z)), y = local(ring(r, a + .1, z)) - local(ring(r, a - .1, z)); n = cross(y, x); float l = length(n); n = l < 1e-6 ? vec3(1., 0., 0.) : n / l; vec4 e = H[clamp(r, int(S.x), int(S.x + S.y))]; v += n * fat * smoothstep(6., 34., length(e.xy - e.zw));\n" +
+    "  } else if (what == 2) { v = local(fold(float(i) / 14., float(j) / 36.)); n = vec3(0., 0., 1.); }\n" +
+    "  else if (what == 4) { vec3 d; vec4 b = bone(float(i) / 40., d); v = vec3(b.x, b.y * cos(a), b.y * sin(a)); n = normalize(vec3(-d.y, d.x * cos(a), d.x * sin(a)) + 1e-6); is_.yz = vec2(float(i) / 40., a); }\n" +
+    "  else if (what == 5) { float b = 2. * PI * float(i) / 40.; vec3 r = vec3(cos(b), sin(b), 0.); n = r * cos(a) + vec3(0., 0., 1.) * sin(a); v = r * S.x + n * S.y; is_.yz = vec2(b, a); }\n" +
+    "  else if (what == 6) { float r = float(i) / 2., b = S.x * .5 + (2. * PI - S.x) * float(j) / float(sides), e = r * (1. + S.y * (sin(b * 5.) + .5 * sin(b * 11. + 1.))); v = vec3(cos(b) * e, 0., sin(b) * e); n = vec3(0., 1., 0.); is_.yz = vec2(r, b); }\n" +
+    "  else if (what == 7) { int f = gl_VertexID / 6; vec2 u = vec2(c == 1 || c == 2 || c == 4 ? 1. : -1., c == 2 || c == 4 || c == 5 ? 1. : -1.); float g = f % 2 == 0 ? 1. : -1.; n = f < 2 ? vec3(g, 0., 0.) : f < 4 ? vec3(0., g, 0.) : vec3(0., 0., g); v = f < 2 ? vec3(g, u * g * vec2(1., g)) : f < 4 ? vec3(u.y * g, g, u.x) : vec3(u.x * g, u.y, g); }\n" +
+    "  else if (what == 8) {\n" +
+    // each is six balls, each ball is eight rings of twelve
+    "    int one = gl_VertexID / 576, cloud = one / 6, m = one % 6; q = (gl_VertexID % 576) / 6; i = q / 12 + (c == 1 || c == 2 || c == 4 ? 1 : 0); j = q % 12 + (c == 2 || c == 4 || c == 5 ? 1 : 0); a = 2. * PI * float(j) / 12.; float b = PI * float(i) / 8., z = float(cloud), h = h1(z);\n" +
+    "    vec4 o[6] = vec4[6](vec4(0., 0., 0., 1.), vec4(1.05, -.16, .15, .74), vec4(-1.0, -.20, -.10, .68), vec4(.42, .52, -.12, .72), vec4(-.48, .42, .18, .62), vec4(1.75, -.38, -.05, .42)); n = vec3(sin(b) * cos(a), cos(b), sin(b) * sin(a));\n" +
+    "    float big = sea > .5 ? 2.4 + 2.6 * h1(z + 9.) : 1.0 + 1.5 * h1(z + 9.); vec3 at_;\n" +
+    "    if (sea > .5) { float L = 150.; at_ = vec3(mod(h * L - Go.x, L) - L * .5, -Go.y - 2.2 * h1(z + 3.), (fract(z * .618) - .5) * 150.); } else { float L = 96., r = 5.2 + 9. * h1(z + 5.), w = z * 2.39996; at_ = vec3(mod(h * L - Go.x, L) - L * .36, cos(w) * r, sin(w) * r); }\n" +
+    "    v = o[m].xyz * vec3(1., 1., h > .5 ? 1. : -1.) + n * o[m].w; if (v.y < -.52) { v.y = -.52; n = vec3(0., -1., 0.); } v = at_ + v * big; is_.y = 1.;\n" +
+    "  }\n" +
+    "  else { float b = PI * float(i) / 16.; n = vec3(sin(b) * cos(a), cos(b), sin(b) * sin(a)); v = n; is_.w = 1.; }\n" +
+    "  me = v; if (boil > 0.) v += n * boil * (sin(v.x * 3.1 + v.y * 4.7 + seed * 9.7) + .7 * sin(v.y * 7.3 - v.z * 5. + seed * 6.1));\n" +
+    "  vec4 w = M * vec4(v, 1.); at = w.xyz; nor = mat3(M) * n; gl_Position = VP * w; gl_Position.xy += shift * gl_Position.w;\n" +
+    "}\n";
+}
+export fun skinPaint(): String {
+    return ""+
+    "#version 300 es\n" +
+    "precision highp float; in vec3 at, nor, me; in vec4 is_; out vec4 o; uniform vec3 eye, Cr, Cu, Fw, Up, Ink, Ink2, Sun; uniform vec4 Ball, Look, Wave; uniform float only, T, b, k; uniform int style; uniform vec3 Morph; uniform vec4 Haze, Cut; uniform sampler2D Else; uniform vec2 Whole;\n" +
+    "const vec3 GREEN = vec3(.5255, .7686, .2510), FAR = vec3(.4353, .6824, .2000), EDGE = vec3(.3569, .6039, .1569), YELLOW = vec3(1., .8235, .3529), DARK = vec3(.0902, .2392, .1686), PALATE = vec3(.7216, .2667, .2314), CORAL = vec3(1., .4353, .3804);\n" +
+    "const vec3 N = vec3(.027, .086, .106), P = vec3(.969, .545, .714), G = vec3(.169, .702, .639), W = vec3(1., .992, .973), M = vec3(.557, .165, .361);\n" +
+    // Her eye is a disc in the drawing, with a square in it: whatever the side it is seen from, that is what one sees. Ball: its middle, its radius. Look: where she looks
+    // (forward, up, in the drawing's pixels), whether it is closed, whether that is with joy. What comes back: 0 the lid, 1 the yellow, 2 the square, 3 the light.
+    "vec2 v; float w;\n" +
+    "vec4 eye_() {\n" +
+    "  vec2 f = vec2(dot(Fw, Cr), dot(Fw, Cu)), u = vec2(dot(Up, Cr), dot(Up, Cu)); float back = dot(Fw, normalize(eye - Ball.xyz));\n" +
+    "  u = normalize(u + vec2(0., 1e-4)); vec2 x = vec2(u.y, -u.x); float s = dot(f, x); s = smoothstep(-.35, .35, s) * 2. - 1.; vec2 q = vec2(dot(v, x), dot(v, u));\n" +
+    "  float slide = mix(1., 7.5, smoothstep(-.36, -.86, back)), gone = smoothstep(-.42, -.62, back);\n" +
+    "  if (Look.z > .5) { q.x *= s < 0. ? -1. : 1.; q.x -= (slide - 1.) * 16.; float y = Look.w > .5 ? 12.7 - 24.7 * q.x * q.x / 1296. : -18. + 21. * q.x * q.x / 1090., d = abs(q.y - y) / sqrt(1. + pow(q.x * .036, 2.)) - 5.6; d = max(d, abs(q.x) - 36.); return vec4(0., clamp(.5 - d / w, 0., 1.) * (1. - gone), 0., 0.); }\n" +
+    "  vec2 m = vec2((16. * slide + Look.x) * s + Look.x * (1. - abs(s)), -1. + Look.y), a = q - m; if (gone > .5) return vec4(1., 0., 0., 0.); float d = length(max(abs(a) - 19., 0.)) - 8.;\n" +
+    "  vec2 l = a - vec2(13. * (abs(s) < .5 ? .5 + .5 * sign(s + .001) : sign(s)), 13.); return vec4(1., clamp(.5 - d / w, 0., 1.), clamp(.5 - (length(l) - 8.6) / w, 0., 1.), 0.);\n" +
+    "}\n" +
+    "vec3 eyed(vec3 lid, vec3 ball, vec3 dark, vec3 light) { vec4 e = eye_(); return mix(mix(e.x > .5 ? ball : lid, dark, e.y), light, e.z); }\n" +
+    "float dots(float a, float n, float r) { vec2 q = gl_FragCoord.xy / n; q = vec2(q.x * cos(a) - q.y * sin(a), q.x * sin(a) + q.y * cos(a)); return clamp(.5 - (length(fract(q) - .5) - r) * n, 0., 1.); }\n" +
+    // Everything cut into plain pieces, each with its own colour and its own light, as the cubists did. What comes back: a number for the piece, its light, how far its edge is.
+    "vec3 cubes(vec2 q) { float x = dot(q, vec2(.93, .37)) * .92 + .3, y = dot(q, vec2(-.45, .89)) * .80 + .6; vec2 i = floor(vec2(x, y)), f = fract(vec2(x, y)); float t = step(f.x, f.y), h = fract(sin(dot(i + t * .37, vec2(12.9, 78.2))) * 43758.5); return vec3(h, t > .5 ? f.y - f.x : f.x - f.y, min(min(min(f.x, 1. - f.x), min(f.y, 1. - f.y)), abs(f.x - f.y) * .7)); }\n" +
+    "vec3 paint_(float h) { int n = int(h * 6.99); return n == 0 ? vec3(.875, .640, .260) : n == 1 ? vec3(.180, .370, .550) : n == 2 ? vec3(.780, .345, .250) : n == 3 ? vec3(.945, .895, .800) : n == 4 ? vec3(.490, .565, .410) : n == 5 ? vec3(.560, .700, .790) : vec3(.905, .720, .660); }\n" +
+    "void main() {\n" +
+    // (how fine a pixel is there: asked for before anything else, for the card compares neighbours)
+    "  v = vec2(dot(at - Ball.xyz, Cr), dot(at - Ball.xyz, Cu)) / max(Ball.w, .01) * 62.; w = fwidth(v.x) + fwidth(v.y); float Zy = fwidth(at.y);\n" +
+    "  vec3 n = normalize(nor), d = normalize(eye - at), c; float l = dot(n, Sun), f = max(dot(n, d), 0.); bool ball = is_.w > .5 && is_.x < 1.5; o.a = 1.;\n" +
+    // Cut: what is beyond this plane is in another world
+    "  if (dot(Cut.xyz, at) + Cut.w < 0.) discard;\n" +
+    // only: 1 the thin line around an arm, 2 around her head, 3 a line of ink around everything, 4 her shadow on paper, 5 the glow of a tube of light
+    "  if (only > .5) { o = only < 1.5 ? vec4(EDGE, smoothstep(.02, .30, is_.y)) : only < 2.5 ? vec4(EDGE, 1.) : only < 3.5 ? vec4(Ink, 1.) : vec4(Ink, Ink2.x); return; }\n" +
+    "  if (is_.x > 9.) {\n" +
+    // a thing: its colour, and a second tone where the light does not come
+    "    c = mix(Ink2, Ink, smoothstep(-.02, .02, l - .02));\n" +
+    "    if (is_.x > 29.) {\n" +
+    // another world, seen through a ring or in a pond: its picture is ready (Else). Ink.x: how much the water of the pond bends it, Ink.y: how light its rim is
+    "      float r = is_.y; vec2 u = gl_FragCoord.xy / Whole; u += Ink.x * vec2(sin(is_.z * 3. + r * 14. - T * 5.), cos(is_.z * 2. - r * 17. + T * 4.)) * smoothstep(.1, 1., r); o.rgb = mix(texture(Else, clamp(u, .001, .999)).rgb, vec3(1.), Ink.y * smoothstep(.72, 1., r)); return;\n" +
+    "    } else if (is_.x > 19.) {\n" +
+    // water. Wave: where something fell, how long ago
+    "      vec2 p = at.xz; float far = length(p - eye.xz), v = sin(p.y * .55 + sin(p.x * .16 + T * .5) * 1.2 + T * .7) + .6 * sin(p.y * 1.4 - p.x * .10 - T * 1.1), e = fwidth(v) + .001; c = mix(Ink, Ink2, smoothstep(1.24 - e, 1.24 + e, v) * smoothstep(120., 30., far));\n" +
+    "      if (Wave.z >= 0.) for (int j = 0; j < 3; j++) { float a = Wave.z - float(j) * .22, r = length(p - Wave.xy) - a * 17., g = fwidth(r) + .001; if (a > 0.) c = mix(c, vec3(.75, .93, .89), smoothstep(.55 + g, .55 - g, abs(r)) * max(0., 1. - a * .8)); }\n" +
+    "    } else if (is_.x > 14.) {\n" +
+    // a lily pad: a lighter rim, and its veins
+    "      float r = is_.y, e = fwidth(r) + .001, a = is_.z * 4.5, g = abs(sin(a)) * r; c = mix(Ink, Ink2, smoothstep(.93 - e, .93 + e, r)); c = mix(c, Ink2, smoothstep(.020 + fwidth(g), .020, g) * smoothstep(.10, .14, r) * .8);\n" +
+    "    } else if (is_.x > 12.) c = Ink;\n" +
+    // what is far goes into the air. Haze: its colour, and from how far
+    "    if (Haze.w > 0.) c = mix(c, Haze.rgb, smoothstep(Haze.w * .35, Haze.w, length(at - eye)));\n" +
+    "    o.rgb = c; return;\n" +
+    "  }\n" +
+    // under her nose and on her jaw it is as red as the rest of her mouth, but for a lip all around, that is round in front
+    "  float in_ = 0.; if (is_.w < -.5 && is_.z < 1.) { float x = clamp((is_.y - 320.) / mix(108., 172., Morph.y), 0., 1.); in_ = clamp(.5 + (.80 * sqrt(max(0., 1. - x * x)) * smoothstep(214., 262., is_.y) - is_.z) / (fwidth(is_.z) + .01), 0., 1.); }\n" +
+    "  float id = is_.x; vec3 own = id < 1.5 ? mix(GREEN, FAR, id) : id < 2.5 ? PALATE : CORAL; own = mix(own, PALATE, in_); if (in_ > .5) id = 2.; float lit = smoothstep(-.02, .02, l);\n" +
+    "  if (style == 1) {\n" +
+    // ink on paper
+    "    c = vec3(.985, .975, .950); if (ball) c = eyed(c, vec3(1., .86, .46), N, W); else if (id > 2.5) c = CORAL; else if (id > 1.5) c = N * 1.4;\n" +
+    "    else { vec2 q = gl_FragCoord.xy; float w = 11., x = abs(fract((q.x + q.y * .8) / w) - .5) * w, y = abs(fract((q.x * .8 - q.y) / w) - .5) * w; if (l < .12) c = mix(c, N, clamp(2. - x, 0., 1.)); if (l < -.42) c = mix(c, N, clamp(1.8 - y, 0., 1.)); }\n" +
+    "  } else if (style == 3) {\n" +
+    // two inks: a flat yellow, and blue dots where it is darker
+    "    c = ball ? eyed(vec3(1., .85, .36), W, vec3(.13, .20, .52), W) : id > 2.5 ? vec3(.95, .32, .45) : id > 1.5 ? vec3(.13, .20, .52) : vec3(1., .85, .36); if (!ball && id < 1.5) c *= mix(vec3(1.), vec3(.30, .72, .74), dots(.42, 13., clamp(.60 - .52 * l + .12 * is_.x, 0., .75)));\n" +
+    "  } else if (style == 4) {\n" +
+    // chrome: what she shows is what is around her
+    "    if (ball) c = eyed(G, YELLOW, DARK, W); else if (id > 1.5) c = id > 2.5 ? CORAL : M; else { vec3 r = reflect(-d, n); float z = r.y * 3.3 + .6 * sin(r.x * 3. + b) + r.z * .7, u = fwidth(z) * 1.3 + 1e-4; c = mix(N, W, smoothstep(-u, u, abs(fract(z) - .5) - .25)); }\n" +
+    "  } else if (style == 5) {\n" +
+    // cut paper: a sheet for each piece
+    "    c = ball ? eyed(CORAL, W, N, W) : id > 2.5 ? P : id > 1.5 ? M : is_.w < -.5 ? CORAL : is_.y > 0. && is_.y < .52 ? YELLOW : mix(G, vec3(.10, .50, .48), is_.x);\n" +
+    "  } else if (style == 6) {\n" +
+    // tubes of light
+    "    vec3 g = mix(vec3(.25, .95, .90), P, .5 + .5 * n.x); if (ball) c = eyed(vec3(.05, .07, .13), YELLOW, vec3(.03, .04, .08), W); else if (id > 1.5) c = CORAL; else { float z = at.y * 2.6 - b * .5, u = Zy * 4.2 + .02; c = vec3(.040, .055, .115) + g * (smoothstep(u, 0., abs(fract(z) - .5)) + .9 * pow(1. - f, 2.5)); }\n" +
+    "  } else if (style == 7) {\n" +
+    // clay
+    "    c = ball ? eyed(GREEN, YELLOW, DARK, W) : own; float v = smoothstep(-.7, .9, l); c = c * mix(vec3(.46, .42, .58), vec3(1.08, 1.05, 1.), v) + (ball ? .35 : .16) * pow(max(dot(n, normalize(Sun + d)), 0.), ball ? 50. : 16.) + .12 * pow(1. - f, 3.) * vec3(1., .9, .8);\n" +
+    "  } else if (style == 8) {\n" +
+    // the lines of a map, on her
+    "    if (ball) c = eyed(M, YELLOW, N, W); else if (id > 1.5) c = id > 2.5 ? CORAL : N; else { float z = at.y * 1.25 + .5 * sin(at.x * 1.1 + b) + .4 * sin(at.z * 1.7 - b * .7) + b * .5, i = floor(z), u = Zy * 1.6 + .004; c = mod(i, 4.) < 1. ? G : mod(i, 4.) < 2. ? M : mod(i, 4.) < 3. ? W : YELLOW; c = mix(c, N, smoothstep(.05 + u, .05, .5 - abs(fract(z) - .5))); }\n" +
+    "  } else if (style == 9) {\n" +
+    // an architect's plan
+    "    vec3 B = vec3(.055, .240, .520), L = vec3(.80, .92, 1.); if (ball) c = eyed(B, B * 1.35, L, B); else if (id > 1.5) c = mix(B, L, .45); else { vec2 q = abs(fract(me.xy * 3.) - .5), u = fwidth(me.xy * 3.) * 1.1; c = mix(B * 1.18, mix(B, L, .42), max(smoothstep(.5 - u.x, .5, q.x), smoothstep(.5 - u.y, .5, q.y))); }\n" +
+    "  } else if (style == 10) {\n" +
+    // wool: rows of stitches, two threads that lean on each other
+    "    if (ball) c = eyed(GREEN, YELLOW, DARK, W); else if (id > 1.5) c = own; else { vec2 q = me.xy * vec2(6.5, 7.5); float x = fract(q.x) - .5, y = fract(q.y + abs(x) * 1.1), g = abs(x) < .5 ? 1. - pow(abs(abs(x) - .25) * 4., 2.) : 0.; bool band = mod(floor(q.y / 6.), 3.) < 1.; vec3 A = band ? vec3(1., .985, .93) : id > .5 ? FAR : GREEN; c = A * mix(.62, 1.06, g * smoothstep(0., .35, y) * smoothstep(1., .62, y)) * mix(.74, 1., smoothstep(-.5, .5, l)); }\n" +
+    "  } else if (style == 11) {\n" +
+    // what a camera sees that only sees heat
+    "    float z = ball ? .95 - .5 * eye_().y : id > 1.5 ? 1. : clamp(.18 + .75 * pow(f, 1.2) + .12 * sin(me.y * 1.4 - b * 2.), 0., 1.); z = floor(z * 9.) / 9.; c = z < .25 ? mix(vec3(.05, .02, .22), vec3(.38, .06, .55), z * 4.) : z < .5 ? mix(vec3(.38, .06, .55), vec3(.90, .20, .35), z * 4. - 1.) : z < .75 ? mix(vec3(.90, .20, .35), vec3(1., .62, .12), z * 4. - 2.) : mix(vec3(1., .62, .12), vec3(1., 1., .78), z * 4. - 3.);\n" +
+    "  } else if (style == 12) {\n" +
+    // dots, dots, dots
+    "    if (ball) c = eyed(CORAL, W, N, W); else if (id > 1.5) c = M; else { vec2 q = me.xy * 1.9; q.x += .5 * mod(floor(q.y), 2.); vec2 i = floor(q); float r = .20 + .17 * fract(sin(dot(i, vec2(12.9, 78.2))) * 43758.5) + .05 * k, d = length(fract(q) - .5) - r, u = fwidth(q.x) + fwidth(q.y); c = mix(id > .5 ? vec3(.86, .30, .30) : CORAL, W, clamp(.5 - d / u, 0., 1.)); }\n" +
+    "  } else if (style == 13) {\n" +
+    // cubes
+    "    if (ball) c = eyed(vec3(.945, .895, .800), vec3(.985, .965, .920), N, vec3(.780, .345, .250)); else if (id > 1.5) c = vec3(.62, .20, .17); else { vec3 z = cubes(me.xy + vec2(is_.x * 3.1, 0.)); float u = fwidth(z.z) + .001; c = paint_(z.x) * (.74 + .42 * z.y) * mix(.80, 1.04, smoothstep(-.5, .5, l)); c = mix(c, N, smoothstep(.030 + u, .030, z.z)); }\n" +
+    "  } else c = ball ? eyed(GREEN, YELLOW, DARK, W) : own;\n" +
+    "  o.rgb = c;\n" +
+    "}\n";
+}
+export fun setsCells(): String {
+    return ""+
+    "#version 300 es\n" +
+    "precision highp float; out vec4 o; uniform sampler2D cells; uniform vec2 size; uniform float cell, high; uniform int kind;\n" +
+    // A pocket console: a small picture shown large, in five colours, with the thin dark line there is between two cells.
+    // kind 1: the same small picture in letters, as on the screens of long ago. Each letter stands for twelve of its points: the lighter they are, the more ink it has.
+    "void letters() {\n" +
+    "  vec2 q = gl_FragCoord.xy / cell / vec2(3., 4.); ivec2 i = ivec2(floor(q)) * ivec2(3, 4), m = ivec2(size) - 1; vec3 c = vec3(0.); for (int k = 0; k < 6; k++) c += texelFetch(cells, clamp(i + ivec2(k % 3, 1 + k / 3), ivec2(0), m), 0).rgb / 6.;\n" +
+    "  uvec2 G[10] = uvec2[10](uvec2(0u, 0u), uvec2(0u, 6336u), uvec2(6336u, 198u), uvec2(1015808u, 0u), uvec2(31744u, 31u), uvec2(1020032u, 132u), uvec2(1030816u, 686u), uvec2(359754u, 10591u), uvec2(139891u, 26402u), uvec2(718382u, 14397u)); float l = dot(c, vec3(.30, .60, .10)); int n = clamp(int(pow(l, .85) * 11.5), 0, 9); vec2 f = fract(q); int x = int(f.x * 6.), y = 7 - int(f.y * 8.), b = y * 5 + x; bool on = x < 5 && y < 7 && y >= 0 && (b < 20 ? (G[n].x >> uint(b)) & 1u : (G[n].y >> uint(b - 20)) & 1u) == 1u;\n" +
+    "  vec3 ink = c / max(max(c.r, max(c.g, c.b)), .05) * (.42 + .62 * l); o = vec4(on ? ink : vec3(.018, .040, .043) + c * .05, 1.);\n" +
+    "}\n" +
+    "void main() {\n" +
+    "  if (kind == 1) { letters(); return; }\n" +
+    "  vec2 q = vec2(gl_FragCoord.x, gl_FragCoord.y) / cell; vec3 c = texelFetch(cells, ivec2(clamp(q, vec2(0.), size - 1.)), 0).rgb; vec2 f = fract(q) * cell;\n" +
+    "  vec3 P[6] = vec3[6](vec3(.035, .100, .062), vec3(.090, .235, .145), vec3(.200, .470, .255), vec3(.545, .776, .290), vec3(.850, .945, .640), vec3(1., .812, .361)); float l = dot(c, vec3(.30, .60, .10)); vec3 a = l < .10 ? P[0] : l < .24 ? P[1] : l < .50 ? P[2] : l < .80 ? P[3] : P[4]; if (c.r > .85 && c.b < .55 && c.g > .60) a = P[5]; if (c.r > .60 && c.g < .50) a = P[0];\n" +
+    "  o = vec4(mix(P[0] * .8, a, step(1., f.x) * step(1., f.y)), 1.);\n" +
+    "}\n";
+}
+export fun setsSky(): String {
+    return ""+
+    "#version 300 es\n" +
+    "precision highp float; out vec4 o; uniform vec2 D; uniform vec3 Cr, Cu, Cb; uniform float lens, T, high, flash; uniform int place; uniform vec4 Iris;\n" +
+    "float h1(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+    // What is behind everything. place: 0 the night over the pond, 1 the day among the clouds, 2 above them, from the evening (high 0) to the stars (high 1).
+    "void main() {\n" +
+    "  vec2 q = (gl_FragCoord.xy * 2. - D) / D.y; vec3 r = normalize(Cr * q.x * lens + Cu * q.y * lens - Cb); float e = asin(r.y), a = atan(r.x, -r.z), s = 2. * lens / D.y; vec3 c;\n" +
+    "  if (place == 0) {\n" +
+    "    c = mix(vec3(.075, .400, .390), vec3(.055, .300, .315), smoothstep(-s, s, e - .10)); c = mix(c, vec3(.040, .215, .245), smoothstep(-s, s, e - .24)); c = mix(c, vec3(.030, .145, .180), smoothstep(-s, s, e - .44)); c = mix(c, vec3(.022, .095, .125), smoothstep(-s, s, e - .72));\n" +
+    "    float m = length(vec2(a + .30, e - .33) * vec2(cos(.33), 1.)); c = mix(c, c * 1.16 + .015, smoothstep(s, -s, m - .40)); c = mix(c, c * 1.18 + .02, smoothstep(s, -s, m - .31)); c = mix(c, vec3(1., .905, .640), smoothstep(s, -s, m - .215)); vec2 v = vec2(a + .30, e - .33); c = mix(c, vec3(.965, .835, .520), smoothstep(s, -s, m - .215) * smoothstep(s, -s, min(min(length(v - vec2(-.09, .06)) - .045, length(v - vec2(.07, -.07)) - .030), length(v - vec2(.10, .08)) - .020)));\n" +
+    "    vec2 g = vec2(a, e) * 11., i = floor(g); float h = h1(i); if (h > .74 && m > .42 && e > .12) c = mix(c, vec3(.75, .94, .89), smoothstep(.075, .045, length(fract(g) - .5 - .4 * (vec2(h1(i + 3.), h1(i + 5.)) - .5))) * (.45 + .55 * step(.0, sin(T * 1.7 + h * 60.))));\n" +
+    "    c = mix(c, vec3(.045, .265, .270), smoothstep(s, -s, e - .055 - .030 * sin(a * 5.) - .016 * sin(a * 13. + 1.) - .010 * sin(a * 31.))); c = mix(c, vec3(.032, .195, .205), smoothstep(s, -s, e - .028 - .016 * sin(a * 8. + 2.) - .012 * sin(a * 23.)));\n" +
+    "  } else if (place == 1) {\n" +
+    "    c = mix(vec3(.880, .960, .930), vec3(.700, .900, .870), smoothstep(-s, s, e + .30)); c = mix(c, vec3(.500, .815, .790), smoothstep(-s, s, e - .02)); c = mix(c, vec3(.320, .710, .700), smoothstep(-s, s, e - .34)); c = mix(c, vec3(.200, .600, .600), smoothstep(-s, s, e - .70));\n" +
+    "  } else {\n" +
+    "    vec3 A = mix(vec3(1., .905, .640), vec3(.150, .420, .450), high), B = mix(vec3(1., .780, .400), vec3(.080, .290, .335), high), C = mix(vec3(1., .600, .480), vec3(.040, .180, .225), high), E = mix(vec3(.900, .420, .440), vec3(.024, .095, .125), high); c = mix(A, B, smoothstep(-s, s, e - .08)); c = mix(c, C, smoothstep(-s, s, e - .24)); c = mix(c, E, smoothstep(-s, s, e - .50));\n" +
+    "    float m = length(vec2(a - .15, e - .10)); vec3 S = vec3(1., .975, .860); c = mix(c, mix(c, S, .30), smoothstep(s, -s, m - .50) * (1. - high)); c = mix(c, mix(c, S, .40), smoothstep(s, -s, m - .37) * (1. - high)); c = mix(c, S, smoothstep(s, -s, m - .25) * (1. - high));\n" +
+    "    vec2 g = vec2(a, e) * 10., i = floor(g); float h = h1(i); if (h > .62) c = mix(c, vec3(1., .97, .85), smoothstep(.09, .06, length(fract(g) - .5 - .4 * (vec2(h1(i + 3.), h1(i + 5.)) - .5))) * smoothstep(.5, .9, high));\n" +
+    "  }\n" +
+    "  o = vec4(mix(c, vec3(1., .985, .92), flash), 1.);\n" +
+    "}\n";
+}
+export fun setsVeil(): String {
+    return ""+
+    "#version 300 es\n" +
+    "precision highp float; out vec4 o; uniform vec2 D; uniform float T, flash, lines_, b, black; uniform vec4 Iris; uniform vec3 Ink;\n" +
+    "float h1(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+    // What is in front of everything: the strokes of great speed, away from a point (lines_: how many); a flash; the black that leaves only a circle (Iris: where, how large).
+    "void main() {\n" +
+    "  vec2 q = (gl_FragCoord.xy * 2. - D) / D.y; float s = 2. / D.y, v = 0.; vec3 c = Ink;\n" +
+    "  if (lines_ > 0.) { vec2 u = q - Iris.xy; float a = atan(u.y, u.x) * 14., i = floor(a), z = floor(T * 14.), h = h1(vec2(i, z)), r = length(u); v = step(1. - lines_, h) * smoothstep(0., .02, r - .75 - .7 * h1(vec2(i, z + 5.)) - .9 * abs(fract(a) - .5)); }\n" +
+    "  float g = Iris.z > 0. ? smoothstep(-s, s, length(q - Iris.xy) - Iris.z) : 0.; g = max(g, black); c = mix(c, vec3(.027, .086, .106), g); v = max(v * .9, g); c = mix(c, vec3(1., .985, .92), flash * (1. - g)); v = max(v, flash); o = vec4(c, v);\n" +
+    "}\n";
+}
+export fun setsWorld(): String {
+    return ""+
+    "#version 300 es\n" +
+    "precision highp float; out vec4 o; uniform vec2 D, From; uniform vec3 Cr, Cu, Cb, eye; uniform float lens, T; uniform int land; uniform vec4 Wave; uniform float deep;\n" +
+    // The same place in every world: a sun behind three hills, and the pond. What changes is what it is made of. land: 0 a clear day, 1 ink, 2 wool, 3 the page of her
+    // drawings, 4 cut paper, 5 an architect's plan, 6 light at night, 7 the pocket console, 8 the night one comes from, 9 cubes, 10 the evening. deep: 1 under the water of that place (a floor of three dunes, weeds, bubbles, the light from above). Wave: where something fell into the water, how long ago.
+    "float s; vec3 K[8];\n" +
+    "float h1(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+    "float hill(float a, int n) { a += eye.x * (n == 0 ? .0006 : n == 1 ? .0012 : .0024) + float(land) * 1.7; return n == 0 ? .078 + .030 * sin(a * 3.1 + 1.) + .010 * sin(a * 7.3) : n == 1 ? .050 + .020 * sin(a * 4.3 + 2.4) + .007 * sin(a * 11. + .6) : .020 + .010 * sin(a * 6.1 + 4.) + .004 * sin(a * 17.); }\n" +
+    "float dune(float a, int n) { a += eye.x * (n == 0 ? .004 : n == 1 ? .008 : .016) + float(land) * 1.3; return n == 0 ? -.128 + .017 * sin(a * 3.4 + 1.) + .005 * sin(a * 9.) : n == 1 ? -.160 + .017 * sin(a * 4.6 + 2.) + .005 * sin(a * 13.) : -.196 + .013 * sin(a * 6.3 + 4.) + .004 * sin(a * 19.); }\n" +
+    // a weed: how far from its edge (below zero: in it). k: 0 those behind, 1 those in front
+    "float weed(float a, float e, int k) { a += eye.x * (k == 0 ? .006 : .014) + float(land) * 2.1; float n = k == 0 ? 6. : 3.6, c = floor(a * n), h = h1(vec2(c, float(k) * 7. + 3.)), x = a - (c + .3 + .4 * h) / n, base = -.24, top = base + (k == 0 ? .10 : .13) + .17 * h, z = clamp((e - base) / (top - base), 0., 1.); x += (.004 + .016 * z) * sin(e * 30. - T * 2.2 + h * 6.); return h < .30 ? 9. : max(abs(x) - (k == 0 ? .0068 : .0105) * sqrt(1. - z * z), e - top); }\n" +
+    "float bubble(float a, float e) { vec2 p = vec2(a + eye.x * .010, e - T * .055) * 13., i = floor(p); float h = h1(i + 1.7); vec2 c = fract(p) - .5 - .3 * (vec2(h1(i + 3.), h1(i + 5.)) - .5) - vec2(.10 * sin(T * 2. + h * 20.), 0.); return h < .72 ? 9. : (length(c) - (.05 + .55 * (h - .72))) / 13.; }\n" +
+    // (one sun on each side one looks to: there is never more than one in the picture)
+    "float sun(float a, float e) { if (land == 10) return length(vec2(a - 1.5708, e - .060)) - .150; return min(length(vec2(a + .24, e - .098)), length(vec2(a - .84, e - .098))) - .078; }\n" +
+    "vec2 water(float a, float e) { return eye.xz + vec2(sin(a), -cos(a)) * (eye.y + .35) / max(tan(-e), 1e-3); }\n" +
+    "float streak(vec2 p) { return sin(p.y * .55 + sin(p.x * .16 + T * .5) * 1.2 + T * .7) + .6 * sin(p.y * 1.4 - p.x * .10 - T * 1.1); }\n" +
+    // how much of a ring in the water is here, in lengths of the world
+    "float ring(vec2 p) { float v = 0.; if (Wave.z >= 0.) for (int j = 0; j < 3; j++) { float x = Wave.z - float(j) * .20, r = abs(length(p - Wave.xy) - x * 13.), g = fwidth(r) + .001; if (x > 0.) v = max(v, smoothstep(.34 + g, .34 - g, r) * max(0., 1. - x * 1.1)); } return v; }\n" +
+    "vec3 under(float a, float e, bool cut);\n" +
+    "vec3 flat_(float a, float e, bool cut) {\n" +
+    "  if (deep > .5) return under(a, e, cut);\n" +
+    "  vec3 c = mix(K[0], K[1], smoothstep(-s, s, e - .128 - .012 * sin(a * 3.))); float u = sun(a, e); c = mix(c, mix(c, K[2], .30), smoothstep(s, -s, u - .040)); c = mix(c, K[2], smoothstep(s, -s, u));\n" +
+    "  for (int n = 0; n < 3; n++) { float d = e - hill(a, n); if (cut) c *= 1. - .34 * smoothstep(.016, 0., e - hill(a - .007, n) + .002); c = mix(c, K[3 + n], smoothstep(s, -s, d)); }\n" +
+    "  if (e < 0.) { vec2 p = water(a, e); float v = streak(p), f = length(p - eye.xz), g = (fwidth(v) + .001); c = mix(K[6], K[7], smoothstep(1.24 - g, 1.24 + g, v) * smoothstep(150., 40., f) * (land == 10 ? smoothstep(16., 30., f) : 1.)); if (!cut) c = mix(c, mix(K[7], vec3(1.), .55), ring(p)); else c = mix(c, K[2], ring(p)); }\n" +
+    "  return c;\n" +
+    "}\n" +
+    "vec3 under(float a, float e, bool cut) {\n" +
+    "  vec3 c = mix(K[6], K[7], .55); c = mix(c, mix(K[7], K[0], .30), smoothstep(-s, s, e - .060 - .008 * sin(a * 7. + T))); c = mix(c, mix(K[7], K[0], .62), smoothstep(-s, s, e - .150 - .010 * sin(a * 5. - T * 1.2))); c = mix(c, K[6], smoothstep(s, -s, e + .062 + .008 * sin(a * 6. + 2.)));\n" +
+    "  float r = sin((a * .86 + e * .5) * 21. + .5 * sin(T * .4)) + .5 * sin((a * .86 + e * .5) * 47. - T * .5); c = mix(c, K[0], .20 * smoothstep(.5, .5 + 40. * s, r) * smoothstep(-.16, .22, e));\n" +
+    "  if (cut) c *= 1. - .30 * smoothstep(.014, 0., weed(a - .005, e + .004, 0)); c = mix(c, mix(K[4], K[6], .35), smoothstep(s, -s, weed(a, e, 0)));\n" +
+    "  for (int n = 0; n < 3; n++) { float d = e - dune(a, n); if (cut) c *= 1. - .30 * smoothstep(.014, 0., d + .002); c = mix(c, mix(K[3 + n], K[6], n == 0 ? .30 : .08), smoothstep(s, -s, d)); }\n" +
+    "  if (cut) c *= 1. - .30 * smoothstep(.014, 0., weed(a - .006, e + .005, 1)); c = mix(c, K[5], smoothstep(s, -s, weed(a, e, 1)));\n" +
+    "  float d = bubble(a, e); c = mix(c, mix(c, K[0], .35), smoothstep(s, -s, d)); return mix(c, K[0], smoothstep(.0016 + s, .0016, abs(d)));\n" +
+    "}\n" +
+    "float underEdges(float a, float e, out float in_) { float d = 9.; in_ = -1.; float w = weed(a, e, 1), v = weed(a, e, 0); if (w < 0.) { in_ = 2.; d = -w; } else { d = abs(w); for (int n = 2; n >= 0; n--) { float h = e - dune(a, n); d = min(d, abs(h)); if (h < 0.) { in_ = float(n); break; } } if (in_ < 0.) { d = min(d, abs(v)); if (v < 0.) in_ = 0.; } } return min(d, abs(bubble(a, e))); }\n" +
+    // the same as lines only: how far the nearest edge that one sees is
+    "float underEdges(float a, float e, out float in_);\n" +
+    "float edges(float a, float e, out float in_) { if (deep > .5) return underEdges(a, e, in_); float d = 9.; in_ = -1.; for (int n = 2; n >= 0; n--) { float h = e - hill(a, n); if (h < 0.) { in_ = float(n); } if (e > 0. && (in_ < 0. || h < 0.)) d = min(d, abs(h)); if (h < 0.) break; } if (in_ < 0.) d = min(d, abs(sun(a, e))); return min(d, abs(e)); }\n" +
+    "void main() {\n" +
+    "  vec2 q = ((gl_FragCoord.xy - From) * 2. - D) / D.y; vec3 r = normalize(Cr * q.x * lens + Cu * q.y * lens - Cb); float e = asin(r.y), a = atan(r.x, -r.z); s = 2. * lens / D.y; vec3 c; float w = max(1., D.y / 800.) * s;\n" +
+    "  if (land == 0) K = vec3[8](vec3(.800, .945, .925), vec3(.690, .905, .895), vec3(1., .925, .620), vec3(.985, .760, .800), vec3(.960, .620, .720), vec3(.870, .470, .620), vec3(.420, .800, .790), vec3(.600, .885, .870));\n" +
+    "  else if (land == 2) K = vec3[8](vec3(.985, .930, .820), vec3(.960, .860, .720), vec3(1., .520, .440), vec3(.830, .560, .580), vec3(.640, .330, .450), vec3(.440, .190, .340), vec3(.250, .490, .540), vec3(.480, .700, .710));\n" +
+    "  else if (land == 3) K = vec3[8](vec3(1., .973, .918), vec3(1., .945, .850), vec3(1., .824, .353), vec3(.850, .940, .915), vec3(.749, .890, .859), vec3(.610, .825, .785), vec3(.500, .770, .725), vec3(.690, .870, .835));\n" +
+    "  else if (land == 4) K = vec3[8](vec3(1., .840, .560), vec3(1., .720, .470), vec3(1., .970, .880), vec3(.955, .520, .450), vec3(.790, .330, .420), vec3(.520, .200, .370), vec3(.300, .145, .310), vec3(.450, .220, .400));\n" +
+    "  else if (land == 7) K = vec3[8](vec3(.05), vec3(.05), vec3(.90), vec3(.17), vec3(.17), vec3(.33), vec3(.05), vec3(.17));\n" +
+    "  else if (land == 9) K = vec3[8](vec3(.800, .800, .740), vec3(.560, .700, .790), vec3(.890, .620, .240), vec3(.800, .440, .330), vec3(.500, .560, .420), vec3(.230, .320, .430), vec3(.300, .460, .580), vec3(.840, .830, .760));\n" +
+    "  else if (land == 10) K = vec3[8](vec3(1., .800, .470), vec3(.985, .600, .440), vec3(1., .965, .800), vec3(.800, .400, .450), vec3(.560, .270, .420), vec3(.360, .180, .360), vec3(.690, .330, .420), vec3(1., .640, .440));\n" +
+    "  else K = vec3[8](vec3(.075, .400, .390), vec3(.055, .300, .315), vec3(1., .905, .640), vec3(.050, .290, .295), vec3(.038, .225, .235), vec3(.030, .175, .190), vec3(.051, .259, .290), vec3(.094, .361, .384));\n" +
+    "  if (land == 1) {\n" +
+    // ink: a line where something ends, and strokes on what is in the shade
+    "    float n, d = edges(a, e, n); c = vec3(.985, .975, .950); float wob = .35 * w * sin(a * 90.) ; vec2 g = gl_FragCoord.xy / max(1., D.y / 800.); float x = abs(fract((g.x + g.y * .8) / 13.) - .5) * 13.;\n" +
+    "    if ((e > 0. || deep > .5) && n >= 0.) c = mix(c, vec3(.16, .20, .22), clamp((n > 1.5 ? 1.5 : n > .5 ? .95 : .55) - x, 0., 1.) * .75);\n" +
+    "    if (e <= 0. && deep < .5) { vec2 p = water(a, e); float v = abs(streak(p) - 1.24), z = fwidth(v) * max(1., D.y / 800.); c = mix(c, vec3(.16, .20, .22), smoothstep(1.6 * z, .6 * z, v) * smoothstep(130., 30., length(p - eye.xz)) * .8); c = mix(c, vec3(.10, .13, .15), ring(p)); }\n" +
+    "    c = mix(c, vec3(.027, .086, .106), smoothstep(2.0 * w, 1.0 * w, d + wob));\n" +
+    "  } else if (land == 2) {\n" +
+    // wool: each stitch has the colour of what is behind its middle
+    "    vec2 n = vec2(.0088, .0076), m = vec2(a, e) / n; float x = fract(m.x) - .5; m.y += abs(x) * 1.1; vec2 i = (floor(m) + .5) * n; float y = fract(m.y), g = 1. - pow(abs(abs(x) - .25) * 4., 2.); s = .0001; c = flat_(i.x, i.y - .0025, false); c *= mix(.66, 1.05, g * smoothstep(0., .35, y) * smoothstep(1., .62, y));\n" +
+    "  } else if (land == 5) {\n" +
+    "    vec3 B = vec3(.055, .240, .520), L = vec3(.80, .92, 1.); float n, d = edges(a, e, n); c = n >= 0. && (e > 0. || deep > .5) ? B * (1.06 + .05 * n) : e <= 0. && deep < .5 ? B * .90 : B; vec2 g = abs(fract(vec2(a, e) / .030) - .5) * .030; c = mix(c, L, .13 * smoothstep(1.2 * w, .4 * w, .015 - max(g.x, g.y)));\n" +
+    "    if (e <= 0. && deep < .5) { vec2 p = water(a, e); float v = abs(streak(p) - 1.24), z = fwidth(v) * max(1., D.y / 800.); c = mix(c, L, .5 * smoothstep(1.3 * z, .5 * z, v) * smoothstep(130., 30., length(p - eye.xz))); c = mix(c, L, ring(p)); }\n" +
+    "    if (n < 0. && e > 0. && deep < .5) { vec2 u = vec2(abs(a + .24) < abs(a - .84) ? a + .24 : a - .84, e - .098); float z = min(abs(u.x), abs(u.y)); c = mix(c, L, .45 * smoothstep(1.2 * w, .4 * w, z) * step(length(u), .115)); }\n" +
+    "    c = mix(c, L, .92 * smoothstep(1.7 * w, .8 * w, d));\n" +
+    "  } else if (land == 9) {\n" +
+    // cubes: each piece sees the place from a little elsewhere
+    "    vec2 p = vec2(a, e * 1.15) * 5.2; float x = dot(p, vec2(.90, .44)), y = dot(p, vec2(-.38, .92)); vec2 i = floor(vec2(x, y)), f = fract(vec2(x, y)); float t = step(f.x, f.y), h = h1(i + t * 7. + 2.), g = h1(i + t * 5. + 9.), z = min(min(min(f.x, 1. - f.x), min(f.y, 1. - f.y)), abs(f.x - f.y) * .7) / 5.2;\n" +
+    "    c = flat_(a + (h - .5) * .13, e + (g - .5) * .036, false) * (.84 + .26 * (t > .5 ? f.y - f.x : f.x - f.y)); c = mix(c, K[int(h * 7.99)], .16); c = mix(c, vec3(.09, .09, .11), smoothstep(1.7 * w, .7 * w, z));\n" +
+    "  } else if (land == 6) {\n" +
+    "    float n, d = edges(a, e, n); vec3 A = n < 0. ? vec3(1., .62, .72) : n < .5 ? vec3(.62, .52, .95) : n < 1.5 ? vec3(.36, .72, .95) : vec3(.30, .95, .90); c = mix(vec3(.050, .055, .125), vec3(.030, .035, .085), smoothstep(0., .2, e)); if (e <= 0. && deep < .5) { c = vec3(.028, .040, .095); vec2 p = water(a, e); float v = streak(p), z = fwidth(v) + .001; c = mix(c, vec3(.08, .26, .34), smoothstep(1.24 - z, 1.24 + z, v) * smoothstep(130., 30., length(p - eye.xz))); c = mix(c, vec3(.30, .98, .92), ring(p)); A = vec3(.30, .95, .90); }\n" +
+    "    vec2 g = vec2(a, e) * 26., i = floor(g); float h = h1(i); if (n < 0. && e > 0. && h > .80 && deep < .5) c += .5 * smoothstep(.09, .04, length(fract(g) - .5 - .4 * (vec2(h1(i + 3.), h1(i + 5.)) - .5)));\n" +
+    "    c += A * (.95 * smoothstep(1.9 * w, .7 * w, d) + .30 * exp(-d / .0045) + .10 * exp(-d / .016));\n" +
+    "  } else {\n" +
+    "    c = flat_(a, e, land == 4);\n" +
+    "    if (land == 10 && deep < .5) {\n" +
+    // the sky darkens upwards; and the sun lies down on the water, in strokes
+    "      c = mix(c, mix(c, vec3(.560, .270, .420), .55), smoothstep(.150, .150 + s * 2., e - .02 * sin(a * 4.)) * smoothstep(-.02, .02, sun(a, e))); vec2 p = water(a, e); float g = abs(a - 1.5708) - (.050 - e * .30) * (.55 + .45 * sin(p.x * 1.7 + T * 2.) * sin(p.x * .6 - T)); if (e < 0.) c = mix(c, K[2], smoothstep(s, -s, g) * step(.15, sin(p.x * 1.1 - T * 1.3) + .6));\n" +
+    "    }\n" +
+    "    if (land == 4) c *= .985 + .03 * h1(floor(gl_FragCoord.xy * .7));\n" +
+    "    if (land == 8 || land == 7) { vec2 g = vec2(a, e) * 16., i = floor(g); float h = h1(i); if (h > .76 && e > .125 && deep < .5 && sun(a, e) > .045) c = mix(c, land == 7 ? vec3(.33) : vec3(.75, .94, .89), smoothstep(.09, .05, length(fract(g) - .5 - .4 * (vec2(h1(i + 3.), h1(i + 5.)) - .5)))); }\n" +
+    "  }\n" +
+    "  o = vec4(c, 1.);\n" +
+    "}\n";
+}
+export fun setsPicture(): String {
+    return ""+
+    "#version 300 es\n" +
+    "precision highp float; out vec4 o; uniform vec2 D, From; uniform float b, k, T, zoom, fade; uniform int shot;\n" +
+    "const vec3 N = vec3(.027, .086, .106), Y = vec3(1., .812, .361), P = vec3(.969, .545, .714), R = vec3(1., .478, .420), G = vec3(.169, .702, .639), W = vec3(1., .992, .973), F = vec3(.525, .769, .251), M = vec3(.557, .165, .361);\n" +
+    "const float TAU = 6.2832; float e;\n" +
+    "float h1(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+    "mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }\n" +
+    // on inside, off outside, one pixel in between
+    "float in_(float d) { return clamp(.5 - d / e, 0., 1.); }\n" +
+    "float turn(float x) { float f = fract(x); return floor(x) + 1. - pow(1. - min(f * 1.9, 1.), 4.); }\n" +
+    "vec3 pal(float i) { int n = int(mod(i, 5.)); return n == 0 ? Y : n == 1 ? P : n == 2 ? G : n == 3 ? R : W; }\n" +
+    // one dot, then two, four, eight across
+    "vec3 dots(vec2 q, float b) { float n = pow(2., clamp(floor(b), 0., 3.)); vec2 c = q * n * .5 + (n > 1. ? 0. : .5), i = floor(c), f = fract(c) - .5; e *= n * .5; float a = mod(i.x + i.y, 2.); return mix(N, b < 2. ? Y : pal(mod(i.x * 2. + i.y * 3. + floor(b), 4.)), in_(length(f) - .15 - .13 * k - .06 * min(fract(b) * 4., 1.))); }\n" +
+    // quarter circles that turn on the beat
+    "vec3 tiles(vec2 q, float b, float n) { q = q * n; e *= n; vec2 i = floor(q), f = fract(q) - .5; float h = h1(i + 3.), t = turn(b * (h < .3 ? 2. : 1.) * .5 + floor(h * 4.)); f *= rot(t * TAU * .25 * (h < .5 ? 1. : -1.)); vec3 a = pal(floor(h * 5.)), c = pal(floor(h * 5.) + 1. + floor(h * 17.)); float l = length(f + .5); vec3 o = mix(N, a, in_(l - 1.)); o = mix(o, c, in_(l - .62)); return mix(o, N, in_(l - .26)); }\n" +
+    // two sets of rings that cross
+    "vec3 rings(vec2 q, float b, vec3 a, vec3 c) { vec2 m = vec2(sin(b * .8), cos(b * .6)) * .34; float u = length(q - m) * 6.5 - b * 1.1, v = length(q + m) * 6.5 - b * 1.1; e *= 13.; float x = in_(abs(fract(u) - .5) * 2. - .5 - .16 * k), y = in_(abs(fract(v) - .5) * 2. - .5 - .16 * k); return mix(a, c, abs(x - y)); }\n" +
+    // tadpoles, all the same way, that turn together
+    "vec3 tads(vec2 q, float b) { q *= rot(turn(b * .5) * TAU * .25); q.x -= b * .55; float n = 2.6; vec2 c = q * n; e *= n; c.y += .5 * mod(floor(c.x), 2.); vec2 i = floor(c), f = fract(c) - .5; float h = h1(i); f.x -= .16; float tail = (-f.x) / .62, w = .085 * tail * sin(tail * 6. - T * 13. - h * 6.); vec3 g = W, a = h < .34 ? N : h < .67 ? R : G; float d = max(abs(f.y - w) - .085 * (1. - tail), max(f.x, -f.x - .62)); g = mix(g, a, in_(d)); vec2 z = f * vec2(.86, 1.); g = mix(g, a, in_(length(z) - .165 - .02 * k)); g = mix(g, W, in_(length(f - vec2(.075, .07)) - .038)); return mix(g, W, in_(length(f - vec2(.075, -.07)) - .038)); }\n" +
+    // two screens of ink printed a little beside each other
+    "float screen_(vec2 q, float a, float n, float r) { q = rot(a) * q * n; vec2 f = fract(q) - .5; float s = e; e *= n; float v = in_(length(f) - r); e = s; return v; }\n" +
+    "vec3 print_(vec2 q, float b) { float r = length(q * vec2(.8, 1.)), v = .5 + .5 * sin(r * 5. - b * 1.6), u = .5 + .5 * sin(q.x * 2.4 + q.y * 3. + b * .9); vec3 c = W; c *= mix(vec3(1.), P, screen_(q, .4, 11., .12 + .60 * v)); c *= mix(vec3(1.), vec3(.35, .72, .70), screen_(q + .02, 1.15, 11., .06 + .46 * u + .1 * k)); return c; }\n" +
+    // the lines of a map
+    "vec3 map_(vec2 q, float b) { q += .16 * vec2(sin(q.y * 2.6 + b * .3), cos(q.x * 2.2 - b * .24)); float v = sin(q.x * 1.9 + b * .35) + sin(q.y * 2.3 - b * .28) + .7 * sin((q.x + q.y) * 2.1 + b * .5) + .14 * k, x = v * 4.2 + b * .6, i = floor(x), f = fract(x); vec3 c = mod(i, 4.) < 1. ? G : mod(i, 4.) < 2. ? N : mod(i, 4.) < 3. ? W : Y; float w = fwidth(x) * .8; return mix(c, N, 1. - smoothstep(.04, .04 + w, min(f, 1. - f))); }\n" +
+    // frames that come towards us, and lean
+    "vec3 frames(vec2 q, float b) { float l = max(abs(q.x) * .8, abs(q.y)); q *= rot(.55 * sin(b * .5) * log(l + .02)); l = max(abs(q.x) * .8, abs(q.y)) + 1e-4; float z = log(l) * 2.4 - b * b * .16 - b, i = floor(z), f = fract(z); float w = fwidth(log(l)) * 2.4; return mix(pal(-i), N, 1. - smoothstep(.0, w * 1.5, min(f, 1. - f) - .03)); }\n" +
+    // the lily, seen from above
+    "vec3 lily(vec2 q, float b) { float a = atan(q.y, q.x), r = length(q), s = turn(b * .5); vec3 c = mix(G, mix(vec3(.06, .35, .37), Y, mod(floor(b * .5), 2.)), step(0., sin(a * 12. + b * .5))); float g = 1. - pow(1. - min(b * .9, 1.), 4.); float w = e;\n" +
+    "  for (int j = 0; j < 5; j++) { float J = float(j), R_ = (1.02 - J * .185) * (.35 + .65 * g) * (1. + .06 * k * (1. - J * .15)), x = a + J * .2618 + s * .5236 * (mod(J, 2.) < 1. ? 1. : -1.), m = abs(cos(x * 6.)), d = r - R_ * (.42 + .58 * pow(m, .55)); vec3 t = j == 0 ? M : j == 1 ? vec3(.851, .345, .561) : j == 2 ? P : j == 3 ? vec3(1., .72, .83) : vec3(1., .89, .93); e = w * (1. + 2. * (1. - m)); c = mix(c, t, in_(d)); }\n" +
+    "  e = w; float v = r - .17 - .05 * abs(sin(a * 9. + b)); c = mix(c, Y, in_(v)); return mix(c, R, in_(r - .07 - .03 * k)); }\n" +
+    // inks that melt into each other
+    "vec3 melt(vec2 q, float b) { float v = 0., u = 0.; for (int j = 0; j < 7; j++) { float J = float(j); vec2 m = vec2(sin(b * (.5 + .11 * J) + J * 2.1) * 1.25, cos(b * (.43 + .09 * J) + J * 1.3) * .8); float d = dot(q - m, q - m), x = (.05 + .025 * k) / (d + .01); if (j % 2 == 0) v += x; else u += x; } vec3 c = G; float w = fwidth(v) + 1e-4, z = fwidth(u) + 1e-4; c = mix(c, Y, clamp((v - .42) / w + .5, 0., 1.)); c = mix(c, P, clamp((u - .42) / z + .5, 0., 1.)); c = mix(c, N, clamp((min(u, v) - .42) / max(w, z) + .5, 0., 1.)); c = mix(c, R, clamp((v - 1.5) / w + .5, 0., 1.)); return mix(c, W, clamp((u - 1.5) / z + .5, 0., 1.)); }\n" +
+    // paper with a circle drawn by hand; the squares of a pocket console; a floor of light; a wall of clay
+    "vec3 paper_(vec2 q) { vec3 c = vec3(.965, .948, .905) - .018 * step(.5, h1(floor(q * 150.))); float r = length(q), a = atan(q.y, q.x); for (int i = 0; i < 3; i++) { float f = float(i), z = floor(T * 10.) + f * 7., d = abs(r - .80 - .035 * sin(a * 3. + z) - .02 * f + .012 * sin(a * 7. - z)); c = mix(c, N, clamp(.5 - (d - .0030) / e, 0., 1.) * .55); } return c; }\n" +
+    "vec3 squares(vec2 q, float b) { vec2 i = floor(q * 5. + vec2(0., -b)); return mix(vec3(.05, .05, .05), vec3(.16, .17, .16), step(.66, h1(i))); }\n" +
+    "vec3 light_(vec2 q, float b) { vec3 c = mix(vec3(.075, .070, .150), vec3(.020, .030, .070), clamp(q.y * .8 + .5, 0., 1.)); float d = -.12 - q.y; if (d > 0.) { vec2 g = vec2(q.x / d * .55, .40 / d + b * .5); vec2 f = abs(fract(g) - .5), w = fwidth(g) * 1.4 + .012; c += vec3(.10, .75, .72) * (smoothstep(.5 - w.x, .5, f.x) + smoothstep(.5 - w.y, .5, f.y)) * smoothstep(0., .5, d) * (.75 + .5 * k); } return c + vec3(.95, .30, .50) * .40 * exp(-abs(q.y + .12) * 9.); }\n" +
+    // a plan; a wall of wool; the heat of a wall; a room full of dots
+    "vec3 plan_(vec2 q, float b) { vec3 c = vec3(.040, .190, .440); vec2 f = abs(fract(q * 5.) - .5), g = abs(fract(q * 1.25) - .5); c = mix(c, vec3(.35, .55, .80), .30 * step(.5 - e * 3., max(f.x, f.y)) + .35 * step(.5 - e * .9, max(g.x, g.y))); float r = length(q), a = atan(q.y, q.x); c = mix(c, vec3(.80, .92, 1.), clamp(1. - abs(r - .86) / e, 0., 1.) * .9 + clamp(1. - abs(r - .60) / e, 0., 1.) * step(.5, fract(a * 9.)) * .8); return mix(c, vec3(.80, .92, 1.), clamp(1. - abs(sin(a - b * .7)) * r / e, 0., 1.) * step(r, .86) * .8); }\n" +
+    "vec3 wool_(vec2 q, float b) { vec2 p = q * vec2(13., 15.); float x = fract(p.x) - .5, y = fract(p.y + abs(x) * 1.1), g = 1. - pow(abs(abs(x) - .25) * 4., 2.); vec2 i = vec2(floor(p.x), floor(p.y + abs(x) * 1.1)); float z = mod(abs(i.x) + abs(i.y), 9.); vec3 A = z < 2. ? W : z < 4. ? R : z < 5. ? Y : M; return A * mix(.66, 1.05, g * smoothstep(0., .35, y) * smoothstep(1., .62, y)); }\n" +
+    "vec3 heat_(vec2 q, float b) { float v = .5 + .25 * sin(q.x * 1.7 + b * .6) + .25 * sin(q.y * 2.3 - b * .5 + q.x); v = floor(v * 7.) / 7.; return mix(vec3(.035, .020, .160), vec3(.300, .060, .480), v * .8); }\n" +
+    "vec3 dotty(vec2 q, float b) { vec2 p = rot(.3) * q * 3.4; e *= 3.4; p.x += .5 * mod(floor(p.y), 2.); vec2 i = floor(p); return mix(Y, N, in_(length(fract(p) - .5) - .16 - .16 * h1(i) - .06 * k)); }\n" +
+    "vec3 one(int s, vec2 q, float b) {\n" +
+    "  if (s == 22) return plan_(q, b); if (s == 23) return wool_(q, b); if (s == 24) return heat_(q, b); if (s == 25) return dotty(q, b);\n" +
+    "  if (s == 18) return paper_(q); if (s == 19) return light_(q, b); if (s == 20) return mix(vec3(.985, .800, .735), vec3(.975, .905, .840), smoothstep(-.6, .9, q.y)) - .05 * smoothstep(.9, 2.1, length(q)); if (s == 21) return squares(q, b);\n" +
+    "  if (s == 0) return dots(q, b); if (s == 1) return tiles(q, b, 1.5); if (s == 2) return rings(q, b, W, N); if (s == 3) return tads(q, b); if (s == 4) return print_(q, b); if (s == 5) return map_(q, b); if (s == 6) return frames(q, b);\n" +
+    "  if (s == 7) return lily(q, b); if (s == 8) return melt(q, b); if (s == 16) return rings(q, b, P, M); if (s == 17) return tiles(q, b, 3.); return N;\n" +
+    "}\n" +
+    "void main() {\n" +
+    "  vec2 q = ((gl_FragCoord.xy - From) * 2. - D) / D.y; e = 2.4 / D.y; q *= zoom * (1. - .045 * k); e *= zoom; vec3 c;\n" +
+    "  if (shot == 9) { float n = floor(b) < 1. ? 9. : floor(b) < 2. ? 18. : floor(b) < 3. ? 36. : 60.; vec2 g = q * n, i = (floor(g) + .5) / n, f = abs(fract(g) - .5); vec3 t = lily(i * 1.05, b + 2.); float l = dot(t, vec3(.3, .6, .1)); c = l < .32 ? vec3(.055, .149, .094) : l < .55 ? vec3(.153, .42, .243) : l < .74 ? F : vec3(.835, .941, .627); c = mix(c, vec3(.04, .115, .072), step(.44, max(f.x, f.y))); }\n" +
+    "  else if (shot == 10 || shot == 11) {\n" +
+    "    float n = shot == 10 ? 2. : 3., a = D.x / D.y; vec2 u = (gl_FragCoord.xy - From) / D * n, i = floor(u), f = (fract(u) * 2. - 1.) * vec2(a, 1.); float t = shot == 10 ? floor(b) : floor(b * 2.), j = mod(i.x + i.y * n + t * (shot == 10 ? 1. : 2.), 8.); e *= n;\n" +
+    "    int s = j < 1. ? 17 : j < 2. ? 4 : j < 3. ? 7 : j < 4. ? 3 : j < 5. ? 8 : j < 6. ? 16 : j < 7. ? 5 : 1; c = one(s, f, b + 1. + i.x); vec2 g = abs(fract(u) - .5) * D / n; c = mix(c, N, step(min(D.x / n * .5 - g.x, D.y / n * .5 - g.y), 5.)); }\n" +
+    "  else if (shot == 12) { float r = floor((q.y + 1.) * 2.5); c = pal(r + floor(b)); }\n" +
+    "  else if (shot == 13) { c = pal(floor(b * 2.) * 2. + 1.); }\n" +
+    "  else if (shot == 14) { c = N; float g = clamp(b / 3.6, 0., 1.); for (int j = 0; j < 70; j++) { float J = float(j), a = J * 2.39996 + b * .22 * (1. + .01 * J), r = sqrt(J / 70.) * 2.1 * (1. - g * g * g) + .012; vec2 m = vec2(cos(a), sin(a)) * r; c = mix(c, mod(J, 7.) < 1. ? P : mod(J, 5.) < 1. ? G : Y, in_(length(q - m) - .022 - .016 * k * fract(J * .37))); } }\n" +
+    "  else c = one(shot, q, b);\n" +
+    "  o = vec4(mix(c, N, fade), 1.);\n" +
+    "}\n";
+}
+export fun setsLiquid(): String {
+    return ""+
+    "#version 300 es\n" +
+    "precision highp float; out vec4 o; uniform vec2 D; uniform sampler2D Else; uniform float u, T, seed; uniform int kind; uniform vec3 Ink;\n" +
+    // One picture takes the place of another as a liquid does. Else: the new one; u: how far it has come, from 0 to 1. kind: 0 a wave that rises, 1 bubbles that melt into each
+    // other, 2 a drop of ink, 3 a card of an interface that opens, 4 paint that runs down, 5 cells, 6 dots that grow. What is above zero in form() is the new picture.
+    "float h1(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+    "float smax(float a, float b, float k) { float h = clamp(.5 + .5 * (a - b) / k, 0., 1.); return mix(b, a, h) + k * h * (1. - h); }\n" +
+    "float form(vec2 q, float W) {\n" +
+    "  float a = sin(3.14159 * u);\n" +
+    "  if (kind == 0) { float d = mix(-1.35, 1.35, u) - q.y + a * (.16 * sin(q.x * 2.3 + T * 5.) + .07 * sin(q.x * 5.1 - T * 7.) + .10 * exp(-8. * pow(q.x - .5 * sin(T * 2.), 2.))); for (int i = 0; i < 7; i++) { float h = h1(vec2(float(i), seed)), k = h1(vec2(float(i), seed + 3.)); vec2 c = vec2((h * 2. - 1.) * W, mix(-1.35, 1.35, u) + .22 + (.35 + .3 * k) * a * abs(sin(u * 6. + k * 5.))); d = smax(d, (.05 + .06 * k) * a - length(q - c), .12); } return d; }\n" +
+    "  if (kind == 1) { float d = -9.; for (int i = 0; i < 16; i++) { float h = h1(vec2(float(i), seed + 1.)), k = h1(vec2(float(i) + 20., seed)), v = clamp(u * 1.5 - .5 * k, 0., 1.); vec2 c = vec2(((float(i) + .5) / 8. - 1.) * W + .1 * sin(T * 3. + h * 6.), -1.5 + (.6 + 1.9 * h) * smoothstep(0., .8, v)); d = smax(d, (.12 + .20 * h) * smoothstep(0., .3, v) + 1.5 * v * v * v - length(q - c), .16); } return d; }\n" +
+    "  if (kind == 2) { vec2 c = vec2(-.06, -.04); float g = atan(q.y - c.y, q.x - c.x), l = length(q - c), R = (W + .8) * u * u * (3. - 2. * u) * u + .5 * a * u; float d = R * (1. + .13 * sin(g * 3. + T * 2. + seed) + .08 * sin(g * 5. - T * 3.) + .05 * sin(g * 9. + seed * 4.)) - l; for (int i = 0; i < 9; i++) { float h = h1(vec2(float(i), seed + 7.)), k = 6.2832 * (float(i) + h) / 9.; d = smax(d, .10 * (.4 + h) * a - length(q - c - vec2(cos(k), sin(k)) * R * (1.24 + .3 * h)), .09); } return d; }\n" +
+    "  if (kind == 3) { float z = 1. - pow(1. - u, 3.); vec2 b = mix(vec2(.30, .085), vec2(W + .15, 1.15), z * z), c = vec2(0., mix(-.62, 0., smoothstep(0., .6, u))); float r = mix(.085, .16, a); b *= smoothstep(0., .12, u); vec2 m = abs(q - c) - b + r; return -(length(max(m, 0.)) + min(max(m.x, m.y), 0.) - r); }\n" +
+    "  if (kind == 4) { float x = q.x * 5.5, i = floor(x), d = q.y - 1. + mix(-.15, 2.5, u * u); for (int j = -1; j < 2; j++) { float h = h1(vec2(i + float(j), seed)), L = mix(-.2, 3.4, clamp(u * 1.25 - .25 * h, 0., 1.)) * (.65 + .5 * h), y = 1. - L; vec2 c = vec2((i + float(j) + .5) / 5.5, max(q.y, y)); d = smax(d, .062 + .035 * h - length(q - c), .07); } return d; }\n" +
+    "  if (kind == 5) { vec2 i = floor(q * 11.); return clamp(u * 1.5, 0., 1.4) - .30 * (i.y / 11. + 1.) * .5 - h1(i + seed) * .95 - .02; }\n" +
+    "  vec2 p = mat2(.8, -.6, .6, .8) * q * 9.; return (clamp(u * 1.9 - .35 * (q.x / W + 1.) - .1, 0., 1.) * .80 - length(fract(p) - .5)) / 9.;\n" +
+    "}\n" +
+    "void main() {\n" +
+    "  vec2 q = (gl_FragCoord.xy * 2. - D) / D.y; float W = D.x / D.y, d = form(q, W), s = 2. / D.y, e = max(fwidth(d), 1e-4); if (kind == 5) { if (d < 0.) discard; o = vec4(d < .06 ? Ink : texelFetch(Else, ivec2(gl_FragCoord.xy), 0).rgb, 1.); return; }\n" +
+    "  float v = clamp(.5 + d / e, 0., 1.);\n" +
+    // (a liquid bends what one sees through its edge; a card has a shadow)
+    "  vec2 g = vec2(dFdx(d), dFdy(d)) / e; float rim = kind == 3 || kind == 6 ? 0. : smoothstep(.13, 0., d) * sin(3.14159 * clamp(u, 0., 1.)); vec3 c = texture(Else, clamp(gl_FragCoord.xy / D - g * rim * .05, .001, .999)).rgb;\n" +
+    "  c = mix(c, vec3(1.), rim * rim * .25); if (kind != 3) c = mix(c, Ink, smoothstep(.022 + e, .022, d) * smoothstep(1., .85, u)); float shade = kind == 3 ? .42 * smoothstep(-.20, 0., d) * (1. - u) : 0.;\n" +
+    "  if (v <= 0. && shade <= .003) discard; o = vec4(mix(vec3(.01, .05, .07), c, v), max(v, shade));\n" +
+    "}\n";
+}

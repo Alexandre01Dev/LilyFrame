@@ -1,0 +1,5 @@
+/* The packaged app only. Its window has no system bar: macOS puts its own three buttons at the top left, centred in the tallest place of the page that takes hold of the window
+   from the top. So only the top bar takes hold of it (the film did too: the buttons would be half way down the window), as high as twice the middle of the page's round button, which leaves them their place. */
+[data-hold] { -webkit-app-region: no-drag; app-region: no-drag }
+[data-grip] { height: 74px }
+[data-ball], [data-panel] { margin-left: 68px }

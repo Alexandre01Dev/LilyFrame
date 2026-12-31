@@ -1,0 +1,94 @@
+include std.dom;
+include "inspect.moss" as looks;
+import sums.{held, px};
+import stage.{stage, Stage, set, style};
+import acting.{springs, part};
+import words.{tr};
+
+// For two bars she is shown for what she is: elements of the page. Every size and every angle that is written there is read from the page at that very picture.
+
+const NAMES: List<String> = ["head", "arm-near", "arm-far", "leg-near", "leg-far"];
+const INKS: List<String> = ["#FF6F61", "#FFCF5C", "#A99BF2", "#35C2AE", "#F78BB6"];
+const HTML: List<String> = ["<div class=\"card\">", "  <svg viewBox=\"0 0 699 848\">", "    <g data-m=\"leg-far\">", "    <g data-m=\"arm-far\">", "    <g data-m=\"leg-near\">", "    <g data-m=\"head\">", "    <g data-m=\"arm-near\">", "  </svg>", "</div>"];
+var there: Bool = false;
+
+export fun Inspect(): Node {
+    return <div class={looks.over} data-inspect="" aria-hidden="true">
+        {for (i in 0..6) <div class={looks.box} data-box=""><span class={looks.tag}></span></div>}
+        <div class={looks.sheet} data-sheet="0"><b class={looks.head}>{tr(fr: "Du HTML", en: "It’s HTML")}</b>{for (l in HTML) <span class={looks.row} data-row="">{l}</span>}</div>
+        <div class={looks.sheet} data-sheet="1"><b class={looks.head}>{tr(fr: "Mesuré en direct", en: "Measured live")}</b>{for (i in 0..8) <span class={looks.row} data-row=""></span>}</div>
+    </div>;
+}
+export fun inspectAway() { if (there) { there = false; style(stage().one("[data-inspect]"), "display", "none"); } }
+/// Where it is on the window: left, top, how wide, how high. (An engine that does not measure a group of shapes measures its shapes: the group is all of them.)
+fun rect(e: Element): List<Float> {
+    const r = e.getBoundingClientRect();
+    if (Float(r.width) > 0.5) { return [Float(r.left), Float(r.top), Float(r.width), Float(r.height)]; }
+    var x0: Float = 99999.0;
+    var y0: Float = 99999.0;
+    var x1: Float = -99999.0;
+    var y1: Float = -99999.0;
+    for (c in e.querySelectorAll("path, circle, rect, ellipse, line")) {
+        const q = c.getBoundingClientRect();
+        if (Float(q.width) < 0.5) { continue; }
+        if (Float(q.left) < x0) { x0 = Float(q.left); }
+        if (Float(q.top) < y0) { y0 = Float(q.top); }
+        if (Float(q.right) > x1) { x1 = Float(q.right); }
+        if (Float(q.bottom) > y1) { y1 = Float(q.bottom); }
+    }
+    return if (x1 < x0) [0.0, 0.0, 0.0, 0.0] else [x0, y0, x1 - x0, y1 - y0];
+}
+/// b: beats since it began; ends: when it goes away.
+export fun inspects(b: Float, ends: Float) {
+    const all = stage().one("[data-inspect]");
+    const card = stage().one("[data-card='0']");
+    if (all == null || card == null) { return; }
+    if (!there) { there = true; style(all, "display", "block"); }
+    const gone: Float = part(b, ends - 0.25, ends);
+    const boxes = all.querySelectorAll("[data-box]");
+    const told: List<String> = [];
+    for (i in 0..6) {
+        const piece = if (i == 0) card else card.querySelector("[data-m='" + NAMES[i - 1] + "']");
+        if (piece == null || i >= boxes.length) { continue; }
+        const r = rect(piece);
+        const w = r[2];
+        const h = r[3];
+        const ink = if (i == 0) "#07161B" else INKS[i - 1];
+        const box = boxes[i];
+        const z: Float = springs(b, 0.12 * Float(i), 15.0, 7.0) * (1.0 - gone);
+        style(box, "opacity", if (z > 0.02 && w > 0.5) "1" else "0");
+        style(box, "border-color", ink);
+        style(box, "width", px(w));
+        style(box, "height", px(h));
+        style(box, "transform", "translate(" + px(r[0]) + "," + px(r[1]) + ") scale(" + z.toFixed(3) + ")");
+        const tag = box.querySelector("span");
+        if (tag != null) {
+            style(tag, "background", ink);
+            style(tag, "color", if (i == 0) "#EFF7F2" else "#07161B");
+            // (the labels of the limbs stand beside their boxes: over them they would hide her)
+            style(tag, "top", if (i < 2) "-25px" else px(h * (if (i == 2 || i == 4) 0.25 else 0.70)));
+            style(tag, "left", if (i < 2) "-2px" else if (i == 3 || i == 4) px(w) else "auto");
+            if (i == 2 || i == 5) { style(tag, "right", px(w)); }
+            tag.textContent = (if (i == 0) "div.card" else "g " + NAMES[i - 1]) + "  " + w.toFixed(0) + " × " + h.toFixed(0);
+        }
+        if (i == 0) { told.add(".card {"); told.add("  width: " + w.toFixed(1) + "px"); told.add("  height: " + h.toFixed(1) + "px"); told.add("}"); }
+        else if (i != 1) { told.add((NAMES[i - 1] + "             ").substring(0, 14) + (piece.getAttribute("transform") ?? "none").replace(" 202 528", "").replace(" 204 524", "").replace(" 222 372", "").replace(" 215 376", "").replace(")", "°)")); }
+    }
+    const wide = stage().w;
+    for (n in 0..2) {
+        const sheet = all.querySelector("[data-sheet='" + str(n) + "']");
+        if (sheet == null) { continue; }
+        // (in a narrow window there is only room for what moves, or for nothing)
+        const room = wide > (if (n == 0) 1080.0 else 760.0);
+        const z: Float = springs(b, 0.35 + 0.25 * Float(n), 11.0, 7.0) * (1.0 - gone);
+        style(sheet, "display", if (room) "block" else "none");
+        style(sheet, "opacity", held(z * 2.0, 0.0, 1.0).toFixed(3));
+        style(sheet, if (n == 0) "left" else "right", "max(24px, 4vw)");
+        style(sheet, "transform", "translate(" + px((if (n == 0) -90.0 else 90.0) * (1.0 - z)) + ", -50%)");
+        const rows = sheet.querySelectorAll("[data-row]");
+        for (i in 0..rows.length) {
+            style(rows[i], "opacity", if (b > 0.5 + 0.25 * Float(n) + 0.07 * Float(i)) "1" else "0");
+            if (n == 1) { rows[i].textContent = if (i < told.length) told[i] else ""; }
+        }
+    }
+}

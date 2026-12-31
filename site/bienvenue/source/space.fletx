@@ -1,0 +1,79 @@
+include std.math as math;
+import sums.{mix, held, sine, cosine};
+
+// Points, turns and the camera.
+
+export class V {
+    var x: Float = 0.0
+    var y: Float = 0.0
+    var z: Float = 0.0
+    init(x: Float, y: Float, z: Float) { this.x = x; this.y = y; this.z = z; }
+    fun plus(o: V, k: Float): V { return V(this.x + o.x * k, this.y + o.y * k, this.z + o.z * k); }
+    fun dot(o: V): Float { return this.x * o.x + this.y * o.y + this.z * o.z; }
+    fun long(): Float { return math.sqrt(this.x * this.x + this.y * this.y + this.z * this.z); }
+    fun unit(): V { const l: Float = this.long() + 0.0000001; return V(this.x / l, this.y / l, this.z / l); }
+}
+export fun cross(a: V, b: V): V { return V(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+export fun between(a: V, b: V, k: Float): V { return V(mix(a.x, b.x, k), mix(a.y, b.y, k), mix(a.z, b.z, k)); }
+
+/// Sixteen numbers, column after column, as the graphics card reads them.
+export fun times(a: List<Float>, b: List<Float>): List<Float> {
+    const out: List<Float> = [];
+    for (c in 0..4) { for (r in 0..4) { out.add(a[r] * b[c * 4] + a[r + 4] * b[c * 4 + 1] + a[r + 8] * b[c * 4 + 2] + a[r + 12] * b[c * 4 + 3]); } }
+    return out;
+}
+export fun placed(x: Float, y: Float, z: Float): List<Float> { const m: List<Float> = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 1.0]; return m; }
+export fun scaled(x: Float, y: Float, z: Float): List<Float> { const m: List<Float> = [x, 0.0, 0.0, 0.0, 0.0, y, 0.0, 0.0, 0.0, 0.0, z, 0.0, 0.0, 0.0, 0.0, 1.0]; return m; }
+/// A turn around one axis (0: x, 1: y, 2: z), in degrees.
+export fun turned(axis: Int, degrees: Float): List<Float> {
+    const a: Float = degrees * 0.017453293;
+    const c: Float = cosine(a);
+    const s: Float = sine(a);
+    const x: List<Float> = [1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0];
+    const y: List<Float> = [c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0];
+    const z: List<Float> = [c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    return if (axis == 0) x else if (axis == 1) y else z;
+}
+/// Where a point goes; and which way a direction turns.
+export fun goes(m: List<Float>, v: V): V { return V(m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12], m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13], m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14]); }
+export fun aims(m: List<Float>, v: V): V { return V(m[0] * v.x + m[4] * v.y + m[8] * v.z, m[1] * v.x + m[5] * v.y + m[9] * v.z, m[2] * v.x + m[6] * v.y + m[10] * v.z); }
+
+/// The camera. It looks at a point, from a side (degrees, 0: she is seen in profile, going to the right; 90: she comes towards us), from a height (degrees) and
+/// from a distance. lean: how it is tilted. lens: half the height of what one sees at a distance of 1.
+export class Eye {
+    var at: V
+    var from: V
+    var right: V
+    var up: V
+    var back: V
+    var both: List<Float> = []
+    init() { this.at = V(0.0, 0.0, 0.0); this.from = V(0.0, 0.0, 1.0); this.right = V(1.0, 0.0, 0.0); this.up = V(0.0, 1.0, 0.0); this.back = V(0.0, 0.0, 1.0); }
+    fun look(at: V, side: Float, high: Float, far: Float, lean: Float, lens: Float, wide: Float) {
+        const a: Float = side * 0.017453293;
+        const e: Float = held(high, -89.0, 89.0) * 0.017453293;
+        this.at = at;
+        this.back = V(sine(a) * cosine(e), sine(e), cosine(a) * cosine(e));
+        this.from = at.plus(this.back, far);
+        const x = cross(V(0.0, 1.0, 0.0), this.back).unit();
+        const y = cross(this.back, x);
+        const l: Float = lean * 0.017453293;
+        this.right = V(x.x * cosine(l) + y.x * sine(l), x.y * cosine(l) + y.y * sine(l), x.z * cosine(l) + y.z * sine(l));
+        this.up = V(y.x * cosine(l) - x.x * sine(l), y.y * cosine(l) - x.y * sine(l), y.z * cosine(l) - x.z * sine(l));
+        const r = this.right;
+        const u = this.up;
+        const b = this.back;
+        const f = this.from;
+        const view: List<Float> = [r.x, u.x, b.x, 0.0, r.y, u.y, b.y, 0.0, r.z, u.z, b.z, 0.0, -r.dot(f), -u.dot(f), -b.dot(f), 1.0];
+        const near: Float = 0.5;
+        const end: Float = 900.0;
+        const lensed: List<Float> = [1.0 / (lens * wide), 0.0, 0.0, 0.0, 0.0, 1.0 / lens, 0.0, 0.0, 0.0, 0.0, (end + near) / (near - end), -1.0, 0.0, 0.0, 2.0 * end * near / (near - end), 0.0];
+        this.both = times(lensed, view);
+    }
+    /// Where a point is on the screen: x and y from -1 to 1, and how far.
+    fun seen(v: V): V {
+        const m = this.both;
+        const w: Float = m[3] * v.x + m[7] * v.y + m[11] * v.z + m[15];
+        const k: Float = if (w < 0.001) 0.001 else w;
+        return V((m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12]) / k, (m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13]) / k, w);
+    }
+}

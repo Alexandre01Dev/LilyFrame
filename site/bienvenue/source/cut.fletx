@@ -1,0 +1,14 @@
+// What a cut of the clip is made of, from the drop on. The film (film.fletx) plays one of them.
+//
+// from: when each world begins, in beats; ways: how she comes to it (-1 not at all: she changes where she stands; 0 a hoop in the sky; 1 a pond; 2 a hoop); where: where that
+// way is, along the one line, x, on which everything lies. skins: how she is drawn there (skinPaint; 2 the pocket console, 20 letters). backs: what is behind her (from 0 on a
+// landscape, setsWorld; below a pattern, setsPicture; -100 the plain page where her own drawings are). leaf: where her leaf is (below zero: she does not land there).
+export class Cut {
+    var from: List<Float>
+    var ways: List<Int>
+    var where: List<Float>
+    var skins: List<Int>
+    var backs: List<Int>
+    var leaf: List<Float>
+    init(from: List<Float>, ways: List<Int>, where: List<Float>, skins: List<Int>, backs: List<Int>, leaf: List<Float>) { this.from = from; this.ways = ways; this.where = where; this.skins = skins; this.backs = backs; this.leaf = leaf; }
+}

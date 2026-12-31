@@ -1,0 +1,143 @@
+include std.math as math;
+import sums.{mix, held, sine, cosine, grown, ease};
+import lily.{Pose, onWay};
+import space.{V};
+
+// How she acts. Her poses are those of the mascot's own drawings (Site/design/identite) and her steps those of her own dance (Site/home/dance.js), in the same numbers.
+
+// ---- time
+/// From 0 to 1 between a and b.
+export fun part(t: Float, a: Float, b: Float): Float { return held((t - a) / (b - a), 0.0, 1.0); }
+/// The same, that leaves quickly and arrives slowly; that leaves slowly and arrives quickly; that is slow at both ends.
+export fun lands(t: Float, a: Float, b: Float): Float { const u: Float = 1.0 - part(t, a, b); return 1.0 - u * u * u; }
+export fun leaves(t: Float, a: Float, b: Float): Float { const u: Float = part(t, a, b); return u * u * u; }
+/// From 0 to 1 from a on, a little too far first, as what is on a spring.
+export fun springs(t: Float, a: Float, quick: Float, soft: Float): Float { return if (t <= a) 0.0 else 1.0 - grown(-(t - a) * soft) * cosine((t - a) * quick); }
+/// Up and back between a and b.
+export fun hump(t: Float, a: Float, b: Float): Float { return if (t <= a || t >= b) 0.0 else sine(3.14159265 * (t - a) / (b - a)); }
+/// A knock at a, that dies.
+export fun knock(t: Float, a: Float, soft: Float): Float { return if (t < a) 0.0 else grown(-(t - a) * soft); }
+/// The tremor a knock leaves.
+export fun tremor(t: Float, a: Float, quick: Float, soft: Float): Float { return if (t < a) 0.0 else grown(-(t - a) * soft) * sine((t - a) * quick); }
+
+// ---- poses
+export fun stands(): Pose { return Pose(); }
+/// 09-dort: on her front, her head on the pillow.
+export fun sleeps(): Pose {
+    const p = Pose();
+    p.rot = 80.0; p.y = -338.0; p.lean = 0.0; p.tete = -57.0; p.ferme = 1.0; p.cb = -26.0;
+    p.m1x = 92.0; p.m1y = -190.0; p.m1z = 34.0; p.h1 = 0.10; p.m2x = 60.0; p.m2y = -120.0; p.m2z = -60.0; p.h2 = 0.10;
+    p.p1x = 20.0; p.p1y = 70.0; p.p1z = 30.0; p.p2x = 8.0; p.p2y = 60.0; p.p2z = -40.0;
+    return p;
+}
+/// 06-saute: the great leap. rot: which way her length points (0: up, 90: ahead).
+export fun leaps(rot: Float, head: Float): Pose {
+    const p = Pose();
+    p.hh = 240.0; p.lean = 0.0; p.rot = rot; p.tete = head - rot;
+    p.m1x = 176.0; p.m1y = -236.0; p.m1z = 74.0; p.h1 = 0.24; p.m2x = -205.0; p.m2y = 40.0; p.m2z = -90.0; p.h2 = -0.20;
+    p.p1x = -78.0; p.p1y = 18.0; p.p1z = 34.0; p.p2x = 18.0; p.p2y = -8.0; p.p2z = -34.0; p.g1 = 0.8; p.g2 = 0.5;
+    return p;
+}
+/// 02-marche: u counts the steps.
+export fun walks(u: Float): Pose {
+    const p = Pose();
+    const s: Float = sine(3.14159265 * u);
+    const c: Float = cosine(3.14159265 * u);
+    p.hh = 222.0 + 16.0 * (if (c < 0.0) -c else c); p.lean = 7.0; p.tete = -4.0 + 3.0 * s * s; p.cb = -6.0;
+    p.p1x = 118.0 * s; p.p1y = 58.0 * max(0.0, c); p.p2x = -118.0 * s; p.p2y = 58.0 * max(0.0, -c); p.g1 = 1.05; p.g2 = 1.05;
+    p.m1x = -128.0 * s; p.m1y = 132.0 - 20.0 * c * c; p.h1 = 0.14; p.m2x = 128.0 * s; p.m2y = 132.0 - 20.0 * c * c; p.h2 = 0.14;
+    return p;
+}
+/// The stroke that swimmers borrowed from frogs; one for each u.
+export fun swims(u: Float, rot: Float, head: Float): Pose {
+    const p = Pose();
+    const v: Float = u - Float(Int(u));
+    // the arms go round and come back under her; the legs fold as they do, then push
+    const a: Float = ease(0.08, 0.52, v) - ease(0.62, 0.98, v);
+    const fold: Float = ease(0.30, 0.62, v) - ease(0.66, 0.86, v);
+    const w: Float = 3.0 * a;
+    p.hh = 240.0; p.lean = 0.0; p.rot = rot; p.tete = head - rot; p.cb = 10.0 * a;
+    p.m1x = 34.0; p.m1y = -258.0 + 300.0 * a * a; p.m1z = 38.0 + 210.0 * sine(min(3.14159, w)); p.h1 = 0.06; p.m2x = 34.0; p.m2y = p.m1y; p.m2z = -p.m1z; p.h2 = 0.06;
+    const out: Float = 26.0 + 92.0 * fold + 40.0 * hump(v, 0.64, 0.96);
+    p.p1x = -14.0 - 46.0 * fold; p.p1y = -2.0 + 128.0 * fold; p.p1z = out; p.p2x = p.p1x; p.p2y = p.p1y; p.p2z = -out; p.g1 = 1.1; p.g2 = 1.1;
+    return p;
+}
+/// She falls: everything goes everywhere.
+export fun flails(t: Float, head: Float): Pose {
+    const p = Pose();
+    const a: Float = t * 15.0;
+    p.hh = 236.0; p.lean = 0.0; p.tete = head + 7.0 * sine(a * 0.7); p.gueule = 0.92 + 0.08 * sine(a); p.ir = 1.14;
+    p.m1x = 90.0 * cosine(a); p.m1y = -150.0 + 80.0 * sine(a); p.m1z = 170.0; p.h1 = 0.16; p.m2x = 90.0 * cosine(a + 2.4); p.m2y = -150.0 + 80.0 * sine(a + 2.4); p.m2z = -170.0; p.h2 = 0.16;
+    p.p1x = 70.0 * sine(a * 0.9); p.p1y = 40.0 + 40.0 * cosine(a * 0.9); p.p1z = 90.0; p.p2x = 70.0 * sine(a * 0.9 + 2.6); p.p2y = 40.0 + 40.0 * cosine(a * 0.9 + 2.6); p.p2z = -90.0;
+    return p;
+}
+
+// ---- her dance. u: beats since the step began. out: how far her arms and legs are turned towards the one who looks (degrees); her own drawings turn them wholly.
+fun face(p: Pose, out: Float): Pose {
+    const c: Float = cosine(out * 0.017453293);
+    const s: Float = sine(out * 0.017453293);
+    const m1 = p.m1x; const m2 = p.m2x; const f1 = p.p1x; const f2 = p.p2x;
+    p.m1x = m1 * c; p.m1z = 40.0 + m1 * s; p.m2x = m2 * c; p.m2z = -40.0 + m2 * s;
+    p.p1x = f1 * c; p.p1z = 26.0 * c + f1 * s; p.p2x = f2 * c; p.p2z = -26.0 * c + f2 * s;
+    return p;
+}
+fun size(v: Float): Float { return if (v < 0.0) -v else v; }
+export fun disco(u: Float, out: Float): Pose {
+    const p = Pose(); const s: Float = sine(3.14159265 * u); const c: Float = size(s);
+    p.hx = 30.0 * s; p.hh = 240.0 - 40.0 * c; p.lean = 4.0 * s; p.cb = -20.0 * s; p.tete = 1.0 + 8.0 * c; p.p1x = 78.0; p.p2x = -66.0;
+    p.m1x = 138.0 + 26.0 * s; p.m1y = 60.0 - 92.0 * max(0.0, s); p.h1 = 0.16; p.m2x = -104.0 + 26.0 * s; p.m2y = 64.0 - 92.0 * max(0.0, -s); p.h2 = -0.16; p.px = 5.0;
+    return face(p, out);
+}
+export fun waves(u: Float, out: Float): Pose {
+    const p = Pose(); const w: Float = 3.14159265 * u;
+    p.hx = 16.0 * sine(w); p.hh = 232.0; p.cb = 26.0 * sine(w - 0.8); p.lean = 3.0 * sine(w - 1.6); p.p1x = 74.0; p.p2x = -64.0;
+    p.m2x = -216.0; p.m2y = 6.0 - 112.0 * sine(w); p.h2 = 0.20 * sine(w - 0.5); p.m1x = 232.0; p.m1y = 6.0 - 112.0 * sine(w - 2.4); p.h1 = -0.20 * sine(w - 2.0); p.tete = -5.0 * sine(w - 1.4); p.px = 10.0 * sine(w - 1.8);
+    return face(p, out);
+}
+const ROBOT: List<Float> = [114.0, -112.0, -112.0, 112.0, 0.0, 14.0, 0.0, 114.0, 112.0, -112.0, -112.0, 0.0, -14.0, 0.0, 160.0, 0.0, -160.0, 0.0, 14.0, 8.0, 8.0, 114.0, -112.0, -112.0, -112.0, -12.0, -12.0, -8.0, 114.0, 112.0, -112.0, 112.0, 0.0, 14.0, 0.0, 160.0, 0.0, -112.0, -112.0, -10.0, 14.0, -8.0, 114.0, -112.0, -160.0, 0.0, 10.0, -14.0, 8.0, 160.0, 0.0, -160.0, 0.0, 0.0, 0.0, 0.0];
+export fun robot(u: Float, out: Float): Pose {
+    const p = Pose(); const i: Int = Int(u * 2.0) % 8; const n = i * 7; const f: Float = u * 2.0 - Float(Int(u * 2.0)); const sec: Float = sine(u * 60.0) * 2.4 * grown(-f * 6.0);
+    p.hh = if (i % 2 == 1) 214.0 else 240.0; p.hx = ROBOT[n + 4]; p.lean = ROBOT[n + 6] * 0.8 + sec; p.m1x = ROBOT[n]; p.m1y = ROBOT[n + 1]; p.m2x = ROBOT[n + 2]; p.m2y = ROBOT[n + 3]; p.c1 = 1.0; p.c2 = 1.0; p.tete = ROBOT[n + 6] + sec; p.px = ROBOT[n + 5]; p.p1x = 70.0; p.p2x = -60.0; p.h1 = 0.16; p.h2 = -0.16;
+    return face(p, out);
+}
+/// Two beats: she gathers herself, flies, lands (dance.js, Jump).
+export fun jumps(u: Float, out: Float): Pose {
+    const p = Pose(); const q: Float = u / 2.0 - Float(Int(u / 2.0));
+    if (q < 0.2) { p.hh = 150.0; p.lean = 12.0; p.m1x = -40.0; p.m1y = 190.0; p.m2x = -130.0; p.m2y = 130.0; p.h1 = 0.1; p.h2 = -0.1; p.tete = 14.0; p.py = 8.0; }
+    else if (q < 0.82) { const z: Float = (q - 0.2) / 0.62; const o: Float = sine(3.14159265 * min(1.0, z * 1.15)); p.y = 250.0 * 4.0 * z * (1.0 - z); p.hh = 232.0; p.lean = 0.0; p.p1x = 60.0 + 140.0 * o; p.p1y = 70.0 * o; p.p2x = -50.0 - 140.0 * o; p.p2y = 70.0 * o; p.m1x = 216.0; p.m1y = -176.0; p.m2x = -200.0; p.m2y = -184.0; p.h1 = 0.12; p.h2 = -0.12; p.tete = -14.0; p.ir = 1.1; }
+    else { p.hh = 186.0; p.p1x = 96.0; p.p2x = -86.0; p.m1x = 170.0; p.m1y = 60.0; p.m2x = -150.0; p.m2y = 66.0; p.tete = 6.0; p.ec = 0.8 * (1.0 - (q - 0.82) / 0.18); }
+    return face(p, out);
+}
+/// Three beats: she turns three times, her arms over her head (Spin).
+export fun turns(u: Float, out: Float): Pose {
+    const p = Pose(); const q: Float = held(u / 3.0, 0.0, 1.3);
+    if (q < 0.16) { p.hh = 178.0; p.lean = -8.0; p.m1x = -90.0; p.m1y = 90.0; p.m2x = -170.0; p.m2y = 40.0; p.tete = 4.0; }
+    else if (q < 0.86) { const z: Float = (q - 0.16) / 0.7; p.yaw = 1080.0 * (if (z < 0.5) 2.0 * z * z else 1.0 - 2.0 * (1.0 - z) * (1.0 - z)); p.hh = 246.0; p.lean = 0.0; p.y = 26.0 * sine(3.14159265 * z); p.p1x = 6.0; p.p2x = 34.0; p.p2y = 124.0; p.g2 = 1.2; p.m1x = 62.0; p.m1y = -262.0; p.h1 = 0.34; p.m2x = -44.0; p.m2y = -262.0; p.h2 = -0.34; p.tete = -4.0; }
+    else { p.hh = 214.0; p.p1x = 84.0; p.p2x = -70.0; p.m1x = 226.0; p.m1y = -34.0; p.m2x = -206.0; p.m2y = -34.0; p.h1 = 0.08; p.h2 = -0.08; p.tete = -8.0; p.yaw = 1080.0; }
+    return if (q >= 0.16 && q < 0.86) p else face(p, out);
+}
+export fun moonwalks(u: Float): Pose {
+    const p = Pose(); const k: Int = Int(u); const v: Float = u - Float(k); const q: Float = v * v * (3.0 - 2.0 * v); const pair = k % 2 == 0; const a = mix(96.0, -78.0, q); const b = mix(-78.0, 96.0, q);
+    p.x = -118.0 * (Float(k) + q); p.hh = 226.0; p.hx = -8.0; p.lean = 11.0; p.cb = 12.0; p.tete = -2.0; p.p1x = if (pair) a else b; p.p2x = if (pair) b else a; p.g1 = if (pair) 0.15 else 1.25; p.g2 = if (pair) 1.25 else 0.15; p.m1x = 92.0; p.m1y = -128.0; p.h1 = 0.3; p.m2x = -110.0 + 30.0 * cosine(3.14159265 * u); p.m2y = 120.0; p.h2 = -0.14; p.px = -13.0;
+    return p;
+}
+
+// ---- the one who acts: she goes to each pose at her own pace, as puppet.js does, and blinks
+export class Actor {
+    var now: Pose
+    var blink: Float = 2.0
+    var n: Float = 1.0
+    init() { this.now = Pose(); }
+    /// direct: where she is and how she is turned is taken as it is said; the rest follows, more or less quickly.
+    fun go(to: Pose, dt: Float, quick: Float) {
+        const a = this.now.all();
+        const b = to.all();
+        const k: Float = 1.0 - grown(-dt * quick);
+        const l: List<Float> = [];
+        for (i in 0..a.length) { l.add(if (i < 3 || i == 33 || i == 34 || i == 35 || i == 36 || i == 38) b[i] else mix(a[i], b[i], if (i == 37) max(k, 0.5) else k)); }
+        this.now.take(l);
+        this.blink = this.blink - dt;
+        if (this.blink < -0.11) { this.n = this.n + 1.0; this.blink = 1.1 + 2.0 * (0.5 + 0.5 * sine(this.n * 12.9)); }
+        this.now.ferme = if (to.ferme > 0.5) to.ferme else if (this.blink < 0.0 && to.ir < 1.09) 1.0 else 0.0;
+    }
+}

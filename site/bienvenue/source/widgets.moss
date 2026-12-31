@@ -1,0 +1,14 @@
+// Pieces of an interface that float under the water: plain elements of the page. What they do when she swims past is in widgets.fletx.
+style over { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: none; overflow: hidden; pointer-events: none; font: 500 22px 1.2 Fira, sans-serif; color: #07161B }
+style switch { position: absolute; left: 0; top: 0; opacity: 0; width: 168px; height: 92px; radius: 46px; background: #F0604F }
+style knob { display: block; width: 72px; height: 72px; radius: 36px; background: #FFFDF8 }
+style tick { position: absolute; left: 0; top: 0; opacity: 0; width: 104px; height: 104px; radius: 30px; background: #FFFDF8; border: 6px solid #07161B; box-sizing: border-box }
+style slide { position: absolute; left: 0; top: 0; opacity: 0; width: 320px; height: 26px; radius: 13px; background: #FFFDF8 }
+style full { display: block; width: 0; height: 26px; radius: 13px; background: #8E7BEA }
+style bead { position: absolute; left: 0; top: -17px; width: 60px; height: 60px; radius: 30px; background: #07161B }
+style push { position: absolute; left: 0; top: 0; opacity: 0; height: 92px; padding: 0 44px; radius: 46px; background: #FFCF5C; font-size: 34px; line-height: 92px; white-space: nowrap }
+style morph { position: absolute; left: 0; top: 0; opacity: 0; width: 150px; height: 150px; background: #F78BB6 }
+style says { position: absolute; left: 50%; top: 100%; margin: 10px 0 0 -110px; width: 220px; text-align: center; font: 500 17px 1.3 ui-monospace, Menlo, Consolas, monospace }
+style bar { position: absolute; left: 0; top: 0; opacity: 0; width: 300px; padding: 22px 24px; radius: 28px; background: #07161B; color: #EFF7F2; box-sizing: border-box }
+style track { display: block; margin: 14px 0 0; width: 252px; height: 14px; radius: 7px; background: #24434B; overflow: hidden }
+style done { display: block; width: 0; height: 14px; radius: 7px; background: #35C2AE }

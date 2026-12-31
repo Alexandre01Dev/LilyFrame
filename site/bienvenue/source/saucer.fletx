@@ -1,0 +1,156 @@
+import sums.{mix, held, sine, cosine, grown, ease};
+import space.{V, times, placed, scaled, turned};
+import lily.{Pose};
+import actress.{Frog, hue, darker};
+import acting.{knock, tremor, part, lands, leaps, flails, hump};
+import ways.{put, arrow, squashes};
+import cut.{Cut};
+
+// The saucer: up there someone from elsewhere is taking an ox away. She flies straight into it; and then on its roof she bounces, and with each blow everything is made
+// of something else. In the end all of them come down.
+
+/// The worlds: one for each blow.
+export fun saucerCut(): Cut {
+    const no: List<Int> = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1];
+    const none: List<Float> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    return Cut([32.0, 34.0, 36.0, 38.0, 40.0, 42.0, 44.0, 46.0, 48.0, 50.0, 52.0, 54.0, 56.0], no, none, [0, 1, 13, 10, 2, 11, 3, 5, 20, 9, 12, 6, 0], [-7, 1, 9, -23, -21, -24, -4, 4, 8, 5, -25, 6, 8], none);
+}
+
+/// What things are made of in each world: the hull, its lights, the one inside, the ox, its spots, its nose; and the line around them, if there is one (a first number below zero: none).
+fun inks(skin: Int): List<Float> {
+    if (skin == 1) { return [252.0, 249.0, 242.0, 255.0, 219.0, 117.0, 252.0, 249.0, 242.0, 252.0, 249.0, 242.0, 40.0, 50.0, 54.0, 255.0, 111.0, 97.0, 7.0, 22.0, 27.0]; }
+    if (skin == 13) { return [46.0, 94.0, 140.0, 222.0, 163.0, 66.0, 200.0, 88.0, 64.0, 241.0, 228.0, 204.0, 125.0, 144.0, 105.0, 231.0, 184.0, 168.0, 7.0, 22.0, 27.0]; }
+    if (skin == 10) { return [244.0, 190.0, 96.0, 255.0, 253.0, 240.0, 64.0, 125.0, 138.0, 255.0, 250.0, 236.0, 112.0, 48.0, 87.0, 247.0, 139.0, 160.0, -1.0, 0.0, 0.0]; }
+    if (skin == 2) { return [100.0, 100.0, 100.0, 235.0, 235.0, 235.0, 170.0, 170.0, 170.0, 220.0, 220.0, 220.0, 40.0, 40.0, 40.0, 150.0, 150.0, 150.0, -1.0, 0.0, 0.0]; }
+    if (skin == 11) { return [97.0, 15.0, 140.0, 255.0, 158.0, 31.0, 230.0, 51.0, 89.0, 255.0, 158.0, 31.0, 230.0, 51.0, 89.0, 255.0, 255.0, 199.0, -1.0, 0.0, 0.0]; }
+    if (skin == 3) { return [247.0, 139.0, 182.0, 255.0, 217.0, 92.0, 77.0, 184.0, 189.0, 255.0, 253.0, 248.0, 33.0, 51.0, 133.0, 242.0, 82.0, 115.0, 33.0, 51.0, 133.0]; }
+    if (skin == 5) { return [43.0, 179.0, 163.0, 255.0, 207.0, 92.0, 247.0, 139.0, 182.0, 255.0, 248.0, 234.0, 100.0, 42.0, 80.0, 255.0, 122.0, 107.0, -1.0, 0.0, 0.0]; }
+    if (skin == 9) { return [18.0, 72.0, 150.0, 204.0, 235.0, 255.0, 24.0, 84.0, 168.0, 18.0, 72.0, 150.0, 120.0, 168.0, 220.0, 80.0, 130.0, 200.0, 220.0, 242.0, 255.0]; }
+    if (skin == 12) { return [7.0, 22.0, 27.0, 255.0, 253.0, 248.0, 43.0, 179.0, 163.0, 255.0, 253.0, 248.0, 7.0, 22.0, 27.0, 247.0, 139.0, 182.0, -1.0, 0.0, 0.0]; }
+    if (skin == 6) { return [16.0, 22.0, 48.0, 77.0, 250.0, 235.0, 150.0, 110.0, 240.0, 20.0, 28.0, 58.0, 77.0, 250.0, 235.0, 247.0, 139.0, 182.0, 247.0, 139.0, 182.0]; }
+    return [142.0, 123.0, 234.0, 255.0, 217.0, 92.0, 120.0, 226.0, 208.0, 255.0, 250.0, 240.0, 74.0, 48.0, 58.0, 247.0, 150.0, 170.0, -1.0, 0.0, 0.0];
+}
+fun ink(l: List<Float>, n: Int): List<Float> { return hue(l[n * 3], l[n * 3 + 1], l[n * 3 + 2]); }
+/// A round thing; and before it the same a little larger, seen from inside: that is the line around it.
+fun solid(f: Frog, m: List<Float>, x: Float, y: Float, z: Float, rx: Float, ry: Float, rz: Float, c: List<Float>, l: List<Float>) {
+    const at = times(m, placed(x, y, z));
+    if (l[18] >= 0.0) { f.inside(true); f.globe(times(at, scaled(rx + 0.07, ry + 0.07, rz + 0.07)), ink(l, 6), ink(l, 6), 13.0); f.inside(false); }
+    f.globe(times(at, scaled(rx, ry, rz)), c, darker(c, 0.80), 10.0);
+}
+/// m: where it is. gaze: where the one inside looks (-1 to 1, and up). beam: how strong its light is. blink: 1 when its eyes are shut.
+export fun ship(f: Frog, m: List<Float>, skin: Int, b: Float, beam: Float, gazeX: Float, gazeY: Float, blink: Float) {
+    const l = inks(skin);
+    const hull = ink(l, 0);
+    const up = times(m, turned(2, 90.0));
+    const shape: List<Float> = [-0.85, 0.02, 0.0, 0.0, -0.82, 1.30, 0.0, 0.0, -0.30, 3.10, 0.0, 0.0, -0.02, 3.70, 0.0, 0.0, 0.10, 3.70, 0.0, 0.0, 0.34, 3.05, 0.0, 0.0, 0.80, 1.62, 0.0, 0.0, 0.92, 1.50, 0.0, 0.0, 0.80, 1.36, 0.0, 0.0, 0.55, 1.30, 0.0, 0.0];
+    if (l[18] >= 0.0) { f.inside(true); f.lathe(shape, times(up, scaled(1.10, 1.03, 1.03)), ink(l, 6), ink(l, 6)); f.inside(false); }
+    f.lathe(shape, up, hull, darker(hull, 0.74));
+    const flat = times(m, turned(0, 90.0));
+    f.ring(times(m, times(placed(0.0, 0.90, 0.0), turned(0, 90.0))), 1.46, 0.12, ink(l, 1), darker(ink(l, 1), 0.8));
+    // the lights run round it with the music
+    for (i in 0..12) { const a: Float = 0.5236 * Float(i); const lit = (i + Int(b * 4.0)) % 3 == 0; const c = if (lit) ink(l, 1) else darker(hull, 0.55); f.globe(times(m, times(placed(cosine(a) * 3.42, 0.16, sine(a) * 3.42), scaled(0.24, 0.24, 0.24))), c, c, 13.0); }
+    // the one inside
+    const skin_ = ink(l, 2);
+    solid(f, m, 0.0, 1.10, 0.0, 0.62, 0.70, 0.55, skin_, l);
+    solid(f, m, 0.10 * gazeX, 2.35, 0.0, 1.02, 0.92, 0.86, skin_, l);
+    for (i in 0..2) {
+        const s: Float = if (i == 0) 1.0 else -1.0;
+        f.rod([0.0, 0.0, 0.0, 0.07, 0.10, 0.55, s * 0.12, 0.07, 0.0, 0.95, s * 0.36, 0.07], times(m, placed(0.0, 3.10, s * 0.34)), skin_, darker(skin_, 0.8), 10.0);
+        f.globe(times(m, times(placed(0.0, 4.10, s * 0.72), scaled(0.19, 0.19, 0.19))), ink(l, 1), ink(l, 1), 13.0);
+    }
+}
+/// Its eyes are turned to the one who looks: they are put where she sees them. right, up, back: the camera's.
+export fun shipEyes(f: Frog, m: List<Float>, right: V, up: V, back: V, gazeX: Float, gazeY: Float, blink: Float, skin: Int) {
+    const c = V(m[4] * 2.35 + m[12], m[5] * 2.35 + m[13], m[6] * 2.35 + m[14]);
+    const dark = if (skin == 9) hue(204.0, 235.0, 255.0) else if (skin == 6) hue(77.0, 250.0, 235.0) else hue(12.0, 20.0, 34.0);
+    for (i in 0..2) {
+        const s: Float = if (i == 0) 1.0 else -1.0;
+        const e = c.plus(right, s * 0.40 + 0.12 * gazeX).plus(up, 0.02 + 0.10 * gazeY).plus(back, 0.80);
+        const face: List<Float> = [right.x, right.y, right.z, 0.0, up.x, up.y, up.z, 0.0, back.x, back.y, back.z, 0.0, e.x, e.y, e.z, 1.0];
+        f.globe(times(face, times(turned(2, s * 24.0), scaled(0.25, 0.40 * (1.0 - 0.9 * blink), 0.10))), dark, dark, 13.0);
+        if (blink < 0.5) { const g = e.plus(right, 0.07 + 0.09 * gazeX).plus(up, 0.15 + 0.09 * gazeY).plus(back, 0.10); f.ball(g.x, g.y, g.z, 0.08, 0.08, 0.08, hue(255.0, 255.0, 255.0), hue(255.0, 255.0, 255.0)); }
+    }
+}
+/// The light it draws things up with, h high.
+export fun beamOf(f: Frog, m: List<Float>, skin: Int, h: Float, much: Float) { if (much > 0.01) { f.glows(true); const c = ink(inks(skin), 1); f.lathe([0.0, 1.1, 0.0, 0.0, h * 0.5, 2.2, 0.0, 0.0, h, 3.3, 0.0, 0.0], times(m, times(placed(0.0, -0.6, 0.0), turned(2, -90.0))), c, [much, 0.0, 0.0]); f.glows(false); } }
+/// The ox. It goes to the right too; its legs look for the ground.
+export fun ox(f: Frog, m: List<Float>, skin: Int, t: Float, moo: Float) {
+    const l = inks(skin);
+    const c = ink(l, 3);
+    const spot = ink(l, 4);
+    const nose = ink(l, 5);
+    for (i in 0..4) {
+        const x: Float = if (i < 2) 1.05 else -1.05;
+        const z: Float = if (i % 2 == 0) 0.46 else -0.46;
+        const w: Float = 0.42 * sine(t * 9.0 + Float(i) * 1.9);
+        f.rod([0.0, 0.0, 0.0, 0.30, 0.25 * w, -0.75, 0.0, 0.25, w, -1.35, 0.0, 0.22], times(m, placed(x, -0.45, z)), if (z > 0.0) c else darker(c, 0.82), darker(c, 0.74), 10.0);
+        f.rod([0.0, 0.0, 0.0, 0.25, 0.04, -0.20, 0.0, 0.25], times(m, placed(x + w, -1.86, z)), spot, darker(spot, 0.8), 10.0);
+    }
+    solid(f, m, 0.0, 0.10, 0.0, 1.75, 1.08, 0.92, c, l);
+    f.globe(times(m, times(placed(-0.62, 0.42, 0.32), scaled(0.74, 0.62, 0.70))), spot, darker(spot, 0.8), 10.0);
+    f.globe(times(m, times(placed(0.66, -0.10, 0.44), scaled(0.50, 0.46, 0.56))), spot, darker(spot, 0.8), 10.0);
+    f.rod([0.0, 0.0, 0.0, 0.09, -0.45, 0.35, 0.0, 0.08, -0.72, -0.10 + 0.3 * sine(t * 5.0), 0.0, 0.07], times(m, placed(-1.66, 0.35, 0.0)), c, darker(c, 0.8), 10.0);
+    f.globe(times(m, times(placed(-2.40, 0.22 + 0.3 * sine(t * 5.0), 0.0), scaled(0.19, 0.24, 0.19))), spot, spot, 13.0);
+    const h = times(m, times(placed(1.72, 0.78, 0.0), turned(2, 10.0 * sine(t * 4.0) + 14.0 * moo)));
+    // horns, ears, head, nose with its ring
+    for (i in 0..2) {
+        const s: Float = if (i == 0) 1.0 else -1.0;
+        f.rod([0.0, 0.0, 0.0, 0.15, 0.02, 0.22, s * 0.52, 0.12, 0.10, 0.78, s * 0.66, 0.05], times(h, placed(-0.10, 0.46, s * 0.26)), hue(255.0, 244.0, 214.0), hue(214.0, 190.0, 140.0), 10.0);
+        f.globe(times(h, times(placed(-0.28, 0.26, s * 0.74), scaled(0.16, 0.15, 0.34))), spot, darker(spot, 0.8), 10.0);
+    }
+    solid(f, h, 0.10, 0.10, 0.0, 0.74, 0.66, 0.60, c, l);
+    solid(f, h, 0.66, -0.20, 0.0, 0.44, 0.38, 0.46, nose, l);
+    if (moo > 0.05) { f.globe(times(h, times(placed(0.72, -0.50, 0.0), scaled(0.30, 0.10 + 0.22 * moo, 0.30))), hue(110.0, 34.0, 40.0), hue(110.0, 34.0, 40.0), 13.0); }
+    f.ring(times(h, times(placed(1.02, -0.42, 0.0), turned(1, 90.0))), 0.17, 0.05, hue(255.0, 210.0, 90.0), hue(224.0, 150.0, 58.0));
+    for (i in 0..2) {
+        const s: Float = if (i == 0) 1.0 else -1.0;
+        f.globe(times(h, times(placed(0.34, 0.36, s * 0.46), scaled(0.22, 0.25, 0.20))), hue(255.0, 255.0, 255.0), hue(255.0, 255.0, 255.0), 13.0);
+        f.globe(times(h, times(placed(0.46, 0.36, s * 0.55), scaled(0.12, 0.14, 0.12))), hue(12.0, 20.0, 34.0), hue(12.0, 20.0, 34.0), 13.0);
+    }
+}
+
+// ---- after the blow, in beats
+/// How high the saucer hangs.
+export const HANGS = 6.0;
+/// How long since the last blow, in beats.
+fun blown(b: Float): Float { return b - 32.0 - 2.0 * Float(Int((b - 32.0) / 2.0)); }
+/// Where the saucer is. Each blow presses it down and makes it rock; the last one is too much.
+export fun shipAt(b: Float): List<Float> {
+    const n: Float = if (b < 56.0) blown(b) else b - 56.0;
+    const way: Float = if (Int((b - 32.0) / 2.0) % 2 == 0) 1.0 else -1.0;
+    const dip: Float = -1.5 * grown(-n * 2.6) * cosine(n * 7.0);
+    const off: Float = if (b < 56.0) 0.0 else b - 56.0;
+    return times(placed(-9.0 * off - 5.0 * off * off, HANGS + dip + 1.6 * off * off, -8.0 * off * off), times(turned(2, way * 15.0 * grown(-n * 1.7) * sine(n * 8.0) + 34.0 * off), turned(1, 40.0 * sine(b * 0.6) + 260.0 * off)));
+}
+export fun oxAt(b: Float): List<Float> {
+    if (b < 56.0) { const a: Float = b * 0.62; return times(placed(8.4 * cosine(a), HANGS + 2.6 + 1.5 * sine(b * 1.3), -3.0 + 3.6 * sine(a)), times(turned(1, -30.0 * sine(a)), times(turned(2, 26.0 * sine(b * 1.7)), turned(0, 12.0 * sine(b * 2.3))))); }
+    const q: Float = held((b - 56.0) / 8.0, 0.0, 1.0);
+    const after: Float = if (b > 64.0) (b - 64.0) * 0.62763 else 0.0;
+    const y: Float = mix(36.0, 0.9, q * q * 0.5 + q * 0.5);
+    return times(placed(8.6, if (b < 64.0) y else 0.9 - 2.4 * hump(after, 0.0, 0.55), -1.0), times(turned(1, -12.0), turned(2, if (b < 64.0) 540.0 * (1.0 - q) else 6.0 * sine(after * 6.0))));
+}
+export fun saucerActs(b: Float): Pose {
+    if (b < 56.0) {
+        // up from the roof, once over, and down on it again
+        const q: Float = blown(b) / 2.0;
+        const i = Int((b - 32.0) / 2.0);
+        const y: Float = HANGS + 3.4 + 4.0 + 15.0 * q * (1.0 - q);
+        const way: Float = if (i % 2 == 0) 1.0 else -1.0;
+        const p = if (i % 3 == 1) arrow(0.0) else if (i % 3 == 2) flails(b * 0.6, -6.0) else leaps(0.0, -14.0);
+        p.rot = way * 360.0 * ease(0.16, 0.80, q); p.gueule = 0.5; p.ferme = if (i % 4 == 0 && q > 0.2 && q < 0.8) 2.0 else 0.0;
+        if (q < 0.12 || q > 0.90) { p.hh = 170.0; p.p1x = 80.0; p.p2x = -60.0; p.p1y = 30.0; p.p2y = 30.0; }
+        p.ec = 1.3 * knock(q, 0.0, 14.0);
+        return put(p, 1.2 * way * sine(3.14159265 * q), y);
+    }
+    if (b < 62.0) { const q: Float = (b - 56.0) / 6.0; const p = flails(b * 0.55, -10.0); p.rot = 720.0 * (1.0 - ease(0.0, 0.92, q)); if (q > 0.86) { p.p1x = 60.0; p.p1y = 70.0; p.p2x = -40.0; p.p2y = 70.0; }; return put(p, 0.0, mix(30.0, 4.0, 0.4 * q + 0.6 * q * q)); }
+    // on her leaf. She looks at us, then up; and the ox comes
+    const p = Pose();
+    if (b < 63.2) { p.hyaw = -16.0; p.px = 2.0; } else if (b < 64.0) { p.tete = -26.0; p.px = 12.0; p.ir = 1.24; } else { p.px = 14.0; p.tete = 4.0; p.ir = 1.28; p.gueule = 0.3; p.y = 60.0 * hump(b, 64.0, 65.0); }
+    return squashes(p, b, 62.0);
+}
+export fun saucerSide(b: Float): Float { return if (b < 56.0) 12.0 + 20.0 * sine((b - 32.0) * 0.45) else mix(20.0, 14.0, part(b, 56.0, 62.0)); }
+export fun saucerAim(b: Float, p: Pose): V {
+    if (b < 56.0) { return V(0.6, HANGS + 7.2, 0.0); }
+    const y: Float = p.y / 100.0 + 4.0;
+    return V(mix(1.0, 3.6, ease(61.5, 63.2, b)), if (b < 62.0) 4.0 + 0.92 * (y - 4.0) else 4.0, 0.0);
+}

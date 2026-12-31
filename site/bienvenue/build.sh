@@ -1,0 +1,24 @@
+#!/bin/sh
+# Builds the visit for the web: sh site/bienvenue/build.sh <folder>; as native code, for the app: sh site/bienvenue/build.sh <folder> native (the page is in <folder>/dist). FROG=<path>: a frog that has std.webgl (main of 27 December 2026 or later).
+# frog reads one flat folder: the sums and the colours are taken from the home page, not copied in the sources.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd); out=${1:?the folder to write}; pond="$here/../design/ecrans/froglet"
+stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
+cp "$here"/source/*.fletx "$here"/source/*.moss "$here"/source/index.html "$here"/source/voir.html "$here"/source/fonts.css "$stage"/
+for f in light.fletx sums.fletx colour.fletx tool.fletx; do cp "$pond/$f" "$stage"/; done
+mkdir -p "$stage/fonts"; cp "$here"/../home/fonts/FiraSans-Regular.woff2 "$here"/../home/fonts/FiraSans-Medium.woff2 "$here"/../polices/FiraSans-LICENSE.txt "$stage/fonts"/
+if [ "${2:-web}" = native ]; then
+  # (kept from one time to the next: only what changed is compiled again)
+  mkdir -p "$out/ui" "$out/public/fonts"; mv "$stage/main.fletx" "$stage/app.fletx"
+  for f in "$stage"/*.fletx "$stage"/*.moss; do n=$(basename "$f"); cmp -s "$f" "$out/ui/$n" || cp "$f" "$out/ui/$n"; done
+  cp "$stage/fonts.css" "$out/public"/; cp "$stage"/fonts/* "$out/public/fonts"/
+  printf 'project visit {\n    include std\n    sources = "ui"\n    site    = "dist"\n    public  = "public"\n    app { title = "LilyFrame" }\n}\n' > "$out/project.pad"
+  (cd "$out" && "${FROG:-frog}" build --lib ui/app.fletx --shared); out="$out/dist"
+else
+  (cd "$stage" && "${FROG:-frog}" build --target web . -o "$out")
+fi
+# the music when it is given, MUSIC=<file>, and the small sounds there are in sounds/ (none for now). Someone may be watching: a file that did not change is left alone, and one that did is replaced at once
+# (written over while it is played, a music stops there).
+made="$stage/sounds"; mkdir -p "$made" "$out/sounds"; cp "$here"/sounds/*.wav "$made"/ 2>/dev/null || true
+if [ -n "${MUSIC:-}" ] && [ ! "$out/sounds/music.m4a" -nt "$MUSIC" ]; then ffmpeg -v error -y -i "$MUSIC" -c:a aac -b:a 160k -movflags +faststart "$made/music.m4a"; fi
+for f in "$made"/*; do [ -e "$f" ] || continue; n=$(basename "$f"); cmp -s "$f" "$out/sounds/$n" || { cp "$f" "$out/sounds/.$n" && mv "$out/sounds/.$n" "$out/sounds/$n"; }; done

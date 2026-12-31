@@ -1,0 +1,243 @@
+include std.dom;
+import sums.{mix, held, sine, cosine, grown, root, pi};
+import colour.{painted, between};
+
+// The frog of froglet.run, seated, as its own site draws her (Site/home/ambush.js there): built from joints, the hands and the feet stay on the
+// ground and the rest follows. Here she sits at night: how much light falls on her says how much of her is seen. Her eyes are seen first.
+
+const HEAD = "M84,300 C90,262 100,225 112,186 C123,142 140,123 176,121 L540,112 C574,111 583,132 560,152 C492,210 332,274 210,316 C188,324 150,330 118,322 C92,314 86,290 84,300 Z";
+const CHIN = "M188,290 C300,256 462,190 530,136 C554,128 560,146 540,157 C474,208 330,275 212,311 C194,314 178,300 188,290 Z";
+const GROUND = 800.0;
+const SKIN: List<Float> = [134.0, 196.0, 64.0];
+const FAR: List<Float> = [111.0, 174.0, 51.0];
+const EDGE: List<Float> = [91.0, 154.0, 40.0];
+const NIGHT: List<Float> = [9.0, 32.0, 36.0];
+
+/// A point, and how wide the line is there.
+class Dot {
+    var x: Float = 0.0
+    var y: Float = 0.0
+    var w: Float = 0.0
+    init(x: Float, y: Float, w: Float) { this.x = x; this.y = y; this.w = w; }
+}
+fun at(x: Float, y: Float): String { return x.toFixed(1) + "," + y.toFixed(1); }
+fun soft(t: Float): Float { return t * t * (3.0 - 2.0 * t); }
+fun long(x: Float, y: Float): Float { return root(x * x + y * y); }
+/// The outline of a line that is not equally wide everywhere, with round ends.
+fun outline(all: List<Dot>): String {
+    const n = all.length;
+    var go = "";
+    var back = "";
+    for (i in 0..n) {
+        const a = all[(if (i > 0) i - 1 else 0)];
+        const b = all[later(i + 1, n - 1)];
+        const p = all[i];
+        const l: Float = max(0.001, long(b.x - a.x, b.y - a.y));
+        const x: Float = -(b.y - a.y) / l * p.w;
+        const y: Float = (b.x - a.x) / l * p.w;
+        go = go + (if (i == 0) "M" else "L") + at(p.x + x, p.y + y);
+        back = (if (i == n - 1) "" else "L") + at(p.x - x, p.y - y) + back;
+        if (i == 0) { back = back + "A" + at(p.w, p.w) + " 0 0 0 " + at(p.x + x, p.y + y) + "Z"; }
+    }
+    const e = all[n - 1].w;
+    return go + "A" + at(e, e) + " 0 0 0 " + back;
+}
+fun through(a: Float, b: Float, c: Float, d: Float, t: Float): Float { return 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t); }
+/// A smooth line through these points.
+fun tube(q: List<Dot>, step: Int): String {
+    const n = q.length - 1;
+    const all: List<Dot> = [];
+    for (i in 0..n) {
+        const a = q[(if (i > 0) i - 1 else 0)];
+        const b = q[i];
+        const c = q[i + 1];
+        const d = q[later(i + 2, n)];
+        for (j in 0..(if (i == n - 1) step + 1 else step)) {
+            const t: Float = Float(j) / Float(step);
+            all.add(Dot(through(a.x, b.x, c.x, d.x, t), through(a.y, b.y, c.y, d.y, t), mix(b.w, c.w, soft(t)) / 2.0));
+        }
+    }
+    return outline(all);
+}
+/// An arm: one bend, h: how much.
+fun limb(ax: Float, ay: Float, bx: Float, by: Float, h: Float, w0: Float, w1: Float, w2: Float): String {
+    const dx: Float = bx - ax;
+    const dy: Float = by - ay;
+    const cx: Float = ax + dx * 0.5 + dy * h * 2.0;
+    const cy: Float = ay + dy * 0.5 - dx * h * 2.0;
+    const all: List<Dot> = [];
+    for (i in 0..11) {
+        const t: Float = Float(i) / 10.0;
+        const u: Float = 1.0 - t;
+        all.add(Dot(u * u * ax + 2.0 * u * t * cx + t * t * bx, u * u * ay + 2.0 * u * t * cy + t * t * by, (if (t < 0.5) mix(w0, w1, soft(t * 2.0)) else mix(w1, w2, soft(t * 2.0 - 1.0))) / 2.0));
+    }
+    return outline(all);
+}
+fun later(i: Int, n: Int): Int { return if (i > n) n else i; }
+/// A hand or a foot flat on the ground: a palm and three fingers with round tips.
+fun paw(x: Float, y: Float, s: Float, spread: Float): String {
+    const a: List<Float> = [1.0, 0.8, 0.46];
+    const b: List<Float> = [-9.0, 4.0, 11.0];
+    const r = 11.5 * s;
+    var d = "";
+    for (i in 0..3) {
+        const tx: Float = x + spread * a[i];
+        const ty: Float = y + b[i] * s;
+        d = d + tube([Dot(x - 12.0 * s, y - 14.0 * s, 36.0 * s), Dot(x + spread * a[i] * 0.5, y - 12.0 * s + b[i] * 0.5, 17.0 * s), Dot(tx, ty, 13.0 * s)], 4) +
+            "M" + at(tx - r, ty) + "a" + at(r, r) + " 0 1 0 " + at(2.0 * r, 0.0) + "a" + at(r, r) + " 0 1 0 " + at(-2.0 * r, 0.0) + "Z";
+    }
+    return d;
+}
+
+/// What she does now, and what she is about to do: each number goes to its goal at its own pace.
+export class Pose {
+    var rise: Float = 0.0
+    var dx: Float = 0.0
+    var tilt: Float
+    var mouth: Float = 0.0
+    var px: Float = 6.0
+    var py: Float = 0.0
+    var iris: Float = 1.0
+    var shut: Float = 0.0
+    var breath: Float = 0.0
+    var gulp: Float = 0.0
+    init() { this.tilt = -10.0; }
+}
+
+export class Frog {
+    var parts: Map<String, Element> = {}
+    var now: Pose
+    var to: Pose
+    var quick: Bool = false
+    var light: Float
+    var blink: Float = 2.0
+    var neckX: Float = 0.0
+    var neckY: Float = 0.0
+    var turn: Float = 0.0
+    var mouthX: Float = 530.0
+    var mouthY: Float = 160.0
+
+    init(svg: Element) {
+        this.light = -1.0;
+        this.now = Pose();
+        this.to = Pose();
+        for (e in svg.querySelectorAll("[data-f]")) { this.parts.set(e.getAttribute("data-f") ?? "", e); }
+        this.lit(0.0);
+    }
+    fun put(name: String, key: String, v: String) { this.parts.get(name)?.setAttribute(key, v); }
+    /// How much light falls on her, from 0 to 1.
+    fun lit(k: Float) {
+        if (k - this.light < 0.004 && this.light - k < 0.004) { return; }
+        this.light = k;
+        const skin = painted(between(NIGHT, SKIN, k));
+        const far = painted(between(NIGHT, FAR, k));
+        for (n in ["body", "foot", "shin", "thigh", "arm", "hand", "throat", "chin", "head", "lid", "lidF"]) { this.put(n, "fill", skin); }
+        for (n in ["legF", "footF", "armF", "handF"]) { this.put(n, "fill", far); }
+        for (n in ["seam1", "seam2", "seam3"]) { this.put(n, "stroke", painted(between(NIGHT, EDGE, k))); }
+        this.put("leaf", "fill", painted(between(NIGHT, [44.0, 138.0, 92.0], k)));
+        this.put("under", "fill", "none");
+        this.put("palate", "fill", painted(between(NIGHT, [184.0, 68.0, 59.0], k)));
+        this.put("iris", "fill", painted(between([176.0, 132.0, 40.0], [255.0, 210.0, 90.0], k)));
+        this.put("eyeball", "fill", painted(between([150.0, 112.0, 34.0], [255.0, 210.0, 90.0], k)));
+    }
+    /// Where a point of the head is in the drawing.
+    fun pointX(x: Float, y: Float): Float { const a = this.turn * pi() / 180.0; return 135.0 + (x - 135.0) * cosine(a) - (y - 285.0) * sine(a) + this.neckX - 128.0; }
+    fun pointY(x: Float, y: Float): Float { const a = this.turn * pi() / 180.0; return 285.0 + (x - 135.0) * sine(a) + (y - 285.0) * cosine(a) + this.neckY - 298.0; }
+
+    fun step(dt: Float) {
+        const p = this.now;
+        const q = this.to;
+        const near = fun(a: Float, b: Float, k: Float): Float { return mix(a, b, 1.0 - grown(-dt * k)); };
+        p.rise = near(p.rise, q.rise, if (this.quick) 24.0 else 9.0);
+        p.dx = near(p.dx, q.dx, if (this.quick) 24.0 else 9.0);
+        p.tilt = near(p.tilt, q.tilt, if (this.quick) 30.0 else 9.0);
+        p.mouth = near(p.mouth, q.mouth, 42.0);
+        p.px = near(p.px, q.px, 20.0);
+        p.py = near(p.py, q.py, 20.0);
+        p.iris = near(p.iris, q.iris, 18.0);
+        p.shut = near(p.shut, q.shut, 60.0);
+        p.breath = near(p.breath, q.breath, 13.0);
+        p.gulp = near(p.gulp, q.gulp, 30.0);
+        this.blink = this.blink - dt;
+        if (this.blink < -0.12) { this.blink = 1.6 + 2.8 * (0.5 + 0.5 * sine(p.breath * 91.0 + p.px * 37.0)); }
+        this.draw();
+    }
+    fun draw() {
+        const p = this.now;
+        const r = p.rise;
+        const b = p.breath;
+        const hx: Float = -28.0 + 26.0 * r;
+        const hy: Float = 702.0 - 34.0 * r;
+        const kx: Float = 138.0 + 18.0 * r;
+        const ky: Float = 648.0 - 40.0 * r;
+        const nx: Float = 214.0 + 40.0 * r + p.dx;
+        const ny: Float = 548.0 - 34.0 * r - 4.0 * b;
+        this.neckX = nx;
+        this.neckY = ny;
+        this.put("body", "d", tube([Dot(nx + 34.0, ny - 92.0, 88.0), Dot(nx + 18.0, ny - 16.0, 134.0), Dot(mix(nx, hx, 0.40) + 6.0, mix(ny, hy, 0.40) + 6.0, 170.0 + 7.0 * b), Dot(mix(nx, hx, 0.76) + 2.0, mix(ny, hy, 0.76), 178.0 + 5.0 * b), Dot(hx - 16.0, hy + 10.0, 138.0)], 10));
+        // the hind leg, folded: hip at the back, knee up in front, heel back under the hip, and a long foot
+        const heelX = -46.0;
+        const heelY = GROUND - 26.0;
+        const shin = tube([Dot(kx, ky, 70.0), Dot(mix(kx, heelX, 0.5) + 4.0, mix(ky, heelY, 0.5) + 14.0, 58.0), Dot(heelX, heelY, 46.0)], 7);
+        this.put("shin", "d", shin);
+        this.put("seam1", "d", shin);
+        const thigh = tube([Dot(hx - 4.0, hy + 4.0, 150.0), Dot(mix(hx, kx, 0.5) + 2.0, mix(hy, ky, 0.5) - 6.0, 126.0), Dot(kx, ky, 76.0)], 8);
+        this.put("thigh", "d", thigh);
+        this.put("seam2", "d", thigh);
+        this.put("legF", "d", tube([Dot(kx + 42.0, ky + 20.0, 72.0), Dot(mix(kx + 42.0, 16.0, 0.5), 742.0, 54.0), Dot(16.0, GROUND - 28.0, 42.0)], 6));
+        const sx: Float = nx - 2.0;
+        const sy: Float = ny + 58.0;
+        const arm = limb(sx, sy, 252.0, GROUND - 18.0, 0.15 + 0.05 * r, 80.0, 52.0, 38.0);
+        this.put("arm", "d", arm);
+        this.put("seam3", "d", arm);
+        this.put("armF", "d", limb(nx + 44.0, ny + 44.0, 356.0, GROUND - 20.0, 0.12 + 0.05 * r, 66.0, 46.0, 34.0));
+        this.turn = p.tilt;
+        this.put("skull", "transform", "translate(" + (nx - 128.0).toFixed(1) + " " + (ny - 298.0).toFixed(1) + ") rotate(" + p.tilt.toFixed(2) + " 135 285)");
+        const shut = p.shut > 0.5 || this.blink < 0.0;
+        for (n in ["eye", "eyeF"]) { this.put(n, "opacity", if (shut) "0" else "1"); }
+        for (n in ["lids", "lidF"]) { this.put(n, "opacity", if (shut) "1" else "0"); }
+        this.put("iris", "r", (62.0 * p.iris).toFixed(1));
+        this.put("pup", "transform", "translate(" + (274.0 + p.px).toFixed(1) + " " + (143.0 + p.py).toFixed(1) + ")");
+        this.put("pupF", "transform", "translate(" + (350.0 + p.px * 0.8).toFixed(1) + " " + (116.0 + p.py * 0.7).toFixed(1) + ")");
+        // the mouth: the chin turns around its hinge
+        const a: Float = 25.0 * p.mouth * pi() / 180.0;
+        const qx = fun(x: Float, y: Float): Float { return 200.0 + (x - 200.0) * cosine(a) - (y - 306.0) * sine(a); };
+        const qy = fun(x: Float, y: Float): Float { return 306.0 + (x - 200.0) * sine(a) + (y - 306.0) * cosine(a); };
+        const lx: Float = (526.0 + qx(540.0, 158.0)) / 2.0 - 14.0;
+        const ly: Float = (150.0 + qy(540.0, 158.0)) / 2.0 + 8.0;
+        this.put("chin", "transform", "rotate(" + (25.0 * p.mouth).toFixed(2) + " 200 306)");
+        this.put("palate", "d", "M200,300L540,136Q" + at(mix(536.0, 330.0, 0.55), mix(134.0, 240.0, 0.55) + 20.0 * p.mouth) + " " + at(qx(540.0, 158.0), qy(540.0, 158.0)) + "L" + at(qx(330.0, 246.0), qy(330.0, 246.0)) + "Z");
+        this.put("tongue", "d", "M262,272Q" + at((262.0 + lx) / 2.0, (272.0 + ly) / 2.0 - 6.0) + " " + at(lx, ly));
+        this.put("tongue", "opacity", if (p.mouth > 0.12) "1" else "0");
+        this.mouthX = lx;
+        this.mouthY = ly;
+        // the throat swells as she breathes, and when she swallows
+        const g: Float = 14.0 + 9.0 * b + 34.0 * p.gulp;
+        this.put("throat", "d", "M96,300C120," + (330.0 + g).toFixed(1) + " 190," + (342.0 + g).toFixed(1) + " 262,300C300,284 240,250 180,262Z");
+    }
+}
+
+/// Her drawing: 1040 wide (her nose reaches far when she looks straight ahead), 890 high, with the leaf under her.
+export fun Seated(): Node {
+    const heel = GROUND - 26.0;
+    const feet = tube([Dot(-46.0, heel, 46.0), Dot(22.0, GROUND - 17.0, 34.0), Dot(96.0, GROUND - 12.0, 34.0)], 7) + paw(96.0, GROUND - 9.0, 1.0, 92.0);
+    const far = tube([Dot(16.0, GROUND - 28.0, 42.0), Dot(92.0, GROUND - 20.0, 34.0), Dot(158.0, GROUND - 16.0, 32.0)], 5) + paw(158.0, GROUND - 13.0, 0.94, 88.0);
+    return <svg viewBox="-270 0 1040 890" width="100%" height="100%" style={{"overflow": "visible"}} aria-hidden="true">
+        <path data-f="under" d="M-250,806A370,66 0 0 0 490,806L170,822L474,772A370,66 0 1 0 -250,806Z" transform="translate(0 16)"/><path data-f="leaf" d="M490,800A370,66 0 1 1 420,762L130,800Z"/><path data-f="footF" d={far}/><path data-f="legF"/>
+        <path data-f="armF"/><path data-f="handF" d={paw(356.0, GROUND - 12.0, 0.9, 72.0)}/>
+        <path data-f="body"/>
+        <path data-f="seam1" fill="none" stroke-width="7"/><path data-f="shin"/>
+        <path data-f="foot" d={feet}/>
+        <path data-f="seam2" fill="none" stroke-width="7"/><path data-f="thigh"/>
+        <path data-f="seam3" fill="none" stroke-width="7"/><path data-f="arm"/><path data-f="hand" d={paw(252.0, GROUND - 9.0, 0.96, 78.0)}/>
+        <g data-f="skull">
+            <g data-f="eyeF"><circle data-f="eyeball" cx="338" cy="118" r="50"/><g data-f="pupF"><rect x="-21" y="-21" width="42" height="42" rx="7" fill="#173D2B"/><circle cx="10" cy="-10" r="6.5" fill="#fff"/></g></g>
+            <circle data-f="lidF" cx="338" cy="118" r="49" opacity="0"/>
+            <path data-f="throat"/><path data-f="palate"/><path data-f="tongue" fill="none" stroke="#FF6F61" stroke-width="36" stroke-linecap="round"/>
+            <path data-f="chin" d={CHIN}/><path data-f="head" d={HEAD}/>
+            <circle data-f="glow" cx="186" cy="318" r="30" fill="#FFCF5C" opacity="0"/>
+            <g data-f="eye"><circle data-f="iris" cx="258" cy="142" r="62"/><g data-f="pup"><rect x="-27" y="-27" width="54" height="54" rx="8" fill="#173D2B"/><circle cx="13" cy="-13" r="8.5" fill="#fff"/></g></g>
+            <g data-f="lids" opacity="0"><circle data-f="lid" cx="258" cy="142" r="61"/><path d="M224,140C238,166 278,166 292,140" fill="none" stroke="#173D2B" stroke-width="11" stroke-linecap="round"/></g>
+        </g>
+    </svg>;
+}

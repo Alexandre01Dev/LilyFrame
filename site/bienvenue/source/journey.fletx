@@ -1,0 +1,82 @@
+import sums.{mix, held, sine, cosine, ease};
+import lily.{Pose};
+import acting.{hump, leaps, swims, disco, waves, robot};
+import ways.{HOOP_Y, put, arrow, crouches, dives, bursts, hops, squashes, cheers, falls, landsThere};
+import cut.{Cut};
+
+// The journey: always the same place (a sun, three hills, a pond: setsWorld), each time made of something else, and never a change but through a pond or a hoop.
+
+export fun journeyCut(): Cut {
+    return Cut(
+        [31.585, 36.0, 40.0, 44.0, 48.0, 50.0, 52.0, 54.0, 58.0],
+        [0, 1, 2, 1, 2, 2, 2, 2, 1],
+        [0.0, 9.0, 27.0, 45.0, 74.0, 102.0, 130.0, 158.0, 179.0],
+        [0, 1, 10, 0, 5, 9, 6, 2, 0],
+        [0, 1, 2, 3, 4, 5, 6, 7, 8],
+        [0.0, 18.0, 36.0, 54.0, -1.0, -1.0, -1.0, 170.0, -1.0]);
+}
+/// Where she is and what she does at the beat b.
+export fun journeyActs(b: Float): Pose {
+    // a clear day
+    if (b < 32.0) { return falls(b); }
+    if (b < 33.0) { return landsThere(b); }
+    if (b < 34.0) { return cheers(b); }
+    if (b < 34.95) { return disco(b, 24.0); }
+    if (b < 35.25) { return crouches(0.0); }
+    if (b < 36.42) { return dives(b, 36.0, 0.0, 9.0); }
+    // ink
+    if (b < 37.4) { return bursts(b, 36.0, 9.0, 18.0); }
+    if (b < 38.95) { const p = waves(b, 24.0); p.x = 1800.0; return squashes(p, b, 37.4); }
+    if (b < 39.25) { return crouches(18.0); }
+    if (b < 40.75) { return hops(b, 40.0, 18.0, 36.0); }
+    // wool
+    if (b < 42.95) { const p = disco(b, 26.0); p.x = 3600.0; return squashes(p, b, 40.75); }
+    if (b < 43.25) { return crouches(36.0); }
+    if (b < 44.42) { return dives(b, 44.0, 36.0, 45.0); }
+    // the page of her drawings: she comes out of the pond, and is one
+    if (b < 45.4) { return bursts(b, 44.0, 45.0, 54.0); }
+    if (b < 47.0) { const p = Pose(); p.x = 100.0 * walked(b); return p; }
+    if (b < 47.25) { return crouches(walked(b)); }
+    if (b < 48.0) { const q: Float = (b - 47.25) / 0.75; const p = leaps(82.0 * ease(0.0, 0.7, q), -6.0); p.gueule = 0.4; return put(p, mix(walked(47.25), 74.0, q), mix(4.0, HOOP_Y, q) + 3.0 * q * (1.0 - q)); }
+    // three worlds in one flight
+    if (b < 54.0) {
+        const x: Float = 74.0 + 14.0 * (b - 48.0);
+        const y: Float = HOOP_Y + 0.7 * sine(3.14159265 * (b - 48.0));
+        if (b < 50.0) { return put(swims((b - 47.7) / 2.0, 84.0, -6.0), x, y); }
+        const p = leaps(82.0, -6.0);
+        if (b < 52.0) { p.spin = 360.0 * ease(50.5, 51.6, b); p.gueule = 0.4; }
+        else { p.m1y = -250.0; p.m1x = 60.0; p.m2x = -170.0; p.m2y = 20.0 + 40.0 * sine(b * 9.0); p.ferme = if (b > 52.7 && b < 53.5) 2.0 else 0.0; }
+        return put(p, x, y);
+    }
+    if (b < 54.85) { const q: Float = (b - 54.0) / 0.85; const p = leaps(82.0 * (1.0 - ease(0.2, 0.95, q)), -6.0); return put(p, mix(158.0, 170.0, q), mix(HOOP_Y, 4.0, q * q)); }
+    // the pocket console
+    if (b < 56.95) { const p = robot(b - 55.0 + 8.0, 0.0); p.x = p.x + 17000.0; return squashes(p, b, 54.85); }
+    if (b < 57.25) { return crouches(170.0); }
+    if (b < 58.42) { return dives(b, 58.0, 170.0, 179.0); }
+    // home, and out of the water as high as one can
+    const q: Float = held((b - 58.42) / 1.58, 0.0, 1.0);
+    const p = arrow(0.0);
+    p.spin = 300.0 * (1.0 - (1.0 - q) * (1.0 - q)); p.gueule = 0.5; p.ferme = if (q > 0.3) 2.0 else 0.0;
+    return put(p, 179.0, -5.0 + 62.0 * (1.0 - (1.0 - q) * (1.0 - q)));
+}
+/// On the page of her drawings, how far she has walked.
+fun walked(b: Float): Float { return 54.0 + 6.2 * held(b - 45.4, 0.0, 1.6) / 1.6; }
+/// From which side one looks, how high. It is the same for the two worlds of a crossing, so that they lie on each other.
+export fun journeySide(b: Float): Float {
+    if (b > 47.9 && b < 54.1) { return -41.0 - 10.0 * cosine(3.14159265 * (b - 48.0)); }
+    var side: Float = 20.0;
+    if (b < 33.4) { side = mix(34.0, 20.0, ease(32.0, 33.4, b)); }
+    // (from the side she is the drawing itself)
+    side = mix(side, 0.0, ease(43.0, 44.8, b) * (1.0 - ease(54.6, 55.4, b)));
+    if (b > 54.6) { side = 0.0; }
+    var behind: Float = ease(38.9, 39.75, b) * (1.0 - ease(40.45, 41.5, b));
+    if (b > 46.9) { behind = ease(46.95, 47.8, b) * (1.0 - ease(54.3, 55.3, b)); }
+    return mix(side, -51.0, behind);
+}
+export fun journeyHigh(b: Float): Float {
+    if (b < 33.0) { return mix(5.0, 58.0, 1.0 - ease(31.8, 32.8, b)); }
+    if (b > 58.8) { return mix(5.0, -15.0, ease(58.9, 59.8, b)); }
+    var over: Float = 0.0;
+    for (w in [36.0, 44.0, 58.0]) { const k: Float = ease(w - 1.15, w - 0.35, b) * (1.0 - ease(w + 0.40, w + 1.15, b)); if (k > over) { over = k; } }
+    return mix(5.0, 31.0, over);
+}
