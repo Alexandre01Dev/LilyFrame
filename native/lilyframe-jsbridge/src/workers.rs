@@ -316,6 +316,8 @@ pub fn op(world: &World, realm: i32, op: &str, arg: &str) -> Result<String, Stri
             }
             Ok(String::new())
         }
+        // Whether this world's page was lowered: asked as its messages are taken, for the page lowers it before it posts the next.
+        "lily.worker.lowered" => Ok(if world.link.borrow().as_ref().is_some_and(|l| l.lowered.load(Ordering::SeqCst)) { "1" } else { "0" }.into()),
         // Its script's text, given to its scope once, to run (0865-workers.js): kept by nothing of the bridge's after.
         "lily.worker.source" => Ok(world.link.borrow().as_ref().and_then(|l| l.source.lock().unwrap_or_else(|e| e.into_inner()).take()).unwrap_or_default()),
         // The worker's own scope closed itself: its thread ends after this turn.
@@ -518,6 +520,11 @@ fn run(
             if !lowered && link.lowered.load(Ordering::SeqCst) {
                 lowered = true;
                 call(js, c"__lily_insecure", "");
+            }
+            // (A test's worker, whose page is lowered and posts between the two.)
+            #[cfg(test)]
+            if label == "lowered late" {
+                std::thread::sleep(Duration::from_millis(120));
             }
             let due: Option<f64> = call(js, c"__lily_pump", &format!("{:.3}", now())).and_then(|t| t.trim().parse().ok());
             // SAFETY: as above.

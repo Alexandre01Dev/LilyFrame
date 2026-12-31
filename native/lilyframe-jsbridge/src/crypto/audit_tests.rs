@@ -492,6 +492,29 @@ fn a_page_that_lowers_itself_keeps_no_working_subtle() {
     assert_eq!(w.eval("[typeof crypto.subtle, isSecureContext].join()"), "undefined,false");
 }
 
+/// The same of a page that posts to its worker as it is lowered, whose worker has just looked whether it was and takes its messages
+/// next: what the page posted after is heard in a context that is no longer secure.
+#[test]
+fn a_page_lowered_as_its_worker_takes_its_messages_keeps_no_working_subtle() {
+    let w = World::at("https://example.com/", "");
+    let first = w.run(
+        r#"const code = `const S = crypto.subtle;
+             onmessage = async (m) => { let r; try { await S.digest('SHA-256', new Uint8Array(0)); r = 'digested'; } catch (e) { r = e.name; }
+               postMessage([m.data, r, isSecureContext, typeof crypto.subtle].join('+')); };`;
+           const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), { name: 'lowered late' });
+           globalThis.heard = []; globalThis.its = worker;
+           return await new Promise((resolve) => { worker.onmessage = (e) => { heard.push(e.data); resolve(e.data); }; worker.postMessage('first'); });"#,
+    );
+    assert_eq!(first, r#""first+digested+true+object""#);
+    // (It is woken, looks, and waits before it takes this one: meanwhile its page is lowered, and posts another.)
+    w.eval("its.postMessage('wakes'); 0");
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    w.call("__lily_load", r#"{"href":"http://example.com/"}"#);
+    w.eval("its.postMessage('after'); 0");
+    let after = w.run("for (let i = 0; i < 400 && heard.length < 3; i++) await new Promise((r) => setTimeout(r, 10)); return heard.find((h) => h.startsWith('after'));");
+    assert_eq!(after, r#""after+SecurityError+false+undefined""#);
+}
+
 /// R3, P4: an RSA private key mixed from two (n and d of one, primes and CRT of the other; n of one, the rest of the
 /// other; the CRT of the other) is refused; a changed d alone is taken (documented in cng.rs: the system signs by the
 /// CRT, and two d are valid, modulo φ(n) and modulo λ(n)).

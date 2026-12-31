@@ -391,11 +391,15 @@
     if (!wasmClone || !S.isArray(tokens)) return;
     for (let k = 0; k < tokens.length; k++) wasmClone.release('' + tokens[k]);
   };
+  // A worker whose page was lowered before it posted what was just taken: lowered before any of it is heard. (Its thread looks at
+  // each of its turns too, for a page that says nothing after; but a message could come between its look and the turn.)
+  let lowerInTime = () => {};
   // What waits for this realm's native ports, as tasks (at each pump: 07-window.js).
   portPoll = () => {
     if (!nativePorts.size) return;
     const r = hostCall('lily.port.take');
     if (!r) return;
+    lowerInTime();
     const nl = S.apply(S.indexOf, r, ['\n']);
     const list = hostParse(S.apply(S.slice, r, [0, nl]));
     let at = nl + 1;
@@ -673,6 +677,12 @@
         setClock(+now);
         hostCall('lily.port.adopt', o.port);
         const scope = G;
+        let lowered = o.secure !== true;
+        lowerInTime = () => {
+          if (lowered || hostCall('lily.worker.lowered') !== '1') return;
+          lowered = true;
+          hostFunctions.__lily_insecure();
+        };
         nativePorts.set(o.port, scope);
         let closed = false;
         receivers.set(scope, (m) => { if (!closed) fireEvent(scope, postedMessage('message', { data: m.data, ports: m.ports })); });
