@@ -19,6 +19,9 @@ mod memory_grant;
 mod web_animations;
 mod where_from;
 
+/// ARIA's attributes as properties of an element (03-html.js), against Chrome's list.
+mod aria;
+
 /// The console's text as V8 writes it, and LFJS_CONSOLE_DETAIL (07-window.js, 01-core.js's textOf).
 mod console;
 

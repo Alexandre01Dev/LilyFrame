@@ -70,6 +70,25 @@
       Object.defineProperty(cls.prototype, prop, { get: d.get, set: d.set, enumerable: true, configurable: true });
     }
   }
+  // ARIA's attributes as properties of every element (ARIA 1.3, "ARIA reflection"; the list is Chrome 152's, tests/aria.json):
+  // strings, null for one that is not there; null or undefined takes it away, and no value is checked. (Those whose value is an
+  // element or a list of them, `ariaLabelledByElements` and seven more, are not here.)
+  const ARIA = (
+    'Atomic AutoComplete Busy BrailleLabel BrailleRoleDescription Checked ColCount ColIndex ColSpan Current Description ' +
+    'Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation ' +
+    'Placeholder PosInSet Pressed ReadOnly Relevant Required RoleDescription RowCount RowIndex RowSpan Selected SetSize ' +
+    'Sort ValueMax ValueMin ValueNow ValueText ColIndexText RowIndexText'
+  ).split(' ').map((name) => 'aria' + name).concat('role');
+  // `read`: its value of what has it; `write`: its new one, null for none.
+  function ariaProperties(to, read, write) {
+    for (const name of ARIA) {
+      const own = { get [name]() { return read(this, name); }, set [name](v) { write(this, name, v === null || v === undefined ? null : String(v)); } };
+      Object.defineProperty(to, name, Object.getOwnPropertyDescriptor(own, name));
+    }
+    return to;
+  }
+  const ariaAttribute = (name) => (name === 'role' ? name : 'aria-' + name.slice(4).toLowerCase());
+  ariaProperties(Element.prototype, (e, name) => getA(e[ID], ariaAttribute(name)), (e, name, v) => { if (v === null) removeA(e[ID], ariaAttribute(name)); else setA(e[ID], ariaAttribute(name), v); });
   // An enumerated attribute: its keywords (the first the canonical form of each), the missing and invalid defaults.
   function enumerated(cls, prop, attr, keywords, missing = '', invalid = missing) {
     Object.defineProperty(cls.prototype, prop, {
@@ -1183,9 +1202,16 @@
     try { const states = new CustomStateSet(); customStates.set(states, [id, new Set()]); return states; } finally { makingStates = false; }
   }
   const internals = new WeakMap(); // element's wrapper -> its ElementInternals
+  // (What it says of its role and state by default: kept there, no attribute of the element's is written.)
+  let internalsAria = null;
+  const ariaOfInternals = () => {
+    const said = new WeakMap(); // an ElementInternals -> a Map of its own
+    return ariaProperties({}, (i, name) => said.get(i)?.get(name) ?? null, (i, name, v) => { if (!said.has(i)) said.set(i, new Map()); said.get(i).set(name, v); });
+  };
   function attachInternals(id) {
     if (internals.has(wrap(id))) throw fail('NotSupportedError', 'ElementInternals were already attached.');
     const i = {
+      __proto__: internalsAria ??= ariaOfInternals(),
       get shadowRoot() { const sr = shadowOf.get(id); return sr ? wrap(sr) : null; },
       get form() { return wrap(formOwner(id)); },
       setFormValue() {}, setValidity() {}, checkValidity: () => true, reportValidity: () => true,
