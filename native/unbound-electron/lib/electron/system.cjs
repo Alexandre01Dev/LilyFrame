@@ -12,6 +12,7 @@ const { Readable } = require('node:stream');
 const { spawn, spawnSync } = require('node:child_process');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 const { systemCommand } = require('../system-command.cjs');
+const { runWindows, startWindows } = require('../windows-shell.cjs');
 
 const MAC = process.platform === 'darwin';
 const WIN = process.platform === 'win32';
@@ -129,12 +130,23 @@ const screen = Object.assign(new EventEmitter(), {
 // shell
 // ---------------------------------------------------------------------------------------------------------------
 
+/** An address as given when it is one, with a scheme (a drive's letter is none), else null. */
+function externalAddress(url) {
+  const text = String(url);
+  try {
+    return new URL(text).protocol.length > 2 && !/^\s|[\0\r\n]/.test(text) ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 function openWithSystem(target) {
   return new Promise((resolve, reject) => {
-    const [cmd, args] = MAC ? ['/usr/bin/open', [target]] : WIN ? ['cmd.exe', ['/c', 'start', '""', target]] : ['xdg-open', [target]];
+    const cmd = MAC ? '/usr/bin/open' : WIN ? 'powershell.exe' : 'xdg-open';
     const file = commandPath(cmd);
     if (!file) return reject(new Error(`${cmd} not found`));
-    const child = spawn(file, args, { stdio: 'ignore', detached: true });
+    // (Never cmd.exe's `start`: it reads & and | in an address as the end of a command.)
+    const child = WIN ? startWindows('open', { target }) : spawn(file, [target], { stdio: 'ignore', detached: true });
     child.on('error', reject);
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} exited with ${code}`))));
     child.unref();
@@ -151,10 +163,12 @@ function uniqueIn(folder, name) {
 
 const shell = {
   openExternal(url) {
-    return openWithSystem(String(url));
+    const address = externalAddress(url);
+    return address === null ? Promise.reject(new Error('Invalid URL')) : openWithSystem(address);
   },
   openPath(p) {
-    return openWithSystem(String(p)).then(
+    // (Absolute: a path that begins with a dash is not an option of the system's command.)
+    return openWithSystem(path.resolve(String(p))).then(
       () => '',
       (e) => e.message,
     );
@@ -165,7 +179,7 @@ const shell = {
       const explorer = systemCommand('explorer.exe');
       if (explorer) spawn(explorer, [`/select,${p}`], { stdio: 'ignore', detached: true }).unref();
     }
-    else openWithSystem(path.dirname(String(p))).catch(() => {});
+    else openWithSystem(path.dirname(path.resolve(String(p)))).catch(() => {});
   },
   async trashItem(p) {
     const file = path.resolve(String(p));
@@ -176,8 +190,7 @@ const shell = {
       return;
     }
     if (WIN) {
-      const ps = `Add-Type -AssemblyName Microsoft.VisualBasic; $p = ${JSON.stringify(file)}; if (Test-Path -LiteralPath $p -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') }`;
-      if (run('powershell.exe', ['-NoProfile', '-Command', ps]) === null) throw new Error(`Failed to move item "${file}" to trash`);
+      if (runWindows('trash', { file }, { timeout: 30000 }).status !== 0) throw new Error(`Failed to move item "${file}" to trash`);
       return;
     }
     if (run('gio', ['trash', file]) === null) throw new Error(`Failed to move item "${file}" to trash`);
