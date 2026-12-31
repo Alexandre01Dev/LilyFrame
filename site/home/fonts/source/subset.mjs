@@ -1,4 +1,5 @@
 import {decode,encode} from './woff2.mjs'
+import {names,renamed,saidOf} from './names.mjs'
 import {readFileSync,writeFileSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 const root=new URL('../',import.meta.url)
@@ -11,6 +12,7 @@ for(const style of ['Regular','Medium','Italic']){
   // Use the untransformed glyph and advance tables for that face.
   const {file}=encode(data,style==='Medium'?'plain':'best')
   decode(file)
-  writeFileSync(new URL(name,root),file)
+  // Reduced, it is another version, and says so.
+  writeFileSync(new URL(name,root),renamed(file,saidOf(style,names(ttf))))
   console.log(name,original.length,file.length)
 }
