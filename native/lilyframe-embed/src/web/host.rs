@@ -700,8 +700,8 @@ struct Weight {
 }
 
 impl Weight {
-    /// (A heavy site, a player of films with its page, held 490 MB.)
-    const MOST: u64 = if cfg!(test) { 64 << 20 } else { 1 << 30 };
+    /// (froglet.run, a page of ours, reaches 1.3 GB.)
+    const MOST: u64 = if cfg!(test) { 64 << 20 } else { 2 << 30 };
     const SOON: Duration = Duration::from_millis(50);
     const LATE: Duration = Duration::from_millis(500);
 
