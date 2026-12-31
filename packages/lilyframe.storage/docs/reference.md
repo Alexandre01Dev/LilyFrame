@@ -10,7 +10,7 @@ Module `lilyframe.storage` · `storage.flet` · `role server`
 
 ### `lilyframe.storage.attachments`
 
-Mount owner-scoped POST /files/ and GET, HEAD and DELETE /files/{id} before starting the edge.
+Mount owner-scoped POST and GET /files/ and GET, HEAD and DELETE /files/{id} before starting the edge.
 
 **Signature**
 

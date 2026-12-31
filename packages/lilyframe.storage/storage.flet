@@ -1,7 +1,7 @@
 role server
 import lilyframe.backend.{adapter};
 
-/// Mount owner-scoped POST /files/ and GET, HEAD and DELETE /files/{id} before starting the edge.
+/// Mount owner-scoped POST and GET /files/ and GET, HEAD and DELETE /files/{id} before starting the edge.
 ///
 /// **Failure behavior**
 ///

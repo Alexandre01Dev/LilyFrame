@@ -107,6 +107,8 @@ def exercise(work):
         assert transfer(a,"GET",addr)==(200,data)
         assert transfer(a,"GET",addr,extra={"Range":"bytes=9-15"})==(206,data[9:16])
         assert transfer(b,"GET",addr)[0]==404
+        assert [f["id"] for f in json.loads(transfer(a,"GET","/files/")[1])["files"]]==[uploaded["id"]]
+        assert json.loads(transfer(b,"GET","/files/")[1])["files"]==[]
         assert transfer(a,"DELETE",addr)[0]==204
         assert transfer(a,"GET",addr)[0]==404
         if os.getenv("LILY_EXTRA_TESTS")=="1":

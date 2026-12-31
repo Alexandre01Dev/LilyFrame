@@ -55,6 +55,7 @@ collection(app, "/notes", notes, authenticated, readDraft, writeNote, changed);
 | /notes | GET, POST | Cursor page or create a draft. GET accepts after, limit, field and value. |
 | /notes/{id} | GET, PUT, DELETE | PUT and DELETE require ?revision=N. Stale writes return 409. |
 | /files/ | POST | Authenticated binary body. Returns the attachment id. |
+| /files/ | GET | The person's own attachments: id, size and time. |
 | /files/{id} | GET, HEAD, DELETE | Private file with range reads. |
 | /events, /socket | GET, WebSocket upgrade | Change notifications for this account. |
 | /openapi.json, /health | GET | Public notes contract and service status. |

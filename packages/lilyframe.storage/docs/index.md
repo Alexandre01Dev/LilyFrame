@@ -17,7 +17,7 @@ accounts(app);
 attachments("data/files", 8388608);
 ```
 
-Mount before calling serve from lilyframe.deploy. POST application/octet-stream to /files/ and retain the id and byte count. GET and HEAD support ranges. DELETE removes the file. The default limit is 8 MiB.
+Mount before calling serve from lilyframe.deploy. POST application/octet-stream to /files/ and retain the id and byte count. GET and HEAD support ranges. DELETE removes the file. GET /files/ lists the person's own files, the last one first. The default limit is 8 MiB.
 
 [Set up the project](setup.md) · [Read the example](examples/main.flet)
 
