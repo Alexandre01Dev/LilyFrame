@@ -2542,16 +2542,20 @@ impl View {
                 })
             });
         }
-        let mut moved = Vec::new();
+        // (Each kept by its node as it comes, `hold_motion`: what follows may give the page another tree, where nodes go by
+        // other numbers.)
+        let mut any = false;
         if self.animations.active() || self.animations.due(now) {
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // What the animations drive, no transition draws (CSS Transitions 1 §3).
         if self.transitions.masked != self.animations.driven {
             self.transitions.masked.clone_from(&self.animations.driven);
         }
         if self.transitions.active() || self.transitions.due(now) {
-            moved.extend(self.transitions.advance(now, &mut self.page));
+            let moved = self.transitions.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // What draws nothing asks for no frame: the page is woken for its next event.
         if let Some(at) = [self.animations.next_report(), self.transitions.next_report()].into_iter().flatten().min_by(f64::total_cmp) {
@@ -2563,27 +2567,45 @@ impl View {
         // A transition an animation drives ended under it: its end is the animations' own value, written over again.
         if std::mem::take(&mut self.transitions.ended_under_animation) {
             self.animations.rewrite();
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // An element drawn with another visibility is compiled again: the animations' values of this moment written
         // over what that restyled (its own values, under them), not drawn for a frame without them.
         let shown = self.draw_visibility_wanted();
         if shown {
             self.animations.rewrite();
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // An element given other declarations by an animation (its discrete properties) is compiled again: the same, the
         // animations' values written over what that restyled.
         let declared = self.draw_declarations_wanted();
         if declared {
             self.animations.rewrite();
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
             self.layers_changed();
         }
-        let any = shown || declared || !moved.is_empty();
+        any |= shown || declared;
+        if self.motion_stale.is_empty() {
+            return any;
+        }
+        // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
+        let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
+        for (n, fields) in near {
+            self.send_motion(n, fields);
+        }
+        any
+    }
+
+    /// What an animation or a transition gave nodes another value of, to be sent to the core (`motion_stale`), which follows a
+    /// node wherever a change of the page puts it. Whether there was any.
+    fn hold_motion(&mut self, moved: Vec<(usize, u32, bool)>) -> bool {
+        let any = !moved.is_empty();
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
             self.motion_stale_lays |= fields & !MOVES_ALONE != 0;
@@ -2601,14 +2623,6 @@ impl View {
                     }
                 }
             }
-        }
-        if self.motion_stale.is_empty() {
-            return any;
-        }
-        // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
-        let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
-        for (n, fields) in near {
-            self.send_motion(n, fields);
         }
         any
     }
@@ -4501,6 +4515,7 @@ impl View {
         remap_in_place(&mut self.sticky_offsets, &place);
         remap_in_place(&mut self.rest_look, &place);
         remap_in_place(&mut self.motion_stale, &place);
+        remap_in_place(&mut self.motion_core_transformed, &place);
         remap_in_place(&mut self.canvas_at, &place);
         remap_in_place(&mut self.media.at, &place);
         // The scripts' elements follow their nodes at their next call (`Scripts::sync_view_rebase`); several changes by
