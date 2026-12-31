@@ -1109,6 +1109,11 @@ impl Host for EngineHost<'_> {
         self.last_font = None;
     }
 
+    fn keeps_textures(&self) -> bool {
+        // (Windows's graphics device is let go of while nobody sees the page: `forget_graphics`.)
+        cfg!(target_os = "macos")
+    }
+
     fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
         let Some(unload) = self.e.optional.font_unload else { return };
         // The keys `font` makes for them.

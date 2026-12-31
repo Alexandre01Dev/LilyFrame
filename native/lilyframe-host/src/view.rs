@@ -304,6 +304,11 @@ pub trait Host: Textures {
     /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
     /// (a window resized through font sizes in vw makes new sizes at each width).
     fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
+    /// Whether a texture this host made (`replace_texture`) stays until it is forgotten by its key: the pixels it was
+    /// made of are let go of.
+    fn keeps_textures(&self) -> bool {
+        false
+    }
     /// The texture another graphics device of this process shares (`View::set_canvas_texture`), under `key`, in place of the
     /// one there; `changed`: drawn into since it was last asked for. 0 for a host that opens none.
     fn shared_texture(&mut self, _key: &str, _width: u32, _height: u32, _texture: &SharedTexture, _changed: bool) -> u32 {
@@ -7462,7 +7467,11 @@ impl View {
             host.shared_texture(&picture.key, picture.width, picture.height, texture, changed)
         } else if picture.uploaded != picture.version {
             picture.uploaded = picture.version;
-            host.replace_texture(&picture.key, picture.width, picture.height, &picture.rgba)
+            let texture = host.replace_texture(&picture.key, picture.width, picture.height, &picture.rgba);
+            if texture != 0 && host.keeps_textures() {
+                picture.rgba = Vec::new();
+            }
+            texture
         } else {
             host.texture(&picture.key, picture.width, picture.height, &mut || picture.rgba.clone())
         };
