@@ -4,6 +4,7 @@
 ; library. READ: what the library wrote for this document. OWN: where the page host makes its socket, and nothing else.
 ; FONTS: where its engine writes the fonts it makes of variable ones: plain files, no folder and no link (`host::watch` has
 ; an eye on how much).
+; No room is reserved on the disk: it would be taken without a byte written nor a length, which is how much is counted.
 ; MAIN, OPENED: the library's sockets. SERVICE: the one mach name its pictures go to. Each a real path, no link in it.
 ; The drivers are those of Apple's own processors. The tests add Homebrew's libpng and brotli for the kit of this Mac.
 ; What is refused is not written in the system's log: froglight asks for a preference it is refused once a second, and at
@@ -34,3 +35,4 @@
 (deny process-info* (with no-log))
 (allow process-info* (target self))
 (deny sysctl-read (with no-log) (sysctl-name-prefix "kern.procargs"))
+(when (defined? 'system-fcntl) (deny system-fcntl (with no-log) (fcntl-command F_PREALLOCATE)))

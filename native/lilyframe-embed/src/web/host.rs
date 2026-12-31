@@ -10,7 +10,7 @@ use std::ffi::{CString, c_char, c_void};
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
@@ -683,7 +683,7 @@ impl Fonts {
         // (What the files are is not looked at, and a link would not be followed.)
         for file in std::fs::read_dir(&self.folder).into_iter().flatten().flatten().take(Self::MOST_FILES as usize + 1) {
             files += 1;
-            held += file.metadata().map_or(0, |m| m.len());
+            held += file.metadata().map_or(0, |m| m.len().max(m.blocks().saturating_mul(512)));
         }
         // (A file that grows says nothing: as long as there is one, it is looked at again.)
         let late = self.next.map_or(Self::SOON, |next| (next * 2).min(Self::LATE));
@@ -915,6 +915,7 @@ mod tests {
         refused("a link", symlink("/etc", fonts.join("l")));
         refused("a second name", std::fs::hard_link(kit.join("froglight"), fonts.join("h")));
         refused("a socket", UnixListener::bind(fonts.join("s")).map(|_| ()));
+        refused("room of the disk without a byte written", reserve(&fonts.join("made.ttf"), 1 << 20));
         refused("a file taken away", std::fs::rename(given.join("page"), fonts.join("page")));
         refused("a file put elsewhere", std::fs::rename(fonts.join("made.ttf"), given.join("made.ttf")));
         for elsewhere in [&place, &place.join("f"), &place.join("o"), &given, &kit, &std::env::temp_dir(), Path::new("/tmp")] {
@@ -928,6 +929,19 @@ mod tests {
         refused("this machine", std::net::TcpStream::connect(("127.0.0.1", port)).map(|_| ()));
         refused("a server", std::net::TcpListener::bind("127.0.0.1:0").map(|_| ()));
         println!("as the wall says");
+    }
+
+    /// Room on the disk after a file's end, which its length does not say.
+    fn reserve(file: &Path, bytes: i64) -> std::io::Result<()> {
+        const F_PREALLOCATE: i32 = 42;
+        /// Its flags (all of it), from where (its end), an offset, a length, and what was given.
+        #[repr(C)]
+        struct Store(u32, i32, i64, i64, i64);
+        let mut store = Store(4, 3, 0, bytes, 0);
+        let file = std::fs::OpenOptions::new().write(true).open(file)?;
+        // SAFETY: our descriptor, and what this request reads and writes, whole.
+        let done = unsafe { fcntl(file.as_raw_fd(), F_PREALLOCATE, &raw mut store) };
+        if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
     }
 
     #[test]
@@ -961,6 +975,12 @@ mod tests {
         assert_eq!(fonts.next, Some(Fonts::SOON));
         std::fs::remove_file(place.made_fonts().join("a")).unwrap();
         assert_eq!((fonts.look(), fonts.next), (None, None));
+        // Room taken that the file's length does not say.
+        sized("b", 0);
+        reserve(&place.made_fonts().join("b"), 1 << 20).unwrap();
+        fonts.look();
+        assert!(fonts.held >= 1 << 20);
+        std::fs::remove_file(place.made_fonts().join("b")).unwrap();
         for i in 0..=Fonts::MOST_FILES {
             sized(&i.to_string(), 0);
         }
