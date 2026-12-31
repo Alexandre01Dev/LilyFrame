@@ -1418,7 +1418,11 @@
   // The modules this page has or has looked for, by their names (its module map): each is asked for and run once, whatever
   // names it first, a script element or an import; false for one that is not there, not looked for again (Chromium 152).
   const modulesHad = new Map();
-  const missingErrors = new WeakSet();
+  const missingErrors = new WeakMap(); // the error of a module that did not come -> its address
+  // (Its script does not run, and no event of the window's says so: the console does, with the file and the script. Without it
+  // a page came up without what its script makes, and nothing told why.)
+  const saysMissing = (src, e) =>
+    hostCall('console', ['error', `Failed to load the module ${missingErrors.get(e)}: the ${src === null ? 'inline script' : `script ${src}`} that imports it does not run.`]);
   // The module the engine has just asked the host for itself, in vain (`__lily_module_place`): not asked for again.
   let askedInPlace = null;
   // What came of a module the page has, for one more script that names it: an import of it by its very name (no import map
@@ -1443,8 +1447,9 @@
     const there = code !== undefined && code !== null;
     modulesHad.set(url, there);
     if (there) return code;
-    const error = new TypeError(`Failed to fetch dynamically imported module: ${url.startsWith('/') && /^https?:/i.test(currentURL()) ? new URL(url, currentURL()).href : url}`);
-    missingErrors.add(error);
+    const address = url.startsWith('/') && /^https?:/i.test(currentURL()) ? new URL(url, currentURL()).href : url;
+    const error = new TypeError(`Failed to fetch dynamically imported module: ${address}`);
+    missingErrors.set(error, address);
     throw error;
   };
   // Scripts a page from the web will load soon, asked of the host now, all at once (`script.ahead`): its Electron main
@@ -1551,7 +1556,7 @@
       // (A module that imports one that is not there does not run: its script's `error` event says so, not the window's.)
       if (had) {
         const told = (kind) => queueTask(() => fireLoadOrError(id, kind));
-        moduleAgain(name).then(() => told('load'), (e) => { if (missingErrors.has(e)) return told('error'); reportException(e); told('load'); });
+        moduleAgain(name).then(() => told('load'), (e) => { if (missingErrors.has(e)) { saysMissing(src, e); return told('error'); } reportException(e); told('load'); });
       } else {
         const evaluation = evalScript(code, name, module, asked);
         // A module evaluates to a promise: its rejection is the module script's error.
@@ -1560,6 +1565,7 @@
     } catch (e) {
       whole = !module || !missingErrors.has(e);
       if (whole) reportException(e);
+      else saysMissing(src, e);
     }
     foreignRuns = outer;
     if (!whole) return missing();
