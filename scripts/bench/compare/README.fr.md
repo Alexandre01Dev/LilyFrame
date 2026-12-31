@@ -30,6 +30,8 @@ médiane, le 95e centile (à partir de 20 valeurs), la plus petite et la plus gr
 
 ## Ce qu'il ne dit pas
 
+- Les douze images de Lantern et quelques-uns de ses mots ont changé le 1er janvier 2027 : une mare à la place des bateaux. Les
+  images gardent leur taille, 1600 sur 1067, et leur poids à 3 % près. Les chiffres publiés avant ont été pris avec les premières.
 - **La réponse et les à-coups sont lus dans la page**, par un script ajouté de la même façon pour chaque moteur. Il manque donc le
   trajet d'une vraie touche, du clavier à la page, et celui de l'image finie jusqu'à l'écran. Le geste est fait par script. Une
   page en **Froglet pur n'a donc pas ces chiffres** : elle n'exécute aucun JavaScript.
