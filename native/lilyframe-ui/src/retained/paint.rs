@@ -47,6 +47,13 @@
 //! the list allocates nothing; see [`UiDocument::paint`].
 #![forbid(unsafe_code)]
 
+mod stretches;
+
+pub(crate) use stretches::Stretches;
+#[cfg(test)]
+pub(crate) use stretches::AsInAProgram;
+use stretches::Turn as StretchTurn;
+
 use super::parts::Part;
 use super::space::{Around, Map4, Space};
 use super::{Corners, NodeId, Radii, Rect, Slot, Style, UiDocument};
@@ -177,7 +184,7 @@ pub struct PaintCounts {
 
 /// How far a slot's subtree reaches, top and bottom, where its parent lays it out (nothing in it: +inf, -inf): what
 /// cannot show is passed over without walking it (`Painter::out_of_band`, `Painter::unseen`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Extent {
     /// Its own box with its in-flow content's.
     flow: (f64, f64),
@@ -193,12 +200,16 @@ pub(crate) struct Extent {
     moved: bool,
     /// So does an absolute box whose containing block is above it: neither its clips nor its scroll are.
     loose: bool,
+    /// It holds a stacking context of its own stacking context in another layer than 0 (`Painter::gather`).
+    raised: bool,
+    /// How many nodes there are in it, itself counted.
+    nodes: u32,
 }
 
 impl Default for Extent {
     fn default() -> Extent {
         let nowhere = (f64::INFINITY, f64::NEG_INFINITY);
-        Extent { flow: nowhere, whole: nowhere, layered: false, outlined: false, fixed: false, moved: false, loose: false }
+        Extent { flow: nowhere, whole: nowhere, layered: false, outlined: false, fixed: false, moved: false, loose: false, raised: false, nodes: 1 }
     }
 }
 
@@ -213,10 +224,14 @@ impl Extent {
 #[derive(Debug, Default)]
 pub(crate) struct Extents {
     found_at: Option<(u64, u64)>,
+    /// What was counted of the document's changes then (`changes::Changes`), and its root: from there, only what changed is
+    /// found again. None when boxes were in columns or in depth: what a box is there may change with others.
+    since: Option<(u32, Option<u32>)>,
     budget: CommandBudget,
     of: Vec<Extent>,
-    /// The walk's own, kept so that a warm document finds them without allocating.
-    stack: Vec<(u32, bool)>,
+    /// The walk's own, kept so that a warm document finds them without allocating: a slot, whether what is in it is found, and
+    /// whether the box around it changed itself.
+    stack: Vec<(u32, bool, bool)>,
 }
 
 /// What a display list may hold ([`UiDocument::command_budget`]): its `Text` commands against its text, every other
@@ -417,6 +432,8 @@ struct Counting<'a, S: PaintSink> {
     /// What reached the sink since a block's runs began to be set (`UiDocument::paint_runs_cached`), to draw them
     /// again from the cache: None when nothing is being kept.
     tape: Option<Vec<Taped>>,
+    /// What reached the sink of a stretch of the list being kept (`stretches`).
+    stretch: Option<stretches::Tape>,
 }
 
 /// A command or glyph as it reached the sink (moved), kept for a block's runs (`CachedRuns`).
@@ -595,6 +612,9 @@ impl<S: PaintSink> Counting<'_, S> {
         if let Some(tape) = self.tape.as_mut() {
             tape.push(Taped::Command(command));
         }
+        if let Some(own) = self.stretch.as_mut() {
+            own.commands.push(command);
+        }
         self.sink.command(command);
     }
 
@@ -609,6 +629,9 @@ impl<S: PaintSink> Counting<'_, S> {
         };
         if let Some(tape) = self.tape.as_mut() {
             tape.push(Taped::Glyph(glyph));
+        }
+        if let Some(own) = self.stretch.as_mut() {
+            own.glyphs.push(glyph);
         }
         self.sink.glyph(glyph);
     }
@@ -822,15 +845,37 @@ impl UiDocument {
 
     #[inline(never)]
     fn find_extents(&self, extents: &mut Extents) {
-        let Extents { found_at, budget, of, stack } = extents;
-        of.clear();
+        // (In columns, or in depth, a box's place is not its own matter alone.)
+        let plain = self.multicols == 0 && self.space().is_none();
+        let since = extents.since.filter(|&(_, root)| plain && root == self.root && extents.of.len() <= self.slots.len()).map(|(since, _)| since);
+        self.find_extents_since(extents, since);
+        #[cfg(test)]
+        if since.is_some() && stretches::VERIFY.get() {
+            let mut whole = Extents::default();
+            self.find_extents_since(&mut whole, None);
+            for (slot, own) in self.slots.iter().enumerate().filter(|(_, own)| own.node.is_some()) {
+                assert_eq!(extents.of[slot], whole.of[slot], "slot {slot} ({:?}), found from what changed", own.generation);
+            }
+        }
+        extents.since = plain.then_some((self.changes.now(), self.root));
+        extents.budget = self.command_budget();
+        extents.found_at = Some((self.scene_revision, self.document_revision));
+    }
+
+    /// The extents of the slots that changed after `since`, and of those they are in, the others standing; of all: None.
+    fn find_extents_since(&self, extents: &mut Extents, since: Option<u32>) {
+        let Extents { of, stack, .. } = extents;
+        if since.is_none() {
+            of.clear();
+        }
         of.resize(self.slots.len(), Extent::default());
-        if let Some(root) = self.root {
+        let changed = |at: u32| since.is_none_or(|since| at > since);
+        if let Some(root) = self.root.filter(|&root| changed(self.changes.within(root))) {
             // Post-order without recursion: a slot is summed once its children are.
             stack.clear();
-            stack.push((root, false));
+            stack.push((root, false, true));
             let mut steps = self.slots.len().saturating_mul(2) + 2;
-            while let Some((slot, done)) = stack.pop() {
+            while let Some((slot, done, around)) = stack.pop() {
                 steps = match steps.checked_sub(1) {
                     Some(s) => s,
                     None => break,
@@ -840,11 +885,15 @@ impl UiDocument {
                     of[slot as usize] = self.extent_of(slot, node, of);
                     continue;
                 }
-                stack.push((slot, true));
+                stack.push((slot, true, false));
+                // (What a box is follows from the one around it too, a `display: contents` between them aside.)
+                let itself = changed(self.changes.own(slot)) || around && self.styles[slot as usize].layout.display == Display::Contents;
                 let mut child = node.first_child;
                 let mut count = self.live_count;
                 while let Some(c) = child {
-                    stack.push((c, false));
+                    if itself || changed(self.changes.within(c)) {
+                        stack.push((c, false, itself));
+                    }
                     count = match count.checked_sub(1) {
                         Some(n) => n,
                         None => break,
@@ -853,8 +902,6 @@ impl UiDocument {
                 }
             }
         }
-        *budget = self.command_budget();
-        *found_at = Some((self.scene_revision, self.document_revision));
     }
 
     /// How far down from its top the lines of a text leaf that is a box of its own can reach, more than they do: what
@@ -902,13 +949,19 @@ impl UiDocument {
         };
         let (mut flow, mut whole) = (set, set);
         let (mut layered, mut outlined, mut fixed, mut moved, mut loose) = (false, style.outline, false, false, false);
+        let (mut raised, mut nodes) = (false, 1_u32);
         let mut child = node.first_child;
         let mut count = self.live_count;
         while let Some(c) = child {
             let layout = &self.styles[c as usize].layout;
+            let layer = self.layer(c);
+            raised |= match layer {
+                Layer::Context(z) => z != 0,
+                _ => of[c as usize].raised,
+            };
+            nodes = nodes.saturating_add(of[c as usize].nodes);
             if layout.display != Display::None {
                 let inside = &of[c as usize];
-                let layer = self.layer(c);
                 if layer == Layer::Flow {
                     flow = join(flow, inside.flow);
                 }
@@ -946,10 +999,29 @@ impl UiDocument {
         moved |= self.space().is_some_and(|space| space.plane(slot).is_some());
         fixed |= style.layout.position == Position::Fixed;
         moved |= style.layout.position == Position::Sticky;
-        Extent { flow, whole, layered, outlined, fixed, moved, loose }
+        Extent { flow, whole, layered, outlined, fixed, moved, loose, raised, nodes }
     }
 
     pub fn paint(&self, sink: &mut impl PaintSink) -> PaintCounts {
+        let counts = self.paint_from(sink, Stretches::taken(self));
+        #[cfg(test)]
+        if stretches::VERIFY.get() {
+            stretches::VERIFY.set(false);
+            let (mut again, mut whole) = (DisplayList::default(), DisplayList::default());
+            let from_kept = self.paint_from(&mut again, Stretches::taken(self));
+            let painted = self.paint_from(&mut whole, Stretches::default());
+            // (What is not a number is the same written.)
+            if (from_kept, &again) != (painted, &whole) && format!("{from_kept:?}{again:?}") != format!("{painted:?}{whole:?}") {
+                let at = again.commands.iter().zip(&whole.commands).position(|(a, b)| a != b).unwrap_or(again.commands.len().min(whole.commands.len()));
+                let near = |list: &DisplayList| format!("{:?}", &list.commands[at.saturating_sub(3).min(list.commands.len())..(at + 3).min(list.commands.len())]);
+                panic!("the list from what was kept is not the page's painted whole: {from_kept:?} for {painted:?}, from command {at}\n kept {}\n whole {}", near(&again), near(&whole));
+            }
+            stretches::VERIFY.set(true);
+        }
+        counts
+    }
+
+    fn paint_from(&self, sink: &mut impl PaintSink, stretches: Stretches) -> PaintCounts {
         let extents = self.extents();
         let budget = extents.budget;
         let mut painter = Painter {
@@ -971,6 +1043,7 @@ impl UiDocument {
                 passes: PARTS_WORK / self.live_count.saturating_add(budget.text).max(1),
                 parts_room: PARTS_COMMANDS,
                 tape: None,
+                stretch: None,
             },
             frames: [NO_FRAME; DEPTH],
             pending: [(0, false, Map::IDENTITY); DEPTH],
@@ -988,6 +1061,7 @@ impl UiDocument {
             around: Around::default(),
             starts: Vec::new(),
             part: None,
+            stretches,
             #[cfg(test)]
             visits: 0,
         };
@@ -1010,7 +1084,9 @@ impl UiDocument {
         if let Ok(mut kept) = self.paint_layers.try_borrow_mut() {
             *kept = std::mem::take(&mut painter.gathered);
         }
-        painter.out.counts
+        let counts = painter.out.counts;
+        std::mem::take(&mut painter.stretches).given_back(self, !counts.over_budget);
+        counts
     }
 
     /// The commands a display list of this document may hold: [`COMMANDS_PER_NODE`] for each live node, one for each
@@ -1028,10 +1104,15 @@ impl UiDocument {
     pub fn command_budget(&self) -> CommandBudget {
         // A line more for each leaf: an empty one (an empty textarea's) still draws its line, which a page whose only
         // text it was found refused whole.
-        let text = (0..self.slots.len())
-            .filter(|&slot| self.slots[slot].node.is_some())
-            .map(|slot| self.texts[slot].len().saturating_add(usize::from(self.styles[slot].text.is_some())))
-            .fold(0, usize::saturating_add);
+        let text = self.text_weight;
+        #[cfg(test)]
+        {
+            let whole = (0..self.slots.len())
+                .filter(|&slot| self.slots[slot].node.is_some())
+                .map(|slot| self.texts[slot].len().saturating_add(usize::from(self.styles[slot].text.is_some())))
+                .fold(0, usize::saturating_add);
+            assert_eq!(text, whole, "the bytes of the document's text, counted as they changed");
+        }
         CommandBudget {
             others: self.live_count.saturating_mul(COMMANDS_PER_NODE).saturating_add(COMMANDS_PAST_NODES),
             text,
@@ -1252,6 +1333,7 @@ impl UiDocument {
             passes: 0,
             parts_room: 0,
             tape: None,
+            stretch: None,
         };
         let turn = Turn::of(self.styles[slot as usize].layout.writing_mode, content_box, Map::IDENTITY);
         self.set_runs(slot, content_box, turn, &mut out, Some(&mut told));
@@ -1815,6 +1897,7 @@ impl UiDocument {
             passes: 0,
             parts_room: 0,
             tape: Some(Vec::new()),
+            stretch: None,
         };
         self.paint_runs(slot, content_box, &mut set);
         let (all, refused) = (set.tape.take().unwrap_or_default(), set.counts.over_budget);
@@ -3669,6 +3752,8 @@ struct Painter<'d, 'a, S: PaintSink> {
     starts: Vec<(u32, Map)>,
     /// The part of the innermost box drawn in parts the walk is in (`parts`).
     part: Option<Part>,
+    /// What the last paint gave of the boxes nothing changed in.
+    stretches: Stretches,
     #[cfg(test)]
     visits: usize,
 }
@@ -4123,7 +4208,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                     self.flow(current, depth + 1);
                 }
             } else if self.document.layer(current) == Layer::Flow && !self.out_of_band(current, depth) {
-                self.flow_box(current, depth);
+                self.in_turn(current, depth, StretchTurn::Flow, |painter| painter.flow_box(current, depth));
             }
             child = self.next_sibling(current, &mut steps);
         }
@@ -4238,20 +4323,25 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             match self.document.layer(current) {
                 _ if self.unseen(current, depth) => {}
                 Layer::Context(0) => {
-                    self.context(current, depth + 1, Some(depth));
+                    self.in_turn(current, depth, StretchTurn::Placed, |painter| painter.context(current, depth + 1, Some(depth)));
                 }
                 Layer::Context(_) => {}
-                Layer::Positioned => self.positioned_box(current, depth),
+                Layer::Positioned => self.in_turn(current, depth, StretchTurn::Placed, |painter| painter.positioned_box(current, depth)),
                 Layer::Flow => {
-                    if self.extents.of.get(current as usize).is_none_or(|extent| extent.layered)
-                        && let Some(mark) = self.enter_unpainted(current, depth)
-                    {
-                        self.positioned(current, depth + 1);
-                        self.leave(mark);
+                    if self.extents.of.get(current as usize).is_none_or(|extent| extent.layered) {
+                        self.in_turn(current, depth, StretchTurn::Placed, |painter| painter.positioned_inside(current, depth));
                     }
                 }
             }
             child = self.next_sibling(current, &mut steps);
+        }
+    }
+
+    /// `positioned`'s step for an in-flow box: the positioned ones inside it.
+    fn positioned_inside(&mut self, current: u32, depth: usize) {
+        if let Some(mark) = self.enter_unpainted(current, depth) {
+            self.positioned(current, depth + 1);
+            self.leave(mark);
         }
     }
 
@@ -4383,7 +4473,8 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             open = level + 1;
         }
         if entered && !self.unseen(context, depth + between) {
-            self.context(context, depth + between + 1, Some(depth + between));
+            let around = depth + between;
+            self.in_turn(context, around, StretchTurn::Placed, |painter| painter.context(context, around + 1, Some(around)));
         }
         open
     }
@@ -4423,7 +4514,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                     }
                 }
                 _ => {
-                    if depth + 2 < DEPTH && self.visible_inside(current) && !self.gather(current, depth + 1, sign, base) {
+                    if depth + 2 < DEPTH
+                        && self.extents.of.get(current as usize).is_none_or(|extent| extent.raised)
+                        && self.visible_inside(current)
+                        && !self.gather(current, depth + 1, sign, base)
+                    {
                         return false;
                     }
                 }

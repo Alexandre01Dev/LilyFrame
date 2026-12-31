@@ -129,6 +129,9 @@ impl UiDocument {
             self.anchor_dirty.try_reserve(1).map_err(|_| ScrollError::AllocationFailed)?;
             self.anchor_dirty.push(node.slot);
         }
+        if self.scroll_of(node.slot) != (x, y) {
+            self.note_scrolled(node.slot);
+        }
         match (index, x == 0.0 && y == 0.0) {
             (Ok(index), true) => {
                 self.scrolls.remove(index);
@@ -365,7 +368,9 @@ impl UiDocument {
     /// After a batch: forget the offsets of removed nodes, and clamp the others to how far their nodes scroll now.
     pub(super) fn clamp_scrolls(&mut self) {
         let mut scrolls = std::mem::take(&mut self.scrolls);
+        let mut moved = Vec::new();
         scrolls.retain_mut(|entry| {
+            let was = (entry.x, entry.y);
             let live = self
                 .slots
                 .get(entry.slot as usize)
@@ -379,8 +384,12 @@ impl UiDocument {
                 [(0.0, 0.0); 2]
             };
             (entry.x, entry.y) = (entry.x.clamp(across.0, across.1), entry.y.clamp(down.0, down.1));
+            if was != (entry.x, entry.y) && live {
+                moved.push(entry.slot);
+            }
             entry.x != 0.0 || entry.y != 0.0
         });
         self.scrolls = scrolls;
+        moved.into_iter().for_each(|slot| self.note_scrolled(slot));
     }
 }

@@ -445,6 +445,10 @@ fn reading_the_display_list_allocates_nothing_and_is_refused_from_a_callback() {
     let (status, info) = doc.read_paint(u32::MAX, u32::MAX);
     assert_eq!(status, OK);
     assert_eq!(info.glyph_count, 40 * 15);
+    // (The second paint keeps what the first gave.)
+    let _once = crate::retained::AsInAProgram::begin();
+    assert_eq!(doc.read_paint(u32::MAX, u32::MAX), (OK, info));
+    assert_eq!(doc.read_paint(u32::MAX, u32::MAX), (OK, info));
     let before = allocations();
     for _ in 0..50 {
         assert_eq!(doc.read_paint(u32::MAX, u32::MAX), (OK, info));
