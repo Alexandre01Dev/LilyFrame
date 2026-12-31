@@ -444,7 +444,7 @@ const h2Sessions = new Map();
 
 function liveSession(origin) {
   const s = h2Sessions.get(origin);
-  if (s && !s.closed && !s.destroyed) return s;
+  if (s && !s.closed && !s.destroyed && !s.unboundSocket.destroyed) return s;
   if (s) h2Sessions.delete(origin);
   return null;
 }
@@ -460,6 +460,10 @@ function adoptSession(origin, socket) {
     if (!session.destroyed) session.setLocalWindowSize(H2_SESSION_WINDOW);
   });
   session.unboundActive = 0;
+  // (Whether its server has been heard on it, what Chromium's SpdySession::IsReused reads: see lostRequest.)
+  session.unboundHeard = false;
+  session.once('remoteSettings', () => (session.unboundHeard = true));
+  session.unboundSocket = socket;
   const drop = () => {
     if (h2Sessions.get(origin) === session) h2Sessions.delete(origin);
   };
@@ -773,10 +777,29 @@ function streamAnswerOf(status, statusText, pairs, source, upper) {
   return { status, statusText: statusText || '', headers, setCookies, stream, length };
 }
 
+/** How many times a request its server refused is sent again (http_network_transaction.cc, kMaxRetryAttempts). */
+const REFUSED_AGAIN = 2;
+
 /** A failure a request on a connection kept alive or shared may meet when the server closed it meanwhile: sent again. */
 function staleConnection(e) {
   const code = String((e && e.code) || '');
   return ['ECONNRESET', 'EPIPE', 'ERR_HTTP2_GOAWAY_SESSION', 'ERR_HTTP2_INVALID_SESSION', 'ERR_HTTP2_STREAM_CANCEL', 'UNBOUND_REFUSED_STREAM'].includes(code);
+}
+
+/**
+ * Whether a request over HTTP/2 that ended before its answer is sent again, as HttpNetworkTransaction does (measured
+ * beside Chromium 152): a stream its server refused was not looked at, and is (REFUSED_STREAM, or a GOAWAY that leaves
+ * it out); one whose connection went away is when that connection had been heard before the request (`heard`), for its
+ * server may have closed it meanwhile; one reset for any other reason is not. Node says a refused stream by an `error`
+ * of its own code and a connection that closed by `close` alone: both are read here.
+ */
+function lostRequest(session, stream, heard, e) {
+  const { constants } = require('node:http2');
+  if (stream.rstCode === constants.NGHTTP2_REFUSED_STREAM) return Object.assign(e, { code: 'UNBOUND_REFUSED_STREAM', unboundStale: true });
+  const code = String(e.code || '');
+  const gone = session.destroyed || session.unboundSocket.destroyed || code === 'ECONNRESET' || code === 'EPIPE';
+  e.unboundStale = gone ? heard : staleConnection(e);
+  return e;
 }
 
 const timedOut = () => Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
@@ -876,6 +899,7 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
     if (priority && headers.priority === undefined) headers.priority = priority;
     session.unboundActive++;
     session.ref();
+    const heard = session.unboundHeard;
     let stream;
     try {
       stream = session.request(headers, { endStream: payload === null });
@@ -923,16 +947,17 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
       answerOf(status, '', pairs, chunks, upper).then((a) => finish(null, a), (e) => finish(e));
     });
     stream.on('error', (e) => {
-      if (!status) e.unboundStale = staleConnection(e);
-      finish(status ? cutShort(e) : e);
+      finish(status ? cutShort(e) : lostRequest(session, stream, heard, e));
     });
     stream.on('close', () => {
       session.unboundActive--;
       if (!session.unboundActive) session.unref();
       if (opts.stream) done();
       if (!settled && !status) {
-        const refused = stream.rstCode === constants.NGHTTP2_REFUSED_STREAM;
-        finish(Object.assign(new Error(`the HTTP/2 stream was reset (${stream.rstCode})`), { code: refused ? 'UNBOUND_REFUSED_STREAM' : 'ECONNRESET', unboundStale: refused }));
+        const e = new Error(`the HTTP/2 stream was reset (${stream.rstCode})`);
+        lostRequest(session, stream, heard, e);
+        if (!e.code) e.code = 'ECONNRESET';
+        finish(e);
       }
     });
     if (payload !== null) stream.end(payload);
@@ -977,14 +1002,14 @@ async function send(url, init = {}) {
  * (one connection per origin, shared), else HTTP/1.1 on a connection kept alive; with exactly the headers given (after
  * Host, Connection, Content-Length and a reload's Cache-Control: `cache` 'validate' or 'bypass', wireHeaders), its
  * redirects not followed (respond follows them, through the session). A request on a connection the server had closed
- * meanwhile is sent again once, as HttpNetworkTransaction resends it. Answers { status, statusText, headers,
+ * meanwhile is sent again once, one its server refused twice (REFUSED_AGAIN), as HttpNetworkTransaction resends them. Answers { status, statusText, headers,
  * setCookies, bytes }, its body decoded (decodeBody: its Content-Encoding and Content-Length go). Throws what the
  * connection throws (ECONNREFUSED, ENOTFOUND, a certificate's error, ETIMEDOUT after REQUEST_TIMEOUT_MS, an AbortError
  * when `signal` aborts, its connection's request cut); netError names it. With `stream` (the main process's own
  * requests: net.fetch, net.request), it answers as soon as the headers come, its body a Readable `stream` for `bytes`
  * (streamAnswerOf), as Electron's net streams a response.
  */
-async function nodeSend(url, { method = 'GET', headers = {}, body = null, cache = null, signal = null, stream = false, heard = null } = {}, again = false) {
+async function nodeSend(url, { method = 'GET', headers = {}, body = null, cache = null, signal = null, stream = false, heard = null } = {}, again = 0) {
   const u = new URL(url);
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw Object.assign(new Error(`not an address of the web: ${url}`), { code: 'ERR_UNKNOWN_URL_SCHEME' });
   if (u.port !== '' && RESTRICTED_PORTS.has(Number(u.port))) throw Object.assign(new Error(`bad port: ${url}`), { code: 'ERR_UNSAFE_PORT' });
@@ -1013,7 +1038,8 @@ async function nodeSend(url, { method = 'GET', headers = {}, body = null, cache 
       if (probing.get(origin) === sent) probing.delete(origin);
     }
   } catch (e) {
-    if (!again && e && e.unboundStale && !(signal && signal.aborted)) return nodeSend(url, { method, headers, body, cache, signal, stream, heard }, true);
+    const most = e && e.code === 'UNBOUND_REFUSED_STREAM' ? REFUSED_AGAIN : 1;
+    if (e && e.unboundStale && again < most && !(signal && signal.aborted)) return nodeSend(url, { method, headers, body, cache, signal, stream, heard }, again + 1);
     throw e;
   }
 }
