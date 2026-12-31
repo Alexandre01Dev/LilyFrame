@@ -1025,6 +1025,16 @@ not sent again, and what a `javascript:` address writes, which is not shown).
 - **What is sent**: the request is the asking document's, not the page around's: its address is the referrer, by its own
   policy or the link's, its site what `SameSite` is judged by, at each address the request is sent on to; `null` for a page
   with no origin. The answer is judged (`X-Frame-Options`, `frame-ancestors`) before a byte of it is read by the page.
+- **A page's Content-Security-Policy holds for what this process asks for it.** The policies of its answer's headers judge
+  each of its requests, and each iframe's by its own document's: scripts, sheets, pictures, fonts, films, workers, iframes,
+  its `fetch`es and its beacons, again at every address a redirect leads to. One that is refused is not made, fails with
+  `ERR_BLOCKED_BY_CSP`, and the console says so in Chromium 159's words. A scheme registered `bypassCSP` is out of its
+  reach. Not yet:
+  - what only the page knows: an inline script, an `on…` attribute, a `javascript:` address and `eval` run whatever the
+    policy says, and a script, sheet or worker whose list has a nonce, a hash or `'strict-dynamic'` is let through;
+  - a policy in a `<meta http-equiv>`, `form-action`, `base-uri`, `sandbox`, reports, and the page's
+    `securitypolicyviolation`;
+  - what the bridge asks over its own network: another site's `fetch` without credentials, and every WebSocket.
 - **The document it leaves** is shown and runs until the next one is there; then it has its last events, its world is
   freed, and the iframe's element has one `load`. An answer with nothing to show (204, 205, a file to keep) leaves it there.
   The iframe keeps its `name` and its `contentWindow`.
@@ -1326,7 +1336,7 @@ window's INIT carries the schemes registered `standard` and `secure`; the host p
   Fluxer's router replaces `/channels/@me` by `/login` with `history.replaceState`, which threw a `SecurityError`
   while every custom scheme had an opaque origin. Another host of the same scheme is another origin.
 - A page of a **secure** scheme is a secure context (`isSecureContext`, `crypto.subtle`).
-- The other privileges (`supportFetchAPI`, `corsEnabled`, `stream`, `codeCache`, `bypassCSP`) are not read: a page's
+- The other privileges (`supportFetchAPI`, `corsEnabled`, `stream`, `codeCache`; `bypassCSP` but for a policy of a header) are not read: a page's
   fetch of its app's scheme reaches the handler whatever they say.
 
 ### Menus, dialogs, zoom, the title bar
@@ -1587,6 +1597,7 @@ Run `node --test test/file-drag.test.cjs` from `native/unbound-electron` and `ca
 | `FROGLIGHT_SWITCHES=<file>` | Fixes put off and on again while the window runs, a line each (`redimensionnement off`), to compare with and without (lilyframe-host's `switches.rs` names them); all on without it |
 | `UNBOUND_ELECTRON_TRACE_VIEWS=1` | Each window's views, each time their layout changes, on stderr: each view's page, whether it is shown or hidden (by itself or by a parent), its box and its clip in the window ([Windows](#windows)) |
 | `UNBOUND_ELECTRON_TRACE_SCHEMES=1` | Each request of the app's scheme, and of the web for a page from the web, and its outcome, on stderr: method, address, kind, status, size (`streamed` for a main-process request, whose body comes after its answer), each redirect's hop ([Custom schemes](#custom-schemes)) |
+| `UNBOUND_ELECTRON_TRACE_POLICY=1` | What each page's Content-Security-Policy would refuse of its requests, on stderr, at each address a redirect leads to. Nothing is refused then: also the way back for an app whose own policy is wrong |
 | `LILYFRAME_TRACE_IMAGES=1` | Each window's (and page host's) pictures, on stderr, each line once (`images: …`, marked `[window N]`): the file the main process answered for an address of the web, and for which frame; an image of another origin a realm asked of the network, its answer (status, response type, content type, length) and the bytes a script gave the host (`image.put`); then, in the host's image store, each raster's file, size, decode (or why not: no site, no file, the codec, the page's budget, waiting for a decoder) and texture; and in the view, each node that names a picture, a line each time what would draw it changes (`named`: its tag, whether the core gave its box a fill command, the one its pictures are drawn at, none for a box compiled hidden; its fill, its opacities, its visibility, its box), where it is first drawn, or why it is not (at opacity 0, in an empty box, not in the store, no size yet: a grey box in its place, no texture); and a picture a live page names that the compiler cannot draw at all (`unresolved`: no file nor picture for it, a grey box in its place, which no node then names). The host's side only: nothing of it reaches the page. A spooled file is shown from the spool's folder on (`<spool>/https/host/a.png`) |
 | `FROG_TRACE_POINTER=1` | Each window's presses and releases, on stderr (marked `[window N]`): the node and element the page's event targets and what the core hits there; a press the page around its iframes hears, where each iframe of ours was then (its node, its content box in the window, whether the point is inside it, whether it was painted in the last frame and shows a page) and which node the tree has at the point; a press an iframe's page hears, which iframe and where. Host-side geometry and ids only, nothing of the pages |
 | `UNBOUND_ELECTRON_JS_FLAGS` | V8 flags for the main process and the utility processes, before the app's own (`lib/js-flags.cjs`), and for the app's forks of its Node (`child_process.fork`: a language server), those a fork is not given already. Default: `--max-semi-space-size=1`, a young generation of at most 1 MB a semi-space ([Memory](#memory)). Empty: none. The main process is started again in place (`process.execve`) for the ones its Node lacks |

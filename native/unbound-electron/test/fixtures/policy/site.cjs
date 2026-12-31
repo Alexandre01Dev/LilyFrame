@@ -71,13 +71,18 @@ async function site(header) {
     res.writeHead(200, { ...head, 'content-type': TYPES[kind] }).end(body);
   });
   return {
-    async run(open, told) {
+    /** `held`: its policies refuse, and what they refuse never comes: a page is done when nothing more did for two seconds. */
+    async run(open, told, held = false) {
       const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
       const found = {};
       for (const c of Object.keys(POLICIES)) {
         asked.clear();
         open(`http://127.0.0.1:${port}/page?c=${encodeURIComponent(c)}`);
-        for (let i = 0; i < 300 && asked.size < Object.keys(FILES).length; i++) await sleep(50);
+        for (let i = 0, still = 0, had = 0; i < 300 && asked.size < Object.keys(FILES).length && !(held && still === 40); i++) {
+          await sleep(50);
+          still = asked.size && asked.size === had ? still + 1 : 0;
+          had = asked.size;
+        }
         await sleep(300);
         found[c] = { told: [...new Set(await told())].sort(), missing: Object.keys(FILES).filter((n) => !asked.has(n)) };
       }
