@@ -28,6 +28,11 @@ func init() {
 		if configured := os.Getenv("LILY_ADDR"); configured != "" {
 			addr = configured
 		}
+		switch os.Getenv("LILY_VISITOR") {
+		case "", "connection", "forwarded":
+		default:
+			return "", invalid
+		}
 		listener, e := net.Listen("tcp", addr)
 		if e != nil {
 			return "", e
@@ -73,6 +78,7 @@ func init() {
 			register(mux)
 		}
 		mux.Handle("/", proxy)
+		signIns := newTurnstile()
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			defer func() { log.Printf("request method=%s duration_ms=%d", r.Method, time.Since(start).Milliseconds()) }()
@@ -90,6 +96,10 @@ func init() {
 			}
 			if r.Method != "GET" && r.Method != "HEAD" && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 				http.Error(w, "{\"error\":\"origin_denied\"}", 403)
+				return
+			}
+			if signsIn(r) {
+				signIns.pass(w, r, mux)
 				return
 			}
 			// Normalize unknown length bodies going to std.http. File streams use their own bound.

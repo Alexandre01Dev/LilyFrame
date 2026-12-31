@@ -25,6 +25,7 @@ export fun App(): Node {
                 <tr><td><code>LILY_ADDR</code></td><td>the address and the port to listen on</td><td><code>127.0.0.1:8787</code></td></tr>
                 <tr><td><code>LILY_CERT</code>, <code>LILY_KEY</code></td><td>the files of the certificate</td><td>plain HTTP on your own computer only, with <code>LILY_DEV_HTTP=1</code></td></tr>
                 <tr><td><code>LILY_PUBLIC_ORIGIN</code></td><td>the exact address that people type</td><td>the address it listens on</td></tr>
+                <tr><td><code>LILY_VISITOR</code></td><td>who can tell a visitor’s address, to hold each to 30 sign-ins a minute: <code>connection</code> when people reach your server themselves, <code>forwarded</code> when a program in front adds the address at the end of <code>X-Forwarded-For</code></td><td>sign-ins still go one at a time, and nobody’s address is counted</td></tr>
                 <tr><td><code>LILY_DSN</code></td><td>where the database is</td><td><code>data/app.sqlite</code></td></tr>
                 <tr><td><code>LILY_SIGNUP=1</code></td><td>visitors may create an account</td><td>they may not</td></tr>
                 <tr><td><code>LILY_SESSION_TTL</code></td><td>how long a session lasts</td><td><code>12h</code></td></tr>

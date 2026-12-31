@@ -8,6 +8,8 @@ import (
 	"errors"
 	"log"
 	"regexp"
+	"sync"
+	"time"
 	"unsafe"
 )
 
@@ -26,6 +28,44 @@ type operation func(string, string) (string, error)
 
 var methods = map[string]operation{
 	"version": func(key, payload string) (string, error) { return "1", nil },
+}
+
+// How often each key came in the minute that began with its first time.
+type tally struct {
+	mu   sync.Mutex
+	keys map[string]attempts
+}
+type attempts struct {
+	until time.Time
+	count int
+}
+
+const mostKeys = 4096
+
+// Counts one more, and says how many. When there is no room for a new key, the one whose minute ends first is forgotten: nobody is
+// refused for how many others came.
+func (t *tally) count(key string, now time.Time) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	v, known := t.keys[key]
+	if !known && len(t.keys) >= mostKeys {
+		first := ""
+		for k, other := range t.keys {
+			if first == "" || other.until.Before(t.keys[first].until) {
+				first = k
+			}
+		}
+		delete(t.keys, first)
+	}
+	if !now.Before(v.until) {
+		v = attempts{until: now.Add(time.Minute)}
+	}
+	v.count++
+	if t.keys == nil {
+		t.keys = map[string]attempts{}
+	}
+	t.keys[key] = v
+	return v.count
 }
 
 func encode(v any) (string, error) { data, err := json.Marshal(v); return string(data), err }

@@ -1,5 +1,5 @@
 """Launch isolated copies on loopback. Nothing is written to the application's actual database."""
-import contextlib, http.client, json, os, secrets, selectors, subprocess, tempfile
+import contextlib, http.client, json, os, secrets, selectors, subprocess, tempfile, threading, time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -41,6 +41,26 @@ class Client:
             self.cookie=cookie.split(";")[0]
         return json.loads(data)
 
+def flood(url, client):
+    """A hundred invented names sign in at once: whoever is signed in is served meanwhile, and who has a name can sign in after."""
+    codes = []
+    def tries():
+        c = http.client.HTTPConnection(urlsplit(url).netloc, timeout=20)
+        c.request("POST", "/session/login", json.dumps(account()), {"Content-Type": "application/json"})
+        codes.append(c.getresponse().status)
+        c.close()
+    crowd = [threading.Thread(target=tries) for _ in range(100)]
+    for one in crowd: one.start()
+    waits = []
+    for _ in range(30):
+        start = time.monotonic()
+        client.request("GET", "/session")
+        waits.append(time.monotonic() - start)
+        time.sleep(0.01)
+    for one in crowd: one.join()
+    print(f"ok {codes.count(401)} invented names refused, {codes.count(429)} told to come later; the longest wait of who is signed in: {max(waits) * 1000:.0f} ms")
+    assert set(codes) == {401, 429} and max(waits) < 0.5, (codes, waits)
+
 def account():
     return dict(name="user"+secrets.token_hex(7),password=secrets.token_urlsafe(24))
 
@@ -66,6 +86,8 @@ def exercise(work):
         a.request("POST","/session/new",ada)
         b.request("POST","/session/new",account())
         assert a.request("GET","/session")["name"]==ada["name"]
+        flood(url, a)
+        Client(url).request("POST","/session/login",ada)
         # Binary transfers and a byte range use the streaming attachment handler.
         def transfer(client,method,path,body=None,extra=None):
             h={"Content-Type":"application/octet-stream","Cookie":client.cookie}

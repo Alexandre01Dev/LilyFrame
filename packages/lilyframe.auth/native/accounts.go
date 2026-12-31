@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -42,36 +41,11 @@ func token(cookies string) string {
 }
 
 type login struct{ Name, Password string }
-type attempts struct {
-	at    time.Time
-	count int
-}
 
-var limiter = map[string]attempts{}
-var guard sync.Mutex
+// By the name tried, known or not.
+var tries tally
 
-func throttle(key string) bool {
-	guard.Lock()
-	defer guard.Unlock()
-	now := time.Now()
-	if len(limiter) >= 4096 {
-		for k, v := range limiter {
-			if now.After(v.at) {
-				delete(limiter, k)
-			}
-		}
-		if len(limiter) >= 4096 {
-			return true
-		}
-	}
-	v := limiter[key]
-	if !now.Before(v.at) {
-		v = attempts{now.Add(time.Minute), 0}
-	}
-	v.count++
-	limiter[key] = v
-	return v.count > 8
-}
+func throttle(name string) bool { return tries.count(name, time.Now()) > 8 }
 func (d *database) user(cookies string) (string, error) {
 	id := token(cookies)
 	if id == "" {
