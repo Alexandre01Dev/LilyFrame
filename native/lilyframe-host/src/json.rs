@@ -297,7 +297,13 @@ pub fn quote_into(out: &mut String, s: &str) {
         };
         out.push_str(&s[from..i]);
         from = i + 1;
-        if escape.is_empty() { out.push_str(&format!("\\u{b:04x}")) } else { out.push_str(escape) }
+        if escape.is_empty() {
+            // (Below 0x20: no text is made for each, a page may write millions of them.)
+            out.push_str(if b < 0x10 { "\\u000" } else { "\\u001" });
+            out.push(char::from(b"0123456789abcdef"[usize::from(b & 0xF)]));
+        } else {
+            out.push_str(escape);
+        }
     }
     out.push_str(&s[from..]);
     out.push('"');

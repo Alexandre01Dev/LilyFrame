@@ -301,11 +301,8 @@ impl Stored {
         }
     }
 
-    /// `{"items":[[k,v],...]}`, as froglight reads it: letter by letter.
-    fn items(&self, origin: &str, kind: usize) -> String {
-        let all = self.by_origin.get(origin).map(|o| &o.kinds[kind]);
-        let items: Vec<_> = all.into_iter().flatten().map(|(k, v)| format!("[{},{}]", quote(k), quote(v))).collect();
-        format!("{{\"items\":[{}]}}", items.join(","))
+    fn all(&self, origin: &str, kind: usize) -> BTreeMap<String, String> {
+        self.by_origin.get(origin).map(|o| o.kinds[kind].clone()).unwrap_or_default()
     }
 }
 
@@ -995,12 +992,18 @@ impl Web {
     }
 
     fn storage_get(&self, number: u64, message: &Json) -> String {
-        let state = self.state();
-        let origin = state.records.get(&number).map(|r| (who(r, message), r)).filter(|(who, _)| !matches!(who, Who::Nobody(_)));
-        match (origin, storage_kind(message)) {
-            (Some((who, record)), Some(kind)) => state.stored.items(&record.asker(&who).origin, kind),
-            _ => r#"{"error":"no storage"}"#.into(),
-        }
+        let all = {
+            let state = self.state();
+            let origin = state.records.get(&number).map(|r| (who(r, message), r)).filter(|(who, _)| !matches!(who, Who::Nobody(_)));
+            match (origin, storage_kind(message)) {
+                (Some((who, record)), Some(kind)) => state.stored.all(&record.asker(&who).origin, kind),
+                _ => return r#"{"error":"no storage"}"#.into(),
+            }
+        };
+        // `{"items":[[k,v],...]}`, as froglight reads it: letter by letter. (Without the lock, which the application's thread
+        // takes at each frame: 5 MB of it are written.)
+        let items: Vec<_> = all.iter().map(|(k, v)| format!("[{},{}]", quote(k), quote(v))).collect();
+        format!("{{\"items\":[{}]}}", items.join(","))
     }
 
     fn storage_set(&self, number: u64, message: &Json) {
