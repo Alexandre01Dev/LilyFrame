@@ -7,6 +7,8 @@ use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scrollbar::ScrollbarStyle;
 use lilyframe_host::view::ViewOptions;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/glyphless_host.rs"]
 mod glyphless_host;
 use glyphless_host::FakeHost;
@@ -33,7 +35,7 @@ fn red_x(folder: &str, bar: ScrollbarStyle) -> f32 {
 #[test]
 fn a_page_compiled_here_leaves_its_bar_the_room_of_the_bars_style() {
     assert_eq!((ScrollbarStyle::windows11().thin_gutter(), ScrollbarStyle::macos().thin_gutter()), (10.0, 0.0));
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-gutter-{}", std::process::id()));

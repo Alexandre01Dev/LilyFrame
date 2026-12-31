@@ -1131,6 +1131,8 @@ class BrowserWindow extends EventEmitter {
     }
     wc._url = url;
     wc._referrerPolicy = wc._pagePolicy = '';
+    wc._policies = null;
+    wc._policyText = '';
     this._ownSite = resolved.empty ? null : resolved.site;
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
@@ -1284,6 +1286,7 @@ class BrowserWindow extends EventEmitter {
     wc._referrerPolicy = network().referrerPolicyOf(loaded.headers);
     wc._pagePolicy = '';
     wc._policies = lazy.protocol.policiesHeld(loaded.headers, loaded.url);
+    wc._policyText = lazy.protocol.policyText(loaded.headers);
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
     if (!failed) {
@@ -1581,6 +1584,8 @@ class BrowserWindow extends EventEmitter {
       ...(this._site && this._site.network && wc._referrer ? { referrer: wc._referrer } : {}),
       // (What its answer lets go of its address: what its bridge asks for over its own network is judged there.)
       ...(this._site && this._site.network && wc._referrerPolicy ? { referrerPolicy: wc._referrerPolicy } : {}),
+      // (And what its Content-Security-Policy lets it connect to there.)
+      ...(this._site && this._site.network && wc._policyText ? { policies: wc._policyText } : {}),
       // (webPreferences.webSecurity: false, which the app alone sets: its page reads other origins' answers without CORS.)
       ...(this._prefs.webSecurity === false ? { noWebSecurity: true } : {}),
       // (The schemes registered as privileged: a standard one's addresses have an origin of their own in the page, as
@@ -2013,7 +2018,7 @@ class BrowserWindow extends EventEmitter {
         referrerPolicy: asked ? asked.referrerPolicy : network().policyFor(parent === wc.mainFrame ? wc : parent, msg.policy),
         ancestors: originsAround(frame),
         // (Whose policy says what is shown in it: the document it is in.)
-        heldBy: { policies: (parent === wc.mainFrame ? wc : parent)._policies, url: parent.url, opaque: !!parent._opaque },
+        heldBy: { policies: (parent === wc.mainFrame ? wc : parent)._policies, url: parent.url },
         onRedirect: (to) => {
           if (gone()) return false;
           const e = Object.assign(cancelable(), details(to));
@@ -2052,7 +2057,7 @@ class BrowserWindow extends EventEmitter {
     }
     emitNative(wc, 'did-frame-navigate', cancelable(), loaded.url, loaded.status, loaded.statusText, false, frame.processId, frame.routingId);
     const keeps = wc.session._keeps;
-    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, referrer: loaded.referrer || '', ...(frame._referrerPolicy ? { referrerPolicy: frame._referrerPolicy } : {}), disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && !loaded.posted && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(loaded.posted ? { posted: true } : {}), ...lazy.protocol.giveTo(answer.raw && answer.raw.link, loaded.file) });
+    reply({ frame: frame.routingId, url: loaded.url, file: loaded.file, root, base, files, status: loaded.status, referrer: loaded.referrer || '', ...(frame._referrerPolicy ? { referrerPolicy: frame._referrerPolicy } : {}), policies: lazy.protocol.policyText(loaded.headers), disk: { root, folder: loaded.folder, keeps, site: lazy.protocol.cacheSite(wc._url, loaded.url), ...(keeps && !loaded.posted && mayKeep(loaded.headers) ? { file: loaded.file } : {}) }, ...(loaded.posted ? { posted: true } : {}), ...lazy.protocol.giveTo(answer.raw && answer.raw.link, loaded.file) });
   }
   /**
    * The page asked to go elsewhere (`location.href = …`, a link, a form; `location.reload()`): Electron's

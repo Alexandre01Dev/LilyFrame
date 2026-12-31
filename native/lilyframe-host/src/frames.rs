@@ -661,8 +661,15 @@ impl View {
     }
 
     /// The turn of the page's iframes, those in them with them: where they are to go, their pages started, their messages,
-    /// their scripts. After this page's own turn, before anything is drawn: a script of an iframe's may change this page.
+    /// their scripts. After this page's own turn, before anything is drawn: a script of an iframe's may change this page. What
+    /// they ask for, the documents of those started, this page asks for, whoever gives it the turn: asked for as the window's
+    /// page, a document was shown in another site's that forbids it, with its cookies that stay on its own site.
     pub(crate) fn frames_turn(&mut self) {
+        let asker = self.asker.clone();
+        crate::electron::asked_by(&asker, || self.each_frames_turn());
+    }
+
+    fn each_frames_turn(&mut self) {
         // (In a window whose page has no scripts, nobody gives it a turn: its iframes have theirs as they are drawn.)
         if self.serial() == 0 {
             self.framed.0.apart.set(true);
@@ -787,7 +794,10 @@ impl View {
         let world = if !runs {
             None
         } else if starting.froglet {
-            self.froglet_worlds.as_ref().filter(|_| f.web.is_none()).and_then(|make| make(&starting.dom, starting.live.root()))
+            // (None for a page of an opaque origin, a `sandbox`'s or a data: URL's: what a site shows apart from itself does
+            // not name the site's libraries, native code, and have them run on a document of its own.)
+            let own = f.web.is_none() && !is_opaque(f.opaque) && !f.sandboxed.opaque;
+            self.froglet_worlds.as_ref().filter(|_| own).and_then(|make| make(&starting.dom, starting.live.root()))
         } else if starting.dom.has_scripts() {
             let page = starting.key.as_deref().filter(|_| shares).and_then(|key| families.page(key, 0));
             page.or_else(|| self.worlds.as_ref().and_then(|make| make()))
@@ -2903,7 +2913,7 @@ mod data_tests {
         view.frame(&mut crate::test_host::FakeHost, &mut crate::draw::DrawList::new(), crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
         let n = *view.iframes.keys().next().unwrap();
         let address = "https://page.test/child.html";
-        let frame = crate::electron::WebFrame { id: 7, url: address.into(), root: folder.clone(), policy: 0 };
+        let frame = crate::electron::WebFrame { id: 7, url: address.into(), root: folder.clone(), policy: 0, policies: String::new() };
         let shown = crate::electron::LoadedFrame { frame, file: "child.html".into(), root: folder.clone(), base: folder.clone(), status: 200, referrer: String::new(), posted: false };
         for (record, once) in [(None, true), (Some(false), true), (Some(true), false)] {
             let f = view.iframes.get_mut(&n).unwrap();

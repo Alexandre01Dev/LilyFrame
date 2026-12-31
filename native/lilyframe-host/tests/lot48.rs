@@ -7,6 +7,8 @@ use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::style::{OVERFLOW_AUTO, OVERFLOW_VISIBLE};
 use lilyframe_host::view::View;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -31,7 +33,7 @@ body { margin: 0; font: 16px Arial }
 </body></html>"#;
 
 fn open() -> Option<View> {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return None;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-lot48-{}", std::process::id()));

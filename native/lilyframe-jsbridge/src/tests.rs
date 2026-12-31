@@ -3345,6 +3345,32 @@ fn a_fetch_that_outlives_its_page_says_so_and_shares_the_beacons_room() {
     );
 }
 
+/// The host's CSS events: the answer says which kinds the page hears, by a listener added anywhere (under the old names too)
+/// or by an attribute of one of the frame's elements or of what is around it. The host sends no other.
+#[test]
+fn the_host_is_told_which_css_events_a_page_hears() {
+    let load = r##"{"href":"http://site.test/index.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[{"i":10,"t":"p","a":{}}]}]}]}}"##;
+    let mut w = World::new();
+    w.call("__lily_load", load);
+    w.call("__lily_run", "");
+    let ends = |target: &str, others: &str| {
+        format!(r#"{{"target":{target},"type":"transitionend","class":"transition","cancelable":false,"others":[{others}],"init":{{"propertyName":"opacity"}}}}"#)
+    };
+    assert_eq!(w.call("__lily_event", &ends("10", "10")), "heard:0", "nobody listens");
+    // (Its handler is not made before something asks for the element.)
+    w.eval("globalThis.log = []; document.body.insertAdjacentHTML('beforeend', `<div ontransitionend=\"log.push('attribute')\"><b></b></div>`)");
+    let made = w.call("__lily_mutations", "");
+    let inner: String = made.split(r#","t":"b""#).next().unwrap().rsplit(r#""i":"#).next().unwrap().into();
+    assert!(inner.parse::<i32>().is_ok(), "{made}");
+    assert_eq!(w.call("__lily_event", &ends("10", "10")), "heard:0", "it is not one of the frame's elements");
+    assert_eq!(w.call("__lily_event", &ends("10", &format!("10,{inner},999"))), "heard:64", "an attribute around one of them");
+    w.call("__lily_event", &ends(&inner, ""));
+    assert_eq!(w.eval("log.join()"), "attribute");
+    w.eval("document.addEventListener('webkitAnimationStart', () => {}, true); addEventListener('click', () => {})");
+    assert_eq!(w.call("__lily_event", &ends("10", "")), "heard:65", "an old name is its event's");
+    assert_eq!(w.call("__lily_event", r#"{"target":10,"type":"click","class":"mouse","init":{}}"#), "", "another event answers as it did");
+}
+
 /// A page that is left has its last events once, each document before its iframes (Chromium 152's order), the promises of
 /// one before the next event; the host is told of the first listener of one of them, and of none for a page without.
 #[test]
@@ -5316,6 +5342,29 @@ fn a_frames_clock_goes_on_from_its_first_script() {
         }
     }
     assert_eq!(w.eval("got[0] >= 55 && got[0] < 2000"), "true", "{}", w.eval("String(got)"));
+}
+
+/// The first animation frame asked for before the screen's step is said (a page's first script does), the others come on
+/// the beats all the same, a step apart from the clock's start: its host tells them from a timer by that (scripts.rs,
+/// `on_a_beat`). One a turn, those of a page that takes longer than a step too.
+#[test]
+fn animation_frames_come_on_the_beats_their_host_counts() {
+    const STEP: f64 = 8.3333;
+    let w = World::granted("");
+    w.call("__lily_load", r##"{"href":"http://site.test/index.html","frameScripts":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.eval("globalThis.n = 0; requestAnimationFrame(function f() { n++; requestAnimationFrame(f); })");
+    w.call("__lily_run", "");
+    w.call("__lily_frame_step", &STEP.to_string());
+    let mut due: f64 = w.call("__lily_pump", "3").parse().unwrap();
+    for turn in 1..=30 {
+        let late = if turn % 3 == 0 { 21.0 } else { 0.001 };
+        let now = due + late;
+        due = w.call("__lily_pump", &format!("{now:.3}")).parse().unwrap();
+        assert_eq!(w.eval("n"), turn.to_string());
+        let beats = due / STEP;
+        assert!((beats - beats.round()).abs() * STEP < 0.01, "turn {turn}: {due} is on no beat");
+        assert!(due > now && due <= now + STEP * 1.5, "turn {turn}: {due} after {now}");
+    }
 }
 
 /// The same in a page from its first script on, and in an iframe it makes there, when its host says its clock is live

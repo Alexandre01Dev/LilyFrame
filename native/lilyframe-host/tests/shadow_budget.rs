@@ -10,6 +10,9 @@ use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+#[path = "support/arial.rs"]
+mod arial;
+
 /// Keeps a texture a key, as the hosts do, and counts the shadow textures made.
 #[derive(Default)]
 struct FakeHost {
@@ -53,7 +56,7 @@ impl Host for FakeHost {
 }
 
 fn open(page: &str, name: &str) -> Option<View> {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return None;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-shadow-budget-{name}-{}", std::process::id()));

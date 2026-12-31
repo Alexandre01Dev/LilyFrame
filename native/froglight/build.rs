@@ -20,6 +20,9 @@ fn main() {
             println!("cargo:rerun-if-changed={dir}/logs/HEAD");
         }
     }
+    if std::env::var_os("CARGO_FEATURE_STATIC_ENGINE").is_some() {
+        link_engine();
+    }
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     // The main thread's stack: 64 MB (1 MB by default on Windows, 8 MB on macOS), where the page is compiled, its
@@ -38,4 +41,24 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
     }
+}
+
+/// FrogEngine's archive (the feature `static-engine`) and what it uses of the system.
+fn link_engine() {
+    println!("cargo:rerun-if-env-changed=FROG_ENGINE_STATIC");
+    assert_eq!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos"), "the feature static-engine is macOS's");
+    let dir = std::env::var("FROG_ENGINE_STATIC")
+        .expect("the feature static-engine needs FROG_ENGINE_STATIC, the folder of libfrogengine.a (FrogEngine-CPP with FROG_UI_ONLY, target frogengine-static)");
+    println!("cargo:rerun-if-changed={dir}/libfrogengine.a");
+    println!("cargo:rustc-link-search=native={dir}");
+    println!("cargo:rustc-link-lib=static=frogengine");
+    for library in ["c++", "z"] {
+        println!("cargo:rustc-link-lib={library}");
+    }
+    for framework in ["Cocoa", "QuartzCore", "Metal", "IOSurface", "OpenGL", "CoreText", "CoreGraphics", "IOKit", "CoreFoundation", "Foundation"] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+    println!("cargo:rustc-link-arg-bins=-Wl,-weak_framework,MetalFX");
+    // An executable exports the C functions linked into it, all of them kept then, unless told not to.
+    println!("cargo:rustc-link-arg-bins=-Wl,-no_exported_symbols");
 }

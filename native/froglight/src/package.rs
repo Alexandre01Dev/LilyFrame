@@ -2,6 +2,7 @@
 //! the standard, portable AOT archive. A modular one additionally carries its
 //! desktop host. A standalone one has a small, static layout/paint runtime.
 use crate::own_places::{OwnPlaces, warn_of_file};
+use crate::parts::{self, Part};
 use crate::{Args, aot, engine};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -38,6 +39,40 @@ pub fn default_bundle() -> Option<String> {
         return None;
     }
     Some(exe.with_file_name("app.lfb").to_str()?.to_owned())
+}
+
+/// What the maker of this application grants its own page (`--grant`'s words), said in the application's Info.plist under
+/// `FrogLightGrant`. An archive never adds a capability to itself (aot.rs): this one is said beside the program, in the file
+/// macOS seals with it, by who could as well have changed the program. Asked for the application beside this host alone
+/// ([`default_bundle`]), never for an archive a user opens.
+#[cfg(target_os = "macos")]
+pub fn granted_by_its_maker() -> Option<String> {
+    // Contents/MacOS/FrogLightApp
+    let plist = host().ok()?.parent()?.parent()?.join("Info.plist");
+    let text = fs::read_to_string(&plist).ok().filter(|t| t.len() < 1 << 20)?;
+    plist_text(&text, "FrogLightGrant")
+}
+#[cfg(not(target_os = "macos"))]
+pub fn granted_by_its_maker() -> Option<String> {
+    None
+}
+
+/// The text of a key of an XML property list; None when it is not there once, or is no text.
+#[cfg(any(target_os = "macos", test))]
+fn plist_text(plist: &str, key: &str) -> Option<String> {
+    // (What is in a comment is not said.)
+    let mut said = String::with_capacity(plist.len());
+    let mut rest = plist;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        said.push_str(before);
+        rest = comment.split_once("-->")?.1;
+    }
+    said.push_str(rest);
+    let name = format!("<key>{key}</key>");
+    let mut found = said.split(&name);
+    let (_, after, more) = (found.next()?, found.next()?, found.next());
+    let text = after.trim_start().strip_prefix("<string>")?.split_once("</string>")?.0;
+    (more.is_none() && !text.contains(['<', '&'])).then(|| text.trim().to_owned())
 }
 
 fn component(name: &str) -> Result<PathBuf, String> {
@@ -164,38 +199,99 @@ fn automatic(args: &Args, archive: &aot::Build, doc: &str, scripts: bool, page: 
     false
 }
 
+/// The parts a page shown by the full FrogLight takes, its files known (`Build::code`).
+fn full_parts(args: &Args, archive: &aot::Build, dom: &lilyframe_host::scripts::Dom, page: &lilyframe_host::Opened, native: bool, scripts: bool) -> Result<Vec<Part>, String> {
+    let mut chosen = Vec::new();
+    // What opens the inspector in an application is its manifest's to say (docs/inspector.md): nothing, unless it does.
+    let said = page.view.app_window.as_ref().and_then(|a| a.manifest.inspector.as_ref());
+    let opened = said.is_some_and(|v| v.boolean() == Some(true) || matches!(v.str(), Some("keys" | "program")));
+    let app = component(&executable("froglight-app")).ok().map(|path| (parts::compiled(&path), path));
+    // (A page's Froglet is compiled: whether it draws with std.webgl cannot be read from it.)
+    let small = match &app {
+        None => Err("the SDK has no froglight-app, the runtime without it"),
+        Some((has, _)) if has.is_empty() => Err("froglight-app does not say what it was compiled with"),
+        Some(_) if args.with_inspector => Err("--with-inspector"),
+        Some(_) if opened => Err("the application's manifest opens it"),
+        Some((has, _)) if native && !has.iter().any(|p| p == "webgl") => Err("froglight-app lacks the WebGL of a page written in Froglet"),
+        Some(_) => Ok(()),
+    };
+    let (runtime, linked) = match (&small, app) {
+        (Ok(()), Some((has, path))) => (path, has.iter().any(|p| p == "engine")),
+        _ => (host()?, cfg!(feature = "static-engine")),
+    };
+    let named = |path: PathBuf, name: &str| vec![(path, name.to_owned())];
+    chosen.push(Part { name: "FrogLight", kept: true, why: "the page needs the full runtime".into(), files: named(runtime, &executable("FrogLightApp")) });
+    chosen.push(match small {
+        Ok(()) => Part { name: "the inspector", kept: false, why: "nothing opens it in this application (--with-inspector)".into(), files: Vec::new() },
+        Err(why) => Part { name: "the inspector", kept: true, why: format!("{why}; in FrogLight"), files: Vec::new() },
+    });
+    chosen.push(if linked {
+        Part { name: "the engine", kept: true, why: "linked into FrogLight".into(), files: Vec::new() }
+    } else {
+        Part { name: "the engine", kept: true, why: "FrogLight draws with it".into(), files: named(component(engine::LIBRARY)?, engine::LIBRARY) }
+    });
+    // The bridges: the SDK's own, and the one on V8 beside it where the SDK has both.
+    let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    let library = format!("{prefix}lilyframe_jsbridge{suffix}");
+    let v8 = component(&format!("{prefix}lilyframe_jsbridge_v8{suffix}")).ok();
+    let own = component(&library).ok();
+    let code = archive.code();
+    // The application's other pages, which this one may open.
+    let other = code.iter().find(|(name, text)| {
+        *name != args.page && !name.ends_with("js") && text.to_ascii_lowercase().contains("<script")
+    });
+    let code = code.iter().map(|(name, text)| (name.as_str(), text.as_str()));
+    let (needed, why) = match args.js {
+        Some(engine) => (engine, "--js".to_owned()),
+        None if args.with_js && !scripts => (Some(parts::Engine::QuickJs), "--with-js".to_owned()),
+        // (A page of Froglet runs without a bridge, but not the pages it may show in a frame, which can be any.)
+        None if native && archive.froglet_holds("iframe") => (Some(parts::Engine::V8), "the page's Froglet names a frame, whose page may have scripts".to_owned()),
+        None => match (parts::engine(scripts || other.is_some(), code, parts::far(&dom.document).as_deref()), other) {
+            ((engine, why), Some((name, _))) if !scripts => (engine, format!("{name} holds a script; {why}")),
+            (found, _) => found,
+        },
+    };
+    if v8.is_some() {
+        for (name, engine, file) in [("QuickJS", parts::Engine::QuickJs, own), ("V8", parts::Engine::V8, v8)] {
+            let kept = needed == Some(engine);
+            let files = file.map_or(Vec::new(), |f| named(f, &library));
+            if kept && files.is_empty() {
+                return Err(format!("missing component {library} in the FrogLight SDK"));
+            }
+            let why = if kept || needed.is_none() { why.clone() } else { format!("the application takes the other engine (--js {})", if engine == parts::Engine::V8 { "v8" } else { "quickjs" }) };
+            chosen.push(Part { name, kept, why, files });
+        }
+    } else if needed.is_none() {
+        chosen.push(Part { name: "the JavaScript bridge", kept: false, why, files: own.map_or(Vec::new(), |f| named(f, &library)) });
+    } else {
+        // (Only one bridge: whichever engine it is on, the page has no other.)
+        let why = if needed == Some(parts::Engine::V8) { format!("the SDK's only one, which should be V8's: {why}") } else { "the page's scripts, or a frame's".into() };
+        chosen.push(Part { name: "the JavaScript bridge", kept: true, why, files: named(component(&library)?, &library) });
+    }
+    let names = if cfg!(windows) {
+        ["libEGL.dll", "libGLESv2.dll"]
+    } else if cfg!(target_os = "macos") {
+        ["libEGL.dylib", "libGLESv2.dylib"]
+    } else {
+        ["libEGL.so", "libGLESv2.so"]
+    };
+    chosen.push(if args.with_angle {
+        let files = names.iter().map(|name| Ok((component(name)?, (*name).to_owned()))).collect::<Result<_, String>>()?;
+        Part { name: "ANGLE", kept: true, why: "--with-angle".into(), files }
+    } else {
+        let why = if cfg!(target_os = "macos") { "macOS has its own, which WebGL uses" } else { "WebGL then needs one of the system's (--with-angle)" };
+        Part { name: "ANGLE", kept: false, why: why.into(), files: Vec::new() }
+    });
+    Ok(chosen)
+}
+
+/// `parts`: what goes with the page, asked once the page is written.
 fn modular(
     dest: &Path,
     places: &OwnPlaces,
-    lite: bool,
-    js: bool,
-    webgl: bool,
     write: impl FnOnce(&Path) -> Result<(), String>,
+    parts: impl FnOnce() -> Result<Vec<Part>, String>,
 ) -> Result<(), String> {
-    let exe = if lite { component(&executable("froglight-lite"))? } else { host()? };
-    let mut files = vec![(exe, executable("FrogLightApp"))];
-    let mut need = |name: &str| -> Result<(), String> {
-        files.push((component(name)?, name.to_owned()));
-        Ok(())
-    };
-    if !lite {
-        need(engine::LIBRARY)?;
-    }
-    if js {
-        need(&format!("{}lilyframe_jsbridge{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX))?;
-    }
-    if webgl {
-        let names = if cfg!(windows) {
-            ["libEGL.dll", "libGLESv2.dll"]
-        } else if cfg!(target_os = "macos") {
-            ["libEGL.dylib", "libGLESv2.dylib"]
-        } else {
-            ["libEGL.so", "libGLESv2.so"]
-        };
-        for name in names {
-            need(name)?;
-        }
-    }
     // Reserve a new directory. Never replace an unrelated file or follow a
     // pre-existing component symlink. Publish the executable last.
     fs::create_dir(dest).map_err(|e| format!("--modular needs a new directory {}: {e}", dest.display()))?;
@@ -204,7 +300,9 @@ fn modular(
         let app = dest.join("app.lfb");
         write(&app)?;
         made.push(app);
-        for (src, name) in files.into_iter().rev() {
+        let parts = parts()?;
+        parts::say(&parts);
+        for (src, name) in parts.into_iter().filter(|p| p.kept).flat_map(|p| p.files).collect::<Vec<_>>().into_iter().rev() {
             let path = dest.join(name);
             warn_of_file(places, &src);
             let mut input = fs::File::open(&src).map_err(|e| format!("{}: {e}", src.display()))?;
@@ -504,7 +602,7 @@ pub fn publish(
         if mode == Mode::Shared {
             return shared(output, args.min_runtime.as_deref(), false, js || frames, write);
         }
-        return modular(output, &places, false, js || frames || args.with_js, args.with_angle, write);
+        return modular(output, &places, write, || full_parts(args, archive, dom, page, native, js || frames));
     }
     if native || js || !args.scripts {
         return Err(
@@ -525,9 +623,28 @@ pub fn publish(
     let write = |path: &Path| emit(path, &data, false);
     match mode {
         Mode::Standalone => standalone(output, &places, &data)?,
-        Mode::Modular => modular(output, &places, true, false, false, write)?,
+        Mode::Modular => modular(output, &places, write, || {
+            let files = vec![(component(&executable("froglight-lite"))?, executable("FrogLightApp"))];
+            Ok(vec![Part { name: "FrogLight Lite", kept: true, why: "it draws all this page has: no script engine, no graphics engine".into(), files }])
+        })?,
         Mode::Shared => shared(output, args.min_runtime.as_deref(), true, false, write)?,
     }
     eprintln!("froglight: {} ({} bytes of static UI, no live CSS, JS or external assets)", output.display(), data.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_applications_maker_says_what_its_page_is_granted() {
+        let plist = "<dict>\n<key>CFBundleName</key><string>Pond</string>\n<key>FrogLightGrant</key>\n<string> froglet-native </string></dict>";
+        assert_eq!(plist_text(plist, "FrogLightGrant").as_deref(), Some("froglet-native"));
+        assert_eq!(plist_text(plist, "FrogLight"), None);
+        // Another kind of value, a key said twice, one with nothing after it: nothing is granted.
+        for wrong in ["<key>FrogLightGrant</key><true/>", "<key>FrogLightGrant</key><string>pty</string><key>FrogLightGrant</key><string>pty</string>", "<key>FrogLightGrant</key>", "<!-- <key>FrogLightGrant</key><string>pty</string> -->", "<!-- <key>FrogLightGrant</key><string>pty</string>"] {
+            assert_eq!(plist_text(wrong, "FrogLightGrant"), None, "{wrong}");
+        }
+    }
 }

@@ -7,6 +7,8 @@ use lilyframe_host::draw::{DrawList, Item, ItemKind, Rect};
 use lilyframe_host::scrollbar::{ScrollbarKind, ScrollbarStyle};
 use lilyframe_host::{Pointer, PointerKind};
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/glyphless_host.rs"]
 mod glyphless_host;
 use glyphless_host::FakeHost;
@@ -63,8 +65,9 @@ fn windows_bar_is_the_thin_overlay_one() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "Windows' own scroll bars")]
 fn a_page_and_its_box_have_thin_bars_and_no_classic_one() {
-    if !cfg!(windows) || !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let page = r#"<!doctype html><html><body style="margin: 0; background: rgb(255, 255, 255)">
@@ -104,8 +107,9 @@ fn a_page_and_its_box_have_thin_bars_and_no_classic_one() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "Windows' own scroll bars")]
 fn a_page_s_own_webkit_bar_is_drawn_as_it_asks() {
-    if !cfg!(windows) || !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let page = r#"<!doctype html><html><head><style>

@@ -33,6 +33,9 @@ macro_rules! eprintln {
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub use again::{render_from, Drawn};
+
+mod again;
 mod bands;
 mod blend;
 pub mod color;
@@ -49,6 +52,7 @@ mod gradient;
 mod hit;
 mod marks;
 mod pattern;
+pub mod plain;
 mod stroke;
 mod text;
 mod truetype;
@@ -1276,13 +1280,14 @@ fn render_counted(
     if let Some(drawn) = bands::drawn(&drawing, svg) {
         return Some(drawn);
     }
-    let (mut rgba, spent) = render_rows(&drawing, 0..height as usize)?;
+    let (mut rgba, spent) = render_rows(&drawing, 0..height as usize, None)?;
     bleed(width as usize, height as usize, &mut rgba);
     Some((rgba, spent))
 }
 
-/// The rows `rows` of `drawing` (the others left clear), and what it spent of the instances' budgets.
-fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>) -> Option<(Vec<u8>, (u32, u64))> {
+/// Where the user space of `drawing`'s root lies in its pixels, and its viewport's size in user units; None when it shows
+/// nothing.
+fn placed(drawing: &bands::Drawing) -> Option<(M, (f64, f64))> {
     let bands::Drawing { ref root, width, height, viewport_width, viewport_height, area, .. } = *drawing;
     let (w, h) = (width as f64, height as f64);
     let boxed = view_box(root);
@@ -1314,8 +1319,19 @@ fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>) -> Option
         None => pattern::aspect_fit(b, w, h, root.attr("preserveAspectRatio")),
     };
     let view = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32);
+    Some((view, (b[2], b[3])))
+}
+
+/// The rows `rows` of `drawing` (the others left clear), or of them the pixels of `region`, and what it spent of the
+/// instances' budgets.
+fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>, region: Option<Arc<again::Region>>) -> Option<(Vec<u8>, (u32, u64))> {
+    let bands::Drawing { ref root, width, height, viewport_width, viewport_height, area, .. } = *drawing;
+    let (w, h) = (width as f64, height as f64);
+    let (view, units) = placed(drawing)?;
+    let viewport = v2(units.0 as f32, units.1 as f32);
     let mut canvas = Canvas::new(width as usize, height as usize);
     canvas.raster.band = rows.clone();
+    canvas.raster.region = region.clone();
     let msaa = root.attr("data-lily-msaa").is_some_and(|v| v.trim() == "4");
     canvas.raster.msaa = msaa;
     // Edge's GPU raster draws paths that are not convex with 4x MSAA: so does the engine, but for the form controls (the first
@@ -1325,17 +1341,17 @@ fn render_rows(drawing: &bands::Drawing, rows: std::ops::Range<usize>) -> Option
     let rules = rules(root);
     let ids = ids(root);
     let mut context = Context::new(root, &rules, &ids, (width as usize, height as usize), rows, drawing.serial);
-    (context.msaa, context.auto_msaa) = (msaa, auto_msaa);
+    (context.msaa, context.auto_msaa, context.region) = (msaa, auto_msaa, region);
     // (An image's: of the size it says it has.)
     let (across, down) = match area {
         Some(a) => (a[2] - a[0], a[3] - a[1]),
         None if viewport_width > 0.0 && viewport_height > 0.0 => (viewport_width, viewport_height),
-        None => (length(root.attr("width")).unwrap_or(b[2]), length(root.attr("height")).unwrap_or(b[3])),
+        None => (length(root.attr("width")).unwrap_or(units.0), length(root.attr("height")).unwrap_or(units.1)),
     };
     if across > 0.0 && down > 0.0 {
         context.pixels = ((w / across) as f32, (h / down) as f32);
     }
-    context.draw(root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
+    context.draw(root, &Paint::initial(), &view, &mut canvas, viewport, 0, None);
     let spent = (context.instanced.get(), context.painted.get());
     Some((canvas.rgba, spent))
 }
@@ -1352,6 +1368,8 @@ struct Context<'a> {
     /// How many of them a CSS pixel is, across and down.
     pixels: (f32, f32),
     band: std::ops::Range<usize>,
+    /// The pixels drawn alone, where the picture is drawn again in part (`again`).
+    region: Option<Arc<again::Region>>,
     /// Which drawing this is (`bands::Drawing::serial`).
     drawing: u64,
     /// The `image`s' pixels made for this drawing, by their href and size (`picture_pixels`).
@@ -1432,6 +1450,7 @@ impl<'a> Context<'a> {
             pixels: (1.0, 1.0),
             drawing,
             band,
+            region: None,
             msaa: false,
             auto_msaa: false,
         }
@@ -1445,6 +1464,7 @@ impl Context<'_> {
         // (A layer, the picture's size: the rows it is drawn of.)
         if (width, height) == self.size {
             c.raster.band = self.band.clone();
+            c.raster.region = self.region.clone();
         }
         c.raster.msaa = self.msaa;
         c.auto_msaa = self.auto_msaa;
@@ -2757,21 +2777,26 @@ impl Canvas {
 
     /// `composite`, its colours first mixed with those under them.
     fn composite_as(&mut self, layer: &Canvas, opacity: f64, clip: Option<&Mask>, mode: Option<blend::Mode>) {
-        let band = layer.raster.band.start * self.width..layer.raster.band.end * self.width;
-        for (i, px) in (band.start..).zip(&layer.rgba.as_chunks::<4>().0[band]) {
-            if px[3] == 0 {
-                continue;
+        let mut run = |pixels: std::ops::Range<usize>| {
+            for (i, px) in (pixels.start..).zip(&layer.rgba.as_chunks::<4>().0[pixels]) {
+                if px[3] == 0 {
+                    continue;
+                }
+                let mut source = px[3] as f64 / 255.0 * opacity;
+                if let Some(m) = clip {
+                    source *= m.at(i % self.width, i / self.width) as f64;
+                }
+                if source > 0.0 {
+                    let under = &mut self.rgba[i * 4..i * 4 + 4];
+                    let over = [px[0] as f64, px[1] as f64, px[2] as f64];
+                    let [r, g, b] = mode.map_or(over, |mode| mode.mixed(over, under));
+                    blend(under, r, g, b, source);
+                }
             }
-            let mut source = px[3] as f64 / 255.0 * opacity;
-            if let Some(m) = clip {
-                source *= m.at(i % self.width, i / self.width) as f64;
-            }
-            if source > 0.0 {
-                let under = &mut self.rgba[i * 4..i * 4 + 4];
-                let over = [px[0] as f64, px[1] as f64, px[2] as f64];
-                let [r, g, b] = mode.map_or(over, |mode| mode.mixed(over, under));
-                blend(under, r, g, b, source);
-            }
+        };
+        match &layer.raster.region {
+            Some(region) => region.runs(layer.width).for_each(run),
+            None => run(layer.raster.band.start * layer.width..layer.raster.band.end * layer.width),
         }
     }
 
@@ -3127,8 +3152,9 @@ impl Reach {
 struct Raster {
     width: usize,
     height: usize,
-    /// The rows drawn, the others left as they are (`bands`).
+    /// The rows drawn, the others left as they are (`bands`), and of them the pixels drawn alone (`again`).
     band: std::ops::Range<usize>,
+    region: Option<Arc<again::Region>>,
     /// data-lily-msaa="4": Direct3D's four samples a pixel instead of the antialiased coverage (the date inputs' icons,
     /// which Edge rasterizes on the GPU with 4x MSAA).
     msaa: bool,
@@ -3145,7 +3171,7 @@ struct Raster {
 
 impl Raster {
     fn new(width: usize, height: usize) -> Raster {
-        Raster { width, height, band: 0..height, msaa: false, coverage: vec![0.0; width], whole: vec![0; width + 1], reached: (width, 0), crossings: Vec::with_capacity(64), edges: Vec::new(), near: Vec::with_capacity(64) }
+        Raster { width, height, band: 0..height, region: None, msaa: false, coverage: vec![0.0; width], whole: vec![0; width + 1], reached: (width, 0), crossings: Vec::with_capacity(64), edges: Vec::new(), near: Vec::with_capacity(64) }
     }
 
     /// Calls `each` with every pixel row `contours` (pixel space) reach, the first pixel they reach in it, and the
@@ -3156,6 +3182,10 @@ impl Raster {
     /// added to: a run costs its two ends, however long it is (an icon's background, its clip's rectangle).
     fn rows(&mut self, contours: &[Vec<V2>], even_odd: bool, within: std::ops::Range<usize>, mut each: impl FnMut(usize, usize, &[f32])) {
         let Some(reach) = Reach::of(contours, self.width, self.height) else { return };
+        let region = self.region.clone();
+        if region.as_ref().is_some_and(|region| !region.meets(reach.top..reach.bottom, reach.left..reach.right)) {
+            return;
+        }
         // What so many sub-rows covering a pixel whole add up to, added one at a time.
         let mut sums = [0.0f32; SUB_ROWS + 1];
         let mut samples = 0;
@@ -3192,6 +3222,9 @@ impl Raster {
                 coming += 1;
             }
             if self.near.is_empty() {
+                continue;
+            }
+            if region.as_ref().is_some_and(|region| !region.columns(row).iter().any(|c| c.start < reach.right && reach.left < c.end)) {
                 continue;
             }
             self.reached = (self.width, 0);
@@ -3238,7 +3271,17 @@ impl Raster {
                 *c += sums[(whole.max(0) as usize).min(SUB_ROWS)];
             }
             self.whole[right] = 0;
-            each(row, left, &self.coverage[left..right]);
+            match &region {
+                None => each(row, left, &self.coverage[left..right]),
+                Some(region) => {
+                    for columns in region.columns(row) {
+                        let (from, to) = (left.max(columns.start), right.min(columns.end));
+                        if from < to {
+                            each(row, from, &self.coverage[from..to]);
+                        }
+                    }
+                }
+            }
             // Only these pixels were written: the next row, or shape, finds them clear.
             self.coverage[left..right].fill(0.0);
         }
@@ -3285,6 +3328,7 @@ impl Raster {
 thread_local! {
     /// The pixels of a picture no longer needed, for the next this thread draws of that size (`recycle`).
     static SPENT: std::cell::Cell<Option<Vec<u8>>> = const { std::cell::Cell::new(None) };
+    static CLEAR: std::cell::Cell<Option<Vec<u8>>> = const { std::cell::Cell::new(None) };
 }
 
 /// Pixels no longer needed, kept by this thread for the next picture of that size: one as large as a window, drawn again
@@ -3293,7 +3337,18 @@ pub fn recycle(rgba: Vec<u8>) {
     SPENT.set(Some(rgba));
 }
 
+/// Pixels all clear, kept as `recycle` keeps others.
+fn keep_clear(rgba: Vec<u8>) {
+    CLEAR.set(Some(rgba));
+}
+
 fn clear_pixels(len: usize) -> Vec<u8> {
+    if let Some(clear) = CLEAR.take() {
+        if clear.len() == len {
+            return clear;
+        }
+        CLEAR.set(Some(clear));
+    }
     match SPENT.take() {
         Some(mut rgba) if rgba.len() == len => {
             rgba.fill(0);

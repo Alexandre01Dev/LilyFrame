@@ -1314,8 +1314,9 @@ impl Compilation {
                     && collapses(&self.tree[f])
                 {
                     trim_line_start(&mut self.tree[f]);
-                    if let Some(there) = self.stood_in(f, &list).filter(|_| !self.first_lined.is_empty()) {
-                        trim_line_start(&mut self.tree[there[0]]);
+                    // (What stands on the first line may hold no text: a picture after a break.)
+                    if let Some(&there) = self.stood_in(f, &list).filter(|_| !self.first_lined.is_empty()).iter().flatten().next() {
+                        trim_line_start(&mut self.tree[there]);
                     }
                 }
                 if !inside && !self.tree[marker].children.is_empty() {

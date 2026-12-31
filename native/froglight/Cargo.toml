@@ -18,6 +18,10 @@ inspector = ["lilyframe_host/inspector"]
 # std.webgl for a page script written in Froglet (lilyframe-host's own): without it webgl2() gives null. A page's
 # JavaScript has its WebGL from the bridge, whatever this says.
 webgl = ["lilyframe_host/webgl"]
+# macOS: FrogEngine linked in, for an application's FrogLight: no Engine.dylib beside it, and no function of the engine it
+# never calls (src/engine_linked.rs). FROG_ENGINE_STATIC names the folder of libfrogengine.a (FrogEngine-CPP with
+# FROG_UI_ONLY, target frogengine-static).
+static-engine = []
 # Set by native/froglight-core only, which builds these sources as the DLL `froglight --hot` reloads (src/hot.rs).
 hot-core = []
 

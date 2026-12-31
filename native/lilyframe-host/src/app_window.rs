@@ -9,6 +9,7 @@ use crate::draw::{DrawList, Rect};
 use crate::view::View;
 use lilyframe_compiler::compiler::TitlebarArea;
 use lilyframe_compiler::html::Dom;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// What a web app's manifest says of its window (Web App Manifest; Window Controls Overlay).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,7 +101,10 @@ impl ManifestIcon {
 }
 
 /// The display modes an app's window on a desktop has, in the order Chromium falls back through them.
-const DESKTOP_MODES: [&str; 4] = ["window-controls-overlay", "standalone", "minimal-ui", "browser"];
+const DESKTOP_MODES: [&str; 5] = ["borderless", "window-controls-overlay", "standalone", "minimal-ui", "browser"];
+/// The mode of a window that is its page's whole: no title bar, no button of the system's nor of the host's (the web's
+/// proposal of that name; there it asks the user first, here the app is one the user started).
+const BORDERLESS: &str = "borderless";
 
 impl AppManifest {
     /// The manifest's JSON; None when it is not an object.
@@ -137,14 +141,14 @@ impl AppManifest {
         self.display_override
             .iter()
             .find_map(|m| known(m))
-            .or_else(|| self.display.as_deref().and_then(known).filter(|m| *m != "window-controls-overlay"))
+            .or_else(|| self.display.as_deref().and_then(known).filter(|m| *m != "window-controls-overlay" && *m != BORDERLESS))
             .unwrap_or("standalone")
     }
 
     /// Whether the app says it has a window of its own (`display`, `display_override`), a browser's tab apart: what makes
     /// a page a bundle is built from an application without `--app`.
     pub fn has_its_window(&self) -> bool {
-        const MODES: [&str; 5] = ["fullscreen", "standalone", "minimal-ui", "window-controls-overlay", "browser"];
+        const MODES: [&str; 6] = ["fullscreen", "standalone", "minimal-ui", "window-controls-overlay", BORDERLESS, "browser"];
         self.display_override.iter().chain(&self.display).find(|m| MODES.contains(&m.as_str())).is_some_and(|m| m != "browser")
     }
 
@@ -438,6 +442,47 @@ pub const MINIMIZE: u8 = 2;
 pub const MAXIMIZE: u8 = 3;
 pub const CLOSE: u8 = 4;
 
+// ---- What a borderless window's page asks of it. ----
+
+/// Whether this program's window is borderless, and what its page asked of it: [`MINIMIZE`], [`MAXIMIZE`], [`CLOSE`], 0 nothing.
+static BORDERLESS_WINDOW: AtomicBool = AtomicBool::new(false);
+static ASKED: AtomicU8 = AtomicU8::new(0);
+
+/// Whether this program was started as the application it shows (its own archive beside it, or a site's folder given with
+/// `--app`), not to open an archive somebody sent.
+static MAY_BE_BORDERLESS: AtomicBool = AtomicBool::new(false);
+
+/// The user started this application itself: its window may be its page's whole. Said before its page is opened.
+pub fn may_be_borderless() {
+    MAY_BE_BORDERLESS.store(true, Ordering::Relaxed);
+}
+
+/// The host has made its window borderless: its page may ask from now on.
+pub fn hears_its_page(on: bool) {
+    BORDERLESS_WINDOW.store(on, Ordering::Relaxed);
+}
+
+/// What the page's own logic sends on the channel `window`: `minimize`, `maximize` (and back), `close`. False where the window
+/// is not borderless (it has its buttons), and for any other word: the message goes where the others go.
+pub fn ask(what: &str) -> bool {
+    let kind = match what {
+        "minimize" => MINIMIZE,
+        "maximize" => MAXIMIZE,
+        "close" => CLOSE,
+        _ => return false,
+    };
+    let heard = BORDERLESS_WINDOW.load(Ordering::Relaxed);
+    if heard {
+        ASKED.store(kind, Ordering::Relaxed);
+    }
+    heard
+}
+
+/// What was asked since the last time, for the host to do.
+pub fn asked() -> Option<u8> {
+    Some(ASKED.swap(0, Ordering::Relaxed)).filter(|k| *k != 0)
+}
+
 /// A region of the window's title bar for the window to hit-test, in the window's CSS pixels: `kind` 0 a part the page
 /// keeps inside a drag region, 1 a drag region, then [`MINIMIZE`], [`MAXIMIZE`], [`CLOSE`] (the engine's kinds).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -497,11 +542,26 @@ pub const LIGHT_FRAME: u32 = 0xFFFF_FFFF;
 pub const DARK_FRAME: u32 = 0x2020_20FF;
 
 impl AppWindow {
-    /// The window an app's manifest asks for on this platform.
-    pub fn new(manifest: AppManifest) -> AppWindow {
-        let controls = (manifest.display_mode() == "window-controls-overlay").then(Controls::platform);
+    /// The window an app's manifest asks for on this platform. (`borderless` only where the user started this very application
+    /// ([`may_be_borderless`]): a window that shows nothing of the system's can pass for another's.)
+    pub fn new(mut manifest: AppManifest) -> AppWindow {
+        if !MAY_BE_BORDERLESS.load(Ordering::Relaxed) {
+            manifest.display_override.retain(|mode| mode != BORDERLESS);
+        }
+        let borderless = manifest.display_mode() == BORDERLESS;
+        let controls = match manifest.display_mode() {
+            "window-controls-overlay" => Some(Controls::platform()),
+            BORDERLESS => Some(Controls { button_width: 0.0, height: Controls::platform().height, left: 0.0, right: 0.0, drawn: false }),
+            _ => None,
+        };
+        let options = borderless.then(TitleBarOptions::default);
         let dark = lilyframe_compiler::site::platform_dark();
-        AppWindow { manifest, controls, options: None, theme_color: None, hovered: 0, pressed: 0, maximized: false, active: true, dark }
+        AppWindow { manifest, controls, options, theme_color: None, hovered: 0, pressed: 0, maximized: false, active: true, dark }
+    }
+
+    /// Whether the window is its page's whole, which draws its own buttons and asks for what they do ([`ask`]).
+    pub fn borderless(&self) -> bool {
+        self.controls.is_some() && self.manifest.display_mode() == BORDERLESS
     }
 
     /// Whether the page sees the overlay its window has (an Electron window's only with `titleBarOverlay`).
@@ -511,7 +571,9 @@ impl AppWindow {
 
     /// The display mode its page sees (`display-mode` media queries).
     pub fn display_mode(&self) -> &'static str {
-        if self.options.is_some() && !self.page_sees_overlay() {
+        if self.borderless() {
+            BORDERLESS
+        } else if self.options.is_some() && !self.page_sees_overlay() {
             // (An Electron window's page: Chromium's browser mode, its title bar the page's all the same.)
             "browser"
         } else if self.controls.is_some() { "window-controls-overlay" } else if self.manifest.display_mode() == "window-controls-overlay" { "standalone" } else { self.manifest.display_mode() }
@@ -732,6 +794,29 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_borderless_window_has_no_button_and_hears_its_page() {
+        let m = AppManifest::parse(r#"{"display":"standalone","display_override":["borderless","window-controls-overlay"]}"#).unwrap();
+        assert_eq!((m.display_mode(), m.has_its_window()), (BORDERLESS, true));
+        // (Only among the overrides, as the overlay.)
+        assert_eq!(AppManifest::parse(r#"{"display":"borderless"}"#).unwrap().display_mode(), "standalone");
+        // An archive somebody sent keeps what the system shows of its window: the next mode it asks for.
+        let sent = AppWindow::new(m.clone());
+        assert_eq!((sent.borderless(), sent.display_mode()), (false, "window-controls-overlay"));
+        may_be_borderless();
+        let w = AppWindow::new(m);
+        assert!(w.borderless() && !w.options.unwrap().system_buttons && !w.controls.unwrap().drawn);
+        assert_eq!((w.display_mode(), w.titlebar_area().is_none()), (BORDERLESS, true));
+        assert!(!AppWindow::new(AppManifest::default()).borderless());
+        // Nobody listens before the host says its window is one; a word it does not know is a message like another.
+        assert!(!ask("close"));
+        assert_eq!(asked(), None);
+        hears_its_page(true);
+        assert!(!ask("explode") && ask("minimize") && ask("close"));
+        assert_eq!((asked(), asked()), (Some(CLOSE), None));
+        hears_its_page(false);
+    }
 
     #[test]
     fn a_manifests_display_mode_falls_back_as_chromiums_does() {

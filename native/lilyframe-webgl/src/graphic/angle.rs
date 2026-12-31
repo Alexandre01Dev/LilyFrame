@@ -126,6 +126,9 @@ pub struct AngleExec {
     turns: Vec<Shared>,
     #[cfg(target_os = "macos")]
     unsaid: bool,
+    /// The serial number of the one given last: a canvas may be shown again by it long after.
+    #[cfg(target_os = "macos")]
+    last: u64,
     /// The frames given to the graphics card that it may not have drawn yet, the oldest first (`keep_up`).
     #[cfg(windows)]
     given: std::collections::VecDeque<GlSync>,
@@ -204,6 +207,8 @@ impl AngleExec {
             turns: Vec::new(),
             #[cfg(target_os = "macos")]
             unsaid: false,
+            #[cfg(target_os = "macos")]
+            last: 0,
             #[cfg(any(target_os = "macos", windows))]
             given: Default::default(),
             shadow: Shadow { color_mask: [true; 4], depth_mask: true, stencil_mask: [!0, !0], clear_depth: 1.0, default_draw: 0x0405, default_read: 0x0405, pack: [4, 0, 0, 0], unpack: [4, 0, 0, 0, 0, 0], ..Default::default() },
@@ -331,7 +336,7 @@ impl AngleExec {
     }
 
     /// The drawing buffer's attachments deleted: some 40 MB for a window's, four samples a pixel with their depths.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn drop_buffers(&mut self) {
         let gl = self.gl();
         // SAFETY: the context is current; the bindings changed are put back from the shadow. (Taken off the framebuffer
@@ -541,6 +546,18 @@ impl Executor for AngleExec {
         true
     }
 
+    /// (Metal gives back by itself what it sent the scene through. The surfaces that nobody shows go: three or four of a
+    /// window's size for a scene that stands still.)
+    #[cfg(target_os = "macos")]
+    fn rest(&mut self, empty: bool, _last: bool) {
+        if empty && !self.asleep {
+            self.drop_buffers();
+        }
+        let last = self.last;
+        self.turns.retain(|s| s.in_use() || s.name().1 == last);
+        self.present = None;
+    }
+
     #[cfg(windows)]
     fn rest(&mut self, empty: bool, last: bool) {
         if empty && !self.asleep {
@@ -692,6 +709,7 @@ impl Executor for AngleExec {
             return None;
         };
         let (number, serial) = to.name();
+        self.last = serial;
         let texture = crate::shared::Texture { handle: number.into(), serial, ready: (drawn.event(), drawn.value()) };
         self.keep_up(drawn);
         Some(texture)

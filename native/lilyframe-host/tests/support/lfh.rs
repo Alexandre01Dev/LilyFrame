@@ -7,6 +7,8 @@ use std::ffi::{CString, c_char};
 use std::path::PathBuf;
 
 use lilyframe_host::ffi::*;
+#[path = "arial.rs"]
+mod arial;
 
 /// The JS bridge to run pages' scripts with, when `LFH_JSBRIDGE` names one that exists.
 pub fn bridge() -> Option<String> {
@@ -16,7 +18,7 @@ pub fn bridge() -> Option<String> {
 
 /// Whether the system's fonts are there (the core lays text out with them).
 pub fn fonts() -> bool {
-    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() || std::path::Path::new("/System/Library/Fonts").exists()
+    arial::there() || std::path::Path::new("/System/Library/Fonts").exists()
 }
 
 /// A site's files in a fresh temporary folder (absolute).

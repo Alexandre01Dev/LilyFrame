@@ -547,10 +547,14 @@ fn the_ui_is_written_with_the_panels_of_the_folders_named() {
     std::fs::write(more.join("a.js"), "globalThis.first = 1;").unwrap();
     std::fs::write(more.join("notes.txt"), "not a panel").unwrap();
     write_ui(&ui, &[more.clone(), root.join("missing")]).unwrap();
-    for (name, text) in UI_FILES {
-        assert_eq!(std::fs::read_to_string(ui.join(name)).unwrap(), *text, "{name}");
+    for (name, text) in ui_files() {
+        let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("inspector").join(name)).unwrap();
+        assert_eq!(*text, source, "{name} as it was packed");
+        if of_the_ui(name) {
+            assert_eq!(std::fs::read_to_string(ui.join(name)).unwrap(), *text, "{name}");
+        }
     }
-    let index = UI_FILES[0].1;
+    let index = ui_file("index.html");
     for name in ["inspector.css", "inspector.js", "plugins.js"] {
         assert!(index.contains(name), "index.html does not load {name}");
     }

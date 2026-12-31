@@ -1674,8 +1674,7 @@ impl FrogletWorld {
         let now = self.now();
         let web = self.web();
         if web.frame <= now {
-            let last = web.frame;
-            web.frame = if web.step == 0.0 { now + 16.0 } else { last + (((now - last) / web.step).floor() + 1.0) * web.step };
+            web.frame = if web.step == 0.0 { now + 16.0 } else { next_beat(now, web.step, web.frame) };
         }
         let due = web.frame;
         let dom = self.dom();
@@ -1850,5 +1849,33 @@ impl FrogletWorld {
         for w in gone {
             dom.unname(w.listener);
         }
+    }
+}
+
+/// The screen's beat after `now`, the beats a step apart from the clock's start on: the host counts them so (scripts.rs,
+/// `on_a_beat`), and takes a frame that is on none for a timer. Never the beat of `last`, the frame before, again.
+fn next_beat(now: f64, step: f64, last: f64) -> f64 {
+    let beat = ((now / step).floor() + 1.0) * step;
+    if beat > last + step / 2.0 { beat } else { beat + step }
+}
+
+#[cfg(test)]
+mod beat_tests {
+    use super::next_beat;
+
+    #[test]
+    fn frames_are_on_the_beats_the_host_counts() {
+        const STEP: f64 = 8.3333;
+        // (The first one, asked for before the step was said: on no beat.)
+        let mut last = 16.0;
+        for turn in 1..=30 {
+            let now = last + if turn % 3 == 0 { 21.0 } else { 0.001 };
+            let next = next_beat(now, STEP, last);
+            assert!((next / STEP - (next / STEP).round()).abs() * STEP < 0.01, "turn {turn}: {next} is on no beat");
+            assert!(next > now && next <= now + STEP * 1.5, "turn {turn}: {next} after {now}");
+            last = next;
+        }
+        // A frame run a hair before its beat.
+        assert!((next_beat(2.0 * STEP - 0.0004, STEP, 2.0 * STEP) - 3.0 * STEP).abs() < 1e-9);
     }
 }

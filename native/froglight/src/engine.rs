@@ -85,6 +85,10 @@ pub(crate) mod os {
     impl Library {
         pub fn open(path: &std::path::Path) -> Result<Library, String> {
             use std::os::unix::ffi::OsStrExt;
+            #[cfg(feature = "static-engine")]
+            if path.as_os_str() == super::LINKED {
+                return Ok(Library(std::ptr::null_mut()));
+            }
             #[cfg(target_os = "ios")]
             if path.as_os_str() == "self" {
                 let handle = unsafe { dlopen(std::ptr::null(), RTLD_NOW | RTLD_LOCAL) };
@@ -107,6 +111,11 @@ pub(crate) mod os {
 
         /// An export, by its NUL-terminated name.
         pub fn symbol(&self, name: &[u8]) -> Option<*mut c_void> {
+            // (The linked engine's: `open` refuses a null handle of any other.)
+            #[cfg(feature = "static-engine")]
+            if self.0.is_null() {
+                return crate::engine_linked::symbol(name);
+            }
             let p = unsafe { dlsym(self.0, name.as_ptr() as *const c_char) };
             (!p.is_null()).then_some(p)
         }
@@ -228,6 +237,8 @@ pub struct Optional {
     /// What is drawn from now on, the frame begun included, waits on the graphics card for an event (Metal: an
     /// `id<MTLSharedEvent>`) to reach a value: 0 asked.
     pub engine_wait_shared_event: Option<unsafe extern "C" fn(*mut c_void, u64) -> i32>,
+    /// How far the graphics card is: the number of the last work sent, and of the last it is done with. 0 said (Metal).
+    pub engine_frame_progress: Option<unsafe extern "C" fn(*mut u64, *mut u64) -> i32>,
     /// Other pixels (RGBA) in a texture made of that size: 0 written, -1 where the backend cannot (all but Direct3D 11).
     pub engine_rewrite_texture: Option<unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>,
     /// As `engine_rewrite_texture`, a part of it alone: its left, top, width and height, its first pixel, and the bytes from
@@ -402,6 +413,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u64, i32, i32, *mut u32) -> i32>(p)),
                         engine_wait_shared_event: find(b"engine_wait_shared_event\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, u64) -> i32>(p)),
+                        engine_frame_progress: find(b"engine_frame_progress\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut u64, *mut u64) -> i32>(p)),
                         engine_rewrite_texture: find(b"engine_rewrite_texture\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>(p)),
                         engine_rewrite_texture_part: find(b"engine_rewrite_texture_part\0")
@@ -594,6 +607,10 @@ pub fn c(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
+/// The place of an engine linked into this program: no file.
+#[cfg(feature = "static-engine")]
+const LINKED: &str = "(linked into FrogLight)";
+
 /// Where the engine was loaded from (`Engine::load`).
 static LOADED_FROM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -771,10 +788,14 @@ fn stale(path: &std::path::Path) -> String {
 /// Where the engine is: `FROG_ENGINE`, beside the executable, then the C# host's runtimes folders. An engine found there
 /// that is older than the fonts' faces (`CURRENT_EXPORT`) is refused, said on stderr, and the next one taken: a default
 /// run never takes a stale engine. `FROG_ENGINE` is taken whatever it is (the caller named it), with the same warning.
+#[cfg_attr(feature = "static-engine", allow(unreachable_code))]
 pub fn find() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     #[cfg(target_os = "ios")]
     return Some(PathBuf::from("self"));
+    // (FROG_ENGINE names no other: an application's FrogLight opens no engine a variable names.)
+    #[cfg(feature = "static-engine")]
+    return Some(PathBuf::from(LINKED));
     if let Ok(p) = std::env::var("FROG_ENGINE")
         && !p.is_empty()
     {

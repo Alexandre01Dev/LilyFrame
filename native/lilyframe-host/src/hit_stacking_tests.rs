@@ -9,7 +9,7 @@ use crate::test_host::FakeHost;
 use crate::view::{View, ViewOptions};
 
 fn fonts() -> bool {
-    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() || std::path::Path::new("/System/Library/Fonts/Supplemental/Arial.ttf").exists()
+    crate::test_arial::there()
 }
 
 /// The page with `body`, a fixed box `#block` as large as the window with z-index -1, in a 400 by 300 window, one frame

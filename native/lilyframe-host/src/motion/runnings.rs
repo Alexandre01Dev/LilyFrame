@@ -146,7 +146,8 @@ mod tests {
         let looks = |rows: usize| {
             let dir = std::env::temp_dir().join(format!("lfh-many-{rows}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            let css = "body { margin: 0; height: 300px } p { margin: 0; height: 1px; transition: all .1s linear } body:hover p { color: red; background: blue; filter: blur(1px) }";
+            // (No scroll bar: the one of a page this tall fades a second after it opened, by the real clock, while this is read.)
+            let css = "html { overflow: hidden } body { margin: 0; height: 300px } p { margin: 0; height: 1px; transition: all .1s linear } body:hover p { color: red; background: blue; filter: blur(1px) }";
             let body: String = (0..rows).map(|i| format!("<p>{i}</p>")).collect();
             std::fs::write(dir.join("index.html"), format!("<!DOCTYPE html><style>{css}</style>{body}")).unwrap();
             let mut view = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, None).unwrap().view;
@@ -164,7 +165,7 @@ mod tests {
                 frame(&mut view, &mut host);
             }
             let events = view.take_css_events();
-            assert!(!view.animating());
+            assert!(!view.animating(), "{}", view.animating_why());
             for kind in ["transitionrun", "transitionstart", "transitionend"] {
                 let of: Vec<(usize, &str)> = events.iter().filter(|e| e.kind == kind).map(|e| (e.target, &*e.name)).collect();
                 assert_eq!(of.len(), 3 * rows, "{kind}");

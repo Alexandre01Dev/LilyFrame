@@ -3808,30 +3808,44 @@ impl Running {
             };
             events.iter().map(of).collect()
         };
+        // (Told with the first, for the bridge to look at the handlers their attributes give: it answers which events the page
+        // hears, and the others are not sent. A class given to two hundred boxes with four transitions each took 70 ms of a
+        // page that listens to none. A bridge or a world that does not say is sent them all.)
+        let mut others: Vec<i32> = targets.iter().flatten().map(|t| t.0).collect();
+        others.sort_unstable();
+        others.dedup();
+        let mut heard = None;
         for (e, target) in events.iter().zip(targets) {
             let Some((target, pseudo)) = target else { continue };
-            match part(e) {
+            if heard.is_some_and(|kinds: u32| kinds & css_kind(e.kind) == 0) {
+                continue;
+            }
+            let others = std::mem::take(&mut others);
+            let said = match part(e) {
                 Some((_, name)) => {
                     let mut own = e.clone();
                     own.name = name;
-                    self.css_on(world, view, &own, target, &pseudo);
+                    self.css_on(world, view, &own, target, &pseudo, &others)
                 }
-                None => self.css_on(world, view, e, target, &pseudo),
-            }
+                None => self.css_on(world, view, e, target, &pseudo, &others),
+            };
+            heard = said.strip_prefix("heard:").and_then(|kinds| kinds.parse().ok()).or(heard);
         }
     }
 
-    /// (`pseudo`: the pseudo-element of `target` whose event it is, with its colons; empty for its own.)
-    fn css_on(&mut self, world: &mut dyn JsWorld, view: &mut View, e: &crate::motion::CssEvent, target: i32, pseudo: &str) {
+    /// (`pseudo`: the pseudo-element of `target` whose event it is, with its colons; empty for its own. `others`: the elements
+    /// of the frame's events, told once.) What the bridge answers.
+    fn css_on(&mut self, world: &mut dyn JsWorld, view: &mut View, e: &crate::motion::CssEvent, target: i32, pseudo: &str, others: &[i32]) -> String {
         let (class, name) = if e.is_animation() { ("animation", "animationName") } else { ("transition", "propertyName") };
         let elapsed = if e.elapsed == 0.0 { 0.0 } else { e.elapsed };
+        let others = others.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
         let event = format!(
-            "{{\"target\":{target},\"type\":{},\"class\":\"{class}\",\"cancelable\":false,\"init\":{{\"{name}\":{},\"elapsedTime\":{elapsed},\"pseudoElement\":{}}}}}",
+            "{{\"target\":{target},\"type\":{},\"class\":\"{class}\",\"cancelable\":false,\"others\":[{others}],\"init\":{{\"{name}\":{},\"elapsedTime\":{elapsed},\"pseudoElement\":{}}}}}",
             json::quote(e.kind),
             json::quote(&e.name),
             json::quote(pseudo)
         );
-        self.call(world, view, "__lily_event", &event);
+        self.call(world, view, "__lily_event", &event)
     }
 
     /// The user changed a control's value in the view (a date input's field): its value set as by the user, then an input
@@ -5252,6 +5266,21 @@ pub const MAX_TIMER_DELAY_MS: f64 = 2_147_483_647.0;
 
 /// The time on the page's clock (ms) the page asks to be woken at (`__lily_next`, `__lily_pump`: its timers,
 /// animation frames, idle callbacks, scrollend, its iframes' and workers'), as the host keeps it, `now` being its clock:
+/// A CSS event's bit in what the bridge says a page hears (`CSS_EVENTS`, 05-events.js).
+fn css_kind(kind: &str) -> u32 {
+    match kind {
+        "animationstart" => 1,
+        "animationiteration" => 2,
+        "animationend" => 4,
+        "animationcancel" => 8,
+        "transitionrun" => 16,
+        "transitionstart" => 32,
+        "transitionend" => 64,
+        "transitioncancel" => 128,
+        _ => u32::MAX,
+    }
+}
+
 /// None for nothing asked (or no number); NaN as now; never before 0 nor further than `MAX_TIMER_DELAY_MS` after `now`
 /// (+∞, 1e300, `Number.MAX_VALUE` included). The security audit of 2026-11-25, H1: `setTimeout(f, 1e300)` in a page
 /// or one of its iframes was a due time no `Duration` holds, and `next_wake` panicked: through `lfh_view_animating`

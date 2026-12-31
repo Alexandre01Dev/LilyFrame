@@ -129,15 +129,22 @@ function directiveFor(policy, name) {
   return at === undefined ? null : [at, policy.directives.get(at)];
 }
 
+/** What more than an address may let a script, a sheet or a worker through: its nonce, its hash (`integrity`), who put it in
+ *  the page ('strict-dynamic'). */
+const OF_THE_PAGE = /^'(?:nonce-|sha(?:256|384|512)-|strict-dynamic'$)/i;
+const JUDGED_BY_MORE = new Set(['script-src-elem', 'style-src-elem', 'worker-src']);
+
 /**
  * Which of `policies` refuses the document at `self` (its address; null for one of no origin) what is at `url`, asked for as
- * `name`'s ('img-src', 'script-src-elem'…): `{ policy, name, words }` of the first that does, null when none does.
+ * `name`'s ('img-src', 'script-src-elem'…): `{ policy, name, words }` of the first that does, null when none does. `sure`: a
+ * directive that may let it through by what only the page knows (OF_THE_PAGE) refuses nothing.
  */
-function refusal(policies, name, url, self, sent = false) {
+function refusal(policies, name, url, self, sent = false, sure = false) {
   if (!policies.length) return null;
   const at = partsOf(url), own = self ? partsOf(self) : null;
   for (const policy of policies) {
     const judge = directiveFor(policy, name);
+    if (sure && judge && JUDGED_BY_MORE.has(name) && judge[1].some((word) => OF_THE_PAGE.test(word))) continue;
     if (judge && !lets(name, judge[1], at, own, sent)) return { policy, name: judge[0], words: judge[1] };
   }
   return null;
@@ -159,4 +166,4 @@ const FOR = {
 /** The policies the document answered with `headers` is held to. */
 const policiesIn = (headers) => policiesOf(valueOf(headers, 'content-security-policy'));
 
-module.exports = { FOR, valueOf, policiesOf, policiesIn, directiveFor, lets, partsOf, refusal };
+module.exports = { FOR, sourceOf, valueOf, policiesOf, policiesIn, directiveFor, lets, partsOf, refusal };

@@ -188,6 +188,10 @@ pub trait Host: Textures {
     fn cut_shapes(&self) -> bool {
         false
     }
+    /// Whether its renderer draws the pixels a shape's edges cover in part (`draw::BETWEEN_PIXELS`).
+    fn fine_shapes(&self) -> bool {
+        false
+    }
     /// Whether the renderer cuts a clip's rounded corners off what it draws through it (`DrawList::clip_rounds`; the
     /// engine's `engine_ui_shader_rounded_clip`): `overflow: hidden` on a box with rounded corners then needs no mask layer
     /// and no target of its own. None by default: masked.
@@ -226,6 +230,10 @@ pub trait Host: Textures {
     /// The svg `want` of a node that shows `before`, drawn while the node goes on showing that (`ImageStore::svg_late`);
     /// None: draw it at once.
     fn svg_late(&mut self, _want: &str, _flying: Option<&str>, _before: &str) -> Option<LateSvg> {
+        None
+    }
+    /// The large svg of plain shapes a node shows, in parts (`ImageStore::svg_parts`); None: draw it whole.
+    fn svg_parts(&mut self, _node: usize, _key: &str) -> Option<std::rc::Rc<crate::images::SvgParts>> {
         None
     }
     /// Lets go of a raster drawn at a size (a sized SVG's or gradient's key), here and on the GPU.
@@ -286,7 +294,8 @@ pub trait Host: Textures {
         true
     }
     /// A decoded picture under `key`, in place of the one there: a host whose GPU reads its surface copies nothing.
-    fn picture_texture(&mut self, key: &str, picture: &dyn crate::media::player::Picture) -> u32 {
+    /// (Shared: one its GPU still reads is kept.)
+    fn picture_texture(&mut self, key: &str, picture: &std::sync::Arc<dyn crate::media::player::Picture>) -> u32 {
         let (w, h) = picture.size();
         picture.rgba().map_or(0, |rgba| self.replace_texture(key, w, h, &rgba))
     }
@@ -300,6 +309,11 @@ pub trait Host: Textures {
     /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
     /// (a window resized through font sizes in vw makes new sizes at each width).
     fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
+    /// Whether a texture this host made (`replace_texture`) stays until it is forgotten by its key: the pixels it was
+    /// made of are let go of.
+    fn keeps_textures(&self) -> bool {
+        false
+    }
     /// The texture another graphics device of this process shares (`View::set_canvas_texture`), under `key`, in place of the
     /// one there; `changed`: drawn into since it was last asked for. 0 for a host that opens none.
     fn shared_texture(&mut self, _key: &str, _width: u32, _height: u32, _texture: &SharedTexture, _changed: bool) -> u32 {
@@ -705,6 +719,8 @@ pub struct View {
     /// `paint_glyphs`' buffers, kept from one text to the next (a frame draws hundreds of texts; each allocated two
     /// vectors, 155 to 216 MB a minute while Scalpel's divider was dragged).
     glyph_buf: Vec<core::PaintGlyph>,
+    /// The scaled texts' sizes as last drawn (`moving_raster`), by node.
+    moving_texts: HashMap<usize, MovingText>,
     quad_buf: Vec<GlyphQuad>,
     /// The canvases a page's scripts drew into, by their element's id (`set_canvas`), and the node each is now.
     pub canvases: HashMap<i32, CanvasPicture>,
@@ -1618,7 +1634,7 @@ impl View {
             editing: _, edit_caret: _, edit_host: _, selection: _, selection_told: _, pointer_frame: _, hover_frame: _, dates_touched: _,
             date_node: _, date_picker: _,
             // Made anew (`View::new`): what is laid out and drawn of the page.
-            inspect_id: _, doc: _, options: _, glyph_buf: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
+            inspect_id: _, doc: _, options: _, glyph_buf: _, moving_texts: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, fixed: _, clipped: _,
             outlined: _, hovered: _, states_hover: _, states_drawn: _, svg_lately: _, svg_loose: _, svg_cursor: _, states_key: _, states_looked: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
@@ -2156,6 +2172,7 @@ impl View {
             scrolled_for_frame: false,
             selection: TextSelection::default(),
             glyph_buf: Vec::new(),
+            moving_texts: HashMap::new(),
             quad_buf: Vec::new(),
             canvases: HashMap::new(),
             canvas_at: HashMap::new(),
@@ -2528,16 +2545,20 @@ impl View {
                 })
             });
         }
-        let mut moved = Vec::new();
+        // (Each kept by its node as it comes, `hold_motion`: what follows may give the page another tree, where nodes go by
+        // other numbers.)
+        let mut any = false;
         if self.animations.active() || self.animations.due(now) {
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // What the animations drive, no transition draws (CSS Transitions 1 §3).
         if self.transitions.masked != self.animations.driven {
             self.transitions.masked.clone_from(&self.animations.driven);
         }
         if self.transitions.active() || self.transitions.due(now) {
-            moved.extend(self.transitions.advance(now, &mut self.page));
+            let moved = self.transitions.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // What draws nothing asks for no frame: the page is woken for its next event.
         if let Some(at) = [self.animations.next_report(), self.transitions.next_report()].into_iter().flatten().min_by(f64::total_cmp) {
@@ -2549,27 +2570,45 @@ impl View {
         // A transition an animation drives ended under it: its end is the animations' own value, written over again.
         if std::mem::take(&mut self.transitions.ended_under_animation) {
             self.animations.rewrite();
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // An element drawn with another visibility is compiled again: the animations' values of this moment written
         // over what that restyled (its own values, under them), not drawn for a frame without them.
         let shown = self.draw_visibility_wanted();
         if shown {
             self.animations.rewrite();
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // An element given other declarations by an animation (its discrete properties) is compiled again: the same, the
         // animations' values written over what that restyled.
         let declared = self.draw_declarations_wanted();
         if declared {
             self.animations.rewrite();
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
             self.layers_changed();
         }
-        let any = shown || declared || !moved.is_empty();
+        any |= shown || declared;
+        if self.motion_stale.is_empty() {
+            return any;
+        }
+        // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
+        let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
+        for (n, fields) in near {
+            self.send_motion(n, fields);
+        }
+        any
+    }
+
+    /// What an animation or a transition gave nodes another value of, to be sent to the core (`motion_stale`), which follows a
+    /// node wherever a change of the page puts it. Whether there was any.
+    fn hold_motion(&mut self, moved: Vec<(usize, u32, bool)>) -> bool {
+        let any = !moved.is_empty();
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
             self.motion_stale_lays |= fields & !MOVES_ALONE != 0;
@@ -2587,14 +2626,6 @@ impl View {
                     }
                 }
             }
-        }
-        if self.motion_stale.is_empty() {
-            return any;
-        }
-        // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
-        let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
-        for (n, fields) in near {
-            self.send_motion(n, fields);
         }
         any
     }
@@ -4487,6 +4518,7 @@ impl View {
         remap_in_place(&mut self.sticky_offsets, &place);
         remap_in_place(&mut self.rest_look, &place);
         remap_in_place(&mut self.motion_stale, &place);
+        remap_in_place(&mut self.motion_core_transformed, &place);
         remap_in_place(&mut self.canvas_at, &place);
         remap_in_place(&mut self.media.at, &place);
         // The scripts' elements follow their nodes at their next call (`Scripts::sync_view_rebase`); several changes by
@@ -5490,6 +5522,7 @@ impl View {
         }
         list.round_shapes = host.round_shapes();
         list.cut_shapes = list.round_shapes && host.cut_shapes();
+        list.fine_shapes = list.round_shapes && host.fine_shapes();
         list.round_clips = host.round_clips();
         list.pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 { pixel_scale } else { 1.0 };
         self.pixel_ratio = list.pixel_scale;
@@ -6365,6 +6398,17 @@ impl View {
             let at = on_page(edges);
             if at.w > 0.0 && at.h > 0.0 {
                 list.rect_corners_xy(at, 0xFFFF_FFFF, rx.map(|r| r as f32 * kx), ry.map(|r| r as f32 * ky), scale);
+            }
+            return;
+        }
+        // (A circle and an ellipse as one shape too: one that grows had its image made again for each picture.)
+        if !list.has_matrix()
+            && list.fine_shapes
+            && let Some(around) = shape.oval(width, height)
+        {
+            let at = on_page(around);
+            if at.w > 0.0 && at.h > 0.0 {
+                list.oval(at, 0xFFFF_FFFF);
             }
             return;
         }
@@ -7446,7 +7490,11 @@ impl View {
             host.shared_texture(&picture.key, picture.width, picture.height, texture, changed)
         } else if picture.uploaded != picture.version {
             picture.uploaded = picture.version;
-            host.replace_texture(&picture.key, picture.width, picture.height, &picture.rgba)
+            let texture = host.replace_texture(&picture.key, picture.width, picture.height, &picture.rgba);
+            if texture != 0 && host.keeps_textures() {
+                picture.rgba = Vec::new();
+            }
+            texture
         } else {
             host.texture(&picture.key, picture.width, picture.height, &mut || picture.rgba.clone())
         };
@@ -7891,6 +7939,12 @@ impl View {
             };
             // A dithered gradient's strip: a band of whole dither-table periods across (its width), drawn in runs.
             let (mut band, mut band_vertical, mut local) = (0i32, false, false);
+            if !repeat_x && !repeat_y && gradient.is_none() && !mask && !image.is_background && alpha == 255 && radius <= 0.5
+                && self.paint_svg_parts(host, list, n, &image.address, Rect::new(x, y, w, h), clip, scale)
+            {
+                stays = false;
+                continue;
+            }
             let mut dither = None;
             let mut late = None;
             if let Some(b) = before.take().filter(|_| !repeat_x && !repeat_y) {
@@ -8301,6 +8355,36 @@ impl View {
         }
     }
 
+    /// An inline svg as large as a window and made of plain shapes, drawn in `at` by its parts, pixel for pixel: the squares of
+    /// one colour as rectangles, the others from their texture. Whether it was.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_svg_parts(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, address: &str, at: Rect, clip: Rect, scale: f32) -> bool {
+        const LEAST: f32 = 512.0 * 512.0;
+        let pixels = [at.x * scale, at.y * scale, at.w * scale, at.h * scale];
+        // (Turned, zoomed out under a pixel a unit, or between two pixels: its squares would show.)
+        if scale < 1.0 || pixels[2] * pixels[3] < LEAST || list.has_matrix() || svg_root(address).is_none_or(|root| root.contains("overflow")) || pixels.iter().any(|v| (v - v.round()).abs() > 0.002) {
+            return false;
+        }
+        let (cw, ch) = self.laid_out_size(n, at.w, at.h);
+        let key = format!("{address}|{}x{}|{cw}x{ch}", pixels[2].round() as u32, pixels[3].round() as u32);
+        if !host.has_image(&key) {
+            return false;
+        }
+        let Some(parts) = host.svg_parts(n, &key) else { return false };
+        let place = |[x, y, w, h]: [u32; 4]| Rect::new(at.x + x as f32 / scale, at.y + y as f32 / scale, w as f32 / scale, h as f32 / scale);
+        list.push_clip(clip);
+        for &(r, rgba) in &parts.flat {
+            list.rect(place(r), rgba, 0.0, None);
+        }
+        let (tw, th) = (parts.size.0 as f32, parts.size.1 as f32);
+        for &(r, [left, top]) in &parts.crossed {
+            let uv = Rect::new(left as f32 / tw, top as f32 / th, r[2] as f32 / tw, r[3] as f32 / th);
+            list.image(parts.texture, place(r), uv, 0xFFFF_FFFF);
+        }
+        list.pop_clip();
+        true
+    }
+
     /// The picture an inline svg's node showed last, when `address` is that svg changed by a script (the same root
     /// element, its `overflow` hidden) and the host draws such on other threads.
     fn svg_before(&self, host: &dyn Host, n: usize, address: &str) -> Option<SvgBefore> {
@@ -8352,6 +8436,18 @@ impl View {
             let twin = self.twin_rasters.remove(n, &gone);
             for raster in std::iter::once(raster).chain(twin) {
                 self.drop_raster(host, &raster);
+            }
+        }
+        // (A large one, changed by a script again: the ones it was go at once. Eight of a window's size were 125 MB.)
+        if before.is_none()
+            && raster_pixels(address, key) > LARGE_RASTER
+            && let Some(root) = svg_root(address)
+        {
+            for (a, r) in self.shown_rasters.take_older(n, |a| svg_root(a) == Some(root)) {
+                let twin = self.twin_rasters.remove(n, &a);
+                for raster in std::iter::once(r).chain(twin) {
+                    self.drop_raster(host, &raster);
+                }
             }
         }
         let Some(before) = before.filter(|b| b != key) else { return };
@@ -8458,6 +8554,15 @@ impl View {
                 let k = self.turned_text_scale(host, &file, base);
                 (file, turned_raster_size(base, k))
             } else {
+                // (And the step it is drawn from while its size moves: `moving_raster`.)
+                let scale = self.pixel_ratio * self.pinch.raster_scale();
+                let physical = crate::document::platform_size(drawn, self.doc.measured_screen()) as f32 * scale;
+                if (drawn - own).abs() > 0.001 && physical >= MOVING_TEXT {
+                    let step = (file.clone(), moving_step(physical) / scale);
+                    if !fonts.contains(&step) {
+                        fonts.push(step);
+                    }
+                }
                 (file, base)
             };
             if !fonts.contains(&used) {
@@ -8546,6 +8651,39 @@ impl View {
         false
     }
 
+    /// The size (CSS pixels) the text of `owner`, scaled to `drawn`, is rasterized at while that size moves (`moving_step`);
+    /// None for one that stands still, drawn at its own size: one seen for the first time does, and one that stopped is
+    /// drawn again so a tenth of a second later. (A capture's frames are each drawn as if the page stood still.)
+    fn moving_raster(&mut self, owner: usize, drawn: f32) -> Option<f32> {
+        let scale = self.pixel_ratio * self.pinch.raster_scale();
+        if self.motion_virtual_clock || self.motion_clock.is_some() || !(scale > 0.0) {
+            return None;
+        }
+        let (bits, frame) = (drawn.to_bits(), self.frames);
+        if self.moving_texts.len() > 512 {
+            self.moving_texts.retain(|_, text| frame.saturating_sub(text.frame) <= 30);
+        }
+        let text = self.moving_texts.entry(owner).or_insert(MovingText { drawn: bits, until: None, frame });
+        // (Drawn no more for a while: seen as for the first time.)
+        if frame.saturating_sub(text.frame) > 30 {
+            text.until = None;
+        } else if text.drawn != bits {
+            text.until = Some(Instant::now() + MOVING_TEXT_FOR);
+        }
+        (text.drawn, text.frame) = (bits, frame);
+        let until = text.until?;
+        if Instant::now() >= until {
+            text.until = None;
+            return None;
+        }
+        let physical = drawn * scale;
+        if physical < MOVING_TEXT {
+            return None;
+        }
+        self.wake = Some(self.wake.map_or(until, |w| w.min(until)));
+        Some(moving_step(physical) / scale)
+    }
+
     /// A text command's glyphs; with `mask`, as a background-clip: text mask (`paint_text_mask`): in white, in grayscale
     /// (the renderer gives them the black text's coverage table), without selection or lines.
     #[allow(clippy::too_many_arguments)]
@@ -8580,10 +8718,21 @@ impl View {
         let turned = list.is_turned();
         let (mtx, mty) = if !turned && list.has_matrix() { list.matrix_offset() } else { (0.0, 0.0) };
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
+        // One whose size moves (a box growing), from a raster a step larger, drawn at its exact size and place.
+        let moving = match owner {
+            Some(n) if !turned && !mask && (drawn - own).abs() > 0.001 => {
+                let t = &self.page.nodes[n].text_style;
+                let plain = t.shadow.is_none() && t.stroke.is_none();
+                self.moving_raster(n, crate::document::platform_size(drawn, self.doc.measured_screen()) as f32).filter(|_| plain)
+            }
+            _ => None,
+        };
+        let size = if moving.is_some() { drawn as f32 } else { size };
+        let loose = turned || moving.is_some();
         // On a whole pixel of the screen, the page zoomed as it is (`Document::screen`), a half rounded up as Chromium rounds
         // it: a label centred in a box of an odd height has its baseline on a half (VS Code's tabs, 31 px high), and halves to even put one line in two a pixel higher than
         // Edge's (seen by superposing: 12.5 was 12, Edge's 13; 30.5 was 30, Edge's 31).
-        let baseline = if turned {
+        let baseline = if loose {
             self.bounds.y + c.baseline + dy + field_dy
         } else {
             crate::draw::round_half_up_on(self.bounds.y + c.baseline + dy + mty, self.doc.screen() as f32) - mty + field_dy
@@ -8691,9 +8840,13 @@ impl View {
                 upright.push((placed.code(), pen, if chosen { selected_color } else { rgba }));
                 continue;
             }
-            let rect = if turned {
-                let raster = turned_raster_size(size, turned_scale);
-                let Some(g) = host.glyph(&file, raster, placed.codepoint) else { continue };
+            let rect = if loose {
+                let raster = moving.unwrap_or_else(|| turned_raster_size(size, turned_scale));
+                let glyph = match moving {
+                    Some(_) => host.place_glyph_variant(&file, raster, placed.codepoint, 0.0, list.in_filtered_layer()).map(|(g, _)| g),
+                    None => host.glyph(&file, raster, placed.codepoint),
+                };
+                let Some(g) = glyph else { continue };
                 if g.width <= 0.0 || g.height <= 0.0 {
                     continue;
                 }
@@ -8735,7 +8888,7 @@ impl View {
         // The ellipsis (U+2026) in its block's style (the block's own text's font and colour, as Chromium draws it), right
         // after the last glyph that shows.
         if let Some(dots_at) = ellipsis_at {
-            let (mut dots_file, mut dots_size, mut dots_rgba) = (file.clone(), size, rgba);
+            let (mut dots_file, mut dots_size, mut dots_rgba) = (file.clone(), text_size(own, drawn, self.doc.measured_screen()), rgba);
             if let Some(s) = ellipsis_style
                 && Some(s) != owner
                 && owner.is_some_and(|o| self.page.nodes[s].text_style != self.page.nodes[o].text_style)
@@ -9943,6 +10096,53 @@ pub(crate) fn turned_raster_size(size: f32, k: f32) -> f32 {
     (size * k).ceil().max(1.0)
 }
 
+/// A scaled text's size as it was last drawn, and until when it counts as moving (`View::moving_raster`).
+#[derive(Clone, Copy, Debug)]
+struct MovingText {
+    drawn: u32,
+    until: Option<Instant>,
+    frame: u64,
+}
+
+/// Device pixels a text is at least high at to be drawn from a step's raster while its size moves: a smaller one has few
+/// sizes to go through, small glyphs each.
+const MOVING_TEXT: f32 = 64.0;
+
+/// How long after its size last changed a text still counts as moving.
+const MOVING_TEXT_FOR: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The size (device pixels) a text whose size moves is rasterized at, drawn from there at its own: one of eight steps
+/// between a power of two and the next, never smaller than the text. A word that grows from nothing to 150 px went through
+/// a face of its own, its atlas and its letters made again, at each frame: 37 % of the page's thread in the film of
+/// LilyFrame's welcome. A browser's compositor draws such a layer from one raster too, until it stands still.
+pub(crate) fn moving_step(size: f32) -> f32 {
+    let step = 2.0_f32.powi(size.max(1.0).log2().floor() as i32) / 8.0;
+    (size / step).ceil() * step
+}
+
+#[cfg(test)]
+mod moving_step_tests {
+    use super::moving_step;
+
+    #[test]
+    fn a_text_that_grows_and_shrinks_goes_through_the_same_few_sizes() {
+        let sizes = |from: u32, to: u32| (from..=to).map(|size| moving_step(size as f32)).collect::<Vec<_>>();
+        let (mut there, mut back) = (sizes(64, 300), sizes(64, 300));
+        back.reverse();
+        there.dedup();
+        back.dedup();
+        back.reverse();
+        assert_eq!(there, back);
+        assert_eq!(there.len(), 19, "{there:?}");
+        assert_eq!((there[0], there[1], there[8], there[9]), (64.0, 72.0, 128.0, 144.0));
+        // Never smaller than the text, nor an eighth larger.
+        for tenths in 640..20_000 {
+            let size = tenths as f32 / 10.0;
+            assert!(moving_step(size) >= size && moving_step(size) <= size * 1.125 + 0.001, "{size}: {}", moving_step(size));
+        }
+    }
+}
+
 /// Whether two rasters of an address (keys `address|WxH…`) are a pixel apart at most on each side.
 /// Where the boxes being painted are on the page's layer, for a gradient's dither: what turns a drawn coordinate into the
 /// document's (`x`, `y`, CSS pixels: less the view's corner, plus the scroll), and the inner size of the tiles Edge would
@@ -10073,6 +10273,15 @@ struct SvgBefore {
     natural: (u32, u32),
 }
 
+/// A drawing of more pixels than this is made again when a script changes it back, rather than kept.
+const LARGE_RASTER: u64 = 256 * 256;
+
+/// The pixels of a picture's raster by its key (`address|WxH|…`); 0 for one that has no size in it.
+fn raster_pixels(address: &str, key: &str) -> u64 {
+    let size = key.get(address.len()..).and_then(|k| k.strip_prefix('|')).and_then(|k| k.split('|').next()?.split_once('x'));
+    size.and_then(|(w, h)| Some(w.parse::<u64>().ok()? * h.parse::<u64>().ok()?)).unwrap_or(0)
+}
+
 /// The root element's tag of an inline svg's address (the compiler's `data:` URL, every `>` of it escaped): what an
 /// image of it is sized by. None for another image.
 fn svg_root(address: &str) -> Option<&str> {
@@ -10083,6 +10292,14 @@ fn svg_root(address: &str) -> Option<&str> {
 #[cfg(test)]
 mod node_rasters_tests {
     use super::NodeRasters;
+
+    #[test]
+    fn a_raster_s_key_says_its_pixels() {
+        assert_eq!(super::raster_pixels("data:image/svg+xml,%3Csvg%3E", "data:image/svg+xml,%3Csvg%3E|2560x1600|1280x800"), 2560 * 1600);
+        for (address, key) in [("a.png", "a.png"), ("a.png", "a.png|"), ("a.png", "a.png|12"), ("a.png", "b"), ("a.png", "a.png|-4x9")] {
+            assert_eq!(super::raster_pixels(address, key), 0, "{key}");
+        }
+    }
 
     /// The pictures an animated svg was are let go of but the last; another picture of the node stays.
     #[test]
@@ -11032,7 +11249,7 @@ mod anchor_tests {
     /// nodejs.org's buttons were a pixel high, their lines set on the page's font).
     #[test]
     fn a_line_is_on_the_made_face_of_its_box() {
-        if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        if !crate::test_arial::there() {
             return;
         }
         let page = "<!doctype html><html><head><style>@font-face { font-family: F; src: local(Arial); ascent-override: 150% } body { margin: 0 }\

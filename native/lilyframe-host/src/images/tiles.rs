@@ -7,6 +7,17 @@ use std::hash::{BuildHasher, Hasher};
 /// A tile's side, in pixels.
 const SIDE: usize = 64;
 
+static WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(windows));
+
+/// The host writes a part of a texture alone: the pictures that change have their tiles looked at.
+pub fn want() {
+    WANTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn wanted() -> bool {
+    WANTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The hashes of an RGBA picture's tiles, row by row; none for one whose pixels are not of that size.
 pub fn hashes(width: u32, height: u32, rgba: &[u8]) -> Vec<u64> {
     let (w, h) = (width as usize, height as usize);
@@ -17,10 +28,12 @@ pub fn hashes(width: u32, height: u32, rgba: &[u8]) -> Vec<u64> {
     let mut all = Vec::with_capacity(w.div_ceil(SIDE) * h.div_ceil(SIDE));
     for rows in rgba.chunks(w * 4 * SIDE) {
         let mut row_of_tiles: Vec<_> = (0..w.div_ceil(SIDE)).map(|_| seeded.build_hasher()).collect();
+        // (Most of a large drawing is clear, and that is quicker seen than hashed: all these rows, a row, a part of one.)
+        let clear = blank(rows);
         for row in rows.chunks_exact(w * 4) {
+            let clear = clear || blank(row);
             for (tile, part) in row_of_tiles.iter_mut().zip(row.chunks(SIDE * 4)) {
-                // (Most of a large drawing is clear, and that is quicker seen than hashed.)
-                if part.iter().fold(0, |any, byte| any | byte) == 0 {
+                if clear || blank(part) {
                     tile.write_u64(part.len() as u64);
                 } else {
                     tile.write(part);
@@ -30,6 +43,15 @@ pub fn hashes(width: u32, height: u32, rgba: &[u8]) -> Vec<u64> {
         all.extend(row_of_tiles.iter().map(Hasher::finish));
     }
     all
+}
+
+/// Whether all of them are zero: the first is, and each is the one before it. (A comparison of memory is the system's own,
+/// quick in a build made small too, where a look at each byte is not.)
+fn blank(bytes: &[u8]) -> bool {
+    match bytes {
+        [] => true,
+        [first, rest @ ..] => *first == 0 && *rest == bytes[..rest.len()],
+    }
 }
 
 /// A part of a picture: its left, its top, its width and its height, in pixels.
@@ -98,6 +120,19 @@ mod tests {
                 }
             }
             assert!(shown == after, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn one_byte_anywhere_is_not_blank() {
+        assert!(blank(&[]) && blank(&[0]) && !blank(&[1]) && !blank(&[1; 300]));
+        for len in [2, 7, 256, 300] {
+            assert!(blank(&vec![0; len]));
+            for at in 0..len {
+                let mut bytes = vec![0; len];
+                bytes[at] = 1;
+                assert!(!blank(&bytes), "{at} of {len}");
+            }
         }
     }
 

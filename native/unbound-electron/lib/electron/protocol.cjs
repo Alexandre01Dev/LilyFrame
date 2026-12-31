@@ -809,29 +809,77 @@ function headerValues(headers, asArrays) {
 const MAX_REDIRECTS = 5;
 const MAX_NETWORK_REDIRECTS = 20;
 
-/** UNBOUND_ELECTRON_TRACE_POLICY=1: what each page's Content-Security-Policy would refuse of its requests, on stderr, at
- *  every address a redirect leads to. Nothing is refused by it, and without it no policy is read. */
+/** A page's Content-Security-Policy holds for its requests, at every address a redirect leads to (`refusedByPolicy`).
+ *  UNBOUND_ELECTRON_TRACE_POLICY=1: what it would refuse is told on stderr, and nothing is refused. */
 const TRACES_POLICIES = process.env.UNBOUND_ELECTRON_TRACE_POLICY === '1';
 
 /** An address in the trace, without its query nor what follows: they may be the user's. */
 const shownAddress = (address) => String(address).split(/[?#]/)[0].slice(0, 300);
 
-/** Tells what the policy of the document that asks would refuse of a request to `url`; `sent`: sent on there. */
-function tracePolicy(url, init, sent) {
+/** What Chromium's console calls what a directive judges (159, test/fixtures/policy-text). */
+const ASKED_FOR = {
+  'script-src-elem': 'Loading the script ',
+  'style-src-elem': 'Loading the stylesheet ',
+  'img-src': 'Loading the image ',
+  'font-src': 'Loading the font ',
+  'media-src': 'Loading media from  ',
+  'worker-src': 'Creating a worker from ',
+  'frame-src': 'Framing ',
+  'connect-src': 'Connecting to ',
+};
+
+/** What the console says of a request `why` (csp.cjs's `refusal`) refuses, asked for as `name`'s. An iframe's is told by the
+ *  browser and not by its page: no more of its address than the origin, no word that names no address, in its own order. */
+function policySays({ name: by, words }, name, url) {
+  const framed = name === 'frame-src';
+  const { sourceOf } = require('./csp.cjs');
+  const said = framed ? words.filter((word) => /^(?:\*|'self'|'none')$/i.test(word) || sourceOf(word)) : words;
+  const instead = by === name ? '' : ` Note that '${name}' was not explicitly set, so '${by}' is used as a fallback.`;
+  const what = `${ASKED_FOR[name]}'${framed ? `${new URL(url).origin}/` : url}' violates the following Content Security Policy directive: "${[by, ...said].join(' ')}".`;
+  return framed ? `${what} The request has been blocked.${instead}` : `${what}${instead} The action has been blocked.`;
+}
+
+/** Why the policy of the document that asks refuses a request to `url`, as its console says it; null when it does not.
+ *  `sent`: sent on there. (Before the session's listeners hear of it, as Blink asks its document first.) */
+function refusedByPolicy(url, init, sent) {
   const { context } = init;
-  if (!context || context.resourceType === 'mainFrame') return;
+  if (!context || context.browser || context.resourceType === 'mainFrame') return null;
   // (`subFrame`: an iframe's document its page's own script holds, asked for as a file.)
   const what = destinationOf(init) || (context.resourceType === 'subFrame' ? 'iframe' : null);
   // (An iframe's page is judged by the document it is in (`heldBy`), whoever sent it there; a window's own by none.)
   const asker = context.page && !context.frame ? context.page : context.frame || context.webContents || {};
-  const by = context.heldBy || { policies: context.policies || asker._policies, url: context.initiator, opaque: !!context.opaque };
-  if (!by.policies || !by.policies.length) return;
+  const by = context.heldBy || { policies: context.policies || asker._policies, url: context.initiator };
+  if (!by.policies || !by.policies.length || !URL.canParse(url)) return null;
+  // (A scheme its app registered to be out of their reach: `bypassCSP`.)
+  if (privileged.get(new URL(url).protocol.slice(0, -1))?.bypassCSP === true) return null;
   const { FOR, refusal } = require('./csp.cjs');
-  if (!URL.canParse(url)) return;
-  const why = FOR[what] ? refusal(by.policies, FOR[what], url, by.opaque ? null : by.url, sent) : null;
-  if (FOR[what] && !why) return;
-  const line = why ? `${FOR[what]} by ${why.name} ${why.words.join(' ')}` : 'not judged, its page does not say what for';
-  process.stderr.write(`unbound-electron: policy ${shownAddress(by.url)} -> ${shownAddress(url)}${sent ? ' (sent on)' : ''}: ${line}\n`);
+  const name = FOR[what];
+  // ('self' is the address the policy came with, in a sandbox too, where its page has no origin.)
+  const why = name ? refusal(by.policies, name, url, URL.canParse(by.url) ? by.url : null, sent, !TRACES_POLICIES) : null;
+  if (TRACES_POLICIES) {
+    const line = why ? `${name} by ${why.name} ${why.words.join(' ')}` : name ? '' : 'not judged, its page does not say what for';
+    if (line) process.stderr.write(`unbound-electron: policy ${shownAddress(by.url)} -> ${shownAddress(url)}${sent ? ' (sent on)' : ''}: ${line}\n`);
+    return null;
+  }
+  return why && policySays(why, name, url);
+}
+
+/** Whether a request is of the app's own page: one at an address of an app's scheme or of a file, or a document it made, which asks
+ *  at its address (a srcdoc's, a blob: worker). Any other is not, one that does not say where it is from included: a page of
+ *  the web, a document of no origin (a sandbox, a data: address) whoever made it. */
+const isOwn = (initiator, context) => !!context && !context.opaque && /^(?!(?:https?|data|blob|about|javascript):)[a-z][a-z0-9+.-]*:/i.test(initiator);
+
+/** Why what reads `url` of an app's scheme for a page of `origin` that is not the app's own (`fetches`: its script's fetch) is not
+ *  asked for, as the console says it; null when it is (CORS judges the answer then). By the scheme's privileges, each false
+ *  unless the app says it (`registerSchemesAsPrivileged`), and never where a server sent it on (Fetch, « HTTP-redirect fetch »). */
+function notFetched(url, scheme, origin, mode, { fetches, sentOn }) {
+  const [, { supportFetchAPI, corsEnabled } = {}] = [...privileged].find(([name]) => name.toLowerCase() === scheme) || [];
+  if (sentOn) return `Fetch API cannot load ${url}. Redirect to a scheme that is not HTTP(S).`;
+  if (mode === 'same-origin') return `Fetch API cannot load ${url}. Request mode is "same-origin" but the URL's origin is not same as the request origin ${origin}.`;
+  if (fetches && supportFetchAPI !== true) return `Fetch API cannot load ${url}. URL scheme "${scheme}" is not supported.`;
+  if (corsEnabled === true || mode === 'no-cors') return null;
+  const enabled = ['http', 'https', 'data', ...[...privileged].filter(([, p]) => p.corsEnabled === true).map(([s]) => s)];
+  return `Access to fetch at '${url}' from origin '${origin}' has been blocked by CORS policy: Cross origin requests are only supported for protocol schemes: ${enabled.join(', ')}.`;
 }
 
 /** The schemes the network answers when the requester's session does not intercept them. */
@@ -1004,7 +1052,8 @@ function withoutHeader(headers, name) {
 }
 
 async function respondOnce(url, init = {}, redirects = 0) {
-  if (TRACES_POLICIES) tracePolicy(url, init, redirects > 0);
+  const against = refusedByPolicy(url, init, redirects > 0);
+  if (against) return { failed: require('./network.cjs').failure('BLOCKED_BY_CSP'), console: against, byPolicy: true };
   const { method = 'GET', headers = {}, body = null, context = null } = init;
   let parsed;
   try {
@@ -1051,7 +1100,16 @@ async function respondOnce(url, init = {}, redirects = 0) {
   // (CORS: a page's own request to another origin, and a font of another origin, unless the window's webSecurity is
   // off.)
   const webSecurity = !(wc && wc._prefs && wc._prefs.webSecurity === false);
-  const cors = isWeb && (fromPage || !!subresource) && crossOrigin && webSecurity && mode === 'cors';
+  // (An app's scheme too, for what a page reads, a fetch, a module, a worker: another origin's to any but the app's own pages
+  // (`isOwn`), as Chromium has it of any scheme `corsEnabled`; its privileges say what may be fetched at all. Not told by
+  // `crossOrigin`: an app's address has the origin `null` too, as a sandboxed page's or a data: one's, which read it so.)
+  const reads = fromPage || (!!subresource && mode !== 'no-cors');
+  const foreign = !isWeb && reads && webSecurity && !browser && !isOwn(initiator, context);
+  if (foreign) {
+    const why = notFetched(url, scheme, pageOrigin || 'null', mode, { fetches: fromPage, sentOn: redirects > 0 });
+    if (why) return { failed: network.failure('FAILED'), console: why };
+  }
+  const cors = foreign ? mode === 'cors' : isWeb && (fromPage || !!subresource) && crossOrigin && webSecurity && mode === 'cors';
   if (isWeb && fromPage && crossOrigin && webSecurity && mode === 'same-origin') {
     return { failed: network.failure('FAILED'), console: `Fetch API cannot load ${url}. Request mode is "same-origin" but the URL's origin is not same as the request origin ${pageOrigin}.` };
   }
@@ -1181,6 +1239,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     const pageHeaders = {};
     for (const [k, v] of Object.entries(headerValues(headers, false))) if (!network.forbiddenRequestHeader(k)) pageHeaders[k] = v;
     const { needed, names } = network.preflightNeeds(upper, pageHeaders);
+    // (An app's handler is asked no OPTIONS of the browser's own: what needs one is refused.)
+    if (needed && foreign) return { failed: network.failure('FAILED'), console: `Access to fetch at '${url}' from origin '${pageOrigin || 'null'}' has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present on the requested resource.` };
     if (needed) {
       const preflightHeaders = { Accept: '*/*', Origin: pageOrigin, 'Access-Control-Request-Method': upper, 'User-Agent': headerOf(requestHeaders, 'user-agent') || ses.getUserAgent() };
       if (names.length) preflightHeaders['Access-Control-Request-Headers'] = names.join(',');
@@ -1334,11 +1394,13 @@ async function respondOnce(url, init = {}, redirects = 0) {
   const behind = media && !answer.file ? { behind: { status: answer.status, range: String(headerOf(answer.headers, 'content-range') || '') } } : {};
   const noStore = isWeb && !mayKeep(answer.headers);
   if (cors) {
-    const refused = network.corsCheck(url, pageOrigin, credentials, answer.status, answer.headers || {});
+    const refused = network.corsCheck(url, pageOrigin || 'null', credentials, answer.status, answer.headers || {});
     if (refused) return failNetwork(network.failure('FAILED'), refused);
     answer.headers = network.exposedHeaders(answer.headers || {}, credentials);
     answer.cors = true;
     Object.assign(answer, behind);
+  } else if (foreign && mode === 'no-cors' && destination === 'empty') {
+    answer = { status: 0, statusText: '', headers: {}, bytes: Buffer.alloc(0), opaque: true };
   } else if (isWeb && fromPage && crossOrigin && webSecurity && mode === 'no-cors') {
     // (Another origin's answer to a no-cors request: opaque, nothing of it the page's to read. An image's (destination
     // image: only the JS bridge's img asks so, never a page's fetch) keeps its bytes for the bridge's decoder, as Blink's
@@ -1401,7 +1463,7 @@ async function resolveToFile(url, context = null, told = {}) {
     process.stderr.write(`unbound-electron: the handler of ${url} threw: ${e && e.stack ? e.stack : e}\n`);
     return null;
   }
-  if (answer && answer.failed && context && context.picture) toldFailed(url, answer, context);
+  if (answer && answer.failed && context && (context.picture || answer.byPolicy)) toldFailed(url, answer, context);
   if (!answer || answer.blocked || answer.failed) return null;
   if (context && refusedIn(context.ancestors, answer.url || url, answer)) return null;
   told.keep = sessionOf(context)._keeps && !answer.noStore && mayKeep(answer.headers);
@@ -1478,7 +1540,10 @@ async function loadPage(url, context = {}, options = {}) {
   }
   if (!answer) return { failed: network.failure('UNKNOWN_URL_SCHEME') };
   if (answer.blocked) return { failed: network.failure('BLOCKED_BY_CLIENT') };
-  if (answer.failed) return { failed: answer.failed };
+  if (answer.failed) {
+    if (answer.byPolicy) toldFailed(url, answer, context);
+    return { failed: answer.failed };
+  }
   const at = answer.url || url;
   // (An iframe's document that may not be shown in the pages around it: judged here, nothing of it kept for the page.)
   if (refusedIn(options.ancestors, at, answer)) return { failed: network.failure('BLOCKED_BY_RESPONSE') };
@@ -1520,16 +1585,19 @@ const session = {
   Session,
 };
 
-/** The policies the answer of the document at `url` holds it to, read only while they are traced (`TRACES_POLICIES`). */
+/** The policies the answer of the document at `url` holds it to. */
 function policiesHeld(headers, url) {
-  if (!TRACES_POLICIES) return null;
   const policies = require('./csp.cjs').policiesIn(headers);
-  process.stderr.write(`unbound-electron: policies of ${shownAddress(url)}: ${policies.map((p) => [...p.directives.keys()].join(' ')).join(', ') || 'none'}\n`);
+  if (TRACES_POLICIES) process.stderr.write(`unbound-electron: policies of ${shownAddress(url)}: ${policies.map((p) => [...p.directives.keys()].join(' ')).join(', ') || 'none'}\n`);
   return policies;
 }
 
+/** Their text, for the page's own bridge, which holds what it asks over its own network to them; '' while they are only traced. */
+const policyText = (headers) => (TRACES_POLICIES ? '' : require('./csp.cjs').valueOf(headers, 'content-security-policy') || '');
+
 module.exports = {
   policiesHeld,
+  policyText,
   protocol,
   session,
   Protocol,

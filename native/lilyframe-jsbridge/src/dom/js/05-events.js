@@ -335,6 +335,21 @@
   // Whether a capturing listener of the type was ever added, on any target of any realm of the page (listeners are all
   // added below, handlers' and observables' too): true for good, a removal is not looked for (fireLoadOrError).
   const everCaptured = shared.everCaptured || (shared.everCaptured = { __proto__: null, load: false, error: false });
+  // Which of the host's CSS events a listener was ever added for, on any target of any realm of the page (under its old name
+  // too), a bit each: the host sends the others to nobody (scripts.rs, `css_events`). True for good, as `everCaptured`.
+  const CSS_EVENTS = { __proto__: null, animationstart: 1, webkitAnimationStart: 1, animationiteration: 2, webkitAnimationIteration: 2, animationend: 4,
+    webkitAnimationEnd: 4, animationcancel: 8, transitionrun: 16, transitionstart: 32, transitionend: 64, webkitTransitionEnd: 64, transitioncancel: 128 };
+  if (shared.cssHeard === undefined) shared.cssHeard = 0;
+  // The handlers of these elements' attributes and of those around them (`ontransitionend`), made before their events are.
+  function lookForHandlers(hostIds) {
+    const seen = new Set();
+    for (const h of hostIds) {
+      for (let n = N.byHostId(+h); n && !seen.has(n); n = shadowRoots.has(n) ? shadowRoots.get(n).host : (shadowOf.size && findSlot(n)) || N.parent(n)) {
+        seen.add(n);
+        materializeHandlersOf(n);
+      }
+    }
+  }
   function flatten(options) {
     if (options === null || (typeof options !== 'object' && typeof options !== 'function')) return { capture: !!options };
     return { capture: !!options.capture, passive: options.passive, once: !!options.once, signal: options.signal };
@@ -362,6 +377,7 @@
     list.push(listener);
     if (o.capture && everCaptured[type] === false) everCaptured[type] = true;
     if (o.signal) abortAlgorithms(o.signal).push(() => removeListenerObject(target, listener));
+    if (CSS_EVENTS[type]) shared.cssHeard |= CSS_EVENTS[type];
     listenersChanged(target, type);
   }
   function removeListenerObject(target, listener) {

@@ -29,10 +29,13 @@ mod aot;
 mod aot_scripts;
 mod own_places;
 mod package;
+mod parts;
 #[path = "../../lilyframe-jsbridge/src/image/deflate.rs"]
 mod page_deflate;
 // (The attribute below is cpuprof's: a module added above it must not take it, or FrogLight stops building elsewhere.)
 mod batch;
+#[cfg(target_os = "macos")]
+mod beats;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod cpuprof;
 /// FROGLIGHT_RENDERER=cpu: a window drawn on the CPU, without the engine or a graphics device.
@@ -46,6 +49,8 @@ mod electron;
 #[cfg(windows)]
 mod file_drag;
 mod engine;
+#[cfg(any(test, feature = "static-engine"))]
+mod engine_linked;
 mod frame_shots;
 #[cfg(windows)]
 mod heapprof;
@@ -494,6 +499,10 @@ struct Args {
     auto_profile: bool,
     min_runtime: Option<String>,
     with_js: bool,
+    /// `--js`: the script engine a modular application takes, or none, whatever its page seems to need (parts.rs).
+    js: Option<Option<parts::Engine>>,
+    /// `--with-inspector`: a modular application keeps the inspector though its manifest opens it in no way.
+    with_inspector: bool,
     with_angle: bool,
     /// `--watch-capture <shot.bmp>`: after each change brought up, the window captured there.
     watch_capture: Option<String>,
@@ -1370,6 +1379,8 @@ fn parse() -> Result<Args, String> {
         auto_profile: false,
         min_runtime: None,
         with_js: false,
+        js: None,
+        with_inspector: false,
         with_angle: false,
         watch_capture: None,
         fletvm: std::env::var("FROGLIGHT_FLETVM").ok().filter(|p| !p.trim().is_empty()),
@@ -1498,6 +1509,8 @@ fn parse() -> Result<Args, String> {
             "--min-runtime" => a.min_runtime = Some(value(&mut i)?),
             "--modular" => package::select(&mut a.package, package::Mode::Modular)?,
             "--with-js" => a.with_js = true,
+            "--js" => a.js = Some(parts::asked(&value(&mut i)?)?),
+            "--with-inspector" => a.with_inspector = true,
             "--with-angle" => a.with_angle = true,
             "--build" => {
                 a.build = Some(value(&mut i)?);
@@ -1860,14 +1873,27 @@ fn parse() -> Result<Args, String> {
     if a.auto_profile && (a.lite || !matches!(a.package, Some(package::Mode::Shared | package::Mode::Modular))) {
         return Err("--auto needs --shared or --modular, without --lite".into());
     }
-    if a.lite && (a.package.is_none() || a.with_js || a.with_angle) {
-        return Err("--lite requires a packaging mode and excludes JS and ANGLE".into());
+    if a.lite && (a.package.is_none() || a.with_js || a.with_angle || a.js.flatten().is_some() || a.with_inspector) {
+        return Err("--lite requires a packaging mode and excludes JS, the inspector and ANGLE".into());
     }
-    if (a.with_js || a.with_angle) && a.package != Some(package::Mode::Modular) {
-        return Err("--with-js and --with-angle require --modular".into());
+    if (a.with_js || a.with_angle || a.js.is_some() || a.with_inspector) && a.package != Some(package::Mode::Modular) {
+        return Err("--with-js, --js, --with-inspector and --with-angle require --modular".into());
+    }
+    if a.with_js && a.js == Some(None) {
+        return Err("--with-js or --js none, not both".into());
     }
     if a.bundle.is_none() && a.site.is_none() && !a.launch.prepare {
         a.bundle = package::default_bundle();
+        if a.bundle.is_some() {
+            lilyframe_host::app_window::may_be_borderless();
+        }
+        // (A shipped application takes no argument: its maker's own says what its page may do.)
+        if let Some(words) = a.bundle.as_ref().and_then(|_| package::granted_by_its_maker()) {
+            a.grant.merge(&lilyframe_host::grants::Grants::parse_option(&words)?);
+        }
+    }
+    if a.app && a.site.is_some() && a.bundle.is_none() {
+        lilyframe_host::app_window::may_be_borderless();
     }
     let _ = SCRIPTED_ARGUMENTS.set(scripted);
     // An Electron window's page is an Electron renderer: the network as Chromium gives it (`--net` says otherwise).
@@ -2029,6 +2055,11 @@ fn froglight_main() {
     // scalpel's process reader on Windows (proc_server.rs): nothing of a window, the engine or the page is loaded.
     if raw.get(1).map(String::as_str) == Some("--scalpel-proc") {
         proc_server::run();
+    }
+    // What an exporter asks of the runtime it is about to copy (parts.rs).
+    if raw.len() == 2 && raw[1] == "--parts" {
+        println!("{}", parts::COMPILED.iter().filter(|(_, has)| *has).map(|(name, _)| *name).collect::<Vec<_>>().join(" "));
+        return;
     }
     if let Some(result) = package::open_lite(&raw[1..]) {
         match result {
@@ -2926,7 +2957,9 @@ impl Ready {
             world.trim();
         }
         trim_gpu(e, self.window);
-        if let Some(trim_ws) = e.optional.engine_trim_working_set {
+        if screen_room::may_give_back()
+            && let Some(trim_ws) = e.optional.engine_trim_working_set
+        {
             // SAFETY: the engine's export, on the loop's thread.
             unsafe { trim_ws() };
         }
@@ -4039,7 +4072,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
     // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
-    host.reuses_textures = args.view_out.is_some() || cfg!(windows);
+    host.draws_late = args.view_out.is_some() || cfg!(windows);
+    host.reuses_textures = host.draws_late;
+    #[cfg(target_os = "macos")]
+    if args.view_out.is_none() && host::rewrites_textures(e) {
+        host.reuses_textures = true;
+        lilyframe_host::images::tiles::want();
+    }
     host::share_canvases(e, window);
     host::lend_graphics(e);
     // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
@@ -4285,6 +4324,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // The screen's room for another picture, and whether the last one made is still to be drawn for want of it.
     #[cfg_attr(windows, allow(unused_mut))]
     let mut screen_room = screen_room::ScreenRoom::default();
+    #[cfg(target_os = "macos")]
+    let mut beats = beats::Beats::default();
     let mut undrawn = false;
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
@@ -4365,6 +4406,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut texts_whole = false;
     let (mut screen_asked, mut on_screen) = (None::<Instant>, None);
     let trace_changes = std::env::var_os("FROGLIGHT_TRACE_CHANGES").is_some();
+    #[cfg(target_os = "macos")]
+    let unpaced = std::env::var_os("FROGLIGHT_UNPACED").is_some();
     let mut presented_list: Option<DrawList> = None;
     // Frames become rare (a caret blinking, nothing else): the layer's spare drawables are given back once, between two
     // frames (SlowPresents).
@@ -4845,7 +4888,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 renderer.release(e);
                 list = DrawList::new();
-                if let Some(trim_ws) = e.optional.engine_trim_working_set {
+                if screen_room::may_give_back()
+                    && let Some(trim_ws) = e.optional.engine_trim_working_set
+                {
                     unsafe { trim_ws() };
                 }
                 sys::trim();
@@ -5532,7 +5577,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if switched.as_mut().is_some_and(|s| s.turn(now)) {
             shown = None;
             settle = settle.max(3);
-            #[cfg(windows)]
+            #[cfg(any(target_os = "macos", windows))]
             unsafe {
                 (e.window_set_vsync)(window, i32::from(capture.is_none() && switches::on(switches::FRAME_LIMIT)));
             }
@@ -5807,8 +5852,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // drawables of the layer's pool but the one on screen; the next frame asks for one more, and at this pace no
             // third. The trim below waits for two seconds without a frame, which a blinking caret never leaves.)
             let startup_release = startup_spares.then(|| slow_presents.startup_release()).flatten();
-            if startup_release.is_some_and(|t| now >= t)
-                || (spares_due && args.trim && slow_presents.since_last(now) >= SlowPresents::GAP)
+            if (startup_release.is_some_and(|t| now >= t)
+                || (spares_due && args.trim && slow_presents.since_last(now) >= SlowPresents::GAP))
+                && screen_room::may_give_back()
             {
                 startup_spares = false;
                 spares_due = false;
@@ -5827,7 +5873,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             // (Out of sight for a while, whatever its timers do: YouTube's and Reddit's go every second for good.)
             let unseen_for = |time: Duration| unseen_since.is_some_and(|t| now.duration_since(t) >= time);
-            if args.trim && !trimmed && (now.duration_since(quiet_since) >= Duration::from_secs(2) || unseen_for(GRAPHICS_REST)) {
+            // (Not between two pictures of a page its script moves: what is given back here is made again by the next one, a
+            // picture lost each time. That page has `moving_rest`.)
+            let still = slow_presents.since_last(now) >= SlowPresents::GAP;
+            if args.trim && !trimmed && (still && now.duration_since(quiet_since) >= Duration::from_secs(2) || unseen_for(GRAPHICS_REST)) {
                 startup_spares = false;
                 trimmed = true;
                 built_since_trim = false;
@@ -5836,6 +5885,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 // Metal spare drawables/retired resources, and malloc free pages.
                 view.trim_idle(&mut host);
                 host.trim_spares();
+                host.trim_faces();
                 if let Some(s) = scripts.as_mut() {
                     s.trim_idle();
                 }
@@ -5862,7 +5912,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 host.release_undrawn_images(u64::MAX);
                 // (The layer targets just released, and the textures a gesture made: the driver's memory for them.)
                 trim_gpu(e, window);
-                if let Some(trim_ws) = e.optional.engine_trim_working_set {
+                if screen_room::may_give_back()
+                    && let Some(trim_ws) = e.optional.engine_trim_working_set
+                {
                     unsafe { trim_ws() };
                 }
                 sys::trim();
@@ -5889,7 +5941,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 if let Some(vo) = view_out.as_mut() {
                     vo.trim();
                 }
-                if let Some(trim_ws) = e.optional.engine_trim_working_set {
+                if screen_room::may_give_back()
+                    && let Some(trim_ws) = e.optional.engine_trim_working_set
+                {
                     unsafe { trim_ws() };
                 }
                 sys::trim();
@@ -5991,6 +6045,20 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 continue;
             }
             vo.beaten(now);
+        }
+        // This beat of the screen has its picture: the next is begun at the next one, whatever asks for it.
+        // (FROGLIGHT_UNPACED=1, or the frame limit put off: at once.)
+        #[cfg(target_os = "macos")]
+        if view_out.is_none() && capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always
+            && splash.is_none() && !step_due && !hidden_window && !unseen && !unpaced && switches::on(switches::FRAME_LIMIT)
+            && let Some(wait) = beats.wait(now, frame_step, |at| scripts.as_ref().and_then(|s| s.beat_after(at)))
+        {
+            owed = Some(owed.map_or(now + wait, |t| t.min(now + wait)));
+            let wait = script_wake.map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
+            let waiting = Instant::now();
+            wait_for_input_for(e, wait.max(Duration::from_micros(300)));
+            times.waited += ms_since(waiting, Instant::now());
+            continue;
         }
         // (Its graphics device made again, with what every frame draws with; its textures and its faces as they are drawn.)
         #[cfg(windows)]
@@ -6456,6 +6524,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         list.clear();
         let frame_started = Instant::now();
+        host.scripts_draw();
         // The inspector's window: what its FrogLight said handed to its UI, what the UI asks sent there; and when that
         // FrogLight closed the link (it docked the inspector again, closed it or ended), this window closes.
         if let Some(r) = remote_ui.as_mut() {
@@ -6576,10 +6645,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     // of the page's loading are seen too (inspect_panels.rs); opened later, it records from then on.
                     let preload = match (args.inspect || args.inspect_port.is_some(), preload) {
                         (false, preload) => preload.map(|p| ("unbound-electron-preload.js", p)),
-                        (true, None) => Some((inspector::PANELS_FILE, inspector::PANELS.to_string())),
+                        (true, None) => Some((inspector::PANELS_FILE, inspector::panels().to_string())),
                         (true, Some(p)) => Some((
                             "unbound-electron-preload.js",
-                            format!("try {{\n{}\n}} catch (e) {{ console.error('inspector: ' + e); }}\n{p}", inspector::PANELS),
+                            format!("try {{\n{}\n}} catch (e) {{ console.error('inspector: ' + e); }}\n{p}", inspector::panels()),
                         )),
                     };
                     view.opens_pages = true;
@@ -6665,6 +6734,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // An app's title bar and the window's: regions, buttons' states, title.
         let told = app_chrome.sync(e, window, &mut view, scale);
+        if app_chrome.does_what_is_asked(e, window) {
+            if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                s.asked_to_go(w, &mut view, true);
+                s.page_left(w, &mut view, Instant::now() + lilyframe_host::electron::LAST_EVENTS);
+            }
+            break;
+        }
         if (told || screen_changed)
             && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
             && of_page!(s.window_changed(w, &mut view)).is_none()
@@ -6938,7 +7014,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 let now = Instant::now();
                 let until = frame_step.saturating_sub(now.duration_since(frame_started));
                 let until = wake.map_or(until, |t| until.min(t.saturating_duration_since(now)));
-                if until >= Duration::from_millis(1) {
+                // (Less than a millisecond is waited for too where the system's wait takes less, not gone round for: a page with
+                // an animation frame due on the beat went round up to 460 times a second for what was left before it.)
+                let least = if cfg!(windows) { Duration::from_millis(1) } else { Duration::from_micros(50) };
+                if until >= least {
                     wait_for_input_for(e, until);
                     times.waited += ms_since(now, Instant::now());
                 }
@@ -7384,6 +7463,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             unsafe { (e.render_swap_buffers)(window) };
             host.frame_sent();
             #[cfg(target_os = "macos")]
+            beats.sent(frame_begun);
+            #[cfg(target_os = "macos")]
             if let Some(r) = window_rest.as_mut() {
                 r.drawn(Instant::now());
             }
@@ -7551,9 +7632,10 @@ impl FrameTimes {
         let (cycles, unit) = if cfg!(target_os = "macos") { (crate::sys::cpu_ms().1, "ms of CPU") } else { (crate::sys::thread_megacycles(), "Mcycles") };
         let before = f64::from_bits(CYCLES_BEFORE.swap(cycles.to_bits(), std::sync::atomic::Ordering::Relaxed));
         let line = format!(
-            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms; main thread {:.1} {unit}\n",
+            "times: frame {frame} at {:.3}s: waited {:.1} ({:.2} late), input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms; main thread {:.1} {unit}\n",
             started.elapsed().as_secs_f64(),
             self.waited,
+            WOKEN_LATE.take(),
             self.input,
             self.events,
             self.steps,
@@ -7696,7 +7778,7 @@ fn next_beat(scripts: Option<&lilyframe_host::scripts::Scripts>, begun: Instant,
 /// The time between two frames of the screen the window is on: its rate on macOS (120 a second on a ProMotion display),
 /// `FRAME_STEP` elsewhere.
 fn screen_step(_e: &Engine, _window: i32) -> Duration {
-    #[cfg(windows)]
+    #[cfg(any(target_os = "macos", windows))]
     if !lilyframe_host::switches::on(lilyframe_host::switches::FRAME_LIMIT) {
         return Duration::from_millis(1);
     }
@@ -7720,10 +7802,18 @@ fn wait_for_input_for(e: &Engine, time: Duration) {
     if page_wait::wait(time) {
         return;
     }
+    let asked = Instant::now();
     match e.optional.window_wait_events_timeout {
         Some(wait) if !cfg!(windows) => unsafe { wait(time.as_secs_f64()) },
         _ => sys::wait_for_input(time.as_millis().max(1) as u32),
     }
+    WOKEN_LATE.with(|late| late.set(late.get().max(ms_since(asked + time, Instant::now()))));
+}
+
+thread_local! {
+    /// How long after the time it asked for the loop was woken at worst, in ms, since the last frame told
+    /// (FROGLIGHT_TRACE_TIMES).
+    static WOKEN_LATE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
 /// Sleeps until input, a wake from another thread or `ms` pass. Windows: a wait on the thread's messages (and the
@@ -7875,7 +7965,7 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
             eat(&op.rgba.to_le_bytes());
         }
     }
-    eat(&[list.round_shapes as u8, list.cut_shapes as u8, list.round_clips as u8]);
+    eat(&[list.round_shapes as u8, list.cut_shapes as u8, list.fine_shapes as u8, list.round_clips as u8]);
     eat(&width.to_le_bytes());
     eat(&height.to_le_bytes());
     eat(&scale.to_bits().to_le_bytes());

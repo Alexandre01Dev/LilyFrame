@@ -2,6 +2,8 @@
 
 The map of the repository is in the [README](../README.md). This page lists the documents by subject.
 
+**For whoever updates an application:** [release-notes.md](release-notes.md), what changes its behaviour and what is not there yet.
+
 ## The Rust core (`native/lilyframe-ui`)
 
 - [rust-ui-retained-abi.md](rust-ui-retained-abi.md): the retained document's C ABI, the C# binding, measured costs.

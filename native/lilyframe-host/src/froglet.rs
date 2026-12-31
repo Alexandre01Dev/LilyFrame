@@ -1297,6 +1297,7 @@ impl FrogletWorld {
         {
             self.viewport = Some((w, h));
         }
+        self.page_opened(load.get("href").and_then(Json::str).unwrap_or(""));
         let mut highest = 0i32;
         let mut stack: Vec<(&Json, Option<i32>)> = vec![(doc, None)];
         while let Some((n, up)) = stack.pop() {
@@ -1322,6 +1323,7 @@ impl FrogletWorld {
                 if tag == Some("html") && self.root.is_none() {
                     self.root = Some(id);
                 }
+                self.media_made(id, tag);
                 self.nodes.insert(id, Box::new(node));
                 self.index_one(id);
             }
@@ -2165,6 +2167,7 @@ impl FrogletWorld {
         } else if crate::electron::active() {
             let message = format!("{{\"t\":\"send\",\"ch\":{},\"a\":[{}]}}", json::quote(&channel), json::quote(&payload));
             crate::electron::send_from_page(&message);
+        } else if channel == "window" && crate::app_window::ask(&payload) {
         } else {
             println!("froglet: message {} {}", channel, payload.replace('\n', "\\n"));
         }
@@ -2371,6 +2374,7 @@ impl JsWorld for FrogletWorld {
             }
             "__lily_run" if self.dom.is_some() => {
                 let started = self.dom_start();
+                self.media_turn();
                 self.web_shows(false);
                 self.collect();
                 started.map(|_| String::new())
@@ -2391,6 +2395,7 @@ impl JsWorld for FrogletWorld {
                     "__lily_message" | "__lily_frame_message" => self.posted(name, arg).map(|_| String::new()),
                     _ => self.plugin(arg).map(|_| String::new()),
                 };
+                self.media_turn();
                 self.web_shows(name == "__lily_pump");
                 self.collect();
                 out

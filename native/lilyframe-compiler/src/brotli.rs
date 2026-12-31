@@ -4,7 +4,16 @@
 //! (.NET's System.IO.Compression.Native.dll and node.exe gave the same tables). The C# compiler uses .NET's
 //! `BrotliDecoder` (the reference library) for the same streams.
 
-static DICTIONARY: &[u8; 122_784] = include_bytes!("brotli_dictionary.bin");
+fn dictionary() -> &'static [u8] {
+    static WORDS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    // (Packed by build.rs.)
+    WORDS.get_or_init(|| {
+        let words = crate::zlib::inflate(include_bytes!(concat!(env!("OUT_DIR"), "/brotli_dictionary.deflate")), DICTIONARY_LENGTH);
+        words.ok().filter(|w| w.len() == DICTIONARY_LENGTH).expect("Brotli's dictionary as it was packed")
+    })
+}
+
+const DICTIONARY_LENGTH: usize = 122_784;
 
 /// log2 of the number of dictionary words of each length (4 to 24 bytes).
 const NDBITS: [u32; 25] = [0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5];
@@ -846,7 +855,7 @@ fn dictionary_word(out: &mut Vec<u8>, word_id: usize, copy: usize, end: usize) -
         return Err("a transform past the 121");
     }
     let start = DICTIONARY_OFFSETS[copy] + index * copy;
-    transform(&DICTIONARY[start..start + copy], transform_id, out);
+    transform(&dictionary()[start..start + copy], transform_id, out);
     if out.len() > end {
         return Err("a dictionary word past the meta-block's end");
     }
@@ -915,8 +924,8 @@ mod tests {
     fn the_dictionary_is_rfc_7932s() {
         // FNV-1a of Appendix A (SHA-256 20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70): a checkout
         // that changed its bytes (line ends) is caught here.
-        assert_eq!(crate::woff::fnv1a(DICTIONARY), DICTIONARY_FNV);
-        assert_eq!(&DICTIONARY[..20], b"timedownlifeleftback");
-        assert_eq!(DICTIONARY_OFFSETS[24] + (1 << NDBITS[24]) * 24, DICTIONARY.len());
+        assert_eq!(crate::woff::fnv1a(dictionary()), DICTIONARY_FNV);
+        assert_eq!(&dictionary()[..20], b"timedownlifeleftback");
+        assert_eq!(DICTIONARY_OFFSETS[24] + (1 << NDBITS[24]) * 24, dictionary().len());
     }
 }

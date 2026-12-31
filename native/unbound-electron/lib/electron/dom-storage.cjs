@@ -33,8 +33,11 @@ class DomStorage {
       } catch {
         this._folder = null;
       }
-      // (At exit, what was not written yet.)
-      if (this._folder) process.once('exit', () => this.flush());
+      // (At exit, what was not written yet. Its profile's folder: one that was there and is no more was taken away.)
+      if (this._folder) {
+        this._home = fs.existsSync(path.dirname(this._folder)) && path.dirname(this._folder);
+        process.once('exit', () => this.flush());
+      }
     }
     return this._folder && path.join(this._folder, `${crypto.createHash('sha256').update(origin).digest('hex').slice(0, 32)}.json`);
   }
@@ -110,6 +113,7 @@ class DomStorage {
   flush() {
     clearTimeout(this._timer);
     this._timer = null;
+    if (this._home && !fs.existsSync(this._home)) this._unsaved.clear();
     for (const origin of this._unsaved) {
       const file = this._file(origin);
       const items = this.items(origin);

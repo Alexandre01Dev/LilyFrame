@@ -70,12 +70,16 @@ pub struct EngineHost<'a> {
     font_reports: HashMap<FontReporter, std::collections::HashSet<(String, u32)>>,
     /// The faces loaded that the last frames did not draw, since when (`fonts_in_use`).
     unused_since: HashMap<(String, u32), std::time::Instant>,
+    /// When they were last looked at (`give_back_faces`).
+    faces_looked: Option<std::time::Instant>,
     /// The faces the engine did not load, each said once (`font`).
     not_loaded: std::collections::HashSet<String>,
     /// Whether a picture that changes at each frame (a gauge's svg) is written into the texture of the one it was, in place
-    /// of a texture made and one deleted a frame, and drawn on another thread: for a page host (`--view-out`), whose frames
-    /// `rewrites` tells apart, and for every window on Windows.
+    /// of a texture made and one deleted a frame: for a page host (`--view-out`), whose frames `rewrites` tells apart, for
+    /// every window on Windows, and on macOS where the engine writes over a texture (`rewrites_textures`).
     pub reuses_textures: bool,
+    /// Whether such a picture is drawn on another thread too, a frame late: a page host's, and on Windows.
+    pub draws_late: bool,
     /// How many textures were written over: the same draw list after one is another picture (main.rs `picture_key`).
     pub rewrites: u64,
     /// The frames begun (`begin_frame`).
@@ -84,12 +88,18 @@ pub struct EngineHost<'a> {
     /// of their size take.
     sizes: HashMap<u32, Written>,
     spares: Vec<Spare>,
+    /// The sizes of the pictures made in this frame and in the one before, and which frame each was: one let go of is a
+    /// spare for the next of its size only where there are such.
+    made: Vec<((u32, u32), u64)>,
     /// The videos' textures by key, with their size, and the pass that draws a decoder's picture into them (made at the
     /// first one; None inside where it cannot be: Metal).
     #[cfg(target_os = "macos")]
     films: HashMap<String, (u32, (u32, u32))>,
     #[cfg(target_os = "macos")]
     planes: Option<Option<crate::media::gl::Planes>>,
+    /// The same pass on Metal, made at the first one; None inside where the engine shows no surface.
+    #[cfg(target_os = "macos")]
+    films_on_metal: Option<Option<crate::media::metal::Films>>,
 }
 
 /// What was written in an image's texture: its size, and the hashes of its tiles where they were given (`images::tiles`).
@@ -106,10 +116,34 @@ struct Spare {
     frame: u64,
 }
 
+/// A face is given back only after this long without being drawn: one a tooltip or a hover draws now and then was made again
+/// each time, its glyphs rasterized again and its atlas page made again.
+const FACE_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+/// Past so many texels of glyphs in the faces drawn no more, the ones left longest ago go after `PASSING_FACE_FOR`. A text
+/// under an animated scale is another face at each frame: a film of ours held sixty atlas pages so, 120 MB.
+const UNUSED_TEXELS: u64 = 2 * 1024 * 1024;
+const PASSING_FACE_FOR: std::time::Duration = std::time::Duration::from_millis(50);
+const FACES_LOOKED_EVERY: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// Which of the faces drawn no more are given back: each with how long it has not been drawn, and its glyphs' texels.
+fn stale_faces<K>(mut unused: Vec<(K, std::time::Duration, u64)>) -> Vec<K> {
+    unused.sort_by_key(|&(_, age, _)| age);
+    let mut held = 0;
+    unused
+        .into_iter()
+        .filter_map(|(face, age, texels)| {
+            held += texels;
+            (age >= FACE_FOR || held > UNUSED_TEXELS && age >= PASSING_FACE_FOR).then_some(face)
+        })
+        .collect()
+}
+
 /// How many spares are kept, of how many pixels in all, and for how long.
 const SPARES: usize = 6;
 const SPARE_PIXELS: u64 = 6 * 1024 * 1024;
 const SPARE_FOR: std::time::Duration = std::time::Duration::from_millis(400);
+/// A picture of as many pixels is worth looking for what changed of it.
+const TILED: u64 = 256 * 256;
 
 /// What an image's upload changes of its host, the image store borrowed apart.
 struct Uploads<'a> {
@@ -117,6 +151,7 @@ struct Uploads<'a> {
     window: i32,
     bytes: &'a mut usize,
     spares: &'a mut Vec<Spare>,
+    made: &'a mut Vec<((u32, u32), u64)>,
     sizes: &'a mut HashMap<u32, Written>,
     rewrites: &'a mut u64,
     frame: u64,
@@ -126,9 +161,17 @@ struct Uploads<'a> {
 impl Uploads<'_> {
     /// An image's pixels, in the texture of one let go of or in a new one.
     /// (`tiles`: its tiles' hashes, or none. Of a texture whose tiles are known, those that changed are written alone.)
-    fn put(&mut self, w: u32, h: u32, rgba: &[u8], tiles: Vec<u64>) -> u32 {
+    fn put(&mut self, w: u32, h: u32, rgba: &[u8], mut tiles: Vec<u64>) -> u32 {
+        use lilyframe_host::images::tiles;
+        if self.reuses {
+            note_made(self.made, (w, h), self.frame);
+        }
         if let Some((texture, before)) = spare_for(self.spares, (w, h), self.frame) {
-            let parts = lilyframe_host::images::tiles::changed(w, h, &before, &tiles);
+            // (A large picture that changes: a window's drawing where a line moves is 16 MB, its line a few tiles.)
+            if tiles.is_empty() && tiles::wanted() && u64::from(w) * u64::from(h) >= TILED {
+                tiles = tiles::hashes(w, h, rgba);
+            }
+            let parts = tiles::changed(w, h, &before, &tiles);
             if parts.is_some_and(|parts| write_parts(self.e, texture, (w, h), rgba, &parts)) || write_over(self.e, texture, (w, h), rgba) {
                 *self.rewrites += 1;
                 self.sizes.insert(texture, Written { size: (w, h), tiles });
@@ -178,6 +221,18 @@ fn within_texture_limit(width: u32, height: u32, rgba: &[u8], most: u32) -> (u32
     (w, h, out)
 }
 
+/// A picture of `size` made in frame `frame`.
+fn note_made(made: &mut Vec<((u32, u32), u64)>, size: (u32, u32), frame: u64) {
+    made.retain(|&(of, at)| of != size && at + 1 >= frame);
+    made.push((size, frame));
+}
+
+/// Whether pictures of `size` are being made. (A drawing that grows is another size at each frame: the ones it was took 24 MB
+/// for nothing, up to six of them.)
+fn is_made(made: &[((u32, u32), u64)], size: (u32, u32), frame: u64) -> bool {
+    made.iter().any(|&(of, at)| of == size && at + 1 >= frame)
+}
+
 /// The spare a picture of `size` made in frame `frame` takes: one let go of in an earlier frame (the picture the last one
 /// showed may still be on its way to the screen: the oldest first).
 fn spare_for(spares: &mut Vec<Spare>, size: (u32, u32), frame: u64) -> Option<(u32, Vec<u64>)> {
@@ -200,9 +255,15 @@ fn write_parts(e: &Engine, texture: u32, (width, height): (u32, u32), rgba: &[u8
     })
 }
 
-/// Writes `rgba` over the texture `texture`, of the same size; false where it cannot be done (no OpenGL context current).
+/// Whether the engine writes over a texture of its own (Metal's do, since they say how far the graphics card is).
 #[cfg(target_os = "macos")]
-fn write_over(_: &Engine, texture: u32, (width, height): (u32, u32), rgba: &[u8]) -> bool {
+pub fn rewrites_textures(e: &Engine) -> bool {
+    e.optional.engine_rewrite_texture.is_some() && crate::canvas_surfaces::Progress::now(e).is_some()
+}
+
+/// Writes `rgba` over the texture `texture`, of the same size; false where it cannot be done.
+#[cfg(target_os = "macos")]
+fn write_over(e: &Engine, texture: u32, (width, height): (u32, u32), rgba: &[u8]) -> bool {
     #[link(name = "OpenGL", kind = "framework")]
     unsafe extern "C" {
         fn glActiveTexture(unit: u32);
@@ -212,8 +273,13 @@ fn write_over(_: &Engine, texture: u32, (width, height): (u32, u32), rgba: &[u8]
     const GL_TEXTURE0: u32 = 0x84C0;
     const GL_TEXTURE_2D: u32 = 0x0DE1;
     const GL_UNSIGNED_BYTE: u32 = 0x1401;
-    if !crate::view_surface::gl_current() || rgba.len() < width as usize * height as usize * 4 {
+    if rgba.len() < width as usize * height as usize * 4 {
         return false;
+    }
+    if !crate::view_surface::gl_current() {
+        // SAFETY: the engine's export on its thread, which looks whether the texture is of that size; the pixels, as many
+        // as it reads, live through the call.
+        return e.optional.engine_rewrite_texture.is_some_and(|write| unsafe { write(texture, width as i32, height as i32, rgba.as_ptr()) } == 0);
     }
     // SAFETY: a context is current; the pixels, as many as the texture's, live through the call. (The binding is left as
     // the engine's own upload leaves it: unit 0, nothing bound.)
@@ -354,16 +420,21 @@ impl<'a> EngineHost<'a> {
             font_reporter: FontReporter::Page,
             font_reports: HashMap::new(),
             unused_since: HashMap::new(),
+            faces_looked: None,
             not_loaded: std::collections::HashSet::new(),
             reuses_textures: false,
+            draws_late: false,
             rewrites: 0,
             frame: 0,
             sizes: HashMap::new(),
             spares: Vec::new(),
+            made: Vec::new(),
             #[cfg(target_os = "macos")]
             films: HashMap::new(),
             #[cfg(target_os = "macos")]
             planes: None,
+            #[cfg(target_os = "macos")]
+            films_on_metal: None,
         }
     }
 
@@ -403,6 +474,9 @@ impl<'a> EngineHost<'a> {
         if !self.spares.is_empty() {
             self.drop_spares(Some(SPARE_FOR));
         }
+        if let Some(unload) = self.e.optional.font_unload {
+            self.give_back_faces(std::time::Instant::now(), unload);
+        }
     }
 
     /// The page at rest: no picture comes to take the spare textures.
@@ -413,9 +487,19 @@ impl<'a> EngineHost<'a> {
     /// A frame was given to the graphics card (`render_swap_buffers`).
     pub fn frame_sent(&mut self) {
         #[cfg(target_os = "macos")]
-        for texture in self.surfaces.frame_sent() {
+        for texture in self.surfaces.frame_sent(crate::canvas_surfaces::Progress::now(self.e)) {
             // SAFETY: a texture this host made, that no frame draws.
             unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
+    }
+
+    /// Before the page's scripts draw: the canvases' surfaces that no frame draws any more are theirs again.
+    pub fn scripts_draw(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.surfaces.waiting()
+            && let Some(now) = crate::canvas_surfaces::Progress::now(self.e)
+        {
+            self.surfaces.finished(now);
         }
     }
 
@@ -436,7 +520,7 @@ impl<'a> EngineHost<'a> {
     fn let_go(&mut self, texture: u32) {
         let pixels = |of: &Written| u64::from(of.size.0) * u64::from(of.size.1);
         let of = self.sizes.remove(&texture);
-        if let Some(of) = of.filter(|of| self.reuses_textures && pixels(of) <= SPARE_PIXELS) {
+        if let Some(of) = of.filter(|of| self.reuses_textures && pixels(of) <= SPARE_PIXELS && is_made(&self.made, of.size, self.frame)) {
             while self.spares.len() >= SPARES || self.spares.iter().map(|s| pixels(&s.of)).sum::<u64>() + pixels(&of) > SPARE_PIXELS {
                 let oldest = self.spares.remove(0);
                 // SAFETY: as below.
@@ -862,6 +946,10 @@ impl Textures for EngineHost<'_> {
             crate::media::gl::delete(texture);
         }
         #[cfg(target_os = "macos")]
+        if let Some(films) = self.films_on_metal.as_mut().and_then(Option::as_mut) {
+            films.forget(key);
+        }
+        #[cfg(target_os = "macos")]
         self.surfaces.leave(key, true);
         if let Some(old) = self.textures.remove(key)
             && old != 0
@@ -872,12 +960,17 @@ impl Textures for EngineHost<'_> {
     }
 
     fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        // (Another device's was in none of `textures`.)
         #[cfg(target_os = "macos")]
-        let foreign = self.surfaces.leave(key, true);
+        let foreign = {
+            self.surfaces.leave(key, true);
+            !self.reuses_textures || crate::view_surface::gl_current()
+        };
         #[cfg(not(target_os = "macos"))]
         let foreign = self.shared.remove(key).is_some();
-        // (Direct3D: over the ones it shows, where a texture made and one deleted a frame cost 1.5 ms of a canvas of 610 px.)
-        #[cfg(windows)]
+        // (Direct3D: over the ones it shows, where a texture made and one deleted a frame cost 1.5 ms of a canvas of 610 px.
+        // Metal: a canvas of the window's size was held seven times, three textures with their staging buffers and its own.)
+        #[cfg(any(windows, target_os = "macos"))]
         if !foreign
             && let Some(&texture) = self.textures.get(key)
             && write_over(self.e, texture, (width, height), rgba)
@@ -971,6 +1064,37 @@ impl EngineHost<'_> {
         self.font_reports.retain(|r, _| drawn.contains(r));
     }
 
+    /// The faces not drawn for a while given back (`stale_faces`), looked at a few times a second.
+    fn give_back_faces(&mut self, now: std::time::Instant, unload: unsafe extern "C" fn(i32, i32)) {
+        if self.unused_since.is_empty() || self.faces_looked.is_some_and(|t| now.duration_since(t) < FACES_LOOKED_EVERY) {
+            return;
+        }
+        self.faces_looked = Some(now);
+        let mut texels: HashMap<i32, u64> = self.unused_since.keys().filter_map(|k| Some((*self.fonts.get(k)?, 0))).collect();
+        let s = f64::from(self.scale.max(1.0));
+        let all = self.glyphs.iter().map(|((f, _), g)| (f, g)).chain(self.offset_glyphs.iter().map(|((f, ..), g)| (f, g)));
+        for (font, g) in all.chain(self.gray_glyphs.iter().map(|((f, ..), g)| (f, g))) {
+            if let (Some(sum), Some(g)) = (texels.get_mut(font), g) {
+                *sum += ((f64::from(g.width) * s).ceil() * (f64::from(g.height) * s).ceil()) as u64;
+            }
+        }
+        let unused: Vec<_> = self
+            .unused_since
+            .iter()
+            .map(|(k, &since)| (k.clone(), now.duration_since(since), self.fonts.get(k).and_then(|f| texels.get(f)).copied().unwrap_or(0)))
+            .collect();
+        self.unload_faces(stale_faces(unused), unload);
+    }
+
+    /// The page at rest: the faces drawn no more go without waiting for another frame to look at them (a text that grew
+    /// left one for each of its sizes, and no frame after its last).
+    pub fn trim_faces(&mut self) {
+        if let Some(unload) = self.e.optional.font_unload {
+            self.faces_looked = None;
+            self.give_back_faces(std::time::Instant::now(), unload);
+        }
+    }
+
     /// The memory budget's releaser: the faces the last frames did not draw given back now, without the ten seconds
     /// `fonts_in_use` waits (they are loaded and rasterized again when drawn). Returns the glyph bytes given back.
     pub fn release_unused_faces(&mut self) -> u64 {
@@ -1006,30 +1130,39 @@ impl EngineHost<'_> {
     }
 }
 
-impl Host for EngineHost<'_> {
-    #[cfg(target_os = "macos")]
-    fn shared_texture(&mut self, key: &str, width: u32, height: u32, given: &SharedTexture, changed: bool) -> u32 {
+#[cfg(target_os = "macos")]
+impl EngineHost<'_> {
+    /// The texture of a surface of this process, the picture under `key` from now on; `changed`: drawn again since it was
+    /// last shown. None where the engine opens none.
+    fn show_surface(&mut self, key: &str, size: (u32, u32), given: &SharedTexture, changed: bool) -> Option<u32> {
         // (Its pixels, when it was shown by them before.)
         if let Some(old) = self.textures.remove(key) {
             // SAFETY: a texture this host made; the draw list being made no longer uses it.
             unsafe { (self.e.texture_delete)(old, self.window) };
         }
-        let (e, size) = (self.e, (width, height));
-        let Some(texture) = self.surfaces.show(key, size, given, || crate::canvas_surfaces::open(e, given.handle, size)) else {
-            // (Its pixels from the next one on.)
-            no_shared_canvases();
-            return 0;
-        };
+        let e = self.e;
+        let texture = self.surfaces.show(key, size, given, || crate::canvas_surfaces::open(e, given.handle, size))?;
         if changed {
             // (The same texture, another picture: the frame is drawn, as `upload` says.)
             self.rewrites += 1;
             if let Some(wait) = self.e.optional.engine_wait_shared_event {
                 // SAFETY: the engine's export on its thread; an event that lives as long as the process, and that reaches
-                // the value whatever happens (graphic-angle's `event.rs`).
+                // the value whatever happens (graphic-angle's `event.rs`, media/metal.rs).
                 unsafe { wait(given.ready.0 as *mut std::ffi::c_void, given.ready.1) };
             }
         }
-        texture
+        Some(texture)
+    }
+}
+
+impl Host for EngineHost<'_> {
+    #[cfg(target_os = "macos")]
+    fn shared_texture(&mut self, key: &str, width: u32, height: u32, given: &SharedTexture, changed: bool) -> u32 {
+        self.show_surface(key, (width, height), given, changed).unwrap_or_else(|| {
+            // (Its pixels from the next one on.)
+            no_shared_canvases();
+            0
+        })
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1099,26 +1232,23 @@ impl Host for EngineHost<'_> {
         self.last_font = None;
     }
 
+    fn keeps_textures(&self) -> bool {
+        // (Windows's graphics device is let go of while nobody sees the page: `forget_graphics`.)
+        cfg!(target_os = "macos")
+    }
+
     fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
         let Some(unload) = self.e.optional.font_unload else { return };
         // The keys `font` makes for them.
         let reported: std::collections::HashSet<(String, u32)> =
             fonts.iter().map(|(file, size)| (file.clone(), (size * self.scale).max(1.0).to_bits())).collect();
         let keep = self.faces_kept(reported);
-        // A face given back only after ten seconds without being drawn: one a tooltip or a hover draws now and then was
-        // made again each time, its glyphs rasterized again and its atlas page made again.
         let now = std::time::Instant::now();
         self.unused_since.retain(|k, _| !keep.contains(k));
         for k in self.fonts.keys().filter(|k| !keep.contains(*k)) {
             self.unused_since.entry(k.clone()).or_insert(now);
         }
-        let gone: Vec<(String, u32)> = self
-            .unused_since
-            .iter()
-            .filter(|(_, since)| now.duration_since(**since) >= std::time::Duration::from_secs(10))
-            .map(|(k, _)| k.clone())
-            .collect();
-        self.unload_faces(gone, unload);
+        self.give_back_faces(now, unload);
     }
 
     fn snap(&self, v: f32) -> f32 {
@@ -1140,6 +1270,10 @@ impl Host for EngineHost<'_> {
     fn cut_shapes(&self) -> bool {
         // A fill less an ellipse, a texture through it or not (mode 12: engine_ui_shader_modes 13 or more).
         self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 13)
+    }
+
+    fn fine_shapes(&self) -> bool {
+        true
     }
 
     fn round_clips(&self) -> bool {
@@ -1248,6 +1382,7 @@ impl Host for EngineHost<'_> {
             window: self.window,
             bytes: &mut self.texture_bytes,
             spares: &mut self.spares,
+            made: &mut self.made,
             sizes: &mut self.sizes,
             rewrites: &mut self.rewrites,
             frame: self.frame,
@@ -1318,11 +1453,26 @@ impl Host for EngineHost<'_> {
     }
 
     fn late_raster(&self, key: &str) -> Option<ImageTexture> {
-        self.reuses_textures.then(|| self.images.shown(key)).flatten()
+        self.draws_late.then(|| self.images.shown(key)).flatten()
+    }
+
+    fn svg_parts(&mut self, node: usize, key: &str) -> Option<std::rc::Rc<lilyframe_host::images::SvgParts>> {
+        let mut uploads = Uploads {
+            e: self.e,
+            window: self.window,
+            bytes: &mut self.texture_bytes,
+            spares: &mut self.spares,
+            made: &mut self.made,
+            sizes: &mut self.sizes,
+            rewrites: &mut self.rewrites,
+            frame: self.frame,
+            reuses: self.reuses_textures,
+        };
+        self.images.svg_parts(node, key, &mut |w, h, rgba| uploads.put(w, h, rgba, Vec::new()))
     }
 
     fn svg_late(&mut self, want: &str, flying: Option<&str>, before: &str) -> Option<LateSvg> {
-        if !self.reuses_textures {
+        if !self.draws_late {
             return None;
         }
         let mut uploads = Uploads {
@@ -1330,6 +1480,7 @@ impl Host for EngineHost<'_> {
             window: self.window,
             bytes: &mut self.texture_bytes,
             spares: &mut self.spares,
+            made: &mut self.made,
             sizes: &mut self.sizes,
             rewrites: &mut self.rewrites,
             frame: self.frame,
@@ -1401,6 +1552,11 @@ impl Host for EngineHost<'_> {
         // The view gives a file it checked against its page's folder (`video::playable`); its form, its share and its
         // container checked again here, the last step before the platform's player (the video audit's E2, M3).
         #[cfg(target_os = "macos")]
+        if self.films_on_metal.is_none() && self.e.optional.engine_wait_shared_event.is_some() {
+            // (What draws its pictures, before the first of them.)
+            crate::media::metal::Films::start();
+        }
+        #[cfg(target_os = "macos")]
         return crate::media::open(&lilyframe_host::video::local_readable(address).ok()?.to_string_lossy(), muted, looping, autoplay);
         #[cfg(not(target_os = "macos"))]
         open_checked(address, |file| crate::media::open(file, muted, looping, autoplay))
@@ -1417,13 +1573,31 @@ impl Host for EngineHost<'_> {
     }
 
     #[cfg(target_os = "macos")]
-    fn picture_texture(&mut self, key: &str, picture: &dyn lilyframe_host::media::player::Picture) -> u32 {
+    fn picture_texture(&mut self, key: &str, picture: &std::sync::Arc<dyn lilyframe_host::media::player::Picture>) -> u32 {
         let size = picture.size();
         let (texture, was) = self.films.get(key).copied().unwrap_or_default();
-        if let Some(texture) = self.planes.get_or_insert_with(crate::media::gl::Planes::new).as_ref().and_then(|p| p.draw(picture, texture, was == size)) {
+        if let Some(texture) = self.planes.get_or_insert_with(crate::media::gl::Planes::new).as_ref().and_then(|p| p.draw(&**picture, texture, was == size)) {
             self.films.insert(key.to_owned(), (texture, size));
             self.rewrites += 1;
             return texture;
+        }
+        if self.films_on_metal.is_none() {
+            // (FROGLIGHT_VIDEO_CPU=1: its pixels copied, to compare.)
+            if self.e.optional.engine_wait_shared_event.is_none() || std::env::var_os("FROGLIGHT_VIDEO_CPU").is_some() {
+                self.films_on_metal = Some(None);
+            } else {
+                crate::media::metal::Films::start();
+                self.films_on_metal = crate::media::metal::Films::take();
+            }
+        }
+        if let Some(Some(films)) = self.films_on_metal.as_mut()
+            && let Some(given) = films.draw(key, picture)
+        {
+            if let Some(texture) = self.show_surface(key, size, &given, true) {
+                return texture;
+            }
+            // (An engine that opens no surface: none from now on.)
+            self.films_on_metal = Some(None);
         }
         picture.rgba().map_or(0, |rgba| self.replace_texture(key, size.0, size.1, &rgba))
     }
@@ -1692,7 +1866,7 @@ mod collection_face_tests {
 
 #[cfg(test)]
 mod spare_tests {
-    use super::{BAND_BYTES, Spare, Written, bands, spare_for, within_texture_limit};
+    use super::{BAND_BYTES, Spare, Written, bands, is_made, note_made, spare_for, stale_faces, within_texture_limit};
 
     /// A picture takes the texture of one of its size, let go of before this frame: the one the last frame shows is not
     /// written over in the frame that lets it go.
@@ -1722,6 +1896,19 @@ mod spare_tests {
     }
 
     #[test]
+    fn the_faces_of_a_growing_text_go_before_those_of_a_tooltip() {
+        let ms = std::time::Duration::from_millis;
+        let small = 40_000;
+        assert_eq!(stale_faces(vec![("a", ms(9_000), small), ("b", ms(10_000), small)]), ["b"], "a few small ones: ten seconds");
+        // A face at each frame, of 200 px letters.
+        let growing: Vec<_> = (0..120).map(|i| (i, ms(8 * i), 300_000)).collect();
+        let gone = stale_faces(growing);
+        assert_eq!(gone, (7..120).collect::<Vec<_>>(), "all but the last ones, 2 M texels of them, once they are 50 ms old");
+        let tooltip = vec![("tooltip", ms(20), small), ("grew", ms(400), 1_000_000), ("grew before", ms(500), 1_500_000)];
+        assert_eq!(stale_faces(tooltip), ["grew before"]);
+    }
+
+    #[test]
     fn a_picture_takes_a_texture_let_go_of_in_an_earlier_frame() {
         let spare = |texture, size, frame| Spare { texture, of: Written { size, tiles: vec![u64::from(texture)] }, since: std::time::Instant::now(), frame };
         let mut spares = vec![spare(1, (80, 80), 4), spare(2, (572, 572), 5), spare(3, (572, 572), 6)];
@@ -1730,6 +1917,12 @@ mod spare_tests {
         assert_eq!(spare_for(&mut spares, (572, 572), 6), None, "let go of in this frame");
         assert_eq!(spare_for(&mut spares, (572, 572), 7), Some((3, vec![3])));
         assert_eq!(spares.len(), 1);
+        let mut made = Vec::new();
+        note_made(&mut made, (572, 572), 7);
+        assert!(is_made(&made, (572, 572), 7) && is_made(&made, (572, 572), 8) && !is_made(&made, (572, 572), 9));
+        assert!(!is_made(&made, (571, 571), 7), "a drawing that shrinks: another size at each frame");
+        note_made(&mut made, (571, 571), 9);
+        assert_eq!(made, [((571, 571), 9)]);
     }
 }
 

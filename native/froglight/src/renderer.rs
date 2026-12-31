@@ -9,7 +9,7 @@
 //! premultiplied at its alpha (blend mode 4); when none overlaps another its alpha is folded into its items (the same
 //! picture); an empty or invisible one is not drawn. Without render targets every layer folds.
 
-use lilyframe_host::draw::{ClipRound, ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect, Shape};
+use lilyframe_host::draw::{BETWEEN_PIXELS, ClipRound, ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect, Shape};
 
 use lilyframe_host::view_link::{Apart, MOST_APART};
 
@@ -648,8 +648,12 @@ impl Renderer {
                     let backdrop = self.plan_backdrop(list, item, i, scale, fb_w, fb_h);
                     if backdrop.mode == LayerMode::Target {
                         // In use at its own item only: copied into, filtered and laid down there.
-                        let (layer, w, h) = (layers.len(), backdrop.w, backdrop.h);
-                        wants.extend([Slot::First, Slot::Second, Slot::Third].map(|slot| Want { layer, slot, w, h, span: (i, i) }));
+                        let layer = layers.len();
+                        let sizes = match backdrop.effects {
+                            Some(f) => step_sizes(&list.filters[f], (backdrop.w, backdrop.h), backdrop.effect_scale, true),
+                            None => [(backdrop.w, backdrop.h); 3],
+                        };
+                        wants.extend(STEPS.into_iter().zip(sizes).map(|(slot, (w, h))| Want { layer, slot, w, h, span: (i, i) }));
                     }
                     masked_in.push(None);
                     layers.push(backdrop);
@@ -802,8 +806,9 @@ impl Renderer {
                 (layer.mode, layer.x, layer.y, layer.w, layer.h) = (LayerMode::Target, ex, ey, ew, eh);
                 // (Only given apart: it has no step, and needs its picture's target alone.)
                 let steps = pass_count(&list.filters[index]) > 0;
-                for slot in [Slot::First, Slot::Second, Slot::Third].into_iter().take(if steps { 3 } else { 1 }) {
-                    wants.push(Want { layer: l, slot, w: ew, h: eh, span });
+                let sizes = step_sizes(&list.filters[index], (ew, eh), layer.effect_scale, false);
+                for (slot, (w, h)) in STEPS.into_iter().zip(sizes).take(if steps { 3 } else { 1 }) {
+                    wants.push(Want { layer: l, slot, w, h, span });
                 }
                 continue;
             }
@@ -2297,6 +2302,32 @@ fn reduced(w: i32, h: i32, sigma: f32) -> Option<(i32, f32)> {
     (step > 1 && w > step && h > step).then(|| (step, (sigma * sigma - wide).sqrt()))
 }
 
+/// The three targets of a filter's steps.
+const STEPS: [Slot; 3] = [Slot::First, Slot::Second, Slot::Third];
+
+/// How large each of a filtered layer's targets is, its picture `w` by `h`: the ones its steps go through hold no more than
+/// what `write_filter_passes` draws in them, which is small where a wide blur is (`reduced`). A window behind frosted glass
+/// took three targets of its own size, 47 MB on a 2560 by 1600 one, for two pictures of a few pixels in eight.
+fn step_sizes(filter: &NodeFilter, (w, h): (i32, i32), scale: f32, mirror: bool) -> [(i32, i32); 3] {
+    let (ops, whole) = (&filter.ops, (w, h));
+    let ends = |at: usize| ops.len() == at || ops.len() == at + 1 && ops[at].kind == FilterOpKind::Matrix;
+    let small = |at: usize| {
+        let (step, _) = reduced(w, h, ops[at].sigma * scale)?;
+        // (And a clear pixel past it, which its last ones are smoothed with as in a larger target.)
+        let few = |length: i32| ((length + step - 1) / step + i32::from(mirror) + 1).min(length);
+        Some((few(w), few(h)))
+    };
+    let kind = |at: usize| ops.get(at).map(|op| op.kind);
+    match kind(0) {
+        Some(FilterOpKind::Blur) if ends(1) => small(0).map_or([whole; 3], |(sw, sh)| [whole, (sw, h), (sw, sh)]),
+        // (Stretched in the second, under the picture.)
+        Some(FilterOpKind::DropShadow) if ends(1) => small(0).map_or([whole; 3], |s| [whole, whole, s]),
+        // (Its colours in the second first: the blur goes through the third back into the first.)
+        Some(FilterOpKind::Matrix) if kind(1) == Some(FilterOpKind::Blur) && ends(2) => small(1).map_or([whole; 3], |(sw, _)| [whole, whole, (sw, h)]),
+        _ => [whole; 3],
+    }
+}
+
 /// Where a layer's filter left its picture: in which of its targets, and one pixel in how many each way (1: all of them;
 /// else to be stretched over them: `reduced`).
 #[derive(Clone, Copy)]
@@ -2912,8 +2943,11 @@ fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32, band: O
         (x0, y0, x1, y1) = (bx0, by0, bx1, by1);
         (u0, v0, u1, v1) = (bx0 - cx, by0 - cy, bx1 - cx, by1 - cy);
     }
-    // Turned by a matrix: its edges' antialiasing reaches past the quad, which grows by a margin (as write_quad's).
-    if item.matrix != 0 {
+    // Turned by a matrix, or its edges between two pixels: its edges' antialiasing reaches past the quad, which grows by a
+    // margin (as write_quad's).
+    let fine = item.thickness >= BETWEEN_PIXELS as f32;
+    let sides = if fine { item.thickness - BETWEEN_PIXELS as f32 } else { item.thickness };
+    if item.matrix != 0 || fine {
         let m = 1.5 * scale;
         (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
         (u0, v0, u1, v1) = (u0 - m, v0 - m, u1 + m, v1 + m);
@@ -2942,7 +2976,7 @@ fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32, band: O
     let (w, a) = (s(shape.widths), s(shape.arcs));
     // Its one colour, then a dashed border's corners' lengths (raw floats) where the other corners' colours go.
     v.extend_from_slice(&[
-        x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, a[0], a[1], a[2], a[3], 0.0, 0.0, half_w, half_h, item.thickness, 11.0, w[0], w[1],
+        x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, a[0], a[1], a[2], a[3], 0.0, 0.0, half_w, half_h, sides, 11.0, w[0], w[1],
         w[2], w[3], rx[0], rx[1], rx[2], rx[3], ry[0], ry[1], ry[2], ry[3],
     ]);
 }
@@ -3220,6 +3254,48 @@ mod tests {
             Batch::Push(5), draw(17), Batch::Pop, laid(18),
         ];
         assert_eq!(format!("{:?}", gather(batches, &layers)), format!("{expected:?}"));
+    }
+
+    /// Every step of a filter is drawn within its target, however small that is, and its picture is in the last one.
+    #[test]
+    fn a_filter_s_steps_hold_in_their_targets() {
+        let op = |kind, sigma| FilterOp { kind, sigma, dx: 6.0, dy: 9.0, rgba: 0x0000_0080, ..FilterOp::blur(0.0) };
+        use FilterOpKind::{Blur, DropShadow, Matrix, TextShadow};
+        use lilyframe_host::draw::FilterOp;
+        let kinds: [&[FilterOpKind]; 10] = [
+            &[Blur], &[DropShadow], &[Blur, Matrix], &[Matrix, Blur], &[Matrix, Blur, Matrix], &[DropShadow, Matrix], &[Blur, Blur], &[Blur, DropShadow],
+            &[Matrix, DropShadow], &[TextShadow, TextShadow],
+        ];
+        let mut spared = 0;
+        for ops in kinds {
+            for (w, h) in [(700, 480), (2560, 1600), (64, 64), (9, 700), (5, 5)] {
+                for sigma in [0.0, 2.0, 6.0, 18.0, 40.0, 300.0] {
+                    for (mirror, whole) in [(false, false), (true, false), (true, true)] {
+                        let filter = NodeFilter { ops: ops.iter().map(|&k| op(k, sigma)).collect() };
+                        let sizes = step_sizes(&filter, (w, h), 1.0, mirror);
+                        assert_eq!(sizes[0], (w, h));
+                        spared += sizes.iter().filter(|&&s| s != (w, h)).count();
+                        let at = |k: usize| (k as u32 + 1, k as u32 + 1, sizes[k].0, sizes[k].1);
+                        let layer = Layer { x: 30, y: 40, w, h, target_w: w, target_h: h, fbo: 1, color: 1, second: at(1), third: at(2), ..plain_layer() };
+                        let (mut v, mut cursor, mut batches) = (Vec::new(), 0, Vec::new());
+                        let last = write_filter_passes(&mut v, &mut cursor, &mut batches, &layer, 0, &filter, mirror, whole);
+                        let said = format!("{ops:?} {w}x{h} {sigma} {mirror} {whole}");
+                        for batch in &batches {
+                            let Batch::Pass { first, target, .. } = *batch else { panic!("{batch:?}") };
+                            let q = &v[first * FLOATS_PER_QUAD..][..4];
+                            let (tw, th) = sizes[target];
+                            // (A shadow is moved past its picture's edge.)
+                            let (mx, my) = if ops.iter().any(|k| matches!(k, DropShadow | TextShadow)) { (6.0, 9.0) } else { (0.0, 0.0) };
+                            assert!(q[2] - 30.0 <= tw as f32 + mx && q[3] - 40.0 <= th as f32 + my, "{said}: {q:?} in {tw}x{th}");
+                        }
+                        let (_, _, tw, th) = target_at(&layer, last.target);
+                        assert!((w + last.step - 1) / last.step <= tw && (h + last.step - 1) / last.step <= th, "{said}");
+                        assert!(!whole || last.step == 1);
+                    }
+                }
+            }
+        }
+        assert!(spared > 100, "{spared}");
     }
 
     /// Backdrops go together until something drawn since the first is under the next; layers that read nothing always do.

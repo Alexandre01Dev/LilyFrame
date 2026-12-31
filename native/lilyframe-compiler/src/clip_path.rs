@@ -511,6 +511,12 @@ impl ClipPath {
         Some(([x0, y0, x1, y1], [r[0], r[2], r[4], r[6]], [r[1], r[3], r[5], r[7]]))
     }
 
+    /// What is around a circle() or an ellipse() in a `width` × `height` box (left, top, right, bottom): the shape touches it in
+    /// the middle of its four sides. None for any other shape.
+    pub fn oval(&self, width: f64, height: f64) -> Option<[f64; 4]> {
+        (matches!(self.kind, CIRCLE | ELLIPSE) && self.values.len() >= 3).then(|| self.reach(width, height)).flatten()
+    }
+
     /// How far the shape goes in a `width` × `height` box, or past it (left, top, right, bottom); None for a path's, which
     /// its outline tells.
     pub fn reach(&self, width: f64, height: f64) -> Option<[f64; 4]> {

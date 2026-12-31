@@ -25,19 +25,40 @@ struct Opened {
     of: SharedTexture,
     size: (u32, u32),
     texture: u32,
-    /// The canvas's picture now; otherwise `left` is how many frames were sent when it stopped being.
+    /// The canvas's picture now; otherwise `left` is how many frames were sent when it stopped being, and `until` the
+    /// graphics card's number for the last of them (`Progress`).
     shown: bool,
     left: u64,
+    until: u64,
     /// Said to be in use.
     held: bool,
     /// Its canvas is gone, or shows pixels again.
     gone: bool,
 }
 
+/// How far the graphics card is (`engine_frame_progress`): the number of the last work sent, and of the last it is done with.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Progress {
+    pub sent: u64,
+    pub finished: u64,
+}
+
+impl Progress {
+    /// None where the engine does not say.
+    pub fn now(e: &Engine) -> Option<Progress> {
+        let ask = e.optional.engine_frame_progress?;
+        let mut p = Progress::default();
+        // SAFETY: the engine's export on its thread; two out values.
+        (unsafe { ask(&mut p.sent, &mut p.finished) } == 0).then_some(p)
+    }
+}
+
 #[derive(Default)]
 pub struct Surfaces {
     opened: Vec<Opened>,
     sent: u64,
+    /// The graphics card's number for the last frame sent, where it is known.
+    last: Option<u64>,
 }
 
 /// The engine's texture of `surface` (an IOSurfaceRef, alive), or None where it opens none.
@@ -88,6 +109,7 @@ impl Surfaces {
                     texture,
                     shown: false,
                     left: 0,
+                    until: u64::MAX,
                     held: false,
                     gone: false,
                 });
@@ -108,15 +130,32 @@ impl Surfaces {
     pub fn leave(&mut self, key: &str, gone: bool) {
         for o in self.opened.iter_mut().filter(|o| o.key == key) {
             if std::mem::take(&mut o.shown) {
-                o.left = self.sent;
+                (o.left, o.until) = (self.sent, self.last.unwrap_or(u64::MAX));
             }
             o.gone |= gone;
         }
     }
 
+    /// Whether one is held that no frame to come draws.
+    pub fn waiting(&self) -> bool {
+        self.opened.iter().any(|o| o.held && !o.shown)
+    }
+
+    /// Those the graphics card is done with are let go of, before the page draws its next picture: it draws in one of them
+    /// rather than in one more. (Counted in frames alone, three were held behind the one shown, of the window's size each.)
+    pub fn finished(&mut self, now: Progress) {
+        for o in self.opened.iter_mut().filter(|o| !o.shown && o.until <= now.finished) {
+            o.release();
+        }
+    }
+
     /// A frame was given to the graphics card: those it can no longer be drawing are let go of. The textures to delete.
-    pub fn frame_sent(&mut self) -> Vec<u32> {
+    pub fn frame_sent(&mut self, now: Option<Progress>) -> Vec<u32> {
         self.sent += 1;
+        self.last = now.map(|p| p.sent);
+        if let Some(now) = now {
+            self.finished(now);
+        }
         let (sent, mut none) = (self.sent, Vec::new());
         self.opened.retain_mut(|o| {
             if o.shown || o.left + IN_FLIGHT > sent {
@@ -178,15 +217,15 @@ mod tests {
         // (A still picture: as many frames as one likes.)
         for _ in 0..200 {
             assert_eq!(show(&mut all, 0), Some(1));
-            assert!(all.frame_sent().is_empty() && made[0].in_use());
+            assert!(all.frame_sent(None).is_empty() && made[0].in_use());
         }
         // Another takes its place in the 201st frame: the 200th may still be drawn until the 203rd was given.
         assert_eq!(show(&mut all, 1), Some(2));
         for _ in 201..203 {
-            assert!(all.frame_sent().is_empty());
+            assert!(all.frame_sent(None).is_empty());
             assert!(made[0].in_use() && made[1].in_use());
         }
-        assert!(all.frame_sent().is_empty());
+        assert!(all.frame_sent(None).is_empty());
         assert!(!made[0].in_use() && made[1].in_use());
         // Its turn again: the same texture.
         assert_eq!(show(&mut all, 0), Some(1));
@@ -195,15 +234,24 @@ mod tests {
         assert_eq!(all.show("canvas:1", (4, 4), &given(2), || None), None);
         assert!(!made[2].in_use());
         // The other one is not shown any more: its texture goes after a while.
-        let gone: Vec<u32> = (0..KEPT_FOR).flat_map(|_| all.frame_sent()).collect();
+        let gone: Vec<u32> = (0..KEPT_FOR).flat_map(|_| all.frame_sent(None)).collect();
         assert_eq!(gone, [2]);
         assert!(!made[1].in_use() && made[0].in_use());
         // The canvas gone, once its last frame is drawn.
         all.leave("canvas:1", true);
-        let gone: Vec<Vec<u32>> = (0..4).map(|_| all.frame_sent()).collect();
+        let gone: Vec<Vec<u32>> = (0..4).map(|_| all.frame_sent(None)).collect();
         assert_eq!(gone, [vec![], vec![], vec![1], vec![]]);
         assert!(!made[0].in_use());
         // A host that goes lets go of all.
+        // Where the graphics card says how far it is: as soon as it is done with the last frame that showed it.
+        let at = |sent, finished| Some(Progress { sent, finished });
+        all.show("canvas:3", (4, 4), &given(0), || Some(7));
+        assert!(all.frame_sent(at(40, 38)).is_empty());
+        all.show("canvas:3", (4, 4), &given(1), || Some(8));
+        assert!(all.frame_sent(at(41, 39)).is_empty());
+        assert!(made[0].in_use() && made[1].in_use() && all.waiting(), "the frame that showed it is being drawn");
+        all.finished(at(41, 40).unwrap());
+        assert!(!made[0].in_use() && made[1].in_use() && !all.waiting(), "drawn");
         all.show("canvas:2", (4, 4), &given(2), || Some(9));
         assert!(made[2].in_use());
         drop(all);
