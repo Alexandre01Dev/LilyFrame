@@ -154,8 +154,12 @@ pub fn is_near_here(url: &Url, remote: Option<IpAddr>) -> bool {
     is_near(url) || remote.is_some_and(|ip| url::is_local_ip(ip) && !plays_the_web(url.port))
 }
 
-/// Whether an address is of this very machine, by its form.
+/// Whether an address is of this very machine, by its form. (In the tests, some servers of it play one that is not: `FAR`.)
 pub fn is_loopback(url: &Url) -> bool {
+    #[cfg(test)]
+    if lock(&FAR).contains(&url.port) {
+        return false;
+    }
     match &url.host {
         Host::Domain(name) => name == "localhost" || name.ends_with(".localhost"),
         host => host.ip().is_some_and(loops_back),
@@ -175,6 +179,8 @@ fn plays_the_web(_: u16) -> bool {
 }
 #[cfg(test)]
 pub static PUBLIC: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+#[cfg(test)]
+pub static FAR: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 #[cfg(test)]
 fn plays_the_web(port: u16) -> bool {
     lock(&PUBLIC).contains(&port)
