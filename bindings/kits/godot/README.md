@@ -3,8 +3,9 @@
 An HTML and CSS page as a node of a scene. For a Mac with Apple silicon, macOS 13 or later, Godot 4.8 in its .NET edition, .NET 10.
 In this folder:
 
-    godot --headless --build-solutions --quit --path . && godot --path .
+    dotnet build && godot --path .
 
+(`godot` is the program inside Godot's application; opening the folder in the editor and pressing Play does the same.)
 `counter.tscn` shows `counter.html` and `counter.gd` answers its button. In your own game: copy `addons/lilyframe`, turn it on in
 Project Settings, Plugins, and import `addons/lilyframe/LilyFrame.props` in the game's `.csproj`, as `Counter.csproj` does.
 
