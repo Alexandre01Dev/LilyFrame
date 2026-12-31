@@ -1,6 +1,6 @@
 # engine.shader
 
-It needs a native library that is not published yet, FrogEngine's: without it this package can be read and checked, not run.
+It needs FrogEngine's native library, which is not published by itself yet: without it this package can be read and checked, not run.
 
 DEW shaders in FrogEngine, for games. No page, no tag, no LilyFrame.
 

@@ -1,4 +1,4 @@
-// It needs a library that is not published yet, FrogEngine's: without it this example can be read, not built.
+// It needs FrogEngine's library, which is not published by itself yet: without it this example can be read, not built.
 // The library named `engine` is the game's own copy of it: put it at this path (a link that leaves the project is
 // refused), then `frog install --allow-capability ffi`: engine.shader calls it.
 project shore {
