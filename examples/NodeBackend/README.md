@@ -4,10 +4,13 @@ An application made for LilyFrame (a page with the `lilyframe` global) whose bac
 started by the page with `lilyframe.node` and run on an isolate of the JS bridge's V8 **in the window's own process**.
 The user needs no `node` installed, and the back-end costs no process of its own (docs/node-isolate.md).
 
+It needs the JS bridge built with V8, from this repository's sources: the one that comes with [FrogLight 0.0.1](https://lilyframe.dev/froglight/) runs no Node program, and the
+page then says that it has no Node. The engine is the kit's (`Engine.dylib` on macOS).
+
 ```bash
-FROG_ENGINE=$HOME/CLionProjects/FrogEngine-CPP/cmake-build-release/Engine.dylib \
+FROG_ENGINE=<the kit's folder>/Engine.dylib \
 FROG_JSBRIDGE=native/lilyframe-jsbridge/target/ptrcomp/release/liblilyframe_jsbridge.dylib \
-native/froglight/target/release/froglight --site examples/NodeBackend/site --app --grant node
+froglight --site examples/NodeBackend/site --app --grant node
 ```
 
 Without `--grant node` the page has no `lilyframe.node` and says so: a Node program does whatever its user can (files,
