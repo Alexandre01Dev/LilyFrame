@@ -89,7 +89,7 @@ version = "0.0.1"
 
 [[package]]
 name = "lilyframe_embed"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "lilyframe_host",
  "lilyframe_svg",
