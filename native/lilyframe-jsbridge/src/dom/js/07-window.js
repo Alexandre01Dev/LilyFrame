@@ -53,13 +53,17 @@
   const tasks = [];
   let frameDue = null;
   // The time between two frames of the screen the page is shown on, once the host has said it (__lily_frame_step): the
-  // frames are then on its beats, counted from the last one, so that one that came late does not put off those after it.
-  // Unsaid (a capture's virtual clock, an audit): a frame comes 16 ms after it is asked for.
+  // frames are then on its beats, a step apart from the clock's start on, so that one that came late does not put off those
+  // after it. The host counts them so (scripts.rs, `on_a_beat`): counted from the last one, those of a page whose first
+  // came before the step was said were on none, and the host took them for a timer's: a page slower than the screen had its
+  // animation run twice for each picture. Unsaid (a capture's virtual clock, an audit): a frame comes 16 ms after it is asked for.
   let frameStep = 0;
   let lastFrame = 0;
   function nextFrame() {
     if (!frameStep) return clock + 16;
-    return lastFrame + (Math.floor((clock - lastFrame) / frameStep) + 1) * frameStep;
+    const beat = (Math.floor(clock / frameStep) + 1) * frameStep;
+    // (The clock comes in thousandths: a frame run a hair before its beat asks for the next one, not for the same again.)
+    return beat > lastFrame + frameStep / 2 ? beat : beat + frameStep;
   }
   function setFrameStep(ms) {
     if (ms >= 1 && ms <= 100) frameStep = ms;

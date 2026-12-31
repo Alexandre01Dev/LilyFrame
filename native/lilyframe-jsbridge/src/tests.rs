@@ -5318,6 +5318,29 @@ fn a_frames_clock_goes_on_from_its_first_script() {
     assert_eq!(w.eval("got[0] >= 55 && got[0] < 2000"), "true", "{}", w.eval("String(got)"));
 }
 
+/// The first animation frame asked for before the screen's step is said (a page's first script does), the others come on
+/// the beats all the same, a step apart from the clock's start: its host tells them from a timer by that (scripts.rs,
+/// `on_a_beat`). One a turn, those of a page that takes longer than a step too.
+#[test]
+fn animation_frames_come_on_the_beats_their_host_counts() {
+    const STEP: f64 = 8.3333;
+    let w = World::granted("");
+    w.call("__lily_load", r##"{"href":"http://site.test/index.html","frameScripts":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.eval("globalThis.n = 0; requestAnimationFrame(function f() { n++; requestAnimationFrame(f); })");
+    w.call("__lily_run", "");
+    w.call("__lily_frame_step", &STEP.to_string());
+    let mut due: f64 = w.call("__lily_pump", "3").parse().unwrap();
+    for turn in 1..=30 {
+        let late = if turn % 3 == 0 { 21.0 } else { 0.001 };
+        let now = due + late;
+        due = w.call("__lily_pump", &format!("{now:.3}")).parse().unwrap();
+        assert_eq!(w.eval("n"), turn.to_string());
+        let beats = due / STEP;
+        assert!((beats - beats.round()).abs() * STEP < 0.01, "turn {turn}: {due} is on no beat");
+        assert!(due > now && due <= now + STEP * 1.5, "turn {turn}: {due} after {now}");
+    }
+}
+
 /// The same in a page from its first script on, and in an iframe it makes there, when its host says its clock is live
 /// (`liveClock`): no screen's step is said before its first pump. A timer set at the end of a long script counts from
 /// there: `setTimeout(f, 400)` in `load`, after 2.8 s of scripts, came 16 ms later (Chromium 152: 402). Unsaid (a capture),
