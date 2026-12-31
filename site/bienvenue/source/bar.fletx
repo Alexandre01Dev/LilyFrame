@@ -9,7 +9,7 @@ import sound.{isLoud, loudly};
 // the application, window/main.js in the window it opens (from its title, « window:close », when the page is built for the web).
 
 /// In a window of its own the page has buttons for it; in a browser the browser has them.
-fun framed(): Bool { return location.search.contains("window") || document.documentElement.hasAttribute("data-window"); }
+export fun framed(): Bool { return location.search.contains("window") || document.documentElement.hasAttribute("data-window"); }
 export fun asks(what: String) {
     if (!location.search.contains("title")) { send("window", what); return; }
     const title = document.title;

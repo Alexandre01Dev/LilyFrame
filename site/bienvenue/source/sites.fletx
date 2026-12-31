@@ -4,7 +4,7 @@ import sums.{mix, held, sine, cosine, px, size, Spring};
 import stage.{stage, Stage, style, set};
 import words.{withSites, tr, soon, inFrench, say, hush, isThin, nowThin};
 import sound.{sfx};
-import pages.{Page, all, one, puts, begin, stars, onGithub, heard, tells, quoted, litNow, nowLit, phaseNow, nowPhase, isAsked, nowAsked, litPage};
+import pages.{OPENS, Page, all, one, puts, begin, stars, onGithub, heard, tells, quoted, litNow, nowLit, phaseNow, nowPhase, isAsked, nowAsked, litPage};
 import unbound.{Unbound, Drawn, types, follows, onVisit, STRIP, GUIDE};
 
 // Real pages of the web, live, each in a window that floats in a room: one moves them, one steps into one and it works. Then a question, and the same pages
@@ -88,7 +88,7 @@ fun Frame(id: Int): Node {
             <button type="button" class={s.step} data-step="" aria-label={tr(fr: "Laisser flotter", en: "Let it float")} onClick={fun(e: Event) { lets(); }}><Drawn name="minus"/></button>
         </div>
         {if (aside(id) != "") <div class={s.beside(ours: id > 4)} data-beside="">
-            <span>{aside(id)}</span>{if (id == 4) <button type="button" class={s.star} data-step="" onClick={fun(e: Event) { sfx("pop"); stars(); }}>{tr(fr: "Ouvrir GitHub", en: "Open GitHub")}</button>}
+            <span>{aside(id)}</span>{if (OPENS && id == 4) <button type="button" class={s.star} data-step="" onClick={fun(e: Event) { sfx("pop"); stars(); }}>{tr(fr: "Ouvrir GitHub", en: "Open GitHub")}</button>}
         </div>}
         <span class={s.waits}>{if (one(id).failed != "") tr(fr: "Pas de réseau ?", en: "No network?") else one(id).name}</span>
     </div>;

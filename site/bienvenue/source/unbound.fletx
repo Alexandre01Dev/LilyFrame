@@ -88,9 +88,12 @@ fun isLost(): Bool { return litPage().failed != "" && litPage().url != ""; }
 fun lost(): String {
     // (a code, as Chromium names them, or a sentence in English: it depends on the host)
     const w: String = litPage().failed.toUpper().replace(" ", "_");
-    if (w.contains("NAME_NOT_RESOLVED") || w.contains("RESOLVE") || w.contains("LOOKUP") || w.contains("NODENAME")) { return tr(fr: "Il n’y a pas de site à cette adresse.", en: "There’s no site at this address."); }
+    const said: String = litPage().failed.toLower();
+    if (said.contains("no server") || said.contains("leads") || w.contains("NAME_NOT_RESOLVED") || w.contains("RESOLVE") || w.contains("LOOKUP") || w.contains("NODENAME")) { return tr(fr: "Il n’y a pas de site à cette adresse.", en: "There’s no site at this address."); }
+    if (said.contains("no connection")) { return tr(fr: "Personne ne répond à cette adresse.", en: "Nothing answered at this address."); }
+    if (said.contains("to keep")) { return tr(fr: "C’est un fichier à garder, pas une page.", en: "This is a file to keep, not a page."); }
     if (w.contains("REFUSED") || w.contains("RESET")) { return tr(fr: "Ce site a refusé la connexion.", en: "This site refused the connection."); }
-    if (w.contains("TIMED_OUT") || w.contains("TIMEOUT")) { return tr(fr: "Ce site met trop longtemps à répondre.", en: "This site took too long to answer."); }
+    if (said.contains("in time") || said.contains("said nothing") || w.contains("TIMED_OUT") || w.contains("TIMEOUT")) { return tr(fr: "Ce site met trop longtemps à répondre.", en: "This site took too long to answer."); }
     if (w.contains("DISCONNECTED") || w.contains("NETWORK")) { return tr(fr: "Pas de réseau.", en: "No network."); }
     if (w.contains("CERT") || w.contains("SSL")) { return tr(fr: "Le certificat de ce site n’est pas valable : la page n’a pas été ouverte.", en: "This site’s certificate isn’t valid, so the page was not opened."); }
     return tr(fr: "Cette page ne s’est pas chargée.", en: "This page didn’t load.");
@@ -154,7 +157,7 @@ export fun Unbound(over: fun(): Void): Node {
                 <span class={u.lock}><Drawn name={if (isWeb()) "lock" else "search"}/></span>
                 <input class={u.text} data-address="" type="text" spellcheck="false" autocomplete="off" aria-label={tr(fr: "Adresse ou recherche", en: "Address or search")} placeholder={tr(fr: "Adresse ou recherche", en: "Address or search")}
                     onFocus={fun(e: Event) { setWriting(true); }}
-                    onPointerUp={fun(e: Event) { if (fresh_) { fresh_ = false; tells("whole", 0, ""); } }}
+                    onPointerUp={fun(e: Event) { if (fresh_) { fresh_ = false; setTimeout(fun() { tells("whole", 0, ""); }, 120); } }}
                     onBlur={fun(e: Event) { setWriting(false); fresh_ = true; }}
                     onKeyDown={fun(e: Event) { if (e.key == "Enter") { e.preventDefault(); const asked_: String = e.currentTarget.value; setWriting(false); fresh_ = true; field()?.blur(); goes(asked_); } else if (e.key == "Escape") { setWriting(false); follows(); } }}/>
             </div>

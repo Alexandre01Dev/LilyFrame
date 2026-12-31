@@ -78,16 +78,16 @@ fun Row(i: Int): Node {
 }
 fun shown(ms: Float): String { return ms.toFixed(0) + " ms"; }
 export fun Bench(): Node {
-    return <section class={s.bench}>
+    return <section class={s.bench} data-hold="">
         <header class={s.head}>
             <h2 class={s.title}>{if (work() == SWARM) tr(fr: "Combien en porte-t-elle ?", en: "How many can it carry?") else tr(fr: "Même travail, trois langages.", en: "Same job, three languages.")}</h2>
-            <div class={s.works} role="group" aria-label={tr(fr: "Le travail", en: "The job")}>{for (w in SHOWN) <button type="button" class={s.work(here: work() == w)} aria-pressed={work() == w} disabled={phase() == 1 || phase() == 2} onClick={fun(e: Event) { picks(w); }}>{works()[w]}</button>}<button type="button" style={{"display": if (CROWD) "block" else "none"}} class={s.work(here: work() == SWARM, apart: true)} aria-pressed={work() == SWARM} disabled={phase() == 1 || phase() == 2} onClick={fun(e: Event) { picks(SWARM); }}>{tr(fr: "20 000 lucioles", en: "20,000 fireflies")}</button></div>
+            <div class={s.works} data-press="" role="group" aria-label={tr(fr: "Le travail", en: "The job")}>{for (w in SHOWN) <button type="button" class={s.work(here: work() == w)} aria-pressed={work() == w} disabled={phase() == 1 || phase() == 2} onClick={fun(e: Event) { picks(w); }}>{works()[w]}</button>}<button type="button" style={{"display": if (CROWD) "block" else "none"}} class={s.work(here: work() == SWARM, apart: true)} aria-pressed={work() == SWARM} disabled={phase() == 1 || phase() == 2} onClick={fun(e: Event) { picks(SWARM); }}>{tr(fr: "20 000 lucioles", en: "20,000 fireflies")}</button></div>
         </header>
-        <div class={s.lanes} data-lanes="">{for (i in 0..3) <Row i={i}/>}</div>
+        <div class={s.lanes} data-press="" data-lanes="">{for (i in 0..3) <Row i={i}/>}</div>
         <Swarm/>
         <div class={s.foot} data-race-foot="">
-            <button type="button" class={s.go(waits: phase() == 1 || phase() == 2)} data-go="" style={{"display": if (raceThere()) "block" else "none"}} disabled={phase() == 1 || phase() == 2 || !raceThere()} onClick={fun(e: Event) { goes(); }}>{if (phase() == 1) tr(fr: "Ça nage…", en: "Swimming…") else if (phase() == 2) tr(fr: "On chronomètre…", en: "Timing…") else if (phase() == 3) tr(fr: "Encore", en: "Again") else tr(fr: "Partez !", en: "Go!")}</button>
-            <button type="button" class={s.reads} onClick={fun(e: Event) { sfx("press"); reads(); setOpened(true); }}>{tr(fr: "Lire le code", en: "Read the code")}</button>
+            <button type="button" class={s.go(waits: phase() == 1 || phase() == 2)} data-press="" data-go="" style={{"display": if (raceThere()) "block" else "none"}} disabled={phase() == 1 || phase() == 2 || !raceThere()} onClick={fun(e: Event) { goes(); }}>{if (phase() == 1) tr(fr: "Ça nage…", en: "Swimming…") else if (phase() == 2) tr(fr: "On chronomètre…", en: "Timing…") else if (phase() == 3) tr(fr: "Encore", en: "Again") else tr(fr: "Partez !", en: "Go!")}</button>
+            <button type="button" class={s.reads} data-press="" onClick={fun(e: Event) { sfx("press"); reads(); setOpened(true); }}>{tr(fr: "Lire le code", en: "Read the code")}</button>
             <p class={s.note}>{note()}</p>
         </div>
         <Sources/>

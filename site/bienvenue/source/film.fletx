@@ -550,7 +550,15 @@ fun iris(x: Float, y: Float, r: Float) {
     style(e, "display", "block");
     const h = stage().h;
     const one: Float = r * h;
-    style(e, "background", "radial-gradient(circle at " + (x * 100.0).toFixed(1) + "% " + (y * 100.0).toFixed(1) + "%, #07161B00 " + px(max(0.0, one - 1.0)) + ", #07161B " + px(one) + ")");
+    // (the hole is a round box, and the black its shadow without blur: LilyFrame draws a gradient small and enlarges it, and the edge had steps)
+    const open = one > 0.5;
+    style(e, "left", if (open) px(x * stage().w - one) else "0");
+    style(e, "top", if (open) px(y * h - one) else "0");
+    style(e, "width", if (open) px(2.0 * one) else "100%");
+    style(e, "height", if (open) px(2.0 * one) else "100%");
+    style(e, "border-radius", if (open) "50%" else "0");
+    style(e, "background", if (open) "none" else "#07161B");
+    style(e, "box-shadow", if (open) "0 0 0 4000px #07161B" else "none");
 }
 fun nightShot(f: Frog, p: Pose, t: Float, k: Float) {
     cardsAway();

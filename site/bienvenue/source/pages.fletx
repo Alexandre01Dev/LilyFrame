@@ -38,6 +38,8 @@ export fun begin(few: Bool) {
     setLit(1);
 }
 /// Our page on GitHub, in the visitor's own browser, where they have their account: the host knows its address by itself (window/sites.cjs).
+/// Can the application open an address in the visitor's own browser? Not yet: no button is shown for it.
+export const OPENS = false;
 export fun stars() { send("sites", "{\"do\":\"star\",\"url\":" + quoted(GITHUB) + "}"); }
 export fun one(id: Int): Page { for (p in pages()) { if (p.id == id) { return p; } }; return fresh(0, "", "", "#4F6675"); }
 export fun litPage(): Page { return one(lit()); }
