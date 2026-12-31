@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h3 align="center">LilyFrame draws your HTML, CSS and JavaScript with its own engine, written in Rust. No Chromium inside.</h3>
+<h3 align="center">LilyFrame renders HTML, CSS and JavaScript with its own engine written in Rust.<br>Its studio and packages are written in Froglet.</h3>
 
 <p align="center">
   <a href="#your-first-page-in-five-steps">Try it</a> ·
