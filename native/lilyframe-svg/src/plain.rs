@@ -16,8 +16,6 @@ pub const SIDE: usize = 64;
 const SMALL: usize = 16;
 /// The pixels side by side in `Parts::pixels`.
 const WIDTH: usize = 1024;
-/// The pixels to be drawn one by one from which small squares are tried.
-const WORTH: usize = 64 * SIDE * SIDE;
 /// The least pixels of a picture worth parting.
 const LEAST: u64 = 512 * 512;
 /// The most shapes, points of their outlines, and shapes' samples of a row.
@@ -243,27 +241,19 @@ impl Grid {
         let crossed = squares.iter().filter(|square| square.crossed).count();
         Grid { side, across, down, squares, touched, crossed }
     }
-
-    /// The pixels to be drawn one by one.
-    fn drawn(&self) -> usize {
-        self.crossed * self.side * self.side
-    }
 }
 
 fn parted(shapes: &[Plain], width: usize, height: usize) -> Option<Parts> {
     let mut grid = Grid::new(shapes, width, height, SIDE);
-    // (An outline as long as many squares: the same in small ones is a quarter of the pixels.)
-    if grid.drawn() > WORTH {
-        let small = Grid::new(shapes, width, height, SMALL);
-        if small.drawn() * 2 < grid.drawn() {
-            grid = small;
+    // (Mostly outline, a texture as large as the picture would be made of it: less of it is in small squares. Only then: to
+    // find sixteen times as many costs a wave more than the pixels it saves.)
+    if grid.crossed * 2 > grid.squares.len() {
+        grid = Grid::new(shapes, width, height, SMALL);
+        if grid.crossed * 2 > grid.squares.len() {
+            return None;
         }
     }
     let Grid { side, across, down, ref squares, ref touched, .. } = grid;
-    // (Mostly outline: a texture as large as the picture would be made of it.)
-    if grid.crossed * 2 > squares.len() {
-        return None;
-    }
     let crossed: Vec<usize> = (0..squares.len()).filter(|&i| squares[i].crossed).collect();
     let place = |i: usize| {
         let (x, y) = (i % across * side, i / across * side);
@@ -289,7 +279,7 @@ fn parted(shapes: &[Plain], width: usize, height: usize) -> Option<Parts> {
             }
         }
     }
-    let (mut near, mut crossings) = (Vec::new(), Vec::new());
+    let (mut near, mut before, mut crossings) = (Vec::new(), Vec::new(), Vec::new());
     // The samples of a row's pixels the shape covers, in the squares it is drawn in.
     let mut covered = vec![0u8; width];
     let mut here = vec![false; across];
@@ -306,10 +296,18 @@ fn parted(shapes: &[Plain], width: usize, height: usize) -> Option<Parts> {
             let (top, bottom) = (row * side, ((row + 1) * side).min(height));
             let reaches = |(a, c): &(V2, V2)| a.y.max(c.y).floor() >= top as f32 && a.y.min(c.y).floor().max(0.0) < bottom as f32;
             let beside: Vec<(V2, V2)> = all.iter().filter(|e| reaches(e)).copied().collect();
+            // Whether the row before was between the same upright sides, whole: this one is as covered as it was.
+            let mut upright = false;
             for y in top..bottom {
+                std::mem::swap(&mut near, &mut before);
                 near.clear();
                 near.extend(beside.iter().filter(|(a, c)| a.y.min(c.y).floor() <= y as f32 && a.y.max(c.y).floor() >= y as f32));
-                for sample in &SAMPLES {
+                let was = std::mem::replace(&mut upright, near.iter().all(|(a, c)| a.x == c.x && a.y.min(c.y) <= y as f32 && a.y.max(c.y) >= (y + 1) as f32));
+                let again = upright && was && near.len() == before.len() && near.iter().zip(&before).all(|(n, b)| n.0.x == b.0.x && n.0.y == b.0.y && n.1.y == b.1.y);
+                if !again {
+                    mine.iter().for_each(|&i| covered[place(i)[0] as usize..][..place(i)[2] as usize].fill(0));
+                }
+                for sample in SAMPLES.iter().filter(|_| !again) {
                     cross(&near, y as f32 + 0.5 + sample.1, &mut crossings);
                     let offset = 0.5 + sample.0;
                     let pixel = |x: f32| ((x - offset).ceil() as i64).clamp(0, width as i64) as usize;
@@ -326,11 +324,10 @@ fn parted(shapes: &[Plain], width: usize, height: usize) -> Option<Parts> {
                 }
                 for &i in &mine {
                     let [left, _, w, _] = place(i).map(|v| v as usize);
-                    let covered = &mut covered[left..left + w];
-                    paint(&mut pixels.as_chunks_mut::<4>().0[line(cell[i], y - top, w)], covered, shape.rgba);
-                    covered.fill(0);
+                    paint(&mut pixels.as_chunks_mut::<4>().0[line(cell[i], y - top, w)], &covered[left..left + w], shape.rgba);
                 }
             }
+            mine.iter().for_each(|&i| covered[place(i)[0] as usize..][..place(i)[2] as usize].fill(0));
         }
     }
     let flat = flats(squares, across, &place);
