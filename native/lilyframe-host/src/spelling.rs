@@ -123,7 +123,8 @@ pub(crate) fn mark(list: &mut DrawList, x: f32, width: f32, baseline: f32, desce
     const SIZE: f32 = 3.0;
     const EVERY: f32 = 4.0;
     const RED: u32 = 0xFB2D_1DFF;
-    let count = (width / EVERY).floor().max(1.0);
+    // (No more than a wide window's: a field's letters can be as far apart as its page likes.)
+    let count = (width / EVERY).floor().clamp(1.0, 4096.0);
     let from = x + (width - (count * EVERY - (EVERY - SIZE))) / 2.0;
     let y = baseline + (descent - SIZE).clamp(0.0, 2.0);
     for i in 0..count as usize {

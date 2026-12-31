@@ -1529,6 +1529,10 @@ impl View {
         let left = list.dash_budget;
         let lent = left / 2;
         list.dash_budget = lent;
+        // And its items, so that a frame of too many leaves its page drawn.
+        let items_left = list.item_budget;
+        list.item_budget = items_left / 2;
+        let seen = list.seen.take();
         let masks_left = list.mask_budget;
         let masks_lent = masks_left / 2;
         list.mask_budget = masks_lent;
@@ -1543,6 +1547,8 @@ impl View {
         view.doc.set_zoom(self.doc.zoom());
         let drawn = crate::electron::asked_by(&asker, || view.frame(host, list, content, scale));
         list.dash_budget = left - (lent - list.dash_budget.min(lent));
+        list.item_budget = items_left - (items_left / 2 - list.item_budget.min(items_left / 2));
+        list.seen = seen;
         list.mask_budget = masks_left - (masks_lent - list.mask_budget.min(masks_lent));
         list.small_mask_budget = small_left - (small_left / 2 - list.small_mask_budget.min(small_left / 2));
         list.corner_budget = corners_left - (corners_left / 2 - list.corner_budget.min(corners_left / 2));

@@ -3496,6 +3496,7 @@ impl Running {
                 self.call(world, view, "__lily_history", &by.to_string());
             }
         }
+        self.data.borrow_mut().messages.extend(view.says.drain(..).map(|text| ("warn".to_owned(), text)));
         self.report_frame_step(world, view);
         self.report_scroll(world, view);
         self.tell_near_images(world, view);

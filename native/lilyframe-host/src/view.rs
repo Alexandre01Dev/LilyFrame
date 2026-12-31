@@ -431,6 +431,9 @@ const MOST_GRADIENT_PIXELS: u64 = 1 << 20;
 /// the window: a thing a drawing keeps far away until it is needed makes it as large as the way there.
 const MOST_PAST_PIXELS: f32 = 4_194_304.0;
 
+/// The most pixels a side a gradient's raster has: what every renderer's textures go to.
+const LONGEST_RASTER: u32 = 16384;
+
 /// What a motion changes of a box that moves no other box: its transformation (sent as its position), whether it is a
 /// group (its opacity), its colours and its corners.
 const MOVES_ALONE: u32 = {
@@ -821,6 +824,10 @@ pub struct View {
     restyled_at_rest: bool,
     /// Whether the page's refusal was said (`Page::refusal`: it is then drawn no more).
     refusal_said: bool,
+    /// Whether its console was told that a picture of it has more items than a frame draws (`draw::MOST_ITEMS`).
+    full_said: bool,
+    /// What the page's console is to be told by the host itself (its scripts' next turn takes it).
+    pub(crate) says: Vec<String>,
     /// The window of a site shown as an installed app (`open_app`): its display mode, and with a Window Controls
     /// Overlay the buttons drawn over the page and the title bar regions the host gives the window.
     pub app_window: Option<crate::app_window::AppWindow>,
@@ -1616,7 +1623,7 @@ impl View {
             // What its next frame brings in view: what has the focus goes on with it.
             seen,
             // Whether its page failed: what is compiled again is the page that says so.
-            failed, failure_told,
+            failed, failure_told, full_said, says,
             // Its clock, and what goes on on its elements' new nodes.
             frames, motion_epoch, svg_motion_epoch, motion_virtual_clock, motion_clock, transitions, mut animations, mut shadow_textures,
             mut canvases, mut media, videos, retired_videos, transition, rasters_let_go, page_serial, lazy,
@@ -1654,6 +1661,7 @@ impl View {
         (self.origin, self.asker, self.sandboxed, self.opens_pages) = (origin, asker, sandboxed, opens_pages);
         self.froglet_worlds = froglet_worlds;
         (self.math_budget, self.math_budget_key) = (math_budget, math_budget_key);
+        (self.full_said, self.says) = (full_said, says);
         self.media_wanted = media_wanted;
         (self.parent_origin, self.ancestors, self.referrer) = (parent_origin, ancestors, referrer);
         (self.within, self.framed) = (within, framed);
@@ -2228,6 +2236,8 @@ impl View {
             read_again: false,
             restyled_at_rest: false,
             refusal_said: false,
+            full_said: false,
+            says: Vec::new(),
             app_window: None,
             opens_pages: false,
             document_title: None,
@@ -5652,6 +5662,12 @@ impl View {
             self.paint_page(host, list, bounds, pixel_scale);
         }
         mark("page's quads made");
+        if list.item_budget == 0 && !self.full_said {
+            self.full_said = true;
+            let says = format!("This page asks for more than {} shapes in one picture: those past them are not drawn.", crate::draw::MOST_ITEMS);
+            eprintln!("console.warn: {says}");
+            self.says.push(says);
+        }
         // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
         if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {
             self.load_undrawn_frames(pixel_scale * self.pinch.raster_scale());
@@ -6056,6 +6072,7 @@ impl View {
                 let shift = rect.x - seen.x;
                 Rect::new(bounds.x - CULL_MARGIN + shift, bounds.y - above, bounds.w + 2.0 * CULL_MARGIN, bounds.h + above + below)
             });
+            list.seen = view;
             // A box with shadows can show from further away (256 px, as the C# host's InView).
             if c.kind == core::PAINT_FILL && owner.is_some_and(|n| self.page.nodes[n].shadows.is_some()) {
                 const SHADOW_REACH: f32 = 256.0 - CULL_MARGIN;
@@ -6192,6 +6209,7 @@ impl View {
             close_clip(list, &mut clip_masks);
         }
         self.clip_commands = clip_commands;
+        list.seen = None;
         for _ in 0..matrices {
             list.pop_matrix();
         }
@@ -7937,6 +7955,8 @@ impl View {
             } else {
                 None
             };
+            // (Not of a tile as long as its page likes: a column 9 px wide and 1e9 tall, by blocks of 28, was 33 GB.)
+            let copies = copies.filter(|&(across, down)| w * density * across as f32 * h * density * down as f32 <= MOST_PAST_PIXELS);
             // A dithered gradient's strip: a band of whole dither-table periods across (its width), drawn in runs.
             let (mut band, mut band_vertical, mut local) = (0i32, false, false);
             if !repeat_x && !repeat_y && gradient.is_none() && !mask && !image.is_background && alpha == 255 && radius <= 0.5
@@ -8026,16 +8046,34 @@ impl View {
                         meanwhile = Some(format!("{}|{small_w}x{small_h}|{w}x{h}", image.address));
                     }
                 }
+                // (Repeated, its box holding one tile of it, as a background is unless told otherwise.)
+                let alone = ((end_x - start_x) / w - 0.001).ceil() * ((end_y - start_y) / h - 0.001).ceil() <= 1.0 && !(mask || list.has_matrix());
+                let mut by_bands = alone && strip.is_none() && copies.is_none() && u64::from(pw) * u64::from(ph) > MOST_GRADIENT_PIXELS;
+                if !by_bands && (pw.max(ph) > LONGEST_RASTER || u64::from(pw) * u64::from(ph) > 16 * MOST_GRADIENT_PIXELS) {
+                    // A length no texture has: a box 1e9 px tall was a strip of 4 GB. One that goes down is drawn by its rows
+                    // too, those the window shows, dithered as it was; else no larger than a texture, stretched.
+                    by_bands = alone && strip == Some(true);
+                    if !by_bands {
+                        (band, dither) = (0, None);
+                        phase.clear();
+                        match strip {
+                            Some(true) => pw = 1,
+                            Some(false) => ph = 1,
+                            None => {
+                                let over = (f64::from(pw) * f64::from(ph) / (16 * MOST_GRADIENT_PIXELS) as f64).sqrt().max(1.0);
+                                (pw, ph) = ((f64::from(pw) / over).max(1.0) as u32, (f64::from(ph) / over).max(1.0) as u32);
+                            }
+                        }
+                        ph = ph.min(LONGEST_RASTER);
+                    }
+                }
+                pw = pw.min(LONGEST_RASTER);
                 key = format!("{}|{pw}x{ph}|{w}x{h}{phase}", image.address);
-                if u64::from(pw) * u64::from(ph) > MOST_GRADIENT_PIXELS
-                    && (strip.is_none() && copies.is_none())
-                    // (Repeated, its box holding one tile of it, as a background is unless told otherwise.)
-                    && ((end_x - start_x) / w - 0.001).ceil() * ((end_y - start_y) / h - 0.001).ceil() <= 1.0
-                    && !(mask || list.has_matrix())
-                {
+                if by_bands {
                     stays = false;
                     list.push_clip(clip);
-                    self.paint_gradient_bands(host, list, n, &image.address, &key, (pw, ph), Rect::new(start_x, start_y, w, h), clip, alpha, density);
+                    let across = placement.filter(|_| band > 0).map(|place| (band, place));
+                    self.paint_gradient_bands(host, list, n, &image.address, &key, (pw, ph), across, Rect::new(start_x, start_y, w, h), clip, alpha, density);
                     list.pop_clip();
                     continue;
                 }
@@ -8259,7 +8297,8 @@ impl View {
 
     /// A gradient too large to be drawn whole and that a small picture would not give (an edge, a turn: `coarse_size`), of
     /// `pw`×`ph` pixels at `at`: by bands of its rows, those the window shows. (One of 2560 by 2071 pixels, its first 300
-    /// rows on screen, took 20 MB.) A band not made yet shows the gradient small, stretched, for the frame or two it takes.
+    /// rows on screen, took 20 MB.) A strip that goes down, longer than a texture, too: `across`, how many columns of its dither
+    /// it has, and its place. A band not made yet shows the gradient small, stretched, for the frame or two it takes.
     #[allow(clippy::too_many_arguments)]
     fn paint_gradient_bands(
         &mut self,
@@ -8269,6 +8308,7 @@ impl View {
         address: &str,
         key: &str,
         (pw, ph): (u32, u32),
+        across: Option<(i32, Placement)>,
         at: Rect,
         clip: Rect,
         alpha: u32,
@@ -8292,7 +8332,11 @@ impl View {
             let end = if first + rows == ph { at.y + at.h } else { y + rows as f32 / density };
             let place = Rect::new(at.x, y, at.w, end - y);
             match host.image(&name(band), None, (at.w * density, rows as f32)).filter(|t| t.texture != 0) {
-                Some(t) => list.image(t.texture, place, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FF00 | alpha),
+                Some(t) => match across {
+                    // (A dithered strip: some columns of it, drawn side by side as many times as it takes.)
+                    Some((wide, placement)) => add_band(list, t.texture, place, wide, true, Some(placement), density, 0xFFFF_FF00 | alpha),
+                    None => list.image(t.texture, place, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FF00 | alpha),
+                },
                 None => {
                     self.rasters_pending |= host.image_pending(&name(band));
                     late.push((place, first, rows));
@@ -8311,7 +8355,7 @@ impl View {
         // (After the bands are asked for: a picture of another size drawn already would have them wait.)
         if !late.is_empty() {
             let less = (f64::from(pw) * f64::from(ph) / 16_000.0).sqrt();
-            let small = |pixels: u32| ((f64::from(pixels) / less) as u32).max(1);
+            let small = |pixels: u32| ((f64::from(pixels) / less) as u32).clamp(1, LONGEST_RASTER);
             let small = format!("{address}|{}x{}|{}x{}", small(pw), small(ph), at.w, at.h);
             if let Some(t) = host.image(&small, None, (at.w * density, at.h * density)).filter(|t| t.texture != 0) {
                 for (place, first, rows) in late {
@@ -9390,7 +9434,7 @@ impl View {
             let side = crate::page::BorderSide { line: outline.line, rgba: outline.rgba, inner_rgba: outline.rgba };
             paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]), view);
         } else {
-            paint::ring(list, ring, [width; 4], [outline.rgba; 4]);
+            paint::ring(list, ring, [width; 4], [outline.rgba; 4], view);
         }
     }
 
@@ -9583,7 +9627,9 @@ impl View {
             0
         };
         let scale = scale.max(1.0);
-        let (w, h) = (((rect.w * scale).round_ties_even() as i32).max(1) as u32, ((rect.h * scale).round_ties_even() as i32).max(1) as u32);
+        // (One as large as its page likes is drawn no finer than a screen, and stretched.)
+        let pixels = |v: f32| ((v * scale).round_ties_even() as i32).clamp(1, 2048) as u32;
+        let (w, h) = (pixels(rect.w), pixels(rect.h));
         let (accent, dark) = (node.control_accent, node.control_dark);
         let mixed = node.mixed;
         let key = format!("lily-toggle|{mixed}|{radio}|{checked}|{state}|{disabled}|{w}x{h}|{accent:?}|{dark}");
@@ -10167,25 +10213,46 @@ fn gradient_dithers() -> bool {
 /// its own corner for a repeated tile, `placement` None). The C# host's LilyImagePainter.AddBand.
 #[allow(clippy::too_many_arguments)]
 fn add_band(list: &mut DrawList, texture: u32, tile: Rect, band: i32, vertical: bool, placement: Option<Placement>, density: f32, tint: u32) {
-    use lilyframe_compiler::gradient::{next_tile, tile_coordinate};
-    let count = (round((if vertical { tile.w } else { tile.h }) * density) as i32).max(1);
-    let origin = placement.map_or(0, |p| round((if vertical { tile.x + p.x } else { tile.y + p.y }) * density) as i32);
+    use lilyframe_compiler::gradient::{tile_coordinate, to_next_tile};
+    /// Past so many pixels along its bands (four times the tallest screens, and far from where an f32 leaves some out), what
+    /// there is to draw of the tile is one rectangle, its colours the same, its dither stretched.
+    const MOST_PIXELS: f32 = 32768.0;
+    const FARTHEST: f32 = 8_388_608.0;
+    let (at, length) = if vertical { (tile.x, tile.w) } else { (tile.y, tile.h) };
+    let end = round(length * density).max(1.0);
+    // (What can show of it: a page's gradient 20,000 px tall was 2,500 rectangles a frame, one of 1e38 px the memory of
+    // the machine.)
+    let (first, last) = match list.seen.map(|s| if vertical { (s.x, s.right()) } else { (s.y, s.bottom()) }) {
+        Some((from, to)) => (((from - at) * density).floor().max(0.0), ((to - at) * density).ceil().min(end)),
+        None => (0.0, end),
+    };
+    if !(last > first) {
+        return;
+    }
+    let part = |from: f32, length: f32, start: f32, rows: f32| {
+        let b = band as f32;
+        if vertical {
+            (Rect::new(tile.x + from, tile.y, length, tile.h), Rect::new(start / b, 0.0, rows / b, 1.0))
+        } else {
+            (Rect::new(tile.x, tile.y + from, tile.w, length), Rect::new(0.0, start / b, 1.0, rows / b))
+        }
+    };
+    if last - first > MOST_PIXELS || last > FARTHEST {
+        let (rect, uv) = part(first / density, (last - first) / density, 0.0, 8.0);
+        list.image(texture, rect, uv, tint);
+        return;
+    }
+    let (mut i, count) = (first as i32, last as i32);
+    let origin = placement.map_or(0, |p| round((at + if vertical { p.x } else { p.y }) * density) as i32);
     let tile_size = placement.map_or(0, |p| if vertical { p.tile_width } else { p.tile_height });
-    let mut i = 0;
     while i < count {
-        let c = origin + i;
+        let c = origin.saturating_add(i);
         let start = tile_coordinate(c, tile_size) & 7;
         let mut run = (band - start).min(count - i);
         if tile_size > 0 {
-            run = run.min(next_tile(c, tile_size) - c);
+            run = run.min(to_next_tile(c, tile_size));
         }
-        let (from, length) = (i as f32 / density, run as f32 / density);
-        let (b, s, r) = (band as f32, start as f32, run as f32);
-        let (rect, uv) = if vertical {
-            (Rect::new(tile.x + from, tile.y, length, tile.h), Rect::new(s / b, 0.0, r / b, 1.0))
-        } else {
-            (Rect::new(tile.x, tile.y + from, tile.w, length), Rect::new(0.0, s / b, 1.0, r / b))
-        };
+        let (rect, uv) = part(i as f32 / density, run as f32 / density, start as f32, run as f32);
         list.image(texture, rect, uv, tint);
         i += run;
     }

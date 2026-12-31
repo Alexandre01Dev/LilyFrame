@@ -51,3 +51,8 @@ that ask nothing of anybody are in the commits. Newest first.
 
 - **`@counter-style`:** a text longer than 120 characters is left to the style's fallback, as in Chromium.
 - **`stroke-dasharray`:** 100,000 dashes at most for a whole shape.
+- **A picture has 2,000,000 shapes at most**, 128 MB of them. A page that asks for more is drawn without those past them, and its
+  console says so once.
+- **A gradient goes no further than 16,384 pixels a side, and is stretched past them**, but one that goes down a tall box, drawn
+  row for row whatever its height. Behind a page taller than 8,192 px on a screen of two pixels a point, its stripes and edges
+  were blurred and its first row took the last one's colour: they are exact now.

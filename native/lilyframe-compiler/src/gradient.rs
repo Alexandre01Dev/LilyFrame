@@ -697,7 +697,7 @@ impl Gradient {
         self.render_dithered_rows(width, height, pixels_wide, pixels_high, columns, rows, 0..pixels_high)
     }
 
-    /// `render_dithered`'s rows `shown` alone, the same to a pixel.
+    /// `render_dithered`'s rows `shown` alone, the same to a pixel; `rows`: those rows' own.
     #[allow(clippy::too_many_arguments)]
     pub fn render_dithered_rows(
         &self,
@@ -715,7 +715,9 @@ impl Gradient {
         let ramp = Ramp::new(positions, exact, self.repeating);
         let mut rgba = vec![0u8; pixels_wide * shown.len() * 4];
         let column = |px: usize| columns.get(px).copied().unwrap_or((px & 7) as u8);
-        let row_of = |py: usize| rows.get(py).copied().unwrap_or((py & 7) as u8);
+        // (Of the rows shown: a page's gradient can be as long as any number.)
+        let first = shown.start;
+        let row_of = |py: usize| rows.get(py - first).copied().unwrap_or((py & 7) as u8);
         let (sx, sy) = (width / pixels_wide as f64, height / pixels_high as f64);
         match self.kind {
             Kind::Linear => {
@@ -902,25 +904,33 @@ pub fn tile_coordinate(c: i32, tile: i32) -> i32 {
     if tile <= 0 || c <= tile { c } else { c - tile * ((c - 1) / tile) }
 }
 
-/// The first coordinate after `c` that starts a tile (tiles of `tile` past the first, which holds 0 to `tile`).
-pub fn next_tile(c: i32, tile: i32) -> i32 {
-    if c < 1 + tile { 1 + tile } else { 1 + tile * ((c - 1) / tile + 1) }
+/// How far after `c` the first coordinate is that starts a tile (tiles of `tile` past the first, which holds 0 to `tile`): the
+/// coordinate itself may be past what an i32 holds, for a picture put as far as one goes.
+pub fn to_next_tile(c: i32, tile: i32) -> i32 {
+    let (c, tile) = (i64::from(c), i64::from(tile));
+    let next = if c < 1 + tile { 1 + tile } else { 1 + tile * ((c - 1) / tile + 1) };
+    i32::try_from(next - c).unwrap_or(i32::MAX)
 }
 
 /// A dithered raster's place along an axis, as a key carries it: the table index of its first pixel, how far into it a
 /// tile starts (none: -1), and the tile size (the C# host's LilyImagePainter.Phase).
 pub fn dither_phase(origin: i32, length: i32, tile: i32) -> (i32, i32, i32) {
-    let next = if tile > 0 { next_tile(origin, tile) - origin } else { -1 };
+    let next = if tile > 0 { to_next_tile(origin, tile) } else { -1 };
     (tile_coordinate(origin, tile) & 7, if next >= length { -1 } else { next }, tile)
 }
 
 /// Each pixel's dither table index along an axis, from its phase (`dither_phase`): its first pixel's, on by one within a
 /// tile, from 1 again where a tile starts.
 pub fn dither_indices(length: usize, phase: (i32, i32, i32)) -> Vec<u8> {
+    dither_indices_of(0..length, phase)
+}
+
+/// `dither_indices` of the pixels `shown` alone.
+pub fn dither_indices_of(shown: std::ops::Range<usize>, phase: (i32, i32, i32)) -> Vec<u8> {
     let (start, next, tile) = phase;
-    (0..length as i32)
+    (shown.start as i32..shown.end as i32)
         .map(|i| {
-            let c = if next < 0 || i < next || tile <= 0 { start + i } else { 1 + (i - next) % tile };
+            let c = if next < 0 || i < next || tile <= 0 { start.wrapping_add(i) } else { 1 + (i - next) % tile };
             (c & 7) as u8
         })
         .collect()
@@ -1185,7 +1195,7 @@ mod tests {
             for from in (0..h).step_by(64) {
                 let band = from..(from + 64).min(h);
                 bands.0.extend(g.render_rows(150.0, 105.5, w, h, band.clone()));
-                bands.1.extend(g.render_dithered_rows(150.0, 105.5, w, h, &columns, &rows, band));
+                bands.1.extend(g.render_dithered_rows(150.0, 105.5, w, h, &columns, &dither_indices_of(band.clone(), (5, 100, 62)), band));
             }
             assert!(whole == bands, "{text}");
         }
