@@ -944,6 +944,8 @@ pub struct View {
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<(String, u64)>,
+    /// The pictures of borders' sides cut aslant (`cut_side`), by name, with the last frame that drew each.
+    cut_sides: std::cell::RefCell<std::collections::VecDeque<(String, u64)>>,
     /// The last large shapes drawn in parts (`paint_shape_parts`).
     shape_parts: Vec<ShapeParts>,
     pub(crate) strokes: crate::text_stroke::Strokes,
@@ -1660,7 +1662,7 @@ impl View {
             least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
             refocus: _, focus_watch: _, caret_shown: _, reveal_caret: _, hold: _, scrollports: _, clip_commands: _, planes: _, turned: _, plane_places: _, lately_found: _, dark_bars: _,
-            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, shape_parts: _, strokes: _, line_ends: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
+            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, cut_sides: _, shape_parts: _, strokes: _, line_ends: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
             native_gutter: _, rest_look: _, cursor_key: _, cursor_generation: _,
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
@@ -2310,6 +2312,7 @@ impl View {
             page_bar: false,
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
+            cut_sides: Default::default(),
             shape_parts: Vec::new(),
             strokes: Default::default(),
             line_ends: ([true; 2], 0.0),
@@ -6562,6 +6565,22 @@ impl View {
         list.image(texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), tint);
     }
 
+    /// The texture of a border's side cut aslant, kept with the last ones and with all those this frame or the last one drew.
+    fn cut_side(&self, host: &mut dyn Host, side: paint::CutSide) -> u32 {
+        const KEPT: usize = 64;
+        let (key, (w, h), frame) = (side.key(), side.size(), self.frames);
+        let texture = host.texture(&key, w, h, &mut || side.pixels());
+        let mut kept = self.cut_sides.borrow_mut();
+        let known = kept.iter().position(|(k, _)| *k == key).and_then(|at| kept.remove(at));
+        kept.push_back((key, frame));
+        while known.is_none() && kept.len() > KEPT && kept.front().is_some_and(|&(_, drawn)| drawn + 1 < frame) {
+            if let Some((old, _)) = kept.pop_front() {
+                host.forget_texture(&old);
+            }
+        }
+        texture
+    }
+
     /// The texture of a shape by its name, made when it is not there, and kept with the last ones and with all those this frame
     /// or the last one drew. (The oldest of 48 was let go of whenever another came: of 60 shapes, 12 in the frame that drew them.)
     fn shape_texture(&mut self, host: &mut dyn Host, key: String, w: u32, h: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
@@ -7556,10 +7575,10 @@ impl View {
                     // cache, and asked for frames without end).
                     let widths = [top, right, bottom, left];
                     if !border_shapes(list, rect, widths, radii, oval, sides, scale) {
-                        paint::border_sides(list, rect, widths, sides, view);
+                        paint::border_sides_cut(list, rect, widths, sides, view, &mut |side| self.cut_side(host, side));
                     }
                 } else {
-                    paint::border_sides(list, rect, [top, right, bottom, left], sides, view);
+                    paint::border_sides_cut(list, rect, [top, right, bottom, left], sides, view, &mut |side| self.cut_side(host, side));
                 }
                 return;
             }
