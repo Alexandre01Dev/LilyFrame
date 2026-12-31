@@ -4002,12 +4002,13 @@ impl Running {
     /// A page of native code: the focus is the window's, which moves it (a press, Tab, the logic's own `focus`); the page
     /// hears where it went. What shows no more loses it, as above.
     fn tell_focus(&mut self, world: &mut dyn JsWorld, view: &mut View) {
-        if view.frames == 0 || !view.doc.is_laid_out() || view.refocus.is_some() {
+        if view.frames == 0 || view.refocus.is_some() {
             return;
         }
         self.sync_view_rebase(view);
         let mut on = view.doc.focused().0;
-        if on.is_some_and(|n| !view.shows(n)) {
+        // (Where it went is told at once, whether it still shows once the page is laid out: the `:focus` it took changes it.)
+        if view.doc.is_laid_out() && on.is_some_and(|n| !view.shows(n)) {
             view.blur_for_script();
             on = None;
         }
