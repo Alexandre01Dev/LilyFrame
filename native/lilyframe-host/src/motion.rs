@@ -2557,6 +2557,8 @@ impl Animations {
         }
         self.next_id = self.next_id.max(previous.next_id);
         self.next_uid = self.next_uid.max(previous.next_uid);
+        // (Those a change of its tree began before this frame, `renumber`: begun, or carried on, here with all of them.)
+        (self.playing, self.filled) = (Vec::new(), Vec::new());
         let mut kept = HashSet::new();
         for (n, node) in page.nodes.iter().enumerate() {
             let Some(animations) = node.motion.as_ref().and_then(|m| m.animations.as_ref()) else { continue };

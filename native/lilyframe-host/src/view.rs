@@ -1973,6 +1973,13 @@ impl View {
         self.adoption = Some(Box::new(Adoption { animations, before, was }));
     }
 
+    // Whether the first frame of a page compiled again still has to compare a node with what was drawn of it (`adopted`): what
+    // changes it before that frame moves from there, and starts nothing of its own. (Started, it wrote its first values in the
+    // page: compared with them, nothing had changed, its transition ended there and the element stayed at its start.)
+    fn adopts(&self, n: usize) -> bool {
+        self.adoption.as_ref().is_some_and(|a| a.was.contains_key(&n))
+    }
+
     // The first frame of a page compiled again, its states applied: the animations carried on and written, then each
     // element's colours, transformation and lengths compared with its previous node's as drawn, over its transitions.
     fn adopted(&mut self, adoption: Adoption) {
@@ -2856,10 +2863,16 @@ impl View {
                 continue;
             }
             let mut before = c.before;
-            self.intercept_visibility(now, n, &mut before, c.before_visibility);
+            let adopts = self.adopts(n);
+            if !adopts {
+                self.intercept_visibility(now, n, &mut before, c.before_visibility);
+            }
             self.intercept_shadows(now, n, c.before_shadows.as_deref().map(Vec::as_slice));
             self.intercept_outline(now, n, c.before_outline);
             self.intercept_tracks(now, n, c.before_grid.as_deref());
+            if adopts {
+                continue;
+            }
             let c = &crate::page::Changed { before, ..c.clone() };
             // Its group opacity (a state fading it) over its opacity transition.
             if let Some(was) = c.opacity {
@@ -4528,6 +4541,7 @@ impl View {
             .records
             .iter()
             .filter_map(|&(n, _)| change.was(n).map(|o| (n, o)))
+            .filter(|&(_, o)| !self.adopts(o))
             .filter_map(|(n, o)| {
                 let node = self.page.nodes.get(o)?;
                 let mut values = crate::motion::Values::of(&node.style, node.text_style.rgba);
@@ -4691,8 +4705,8 @@ impl View {
         let declared = self.intercept_declared() && !self.transitions.still;
         self.cursor_generation = self.cursor_generation.wrapping_add(1);
         // A state giving an element animations or taking them away (CSS Animations 1 §3): the new ones started, those
-        // still listed carried on, the others cancelled (before the first frame, the page's are all started then).
-        if self.animations_started {
+        // still listed carried on, the others cancelled (before the first frame, the page's are all started then, or carried on).
+        if self.animations_started && self.adoption.is_none() {
             let now = self.motion_now();
             for c in changes.iter().filter(|c| c.animations) {
                 let list = self.page.nodes[c.node].motion.as_ref().and_then(|m| m.animations.clone());

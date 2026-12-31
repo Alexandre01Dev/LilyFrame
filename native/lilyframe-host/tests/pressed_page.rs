@@ -170,3 +170,39 @@ fn a_page_whose_world_is_to_come_is_left_to_it() {
     page.view.frame(&mut page.host, &mut page.list, BOUNDS, 1.0).unwrap();
     assert_eq!(page.now(), "one");
 }
+
+/// A page compiled again and pressed before its next picture: what the press moves goes all the way, from where it was.
+#[test]
+fn a_press_before_the_first_picture_of_a_page_compiled_again_moves_all_the_way() {
+    const MOVES: &str = "<!doctype html><style>
+        body { margin: 0; font: 14px/20px sans-serif } label { display: block; height: 20px } .new { display: none }
+        #t { width: 100px; height: 20px; background: rgb(200, 0, 0); transition: all .2s linear } #t b { color: rgb(200, 0, 0); transition: color .2s linear }
+        #box:checked ~ #t { width: 300px; background: rgb(0, 0, 200); opacity: .5 } #box:checked ~ #t b { color: rgb(0, 0, 200) }
+        @keyframes k { from { width: 0 } to { width: 200px } } #a { width: 50px; height: 20px } #box:checked ~ #a { animation: k .2s linear forwards }
+        </style><label for=box>press</label><input type=checkbox id=box hidden><div id=t><b id=w>words</b></div><div id=a></div><div class=new>new</div>";
+    // In place, then with a box that comes (the page given another tree).
+    for tree in ["", "<style>#box:checked ~ .new { display: block }</style>"] {
+        let mut page = Shown::new(if tree.is_empty() { "moves" } else { "moves-tree" }, &format!("{MOVES}{tree}"));
+        page.view.motion_virtual_clock = true;
+        (0..3).for_each(|_| page.frame());
+        page.view.recompile_wanted = true;
+        page.reopen.frame(&mut page.view);
+        page.view.reflow();
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            page.view.pointer(&mut page.host, Pointer { kind, x: 10.0, y: 10.0, button: 0, notches: 0.0, shift: false });
+        }
+        let mut seen = Vec::new();
+        for _ in 0..16 {
+            page.frame();
+            let at = |id: &str| page.view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+            let (t, w, a) = (at("t"), at("w"), at("a"));
+            let node = &page.view.page.nodes[t];
+            let (fill, faded) = (node.style.rgba(), node.group_opacity.unwrap_or(1.0));
+            let word = page.view.page.nodes[page.view.page.nodes[w].children[0]].text_style.rgba;
+            seen.push((page.view.box_shown(t).unwrap()[2].round(), page.view.box_shown(a).unwrap()[2].round(), fill, word, faded));
+        }
+        assert_eq!(seen[15], (300.0, 200.0, 0x0000_C8FF, 0x0000_C8FF, 0.5), "its end: {seen:X?}");
+        assert!(seen[0].0 < 130.0 && seen[0].1 < 40.0 && seen[0].4 > 0.9, "from where it was: {seen:X?}");
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].1 <= w[1].1) && seen.iter().filter(|s| s.0 > 100.0 && s.0 < 300.0).count() >= 9, "the whole way: {seen:X?}");
+    }
+}
