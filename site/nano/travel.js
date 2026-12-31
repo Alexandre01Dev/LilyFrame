@@ -17,13 +17,13 @@ export function travel(root, { t, lang, calm, chip }) {
   const canvas = `<canvas width="${SIZE}" height="${SIZE}"></canvas>`; page.className = 'desk'; page.setAttribute('role', 'img'); page.setAttribute('aria-label', t.drawn.laptop); face.className = 'face'; face.setAttribute('role', 'img'); face.setAttribute('aria-label', t.drawn.board)
   page.innerHTML = `<p>thermostat.html</p><pre>${CODE.map(l => l.join('').replace('R', t.house.rooms[0])).join('\n')}</pre><div>${canvas}</div>`; face.innerHTML = canvas
   const [whole, own] = [page, face].map(e => e.querySelector('canvas').getContext('2d')), bands = chip.start().bands.map(b => { const c = document.createElement('canvas'); c.width = b.w; c.height = b.h; c.getContext('2d').putImageData(b.picture, 0, 0); return { ...b, c } }); for (const b of bands) whole.drawImage(b.c, b.x, b.y)
-  let from = null, to = null, time = 0; const EACH = .085, FLY = .95, REST = 3.4, LONG = bands.length * EACH + FLY + REST, soft = k => k * k * k * (k * (6 * k - 15) + 10)
+  let from = null, to = null, time = 0, painted = 0; const EACH = .085, FLY = .95, REST = 3.4, LONG = bands.length * EACH + FLY + REST, soft = k => k * k * k * (k * (6 * k - 15) + 10)
   const corners = spot => [spot(-103, 393, 0), spot(103, 393, 0), spot(-103, 187, 0)], desk = { ...gadget('mac', [760, 475, 0, 7]) }, K = 624 / 760
   if (calm) for (const b of bands) own.drawImage(b.c, b.x, b.y)
   const paint = () => {
     const W = root.clientWidth, H = root.clientHeight, k = min(2, devicePixelRatio || 1); if (sky.width !== Math.round(W * k)) { sky.width = Math.round(W * k); sky.height = Math.round(H * k) } x.setTransform(k, 0, 0, k, 0, 0); x.clearRect(0, 0, W, H); if (calm || !from || !to) return
     bands.forEach((b, i) => {
-      const u = (time - i * EACH) / FLY; if (u >= 1) { if (!b.there) { b.there = true; own.drawImage(b.c, b.x, b.y) } return } if (u <= 0) return
+      const u = (time - i * EACH) / FLY; if (u >= 1) { if (!b.there) { b.there = true; painted++; own.drawImage(b.c, b.x, b.y) } return } if (u <= 0) return
       const e = soft(u), at = (p, q) => { const f = l => [l[0][0] + (l[1][0] - l[0][0]) * p + (l[2][0] - l[0][0]) * q, l[0][1] + (l[1][1] - l[0][1]) * p + (l[2][1] - l[0][1]) * q], a = f(from), z = f(to); return [a[0] + (z[0] - a[0]) * e, a[1] + (z[1] - a[1]) * e - sin(PI * e) * (W < 760 ? 0 : 46 + (i % 5) * 9)] }
       const q = b.y / SIZE, [X, Y] = at(0, q), [X1, Y1] = at(1, q), [X2, Y2] = at(0, q + b.h / SIZE), half = Math.sqrt(max(0, 1 - ((b.y + b.h / 2) / 120 - 1) ** 2)) * 120
       x.save(); x.transform((X1 - X) / b.w, (Y1 - Y) / b.w, (X2 - X) / b.h, (Y2 - Y) / b.h, X, Y); x.shadowColor = '#0008'; x.shadowBlur = 14 * k * sin(PI * e); x.shadowOffsetY = 8 * k * sin(PI * e); x.beginPath(); x.roundRect(120 - half, 0, 2 * half, b.h, 3); x.clip(); x.drawImage(b.c, 0, 0); x.restore()
@@ -34,9 +34,9 @@ export function travel(root, { t, lang, calm, chip }) {
   stage.set([
     { dev: desk, el: page, yaw: narrow(root.clientWidth) ? .1 : .16, swing: .7, at: (W, H) => ({ x: narrow(W) ? W / 2 - 8 : W * .33, foot: narrow(W) ? H * .55 : H - 42, c: c(W, H) }), glow: () => '#E2A98A',
       placed(spot) { const s = (px, py) => spot((px / 760 - .5) * 624, 16 + 212 * Math.cos(.2) + (.5 - py / 475) * 390 * Math.cos(.2), (.5 - py / 475) * -390 * Math.sin(.2) - 212 * Math.sin(.2)); from = [s(444, 118), s(724, 118), s(444, 398)] } },
-    { dev: board(), el: face, yaw: -.24, at: (W, H) => ({ x: narrow(W) ? W * .5 : W * .79, foot: narrow(W) ? H - 20 : H - 34, c: narrow(W) ? min(.62, H * .4 / 420) : c(W, H) * 1.02 }), glow: () => '#C8653F', picture: () => face.firstChild, always: () => time < LONG - REST + .4,
+    { dev: board(), el: face, yaw: -.24, at: (W, H) => ({ x: narrow(W) ? W * .5 : W * .79, foot: narrow(W) ? H - 20 : H - 34, c: narrow(W) ? min(.62, H * .4 / 420) : c(W, H) * 1.02 }), glow: () => '#C8653F', picture: () => face.firstChild, stamp: () => painted, always: () => time < LONG - REST + .4,
       placed(spot) { to = corners(spot); paint() },
-      tick(h) { time += h; if (time > LONG) { time = 0; own.fillStyle = '#05080A'; own.fillRect(0, 0, SIZE, SIZE); for (const b of bands) b.there = false } if (time < LONG - REST) stage.wake(1) } },
+      tick(h) { time += h; if (time > LONG) { time = 0; painted++; own.fillStyle = '#05080A'; own.fillRect(0, 0, SIZE, SIZE); for (const b of bands) b.there = false } if (time < LONG - REST) stage.wake(1) } },
   ])
   own.fillStyle = '#05080A'; if (!calm) own.fillRect(0, 0, SIZE, SIZE); root.append(sky); seen(root, v => v ? stage.resume() : stage.pause()); if (calm) stage.draw()
 }

@@ -1,7 +1,7 @@
 // A dark table with one or more real things on it: solids lit by their own screen, and on that screen a living page. One turns them by hand,
 // within limits, and they come back by themselves. The solids and their light are those of the first page (home/pond).
 // A thing without a solid, `flat`, is a page as it is, which comes and goes with the others.
-//   const s = stage(root); s.set([{ dev, el, at: (W, H) => ({ x, foot, c }), yaw, glow: () => '#rrggbb', picture: () => canvas, peel }]); s.resume()
+//   const s = stage(root); s.set([{ dev, el, at: (W, H) => ({ x, foot, c }), yaw, glow: () => '#rrggbb', picture: () => canvas, stamp: () => another when the picture is another, peel }]); s.resume()
 import { bench } from '../../home/pond/solid.js'
 import { stand } from '../../home/pond/stand.js'
 import { layers } from '../ecrans/gadgets.js'
@@ -16,17 +16,23 @@ export function stage(root, { calm = matchMedia('(prefers-reduced-motion: reduce
   const small = document.createElement('canvas'); small.width = small.height = 8
   /** What a screen gives to the table when its page is not a drawing: its colour, brighter in the middle. */
   const wash = c => { const x = small.getContext('2d'), g = x.createLinearGradient(0, 0, 0, 8); g.addColorStop(0, c + '99'); g.addColorStop(1, c); x.fillStyle = '#0B1417'; x.fillRect(0, 0, 8, 8); x.fillStyle = g; x.fillRect(0, 0, 8, 8); return small }
-  const measure = () => { W = root.clientWidth; H = root.clientHeight; if (!W) return; k = min(2, devicePixelRatio || 1); tool?.size(round(W * k), round(H * k)); below.width = round(W * .75); below.height = round(H * .75); need = 2; draw() }
+  const measure = () => { W = root.clientWidth; H = root.clientHeight; if (!W) return; k = min(2, devicePixelRatio || 1); tool?.size(round(W * k), round(H * k)); anew = true; below.width = round(W * .75); below.height = round(H * .75); need = 2; draw() }
   /** Where a point of a solid is on the stage, in pixels. */
   const spot = (p, R) => { const { M, V } = p.view(R), by = (m, v) => [0, 1, 2, 3].map(i => m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i] * v[3]); return (x, y, z) => { const a = by(V, by(M, [x, y, z, 1])); return [(a[0] / a[3] + 1) / 2 * W, (1 - a[1] / a[3]) / 2 * H] } }
   const pose = t => { const { x, foot, c } = t.at(W, H), d = t.dev; return stand(d, { o: 1, x: x + (t.shift ?? 0) * W, foot, eye: (d.eye ?? 130) * c, sink: 0, a: 1, b: 1, k0: 1, K: d.screen.w * c / d.page[0], c, yaw: (t.yaw ?? 0) + turn * (t.swing ?? 1) }) }
+  /** Is it the picture that is there already, to a hundredth of a pixel? Then it is not drawn again: a thing that lives on its page alone stands still. */
+  let drawn = [], anew = true; const same = (set, R) => {
+    const l = [set.length]; for (const [t, p, , c] of set) { const v = p.view(R); l.push(t, c, t.picture && !t.stamp ? NaN : t.stamp?.(), v.V.join(), ...v.M, v.eye, v.lens, v.cut, v.shine, ...v.lamp, ...v.lampSize, ...v.lampTurn, ...v.disc, ...v.part); for (const q of p.parts) l.push(q.mesh, q.colour, ...q.base ?? [], ...q.skin ?? [], ...q.at, ...q.glass ?? []) }
+    if (!anew && l.length === drawn.length && l.every((v, i) => v === drawn[i] || typeof v === 'number' && abs(v - drawn[i]) < 2e-5)) return true
+    drawn = l; anew = false; return false
+  }
   const draw = () => {
     if (!W || !things.length) return; const R = { x: 0, y: 0, w: W, h: H }, all = [0, 0, solid.width, solid.height], now = performance.now()
     for (const t of things) if (t.flat) t.el.style.transform = t.shift ? `translateX(${(t.shift * W).toFixed(1)}px)` : ''
     const set = things.filter(t => !t.flat).map(t => { t.each?.(); const p = pose(t), c = t.glow?.() ?? '#4FE0EE'; if (t.placed) t.placed(spot(p, R), t.at(W, H).c); t.el.style.transform = p.css; t.peeled?.set(turn, 0, 1); t.p = p; return [t, p, light(c), c] })
     const lead = set.find(([t]) => !t.leaves) ?? set[0]; if (lead) root.style.setProperty('--glow', lead[3]); root.classList.toggle('bare', !lead)
-    if (!tool) return; if (!set.length) { tool.draw([], { M: ONE, V: ONE, glow: [0, 0, 0], lamp: [0, 0, 0], lampSize: [1, 1], lampTurn: [1, 0, 0, 0, 1, 0, 0, 0, 1], cut: 0, lens: 1, eye: 0 }, all, true); ink.clearRect(0, 0, below.width, below.height); return }
-    set.forEach(([t, p, glow, c], i) => { tool.page(t, t.picture?.() ?? wash(c), now); tool.draw(p.parts, { ...p.view(R, true), glow, dim: .8 }, all, !i) })
+    if (!tool || same(set, R)) return; if (!set.length) { tool.draw([], { M: ONE, V: ONE, glow: [0, 0, 0], lamp: [0, 0, 0], lampSize: [1, 1], lampTurn: [1, 0, 0, 0, 1, 0, 0, 0, 1], cut: 0, lens: 1, eye: 0 }, all, true); ink.clearRect(0, 0, below.width, below.height); return }
+    set.forEach(([t, p, glow, c], i) => { tool.page(t, t.picture?.() ?? wash(c), t.picture ? t.stamp?.() ?? now : c); tool.draw(p.parts, { ...p.view(R, true), glow, dim: .8 }, all, !i) })
     ink.clearRect(0, 0, below.width, below.height); ink.drawImage(solid, 0, 0, below.width, below.height)
     set.forEach(([, p, glow], i) => tool.draw(p.parts, { ...p.view(R), glow }, all, !i))
   }
@@ -43,7 +49,7 @@ export function stage(root, { calm = matchMedia('(prefers-reduced-motion: reduce
   root.addEventListener('pointerdown', e => { if (e.button || !free(e)) return; held = { id: e.pointerId, x: e.clientX, from: MOST * Math.atanh(max(-.98, min(.98, turn / MOST))) }; pull = held.from })
   addEventListener('pointermove', e => { if (held?.id !== e.pointerId) return; const d = e.clientX - held.x; if (abs(d) > 5 && !held.on) { held.on = true; root.classList.add('held') } if (!held.on) return; pull = held.from + d * (W < 700 ? .0062 : .0034); if (calm) { turn = MOST * tanh(pull / MOST); draw() } })
   const let_go = e => { if (held?.id !== e.pointerId) return; held = null; root.classList.remove('held'); if (calm) { turn = 0; draw() } }; for (const n of ['pointerup', 'pointercancel']) addEventListener(n, let_go)
-  new ResizeObserver(measure).observe(root); solid.addEventListener('webglcontextrestored', () => { need = 3; if (!live) requestAnimationFrame(draw) })
+  new ResizeObserver(measure).observe(root); solid.addEventListener('webglcontextrestored', () => { need = 3; anew = true; if (!live) requestAnimationFrame(draw) })
   return {
     pages, draw, get turn() { return turn },
     /** Other things on the table. Each page stands on the screen of its solid, at the size that screen has. */

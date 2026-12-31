@@ -8,18 +8,18 @@ export function thing(root, { t, calm, chip, changed, sent, place }) {
   el.className = 'face'; el.innerHTML = `<canvas width="${SIZE}" height="${SIZE}" role="img" aria-label="${t.device}"></canvas><button type="button" class="less" aria-label="${t.less}"></button><button type="button" class="more" aria-label="${t.more}"></button>`
   over.className = 'ring'; over.innerHTML = `<svg viewBox="-180 -180 360 360"><circle r="153" role="slider" tabindex="0" data-hold aria-label="${t.ring}" aria-valuemin="${FROM}" aria-valuemax="${FROM + (COUNT - 1) * STEP}"/></svg>`
   const screen = el.querySelector('canvas'), g = screen.getContext('2d'), ring = over.querySelector('circle'); let value = START, angle = START * NOTCH, pulled = START, mine = false, queue = [], late = 0, slow = false, wait = 1.6, turn = 0, last = null; const PLAN = [15, 8, 11]
-  hand.angle = angle; const put = b => g.putImageData(b.picture, b.x, b.y)
+  hand.angle = angle; let painted = 0; const put = b => { painted++; g.putImageData(b.picture, b.x, b.y) }
   const say = r => { ring.setAttribute('aria-valuenow', FROM + r.value * STEP); ring.setAttribute('aria-valuetext', t.degrees(FROM + r.value * STEP)); value = r.value; changed?.(FROM + r.value * STEP, r) }
   const show = r => { if (last) put(last); last = null; queue.forEach(put); queue = []; slow = false; r.bands.forEach(put); say(r); if (r.bytes) sent(r.bytes, mine); stage.wake() }
   /** Eight rows at a time, as a board would. */
-  const slowly = r => { g.fillStyle = '#000'; if (calm) return show(r); g.fillRect(0, 0, SIZE, SIZE); queue = [...r.bands]; slow = true; late = 0; say(r); sent(r.bytes, mine) }
+  const slowly = r => { g.fillStyle = '#000'; if (calm) return show(r); painted++; g.fillRect(0, 0, SIZE, SIZE); queue = [...r.bands]; slow = true; late = 0; say(r); sent(r.bytes, mine) }
   const to = v => { v = Math.max(0, Math.min(COUNT - 1, v)); if (v !== value) show(chip.set(v)); if (calm) { hand.angle = angle = value * NOTCH; stage.draw() } }
   twist(ring, (d, first) => { mine = true; if (first) pulled = value; pulled = Math.max(-.4, Math.min(COUNT - .6, pulled + d / NOTCH)); to(Math.round(pulled)) }, () => { pulled = value })
   ring.addEventListener('keydown', e => { const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 4, PageDown: -4 }[e.key], v = e.key === 'Home' ? 0 : e.key === 'End' ? COUNT - 1 : d && value + d; if (v === undefined) return; e.preventDefault(); mine = true; to(v) })
   for (const [name, x] of [['less', 92], ['more', 148]]) { const b = el.querySelector('.' + name), down = () => { mine = true; show(chip.press(x, 193, true)) }, up = () => { show(chip.press(x, 193, false)); if (calm) to(value) }
     b.addEventListener('pointerdown', e => { b.setPointerCapture(e.pointerId); down() }); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', () => show(chip.press(0, 0, false)))
     b.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) { e.preventDefault(); down() } }); b.addEventListener('keyup', e => { if (e.key === 'Enter' || e.key === ' ') up() }) }
-  stage.set([{ dev, el, at: place, yaw: -.16, always: true, picture: () => screen, glow: () => tint(value / (COUNT - 1)),
+  stage.set([{ dev, el, at: place, yaw: -.16, always: true, picture: () => screen, stamp: () => painted, glow: () => tint(value / (COUNT - 1)),
     tick(h) {
       if (slow && (late -= h) < 0) { late = .045; if (last) put(last); last = queue.shift() ?? null; if (last) { put(last); g.fillStyle = '#F78BB666'; g.fillRect(last.x, last.y, last.w, last.h) } else slow = false }
       if (!slow && !mine && (wait -= h) < 0) { const goal = PLAN[turn % PLAN.length]; if (value === goal) { turn++; wait = 2.4 } else { to(value + Math.sign(goal - value)); wait = .13 } }
