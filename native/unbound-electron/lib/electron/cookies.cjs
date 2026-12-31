@@ -168,6 +168,7 @@ class CookieStore extends EventEmitter {
         }
       } catch {}
       const file = this._file;
+      this._home = fs.existsSync(path.dirname(file));
       // (At exit only what was not written yet: a store flushed, its folder since deleted, is not written again.)
       process.once('exit', () => {
         if (this._unsaved) this._saveNow(file);
@@ -211,6 +212,8 @@ class CookieStore extends EventEmitter {
     const keep = this._cookies.filter((c) => !c.session).map((c) => ({ ...publicCookie(c), created: c.created }));
     try {
       if (!keep.length && !fs.existsSync(file)) return;
+      // (A profile that was there and is no more was taken away, as an app does of one it made for a visit: not made again.)
+      if (this._home && !fs.existsSync(path.dirname(file))) return;
       // (The user's alone to read: who has them is signed in as them. Whole, or as it was.)
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       fs.writeFileSync(`${file}.new`, JSON.stringify(keep), { mode: 0o600 });
