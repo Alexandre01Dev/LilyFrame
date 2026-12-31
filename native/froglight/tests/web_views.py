@@ -42,7 +42,7 @@ class Server(http.server.ThreadingHTTPServer):
                 server.seen.append(self.path)
                 body = b'' if self.path.startswith('/said') else next((p for name, p in PAGES.items() if name in self.path), PAGE).encode()
                 self.send_response(200)
-                for name, value in (('Content-Type', 'text/html'), ('Content-Length', len(body))):
+                for name, value in (('Content-Type', 'application/zip' if self.path == '/file.zip' else 'text/html'), ('Content-Length', len(body))):
                     self.send_header(name, str(value))
                 self.end_headers()
                 self.wfile.write(body)
@@ -116,6 +116,12 @@ def main(program, page):
             text, heard = run(server.at('/first/opens/' + quote(there, safe='')), '--web-views-near', '--wait', '2500', '--click', '60,80', '--wait', '2500')
             assert ('/last' in server.seen) is comes, (host, server.seen, text)
             assert (heard[-1]['url'] == there) is comes and heard[-1]['back'] is comes, heard
+
+        # A link to a file: it is asked for once, not kept, and the page stays.
+        server = Server()
+        text, heard = run(server.at('/first/opens/' + quote(server.at('/file.zip'), safe='')), '--web-views-near', '--wait', '2500', '--click', '60,80', '--wait', '2500')
+        assert server.seen.count('/file.zip') == 1 and heard[-1]['url'].endswith('zip') and '/first/' in heard[-1]['url'], (server.seen, heard)
+        assert any('file to keep' in h.get('failed', '') for h in heard), heard
 
         # A page that never answers has a white picture under its address, or its own first one, never that of the page before it.
         server = Server()

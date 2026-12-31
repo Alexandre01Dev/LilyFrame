@@ -466,8 +466,12 @@ impl Site {
             }
             Heard::Failed(number, why) if self.has_come(number) => self.gives_up(t, why),
             Heard::File(number, address) if self.has_come(number) => {
+                // (Nobody is there to keep it for a page that stands apart: handed over, it was gone to again, a file each time, and
+                // its server was asked for it without end.)
                 if self.ours {
                     self.fail(t, format!("{address} is a file to keep, not a page to show"));
+                } else if self.kept.is_some() {
+                    t.said.push(Said::LoadFailed("a file to keep, not a page to show".to_owned()));
                 } else if self.meant && self.web.may_open(self.here, &address) {
                     t.said.push(Said::Open(address));
                 } else {
