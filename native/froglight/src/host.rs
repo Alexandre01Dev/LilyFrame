@@ -1409,6 +1409,20 @@ impl Host for EngineHost<'_> {
         self.reuses_textures.then(|| self.images.shown(key)).flatten()
     }
 
+    fn svg_parts(&mut self, node: usize, key: &str) -> Option<std::rc::Rc<lilyframe_host::images::SvgParts>> {
+        let mut uploads = Uploads {
+            e: self.e,
+            window: self.window,
+            bytes: &mut self.texture_bytes,
+            spares: &mut self.spares,
+            sizes: &mut self.sizes,
+            rewrites: &mut self.rewrites,
+            frame: self.frame,
+            reuses: self.reuses_textures,
+        };
+        self.images.svg_parts(node, key, &mut |w, h, rgba| uploads.put(w, h, rgba, Vec::new()))
+    }
+
     fn svg_late(&mut self, want: &str, flying: Option<&str>, before: &str) -> Option<LateSvg> {
         if !self.reuses_textures {
             return None;

@@ -52,6 +52,7 @@ mod gradient;
 mod hit;
 mod marks;
 mod pattern;
+pub mod plain;
 mod stroke;
 mod text;
 mod truetype;

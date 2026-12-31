@@ -232,6 +232,10 @@ pub trait Host: Textures {
     fn svg_late(&mut self, _want: &str, _flying: Option<&str>, _before: &str) -> Option<LateSvg> {
         None
     }
+    /// The large svg of plain shapes a node shows, in parts (`ImageStore::svg_parts`); None: draw it whole.
+    fn svg_parts(&mut self, _node: usize, _key: &str) -> Option<std::rc::Rc<crate::images::SvgParts>> {
+        None
+    }
     /// Lets go of a raster drawn at a size (a sized SVG's or gradient's key), here and on the GPU.
     fn forget_image(&mut self, _key: &str) {}
     /// A raster asked for and no longer shown: what its worker made is let go when nothing took it (a texture stays).
@@ -7917,6 +7921,12 @@ impl View {
             };
             // A dithered gradient's strip: a band of whole dither-table periods across (its width), drawn in runs.
             let (mut band, mut band_vertical, mut local) = (0i32, false, false);
+            if !repeat_x && !repeat_y && gradient.is_none() && !mask && !image.is_background && alpha == 255 && radius <= 0.5
+                && self.paint_svg_parts(host, list, n, &image.address, Rect::new(x, y, w, h), clip, scale)
+            {
+                stays = false;
+                continue;
+            }
             let mut dither = None;
             let mut late = None;
             if let Some(b) = before.take().filter(|_| !repeat_x && !repeat_y) {
@@ -8325,6 +8335,36 @@ impl View {
         for raster in gone {
             self.let_go_of_raster(host, &raster);
         }
+    }
+
+    /// An inline svg as large as a window and made of plain shapes, drawn in `at` by its parts, pixel for pixel: the squares of
+    /// one colour as rectangles, the others from their texture. Whether it was.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_svg_parts(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, address: &str, at: Rect, clip: Rect, scale: f32) -> bool {
+        const LEAST: f32 = 512.0 * 512.0;
+        let pixels = [at.x * scale, at.y * scale, at.w * scale, at.h * scale];
+        // (Turned, zoomed out under a pixel a unit, or between two pixels: its squares would show.)
+        if scale < 1.0 || pixels[2] * pixels[3] < LEAST || list.has_matrix() || svg_root(address).is_none_or(|root| root.contains("overflow")) || pixels.iter().any(|v| (v - v.round()).abs() > 0.002) {
+            return false;
+        }
+        let (cw, ch) = self.laid_out_size(n, at.w, at.h);
+        let key = format!("{address}|{}x{}|{cw}x{ch}", pixels[2].round() as u32, pixels[3].round() as u32);
+        if !host.has_image(&key) {
+            return false;
+        }
+        let Some(parts) = host.svg_parts(n, &key) else { return false };
+        let place = |[x, y, w, h]: [u32; 4]| Rect::new(at.x + x as f32 / scale, at.y + y as f32 / scale, w as f32 / scale, h as f32 / scale);
+        list.push_clip(clip);
+        for &(r, rgba) in &parts.flat {
+            list.rect(place(r), rgba, 0.0, None);
+        }
+        let (tw, th) = (parts.size.0 as f32, parts.size.1 as f32);
+        for &(r, [left, top]) in &parts.crossed {
+            let uv = Rect::new(left as f32 / tw, top as f32 / th, r[2] as f32 / tw, r[3] as f32 / th);
+            list.image(parts.texture, place(r), uv, 0xFFFF_FFFF);
+        }
+        list.pop_clip();
+        true
     }
 
     /// The picture an inline svg's node showed last, when `address` is that svg changed by a script (the same root
