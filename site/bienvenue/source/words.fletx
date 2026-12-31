@@ -32,8 +32,10 @@ export fun isWritten(): Bool { return written(); }
 export fun nowWritten() { setWritten(true); }
 
 /// The order in which one sees them.
-/// (the live pages are for a window that can show them)
-export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 1, 0, 2, 3, 4, 5, 8, 7] else [6, 1, 0, 2, 3, 4, 5, 8]; }
+/// (the live pages are for a window that can show them; without them it ends by a page that says where to find all of it, 13)
+export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 1, 0, 2, 3, 4, 5, 8, 7] else [6, 1, 0, 2, 3, 4, 5, 8, 13]; }
+/// Is this the last page?
+export fun isLast(): Bool { return scene() == 13; }
 export fun sceneNow(): Int { return scene(); }
 export fun nowScene(i: Int) { setScene(i); }
 export fun hush() { turn = turn + 1; setSeen(false); }
@@ -98,5 +100,5 @@ export fun sentence(): String {
 }
 /// The names of the scenes, by their number.
 export fun steps(): List<String> {
-    return if (french()) ["La nuit", "À plat", "Pixels", "Fluide", "Sa carte", "Petits gestes", "Le film", "Sites en direct", "La course", "Le jour", "Le nénuphar", "Votre prénom", "Sous la surface"] else ["Night", "Flat", "Pixels", "Fluid", "Her card", "Small gestures", "The film", "Live sites", "The race", "Daybreak", "The lily", "Your name", "Under the surface"];
+    return if (french()) ["La nuit", "À plat", "Pixels", "Fluide", "Sa carte", "Petits gestes", "Le film", "Sites en direct", "La course", "Le jour", "Le nénuphar", "Votre prénom", "Sous la surface", "La fin"] else ["Night", "Flat", "Pixels", "Fluid", "Her card", "Small gestures", "The film", "Live sites", "The race", "Daybreak", "The lily", "Your name", "Under the surface", "The end"];
 }

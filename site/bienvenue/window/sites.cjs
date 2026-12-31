@@ -74,7 +74,7 @@ exports.sites = (win) => {
         view.setVisible(seen > 0.01)
       }
     },
-    go: ({ id, url }) => { const it = views.get(id); if (it && isWeb(url)) { it.steps = false; it.view.webContents.loadURL(url).catch(() => {}) } },
+    go: ({ id, url }) => { const it = views.get(id); if (it && isWeb(url)) { it.steps = false; it.view.webContents.loadURL(url).catch(() => {}); it.view.webContents.focus() } }, // (the keys are the page's from then on)
     back: ({ id }) => step(id, -1),
     ahead: ({ id }) => step(id, 1),
     again: ({ id }) => views.get(id)?.view.webContents.reload(),

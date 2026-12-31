@@ -21,7 +21,7 @@ export fun nowAsked(so: Bool) { setAsked(so); }
 fun none(): Made { return Made(total: 0, again: 0, ms: 0); }
 export fun fresh(id: Int, name: String, url: String, tone: String): Page { return Page(id: id, name: name, url: url, title: name, tone: tone, busy: url != "", back: false, ahead: false, failed: "", first: none(), last: none(), loads: 0, of: ""); }
 /// Our page on GitHub, once it is public: https://github.com/…  Empty: neither its window nor its star is there, and the Rust site keeps its place.
-const GITHUB = "";
+const GITHUB = "https://github.com/Alexandre01Dev/LilyFrame";
 export fun onGithub(): Bool { return GITHUB != ""; }
 /// Those one begins with; few: a narrow window has room for three.
 export fun begin(few: Bool) {

@@ -1,6 +1,6 @@
 include std.dom;
 include "main.moss" as s;
-import words.{tr, listen, inFrench, sentence, lineSeen, isWritten, steps, sceneNow, order};
+import words.{isLast, tr, listen, inFrench, sentence, lineSeen, isWritten, steps, sceneNow, order};
 import frog.{Seated};
 import board.{Board};
 import gestures.{Gestures};
@@ -12,6 +12,7 @@ import bench.{Bench};
 import under.{Under, isUnder};
 import flat.{flatLooks};
 import world.{World};
+import end.{End};
 import visit.{awaken, onward, go, skips, plays};
 
 // Welcome to LilyFrame: a frog, a word, and one style after the other over the whole window. visit.fletx leads from one to the next; each has its own file.
@@ -63,13 +64,14 @@ export fun App(): Node {
         <div class={s.scene} data-scene="7" id="sites">{if (sitesThere()) <Sites/>}</div>
         <div class={s.scene} data-scene="8" id="race"><Bench/></div>
         <div class={s.scene} data-scene="9" id="pond"><World/></div>
+        <div class={s.scene} data-scene="13" id="the-end"><End/></div>
         <div class={s.quiet} data-sounds=""></div>
         <svg class={s.veil} data-cover="" aria-hidden="true"><path data-veil="0"/><path data-veil="1"/></svg>
         <Bar plays={plays}/>
         <div data-aside="" class={s.aside(here: isWritten())}>
             <p class={s.says(seen: lineSeen())} role="status">{sentence()}</p>
             <div class={s.dots} data-dots="" role="group" aria-label={tr(fr: "Les styles", en: "The styles")}>{for (i in order()) <button type="button" class={s.dot(here: sceneNow() == i)} aria-label={steps()[i]} aria-current={if (sceneNow() == i) "step" else "false"} title={steps()[i]} onClick={fun(e: Event) { go(i); }}><i class={s.mark(here: sceneNow() == i)}></i></button>}</div>
-            <button type="button" class={s.go} onClick={fun(e: Event) { onward(); }}>{tr(fr: "Continuer", en: "Continue")}</button>
+            <button type="button" class={s.go} onClick={fun(e: Event) { onward(); }}>{if (isLast()) tr(fr: "Encore", en: "Again") else tr(fr: "Continuer", en: "Continue")}</button>
         </div>
     </main>;
     effect { awaken(root, inFrench()); }

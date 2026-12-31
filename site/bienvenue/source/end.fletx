@@ -1,0 +1,76 @@
+include std.dom;
+include "end.moss" as s;
+include std.math as math;
+import sums.{mix, held, sine, cosine, px, Spring};
+import stage.{stage, Stage, style};
+import words.{tr, hush};
+import sound.{sfx};
+import frog.{Seated, Frog, Pose};
+
+// The last page: her, a thank you, and where to find all of it. The addresses are links, and are written whole: where the application cannot open them, they are read and copied.
+
+const PLACES: List<String> = ["github.com/Alexandre01Dev/LilyFrame", "github.com/Alexandre01Dev/Froglet", "lilyframe.dev"];
+
+var box: Element? = null;
+var frog: Frog? = null;
+var time: Float = 0.0;
+var lines: List<Element> = [];
+var comes: List<Spring> = [];
+var hop: Spring = Spring(v: 0.0, stiff: 230.0, slow: 9.0);
+
+fun says(i: Int): String { return if (i == 0) tr(fr: "Le moteur", en: "The engine") else if (i == 1) tr(fr: "Le langage de cette visite", en: "The language of this tour") else tr(fr: "Le site", en: "The site"); }
+fun Place(i: Int): Node { return <a class={s.place} data-line="" href={"https://" + PLACES[i]} target="_blank" rel="noopener"><span class={s.what}>{says(i)}</span><b class={s.address}>{PLACES[i]}</b></a>; }
+export fun End(): Node {
+    return <section class={s.end}>
+        <div class={s.her} data-end-frog="" id="lily-frog-end"><Seated/></div>
+        <div class={s.words}>
+            <h2 class={s.title} data-line="">{tr(fr: "C’était LilyFrame.", en: "That was LilyFrame.")}</h2>
+            <p class={s.line} data-line="">{tr(fr: "Tout le code est sur GitHub. Une petite étoile ? 🥺", en: "All the code is on GitHub. A little star? 🥺")}</p>
+            <div class={s.places}><Place i={0}/><Place i={1}/><Place i={2}/></div>
+        </div>
+    </section>;
+}
+export fun endMade(root: Element) {
+    box = root;
+    frog = Frog(root);
+    frog?.lit(1.0);
+    for (e in root.querySelectorAll("[data-line]")) { lines.add(e); comes.add(Spring(v: 0.0, stiff: 150.0, slow: 14.0)); }
+}
+export fun endEnter() { time = 0.0; hop.put(0.0); hush(); for (i in 0..lines.length) { comes[i].put(0.0); comes[i].to = 1.0; style(lines[i], "opacity", "0"); }; endSize(); }
+export fun endSize() {
+    const w = stage().w;
+    const h = stage().h;
+    const a: Float = w / 1280.0;
+    const b: Float = h / 800.0;
+    const k: Float = if (w < 700.0) held(w / 1040.0 * 0.62, 0.2, 0.4) else held(if (a < b) a else b, 0.5, 1.6) * 0.46;
+    const e = stage().one("[data-end-frog]");
+    style(e, "width", px(1040.0 * k));
+    style(e, "height", px(890.0 * k));
+}
+export fun endLive(dt: Float) {
+    const f = frog;
+    const e = stage().one("[data-end-frog]");
+    if (f == null || e == null) { return; }
+    const was = time;
+    time = time + dt;
+    // she greets: a hop, and a word
+    if (was < 0.9 && time >= 0.9) { hop.d = 8.0; sfx("croak"); }
+    hop.step(dt);
+    for (i in 0..lines.length) { if (time > 0.25 + Float(i) * 0.10) { comes[i].step(dt); style(lines[i], "opacity", held(comes[i].v * 1.4, 0.0, 1.0).toFixed(3)); style(lines[i], "transform", "translate(0px," + px((1.0 - comes[i].v) * 40.0) + ")"); } }
+    const r = e.getBoundingClientRect();
+    const k: Float = Float(r.width) / 1040.0;
+    const q: Pose = f.to;
+    const goX: Float = if (stage().here) stage().x else stage().w;
+    const goY: Float = if (stage().here) stage().y else stage().h * 0.4;
+    const a: Float = math.atan2(goY - Float(r.top) - 190.0 * k, goX - Float(r.left) - 560.0 * k);
+    q.px = 15.0 * cosine(a);
+    q.py = 15.0 * sine(a);
+    q.tilt = held(-9.0 + 14.0 * sine(a), -26.0, 6.0) + 2.0 * sine(time * 0.8);
+    q.mouth = if (hop.v > 0.14) 1.0 else 0.0;
+    q.rise = 0.10 * sine(time * 1.1);
+    q.breath = sine(time * 1.9);
+    f.step(dt);
+    style(stage().one("[data-end-frog] [data-frog]"), "transform", "translate(0px," + px(-70.0 * k * max(0.0, hop.v)) + ")");
+    stage().dotX = stage().w * 0.5;
+    stage().dotY = stage().h * 0.5;
+}

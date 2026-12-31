@@ -19,7 +19,7 @@ style bead { position: absolute; left: 5px; top: 5px; width: 30px; height: 30px;
 style show { flex: none; min-width: 0; display: flex; align: center; justify: center; @wide { flex: 1.05 1 0; height: 100% } }
 style card { width: min(100%, 250px, 62vh); @wide { width: min(100%, 400px, 62vh) } padding: 16px; transition: background 420ms }
 style field { position: relative; width: 100%; height: clamp(80px, 12vh, 116px); @wide { height: clamp(120px, 34vh, 320px) } overflow: hidden; transition: background 420ms }
-style portrait { position: absolute; left: 0; bottom: -4%; width: 100%; transform: translate(-3%, 0) }
+style portrait { position: absolute; left: 17%; bottom: -4%; width: 62%; @wide { left: 0; width: 100% } transform: translate(-3%, 0) }
 style about { display: flex; direction: column; align: flex-start; gap: 6px; padding: 16px 8px 6px }
 style name { margin: 0; font-weight: 500; font-size: 32px; line-height: 1.1 }
 style text { margin: 0 0 10px; font-size: 17px; line-height: 1.4 }

@@ -16,9 +16,11 @@ if [ "${2:-web}" = native ]; then
   for f in "$stage"/*.fletx "$stage"/*.flet "$stage"/*.moss; do n=$(basename "$f"); cmp -s "$f" "$out/ui/$n" || cp "$f" "$out/ui/$n"; done
   cp "$stage/fonts.css" "$out/public"/; cp "$stage"/fonts/* "$out/public/fonts"/
   printf 'project visit {\n    include std\n    sources = "ui"\n    site    = "dist"\n    public  = "public"\n    app { title = "Welcome to LilyFrame" }\n}\n' > "$out/project.pad"
-  (cd "$out" && "${FROG:-frog}" build --lib ui/app.fletx --shared ${DEV:+--dev}); out="$out/dist"
+  # (the sheets are written anew each time: tools/first-only.py must see them whole)
+  for f in "$out"/ui/*.moss; do rm -f "$out/dist/$(basename "$f" .moss).css"; done
+  (cd "$out" && "${FROG:-frog}" build --lib ui/app.fletx --shared ${DEV:+--dev}); out="$out/dist"; python3 "$here/tools/first-only.py" "$out/app.html"
 else
-  (cd "$stage" && "${FROG:-frog}" build --target web . -o "$out")
+  (cd "$stage" && "${FROG:-frog}" build --target web . -o "$out"); python3 "$here/tools/first-only.py" "$out/index.html"
 fi
 # the music when it is given, MUSIC=<file>, and the small sounds there are in sounds/ (none for now). Someone may be watching: a file that did not change is left alone, and one that did is replaced at once
 # (written over while it is played, a music stops there).
