@@ -138,7 +138,7 @@ export fun Nav(here: String, site: String): Node {
         {if (!broad()) <div class={s.navSheet(shown: sheet())} id="nav-sheet" inert={!sheet()}>
             {for (b in groups()) <Part says={groupName(b)} pages={listed(b)} here={here}/>}
             <Part says={tr(fr: "Se décider", en: "Make up your mind")} pages={alone().filter(fun(p: Page): Bool { return p.near == ""; })} here={here}/>
-            <Part says={tr(fr: "À côté", en: "Beside it")} pages={allPages().filter(fun(p: Page): Bool { return p.beside || p.of != ""; })} here={here}/>
+            <Part says={tr(fr: "À côté", en: "Beside it")} pages={allPages().filter(fun(p: Page): Bool { return p.beside || (p.of != "" && (p.of != "scalpel" || here == "scalpel")); })} here={here}/>
             <Tongues tall={true}/>
         </div>}
     </header>;
