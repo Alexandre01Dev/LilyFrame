@@ -153,7 +153,8 @@ class App extends EventEmitter {
     this._aboutOptions = {};
     this._loginItem = { openAtLogin: false, openAsHidden: false, wasOpenedAtLogin: false, wasOpenedAsHidden: false, restoreState: false, status: 'not-registered', executableWillLaunchAtLogin: false, launchItems: [] };
     this._accessibility = false;
-    this._singleInstance = false;
+    this._instance = null;
+    this._launcher = null;
     this.commandLine = new CommandLine();
     this.isPackaged = require('../register.cjs').packaged();
     this._userAgentFallback = null;
@@ -363,10 +364,19 @@ class App extends EventEmitter {
     // (The windows' FrogLights end with their link.)
     setImmediate(() => process.exit(code));
   }
+  /** The app started again once this instance has ended, as Electron's is: started at once, it would find its profile taken, and
+   *  the lock of its single instance. */
   relaunch(options = {}) {
     const { spawn } = require('node:child_process');
-    const args = options.args || process.argv.slice(1);
-    spawn(options.execPath || process.execPath, [...process.execArgv, ...args], { detached: true, stdio: 'ignore' }).unref();
+    const args = (options.args || process.argv.slice(1)).map(String);
+    // (This Node on the app's folder alone would run it without unbound-electron.)
+    const command = options.execPath
+      ? [String(options.execPath), args, { detached: true, stdio: 'ignore' }]
+      : [process.execPath, [...process.execArgv, ...(this._launcher || []), ...args], { detached: true, stdio: 'ignore' }];
+    process.once('exit', () => {
+      if (this._instance) this._instance.release();
+      spawn(...command).unref();
+    });
   }
 
   // ---- The rest ----
@@ -419,15 +429,30 @@ class App extends EventEmitter {
   setAccessibilitySupportEnabled(v) {
     this._accessibility = !!v;
   }
-  requestSingleInstanceLock() {
-    this._singleInstance = true;
-    return true;
+  /** Whether this is the one instance of the app on its profile (`userData`, as it is at the first call); if not, the one that is
+   *  hears `second-instance` with what this one was started with, and `additionalData` (single-instance.cjs). */
+  requestSingleInstanceLock(additionalData = {}) {
+    try {
+      if (!this._instance) {
+        const { SingleInstance } = require('./single-instance.cjs');
+        this._instance = new SingleInstance(this.getPath('userData'), (said) => this._secondInstance(said));
+        process.once('exit', () => this._instance.release());
+      }
+      return this._instance.request({ argv: process.argv, cwd: process.cwd(), data: additionalData });
+    } catch (e) {
+      // (A profile nothing can be written in keeps no lock, and no app from starting.)
+      process.stderr.write(`unbound-electron: no single-instance lock (${e.message})\n`);
+      return true;
+    }
+  }
+  _secondInstance({ argv, cwd, data }) {
+    this.whenReady().then(() => this.emit('second-instance', cancelable(), argv, cwd, data));
   }
   hasSingleInstanceLock() {
-    return this._singleInstance;
+    return !!this._instance && this._instance.held;
   }
   releaseSingleInstanceLock() {
-    this._singleInstance = false;
+    if (this._instance) this._instance.release();
   }
   setAppUserModelId() {}
   setActivationPolicy() {}

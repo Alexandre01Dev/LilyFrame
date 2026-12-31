@@ -1406,8 +1406,10 @@ The process stays alive until `app.quit()` or `app.exit()`, even with no window,
 - The first `SIGTERM`, `SIGINT` or `SIGHUP` quits the app as `app.quit()` does (`before-quit` can still cancel it), as
   Electron's shutdown detector does on POSIX; the same signal again ends the process. So a stop from scalpel or from
   the terminal runs the app's cleanup and removes the scheme spool, which a bare Node left behind.
-- `app.requestSingleInstanceLock()` answers `true`: there is no lock between processes yet, and `second-instance`,
-  `open-file` and `open-url` are never emitted. VS Code does not need them: it keeps a single instance with its own
+- `app.requestSingleInstanceLock()` is a lock between the processes of an app on one profile (lib/electron/single-instance.cjs): a
+  file of `userData` that only the first start makes, taken over when its process is gone (its number checked with the moment it
+  started). The others are told `false` at once; their arguments, folder and `additionalData` come to the first as
+  `second-instance`. `open-file` and `open-url` are never emitted. VS Code needs none of it: it keeps a single instance with its own
   socket in the user data folder.
 
 A page that fails (a panic in LilyFrame, [A page that fails](froglight.md#a-page-that-fails)) leaves its window open, as a

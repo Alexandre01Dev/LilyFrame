@@ -24,9 +24,14 @@ that ask nothing of anybody are in the commits. Newest first.
 - **Cookies are bounded and their prefixes hold.** 180 a site, 4,096 bytes each; `__Host-` and `__Secure-` cookies that break
   their rules are refused, and http no longer replaces a `Secure` one.
 - **An answer the main process gathers whole is 384 MB at most**, unpacked. Longer, its request fails. A streamed one has no bound.
+- **`app.requestSingleInstanceLock()` is a lock.** It always answered `true`, and two copies of an application wrote over each other's
+  profile: what one had saved, the other lost. One copy alone has it now on a profile (`userData`, as it is at the first call),
+  the others are told `false` and what they were started with comes to the first as `second-instance`.
+  *Do:* call it, and quit when it says `false`, if two copies of yours are not meant to share a profile. An application that never
+  calls it is as before: nothing keeps a second copy from its profile.
+- **`app.relaunch()` starts the application again, once this one has ended.** It started a bare Node on its folder, at once.
 - **Not there yet, and silent:** `session.setCertificateVerifyProc` and `session.setProxy` are accepted and do nothing.
-  `app.requestSingleInstanceLock()` always answers `true`: two copies of an application write over each other's profile.
-  *Do:* do not count on them. Keep a second copy out by yourself (a local socket, as VS Code does).
+  *Do:* do not count on them.
 
 ### An application on FrogLight
 

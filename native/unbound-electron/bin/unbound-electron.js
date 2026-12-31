@@ -117,6 +117,8 @@ require('../lib/heap-stats.cjs').start('main');
 require('../lib/js-flags.cjs').installForkFlags();
 const { app } = require('../lib/electron/app.cjs');
 app._setAppPath(appPath);
+// (What starts it again, `app.relaunch`: this script, and the app when it is not among its arguments.)
+app._launcher = [__filename, ...(require('../lib/register.cjs').packaged() ? [target] : [])];
 if (process.platform === 'darwin' && process.env.UNBOUND_ELECTRON_PREPARE_WINDOW === '1' &&
     require('../lib/register.cjs').packaged()) {
   require('../lib/electron/windows.cjs').prepareWindow(appPath).catch((err) => {
