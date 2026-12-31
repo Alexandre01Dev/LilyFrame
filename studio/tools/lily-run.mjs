@@ -28,6 +28,7 @@ import { canvasLocale } from "./canvas-locales.mjs";
 import { projectMode, previewCommand, enabledFor } from "./project-modes.mjs";
 import { Services } from "./lily-services.mjs";
 import { creerTests } from "./lily-tests.mjs";
+import { allowedHost, allowedOrigin } from "./lily-origins.mjs";
 
 const ici = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -41,16 +42,9 @@ const FROG = arg("--frog", process.env.FROG || "frog");
 const PORT = Number(arg("--port", "8770"));
 const PORT_APP = Number(arg("--port-app", "5173"));
 const ORIGINES = (process.env.LILY_RUN_ORIGINS || "http://127.0.0.1:8766,http://localhost:8766").split(",");
-/// Le Studio a le droit d'appeler : ses origines connues, ou son port 8766 sur une adresse de ce réseau privé (le
-/// relais qui ouvre le Studio depuis un autre poste). Rien d'autre.
-function origineAdmise(o) {
-    if (ORIGINES.includes(o)) { return true; }
-    try {
-        const u = new URL(o);
-        const h = u.hostname;
-        return u.port === "8766" && (h === "localhost" || /^127./.test(h) || /^10./.test(h) || /^192.168./.test(h) || /^172.(1[6-9]|2d|3[01])./.test(h));
-    } catch { return false; }
-}
+/// Le Studio a le droit d'appeler : ses origines connues, ou son port 8766 sur cette machine. Depuis un autre poste,
+/// son adresse se donne dans LILY_RUN_ORIGINS (lily-origins.mjs).
+const origineAdmise = (o) => allowedOrigin(o, ORIGINES);
 const sortie = () => path.join(os.tmpdir(), "lily-run", path.basename(PROJET));
 const PROGRAMME = arg("--programme", "src/export_cli.flet");
 
@@ -1345,7 +1339,13 @@ const controle = http.createServer((req, res) => {
         "access-control-allow-methods": "POST, GET, OPTIONS",
         "access-control-allow-headers": "content-type",
         "cache-control": "no-store",
+        vary: "origin",
     };
+    // Un site dont le nom pointe sur 127.0.0.1 garde son nom dans Host : il n'entre pas.
+    if (!allowedHost(req.headers.host)) {
+        res.writeHead(403).end();
+        return;
+    }
     if (req.method === "OPTIONS") {
         res.writeHead(204, entetes).end();
         return;

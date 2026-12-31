@@ -323,6 +323,11 @@ pub fn resolve(href: &str, directory: &str, root: &str) -> (String, Place) {
 /// A resource's record, as a request's (docs/inspector.md, "Network"): loaded by the host with the document, so with
 /// no timings of its own.
 fn resource_record(kind: &str, href: &str, initiator: &str, directory: &str, root: &str) -> (String, Json, Option<String>) {
+    // (A page from the web: its folder stands for its site, and what it names was asked of the browser, whose answers are
+    // kept in another folder. Looked for beside the page, each was said 404.)
+    if let Some(url) = lilyframe_compiler::site::asked_address(directory, href) {
+        return asked_record(kind, url, initiator, |url| crate::electron::file_answered(url));
+    }
     let (url, place) = resolve(href, directory, root);
     let mut mime = mime_of(&url).to_string();
     let mut file = None;
@@ -359,6 +364,36 @@ fn resource_record(kind: &str, href: &str, initiator: &str, directory: &str, roo
         ("error", s(error)),
     ]);
     (id, record, file)
+}
+
+/// The record of what a page from the web asked the browser for (`url`), by what it was answered: a file, none, or nothing
+/// yet (a script linked ahead that nothing ran, a picture not shown).
+fn asked_record(kind: &str, url: String, initiator: &str, answered: impl Fn(&str) -> Option<Option<String>>) -> (String, Json, Option<String>) {
+    let file = answered(&url);
+    let (state, status, status_text, size, error) = match &file {
+        Some(Some(full)) => ("done", 200.0, "OK", lilyframe_compiler::held::stamp(full).map_or(0.0, |(length, _)| length as f64), ""),
+        Some(None) => ("failed", 0.0, "(no answer)", 0.0, "not found, refused, or the network failed"),
+        None => ("done", 0.0, "(not asked for)", 0.0, ""),
+    };
+    let id = format!("d:{url}");
+    let record = obj(vec![
+        ("id", s(id.clone())),
+        ("kind", s(kind)),
+        ("method", s("GET")),
+        ("url", s(url.clone())),
+        ("state", s(state)),
+        ("status", n(status)),
+        ("statusText", s(status_text)),
+        ("mime", s(mime_of(&url).to_string())),
+        ("size", n(size)),
+        ("initiator", s(initiator)),
+        ("start", n(0.0)),
+        ("end", n(0.0)),
+        ("document", Json::Bool(true)),
+        ("web", Json::Bool(true)),
+        ("error", s(error)),
+    ]);
+    (id, record, file.flatten())
 }
 
 /// The site's files, below `root`, in name order (folders first), skipping what no page loads: hidden folders,
@@ -510,7 +545,11 @@ impl Inspector {
         if lilyframe_compiler::held::is_file(&page.to_string_lossy())
             && let Some(name) = page.file_name()
         {
-            let (id, record, file) = resource_record("document", &name.to_string_lossy(), "", &directory, &root);
+            let full = page.to_string_lossy().into_owned();
+            let (id, record, file) = match lilyframe_compiler::site::scheme_site_address(&lilyframe_compiler::site::full_path(&full)) {
+                Some(url) => asked_record("document", url, "", |_| Some(Some(full.clone()))),
+                None => resource_record("document", &name.to_string_lossy(), "", &directory, &root),
+            };
             found.push((id, record, file, "document"));
         }
         for (kind, href, initiator) in document_resources(dom) {
@@ -577,7 +616,13 @@ impl Inspector {
     pub(super) fn network_body(&mut self, t: &mut Target, r: &Json) -> Result<Json, String> {
         let id = r.get("request").and_then(Json::str).ok_or("no request")?.to_string();
         if let Some(url) = id.strip_prefix("d:") {
-            let (root, _) = Self::site_of(t).ok_or("the page has no site")?;
+            let (root, directory) = Self::site_of(t).ok_or("the page has no site")?;
+            if lilyframe_compiler::site::asked_address(&directory, url).is_some_and(|asked| asked == url) {
+                let page = crate::files::path_of(&t.info.url).to_string_lossy().into_owned();
+                let its = lilyframe_compiler::site::scheme_site_address(&lilyframe_compiler::site::full_path(&page)).is_some_and(|a| a == url);
+                let file = if its { Some(page) } else { crate::electron::file_answered(url).flatten() };
+                return file_json(&file.ok_or("the page was given no file for this address")?, MAX_BODY);
+            }
             let path = crate::files::path_of(url).to_string_lossy().into_owned();
             let full = crate::files::inside_site(&root, &path).ok_or("the resource is not a file of the site")?;
             return file_json(&lilyframe_compiler::site::os_path(&full), MAX_BODY);

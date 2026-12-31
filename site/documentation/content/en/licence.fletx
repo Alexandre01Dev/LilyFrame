@@ -30,7 +30,7 @@ export fun App(): Node {
         <h2>Which files are covered?</h2>
         <p>LilyFrame projects, including Studio, FrogLight, Embed, Unbound Web and Unbound Browser, follow these terms for releases that adopt them. Read the <a href="site:scope">release licence</a> and the <a href="site:exclusions">list of exceptions</a>. Froglet and third-party components keep their own licences. Nano remains private. Earlier releases keep their original terms.</p>
         <h2>Do I need to sign an agreement to contribute?</h2>
-        <p>The code of LilyFrame and Unbound does not take outside changes for now. Reports, ideas and what you make around them are welcome, and need no agreement. When the code opens, you will keep your copyright: read the <a href="site:contributor">contributor agreement 2.1</a> and, if an organisation holds the rights, the <a href="site:corporate-contributor">corporate schedule</a>. You do not need to sign to use the AGPLv3 option, report an issue or create a fork.</p>
+        <p>The code of LilyFrame and Unbound does not take outside changes for now. Reports, ideas and what you make around them are welcome, and need no agreement. When the code opens, you will keep your copyright: read the <a href="site:contributor">contributor agreement 2.2</a> and, if an organisation holds the rights, the <a href="site:corporate-contributor">corporate schedule</a>. You do not need to sign to use the AGPLv3 option, report an issue or create a fork.</p>
         <p>For distribution, maintenance or support, <Xref page="enterprise">request a quote</Xref>. Your signed agreement specifies all commitments.</p>
     </Page>;
 }

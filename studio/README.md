@@ -275,7 +275,8 @@ variants use the real Kassina core and an isolated local model fixture.
 
 - Run, Tests and Themes use the local launcher. Start `node studio/tools/lily-run.mjs` from the repository
   root and serve the Studio build at `http://127.0.0.1:8766/src/studio.html`. Use the default example project
-  for a trial. The launcher can write files in the selected project.
+  for a trial. The launcher can write files in the selected project, so it answers only pages of this machine. To
+  use Studio from another address, name it: `LILY_RUN_ORIGINS=http://192.168.1.20:8766` (several with commas).
 - `src/ecrans.fletx` mounts the rail, toolbar, workspace, navigation and inspector. The two panel switches
   in the toolbar let a narrow window keep a useful document area. Escape closes floating panels.
   The root theme properties, canvas colors and layout rules are documented in [DESIGN.md](DESIGN.md).

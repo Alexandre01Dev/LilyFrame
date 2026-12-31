@@ -1150,6 +1150,16 @@ pub fn files_read() -> Vec<(String, Option<String>)> {
     files
 }
 
+/// What the main process answered this thread's page for `url`: its file, or none; None for an address it was not asked for.
+/// (Asked as several things, a script and a module: the answer that was a file.)
+pub fn file_answered(url: &str) -> Option<Option<String>> {
+    let link = link()?;
+    let files = link.files.lock().unwrap_or_else(|e| e.into_inner());
+    let mut answers = files.iter().filter(|(name, _)| address_of(name) == url).map(|(_, file)| file);
+    let first = answers.next()?;
+    Some(first.clone().or_else(|| answers.find_map(Clone::clone)))
+}
+
 /// An address this thread asks the file of: the others that want it wait until this goes.
 struct Asking<'a> {
     link: &'a Link,

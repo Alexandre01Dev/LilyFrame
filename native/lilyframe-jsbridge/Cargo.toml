@@ -57,6 +57,10 @@ lilyframe_webgl = { path = "../lilyframe-webgl", optional = true }
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 v8 = { version = "152.2.0", optional = true, features = ["v8_enable_pointer_compression"] }
 
+# The host's image decoder is compiled here too (src/image/mod.rs): a WebP where Windows has no decoder of one.
+[target.'cfg(windows)'.dependencies]
+image-webp = "0.2.5"
+
 # The code cache's folder checked on Unix (private_dir.rs: openat, O_NOFOLLOW, geteuid).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

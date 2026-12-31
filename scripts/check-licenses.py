@@ -28,8 +28,8 @@ def main():
         if not data.strip() or b"LicenseRef-LilyFrame-Draft" in data or b"NOT AN EFFECTIVE" in data:
             sys.exit(f"Review {rel} before distributing")
     agreements = {
-        "CLA.md": ("Contributor License Agreement · version 2.1", "Core CLA 2.1", SPDX, "Unbound"),
-        "LICENSES/Corporate-CLA.md": ("schedule · version 2.1", "Core CLA 2.1"),
+        "CLA.md": ("Contributor License Agreement · version 2.2", "Core CLA 2.2", SPDX, "Unbound Web", "LilyFrame Studio"),
+        "LICENSES/Corporate-CLA.md": ("schedule · version 2.2", "Core CLA 2.2"),
     }
     for name, required in agreements.items():
         text = (ROOT / name).read_text(encoding="utf-8")
@@ -82,7 +82,7 @@ def main():
             errors.append(f"Review {output.relative_to(ROOT)} before running with --write")
     if errors:
         sys.exit("\n".join(errors))
-    print(f"Checked CLA 2.1, {len(pads)} Froglet packages and {len(folders)} standalone notices.")
+    print(f"Checked CLA 2.2, {len(pads)} Froglet packages and {len(folders)} standalone notices.")
 
 
 if __name__ == "__main__":

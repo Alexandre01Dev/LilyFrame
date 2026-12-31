@@ -109,7 +109,9 @@ const ACCEPT = {
   mainFrame: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
   subFrame: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
   stylesheet: 'text/css,*/*;q=0.1',
-  image: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+  // (Windows reads an AVIF only with an extension of the Microsoft Store, and the page compiler passes over a picture's AVIF there: a
+  // server that chooses by this header sends another format. A page's own Accept stays Chromium's, which some sites check.)
+  image: `${process.platform === 'win32' ? '' : 'image/avif,'}image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8`,
 };
 
 /** Accept-Language for a locale (`fr-FR` → `fr-FR,fr;q=0.9`), as Chromium writes it from its languages. */

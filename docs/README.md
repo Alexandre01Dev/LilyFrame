@@ -1,6 +1,6 @@
 # LilyFrame documentation
 
-The map of the repository is in the [README](../README.md). This page lists the documents by subject.
+The map of the repository, with its build and test commands, is in [repository.md](repository.md). This page lists the documents by subject.
 
 **For whoever updates an application:** [release-notes.md](release-notes.md), what changes its behaviour and what is not there yet.
 

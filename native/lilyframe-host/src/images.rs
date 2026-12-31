@@ -25,6 +25,11 @@ type AddressSet = HashSet<String, AddressHash>;
 /// The same, the address one text with the other maps that have it (`ImageStore::shared`): each kept its own, some 15 KB
 /// an icon.
 type SharedMap<V> = HashMap<Rc<str>, V, AddressHash>;
+type SharedSet = HashSet<Rc<str>, AddressHash>;
+
+/// How many addresses of svgs are kept at once: an inline svg a script animates is another address at each frame, its whole
+/// text.
+const SVGS_KEPT: usize = 1024;
 
 /// A hash of long texts, sixteen bytes at a step (wyhash's folded product), seeded by the standard library's: a page
 /// cannot choose addresses that meet.
@@ -614,8 +619,8 @@ pub struct ImageStore {
     decoded: RefCell<Vec<InnerPicture>>,
     /// Files whose name does not tell their kind, and whether each is an SVG (`is_svg_file`).
     svg_files: RefCell<AddressMap<bool>>,
-    /// The addresses of SVG images found with a width and a height of their own (`size_in`).
-    sized_svgs: RefCell<AddressSet>,
+    /// The addresses of SVG images found with a width and a height of their own (`size_in`), as `svg_texts` has them.
+    sized_svgs: RefCell<SharedSet>,
     /// What an inline svg whose overflow is visible draws past its box, by address, at each size asked (`svg_overflow`).
     svg_overflows: RefCell<SharedMap<Vec<((u32, u32), Option<[f64; 4]>)>>>,
     /// The folder an SVG image named by its address is read from (`set_root`: the site's, or the bundle's): none, no
@@ -928,7 +933,7 @@ impl ImageStore {
             svg_texts: RefCell::new(SharedMap::default()),
             decoded: RefCell::new(Vec::new()),
             svg_files: RefCell::new(AddressMap::default()),
-            sized_svgs: RefCell::new(AddressSet::default()),
+            sized_svgs: RefCell::new(SharedSet::default()),
             svg_overflows: RefCell::new(SharedMap::default()),
             root: None,
             rendering: AddressMap::default(),
@@ -1152,7 +1157,7 @@ impl ImageStore {
         };
         let mut all = self.svg_overflows.borrow_mut();
         // (Bounded: a page resized live asks for a size at each frame.)
-        if all.len() >= 1024 {
+        if all.len() >= SVGS_KEPT {
             all.clear();
         }
         let sizes = all.entry(self.shared(address)).or_default();
@@ -1517,6 +1522,7 @@ impl ImageStore {
         if let Some(known) = self.addresses.borrow().get(address) {
             return known.clone();
         }
+        let checks = self.address_checks.get();
         let found = self.find_raster_address(address);
         if trace_images()
             && !self.images.contains_key(address)
@@ -1530,6 +1536,11 @@ impl ImageStore {
                 Some(f) => trace_image!("file", address, "{shown}: read from {}", traced(f)),
                 None => trace_image!("file", address, "{shown}: no file it may be read from (not the site's, a granted folder's, nor one the main process answered)"),
             }
+        }
+        // (Nowhere, and no file was asked for to know it: an svg, a gradient. Not kept: the text of a drawing changed at each
+        // frame stayed here at each, 15 KB for the demo's frog, 55 MB a minute.)
+        if found.is_none() && self.address_checks.get() == checks {
+            return None;
         }
         let lower = address.to_ascii_lowercase();
         let transient_remote = found.is_none() && (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("blob:"));
@@ -1785,7 +1796,12 @@ impl ImageStore {
         let (text, _) = self.svg_of(address)?;
         let size = crate::svg::sizeless_in(&text, f64::from(width), f64::from(height)).map(|(w, h)| (w as f32, h as f32));
         if size.is_none() {
-            self.sized_svgs.borrow_mut().insert(address.to_owned());
+            let mut all = self.sized_svgs.borrow_mut();
+            // (Bounded, as `svg_texts`: a drawing a script changes left its text here each time.)
+            if all.len() >= SVGS_KEPT {
+                all.clear();
+            }
+            all.insert(self.shared(address));
         }
         size
     }
@@ -1808,7 +1824,7 @@ impl ImageStore {
             return known.clone();
         }
         // (Bounded: an inline svg a script animates is another address at each frame.)
-        if self.svg_texts.borrow().len() >= 1024 {
+        if self.svg_texts.borrow().len() >= SVGS_KEPT {
             self.svg_texts.borrow_mut().clear();
         }
         let read = || {
@@ -2418,6 +2434,9 @@ impl ImageStore {
         }
         let mut textures = Vec::new();
         for k in gone {
+            // (What is known of its picture goes with it: the next draw finds it again.)
+            self.moments.remove(&k);
+            self.incomplete.remove(&k);
             if let Some(t) = self.uploaded.remove(&k)
                 && t.texture != 0
             {
@@ -2867,6 +2886,40 @@ mod tests {
         for address in ["a.svgz", "svg", "", "a.png", "data:image/png;base64,iVBOR", "data:image/svg", "é.sv"] {
             assert!(!store.is_svg(address), "{address}");
         }
+    }
+
+    /// A script that changes an inline svg at each frame makes another address of it each time: what the store keeps of
+    /// those let go does not grow with the frames (the demo's night scene grew by 55 MB a minute: `addresses`).
+    #[test]
+    fn a_drawing_changed_at_each_frame_does_not_grow_the_store() {
+        // An animation as the compiler writes it on an inline svg's part (`svg_motion`), without end.
+        const MOVING: &str = " data-lily-motion=\"[{&quot;d&quot;:1000,&quot;l&quot;:0,&quot;n&quot;:-1,&quot;r&quot;:0,&quot;f&quot;:0,&quot;k&quot;:[]}]\"";
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        store.set_site(Some(std::env::temp_dir().to_string_lossy().into_owned()));
+        let mut kept = Vec::new();
+        for frame in 0..super::SVGS_KEPT * 3 {
+            for (style, moves) in [("", false), (MOVING, true)] {
+                let address = format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><g{style}><rect width='{frame}' height='4'/></g></svg>");
+                assert_eq!(store.size_in(&address, 4.0, 4.0), None, "it has its own size");
+                assert_eq!(store.size_in(&address, 4.0, 4.0), None, "known");
+                let key = format!("{address}|4x4|4x4");
+                assert!(store.image(&key, None, (4.0, 4.0), &mut |_: &str, _: u32, _: u32, _: &[u8]| 1).is_some());
+                assert_eq!(store.moments.contains_key(&key), moves);
+                assert!(store.has(&address) && store.raster_address(&address).is_none() && store.raster_address(&key).is_none());
+                store.forget(&key);
+            }
+            if (frame + 1) % super::SVGS_KEPT == 0 {
+                kept.push((store.moments.len(), store.incomplete.len(), store.uploaded.len(), store.addresses.borrow().len()));
+                assert!(store.sized_svgs.borrow().len() <= super::SVGS_KEPT && store.svg_texts.borrow().len() <= super::SVGS_KEPT);
+            }
+        }
+        assert_eq!(kept, [(0, 0, 0, 0); 3]);
+        // A file is still asked for once.
+        assert_eq!((store.raster_address("//share/a.png"), store.raster_address("//share/a.png")), (None, None));
+        assert_eq!((store.address_checks.get(), store.addresses.borrow().len()), (1, 1));
+        // The text is not kept twice.
+        let last = store.sized_svgs.borrow().iter().next().cloned().expect("some are known");
+        assert!(store.svg_texts.borrow().get_key_value(&*last).is_none_or(|(text, _)| std::rc::Rc::ptr_eq(text, &last)));
     }
 
     /// An inline svg whose overflow is visible (Tadpole's wires, in an svg of 1×1 px): the store says what it draws past
