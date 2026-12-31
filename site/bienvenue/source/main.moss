@@ -14,7 +14,7 @@ style lake { position: absolute; left: 0; top: 0; width: 100%; height: 100%; dis
 style veil { position: absolute; z-index: 4; left: 0; top: 0; width: 100%; height: 100%; display: none; pointer-events: none }
 style big { position: absolute; left: 0; right: 0; top: 50%; margin: 0; transform: translate(0, -58%); text-align: center; font-weight: 500; font-size: min(21vw, 46vh); line-height: 1; letter-spacing: -0.045em; color: night; pointer-events: none }
 style back { display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: night; transition: background 260ms; transform-origin: 0 0 }
-style water { variant holds { app-region: drag } display: block; position: absolute; left: 0; width: 100%; height: 100%; background: night; transition: background 260ms; transform-origin: 0 0; variant clear { background: #FFFFFF00 } }
+style water { display: block; position: absolute; left: 0; width: 100%; height: 100%; background: night; transition: background 260ms; transform-origin: 0 0; variant clear { background: #FFFFFF00 } }
 style streak { position: absolute; left: 0; top: 0; height: 6px; radius: 3px; background: #1C6A6C; opacity: 0 }
 style ring { position: absolute; left: 0; top: 0; width: 200px; height: 60px; radius: 100px; border: 5px solid #2F8F8A; opacity: 0; pointer-events: none }
 style seat { transform-origin: 0 0; position: absolute; left: 0; top: 0; pointer-events: none }

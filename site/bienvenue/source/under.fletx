@@ -108,7 +108,7 @@ export fun underLive(dt: Float, w: Float, h: Float) {
         style(e, "transform", lifted(HEIGHTS[i], "none", r[0], r[1], w, h));
         style(e, "opacity", held(o * 1.6 - 0.6, 0.0, 1.0).toFixed(3));
     }
-    if (missing >= 0.0) { missing = missing + dt; if (missing > 1.9) { missing = -1.0; texts[HER] = FIRST[HER]; given(PARTS[HER], lines(FIRST[HER])); if (part() == HER) { const f = field(); if (f != null) { f.value = FIRST[HER]; } }; sfx("croak"); say("hey"); } }
+    if (missing >= 0.0) { missing = missing + dt; if (missing > 1.9) { missing = -1.0; texts[HER] = FIRST[HER]; given(PARTS[HER], lines(FIRST[HER])); if (part() == HER) { const f = field(); if (f != null) { f.value = FIRST[HER]; } }; sfx("croak"); say(""); } }
 }
 fun deep(z: Float, w: Float): Float { return (z - 3.7) * held(w * 0.088, 36.0, 140.0); }
 fun listed(v: List<Float>): String { var t = ""; for (i in 0..v.length) { t = t + (if (i > 0) "," else "") + v[i].toFixed(6); }; return t; }

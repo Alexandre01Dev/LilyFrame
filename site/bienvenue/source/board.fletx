@@ -56,7 +56,7 @@ fun Turn(): Node {
 fun Line(says: fun(): String, children: List<Node>): Node { return <div class={s.line} data-in=""><span class={s.label}>{says()}</span>{children}</div>; }
 
 export fun Board(): Node {
-    const card: Element = <article class={s.card} data-press="" data-card="">
+    const card: Element = <article class={s.card} data-card="">
         <div class={s.field} data-field=""><div class={s.portrait} data-portrait=""><Seated/></div></div>
         <div class={s.about}>
             <h2 class={s.name}>{"Lily"}</h2>
@@ -64,8 +64,8 @@ export fun Board(): Node {
             <button type="button" class={s.croak} data-croak="" onClick={fun(e: Event) { setCroaks(croaks() + 1); croaked = time; pop.d = 1.6; sfx("croak"); }}>{if (croaks() == 0) tr(fr: "Croasser", en: "Croak") else tr(fr: "Croâ × ", en: "Ribbit × ") + str(croaks())}</button>
         </div>
     </article>;
-    const root: Element = <section class={s.board} data-hold="">
-        <div class={s.tools} data-press="">
+    const root: Element = <section class={s.board}>
+        <div class={s.tools}>
             <h2 class={s.head} data-in="">{tr(fr: "Refaites-la.", en: "Restyle her.")}</h2>
             <Line says={fun(): String { return tr(fr: "Couleur", en: "Colour"); }}><div class={s.swatches}>{for (i in 0..4) <button type="button" class={s.swatch(here: tint() == i)} style={{"background": FIELD[i]}} aria-label={str(i + 1)} aria-pressed={tint() == i} onClick={fun(e: Event) { setTint(i); shaken(); }}></button>}</div></Line>
             <Line says={fun(): String { return tr(fr: "Arrondi", en: "Corners"); }}><Turn/></Line>

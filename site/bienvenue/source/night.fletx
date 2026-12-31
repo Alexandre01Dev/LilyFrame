@@ -260,7 +260,7 @@ fun giveBack(f: Frog, q: Float) {
         set(spark, "cx", (mix(mx, dotX, s) + 46.0 * lost * sine(z * 17.0)).toFixed(1));
         set(spark, "cy", (mix(my, dotY, s) + 30.0 * lost * cosine(z * 21.0) - 40.0 * lost).toFixed(1));
     }
-    if (z >= 1.0) { set(spark, "opacity", "0"); p.flies.spot = 1.0; gives = -1.0; holds = false; idle = time; say("sorry"); }
+    if (z >= 1.0) { set(spark, "opacity", "0"); p.flies.spot = 1.0; gives = -1.0; holds = false; idle = time; say(""); }
 }
 
 export fun nightLive(dt: Float) {

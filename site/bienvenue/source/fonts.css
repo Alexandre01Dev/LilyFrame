@@ -3,8 +3,6 @@
 }
 @font-face { font-family: Fira; src: url(fonts/FiraSans-Regular.woff2); font-weight: 400; }
 @font-face { font-family: Fira; src: url(fonts/FiraSans-Medium.woff2); font-weight: 500 700; }
-/* Where the window can be taken hold of (the page draws its own bar): by the top everywhere; anywhere in the film; and by what asks nothing of the hand in a scene (data-hold).
-   The host keeps a flat list of these boxes in the page's order, and the last one under a press wins: whatever is pressed over one says no-drag (data-press). A menu or a panel says it
-   only while it is open (its own style): closed, its box is still there. */
+/* where the window can be taken hold of (window/main.js opens it without the system's bar): anywhere in the film, by the top in what one plays with */
 [data-grip], [data-hold] { -webkit-app-region: drag; app-region: drag }
-[data-ball], [data-act], [data-skip], [data-press], [data-aside] { -webkit-app-region: no-drag; app-region: no-drag }
+[data-ball], [data-act], [data-panel], [data-skip], [data-press] { -webkit-app-region: no-drag; app-region: no-drag }
