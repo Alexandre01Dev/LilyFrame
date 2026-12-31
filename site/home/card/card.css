@@ -5,7 +5,7 @@
 html:lang(fr) .demo-card [lang=en],html:not(:lang(fr)) .demo-card [lang=fr]{display:none}
 .demo-card .scene{position:relative;container-type:inline-size;font-family:Fira,sans-serif;color:#EFF7F2;user-select:none;-webkit-user-select:none}
 .demo-card .scene p{position:absolute;left:7cqw;top:7cqw;font-size:4cqw;line-height:1;letter-spacing:-.01em}.demo-card .scene b{position:absolute;left:6.400cqw;top:11cqw;font-weight:500;font-size:20cqw;line-height:1;letter-spacing:-.034em}
-.demo-card .dot{position:absolute;left:17cqw;top:13.900cqw;width:3.700cqw;height:3.700cqw;border-radius:50%;background:#FFCF5C;transition:transform .55s cubic-bezier(.3,1.6,.5,1)}
+.demo-card .dot{position:absolute;left:17cqw;top:12.500cqw;width:3.700cqw;height:3.700cqw;border-radius:50%;background:#FFCF5C;transition:transform .55s cubic-bezier(.3,1.6,.5,1)}
 .demo-card .her{position:absolute;left:4cqw;bottom:3%;width:min(39cqw,48vh)}.demo-card .her svg{display:block;width:100%;height:auto;overflow:visible}
 .demo-card .skull{transform-box:view-box;transform-origin:47% 60%;transition:transform .7s cubic-bezier(.3,1.5,.5,1)}
 .demo-card .lines i{position:absolute;height:3px;border-radius:2px;background:#1B5A62;animation:demo-drift 7s ease-in-out infinite alternate}@keyframes demo-drift{to{transform:translateX(3cqw)}}
