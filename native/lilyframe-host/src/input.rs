@@ -1146,6 +1146,11 @@ impl View {
                 self.doc.focus(&self.page, f, false);
                 true
             }
+            // One elsewhere (a link, a box to tick) is between two presses that are not a double one.
+            PointerKind::Down => {
+                self.presses = 0;
+                false
+            }
             PointerKind::Move if self.selecting => {
                 self.drag_point = p;
                 if distance(p, self.down_point) >= 4.0 {
