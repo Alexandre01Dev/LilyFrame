@@ -7107,6 +7107,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 .collect();
             vo.regions(regions);
             out_sent = vo.end(fb_h, draw_scale, renderer.apart());
+            // (On its way to the graphics card, as a window's by its swap: the canvases' surfaces of the frames before are
+            // free. Without it each canvas went on to six of them, then was read back.)
+            host.frame_sent();
             // (Its first frame, before any of its scripts ran: what its next visit is shown at once. Not one whose texts wait
             // for their font, not seen or in another: the next visit has its fonts from this one, and keeps its own.)
             #[cfg(any(target_os = "macos", windows))]
