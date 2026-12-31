@@ -147,6 +147,21 @@ pub fn frame_message(kind: &str, channel: &str, payload: &str) -> String {
     )
 }
 
+/// The address a page's native logic asks to be opened outside, in the user's own browser: `{"do":"open","url":"https://…"}`
+/// on the channel `window`, `{"do":"star",…}` on `sites`. A native page has no other way: a press on its links goes to its
+/// logic alone. Of the web alone (a mail, a file, another program's address: None).
+fn opens_outside(channel: &str, payload: &str) -> Option<String> {
+    let asks = match channel {
+        "window" => "open",
+        "sites" => "star",
+        _ => return None,
+    };
+    let said = payload.starts_with('{').then(|| json::parse(payload))??;
+    let url = said.get("url")?.str()?;
+    let web = ["https://", "http://"].iter().any(|scheme| url.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme)));
+    (web && said.get("do")?.str()? == asks).then(|| url.to_owned())
+}
+
 /// The channel and payload of a message of `kind` that `frame_message` wrote (or a JS page posted as
 /// `{froglet: kind, channel, payload}`, both texts), its sender's origin line taken off; None for any other message.
 pub fn read_frame_message(kind: &str, text: &str) -> Option<(String, String)> {
@@ -2235,6 +2250,9 @@ impl FrogletWorld {
         } else if crate::electron::active() {
             let message = format!("{{\"t\":\"send\",\"ch\":{},\"a\":[{}]}}", json::quote(&channel), json::quote(&payload));
             crate::electron::send_from_page(&message);
+        } else if let Some(url) = opens_outside(&channel, &payload) {
+            // (As a script's window.open: on the user's press, one for each: scripts.rs's `open`.)
+            crate::scripts::host_op("open", &format!("{{\"url\":{}}}", json::quote(&url)));
         } else if channel == "window" && crate::app_window::ask(&payload) {
         } else if channel == "sites" && crate::web_sites::ask(&payload) {
         } else {

@@ -1102,6 +1102,13 @@ one (its page turns blue), 100.0000 %; a page whose script, on a click, puts a n
 removes one and adds one, after a click in the first (kept blue, unreloaded), 100.0000 % (48.6 % against the page before
 the script); the real `frog add lilyframe.webview` / `frog remove` turn it on and off.
 
+## An address opened in the user's browser, by a native page
+
+A native page's links go to its logic alone. `send("window", "{\"do\":\"open\",\"url\":\"https://example.com/\"}")` opens an
+address in the user's own browser: `http` and `https` alone, no user name in it, 2,048 characters at most, within the 5 seconds
+after a press or a key, one address for each. Anything else is dropped. (`{"do":"star","url":…}` on `sites` is the same.) A
+page of the web shown by `web-views` has no such channel. Test: `froglight/tests/opens.py`, which opens no browser.
+
 ## Pages of the web in a native page's window (`--grant web-views`)
 
 macOS on Apple's processors, and a FrogLight built with `--features web-views` (off by default: an application that shows
