@@ -1502,23 +1502,26 @@ pub(crate) fn gap_width(font: &Font, style: &TextStyle, gap: &str, x: f64, stops
     setter.gap_between(gap, x, stops.unwrap_or_else(|| setter.stops()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many bytes of words were measured (`Setter::measured`): what a test counts.
+    pub(crate) static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The width of `text` set as one word in `font` with `style`.
 pub(crate) fn word_width(font: &Font, style: &TextStyle, text: &str) -> f64 {
     Setter::new(font, style).word_width(text)
 }
 
-/// Where a word of `text`, `width` wide, breaks to fit `room` (`overflow-wrap`): the length in bytes of its start
-/// that stays (`Setter::split_word`); `None` when it cannot break.
-pub(crate) fn split_point(font: &Font, style: &TextStyle, text: &str, width: f64, room: f64) -> Option<usize> {
-    let word = Word {
-        text,
-        width,
-        joiner: 0.0,
-        spaced: false,
-        kept: 0.0,
-        tabs: "",
-    };
-    Setter::new(font, style).split_word(&word, room).map(|(head, _)| head.text.len())
+/// Where a word of `text` breaks to fit `room` (`overflow-wrap`): the length in bytes of its start that stays
+/// (`Setter::split_word`); `None` when it cannot break.
+pub(crate) fn split_point(font: &Font, style: &TextStyle, text: &str, room: f64) -> Option<usize> {
+    Setter::new(font, style).split_at(text, room)
+}
+
+/// The widths of the two parts of the word `text`, `width` wide, cut after its first `head` bytes (`Setter::cut_widths`).
+pub(crate) fn cut_widths(font: &Font, style: &TextStyle, text: &str, width: f64, head: usize) -> (f64, f64) {
+    Setter::new(font, style).cut_widths(text, width, head)
 }
 
 /// Whether `text` is nothing but white space and zero-width spaces: it may hold no word.
@@ -2231,16 +2234,33 @@ impl<'a> Setter<'a> {
 
     /// The width of `text` as a word: its characters' advances and the kerning between them.
     pub(crate) fn word_width(&self, text: &str) -> f64 {
+        self.measured(text).0
+    }
+
+    /// `word_width`, and the character the one after `text` is beside.
+    fn measured(&self, text: &str) -> (f64, Option<char>) {
+        #[cfg(test)]
+        MEASURED.set(MEASURED.get() + text.len());
         let mut characters = text.chars();
         let Some(mut last) = characters.next() else {
-            return 0.0;
+            return (0.0, None);
         };
         let mut width = self.character(last);
         for character in characters {
             width += self.kern(last, character) + self.character(character);
             last = self.passed(last, character);
         }
-        width
+        (width, Some(last))
+    }
+
+    /// The widths of the two parts of `word`, `width` wide, cut at `at`: its start's, and the rest's, which keeps what the
+    /// word's width has past its characters (the kerning with the next text). The rest is what the start leaves, not
+    /// measured: a word of many lines is cut at each, and was measured to its end each time.
+    fn cut_widths(&self, word: &str, width: f64, at: usize) -> (f64, f64) {
+        let (head, rest) = word.split_at(at);
+        let (before, last) = self.measured(head);
+        let between = last.zip(rest.chars().next()).map_or(0.0, |(last, next)| self.kern(last, next));
+        (before, width - before - between)
     }
 
     /// The character the one after `character` is beside, `last` being before it: `character`, or with `text-autospace` the
@@ -2250,19 +2270,40 @@ impl<'a> Setter<'a> {
     }
 
     /// A word wider than `room` broken where it overflows (`overflow-wrap`, CSS Text 3 §5.5): its longest start that
-    /// fits (at least its first character, never before a combining mark nor around a joiner), and the rest, which
-    /// keeps what the word's width has past its characters (the kerning with the next text). `None` when it cannot
-    /// break.
+    /// fits (at least its first character, never before a combining mark nor around a joiner), and the rest (`cut_widths`).
+    /// `None` when it cannot break.
     pub(crate) fn split_word<'t>(&self, word: &Word<'t>, room: f64) -> Option<(Word<'t>, Word<'t>)> {
+        let at = self.split_at(word.text, room)?;
+        let (head, rest) = word.text.split_at(at);
+        let (before, after) = self.cut_widths(word.text, word.width, at);
+        Some((
+            Word {
+                text: head,
+                width: before,
+                ..*word
+            },
+            Word {
+                text: rest,
+                width: after,
+                joiner: 0.0,
+                spaced: false,
+                kept: 0.0,
+                tabs: "",
+            },
+        ))
+    }
+
+    /// Where `split_word` cuts `word`.
+    fn split_at(&self, word: &str, room: f64) -> Option<usize> {
         let fits = |width: f64| ceil_unit(width) <= room + unit() + FIT_EPSILON;
-        let mut characters = word.text.char_indices();
+        let mut characters = word.char_indices();
         let (_, mut last) = characters.next()?;
         // The width of the start before `character`, and the last place a break may go whose start fits (the first
         // place at all when none does).
         let mut width = self.character(last);
         let mut cut: Option<usize> = None;
         for (index, character) in characters {
-            if !joined(&word.text[..index], last, character) {
+            if !joined(&word[..index], last, character) {
                 if fits(width) || cut.is_none() {
                     cut = Some(index);
                 }
@@ -2273,23 +2314,7 @@ impl<'a> Setter<'a> {
             width += self.kern(last, character) + self.character(character);
             last = character;
         }
-        let (head, rest) = word.text.split_at(cut?);
-        let extra = word.width - self.word_width(word.text);
-        Some((
-            Word {
-                text: head,
-                width: self.word_width(head),
-                ..*word
-            },
-            Word {
-                text: rest,
-                width: self.word_width(rest) + extra,
-                joiner: 0.0,
-                spaced: false,
-                kept: 0.0,
-                tabs: "",
-            },
-        ))
+        cut
     }
 
     /// The widest of a word's clusters (`joins`), each on a line of its own.
