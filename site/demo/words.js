@@ -1,8 +1,8 @@
 // The words of the technical demo's page, in English and in French. What depends on a file (address, size, SHA-256, script) is in builds.json.
 export const words = {
   en: {
-    title: 'Welcome to LilyFrame, the technical demo',
-    h1: 'The technical demo, <i>on your computer.</i>',
+    title: 'Welcome to LilyFrame, the tech demo',
+    h1: 'The tech demo, <i>on your computer.</i>',
     lead: '<b>Welcome to LilyFrame</b> is an app that you visit. A frog swims through a film computed as you watch, the page comes apart in 3D, and C, Rust and Froglet race on your own machine.',
     end: 'And the end is better seen than told.',
     drawn: 'LilyFrame draws all of it.',

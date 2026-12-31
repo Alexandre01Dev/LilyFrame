@@ -110,7 +110,6 @@ for (const t0 = performance.now(); perf.why === 'the beginning' && performance.n
 // A link to the editor should not wait for the full illustration above it.
 if (aim?.id === 'start') void bring('start')
 page.pond = await script('./top/top.js').then(() => ({})).catch(e => { console.warn('top: the first screen stays still,', e); return {} }); visibility()
-import('./ask/ask.js').then(a => a.ask($('#pond'), { lang })).catch(e => console.warn('ask: not shown,', e))
 await rest()
 for (const id in WHERE) { const e = $('#' + id); away.observe(e); perf.near(e, () => { wanted.add(id); next() }, '1100px 0px') }
 if (aim && WHERE[aim.id]) { await bring(aim.id); if (performance.now() - moved > 300 || Math.abs(aim.getBoundingClientRect().top) < innerHeight) aim.scrollIntoView() }

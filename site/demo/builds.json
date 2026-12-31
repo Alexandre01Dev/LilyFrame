@@ -9,19 +9,19 @@
    "ready": true,
    "least": "13",
    "zip": "https://github.com/Alexandre01Dev/LilyFrame/releases/download/demo-1/welcome-to-lilyframe-macos-arm64.zip",
-   "bytes": 14915514,
-   "sha256": "ae79cc990661e8051ecca36cf76824f2192823c0710f208d6aaea5009e8a3210",
+   "bytes": 14932841,
+   "sha256": "385fca24a110fe9386450afe0c98d9dccc58a8cdb94c72ef684979da6e15dcf5",
    "command": "curl -fLO https://github.com/Alexandre01Dev/LilyFrame/releases/download/demo-1/try-macos.sh && sh try-macos.sh",
    "scriptAddress": "https://github.com/Alexandre01Dev/LilyFrame/releases/download/demo-1/try-macos.sh",
-   "scriptSha256": "6085c011d793ac0e61b029d83736c088e782f819304c80ceec76f206a1479f27",
+   "scriptSha256": "5a170c4e37aff8c5a5d671b1df4cf6d947a18661e2cf64a6c2819b75b29765c1",
    "script": [
     [
-     "#!/bin/sh\n# Welcome to LilyFrame, for a Mac with an Apple processor. What this script does, and nothing else:\n#   1. takes the application's zip from GitHub (or the one you name: sh try-macos.sh <file.zip>)\n#   2. compares it with the SHA-256 written below, and stops if it is not the same file\n#   3. if a browser downloaded the zip, takes macOS's « downloaded from the Internet » mark off this application, and off it alone\n#   4. puts « Welcome to LilyFrame.app » in the Applications folder of your home\n#   5. opens it\n# The application is not signed by an Apple developer account yet: with that mark, macOS would refuse to open it.\n# Nothing is installed elsewhere, nothing asks for your password. To remove it, put ~/Applications/Welcome to LilyFrame.app in the Bin.",
+     "#!/bin/sh\n# Welcome to LilyFrame, for a Mac with an Apple processor. What this script does, and nothing else:\n#   1. takes the application's zip from GitHub (or the one you name: sh try-macos.sh <file.zip>)\n#   2. compares it with the SHA-256 written below, and stops if it is not the same file\n#   3. if a browser downloaded the zip, takes macOS's « downloaded from the Internet » mark off this application, and off it alone\n#   4. puts « Welcome to LilyFrame.app » in the Applications folder of your home\n#   5. opens it\n# The application is not signed by an Apple developer account yet: with that mark, macOS would refuse to open it.\n# Nothing is installed elsewhere, nothing asks for your password. To remove it, put ~/Applications/Welcome to LilyFrame.app in the Trash.",
      "What it does, in its own words.",
      "Ce qu’il fait, dit par lui-même."
     ],
     [
-     "set -eu\naddress=\"https://github.com/Alexandre01Dev/LilyFrame/releases/download/demo-1/welcome-to-lilyframe-macos-arm64.zip\"\nsha256=\"ae79cc990661e8051ecca36cf76824f2192823c0710f208d6aaea5009e8a3210\"\nname=\"Welcome to LilyFrame.app\"\nsay() { printf '%s\\n' \"$*\"; }\nstop() { say \"Stopped: $*\" >&2; exit 1; }",
+     "set -eu\naddress=\"https://github.com/Alexandre01Dev/LilyFrame/releases/download/demo-1/welcome-to-lilyframe-macos-arm64.zip\"\nsha256=\"385fca24a110fe9386450afe0c98d9dccc58a8cdb94c72ef684979da6e15dcf5\"\nname=\"Welcome to LilyFrame.app\"\nsay() { printf '%s\\n' \"$*\"; }\nstop() { say \"Stopped: $*\" >&2; exit 1; }",
      "The address of the zip, the SHA-256 it must have, and two small helpers. <b>set -eu</b> stops the script at the first fault.",
      "L’adresse du zip, le SHA-256 qu’il doit avoir, et deux petites aides. <b>set -eu</b> arrête le script à la première erreur."
     ],
