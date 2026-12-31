@@ -97,6 +97,8 @@ struct Shadow {
     scissor_test: bool,
     rasterizer_discard: bool,
     color_mask: [bool; 4],
+    /// DEPTH_TEST and STENCIL_TEST: without either, nothing drawn reads or writes the depth and the stencil.
+    tests: [bool; 2],
     depth_mask: bool,
     stencil_mask: [u32; 2],
     clear_color: [f32; 4],
@@ -120,6 +122,11 @@ pub struct AngleExec {
     asleep: bool,
     color: u32,
     depth_stencil: u32,
+    /// The drawing buffer has its depth and stencil: made once the page reads or writes them (`deepen`), and let go of when
+    /// it has not for `SHALLOW_AFTER` pictures. Always, off macOS.
+    deep: bool,
+    /// Pictures since the page last did.
+    shallow_for: u32,
     present: Option<Shared>,
     /// The surfaces its pictures are handed over in, one after the other (`present_shared`).
     #[cfg(target_os = "macos")]
@@ -140,6 +147,9 @@ pub struct AngleExec {
     /// The WebGL extensions given (their GL extensions requested).
     enabled: Vec<&'static str>,
 }
+
+/// Pictures without a use of its depth or stencil before the drawing buffer has none.
+const SHALLOW_AFTER: u32 = 240;
 
 /// WebGL's extensions and the GL extensions each needs (all must be requestable), per version.
 const EXTENSIONS: &[(&str, u8, &[&str])] = &[
@@ -202,6 +212,8 @@ impl AngleExec {
             asleep: false,
             color: 0,
             depth_stencil: 0,
+            deep: !cfg!(target_os = "macos"),
+            shallow_for: 0,
             present: None,
             #[cfg(target_os = "macos")]
             turns: Vec::new(),
@@ -302,13 +314,31 @@ impl AngleExec {
             } else {
                 (gl.FramebufferTexture2D)(0x8D40, 0x8CE0, 0x0DE1, t, 0);
             }
+            self.attach_depth();
+            let ok = (gl.CheckFramebufferStatus)(0x8D40) == 0x8CD5;
+            (gl.BindFramebuffer)(0x8CA9, self.fb_name(self.shadow.draw_fb));
+            (gl.BindFramebuffer)(0x8CA8, self.fb_name(self.shadow.read_fb));
+            ok
+        }
+    }
+
+    /// The drawing buffer's depth and stencil made and attached at its size, when the page has used them; else none. (The
+    /// context is current and the drawing buffer bound; its renderbuffer's binding is put back.)
+    ///
+    /// # Safety
+    /// As said.
+    unsafe fn attach_depth(&mut self) {
+        let (gl, s) = (self.gl(), self.surface);
+        let (w, h) = (s.width.max(1), s.height.max(1));
+        // SAFETY: the caller's.
+        unsafe {
             let ds = match (s.depth, s.stencil) {
                 (true, true) => 0x88F0,  // DEPTH24_STENCIL8
                 (true, false) => 0x81A6, // DEPTH_COMPONENT24
                 (false, true) => 0x8D48, // STENCIL_INDEX8
                 _ => 0,
             };
-            if ds != 0 {
+            if ds != 0 && self.deep {
                 let mut r = 0;
                 (gl.GenRenderbuffers)(1, &mut r);
                 self.depth_stencil = r;
@@ -328,11 +358,83 @@ impl AngleExec {
             } else {
                 (gl.FramebufferRenderbuffer)(0x8D40, 0x821A, 0x8D41, 0);
             }
-            let ok = (gl.CheckFramebufferStatus)(0x8D40) == 0x8CD5;
-            (gl.BindFramebuffer)(0x8CA9, self.fb_name(self.shadow.draw_fb));
-            (gl.BindFramebuffer)(0x8CA8, self.fb_name(self.shadow.read_fb));
-            ok
         }
+    }
+
+    /// The page is about to read or write the drawing buffer's depth or stencil: given to it now if it has none yet, clear.
+    /// (A picture of 1920x1200 has 11 MB of them, and a page that draws a shader over its canvas, or sprites, uses neither,
+    /// though WebGL gives a canvas a depth unless told otherwise.)
+    fn deepen(&mut self) {
+        self.shallow_for = 0;
+        if self.deep {
+            return;
+        }
+        self.deep = true;
+        if self.asleep || !(self.surface.depth || self.surface.stencil) {
+            return;
+        }
+        let (gl, sh) = (self.gl(), &self.shadow);
+        let (depth_mask, stencil_mask, clear_depth, clear_stencil) = (sh.depth_mask, sh.stencil_mask, sh.clear_depth, sh.clear_stencil);
+        let (scissor, discard, draw, read) = (sh.scissor_test, sh.rasterizer_discard, sh.draw_fb, sh.read_fb);
+        // SAFETY: the context is current; every piece of state changed is put back from the shadow.
+        unsafe {
+            (gl.BindFramebuffer)(0x8D40, self.fb);
+            self.attach_depth();
+            if scissor {
+                (gl.Disable)(0x0C11);
+            }
+            if discard {
+                (gl.Disable)(0x8C89);
+            }
+            (gl.DepthMask)(1);
+            (gl.StencilMaskSeparate)(0x0408, !0);
+            (gl.ClearDepthf)(1.0);
+            (gl.ClearStencil)(0);
+            (gl.Clear)(0x0100 | 0x0400);
+            (gl.ClearDepthf)(clear_depth);
+            (gl.ClearStencil)(clear_stencil);
+            (gl.StencilMaskSeparate)(0x0404, stencil_mask[0]);
+            (gl.StencilMaskSeparate)(0x0405, stencil_mask[1]);
+            (gl.DepthMask)(depth_mask as u8);
+            if discard {
+                (gl.Enable)(0x8C89);
+            }
+            if scissor {
+                (gl.Enable)(0x0C11);
+            }
+            (gl.BindFramebuffer)(0x8CA9, self.fb_name(draw));
+            (gl.BindFramebuffer)(0x8CA8, self.fb_name(read));
+        }
+    }
+
+    /// The drawing buffer was just cleared after a picture: its depth and stencil go when the page has not used them for a
+    /// while.
+    fn shallow(&mut self) {
+        if cfg!(not(target_os = "macos")) || !self.deep || self.depth_stencil == 0 {
+            return;
+        }
+        if self.shadow.tests.contains(&true) {
+            self.shallow_for = 0;
+            return;
+        }
+        self.shallow_for += 1;
+        if self.shallow_for < SHALLOW_AFTER {
+            return;
+        }
+        self.deep = false;
+        let (gl, sh) = (self.gl(), &self.shadow);
+        // SAFETY: the context is current; the bindings changed are put back from the shadow. (Taken off the framebuffer
+        // first: it would live as long as it.)
+        unsafe {
+            (gl.BindFramebuffer)(0x8D40, self.fb);
+            for at in [0x8D00, 0x8D20] {
+                (gl.FramebufferRenderbuffer)(0x8D40, at, 0x8D41, 0);
+            }
+            (gl.DeleteRenderbuffers)(1, &self.depth_stencil);
+            (gl.BindFramebuffer)(0x8CA9, self.fb_name(sh.draw_fb));
+            (gl.BindFramebuffer)(0x8CA8, self.fb_name(sh.read_fb));
+        }
+        self.depth_stencil = 0;
     }
 
     /// The drawing buffer's attachments deleted: some 40 MB for a window's, four samples a pixel with their depths.
@@ -552,6 +654,7 @@ impl Executor for AngleExec {
     fn rest(&mut self, empty: bool, _last: bool) {
         if empty && !self.asleep {
             self.drop_buffers();
+            self.deep = self.shadow.tests.contains(&true);
         }
         let last = self.last;
         self.turns.retain(|s| s.in_use() || s.name().1 == last);
@@ -574,6 +677,15 @@ impl Executor for AngleExec {
         let gl = self.gl();
         let (n, ty) = shape(pname);
         out.clear();
+        // (The drawing buffer's own, whether it has them yet or not. DEPTH_BITS, STENCIL_BITS.)
+        if !self.deep && self.shadow.draw_fb == 0 && matches!(pname, 0x0D56 | 0x0D57) {
+            out.push(match pname {
+                0x0D56 if self.surface.depth => 24.0,
+                0x0D57 if self.surface.stencil => 8.0,
+                _ => 0.0,
+            });
+            return;
+        }
         // SAFETY: the context is current; each query writes at most 16 values (COMPRESSED_TEXTURE_FORMATS: its count).
         unsafe {
             match ty {
@@ -780,6 +892,7 @@ impl Executor for AngleExec {
             }
             (gl.BindFramebuffer)(0x8CA9, self.fb_name(sh.draw_fb));
         }
+        self.shallow();
     }
 
     fn create(&mut self, kind: Kind) -> Name {
@@ -857,6 +970,12 @@ impl Executor for AngleExec {
     }
 
     fn state(&mut self, s: State) {
+        if let State::Enable(cap @ (0x0B71 | 0x0B90), on) = s {
+            self.shadow.tests[(cap == 0x0B90) as usize] = on;
+            if on {
+                self.deepen();
+            }
+        }
         let gl = self.gl();
         let sh = &mut self.shadow;
         // SAFETY: the context is current; values the front end checked.
@@ -1163,6 +1282,9 @@ impl Executor for AngleExec {
     }
 
     fn blit(&mut self, s: [i32; 4], d: [i32; 4], mask: u32, filter: u32) {
+        if mask & (0x0100 | 0x0400) != 0 && (self.shadow.read_fb == 0 || self.shadow.draw_fb == 0) {
+            self.deepen();
+        }
         // SAFETY: the context is current.
         unsafe { (self.gl().BlitFramebuffer)(s[0], s[1], s[2], s[3], d[0], d[1], d[2], d[3], mask, filter) };
     }
@@ -1435,11 +1557,20 @@ impl Executor for AngleExec {
     }
 
     fn clear(&mut self, mask: u32) {
+        // (To what it is given with, a depth it does not have yet needs nothing.)
+        let sh = &self.shadow;
+        if sh.draw_fb == 0 && (mask & 0x0100 != 0 && sh.clear_depth != 1.0 || mask & 0x0400 != 0 && sh.clear_stencil != 0) {
+            self.deepen();
+        }
         // SAFETY: the context is current.
         unsafe { (self.gl().Clear)(mask) };
     }
 
     fn clear_buffer(&mut self, buffer: u32, draw_buffer: i32, v: Value4, stencil: i32) {
+        // (All but a colour.)
+        if buffer != 0x1800 && self.shadow.draw_fb == 0 {
+            self.deepen();
+        }
         let gl = self.gl();
         // SAFETY: the context is current; four values.
         unsafe {

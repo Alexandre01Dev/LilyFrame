@@ -926,9 +926,9 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
             }
             // Its own policies, else (a page without an answer of its own) those of the page it is in.
             if let Some(w) = world::World::of(js) {
-                *w.connects.borrow_mut() = match (&policies, first) {
-                    (Some(said), _) => net::csp::Connects::of(said, policies_of.as_deref().or(href.as_deref()).unwrap_or_default()),
-                    (None, Some(first)) => first.connects.borrow().clone(),
+                *w.policies.borrow_mut() = match (&policies, first) {
+                    (Some(said), _) => net::csp::Policies::of(said, policies_of.as_deref().or(href.as_deref()).unwrap_or_default()),
+                    (None, Some(first)) => first.policies.borrow().clone(),
                     (None, None) => Default::default(),
                 };
             }

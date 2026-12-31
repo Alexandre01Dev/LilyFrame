@@ -2375,6 +2375,7 @@
     if (gone || scriptless(N.main())) return;
     let code = href.trim().slice(11), text;
     try { code = decodeURIComponent(code); } catch { /* as it is written */ }
+    if (textRefused('address', code)) return;
     try { text = evalScript(code, 'javascript: URL'); } catch (e) { reportException(e); return; }
     if (typeof text !== 'string') return;
     const { open, write, close } = Document.prototype;

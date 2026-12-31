@@ -41,13 +41,15 @@ const open = async (url) => {
   if (!(await Promise.race([load.then(() => true), rest(4000)]))) throw new Error(`${url} did not load`);
 };
 const { cases, asks, plain, asked, selves } = await fixture.site();
-const found = { browser: Browser, text: {}, told: {}, says: {}, selves: [] };
+const found = { browser: Browser, text: {}, told: {}, says: {}, selves: [], saysOfText: {} };
 for (const { name, url } of cases) {
   await open(url);
   await ask('Runtime.evaluate', { expression: fixture.PRESS });
   await rest(250);
   const { result } = await ask('Runtime.evaluate', { expression: 'JSON.stringify([ran, told])' });
   [found.text[name], found.told[name]] = JSON.parse(result.value);
+  // (The lines of each kind of text, by its directive or the one that stands for it.)
+  if (['self (header)', 'default-src (header)', 'nonce (header)', 'hashes of attributes (header)', 'elements and attributes (header)'].includes(name)) found.saysOfText[name] = [...new Set(lines.map(plain).filter((line) => /Content Security Policy/.test(line)))];
 }
 for (const { name, url } of asks) {
   await open(url);

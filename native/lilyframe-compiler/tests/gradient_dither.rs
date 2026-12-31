@@ -1,7 +1,7 @@
 //! Gradients dithered as Edge's GPU raster dithers them (the C# host's 4baaf022): Skia's 8×8 table at each pixel's
 //! place on the page's raster tiles, colours cut to half floats.
 
-use lilyframe_compiler::gradient::{Gradient, dither_at, dither_indices, dither_phase, next_tile, raster_tiles, tile_coordinate};
+use lilyframe_compiler::gradient::{Gradient, dither_at, dither_indices, dither_phase, raster_tiles, tile_coordinate, to_next_tile};
 
 #[test]
 fn raster_tiles_as_chromium_cuts_a_viewport() {
@@ -18,8 +18,15 @@ fn tile_coordinates_step_back_where_a_tile_starts() {
     assert_eq!(tile_coordinate(255, 254), 1);
     assert_eq!(tile_coordinate(508, 254), 254);
     assert_eq!(tile_coordinate(509, 254), 1);
-    assert_eq!(next_tile(0, 254), 255);
-    assert_eq!(next_tile(255, 254), 509);
+    assert_eq!(to_next_tile(0, 254), 255);
+    assert_eq!(to_next_tile(255, 254), 254);
+    // A picture put as far as a coordinate goes: the next tile is past it, and still ahead.
+    for c in [i32::MAX, i32::MAX - 1, i32::MIN, 1 << 30] {
+        assert!(to_next_tile(c, 254) > 0, "{c}");
+        let (start, next, tile) = dither_phase(c, 64, 254);
+        assert!((0..8).contains(&start) && next < 64 && tile == 254, "{c}: {start} {next}");
+        assert_eq!(dither_indices(64, (start, next, tile)).len(), 64);
+    }
     // No tiles: the coordinate itself.
     assert_eq!(tile_coordinate(1000, 0), 1000);
 }

@@ -20,9 +20,8 @@ use crate::surface::Drain;
 pub mod cors;
 // The bridge's own too: which address a word of a Content-Security-Policy stands for.
 #[rustfmt::skip]
-#[path = "../../../lilyframe-jsbridge/src/net/csp.rs"]
-#[allow(dead_code)]
-pub mod csp;
+#[path = "../../../lilyframe-jsbridge/src/net/source.rs"]
+pub mod source;
 pub use super::url;
 pub use super::url::{Host, Url};
 

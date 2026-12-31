@@ -1,11 +1,11 @@
 //! What a document's Content-Security-Policy lets it ask for: each request, at every address it is sent on to, by the
-//! directive of what it is for. The matcher is the bridge's (its net/csp.rs, for what its own network asks); the lists and
+//! directive of what it is for. The matcher is the bridge's (its net/source.rs); the lists and
 //! their order are those of unbound-electron's lib/electron/csp.cjs, and all three are held to one table of what Chromium does.
 //!
 //! Not judged here, for only the page knows: an inline script, and what a nonce, a hash or 'strict-dynamic' may let through.
 //! Nor a policy that is written in the document itself (`<meta http-equiv>`).
 
-use super::super::net::csp::lets;
+use super::super::net::source::lets;
 use super::super::net::{Head, Url};
 use super::fetch::Destination;
 
@@ -50,6 +50,12 @@ fn judged(destination: Destination, form: bool) -> Option<(&'static str, &'stati
 fn of_the_page(word: &str) -> bool {
     let word = word.to_ascii_lowercase();
     ["'nonce-", "'sha256-", "'sha384-", "'sha512-"].iter().any(|start| word.starts_with(start)) || word == "'strict-dynamic'"
+}
+
+/// The policies of an answer as one text.
+pub fn text(head: &Head) -> String {
+    let all: Vec<&str> = head.headers.iter().filter(|(name, _)| name == "content-security-policy").map(|(_, v)| v.as_str()).collect();
+    all.join(", ")
 }
 
 impl Policies {

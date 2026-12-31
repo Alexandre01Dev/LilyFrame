@@ -10,6 +10,9 @@ that ask nothing of anybody are in the commits. Newest first.
 - **A page's Content-Security-Policy is applied.** It was read and never held. What it refuses is no longer asked for, over the
   main process or the bridge's own network (another site's `fetch`, `XMLHttpRequest`, `WebSocket`), at each redirect; the
   console says so in Chromium's words.
+  **So are the scripts written in the page itself:** an inline `<script>`, an `onclick="…"`, a `javascript:` link no longer run under a
+  list without `'unsafe-inline'`, their nonce or their hash. A page whose own policy forbids its own inline scripts stops working
+  there, as it does in Chromium. What the application itself runs (`executeJavaScript`, a preload) is not held to it.
   *Do:* open your pages once and read the console. `UNBOUND_ELECTRON_TRACE_POLICY=1` says what the main process would refuse and
   refuses nothing, there or in the bridge.
 - **Only your own pages read your own scheme whole.** The scripts of any page of the web you showed read all a `protocol.handle`
@@ -48,3 +51,8 @@ that ask nothing of anybody are in the commits. Newest first.
 
 - **`@counter-style`:** a text longer than 120 characters is left to the style's fallback, as in Chromium.
 - **`stroke-dasharray`:** 100,000 dashes at most for a whole shape.
+- **A picture has 2,000,000 shapes at most**, 128 MB of them. A page that asks for more is drawn without those past them, and its
+  console says so once.
+- **A gradient goes no further than 16,384 pixels a side, and is stretched past them**, but one that goes down a tall box, drawn
+  row for row whatever its height. Behind a page taller than 8,192 px on a screen of two pixels a point, its stripes and edges
+  were blurred and its first row took the last one's colour: they are exact now.

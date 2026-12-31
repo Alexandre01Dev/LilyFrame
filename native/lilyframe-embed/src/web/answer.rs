@@ -963,7 +963,7 @@ impl Web {
         }
         let text = |path: &std::path::Path| quote(&path.to_string_lossy());
         Ok(format!(
-            r#"{{"frame":{},"url":{},"file":{},"root":{root},"base":{},"files":{},"status":{},"referrer":{},"disk":{{"root":{root},"folder":{},"keeps":false}}}}"#,
+            r#"{{"frame":{},"url":{},"file":{},"root":{root},"base":{},"files":{},"status":{},"referrer":{},"policies":{},"disk":{{"root":{root},"folder":{},"keeps":false}}}}"#,
             due.frame,
             quote(&format!("{}{}", answer.url.href(), answer.fragment)),
             text(&written.file),
@@ -971,6 +971,7 @@ impl Web {
             text(&files.root(&answer.url)),
             answer.head.status,
             quote(&answer.referrer),
+            quote(&csp::text(&answer.head)),
             text(&files.fonts()),
             root = text(&written.root),
         ))
@@ -1264,7 +1265,7 @@ fn visit_to(
     let is_page = matches!(text::kind(&head).0.as_str(), "text/html" | "application/xhtml+xml");
     let sound = is_page && fetch::may_run(&head) && !sandboxed && !plain;
     let bound = sound && web.allows.get().is_some_and(|allows| allows(&url.origin()));
-    let init = init(web, &whole, &page, &url, &files, &written.root, &place, &referrer, bound);
+    let init = init(web, &whole, &page, &url, &files, &written.root, &place, &referrer, bound, &csp::text(&head));
     let at_home = home.is_some();
     let policies = Policies::of(&head, &url);
     let no_store = head.header("cache-control").is_some_and(|v| v.split(',').any(|w| w.trim().eq_ignore_ascii_case("no-store")));
@@ -1312,6 +1313,7 @@ fn init(
     place: &Place,
     referrer: &str,
     bound: bool,
+    policies: &str,
 ) -> String {
     let path = |path: &std::path::Path| quote(&path.to_string_lossy());
     let root = path(root);
@@ -1322,6 +1324,8 @@ fn init(
         format!(r#""url":{},"page":{}"#, quote(whole), quote(page)),
         format!(r#""schemeSite":{{"root":{root},"base":{},"files":{}}}"#, quote(&url.origin()), path(&files.root(url))),
         format!(r#""disk":{{"root":{root},"folder":{},"keeps":false}}"#, path(&place.fonts())),
+        // (Its own process holds to them what it alone sees: the scripts in its markup.)
+        format!(r#""policies":{}"#, quote(policies)),
         format!(r#""network":true,"restFiles":"off","referrer":{},"userAgent":{}"#, quote(referrer), quote(web.user_agent)),
         format!(r#""locale":{},"standardSchemes":[],"secureSchemes":[]"#, quote(lilyframe_host::language::system())),
         format!(r#""preload":{}"#, quote(&script)),

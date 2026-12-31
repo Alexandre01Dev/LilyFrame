@@ -1538,6 +1538,8 @@
       name = module ? currentURL().split('#')[0] + '#inline-module-' + ++inlineModules : inlineName(id);
       if (module) inlineNames.add(name);
       code = text ?? N.string(id, 4);
+      // (No event says so to the page: HTML's « prepare the script element » ends there.)
+      if (textRefused('script', code, N.getAttr(id, 'nonce'), nested || put !== undefined)) { currentScript = previous; return false; }
     }
     importsSay(id, name, module);
     const outer = foreignRuns;

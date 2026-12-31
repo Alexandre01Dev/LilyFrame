@@ -18,8 +18,26 @@ pub const MAX_DASHES_PER_SIDE: i64 = 8192;
 /// is drawn as one solid band where it shows. What is left is the frame's `DrawList::dash_budget`.
 pub const DASHES_PER_FRAME: u32 = 1 << 18;
 
+/// The most columns (or rows) a pixel wide one side is drawn in where it is cut on its corners' diagonals: more than any
+/// window has, so one drawn whole (inside a transformation) is alone in reaching it; its columns are then wider. (A table
+/// of `border=2147483647` asked for as many rectangles, twice: the memory of the machine.)
+const MOST_COLUMNS: i64 = 8192;
+
+/// The columns a pixel wide to draw of a side `thickness` wide whose outer edge is at `edge`, inwards forward or back: those
+/// that reach `seen` (from, to), each `step` pixels wide.
+fn seen_columns(edge: f32, thickness: f32, forward: bool, seen: Option<(f32, f32)>) -> (std::ops::Range<i64>, usize) {
+    let count = thickness.ceil() as i64;
+    let (mut first, mut last) = (0, count);
+    if let Some((from, to)) = seen {
+        let (near, far) = if forward { (from - edge, to - edge) } else { (edge - to, edge - from) };
+        (first, last) = ((near.floor() as i64 - 1).clamp(0, count), (far.ceil() as i64 + 1).clamp(0, count));
+    }
+    let drawn = (last - first).max(0);
+    (first..first + drawn, (drawn as u64).div_ceil(MOST_COLUMNS as u64).max(1) as usize)
+}
+
 /// A border of `sides` on the border box `rect`, widths top, right, bottom, left; sides meet on the corners' diagonals.
-/// Dashes and dots are drawn where they reach `view` (the window and its margin, in the list's coordinates), all of
+/// Dashes and dots, and the rows of a corner's diagonal, are drawn where they reach `view` (the window and its margin, in the list's coordinates), all of
 /// them when it is None (inside a transformation), at most [`MAX_DASHES_PER_SIDE`] a side.
 pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &BorderSides, view: Option<Rect>) {
     let mut outer = [0f32; 4];
@@ -38,12 +56,12 @@ pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &B
         };
     }
     let outer_widths = [0, 1, 2, 3].map(|i| if banded[i] { outer[i] } else { 0.0 });
-    ring(list, rect, outer_widths, outer_color);
+    ring(list, rect, outer_widths, outer_color, view);
     let inner = [0, 1, 2, 3].map(|i| if banded[i] { widths[i] - inner_from[i] } else { 0.0 });
     if inner.iter().any(|&w| w > 0.0) {
         let b = |i: usize| if banded[i] { inner_from[i] } else { 0.0 };
         let inside = Rect::new(rect.x + b(3), rect.y + b(0), rect.w - b(3) - b(1), rect.h - b(0) - b(2));
-        ring(list, inside, inner, inner_color);
+        ring(list, inside, inner, inner_color, view);
     }
     for i in 0..4 {
         if widths[i] <= 0.0 || !matches!(sides[i].line, BorderLine::Dashed | BorderLine::Dotted) {
@@ -64,16 +82,18 @@ pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &B
 /// bottom rows cut on the corners' diagonals. A left or right band beside a top or bottom one it does not hide (of
 /// another colour, not opaque: a transparent one, as in a triangle drawn with borders) is cut on the diagonal too, as
 /// Chromium cuts every side.
-pub fn ring(list: &mut DrawList, rect: Rect, w: [f32; 4], colors: [u32; 4]) {
+/// Those of its rows that reach `view` are drawn (all with None, as `border_sides`).
+pub fn ring(list: &mut DrawList, rect: Rect, w: [f32; 4], colors: [u32; 4], view: Option<Rect>) {
     let (right, bottom) = (rect.x + rect.w, rect.y + rect.h);
     let seen_through = |side: usize, beside: usize| {
         if colors[beside] != colors[side] && colors[beside] & 0xFF != 0xFF { w[beside] } else { 0.0 }
     };
-    columns(list, rect.y, bottom, rect.x, w[3], seen_through(3, 0), seen_through(3, 2), true, colors[3]);
-    columns(list, rect.y, bottom, right, w[1], seen_through(1, 0), seen_through(1, 2), false, colors[1]);
+    let (across, down) = (view.map(|v| (v.x, v.right())), view.map(|v| (v.y, v.bottom())));
+    columns(list, rect.y, bottom, rect.x, w[3], seen_through(3, 0), seen_through(3, 2), true, colors[3], across);
+    columns(list, rect.y, bottom, right, w[1], seen_through(1, 0), seen_through(1, 2), false, colors[1], across);
     let join = |side: usize, beside: usize| if colors[beside] == colors[side] { 0.0 } else { w[beside] };
-    rows(list, rect.x, right, rect.y, w[0], join(0, 3), join(0, 1), true, colors[0]);
-    rows(list, rect.x, right, bottom, w[2], join(2, 3), join(2, 1), false, colors[2]);
+    rows(list, rect.x, right, rect.y, w[0], join(0, 3), join(0, 1), true, colors[0], down);
+    rows(list, rect.x, right, bottom, w[2], join(2, 3), join(2, 1), false, colors[2], down);
 }
 
 /// A left (`rightward`: from its outer edge at `edge` inwards) or right band `thickness` wide from `top` to `bottom`:
@@ -90,6 +110,7 @@ fn columns(
     bottom_width: f32,
     rightward: bool,
     color: u32,
+    seen: Option<(f32, f32)>,
 ) {
     if thickness <= 0.0 {
         return;
@@ -98,10 +119,10 @@ fn columns(
         list.rect(Rect::new(if rightward { edge } else { edge - thickness }, top, thickness, bottom - top), color, 0.0, None);
         return;
     }
-    let columns = thickness.ceil() as i32;
-    for i in 0..columns {
-        let width = (thickness - i as f32).min(1.0);
-        let t = (i as f32 + 0.5) / thickness;
+    let (columns, step) = seen_columns(edge, thickness, rightward, seen);
+    for i in columns.step_by(step) {
+        let width = (thickness - i as f32).min(step as f32);
+        let t = (i as f32 + 0.5 * step as f32) / thickness;
         let from = top + (top_width * t).floor();
         let to = bottom - (bottom_width * t).floor();
         if to > from {
@@ -122,6 +143,7 @@ fn rows(
     right_width: f32,
     down: bool,
     color: u32,
+    seen: Option<(f32, f32)>,
 ) {
     if thickness <= 0.0 {
         return;
@@ -130,10 +152,10 @@ fn rows(
         list.rect(Rect::new(left, if down { edge } else { edge - thickness }, right - left, thickness), color, 0.0, None);
         return;
     }
-    let rows = thickness.ceil() as i32;
-    for i in 0..rows {
-        let height = (thickness - i as f32).min(1.0);
-        let t = (i as f32 + 0.5) / thickness;
+    let (rows, step) = seen_columns(edge, thickness, down, seen);
+    for i in rows.step_by(step) {
+        let height = (thickness - i as f32).min(step as f32);
+        let t = (i as f32 + 0.5 * step as f32) / thickness;
         let from = left + (left_width * t).floor();
         let to = right - (right_width * t).floor();
         if to > from {
@@ -434,7 +456,7 @@ mod tests {
         // Tadpole's pin: `border-left: 10px solid; border-top / bottom: 6px solid transparent` on a box 0 wide.
         let mut list = DrawList::new();
         let dark = 0x4B55_63FF;
-        ring(&mut list, Rect::new(0.0, 0.0, 10.0, 12.0), [6.0, 0.0, 6.0, 10.0], [0, 0, 0, dark]);
+        ring(&mut list, Rect::new(0.0, 0.0, 10.0, 12.0), [6.0, 0.0, 6.0, 10.0], [0, 0, 0, dark], None);
         let drawn: Vec<Rect> = list.items.iter().filter(|i| i.rgba == dark).map(|i| i.rect).collect();
         // A column a pixel wide each, shorter inwards: 12 tall at its outer edge, about a pixel at its point.
         assert_eq!(drawn.len(), 10, "{drawn:?}");
@@ -444,7 +466,7 @@ mod tests {
 
         // Beside opaque sides it is whole, as before: they are drawn over its corners.
         let mut list = DrawList::new();
-        ring(&mut list, Rect::new(0.0, 0.0, 10.0, 12.0), [6.0, 0.0, 6.0, 10.0], [0xFF00_00FF, 0, 0xFF00_00FF, dark]);
+        ring(&mut list, Rect::new(0.0, 0.0, 10.0, 12.0), [6.0, 0.0, 6.0, 10.0], [0xFF00_00FF, 0, 0xFF00_00FF, dark], None);
         let drawn: Vec<Rect> = list.items.iter().filter(|i| i.rgba == dark).map(|i| i.rect).collect();
         assert_eq!(drawn, vec![Rect::new(0.0, 0.0, 10.0, 12.0)]);
     }

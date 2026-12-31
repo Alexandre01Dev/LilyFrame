@@ -2271,15 +2271,15 @@ impl ImageStore {
         let (pw, ph): (u32, u32) = (pw.parse().ok()?, ph.parse().ok()?);
         let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
         let gradient = lilyframe_compiler::gradient::Gradient::parse(address)?;
-        let indices = match dither {
-            Some(d) => Some(dither_of(d, pw as usize, ph as usize)?),
-            None => None,
-        };
         let (from, count) = rows.unwrap_or((0, ph));
         let shown = from.min(ph) as usize..from.saturating_add(count).min(ph) as usize;
         if shown.is_empty() {
             return None;
         }
+        let indices = match dither {
+            Some(d) => Some(dither_of(d, pw as usize, shown.clone())?),
+            None => None,
+        };
         let all = ph as usize;
         let ph = shown.len() as u32;
         let make = move |gradient: &lilyframe_compiler::gradient::Gradient| match &indices {
@@ -2556,13 +2556,13 @@ fn split_dither(key: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// The dither table index of each of a gradient raster's columns and rows, from its key's dither (the C# host's
+/// The dither table index of each of a gradient raster's columns and of its rows `shown`, from its key's dither (the C# host's
 /// LilyGradient.Dither and LilyImagePainter.Phase, 4baaf022): `L`, a picture of its own (a repeated tile's), from its
 /// corner; `V{phase}`, a vertical gradient's band (its columns the table's own, its rows at their place on the page's
 /// tiles); `H{phase}`, a horizontal one's; `F{columns},{rows}`, a full raster. A phase is `start.next.tile`
 /// (`lilyframe_compiler::gradient::dither_phase`).
-fn dither_of(dither: &str, pw: usize, ph: usize) -> Option<(Vec<u8>, Vec<u8>)> {
-    use lilyframe_compiler::gradient::dither_indices;
+fn dither_of(dither: &str, pw: usize, shown: std::ops::Range<usize>) -> Option<(Vec<u8>, Vec<u8>)> {
+    use lilyframe_compiler::gradient::{dither_indices, dither_indices_of};
     let phase = |s: &str| -> Option<(i32, i32, i32)> {
         let mut parts = s.split('.');
         let p = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
@@ -2579,7 +2579,7 @@ fn dither_of(dither: &str, pw: usize, ph: usize) -> Option<(Vec<u8>, Vec<u8>)> {
         }
         _ => return None,
     };
-    Some((dither_indices(pw, columns), dither_indices(ph, rows)))
+    Some((dither_indices(pw, columns), dither_indices_of(shown, rows)))
 }
 
 /// A gradient's address, or a sized key of one (`address|PWxPH|WxH`, dithered or not), when it reads as one.
