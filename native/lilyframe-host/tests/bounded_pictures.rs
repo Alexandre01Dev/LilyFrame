@@ -181,3 +181,34 @@ fn a_picture_of_too_many_shapes_is_drawn_without_the_rest() {
     list.rect(Rect::new(0.0, 0.0, 1.0, 1.0), 0xFF00_00FF, 0.0, None);
     assert_eq!(list.items.len(), 1, "the next frame has its own");
 }
+
+/// A background's tiles that cover no whole number of pixels (every 10 px, on a screen at 125 %) are drawn one by one: all those
+/// the window shows, at the top of a long page as further down, and through a scale or a turn.
+#[test]
+fn a_page_of_dots_is_covered_wherever_it_is_scrolled() {
+    println!("dots");
+    let (w, h) = (1600.0f32, 900.0f32);
+    for (name, style) in [("plain", ""), ("scaled", "transform: scale(1.1); transform-origin: 0 0;"), ("turned", "transform: rotate(180deg);")] {
+        let page = format!("<style>body{{margin:0}}div{{{style}height:9000px;background:radial-gradient(#ccc 1px,#eee 1px) 0 0/10px 10px}}</style><div></div>");
+        let (base, mut view, mut host) = opened(name, &page);
+        for scroll in [0.0, 2000.0, 7000.0] {
+            view.set_scroll_y(scroll);
+            let mut list = DrawList::new();
+            host.images.begin_frame();
+            view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, w, h), 1.25).expect("a frame");
+            // (Each tile's middle, where it lands.)
+            let mut covered = vec![false; 160 * 90];
+            let tiles = list.items.iter().filter(|i| i.kind == ItemKind::Image);
+            for bounds in tiles.map(|i| list.drawn_bounds(i.matrix, i.rect)) {
+                for y in 0..90 {
+                    for x in 0..160 {
+                        covered[y * 160 + x] |= bounds.contains(x as f32 * 10.0 + 5.0, y as f32 * 10.0 + 5.0);
+                    }
+                }
+            }
+            let bare = covered.iter().filter(|c| !**c).count();
+            assert_eq!(bare, 0, "{name}, scrolled by {scroll}: {bare} places of 14,400 with nothing, {} tiles", list.items.len());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
