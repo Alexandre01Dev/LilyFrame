@@ -2,7 +2,7 @@
 
 > Moved out of `AGENTS.md` (decision of 2026-12-09 in `SPEC.md`). Checked against main at `13c57e60` on
 > 2026-12-17. Read only the section the task touches. The map of the repository, folder by folder, is in
-> the [README](../README.md); the other documents are listed by subject in [docs/README.md](README.md).
+> [repository.md](repository.md); the other documents are listed by subject in [docs/README.md](README.md).
 
 ## Inventory (counted on 2026-12-17 at `13c57e60`)
 
