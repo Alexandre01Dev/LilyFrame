@@ -726,6 +726,18 @@ How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-h
 - **Trust.** A page host must say the token to be heard, and the window takes a surface only from the process at the
   other end of that view's link: the mach message's audit trailer gives the sender's pid, checked against the
   socket's `LOCAL_PEERPID`.
+- **Scrolling (macOS).** While a page is scrolled with a trackpad, its `FRAME` holds a picture taller than the view (70 %
+  more, never past a surface's most) and says so in `moves`: `rows`, the picture that moves; `at`, the row at the view's top,
+  where the page's scroll is `scroll`; `up` and `down`, how far the window may move it; `still`, the pieces that stay (what is
+  fixed, or stuck to an edge), drawn under those rows, each with its place in the view; `asks`, the boxes over which the page
+  hears a gesture before anything moves (a listener that may refuse the wheel, a box that scrolls, a frame); `heard`, when
+  the last event the page took was sent; `latched`, that the gesture under way scrolls the page. All in pixels. The window
+  moves the picture at once by what came after `heard` (`lilyframe-host`'s `lead.rs`, which knows neither the views nor the
+  compositor), and the page hears of each event as ever. As in Chromium, a listener is not obeyed any more once the gesture
+  scrolls the page. A page whose still parts lie under what moves, or share a layer with it, is scrolled when it is drawn
+  again; so is one of a wheel with notches, and any page on Windows. Under a bar with a `backdrop-filter`, what the page has
+  there is drawn with each of its frames: while the window moves the page, the bar shows it a frame or two late. Half a second
+  after the last event, the page has surfaces of its view's size again. `FROGLIGHT_LEAD=0` turns it off.
 - **Frame sync.** A frame is shown only whole (the page host finished it before saying so), never torn, and never
   drawn into while it is on screen. The window's own page is presented by Metal and the views by the Core Animation
   commit, each when it is ready; they are not presented together. A view resized shows its previous frame, clipped to
