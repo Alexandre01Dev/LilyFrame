@@ -6041,10 +6041,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             vo.beaten(now);
         }
         // This beat of the screen has its picture: the next is begun at the next one, whatever asks for it.
-        // (FROGLIGHT_UNPACED=1: at once, to compare.)
+        // (FROGLIGHT_UNPACED=1, or the frame limit put off: at once.)
         #[cfg(target_os = "macos")]
         if view_out.is_none() && capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always
-            && splash.is_none() && !step_due && !hidden_window && !unseen && !unpaced
+            && splash.is_none() && !step_due && !hidden_window && !unseen && !unpaced && switches::on(switches::FRAME_LIMIT)
             && let Some(wait) = beats.wait(now, frame_step, |at| scripts.as_ref().and_then(|s| s.beat_after(at)))
         {
             owed = Some(owed.map_or(now + wait, |t| t.min(now + wait)));

@@ -1,6 +1,6 @@
 //! One picture a beat of the screen, at most. What moves by itself (a CSS animation, a film), and what the pointer moves,
-//! asked for the next picture as soon as one was sent: two or three went in a beat, of which the screen shows one, until the
-//! window had no drawable left; the loop then waited three beats for one (25 ms), and what moved stood still. A page's
+//! asked for the next picture as soon as one was sent: two went 4 ms apart, the window had no drawable left, and the loop
+//! waited 11 to 30 ms for one: a page of twelve moving masks had a picture in 57 beats of 100 at most. A page's
 //! animation frames have had their beats all along (`Scripts::beat_after`): these are the same, or, for a page without
 //! scripts, a grid of its own.
 
@@ -67,6 +67,39 @@ mod tests {
         // Begun on a beat: the next one, whatever the rounding.
         beats.sent(at(920_000));
         assert_eq!(beats.wait(at(920_500), STEP, none), Some(Duration::from_micros(7_500)));
+    }
+
+    /// The window moved to a screen of another rate, or its own changed: the next picture has the new one's beat.
+    #[test]
+    fn the_beats_follow_the_screen() {
+        let t0 = Instant::now();
+        let at = |us: u64| t0 + Duration::from_micros(us);
+        let mut beats = Beats::default();
+        let none = |_| None;
+        let slow = STEP * 2;
+        beats.sent(at(0));
+        beats.sent(at(24_000));
+        assert_eq!(beats.wait(at(25_000), STEP, none), Some(Duration::from_micros(7_000)));
+        assert_eq!(beats.wait(at(25_000), slow, none), Some(Duration::from_micros(7_000)), "the grid's 32 ms, of both");
+        beats.sent(at(32_000));
+        assert_eq!(beats.wait(at(33_000), slow, none), Some(Duration::from_micros(15_000)), "one picture in two of the old beats");
+        beats.sent(at(48_000));
+        assert_eq!(beats.wait(at(49_000), STEP, none), Some(Duration::from_micros(7_000)));
+        for (rate, step) in [(60, Duration::from_nanos(16_666_667)), (24, Duration::from_nanos(41_666_667)), (120, Duration::from_nanos(8_333_333))] {
+            let mut beats = Beats::default();
+            let (mut now, mut sent) = (t0, 0);
+            while now < t0 + Duration::from_secs(1) {
+                match beats.wait(now, step, none) {
+                    Some(wait) => now += wait,
+                    None => {
+                        beats.sent(now);
+                        sent += 1;
+                        now += Duration::from_millis(1);
+                    }
+                }
+            }
+            assert!((rate..=rate + 1).contains(&sent), "{sent} pictures in a second of a screen of {rate}");
+        }
     }
 
     #[test]
