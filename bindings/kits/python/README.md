@@ -1,0 +1,12 @@
+# LilyFrame for Python
+
+An HTML and CSS page inside your program. For a Mac with Apple silicon, macOS 13 or later, Python 3.9 or later; it needs no other
+package and no network. In this folder:
+
+    python3 -m venv .venv && .venv/bin/pip install lilyframe-*.whl && .venv/bin/python counter.py
+
+`counter.py` opens `counter.html` and answers its button: in a window if your Python has tkinter, else in `counter.png`
+(`--picture` asks for the picture). A page's picture without a program: `.venv/bin/python -m lilyframe counter.html --out page.png`.
+
+The guide: https://github.com/Alexandre01Dev/LilyFrame/tree/main/bindings/python. Licences: `LICENSE` (LilyFrame) and
+`THIRD-PARTY-NOTICES.txt` (what the libraries hold of others), also inside the wheel.

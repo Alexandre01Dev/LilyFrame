@@ -12,12 +12,13 @@
 # RUSTFLAGS given are kept: --remap-path-prefix (docs/froglight.md, "What a package says of its maker").
 set -eu
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || { echo "release.sh: for a Mac with Apple silicon" >&2; exit 1; }
-crate=${1:?froglight, froglight-lite or lilyframe-jsbridge}; shift
+crate=${1:?froglight, froglight-lite, lilyframe-jsbridge or lilyframe-embed}; shift
 cd "$(dirname "$0")/$crate"
 # (Given to the crate's own compilation alone: with lto = "fat" its code and its libraries' are generated there.)
 flags="-Cllvm-args=-emit-compact-unwind-non-canonical -Clink-arg=-Wl,-no_function_starts -Clink-arg=-Wl,-no_data_in_code_info"
 case $crate in
     lilyframe-jsbridge) what="--lib --crate-type cdylib" file=liblilyframe_jsbridge.dylib flags="$flags -Clink-arg=-Wl,-install_name,@loader_path/liblilyframe_jsbridge.dylib";;
+    lilyframe-embed) what="--lib --crate-type cdylib" file=liblilyframe_embed.dylib flags="$flags -Clink-arg=-Wl,-install_name,@rpath/liblilyframe_embed.dylib";;
     *) what="--bin $crate" file=$crate;;
 esac
 if [ "${LILYFRAME_LD:-}" != system ]; then

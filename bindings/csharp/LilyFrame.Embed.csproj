@@ -18,5 +18,10 @@
     <Compile Include="LilyFrameEmbed.cs" />
     <Compile Include="LilyFrameBound.cs" />
   </ItemGroup>
+  <!-- The two libraries of a system, in the package made for others (bindings/kits/build.sh): dotnet pack -p:LilyFrameNatives=<folder>/ -->
+  <ItemGroup Condition="'$(LilyFrameNatives)' != ''">
+    <None Include="$(LilyFrameNatives)*.dylib" Pack="true" PackagePath="runtimes/osx-arm64/native/" />
+    <None Include="$(LilyFrameNotices)" Pack="true" PackagePath="/" />
+  </ItemGroup>
   <Import Project="../../LICENSES/PackageLicense.props" />
 </Project>
