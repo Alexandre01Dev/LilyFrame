@@ -10,7 +10,9 @@
 // checked against the public suffix list as Chromium checks it (cookieDomain). SameSite says which requests a cookie goes
 // with, as net/cookies decides it for a cookie of any site: Strict, those of its own site; Lax, and a cookie that says
 // nothing, a page the user is taken to besides; None, all of them, and it must be Secure. Who asks is the caller's to
-// tell (protocol.cjs's `sameSiteOf`). Not applied: cookies partitioned by their page's site, and the store's limits.
+// tell (protocol.cjs's `sameSiteOf`). A name that begins with `__Secure-` or `__Host-` is kept only when it is what it
+// says, and what an insecure address sets never takes the place of a Secure cookie: a server cannot tell who set the one it
+// is sent, and trusts these. Not applied: cookies partitioned by their page's site.
 //
 // A persistent session's cookies that outlive the process (an Expires or a Max-Age) are kept in its folder of the
 // app's user data (`unbound-cookies.json`, Electron's `Cookies` database being Chromium's own), read when the store is
@@ -24,7 +26,14 @@ const { domainAndRegistry } = require('./public-suffix.cjs');
 
 /** The latest date a cookie keeps (Chromium caps an expiry at 400 days from now). */
 const MAX_AGE_SECONDS = 400 * 24 * 3600;
+/** How many cookies are kept in all; of one site (its registrable domain), and how many are left of it once it has more
+ *  (cookie_monster.h: kDomainMaxCookies, kDomainPurgeCookies). */
 const MAX_COOKIES = 3000;
+const MAX_OF_SITE = 180;
+const LEFT_OF_SITE = 150;
+/** The longest cookie, its name and value together, and the longest value of an attribute (parsed_cookie.h). */
+const MAX_PAIR = 4096;
+const MAX_ATTRIBUTE = 1024;
 
 /** A host in lower case, without the brackets of an IPv6 address. */
 function canonicalHost(host) {
@@ -51,6 +60,18 @@ function cookieDomain(u, attr) {
   if (effective(attr) !== hostDomain) return null;
   if (host !== attr && !host.endsWith('.' + attr)) return null;
   return { domain: attr, hostOnly: false };
+}
+
+/**
+ * Whether a cookie may have its name, by the prefix it begins with (cookie_util.cc, IsCookiePrefixValid): `__Secure-`, a
+ * Secure one; `__Host-`, one with no Domain and the Path `/` besides, its host's alone. One without a name whose value begins so
+ * would be read by a server as if it had that name. `domain` and `path`: as they were asked for, '' for none.
+ */
+function prefixStands({ name, value, secure }, domain, path) {
+  const [, prefix] = /^(__secure-|__host-)/i.exec(name || value) || [];
+  if (!prefix) return true;
+  if (!name || !secure) return false;
+  return prefix.length === '__secure-'.length || (!domain && path === '/');
 }
 
 /** RFC 6265's domain-match: `host` is `domain` or a name below it (an IP address only itself). */
@@ -190,17 +211,25 @@ class CookieStore extends EventEmitter {
     const keep = this._cookies.filter((c) => !c.session).map((c) => ({ ...publicCookie(c), created: c.created }));
     try {
       if (!keep.length && !fs.existsSync(file)) return;
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(keep));
+      // (The user's alone to read: who has them is signed in as them. Whole, or as it was.)
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(`${file}.new`, JSON.stringify(keep), { mode: 0o600 });
+      fs.renameSync(`${file}.new`, file);
     } catch {}
   }
 
   /**
    * Keeps a cookie (a parsed one, `record`), replacing the one of the same name, domain and path; `http` false for a
-   * page's script, which may neither set an HttpOnly cookie nor replace one. Returns whether it was kept.
+   * page's script, which may neither set an HttpOnly cookie nor replace one; `u`: the address that sets it. Returns
+   * whether it was kept.
    */
-  _put(record, http) {
+  _put(record, http, u) {
     const all = this._live();
+    // (cookie_monster.cc, IsEquivalentForSecureCookieMatching: whoever is on the way to an http address answers for it.)
+    if (!record.secure && !secureURL(u)) {
+      const hides = (c) => c.secure && c.name === record.name && (domainMatch(c.domain, record.domain) || domainMatch(record.domain, c.domain)) && pathMatch(record.path, c.path);
+      if (all.some(hides)) return false;
+    }
     const at = all.findIndex((c) => c.name === record.name && c.domain === record.domain && c.path === record.path);
     if (at >= 0) {
       const old = all[at];
@@ -215,12 +244,32 @@ class CookieStore extends EventEmitter {
     // (An expiry in the past removes the cookie: the one it replaced is gone, nothing is added.)
     if (!record.session && record.expirationDate <= Date.now() / 1000) return true;
     all.push(record);
-    if (all.length > MAX_COOKIES) {
-      all.sort((a, b) => a.creation - b.creation);
-      this._changed(all.shift(), 'evicted', true);
-    }
+    this._bound(record);
     this._changed(record, 'explicit', false);
     return true;
+  }
+
+  /**
+   * The store kept within its bounds after `record` came: its site's oldest cookies go, those that are not Secure first; past the
+   * bound of all, those of the site that has the most. (The oldest of all went before: a page that set 3,000 of its own
+   * signed the user out of every other site.)
+   */
+  _bound(record) {
+    const all = this._cookies;
+    const drop = (site, left) => {
+      const own = all.filter((c) => siteOf(c) === site && c !== record).sort((a, b) => a.secure - b.secure || a.creation - b.creation);
+      for (const c of own.slice(0, Math.max(0, own.length + (siteOf(record) === site) - left))) {
+        all.splice(all.indexOf(c), 1);
+        this._changed(c, 'evicted', true);
+      }
+    };
+    const site = siteOf(record);
+    if (all.length > MAX_OF_SITE && all.reduce((n, c) => n + (siteOf(c) === site), 0) > MAX_OF_SITE) drop(site, LEFT_OF_SITE);
+    if (all.length <= MAX_COOKIES) return;
+    const many = new Map();
+    for (const c of all) many.set(siteOf(c), (many.get(siteOf(c)) || 0) + 1);
+    const [most, count] = [...many].reduce((a, b) => (b[1] > a[1] ? b : a));
+    drop(most, count - 1);
   }
 
   /**
@@ -234,7 +283,7 @@ class CookieStore extends EventEmitter {
     const record = parseCookieLine(String(line), u, http);
     // (Set by another site's request, only one that says None (cookie_base.cc, IsSetPermittedInContext).)
     if (!record || (record.sameSite !== 'no_restriction' && NEAR.indexOf(site) < 2)) return false;
-    return this._put(record, http);
+    return this._put(record, http, u);
   }
 
   /**
@@ -306,7 +355,9 @@ class CookieStore extends EventEmitter {
     };
     if (record.sameSite === 'no_restriction' && !secure) return Promise.reject(new Error('Failed to set cookie: SameSite=None asks for Secure'));
     if (/[;\x00-\x08\x0a-\x1f\x7f]/.test(record.name + record.value)) return Promise.reject(new Error('Failed to set cookie with an invalid name or value'));
-    this._put(record, true);
+    if (!prefixStands(record, details.domain, details.path)) return Promise.reject(new Error('Failed to set cookie: its name has a prefix that says what it is not'));
+    if (record.name.length + record.value.length > MAX_PAIR) return Promise.reject(new Error('Failed to set cookie: its name and value are too long'));
+    this._put(record, true, u);
     return Promise.resolve();
   }
 
@@ -333,6 +384,11 @@ class CookieStore extends EventEmitter {
   }
 }
 
+/** The site a cookie counts for: its domain's registrable one, or the domain itself (an IP address, a public suffix). */
+function siteOf(c) {
+  return (c.site ??= domainAndRegistry(c.domain) || c.domain);
+}
+
 /** A cookie as Electron's Cookie object (`domain` with a leading dot for a domain cookie). */
 function publicCookie(c) {
   const out = { name: c.name, value: c.value, domain: c.hostOnly ? c.domain : '.' + c.domain, hostOnly: c.hostOnly, path: c.path, secure: c.secure, httpOnly: c.httpOnly, session: c.session, sameSite: c.sameSite };
@@ -343,14 +399,15 @@ function publicCookie(c) {
 /**
  * A Set-Cookie line read as RFC 6265's storage model reads it, for the address `u`: the cookie to keep, or null when
  * it must be ignored (a Domain the host is not in, a Secure cookie from an insecure address, an HttpOnly one from a
- * script, SameSite=None without Secure, a name or value with control characters).
+ * script, SameSite=None without Secure, a name or value with control characters, a name that is not what its prefix
+ * says, one too long).
  */
 function parseCookieLine(line, u, http) {
   const [pair, ...attributes] = line.split(';');
   const eq = pair.indexOf('=');
   const name = (eq < 0 ? '' : pair.slice(0, eq)).trim();
   const value = (eq < 0 ? pair : pair.slice(eq + 1)).trim();
-  if (name === '' && value === '') return null;
+  if ((name === '' && value === '') || name.length + value.length > MAX_PAIR) return null;
   if (/[\x00-\x08\x0a-\x1f\x7f]/.test(name + value)) return null;
   let domain = null;
   let cookiePath = null;
@@ -363,6 +420,7 @@ function parseCookieLine(line, u, http) {
     const i = raw.indexOf('=');
     const key = (i < 0 ? raw : raw.slice(0, i)).trim().toLowerCase();
     const v = i < 0 ? '' : raw.slice(i + 1).trim();
+    if (v.length > MAX_ATTRIBUTE) continue;
     if (key === 'domain') {
       const d = canonicalHost(v.replace(/^\./, ''));
       if (d) domain = d;
@@ -379,6 +437,7 @@ function parseCookieLine(line, u, http) {
   if (httpOnly && !http) return null;
   if (secure && !secureURL(u)) return null;
   if (sameSite === 'no_restriction' && !secure) return null;
+  if (!prefixStands({ name, value, secure }, domain, cookiePath)) return null;
   // (A Domain the host is not in, or a public suffix, is refused: cookieDomain.)
   const named = cookieDomain(u, domain || '');
   if (!named) return null;
