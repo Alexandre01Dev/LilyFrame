@@ -678,6 +678,26 @@ LilyServer("", 4096);
 
 A nonpositive body limit raises LILY_LIMIT. Binding a port is a separate operation.
 
+### `lilyframe.server.LilyServer.names`
+
+Say by which names the server may be called. Localhost and addresses always pass.
+
+**Signature**
+
+```froglet
+fun names(list: List<String>)
+```
+
+**Example**
+
+```froglet
+app.names(["notes.example.com"]);
+```
+
+**Failure behavior**
+
+A request by another name gives 403 name_denied, before the filters. An address with a scheme or a path raises LILY_NAME. Without a call to names, every name passes and the first one that is not of this machine is printed once.
+
 ### `lilyframe.server.LilyServer.before`
 
 Append a request filter in registration order.
@@ -720,7 +740,7 @@ An exception from an observer takes the failure path. Keep observers predictable
 
 ### `lilyframe.server.LilyServer.dispatch`
 
-Run body and origin checks, request filters, the guard and finally the handler.
+Run name, body and origin checks, request filters, the guard and finally the handler.
 
 **Signature**
 
@@ -736,7 +756,7 @@ app.dispatch(ctx, publicAccess, health);
 
 **Failure behavior**
 
-An oversized body gives 413. A nonmatching supplied origin on a mutation gives 403. Filters and guards may also return early.
+A name that is not in the list given to names gives 403. An oversized body gives 413. A nonmatching supplied origin on a mutation gives 403. Filters and guards may also return early.
 
 ### `lilyframe.server.LilyServer.serve`
 

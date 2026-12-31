@@ -1,0 +1,26 @@
+role server
+include lilyframe;
+
+// Three servers in one program: with its names, without, and with the name of its origin alone.
+fun serverOf(origin: String): LilyServer {
+    const app = LilyServer(origin, 512);
+    app.get("/open", publicAccess, fun(ctx: Context): Reply { return textReply("open"); });
+    app.after(fun(ctx: Context, result: Reply) { result.header("X-Observed", "yes"); });
+    return app;
+}
+
+const named = serverOf("");
+named.names(["Notes.Example.com.", "second.example"]);
+named.names(["third.example:8443"]);
+const free = serverOf("");
+const ofOrigin = serverOf("https://notes.example.com:8443");
+
+for (wrong in ["https://notes.example.com", "notes.example.com/a", ""]) {
+    var refused = false;
+    try { free.names([wrong]); } catch (fault: Error) { refused = fault.code == "LILY_NAME"; }
+    if (!refused) { panic("Taken for a name: ${wrong}"); }
+}
+for (app in [named, free, ofOrigin]) {
+    app.listen(0);
+    print(app.http.url);
+}

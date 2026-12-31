@@ -33,6 +33,7 @@ export fun App(): Node {
                 <tr><td><code>before(filter: fun(Context): Reply?)</code></td><td>une fonction appelée avant chaque gardien ; si elle rend une réponse, c’est celle-là qui part</td></tr>
                 <tr><td><code>after(observe: fun(Context, Reply): Void)</code></td><td>une fonction qui voit chaque réponse avant son départ, pour ajouter un en-tête par exemple</td></tr>
                 <tr><td><code>listen(port: Int, address: String = "127.0.0.1")</code></td><td>commence à écouter ; le port 0 en prend un libre</td></tr>
+                <tr><td><code>names(list: List&lt;String&gt;)</code></td><td>les noms auxquels il répond, <code>app.names(["notes.example.com"])</code> : donnez-les dès qu’il en a un public, derrière un proxy ou un tunnel ; tout autre est refusé, 403, mais <code>localhost</code> et les adresses passent toujours</td></tr>
                 <tr><td><code>stop()</code></td><td>arrête d’écouter</td></tr>
                 <tr><td><code>onFailure, missing</code></td><td>que faire d’une erreur chez vous, et que répondre à une adresse inconnue</td></tr>
                 <tr><td><code>asset(service, path, mediaType, content)</code></td><td>donne un fichier de texte à une adresse, à tout le monde</td></tr>

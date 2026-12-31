@@ -199,6 +199,38 @@ fun routeShape(path: String): String {
     return shape;
 }
 
+// A name as the Host header has it: small letters, without its port nor the dot that may end it.
+fun hostName(host: String): String {
+    const text = host.trim().toLower();
+    if (text.startsWith("[")) {
+        const end = text.indexOf("]");
+        return if (end < 0) text else text.substring(0, end + 1);
+    }
+    const colon = text.indexOf(":");
+    const name = if (colon < 0) text else text.substring(0, colon);
+    return if (name.endsWith(".")) name.substring(0, name.length - 1) else name;
+}
+
+// Whether nobody else can make this name lead here: an address, which is no name, and those that only ever mean this machine.
+fun leadsHere(name: String): Bool {
+    if (name.startsWith("[")) { return name.endsWith("]"); }
+    if (name == "localhost" || name.endsWith(".localhost")) { return true; }
+    var dots = 0;
+    var digits = 0;
+    for (i in 0..name.length) {
+        const c = name.substring(i, 1);
+        if (c == ".") {
+            if (digits == 0) { return false; }
+            dots += 1;
+            digits = 0;
+        } else {
+            digits += 1;
+            if (digits > 3 || !"0123456789".contains(c)) { return false; }
+        }
+    }
+    return dots == 3 && digits > 0;
+}
+
 /// HTTP route registry with middleware, observers and request limits.
 export class LilyServer {
     /// Underlying HTTP server.
@@ -213,6 +245,10 @@ export class LilyServer {
     var observers: List<fun(Context, Reply): Void> = [];
     /// Route registrations used for duplicate detection.
     var registered: Set<String>;
+    /// Names the server answers to, given to `names`. Null until then: every name.
+    var ownNames: Set<String>? = null;
+    /// Whether a name it does not know has been told in the log.
+    var toldName: Bool = false;
     /// Report an exception caught while serving a request.
     ///
     /// **Failure behavior**
@@ -256,6 +292,50 @@ export class LilyServer {
         this.bodyLimit = bodyLimit;
     }
 
+    /// Say by which names the server may be called. Localhost and addresses always pass.
+    ///
+    /// **Failure behavior**
+    ///
+    /// A request by another name gives 403 name_denied, before the filters. An address with a scheme or a path raises LILY_NAME. Without a call to names, every name passes and the first one that is not of this machine is printed once.
+    ///
+    /// @example
+    /// ```froglet
+    /// app.names(["notes.example.com"]);
+    /// ```
+    fun names(list: List<String>) {
+        const own = this.ownNames ?? Set<String>();
+        for (given in list) {
+            const name = hostName(given);
+            if (name == "" || name.contains("/") || given.contains("/")) {
+                throw Error("LILY_NAME", "Expected a name alone, such as notes.example.com.");
+            }
+            own.add(name);
+        }
+        this.ownNames = own;
+    }
+
+    // A page of any site can be made to call this machine by the site's own name, and would then read what is given to everybody.
+    fun denyName(ctx: Context): Reply? {
+        const host = ctx.header("host");
+        // (No browser leaves it out.)
+        if (host == null || host == "") { return null; }
+        const name = hostName(host);
+        if (leadsHere(name)) { return null; }
+        const own = this.ownNames;
+        if (own != null && own.contains(name)) { return null; }
+        const shown = if (name.length > 253) name.substring(0, 253) else name;
+        const line = "app.names([" + json.quote(shown) + "]);";
+        if (own != null) {
+            return jsonReply("{\"error\":\"name_denied\",\"allow\":" + json.quote(line) + "}", 403);
+        }
+        const at = this.origin.indexOf("://");
+        if (!this.toldName && (at < 0 || hostName(this.origin.substring(at + 3)) != name)) {
+            this.toldName = true;
+            print("lilyframe: this server was called " + json.quote(shown) + " and answered. If that is its name, add " + line + " and it will answer to no other.");
+        }
+        return null;
+    }
+
     /// Append a request filter in registration order.
     ///
     /// **Failure behavior**
@@ -279,17 +359,19 @@ export class LilyServer {
     /// ```
     fun after(observe: fun(Context, Reply): Void) { this.observers.add(observe); }
 
-    /// Run body and origin checks, request filters, the guard and finally the handler.
+    /// Run name, body and origin checks, request filters, the guard and finally the handler.
     ///
     /// **Failure behavior**
     ///
-    /// An oversized body gives 413. A nonmatching supplied origin on a mutation gives 403. Filters and guards may also return early.
+    /// A name that is not in the list given to names gives 403. An oversized body gives 413. A nonmatching supplied origin on a mutation gives 403. Filters and guards may also return early.
     ///
     /// @example
     /// ```froglet
     /// app.dispatch(ctx, publicAccess, health);
     /// ```
     fun dispatch(ctx: Context, guard: fun(Context): Reply?, handle: fun(Context): Reply): Reply {
+        const elsewhere = this.denyName(ctx);
+        if (elsewhere != null) { return elsewhere; }
         if (ctx.body.length > this.bodyLimit) { return problem(413, "body_too_large"); }
         if (ctx.method != "GET" && ctx.method != "HEAD") {
             const source = ctx.header("origin");

@@ -32,6 +32,7 @@ export fun App(): Node {
                 <tr><td><code>before(filter: fun(Context): Reply?)</code></td><td>a function called before each guard; if it returns an answer, that one goes out</td></tr>
                 <tr><td><code>after(observe: fun(Context, Reply): Void)</code></td><td>a function that sees each answer before it goes, to add a header for instance</td></tr>
                 <tr><td><code>listen(port: Int, address: String = "127.0.0.1")</code></td><td>starts to listen; port 0 takes a free one</td></tr>
+                <tr><td><code>names(list: List&lt;String&gt;)</code></td><td>the names it answers to, <code>app.names(["notes.example.com"])</code>: give them as soon as it has a public one, behind a proxy or a tunnel; any other is refused, 403, but <code>localhost</code> and addresses always pass</td></tr>
                 <tr><td><code>stop()</code></td><td>stops listening</td></tr>
                 <tr><td><code>onFailure, missing</code></td><td>what to do with an error of yours, and what to answer at an unknown address</td></tr>
                 <tr><td><code>asset(service, path, mediaType, content)</code></td><td>gives one text file at one address, to everybody</td></tr>
