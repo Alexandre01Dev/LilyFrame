@@ -719,6 +719,8 @@ pub struct View {
     /// `paint_glyphs`' buffers, kept from one text to the next (a frame draws hundreds of texts; each allocated two
     /// vectors, 155 to 216 MB a minute while Scalpel's divider was dragged).
     glyph_buf: Vec<core::PaintGlyph>,
+    /// The scaled texts' sizes as last drawn (`moving_raster`), by node.
+    moving_texts: HashMap<usize, MovingText>,
     quad_buf: Vec<GlyphQuad>,
     /// The canvases a page's scripts drew into, by their element's id (`set_canvas`), and the node each is now.
     pub canvases: HashMap<i32, CanvasPicture>,
@@ -1632,7 +1634,7 @@ impl View {
             editing: _, edit_caret: _, edit_host: _, selection: _, selection_told: _, pointer_frame: _, hover_frame: _, dates_touched: _,
             date_node: _, date_picker: _,
             // Made anew (`View::new`): what is laid out and drawn of the page.
-            inspect_id: _, doc: _, options: _, glyph_buf: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
+            inspect_id: _, doc: _, options: _, glyph_buf: _, moving_texts: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, fixed: _, clipped: _,
             outlined: _, hovered: _, states_hover: _, states_drawn: _, svg_lately: _, svg_loose: _, svg_cursor: _, states_key: _, states_looked: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
@@ -2170,6 +2172,7 @@ impl View {
             scrolled_for_frame: false,
             selection: TextSelection::default(),
             glyph_buf: Vec::new(),
+            moving_texts: HashMap::new(),
             quad_buf: Vec::new(),
             canvases: HashMap::new(),
             canvas_at: HashMap::new(),
@@ -8551,6 +8554,15 @@ impl View {
                 let k = self.turned_text_scale(host, &file, base);
                 (file, turned_raster_size(base, k))
             } else {
+                // (And the step it is drawn from while its size moves: `moving_raster`.)
+                let scale = self.pixel_ratio * self.pinch.raster_scale();
+                let physical = crate::document::platform_size(drawn, self.doc.measured_screen()) as f32 * scale;
+                if (drawn - own).abs() > 0.001 && physical >= MOVING_TEXT {
+                    let step = (file.clone(), moving_step(physical) / scale);
+                    if !fonts.contains(&step) {
+                        fonts.push(step);
+                    }
+                }
                 (file, base)
             };
             if !fonts.contains(&used) {
@@ -8639,6 +8651,39 @@ impl View {
         false
     }
 
+    /// The size (CSS pixels) the text of `owner`, scaled to `drawn`, is rasterized at while that size moves (`moving_step`);
+    /// None for one that stands still, drawn at its own size: one seen for the first time does, and one that stopped is
+    /// drawn again so a tenth of a second later. (A capture's frames are each drawn as if the page stood still.)
+    fn moving_raster(&mut self, owner: usize, drawn: f32) -> Option<f32> {
+        let scale = self.pixel_ratio * self.pinch.raster_scale();
+        if self.motion_virtual_clock || self.motion_clock.is_some() || !(scale > 0.0) {
+            return None;
+        }
+        let (bits, frame) = (drawn.to_bits(), self.frames);
+        if self.moving_texts.len() > 512 {
+            self.moving_texts.retain(|_, text| frame.saturating_sub(text.frame) <= 30);
+        }
+        let text = self.moving_texts.entry(owner).or_insert(MovingText { drawn: bits, until: None, frame });
+        // (Drawn no more for a while: seen as for the first time.)
+        if frame.saturating_sub(text.frame) > 30 {
+            text.until = None;
+        } else if text.drawn != bits {
+            text.until = Some(Instant::now() + MOVING_TEXT_FOR);
+        }
+        (text.drawn, text.frame) = (bits, frame);
+        let until = text.until?;
+        if Instant::now() >= until {
+            text.until = None;
+            return None;
+        }
+        let physical = drawn * scale;
+        if physical < MOVING_TEXT {
+            return None;
+        }
+        self.wake = Some(self.wake.map_or(until, |w| w.min(until)));
+        Some(moving_step(physical) / scale)
+    }
+
     /// A text command's glyphs; with `mask`, as a background-clip: text mask (`paint_text_mask`): in white, in grayscale
     /// (the renderer gives them the black text's coverage table), without selection or lines.
     #[allow(clippy::too_many_arguments)]
@@ -8673,10 +8718,21 @@ impl View {
         let turned = list.is_turned();
         let (mtx, mty) = if !turned && list.has_matrix() { list.matrix_offset() } else { (0.0, 0.0) };
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
+        // One whose size moves (a box growing), from a raster a step larger, drawn at its exact size and place.
+        let moving = match owner {
+            Some(n) if !turned && !mask && (drawn - own).abs() > 0.001 => {
+                let t = &self.page.nodes[n].text_style;
+                let plain = t.shadow.is_none() && t.stroke.is_none();
+                self.moving_raster(n, crate::document::platform_size(drawn, self.doc.measured_screen()) as f32).filter(|_| plain)
+            }
+            _ => None,
+        };
+        let size = if moving.is_some() { drawn as f32 } else { size };
+        let loose = turned || moving.is_some();
         // On a whole pixel of the screen, the page zoomed as it is (`Document::screen`), a half rounded up as Chromium rounds
         // it: a label centred in a box of an odd height has its baseline on a half (VS Code's tabs, 31 px high), and halves to even put one line in two a pixel higher than
         // Edge's (seen by superposing: 12.5 was 12, Edge's 13; 30.5 was 30, Edge's 31).
-        let baseline = if turned {
+        let baseline = if loose {
             self.bounds.y + c.baseline + dy + field_dy
         } else {
             crate::draw::round_half_up_on(self.bounds.y + c.baseline + dy + mty, self.doc.screen() as f32) - mty + field_dy
@@ -8784,9 +8840,13 @@ impl View {
                 upright.push((placed.code(), pen, if chosen { selected_color } else { rgba }));
                 continue;
             }
-            let rect = if turned {
-                let raster = turned_raster_size(size, turned_scale);
-                let Some(g) = host.glyph(&file, raster, placed.codepoint) else { continue };
+            let rect = if loose {
+                let raster = moving.unwrap_or_else(|| turned_raster_size(size, turned_scale));
+                let glyph = match moving {
+                    Some(_) => host.place_glyph_variant(&file, raster, placed.codepoint, 0.0, list.in_filtered_layer()).map(|(g, _)| g),
+                    None => host.glyph(&file, raster, placed.codepoint),
+                };
+                let Some(g) = glyph else { continue };
                 if g.width <= 0.0 || g.height <= 0.0 {
                     continue;
                 }
@@ -8828,7 +8888,7 @@ impl View {
         // The ellipsis (U+2026) in its block's style (the block's own text's font and colour, as Chromium draws it), right
         // after the last glyph that shows.
         if let Some(dots_at) = ellipsis_at {
-            let (mut dots_file, mut dots_size, mut dots_rgba) = (file.clone(), size, rgba);
+            let (mut dots_file, mut dots_size, mut dots_rgba) = (file.clone(), text_size(own, drawn, self.doc.measured_screen()), rgba);
             if let Some(s) = ellipsis_style
                 && Some(s) != owner
                 && owner.is_some_and(|o| self.page.nodes[s].text_style != self.page.nodes[o].text_style)
@@ -10034,6 +10094,53 @@ pub(crate) fn text_size(own: f64, drawn: f64, screen: f64) -> f32 {
 /// driver's memory grown with them); rounded up, a few faces serve every frame of every move, finer than asked.
 pub(crate) fn turned_raster_size(size: f32, k: f32) -> f32 {
     (size * k).ceil().max(1.0)
+}
+
+/// A scaled text's size as it was last drawn, and until when it counts as moving (`View::moving_raster`).
+#[derive(Clone, Copy, Debug)]
+struct MovingText {
+    drawn: u32,
+    until: Option<Instant>,
+    frame: u64,
+}
+
+/// Device pixels a text is at least high at to be drawn from a step's raster while its size moves: a smaller one has few
+/// sizes to go through, small glyphs each.
+const MOVING_TEXT: f32 = 64.0;
+
+/// How long after its size last changed a text still counts as moving.
+const MOVING_TEXT_FOR: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The size (device pixels) a text whose size moves is rasterized at, drawn from there at its own: one of eight steps
+/// between a power of two and the next, never smaller than the text. A word that grows from nothing to 150 px went through
+/// a face of its own, its atlas and its letters made again, at each frame: 37 % of the page's thread in the film of
+/// LilyFrame's welcome. A browser's compositor draws such a layer from one raster too, until it stands still.
+pub(crate) fn moving_step(size: f32) -> f32 {
+    let step = 2.0_f32.powi(size.max(1.0).log2().floor() as i32) / 8.0;
+    (size / step).ceil() * step
+}
+
+#[cfg(test)]
+mod moving_step_tests {
+    use super::moving_step;
+
+    #[test]
+    fn a_text_that_grows_and_shrinks_goes_through_the_same_few_sizes() {
+        let sizes = |from: u32, to: u32| (from..=to).map(|size| moving_step(size as f32)).collect::<Vec<_>>();
+        let (mut there, mut back) = (sizes(64, 300), sizes(64, 300));
+        back.reverse();
+        there.dedup();
+        back.dedup();
+        back.reverse();
+        assert_eq!(there, back);
+        assert_eq!(there.len(), 19, "{there:?}");
+        assert_eq!((there[0], there[1], there[8], there[9]), (64.0, 72.0, 128.0, 144.0));
+        // Never smaller than the text, nor an eighth larger.
+        for tenths in 640..20_000 {
+            let size = tenths as f32 / 10.0;
+            assert!(moving_step(size) >= size && moving_step(size) <= size * 1.125 + 0.001, "{size}: {}", moving_step(size));
+        }
+    }
 }
 
 /// Whether two rasters of an address (keys `address|WxH…`) are a pixel apart at most on each side.
