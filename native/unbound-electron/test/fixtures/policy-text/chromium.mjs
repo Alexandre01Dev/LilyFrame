@@ -1,4 +1,4 @@
-// node chromium.mjs <a Chromium> [its flags…]: writes chromium.json, what it runs and says (site.cjs).
+// node chromium.mjs <a headless Chrome> [its flags…]: writes chromium.json, what it runs and says (site.cjs).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -61,5 +61,10 @@ await open(selves);
 await rest(500);
 found.selves = [...asked].sort();
 fs.writeFileSync(new URL('./chromium.json', import.meta.url), `${JSON.stringify(found, null, 1)}\n`);
-browser.on('exit', () => { fs.rmSync(profile, { recursive: true, force: true }); process.exit(); });
-browser.kill('SIGKILL');
+// (Ended by its own protocol, never by a signal: one so ended leaves things behind, on macOS a copy of the whole application in the
+// system's temporary folder. For the same reason, a headless Chrome of its own, not the browser somebody uses.)
+const ended = new Promise((resolve) => browser.on('exit', resolve));
+await Promise.race([ask('Browser.close'), ended]);
+await ended;
+fs.rmSync(profile, { recursive: true, force: true });
+process.exit();

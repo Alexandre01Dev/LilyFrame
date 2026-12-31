@@ -8112,6 +8112,60 @@ fn cost_of_a_map_of_100_000_keys() {
     assert_eq!(found, (100_000 * rounds).to_string());
 }
 
+/// An iframe whose sandbox gives no scripts, filled by the page around it, which may: a mail reader's way to show a letter it does not
+/// trust. Nothing put there is a script, however it comes, nor where it is moved to next; what the page itself listens to there it
+/// hears. (Before, an `onerror` of the letter ran as the reader's page. unbound-electron's test/no-scripts.test.cjs has the whole table.)
+#[test]
+fn security_nothing_runs_in_an_iframe_whose_sandbox_gives_no_scripts() {
+    for frame_scripts in [false, true] {
+        // (Some forty iframes' realms.)
+        let w = World::with_memory(512 << 20);
+        w.call("__lily_load", &if frame_scripts { PAGE.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true") } else { PAGE.to_owned() });
+        w.call("__lily_run", "");
+        let ran = |sandbox: &str| {
+            settle(
+                &w,
+                &format!(
+                    r#"globalThis.ran = [];
+                    const R = (name) => `top.ran.push('${{name}}')`, press = (e) => e.dispatchEvent(new MouseEvent('click', {{ bubbles: true, cancelable: true }}));
+                    // (One within another has a document for its page only where the host has it: elsewhere, one of nobody's.)
+                    const iframe = (into = document.body, sandbox = {sandbox:?}) => {{ const f = into.ownerDocument.createElement('iframe'); if (sandbox !== null) f.setAttribute('sandbox', sandbox); into.append(f); return f.contentDocument || document.implementation.createHTMLDocument(); }};
+                    const button = (name) => {{ const b = document.createElement('button'); b.setAttribute('onclick', R(name)); return b; }};
+                    const markup = (name) => `<button onclick="${{R(name)}}">b</button>`;
+                    {{ const d = iframe(); d.body.innerHTML = markup('markup'); press(d.body.firstChild); }}
+                    {{ const d = iframe(); d.body.innerHTML = `<p onclick="${{R('around')}}"><b>b</b></p>`; press(d.body.firstChild.firstChild); }}
+                    {{ const d = iframe(), b = d.createElement('button'); b.setAttribute('onclick', R('set')); d.body.append(b); press(b); }}
+                    {{ const d = iframe(), t = document.createElement('template'); t.innerHTML = markup('template'); d.body.append(t.content); press(d.body.firstChild); }}
+                    {{ const d = iframe(), t = document.createElement('template'); t.innerHTML = markup('imported'); d.body.append(d.importNode(t.content, true)); press(d.body.firstChild); }}
+                    {{ const d = iframe(), b = button('moved in'); document.body.append(b); d.body.append(b); press(b); }}
+                    {{ const d = iframe(); d.body.append(button('cloned').cloneNode(true)); press(d.body.firstChild); }}
+                    {{ const d = iframe(); d.body.innerHTML = markup('moved out'); const b = d.body.firstChild; document.body.append(b); press(b); b.remove(); }}
+                    {{ const d = iframe(); d.body.innerHTML = markup('read, moved out'); const b = d.body.firstChild; void b.onclick; document.body.append(b); press(b); b.remove(); }}
+                    {{ const d = iframe(); d.body.innerHTML = `<a href="javascript:void(${{R('link')}})">a</a>`; press(d.body.firstChild); }}
+                    {{ const d = iframe(), s = d.createElement('script'); s.textContent = R('script'); d.body.append(s); }}
+                    {{ const d = iframe(), s = d.createElement('script'); s.textContent = R('script moved out'); d.body.append(s); document.body.append(s); s.remove(); }}
+                    {{ const d = iframe(), e = iframe(d.body, null); e.body.innerHTML = markup('inner'); press(e.body.firstChild); }}
+                    {{ const d = iframe(), e = iframe(d.body, 'allow-same-origin allow-scripts'); e.body.innerHTML = markup('inner, with scripts'); press(e.body.firstChild); }}
+                    {{ const w = iframe().defaultView; w.setTimeout(R('its timer, a text'), 0); w.setTimeout(() => ran.push('its timer, a function'), 0); }}
+                    {{ const d = iframe(); d.body.innerHTML = '<iframe src="javascript:void(' + R('inner address').replace(/"/g, '&quot;') + ')"></iframe>'; }}
+                    {{ const d = iframe(); d.body.innerHTML = '<b>b</b>'; d.body.firstChild.addEventListener('click', () => ran.push('a listener of the page')); press(d.body.firstChild); }}
+                    {{ const d = iframe(); d.body.innerHTML = '<b>b</b>'; d.body.firstChild.onclick = () => ran.push('a handler of the page'); press(d.body.firstChild); }}
+                    {{ const d = iframe(), b = button('compiled in the page'); void b.onclick; d.body.append(b); press(b); }}
+                    await new Promise((r) => setTimeout(r, 40));
+                    document.querySelectorAll('iframe').forEach((f) => f.remove());
+                    return ran.sort();"#
+                ),
+            )
+        };
+        assert_eq!(ran("allow-same-origin"), r#"["a handler of the page","a listener of the page","compiled in the page"]"#, "frameScripts {frame_scripts}");
+        let with = ran("allow-same-origin allow-scripts");
+        for name in ["markup", "around", "set", "template", "imported", "moved in", "cloned", "moved out", "read, moved out", "link", "its timer, a text", "its timer, a function", "a listener of the page", "a handler of the page", "compiled in the page"] {
+            // (One moved out before anything asked for its handler has none with frameScripts, with scripts or without.)
+            assert!(with.contains(&format!("\"{name}\"")) || frame_scripts && name == "moved out", "{name} in {with}, frameScripts {frame_scripts}");
+        }
+    }
+}
+
 /// An about:blank iframe's window has a realm of its own, even with frameScripts off (the host runs an iframe's page
 /// elsewhere), as in every browser: its own intrinsics, eval, globals and interfaces over its own document; made the
 /// first time a global other than document, parent, top, frames, location, postMessage or length is read, and the

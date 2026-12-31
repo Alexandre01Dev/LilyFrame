@@ -38,6 +38,10 @@ that ask nothing of anybody are in the commits. Newest first.
 
 ### An application on FrogLight
 
+- **Nothing runs in an iframe whose `sandbox` gives no scripts, whoever fills it.** With `allow-same-origin` its page may put markup in
+  it (`contentDocument.body.innerHTML`), as a mail reader does with a letter: the letter's `on…` attributes ran, with all the page may
+  do. They run no more, nor once they are moved out of it. The page's own listeners there are heard as before.
+  *Do:* nothing, unless a page of yours counted on them: give the iframe `allow-scripts`, or listen from the page.
 - **Native page logic asks for a grant.** A page's Froglet library runs only in a window started with `--grant froglet-native`,
   or in a macOS application whose Info.plist grants it (`FrogLightGrant`); a grant inside an XML comment is none.
   *Do:* say it in your package. A page without it stays as its markup is, with nothing moving.
