@@ -40,6 +40,17 @@ pub fn takes() {
     });
 }
 
+/// Whether the window's spare drawables may be given back now (`engine_trim_working_set`); the one kept here for the next
+/// picture is then let go of first. The engine asks the layer for as many as it may have beside the one on screen: with one
+/// kept here none was left for the last, and the layer had the loop wait a whole second for it, the page and its input with
+/// it. Not while pictures are shown one after the other either: they are all in use, and each is waited for.
+pub fn may_give_back() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::may_give_back();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
 /// The window's swap chain's room (Windows).
 #[cfg(windows)]
 mod chain {
@@ -143,7 +154,7 @@ mod mac {
     use crate::view_surface::objc::{autoreleased, class, msg, sel_registerName, CGSize, Id, Sel};
     use std::ffi::{c_char, c_void};
     use std::sync::{Arc, Condvar, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     type Next = unsafe extern "C" fn(Id, Sel) -> Id;
 
@@ -164,6 +175,8 @@ mod mac {
     enum Asked {
         No,
         Waiting,
+        /// Asked for, and let go of before it came: given back as it comes.
+        Unwanted,
         /// There is room: the drawable kept (retained; null when none came).
         Kept(usize),
     }
@@ -174,6 +187,16 @@ mod mac {
         next: Next,
         asked: Mutex<Asked>,
         changed: Condvar,
+        /// When the engine last took a drawable, for a picture.
+        taken: Mutex<Option<Instant>>,
+    }
+
+    /// Pictures further apart than this are not shown one after the other: each is on screen before the next.
+    const APART: Duration = Duration::from_millis(100);
+
+    pub fn may_give_back() -> bool {
+        let Some(layer) = LAYER.lock().unwrap().clone() else { return true };
+        layer.taken.lock().unwrap().is_none_or(|t| t.elapsed() >= APART) && layer.let_go()
     }
 
     /// The window's layer, whose `nextDrawable` is ours (one window a process; another's keeps its own way).
@@ -182,15 +205,34 @@ mod mac {
     impl Layer {
         pub fn ask(&self) {
             let mut asked = self.asked.lock().unwrap();
-            if *asked == Asked::No {
-                *asked = Asked::Waiting;
-                self.changed.notify_all();
+            match *asked {
+                Asked::No => {
+                    *asked = Asked::Waiting;
+                    self.changed.notify_all();
+                }
+                // (On its way still: wanted again.)
+                Asked::Unwanted => *asked = Asked::Waiting,
+                _ => {}
             }
+        }
+
+        /// The one kept is let go of. Whether none is asked for any more: one still on its way is given back as it comes.
+        fn let_go(&self) -> bool {
+            let mut asked = self.asked.lock().unwrap();
+            match *asked {
+                Asked::Kept(drawable) => {
+                    *asked = Asked::No;
+                    give_back(drawable as Id);
+                }
+                Asked::Waiting => *asked = Asked::Unwanted,
+                _ => {}
+            }
+            *asked == Asked::No
         }
 
         pub fn free_within(&self, time: Duration) -> bool {
             let asked = self.asked.lock().unwrap();
-            *self.changed.wait_timeout_while(asked, time, |a| *a == Asked::Waiting).unwrap().0 != Asked::Waiting
+            !matches!(*self.changed.wait_timeout_while(asked, time, |a| *a == Asked::Waiting).unwrap().0, Asked::Waiting | Asked::Unwanted)
         }
 
         /// The drawable kept, for the engine: none when the layer's size or format changed since (let go then).
@@ -213,11 +255,25 @@ mod mac {
         }
     }
 
+    /// A drawable kept goes back to its layer now, not with some pool of the caller's.
+    fn give_back(drawable: Id) {
+        if !drawable.is_null() {
+            autoreleased(|| msg![(); drawable, "release"]);
+        }
+    }
+
     /// `nextDrawable` of the window's layer.
     unsafe extern "C" fn next_drawable(this: Id, name: Sel) -> Id {
         let layer = LAYER.lock().unwrap().clone().filter(|l| l.layer == this as usize);
         match layer {
-            Some(layer) => layer.take().unwrap_or_else(|| unsafe { (layer.next)(this, name) }),
+            Some(layer) => {
+                let drawable = layer.take().unwrap_or_else(|| unsafe { (layer.next)(this, name) });
+                // (Not the spares the engine asks for to let them go, a pixel each.)
+                if msg![CGSize; this, "drawableSize"].w > 1.0 {
+                    *layer.taken.lock().unwrap() = Some(Instant::now());
+                }
+                drawable
+            }
             // SAFETY: the class ours was made from has the method.
             None => unsafe {
                 let parent = msg![Id; object_getClass(this), "superclass"];
@@ -256,7 +312,7 @@ mod mac {
         };
         // (Kept for the thread, which lasts as long as the program.)
         let layer = msg![Id; object, "retain"] as usize;
-        let layer = Arc::new(Layer { layer, next, asked: Mutex::new(Asked::No), changed: Condvar::new() });
+        let layer = Arc::new(Layer { layer, next, asked: Mutex::new(Asked::No), changed: Condvar::new(), taken: Mutex::new(None) });
         *LAYER.lock().unwrap() = Some(layer.clone());
         let shared = layer.clone();
         std::thread::Builder::new()
@@ -273,7 +329,15 @@ mod mac {
                         let drawable = unsafe { (shared.next)(shared.layer as Id, sel_registerName(c"nextDrawable".as_ptr())) };
                         if drawable.is_null() { drawable } else { msg![Id; drawable, "retain"] }
                     });
-                    *shared.asked.lock().unwrap() = Asked::Kept(kept as usize);
+                    let mut asked = shared.asked.lock().unwrap();
+                    if *asked == Asked::Unwanted {
+                        *asked = Asked::No;
+                        drop(asked);
+                        give_back(kept);
+                        continue;
+                    }
+                    *asked = Asked::Kept(kept as usize);
+                    drop(asked);
                     shared.changed.notify_all();
                     if let Some(wake) = wake {
                         // SAFETY: the engine's export, made for other threads than the loop's.
