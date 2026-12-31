@@ -33,9 +33,14 @@ export fun nowWritten() { setWritten(true); }
 
 /// Can this window show live pages of the web? Its host says so: ?sites (window/main.js), or data-sites on the page (package.sh).
 export fun withSites(): Bool { return location.search.contains("sites") || document.documentElement.hasAttribute("data-sites"); }
+/// Is the race (8) one of the scenes one goes through? Not for now: its code stays, and ?style=8 still opens it.
+const RACE = false;
 /// The order in which one sees them.
 /// (the live pages are for a window that can show them; without them it ends by a page that says where to find all of it, 13)
-export fun order(): List<Int> { return if (withSites()) [6, 1, 0, 2, 3, 4, 5, 8, 7] else [6, 1, 0, 2, 3, 4, 5, 8, 13]; }
+export fun order(): List<Int> {
+    const last: Int = if (withSites()) 7 else 13;
+    return if (RACE) [6, 1, 0, 2, 3, 4, 5, 8, last] else [6, 1, 0, 2, 3, 4, 5, last];
+}
 /// Is this the last page?
 export fun isLast(): Bool { return scene() == 13; }
 export fun sceneNow(): Int { return scene(); }
