@@ -22,7 +22,6 @@ const say = (what, value) => fetch('/said?' + what + '=' + encodeURIComponent(va
 say('has', Object.keys(globalThis).filter((k) => /lily|frog|electron|require|process/i.test(k)).join());
 say('at', location.search + location.hash);
 say('send', typeof globalThis.send + ' ' + typeof globalThis.lilyframe);
-document.cookie = 'strict=1; SameSite=Strict';
 const asked = decodeURIComponent(location.pathname.split('/opens/')[1] || '');
 addEventListener('click', () => { if (asked) window.open(asked, '_blank'); });
 addEventListener('mousedown', (e) => { document.body.style.background = 'rgb(0,128,0)'; say('pressed', e.clientX + ',' + e.clientY); });
@@ -36,12 +35,11 @@ class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self):
-        self.seen, self.cookies, server = [], [], self
+        self.seen, server = [], self
 
         class Answers(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 server.seen.append(self.path)
-                server.cookies.append((self.path, self.headers.get('Cookie', '')))
                 body = b'' if self.path.startswith('/said') else next((p for name, p in PAGES.items() if name in self.path), PAGE).encode()
                 self.send_response(200)
                 for name, value in (('Content-Type', 'text/html'), ('Content-Length', len(body))):
@@ -109,16 +107,14 @@ def main(program, page):
         assert '/said?at=%3Fcode%3Dsecret' in server.seen, server.seen
         assert '/said?has=' in server.seen and '/said?send=undefined%20undefined' in server.seen, server.seen
 
-        # What it opens in a window comes in its place, asked for by the page: the other site's strict cookie does not go with it.
-        server = Server()
-        there = server.at('/last', 'localhost')
-        other = server.at('/other/opens/' + quote(there, safe=''))
-        first = server.at('/first/opens/' + quote(other, safe=''), 'localhost')
-        text, heard = run(first, '--web-views-near', '--wait', '2500', '--click', '60,80', '--wait', '2500', '--click', '60,80', '--wait', '2500')
-        sent = [cookie for path, cookie in server.cookies if path == '/last']
-        assert len(sent) == 1 and 'strict' not in sent[0], (sent, text)
-        assert any('strict' in cookie for path, cookie in server.cookies if path.startswith('/said')), server.cookies
-        assert heard[-1]['url'] == there and heard[-1]['back'] is True, heard
+        # What it opens in a window comes in its place, one can go back from it; another address of this machine is not opened for it,
+        # though a test let the page itself come from here.
+        for host, comes in (('127.0.0.1', True), ('localhost', False)):
+            server = Server()
+            there = server.at('/last', host)
+            text, heard = run(server.at('/first/opens/' + quote(there, safe='')), '--web-views-near', '--wait', '2500', '--click', '60,80', '--wait', '2500')
+            assert ('/last' in server.seen) is comes, (host, server.seen, text)
+            assert (heard[-1]['url'] == there) is comes and heard[-1]['back'] is comes, heard
 
         # A page that draws nothing has a white picture under its address, never the one of the page before it.
         server = Server()
