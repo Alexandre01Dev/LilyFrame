@@ -6618,10 +6618,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     // of the page's loading are seen too (inspect_panels.rs); opened later, it records from then on.
                     let preload = match (args.inspect || args.inspect_port.is_some(), preload) {
                         (false, preload) => preload.map(|p| ("unbound-electron-preload.js", p)),
-                        (true, None) => Some((inspector::PANELS_FILE, inspector::PANELS.to_string())),
+                        (true, None) => Some((inspector::PANELS_FILE, inspector::panels().to_string())),
                         (true, Some(p)) => Some((
                             "unbound-electron-preload.js",
-                            format!("try {{\n{}\n}} catch (e) {{ console.error('inspector: ' + e); }}\n{p}", inspector::PANELS),
+                            format!("try {{\n{}\n}} catch (e) {{ console.error('inspector: ' + e); }}\n{p}", inspector::panels()),
                         )),
                     };
                     view.opens_pages = true;

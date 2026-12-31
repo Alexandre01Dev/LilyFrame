@@ -12,7 +12,9 @@ use std::time::Instant;
 
 const NONE: &str = "this FrogLight was built without the inspector (its feature `inspector`)";
 
-pub const PANELS: &str = "";
+pub fn panels() -> &'static str {
+    ""
+}
 pub const PANELS_FILE: &str = "";
 
 pub fn write_ui(_folder: &Path) -> std::io::Result<()> {
