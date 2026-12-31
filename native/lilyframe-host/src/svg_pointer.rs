@@ -17,6 +17,8 @@ pub(crate) struct Lately {
     address: Box<str>,
     text: std::rc::Rc<str>,
     moves: bool,
+    /// One that moves, as it is drawn in the window's picture of that number.
+    now: Option<(u64, String)>,
     /// How many elements it draws from.
     count: usize,
     /// It, opened in the size of its box (none of it where it draws nothing).
@@ -29,9 +31,8 @@ pub(crate) struct Lately {
 
 /// Where the svg a node shows may take the pointer (`View::reaches`).
 pub(crate) struct Reaches {
-    /// Its address and its box's size.
-    address: Box<str>,
-    size: [u32; 2],
+    /// What its address and its box's size come to (not the address: a page made for it has hundreds of megabytes of them).
+    of: (u64, usize, [u32; 2]),
     /// The least and the most, from its box's corner; None for one that moves, with nothing in it that says its own
     /// `pointer-events`: where it was drawn (`View::svg_drawn`).
     whole: Option<[f32; 4]>,
@@ -85,15 +86,16 @@ impl View {
                 all.remove(0);
             }
             let (moves, count) = (crate::svg_motion::is_moving(&text), crate::svg::part_count(&text));
-            all.push(Lately { address: address.into(), text: text.as_str().into(), moves, count, opened: None, found: Vec::new(), order: None });
+            all.push(Lately { address: address.into(), text: text.as_str().into(), moves, now: None, count, opened: None, found: Vec::new(), order: None });
             all.len() - 1
         });
         let lately = &mut all[k];
-        // (One that moves: where it is now, and not kept.)
-        if lately.moves {
+        // (One that moves: where it is now, for as long as the window shows the same picture of it. A notch of the wheel asks four
+        // times.)
+        if lately.moves && lately.now.as_ref().is_none_or(|(frame, _)| *frame != self.frames) {
             let since = self.svg_motion_epoch.map_or(0.0, |epoch| self.motion_now() - epoch);
-            let now = crate::svg_motion::at(&lately.text, since).0;
-            return crate::svg::part_at(&now, f64::from(inside.w), f64::from(inside.h), f64::from(px), f64::from(py));
+            lately.now = Some((self.frames, crate::svg_motion::at(&lately.text, since).0));
+            (lately.opened, lately.found) = (None, Vec::new());
         }
         let key = [px, py, inside.w, inside.h].map(f32::to_bits);
         if let Some((_, found)) = lately.found.iter().find(|(asked, _)| *asked == key) {
@@ -101,7 +103,8 @@ impl View {
         }
         let size = [key[2], key[3]];
         if lately.opened.as_ref().is_none_or(|(at, _)| *at != size) {
-            lately.opened = Some((size, crate::svg::Parts::open(&lately.text, f64::from(inside.w), f64::from(inside.h))));
+            let text = lately.now.as_ref().map_or(&*lately.text, |(_, now)| now.as_str());
+            lately.opened = Some((size, crate::svg::Parts::open(text, f64::from(inside.w), f64::from(inside.h))));
         }
         let found = lately.opened.as_ref().and_then(|(_, parts)| parts.as_ref()).and_then(|parts| parts.at(f64::from(px), f64::from(py)));
         if lately.found.len() >= KEPT {
@@ -115,16 +118,11 @@ impl View {
     /// from one move of the pointer to the next: a page with a few dozen figures drawn past their boxes had every one of them
     /// read and opened four times at each notch of the wheel, half of the processor's time while froglet.run scrolls.
     fn reaches(&self, n: usize, address: &str, (w, h): (f32, f32)) -> Option<[f32; 4]> {
-        /// Of a longer one, a copy is not kept.
-        const LONG: usize = 256 * 1024;
         const KEPT: usize = 512;
         const NOWHERE: [f32; 4] = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-        let size = [w.to_bits(), h.to_bits()];
+        let of = (std::hash::BuildHasher::hash_one(&lilyframe_compiler::fast::Seeded::default(), address), address.len(), [w.to_bits(), h.to_bits()]);
         let mut all = self.svg_reaches.borrow_mut();
-        if !all.get(&n).is_some_and(|known| known.size == size && *known.address == *address) {
-            if address.len() > LONG {
-                return None;
-            }
+        if all.get(&n).is_none_or(|known| known.of != of) {
             let whole = if moves(address) {
                 // (Its own `pointer-events` is on its root; another may make a target of what is not drawn.)
                 if address.matches("pointer-events").nth(1).is_some() {
@@ -138,7 +136,7 @@ impl View {
             if all.len() >= KEPT {
                 all.clear();
             }
-            all.insert(n, Reaches { address: address.into(), size, whole });
+            all.insert(n, Reaches { of, whole });
         }
         // (One that moves and was never drawn is nowhere in the window.)
         all[&n].whole.or_else(|| self.svg_drawn.get(&n).copied().or((self.frames > 0).then_some(NOWHERE)))
