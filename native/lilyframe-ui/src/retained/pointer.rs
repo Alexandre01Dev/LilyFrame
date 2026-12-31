@@ -979,7 +979,7 @@ impl Hit<'_> {
     /// them, and through one along the axes its layers over all of them.
     #[inline(never)]
     fn in_parts(&self, slot: u32, depth: usize, spot: Spot) -> Option<u32> {
-        let along = self.document.styles[slot as usize].transform.is_some_and(|transform| transform.axis_aligned());
+        let along = self.document.styles[slot as usize].transform.is_some_and(|transform| self.document.is_mapped(slot, transform));
         let before = self.parts.borrow().len();
         let spots: Vec<Spot> = (before as u32..)
             .zip(self.reached(slot, spot))

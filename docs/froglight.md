@@ -1168,7 +1168,9 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   ten numbers (`compiler::transform`, the C# `CssTransform`: percentages as terms of the border box, 3D flattened); the
   core draws a box that only moves and scales along the axes through it (its text at its drawn size, `PaintCommand::font_size`:
   the host rasterizes it there); a rotation, a skew or a flip comes as `PAINT_PUSH_TRANSFORM` (its matrix in the radii
-  and the rectangle's position) before the box's commands, laid out, and `PAINT_POP_TRANSFORM` after what is inside it.
+  and the rectangle's position) before the box's commands, laid out, and `PAINT_POP_TRANSFORM` after what is inside it. So
+  does a scale that is not the same both ways, where there is a text in the box: a text has one size, its letters' height, and
+  is squashed by the matrix (`UiDocument::is_mapped`).
   The paint order pushes it before everything of the context and pops it after its layers; the view pushes the matrix
   on the draw list (`DrawList::push_matrix`, composed with those around it, clips as their transformed bounds), draws
   everything inside it (no culling, no snapping), and a turned text off the grid at twice its size when the engine draws
