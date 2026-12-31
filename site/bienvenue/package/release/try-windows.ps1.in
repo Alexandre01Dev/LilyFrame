@@ -1,0 +1,40 @@
+# Welcome to LilyFrame, for Windows 10 or 11 (x64). What this script does, and nothing else:
+#   1. takes the application's zip from GitHub (or the one you name: .\try-windows.ps1 file.zip)
+#   2. compares it with the SHA-256 written below, and stops if it is not the same file
+#   3. unpacks it in %LOCALAPPDATA%\Welcome to LilyFrame, and takes Windows's « from the Internet » mark off these files alone
+#   4. opens it
+# The application is not signed yet. Nothing is installed elsewhere, nothing asks for administrator rights.
+# To remove it, delete that folder.
+param([string]$Zip)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$address = '@ADDRESS@'
+$sha256 = '@SHA256@'
+$folder = Join-Path $env:LOCALAPPDATA 'Welcome to LilyFrame'
+
+$work = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+New-Item -ItemType Directory $work | Out-Null
+try {
+    $file = Join-Path $work 'app.zip'
+    if ($Zip) { Copy-Item -LiteralPath $Zip $file }
+    else {
+        Write-Host 'Downloading (@MB@ MB)...'
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -UseBasicParsing -Uri $address -OutFile $file
+    }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $sha256) { throw 'This is not the file that was published.' }
+    $new = Join-Path $work 'out'
+    Expand-Archive -LiteralPath $file -DestinationPath $new
+    $program = Get-ChildItem -LiteralPath $new -Recurse -Filter 'Welcome to LilyFrame.exe' | Select-Object -First 1
+    if (-not $program) { throw 'The application is not in the zip.' }
+    if (Test-Path -LiteralPath $folder) {
+        # Only a folder this script made is replaced, and only when the application is closed.
+        if (-not (Test-Path -LiteralPath (Join-Path $folder 'app\app.lfb'))) { throw "$folder is something else: nothing was changed." }
+        Remove-Item -LiteralPath $folder -Recurse -Force
+    }
+    # (a zip taken by a browser carries Windows's « from the Internet » mark: it is taken off these files, and off them alone)
+    Get-ChildItem -LiteralPath $program.Directory.FullName -Recurse -File | Unblock-File
+    Move-Item -LiteralPath $program.Directory.FullName $folder
+    Write-Host "In $folder. Opening it."
+    Start-Process -FilePath (Join-Path $folder 'Welcome to LilyFrame.exe') -WorkingDirectory $folder
+} finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }

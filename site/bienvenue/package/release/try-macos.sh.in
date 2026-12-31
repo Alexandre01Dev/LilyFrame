@@ -1,0 +1,39 @@
+#!/bin/sh
+# Welcome to LilyFrame, for a Mac with an Apple processor. What this script does, and nothing else:
+#   1. takes the application's zip from GitHub (or the one you name: sh try-macos.sh <file.zip>)
+#   2. compares it with the SHA-256 written below, and stops if it is not the same file
+#   3. if a browser downloaded the zip, takes macOS's « downloaded from the Internet » mark off this application, and off it alone
+#   4. puts « Welcome to LilyFrame.app » in the Applications folder of your home
+#   5. opens it
+# The application is not signed by an Apple developer account yet: with that mark, macOS would refuse to open it.
+# Nothing is installed elsewhere, nothing asks for your password. To remove it, put ~/Applications/Welcome to LilyFrame.app in the Trash.
+set -eu
+address="@ADDRESS@"
+sha256="@SHA256@"
+name="Welcome to LilyFrame.app"
+say() { printf '%s\n' "$*"; }
+stop() { say "Stopped: $*" >&2; exit 1; }
+
+[ "$(uname -s)" = Darwin ] || stop "this script is for a Mac."
+[ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ] || stop "the application needs a Mac with an Apple processor (M1 or later)."
+[ "$(sw_vers -productVersion | cut -d. -f1)" -ge @MACOS@ ] || stop "the application needs macOS @MACOS@ or later."
+
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+if [ $# -gt 0 ]; then
+    cp "$1" "$work/app.zip"
+else
+    say "Downloading (@MB@ MB)…"
+    curl -fL --progress-bar -o "$work/app.zip" "$address" || stop "the download failed."
+fi
+[ "$(shasum -a 256 "$work/app.zip" | cut -d' ' -f1)" = "$sha256" ] || stop "this is not the file that was published."
+
+ditto -x -k "$work/app.zip" "$work/out"
+[ -d "$work/out/$name" ] || stop "the application is not in the zip."
+xattr -dr com.apple.quarantine "$work/out/$name" 2>/dev/null || true
+mkdir -p "$HOME/Applications"
+if [ -e "$HOME/Applications/$name" ]; then
+    mv "$HOME/Applications/$name" "$work/before" || stop "close the application first."
+fi
+mv "$work/out/$name" "$HOME/Applications/$name"
+say "In $HOME/Applications. Opening it."
+open "$HOME/Applications/$name"
