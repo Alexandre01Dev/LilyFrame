@@ -29,6 +29,7 @@ mod aot;
 mod aot_scripts;
 mod own_places;
 mod package;
+mod parts;
 #[path = "../../lilyframe-jsbridge/src/image/deflate.rs"]
 mod page_deflate;
 // (The attribute below is cpuprof's: a module added above it must not take it, or FrogLight stops building elsewhere.)
@@ -496,6 +497,10 @@ struct Args {
     auto_profile: bool,
     min_runtime: Option<String>,
     with_js: bool,
+    /// `--js`: the script engine a modular application takes, or none, whatever its page seems to need (parts.rs).
+    js: Option<Option<parts::Engine>>,
+    /// `--with-inspector`: a modular application keeps the inspector though its manifest opens it in no way.
+    with_inspector: bool,
     with_angle: bool,
     /// `--watch-capture <shot.bmp>`: after each change brought up, the window captured there.
     watch_capture: Option<String>,
@@ -1372,6 +1377,8 @@ fn parse() -> Result<Args, String> {
         auto_profile: false,
         min_runtime: None,
         with_js: false,
+        js: None,
+        with_inspector: false,
         with_angle: false,
         watch_capture: None,
         fletvm: std::env::var("FROGLIGHT_FLETVM").ok().filter(|p| !p.trim().is_empty()),
@@ -1500,6 +1507,8 @@ fn parse() -> Result<Args, String> {
             "--min-runtime" => a.min_runtime = Some(value(&mut i)?),
             "--modular" => package::select(&mut a.package, package::Mode::Modular)?,
             "--with-js" => a.with_js = true,
+            "--js" => a.js = Some(parts::asked(&value(&mut i)?)?),
+            "--with-inspector" => a.with_inspector = true,
             "--with-angle" => a.with_angle = true,
             "--build" => {
                 a.build = Some(value(&mut i)?);
@@ -1862,11 +1871,14 @@ fn parse() -> Result<Args, String> {
     if a.auto_profile && (a.lite || !matches!(a.package, Some(package::Mode::Shared | package::Mode::Modular))) {
         return Err("--auto needs --shared or --modular, without --lite".into());
     }
-    if a.lite && (a.package.is_none() || a.with_js || a.with_angle) {
-        return Err("--lite requires a packaging mode and excludes JS and ANGLE".into());
+    if a.lite && (a.package.is_none() || a.with_js || a.with_angle || a.js.flatten().is_some() || a.with_inspector) {
+        return Err("--lite requires a packaging mode and excludes JS, the inspector and ANGLE".into());
     }
-    if (a.with_js || a.with_angle) && a.package != Some(package::Mode::Modular) {
-        return Err("--with-js and --with-angle require --modular".into());
+    if (a.with_js || a.with_angle || a.js.is_some() || a.with_inspector) && a.package != Some(package::Mode::Modular) {
+        return Err("--with-js, --js, --with-inspector and --with-angle require --modular".into());
+    }
+    if a.with_js && a.js == Some(None) {
+        return Err("--with-js or --js none, not both".into());
     }
     if a.bundle.is_none() && a.site.is_none() && !a.launch.prepare {
         a.bundle = package::default_bundle();
@@ -2041,6 +2053,11 @@ fn froglight_main() {
     // scalpel's process reader on Windows (proc_server.rs): nothing of a window, the engine or the page is loaded.
     if raw.get(1).map(String::as_str) == Some("--scalpel-proc") {
         proc_server::run();
+    }
+    // What an exporter asks of the runtime it is about to copy (parts.rs).
+    if raw.len() == 2 && raw[1] == "--parts" {
+        println!("{}", parts::COMPILED.iter().filter(|(_, has)| *has).map(|(name, _)| *name).collect::<Vec<_>>().join(" "));
+        return;
     }
     if let Some(result) = package::open_lite(&raw[1..]) {
         match result {
