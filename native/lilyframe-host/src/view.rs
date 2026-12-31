@@ -788,6 +788,9 @@ pub struct View {
     pub(crate) states_drawn: [Option<lilyframe_compiler::html::ElementId>; 2],
     pub(crate) svg_lately: std::cell::RefCell<Vec<crate::svg_pointer::Lately>>,
     pub(crate) svg_loose: std::cell::RefCell<crate::svg_pointer::Loose>,
+    /// Where the svgs may take the pointer, by node; and where those that move were drawn last, from their boxes' corners.
+    pub(crate) svg_reaches: std::cell::RefCell<HashMap<usize, crate::svg_pointer::Reaches>>,
+    pub(crate) svg_drawn: HashMap<usize, [f32; 4]>,
     pub(crate) svg_cursor: crate::svg_pointer::Cursor,
     /// What the hover was found for: the pointer, the page's scroll, the document's revision, its boxes' scrolling
     /// (`Document::scroll_serial`).
@@ -1643,7 +1646,7 @@ impl View {
             // Made anew (`View::new`): what is laid out and drawn of the page.
             inspect_id: _, doc: _, options: _, glyph_buf: _, moving_texts: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, fixed: _, clipped: _,
-            outlined: _, hovered: _, states_hover: _, states_drawn: _, svg_lately: _, svg_loose: _, svg_cursor: _, states_key: _, states_looked: _,
+            outlined: _, hovered: _, states_hover: _, states_drawn: _, svg_lately: _, svg_loose: _, svg_reaches: _, svg_drawn: _, svg_cursor: _, states_key: _, states_looked: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
             least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
@@ -2217,6 +2220,8 @@ impl View {
             states_drawn: [None; 2],
             svg_lately: Default::default(),
             svg_loose: Default::default(),
+            svg_reaches: Default::default(),
+            svg_drawn: HashMap::new(),
             svg_cursor: Default::default(),
             states_key: (None, -1.0, u64::MAX, u64::MAX),
             states_looked: None,
@@ -4541,6 +4546,8 @@ impl View {
         remap_in_place(&mut self.twin_rasters.0, &place);
         remap_in_place(&mut self.gradient_bands, &place);
         remap_in_place(&mut self.late_svgs, &place);
+        remap_in_place(self.svg_reaches.get_mut(), &place);
+        remap_in_place(&mut self.svg_drawn, &place);
         self.painted.remap(&place);
         self.sticky_of.clear();
         self.sticky_boxes.clear();
@@ -7959,6 +7966,12 @@ impl View {
             let copies = copies.filter(|&(across, down)| w * density * across as f32 * h * density * down as f32 <= MOST_PAST_PIXELS);
             // A dithered gradient's strip: a band of whole dither-table periods across (its width), drawn in runs.
             let (mut band, mut band_vertical, mut local) = (0i32, false, false);
+            // (Where one that moves is, for the pointer: `reaches`.)
+            if !image.is_background && !mask && crate::svg_pointer::moves(&image.address) {
+                let (cw, ch) = self.laid_out_size(n, w, h);
+                let area = host.svg_overflow(&image.address, cw, ch).unwrap_or([0.0, 0.0, f64::from(cw), f64::from(ch)]);
+                self.svg_drawn.insert(n, area.map(|v| v as f32));
+            }
             if !repeat_x && !repeat_y && gradient.is_none() && !mask && !image.is_background && alpha == 255 && radius <= 0.5
                 && self.paint_svg_parts(host, list, n, &image.address, Rect::new(x, y, w, h), clip, scale)
             {
