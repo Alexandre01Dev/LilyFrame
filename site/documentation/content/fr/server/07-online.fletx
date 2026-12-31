@@ -26,6 +26,7 @@ export fun App(): Node {
                 <tr><td><code>LILY_ADDR</code></td><td>l’adresse et le port où écouter</td><td><code>127.0.0.1:8787</code></td></tr>
                 <tr><td><code>LILY_CERT</code>, <code>LILY_KEY</code></td><td>les fichiers du certificat</td><td>du simple HTTP, sur votre ordinateur seulement, avec <code>LILY_DEV_HTTP=1</code></td></tr>
                 <tr><td><code>LILY_PUBLIC_ORIGIN</code></td><td>l’adresse exacte que les gens tapent</td><td>l’adresse où il écoute</td></tr>
+                <tr><td><code>LILY_VISITOR</code></td><td>qui peut dire l’adresse d’un visiteur, pour limiter chacune à 30 connexions à un compte par minute : <code>connection</code> quand les gens atteignent votre serveur eux-mêmes, <code>forwarded</code> quand un programme devant ajoute l’adresse à la fin de <code>X-Forwarded-For</code></td><td>les connexions à un compte passent toujours une par une, et aucune adresse n’est comptée</td></tr>
                 <tr><td><code>LILY_DSN</code></td><td>où est la base de données</td><td><code>data/app.sqlite</code></td></tr>
                 <tr><td><code>LILY_SIGNUP=1</code></td><td>les visiteurs peuvent créer un compte</td><td>ils ne peuvent pas</td></tr>
                 <tr><td><code>LILY_SESSION_TTL</code></td><td>combien de temps dure une session</td><td><code>12h</code></td></tr>
