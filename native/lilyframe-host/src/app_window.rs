@@ -9,6 +9,7 @@ use crate::draw::{DrawList, Rect};
 use crate::view::View;
 use lilyframe_compiler::compiler::TitlebarArea;
 use lilyframe_compiler::html::Dom;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// What a web app's manifest says of its window (Web App Manifest; Window Controls Overlay).
@@ -462,9 +463,55 @@ pub fn hears_its_page(on: bool) {
     BORDERLESS_WINDOW.store(on, Ordering::Relaxed);
 }
 
-/// What the page's own logic sends on the channel `window`: `minimize`, `maximize` (and back), `close`. False where the window
-/// is not borderless (it has its buttons), and for any other word: the message goes where the others go.
+/// Whether the page's own logic may open the inspector, and whether it asked to since the last time.
+static OPENS_INSPECTOR: AtomicBool = AtomicBool::new(false);
+static INSPECTOR_ASKED: Mutex<Option<InspectorAsked>> = Mutex::new(None);
+
+/// What the page's own logic asks of the inspector.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InspectorAsked {
+    /// To be opened, or closed when it is open.
+    Toggle,
+    /// To be open, on the first element this selector matches.
+    On(String),
+}
+
+/// `on`: this is an application whose manifest says `"inspector": true` (docs/inspector.md, "An optional module"): its page may
+/// give the user a button beside F12. (Only an application's own native logic sends on `window`: a page of the web that is shown
+/// in it, or in a view of its own, runs in another process, whose words go elsewhere.)
+pub fn may_open_inspector(on: bool) {
+    OPENS_INSPECTOR.store(on, Ordering::Relaxed);
+}
+
+/// What the page asked of it since the last time, the last word alone.
+pub fn inspector_asked() -> Option<InspectorAsked> {
+    INSPECTOR_ASKED.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// `inspector`, or `{"do":"inspector","select":"<selector>"}`.
+fn of_the_inspector(what: &str) -> Option<InspectorAsked> {
+    if what == "inspector" {
+        return Some(InspectorAsked::Toggle);
+    }
+    let said = what.starts_with('{').then(|| crate::json::parse(what))??;
+    if said.get("do")?.str()? != "inspector" {
+        return None;
+    }
+    let selector = said.get("select").and_then(|s| s.str()).map(str::trim).filter(|s| !s.is_empty());
+    Some(selector.map_or(InspectorAsked::Toggle, |s| InspectorAsked::On(s.to_owned())))
+}
+
+/// What the page's own logic sends on the channel `window`: `minimize`, `maximize` (and back), `close`, and `inspector`
+/// (`may_open_inspector`). False where the window is not borderless (it has its buttons), and for any other word: the message goes
+/// where the others go.
 pub fn ask(what: &str) -> bool {
+    if let Some(asked) = of_the_inspector(what) {
+        let may = OPENS_INSPECTOR.load(Ordering::Relaxed);
+        if may {
+            *INSPECTOR_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(asked);
+        }
+        return may;
+    }
     let kind = match what {
         "minimize" => MINIMIZE,
         "maximize" => MAXIMIZE,
@@ -794,6 +841,21 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_application_that_says_so_opens_the_inspector_from_its_page() {
+        let on = r##"{"do":"inspector","select":" #lily-frog "}"##;
+        assert!(!ask("inspector") && !ask(on) && inspector_asked().is_none(), "no application says so by default");
+        may_open_inspector(true);
+        assert!(ask("inspector") && ask("inspector"));
+        assert_eq!((inspector_asked(), inspector_asked()), (Some(InspectorAsked::Toggle), None), "once, whatever the presses in a frame");
+        assert!(ask(on));
+        assert_eq!(inspector_asked(), Some(InspectorAsked::On("#lily-frog".into())));
+        assert!(ask(r#"{"do":"inspector"}"#) && inspector_asked() == Some(InspectorAsked::Toggle));
+        assert!(!ask(r#"{"do":"open"}"#) && !ask("{") && inspector_asked().is_none());
+        may_open_inspector(false);
+        assert!(!ask("inspector") && !ask(on) && inspector_asked().is_none());
+    }
 
     #[test]
     fn a_borderless_window_has_no_button_and_hears_its_page() {

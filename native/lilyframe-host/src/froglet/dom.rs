@@ -330,7 +330,9 @@ pub fn resolve_address(base: &str, url: &str) -> Result<String, String> {
     let origin = &PAGE_ADDRESS[..PAGE_ADDRESS.len() - 1];
     let without_hash = base.split_once('#').map_or(base, |(a, _)| a);
     let without_query = without_hash.split_once('?').map_or(without_hash, |(a, _)| a);
-    let resolved = if url.contains("://") {
+    // (A scheme comes first: what a query or a fragment holds is no address of its own.)
+    let whole = url.find("://").is_some_and(|at| !url[..at].contains(['/', '?', '#']));
+    let resolved = if whole {
         if !url.starts_with(PAGE_ADDRESS) && url != origin {
             return Err(format!("history: '{url}' is not an address of this page ({PAGE_ADDRESS})."));
         }
@@ -4247,6 +4249,8 @@ mod tests {
             ("", "app://local/a/b?q=1"),
             ("#x", "app://local/a/b?q=1#x"),
             ("?z", "app://local/a/b?z"),
+            ("?to=https://a.test/#t", "app://local/a/b?to=https://a.test/#t"),
+            ("#https://a.test/", "app://local/a/b?q=1#https://a.test/"),
             ("/c", "app://local/c"),
             ("c", "app://local/a/c"),
             ("./c/", "app://local/a/c/"),

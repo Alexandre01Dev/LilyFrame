@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use lilyframe_host::electron::{EVENT, FORGET, FROM_PAGE, HELLO, INIT, REQUEST};
 use lilyframe_host::json::{self, Json};
 
+use super::Compiled;
 use super::host::{End, Shared};
 use super::meet::{Answers, Sends};
 
@@ -370,6 +371,13 @@ fn hear(shared: &Shared, answers: &dyn Answers, to: &Arc<dyn Sends>, kind: u8, b
                     shared.tell(|news| news.title = Some(title));
                 }
                 "did-finish-load" => shared.tell(|news| news.loaded = true),
+                "compiled" => {
+                    let number = |member: &str| event.get(member).and_then(Json::num).filter(|n| n.is_finite()).unwrap_or(0.0).max(0.0);
+                    let from = ["cache", "partial"].into_iter().find(|from| said("from") == Some(from)).unwrap_or("all");
+                    let (reused, total) = (number("reused") as u32, number("total") as u32);
+                    let compiled = Compiled { from, reused: reused.min(total), total, ms: number("ms") as f32 };
+                    shared.tell(|news| news.compiled = Some(compiled));
+                }
                 "view-out-failed" => {
                     let why = cut(said("why").unwrap_or("it did not say why"), 200).to_owned();
                     shared.end(End::Rule(format!("the page cannot be drawn: {why}")));

@@ -14,9 +14,10 @@ set -eu
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || { echo "release.sh: for a Mac with Apple silicon" >&2; exit 1; }
 crate=${1:?froglight, froglight-lite or lilyframe-jsbridge}; shift
 cd "$(dirname "$0")/$crate"
+# (Given to the crate's own compilation alone: with lto = "fat" its code and its libraries' are generated there.)
 flags="-Cllvm-args=-emit-compact-unwind-non-canonical -Clink-arg=-Wl,-no_function_starts -Clink-arg=-Wl,-no_data_in_code_info"
 case $crate in
-    lilyframe-jsbridge) what=--lib file=liblilyframe_jsbridge.dylib flags="$flags -Clink-arg=-Wl,-install_name,@loader_path/liblilyframe_jsbridge.dylib";;
+    lilyframe-jsbridge) what="--lib --crate-type cdylib" file=liblilyframe_jsbridge.dylib flags="$flags -Clink-arg=-Wl,-install_name,@loader_path/liblilyframe_jsbridge.dylib";;
     *) what="--bin $crate" file=$crate;;
 esac
 if [ "${LILYFRAME_LD:-}" != system ]; then
@@ -24,8 +25,8 @@ if [ "${LILYFRAME_LD:-}" != system ]; then
         [ -x "$lld" ] && flags="$flags -Clink-arg=-fuse-ld=$lld -Clink-arg=-Wl,--icf=all -Clink-arg=-Wl,--deduplicate-strings" && break
     done
 fi
-export RUSTFLAGS="${RUSTFLAGS:-} $flags" MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0}
-cargo build --release --locked $what "$@"
+export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0}
+cargo rustc --release --locked $what "$@" -- $flags ${LILYFRAME_RUSTC_FLAGS:-}
 out=${CARGO_TARGET_DIR:-target}/release/$file
 codesign --force --sign - --pagesize 16384 "$out" 2>/dev/null
 echo "$out: $(stat -f %z "$out") bytes"

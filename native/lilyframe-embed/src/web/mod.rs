@@ -21,6 +21,8 @@ mod hands;
 #[cfg(target_os = "macos")]
 mod host;
 #[cfg(target_os = "macos")]
+mod kept;
+#[cfg(target_os = "macos")]
 mod link;
 #[cfg(target_os = "macos")]
 mod meet;
@@ -46,6 +48,13 @@ mod view;
 pub use none::{Site, Window, there};
 #[cfg(target_os = "macos")]
 pub use site::{Site, Window, there};
+#[cfg(target_os = "macos")]
+pub use surface::Given;
+/// What shows a page, for `crate::sites`.
+#[cfg(target_os = "macos")]
+pub mod kit {
+    pub use super::host::Kit;
+}
 
 /// Whether a text is an address of the web, and not a path: begins with http:// or https://, whatever the case.
 pub fn is_address(text: &str) -> bool {
@@ -92,6 +101,8 @@ pub enum Said {
     Navigate(String),
     /// The address of the page in the picture.
     Address(String),
+    /// How the one that is there was compiled.
+    Compiled(Compiled),
     /// Its title.
     Loaded(String),
     LoadFailed(String),
@@ -105,6 +116,17 @@ pub enum Said {
     Clipboard(String),
     /// 0 log, 1 warning, 2 error.
     Console(u8, String),
+}
+
+/// What a document's compilation took up of the one before (froglight's kept_pages.rs), of how many elements, and how long it
+/// was. A page host's word.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Compiled {
+    /// `cache`: all of it; `partial`; `all`: nothing, all of it was compiled.
+    pub from: &'static str,
+    pub reused: u32,
+    pub total: u32,
+    pub ms: f32,
 }
 
 /// A document that came.
@@ -130,6 +152,11 @@ pub struct Shown {
 #[derive(Default)]
 pub struct Turned {
     pub picture: Option<Shown>,
+    /// In place of it, where `Window::surfaces` says so.
+    #[cfg(target_os = "macos")]
+    pub given: Option<Given>,
+    /// The page there has no picture yet: the one of the page before is to go, its address is another's.
+    pub blank: bool,
     pub said: Vec<Said>,
     /// The load the application waits for is answered.
     pub answered: Option<Result<(), String>>,

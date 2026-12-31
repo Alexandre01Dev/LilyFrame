@@ -36,6 +36,8 @@ mod paint;
 mod picture;
 mod said;
 mod script;
+#[cfg(target_os = "macos")]
+pub mod sites;
 mod stack;
 #[cfg(target_os = "macos")]
 mod surface;

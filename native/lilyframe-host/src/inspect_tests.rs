@@ -759,6 +759,36 @@ fn a_path_counts_elements_and_text_so_white_space_cannot_shift_it() {
     assert_eq!(path_of(&dom, a), Some(vec![0, 1, 0, -1]));
 }
 
+/// What the inspector is opened on by its program: the first match of a selector, said to its panel as it is greeted, or by an
+/// event when it is up already. Nothing for a selector that matches none, nor for a text that is only in the page.
+#[test]
+fn a_program_opens_it_on_the_first_match_of_a_selector() {
+    let mut o = open("select-first");
+    let (card, bar) = (o.id("card"), o.id("bar"));
+    let selects = |o: &mut Opened, selector: &str, up: bool| {
+        let mut t = Target {
+            view: &mut o.opened.view,
+            scripts: None,
+            live: o.opened.live.as_mut(),
+            list: Some(&o.list),
+            info: HostInfo::default(),
+        };
+        o.inspector.select_first(&mut t, selector, up)
+    };
+    let greeted = |o: &mut Opened| o.result(r#"{"id":1,"op":"hello"}"#).get("selected").and_then(Json::str).map(str::to_string);
+    for none in ["#zebra", "card", "div[", "", "  "] {
+        assert!(!selects(&mut o, none, true), "{none:?}");
+    }
+    assert_eq!((greeted(&mut o), o.inspector.take_events()), (None, Vec::new()));
+    assert!(selects(&mut o, "body div", false));
+    assert_eq!((greeted(&mut o), o.inspector.take_events()), (Some(card), Vec::new()), "the first of two");
+    assert!(selects(&mut o, "#bar", true));
+    let told: Vec<Json> = o.inspector.take_events().iter().map(|e| json::parse(e).unwrap()).collect();
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].get("event").and_then(Json::str), told[0].get("node").and_then(Json::str)), (Some("select"), Some(bar.as_str())));
+    assert!(!selects(&mut o, "#zebra", true) && greeted(&mut o) == Some(bar), "what was selected stays");
+}
+
 #[test]
 fn a_search_takes_a_selector_or_else_finds_the_text() {
     let mut o = open("query");

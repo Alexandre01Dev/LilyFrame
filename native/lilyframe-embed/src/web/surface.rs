@@ -36,12 +36,15 @@ unsafe extern "C" {
     fn IOSurfaceGetBaseAddress(surface: *mut c_void) -> *mut c_void;
     fn IOSurfaceLock(surface: *mut c_void, options: u32, seed: *mut u32) -> i32;
     fn IOSurfaceUnlock(surface: *mut c_void, options: u32, seed: *mut u32) -> i32;
+    fn IOSurfaceGetUseCount(surface: *mut c_void) -> i32;
 }
 
 const LOCK_READ_ONLY: u32 = 1;
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 /// The most bytes in a surface.
 const MOST_BYTES: usize = 256 << 20;
+/// The longest side of a texture, on every Mac.
+const MOST_SIDE: usize = 16_384;
 /// The surfaces kept of a page host: its pool has four, twice while it is resized.
 const KEPT: usize = 8;
 
@@ -70,17 +73,50 @@ impl Drop for Surface {
     }
 }
 
+/// A picture in the page host's own surface, for a program that draws from it: nothing is copied. The page host may write in it
+/// meanwhile, and spoil its own picture. It has the surface back when this goes, which is when no frame that is still drawn has
+/// it (`in_use`).
+pub struct Given {
+    pub surface: Arc<Surface>,
+    /// Its whole size: its rows are the last first, as OpenGL draws them.
+    pub whole: (u32, u32),
+    /// What of it is the page's, from its first row and column.
+    pub size: (u32, u32),
+    _lease: Lease,
+}
+
+/// Said to the page host as it goes: the surface is its own again.
+struct Lease(Box<dyn Fn() + Send + Sync>);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+impl Given {
+    pub fn new(surface: Arc<Surface>, whole: (u32, u32), size: (u32, u32), back: Box<dyn Fn() + Send + Sync>) -> Given {
+        Given { surface, whole, size, _lease: Lease(back) }
+    }
+
+    /// Whether a frame of this process may still be drawn from it (`IOSurfaceIncrementUseCount`).
+    pub fn in_use(&self) -> bool {
+        // SAFETY: a live surface; the count is this process's own.
+        unsafe { IOSurfaceGetUseCount(self.surface.0) > 0 }
+    }
+}
+
 impl Surface {
-    /// The first `high` rows of the page and their first `wide` pixels, in `into`. The surface must be the one that was
-    /// said, `said` large; its rows are the last first, as OpenGL draws them.
-    pub fn copy(&self, said: (u32, u32), into: &mut [u32], (wide, high): (u32, u32)) -> Result<(), String> {
-        let (width, height) = (said.0 as usize, said.1 as usize);
-        let (wide, high) = (wide as usize, high as usize);
-        if wide > width || high > height || wide == 0 || into.len() != wide * high {
-            return Err(format!("a picture of {wide} by {high} is not in one of {width} by {height}"));
-        }
+    /// The IOSurface, alive for as long as this is.
+    pub fn raw(&self) -> *mut c_void {
+        self.0
+    }
+
+    /// Whether it is what a page host makes, of that size: how many bytes are in its rows.
+    pub fn check(&self, (width, height): (u32, u32)) -> Result<usize, String> {
+        let (width, height) = (width as usize, height as usize);
         // SAFETY: a live surface; what these say of it was settled when it was made and does not change.
-        let stride = unsafe {
+        unsafe {
             let is = (IOSurfaceGetWidth(self.0), IOSurfaceGetHeight(self.0));
             if is != (width, height) {
                 return Err(format!("a surface of {} by {}, said to be {width} by {height}", is.0, is.1));
@@ -92,13 +128,29 @@ impl Surface {
             if !plain || IOSurfaceGetPixelFormat(self.0) != BGRA {
                 return Err("a surface of another kind".to_owned());
             }
+            // (Metal does not refuse these three, it ends the process that makes a texture of them: ours.)
             let (stride, bytes) = (IOSurfaceGetBytesPerRow(self.0), IOSurfaceGetAllocSize(self.0));
+            let drawn = width.max(height) <= MOST_SIDE && stride % 16 == 0 && IOSurfaceGetBaseAddress(self.0) as usize % 16 == 0;
+            if !drawn {
+                return Err(format!("a surface no graphics card takes: {width} by {height}, {stride} bytes a row"));
+            }
             let fits = stride >= width * 4 && stride.checked_mul(height).is_some_and(|all| all <= bytes);
             if !fits || bytes > MOST_BYTES {
                 return Err(format!("a surface of {bytes} bytes, {stride} a row"));
             }
-            stride
-        };
+            Ok(stride)
+        }
+    }
+
+    /// The first `high` rows of the page and their first `wide` pixels, in `into`. The surface must be the one that was
+    /// said, `said` large; its rows are the last first, as OpenGL draws them.
+    pub fn copy(&self, said: (u32, u32), into: &mut [u32], (wide, high): (u32, u32)) -> Result<(), String> {
+        let (width, height) = (said.0 as usize, said.1 as usize);
+        let (wide, high) = (wide as usize, high as usize);
+        if wide > width || high > height || wide == 0 || into.len() != wide * high {
+            return Err(format!("a picture of {wide} by {high} is not in one of {width} by {height}"));
+        }
+        let stride = self.check(said)?;
         // SAFETY: locked while it is read; `height` rows of `stride` bytes are behind its address (above), of which `wide`
         // pixels are read, and `into` has as many. Its owner may write in it meanwhile, or empty it: the bytes are then
         // others, never missing. They are only copied here.

@@ -16,7 +16,7 @@ pub struct Document {
     /// The last address, redirects followed.
     pub address: String,
     pub place: Arc<Place>,
-    /// froglight's `--site` (a folder in `place.given()`) and `--page` (the file in it, with `?` and `#`).
+    /// froglight's `--site` (a folder in `place.given()`), and the file in it, with `?` and `#`, which `init` says.
     pub root: PathBuf,
     pub page: String,
     /// The members of INIT that are the document's, in JSON, without the braces around them.
@@ -27,6 +27,10 @@ pub struct Document {
     pub bound: bool,
     /// `steps::Step::home`.
     pub home: bool,
+    /// Its server lets it be kept, and nothing was posted for it.
+    pub may_keep: bool,
+    /// froglight's `--keep-compiled` (`kept::Kept::give`).
+    pub kept: Option<String>,
 }
 
 /// Who answers a document: one for each, which knows whose it is. Called on the thread that reads the main link, one call at

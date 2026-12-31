@@ -22,6 +22,9 @@ webgl = ["lilyframe_host/webgl"]
 # never calls (src/engine_linked.rs). FROG_ENGINE_STATIC names the folder of libfrogengine.a (FrogEngine-CPP with
 # FROG_UI_ONLY, target frogengine-static).
 static-engine = []
+# macOS arm64: pages of the web in the window of a native Froglet page (src/sites.rs), for an application whose maker grants it
+# `web-views`. Not in the usual FrogLight: an application that shows none carries none of it.
+web-views = ["dep:lilyframe_embed"]
 # Set by native/froglight-core only, which builds these sources as the DLL `froglight --hot` reloads (src/hot.rs).
 hot-core = []
 
@@ -30,6 +33,9 @@ lilyframe_host = { path = "../lilyframe-host", default-features = false }
 lilyframe_ui = { path = "../lilyframe-ui" }
 # The CPU renderer's glyphs (cpu.rs): DirectWrite's, as the engine draws them.
 lilyframe_svg = { path = "../lilyframe-svg" }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+lilyframe_embed = { path = "../lilyframe-embed", optional = true }
 
 # The start-up snapshots' folder checked on Unix (the bridge's private_dir.rs: openat, O_NOFOLLOW, geteuid).
 [target.'cfg(unix)'.dependencies]

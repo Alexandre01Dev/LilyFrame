@@ -212,6 +212,7 @@ fn full_parts(args: &Args, archive: &aot::Build, dom: &lilyframe_host::scripts::
         Some((has, _)) if has.is_empty() => Err("froglight-app does not say what it was compiled with"),
         Some(_) if args.with_inspector => Err("--with-inspector"),
         Some(_) if opened => Err("the application's manifest opens it"),
+        Some((has, _)) if args.grant.web_views && !has.iter().any(|p| p == "web-views") => Err("froglight-app shows no pages of the web (--grant web-views)"),
         Some((has, _)) if native && !has.iter().any(|p| p == "webgl") => Err("froglight-app lacks the WebGL of a page written in Froglet"),
         Some(_) => Ok(()),
     };
@@ -244,6 +245,8 @@ fn full_parts(args: &Args, archive: &aot::Build, dom: &lilyframe_host::scripts::
     let (needed, why) = match args.js {
         Some(engine) => (engine, "--js".to_owned()),
         None if args.with_js && !scripts => (Some(parts::Engine::QuickJs), "--with-js".to_owned()),
+        None if native && args.grant.web_views => (Some(parts::Engine::QuickJs), "the pages of the web it shows have scripts (--grant web-views)".to_owned()),
+        None if !scripts && other.is_none() && opened => (Some(parts::Engine::QuickJs), "the inspector its manifest opens is a page with scripts".to_owned()),
         // (A page of Froglet runs without a bridge, but not the pages it may show in a frame, which can be any.)
         None if native && archive.froglet_holds("iframe") => (Some(parts::Engine::V8), "the page's Froglet names a frame, whose page may have scripts".to_owned()),
         None => match (parts::engine(scripts || other.is_some(), code, parts::far(&dom.document).as_deref()), other) {

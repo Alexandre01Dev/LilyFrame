@@ -45,6 +45,7 @@ name = "froglight"
 version = "0.0.1"
 dependencies = [
  "libc",
+ "lilyframe_embed",
  "lilyframe_host",
  "lilyframe_svg",
  "lilyframe_ui",
@@ -85,6 +86,16 @@ dependencies = [
 [[package]]
 name = "lilyframe_css_color"
 version = "0.0.1"
+
+[[package]]
+name = "lilyframe_embed"
+version = "0.1.0"
+dependencies = [
+ "lilyframe_host",
+ "lilyframe_svg",
+ "lilyframe_truetype",
+ "lilyframe_ui",
+]
 
 [[package]]
 name = "lilyframe_host"

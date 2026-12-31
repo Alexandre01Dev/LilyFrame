@@ -915,7 +915,7 @@ fn nothing_by_http_inside_https() {
     let page = view.open(&server.at("/"));
     let number = page.document.number;
     let frame =
-        |url: &str, parent| Frame { url: Url::parse(url).unwrap(), policy: Policy::Usual, parent, opaque: false, apart: false };
+        |url: &str, parent| Frame { url: Url::parse(url).unwrap(), policy: Policy::Usual, policies: Arc::default(), parent, opaque: false, apart: false };
     {
         let mut state = view.web.state();
         let record = state.records.get_mut(&number).unwrap();

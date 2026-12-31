@@ -29,6 +29,7 @@
 //! | `system` | the page's Froglet logic reads the machine's processes, their memory and its own small settings (std.system, `froglet/process.rs`: Scalpel), read-only: it never starts, stops or changes another process. FrogLight's `--grant system` alone, for an app launched with `--app` (Scalpel): never a manifest's, never an embedder's declaration |
 //! | `project` | the page's Froglet logic runs the one frog executable FrogLight was launched with (`--project-frog`), with a fixed list of invocations (`config schema|list|apply`, `new --from-json|--catalog`, `extension list|search|inspect|install|update|enable|disable|remove`, `search --json`, `info --json`, `add`, all in froglet/project.rs), validated arguments, no shell, in the folder FrogLight was given (std.project, `froglet/project.rs`: frog's project window). FrogLight's `--grant project` alone, for an app launched with `--app`: never a manifest's, never an embedder's declaration. It restricts what the bridge runs, not what the app's own native code could do |
 //! | `unbound` | the page's Froglet logic starts an Electron app's code on unbound-electron: the one launcher FrogLight was launched with (`--unbound-launcher`, run by `--unbound-node` or the `node` on PATH), no shell, the app's code read from the bundle the page names (its `app.asar` unpacked in a scratch folder, or its `app` folder), a home folder and an environment of its own (std.unbound, `froglet/unbound.rs`: Scalpel). FrogLight's `--grant unbound` alone, for an app launched with `--app`: never a manifest's, never an embedder's declaration. The app's code runs with the user's rights |
+//! | `web-views` | the page's Froglet logic stands pages of the web in its window (`web_sites.rs`, FrogLight on macOS arm64): each a process of its own behind a wall, given nothing of the page's nor of this machine |
 //! | `open-external` | a page has the system open a web or mail address (`location`, `window.open`) without the user's gesture; with a gesture none is needed; only http, https and mailto ever (`external`) |
 //!
 //! The bridge's `net` (its own network) is declared the same way and stays the bridge's (`caps.rs`).
@@ -53,10 +54,11 @@ pub const FROGLET_NATIVE: &str = "froglet-native";
 pub const SYSTEM: &str = "system";
 pub const PROJECT: &str = "project";
 pub const UNBOUND: &str = "unbound";
+pub const WEB_VIEWS: &str = "web-views";
 /// The JS bridge's `scripts` (its memory.rs): `capability scripts memory=<size>`. Not one of this host's trust
 /// capabilities (`NAMES`): a resource, asked in a manifest and approved with it, declared to the bridge.
 pub const SCRIPTS: &str = "scripts";
-pub const NAMES: [&str; 13] = [FS, FS_READ, PTY, NODE, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL, PLUGIN, FROGLET_NATIVE, SYSTEM, PROJECT, UNBOUND];
+pub const NAMES: [&str; 14] = [FS, FS_READ, PTY, NODE, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL, PLUGIN, FROGLET_NATIVE, SYSTEM, PROJECT, UNBOUND, WEB_VIEWS];
 
 /// How much of the user's own folders a page's `fs` reaches (FrogLight's `--folder-access`), besides the folders granted
 /// by name (`--grant fs=…`) and those the user chooses in the system's dialogs (`desktop.rs`, always the page's):
@@ -126,6 +128,9 @@ pub struct Grants {
     /// `unbound`: the page's Froglet logic starts Electron apps' code on unbound-electron, through the one launcher
     /// FrogLight was given (std.unbound, `froglet/unbound.rs`: Scalpel). App-only, never a manifest's.
     pub unbound: bool,
+    /// `web-views`: the page's Froglet logic stands pages of the web in its window (`web_sites.rs`), each in a process of its
+    /// own behind a wall, given nothing of the page's. App-only, never a manifest's.
+    pub web_views: bool,
     /// The JS bridge's `net` (its own network, caps.rs) as an approved manifest asks for it: its words (origins,
     /// `key=value` members), `localNetwork` never among them (a manifest never grants the local network; FrogLight's
     /// `--net` does). None: not asked.
@@ -197,6 +202,7 @@ impl Grants {
                 SYSTEM => g.system = true,
                 PROJECT => g.project = true,
                 UNBOUND => g.unbound = true,
+                WEB_VIEWS => g.web_views = true,
                 other => return Err(format!("--grant: no capability '{other}' (known: {})", NAMES.join(", "))),
             }
         }
@@ -260,6 +266,8 @@ impl Grants {
                 PROJECT => {}
                 // (Starting an Electron app's code is FrogLight's `--grant unbound` alone, for Scalpel.)
                 UNBOUND => {}
+                // (Pages of the web in its window: the maker's `--grant web-views` alone.)
+                WEB_VIEWS => {}
                 "net" => {
                     g.net = (!off).then(|| {
                         words[2..].iter().filter(|w| !w.split('=').next().unwrap_or("").eq_ignore_ascii_case("localNetwork")).cloned().collect()
@@ -313,6 +321,7 @@ impl Grants {
         self.system |= other.system;
         self.project |= other.project;
         self.unbound |= other.unbound;
+        self.web_views |= other.web_views;
         if other.net.is_some() {
             self.net = other.net.clone();
         }
@@ -338,6 +347,7 @@ impl Grants {
             (self.system, SYSTEM),
             (self.project, PROJECT),
             (self.unbound, UNBOUND),
+            (self.web_views, WEB_VIEWS),
         ] {
             if on {
                 out.push(name);
@@ -349,8 +359,9 @@ impl Grants {
     /// The JS bridge's declaration of these (its `capability` lines, `lfjs_set_capabilities`): the bridge checks the same
     /// names natively and its DOM shows only what is granted. (`fs`'s folders stay the host's: it does the operations.)
     pub fn bridge_lines(&self) -> String {
-        // (`froglet-native`, `system`, `project` and `unbound` are the host's alone: no script of the bridge's runs that logic.)
-        let mut out: String = self.names().iter().filter(|n| **n != FROGLET_NATIVE && **n != SYSTEM && **n != PROJECT && **n != UNBOUND).map(|n| format!("capability {n}\n")).collect();
+        // (`froglet-native`, `system`, `project`, `unbound` and `web-views` are the host's alone: no script of the bridge's runs
+        // that logic.)
+        let mut out: String = self.names().iter().filter(|n| **n != FROGLET_NATIVE && **n != SYSTEM && **n != PROJECT && **n != UNBOUND && **n != WEB_VIEWS).map(|n| format!("capability {n}\n")).collect();
         // The network as the approved manifest asked for it (its words, never `localNetwork`): rebuilt here, the
         // manifest's own text never passed to the bridge.
         if let Some(words) = &self.net {
@@ -405,6 +416,9 @@ impl Grants {
         }
         if self.unbound {
             out.push("start Electron apps' code on unbound-electron (Node, with the user's rights)".into());
+        }
+        if self.web_views {
+            out.push("show pages of the web in its window (each closed in, given nothing of the page's)".into());
         }
         if self.open_external {
             out.push("open web and mail addresses in other applications without asking".into());
@@ -522,6 +536,7 @@ pub fn declared(text: &str) -> Result<(Grants, String), String> {
             SYSTEM => return Err("capabilities: `system` is granted by FrogLight's --grant alone, never declared".into()),
             PROJECT => return Err("capabilities: `project` is granted by FrogLight's --grant alone, never declared".into()),
             UNBOUND => return Err("capabilities: `unbound` is granted by FrogLight's --grant alone, never declared".into()),
+            WEB_VIEWS => return Err("capabilities: `web-views` is granted by FrogLight's --grant alone, never declared".into()),
             "net" => {
                 g.net = if off {
                     None
@@ -769,6 +784,18 @@ mod tests {
         merged.merge(&g);
         assert_eq!(merged.names(), vec![FROGLET_NATIVE, PROJECT]);
         assert!(Grants::parse_option("projects").is_err());
+    }
+
+    #[test]
+    fn web_views_are_granted_by_name_only_and_kept_from_the_bridge() {
+        assert!(!Grants::default().web_views, "pages of the web are never granted by default");
+        let g = Grants::parse_option("web-views").unwrap();
+        assert_eq!((g.names(), g.bridge_lines()), (vec![WEB_VIEWS], String::new()));
+        assert!(!Grants::requested_by_manifest("capability web-views\n", &std::env::temp_dir()).unwrap().web_views);
+        assert!(declared("capability web-views\n").is_err());
+        let mut merged = Grants::parse_option("froglet-native").unwrap();
+        merged.merge(&g);
+        assert_eq!(merged.names(), vec![FROGLET_NATIVE, WEB_VIEWS]);
     }
 
     #[test]

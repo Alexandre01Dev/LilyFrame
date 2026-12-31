@@ -24,6 +24,7 @@ use super::link::{Main, Socket, WRITTEN};
 use super::meet::{Document, Place, Sends, Wake};
 pub use super::surface::Picture;
 use super::surface::{Arrivals, Service, secret};
+use super::surface::Given;
 use super::view::{News, Out, View, scheme};
 pub use super::view::{Seen, Window};
 
@@ -41,7 +42,11 @@ const WALL: &str = include_str!("page-host.sb");
 /// froglight and its engine, and the scripts' library: checked, absolute, every link followed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kit {
-    pub folder: PathBuf,
+    /// What the page host may read of it: froglight's folder, or its file alone (`Kit::of`).
+    pub read: PathBuf,
+    pub program: PathBuf,
+    /// None: it is linked into froglight.
+    pub engine: Option<PathBuf>,
     pub bridge: PathBuf,
 }
 
@@ -65,7 +70,18 @@ impl Kit {
         if let Some(file) = [&engine, &bridge].into_iter().find(|file| !loads(file)) {
             return Err(format!("{} is not a library this system loads", file.display()));
         }
-        Ok(Kit { folder, bridge })
+        Ok(Kit { read: folder, program, engine: Some(engine), bridge })
+    }
+
+    /// A program that is a froglight itself, wherever its files are: the page host reads them and nothing beside them.
+    pub fn of(program: &Path, engine: Option<&Path>, bridge: &Path) -> Result<Kit, String> {
+        let real = |path: &Path| path.canonicalize().map_err(|e| format!("pages of the web need {}: {e}", path.display()));
+        let (program, bridge) = (real(program)?, real(bridge)?);
+        let engine = engine.map(real).transpose()?;
+        if let Some(file) = engine.iter().chain([&bridge]).find(|file| !loads(file)) {
+            return Err(format!("{} is not a library this system loads", file.display()));
+        }
+        Ok(Kit { read: program.clone(), program, engine, bridge })
     }
 }
 
@@ -299,6 +315,11 @@ impl Host {
         lock(&self.shared.news).as_mut()?.picture.take()
     }
 
+    /// The page host's own surface with its last picture, where they are handed over (`Window::surfaces`).
+    pub fn given(&self) -> Option<Given> {
+        lock(&self.shared.news).as_mut().and_then(|news| news.given.take())
+    }
+
     /// What else came.
     pub fn seen(&self) -> Vec<Seen> {
         lock(&self.shared.news).as_mut().map(News::take).unwrap_or_default()
@@ -335,7 +356,7 @@ impl Drop for Host {
 }
 
 fn begin(kit: &Kit, document: Document, window: Window, wake: Wake) -> Result<Host, String> {
-    let Document { place, root, page, init, answers, .. } = document;
+    let Document { place, root, init, answers, kept, .. } = document;
     let failed = |what: &'static str| move |e: std::io::Error| format!("a page of the web could not be started: {what}: {e}");
     let service = Service::the()?;
     let secret = secret::<32>();
@@ -344,7 +365,7 @@ fn begin(kit: &Kit, document: Document, window: Window, wake: Wake) -> Result<Ho
     listener.set_nonblocking(true).map_err(failed("its socket"))?;
     let opened = UnixDatagram::bind(place.opened_socket()).map_err(failed("its socket"))?;
     opened.set_nonblocking(true).map_err(failed("its socket"))?;
-    let (errors, pid) = spawn(kit, &place, &root, &page, &window, &secret, service.name())?;
+    let (errors, pid) = spawn(kit, &place, (&root, kept.as_deref()), &window, &secret, service.name())?;
     // Before anything is said to it: its number is its own until `watch` has waited for it.
     let arrivals = Arc::new(service.listen(pid));
     let shared = Arc::new(Shared {
@@ -359,6 +380,7 @@ fn begin(kit: &Kit, document: Document, window: Window, wake: Wake) -> Result<Ho
         shared: shared.clone(),
         arrivals: arrivals.clone(),
         file: place.view_socket(),
+        surfaces: window.surfaces,
         child: pid,
         secret: secret.clone(),
         rendezvous: service.name().to_owned(),
@@ -425,6 +447,7 @@ unsafe extern "C" {
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     fn waitid(kind: u32, id: u32, info: *mut SigInfo, options: i32) -> i32;
     fn kqueue() -> i32;
+    fn proc_pid_rusage(pid: i32, kind: i32, said: *mut c_void) -> i32;
     fn kevent(queue: i32, changes: *const KEvent, n: i32, events: *mut KEvent, room: i32, timeout: *const c_void) -> i32;
     fn fcntl(fd: i32, command: i32, ...) -> i32;
     fn posix_spawn(
@@ -468,7 +491,9 @@ fn walled(kit: &Kit, place: &Place, service: &str) -> Vec<Vec<u8>> {
         args.push(b"-D".to_vec());
         args.push([name.as_bytes(), b"=", value].concat());
     };
-    define("KIT", &bytes(&kit.folder));
+    define("KIT", &bytes(&kit.read));
+    define("PROGRAM", &bytes(&kit.program));
+    define("ENGINE", &bytes(kit.engine.as_ref().unwrap_or(&kit.program)));
     define("BRIDGE", &bytes(&kit.bridge));
     define("READ", &bytes(&place.given()));
     define("OWN", &bytes(&place.own()));
@@ -476,7 +501,7 @@ fn walled(kit: &Kit, place: &Place, service: &str) -> Vec<Vec<u8>> {
     define("MAIN", &bytes(&real.join("m")));
     define("OPENED", &bytes(&real.join("p")));
     define("SERVICE", service.as_bytes());
-    args.extend([b"-p".to_vec(), WALL.into(), bytes(&kit.folder.join("froglight"))]);
+    args.extend([b"-p".to_vec(), WALL.into(), bytes(&kit.program)]);
     args
 }
 
@@ -484,26 +509,27 @@ fn walled(kit: &Kit, place: &Place, service: &str) -> Vec<Vec<u8>> {
 fn spawn(
     kit: &Kit,
     place: &Place,
-    root: &Path,
-    page: &str,
+    (root, kept): (&Path, Option<&str>),
     window: &Window,
     secret: &str,
     service: &str,
 ) -> Result<(std::io::PipeReader, i32), String> {
     let own = place.own();
+    // (No `--page`: the command line is anybody's to read, on this Mac, and an address may hold a code to sign in with, in the
+    // name of its file too. INIT says it.)
     let mut args = walled(kit, place, service);
-    args.extend([b"--site".to_vec(), bytes(root), b"--page".to_vec(), page.into()]);
+    args.extend([b"--site".to_vec(), bytes(root)]);
     args.extend([b"--electron".to_vec(), [b"unix:", &bytes(&place.main_socket())[..]].concat()]);
     args.extend([b"--electron-window".to_vec(), WINDOW.to_string().into()]);
     args.extend([b"--size".to_vec(), format!("{}x{}", window.width.max(1), window.height.max(1)).into()]);
     // (Its requests are asked of us: with the network in its own hands, they would go past the cookies and the rules.)
     args.extend([b"--view-out".to_vec(), bytes(&place.view_socket()), b"--net".to_vec(), b"site".to_vec()]);
+    args.extend(kept.into_iter().flat_map(|kept| [b"--keep-compiled".to_vec(), kept.into()]));
 
     // Written from nothing: what the application has in its own is none of a site's business.
     let set = |name: &str, value: &[u8]| [name.as_bytes(), b"=", value].concat();
     let mut env = vec![
         set("UNBOUND_ELECTRON_TOKEN", secret.as_bytes()),
-        set("FROG_ENGINE", &bytes(&kit.folder.join("Engine.dylib"))),
         set("FROG_JSBRIDGE", &bytes(&kit.bridge)),
         // (Without it froglight opens the user's browser by itself.)
         set("FROGLIGHT_OPEN_SOCKET", &bytes(&place.opened_socket())),
@@ -520,9 +546,14 @@ fn spawn(
         set("LFJS_BUDGET_MS", b"30000"),
         set("FROGLIGHT_STARTUP_SNAPSHOT", b"0"),
     ];
+    if let Some(engine) = &kit.engine {
+        env.push(set("FROG_ENGINE", &bytes(engine)));
+    }
     if window.transparent {
         env.push(set("FROG_WINDOW_EFFECT", b"transparent"));
     }
+    // (Its own look at its memory, closer than ours, which does not count on it: `Weight`.)
+    env.push(set("FROGLIGHT_PAGE_MEMORY_MB", (Weight::MOST >> 20).to_string().as_bytes()));
     let texts = |all: Vec<Vec<u8>>| all.into_iter().map(CString::new).collect::<Result<Vec<CString>, _>>();
     let zero = |_| "a page of the web could not be started: a zero in a name".to_owned();
     let (args, env) = (texts(args).map_err(zero)?, texts(env).map_err(zero)?);
@@ -662,9 +693,57 @@ impl Fonts {
     }
 }
 
+/// How much memory the process of a page takes, looked at from outside: the system holds a process to no limit of ours, and
+/// what a page makes its own process count is a page's word. Often while it works, twice a second while it rests.
+struct Weight {
+    pid: i32,
+    /// The processor's time it had taken at the last look, and when that was.
+    worked: u64,
+    at: Instant,
+    next: Duration,
+}
+
+impl Weight {
+    /// (froglet.run, a page of ours, reaches 1.3 GB.)
+    const MOST: u64 = if cfg!(test) { 64 << 20 } else { 2 << 30 };
+    /// (Its fonts and its kept compilation: `Fonts` counts those that are there, and not one whose name is taken away while it
+    /// is written.)
+    const MOST_WRITTEN: u64 = 1 << 30;
+    const SOON: Duration = Duration::from_millis(50);
+    const LATE: Duration = Duration::from_millis(500);
+
+    fn of(pid: i32) -> Weight {
+        Weight { pid, worked: 0, at: Instant::now(), next: Weight::SOON }
+    }
+
+    /// Its processor time (in the clock's own ticks), the memory it holds and the bytes it has written, as the system counts them.
+    fn read(pid: i32) -> Option<(u64, u64, u64)> {
+        // (rusage_info_v2: a name of 16 bytes, then eighteen numbers, of which its user and system times are the first two, its
+        // footprint the eighth, and what it wrote on the disk the last.)
+        let mut said = [0u64; 20];
+        // SAFETY: room for the 160 bytes of that kind, 2.
+        (unsafe { proc_pid_rusage(pid, 2, said.as_mut_ptr().cast()) } == 0).then(|| (said[2] + said[3], said[9], said[19]))
+    }
+
+    /// Why the process is to be ended, if it holds too much.
+    fn look(&mut self) -> Option<String> {
+        if self.at.elapsed() < self.next {
+            return None;
+        }
+        let (worked, held, written) = Weight::read(self.pid)?;
+        // (Any work at all: a page that takes memory works for it.)
+        self.next = if worked > self.worked { Self::SOON } else { (self.next * 2).min(Self::LATE) };
+        (self.worked, self.at) = (worked, Instant::now());
+        if held > Self::MOST {
+            return Some(format!("the page took more memory than it may have: {} MB", held >> 20));
+        }
+        (written > Self::MOST_WRITTEN).then(|| format!("the page wrote more than it may: {} MB", written >> 20))
+    }
+}
+
 /// Reads the error pipe until the process ends: its last bytes. Not until the pipe is closed: a program the application
 /// starts on another thread at the wrong moment may have it open for as long as it lives. Meanwhile it has an eye on the
-/// fonts, and gives `end` the reason to end the process.
+/// fonts and on the memory, and gives `end` the reason to end the process.
 fn last_words(pid: i32, errors: &mut std::io::PipeReader, fonts: &mut Fonts, end: impl Fn(String)) -> Vec<u8> {
     const KEPT: usize = 4 << 10;
     const F_SETFL: i32 = 4;
@@ -713,11 +792,13 @@ fn last_words(pid: i32, errors: &mut std::io::PipeReader, fonts: &mut Fonts, end
         if let Some(folder) = &fonts.open {
             change(folder.as_raw_fd() as usize, VNODE, ADD | CLEAR, WRITTEN);
         }
+        let mut weight = Weight::of(pid);
         loop {
             let mut event = KEvent { ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: std::ptr::null_mut() };
             // (A timespec: seconds and nanoseconds.)
-            let limit = fonts.next.map(|next| [next.as_secs() as i64, i64::from(next.subsec_nanos())]);
-            let limit = limit.as_ref().map_or(std::ptr::null(), |limit| limit.as_ptr().cast());
+            let next = fonts.next.map_or(weight.next, |next| next.min(weight.next));
+            let limit = [next.as_secs() as i64, i64::from(next.subsec_nanos())];
+            let limit = limit.as_ptr().cast();
             // SAFETY: room for one event; the limit lives until the end of the call.
             let got = unsafe { kevent(queue, std::ptr::null(), 0, &mut event, 1, limit) };
             if got < 0 && std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
@@ -726,11 +807,14 @@ fn last_words(pid: i32, errors: &mut std::io::PipeReader, fonts: &mut Fonts, end
             if got < 0 || event.filter == PROCESS {
                 break;
             }
-            if got == 0 || event.filter == VNODE {
+            if let Some(why) = weight.look() {
+                end(why);
+            }
+            if event.filter == VNODE || got == 0 && fonts.next.is_some() {
                 if let Some(why) = fonts.look() {
                     end(why);
                 }
-            } else if !take(errors) {
+            } else if event.filter == READ && !take(errors) {
                 change(fd as usize, READ, DELETE, 0);
             }
         }
@@ -782,15 +866,16 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("lilyframe-{name}-{}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
         let place = Place::new(&folder, Box::new(Gone(folder.clone()))).unwrap();
-        let kit = Kit { folder: place.real().join("kit"), bridge: place.real().join("bridge") };
-        std::fs::create_dir(&kit.folder).unwrap();
+        let read = place.real().join("kit");
+        std::fs::create_dir(&read).unwrap();
+        let kit = Kit { program: read.join("froglight"), read, engine: None, bridge: place.real().join("bridge") };
         (place, kit)
     }
 
     #[test]
     fn the_wall_lets_the_engine_make_fonts_and_nothing_else() {
         let (place, kit) = a_place_and_a_kit("wall");
-        std::fs::copy(std::env::current_exe().unwrap(), kit.folder.join("froglight")).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &kit.program).unwrap();
         std::fs::write(place.given().join("page"), "given").unwrap();
         std::fs::write(place.real().join("private"), "").unwrap();
         let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -845,6 +930,19 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_takes_too_much_memory_is_seen() {
+        let me = std::process::id() as i32;
+        let (worked, held, _) = Weight::read(me).unwrap();
+        assert!(worked > 0 && held > 1 << 20, "{worked} {held}");
+        let mut weight = Weight { next: Duration::ZERO, ..Weight::of(me) };
+        let more = vec![1u8; Weight::MOST as usize + (16 << 20)];
+        assert!(weight.look().is_some_and(|why| why.contains("more memory")), "{}", more.len());
+        // Not looked at again at once; and nothing is said of a process that is over.
+        assert!(weight.look().is_none() && weight.next == Weight::SOON);
+        assert!(Weight { next: Duration::ZERO, ..Weight::of(i32::MAX) }.look().is_none());
+    }
+
+    #[test]
     fn too_many_fonts_are_seen() {
         let (place, _) = a_place_and_a_kit("fonts");
         let mut fonts = Fonts::of(&place);
@@ -879,7 +977,7 @@ mod tests {
     #[test]
     fn init_is_one_object() {
         let window =
-            Window { width: 3, height: 2, scale: 1.0, visible: true, focused: true, dark: true, transparent: false, hz: 60.0 };
+            Window { width: 3, height: 2, scale: 1.0, visible: true, focused: true, dark: true, transparent: false, hz: 60.0, surfaces: false };
         for (document, network) in [("", false), ("\"network\":true,\"url\":\"https://a.example/\"", true)] {
             let init = json::parse(&init_text(&window, document)).expect("JSON");
             assert_eq!(init.get("network").and_then(Json::boolean).unwrap_or(false), network);

@@ -675,6 +675,21 @@ impl Inspector {
         self.event("select", vec![("node", node), ("by", s(by))]);
     }
 
+    /// The first element of the page that `selector` matches is selected, as if the user had: what the UI opens on (`hello`), or
+    /// goes to when it is `up` already. False, and nothing changes, when it matches none or is no selector.
+    pub fn select_first(&mut self, t: &mut Target, selector: &str, up: bool) -> bool {
+        let wanted = obj(vec![("text", s(selector)), ("limit", n(1.0))]);
+        // (A text that is no selector is searched for in the page's words: not what is meant here.)
+        let found = self.query(t, &wanted).ok().filter(|f| f.get("how").and_then(Json::str) == Some("selector"));
+        let node = found.as_ref().and_then(|f| f.get("nodes")?.array().first()?.get("node")?.str()).and_then(NodeRef::parse);
+        let Some(node) = node else { return false };
+        (self.selected, self.highlight, self.quiet) = (Some(node), Some(node), true);
+        if up {
+            self.selected_by("program");
+        }
+        true
+    }
+
     /// The changes made so far, oldest first, as the UI lists them.
     pub fn change_labels(&self) -> Vec<String> {
         self.changes.iter().map(|(_, l)| l.clone()).collect()

@@ -319,6 +319,11 @@ pub trait Host: Textures {
     fn shared_texture(&mut self, _key: &str, _width: u32, _height: u32, _texture: &SharedTexture, _changed: bool) -> u32 {
         0
     }
+    /// The same for a surface of another process's, a page of the web's (`web_sites.rs`): one that is refused is that page's
+    /// matter, and says nothing of the surfaces of this process.
+    fn foreign_texture(&mut self, key: &str, width: u32, height: u32, texture: &SharedTexture, changed: bool) -> u32 {
+        self.shared_texture(key, width, height, texture, changed)
+    }
     /// The last picture another process shared under `name` (a view's page host's, `view_pages.rs`), `width` by `height`
     /// pixels, its bottom row first: taken into `texture`, this process's own, made when it is 0. 0 taken, 1 not there yet,
     /// -1 when nothing is shared under that name, or this host shows no such picture.

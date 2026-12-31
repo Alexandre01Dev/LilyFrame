@@ -70,6 +70,7 @@ mod body;
 mod cors;
 pub(crate) mod csp;
 mod policy;
+mod source;
 mod url;
 
 // NSURLSession's: compiled on every platform so that Windows type-checks it; used on macOS only with the `net-apple`

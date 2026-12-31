@@ -66,7 +66,7 @@ pub fn far(document: &str) -> Option<String> {
 
 /// What this FrogLight was compiled with (`froglight --parts`), as an exporter asks a runtime of its SDK.
 pub const COMPILED: &[(&str, bool)] =
-    &[("inspector", cfg!(feature = "inspector")), ("webgl", cfg!(feature = "webgl")), ("engine", cfg!(feature = "static-engine"))];
+    &[("inspector", cfg!(feature = "inspector")), ("webgl", cfg!(feature = "webgl")), ("engine", cfg!(feature = "static-engine")), ("web-views", cfg!(feature = "web-views"))];
 
 /// What the runtime at `path` says of itself; nothing for one too old to answer.
 pub fn compiled(path: &Path) -> Vec<String> {

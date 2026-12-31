@@ -1102,6 +1102,40 @@ one (its page turns blue), 100.0000 %; a page whose script, on a click, puts a n
 removes one and adds one, after a click in the first (kept blue, unreloaded), 100.0000 % (48.6 % against the page before
 the script); the real `frog add lilyframe.webview` / `frog remove` turn it on and off.
 
+## Pages of the web in a native page's window (`--grant web-views`)
+
+macOS on Apple's processors, and a FrogLight built with `--features web-views` (off by default: an application that shows
+none carries none of it). The page's Froglet logic says where they stand, and FrogLight shows them over the page:
+
+```
+send("sites", "{\"do\":\"stand\",\"list\":[{\"id\":1,\"url\":\"https://example.com/\",\"x\":40,\"y\":60,\"w\":800,\"h\":600}]}");
+onMessage(fun(channel: String, payload: String) { if (channel == "sites") { ... } });
+```
+
+| The page sends (`do`) | |
+|---|---|
+| `stand` | `list`, the furthest first, 16 at most: `{id, url, x, y, w, h, turn, seen, round}`, in the page's points. `turn`: the 16 numbers of a CSS matrix3d about its centre; a page that is turned takes no pointer. `seen`: its opacity, 0 to 1. `round`: its corners. One named for the first time is opened at `url` |
+| `go` | `{id, url}` |
+| `back`, `ahead`, `again` | `{id}` |
+| `shut`, `away` | `{id}`; all of them |
+| `whole` | the text of the field the user is in is selected |
+
+It hears `{id, url, title, back, ahead}` with `busy`, `failed`, `focus` or `compiled: {from, reused, total, ms}` when they change.
+
+Each is a process of its own, this same program started again behind a wall (`lilyframe-embed/src/web/page-host.sb`): no network,
+no file but its own folder, no other program, nothing of the application's page. FrogLight asks the web for it, by the rules
+of `lilyframe-embed` (`docs/embedding.md`): the document that asks is the library's own record, its Content-Security-Policy
+holds for each request and each address it is sent on to, cookies and storage are in memory for as long as the page stands.
+Refused, whatever the page asks: this machine and the local network, the clipboard, files to keep, permissions, other
+programs. Links that would open a window open in place. `--web-views-near` lets a test reach its own server, with `--site`
+only.
+
+An iframe of another site is in the process of the page around it: a page that takes its process over can speak as that frame,
+with its cookies.
+
+Not judged: a policy written in the document (`<meta http-equiv>`), a nonce or a hash, a form sent with GET. Test:
+`froglight/tests/web_views.py`, against a server on this machine.
+
 ## Transforms, transitions and animations
 
 As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f and d3bc279a (document ABI 37):

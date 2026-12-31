@@ -958,7 +958,7 @@ impl Runner {
         // (What the page said before it is replaced is heard.)
         self.hear_guest(shared, &mut hearing);
         if let Some(site) = &mut self.site {
-            let Turned { picture: shown, said, answered: answer, ended: why } = site.turn();
+            let Turned { picture: shown, said, answered: answer, ended: why, .. } = site.turn();
             said.into_iter().for_each(|said| self.hear_site(shared, said));
             if why.is_some() {
                 self.guest.ended(shared);
@@ -1381,6 +1381,7 @@ impl Runner {
             dark: self.dark,
             transparent: self.options.transparent,
             hz: self.options.max_fps as f32,
+            surfaces: false,
         }
     }
 
@@ -1563,6 +1564,7 @@ impl Runner {
             Said::Open(address) => Event::text(EventKind::Open, address),
             Said::Clipboard(text) => Event::text(EventKind::Clipboard, text),
             Said::Console(value, text) => Event { value: value.into(), ..Event::text(EventKind::Console, text) },
+            Said::Compiled(_) => return,
             Said::Loaded(title) => {
                 self.title = title;
                 let load = shared.state().bound.there.as_ref().map_or(0, |there| there.load);

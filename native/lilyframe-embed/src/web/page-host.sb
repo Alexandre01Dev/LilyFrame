@@ -1,5 +1,6 @@
 (version 1)
-; The wall of a page host: what is not here is refused. KIT: the folder of froglight and its engine. BRIDGE: the scripts'
+; The wall of a page host: what is not here is refused. PROGRAM: froglight, the one program that runs. KIT: its folder, or
+; itself alone. ENGINE: its engine, or itself when it is linked in. BRIDGE: the scripts'
 ; library. READ: what the library wrote for this document. OWN: where the page host makes its socket, and nothing else.
 ; FONTS: where its engine writes the fonts it makes of variable ones: plain files, no folder and no link (`host::watch` has
 ; an eye on how much).
@@ -11,9 +12,9 @@
 ; and reads `log stream --predicate 'eventMessage CONTAINS "deny"'`.
 (deny default (with no-log))
 (import "system.sb")
-(allow process-exec* (literal (string-append (param "KIT") "/froglight")))
+(allow process-exec* (literal (param "PROGRAM")))
 (allow file-read* (subpath "/System") (subpath "/usr/lib") (subpath "/Library/Fonts") (literal "/")
-  (subpath (param "KIT")) (literal (param "BRIDGE")) (subpath (param "READ")) (subpath (param "OWN"))
+  (subpath (param "KIT")) (literal (param "ENGINE")) (literal (param "BRIDGE")) (subpath (param "READ")) (subpath (param "OWN"))
   (subpath (param "FONTS")))
 (allow file-read-metadata)
 (allow file-write* (require-all (subpath (param "OWN")) (vnode-type SOCKET)))
@@ -27,6 +28,9 @@
 (allow mach-lookup (global-name "com.apple.MTLCompilerService") (global-name "com.apple.CARenderServer") (global-name "com.apple.cvmsServ")
   (global-name "com.apple.fonts") (global-name "com.apple.FontObjectsServer") (global-name "com.apple.windowserver.active")
   (global-name (param "SERVICE")))
+; (system.sb lets a profile of this version ask for every XPC service there is. The last word counts.)
+(deny mach-lookup (with no-log) (xpc-service-name-prefix ""))
+(allow mach-lookup (xpc-service-name "com.apple.MTLCompilerService"))
 (deny process-info* (with no-log))
 (allow process-info* (target self))
 (deny sysctl-read (with no-log) (sysctl-name-prefix "kern.procargs"))

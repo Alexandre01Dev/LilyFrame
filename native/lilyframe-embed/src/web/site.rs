@@ -10,13 +10,16 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use super::answer::{Heard, Places, Visit, Web, Word};
+use super::answer::{Allows, Heard, Places, Visit, Web, Word};
 use super::hands::Hands;
 pub use super::host::Window;
 use super::host::{Host, Kit, SANDBOX, Seen};
+use super::kept::Kept;
 use super::meet::{Place, Wake};
 use super::steps::{Into, Step, Steps};
 use super::{Came, Said, Shown, Turned, Ways};
+use lilyframe_host::view_link::Input;
+
 use crate::library::{self, Folder};
 use crate::page::{self, Next};
 use crate::picture::{Pixels, Rect};
@@ -49,6 +52,15 @@ fn kit() -> Result<Kit, String> {
     if let Some(kit) = KIT.get() {
         return Ok(kit.clone());
     }
+    walled_in()?;
+    let (told, own, bridge) = (library::page_host(), library::own_file(), library::bridge_file()?);
+    let kit = Kit::find(told.as_deref(), own.as_deref(), &bridge)?;
+    // (Asked before `lfe_init`, it settles nothing.)
+    Ok(if library::settled() { KIT.get_or_init(|| kit).clone() } else { kit })
+}
+
+/// Whether this machine closes a page host in.
+fn walled_in() -> Result<(), String> {
     if !cfg!(target_arch = "aarch64") {
         // (Its graphics drivers have names the wall does not know: a page host ends there without a picture.)
         return Err("pages of the web are shown on Macs with Apple's own processors only so far".to_owned());
@@ -56,10 +68,7 @@ fn kit() -> Result<Kit, String> {
     if !Path::new(SANDBOX).is_file() {
         return Err(format!("pages of the web need {SANDBOX}, which closes them in: this system does not have it"));
     }
-    let (told, own, bridge) = (library::page_host(), library::own_file(), library::bridge_file()?);
-    let kit = Kit::find(told.as_deref(), own.as_deref(), &bridge)?;
-    // (Asked before `lfe_init`, it settles nothing.)
-    Ok(if library::settled() { KIT.get_or_init(|| kit).clone() } else { kit })
+    Ok(())
 }
 
 pub struct Site {
@@ -103,6 +112,10 @@ pub struct Site {
     /// The documents before this one that nobody had the time to see.
     hurried: u32,
     hands: Hands,
+    /// Nothing of this machine nor of the local network is reached, whoever names it (`Site::apart`).
+    far: bool,
+    /// What its pages' compilations leave for their next load; None: nothing is kept.
+    kept: Option<Kept>,
     /// When something last happened to it, and its last picture.
     busy: Instant,
     pictured: Option<Instant>,
@@ -127,14 +140,27 @@ impl Site {
                 v.news();
             }
         });
+        let allows = move |origin: &str| crate::view::find(view).is_ok_and(|v| v.state().bound.allowed.of(origin).is_some());
+        Site::made(kit, view, window, wake, Box::new(allows))
+    }
+
+    /// One of a program that has no view of the library's (`crate::sites`): it is given nothing of the program's, and reaches
+    /// nothing of this machine nor of the local network, unless `near` (a test's own server). `folders`: whose its folders are.
+    pub fn apart(kit: Kit, folders: u64, window: Window, wake: Wake, near: bool) -> Result<Site, String> {
+        walled_in()?;
+        let mut site = Site::made(kit, folders, window, wake, Box::new(|_| false));
+        (site.far, site.kept) = (!near, Some(Kept::default()));
+        Ok(site)
+    }
+
+    fn made(kit: Kit, view: u64, window: Window, wake: Wake, allows: Allows) -> Site {
         let places: Places = Box::new(move || {
             let folder = Folder::new(view).map_err(|e| format!("a folder for a page of the web could not be made: {e}"))?;
             let path = folder.path().to_owned();
             Place::new(&path, Box::new(folder))
         });
         let (now, web) = (Instant::now(), Web::new(places, wake.clone()));
-        let allows = move |origin: &str| crate::view::find(view).is_ok_and(|v| v.state().bound.allowed.of(origin).is_some());
-        let _ = web.allows.set(Box::new(allows));
+        let _ = web.allows.set(allows);
         Site {
             kit,
             web,
@@ -163,6 +189,8 @@ impl Site {
             waited: false,
             hurried: 0,
             hands: Hands::default(),
+            far: false,
+            kept: None,
             busy: now,
             pictured: None,
             moving: false,
@@ -171,7 +199,7 @@ impl Site {
 
     /// The application opens an address. The document there stays until that one has come.
     pub fn open(&mut self, address: &str) {
-        self.wants(Into::Next, Step { address: address.to_owned(), home: true });
+        self.wants(Into::Next, Step { address: address.to_owned(), home: !self.far });
         self.go(Visit { address: address.to_owned(), from: None, form: None });
     }
 
@@ -242,7 +270,7 @@ impl Site {
     fn go(&mut self, visit: Visit) {
         self.asked += 1;
         (self.coming, self.stopped) = (true, false);
-        self.web.go(self.asked, visit);
+        if self.far && visit.from.is_none() { self.web.go_away(self.asked, visit) } else { self.web.go(self.asked, visit) }
     }
 
     fn goes_again(&mut self, step: Step) {
@@ -268,6 +296,21 @@ impl Site {
         for input in self.hands.of(command, now, paste) {
             host.input(input);
             self.busy = now;
+        }
+    }
+
+    /// An address the page there wanted in a window of its own (`Said::Open`), in its place: the page asks for it, not the
+    /// application, whose word would have another site's strictest cookies sent.
+    pub fn follows(&mut self, address: &str) {
+        (self.ours, self.meant, self.hurried, self.into) = (false, true, 0, Into::Next);
+        self.go(Visit { address: address.to_owned(), from: Some(self.here), form: None });
+    }
+
+    /// What the user does, as froglight itself takes it.
+    pub fn input(&mut self, input: Input) {
+        if let Some(host) = self.host.as_ref().filter(|_| self.open) {
+            host.input(input);
+            self.busy = Instant::now();
         }
     }
 
@@ -340,7 +383,7 @@ impl Site {
         }
         let Some(host) = &self.host else { return t };
         self.ready = self.ready || self.web.is_ready(self.here);
-        let (picture, seen) = (host.picture(), host.seen());
+        let (picture, given, seen) = (host.picture(), host.given(), host.seen());
         let mut ended = None;
         for seen in seen {
             match seen {
@@ -353,6 +396,7 @@ impl Site {
                 Seen::Cursor(cursor) => t.said.push(Said::Cursor(cursor)),
                 Seen::Caret(caret) => t.said.push(Said::Caret(caret)),
                 Seen::Loaded => self.loaded = true,
+                Seen::Compiled(compiled) => t.said.push(Said::Compiled(compiled)),
                 Seen::Opens(address) => {
                     if self.gesture() && self.web.may_open(self.here, &address) {
                         t.said.push(Said::Open(address));
@@ -362,17 +406,19 @@ impl Site {
             }
             self.busy = Instant::now();
         }
-        if let Some(p) = picture {
+        if picture.is_some() || given.is_some() {
             let now = Instant::now();
             self.moving = self.pictured.is_some_and(|at| now.duration_since(at) < QUIET);
             (self.pictured, self.busy) = (Some(now), now);
-            t.picture = Some(Shown { canvas: p.canvas, width: p.width, height: p.height, scale: p.scale, dirty: p.dirty });
+            t.given = given;
+            t.picture = picture.map(|p| Shown { canvas: p.canvas, width: p.width, height: p.height, scale: p.scale, dirty: p.dirty });
             self.is_there(&mut t);
         } else if ended.is_none() {
             // A hidden page is not drawn: it is there once it has run.
             let hidden = !self.window.visible && self.loaded;
             if !self.open && (hidden || self.since.elapsed() >= BLANK) {
-                t.picture = Some(self.blank());
+                // (Who draws from surfaces draws a page's colour under it.)
+                t.picture = (!self.window.surfaces).then(|| self.blank());
                 self.opens(&mut t);
             }
             if hidden {
@@ -408,6 +454,11 @@ impl Site {
                 t.said.extend([Said::Cursor(ARROW), Said::Caret(None)]);
                 // (The one before is ended first: one process a view.)
                 self.host = None;
+                let mut document = document;
+                if let Some(kept) = &mut self.kept {
+                    kept.take();
+                    document.kept = document.may_keep.then(|| kept.give(&document.address, &document.place));
+                }
                 match Host::start(&self.kit, document, self.window, self.wake.clone()) {
                     Ok(host) => self.host = Some(host),
                     Err(why) => self.fail(t, why),
@@ -415,8 +466,12 @@ impl Site {
             }
             Heard::Failed(number, why) if self.has_come(number) => self.gives_up(t, why),
             Heard::File(number, address) if self.has_come(number) => {
+                // (Nobody is there to keep it for a page that stands apart: handed over, it was gone to again, a file each time, and
+                // its server was asked for it without end.)
                 if self.ours {
                     self.fail(t, format!("{address} is a file to keep, not a page to show"));
+                } else if self.kept.is_some() {
+                    t.said.push(Said::LoadFailed("a file to keep, not a page to show".to_owned()));
                 } else if self.meant && self.web.may_open(self.here, &address) {
                     t.said.push(Said::Open(address));
                 } else {
@@ -474,6 +529,7 @@ impl Site {
     /// The view is the document's from now on.
     fn opens(&mut self, t: &mut Turned) {
         if !std::mem::replace(&mut self.open, true) {
+            t.blank = t.picture.is_none() && t.given.is_none();
             t.said.push(Said::Address(self.address.clone()));
         }
     }
@@ -559,8 +615,8 @@ impl Site {
 impl Site {
     pub fn of_nobody(view: u64) -> Site {
         let window =
-            Window { width: 10, height: 10, scale: 1.0, visible: true, focused: true, dark: false, transparent: false, hz: 60.0 };
-        let mut site = Site::with(Kit { folder: "".into(), bridge: "".into() }, view, window);
+            Window { width: 10, height: 10, scale: 1.0, visible: true, focused: true, dark: false, transparent: false, hz: 60.0, surfaces: false };
+        let mut site = Site::with(Kit { read: "".into(), program: "".into(), engine: None, bridge: "".into() }, view, window);
         (site.host, site.open) = (Some(Host::of_nobody(window)), true);
         site
     }

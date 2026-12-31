@@ -162,6 +162,30 @@ impl Placement {
     }
 }
 
+/// A page's picture (its texture, premultiplied, its size in pixels and where it is in the texture) as it is placed, `scale`
+/// pixels to a point; its background alone before the first one.
+pub fn draw_picture(list: &mut DrawList, place: &Placement, picture: Option<(u32, (u32, u32), Rect)>, scale: f32) {
+    let shown = place.shown();
+    if !place.visible || shown.is_empty() {
+        return;
+    }
+    let turned = place.begin(list);
+    let rounded = list.push_rounded_clip(shown, [if shown == place.bounds { place.radius } else { 0.0 }; 4], scale);
+    let picture = picture.filter(|&(texture, (w, h), _)| texture != 0 && w > 0 && h > 0);
+    let at = picture.map(|(_, (w, h), _)| Rect::new(place.bounds.x, place.bounds.y, w as f32 / scale, h as f32 / scale));
+    // (One of the size it had before: what it does not reach.)
+    if at.is_none_or(|at| at.w + 0.01 < place.bounds.w || at.h + 0.01 < place.bounds.h) && place.background & 0xFF != 0 {
+        list.rect(place.bounds, place.background, 0.0, None);
+    }
+    if let (Some((texture, _, uv)), Some(at)) = (picture, at) {
+        list.picture(texture, at, uv, 0xFFFF_FFFF);
+    }
+    list.pop_rounded_clip(rounded);
+    if turned {
+        list.pop_layer();
+    }
+}
+
 /// The views' layout the main process sent (`{views: [{id, x, y, width, height, clip, radius, visible, background}]}`), bottom
 /// to top, plain views (`plain: true`, no id) among them; an entry without an id or bounds is left out, and so is a
 /// plain view with no colour (it draws nothing).

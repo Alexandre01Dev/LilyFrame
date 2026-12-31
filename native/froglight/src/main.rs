@@ -90,6 +90,8 @@ mod screen;
 mod screen_room;
 mod pwserve;
 mod pwtest;
+#[cfg_attr(not(all(feature = "web-views", target_os = "macos", target_arch = "aarch64")), path = "no_sites.rs")]
+mod sites;
 mod snapshot;
 mod sys;
 #[cfg(windows)]
@@ -576,6 +578,7 @@ struct Args {
     page_zoom: bool,
     pinch_zoom: bool,
     wheel_zoom: bool,
+    web_views_near: bool,
     zoom: Option<f32>,
     /// `--layout-width device|<px>`: on a phone or a tablet, the page laid out at the screen's width (`device`) or at a
     /// desktop width shown scaled down to it (the "desktop scaled" mode), over what the page's `<meta name="viewport">`
@@ -1411,6 +1414,7 @@ fn parse() -> Result<Args, String> {
         page_zoom: true,
         pinch_zoom: true,
         wheel_zoom: true,
+        web_views_near: false,
         zoom: None,
         pinch_at: None,
         trackpad_sideways: false,
@@ -1641,6 +1645,8 @@ fn parse() -> Result<Args, String> {
             "--states" => a.states = value(&mut i)? != "off",
             "--page-zoom" => a.page_zoom = value(&mut i)? != "off",
             "--pinch-zoom" => a.pinch_zoom = value(&mut i)? != "off",
+            // The pages of the web a page stands in its window reach this machine and the local network: a test's own server.
+            "--web-views-near" => a.web_views_near = true,
             "--wheel-zoom" => a.wheel_zoom = value(&mut i)? != "off",
             "--zoom" => a.zoom = value(&mut i)?.trim_end_matches('%').parse::<f32>().ok().map(|p| p / 100.0),
             "--pinch-at" => match floats(&value(&mut i)?)[..] {
@@ -2385,6 +2391,7 @@ fn self_test(t: &mut SelfTest, view: &lilyframe_host::view::View, title: &str, f
 
 /// What a wheel notch scrolls, in CSS pixels (WheelEvent.deltaY, as Chromium gives it on Windows): lilyframe-host's.
 use lilyframe_host::session::{Input, WHEEL_PIXELS};
+use lilyframe_host::view_link::Input as Heard;
 
 type World = Option<js::JsBridge>;
 type PageScripts = Option<lilyframe_host::scripts::Scripts>;
@@ -2770,8 +2777,9 @@ fn prepare_page(args: &Args) -> Result<(), String> {
     }
     let lite = args.lite || args.auto_profile || args.package == Some(package::Mode::Standalone);
     let build = args.build.as_ref().map(|_| aot::Build::new(lite, args.carry.clone()));
-    if build.is_some() && lite {
-        // (FrogLight Lite draws each text in the font chosen here.)
+    if build.is_some() && (lite || cfg!(feature = "static-engine")) {
+        // (FrogLight Lite draws each text in the font chosen here. With the engine linked in, no FROG_ENGINE names a file to
+        // ask: a page's characters its fonts lack were laid out as boxes.)
         engine::install_font_fallback();
     }
     if build.is_some() && (!lilyframe_host::files::page_of_site(site, &args.page) || !launch.fully_compiled()) {
@@ -4116,6 +4124,23 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             view.froglet_worlds = Some(lilyframe_host::froglet::frame_worlds());
         }
     }
+    // The pages of the web that the window's own page stands in it (sites.rs): its native logic's alone, by its maker's word,
+    // and never in a page host, whose page is somebody else's.
+    #[cfg(all(feature = "web-views", target_os = "macos", target_arch = "aarch64"))]
+    let mut sites = (grants.web_views && grants.froglet_native && electron_start.is_none() && args.view_out.is_none()).then(|| {
+        let engine = engine::find().filter(|_| !cfg!(feature = "static-engine"));
+        // (FROGLIGHT_WEB_VIEWS_COPY=1: each picture copied, as where the engine opens no surface, to compare.)
+        let surfaces = std::env::var_os("FROGLIGHT_WEB_VIEWS_COPY").is_none() && canvas_surfaces::opens(e, window);
+        // (Never for a shipped application, whose page comes from its own archive: `args.site` is a developer's folder.)
+        sites::Sites::new(engine.as_deref(), js::file().as_deref(), args.web_views_near && args.site.is_some(), surfaces)
+    });
+    #[cfg(not(all(feature = "web-views", target_os = "macos", target_arch = "aarch64")))]
+    let mut sites: Option<sites::Sites> = {
+        if grants.web_views {
+            eprintln!("froglight: --grant web-views: this FrogLight shows no page of the web in a window (its feature `web-views`)");
+        }
+        None
+    };
     // An Electron window's WebContentsViews' pages (lilyframe-host's view_pages.rs): each a page of its own drawn over
     // the window's at its view's bounds, as the main process lays them out, with its own link to it; its world made as
     // the window's page's (granted the same), its iframes' worlds sharing its ports.
@@ -4179,6 +4204,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         None if packaged => inspector::Access::Off,
         None => inspector::Access::Keys,
     });
+    // (A button of the application's own page opens it too, where its manifest says `true`, and nothing else does.)
+    let by_its_manifest = view.app_window.as_ref().and_then(|a| a.manifest.inspector.as_ref()).and_then(inspector::Access::read);
+    lilyframe_host::app_window::may_open_inspector(
+        (packaged || args.app) && electron_start.is_none() && args.view_out.is_none() && by_its_manifest == Some(inspector::Access::Keys),
+    );
     // Agents (--inspect-port): the endpoint's address printed with its token, which only who started FrogLight sees,
     // and written to agent.json, where the MCP bridge (scripts/inspector-mcp.py) finds it.
     if let Some(port) = args.inspect_port {
@@ -5069,6 +5099,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         index += 1;
                         continue;
                     }
+                    if sites.as_mut().is_some_and(|s| s.typed(Heard::Key { key, action, mods, typed: typed.map(u32::from) })) {
+                        // (Its character went with it.)
+                        swallow_char = typed.is_some() && action != keys::RELEASE;
+                        index += 1;
+                        continue;
+                    }
                     let taken = script_input(&mut world, &mut scripts, &mut view, Input::Key(key, action, mods, typed, true));
                     swallow_char = taken && action != keys::RELEASE;
                     if !taken {
@@ -5081,7 +5117,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         index += 1;
                         continue;
                     }
-                    if inspector.text(&mut host, cp) || view_pages.as_mut().is_some_and(|v| v.text(&mut host, cp)) {
+                    if inspector.text(&mut host, cp)
+                        || view_pages.as_mut().is_some_and(|v| v.text(&mut host, cp))
+                        || sites.as_mut().is_some_and(|s| s.typed(Heard::Char { codepoint: cp }))
+                    {
                         index += 1;
                         continue;
                     }
@@ -5090,7 +5129,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     }
                 }
                 Event::Compose(c) => {
-                    let theirs = inspector.compose(&mut host, &c) || view_pages.as_mut().is_some_and(|v| v.compose(&mut host, &c));
+                    let theirs = inspector.compose(&mut host, &c) || view_pages.as_mut().is_some_and(|v| v.compose(&mut host, &c))
+                        || sites.as_mut().is_some_and(|s| s.composed(&c));
                     if !theirs && !script_compose(&mut world, &mut scripts, &mut view, &c) {
                         view.compose(&mut host, &c);
                     }
@@ -5154,6 +5194,17 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     {
                         let shift = mods & keys::MOD_SHIFT != 0;
                         let route = inspector.pointer(&mut host, &view, Pointer { kind, x: pointer.0, y: pointer.1, button: button as u32, notches: 0.0, shift }, mods);
+                        if route.main_left {
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
+                            view.pointer_left();
+                        }
+                        if route.taken {
+                            index += 1;
+                            continue;
+                        }
+                    }
+                    if let Some(s) = sites.as_mut() {
+                        let route = s.pointer(kind, inspector.page_point(pointer), button as u32, mods);
                         if route.main_left {
                             script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
                             view.pointer_left();
@@ -5246,6 +5297,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                             continue;
                         }
                     }
+                    if let Some(s) = sites.as_mut() {
+                        let route = s.pointer(PointerKind::Move, inspector.page_point(pointer), 0, held_mods);
+                        if route.main_left {
+                            script_input(&mut world, &mut scripts, &mut view, Input::Leave(inspector.page_point(pointer), held_mods));
+                            view.pointer_left();
+                        }
+                        if route.taken {
+                            moved = false;
+                            index += 1;
+                            continue;
+                        }
+                    }
                     if let Some(v) = view_pages.as_mut().filter(|v| !v.is_empty()) {
                         let at = Pointer { kind: PointerKind::Move, x: pointer.0, y: pointer.1, button: 0, notches: 0.0, shift: false };
                         let route = v.pointer(&mut host, at, held_mods);
@@ -5284,7 +5347,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     }
                     // Over a WebContentsView's page: its wheel, sideways too (its scripts hear it first, as the window's
                     // page's do).
-                    if view_pages.as_mut().is_some_and(|v| v.wheel(&mut host, pointer, (dx, dy), held_mods)) {
+                    let notches = Heard::Scroll { dx, dy, mods: held_mods };
+                    if view_pages.as_mut().is_some_and(|v| v.wheel(&mut host, pointer, (dx, dy), held_mods))
+                        || sites.as_mut().is_some_and(|s| s.over(inspector.page_point(pointer), notches))
+                    {
                         index += 1;
                         continue;
                     }
@@ -5352,6 +5418,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     // (Over a WebContentsView's page: its scroll.)
                     if inspector.precise_scroll(&mut host, pointer, (dx, dy), phase, momentum, held_mods)
                         || view_pages.as_mut().is_some_and(|v| v.precise_scroll(&mut host, pointer, (dx, dy), phase, momentum, held_mods))
+                        || sites.as_mut().is_some_and(|s| s.over(inspector.page_point(pointer), Heard::Precise { dx, dy, phase, momentum, mods: held_mods }))
                     {
                         index += 1;
                         continue;
@@ -5406,7 +5473,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 Event::Leave => {
                     // (From over the inspector or a WebContentsView's page: that page's to hear.)
-                    if inspector.leave(pointer) || view_pages.as_mut().is_some_and(|v| !v.leave(pointer)) {
+                    if inspector.leave(pointer) || view_pages.as_mut().is_some_and(|v| !v.leave(pointer)) || sites.as_mut().is_some_and(|s| s.leave()) {
                         index += 1;
                         continue;
                     }
@@ -5462,6 +5529,19 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 settle = settle.max(1);
             }
         }
+        // The pages of the web that stand over the window's page: what came of them, and what its logic is told.
+        if let Some(s) = sites.as_mut() {
+            if s.turn(&mut host) {
+                settle = settle.max(1);
+            }
+            for word in s.told() {
+                if let (Some(w), Some(scripts)) = (world.as_mut(), scripts.as_mut()) {
+                    let message = format!("froglight\n{}", lilyframe_host::froglet::frame_message("message", "sites", &word));
+                    let _ = of_page!(scripts.post_message(w, &mut view, &message));
+                }
+                settle = settle.max(1);
+            }
+        }
         #[cfg(windows)]
         if let Some(v) = view_pages.as_mut().filter(|v| v.draws_remotes) {
             let (mut fw, mut fh, mut ww, mut wh) = (0, 0, 0, 0);
@@ -5479,7 +5559,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         // (Over the inspector: its look, then a WebContentsView's page's, then the window's page's.)
-        let cursor_now = inspector.cursor().or_else(|| view_pages.as_ref().and_then(|v| v.cursor())).unwrap_or(view.cursor);
+        let cursor_now = inspector.cursor().or_else(|| view_pages.as_ref().and_then(|v| v.cursor())).or_else(|| sites.as_ref().and_then(|s| s.cursor())).unwrap_or(view.cursor);
         // (A page host's: its view's window shows it.)
         #[cfg(any(target_os = "macos", windows))]
         if let Some(vo) = view_out.as_mut() {
@@ -5706,6 +5786,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || owed.is_some_and(|t| now >= t)
             || undrawn && screen_room.free_within(Duration::ZERO)
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
+            || sites.as_ref().is_some_and(|s| s.wants_frame())
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
             || remote_ui.as_ref().is_some_and(|r| r.pending())
@@ -6003,7 +6084,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
             }
             let max_sleep = if trimmed { Duration::from_secs(5) } else { Duration::from_millis(500) };
-            let views_wake = view_pages.as_ref().and_then(|v| v.wake_at());
+            let views_wake = view_pages.as_ref().and_then(|v| v.wake_at()).or_else(|| sites.as_ref().and_then(|s| s.wake_at()));
             // (A pass of the memory budget waiting its turn: the loop comes round for it.)
             let memory_wake = memory.as_ref().and_then(|m| m.next_pass());
             #[cfg(target_os = "macos")]
@@ -6287,6 +6368,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     Step::Click(x, y) if view_pages.as_mut().is_some_and(|v| v.click(&mut host, (x, y), 0)) => {
                         println!("click: the page of view {}", view_pages.as_ref().and_then(|v| v.focused()).unwrap_or(0));
                     }
+                    Step::Click(x, y) if sites.as_mut().is_some_and(|s| s.click(inspector.page_point((x, y)))) => println!("click: a page of the web"),
                     Step::Click(x, y) => {
                         let (x, y) = inspector.page_point((x, y));
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
@@ -6748,6 +6830,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // An app's title bar and the window's: regions, buttons' states, title.
         let told = app_chrome.sync(e, window, &mut view, scale);
+        if let Some(asked) = lilyframe_host::app_window::inspector_asked() {
+            use lilyframe_host::app_window::InspectorAsked::{On, Toggle};
+            inspector.command(&match asked {
+                Toggle => "{\"op\":\"toggleDevTools\"}".to_owned(),
+                On(selector) => format!("{{\"op\":\"openDevTools\",\"select\":{}}}", lilyframe_host::json::quote(&selector)),
+            });
+            settle = settle.max(1);
+        }
         if app_chrome.does_what_is_asked(e, window) {
             if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                 s.asked_to_go(w, &mut view, true);
@@ -6858,6 +6948,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             v.set_size((fb_w as f32 * zoom / scale, fb_h as f32 * zoom / scale));
             v.frame(&mut host, &mut list, scale / zoom);
+        }
+        // The pages of the web where the page's logic, which has just had its turn, says they stand.
+        if let Some(s) = sites.as_mut() {
+            s.window(scale, unsafe { (e.window_is_focused)(window) } != 0, lilyframe_host::platform_dark(), 1.0 / screen_step(e, window).as_secs_f32());
+            if s.asked(&mut host) {
+                // (The key by its letter: at the place of a US keyboard's A, an AZERTY one has its Q.)
+                scripted_key(&mut world, &mut scripts, &mut view, &mut host, keys::A, keys::MOD_SUPER, None);
+                settle = settle.max(1);
+            }
+            s.draw(&mut host, &mut list);
         }
         // The inspector: its UI's requests answered against the page just drawn, the overlay over it, its UI beside it.
         if !inspector.attends() {
@@ -7578,6 +7678,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     }
     #[cfg(windows)]
     drop(transfers);
+    // (Before the window, which nobody sees any more: the engine may end the process with its last one, and what the pages of the
+    // web left on the disk stayed there until the next start.)
+    drop(sites);
     unsafe { (e.window_destroy)(window) };
     Ok(())
 }

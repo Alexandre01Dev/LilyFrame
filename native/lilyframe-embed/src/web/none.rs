@@ -19,6 +19,7 @@ pub struct Window {
     pub dark: bool,
     pub transparent: bool,
     pub hz: f32,
+    pub surfaces: bool,
 }
 
 pub enum Site {}

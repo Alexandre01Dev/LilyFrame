@@ -17,6 +17,7 @@ use super::net::Url;
 
 /// Of one document, all it asked for included.
 const MOST: u64 = 256 << 20;
+const BLOCK: u64 = 4096;
 const LONGEST_NAME: usize = 120;
 const LONGEST_PATH: usize = 700;
 
@@ -101,10 +102,12 @@ impl Files {
     fn write(&self, file: &Path, bytes: &[u8]) -> Result<(), String> {
         {
             let mut kept = self.kept();
-            if kept.written + bytes.len() as u64 > MOST {
+            // (On the disk one of a single byte takes a block.)
+            let bytes = (bytes.len() as u64).max(BLOCK);
+            if kept.written + bytes > MOST {
                 return Err(format!("the files of this page are over {} MB", MOST >> 20));
             }
-            kept.written += bytes.len() as u64;
+            kept.written += bytes;
         }
         const NO_FOLLOW: i32 = 0x100;
         let folder = file.parent().unwrap_or(file);
@@ -332,8 +335,9 @@ pub mod tests {
         assert!(files.other(&at, "js", b"the site's").is_err());
         assert_eq!(std::fs::read(&own).unwrap(), b"the user's");
         std::fs::remove_file(&own).unwrap();
-        files.kept().written = MOST - 3;
-        assert!(files.other(&at, "js", b"1234").unwrap_err().contains("over 256 MB"));
-        assert!(files.other(&at, "js", b"123").is_ok());
+        files.kept().written = MOST - BLOCK - 1;
+        assert!(files.other(&at, "js", &[b'1'; BLOCK as usize + 2]).unwrap_err().contains("over 256 MB"));
+        assert!(files.other(&at, "js", b"123").is_ok(), "a block, and there is one");
+        assert!(files.other(&at, "js", b"123").is_err(), "a block, and there is none");
     }
 }

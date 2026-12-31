@@ -22,6 +22,8 @@ use super::net::cors::{Passed, preflight_needs};
 use super::net::{self, Room, Url};
 use crate::said::Line;
 
+#[path = "answer/csp.rs"]
+mod csp;
 #[path = "answer/fetch.rs"]
 mod fetch;
 #[cfg(test)]
@@ -30,6 +32,7 @@ mod tests;
 #[path = "answer/text.rs"]
 mod text;
 
+use csp::Policies;
 use fetch::{Answer, Asker, Credentials, Destination, Mode, Policy, Request};
 use text::Shown;
 
@@ -163,6 +166,7 @@ struct Record {
     url: Url,
     origin: String,
     policy: Policy,
+    policies: Arc<Policies>,
     home: Option<Url>,
     /// Its server says it has no origin of its own.
     sandboxed: bool,
@@ -186,6 +190,7 @@ struct Record {
 struct Frame {
     url: Url,
     policy: Policy,
+    policies: Arc<Policies>,
     /// The frame it is in; 0: the page.
     parent: u64,
     /// No origin: a sandbox's, or its server says so.
@@ -355,6 +360,7 @@ impl Record {
             origin: self.origin.clone(),
             address: Some(self.url.clone()),
             policy: self.policy,
+            policies: self.policies.clone(),
             chain: vec![self.url.clone()],
             apart: false,
             secure: self.url.secure(),
@@ -365,7 +371,7 @@ impl Record {
             asker.chain.extend(round.iter().map(|f| f.url.clone()));
             asker.secure |= round.iter().any(|f| f.url.secure());
             asker.apart = round.iter().any(|f| f.opaque || f.apart);
-            (asker.address, asker.policy) = (Some(frame.url.clone()), frame.policy);
+            (asker.address, asker.policy, asker.policies) = (Some(frame.url.clone()), frame.policy, frame.policies.clone());
             asker.origin = frame.url.origin();
             // (It was let in from this machine only by a page of this machine: its own origin is its home.)
             let near = |home: &Url| home.origin() == asker.origin || (net::is_loopback(home) && net::is_loopback(&frame.url));
@@ -497,6 +503,11 @@ impl Web {
     /// Asks for a document, on a thread of its own. The one asked before, if it has not come, is given up without a word.
     pub fn go(self: &Arc<Web>, number: u64, visit: Visit) {
         self.visit(number, visit, false);
+    }
+
+    /// The same, where nothing of this machine nor of the local network is reached.
+    pub fn go_away(self: &Arc<Web>, number: u64, visit: Visit) {
+        self.visit(number, visit, true);
     }
 
     /// The same, for a document the view showed before: the application asks for it, by its address alone. `home`: as it was
@@ -799,8 +810,16 @@ impl Web {
             return due.answer(&file_answer(&file));
         }
         let module = message.get("module").and_then(Json::str);
+        // (What it is for, by what asks: a script at `/collect.png` is one, and an address with no ending too.)
+        let used = message.get("for").and_then(Json::str);
         let destination = match extension(&url).as_str() {
             _ if module.is_some() => Destination::Script,
+            _ if message.get("image").is_some() => Destination::Image,
+            _ if used == Some("script") => Destination::Script,
+            _ if used == Some("worker") => Destination::Worker,
+            _ if used == Some("style") => Destination::Style,
+            _ if used == Some("font") => Destination::Font,
+            _ if matches!(used, Some("video" | "audio")) => Destination::Media,
             "js" | "mjs" | "cjs" => Destination::Script,
             "css" => Destination::Style,
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" => Destination::Image,
@@ -931,6 +950,7 @@ impl Web {
         let files = self.state().records.get(&number).map(|r| r.files.clone()).ok_or(net::GIVEN_UP)?;
         let written = files.document(&answer.url, &page)?;
         let (url, policy) = (answer.url.clone(), Policy::of(&answer.head));
+        let policies = Arc::new(Policies::of(&answer.head, &answer.url));
         let opaque = opaque || fetch::sandboxed(&answer.head);
         {
             let mut state = self.state();
@@ -939,11 +959,11 @@ impl Web {
                 return Err(net::GIVEN_UP.into());
             }
             record.coming.remove(&due.frame);
-            record.frames.insert(due.frame, Frame { url, policy, parent, opaque, apart });
+            record.frames.insert(due.frame, Frame { url, policy, policies, parent, opaque, apart });
         }
         let text = |path: &std::path::Path| quote(&path.to_string_lossy());
         Ok(format!(
-            r#"{{"frame":{},"url":{},"file":{},"root":{root},"base":{},"files":{},"status":{},"referrer":{},"disk":{{"root":{root},"folder":{},"keeps":false}}}}"#,
+            r#"{{"frame":{},"url":{},"file":{},"root":{root},"base":{},"files":{},"status":{},"referrer":{},"policies":{},"disk":{{"root":{root},"folder":{},"keeps":false}}}}"#,
             due.frame,
             quote(&format!("{}{}", answer.url.href(), answer.fragment)),
             text(&written.file),
@@ -951,6 +971,7 @@ impl Web {
             text(&files.root(&answer.url)),
             answer.head.status,
             quote(&answer.referrer),
+            quote(&csp::text(&answer.head)),
             text(&files.fonts()),
             root = text(&written.root),
         ))
@@ -1096,7 +1117,7 @@ impl Record {
 
 fn nobody() -> Asker {
     let (origin, chain) = ("null".to_owned(), Vec::new());
-    Asker { origin, address: None, policy: Policy::Usual, chain, apart: true, secure: false, home: None }
+    Asker { origin, address: None, policy: Policy::Usual, policies: Arc::default(), chain, apart: true, secure: false, home: None }
 }
 
 const NOT_FOUND: &str = r#"{"error":"not found"}"#;
@@ -1212,6 +1233,7 @@ fn visit_to(
     let (url, fragment) = address(&visit.address)?;
     let by_the_application = asker.is_none();
     let mut request = Request { fragment, asker, away, ..Request::get(url) };
+    let posted = visit.form.is_some();
     if let Some((kind, body)) = visit.form {
         (request.method, request.body) = ("POST".into(), Arc::new(body));
         request.headers.push(("Content-Type".into(), kind));
@@ -1243,12 +1265,16 @@ fn visit_to(
     let is_page = matches!(text::kind(&head).0.as_str(), "text/html" | "application/xhtml+xml");
     let sound = is_page && fetch::may_run(&head) && !sandboxed && !plain;
     let bound = sound && web.allows.get().is_some_and(|allows| allows(&url.origin()));
-    let init = init(web, &whole, &page, &url, &files, &written.root, &place, &referrer, bound);
+    let init = init(web, &whole, &page, &url, &files, &written.root, &place, &referrer, bound, &csp::text(&head));
     let at_home = home.is_some();
+    let policies = Policies::of(&head, &url);
+    let no_store = head.header("cache-control").is_some_and(|v| v.split(',').any(|w| w.trim().eq_ignore_ascii_case("no-store")));
+    let may_keep = !posted && !no_store;
     let record = Record {
         origin: url.origin(),
         url,
         policy: Policy::of(&head),
+        policies: Arc::new(policies),
         home,
         sandboxed,
         files,
@@ -1273,7 +1299,7 @@ fn visit_to(
         state.records.insert(number, record);
     }
     let root = written.root;
-    Ok(Some(Heard::Document(Document { number, address: whole, place, root, page, init, answers, sound, bound, home: at_home })))
+    Ok(Some(Heard::Document(Document { number, address: whole, place, root, page, init, answers, sound, bound, home: at_home, may_keep, kept: None })))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1287,6 +1313,7 @@ fn init(
     place: &Place,
     referrer: &str,
     bound: bool,
+    policies: &str,
 ) -> String {
     let path = |path: &std::path::Path| quote(&path.to_string_lossy());
     let root = path(root);
@@ -1297,6 +1324,8 @@ fn init(
         format!(r#""url":{},"page":{}"#, quote(whole), quote(page)),
         format!(r#""schemeSite":{{"root":{root},"base":{},"files":{}}}"#, quote(&url.origin()), path(&files.root(url))),
         format!(r#""disk":{{"root":{root},"folder":{},"keeps":false}}"#, path(&place.fonts())),
+        // (Its own process holds to them what it alone sees: the scripts in its markup.)
+        format!(r#""policies":{}"#, quote(policies)),
         format!(r#""network":true,"restFiles":"off","referrer":{},"userAgent":{}"#, quote(referrer), quote(web.user_agent)),
         format!(r#""locale":{},"standardSchemes":[],"secureSchemes":[]"#, quote(lilyframe_host::language::system())),
         format!(r#""preload":{}"#, quote(&script)),
@@ -1573,6 +1602,7 @@ impl Web {
             url: Url::parse("https://a.example/").expect("an address"),
             origin: "https://a.example".to_owned(),
             policy: Policy::default(),
+            policies: Arc::default(),
             home: None,
             sandboxed: false,
             files: Arc::new(Files::new(place)),
