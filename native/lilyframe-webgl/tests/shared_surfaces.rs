@@ -129,10 +129,23 @@ fn a_canvas_s_picture_goes_by_the_graphics_card() {
     let t = shown(&mut p, id).expect("a texture");
     assert_eq!((t.serial, read(t)[0]), (held[3].serial, 180));
 
+    // At rest, those that nobody shows are given back, but not the last picture; the next frame is drawn as any other.
+    // SAFETY: a live surface.
+    unsafe { IOSurfaceDecrementUseCount(held[0].open().unwrap().0 as *mut c_void) };
+    p.rest();
+    assert!(held[0].open().is_none(), "nobody shows it");
+    assert!(held[1].open().is_some() && t.open().is_some(), "shown, and the last one");
+    assert_eq!(read(t)[0], 180);
+    draw(&mut p, id, of(5), of(3));
+    let (after, t) = (shown(&mut p, id).expect("a texture"), t);
+    assert_eq!((read(after)[0], read(after)[SIDE * SIDE * 4 - 4]), (60, 100), "drawn whole after the rest");
+    assert_eq!(read(t)[0], if after.serial == t.serial { 60 } else { 180 });
+
     // Kept past its context; gone with who kept it.
+    let t = after;
     let kept = t.open().unwrap();
     drop(p);
-    assert_eq!(read(t)[0], 180);
+    assert_eq!(read(t)[0], 60);
     drop(kept);
     let gone = (0..500).any(|_| {
         t.open().is_none() || {
