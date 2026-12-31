@@ -89,6 +89,55 @@ def verify_text(sdk, root, run):
     print('Lite refuses with a reason what it does not draw, --auto takes the full host', flush=True)
 
 
+def verify_parts(sdk, root, run):
+    """A modular application takes the parts its page needs, says why, and starts with them alone."""
+    compiler, app = sdk / ('froglight' + EXT), 'FrogLightApp' + EXT
+    if not list(sdk.glob('*lilyframe_jsbridge_v8.*')) or not (sdk / ('froglight-app' + EXT)).is_file():
+        print('(The SDK lacks froglight-app or a second bridge: the choice of parts is not tested)', flush=True)
+        return
+    site = root / 'parts'
+    site.mkdir()
+    head = '<!doctype html><meta charset="utf-8"><title>P</title>'
+    size = lambda file: file.stat().st_size
+    v8, quickjs = (size(next(sdk.glob(f'*lilyframe_jsbridge{kind}.*'))) for kind in ('_v8', ''))
+    count = 0
+
+    def export(files, *options):
+        nonlocal count
+        count += 1
+        for old in site.iterdir():
+            old.unlink()
+        for name, text in files.items():
+            (site / name).write_text(head + text if name.endswith('html') else text, encoding='utf-8')
+        folder = root / f'parts-{count}'
+        said = run(compiler, '--site', site, '--size', '300x200', '--app', '--modular', *options, '--build', folder)
+        bridge = [size(f) for f in folder.glob('*lilyframe_jsbridge*')]
+        return said, folder, {0: None, quickjs: 'quickjs', v8: 'v8'}[sum(bridge)]
+
+    script = '<p id="p">no</p><script>p.textContent = "PARTS-" + 1; console.log(p.textContent)</script>'
+    for files, options, engine, reason in (
+        ({'index.html': '<h1>Hi</h1>'}, [], None, b'the page has no script'),
+        ({'index.html': script}, [], 'quickjs', b'nothing in the scripts asks for V8'),
+        ({'index.html': script}, ['--js', 'v8'], 'v8', b'--js'),
+        ({'index.html': script}, ['--js', 'none'], None, b'--js'),
+        ({'index.html': '<h1>Hi</h1>'}, ['--with-js'], 'quickjs', b'--with-js'),
+        ({'index.html': script + '<script src="a.js"></script>', 'a.js': 'new Intl.Collator("fr")'}, [], 'v8', b'a.js may use Intl'),
+        ({'index.html': script + '<script src="https://example.org/a.js"></script>'}, [], 'v8', b'from the network'),
+        ({'index.html': '<h1>Hi</h1>', 'two.html': script}, [], 'quickjs', b'two.html holds a script'),
+    ):
+        said, folder, taken = export(files, *options)
+        assert taken == engine and reason in said, (files, options, taken, said)
+        assert b'left out the inspector' in said and size(folder / app) == size(sdk / ('froglight-app' + EXT))
+        out = run(folder / app, '--hidden', '--frames', '4', '--capture', folder / 'shot.bmp')
+        assert (b'PARTS-1' in out) == (script in files['index.html'] and engine is not None), (files, options, out)
+    # What opens the inspector keeps it: the application's manifest, or its author.
+    manifest = {'index.html': '<link rel="manifest" href="app.webmanifest"><h1>Hi</h1>', 'app.webmanifest': '{"name":"P","display":"standalone","inspector":true}'}
+    for files, options in ((manifest, []), ({'index.html': '<h1>Hi</h1>'}, ['--with-inspector'])):
+        said, folder, _ = export(files, *options)
+        assert b'kept     the inspector' in said and size(folder / app) == size(compiler), said
+    print('Parts: eight pages took the engine they need, or none, and ran; the inspector goes only where it is opened', flush=True)
+
+
 def verify_maker(sdk, root, environment):
     """What is delivered says nothing of who made it, and opens without them: another folder, an empty home."""
     compiler, lite = sdk / ('froglight' + EXT), sdk / ('froglight-lite' + EXT)
@@ -253,7 +302,8 @@ def verify(sdk, root):
     run(compiler, '--check-shared', full)
     bad.write_bytes(full.read_bytes()[:-9])
     run(compiler, '--check-shared', bad, success=False)
-    assert len(list(folder.iterdir())) == 3
+    # (The engine is in froglight-app, where the SDK has that runtime.)
+    assert len(list(folder.iterdir())) == (2 if (sdk / ('froglight-app' + ext)).is_file() else 3)
     render = ['--hidden', '--frames', '4', '--size', '640x400']
     if os.name == 'nt':
         render.extend(['--renderer', 'd3d11'])
@@ -297,6 +347,7 @@ def verify(sdk, root):
     build(root / 'invalid.lfb', '--auto', '--standalone', success=False)
     print('Automatic selection and routing OK', flush=True)
 
+    verify_parts(sdk, root, run)
     verify_text(sdk, root, run)
     verify_maker(sdk, root, environment)
 
