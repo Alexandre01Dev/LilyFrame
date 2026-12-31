@@ -5,6 +5,7 @@ import colour.{painted, between};
 import words.{say, lineNow};
 import stage.{stage, Stage, set, style, moved};
 import sound.{sfx};
+import under.{underOpens, underLive, lifted, onGiven, isUnder};
 import frog.{Frog, Pose};
 
 // Flat colours and one large word. The yellow dot hops, faster and faster; each hop throws up a letter and lights the scene a little more. Then it comes back and sits
@@ -74,6 +75,27 @@ var ringAt: Float = -9.0;
 fun one(q: String): Element? { return box?.querySelector(q); }
 fun all(q: String): List<Element> { const b = box; if (b == null) { const none: List<Element> = []; return none; }; return b.querySelectorAll(q); }
 
+/// It opens in depth, or closes (under.fletx): every piece of the scene keeps living, each on its own plane.
+export fun flatLooks(so: Bool) { if (so && time < READ) { flatSkip(); }; idle = time; underOpens(so); say(if (so) "under" else "flat"); }
+var wrote: Map<String, String> = {};
+fun lifts(q: String, z: Float, own: String, y: Float) { const v = lifted(z, own, 0.0, y, w, h); if (wrote.get(q) == v) { return; }; wrote.set(q, v); style(one(q), "transform", v); }
+/// What the visitor writes is given to the piece; what they take away goes back to what it was.
+var theirs: Map<String, List<String>> = {};
+fun given(name: String, lines: List<String>) {
+    const e = one("#" + name);
+    if (e == null) { return; }
+    const old = theirs.get(name);
+    if (old != null) { for (i in 0..(old.length / 2)) { style(e, old[i * 2], ""); } }
+    theirs.set(name, lines);
+    const was = shone;
+    shone = -1.0;
+    shine(was);
+    for (i in 0..(lines.length / 2)) { style(e, lines[i * 2], lines[i * 2 + 1]); }
+}
+var welcomeAt: String = "none";
+var wordX: Float = 0.0;
+var wordY: Float = 0.0;
+var wordDown: Float = 0.0;
 /// « ALL of this is HTML and CSS », once the word is there.
 fun proves(so: Bool) { const e = one("[data-proof]"); if (e != null) { style(e, "opacity", if (so) "1" else "0"); style(e, "transform", if (so) "translate(0px, 0px)" else "translate(0px, 46px)"); } }
 /// The window is suddenly narrower: the inspector has opened beside her. She looks at it, and it is said what one can do there.
@@ -115,15 +137,21 @@ export fun flatSize() {
         l.top = base - HIGH[i] * size;
         style(l.e, "transform-origin", "50% " + (100.0 * down / max(1.0, Float(own.height))).toFixed(1) + "%");
     }
-    style(title, "transform", moved(left, base - down));
+    // (each letter carries the word's own place: so it can stand on a plane of its own)
+    style(title, "transform", "none");
+    wordX = left;
+    wordY = base - down;
+    wordDown = down;
+    wrote.clear();
     homeX = letters[1].x;
     homeY = base - 0.67 * size;
     const small: Float = max(18.0, size * 0.17);
     const welcome = one("[data-welcome]");
     style(welcome, "font-size", px(small));
-    style(welcome, "transform", moved(side, base - size * 0.80 - small * 1.6));
+    welcomeAt = moved(side, base - size * 0.80 - small * 1.6);
     set(one("[data-spot]"), "r", (size * 0.078).toFixed(1));
     style(one("[data-water]"), "top", px(horizon));
+    style(one("[data-waves]"), "top", px(horizon));
     // the frog, low on the left; the words, low on the right
     sit = held(min(w / 1280.0, h / 800.0), 0.4, 1.6) * 0.36;
     sitX = side - 10.0 * sit;
@@ -131,7 +159,6 @@ export fun flatSize() {
     const seat = one("[data-seat]");
     style(seat, "width", px(1040.0 * sit));
     style(seat, "height", px(890.0 * sit));
-    style(seat, "transform", moved(sitX, sitY));
     const streaks = all("[data-streak]");
     for (i in 0..streaks.length) { style(streaks[i], "width", px(w * [0.10, 0.05, 0.14, 0.04, 0.08][i])); }
 }
@@ -143,7 +170,7 @@ fun pageY(y: Float): Float { return sitY + y * sit; }
 fun shine(k: Float) {
     if (k == shone) { return; }
     shone = k;
-    style(box, "background", painted(between(NIGHT, SKY, k)));
+    style(one("[data-back]"), "background", painted(between(NIGHT, SKY, k)));
     style(one("[data-water]"), "background", painted(between(NIGHT, WATER, k)));
 }
 
@@ -284,9 +311,16 @@ export fun flatLive(dt: Float) {
         l.up.step(dt);
         l.hop.step(dt);
         const s = l.up.v;
-        if (l.met) { style(l.e, "transform", "translate(0px," + px(-l.hop.v) + ") scale(" + (1.0 + (1.0 - s) * 0.22).toFixed(4) + "," + held(s, 0.02, 3.0).toFixed(4) + ")"); }
+        if (l.met) { style(l.e, "transform", lifted(4.0 + 0.24 * Float(i), "translate(" + px(wordX) + "," + px(wordY - l.hop.v) + ") scale(" + (1.0 + (1.0 - s) * 0.22).toFixed(4) + "," + held(s, 0.02, 3.0).toFixed(4) + ")", l.x - wordX, wordDown, w, h)); }
     }
     shine(up / Float(letters.length));
+    underLive(dt, w, h);
+    lifts("[data-back]", 0.0, "none", 0.0);
+    lifts("[data-water]", 1.0, "none", horizon);
+    lifts("[data-waves]", 2.0, "none", horizon);
+    lifts("[data-welcome]", 3.0, welcomeAt, 0.0);
+    lifts("[data-seat]", 7.4, moved(sitX, sitY), 0.0);
+    lifts("[data-lash]", 7.4, "none", 0.0);
     // the dot
     if (stage().calm) { dotX.put(homeX); dotY.put(homeY); }
     else if (t < LANDS) { travel(t); if (t + dt >= LANDS) { letters[1].up.d = -7.0; dotY.d = 700.0; } }
@@ -312,7 +346,7 @@ export fun flatLive(dt: Float) {
     for (i in 0..streaks.length) {
         const n = Float(i);
         style(streaks[i], "opacity", (0.5 * shone).toFixed(2));
-        style(streaks[i], "transform", moved(w * [0.52, 0.80, 0.66, 0.36, 0.90][i] + 26.0 * sine(t * 0.35 + n * 1.9), (h - horizon) * [0.16, 0.12, 0.34, 0.25, 0.44][i]));
+        style(streaks[i], "transform", moved(w * [0.79, 0.86, 0.83, 0.80, 0.90][i] + 26.0 * sine(t * 0.35 + n * 1.9), (h - horizon) * [0.09, 0.24, 0.40, 0.55, 0.32][i]));
     }
     const age: Float = t - ringAt;
     if (age < 1.3) {
@@ -353,6 +387,7 @@ export fun flatEnter() {
     time = if (stage().calm) READ else FALLS;
     written = false;
     proves(false);
+    underOpens(false);
     caught = -1.0;
     gives = -1.0;
     holds = false;
@@ -365,6 +400,7 @@ export fun flatEnter() {
     frog?.put("glow", "opacity", "0");
 }
 export fun flatMade(root: Element) {
+    onGiven(given);
     box = root;
     frog = Frog(root);
     for (e in root.querySelectorAll("[data-letter]")) { letters.add(Letter(e)); }

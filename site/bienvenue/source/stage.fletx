@@ -17,6 +17,8 @@ export class Stage {
     var down: Bool = false
     /// How many times it was pressed: a very short one may begin and end between two pictures.
     var taps: Int = 0
+    /// The time of this picture, in milliseconds, as the screen gives it.
+    var at: Float = 0.0
     var tapX: Float = 0.0
     var tapY: Float = 0.0
     /// How fast it went lately: what it throws goes on at that speed.

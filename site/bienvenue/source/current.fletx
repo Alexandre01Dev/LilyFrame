@@ -43,7 +43,7 @@ var helped: Bool = false;
 
 export fun Current(): Node {
     return <div class={s.all} aria-hidden="true">
-        {for (i in 0..STONES) <i class={s.stone} data-stone=""></i>}
+        {for (i in 0..STONES) <i class={s.stone} data-stone=""><i class={s.light}></i></i>}
         <div class={s.seat} data-nest=""><Seated/></div>
         <svg class={s.swim}>{for (i in 0..COUNT) <Swimmer/>}</svg>
         <div class={s.count} data-came="">{for (i in 0..COUNT) <i class={s.dot} data-home=""></i>}</div>

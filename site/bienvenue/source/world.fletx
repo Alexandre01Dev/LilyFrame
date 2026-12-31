@@ -8,7 +8,6 @@ import words.{tr, say, lineNow, sceneNow};
 import sound.{sfx};
 import frog.{Seated, Frog, Pose};
 import flower.{Flower, Blooms, flowerPress};
-import under.{Under, underOpens, underLive, lifted, sized, onGiven, isUnder, named};
 import letterbox.{Letters, Leaves, nameFocus, tempting, nowEaten};
 
 // One pond, made of elements of the page and nothing else: a sky, a sun, hills, mist, water, a lily, a frog. One travels along it: the hour, the lily and the name stay as
@@ -112,25 +111,23 @@ fun Reeds(mark: String): Node { return <svg viewBox="0 0 220 270" width="220" he
 
 export fun World(): Node {
     return <div class={s.world} data-world="">
-        <div class={s.sky} data-part="sky"><div class={s.stars} data-stars="">{for (i in 0..STARS) <Star i={i}/>}</div></div>
-        <div class={s.sun} data-part="sun" role="slider" tabindex="0" aria-label={tr(fr: "La lune, ou le soleil", en: "The moon, or the sun")} aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100"><i class={s.halo} data-halo=""></i><i class={s.halo} data-halo=""></i><i class={s.halo} data-halo=""></i><div class={s.disc} data-disc=""><i class={s.mark} style={{"left": "22%", "top": "24%", "width": "22%", "height": "22%"}}></i><i class={s.mark} style={{"left": "58%", "top": "42%", "width": "15%", "height": "15%"}}></i><i class={s.mark} style={{"left": "34%", "top": "62%", "width": "11%", "height": "11%"}}></i></div>
+        <div class={s.sky} id="pond-sky" data-part="sky"><div class={s.stars} data-stars="">{for (i in 0..STARS) <Star i={i}/>}</div></div>
+        <div class={s.sun} id="pond-sun" data-part="sun" role="slider" tabindex="0" aria-label={tr(fr: "La lune, ou le soleil", en: "The moon, or the sun")} aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100"><i class={s.halo} data-halo=""></i><i class={s.halo} data-halo=""></i><i class={s.halo} data-halo=""></i><div class={s.disc} data-disc=""><i class={s.mark} style={{"left": "22%", "top": "24%", "width": "22%", "height": "22%"}}></i><i class={s.mark} style={{"left": "58%", "top": "42%", "width": "15%", "height": "15%"}}></i><i class={s.mark} style={{"left": "34%", "top": "62%", "width": "11%", "height": "11%"}}></i></div>
             <div class={s.pull} data-pull="">{for (i in 0..5) <i class={s.bead}></i>}</div></div>
-        <svg class={s.hills} data-part="hills" aria-hidden="true"><path data-hill="0"/><path data-hill="1"/></svg>
-        <div class={s.mist} data-part="mist">{for (i in 0..MISTS) <i class={s.bank} data-bank=""></i>}</div>
-        <div class={s.water} data-part="water"><i class={s.shore} data-shore=""></i>{for (i in 0..GLINTS) <i class={s.glint} data-glint=""></i>}{for (i in 0..7) <i class={s.wave} data-wave=""></i>}</div>
-        <div class={s.reeds} data-part="reeds"><div class={s.cast} data-cast=""><Reeds mark="cast"/></div><Reeds mark="real"/></div>
+        <svg class={s.hills} id="pond-hills" data-part="hills" aria-hidden="true"><path data-hill="0"/><path data-hill="1"/></svg>
+        <div class={s.mist} id="pond-mist" data-part="mist">{for (i in 0..MISTS) <i class={s.bank} data-bank=""></i>}</div>
+        <div class={s.water} id="pond-water" data-part="water"><i class={s.shore} data-shore=""></i>{for (i in 0..GLINTS) <i class={s.glint} data-glint=""></i>}{for (i in 0..7) <i class={s.wave} data-wave=""></i>}</div>
+        <div class={s.reeds} id="pond-reeds" data-part="reeds"><div class={s.cast} data-cast=""><Reeds mark="cast"/></div><Reeds mark="real"/></div>
         <Blooms/>
         <Leaves/>
-        <div class={s.frog} data-part="frog"><Seated/></div>
+        <div class={s.frog} id="pond-frog" data-part="frog"><Seated/></div>
         <svg class={s.lash} aria-hidden="true"><path data-tongue="" fill="none" stroke="#FF6F61" stroke-width="10" stroke-linecap="round" opacity="0"/><circle data-tip="" r="12" fill="#FF6F61" opacity="0"/></svg>
-        <Under/>
     </div>;
 }
 
 export fun worldMade(root: Element): Bool {
     box = root;
     frog = Frog(part("frog") ?? root);
-    onGiven(writes);
     for (i in 0..REEDS) { bends.add(Spring(v: 0.0, stiff: 60.0, slow: 3.4)); }
     const sun = part("sun");
     if (sun != null) {
@@ -221,7 +218,7 @@ fun sun(dt: Float) {
     const inHer: Bool = ate == 2;
     const k: Float = disc * (if (inHer) 0.0 else press.v);
     const e = part("sun");
-    put(e, "sun.", "transform", lifted(1, "translate(" + px(x - k * 0.5) + "," + px(sunY.v - lift - k * 0.5) + ") scale(" + (k / disc).toFixed(4) + ")", 0.0, 0.0, w, h));
+    put(e, "sun.", "transform", "translate(" + px(x - k * 0.5) + "," + px(sunY.v - lift - k * 0.5) + ") scale(" + (k / disc).toFixed(4) + ")");
     paint("sun", "width", px(disc));
     paint("sun", "height", px(disc));
     const c = painted(shade(HOURS, SUN, hour));
@@ -310,7 +307,7 @@ fun reeds(dt: Float) {
     const k: Float = held(min(w / 1280.0, h / 800.0), 0.55, 1.5) * 1.12;
     const x: Float = w * 0.80 - way.v * w * 1.12;
     const y: Float = horizon + (h - horizon) * 0.30;
-    put(e, "reeds.", "transform", lifted(5, "translate(" + px(x) + "," + px(y - 270.0 * k) + ") scale(" + k.toFixed(3) + ")", 0.0, 0.0, w, h));
+    put(e, "reeds.", "transform", "translate(" + px(x) + "," + px(y - 270.0 * k) + ") scale(" + k.toFixed(3) + ")");
     paint("reeds", "color", painted(shade(HOURS, REED, hour)));
     const g = stage();
     const near: Bool = g.here && g.y > y - 290.0 * k && g.y < y + 10.0;
@@ -345,7 +342,7 @@ fun her(dt: Float) {
     put(e, "frog.", "width", px(1040.0 * k));
     put(e, "frog.", "height", px(890.0 * k));
     // (she leans about her foot: 40 and 92 hundredths of her drawing)
-    put(e, "frog.", "transform", lifted(8, "translate(" + px(seatX() + 416.0 * k) + "," + px(seatY() + 819.0 * k + 3.0 * sine(time * 1.3)) + ") rotate(" + (held(way.d * -3.2, -7.0, 7.0) + 0.7 * sine(time * 0.9)).toFixed(3) + "deg) translate(" + px(-416.0 * k) + "," + px(-819.0 * k) + ")", 0.0, 0.0, w, h));
+    put(e, "frog.", "transform", "translate(" + px(seatX() + 416.0 * k) + "," + px(seatY() + 819.0 * k + 3.0 * sine(time * 1.3)) + ") rotate(" + (held(way.d * -3.2, -7.0, 7.0) + 0.7 * sine(time * 0.9)).toFixed(3) + "deg) translate(" + px(-416.0 * k) + "," + px(-819.0 * k) + ")");
     f.lit(mix(0.34, 1.0, ease(0.0, 0.62, hour)) + 0.14 * glow);
     f.put("leaf", "fill", painted(shade(HOURS, LEAF, hour)));
     const q: Pose = f.to;
@@ -453,11 +450,6 @@ export fun worldLive(dt: Float) {
     time = time + dt;
     idle = if (stage().here && (stage().u != 0.0 || stage().v != 0.0) || stage().down) 0.0 else idle + dt;
     way.step(dt);
-    underOpens(sceneNow() == UNDER);
-    underLive(dt, w, h);
-    for (i in [0, 2, 3, 6, 7]) { put(part(named(i)), named(i) + ".", "transform", lifted(i, "none", 0.0, 0.0, w, h)); }
-    put(part("water"), "water.", "transform", lifted(4, "none", 0.0, horizon, w, h));
-    if (isUnder() && Int(time * 4.0) != Int((time - dt) * 4.0)) { for (i in 0..9) { sized(i, part(named(i))); } }
     sun(dt);
     land();
     reeds(dt);

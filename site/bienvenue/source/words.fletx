@@ -33,7 +33,7 @@ export fun nowWritten() { setWritten(true); }
 
 /// The order in which one sees them.
 /// (the live pages are for a window that can show them)
-export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 0, 1, 9, 10, 11, 2, 3, 5, 4, 8, 12, 7] else [6, 0, 1, 9, 10, 11, 2, 3, 5, 4, 8, 12]; }
+export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 1, 0, 2, 3, 4, 5, 8, 7] else [6, 1, 0, 2, 3, 4, 5, 8]; }
 export fun sceneNow(): Int { return scene(); }
 export fun nowScene(i: Int) { setScene(i); }
 export fun hush() { turn = turn + 1; setSeen(false); }
@@ -57,7 +57,7 @@ export fun sentence(): String {
     if (k == "touch-all") { return tr(fr: "Touchez à tout.", en: "Touch everything."); }
     if (k == "again") { return tr(fr: "Et les autres ?", en: "Now the others."); }
     if (k == "springs") { return tr(fr: "Ça détend, non ?", en: "Oddly calming, isn’t it?"); }
-    if (k == "opened") { return tr(fr: "La voilà. Changez-lui sa couleur.", en: "There she is. Change her colour."); }
+    if (k == "opened") { return tr(fr: "La voilà. Changez sa couleur.", en: "There she is. Change her colour."); }
     if (k == "flat") { return tr(fr: "Essayez d’attraper le point.", en: "Try to catch the dot."); }
     if (k == "jump") { return tr(fr: "Raté. Cliquez, pour voir.", en: "Nope. Now click somewhere."); }
     if (k == "pixels") { return tr(fr: "Elle a faim. Cliquez sur une luciole.", en: "She’s hungry. Click a firefly."); }
@@ -77,18 +77,20 @@ export fun sentence(): String {
     if (k == "sorrysun") { return tr(fr: "Il était trop chaud.", en: "Too hot."); }
     if (k == "lily") { return tr(fr: "Passez la main sur les pétales.", en: "Brush the petals open."); }
     if (k == "petals") { return tr(fr: "Un par un.", en: "One by one."); }
-    if (k == "bloom") { return tr(fr: "Faites-la tourner.", en: "Now give it a spin."); }
-    if (k == "name") { return tr(fr: "Écrivez, puis soufflez dessus.", en: "Type it, then brush it away."); }
+    if (k == "bloom") { return tr(fr: "Faites tourner la fleur.", en: "Now give it a spin."); }
+    if (k == "name") { return tr(fr: "Écrivez, puis poussez les feuilles.", en: "Type it, then push the leaves around."); }
     if (k == "under") { return tr(fr: "C’est la page. Changez une ligne.", en: "This is the page. Change a line."); }
     if (k == "hey") { return tr(fr: "Elle n’a pas apprécié.", en: "She did not like that."); }
     if (k == "bench") { return tr(fr: "Pariez sur un têtard.", en: "Bet on a tadpole."); }
+    if (k == "swarm") { return tr(fr: "Poussez le curseur jusqu’au bout.", en: "Push it all the way."); }
+    if (k == "heavy") { return tr(fr: "Voilà où ça ralentit.", en: "That’s where it slows down."); }
     if (k == "racing") { return tr(fr: "Les trois tournent vraiment, ici.", en: "All three are really running, right here."); }
     if (k == "timing") { return tr(fr: "On les reprend un par un.", en: "Now each one alone."); }
     if (k == "won") { return tr(fr: "Bien vu.", en: "Good call."); }
     if (k == "lost") { return tr(fr: "Raté. Une autre course ?", en: "Not this time. Another race?"); }
     if (k == "raced") { return tr(fr: "Essayez un autre travail.", en: "Try another job."); }
     if (k == "nofigure") { return tr(fr: "Celle-là ne compte pas.", en: "That one doesn’t count."); }
-    if (k == "norace") { return tr(fr: "Le code est là. La course, dans l’application.", en: "Here’s the code. The race is in the app."); }
+    if (k == "norace") { return tr(fr: "Le code est là. La course est dans l’application.", en: "Here’s the code. The race is in the app."); }
     if (k == "replay") { return tr(fr: "Fin. On le revoit ?", en: "The end. Again?"); }
     if (k == "next") { return tr(fr: "La suite reste à dessiner.", en: "The rest is still being drawn."); }
     if (k == "none") { return tr(fr: "Cet écran a besoin de WebGL 2, absent ici.", en: "This one needs WebGL 2, missing here."); }

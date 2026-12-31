@@ -5,17 +5,16 @@ import stage.{stage, Stage, style, set};
 import words.{tr, say};
 import sound.{sfx};
 
-// Under the surface: the page one was playing in comes apart. Nothing is shown in its place: the very elements of the pond (world.fletx) are lifted off each other, one matrix
-// each, and go on living. A few lines of CSS can be changed: what one writes is given to the element as it is, and the engine does the rest.
+// Under the surface: the second scene (flat.fletx) comes apart. Nothing is shown in its place: its very elements are lifted off each other, one matrix each, and go on living. A few lines of CSS can be changed: what one writes is given to the element as it is, and the engine does the rest.
 
-/// The parts, from the bottom of the pile up; what each is in the page; the lines one finds there.
-const PARTS: List<String> = ["sky", "sun", "hills", "mist", "water", "reeds", "lily", "name", "frog"];
-const TAGS: List<String> = ["div", "div", "svg", "div", "div", "div", "div", "div", "div"];
-const EDITED: List<Int> = [1, 0, 4, 6, 8];
-const FIRST: List<String> = ["background: #BFE7EB;", "width: 160px;\nheight: 160px;\nborder-radius: 50%;\nbackground: #FFCF5C;", "opacity: 1;", "opacity: 1;", "background: #7FDDCE;\nborder-top: 0 solid #FFCF5C;", "color: #0F5C4A;", "opacity: 1;\nfilter: hue-rotate(0deg);", "opacity: 1;", "opacity: 1;\nfilter: hue-rotate(0deg);"];
+/// The planes, from the bottom of the pile up: the name each has in the page, how high it is, and the lines one finds there.
+const PARTS: List<String> = ["back", "water", "waves", "welcome", "big-word", "lily-frog"];
+const HEIGHTS: List<Float> = [0.0, 1.0, 2.0, 3.0, 4.0, 7.4];
+const EDITED: List<Int> = [5, 4, 1, 0];
+const FIRST: List<String> = ["background: #0E3E44;", "background: #092A31;", "opacity: 1;", "opacity: 1;", "color: #EFF7F2;\nfont-weight: 500;", "filter: hue-rotate(0deg);\nopacity: 1;"];
+const HER = 5;
 
-export fun named(i: Int): String { return PARTS[i]; }
-store { part: Int = 1; opened: Bool = false }
+store { part: Int = 5; opened: Bool = false }
 export fun isUnder(): Bool { return opened(); }
 var apart: Spring = Spring(v: 0.0, stiff: 34.0, slow: 9.4);
 var texts: List<String> = [];
@@ -48,18 +47,18 @@ fun writes(t: String) {
     const all = lines(t);
     given(PARTS[part()], all);
     // (one tries to make her disappear, of course)
-    if (part() == 8 && missing < 0.0) { for (i in 0..(all.length / 2)) { if (hides(all[i * 2], all[i * 2 + 1])) { missing = 0.0; } } }
+    if (part() == HER && missing < 0.0) { for (i in 0..(all.length / 2)) { if (hides(all[i * 2], all[i * 2 + 1])) { missing = 0.0; } } }
 }
-fun Plane(i: Int): Node { return <div class={s.plane(lit: part() == i)} data-plane={str(i)}><span class={s.tag(lit: part() == i)}><b>{TAGS[i] + "." + PARTS[i]}</b><i class={s.size} data-size={str(i)}></i></span></div>; }
+fun Plane(i: Int): Node { return <div class={s.plane(lit: part() == i)} data-plane={str(i)}><span class={s.tag(lit: part() == i)}>{"#" + PARTS[i]}</span></div>; }
 export fun Under(): Node {
     for (t in FIRST) { texts.add(t); }
     const area: Element = <textarea class={s.text} data-css="" rows="5" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label={tr(fr: "Le CSS de cette couche", en: "This layer’s CSS")} onInput={fun(e: Event) { writes((e.currentTarget as Element).value); }}></textarea>;
-    area.value = FIRST[1];
+    area.value = FIRST[HER];
     return <div class={s.under} data-under-all="">
-        <div class={s.planes} aria-hidden="true">{for (i in 0..9) <Plane i={i}/>}</div>
+        <div class={s.planes} aria-hidden="true">{for (i in 0..6) <Plane i={i}/>}</div>
         <div class={s.editor(there: opened())} data-panel="" data-editor="">
-            <div class={s.tabs} role="group" aria-label={tr(fr: "La couche", en: "The layer")}>{for (i in EDITED) <button type="button" class={s.tab(here: part() == i)} aria-pressed={part() == i} onClick={fun(e: Event) { picks(i); }}>{PARTS[i]}</button>}</div>
-            <code class={s.brace}>{"." + PARTS[part()] + " {"}</code>
+            <div class={s.tabs} role="group" aria-label={tr(fr: "La couche", en: "The layer")}>{for (i in EDITED) <button type="button" class={s.tab(here: part() == i)} aria-pressed={part() == i} onClick={fun(e: Event) { picks(i); }}>{"#" + PARTS[i]}</button>}</div>
+            <code class={s.brace}>{"#" + PARTS[part()] + " {"}</code>
             {area}
             <code class={s.brace}>{"}"}</code>
         </div>
@@ -86,25 +85,23 @@ export fun underLive(dt: Float, w: Float, h: Float) {
     turnY = turnY + ((if (g.here) g.y / h - 0.5 else 0.1 * cosine(time * 0.4)) - turnY) * k;
     const a: Float = o * (-0.72 + turnX * 0.42);
     const b: Float = o * (0.24 - turnY * 0.30);
-    const z: Float = mix(1.0, 0.60, o);
+    const z: Float = mix(1.0, 0.57, o);
     const lens: List<Float> = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0 / 2100.0, 0.0, 0.0, 0.0, 1.0];
     const aboutX: List<Float> = [1.0, 0.0, 0.0, 0.0, 0.0, cosine(b), sine(b), 0.0, 0.0, -sine(b), cosine(b), 0.0, 0.0, 0.0, 0.0, 1.0];
     const aboutY: List<Float> = [cosine(a) * z, 0.0, -sine(a) * z, 0.0, 0.0, z, 0.0, 0.0, sine(a) * z, 0.0, cosine(a) * z, 0.0, 0.0, 0.0, 0.0, 1.0];
-    base = times(times(times(moves(w * 0.5 - (if (narrow) 0.0 else w * 0.125) * o, h * 0.5 - (if (narrow) h * 0.20 else h * 0.03) * o, 0.0), lens), aboutX), aboutY);
-    for (i in 0..9) {
+    base = times(times(times(moves(w * 0.5 - (if (narrow) 0.0 else w * 0.158) * o, h * 0.5 - (if (narrow) h * 0.20 else h * 0.03) * o, 0.0), lens), aboutX), aboutY);
+    for (i in 0..6) {
         const e = stage().one("[data-plane='" + str(i) + "']");
-        style(e, "transform", "matrix3d(" + listed(times(times(base, moves(0.0, 0.0, deep(i, w) * o)), moves(-w * 0.5, -h * 0.5, 0.0))) + ")");
+        style(e, "transform", "matrix3d(" + listed(times(times(base, moves(0.0, 0.0, deep(HEIGHTS[i], w) * o)), moves(-w * 0.5, -h * 0.5, 0.0))) + ")");
         style(e, "opacity", held(o * 1.6 - 0.6, 0.0, 1.0).toFixed(3));
     }
-    if (missing >= 0.0) { missing = missing + dt; if (missing > 1.9) { missing = -1.0; texts[8] = FIRST[8]; given("frog", lines(FIRST[8])); if (part() == 8) { const f = field(); if (f != null) { f.value = FIRST[8]; } }; sfx("croak"); say("hey"); } }
+    if (missing >= 0.0) { missing = missing + dt; if (missing > 1.9) { missing = -1.0; texts[HER] = FIRST[HER]; given(PARTS[HER], lines(FIRST[HER])); if (part() == HER) { const f = field(); if (f != null) { f.value = FIRST[HER]; } }; sfx("croak"); say("hey"); } }
 }
-fun deep(i: Int, w: Float): Float { return (Float(i) - 4.0) * held(w * 0.082, 34.0, 130.0); }
+fun deep(z: Float, w: Float): Float { return (z - 3.7) * held(w * 0.088, 36.0, 140.0); }
 fun listed(v: List<Float>): String { var t = ""; for (i in 0..v.length) { t = t + (if (i > 0) "," else "") + v[i].toFixed(6); }; return t; }
 /// The transform of a part: its own, seen through the pile's. (x, y): where its box begins on the window; its transform-origin is there.
-export fun lifted(i: Int, own: String, x: Float, y: Float, w: Float, h: Float): String {
+export fun lifted(z: Float, own: String, x: Float, y: Float, w: Float, h: Float): String {
     if (base.length < 16) { return own; }
-    const m = times(times(times(base, moves(0.0, 0.0, deep(i, w) * apart.v)), moves(-w * 0.5, -h * 0.5, 0.0)), moves(x, y, 0.0));
+    const m = times(times(times(base, moves(0.0, 0.0, deep(z, w) * apart.v)), moves(-w * 0.5, -h * 0.5, 0.0)), moves(x, y, 0.0));
     return "matrix3d(" + listed(times(moves(-x, -y, 0.0), m)) + ")" + (if (own == "none") "" else " " + own);
 }
-/// The size of each, as the page measures it.
-export fun sized(i: Int, e: Element?) { if (e == null || !opened()) { return; }; const t = stage().one("[data-size='" + str(i) + "']"); if (t != null) { const r = e.style.getPropertyValue("width"); t.textContent = if (r == "") "" else "  " + r; } }

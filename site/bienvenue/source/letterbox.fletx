@@ -25,7 +25,7 @@ fun Leaf(i: Int): Node {
 }
 export fun Leaves(): Node {
     const field: Element = <input class={s.name} data-name="" type="text" maxlength={str(MOST)} spellcheck="false" autocomplete="off" autocapitalize="words" placeholder={tr(fr: "Votre prénom", en: "Your name")} aria-label={tr(fr: "Votre prénom", en: "Your name")} onInput={fun(e: Event) { writes((e.currentTarget as Element).value); }}/>;
-    return <div class={s.garden} data-part="name">{for (i in 0..MOST) <Leaf i={i}/>}<div class={s.ask} data-panel="" data-ask="">{field}</div></div>;
+    return <div class={s.garden} id="pond-name" data-part="name">{for (i in 0..MOST) <Leaf i={i}/>}<div class={s.ask} data-panel="" data-ask="">{field}</div></div>;
 }
 var fresh: Int = 0;
 fun writes(v: String) {
