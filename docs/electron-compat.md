@@ -1105,8 +1105,7 @@ What is not done, and what differs from Chromium:
   `Image` of another origin go through the session (since 6cf157a1), as all of an iframe's requests do (an iframe is
   granted nothing). There is no `EventSource`. A worker's requests take the page's route but are not tested. A
   utility process's `net` is Node's fetch, without a session (as before).
-- **Missing from the network**: an HTTP cache (each address is fetched once per page: the spool), the preflight cache,
-  authentication prompts (`login`), client certificates, proxies. The
+- **Missing from the network**: authentication prompts (`login`), client certificates, proxies. The
   public suffix list is a copy of a given day's (its README says which): Chromium's is the one built into it.
 - **What the requests do not carry, or carry approximately**:
   - Chromium's TLS: Node's OpenSSL makes the connection, with its own cipher list, extensions and order. Nothing here
@@ -1124,22 +1123,17 @@ What is not done, and what differs from Chromium:
 - **The main resource is always HTML**, and the charset its `Content-Type` names is lost (the page's own `<meta
   charset>` is read). A window's page and an iframe's document keep one file per path (their address is read back
   from it): two that differ only by their query share it. A page's subresources do not (0e442d26, "The spool").
-- **A module script of another origin is not CORS-checked.**
-- **A page's own fetches of another origin are not the session's.** FrogLight grants every Electron page the
-  network (`ELECTRON_NET` in `froglight/src/main.rs`: `*`, the local network too), and the bridge sends a request to
-  another origin over the system's HTTP stack when that grant is there (`076-net.js`), not to the main process. Such
-  a request is not CORS-checked: a `no-cors` fetch reads its answer (`cors`, its bytes), and an img with a
-  `crossorigin` attribute that CORS would refuse loads, its canvas left clean. That reads nothing the page could not
-  already fetch. An iframe of another origin has no grant (lilyframe-jsbridge's `trust.rs`), so its requests and
-  images go through the session, CORS-checked (`test/frame-images.test.cjs`). Found on 2026-12-01; whether
-  `webRequest` and the session's cookies see the page's requests was not looked into.
-- **No Opaque Response Blocking.** A `no-cors` img's answer of another origin reaches the JS bridge whatever its type,
-  for its decoder (where Chromium's ORB keeps HTML, JSON and the like from the renderer); the page reads none of it.
-- **A picture of another origin is fetched more than once.** In a page from the web and in its iframes, an `<img>`
+- **An application's own page asks other origins without the session.** Such a page (`file:`, its application's scheme) is given
+  the network whole (`ELECTRON_NET` in `froglight/src/main.rs`): the bridge sends its request to another origin over the system's
+  HTTP stack (`076-net.js`), not through the main process, and does not hold the answer to CORS. (Its application's code has
+  Node, and could ask for the same.) A page from the web is held to CORS wherever its request goes: natively (`src/net/cors.rs`), or through its session,
+  which makes those that take cookies, are opaque or are a picture's. So are its modules (`test/foreign-modules.test.cjs`) and
+  its iframes' pictures (`test/frame-images.test.cjs`), and what Chromium's Opaque Response Blocking keeps from a page is kept
+  from it (`lib/electron/orb.cjs`, `test/orb.test.cjs`).
+- **A picture of another origin may be asked for more than once.** In a page from the web and in its iframes, an `<img>`
   of another origin is asked of the main process for the page's scripts (its record: its size, its bytes for a canvas)
-  and again for the file FrogLight draws (the compiler's `scheme_file`), each a request the main process sends to the
-  network: a probe's picture was fetched up to three times, where Chromium's memory cache fetches it once. Seen on
-  2026-12-01; not fixed yet.
+  and again for the file FrogLight draws (the compiler's `scheme_file`). Up to three requests were counted for one picture on
+  2026-12-01, before the session's HTTP cache, where Chromium's memory cache makes one.
 - **Some requests of a page from the web still wait for their answer.** A page from the web's `fetch`, asynchronous
   `XMLHttpRequest` and iframe's img of another origin are answered later, the page running meanwhile
   (`tests/later_fetch.rs`, `test/slow-fetch.test.cjs`). Its scripts are fetched ahead, at the same time (a module's
@@ -1578,8 +1572,8 @@ at the reload: the window's file watcher killed, as in open item 14, not a threa
 - **The IPC codec** copies shared references, throws on a cycle, and leaves out functions and symbols inside objects
   (the structured clone throws on them).
 - **Custom-scheme handlers** must answer with a file ([Custom schemes](#custom-schemes): what a body would take).
-- **A page from the web** (`loadURL('https://…')`) is loaded through the main process's network: no HTTP cache, no
-  `SameSite`, its requests synchronous, another origin's iframe in its page's process ([Windows](#windows)).
+- **A page from the web** (`loadURL('https://…')`) is loaded through the main process's network, and some of its
+  requests wait for their answer; another origin's iframe is in its page's process ([Windows](#windows)).
 - **macOS: only the main process runs from an app bundle**, not the utility processes
   ([macOS: an app bundle](#macos-an-app-bundle-and-the-systems-libraries)).
 - **Dialogs** ignore `filters` and `securityScopedBookmarks`; a message box shows at most three buttons.
