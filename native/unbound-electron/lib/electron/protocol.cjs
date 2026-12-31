@@ -813,8 +813,13 @@ const MAX_NETWORK_REDIRECTS = 20;
  *  UNBOUND_ELECTRON_TRACE_POLICY=1: what it would refuse is told on stderr, and nothing is refused. */
 const TRACES_POLICIES = process.env.UNBOUND_ELECTRON_TRACE_POLICY === '1';
 
-/** An address in the trace, without its query nor what follows: they may be the user's. */
-const shownAddress = (address) => String(address).split(/[?#]/)[0].slice(0, 300);
+/** An address on the application's own output, without its query nor what follows, nor a name and a password: they may be the user's. */
+const shownAddress = (address) => String(address).split(/[?#]/)[0].replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, '$1').slice(0, 300);
+/** A line for that output, each address of the web in it so: where a request was sent on to among them. */
+const shownText = (text) => String(text).replace(/\bhttps?:\/\/[^\s"]+/gi, (at) => {
+  const end = /['),.;:]*$/.exec(at)[0];
+  return shownAddress(at.slice(0, at.length - end.length)) + end;
+});
 
 /** What Chromium's console calls what a directive judges (159, test/fixtures/policy-text). */
 const ASKED_FOR = {
@@ -1432,13 +1437,14 @@ async function respondOnce(url, init = {}, redirects = 0) {
 }
 
 /** What the console of a browser says of a page's request that failed: CORS's refusal, or the network's error; on stderr
- * with the address, which `console-message` has as its source. */
+ * with the address, which `console-message` has as its source, but for its query (`shownText`). */
 function toldFailed(url, { failed, console: why }, context) {
   const said = why || `Failed to load resource: net::${failed.code}`;
   const wc = context && context.webContents;
   const left = context && context.page && context.page.left;
   if (wc && !wc._destroyed && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }, left && { frame: left }), 3, said, 0, String(url));
-  process.stderr.write(`unbound-electron: ${said}${said.includes(url) ? '' : ` (${url})`}\n`);
+  const [text, shown] = [shownText(said), shownAddress(url)];
+  process.stderr.write(`unbound-electron: ${text}${text.includes(shown) ? '' : ` (${shown})`}\n`);
 }
 
 /** Whether the document an iframe asked for says it is not to be shown within pages of the origins `ancestors` (framing.cjs),
@@ -1540,7 +1546,7 @@ async function loadPage(url, context = {}, options = {}) {
       context: { ...context, resourceType: options.resourceType || 'mainFrame', onRedirect: options.onRedirect, heldBy: options.heldBy || null },
     });
   } catch (e) {
-    process.stderr.write(`unbound-electron: loading ${url}: ${e && e.stack ? e.stack : e}\n`);
+    process.stderr.write(`unbound-electron: loading ${shownAddress(url)}: ${shownText(e && e.stack ? e.stack : e)}\n`);
     return { failed: network.failure('FAILED') };
   }
   if (!answer) return { failed: network.failure('UNKNOWN_URL_SCHEME') };
