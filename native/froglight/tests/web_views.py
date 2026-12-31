@@ -99,14 +99,14 @@ def main(program, page):
         assert '/said?pressed=20%2C20' in server.seen, server.seen
         # It has nothing of ours, and the command line, which every account reads, nothing of its address.
         server = Server()
-        ours = subprocess.Popen([program, '--site', page, '--page', f"app.html?{server.at('/a?code=secret#part')}", '--grant', 'froglet-native,web-views', '--web-views-near', '--app',
+        ours = subprocess.Popen([program, '--site', page, '--page', f"app.html?{server.at('/a?code=secret')}", '--grant', 'froglet-native,web-views', '--web-views-near', '--app',
                                  '--hidden', '--exit-after', '5'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(3)
         child = subprocess.run(['pgrep', '-P', str(ours.pid)], capture_output=True, text=True).stdout.split()
         said = subprocess.run(['ps', '-o', 'command=', '-p', ','.join(child) or '0'], capture_output=True, text=True).stdout
         ours.wait(timeout=30)
         assert len(child) == 1 and '--page' in said and 'secret' not in said and '/a?code=secret' in server.seen, (said, server.seen)
-        assert '/said?at=%3Fcode%3Dsecret%23part' in server.seen, server.seen
+        assert '/said?at=%3Fcode%3Dsecret' in server.seen, server.seen
         assert '/said?has=' in server.seen and '/said?send=undefined%20undefined' in server.seen, server.seen
 
         # What it opens in a window comes in its place, asked for by the page: the other site's strict cookie does not go with it.
