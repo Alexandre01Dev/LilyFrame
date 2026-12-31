@@ -3415,6 +3415,13 @@
       return ok && !handled ? '' : 'prevented';
       } finally { userClipboardKey = clipboardKeyBefore; }
     },
+    // `on` and the elements whose listeners may refuse a wheel, by their numbers in the host; `everywhere`.
+    __lily_wheel_refusers() {
+      if (wheelRefusers.everywhere) return 'everywhere';
+      let on = 'on';
+      for (const id of wheelRefusers.on) { const h = N.hostId(id); if (h > 0) on += ' ' + h; }
+      return on;
+    },
     // The time between two frames of the screen the page is on, in milliseconds.
     __lily_frame_step(text) { setFrameStep(+text); return ''; },
     // The page's clock now, before a script runs outside a pump (an event, a message of the main process).

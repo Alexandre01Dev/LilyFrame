@@ -2879,6 +2879,8 @@ pub struct Running {
     next_due: Option<f64>,
     /// What the page was last told of the screen's frames (`frame_step`).
     told_frame_step: Option<std::time::Duration>,
+    /// The bridge does not say where the page may refuse a wheel (`wheel_refusers`).
+    refusers_unsaid: bool,
     /// The page's clock as it was last given (`__lily_clock`, `__lily_pump`), in ms.
     told_clock: f64,
     /// The workers' news this page has pumped for (`WORKER_NEWS`).
@@ -3154,6 +3156,7 @@ impl Scripts {
             started: Instant::now(),
             next_due: None,
             told_frame_step: None,
+            refusers_unsaid: false,
             told_clock: 0.0,
             seen_news: std::cell::Cell::new(0),
             pictures_told: 0,
@@ -4237,6 +4240,23 @@ impl Running {
     /// The size the page's scripts were last told of (`viewport`).
     pub(crate) fn viewport_size(&self) -> (f64, f64) {
         (self.viewport.0, self.viewport.1)
+    }
+
+    /// The page's elements that a listener was added to which may refuse a wheel (`{ passive: false }`, or left unsaid on an
+    /// element). None: the world does not say (one before this question).
+    pub fn wheel_refusers(&mut self, world: &mut dyn JsWorld) -> Option<Refusers> {
+        if self.refusers_unsaid {
+            return None;
+        }
+        // (Nothing of the page runs for it; a bridge without the question answers an error, which is not the page's.)
+        let said = world.call("__lily_wheel_refusers", "").unwrap_or_default();
+        self.refusers_unsaid = !said.starts_with("on") && said != "everywhere";
+        if said == "everywhere" {
+            return Some(Refusers::Everywhere);
+        }
+        let data = self.data.borrow();
+        let on = said.strip_prefix("on")?.split_whitespace().filter_map(|id| data.element_node.get(&id.parse().ok()?).copied());
+        Some(Refusers::On(on.collect()))
     }
 
     /// The window resized: the DOM's viewport (media queries and innerWidth in scripts).
@@ -5334,6 +5354,13 @@ pub fn due_time(text: &str, now: f64) -> Option<f64> {
     let due: f64 = text.trim().parse().ok()?;
     let now = if now.is_finite() { now.max(0.0) } else { 0.0 };
     Some(if due.is_nan() { now } else { due.clamp(0.0, now + MAX_TIMER_DELAY_MS) })
+}
+
+/// Where a page's listeners may refuse a wheel: on the window or the whole document, or on these nodes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusers {
+    Everywhere,
+    On(Vec<usize>),
 }
 
 /// Whether `at` is one of the beats `step` milliseconds apart, to a hundredth of a millisecond.

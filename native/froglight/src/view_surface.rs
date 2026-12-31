@@ -1182,6 +1182,7 @@ struct Shown {
     surface: Option<(u32, i32, i32)>,
     /// What of its frame it shows (`view_pages::Layer::part`).
     part: Part,
+    inset: (i32, i32),
 }
 
 impl Shown {
@@ -1356,7 +1357,7 @@ impl Compositor {
                 // (Under a picture kept, its colour: the system may take the picture before anyone sees the window again.)
                 let whole = surface.is_some() && !self.kept.contains_key(&l.id);
                 let background = if whole { l.background } else { self.colors.get(&l.id).copied().unwrap_or(l.background) };
-                let own = Shown { id: l.id, bounds: l.bounds, clip: l.clip, radius: l.radius, transform: l.transform, opacity: l.opacity, background, of: l.of, light: l.light, surface, part: l.part };
+                let own = Shown { id: l.id, bounds: l.bounds, clip: l.clip, radius: l.radius, transform: l.transform, opacity: l.opacity, background, of: l.of, light: l.light, surface, part: l.part, inset: l.inset };
                 if own.surface.is_some() || own.of != own.id || !self.colors.contains_key(&own.id) {
                     return own;
                 }
@@ -1493,7 +1494,7 @@ impl Compositor {
                     // (What of the frame is not the part shown, the sheet under a page or the rest of it, is cut.)
                     let points = |pixels: i32| pixels as f64 / scale as f64;
                     let (px, py, pw, ph) = (points(s.part.0), points(s.part.1), points(s.part.2), points(s.part.3));
-                    let within = CGRect { x: (s.bounds.x - shown.x) as f64, y: (s.bounds.y - shown.y) as f64, w: pw, h: ph };
+                    let within = CGRect { x: (s.bounds.x - shown.x) as f64 + points(s.inset.0), y: (s.bounds.y - shown.y) as f64 + points(s.inset.1), w: pw, h: ph };
                     msg![(); e.part, "setFrame:", within => CGRect];
                     msg![(); e.part, "setMasksToBounds:", (s.part.2, s.part.3) != (io.width(), io.height()) => bool];
                     let at = CGPoint { x: -px, y: -py };
@@ -1526,8 +1527,13 @@ impl Compositor {
         self.applied
             .iter()
             .map(|s| OnScreen {
-                bounds: s.bounds,
-                clip: s.clip,
+                bounds: if s.inset == (0, 0) {
+                    s.bounds
+                } else {
+                    let points = |pixels: i32| pixels as f32 / lilyframe_host::view_link::density(s.bounds.w, s.bounds.h, self.scale);
+                    Rect::new(s.bounds.x + points(s.inset.0), s.bounds.y + points(s.inset.1), points(s.part.2), points(s.part.3))
+                },
+                clip: s.clip.intersect(&s.bounds),
                 radius: s.radius,
                 transform: s.transform,
                 opacity: s.opacity,
@@ -1786,7 +1792,7 @@ mod tests {
         assert_eq!(round(&all, &all, 12.0), 12.0);
         assert_eq!(round(&all, &all, 90.0), 40.0);
         assert_eq!(round(&all, &Rect::new(0.0, 0.0, 100.0, 40.0), 12.0), 0.0, "cut: square");
-        let shown = |radius| Shown { id: 1, bounds: all, clip: all, radius, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: 1, light: 1.0, surface: None, part: (0, 0, 0, 0) };
+        let shown = |radius| Shown { id: 1, bounds: all, clip: all, radius, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: 1, light: 1.0, surface: None, part: (0, 0, 0, 0), inset: (0, 0) };
         assert_eq!(uncovered_top(&[shown(0.0)], (100.0, 80.0)), Some(0.0));
         assert_eq!(uncovered_top(&[shown(12.0)], (100.0, 80.0)), None);
         let turned = Shown { transform: Some(matrix(None).m.map(|v| v as f32)), ..shown(0.0) };
@@ -2151,7 +2157,7 @@ mod tests {
     fn the_tab_one_leaves_stands_in_for_the_one_chosen() {
         let mut c = compositor(line!());
         let me = std::process::id() as i32;
-        let layer = |id: u64| Layer { id, bounds: Rect::new(0.0, 40.0, 300.0, 200.0), clip: Rect::new(0.0, 40.0, 300.0, 200.0), radius: 0.0, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: id, light: 1.0, surface: None, part: (0, 0, 4, 4) };
+        let layer = |id: u64| Layer { id, bounds: Rect::new(0.0, 40.0, 300.0, 200.0), clip: Rect::new(0.0, 40.0, 300.0, 200.0), radius: 0.0, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: id, light: 1.0, surface: None, part: (0, 0, 4, 4), inset: (0, 0) };
         c.take(&[], vec![Arrived { pid: me, view: 6, surface: 1, io: Surface::new(4, 4).unwrap() }], |_| Some(me));
         c.show(6, 1);
         c.colors.insert(5, 0x1020_30FF);
@@ -2235,7 +2241,7 @@ mod tests {
             let me = std::process::id() as i32;
             c.take(&[], vec![Arrived { pid: me, view: 5, surface: 1, io }], |_| Some(me));
             c.show(5, 1);
-            let layer = Layer { id: 5, bounds: all, clip: Rect::new(0.0, 0.0, 8.0, 600.0), radius: 0.0, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: 5, light: 1.0, surface: None, part: (0, 0, w, h) };
+            let layer = Layer { id: 5, bounds: all, clip: Rect::new(0.0, 0.0, 8.0, 600.0), radius: 0.0, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: 5, light: 1.0, surface: None, part: (0, 0, w, h), inset: (0, 0) };
             let want = c.wanted(vec![layer], Instant::now(), |_, _| false).0;
             c.apply(&want, (8.0, 600.0), 1.0, 0.0);
             let laid = msg![CGRect; c.entries[0].content, "bounds"];

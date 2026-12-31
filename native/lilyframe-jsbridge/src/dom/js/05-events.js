@@ -340,6 +340,14 @@
   const CSS_EVENTS = { __proto__: null, animationstart: 1, webkitAnimationStart: 1, animationiteration: 2, webkitAnimationIteration: 2, animationend: 4,
     webkitAnimationEnd: 4, animationcancel: 8, transitionrun: 16, transitionstart: 32, transitionend: 64, webkitTransitionEnd: 64, transitioncancel: 128 };
   if (shared.cssHeard === undefined) shared.cssHeard = 0;
+  // Where a wheel may be refused: the elements such a listener was ever added to, or everywhere (the window, a document, its
+  // root or its body). The host asks as a trackpad's gesture scrolls the page, which its window moves elsewhere at once.
+  const wheelRefusers = shared.wheelRefusers || (shared.wheelRefusers = { everywhere: false, on: new Set() });
+  function mayRefuseWheel(target) {
+    const id = idOf(target);
+    if (id === undefined ? target === G : defaultPassive(target, 'wheel')) wheelRefusers.everywhere = true;
+    else if (id !== undefined) wheelRefusers.on.add(id);
+  }
   // The handlers of these elements' attributes and of those around them (`ontransitionend`), made before their events are.
   function lookForHandlers(hostIds) {
     const seen = new Set();
@@ -378,6 +386,7 @@
     if (o.capture && everCaptured[type] === false) everCaptured[type] = true;
     if (o.signal) abortAlgorithms(o.signal).push(() => removeListenerObject(target, listener));
     if (CSS_EVENTS[type]) shared.cssHeard |= CSS_EVENTS[type];
+    if (!listener.passive && (type === 'wheel' || type === 'mousewheel')) mayRefuseWheel(target);
     listenersChanged(target, type);
   }
   function removeListenerObject(target, listener) {

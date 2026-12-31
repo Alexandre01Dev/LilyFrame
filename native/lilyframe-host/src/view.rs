@@ -1029,6 +1029,8 @@ pub struct View {
     /// `sandbox` attribute, one whose host cannot read its attributes (a page opened from a bundle), and every iframe
     /// within such a one. An opaque origin learns nothing of the page that embeds it.
     pub frame_withheld: bool,
+    /// It is being scrolled by its window (`lead`): painted further the way the scroll goes.
+    pub moved_by_window: bool,
     /// Messages for its iframes' pages (`contentWindow.postMessage`), by iframe node: given to each frame's world at its
     /// next turn (`frames.rs`), kept until it has one. Each the origin of this page, a newline, the bridge's message.
     pub(crate) frame_posts: HashMap<usize, Vec<crate::frames::Posted>>,
@@ -1653,7 +1655,7 @@ impl View {
             editing: _, edit_caret: _, edit_host: _, selection: _, selection_told: _, pointer_frame: _, hover_frame: _, dates_touched: _,
             date_node: _, date_picker: _,
             // Made anew (`View::new`): what is laid out and drawn of the page.
-            inspect_id: _, doc: _, options: _, glyph_buf: _, moving_texts: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
+            inspect_id: _, doc: _, options: _, moved_by_window: _, glyph_buf: _, moving_texts: _, quad_buf: _, canvas_at: _, dormant_key: _, pictures_seen: _, media_coming: _, pictures_next: _, ahead: _, pictures_soon: _, pictures_brought: _, pictures_looked: _, fonts_since: _, late_texts_shown: _,
             pending_element_places: _, content_height: _, content_width: _, content_start: _, fixed: _, clipped: _,
             outlined: _, hovered: _, states_hover: _, states_drawn: _, svg_lately: _, svg_loose: _, svg_reaches: _, svg_drawn: _, svg_cursor: _, states_key: _, states_looked: _,
             scrolled_at: _, scrolled_y: _, scrolled_boxes: _, plan: _, initial_plan: _, plans: _, plans_ms: _, states_width: _,
@@ -2350,6 +2352,7 @@ impl View {
             top_view: None,
             drawn_left: 0.0,
             frame_withheld: false,
+            moved_by_window: false,
             frame_posts: HashMap::new(),
             frame_messages: Vec::new(),
             scripted: false,
@@ -5294,7 +5297,8 @@ impl View {
 
     /// The band of the page the core paints: the window's, two windows above it and two below (a long page's rows
     /// off screen are neither painted nor walked at each frame), moved when the page is scrolled within half a window
-    /// of its edge, the list then read again. FROGLIGHT_PAINT_WINDOW=0 paints the whole page.
+    /// of its edge, the list then read again; three ahead and one behind while its window moves it (`moved_by_window`).
+    /// FROGLIGHT_PAINT_WINDOW=0 paints the whole page.
     fn follow_paint_window(&mut self) {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if !*ENABLED.get_or_init(|| std::env::var("FROGLIGHT_PAINT_WINDOW").map_or(true, |v| v != "0")) {
@@ -5307,13 +5311,21 @@ impl View {
         }
         let h = (self.bounds.h as f64).max(1.0);
         let y = self.scroll_y as f64;
+        // (As much for one its window moves, but further ahead: what of it is held, while its scripts run, goes no further than
+        // this, and the fingers went past it in a script of 0.4 s.)
+        let (least, most) = if self.moved_by_window { ((0.5, 1.5), (1.0, 3.0)) } else { ((0.5, 0.5), (2.0, 2.0)) };
+        let around = |(behind, ahead): (f64, f64)| {
+            let (above, below) = if self.scrolled_down { (behind, ahead) } else { (ahead, behind) };
+            (y - h * above, y + h * (1.0 + below))
+        };
+        let (near, far) = (around(least), around(most));
         if let Some((top, bottom)) = self.doc.paint_window()
-            && top <= y - h * 0.5
-            && bottom >= y + h * 1.5
+            && top <= near.0
+            && bottom >= near.1
         {
             return;
         }
-        self.doc.set_paint_window(Some((y - 2.0 * h, y + 3.0 * h)));
+        self.doc.set_paint_window(Some(far));
     }
 
     pub fn use_prepared_plan(&mut self, store: crate::prepared::Cache) {
@@ -6248,7 +6260,11 @@ impl View {
         self.mark_held(list, None);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
         list.clip_for(&aside.around, true);
+        if let Some(h) = self.hold.as_mut() {
+            h.mark(list, crate::held::Part::Bar);
+        }
         self.paint_scrollbar(host, list, scale);
+        self.mark_held(list, None);
         list.clip_for(&aside.around, false);
         let (bar_items_end, bar_clips_end) = (list.items.len(), list.clips.len());
         if let Some(h) = self.hold.as_mut() {

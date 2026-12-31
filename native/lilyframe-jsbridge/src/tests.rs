@@ -5454,6 +5454,25 @@ fn animation_frames_come_on_the_beats_their_host_counts() {
     }
 }
 
+/// Where a wheel may be refused, by the host's numbers: an element whose listener does not say it is passive, or says it is not;
+/// everywhere once the window, the document or its root is told so in words (left unsaid there, they are passive).
+#[test]
+fn a_page_says_where_a_wheel_may_be_refused() {
+    let w = World::granted("");
+    w.call("__lily_load", r##"{"href":"http://site.test/index.html","frameScripts":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[{"i":3,"t":"div","a":{"id":"a"},"c":[]},{"i":4,"t":"div","a":{"id":"b"},"c":[]}]}]}]}}"##);
+    let asked = || w.call("__lily_wheel_refusers", "");
+    assert_eq!(asked(), "on");
+    w.call("__lily_run", "");
+    w.eval("a.addEventListener('wheel', () => {}, { passive: true }); b.addEventListener('scroll', () => {}); addEventListener('wheel', () => {}); document.addEventListener('wheel', () => {}); document.body.onwheel = () => {}");
+    assert_eq!(asked(), "on");
+    w.eval("b.addEventListener('wheel', () => {}); b.addEventListener('wheel', () => {}, { capture: true })");
+    assert_eq!(asked(), "on 4");
+    w.eval("a.addEventListener('mousewheel', () => {}, { passive: false })");
+    assert_eq!(asked(), "on 4 3");
+    w.eval("document.addEventListener('wheel', () => {}, { passive: false })");
+    assert_eq!(asked(), "everywhere");
+}
+
 /// The same in a page from its first script on, and in an iframe it makes there, when its host says its clock is live
 /// (`liveClock`): no screen's step is said before its first pump. A timer set at the end of a long script counts from
 /// there: `setTimeout(f, 400)` in `load`, after 2.8 s of scripts, came 16 ms later (Chromium 152: 402). Unsaid (a capture),

@@ -9,6 +9,7 @@ use lilyframe_host::view::View;
 use crate::engine::Engine;
 use crate::host::{EngineHost, FontReporter};
 use crate::renderer::Renderer;
+use crate::tall::Tall;
 use crate::view_out::{ViewOut, premultiplied};
 
 /// How much of the window's height the picture has past it the way the scroll goes, and the other way.
@@ -36,11 +37,20 @@ pub struct HeldPage<'a, 'e> {
     waited: usize,
     turns: u32,
     started: Instant,
+    /// The page's window moves its picture by itself (`tall`): it is drawn again when it has gone far.
+    pub tall: Option<&'a mut Tall>,
 }
 
 impl<'a, 'e> HeldPage<'a, 'e> {
+    /// The page's window moves it: its picture is the last frame's, which is held already, whatever its scripts then do.
+    pub fn moved_by_window(&mut self, tall: &'a mut Tall) {
+        self.picture = tall.held.take();
+        self.tried = self.picture.is_some();
+        self.tall = Some(tall);
+    }
+
     pub fn new(e: &'e Engine, window: i32, host: &'a mut EngineHost<'e>, renderer: &'a mut Renderer, out: &'a mut ViewOut, scroll: Scroll, size: (i32, i32), scale: f32) -> Self {
-        HeldPage { e, window, host, renderer, out, scroll, size, scale, picture: None, tried: false, at: None, drawn: 0, made: None, waited: 0, turns: 0, started: Instant::now() }
+        HeldPage { e, window, host, renderer, out, scroll, size, scale, picture: None, tried: false, at: None, drawn: 0, made: None, waited: 0, turns: 0, started: Instant::now(), tall: None }
     }
 
     /// What the turn was, for FROGLIGHT_TRACE_HELD=1 (nothing when it was short).
@@ -62,7 +72,7 @@ impl Keeper for HeldPage<'_, '_> {
             return;
         }
         let started = Instant::now();
-        self.scroll.take(&self.out.input_waiting());
+        self.scroll.take(&self.out.input_waiting().into_iter().map(|(input, _)| input).collect::<Vec<_>>());
         let height = view.bounds.h;
         let (above, below) = if self.scroll.goes_down() { (BEHIND, AHEAD) } else { (AHEAD, BEHIND) };
         self.host.font_reporter = FontReporter::Page;
@@ -72,7 +82,7 @@ impl Keeper for HeldPage<'_, '_> {
 
     fn turn(&mut self) {
         let Some(picture) = self.picture.as_mut() else { return };
-        let waiting = self.out.input_waiting();
+        let (waiting, times): (Vec<_>, Vec<u64>) = self.out.input_waiting().into_iter().unzip();
         self.waited = self.waited.max(waiting.len());
         self.turns += 1;
         self.scroll.take(&waiting);
@@ -81,6 +91,34 @@ impl Keeper for HeldPage<'_, '_> {
             return;
         }
         let (w, h) = self.size;
+        if let Some(tall) = self.tall.as_deref_mut() {
+            // (Held no further than this: the window goes on with the picture it has.)
+            if (picture.at() - self.scroll.now()).abs() * self.scale > 1.0 {
+                return;
+            }
+            // (A sixth of the window at a time: the picture has more than that ahead.)
+            if tall.shown_at.is_some_and(|at| (at - picture.at()).abs() * self.scale < h as f32 / 6.0) {
+                return;
+            }
+            let heard = self.scroll.taken().checked_sub(1).and_then(|last| times.get(last)).copied().unwrap_or(self.out.heard());
+            let Some(drawn) = tall.draw(picture, self.scroll.goes_down(), self.size, self.scale, self.out.layout.map_or(0xFFFF_FFFF, |l| l.background), heard, true) else { return };
+            let Some(fbo) = self.out.begin_held(w, drawn.height) else { return };
+            let clear = premultiplied(self.out.layout.map_or(0xFFFF_FFFF, |l| l.background));
+            // SAFETY: as below.
+            unsafe { (self.e.engine_bind_render_target)(fbo, w, drawn.height) };
+            self.renderer.output = Some(fbo).filter(|_| cfg!(target_os = "macos"));
+            self.renderer.nothing_below = drawn.nothing_below;
+            self.renderer.draw(self.e, &drawn.list, w, drawn.height, self.scale, clear);
+            self.renderer.output = None;
+            // (No `EngineHost::frame_sent`: it lets go of a canvas's pictures once enough frames went by without them, and this
+            // page, held, may show one its scripts have replaced since.)
+            self.out.end_moving(h, self.scale, &[], Some(drawn.moves));
+            // SAFETY: as below.
+            unsafe { (self.e.engine_bind_window_framebuffer)(self.window) };
+            self.at = Some(picture.at());
+            self.drawn += 1;
+            return;
+        }
         // (The things of the page given apart have their sheet under it.)
         let tall = h + self.renderer.plan_sheet(&picture.list, w, h, self.scale);
         let Some(fbo) = self.out.begin_held(w, tall) else { return };

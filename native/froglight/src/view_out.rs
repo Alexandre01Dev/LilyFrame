@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lilyframe_host::composing::TextCaret;
+use lilyframe_host::lead::Moves;
 use lilyframe_host::view_link::{self, Apart, Channel, Input, Layout, Listener, Region, kind};
 
 use crate::view_surface::{Awake, GpuWaiter, Pool, SurfaceSender};
@@ -31,6 +32,8 @@ pub struct ViewOut {
     seq: u64,
     /// When the latest input given since the last frame was sent (the window's clock: view_link::now_us).
     input_sent: u64,
+    /// When the latest input the page was ever given was sent.
+    heard: u64,
     cursor: Option<i32>,
     regions: Option<Vec<Region>>,
     /// The caret the window was last told of.
@@ -90,6 +93,7 @@ impl ViewOut {
             awake: None,
             seq: 0,
             input_sent: 0,
+            heard: 0,
             cursor: None,
             regions: None,
             caret: None,
@@ -300,6 +304,7 @@ impl ViewOut {
                 kind::INPUT => {
                     if let Some((input, sent)) = Input::parse(&text) {
                         self.input_sent = self.input_sent.max(sent);
+                        self.heard = self.heard.max(sent);
                         match input {
                             Input::Move { .. } => self.pointer_in = true,
                             Input::Leave => self.pointer_in = false,
@@ -391,7 +396,7 @@ impl ViewOut {
 
     /// The input the window sent that no turn has taken yet (it stays for `poll`).
     #[cfg(any(target_os = "macos", windows))]
-    pub fn input_waiting(&self) -> Vec<Input> {
+    pub fn input_waiting(&self) -> Vec<(Input, u64)> {
         self.link.as_ref().map(|l| l.input_waiting()).unwrap_or_default()
     }
 
@@ -416,6 +421,16 @@ impl ViewOut {
     /// GPU has drawn it. False when it could not be sent. `apart`: the things of the page given apart in it, under its first
     /// `page` rows, at `scale` pixels a point.
     pub fn end(&mut self, page: i32, scale: f32, apart: &[Apart]) -> bool {
+        self.end_moving(page, scale, apart, None)
+    }
+
+    /// When the latest input the page was given was sent.
+    pub fn heard(&self) -> u64 {
+        self.heard
+    }
+
+    /// `end`, for a picture its window may move (`lead`), `page` the view's rows.
+    pub fn end_moving(&mut self, page: i32, scale: f32, apart: &[Apart], moves: Option<Moves>) -> bool {
         let Some((id, w, h, announce, dropped)) = self.pool.finish() else {
             trace_sent("not sent: no surface drawn, after frame", self.seq);
             return false;
@@ -432,7 +447,7 @@ impl ViewOut {
         self.seq += 1;
         self.sent_at = Some(Instant::now());
         trace_sent("sent: frame", self.seq);
-        let frame = view_link::Frame { surface: id, width: w, height: h, seq: self.seq, input: std::mem::take(&mut self.input_sent), dropped, page, scale, apart: apart.to_vec() };
+        let frame = view_link::Frame { surface: id, width: w, height: h, seq: self.seq, input: std::mem::take(&mut self.input_sent), dropped, page, scale, apart: apart.to_vec(), moves };
         #[cfg(target_os = "macos")]
         let shot = shot_of(self.seq).zip(self.pool.last());
         let (lost, dropped) = (self.lost.clone(), frame.dropped.clone());

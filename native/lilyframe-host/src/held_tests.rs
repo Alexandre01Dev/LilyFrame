@@ -270,3 +270,140 @@ fn a_long_turn_gives_its_keeper_frames_and_a_short_one_none() {
     crate::held::host_turn();
     assert_eq!(counts.borrow().1, turns, "none once the scripts have ended");
 }
+
+/// What the window shows of a list, each thing where it is seen, whatever cuts it: `put` says how far down the list each
+/// row of points is.
+fn parts_seen(list: &DrawList, cut: Rect, by: f32) -> Vec<String> {
+    let round = |r: Rect| format!("{:.0},{:.0} {:.0}x{:.0}", r.x, r.y, r.w, r.h);
+    list.items
+        .iter()
+        .filter_map(|i| {
+            let r = match (i.matrix as usize).checked_sub(1).map(|m| list.matrices[m]) {
+                None => i.rect,
+                // (Moved and grown alone, in these pages.)
+                Some(m) => Rect::new(m[0] * i.rect.x + m[4], m[3] * i.rect.y + m[5], m[0] * i.rect.w, m[3] * i.rect.h),
+            };
+            let r = usize::try_from(i.clip).ok().map_or(r, |c| r.intersect(&list.clips[c])).intersect(&cut);
+            let r = Rect::new(r.x, r.y + by, r.w, r.h).intersect(&WINDOW);
+            // (The bar's thumb waits for the page.)
+            (!r.is_empty() && r.x < WINDOW.w - 12.0).then(|| format!("{:?} {:08x} {} {}", i.kind, i.rgba, i.texture, round(r)))
+        })
+        .collect()
+}
+
+/// The page held at `from`, its picture moved by its window as far as it goes each way, against the page drawn there. How
+/// far it went, up and down; None when the page gives no such picture.
+fn led_as_drawn(tag: &str, page: &str, from: f32) -> Option<(i32, i32)> {
+    let (mut opened, _folder) = opened(tag, page);
+    let view = &mut opened.view;
+    frame(view);
+    view.scroll_now(f64::from(from));
+    frame(view);
+    let tall = held(view).tall(150.0, 200.0, true, WINDOW.w as i32, 0xFFFF_FFFF).ok()?;
+    let m = &tall.moves;
+    assert!(m.at == m.up && m.at + WINDOW.h as i32 + m.down == m.rows, "{m:?}");
+    for row in [m.at - m.up, m.at - m.up / 2, m.at, m.at + 1.min(m.down), m.at + m.down / 2, m.at + m.down] {
+        let mut led = parts_seen(&tall.list, Rect::new(0.0, row as f32, WINDOW.w, WINDOW.h), -row as f32);
+        // (Nothing of what moves is drawn among the pieces, nor the other way.)
+        for p in &m.still {
+            led.extend(parts_seen(&tall.list, Rect::new(p.u as f32, p.v as f32, p.w as f32, p.h as f32), (p.y - p.v) as f32));
+        }
+        view.scroll_now(f64::from(from + (row - m.at) as f32) - f64::from(view.scroll_y()));
+        let mut drawn = parts_seen(&frame(view), WINDOW, 0.0);
+        led.sort();
+        drawn.sort();
+        assert_eq!(led, drawn, "{tag}: row {row} of {m:?}");
+    }
+    Some((m.up, m.down))
+}
+
+const LINES: &str = "<style>.b { height: 60px; margin: 10px 40px; background: #0a0 } .c { overflow: hidden; height: 50px } .i { height: 90px; background: #00f }</style>";
+
+fn lines(n: usize) -> String {
+    (0..n).map(|i| format!("<div class='b' style='background:#0{:x}{:x}'><div class='c'><div class='i'>line {i}</div></div></div>", i % 16, i / 16)).collect()
+}
+
+#[test]
+fn a_page_led_by_its_window_is_the_page_drawn_there() {
+    // A plain page, whose ends are its picture's.
+    let plain = format!("{LINES}<style>html {{ background: #eef }}</style>{}", lines(20));
+    assert_eq!(led_as_drawn("led-plain", &plain, 300.0), Some((150, 200)));
+    assert_eq!(led_as_drawn("led-top", &plain, 40.0), Some((40, 200)));
+    // A bar fixed over it, and one that sticks to its top from the start.
+    let bar = "position: FIX; top: 0; left: 0; right: 0; height: 40px; background: #f00; z-index: 5";
+    for how in ["fixed", "sticky"] {
+        let page = format!("{LINES}<div style='{}'>the bar</div>{}", bar.replace("FIX", how), lines(20));
+        assert_eq!(led_as_drawn(&format!("led-{how}"), &page, 300.0), Some((150, 200)), "{how}");
+    }
+}
+
+#[test]
+fn a_page_is_led_no_further_than_a_sticky_box_goes_on_as_it_does() {
+    // It sticks at 500 (the ten lines before it, and their margins), and moves with the page before.
+    let page = format!("{LINES}{}<div style='position: sticky; top: 0; height: 40px; background: #f00; z-index: 2'>the head</div>{}", lines(7), lines(20));
+    let (up, down) = led_as_drawn("led-before", &page, 400.0).unwrap();
+    assert!(up == 150 && down > 60 && down < 120, "{up} {down}");
+    let (up, down) = led_as_drawn("led-after", &page, 560.0).unwrap();
+    assert!(up > 40 && up < 100 && down == 200, "{up} {down}");
+}
+
+#[test]
+fn a_page_whose_still_parts_are_under_what_moves_is_not_led() {
+    // (A picture fixed behind it, and a layer half of which stays.)
+    let behind = "position: fixed; inset: 0 100px; background: #ff0";
+    assert_eq!(led_as_drawn("led-behind", &format!("{LINES}<div style='{behind}'></div><div style='position: relative; z-index: 1'>{}</div>", lines(20)), 300.0), None);
+    let half = format!("{LINES}<div style='opacity: .5'>{}<div style='position: fixed; top: 0; height: 30px; width: 100px; background: #f00'></div>{}</div>", lines(10), lines(10));
+    assert_eq!(led_as_drawn("led-layer", &half, 300.0), None);
+}
+
+/// Under a bar that blurs what is behind it, the page as it is there: its colours as the page drawn has them under the bar, cut
+/// to it, before the bar's own.
+#[test]
+fn a_bar_that_blurs_what_is_behind_it_has_the_page_under_it() {
+    let bar = "position: fixed; top: 0; left: 0; right: 0; height: 40px; background: #ff000080; backdrop-filter: blur(4px); z-index: 5";
+    let page = format!("{LINES}<style>html {{ background: #eef }}</style><div style='{bar}'>the bar</div><div style='opacity: .5'>{}</div>{}", lines(6), lines(20));
+    for from in [30.0, 300.0, 520.0] {
+        let (mut opened, _folder) = opened(&format!("led-blur-{from}"), &page);
+        let view = &mut opened.view;
+        frame(view);
+        view.scroll_now(from);
+        let drawn = frame(view);
+        let tall = held(view).tall(150.0, 200.0, true, WINDOW.w as i32, 0x1234_56FF).ok().expect("a page to be led");
+        let m = &tall.moves;
+        let (piece, backdrop) = (m.still[0], |l: &DrawList| l.items.iter().position(|i| i.kind == crate::draw::ItemKind::Backdrop).expect("a backdrop"));
+        assert_eq!((piece.x, piece.y, piece.w, piece.h), (0, 0, 400, 40));
+        let behind = |l: &DrawList, cut: Rect, by: f32| {
+            let mut l = l.clone();
+            l.items.truncate(backdrop(&l));
+            parts_seen(&l, cut, by).into_iter().filter(|p| !p.starts_with("Layer") && !p.contains("123456ff")).collect::<Vec<_>>()
+        };
+        let there = behind(&tall.list, Rect::new(0.0, m.rows as f32, 400.0, 40.0), -m.rows as f32);
+        assert!(there.len() > 1, "{there:?}");
+        assert_eq!(there, behind(&drawn, Rect::new(0.0, 0.0, 400.0, 40.0), 0.0), "at {from}");
+    }
+}
+
+/// One its window moves is held a window and a half ahead wherever its scroll is, the way it goes: the band the core paints is
+/// moved before that. (Another is held as far as its band goes, half a window at least.)
+#[test]
+fn a_page_its_window_moves_is_held_far_ahead_at_any_scroll() {
+    let page = format!("{LINES}{}", lines(200));
+    for (tag, down) in [("ahead-down", true), ("ahead-up", false)] {
+        let (mut opened, _folder) = opened(tag, &page);
+        let view = &mut opened.view;
+        frame(view);
+        // (Which way is the user's to say, by the wheel.)
+        (view.moved_by_window, view.scrolled_down) = (true, down);
+        view.scroll_now(if down { 600.0 } else { 9000.0 });
+        frame(view);
+        for _ in 0..40 {
+            view.scroll_now(if down { 170.0 } else { -170.0 });
+            frame(view);
+            let (at, far) = (view.scroll_y(), 1.5 * WINDOW.h);
+            let mut picture = view.hold_picture(&mut FakeHost, far, far).expect("held");
+            let to = if down { at + far } else { at - far };
+            picture.move_to(to);
+            assert_eq!(picture.at(), to, "{tag}: from {at}");
+        }
+    }
+}
