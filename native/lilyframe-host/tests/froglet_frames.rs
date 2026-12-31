@@ -156,3 +156,37 @@ fn a_frame_message_reads_back_as_written() {
     assert_eq!(froglet::read_frame_message("message", &text), None, "another kind");
     assert_eq!(froglet::read_frame_message("send", "{}\n{\"v\":\"x\",\"b\":[]}\n"), None, "no object");
 }
+
+/// A page of an opaque origin (a `sandbox` without allow-same-origin, a data: URL's document) is what a site shows apart
+/// from itself: one that names a library of the site does not have it run, native code, on a document it wrote.
+#[test]
+fn a_page_of_an_opaque_origin_does_not_run_the_sites_native_logic() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let of = |id: &str| format!("<p id={id}></p><script type=application/froglet src=logic.flet></script>");
+    let page = format!(
+        "<!doctype html><html><body><iframe srcdoc=\"{}\"></iframe><iframe sandbox=allow-scripts srcdoc=\"{}\"></iframe>\
+         <iframe src=\"data:text/html,{}\"></iframe></body></html>",
+        of("own"),
+        of("apart"),
+        of("data")
+    );
+    let dir = std::env::temp_dir().join(format!("lfh-froglet-apart-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, None).unwrap();
+    let asked: Rc<RefCell<Vec<&str>>> = Rc::default();
+    let told = asked.clone();
+    let view = &mut opened.view;
+    view.frame_site = Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder });
+    view.froglet_worlds = Some(Rc::new(move |dom: &lilyframe_host::scripts::Dom, _: &str| {
+        told.borrow_mut().extend(["own", "apart", "data"].into_iter().filter(|id| dom.document.contains(&format!("\"{id}\""))));
+        None
+    }));
+    for _ in 0..4 {
+        draw(view);
+    }
+    assert_eq!(*asked.borrow(), ["own"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
