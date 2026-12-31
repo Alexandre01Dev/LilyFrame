@@ -90,7 +90,7 @@ def main(program, page):
         # Shown flat, where our page says, with what it has to say, and a press in it is its own.
         server = Server()
         text, heard = run(server.at('/a'), '--web-views-near', '--wait', '3000', '--click', '60,80', '--wait', '1000')
-        assert near(pixel(shot, 200, 160), GREEN) and near(pixel(shot, 20, 160), BLUE) and near(pixel(shot, 200, 30), BLUE), (text, pixel(shot, 200, 160))
+        assert near(pixel(shot, 200, 160), GREEN) and near(pixel(shot, 20, 160), BLUE) and near(pixel(shot, 420, 280), BLUE), (text, pixel(shot, 200, 160))
         assert heard and all(h['id'] == 1 for h in heard), text
         last = {k: v for h in heard for k, v in h.items()}
         assert last['title'] == 'Theirs' and last['url'] == server.at('/a') and last['busy'] is False and last['back'] is False, heard
