@@ -3,7 +3,7 @@
 //!
 //! What the page's scripts do is seen from inside its world: the helpers of `inspector/page-world/panels.js` wrap its
 //! `fetch`, `XMLHttpRequest` and `WebSocket` and read its storage. The host installs them when a request needs them, or
-//! before the page's scripts when the inspector opens with the page (`PANELS`, FrogLight's `--inspect`), so that the
+//! before the page's scripts when the inspector opens with the page (`panels`, FrogLight's `--inspect`), so that the
 //! requests of its loading are seen too. What the document itself loads (its stylesheets, scripts, images, fonts) is
 //! read from its DOM and the site's files here.
 
@@ -12,7 +12,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 /// The helpers in the inspected page's world: `__lilyInspectNet` (the requests) and `__lilyInspectApp` (the storage).
-pub const PANELS: &str = include_str!("../inspector/page-world/panels.js");
+pub fn panels() -> &'static str {
+    super::ui_file("page-world/panels.js")
+}
 /// The name they are evaluated under (what a stack shows of them).
 pub const PANELS_FILE: &str = "lilyframe-inspector-panels.js";
 
@@ -473,7 +475,7 @@ impl Inspector {
         let Some((scripts, world)) = t.scripts.as_mut() else { return Err("the page runs no scripts".into()) };
         for attempt in 0..2 {
             if !self.panels {
-                world.eval(PANELS, PANELS_FILE)?;
+                world.eval(panels(), PANELS_FILE)?;
                 self.panels = true;
             }
             let answer = scripts.call_function(*world, t.view, function, &json::stringify(&message));

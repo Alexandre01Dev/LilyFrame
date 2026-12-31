@@ -90,13 +90,13 @@ impl Compilation {
         let Some(written) = system_text(&kind, value, system, &symbols_list, rule) else {
             return self.counter_fallback(n, rule, depth);
         };
-        let written = if signed {
-            let signs = symbols(&descriptor(rule, "negative").unwrap_or_else(|| "\"-\"".into()));
-            let padded = pad(&written, descriptor(rule, "pad").as_deref(), true, Some(&signs));
-            format!("{}{padded}{}", signs.first().map_or("-", String::as_str), signs.get(1).map_or("", String::as_str))
-        } else {
-            pad(&written, descriptor(rule, "pad").as_deref(), false, None)
+        let signs = signed.then(|| symbols(&descriptor(rule, "negative").unwrap_or_else(|| "\"-\"".into())));
+        let Some(mut written) = pad(&written, descriptor(rule, "pad").as_deref(), signed, signs.as_deref()) else {
+            return self.counter_fallback(n, rule, depth);
         };
+        if let Some(signs) = signs {
+            written = format!("{}{written}{}", signs.first().map_or("-", String::as_str), signs.get(1).map_or("", String::as_str));
+        }
         Some(CounterRepresentation { text: written, prefix: prefix_given.unwrap_or_default(), suffix: suffix_given.unwrap_or_else(|| ". ".into()) })
     }
 
@@ -119,9 +119,12 @@ impl Compilation {
             let signs = symbols(&negative);
             text = format!("{}{}{}", signs.first().map_or("-", String::as_str), positive.text, signs.get(1).map_or("", String::as_str));
         }
+        let Some(text) = pad(&text, descriptor(rule, "pad").as_deref(), n < 0, None) else {
+            return self.counter_fallback(n, rule, depth);
+        };
         let (prefix_given, suffix_given) = prefix_and_suffix(rule);
         Some(CounterRepresentation {
-            text: pad(&text, descriptor(rule, "pad").as_deref(), n < 0, None),
+            text,
             prefix: prefix_given.unwrap_or(r.prefix),
             suffix: suffix_given.unwrap_or(r.suffix),
         })
@@ -169,14 +172,25 @@ fn prefix_and_suffix(rule: &[Declaration]) -> (Option<String>, Option<String>) {
     (first("prefix"), first("suffix"))
 }
 
+/// The longest text a system makes by repeating its symbols, and a pad makes of one, in UTF-16 units: a longer one is left to
+/// the style's fallback, as Blink leaves it (counter_style.cc, kCounterLengthLimit; CSS Counter Styles 3 §2 allows it past 60
+/// characters). Without it `pad: 2000000000 "x"` asked for all the memory of the machine.
+const LONGEST: usize = 120;
+
+/// `symbol` written `times` over, None past `LONGEST` with the `before` units there are already.
+fn repeated(symbol: &str, times: i32, before: usize) -> Option<String> {
+    let units = symbol.encode_utf16().take(LONGEST + 1).count().checked_mul(usize::try_from(times).ok()?)?;
+    (units + before <= LONGEST).then(|| symbol.repeat(times as usize))
+}
+
 /// A value (not negative where the system writes a sign) in a counter style's system, `kind` (`system` written in
-/// full), with its symbols; None when the system cannot write it.
+/// full), with its symbols; None when the system cannot write it, or not within `LONGEST`.
 fn system_text(kind: &str, value: i32, system: &str, symbols_list: &[String], rule: &[Declaration]) -> Option<String> {
     let count = symbols_list.len() as i32;
     match kind {
         "cyclic" => (count > 0).then(|| symbols_list[((value.wrapping_sub(1) % count + count) % count) as usize].clone()),
         "fixed" => fixed(value, system, symbols_list),
-        "symbolic" => (count > 0 && value >= 1).then(|| symbols_list[((value - 1) % count) as usize].repeat(((value - 1) / count + 1) as usize)),
+        "symbolic" if count > 0 && value >= 1 => repeated(&symbols_list[((value - 1) % count) as usize], (value - 1) / count + 1, 0),
         "alphabetic" => (count >= 2 && value >= 1).then(|| alphabetic_of(value, symbols_list)),
         "numeric" if count < 2 => None,
         "numeric" => numeric(i64::from(value), symbols_list),
@@ -274,12 +288,7 @@ fn additive(mut n: i32, descriptor: &str) -> Option<String> {
         }
         let count = n / weight;
         if count > 0 {
-            if count > 1000 {
-                return None;
-            }
-            for _ in 0..count {
-                s.push_str(symbol);
-            }
+            s.push_str(&repeated(symbol, count, s.encode_utf16().count())?);
             n -= count * weight;
         }
         if n == 0 {
@@ -310,9 +319,9 @@ fn text_elements(text: &str) -> i32 {
 }
 
 /// pad: <integer> <symbol>, in either order: the symbol before the text up to that many characters (less the negative
-/// sign's, when it has one).
-fn pad(text: &str, pad: Option<&str>, negative: bool, signs: Option<&[String]>) -> String {
-    let Some(pad) = pad else { return text.to_string() };
+/// sign's, when it has one). None when that is longer than `LONGEST`.
+fn pad(text: &str, pad: Option<&str>, negative: bool, signs: Option<&[String]>) -> Option<String> {
+    let Some(pad) = pad else { return Some(text.to_string()) };
     let mut length = -1;
     let mut symbol: Option<String> = None;
     for token in tokenize(pad) {
@@ -325,10 +334,7 @@ fn pad(text: &str, pad: Option<&str>, negative: bool, signs: Option<&[String]>) 
             symbol = Some(unquote(token));
         }
     }
-    let Some(symbol) = symbol.filter(|s| !s.is_empty()) else { return text.to_string() };
-    if length < 0 {
-        return text.to_string();
-    }
+    let Some(symbol) = symbol.filter(|s| !s.is_empty() && length >= 0) else { return Some(text.to_string()) };
     let sign_length = if negative {
         match signs {
             Some(signs) => signs.iter().map(|s| text_elements(s)).sum(),
@@ -338,7 +344,10 @@ fn pad(text: &str, pad: Option<&str>, negative: bool, signs: Option<&[String]>) 
         0
     };
     let missing = length - sign_length - text_elements(text);
-    if missing > 0 { format!("{}{text}", symbol.repeat(missing as usize)) } else { text.to_string() }
+    if missing <= 0 {
+        return Some(text.to_string());
+    }
+    Some(repeated(&symbol, missing, text.encode_utf16().count())? + text)
 }
 
 /// A descriptor's symbols: its strings (escapes read) and identifiers, in order.

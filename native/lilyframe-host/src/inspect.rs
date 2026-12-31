@@ -2404,25 +2404,37 @@ pub fn outer_html(dom: &Dom, e: ElementId, max: usize) -> String {
     out
 }
 
-/// The UI's files (`native/lilyframe-host/inspector/`), carried in the library: a host writes them to a folder of its
+/// The UI's files (`native/lilyframe-host/inspector/`), carried packed in the library: a host writes them to a folder of its
 /// own (`write_ui`) and opens `index.html` there as a page.
-pub const UI_FILES: &[(&str, &str)] = &[
-    ("index.html", include_str!("../inspector/index.html")),
-    ("inspector.css", include_str!("../inspector/inspector.css")),
-    ("inspector.js", include_str!("../inspector/inspector.js")),
-    ("device.html", include_str!("../inspector/device.html")),
-    ("device.css", include_str!("../inspector/device.css")),
-    ("device.js", include_str!("../inspector/device.js")),
-    ("panels.css", include_str!("../inspector/panels.css")),
-    ("panels-kit.js", include_str!("../inspector/panels-kit.js")),
-    ("network.js", include_str!("../inspector/network.js")),
-    ("application.js", include_str!("../inspector/application.js")),
-    ("sources.js", include_str!("../inspector/sources.js")),
-    ("performance.js", include_str!("../inspector/performance.js")),
-];
+pub fn ui_files() -> &'static [(&'static str, String)] {
+    static FILES: std::sync::OnceLock<Vec<(&str, String)>> = std::sync::OnceLock::new();
+    FILES.get_or_init(|| {
+        // (build.rs: their names and lengths, their texts end to end.)
+        const NAMES: &[(&str, usize)] = include!(concat!(env!("OUT_DIR"), "/inspector.rs"));
+        let length = NAMES.iter().map(|(_, n)| n).sum();
+        let texts = lilyframe_compiler::zlib::inflate(include_bytes!(concat!(env!("OUT_DIR"), "/inspector.deflate")), length);
+        let texts = String::from_utf8(texts.unwrap_or_default()).unwrap_or_default();
+        let mut at = 0;
+        NAMES
+            .iter()
+            .map(|&(name, length)| {
+                at += length;
+                (name, texts.get(at - length..at).unwrap_or_default().to_owned())
+            })
+            .collect()
+    })
+}
 
-/// The panels that come with the UI (`inspector/plugins/`).
-pub const UI_PLUGINS: &[(&str, &str)] = &[("contrast.js", include_str!("../inspector/plugins/contrast.js"))];
+/// One of them, by its place in `inspector/`.
+pub fn ui_file(name: &str) -> &'static str {
+    ui_files().iter().find(|(n, _)| *n == name).map_or("", |(_, text)| text)
+}
+
+/// Whether it is the UI's own: the panels that come with it (`plugins/`) are written apart, the inspected page's helpers
+/// (`page-world/`) not at all.
+fn of_the_ui(name: &str) -> bool {
+    !name.contains('/')
+}
 
 /// The folders `LILY_INSPECTOR_PLUGINS` names (separated by the platform's path separator): more panels, each `*.js`.
 pub fn plugin_dirs() -> Vec<std::path::PathBuf> {
@@ -2434,14 +2446,15 @@ pub fn plugin_dirs() -> Vec<std::path::PathBuf> {
 /// opens as any site's (`ViewPages::open_page`).
 pub fn write_ui(folder: &std::path::Path, plugin_dirs: &[std::path::PathBuf]) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
-    for (name, text) in UI_FILES {
+    for (name, text) in ui_files().iter().filter(|(name, _)| of_the_ui(name)) {
         let path = folder.join(name);
         // Unchanged files are left as they are (a running inspector's page is not disturbed).
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(*text) {
+        if std::fs::read_to_string(&path).ok().as_ref() != Some(text) {
             std::fs::write(path, text)?;
         }
     }
-    let mut plugins: Vec<(String, String)> = UI_PLUGINS.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
+    let mut plugins: Vec<(String, String)> =
+        ui_files().iter().filter_map(|(name, text)| Some((name.strip_prefix("plugins/")?.to_owned(), text.clone()))).collect();
     for dir in plugin_dirs {
         let Ok(entries) = std::fs::read_dir(dir) else { continue };
         let mut files: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "js")).collect();

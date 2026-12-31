@@ -1,6 +1,7 @@
 //! SVG images: LilyFrame's SVG engine (the `lilyframe_svg` crate, native/lilyframe-svg), linked in. The C# host calls the
 //! same engine through the core's `lf_svg_*` exports, so a bundle's SVG rasters and FrogLight's are drawn by one code.
 
+pub use lilyframe_svg::plain;
 pub use lilyframe_svg::{accent_in_dark, chevron_svg, image_hrefs, is_svg, is_svg_text, natural_size, on_this_thread, overflow_area, part_at, part_count, path_reach, recycle, render, sides, sizeless_in, styled_toggle_svg, toggle_svg, with_images, Parts, Picture};
 
 /// The outline of a character of a face at `size` pixels an em, as a path's data from its pen; None where the platform has none.

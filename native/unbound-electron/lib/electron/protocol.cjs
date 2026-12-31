@@ -809,29 +809,59 @@ function headerValues(headers, asArrays) {
 const MAX_REDIRECTS = 5;
 const MAX_NETWORK_REDIRECTS = 20;
 
-/** UNBOUND_ELECTRON_TRACE_POLICY=1: what each page's Content-Security-Policy would refuse of its requests, on stderr, at
- *  every address a redirect leads to. Nothing is refused by it, and without it no policy is read. */
+/** A page's Content-Security-Policy holds for its requests, at every address a redirect leads to (`refusedByPolicy`).
+ *  UNBOUND_ELECTRON_TRACE_POLICY=1: what it would refuse is told on stderr, and nothing is refused. */
 const TRACES_POLICIES = process.env.UNBOUND_ELECTRON_TRACE_POLICY === '1';
 
 /** An address in the trace, without its query nor what follows: they may be the user's. */
 const shownAddress = (address) => String(address).split(/[?#]/)[0].slice(0, 300);
 
-/** Tells what the policy of the document that asks would refuse of a request to `url`; `sent`: sent on there. */
-function tracePolicy(url, init, sent) {
+/** What Chromium's console calls what a directive judges (159, test/fixtures/policy-text). */
+const ASKED_FOR = {
+  'script-src-elem': 'Loading the script ',
+  'style-src-elem': 'Loading the stylesheet ',
+  'img-src': 'Loading the image ',
+  'font-src': 'Loading the font ',
+  'media-src': 'Loading media from  ',
+  'worker-src': 'Creating a worker from ',
+  'frame-src': 'Framing ',
+  'connect-src': 'Connecting to ',
+};
+
+/** What the console says of a request `why` (csp.cjs's `refusal`) refuses, asked for as `name`'s. An iframe's is told by the
+ *  browser and not by its page: no more of its address than the origin, no word that names no address, in its own order. */
+function policySays({ name: by, words }, name, url) {
+  const framed = name === 'frame-src';
+  const { sourceOf } = require('./csp.cjs');
+  const said = framed ? words.filter((word) => /^(?:\*|'self'|'none')$/i.test(word) || sourceOf(word)) : words;
+  const instead = by === name ? '' : ` Note that '${name}' was not explicitly set, so '${by}' is used as a fallback.`;
+  const what = `${ASKED_FOR[name]}'${framed ? `${new URL(url).origin}/` : url}' violates the following Content Security Policy directive: "${[by, ...said].join(' ')}".`;
+  return framed ? `${what} The request has been blocked.${instead}` : `${what}${instead} The action has been blocked.`;
+}
+
+/** Why the policy of the document that asks refuses a request to `url`, as its console says it; null when it does not.
+ *  `sent`: sent on there. (Before the session's listeners hear of it, as Blink asks its document first.) */
+function refusedByPolicy(url, init, sent) {
   const { context } = init;
-  if (!context || context.resourceType === 'mainFrame') return;
+  if (!context || context.browser || context.resourceType === 'mainFrame') return null;
   // (`subFrame`: an iframe's document its page's own script holds, asked for as a file.)
   const what = destinationOf(init) || (context.resourceType === 'subFrame' ? 'iframe' : null);
   // (An iframe's page is judged by the document it is in (`heldBy`), whoever sent it there; a window's own by none.)
   const asker = context.page && !context.frame ? context.page : context.frame || context.webContents || {};
-  const by = context.heldBy || { policies: context.policies || asker._policies, url: context.initiator, opaque: !!context.opaque };
-  if (!by.policies || !by.policies.length) return;
+  const by = context.heldBy || { policies: context.policies || asker._policies, url: context.initiator };
+  if (!by.policies || !by.policies.length || !URL.canParse(url)) return null;
+  // (A scheme its app registered to be out of their reach: `bypassCSP`.)
+  if (privileged.get(new URL(url).protocol.slice(0, -1))?.bypassCSP === true) return null;
   const { FOR, refusal } = require('./csp.cjs');
-  if (!URL.canParse(url)) return;
-  const why = FOR[what] ? refusal(by.policies, FOR[what], url, by.opaque ? null : by.url, sent) : null;
-  if (FOR[what] && !why) return;
-  const line = why ? `${FOR[what]} by ${why.name} ${why.words.join(' ')}` : 'not judged, its page does not say what for';
-  process.stderr.write(`unbound-electron: policy ${shownAddress(by.url)} -> ${shownAddress(url)}${sent ? ' (sent on)' : ''}: ${line}\n`);
+  const name = FOR[what];
+  // ('self' is the address the policy came with, in a sandbox too, where its page has no origin.)
+  const why = name ? refusal(by.policies, name, url, URL.canParse(by.url) ? by.url : null, sent, !TRACES_POLICIES) : null;
+  if (TRACES_POLICIES) {
+    const line = why ? `${name} by ${why.name} ${why.words.join(' ')}` : name ? '' : 'not judged, its page does not say what for';
+    if (line) process.stderr.write(`unbound-electron: policy ${shownAddress(by.url)} -> ${shownAddress(url)}${sent ? ' (sent on)' : ''}: ${line}\n`);
+    return null;
+  }
+  return why && policySays(why, name, url);
 }
 
 /** The schemes the network answers when the requester's session does not intercept them. */
@@ -1004,7 +1034,8 @@ function withoutHeader(headers, name) {
 }
 
 async function respondOnce(url, init = {}, redirects = 0) {
-  if (TRACES_POLICIES) tracePolicy(url, init, redirects > 0);
+  const against = refusedByPolicy(url, init, redirects > 0);
+  if (against) return { failed: require('./network.cjs').failure('BLOCKED_BY_CSP'), console: against, byPolicy: true };
   const { method = 'GET', headers = {}, body = null, context = null } = init;
   let parsed;
   try {
@@ -1401,7 +1432,7 @@ async function resolveToFile(url, context = null, told = {}) {
     process.stderr.write(`unbound-electron: the handler of ${url} threw: ${e && e.stack ? e.stack : e}\n`);
     return null;
   }
-  if (answer && answer.failed && context && context.picture) toldFailed(url, answer, context);
+  if (answer && answer.failed && context && (context.picture || answer.byPolicy)) toldFailed(url, answer, context);
   if (!answer || answer.blocked || answer.failed) return null;
   if (context && refusedIn(context.ancestors, answer.url || url, answer)) return null;
   told.keep = sessionOf(context)._keeps && !answer.noStore && mayKeep(answer.headers);
@@ -1478,7 +1509,10 @@ async function loadPage(url, context = {}, options = {}) {
   }
   if (!answer) return { failed: network.failure('UNKNOWN_URL_SCHEME') };
   if (answer.blocked) return { failed: network.failure('BLOCKED_BY_CLIENT') };
-  if (answer.failed) return { failed: answer.failed };
+  if (answer.failed) {
+    if (answer.byPolicy) toldFailed(url, answer, context);
+    return { failed: answer.failed };
+  }
   const at = answer.url || url;
   // (An iframe's document that may not be shown in the pages around it: judged here, nothing of it kept for the page.)
   if (refusedIn(options.ancestors, at, answer)) return { failed: network.failure('BLOCKED_BY_RESPONSE') };
@@ -1520,11 +1554,10 @@ const session = {
   Session,
 };
 
-/** The policies the answer of the document at `url` holds it to, read only while they are traced (`TRACES_POLICIES`). */
+/** The policies the answer of the document at `url` holds it to. */
 function policiesHeld(headers, url) {
-  if (!TRACES_POLICIES) return null;
   const policies = require('./csp.cjs').policiesIn(headers);
-  process.stderr.write(`unbound-electron: policies of ${shownAddress(url)}: ${policies.map((p) => [...p.directives.keys()].join(' ')).join(', ') || 'none'}\n`);
+  if (TRACES_POLICIES) process.stderr.write(`unbound-electron: policies of ${shownAddress(url)}: ${policies.map((p) => [...p.directives.keys()].join(' ')).join(', ') || 'none'}\n`);
   return policies;
 }
 

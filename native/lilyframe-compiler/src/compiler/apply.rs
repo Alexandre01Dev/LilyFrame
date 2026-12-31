@@ -315,7 +315,8 @@ impl Compilation {
                 }
             };
         }
-        c.zoom = parent.zoom * own.unwrap_or(1.0);
+        // (Within the bounds of Blink's SetEffectiveZoom: past them, what is made of it no longer is a number.)
+        c.zoom = (parent.zoom * own.unwrap_or(1.0)).clamp(1e-6, 1e6);
         if c.zoom != 1.0 {
             let medium = 3.0 * c.zoom as f64;
             (c.border_left, c.border_top, c.border_right, c.border_bottom, c.outline_width) = (medium, medium, medium, medium, medium);
@@ -2106,14 +2107,14 @@ impl Compilation {
                     return true;
                 }
                 let Some(lists) = crate::motion::AnimationLists::shorthand(value) else { return false };
-                c.with_motion(|m| m.animations = Some(lists));
+                c.with_motion(|m| m.animations = Some(Rc::new(lists)));
                 true
             }
             "animation-name" | "animation-duration" | "animation-timing-function" | "animation-delay" | "animation-iteration-count"
             | "animation-direction" | "animation-fill-mode" | "animation-play-state" => {
                 let list = crate::motion::list(value);
                 c.with_motion(|m| {
-                    let had = m.animations.get_or_insert_with(Default::default);
+                    let had = Rc::make_mut(m.animations.get_or_insert_with(Default::default));
                     match property {
                         "animation-name" => had.names = list.iter().map(|n| n.trim_matches(['"', '\'']).to_string()).collect(),
                         "animation-duration" => had.durations = list,
@@ -3387,9 +3388,9 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             if given.is_none() && c.motion.as_ref().is_none_or(|m| m.animations.is_none()) {
                 return true;
             }
-            let given = given.cloned().unwrap_or_default();
+            let given = given.map(|lists| crate::motion::AnimationLists::clone(lists)).unwrap_or_default();
             c.with_motion(|m| {
-                let had = m.animations.get_or_insert_with(Default::default);
+                let had = Rc::make_mut(m.animations.get_or_insert_with(Default::default));
                 match property {
                     "animation-name" => had.names = given.names,
                     "animation-duration" => had.durations = given.durations,

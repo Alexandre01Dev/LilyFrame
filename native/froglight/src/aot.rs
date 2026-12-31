@@ -356,6 +356,21 @@ impl Build {
         Arc::new(Self { table: Mutex::new(Table::default()), previous, reused: AtomicUsize::new(0), picture, carry })
     }
 
+    /// The files of the application that hold scripts, by name, once it is written (`write`).
+    pub fn code(&self) -> Vec<(String, String)> {
+        let table = self.table.lock().unwrap();
+        let files = table.parts.get(&ASSET).into_iter().flatten().filter_map(|(name, text)| Some((std::str::from_utf8(name).ok()?, text)));
+        let holds = |name: &str| is_of(name, &["js", "mjs", "cjs", "html", "htm"]);
+        files.filter(|(name, _)| holds(name)).map(|(name, text)| (name.to_owned(), String::from_utf8_lossy(text).into_owned())).collect()
+    }
+
+    /// Whether the page's compiled Froglet, once it is written with it, holds this word: the text of what it makes.
+    pub fn froglet_holds(&self, word: &str) -> bool {
+        let table = self.table.lock().unwrap();
+        let mut files = table.parts.get(&ASSET).into_iter().flatten().filter(|(name, _)| name.starts_with(b".lily/froglet/"));
+        files.any(|(_, library)| library.windows(word.len()).any(|w| w == word.as_bytes()))
+    }
+
     /// Whether the compiler, DOM and node checks in live.rs found nothing in the page that changes by itself.
     pub fn static_eligible(&self) -> bool {
         self.picture.as_ref().is_some_and(|p| p.lock().unwrap().as_ref().is_ok_and(|p| p.1))

@@ -51,11 +51,54 @@ fn every_sound_is_decoded() {
     }
 }
 
+/// The graphics card's pixels are the processor's to the bit, whatever the film's colours, its size or its alpha; a surface
+/// said to be in use is not drawn in.
+#[test]
+fn the_graphics_cards_pixels_are_the_processors() {
+    let mut films = crate::media::metal::Films::new().expect("Metal");
+    for name in ["film.mp4", "film.webm", "red601.mp4", "red709.mp4", "veil.mp4", "veil.webm"] {
+        let all = decoded(name);
+        assert!(!all.is_empty(), "{name}");
+        for picture in all.iter().take(8) {
+            let drawn = films.draw(name, picture).unwrap_or_else(|| panic!("{name} not drawn"));
+            assert!(films.wait(), "{name}");
+            let (theirs, ours) = (picture.rgba().unwrap(), films.pixels(name, &drawn).unwrap());
+            let far = theirs.iter().zip(&ours).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(theirs == ours, "{name}: {far:?} of 255 apart");
+        }
+    }
+}
+
 struct Kept(Mutex<Vec<(Ticks, Result<Arc<dyn Picture>, String>)>>);
 impl Sink for Kept {
     fn picture(&self, pts: Ticks, _: Ticks, p: Result<Arc<dyn Picture>, String>) {
         self.0.lock().unwrap().push((pts, p));
     }
+}
+
+/// The pictures of a small film, in their order.
+fn decoded(name: &str) -> Vec<Arc<dyn Picture>> {
+    let mut bytes = Bytes::open(&fixture(name)).unwrap();
+    let mut d = open(&mut bytes).unwrap();
+    let mut t = d.movie().tracks[0].clone();
+    let kept = Arc::new(Kept(Mutex::new(Vec::new())));
+    let mut decoder = None;
+    while let Some(s) = d.next(0, &mut bytes).unwrap() {
+        if s.track != 0 {
+            continue;
+        }
+        if decoder.is_none() {
+            if t.codec == Codec::Vp9 {
+                t.setup = lilyframe_host::media::codecs::vp9_key_frame(&s.bytes).unwrap().0.into();
+            }
+            decoder = Some(Apple.decoder(&t, kept.clone()).unwrap());
+        }
+        decoder.as_mut().unwrap().decode(&s, true).unwrap();
+    }
+    drop(decoder);
+    let mut all = std::mem::take(&mut *kept.0.lock().unwrap());
+    all.sort_by_key(|p| p.0);
+    all.into_iter().map(|(_, p)| p.unwrap()).collect()
 }
 
 #[test]

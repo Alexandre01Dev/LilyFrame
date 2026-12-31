@@ -1408,6 +1408,20 @@ struct Marks {
     style_at: u32,
 }
 
+/// Whether a box lies within the coordinates, whole.
+fn inside(rect: Rect) -> bool {
+    let within = |edge: f64| edge.is_finite() && edge.abs() <= MAX_COORDINATE;
+    within(rect.x) && within(rect.y) && within(rect.x + rect.width) && within(rect.y + rect.height)
+}
+
+/// A box as far as the coordinates go: each of its edges stops at their bound. None for one that is no number.
+fn bounded(rect: Rect) -> Option<Rect> {
+    let stop = |edge: f64| (!edge.is_nan()).then(|| edge.clamp(-MAX_COORDINATE, MAX_COORDINATE));
+    let (x, y) = (stop(rect.x)?, stop(rect.y)?);
+    let (right, bottom) = (stop(rect.x + rect.width)?, stop(rect.y + rect.height)?);
+    Some(Rect { x, y, width: right - x, height: bottom - y })
+}
+
 /// The staged arena as the layout pass sees it.
 struct StagedTree<'a> {
     slots: &'a [Slot],
@@ -1877,6 +1891,8 @@ pub struct UiDocument {
     held: bool,
     /// The host reads boxes and paint, not the scene's updates: batches write none (`Self::want_scene`).
     sceneless: bool,
+    /// A box past the coordinates stops at their bound, and its batch is kept (`Self::bound_boxes`).
+    bounds_boxes: bool,
     /// Committed batches were held: nodes have no box yet, or an older one.
     layout_owed: bool,
     placement: Vec<Placement>,
@@ -2009,6 +2025,7 @@ impl UiDocument {
             layout_needed: false,
             held: false,
             sceneless: false,
+            bounds_boxes: false,
             layout_owed: false,
             placement: Vec::new(),
             walk: Vec::new(),
@@ -3645,13 +3662,12 @@ impl UiDocument {
         if self.contains_fixed(slot) {
             stuck = (0.0, 0.0);
         }
-        let within = |value: f64| value.is_finite() && value.abs() <= MAX_COORDINATE;
-        if !(within(rect.x)
-            && within(rect.y)
-            && within(rect.x + rect.width)
-            && within(rect.y + rect.height))
-        {
-            return Err(self.failure_at(slot, RetainedError::GeometryLimit));
+        if !inside(rect) {
+            // (One that is no number is still refused.)
+            match bounded(rect).filter(|_| self.bounds_boxes) {
+                Some(kept) => rect = kept,
+                None => return Err(self.failure_at(slot, RetainedError::GeometryLimit)),
+            }
         }
         let identity = LayoutIdentity {
             era: self.engine.era(),
@@ -3902,6 +3918,13 @@ impl UiDocument {
     /// document's boxes are not to be read: its new nodes have none.
     pub fn hold_layout(&mut self, held: bool) {
         self.held = held;
+    }
+
+    /// Whether a box that lies past the coordinates (`MAX_COORDINATE`) stops at their bound, as a browser's lengths stop at
+    /// their longest, or refuses its batch, as in a new document. A page of the web is laid out whatever its author wrote: one
+    /// box too far (a `<textarea cols="2147483647">`, forty blocks as high as a length can be) left it blank.
+    pub fn bound_boxes(&mut self, bounded: bool) {
+        self.bounds_boxes = bounded;
     }
 
     /// Whether a batch gives its scene commands (`Self::commands`); at first it does. A host that reads the boxes and the
@@ -4722,6 +4745,9 @@ impl UiDocument {
                 held = (held.0 + dx, held.1 + dy);
             }
             stuck[slot as usize] = if self.contains_fixed(slot) { (0.0, 0.0) } else { held };
+            if self.bounds_boxes && !inside(expected) {
+                expected = bounded(expected).unwrap();
+            }
             assert!(
                 node.rect.is_some_and(|rect| rect.same_bits(expected)),
                 "slot {slot}: committed {:?}, stateless layout {expected:?}",

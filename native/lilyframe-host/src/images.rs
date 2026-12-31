@@ -578,6 +578,24 @@ fn svg_of_its_size(text: &str, spend: &dyn Fn(u64) -> Option<()>) -> Option<(u32
     Some((w, h, crate::svg::render(text, w, h)?))
 }
 
+/// A large svg of plain shapes, in what a graphics card draws at once (`ImageStore::svg_parts`): in its own pixels.
+pub struct SvgParts {
+    /// The texture of `crossed` and its size; 0 when there is none.
+    pub texture: u32,
+    pub size: (u32, u32),
+    /// `[x, y, width, height]` in the picture, all of a colour (RGBA).
+    pub flat: Vec<([u32; 4], u32)>,
+    /// The same, with where its pixels are in the texture.
+    pub crossed: Vec<([u32; 4], [u32; 2])>,
+}
+
+struct Parted {
+    /// Its key's hash, and the last of the host's frames that drew it.
+    key: u64,
+    frame: u64,
+    parts: Rc<SvgParts>,
+}
+
 pub struct ImageStore {
     images: AddressMap<BundleImage>,
     svgs: AddressSet,
@@ -659,6 +677,9 @@ pub struct ImageStore {
     /// The svgs being drawn on other threads (`svg_late`) and the last frame each was asked for in; the pictures the
     /// `image`s of the last inline svgs name, by their hrefs.
     late: Vec<(Arc<late::Job>, u64)>,
+    /// The large pictures of plain shapes drawn in parts (`svg_parts`), by who shows them; the last keys that are none.
+    parted: HashMap<usize, Parted>,
+    whole: std::collections::VecDeque<u64>,
     inner_hrefs: Vec<String>,
     /// Each texture uploaded: its bytes, and the last of the host's frames that drew it (`release_undrawn`).
     held: HashMap<u32, (usize, u64)>,
@@ -931,6 +952,8 @@ impl ImageStore {
             dropped: Vec::new(),
             incomplete: AddressSet::default(),
             late: Vec::new(),
+            parted: HashMap::new(),
+            whole: Default::default(),
             inner_hrefs: Vec::new(),
             held: HashMap::new(),
             made: HashMap::new(),
@@ -1252,6 +1275,13 @@ impl ImageStore {
         self.frame += 1;
         let frame = self.frame;
         self.late.retain(|(_, asked)| asked + 2 >= frame);
+        let gone: Vec<usize> = self.parted.iter().filter(|(_, p)| p.frame + 2 < frame).map(|(&n, _)| n).collect();
+        for n in gone {
+            if let Some(texture) = self.parted.remove(&n).map(|p| p.parts.texture).filter(|&t| t != 0) {
+                self.uncount(texture);
+                self.dropped.push(texture);
+            }
+        }
         // (A page that took its size while it loaded asks for no more of the others: two of react.dev's, 42 MB.)
         self.rendering.retain(|_, (worker, asked)| *asked + ASKED_WITHIN >= frame || !worker.is_finished());
     }
@@ -1314,6 +1344,67 @@ impl ImageStore {
             held.1 = self.frame;
         }
         Some(LateSvg { texture, drawn, flying })
+    }
+
+    /// The svg `key` (an address at a size) of the node `n` in parts, when it is a large picture of plain shapes
+    /// (`lilyframe_svg::plain`): the squares of one colour, and the texture of those an edge crosses. None for another, drawn
+    /// whole.
+    pub fn svg_parts(&mut self, n: usize, key: &str, upload: &mut dyn FnMut(u32, u32, &[u8]) -> u32) -> Option<Rc<SvgParts>> {
+        /// How many keys are remembered as none.
+        const REMEMBERED: usize = 64;
+        let hash = std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(), key);
+        let frame = self.frame;
+        if let Some(parted) = self.parted.get_mut(&n).filter(|p| p.key == hash) {
+            parted.frame = frame;
+            let parts = parted.parts.clone();
+            if let Some(held) = self.held.get_mut(&parts.texture) {
+                held.1 = frame;
+            }
+            return Some(parts);
+        }
+        if self.whole.contains(&hash) {
+            return None;
+        }
+        let Some((parts, pixels)) = self.part_svg(key, upload) else {
+            if self.whole.len() >= REMEMBERED {
+                self.whole.pop_front();
+            }
+            self.whole.push_back(hash);
+            return None;
+        };
+        if parts.texture != 0 {
+            self.count_upload(parts.texture, pixels);
+        }
+        let parts = Rc::new(parts);
+        let before = self.parted.insert(n, Parted { key: hash, frame, parts: parts.clone() });
+        if let Some(texture) = before.map(|p| p.parts.texture).filter(|&t| t != 0 && t != parts.texture) {
+            self.uncount(texture);
+            self.dropped.push(texture);
+        }
+        Some(parts)
+    }
+
+    /// The parts of `key`, its texture uploaded, and the bytes of it.
+    fn part_svg(&self, key: &str, upload: &mut dyn FnMut(u32, u32, &[u8]) -> u32) -> Option<(SvgParts, usize)> {
+        /// A texture's rows go by so many: the next picture's is of the same size, and written over it.
+        const ROWS: usize = 4 * crate::svg::plain::SIDE;
+        let (_, pixels, box_size) = svg_key(key);
+        let ((w, h), (vw, vh)) = (pixels?, box_size.unwrap_or((0.0, 0.0)));
+        if svg_area(key).1.is_some() || self.moments.contains_key(key) {
+            return None;
+        }
+        let (text, _) = self.svg_of(key)?;
+        if crate::svg_motion::is_moving(&text) {
+            return None;
+        }
+        let mut parts = crate::svg::plain::parts(&text, w, h, vw, vh)?;
+        let height = (parts.height as usize).next_multiple_of(ROWS);
+        parts.pixels.resize(parts.width as usize * height * 4, 0);
+        let texture = if parts.crossed.is_empty() { 0 } else { upload(parts.width, height as u32, &parts.pixels) };
+        if texture == 0 && !parts.crossed.is_empty() {
+            return None;
+        }
+        Some((SvgParts { texture, size: (parts.width, height as u32), flat: parts.flat, crossed: parts.crossed }, parts.pixels.len()))
     }
 
     /// The texture an image is shown at under `key`, when it is.
@@ -2338,7 +2429,8 @@ impl ImageStore {
         self.texture_bytes = 0;
         self.held.clear();
         self.made.clear();
-        self.uploaded.drain().map(|(_, t)| t.texture).filter(|&t| t != 0).collect()
+        let parted: Vec<u32> = self.parted.drain().map(|(_, p)| p.parts.texture).collect();
+        self.uploaded.drain().map(|(_, t)| t.texture).chain(parted).filter(|&t| t != 0).collect()
     }
 
     /// The natural size of an image (its raster; an SVG's at its natural size).

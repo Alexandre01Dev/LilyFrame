@@ -311,7 +311,8 @@ pub struct ComputedMotion {
     pub depth: Option<Box<ComputedDepth>>,
     /// The scroll-snap-*, scroll-margin and scroll-padding properties, once one of them is not initial.
     pub snap: Option<Box<crate::node::ScrollSnap>>,
-    pub animations: Option<crate::motion::AnimationLists>,
+    /// Shared by the copies made of an element's values, one for each keyframe of each of its animations.
+    pub animations: Option<std::rc::Rc<crate::motion::AnimationLists>>,
     pub transition_properties: Option<Vec<String>>,
     pub transition_durations: Option<Vec<String>>,
     pub transition_easings: Option<Vec<String>>,

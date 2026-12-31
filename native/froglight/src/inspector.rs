@@ -43,7 +43,7 @@ use lilyframe_host::{Pointer, PointerKind, keys};
 
 mod pages;
 pub use lilyframe_host::inspect::HostInfo;
-pub use lilyframe_host::inspect::panels::{PANELS, PANELS_FILE};
+pub use lilyframe_host::inspect::panels::{PANELS_FILE, panels};
 use pages::Pages;
 
 /// The UI's files and the plugins', written to `folder`.

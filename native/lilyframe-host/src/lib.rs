@@ -99,6 +99,7 @@ mod spelling;
 mod slider;
 pub mod style;
 pub mod svg;
+mod taps;
 pub mod svg_motion;
 mod svg_pointer;
 mod text_stroke;

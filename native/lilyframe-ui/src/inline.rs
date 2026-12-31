@@ -1925,7 +1925,7 @@ impl Sink for EllipsizedLine<'_> {
             // split_point keeps at least one cluster. Drop even that one if
             // the remaining room after a previous word cannot contain it.
             let style = style.fitted(self.run.fit);
-            let cut = text::split_point(font, &style, word, width, room).unwrap_or(word.len());
+            let cut = text::split_point(font, &style, word, room).unwrap_or(word.len());
             let head = &word[..cut];
             let advance = text::word_width(font, &style, head);
             if advance > room + FIT_EPSILON && self.owner.is_some() {
@@ -2867,13 +2867,12 @@ impl<'s, S: Source> Cursor<'s, S> {
                 return Some(piece);
             }
             let (head, rest) = text.split_at(cut.head);
-            // The rest keeps what the word's width had past its characters (its kerning with the next text).
-            let extra = width - text::word_width(font, style, text);
+            let (before, after) = text::cut_widths(font, style, text, width, cut.head);
             let word = |text, width| Piece::Word { node, text, width, ascent, descent, place };
             self.queued.rotate_right(2);
             self.queued[0] = Some(Piece::OPPORTUNITY);
-            self.queued[1] = Some(word(rest, text::word_width(font, style, rest) + extra));
-            return Some(word(head, text::word_width(font, style, head)));
+            self.queued[1] = Some(word(rest, after));
+            return Some(word(head, before));
         }
         Some(piece)
     }
@@ -3657,7 +3656,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let head = if !breaks || fits {
                         None
                     } else {
-                        text::split_point(reading.font, style, text, width, room - used)
+                        text::split_point(reading.font, style, text, room - used)
                             // (One character at least is taken, but where the line holds some it has to fit.)
                             .filter(|&head| cut.is_none() || used + text::word_width(reading.font, style, &text[..head]) <= room + text::unit() + FIT_EPSILON)
                     };
@@ -3710,7 +3709,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     let reading = probe.reading.as_ref().filter(|reading| reading.node == node)?;
                     (open, boxed, letters) = (0, false, reading.style.wrap.breaks_all());
                     cut = if reading.breaks && reading.style.wrap.breaks_overflowing() {
-                        text::split_point(reading.font, reading.style, text, width, width - 2.0 * text::unit())
+                        text::split_point(reading.font, reading.style, text, width - 2.0 * text::unit())
                             .map(|head| Cut { at: text.as_ptr() as usize, head })
                     } else {
                         None

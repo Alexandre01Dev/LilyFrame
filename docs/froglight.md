@@ -610,6 +610,33 @@ bridge for pages with JavaScript or frames. Use `--with-js` to include it explic
 and `--with-angle` to include EGL and GLES libraries. The application receives no
 extra grants. A standalone output, a Lite page and a modular folder must be new.
 
+Only the parts the page needs are copied, and the build says each one it kept or left
+out, why, and its size:
+
+| Part | File beside `froglight` in the SDK | Kept when |
+|---|---|---|
+| The runtime without the inspector | `froglight-app` | Nothing opens the inspector: the manifest's `inspector` is absent or `false`. `--with-inspector` keeps FrogLight whole. |
+| The engine | the target's Engine library | Always, unless the runtime has it linked in. |
+| The script engine | the JS bridge (QuickJS), and `lilyframe_jsbridge_v8` with the same prefix and suffix | The page, a frame or another page of the site has a script. V8 when a script names WebAssembly, `Intl`, a `toLocale…` method or `localeCompare`, or comes from the network, as a frame may, and when a page of native Froglet names a frame. QuickJS otherwise: it is smaller, and slower with heavy scripts. `--js none`, `--js quickjs` or `--js v8` decides. |
+| ANGLE | the target's EGL and GLES libraries | `--with-angle`. |
+
+An SDK without `froglight-app` or without a second bridge copies what it has, as before.
+A site's scripts are searched as text: when one of these words is found, even in a
+comment, the larger part is kept.
+
+On a Mac with Apple silicon, `native/release.sh` makes the smallest builds of these files:
+
+```sh
+sh native/release.sh froglight
+sh native/release.sh froglight-lite
+sh native/release.sh lilyframe-jsbridge
+FROG_ENGINE_STATIC=<folder of libfrogengine.a> sh native/release.sh froglight --no-default-features --features webgl,static-engine
+```
+
+The last one is `froglight-app`: no inspector, and FrogEngine linked in with only the
+functions FrogLight calls. `libfrogengine.a` is FrogEngine-CPP's target `frogengine-static`,
+configured with `-DFROG_UI_ONLY=ON`.
+
 Keep Lite and full runtimes in separately versioned directories. A full application
 uses the original LFA1 archive. A Lite file contains a zlib-compressed LFB picture,
 its size, initial window dimensions, checksum and the FLSTAT01 format tag.

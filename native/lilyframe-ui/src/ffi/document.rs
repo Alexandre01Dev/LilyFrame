@@ -1879,6 +1879,24 @@ pub unsafe extern "C" fn lf_ui_document_want_scene(document: *mut UiDocumentHand
     OK
 }
 
+/// Whether a box past the coordinates stops at their bound (`bounded` 1) or refuses its batch with `LF_UI_GEOMETRY_LIMIT` (0, as
+/// in a new document): `UiDocument::bound_boxes`. Added in version 52, no member changes.
+///
+/// # Safety
+/// `document` is a live handle from `lf_ui_document_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lf_ui_document_bound_boxes(document: *mut UiDocumentHandle, bounded: u32) -> u32 {
+    if checked_range(document, 1).is_none() {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: shape-checked; the caller guarantees exclusive use for the call.
+    let Some(handle) = (unsafe { enter(document) }) else {
+        return REENTRANT_CALL;
+    };
+    handle.document.bound_boxes(bounded != 0);
+    OK
+}
+
 /// The longest anchor record `lf_ui_document_set_anchors` reads: more than the bounds let one hold.
 pub(crate) const MAX_ANCHOR_RECORD: u32 = 8192;
 

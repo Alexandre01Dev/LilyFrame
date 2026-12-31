@@ -46,6 +46,7 @@ const NET_ERRORS = {
   TIMED_OUT: -7,
   BLOCKED_BY_CLIENT: -20,
   BLOCKED_BY_RESPONSE: -27,
+  BLOCKED_BY_CSP: -30,
   BLOCKED_BY_ORB: -32,
   CONNECTION_RESET: -101,
   CONNECTION_REFUSED: -102,
@@ -608,7 +609,14 @@ function wireHeaders(u, upper, headers, length, cache) {
 /** Connection-specific headers HTTP/2 does not carry (RFC 9113 §8.2.2; Host is its :authority). */
 const NOT_H2 = new Set(['host', 'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade']);
 
-const zlibCall = (fn, bytes, options) => new Promise((resolve, reject) => fn(bytes, options || {}, (e, out) => (e ? reject(e) : resolve(out))));
+/**
+ * The longest body gathered whole here, as it comes and once decoded: what a window may be given (transport.cjs's MAX_BYTES).
+ * Without it, 492 bytes compressed twice were 200 MB of this process's, and a page could end the app with a few more.
+ */
+const MOST_BYTES = 384 * 1024 * 1024;
+const tooLong = () => new RangeError(`an answer of more than ${MOST_BYTES} bytes`);
+
+const zlibCall = (fn, bytes, options) => new Promise((resolve, reject) => fn(bytes, { maxOutputLength: MOST_BYTES, ...options }, (e, out) => (e ? reject(e) : resolve(out))));
 
 /**
  * A response's body decoded from its Content-Encoding (net/filter: gzip and x-gzip, deflate with or without its zlib
@@ -835,8 +843,12 @@ function sendHttp1(u, upper, list, payload, opts = {}) {
         return;
       }
       const chunks = [];
+      let size = 0;
       if (opts.heard) hear(opts.heard, u, res.statusCode, res.statusMessage, pairs, res);
-      res.on('data', (c) => chunks.push(c));
+      res.on('data', (c) => {
+        if ((size += c.length) > MOST_BYTES) return void req.destroy(tooLong());
+        chunks.push(c);
+      });
       res.on('error', (e) => {
         clearTimeout(timer);
         done();
@@ -897,7 +909,13 @@ function sendHttp2(session, u, upper, list, payload, opts = {}) {
       if (opts.stream) finish(null, streamAnswerOf(status, '', pairs, stream, upper));
       else if (opts.heard) hear(opts.heard, u, status, '', pairs, stream);
     });
-    if (!opts.stream) stream.on('data', (c) => chunks.push(c));
+    let size = 0;
+    if (!opts.stream) {
+      stream.on('data', (c) => {
+        if ((size += c.length) > MOST_BYTES) return void stream.destroy(tooLong());
+        chunks.push(c);
+      });
+    }
     stream.on('end', () => {
       if (!status || opts.stream) return;
       answerOf(status, '', pairs, chunks, upper).then((a) => finish(null, a), (e) => finish(e));
