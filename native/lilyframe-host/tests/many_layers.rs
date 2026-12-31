@@ -15,11 +15,25 @@ struct Pictures {
     /// The textures not given back, and their keys.
     held: HashMap<u32, String>,
     sent: u32,
+    /// Those asked for by a name of their own (a shape's coverage).
+    named: HashMap<String, u32>,
 }
 
 impl Textures for Pictures {
-    fn texture(&mut self, _: &str, _: u32, _: u32, _: &mut dyn FnMut() -> Vec<u8>) -> u32 {
-        0
+    fn texture(&mut self, key: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        if let Some(&texture) = self.named.get(key) {
+            return texture;
+        }
+        make();
+        self.sent += 1;
+        self.held.insert(self.sent, key.to_owned());
+        self.named.insert(key.to_owned(), self.sent);
+        self.sent
+    }
+    fn forget_texture(&mut self, key: &str) {
+        if let Some(texture) = self.named.remove(key) {
+            self.held.remove(&texture);
+        }
     }
 }
 
@@ -28,7 +42,7 @@ impl Host for Pictures {
         None
     }
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
-        let Pictures { images, held, sent } = self;
+        let Pictures { images, held, sent, .. } = self;
         images.image(key, rounded, shown, &mut |_, _, _, _| {
             *sent += 1;
             held.insert(*sent, key.to_owned());
@@ -75,17 +89,21 @@ fn night(glow: &str) -> String {
 }
 
 fn opened(name: &str, style: &str) -> (View, Pictures) {
+    opened_with(name, style, "<div id=sky></div><div id=other></div>")
+}
+
+fn opened_with(name: &str, style: &str, body: &str) -> (View, Pictures) {
     let base = std::env::temp_dir().join(format!("lilyframe-layers-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    std::fs::write(base.join("index.html"), format!("<!doctype html><html><head><style>body {{ margin: 0 }}\n{style}</style></head><body><div id=sky></div><div id=other></div></body></html>")).unwrap();
+    std::fs::write(base.join("index.html"), format!("<!doctype html><html><head><style>body {{ margin: 0 }}\n{style}</style></head><body>{body}</body></html>")).unwrap();
     let opened = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap();
     let mut images = ImageStore::new(opened.images);
     images.set_site(opened.site.clone());
     let mut view = opened.view;
     view.motion_virtual_clock = true;
     let _ = std::fs::remove_dir_all(&base);
-    (view, Pictures { images, held: HashMap::new(), sent: 0 })
+    (view, Pictures { images, held: HashMap::new(), sent: 0, named: HashMap::new() })
 }
 
 /// A frame, none of whose textures was given back while it was made; and how many gradients it draws.
@@ -148,5 +166,23 @@ fn a_layer_that_changes_leaves_the_others_as_they_are() {
     let each = f64::from(host.sent - sent) / 40.0;
     println!("{each} pictures sent a frame, {} textures held", host.held.len());
     assert!(each <= 2.0, "{each} pictures sent a frame for two that change");
+    assert!(host.held.len() <= 64, "{} textures held", host.held.len());
+}
+
+/// 60 boxes, each cut by a shape of its own, on a page that keeps the last 48 shapes: none is let go of while it is drawn, and
+/// one that changes has the others drawn as they were.
+#[test]
+fn every_shape_of_a_page_is_cut_by_its_own_picture() {
+    let boxes: String = (0..60).map(|i| format!("<i style='clip-path: polygon({}% 0, 100% {}%, 0 100%)'></i>", i + 5, 95 - i)).collect();
+    let style = "i { float: left; width: 40px; height: 30px; background: #c33 } @keyframes w { from { width: 40px } to { width: 70px } } i:first-child { animation: w 1s linear both }";
+    let (mut view, mut host) = opened_with("shapes", style, &boxes);
+    assert_eq!(frame(&mut view, &mut host, "shapes", 0), 60);
+    frame(&mut view, &mut host, "shapes", 1);
+    let sent = host.sent;
+    for n in 2..32 {
+        assert_eq!(frame(&mut view, &mut host, "shapes", n), 60, "frame {n}");
+    }
+    println!("{} shapes sent in 30 frames, {} textures held", host.sent - sent, host.held.len());
+    assert!(host.sent - sent <= 40, "{} shapes sent in 30 frames, where one changes", host.sent - sent);
     assert!(host.held.len() <= 64, "{} textures held", host.held.len());
 }

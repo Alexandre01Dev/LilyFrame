@@ -943,7 +943,7 @@ pub struct View {
     page_bar: bool,
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
-    clip_textures: std::collections::VecDeque<String>,
+    clip_textures: std::collections::VecDeque<(String, u64)>,
     /// The last large shapes drawn in parts (`paint_shape_parts`).
     shape_parts: Vec<ShapeParts>,
     pub(crate) strokes: crate::text_stroke::Strokes,
@@ -6562,16 +6562,17 @@ impl View {
         list.image(texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), tint);
     }
 
-    /// The texture of a shape by its name, made when it is not there, and kept with the last ones.
+    /// The texture of a shape by its name, made when it is not there, and kept with the last ones and with all those this frame
+    /// or the last one drew. (The oldest of 48 was let go of whenever another came: of 60 shapes, 12 in the frame that drew them.)
     fn shape_texture(&mut self, host: &mut dyn Host, key: String, w: u32, h: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
         const KEPT: usize = 48;
         let texture = host.texture(&key, w, h, make);
-        if !self.clip_textures.contains(&key) {
-            self.clip_textures.push_back(key);
-            while self.clip_textures.len() > KEPT {
-                if let Some(old) = self.clip_textures.pop_front() {
-                    host.forget_texture(&old);
-                }
+        let frame = self.frames;
+        let known = self.clip_textures.iter().position(|(k, _)| *k == key).and_then(|at| self.clip_textures.remove(at));
+        self.clip_textures.push_back((key, frame));
+        while known.is_none() && self.clip_textures.len() > KEPT && self.clip_textures.front().is_some_and(|&(_, drawn)| drawn + 1 < frame) {
+            if let Some((old, _)) = self.clip_textures.pop_front() {
+                host.forget_texture(&old);
             }
         }
         texture
