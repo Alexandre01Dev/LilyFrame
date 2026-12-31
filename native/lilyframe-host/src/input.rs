@@ -13,6 +13,7 @@ use crate::style::{
     DISPLAY_TABLE_ROW_GROUP, POSITION_ABSOLUTE,
 };
 use crate::view::{CURSOR_POINTER, CURSOR_TEXT, CursorShape, Host, View};
+use lilyframe_compiler::press::Press;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerKind {
@@ -409,6 +410,8 @@ impl View {
             self.states_active = self.deepest_at(local.0, local.1);
             self.states_drawn[1] = self.drawn_element_at(self.states_active, local.0, local.1);
         }
+        // (Before the nodes below are found: a tick may give the page another tree.)
+        let ticks_itself = e.button == 0 && matches!(e.kind, PointerKind::Down | PointerKind::Up) && self.tick_pointer(e.kind == PointerKind::Down, local);
         // Over an iframe showing a page of ours (or pressed in one): its page's.
         if self.iframe_pointer(host, &e, local) {
             return true;
@@ -474,7 +477,8 @@ impl View {
                         self.doc.focus(&self.page, Some(control), false);
                     }
                     // Preserve native press cleanup, but never flip a DOM checkbox a second time, nor choose a list's row again.
-                    if Some(p) == over && !(dom_release && (self.toggle_of(p).is_some() || self.page.nodes[p].control == Control::ListOption)) {
+                    let ticked = (dom_release || ticks_itself) && self.toggle_of(p).is_some();
+                    if Some(p) == over && !ticked && !(dom_release && self.page.nodes[p].control == Control::ListOption) {
                         if let Some(player) = self.audio_player(p) {
                             player.audio_click(e.x, e.y);
                         } else if !self.play_wanted(p) {
@@ -1722,7 +1726,12 @@ impl View {
             }
             ENTER | KP_ENTER | SPACE if action == PRESS => {
                 let (focused, _) = self.doc.focused();
-                if let Some(f) = focused.filter(|&f| self.page.nodes[f].is_clickable()) {
+                if let Some(Press::Tick(control)) = focused.and_then(|f| self.key_at(f)) {
+                    if key == SPACE {
+                        self.tick(control);
+                    }
+                    self.swallow_text = true;
+                } else if let Some(f) = focused.filter(|&f| self.page.nodes[f].is_clickable()) {
                     self.activate(f);
                     self.swallow_text = true;
                 } else if key == SPACE && self.scrolls() {

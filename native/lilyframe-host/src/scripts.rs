@@ -4387,6 +4387,15 @@ impl Running {
         self.styles.retain(|element| !gone.contains(element));
     }
 
+    /// The world of a page without scripts told what its user ticked before it was made (`View::tick`).
+    pub fn tell_ticks(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        let ticks = std::mem::take(&mut view.ticks);
+        let told = self.live.as_ref().map(|live| ticks.told(live)).unwrap_or_default();
+        if !told.is_empty() {
+            self.call(world, view, "__lily_ticked", &told);
+        }
+    }
+
     /// A page compiled in the process compiled again, for the window as it is now, and shown in place of the old.
     fn recompile(&mut self, view: &mut View) {
         let _bb = crate::blackbox::span(crate::blackbox::scripts(), c"recompile");

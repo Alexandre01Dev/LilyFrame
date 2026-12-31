@@ -103,6 +103,7 @@ mod taps;
 pub mod svg_motion;
 mod svg_pointer;
 mod text_stroke;
+mod ticks;
 #[cfg(test)]
 mod test_host;
 #[cfg(test)]

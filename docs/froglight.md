@@ -997,10 +997,16 @@ given the files' names, sizes, types and dates, never where they are; a file's b
 are asked for, and refused (`NotReadableError`) once it has changed since it was chosen.
 
 A bundle compiled from HTML carries the page's DOM (`DOMS`). A page that cannot run a script (no `script` element,
-no `on…` handler attribute) gets no JS world as it opens: its DOM and bytecode are given back at once. Its world is made
-at its user's first gesture that needs one (`Reopen::wakes`: a press on a link, a control, a label or a `summary`, Tab, a
-key for what has the focus), from its site read again, then given that gesture: links, lists, `details`, popovers and
-forms work as in a page with scripts, and a page that is only read pays nothing (measured on 2026-12-28 on a page of 33
+no `on…` handler attribute) gets no JS world as it opens: its DOM and bytecode are given back at once. It answers
+its presses itself where it can (`lilyframe-compiler/src/press.rs`, `lilyframe-host/src/ticks.rs`): a checkbox, a radio
+button or their label, drawn or hidden, is ticked in the DOM its states keep, and `:checked`, `:has(:checked)` and
+`:user-valid` follow in place; a press nobody listens to (a button outside a form, a `tabindex`, a disabled control) asks
+for nothing. Its world is made at its user's first gesture that needs one (`Reopen::wakes`: a press on a link, a list, a
+field, a `summary`, a popover's or a form's button, Tab, a key for what has the focus), from the page shown, neither read
+nor compiled again, told what was ticked, then given that gesture: links, lists, `details`, popovers and forms work as in a
+page with scripts. Three kinds of page still go the old way for a tick: one with a declarative shadow root and a large one
+with parts asleep (`LiveStates::holds_all`) have their world, their file read and compiled again; a bundle (`.lfb`), which
+keeps no DOM here, has its world alone. A page that is only read pays nothing (measured on 2026-12-28 on a page of 33
 nodes: 106 MB of working set before and after this change, 132 MB once a control was used, as with an empty script). Two
 kinds of page without a script have a world from the start: one whose animations follow a scroll (`animation-timeline`),
 and one opened at a fragment (`page.html#part`). Otherwise FrogLight loads

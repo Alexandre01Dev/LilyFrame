@@ -783,6 +783,8 @@ pub struct View {
     pub(crate) pressed: Option<usize>,
     /// The DOM already applied or cancelled activation for this release.
     pub(crate) dom_release: bool,
+    /// What the user ticked of a page without scripts.
+    pub(crate) ticks: crate::ticks::Ticks,
     pub(crate) clicks: HashMap<usize, u32>,
     // The page's states: where the pointer is in the view, what a press is on, the node found under the pointer.
     pub(crate) states_at: Option<(f32, f32)>,
@@ -1648,7 +1650,7 @@ impl View {
             // What the user is in the middle of: where the window is scrolled to and still going, a gesture, a press, a drag.
             read_again, motion, scrolled_for_frame, bar, hbar, drag_start_x, drag_start_scroll_x, arrow_pressed_x, arrow_repeated_x, drag_start_y, drag_start_scroll,
             arrow_pressed, arrow_repeated, axis_lock, window_scrolled, scrolled_down, precise_phase, stretch, stretch_raw,
-            bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, page_pressed, pointer_lock,
+            bounce, momentum_absorbed, last_precise, pinch, window_pointer, pointer_mods, ctrl, swallow_text, dom_release, ticks, page_pressed, pointer_lock,
             selecting, held, presses, down_at, down_point, drag_point, press_edits, field_selecting, field_presses, field_down_at,
             field_down_point, pointer_left_for_frame, menu_asked, dom_slides, date_part, date_pressed_part, date_text_rgba, date_typing,
             // And on which of its elements: taken already (`let_go`).
@@ -1725,6 +1727,7 @@ impl View {
         (self.arrow_pressed, self.arrow_repeated, self.arrow_pressed_x, self.arrow_repeated_x) = (arrow_pressed, arrow_repeated, arrow_pressed_x, arrow_repeated_x);
         (self.window_pointer, self.pointer_mods, self.ctrl, self.swallow_text) = (window_pointer, pointer_mods, ctrl, swallow_text);
         (self.dom_release, self.page_pressed, self.pointer_left_for_frame, self.dom_slides) = (dom_release, page_pressed, pointer_left_for_frame, dom_slides);
+        self.ticks = ticks;
         self.pointer_lock = pointer_lock;
         (self.selecting, self.held, self.presses, self.press_edits) = (selecting, held, presses, press_edits);
         self.menu_asked = menu_asked;
@@ -2226,6 +2229,7 @@ impl View {
             hovered: None,
             pressed: None,
             dom_release: false,
+            ticks: Default::default(),
             clicks: HashMap::new(),
             states_at: None,
             states_active: None,
