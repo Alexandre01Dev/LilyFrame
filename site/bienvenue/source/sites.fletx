@@ -99,7 +99,7 @@ export fun Sites(): Node {
         <svg class={s.floor} aria-hidden="true"><path data-floor="" fill="none" stroke="#2F8F8A" stroke-width="1.5" opacity="0.34"/></svg>
         <p class={s.asks} aria-hidden={if (isAsked()) "false" else "true"}>{for (i in 0..words_().length) <Word what={words_()[i]} n={i}/>}</p>
         <div data-frames="">{for (i in 1..7) <Frame id={i}/>}</div>
-        <p class={s.soon(there: phaseNow() == 0)}>{soon()}</p>
+        <p class={s.soon(there: phaseNow() == 0)} data-soon="">{soon()}</p>
         <Unbound over={closes}/>
     </div>;
 }

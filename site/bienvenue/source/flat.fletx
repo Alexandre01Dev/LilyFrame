@@ -152,10 +152,16 @@ export fun flatSize() {
     set(one("[data-spot]"), "r", (size * 0.078).toFixed(1));
     style(one("[data-water]"), "top", px(horizon));
     style(one("[data-waves]"), "top", px(horizon));
+    for (q in ["[data-water]", "[data-waves]"]) { style(one(q), "height", px(h - horizon)); }
+    // (in a low window the sentence is one line, and smaller)
+    style(one("[data-break]"), "display", if (h < 660.0 && w > 760.0) "none" else "inline");
+    style(one("[data-claim]"), "font-size", if (h < 660.0 && w > 760.0) px(held(w * 0.040, 26.0, 46.0)) else "");
     // the frog, low on the left; the words, low on the right
     sit = held(min(w / 1280.0, h / 800.0), 0.4, 1.6) * 0.36;
     sitX = side - 10.0 * sit;
     sitY = h - 26.0 * sit / 0.36 - 890.0 * sit;
+    // (a narrow window has no room for her beside the words: she sits on the letters)
+    if (w < 640.0) { sit = w / 1040.0 * 0.46; sitX = w - side - 1040.0 * sit; sitY = base - size * 0.71 - 824.0 * sit; }
     const seat = one("[data-seat]");
     style(seat, "width", px(1040.0 * sit));
     style(seat, "height", px(890.0 * sit));
@@ -320,7 +326,8 @@ export fun flatLive(dt: Float) {
     lifts("[data-waves]", 2.0, "none", horizon);
     lifts("[data-welcome]", 3.0, welcomeAt, 0.0);
     lifts("[data-seat]", 7.4, moved(sitX, sitY), 0.0);
-    lifts("[data-lash]", 7.4, "none", 0.0);
+    // (the dot is the i's: it stays with its letter)
+    lifts("[data-lash]", 4.24, "none", 0.0);
     // the dot
     if (stage().calm) { dotX.put(homeX); dotY.put(homeY); }
     else if (t < LANDS) { travel(t); if (t + dt >= LANDS) { letters[1].up.d = -7.0; dotY.d = 700.0; } }
@@ -346,7 +353,7 @@ export fun flatLive(dt: Float) {
     for (i in 0..streaks.length) {
         const n = Float(i);
         style(streaks[i], "opacity", (0.5 * shone).toFixed(2));
-        style(streaks[i], "transform", moved(w * [0.79, 0.86, 0.83, 0.80, 0.90][i] + 26.0 * sine(t * 0.35 + n * 1.9), (h - horizon) * [0.09, 0.24, 0.40, 0.55, 0.32][i]));
+        style(streaks[i], "transform", moved(w * [0.935, 0.010, 0.945, 0.020, 0.930][i] + 26.0 * sine(t * 0.35 + n * 1.9), (h - horizon) * [0.10, 0.14, 0.34, 0.60, 0.50][i]));
     }
     const age: Float = t - ringAt;
     if (age < 1.3) {

@@ -8,7 +8,7 @@ import frog.{Seated, Frog, Pose};
 import tadpole.{Tadpole, Swimmer};
 import racer.{raceThere, begins, placeOf, tookOf, failedOf, sumOf, machineName};
 import listing.{code, asked};
-import swarm.{Swarm, swarmLive, swarmLeave};
+import swarm.{Swarm, swarmLive, swarmLeave, swarmBegins, askedCount};
 
 // Three programs that do the same work, in C, in Rust and in Froglet, compiled before the application was made and run here, when one asks. First the three together,
 // to be seen: each tadpole is where its program is. Then one at a time, to be measured: five runs each, in turn, and the one in the middle is the figure.
@@ -283,7 +283,7 @@ export fun benchMade(root: Element) {
         lanes.add(Lane(Tadpole(swimmer, Float(i) * 0.7), f));
     }
 }
-export fun benchEnter() { time = 0.0; for (l in lanes) { l.at.put(l.at.to); }; say(if (raceThere()) (if (phase() == 3) "raced" else "bench") else "norace"); }
+export fun benchEnter() { time = 0.0; if (askedCount() > 0) { picks(SWARM); swarmBegins(askedCount()); return; }; for (l in lanes) { l.at.put(l.at.to); }; say(if (raceThere()) (if (phase() == 3) "raced" else "bench") else "norace"); }
 /// In the sources, Escape is theirs.
 export fun benchKey(e: Event): Bool { if (opened()) { if (e.key == "Escape") { setOpened(false); }; return true; }; return false; }
 export fun benchLive(dt: Float) {

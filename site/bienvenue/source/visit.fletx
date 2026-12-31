@@ -99,6 +99,9 @@ fun measure(root: Element): Bool {
     if (w < 1.0 || (w == stage().w && h == stage().h)) { return false; }
     stage().w = w;
     stage().h = h;
+    // (a narrow window keeps the sentence and the button. Set here: LilyFrame does not follow a `display` written in a breakpoint, in a page of native code)
+    style(stage().one("[data-dots]"), "display", if (w < 640.0) "none" else "flex");
+    style(stage().one("[data-soon]"), "display", if (w < 1000.0) "none" else "block");
     return true;
 }
 fun resized(root: Element) {

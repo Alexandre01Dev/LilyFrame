@@ -13,7 +13,7 @@ app.whenReady().then(() => {
   does.maximize = does.zoom
   // (our own page alone: F12, or the key drawn in its second scene, opens LilyFrame's inspector on it)
   does.inspector = () => win.webContents.toggleDevTools()
-  ipcMain.on('window', (event, what) => { if (event.sender === win.webContents) does[what]?.() })
+  ipcMain.on('window', (event, what) => { if (event.sender === win.webContents) does[what.startsWith('{') ? JSON.parse(what).do : what]?.() })
   win.webContents.on('page-title-updated', (event, title) => { if (title.startsWith('window:')) does[title.slice(7)]?.() })
   if (native) require('./sites.cjs').sites(win)
   win.loadFile(join(visit, native ? 'app.html' : 'index.html'), { search: 'window' + (native ? '&sites' : '&title') + '&lang=' + (process.env.VISIT_LANG ?? 'en') + (process.platform === 'darwin' ? '&mac' : '') + (process.env.VISIT_MORE ?? '') })

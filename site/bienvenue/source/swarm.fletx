@@ -45,6 +45,15 @@ export fun Swarm(): Node {
         <div class={s.line}><b class={s.many}>{counted(many())}</b><span class={s.what}>{tr(fr: "éléments HTML", en: "HTML elements")}</span>{track}</div>
     </div>;
 }
+/// ?count=5000 begins with so many, and says what it counts on the console: for whoever wants the curve on their own machine.
+export fun askedCount(): Int {
+    const from: Int = location.search.indexOf("count=");
+    if (from < 0) { return 0; }
+    var n: Int = 0;
+    for (i in (from + 6)..location.search.length) { const d: Int = "0123456789".indexOf(location.search.substring(i, 1)); if (d < 0) { break; }; n = n * 10 + d; }
+    return n;
+}
+export fun swarmBegins(n: Int) { setMany(Int(held(Float(n), Float(FEW), Float(MOST)))); }
 export fun swarmLeave() { for (e in all) { e.remove(); }; all = List<Element>(); xs = List<Float>(); ys = List<Float>(); us = List<Float>(); vs = List<Float>(); stamps = List<Float>(); setFast(0); setSlow(false); }
 export fun swarmLive(dt: Float) {
     const f = field ?? stage().one("[data-field-of]");
@@ -103,6 +112,7 @@ export fun swarmLive(dt: Float) {
         told = now;
         const many_: Int = Int(Float(stamps.length - 1) * 1000.0 / max(1.0, now - stamps[0]) + 0.5);
         setFast(many_);
+        if (askedCount() > 0) { console.log(str(all.length) + " elements, " + str(many_) + " frames in the last second"); }
         if (all.length == goal) { setSlow(many_ < 50); if (many_ < 50 && lineNow() == "swarm") { say("heavy"); } }
     }
 }
