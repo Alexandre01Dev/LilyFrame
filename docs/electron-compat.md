@@ -1030,9 +1030,13 @@ not sent again, and what a `javascript:` address writes, which is not shown).
   its `fetch`es and its beacons, again at every address a redirect leads to. One that is refused is not made, fails with
   `ERR_BLOCKED_BY_CSP`, and the console says so in Chromium 159's words. A scheme registered `bypassCSP` is out of its
   reach. What the bridge asks over its own network (another site's `fetch` without credentials, every WebSocket) is held to
-  the same policies there, natively, at each redirect. Not yet:
-  - what only the page knows: an inline script, an `on…` attribute, a `javascript:` address and `eval` run whatever the
-    policy says, and a script, sheet or worker whose list has a nonce, a hash or `'strict-dynamic'` is let through;
+  the same policies there, natively, at each redirect. So are the scripts of its own markup: an inline one, an `on…`
+  attribute, a `javascript:` address run only where the list says `'unsafe-inline'`, has their nonce or their hash (or
+  `'strict-dynamic'`, for one a script put in), an iframe's `srcdoc` by its page's policies. The app's own scripts
+  (`executeJavaScript`, a preload) run whatever they say. Not yet:
+  - `eval`, `Function`, a text given to a timer and WebAssembly run whatever the policy says; a script's file, a sheet or a
+    worker whose list has a nonce, a hash or `'strict-dynamic'` is let through; inline styles are not judged; the `nonce`
+    attribute can still be read by the page's style sheets;
   - a policy in a `<meta http-equiv>`, `form-action`, `base-uri`, `sandbox`, reports, and the page's
     `securitypolicyviolation`.
 - **The document it leaves** is shown and runs until the next one is there; then it has its last events, its world is

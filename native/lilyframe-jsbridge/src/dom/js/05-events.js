@@ -829,6 +829,7 @@
     // compiled, the IDL attribute reads null. Asked for there, it is null from then on, even once the element is in the
     // page; not asked for, it is compiled there: Chromium 152.)
     if (noScripting(doc)) return null;
+    if (textRefused('attribute', body)) return null;
     const args = target === G && type === 'error' ? 'event, source, lineno, colno, error' : N.ns(id ?? 0) === 2 ? 'evt' : 'event';
     try {
       const factory = Function('__document', '__form', '__element', // NOSONAR: HTML's inline event handler (on<type> attribute) is the page's own script, compiled as the standard says

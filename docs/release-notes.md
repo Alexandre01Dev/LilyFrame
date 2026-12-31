@@ -10,6 +10,9 @@ that ask nothing of anybody are in the commits. Newest first.
 - **A page's Content-Security-Policy is applied.** It was read and never held. What it refuses is no longer asked for, over the
   main process or the bridge's own network (another site's `fetch`, `XMLHttpRequest`, `WebSocket`), at each redirect; the
   console says so in Chromium's words.
+  **So are the scripts written in the page itself:** an inline `<script>`, an `onclick="…"`, a `javascript:` link no longer run under a
+  list without `'unsafe-inline'`, their nonce or their hash. A page whose own policy forbids its own inline scripts stops working
+  there, as it does in Chromium. What the application itself runs (`executeJavaScript`, a preload) is not held to it.
   *Do:* open your pages once and read the console. `UNBOUND_ELECTRON_TRACE_POLICY=1` says what the main process would refuse and
   refuses nothing, there or in the bridge.
 - **Only your own pages read your own scheme whole.** The scripts of any page of the web you showed read all a `protocol.handle`

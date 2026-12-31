@@ -201,6 +201,11 @@ pub enum Hash {
     Sha512,
 }
 
+/// The digest of `data`; None where the system gives none.
+pub(crate) fn digest(hash: Hash, data: &[u8]) -> Option<Vec<u8>> {
+    os::digest(hash, data).ok()
+}
+
 impl Hash {
     fn parse(name: &str) -> Result<Hash> {
         match name {

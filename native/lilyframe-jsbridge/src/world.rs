@@ -46,8 +46,8 @@ pub struct World {
     /// own network are from, and CORS's to let through (net/cors.rs). None for any other page, and for a
     /// window whose app turned web security off.
     pub web_origin: RefCell<Option<String>>,
-    /// What its Content-Security-Policy lets it connect to, as the host said it with the page (`policies`; net/csp.rs).
-    pub connects: RefCell<crate::net::csp::Connects>,
+    /// The Content-Security-Policies it is held to, as the host said them with the page (`policies`; net/csp.rs).
+    pub policies: RefCell<crate::net::csp::Policies>,
     /// A worker's world (workers.rs): what links it to the world that made it, on another thread; None for a page's.
     /// Its realm is a worker's (`crate::calling_realm`): trust.rs checks it as one, and it is granted nothing.
     pub link: RefCell<Option<std::sync::Arc<crate::workers::Link>>>,
@@ -94,7 +94,7 @@ impl World {
             copy: Cell::new(false),
             network_page: Cell::new(false),
             web_origin: RefCell::new(None),
-            connects: Default::default(),
+            policies: Default::default(),
             link: RefCell::new(None),
             serving: Cell::new(None),
             serving_apart: Cell::new(false),
@@ -254,6 +254,20 @@ impl World {
                 "lily.capabilities" => {
                     self.sealed.set(true);
                     Ok(self.caps.borrow().to_json())
+                }
+                // Whether a text of the page's markup is run: why not, for its console, '' when it is. `script` or `attribute` or
+                // `address`, whether a script put it in (`1`), its nonce as JSON, a line each, then the text.
+                "lily.text" => {
+                    let mut lines = arg.splitn(4, '\n');
+                    let (kind, put_in, nonce, text) = (lines.next(), lines.next() == Some("1"), lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
+                    let nonce = crate::json::Json::parse(nonce).ok().and_then(|n| n.str().map(str::to_owned)).unwrap_or_default();
+                    use crate::net::csp::Text;
+                    let what = match kind {
+                        Some("attribute") => Text::Attribute,
+                        Some("address") => Text::Address,
+                        _ => Text::Script { nonce: &nonce, put_in },
+                    };
+                    Ok(self.policies.borrow().refuses_text(what, text).unwrap_or_default())
                 }
                 op if op.starts_with("lily.port.") => crate::ports::op(self.slot::<crate::ports::Ports>(), (self.id, realm), op, arg),
                 // Workers on threads of their own (workers.rs).

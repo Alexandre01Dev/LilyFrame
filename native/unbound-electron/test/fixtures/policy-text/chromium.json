@@ -22,8 +22,8 @@
    "module, nonce",
    "srcdoc",
    "srcdoc, nonce",
-   "made-by-nonce",
    "made-by-own",
+   "made-by-nonce",
    "attribute",
    "attribute, hashed",
    "javascript:",
@@ -40,13 +40,13 @@
    "another nonce",
    "hashed",
    "nonce: setTimeout",
-   "made-by-nonce",
    "own",
    "own: eval",
    "own: Function",
    "own: wasm",
    "own: makes a text",
    "own: setTimeout",
+   "made-by-nonce",
    "made-by-own",
    "own-nonce",
    "module",
@@ -152,14 +152,14 @@
    "nonce: makes a text",
    "another nonce",
    "hashed",
+   "made-by-nonce",
    "own",
    "own: eval EvalError",
    "own: Function EvalError",
    "own: wasm CompileError",
    "own: makes a text",
-   "made-by-nonce",
-   "made-by-own",
    "own-nonce",
+   "made-by-own",
    "module",
    "module, nonce",
    "srcdoc",
@@ -185,8 +185,8 @@
    "own: Function",
    "own: wasm",
    "own: setTimeout",
-   "made-by-own",
-   "own-nonce"
+   "own-nonce",
+   "made-by-own"
   ],
   "self, wasm (header)": [
    "own",
@@ -202,8 +202,8 @@
    "own: eval EvalError",
    "own: Function EvalError",
    "own: wasm",
-   "made-by-own",
-   "own-nonce"
+   "own-nonce",
+   "made-by-own"
   ],
   "nonce (header)": [
    "nonce",
@@ -270,9 +270,9 @@
    "nonce: Function EvalError",
    "nonce: wasm CompileError",
    "nonce: makes a text",
+   "made-by-nonce",
    "own-nonce",
    "module, nonce",
-   "made-by-nonce",
    "srcdoc, nonce"
   ],
   "nonce, strict-dynamic (meta)": [
@@ -282,8 +282,8 @@
    "nonce: Function EvalError",
    "nonce: wasm CompileError",
    "nonce: makes a text",
-   "own-nonce",
    "made-by-nonce",
+   "own-nonce",
    "module, nonce",
    "srcdoc, nonce"
   ],
@@ -343,8 +343,8 @@
    "own: eval EvalError",
    "own: Function EvalError",
    "own: wasm CompileError",
-   "own-nonce",
-   "made-by-own"
+   "made-by-own",
+   "own-nonce"
   ],
   "elements and attributes (header)": [
    "own",
@@ -364,8 +364,8 @@
    "own: Function",
    "own: wasm",
    "own: setTimeout",
-   "made-by-own",
    "own-nonce",
+   "made-by-own",
    "attribute",
    "attribute, hashed"
   ],
@@ -414,8 +414,8 @@
    "own-nonce",
    "module, nonce",
    "made-by-nonce",
-   "srcdoc, nonce",
-   "made-by-own"
+   "made-by-own",
+   "srcdoc, nonce"
   ],
   "two policies (meta)": [
    "before the meta",
@@ -423,13 +423,13 @@
    "nonce: eval EvalError",
    "nonce: Function EvalError",
    "nonce: wasm CompileError",
-   "made-by-nonce",
    "own",
    "own: eval EvalError",
    "own: Function EvalError",
    "own: wasm CompileError",
-   "made-by-own",
+   "made-by-nonce",
    "own-nonce",
+   "made-by-own",
    "module, nonce",
    "srcdoc, nonce"
   ],
@@ -1115,5 +1115,74 @@
   "sandboxed",
   "sandboxed-srcdoc",
   "srcdoc"
- ]
+ ],
+ "saysOfText": {
+  "self (header)": [
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-ag8fg2Ha++RmoiJr7onmEPryQEicMnSrCtK1TCEAIYA='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-Saeq5rqzSd8mCr2wnYQ8rIz03skDRa+UE0juJwdHmOk='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-8w395yZbJ+FkQ2OlJUubIzgcWBwkDLLYbBAvQ8bd3lQ='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-vNECU43qe9dTHwQyO56wp6HhJ7NZPDz6UejhY1rZW9g='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-D8kfjcTJME8lQCHIQty7XhIojve60H4e4SISwJN11/Q='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-83tlPVj97v/Uauno8YAI4a2YJvIizzhTfrw64tqZEGM='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"script-src 'self'\".\n The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-mBdYvMZ4nIqI5VyDUR+87S6ykfxkPxzUkYR7GVtXtHg='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline event handler violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-...'), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-cQha5OZ6UHBKlG/v2/Ynj5b+BJb3DoOarlZZbsLySyQ='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-NyfQAKMaLEbKDJIQQ3nZqoDVnXc54SE0dqb+mMd+220='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Running the JavaScript URL violates the following Content Security Policy directive 'script-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-...'), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. The action has been blocked."
+  ],
+  "nonce (header)": [
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'nonce-good''. Either the 'unsafe-inline' keyword, a hash ('sha256-ag8fg2Ha++RmoiJr7onmEPryQEicMnSrCtK1TCEAIYA='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"script-src 'nonce-good'\".\n The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'nonce-good''. Either the 'unsafe-inline' keyword, a hash ('sha256-F2Z2/mOlatDwFJVywmyBE+N1X0XEmw7/pVldQBq4ef8='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Loading the script 'http://page.test/js/made-by-nonce.js' violates the following Content Security Policy directive: \"script-src 'nonce-good'\". Note that 'script-src-elem' was not explicitly set, so 'script-src' is used as a fallback. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'nonce-good''. Either the 'unsafe-inline' keyword, a hash ('sha256-8w395yZbJ+FkQ2OlJUubIzgcWBwkDLLYbBAvQ8bd3lQ='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'nonce-good''. Either the 'unsafe-inline' keyword, a hash ('sha256-vNECU43qe9dTHwQyO56wp6HhJ7NZPDz6UejhY1rZW9g='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'nonce-good''. Either the 'unsafe-inline' keyword, a hash ('sha256-D8kfjcTJME8lQCHIQty7XhIojve60H4e4SISwJN11/Q='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Loading the script 'http://page.test/js/own.js' violates the following Content Security Policy directive: \"script-src 'nonce-good'\". Note that 'script-src-elem' was not explicitly set, so 'script-src' is used as a fallback. The action has been blocked.",
+   "Executing inline event handler violates the following Content Security Policy directive 'script-src 'nonce-good''. Either the 'unsafe-inline' keyword, a hash ('sha256-...'), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'nonce-good''. Either the 'unsafe-inline' keyword, a hash ('sha256-cQha5OZ6UHBKlG/v2/Ynj5b+BJb3DoOarlZZbsLySyQ='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Running the JavaScript URL violates the following Content Security Policy directive 'script-src 'nonce-good''. Either the 'unsafe-inline' keyword, a hash ('sha256-...'), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. The action has been blocked."
+  ],
+  "hashes of attributes (header)": [
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs=''. Either the 'unsafe-inline' keyword, a hash ('sha256-ag8fg2Ha++RmoiJr7onmEPryQEicMnSrCtK1TCEAIYA='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs=''. Either the 'unsafe-inline' keyword, a hash ('sha256-Saeq5rqzSd8mCr2wnYQ8rIz03skDRa+UE0juJwdHmOk='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs=''. Either the 'unsafe-inline' keyword, a hash ('sha256-8w395yZbJ+FkQ2OlJUubIzgcWBwkDLLYbBAvQ8bd3lQ='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs=''. Either the 'unsafe-inline' keyword, a hash ('sha256-vNECU43qe9dTHwQyO56wp6HhJ7NZPDz6UejhY1rZW9g='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs=''. Either the 'unsafe-inline' keyword, a hash ('sha256-D8kfjcTJME8lQCHIQty7XhIojve60H4e4SISwJN11/Q='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs=''. Either the 'unsafe-inline' keyword, a hash ('sha256-83tlPVj97v/Uauno8YAI4a2YJvIizzhTfrw64tqZEGM='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Loading the script 'http://page.test/js/own.js' violates the following Content Security Policy directive: \"script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs='\". Note that 'script-src-elem' was not explicitly set, so 'script-src' is used as a fallback. The action has been blocked.",
+   "Loading the script 'http://page.test/js/own-nonce.js' violates the following Content Security Policy directive: \"script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs='\". Note that 'script-src-elem' was not explicitly set, so 'script-src' is used as a fallback. The action has been blocked.",
+   "Executing inline event handler violates the following Content Security Policy directive 'script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs=''. Either the 'unsafe-inline' keyword, a hash ('sha256-...'), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs=''. Either the 'unsafe-inline' keyword, a hash ('sha256-cQha5OZ6UHBKlG/v2/Ynj5b+BJb3DoOarlZZbsLySyQ='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs=''. Either the 'unsafe-inline' keyword, a hash ('sha256-NyfQAKMaLEbKDJIQQ3nZqoDVnXc54SE0dqb+mMd+220='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Running the JavaScript URL violates the following Content Security Policy directive 'script-src 'sha256-+3dnqNV8ZWlJB4bhz4cEPIM21LS9gBqaYIN1IUYDFLA=' 'sha256-rsxAi8HQC2QEmFK/pOPcz8rTqb6PAP3Jk66Rf9ucIGs=''. Either the 'unsafe-inline' keyword, a hash ('sha256-...'), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. The action has been blocked."
+  ],
+  "default-src (header)": [
+   "Executing inline script violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-ag8fg2Ha++RmoiJr7onmEPryQEicMnSrCtK1TCEAIYA='), or a nonce ('nonce-...') is required to enable inline execution. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-Saeq5rqzSd8mCr2wnYQ8rIz03skDRa+UE0juJwdHmOk='), or a nonce ('nonce-...') is required to enable inline execution. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-8w395yZbJ+FkQ2OlJUubIzgcWBwkDLLYbBAvQ8bd3lQ='), or a nonce ('nonce-...') is required to enable inline execution. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-vNECU43qe9dTHwQyO56wp6HhJ7NZPDz6UejhY1rZW9g='), or a nonce ('nonce-...') is required to enable inline execution. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-D8kfjcTJME8lQCHIQty7XhIojve60H4e4SISwJN11/Q='), or a nonce ('nonce-...') is required to enable inline execution. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-83tlPVj97v/Uauno8YAI4a2YJvIizzhTfrw64tqZEGM='), or a nonce ('nonce-...') is required to enable inline execution. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+   "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"default-src 'self'\". Note that 'script-src' was not explicitly set, so 'default-src' is used as a fallback.\n The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-mBdYvMZ4nIqI5VyDUR+87S6ykfxkPxzUkYR7GVtXtHg='), or a nonce ('nonce-...') is required to enable inline execution. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+   "Executing inline event handler violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-...'), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-cQha5OZ6UHBKlG/v2/Ynj5b+BJb3DoOarlZZbsLySyQ='), or a nonce ('nonce-...') is required to enable inline execution. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-NyfQAKMaLEbKDJIQQ3nZqoDVnXc54SE0dqb+mMd+220='), or a nonce ('nonce-...') is required to enable inline execution. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+   "Running the JavaScript URL violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-...'), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked."
+  ],
+  "elements and attributes (header)": [
+   "Executing inline script violates the following Content Security Policy directive 'script-src-elem 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-ag8fg2Ha++RmoiJr7onmEPryQEicMnSrCtK1TCEAIYA='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src-elem 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-Saeq5rqzSd8mCr2wnYQ8rIz03skDRa+UE0juJwdHmOk='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src-elem 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-8w395yZbJ+FkQ2OlJUubIzgcWBwkDLLYbBAvQ8bd3lQ='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src-elem 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-vNECU43qe9dTHwQyO56wp6HhJ7NZPDz6UejhY1rZW9g='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src-elem 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-D8kfjcTJME8lQCHIQty7XhIojve60H4e4SISwJN11/Q='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src-elem 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-83tlPVj97v/Uauno8YAI4a2YJvIizzhTfrw64tqZEGM='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src-elem 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-mBdYvMZ4nIqI5VyDUR+87S6ykfxkPxzUkYR7GVtXtHg='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src-elem 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-cQha5OZ6UHBKlG/v2/Ynj5b+BJb3DoOarlZZbsLySyQ='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Executing inline script violates the following Content Security Policy directive 'script-src-elem 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-NyfQAKMaLEbKDJIQQ3nZqoDVnXc54SE0dqb+mMd+220='), or a nonce ('nonce-...') is required to enable inline execution. The action has been blocked.",
+   "Running the JavaScript URL violates the following Content Security Policy directive 'script-src-elem 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-...'), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. The action has been blocked."
+  ]
+ }
 }

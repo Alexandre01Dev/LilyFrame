@@ -97,7 +97,7 @@ pub struct Policy {
     /// Bytes waiting for the page in a world (its inbox; a request's thread waits beyond), and in a socket's send queue.
     pub max_buffered_bytes: usize,
     /// What the page's own Content-Security-Policy lets it connect to (csp.rs), asked at each hop: `op`'s to give.
-    pub connects: super::csp::Connects,
+    pub connects: super::csp::Policies,
     /// `localNetwork: true`: the user's machine and local network for every allowed origin, not only those named.
     pub local_network: bool,
     /// `loopbackPorts`: this machine's loopback (127.0.0.1, ::1, `localhost` when it resolves and connects to the

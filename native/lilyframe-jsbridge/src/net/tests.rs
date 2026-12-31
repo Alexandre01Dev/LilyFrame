@@ -754,6 +754,32 @@ fn security_a_page_from_the_web_connects_where_its_policy_lets_it() {
     assert_eq!([socket(""), socket(&format!("connect-src {at}")), socket(&format!("connect-src ws://127.0.0.1:{}", s.port))], ["[\"open\"]", "[\"error 1006\"]", "[\"open\"]"]);
 }
 
+/// A page's Content-Security-Policy, as its host says it, keeps the texts of its markup that are scripts from being run: an
+/// element's a script puts in, an attribute's, an address's. The console says why, no event does.
+#[test]
+fn security_a_page_from_the_web_runs_the_texts_its_policy_lets_it() {
+    let run = |policies: &str| {
+        let p = Page::web_with("http://page.test/a/index.html", &format!(",\"policies\":{}", crate::json::quote(policies)));
+        let said = p.run(
+            "const put = (text, nonce) => { const s = document.createElement('script'); s.textContent = text; if (nonce) s.nonce = nonce; s.onerror = () => out.push('error'); document.head.append(s); };
+             globalThis.out = []; put(\"out.push('text')\"); put(\"out.push('nonce')\", 'good'); put(\"out.push('bad')\", 'go\\nod');
+             const b = document.createElement('button'); b.setAttribute('onclick', \"out.push('attribute')\"); document.body.append(b); b.click();
+             b.onclick = () => out.push('function'); b.click();
+             const a = document.createElement('a'); a.href = \"javascript:void out.push('address')\"; document.body.append(a); a.click();
+             await new Promise((d) => setTimeout(d, 30)); return out;",
+        );
+        p.assert_no_leak();
+        let refused = p.log.lock().unwrap().console.iter().filter(|l| l.contains("Content Security Policy")).count();
+        (said, refused)
+    };
+    let all = r#"["text","nonce","bad","attribute","function","address"]"#;
+    assert_eq!([run(""), run("script-src 'unsafe-inline'"), run("img-src 'none'")], [(all.to_owned(), 0), (all.to_owned(), 0), (all.to_owned(), 0)]);
+    assert_eq!(run("script-src 'self'"), (r#"["function"]"#.to_owned(), 5));
+    assert_eq!(run("default-src 'self'; style-src 'unsafe-inline'"), (r#"["function"]"#.to_owned(), 5));
+    assert_eq!(run("script-src 'nonce-good'"), (r#"["nonce","function"]"#.to_owned(), 4));
+    assert_eq!(run("script-src 'nonce-good' 'strict-dynamic'"), (r#"["text","nonce","bad","function"]"#.to_owned(), 2));
+}
+
 /// What a page's fetch and XMLHttpRequest say of its address to another origin, over the bridge's own network: what their
 /// policy lets, the request's own, else the page's as its script asks, else its answer's. (Chromium 152's lines, as
 /// unbound-electron's test/fixtures/referrer-policies/chromium.txt has them. It was the page's origin, whatever the policy.)
