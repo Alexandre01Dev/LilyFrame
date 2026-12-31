@@ -1712,6 +1712,10 @@ impl LayoutSource for StagedTree<'_> {
         self.slots[node as usize].node.is_some() && self.styles[node as usize].is_measured()
     }
 
+    fn place_among(&self, node: u32) -> Option<u32> {
+        self.slots[node as usize].node.as_ref().map(|node| node.record_index)
+    }
+
     fn is_replaced(&self, node: u32) -> bool {
         self.slots[node as usize]
             .node
@@ -2507,6 +2511,7 @@ impl UiDocument {
         self.slot_journal.clear();
         self.style_journal.clear();
         self.invalidated.clear();
+        self.engine.begin_batch(self.layout_owed);
         self.layout_needed = false;
         self.free_low_water = self.free.len();
         #[cfg(test)]
@@ -2979,6 +2984,14 @@ impl UiDocument {
     /// Forget the layout results cached for `slot`, once per batch, and remember it: a rollback
     /// forgets again whatever the staged pass computed for it.
     fn invalidate(&mut self, slot: u32) -> Result<(), RetainedError> {
+        self.forget_layouts(slot, flex::pass::Workspace::invalidate)?;
+        // (Forgotten before, for what is in it: it is itself another now.)
+        self.engine.note_changed(slot);
+        Ok(())
+    }
+
+    /// `forget` the cached layouts of `slot`, once per batch.
+    fn forget_layouts(&mut self, slot: u32, forget: impl FnOnce(&mut flex::pass::Workspace, u32)) -> Result<(), RetainedError> {
         self.ensure_marks(slot)?;
         self.layout_needed = true;
         if self.marks[slot as usize].invalidated != self.batch {
@@ -2987,7 +3000,7 @@ impl UiDocument {
                 .map_err(|_| RetainedError::AllocationFailed)?;
             self.marks[slot as usize].invalidated = self.batch;
             self.invalidated.push(slot);
-            self.engine.invalidate(slot);
+            forget(&mut self.engine, slot);
         }
         Ok(())
     }
@@ -2996,6 +3009,7 @@ impl UiDocument {
     /// the batch: its ancestors were invalidated with it, and a move invalidates the new parent's
     /// ancestry, so "invalidated implies every current ancestor invalidated" always holds.
     fn invalidate_ancestry(&mut self, slot: u32) -> Result<(), RetainedError> {
+        self.engine.note_changed(slot);
         let mut current = Some(slot);
         // Bounded even on a corrupted arena: a chain cannot be longer than the arena.
         let mut budget = self.slots.len() + 1;
@@ -3005,7 +3019,7 @@ impl UiDocument {
                 break;
             }
             budget -= 1;
-            self.invalidate(index)?;
+            self.forget_layouts(index, if index == slot { flex::pass::Workspace::invalidate } else { flex::pass::Workspace::invalidate_around })?;
             current = self.slots[index as usize]
                 .node
                 .as_ref()
@@ -3385,6 +3399,18 @@ impl UiDocument {
         }
         while let Some(&top) = self.placement.last() {
             let last = self.placement.len() - 1;
+            if top.only.0 < top.only.1 {
+                self.placement[last].only.0 += 1;
+                self.place_changed(self.engine.changed_child(top.only.0 as usize), &top)?;
+                continue;
+            }
+            if top.altered {
+                // (What the others say of their bounds is known: gone over, none is placed again.)
+                let own = &mut self.placement[last];
+                (own.partly, own.altered, own.child, own.index) = (false, false, self.slots[top.slot as usize].node.as_ref().and_then(|node| node.first_child), 0);
+                (own.bounds, own.fixed, own.absolute) = (Rect::EMPTY.union(top.rect), false, false);
+                continue;
+            }
             match top.child {
                 Some(child)
                     if self.styles[child as usize].layout.display == flex::Display::Contents =>
@@ -3431,6 +3457,18 @@ impl UiDocument {
         Ok(())
     }
 
+    /// Places `child`, which changed inside, in `top`, the rest of which stands.
+    fn place_changed(&mut self, child: u32, top: &Placement) -> Result<(), Failure> {
+        let index = self.staged_node(child)?.record_index;
+        let list = self.engine.children_of(self.engine.record(top.record));
+        let record = *list.get(index as usize).filter(|&&record| self.engine.source_of(self.engine.record(record).node) == child).ok_or(Failure::of(RetainedError::InvalidTree))?;
+        let placed = self.enter(child, (record, index), (top.rect.x, top.rect.y), top.frame, (top.rect.width, top.rect.height), top.depth + 1, top.stuck)?;
+        match placed {
+            Some(frame) => self.push_placement(frame),
+            None => Ok(()),
+        }
+    }
+
     /// `place_tree` is done with the node on top of the placement stack (`top`, popped here): its bounds are stored,
     /// and added to its parent's.
     fn leave_placement(&mut self, top: Placement) -> Result<(), Failure> {
@@ -3450,6 +3488,9 @@ impl UiDocument {
             staged.bounds = top.bounds;
             staged.fixed_inside = top.fixed;
             staged.absolute_inside = top.absolute;
+            if let Some(parent) = self.placement.last_mut() {
+                parent.altered |= parent.partly;
+            }
         }
         let fixed = top.fixed || self.staged_fixed(top.slot);
         let absolute = self.staged_absolute(top.slot, top.absolute);
@@ -3580,6 +3621,9 @@ impl UiDocument {
             depth,
             child: first_child,
             index: outer.index,
+            only: (0, 0),
+            partly: false,
+            altered: false,
             bounds: Rect::EMPTY,
             fixed: false,
             absolute: false,
@@ -3694,7 +3738,24 @@ impl UiDocument {
             && node.unseen == laid_out.unseen()
             && node.record_index == record_index
         {
-            return Ok(None);
+            let Some(changed) = self.engine.opened(slot) else { return Ok(None) };
+            return Ok(Some(Placement {
+                slot,
+                record,
+                rect,
+                depth,
+                child: None,
+                index: 0,
+                only: (changed.start as u32, changed.end as u32),
+                partly: true,
+                altered: false,
+                bounds: node.bounds,
+                fixed: node.fixed_inside,
+                absolute: node.absolute_inside,
+                contents: false,
+                frame: if on_lines(layout) { frame } else { flex::pass::frame::Frame::of(layout) },
+                stuck,
+            }));
         }
         let first_child = node.first_child;
         // (An inline box lays nothing out itself: what it holds is on its container's lines, in its container's frame.)
@@ -3716,6 +3777,9 @@ impl UiDocument {
             depth,
             child: first_child,
             index: 0,
+            only: (0, 0),
+            partly: false,
+            altered: false,
             bounds: Rect::EMPTY.union(rect),
             fixed: false,
             absolute: false,
@@ -3958,6 +4022,7 @@ impl UiDocument {
         for &slot in &self.invalidated {
             self.engine.invalidate(slot);
         }
+        self.engine.take_back();
         #[cfg(feature = "taffy")]
         {
             self.taffy.stale = true;
@@ -5261,6 +5326,13 @@ struct Placement {
     /// The next child to place, and its position among the record's children.
     child: Option<u32>,
     index: u32,
+    /// Those to place in its place, when it is where it was and holds what it held but in them (`Workspace::opened`):
+    /// `Workspace::changed_child`'s, from here to there.
+    only: (u32, u32),
+    /// It has such a list; and one of those reaches elsewhere now, or says something else of itself: all its children tell
+    /// theirs again.
+    partly: bool,
+    altered: bool,
     /// Union of the boxes placed so far in this subtree, and whether a fixed box is below it, or an absolute one
     /// (`Node::absolute_inside`).
     bounds: Rect,

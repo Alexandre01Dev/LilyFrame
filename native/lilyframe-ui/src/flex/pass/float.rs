@@ -142,7 +142,7 @@ impl Exclusions {
         self.all.last_mut()
     }
 
-    fn truncate(&mut self, count: usize) {
+    pub(super) fn truncate(&mut self, count: usize) {
         self.all.truncate(count);
         self.blocks.truncate(self.all.len().saturating_sub(1) / BLOCK);
     }
