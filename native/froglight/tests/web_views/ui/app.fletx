@@ -30,7 +30,7 @@ fun floats() {
 }
 
 export fun App(): Node {
-    const asked: String = location.search.replace("?", "");
+    const asked: String = location.search.substring(1, location.search.length);
     const turned: Bool = asked.contains("turned,");
     six = asked.contains("six,");
     url = asked.replace("turned,", "").replace("six,", "");

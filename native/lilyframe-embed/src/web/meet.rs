@@ -16,7 +16,7 @@ pub struct Document {
     /// The last address, redirects followed.
     pub address: String,
     pub place: Arc<Place>,
-    /// froglight's `--site` (a folder in `place.given()`) and `--page` (the file in it, with `?` and `#`).
+    /// froglight's `--site` (a folder in `place.given()`), and the file in it, with `?` and `#`, which `init` says.
     pub root: PathBuf,
     pub page: String,
     /// The members of INIT that are the document's, in JSON, without the braces around them.
