@@ -185,8 +185,8 @@ fn resource(name: &str) -> bool {
 /// what `fetch` reads and what a script adds (a style sheet, a fragment of HTML, the words of a film).
 const CARRIED: &[&str] = &[
     "js", "mjs", "cjs", "wasm", "webmanifest", "svg", "ico", "png", "gif", "jpg", "jpeg", "webp", "avif", "bmp", "woff", "woff2", "ttf", "otf", "ttc",
-    "wav", "ogg", "mp3", "m4a", "mp4", "webm", "json", "geojson", "txt", "csv", "tsv", "xml", "yaml", "yml", "toml", "md", "css", "html", "htm", "vtt",
-    "pdf", "bin", "glb", "gltf", "hdr",
+    "wav", "ogg", "opus", "mp3", "m4a", "aac", "flac", "weba", "mp4", "m4v", "webm", "json", "geojson", "txt", "csv", "tsv", "xml", "yaml", "yml",
+    "toml", "md", "css", "html", "htm", "vtt", "pdf", "bin", "glb", "gltf", "hdr",
 ];
 
 /// Of them, those a project more often keeps for its tools and for its authors, keys and notes among them, than for its page: in
@@ -1000,7 +1000,7 @@ mod tests {
 
     #[test]
     fn a_bundle_carries_what_a_page_reads() {
-        for name in ["data.json", "words.TXT", "tables/a.csv", "late.css", "part.html", "film.vtt", "app.js"] {
+        for name in ["data.json", "words.TXT", "tables/a.csv", "late.css", "part.html", "film.vtt", "app.js", "sounds/pop.opus", "a.flac", "b.AAC"] {
             assert!(resource(name), "{name}");
             assert!(Application::parse(&example(PAGE, &[DOM, (ASSET, name.as_bytes(), b"x")])).is_ok(), "{name}");
         }
