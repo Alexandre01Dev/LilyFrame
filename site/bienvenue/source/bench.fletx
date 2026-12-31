@@ -25,6 +25,8 @@ const LONG = 5;
 const RUNS = 5;
 /// The other half of the bench: how many elements the page carries (swarm.fletx).
 const SWARM = 9;
+/// Its button, not shown yet: on 31 December 2026, on an M1 Pro, 500 elements left 117 frames a second, 2,000 left 30 and 5,000 left 11. ?count=500 shows it all the same.
+const CROWD = false;
 
 // phase: 0 waits, 1 the three together, 2 one at a time, 3 the figures are there. bet: who the visitor thinks will win. took: the median, in ms (-1: none). low, high: the
 // smallest and the largest. sum: what the three found. wrong: why there is no figure. opened: the sources are there; read: which one, in a narrow window.
@@ -78,7 +80,7 @@ export fun Bench(): Node {
     return <section class={s.bench}>
         <header class={s.head}>
             <h2 class={s.title}>{if (work() == SWARM) tr(fr: "Combien en porte-t-elle ?", en: "How many can it carry?") else tr(fr: "Même travail, trois langages.", en: "Same job, three languages.")}</h2>
-            <div class={s.works} role="group" aria-label={tr(fr: "Le travail", en: "The job")}>{for (w in SHOWN) <button type="button" class={s.work(here: work() == w)} aria-pressed={work() == w} disabled={phase() == 1 || phase() == 2} onClick={fun(e: Event) { picks(w); }}>{works()[w]}</button>}<button type="button" class={s.work(here: work() == SWARM, apart: true)} aria-pressed={work() == SWARM} disabled={phase() == 1 || phase() == 2} onClick={fun(e: Event) { picks(SWARM); }}>{tr(fr: "20 000 lucioles", en: "20,000 fireflies")}</button></div>
+            <div class={s.works} role="group" aria-label={tr(fr: "Le travail", en: "The job")}>{for (w in SHOWN) <button type="button" class={s.work(here: work() == w)} aria-pressed={work() == w} disabled={phase() == 1 || phase() == 2} onClick={fun(e: Event) { picks(w); }}>{works()[w]}</button>}<button type="button" style={{"display": if (CROWD) "block" else "none"}} class={s.work(here: work() == SWARM, apart: true)} aria-pressed={work() == SWARM} disabled={phase() == 1 || phase() == 2} onClick={fun(e: Event) { picks(SWARM); }}>{tr(fr: "20 000 lucioles", en: "20,000 fireflies")}</button></div>
         </header>
         <div class={s.lanes} data-lanes="">{for (i in 0..3) <Row i={i}/>}</div>
         <Swarm/>
