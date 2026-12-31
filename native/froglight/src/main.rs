@@ -6811,6 +6811,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // time, or it would be seen to step back.
         #[cfg(any(target_os = "macos", windows))]
         {
+            view.moved_by_window = leads && lilyframe_host::held::scrolling();
             heard_ahead = None;
             if (behind_window || tall.shown_at.is_some()) && led.is_none() && lilyframe_host::held::scrolling()
                 && let Some(vo) = view_out.as_ref()

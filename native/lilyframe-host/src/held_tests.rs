@@ -382,3 +382,28 @@ fn a_bar_that_blurs_what_is_behind_it_has_the_page_under_it() {
         assert_eq!(there, behind(&drawn, Rect::new(0.0, 0.0, 400.0, 40.0), 0.0), "at {from}");
     }
 }
+
+/// One its window moves is held a window and a half ahead wherever its scroll is, the way it goes: the band the core paints is
+/// moved before that. (Another is held as far as its band goes, half a window at least.)
+#[test]
+fn a_page_its_window_moves_is_held_far_ahead_at_any_scroll() {
+    let page = format!("{LINES}{}", lines(200));
+    for (tag, down) in [("ahead-down", true), ("ahead-up", false)] {
+        let (mut opened, _folder) = opened(tag, &page);
+        let view = &mut opened.view;
+        frame(view);
+        // (Which way is the user's to say, by the wheel.)
+        (view.moved_by_window, view.scrolled_down) = (true, down);
+        view.scroll_now(if down { 600.0 } else { 9000.0 });
+        frame(view);
+        for _ in 0..40 {
+            view.scroll_now(if down { 170.0 } else { -170.0 });
+            frame(view);
+            let (at, far) = (view.scroll_y(), 1.5 * WINDOW.h);
+            let mut picture = view.hold_picture(&mut FakeHost, far, far).expect("held");
+            let to = if down { at + far } else { at - far };
+            picture.move_to(to);
+            assert_eq!(picture.at(), to, "{tag}: from {at}");
+        }
+    }
+}
