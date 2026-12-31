@@ -1,4 +1,5 @@
 // Starts the visit: FrogLight, in the folder "app" beside this program, on the page beside it, which it lets run its own native code. (Windows has no Info.plist to say so.)
+// With the live sites (package-windows.sh, BRIDGE), it starts what holds the window and them: app\window, on unbound-electron and the Node beside it.
 // It writes nothing, unpacks nothing, and asks for no right.
 
 extern "kernel32" {
@@ -6,6 +7,7 @@ extern "kernel32" {
     fun GetShortPathNameW(ref long: List<UInt16>, ref short: List<UInt16>, size: UInt32): UInt32
     fun GetFileAttributesW(ref name: List<UInt16>): UInt32
     fun SetEnvironmentVariableA(name: String, value: String?): Int32
+    fun SetEnvironmentVariableW(ref name: List<UInt16>, ref value: List<UInt16>): Int32
     fun CreateProcessW(ref program: List<UInt16>, ref line: List<UInt16>, a: Pointer?, b: Pointer?, inherit: Int32, flags: UInt32, environment: Pointer?, ref folder: List<UInt16>, ref start: List<Int>, ref made: List<Int>): Int32
     fun CreatePipe(ref read: Int, ref write: Int, ref shared: List<Int>, size: UInt32): Int32
     fun SetHandleInformation(handle: Int, mask: UInt32, flags: UInt32): Int32
@@ -42,15 +44,28 @@ fun own(): List<UInt16> {
     const m: Int = GetShortPathNameW(ref long, ref short, ROOM as UInt32);
     return if (m > 0 && m < folder.length) first(short, m) else folder;
 }
+fun there(path: List<UInt16>): Bool { var p = path; return GetFileAttributesW(ref p) != 4294967295; }
+/// A variable that names a file of the folder.
+fun names(name: String, folder: List<UInt16>, file: String) { var n = wide(name); var f = ended(ends(folder, file)); SetEnvironmentVariableW(ref n, ref f); }
 fun starts() {
-    var folder = ended(ends(own(), "\\app"));
-    var program = ended(ends(first(folder, folder.length - 1), "\\FrogLightApp.exe"));
+    const app = ends(own(), "\\app");
+    var folder = ended(app);
+    const native = "\\electron\\native\\win-x64\\";
+    const sites = there(ended(ends(app, native + "node.exe")));
+    var program = ended(ends(app, if (sites) native + "node.exe" else "\\FrogLightApp.exe"));
     if (program.length - 1 > MOST) { says("The path of this folder is too long for Windows.\n\nMove the folder \"${NAME}\" somewhere nearer, your Downloads or your desktop, then start it again."); return; }
-    if (GetFileAttributesW(ref program) == 4294967295) { says("The folder \"app\" is not beside this program.\n\nIf you opened it from the .zip, extract the whole folder first, then start it again."); return; }
+    if (!there(program)) { says("The folder \"app\" is not beside this program.\n\nIf you opened it from the .zip, extract the whole folder first, then start it again."); return; }
     // What this PC may have set for a development FrogLight stays out of it; no picture of the last visit before the film, and no report of the engine's on the disk when a picture is late.
-    for (n in ["FROG_ENGINE", "FROG_JSBRIDGE", "FROGLIGHT_SWITCHES", "GRAPHIC_ANGLE", "LILYFRAME_CRONET", "LILYFRAME_CACHE"]) { SetEnvironmentVariableA(n, null); }
+    for (n in ["FROG_ENGINE", "FROG_JSBRIDGE", "FROGLIGHT_SWITCHES", "GRAPHIC_ANGLE", "LILYFRAME_CRONET", "LILYFRAME_CACHE", "NODE_OPTIONS", "NODE_PATH", "VISIT_LANG", "VISIT_MORE", "UNBOUND_ELECTRON_FROGLIGHT_ARGS", "UNBOUND_ELECTRON_VIEW_ARGS", "UNBOUND_ELECTRON_JS_FLAGS"]) { SetEnvironmentVariableA(n, null); }
     SetEnvironmentVariableA("FROGLIGHT_STARTUP_SNAPSHOT", "0");
     SetEnvironmentVariableA("FROG_TRACE", "0");
+    if (sites) {
+        names("UNBOUND_ELECTRON_FROGLIGHT", app, native + "froglight.exe");
+        names("FROG_ENGINE", app, native + "Engine.dll");
+        names("FROG_JSBRIDGE", app, native + "lilyframe_jsbridge.dll");
+        names("VISIT", app, "\\page");
+        SetEnvironmentVariableA("UNBOUND_ELECTRON_COMPACT_HEAP", "1");
+    }
     // What it says is kept, to be shown if it stops: a pipe whose end for writing alone is given to it. (SECURITY_ATTRIBUTES: its size, nothing, and yes to that.)
     var reads: Int = 0; var writes: Int = 0;
     var shared: List<Int> = [24, 0, 1];
@@ -59,7 +74,7 @@ fun starts() {
     // STARTUPINFOW, 13 numbers of 8 bytes: its size first; at 7, what is given (0x100: where it reads, writes and says); at 10 to 12, those. PROCESS_INFORMATION: two handles and two numbers.
     var start: List<Int> = [104, 0, 0, 0, 0, 0, 0, 1099511627776, 0, 0, 0, writes, writes];
     var made: List<Int> = [0, 0, 0];
-    var line = wide("FrogLightApp.exe --app --grant froglet-native");
+    var line = wide(if (sites) "node.exe electron\\cli\\unbound-electron.js window" else "FrogLightApp.exe --app --grant froglet-native");
     // 0x08000000: no console.
     const started = CreateProcessW(ref program, ref line, null, null, 1, 134217728, null, ref folder, ref start, ref made);
     const why = GetLastError();
