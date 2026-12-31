@@ -3957,7 +3957,7 @@ impl UiDocument {
             self.document_revision = pending.document_revision;
             self.scene_revision = pending.scene_revision;
             self.staging = false;
-            self.note_changes();
+            self.note_changes(pending.laid_out);
             // Offsets past how far their nodes scroll now come back; removed nodes' go.
             self.clamp_scrolls();
             self.touched.clear();

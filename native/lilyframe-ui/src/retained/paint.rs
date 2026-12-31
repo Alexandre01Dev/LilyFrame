@@ -202,6 +202,8 @@ pub(crate) struct Extent {
     loose: bool,
     /// It holds a stacking context of its own stacking context in another layer than 0 (`Painter::gather`).
     raised: bool,
+    /// It is, or holds, a box of columns.
+    columns: bool,
     /// How many nodes there are in it, itself counted.
     nodes: u32,
 }
@@ -209,7 +211,7 @@ pub(crate) struct Extent {
 impl Default for Extent {
     fn default() -> Extent {
         let nowhere = (f64::INFINITY, f64::NEG_INFINITY);
-        Extent { flow: nowhere, whole: nowhere, layered: false, outlined: false, fixed: false, moved: false, loose: false, raised: false, nodes: 1 }
+        Extent { flow: nowhere, whole: nowhere, layered: false, outlined: false, fixed: false, moved: false, loose: false, raised: false, columns: false, nodes: 1 }
     }
 }
 
@@ -845,9 +847,11 @@ impl UiDocument {
 
     #[inline(never)]
     fn find_extents(&self, extents: &mut Extents) {
-        // (In columns, or in depth, a box's place is not its own matter alone.)
-        let plain = self.multicols == 0 && self.space().is_none();
-        let since = extents.since.filter(|&(_, root)| plain && root == self.root && extents.of.len() <= self.slots.len()).map(|(since, _)| since);
+        // (In depth, a box's place is not its own matter alone. Nor in columns, but only a layout takes it elsewhere there: a
+        // turned box laid nothing out, and an article with its references in columns was gone through whole at each frame of it.)
+        let plain = self.space().is_none();
+        let stands = |since: u32| plain && (self.multicols == 0 || !self.changes.laid_out_since(since));
+        let since = extents.since.filter(|&(since, root)| stands(since) && root == self.root && extents.of.len() <= self.slots.len()).map(|(since, _)| since);
         self.find_extents_since(extents, since);
         #[cfg(test)]
         if since.is_some() && stretches::VERIFY.get() {
@@ -935,6 +939,8 @@ impl UiDocument {
 
     /// `slot`'s extent from its children's.
     fn extent_of(&self, slot: u32, node: &super::Node, of: &[Extent]) -> Extent {
+        #[cfg(test)]
+        EXTENTS_FOUND.set(EXTENTS_FOUND.get() + 1);
         const NOWHERE: (f64, f64) = (f64::INFINITY, f64::NEG_INFINITY);
         let join = |a: (f64, f64), b: (f64, f64)| (a.0.min(b.0), a.1.max(b.1));
         let style = &self.styles[slot as usize];
@@ -950,6 +956,7 @@ impl UiDocument {
         let (mut flow, mut whole) = (set, set);
         let (mut layered, mut outlined, mut fixed, mut moved, mut loose) = (false, style.outline, false, false, false);
         let (mut raised, mut nodes) = (false, 1_u32);
+        let mut columns = self.multicols > 0 && super::multicol_container(style);
         let mut child = node.first_child;
         let mut count = self.live_count;
         while let Some(c) = child {
@@ -960,6 +967,7 @@ impl UiDocument {
                 _ => of[c as usize].raised,
             };
             nodes = nodes.saturating_add(of[c as usize].nodes);
+            columns |= of[c as usize].columns;
             if layout.display != Display::None {
                 let inside = &of[c as usize];
                 if layer == Layer::Flow {
@@ -999,7 +1007,7 @@ impl UiDocument {
         moved |= self.space().is_some_and(|space| space.plane(slot).is_some());
         fixed |= style.layout.position == Position::Fixed;
         moved |= style.layout.position == Position::Sticky;
-        Extent { flow, whole, layered, outlined, fixed, moved, loose, raised, nodes }
+        Extent { flow, whole, layered, outlined, fixed, moved, loose, raised, columns, nodes }
     }
 
     pub fn paint(&self, sink: &mut impl PaintSink) -> PaintCounts {
@@ -3718,6 +3726,8 @@ thread_local! {
     pub(crate) static LAYER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Paints take `layers_by_walks`, the walk of a context for each of its layers: what `layers_of` is checked against.
     pub(crate) static LAYERS_BY_WALKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The extents found (`UiDocument::extent_of`).
+    pub(crate) static EXTENTS_FOUND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times more a paint may go through the document for parts, in place of its own (`Counting::passes`).
     pub(crate) static PARTS_PASSES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }

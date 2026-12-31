@@ -6,6 +6,8 @@ use super::{Rect, UiDocument};
 
 #[derive(Debug, Default)]
 pub(crate) struct Changes {
+    /// When a layout was last committed: columns may have taken a box elsewhere then, though nothing of its own changed.
+    laid_out: u32,
     /// The changes counted so far: commits, and scrolls.
     now: u32,
     /// By slot: when its own style or box last changed, and when anything in it did, itself included.
@@ -15,6 +17,11 @@ pub(crate) struct Changes {
 impl Changes {
     pub(crate) fn now(&self) -> u32 {
         self.now
+    }
+
+    /// Whether a layout was committed after `since`.
+    pub(crate) fn laid_out_since(&self, since: u32) -> bool {
+        self.laid_out > since
     }
 
     /// When `slot`'s own style or box last changed (a slot not counted: now).
@@ -60,9 +67,13 @@ impl UiDocument {
         self.changes.begin(self.slots.len())
     }
 
-    /// Counts the batch just committed among the changes, its journal still there: each slot it touched, and those around.
-    pub(super) fn note_changes(&mut self) {
+    /// Counts the batch just committed among the changes, its journal still there: each slot it touched, and those around;
+    /// `laid_out`: a layout of its came with it.
+    pub(super) fn note_changes(&mut self, laid_out: bool) {
         let counted = self.begin_change();
+        if laid_out {
+            self.changes.laid_out = self.changes.now;
+        }
         for index in 0..self.touched.len() {
             let slot = self.touched[index];
             self.weigh_text(slot);

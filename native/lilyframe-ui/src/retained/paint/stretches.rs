@@ -122,9 +122,8 @@ impl Stretches {
         if LAYERS_BY_WALKS.with(|walks| walks.get()) {
             return Stretches::default();
         }
-        // (Columns draw a box in parts, the list's budgets shared out among them.)
-        all.on = document.multicols == 0;
-        if all.at != at || !all.on {
+        all.on = true;
+        if all.at != at {
             all.keep_only(|_| false);
             all.at = at;
         }
@@ -370,20 +369,28 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
     }
 
-    /// Whether nothing changed after `change` in `current`, nor of the boxes around it themselves.
+    /// Whether nothing changed after `change` in `current`, nor of the boxes around it themselves; in a document with columns,
+    /// whether nothing was laid out either.
     fn stands(&self, current: u32, depth: usize, change: u32) -> bool {
         let changes = &self.document.changes;
-        changes.within(current) <= change && self.frames[..=depth].iter().all(|frame| changes.own(frame.slot) <= change)
+        (self.document.multicols == 0 || !changes.laid_out_since(change))
+            && changes.within(current) <= change
+            && self.frames[..=depth].iter().all(|frame| changes.own(frame.slot) <= change)
     }
 
     /// What tells a stretch; None for a box that has none: a small one, one of its container's lines, one drawn in depth or
-    /// out of the clips it is in.
+    /// out of the clips it is in, one that holds columns or is in some (they draw a box in parts, the list's budgets shared out
+    /// among them all).
     fn key_of(&self, current: u32, depth: usize, turn: Turn) -> Option<Key> {
         if !self.stretches.on || self.part.is_some() || self.hidden() {
             return None;
         }
-        let extent = self.extents.of.get(current as usize).filter(|extent| extent.nodes >= FROM)?;
+        let extent = self.extents.of.get(current as usize).filter(|extent| extent.nodes >= FROM && !extent.columns)?;
         if self.space.is_some() && extent.moved || self.document.in_lines(current) {
+            return None;
+        }
+        let holds_it_in_columns = |frame: &Frame| super::super::multicol_container(&self.document.styles[frame.slot as usize]);
+        if self.document.multicols > 0 && self.frames[..=depth].iter().any(holds_it_in_columns) {
             return None;
         }
         let frame = &self.frames[depth];
