@@ -36,6 +36,11 @@ pub fn gl_current() -> bool {
     ENGINE.get().is_some()
 }
 
+/// Whether this process draws into surfaces its window shows.
+pub fn can_draw() -> bool {
+    gl_current()
+}
+
 /// What tells the window a page host's surfaces came from it: here they are found by their link's own name.
 pub struct SurfaceSender;
 
