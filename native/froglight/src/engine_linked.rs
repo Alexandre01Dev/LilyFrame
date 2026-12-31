@@ -207,7 +207,7 @@ mod tests {
         for source in sources {
             // `b"name\0"`, and `sym!("name", …)`.
             for (start, end) in [("b\"", "\\0\""), ("sym!(\"", "\"")] {
-                asked.extend(source.split(start).skip(1).filter_map(|s| s[word(s)..].starts_with(end).then(|| &s[..word(s)])));
+                asked.extend(source.split(start).skip(1).filter_map(|s| (word(s) > 0 && s[word(s)..].starts_with(end)).then(|| &s[..word(s)])));
             }
         }
         // The functions of the table `engine! { … }`, asked as it is loaded.
