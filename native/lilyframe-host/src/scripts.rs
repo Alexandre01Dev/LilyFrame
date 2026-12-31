@@ -87,6 +87,10 @@ use crate::view::View;
 use lilyframe_compiler::compiler::UsedBox;
 use lilyframe_compiler::site::{AskedAs, asking};
 
+/// How long each call of a page's scripts may run once it is loaded, in milliseconds of a processor given to their thread: past it,
+/// its window has been still for longer than anyone waits. (A page of the web, in a process of its own, has no limit.)
+pub const ENTRY_MS: u32 = 2000;
+
 /// A world of the JS bridge, as a host binds it (FrogLight loads `lilyframe_jsbridge.dll`).
 pub trait JsWorld {
     /// `lfjs_call(name, arg)`: the function's text on success, its error otherwise.
@@ -101,7 +105,7 @@ pub trait JsWorld {
     fn loads_bytecode_files(&self) -> bool {
         false
     }
-    /// `lfjs_set_budget`: how long a call may run, in milliseconds (a world that cannot say ignores it).
+    /// `lfjs_set_budget`: how long a call may run, in milliseconds of a processor (a world that cannot say ignores it).
     fn set_budget(&mut self, _ms: u32) {}
     /// `lfjs_trim`: hints the JS engine to compact its heap when idle.
     fn trim(&mut self) {}

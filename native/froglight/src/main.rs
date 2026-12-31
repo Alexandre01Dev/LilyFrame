@@ -2701,7 +2701,7 @@ fn wake_page(
     view.opens_pages = true;
     let size = (view.bounds.w as f64, view.bounds.h as f64);
     let mut scripts = lilyframe_host::scripts::Scripts::start_with_preload(&mut world, view, &dom, &[], size, live, "", grants.clone(), None);
-    world.set_budget(250);
+    world.set_budget(lilyframe_host::scripts::ENTRY_MS);
     // (Loaded and laid out, as the page its user sees: the input finds what it is over, and what it does comes after the
     // page's own start.)
     scripts.frame(&mut world, view);
@@ -6666,7 +6666,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     if let Some(ew) = electron_window.as_mut() {
                         ew.page_started(!s.reads_page() && !view.frames_coming());
                     }
-                    w.set_budget(250);
+                    w.set_budget(lilyframe_host::scripts::ENTRY_MS);
                     println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
                     trace("scripts started");
                     // The DOM's JSON and the bytecode are in the JS world now: given back.
