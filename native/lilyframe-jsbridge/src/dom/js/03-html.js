@@ -70,6 +70,25 @@
       Object.defineProperty(cls.prototype, prop, { get: d.get, set: d.set, enumerable: true, configurable: true });
     }
   }
+  // ARIA's attributes as properties of every element (ARIA 1.3, "ARIA reflection"; the list is Chrome 152's, tests/aria.json):
+  // strings, null for one that is not there; null or undefined takes it away, and no value is checked. (Those whose value is an
+  // element or a list of them, `ariaLabelledByElements` and seven more, are not here.)
+  const ARIA = (
+    'Atomic AutoComplete Busy BrailleLabel BrailleRoleDescription Checked ColCount ColIndex ColSpan Current Description ' +
+    'Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation ' +
+    'Placeholder PosInSet Pressed ReadOnly Relevant Required RoleDescription RowCount RowIndex RowSpan Selected SetSize ' +
+    'Sort ValueMax ValueMin ValueNow ValueText ColIndexText RowIndexText'
+  ).split(' ').map((name) => 'aria' + name).concat('role');
+  // `read`: its value of what has it; `write`: its new one, null for none.
+  function ariaProperties(to, read, write) {
+    for (const name of ARIA) {
+      const own = { get [name]() { return read(this, name); }, set [name](v) { write(this, name, v === null || v === undefined ? null : String(v)); } };
+      Object.defineProperty(to, name, Object.getOwnPropertyDescriptor(own, name));
+    }
+    return to;
+  }
+  const ariaAttribute = (name) => (name === 'role' ? name : 'aria-' + name.slice(4).toLowerCase());
+  ariaProperties(Element.prototype, (e, name) => getA(e[ID], ariaAttribute(name)), (e, name, v) => { if (v === null) removeA(e[ID], ariaAttribute(name)); else setA(e[ID], ariaAttribute(name), v); });
   // An enumerated attribute: its keywords (the first the canonical form of each), the missing and invalid defaults.
   function enumerated(cls, prop, attr, keywords, missing = '', invalid = missing) {
     Object.defineProperty(cls.prototype, prop, {
@@ -568,7 +587,6 @@
   // a declaration is a proxy reading them from this table (one table, not a getter and setter per property).
   const CSS_NAMES = new Map();
   for (const p of CSS_PROPERTIES) {
-    if (p === 'float') continue;
     CSS_NAMES.set(camel(p), p);
     if (p.startsWith('-webkit-')) CSS_NAMES.set('W' + camel(p).slice(1), p);
     if (p.includes('-')) CSS_NAMES.set(p, p);
@@ -1183,16 +1201,31 @@
     try { const states = new CustomStateSet(); customStates.set(states, [id, new Set()]); return states; } finally { makingStates = false; }
   }
   const internals = new WeakMap(); // element's wrapper -> its ElementInternals
+  const internalsOf = new WeakMap(); // ElementInternals -> [its element, its states, what it says of its role and state (a Map)]
+  let makingInternals = false;
+  // (Its part in a form is not done: what it is told of a value or a validity goes nowhere.)
+  class ElementInternals {
+    constructor() { if (!makingInternals) throw new TypeError("Failed to construct 'ElementInternals': Illegal constructor"); }
+    get form() { return wrap(formOwner(internalsOf.get(this)[0])); }
+    get willValidate() { return false; }
+    get validity() { return validityOf(internalsOf.get(this)[0]); }
+    get validationMessage() { return ''; }
+    get labels() { return staticList([]); }
+    get states() { return internalsOf.get(this)[1]; }
+    get shadowRoot() { const sr = shadowOf.get(internalsOf.get(this)[0]); return sr ? wrap(sr) : null; }
+    checkValidity() { return true; }
+    reportValidity() { return true; }
+    setFormValue(value) {}
+    setValidity(flags) {}
+  }
+  // (Kept there: no attribute of its element's is written.)
+  ariaProperties(ElementInternals.prototype, (i, name) => internalsOf.get(i)[2].get(name) ?? null, (i, name, v) => internalsOf.get(i)[2].set(name, v));
   function attachInternals(id) {
     if (internals.has(wrap(id))) throw fail('NotSupportedError', 'ElementInternals were already attached.');
-    const i = {
-      get shadowRoot() { const sr = shadowOf.get(id); return sr ? wrap(sr) : null; },
-      get form() { return wrap(formOwner(id)); },
-      setFormValue() {}, setValidity() {}, checkValidity: () => true, reportValidity: () => true,
-      get validity() { return validityOf(id); }, validationMessage: '', willValidate: false,
-      get labels() { return staticList([]); },
-      states: statesFor(id),
-    };
+    makingInternals = true;
+    let i;
+    try { i = new ElementInternals(); } finally { makingInternals = false; }
+    internalsOf.set(i, [id, statesFor(id), new Map()]);
     perNode(internals, id, () => i);
     return i;
   }
