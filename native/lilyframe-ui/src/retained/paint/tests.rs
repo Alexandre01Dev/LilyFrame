@@ -22614,6 +22614,36 @@ fn a_right_to_left_container_s_columns_go_from_its_right() {
     assert_eq!(lines, Some(([60.0, 0.0, 50.0, 100.0], vec![LineShift { from: 3, dx: -60.0, dy: -60.0 }])));
 }
 
+/// A block the columns break between its lines keeps, for the painter, the rooms its lines had beside a float: two columns 50
+/// wide and 40 high, a float 30 wide and 40 high, a block of six inline-blocks 20 by 20 beside it. One a line at the right of
+/// the float, then two a line in the second column, where no float is (Chromium 152). Without them the painter broke a text
+/// there as wide as the column, over the float.
+#[test]
+fn a_block_broken_beside_a_float_keeps_the_room_of_its_lines() {
+    use crate::flex::{Float, Multicol, contain, multicol_flags};
+    let (mut page, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(110.0, 40.0);
+    container.layout.column_gap = Length::Points(10.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut float = static_block(30.0, 40.0);
+    float.layout.float = Float::Left;
+    let mut item = static_block(20.0, 20.0);
+    item.layout.display = Display::FlowRoot;
+    item.layout.inline = true;
+    item.layout.contain = contain::SIZE;
+    let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), float), insert(Some(1), column_block(None))];
+    operations.extend((0..6).map(|_| insert(Some(3), item.clone())));
+    let ids = apply(&mut page, &operations, "");
+    let placed: Vec<(f64, f64)> = rects_of(&page, &ids)[4..].iter().map(|r| (r.0, r.1)).collect();
+    assert_eq!(placed, [(30.0, 0.0), (30.0, 20.0), (60.0, 0.0), (80.0, 0.0), (60.0, 20.0), (80.0, 20.0)]);
+    let identity = page.slots[ids[3].slot() as usize].node.and_then(|node| node.layout).expect("the block's layout");
+    assert!(page.engine.column_lines(identity.era, identity.children).is_some(), "broken between its lines");
+    let rooms = page.engine.run_lines(identity.era, identity.children, ids[4].slot()).map(|(rooms, _)| rooms.iter().map(|r| (r[0], r[1])).collect::<Vec<_>>());
+    assert_eq!(rooms.as_deref().map(|rooms| rooms[0]), Some((30.0, 20.0)), "{rooms:?}");
+}
+
 /// Columns in a vertical writing mode split boxes in its block direction, as a horizontal container's split them in
 /// theirs (`Pass::columns_mode`; Chromium 152, probed): a container 100 wide and 110 high in two columns 50 high, 10
 /// apart, filled in turn, holding blocks 60, 60 and 30 wide (their block size). In `vertical-rl` the first is at the

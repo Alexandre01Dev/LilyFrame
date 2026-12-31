@@ -7146,7 +7146,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
             }
             if !in_place {
-                self.ws.records[record as usize].children = start as u32;
+                self.ws.placed_anew(record, start as u32)?;
                 if in_inline {
                     self.ws.share_inline_block(from as u32, start as u32)?;
                 }
@@ -8911,8 +8911,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         }
                     }
                 }
-                let record = &mut self.ws.records[current as usize];
-                record.children = start as u32;
+                self.ws.placed_anew(current, start as u32)?;
                 if boxes[index].holds_runs && moved {
                     // Its runs' lines are broken again in its first column, as wide as its content box (`ColumnRun`).
                     let laid = self.ws.records[current as usize];
@@ -9236,7 +9235,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             start: shifts as u32,
             count: (self.ws.column_shifts.len() - shifts) as u32,
         });
-        self.ws.records[laid_box.record as usize].children = start as u32;
+        self.ws.placed_anew(laid_box.record, start as u32)?;
         Ok(())
     }
 }

@@ -1403,6 +1403,20 @@ impl Workspace {
         share_sorted(&mut self.box_fragments, from, |of| of.children, |of| multicol::BoxFragments { children: to, ..of })
     }
 
+    /// A record whose children the columns placed again, from `to` on: its layout identity is another. The rooms its lines had
+    /// beside floats go on with it, for the painter to break the same lines (without them it broke them as wide as the column,
+    /// over the float).
+    pub(super) fn placed_anew(&mut self, record: u32, to: u32) -> Result<(), PassError> {
+        let from = std::mem::replace(&mut self.records[record as usize].children, to);
+        for index in 0..self.float_lines.len() {
+            let lines = self.float_lines[index];
+            if lines.children == from {
+                push(&mut self.float_lines, float::FloatLines { children: to, ..lines })?;
+            }
+        }
+        Ok(())
+    }
+
     /// `share_painter_tables` for an inline box: the containing block it is (`inline_blocks`), found without a walk.
     pub(super) fn share_inline_block(&mut self, from: u32, to: u32) -> Result<(), PassError> {
         // (In the order of their children, so found without a walk; the copy's are after every other's.)
