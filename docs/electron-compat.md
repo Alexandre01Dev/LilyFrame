@@ -1336,8 +1336,8 @@ window's INIT carries the schemes registered `standard` and `secure`; the host p
   Fluxer's router replaces `/channels/@me` by `/login` with `history.replaceState`, which threw a `SecurityError`
   while every custom scheme had an opaque origin. Another host of the same scheme is another origin.
 - A page of a **secure** scheme is a secure context (`isSecureContext`, `crypto.subtle`).
-- `supportFetchAPI` and `corsEnabled` say what a page **of the web** may fetch of the app's scheme, which is another origin's to
-  it: nothing without the first, nothing it reads without both and an `Access-Control-Allow-Origin` in the handler's answer
+- `supportFetchAPI` and `corsEnabled` say what a page that is not the app's own may fetch of its scheme (a page of the web, a sandboxed
+  one or a `data:` one whoever made it), which is another origin's to it: nothing without the first, nothing it reads without both and an `Access-Control-Allow-Origin` in the handler's answer
   (a `no-cors` fetch is opaque), nothing its own server redirects there. Before, it read all the handler answered. Electron's
   documentation gives the privileges and that each is false unless said; that CORS holds for the answer is Chromium's rule for
   any such scheme, not recorded from Electron. `webSecurity: false` turns it off.
