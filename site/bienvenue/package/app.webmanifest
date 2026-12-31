@@ -5,5 +5,5 @@
   "display_override": ["window-controls-overlay"],
   "background_color": "#07161B",
   "theme_color": "#07161B",
-  "inspector": false
+  "inspector": true
 }

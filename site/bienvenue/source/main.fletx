@@ -5,7 +5,8 @@ import frog.{Seated};
 import board.{Board};
 import gestures.{Gestures};
 import film.{Film};
-import bar.{Bar};
+import bar.{Bar, asks};
+import sound.{sfx};
 import sites.{Sites, sitesThere};
 import bench.{Bench};
 import world.{World};
@@ -18,14 +19,28 @@ import visit.{awaken, onward, go, skips, plays};
 fun Lash(): Node {
     return <svg class={s.lash} aria-hidden="true"><path data-tongue="" fill="none" stroke="#FF6F61" stroke-width="10" stroke-linecap="round" opacity="0"/><circle data-tip="" r="10" fill="#FF6F61" opacity="0"/><circle data-spark="" data-spot="" r="9" fill="#FFCF5C" opacity="0"/></svg>;
 }
+/// The key that opens the inspector, LilyFrame's own: it sinks under the finger, and a press on it does what the key does.
+fun Proof(): Node {
+    return <div class={s.proof} data-proof="" id="proof" style={{"display": if (showsHow()) "flex" else "none"}}>
+        <h2 class={s.claim}><span class={s.all}>{tr(fr: "TOUT", en: "ALL")}</span>{tr(fr: " est en HTML", en: " of this is")}<br/>{tr(fr: "et en CSS.", en: "HTML and CSS.")}</h2>
+        <div class={s.how}>
+            <button type="button" class={s.cap} data-cap="" id="key-f12" aria-label={tr(fr: "Ouvrir l’inspecteur", en: "Open the inspector")} onClick={fun(e: Event) { asks("inspector"); }}>{"F12"}</button>
+            <p class={s.dare}>{tr(fr: "Ne nous croyez pas sur parole.", en: "Don’t take our word for it.")}{if (onMac()) <span class={s.other}>{tr(fr: "ou ⌥⌘I", en: "or ⌥⌘I")}</span>}</p>
+        </div>
+    </div>;
+}
+/// (in the canvas version what one would find with F12 is a canvas: there it is not said)
+fun showsHow(): Bool { return !location.search.contains("canvas"); }
+fun onMac(): Bool { return location.search.contains("mac") || document.documentElement.hasAttribute("data-mac"); }
 fun Flat(): Node {
     const name = "LılyFrame";
     return <div class={s.scene} data-scene="1">
         <div class={s.water} data-water="">{for (i in 0..5) <i class={s.streak} data-streak=""></i>}<i class={s.ring} data-ring=""></i></div>
-        <div class={s.title} data-title="">{for (i in 0..name.length) <span class={s.letter} data-letter="">{name.substring(i, 1)}</span>}<i class={s.footLine} data-base=""></i></div>
+        <div class={s.title} data-title="" id="big-word">{for (i in 0..name.length) <span class={s.letter} data-letter="" id={"letter-" + (if (i == 1) "i" else name.substring(i, 1))}>{name.substring(i, 1)}</span>}<i class={s.footLine} data-base=""></i></div>
         <span class={s.welcome} data-welcome="">{tr(fr: "Bienvenue dans", en: "Welcome to")}</span>
-        <div class={s.seat} data-seat=""><Seated/></div>
+        <div class={s.seat} data-seat="" id="lily-frog"><Seated/></div>
         <Lash/>
+        <Proof/>
     </div>;
 }
 

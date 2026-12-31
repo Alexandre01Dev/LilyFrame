@@ -48,7 +48,7 @@ exports.sites = (win) => {
     page.on('did-start-navigation', (event, next, same, main) => { if (main && !same) says({ busy: true }) })
     page.on('compiled', ({ from, reused, total, ms }) => says({ compiled: { from, reused, total, ms } }))
     page.on('did-finish-load', () => says({ busy: false }))
-    page.on('did-fail-load', (event, code, why, address, main) => { if (main && code !== -3) says({ busy: false, failed: String(why || code) }) })
+    page.on('did-fail-load', (event, code, why, address, main) => { if (main && code !== -3) says({ busy: false, failed: String(why || code), url: address || page.getURL() }) })
     page.on('page-title-updated', () => says({}))
     page.on('focus', () => says({ focus: true }))
     win.contentView.addChildView(view)

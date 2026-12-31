@@ -4,6 +4,7 @@ import sums.{mix, held, sine, cosine, grown, ease, px, Spring};
 import colour.{painted, between};
 import words.{say, lineNow};
 import stage.{stage, Stage, set, style, moved};
+import sound.{sfx};
 import frog.{Frog, Pose};
 
 // Flat colours and one large word. The yellow dot hops, faster and faster; each hop throws up a letter and lights the scene a little more. Then it comes back and sits
@@ -73,7 +74,20 @@ var ringAt: Float = -9.0;
 fun one(q: String): Element? { return box?.querySelector(q); }
 fun all(q: String): List<Element> { const b = box; if (b == null) { const none: List<Element> = []; return none; }; return b.querySelectorAll(q); }
 
+/// « ALL of this is HTML and CSS », once the word is there.
+fun proves(so: Bool) { const e = one("[data-proof]"); if (e != null) { style(e, "opacity", if (so) "1" else "0"); style(e, "transform", if (so) "translate(0px, 0px)" else "translate(0px, 46px)"); } }
+/// The window is suddenly narrower: the inspector has opened beside her. She looks at it, and it is said what one can do there.
+fun beside(before: Float) {
+    if (before < 2.0 || stage().w > before - 180.0 || !written) { return; }
+    fright = time;
+    idle = time;
+    beside_ = time;
+    sfx("croak");
+    say("opened");
+}
+var beside_: Float = -99.0;
 export fun flatSize() {
+    beside(w);
     const title = one("[data-title]");
     const foot = one("[data-base]");
     if (title == null || foot == null) { return; }
@@ -91,7 +105,8 @@ export fun flatSize() {
     horizon = h * 0.6;
     base = horizon - size * 0.24;
     const own = title.getBoundingClientRect();
-    const down: Float = Float(foot.getBoundingClientRect().bottom) - Float(own.top);
+    // (where the letters stand in their line: Fira's own measures, for a line as high as the letters. LilyFrame measures an empty piece at the top of its line, not on it)
+    const down: Float = size * 0.835;
     const left: Float = side - size * 0.075;
     for (i in 0..letters.length) {
         const l = letters[i];
@@ -176,7 +191,10 @@ fun act(t: Float, dt: Float) {
     var tilt: Float = -11.0 + 3.0 * sine(t * 0.7);
     var ex: Float = 6.0 + 8.0 * sine(t * 0.43);
     var ey: Float = -2.0 + 5.0 * sine(t * 0.61);
-    if (looks) {
+    // (what has opened is on her right)
+    const sees: Bool = time - beside_ < 3.2;
+    if (sees) { ex = 17.0; ey = -4.0; tilt = -4.0; }
+    if (looks && !sees) {
         const a: Float = math.atan2(dotY.v - pageY(f.pointY(420.0, 190.0)), dotX.v - pageX(f.pointX(420.0, 190.0)));
         const aim: Float = held(a * 57.29578 + 11.0, -44.0, 22.0);
         tilt = if (hunts) aim else mix(-11.0, aim, 0.7);
@@ -302,7 +320,7 @@ export fun flatLive(dt: Float) {
         style(ring, "opacity", (1.0 - ease(0.4, 1.2, age)).toFixed(3));
         style(ring, "transform", moved(ringX - 100.0, ringY - horizon - 30.0) + " scale(" + (0.1 + 1.5 * (1.0 - grown(-age * 3.2))).toFixed(3) + ")");
     }
-    if (!written && (stage().calm || t > READ)) { written = true; if (!stage().calm) { say("flat"); }; idle = t; }
+    if (!written && (stage().calm || t > READ)) { written = true; proves(true); if (!stage().calm) { say("flat"); }; idle = t; }
     stage().dotX = if (t < FALLS + 0.02) letters[0].x else homeX;
     stage().dotY = if (t < FALLS + 0.02) 0.0 else homeY;
     // left alone, she cannot resist
@@ -334,6 +352,7 @@ export fun flatSkip() {
 export fun flatEnter() {
     time = if (stage().calm) READ else FALLS;
     written = false;
+    proves(false);
     caught = -1.0;
     gives = -1.0;
     holds = false;

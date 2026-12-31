@@ -6,6 +6,9 @@ include std.dom;
 store { french: Bool = false; line: String = ""; seen: Bool = false; written: Bool = false; scene: Int = 0; clip: Int = 0; open: Bool = false; thin: Bool = false }
 
 export fun tr(fr: String, en: String): String { return if (french()) fr else en; }
+/// What is said of the sites' scrolling, in French and in English. Empty both the day it is no longer true: the line then goes from the scene and from the card.
+const SOON: List<String> = ["Le défilement va encore gagner en fluidité. La fidélité des pages est passée d’abord.", "Scrolling will get smoother. Getting the pages right came first."];
+export fun soon(): String { return tr(fr: SOON[0], en: SOON[1]); }
 export fun inFrench(): Bool { return french(); }
 export fun speak(fr: Bool) {
     setFrench(fr);
@@ -30,7 +33,7 @@ export fun nowWritten() { setWritten(true); }
 
 /// The order in which one sees them.
 /// (the live pages are for a window that can show them)
-export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 0, 9, 10, 11, 2, 3, 5, 4, 8, 12, 7] else [6, 0, 9, 10, 11, 2, 3, 5, 4, 8, 12]; }
+export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 0, 1, 9, 10, 11, 2, 3, 5, 4, 8, 12, 7] else [6, 0, 1, 9, 10, 11, 2, 3, 5, 4, 8, 12]; }
 export fun sceneNow(): Int { return scene(); }
 export fun nowScene(i: Int) { setScene(i); }
 export fun hush() { turn = turn + 1; setSeen(false); }
@@ -54,6 +57,7 @@ export fun sentence(): String {
     if (k == "touch-all") { return tr(fr: "Touchez à tout.", en: "Touch everything."); }
     if (k == "again") { return tr(fr: "Et les autres ?", en: "Now the others."); }
     if (k == "springs") { return tr(fr: "Ça détend, non ?", en: "Oddly calming, isn’t it?"); }
+    if (k == "opened") { return tr(fr: "La voilà. Changez-lui sa couleur.", en: "There she is. Change her colour."); }
     if (k == "flat") { return tr(fr: "Essayez d’attraper le point.", en: "Try to catch the dot."); }
     if (k == "jump") { return tr(fr: "Raté. Cliquez, pour voir.", en: "Nope. Now click somewhere."); }
     if (k == "pixels") { return tr(fr: "Elle a faim. Cliquez sur une luciole.", en: "She’s hungry. Click a firefly."); }
@@ -75,6 +79,8 @@ export fun sentence(): String {
     if (k == "petals") { return tr(fr: "Un par un.", en: "One by one."); }
     if (k == "bloom") { return tr(fr: "Faites-la tourner.", en: "Now give it a spin."); }
     if (k == "name") { return tr(fr: "Écrivez, puis soufflez dessus.", en: "Type it, then brush it away."); }
+    if (k == "under") { return tr(fr: "C’est la page. Changez une ligne.", en: "This is the page. Change a line."); }
+    if (k == "hey") { return tr(fr: "Elle n’a pas apprécié.", en: "She did not like that."); }
     if (k == "bench") { return tr(fr: "Pariez sur un têtard.", en: "Bet on a tadpole."); }
     if (k == "racing") { return tr(fr: "Les trois tournent vraiment, ici.", en: "All three are really running, right here."); }
     if (k == "timing") { return tr(fr: "On les reprend un par un.", en: "Now each one alone."); }

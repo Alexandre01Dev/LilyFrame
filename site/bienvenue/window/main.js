@@ -8,12 +8,14 @@ const visit = process.env.VISIT ?? join(__dirname, '../built'), native = existsS
 app.whenReady().then(() => {
   // (for this window alone, which shows our own page: never for a page of the web)
   if (native) process.env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = JSON.stringify(['--grant', 'froglet-native'])
-  const win = new BrowserWindow({ width: 1280, height: 800, minWidth: 420, minHeight: 420, frame: false, backgroundColor: '#07161B' })
+  const win = new BrowserWindow({ width: 1280, height: 800, minWidth: 420, minHeight: 420, frame: false, backgroundColor: '#07161B', webPreferences: { devTools: true } })
   const does = { close: () => win.close(), minimize: () => win.minimize(), zoom: () => win.isMaximized() ? win.unmaximize() : win.maximize() }
   does.maximize = does.zoom
+  // (our own page alone: F12, or the key drawn in its second scene, opens LilyFrame's inspector on it)
+  does.inspector = () => win.webContents.toggleDevTools()
   ipcMain.on('window', (event, what) => { if (event.sender === win.webContents) does[what]?.() })
   win.webContents.on('page-title-updated', (event, title) => { if (title.startsWith('window:')) does[title.slice(7)]?.() })
   if (native) require('./sites.cjs').sites(win)
-  win.loadFile(join(visit, native ? 'app.html' : 'index.html'), { search: 'window' + (native ? '&sites' : '&title') + '&lang=' + (process.env.VISIT_LANG ?? 'en') + (process.env.VISIT_MORE ?? '') })
+  win.loadFile(join(visit, native ? 'app.html' : 'index.html'), { search: 'window' + (native ? '&sites' : '&title') + '&lang=' + (process.env.VISIT_LANG ?? 'en') + (process.platform === 'darwin' ? '&mac' : '') + (process.env.VISIT_MORE ?? '') })
 })
 app.on('window-all-closed', () => app.quit())

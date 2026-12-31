@@ -10,7 +10,7 @@ import sound.{isLoud, loudly};
 
 /// In a window of its own the page has buttons for it; in a browser the browser has them.
 fun framed(): Bool { return location.search.contains("window") || document.documentElement.hasAttribute("data-window"); }
-fun asks(what: String) {
+export fun asks(what: String) {
     if (!location.search.contains("title")) { send("window", what); return; }
     const title = document.title;
     if (title.startsWith("window:")) { return; }

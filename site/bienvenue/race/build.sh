@@ -2,7 +2,7 @@
 # Makes the race's programs one library for the page, librace.a and its header: sh site/bienvenue/race/build.sh <folder>. Only what changed is made again.
 # The page shows the three command lines as they are written here (commands.txt), with the sources they were given.
 set -eu
-here=$(cd "$(dirname "$0")" && pwd); out=${1:?the folder to write}; mkdir -p "$out"; out=$(cd "$out" && pwd); new=${MACOSX_DEPLOYMENT_TARGET:-13.0}; export MACOSX_DEPLOYMENT_TARGET="$new"
+here=$(cd "$(dirname "$0")" && pwd); out=${1:?the folder to write}; mkdir -p "$out"; out=$(cd "$out" && pwd); export MACOSX_DEPLOYMENT_TARGET=11.0
 # (the standard library of rustup's Rust is made for macOS 11; that of Homebrew's for the macOS of the machine)
 rust=${RUSTC:-$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc}; [ -x "$rust" ] || rust=rustc
 print() { cat "$here"/*.h "$here"/*.c "$here"/build.sh "$here"/keep.sh "$here"/c/* "$here"/rust/* "$here"/froglet/*; ${FROG:-frog} --version; "$rust" --version; clang --version; }

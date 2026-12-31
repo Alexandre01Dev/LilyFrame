@@ -1,27 +1,27 @@
 // The pond of the visit (world.fletx, flower.fletx, letterbox.fletx): flat colours, each part an element of the page. What changes with the hour is set there.
 page { * { box-sizing: border-box } }
 style world { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; background: #07161B }
-style sky { position: absolute; left: 0; top: 0; width: 100%; height: 100% }
+style sky { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0 }
 style stars { position: absolute; left: 0; top: 0; width: 116%; height: 100% }
 style star { position: absolute; display: block; radius: 3px; background: #EFF7F2; opacity: 0.7 }
-style sun { position: absolute; left: 0; top: 0; cursor: grab; :focus { outline: 4px solid #FFFDF8; outline-offset: 6px } }
+style sun { position: absolute; left: 0; top: 0; transform-origin: 0 0; cursor: grab; :focus { outline: 4px solid #FFFDF8; outline-offset: 6px } }
 style halo { position: absolute; display: block; radius: 50%; pointer-events: none }
 style disc { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none }
 style mark { position: absolute; display: block; radius: 50%; background: #C9DAD3 }
 style pull { position: absolute; left: 50%; top: -112px; width: 10px; height: 96px; margin: 0 0 0 -5px; display: flex; direction: column-reverse; justify: space-between; pointer-events: none; transition: opacity 300ms }
 style bead { display: block; width: 10px; height: 10px; radius: 5px; background: #FFCF5C }
-style hills { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none }
-style mist { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none }
+style hills { position: absolute; transform-origin: 0 0; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none }
+style mist { position: absolute; transform-origin: 0 0; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none }
 style bank { position: absolute; left: 0; top: 0; display: block; radius: 999px; background: #FFFDF8 }
-style water { position: absolute; left: 0; width: 100%; overflow: hidden; pointer-events: none }
+style water { position: absolute; transform-origin: 0 0; left: 0; width: 100%; overflow: hidden; pointer-events: none }
 style shore { position: absolute; left: 0; top: 0; display: block; width: 100%; height: 3px }
 style glint { position: absolute; left: 0; top: 0; display: block; radius: 999px }
 style wave { position: absolute; left: 0; top: 0; display: block; radius: 999px }
 style reeds { position: absolute; left: 0; top: 0; width: 220px; height: 270px; transform-origin: 0 0; pointer-events: none }
 style cast { position: absolute; left: 0; top: 100%; width: 220px; height: 270px; margin: -270px 0 0; transform-origin: 0 100%; color: #07161B }
-style frog { position: absolute; left: 0; top: 0; transform-origin: 40% 92%; pointer-events: none }
+style frog { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none }
 style lash { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none }
-style garden { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none }
+style garden { position: absolute; transform-origin: 0 0; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none }
 style flower { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible }
 style pad { position: absolute; left: 0; top: 0; display: block; radius: 50% }
 style shadow { position: absolute; left: 0; top: 0; display: block; radius: 50%; background: #07161B; opacity: 0.18 }
@@ -32,5 +32,6 @@ style rail { position: absolute; left: 0; top: 19px; width: 100%; height: 6px; r
 style knob { position: absolute; top: 8px; width: 28px; height: 28px; margin: 0 0 0 -14px; radius: 14px; background: #F58FBA; pointer-events: none }
 style leaf { position: absolute; left: 0; top: 0; display: none; color: #07161B; pointer-events: none }
 style glyph { position: absolute; left: 0; right: 0; top: 0; text-align: center; font-family: Fira, sans-serif; font-weight: 500; line-height: 1.16; transform: translate(0, -7%) }
+style tittle { position: absolute; left: 50%; top: 11%; width: 0.17em; height: 0.17em; margin: 0 0 0 -0.085em; radius: 0.09em; background: #07161B; opacity: 0; variant there { opacity: 1 } }
 style ask { position: absolute; left: 0; top: 0; width: min(88vw, 840px); pointer-events: auto }
 style name { display: block; width: 100%; height: clamp(76px, 16vh, 132px); padding: 0; border: 0; border-bottom: 5px solid currentColor; radius: 0; background: none; color: inherit; outline: none; text-align: center; font-family: Fira, sans-serif; font-weight: 500; font-size: clamp(46px, min(9vw, 13vh), 112px); line-height: 1.1; letter-spacing: -0.03em }

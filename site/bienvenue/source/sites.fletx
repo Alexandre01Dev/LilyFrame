@@ -2,7 +2,7 @@ include std.dom;
 include "sites.moss" as s;
 import sums.{mix, held, sine, cosine, px, size, Spring};
 import stage.{stage, Stage, style, set};
-import words.{tr, inFrench, say, hush, isThin, nowThin};
+import words.{tr, soon, inFrench, say, hush, isThin, nowThin};
 import sound.{sfx};
 import pages.{Page, all, one, puts, begin, stars, onGithub, heard, tells, quoted, litNow, nowLit, phaseNow, nowPhase, isAsked, nowAsked, litPage};
 import unbound.{Unbound, Drawn, types, follows, onVisit, STRIP, GUIDE};
@@ -99,6 +99,7 @@ export fun Sites(): Node {
         <svg class={s.floor} aria-hidden="true"><path data-floor="" fill="none" stroke="#2F8F8A" stroke-width="1.5" opacity="0.34"/></svg>
         <p class={s.asks} aria-hidden={if (isAsked()) "false" else "true"}>{for (i in 0..words_().length) <Word what={words_()[i]} n={i}/>}</p>
         <div data-frames="">{for (i in 1..7) <Frame id={i}/>}</div>
+        <p class={s.soon(there: phaseNow() == 0)}>{soon()}</p>
         <Unbound over={closes}/>
     </div>;
 }
@@ -333,7 +334,8 @@ fun aims() {
                 p.turn.to = if (phase == 3) 0.42 else 0.0;
                 p.lean.to = 0.0;
                 p.large.to = if (phase == 2 && since < 0.75) 0.62 else 1.0;
-                p.seen.to = if (phase == 3) 0.75 else 1.0;
+                // (a page that did not come leaves its place to the words that say why)
+                p.seen.to = if (one(p.id).failed != "") 0.0 else if (phase == 3) 0.75 else 1.0;
             } else if (since > 0.55 + Float(n) * 0.13 || phase > 2) {
                 const at = tabAt(p.id);
                 p.x.to = at[0];

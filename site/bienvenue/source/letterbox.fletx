@@ -12,12 +12,16 @@ const MOST = 12;
 const HUES: List<List<Float>> = [[255.0, 207.0, 92.0], [255.0, 122.0, 107.0], [245.0, 143.0, 186.0], [255.0, 253.0, 248.0], [134.0, 196.0, 64.0]];
 const UNDER_WATER: List<Float> = [9.0, 34.0, 40.0];
 
-store { name: String = "" }
+// eaten: the letter whose dot she has eaten (-1: none).
+store { name: String = ""; eaten: Int = -1 }
+export fun nowEaten(i: Int) { setEaten(i); }
+/// The letter whose dot she would like: the first i there is; -1: none.
+export fun tempting(): Int { const n: String = name(); for (i in 0..n.length) { if (n.substring(i, 1) == "i") { return i; } }; return -1; }
 export fun nameNow(): String { return name(); }
 fun nth(i: Int): String { const n: String = name(); return if (i < n.length) n.substring(i, 1) else ""; }
 
 fun Leaf(i: Int): Node {
-    return <div class={s.leaf} data-leaf={str(i)}><svg viewBox="0 0 120 84" width="100%" height="100%" aria-hidden="true"><ellipse data-cast="" cx="60" cy="50" rx="58" ry="33" fill="#07161B" opacity="0.18"/><path data-fill="" d="M118,40A58,33 0 1 1 108,22L62,40Z"/></svg><span class={s.glyph}>{nth(i)}</span></div>;
+    return <div class={s.leaf} data-leaf={str(i)}><svg viewBox="0 0 120 84" width="100%" height="100%" aria-hidden="true"><ellipse data-cast="" cx="60" cy="50" rx="58" ry="33" fill="#07161B" opacity="0.18"/><path data-fill="" d="M117,34A58,33 0 1 1 106,21L90,33Z"/></svg><span class={s.glyph}>{if (nth(i) == "i") "ı" else nth(i)}</span><i class={s.tittle(there: nth(i) == "i" && eaten() != i)} data-tittle={str(i)}></i></div>;
 }
 export fun Leaves(): Node {
     const field: Element = <input class={s.name} data-name="" type="text" maxlength={str(MOST)} spellcheck="false" autocomplete="off" autocapitalize="words" placeholder={tr(fr: "Votre prénom", en: "Your name")} aria-label={tr(fr: "Votre prénom", en: "Your name")} onInput={fun(e: Event) { writes((e.currentTarget as Element).value); }}/>;
@@ -28,6 +32,7 @@ fun writes(v: String) {
     const t: String = if (v.length > MOST) v.substring(0, MOST) else v;
     if (t.length > name().length) { sfx("letter" + str((t.length - 1) % 9)); } else if (t.length < name().length) { sfx("tick1"); }
     setName(t);
+    setEaten(-1);
     fresh = fresh + 1;
 }
 

@@ -163,7 +163,7 @@ fun keyed(e: Event) {
     if (sceneNow() == 8 && benchKey(e)) { return; }
     const held_ = document.activeElement;
     // (one writes: the keys are letters. Enter and Escape give them back)
-    if (held_ != null && held_.hasAttribute("data-name")) { if (e.key == "Enter" || e.key == "Escape") { held_.blur(); }; return; }
+    if (held_ != null && (held_.hasAttribute("data-name") || held_.hasAttribute("data-css"))) { if (e.key == "Escape" || e.key == "Enter" && held_.hasAttribute("data-name")) { held_.blur(); }; return; }
     const free = held_ == null || held_.closest("button") == null;
     if (e.key == "Escape" && isOpen()) { opens_(false); return; }
     if (e.key == "Escape") { if (sceneNow() == 0) { nightSkip(); }; if (sceneNow() == 1) { flatSkip(); }; if (sceneNow() == 6) { filmSkip(); } }
@@ -215,7 +215,7 @@ fun needs(i: Int): List<String> {
     if (i == 2) { return ["veil3", "shoot", "bite"]; }
     if (i == 3) { return ["veil5", "splash", "plop", "croak", "pop", "done"]; }
     if (i == 6) { return ["pop", "boing", "press", "plop", "shoot", "gust", "splash"]; }
-    if (inPond(i)) { return ["pick", "throw", "day", "moon", "tongue", "gulp", "pop", "tick1", "done", "letter0", "letter1", "letter2", "letter3", "letter4", "letter5", "letter6", "letter7", "letter8"]; }
+    if (inPond(i)) { return ["pick", "throw", "day", "moon", "tongue", "gulp", "pop", "tick0", "tick1", "gust", "splash", "croak", "plop", "done", "letter0", "letter1", "letter2", "letter3", "letter4", "letter5", "letter6", "letter7", "letter8"]; }
     if (i == 8) { return ["veil0", "gust", "tick0", "pick", "press", "pop", "croak", "done"]; }
     if (i == 7) { return ["veil5", "pick", "throw", "pop", "press", "gust", "tick0", "tick1"]; }
     return ["veil5"];
@@ -229,7 +229,8 @@ fun show(i: Int) {
     if (sceneNow() == 7) { sitesLeave(); }
     nowScene(i);
     if (i == 0) { nightEnter(); }
-    if (i == 1) { flatSize(); flatEnter(); }
+    // (this one is no step of the visit: ?style=1 shows it)
+    if (i == 1) { hush(); flatSize(); flatEnter(); }
     if (i == 2) { pixelsEnter(); }
     if (i == 3) { fluidEnter(); currentEnter(); }
     if (i == 4) { boardEnter(); }

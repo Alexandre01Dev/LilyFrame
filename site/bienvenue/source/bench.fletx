@@ -80,7 +80,7 @@ export fun Bench(): Node {
         <div class={s.lanes}>{for (i in 0..3) <Row i={i}/>}</div>
         <div class={s.foot}>
             <button type="button" class={s.go(waits: phase() == 1 || phase() == 2)} data-go="" disabled={phase() == 1 || phase() == 2 || !raceThere()} onClick={fun(e: Event) { goes(); }}>{if (phase() == 1) tr(fr: "Ça nage…", en: "Swimming…") else if (phase() == 2) tr(fr: "On chronomètre…", en: "Timing…") else if (phase() == 3) tr(fr: "Encore", en: "Again") else tr(fr: "Partez !", en: "Go!")}</button>
-            <button type="button" class={s.reads} onClick={fun(e: Event) { sfx("press"); setOpened(true); }}>{tr(fr: "Lire le code", en: "Read the code")}</button>
+            <button type="button" class={s.reads} onClick={fun(e: Event) { sfx("press"); reads(); setOpened(true); }}>{tr(fr: "Lire le code", en: "Read the code")}</button>
             <p class={s.note}>{note()}</p>
         </div>
         <Sources/>
@@ -121,11 +121,25 @@ fun Source(l: Int): Node {
     return <article class={s.source} style={{"display": if (read() == l || !narrow()) "flex" else "none"}}>
         <h3 class={s.lang}>{NAMES[l]}</h3>
         <code class={s.asked}>{"$ " + asked(l)}</code>
-        <pre class={s.text} tabindex="0">{for (line in lines(code(work(), l))) <span class={s.row}>{for (p in pieces(line)) <span class={s.piece(quiet: p.k == 1, strong: p.k == 2)}>{p.t}</span>}</span>}</pre>
+        <pre class={s.text} tabindex="0" data-code={str(l)}></pre>
     </article>;
 }
-/// (none is written before one asks to read)
-fun columns(): List<Int> { const all: List<Int> = []; if (opened()) { for (l in 0..3) { all.add(l); } }; return all; }
+/// The lines are written when one asks to read, and again when the work changes.
+var written: Int = -1;
+fun reads() {
+    if (written == work()) { return; }
+    written = work();
+    for (l in 0..3) {
+        const e = stage().one("[data-code='" + str(l) + "']");
+        if (e == null) { continue; }
+        e.textContent = "";
+        for (line in lines(code(work(), l))) {
+            const row: Element = <span class={s.row}></span>;
+            for (p in pieces(line)) { const piece: Element = <span class={s.piece(quiet: p.k == 1, strong: p.k == 2)}></span>; piece.textContent = p.t; row.append(piece); }
+            e.append(row);
+        }
+    }
+}
 fun Sources(): Node {
     return <div class={s.sources(open: opened())} data-panel="" role="dialog" aria-label={tr(fr: "Le code", en: "The code")} aria-hidden={if (opened()) "false" else "true"}>
         <div class={s.top}>
@@ -133,7 +147,7 @@ fun Sources(): Node {
             <button type="button" class={s.shut} aria-label={tr(fr: "Fermer", en: "Close")} onClick={fun(e: Event) { sfx("press"); setOpened(false); }}><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6L18 18M18 6L6 18"/></svg></button>
         </div>
         <div class={s.tabs(narrow: narrow())} role="group">{for (l in 0..3) <button type="button" class={s.tab(here: read() == l)} aria-pressed={read() == l} onClick={fun(e: Event) { setRead(l); }}>{NAMES[l]}</button>}</div>
-        <div class={s.three}>{for (l in columns()) <Source l={l}/>}</div>
+        <div class={s.three}><Source l={0}/><Source l={1}/><Source l={2}/></div>
     </div>;
 }
 

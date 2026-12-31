@@ -17,9 +17,9 @@ const STONES = 4;
 const WIDE = 48;
 const HIGH = 30;
 /// The stones: where, in parts of the window, and how large.
-const PLACES: List<List<Float>> = [[0.300, 0.760, 0.075], [0.455, 0.235, 0.060], [0.600, 0.800, 0.085], [0.745, 0.560, 0.055]];
-const GOAL_X = 0.862;
-const GOAL_Y = 0.420;
+const PLACES: List<List<Float>> = [[0.270, 0.775, 0.066], [0.420, 0.185, 0.056], [0.585, 0.795, 0.076], [0.655, 0.225, 0.046]];
+const GOAL_X = 0.815;
+const GOAL_Y = 0.300;
 
 class One {
     var body: Tadpole
@@ -66,7 +66,7 @@ export fun currentEnter() { time = 0.0; helped = false; for (k in 0..us.length) 
 export fun currentSize() {
     const w = stage().w;
     const h = stage().h;
-    const m: Float = min(w, h);
+    const m: Float = if (w < h) w else h;
     const stones = stage().many("[data-stone]");
     for (i in 0..stones.length) {
         const r: Float = m * PLACES[i][2] * 1.15;
@@ -127,7 +127,7 @@ export fun currentLive(dt: Float) {
     const w = stage().w;
     const h = stage().h;
     const k: Float = scale();
-    const m: Float = min(w, h);
+    const m: Float = if (w < h) w else h;
     flows(dt);
     const goalX: Float = GOAL_X * w;
     const goalY: Float = GOAL_Y * h;

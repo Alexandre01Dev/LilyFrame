@@ -8,7 +8,8 @@ import words.{tr, say, lineNow, sceneNow};
 import sound.{sfx};
 import frog.{Seated, Frog, Pose};
 import flower.{Flower, Blooms, flowerPress};
-import letterbox.{Letters, Leaves, nameFocus};
+import under.{Under, underOpens, underLive, lifted, sized, onGiven, isUnder, named};
+import letterbox.{Letters, Leaves, nameFocus, tempting, nowEaten};
 
 // One pond, made of elements of the page and nothing else: a sky, a sun, hills, mist, water, a lily, a frog. One travels along it: the hour, the lily and the name stay as
 // one left them. Each part has a name (data-part): « under the surface » (under.fletx) opens this very page.
@@ -73,7 +74,7 @@ export fun pondFrog(): Frog? { return frog; }
 fun part(name: String): Element? { return stage().one("[data-part='" + name + "']"); }
 fun put(e: Element?, id: String, k: String, v: String) {
     const key: String = id + k;
-    if (e == null || wrote.get(key) == v) { return; }
+    if (e == null || wrote.get(key) == v || own(id.replace(".", ""), k)) { return; }
     wrote.set(key, v);
     style(e, k, v);
 }
@@ -88,6 +89,7 @@ export fun writes(name: String, lines: List<String>) {
     const gone: List<String> = [];
     for (k in wrote) { if (k.startsWith(name)) { gone.add(k); } }
     for (k in gone) { wrote.remove(k); }
+    for (i in 0..(lines.length / 2)) { style(e, lines[i * 2], lines[i * 2 + 1]); }
 }
 fun noLines(): List<String> { const none: List<String> = []; return none; }
 fun own(name: String, k: String): Bool { const all = theirs.get(name); return all != null && all.contains(k); }
@@ -121,12 +123,14 @@ export fun World(): Node {
         <Leaves/>
         <div class={s.frog} data-part="frog"><Seated/></div>
         <svg class={s.lash} aria-hidden="true"><path data-tongue="" fill="none" stroke="#FF6F61" stroke-width="10" stroke-linecap="round" opacity="0"/><circle data-tip="" r="12" fill="#FF6F61" opacity="0"/></svg>
+        <Under/>
     </div>;
 }
 
 export fun worldMade(root: Element): Bool {
     box = root;
     frog = Frog(part("frog") ?? root);
+    onGiven(writes);
     for (i in 0..REEDS) { bends.add(Spring(v: 0.0, stiff: 60.0, slow: 3.4)); }
     const sun = part("sun");
     if (sun != null) {
@@ -174,6 +178,8 @@ export fun worldEnter(i: Int, along: Bool) {
     idle = 0.0;
     way.to = at(i);
     if (!along) { way.put(at(i)); }
+    // (what comes apart is seen by day)
+    if (i == UNDER && ate == 0 && hour < 0.5) { pulled = true; sunY.to = heightOf(0.84); }
     if (i == NAME) { setTimeout(fun() { nameFocus(); }, if (along) 900 else 200); }
     say(if (i == DAY) (if (pulled) "day" else "moon") else if (i == LILY) "lily" else if (i == NAME) "name" else "under");
 }
@@ -215,7 +221,7 @@ fun sun(dt: Float) {
     const inHer: Bool = ate == 2;
     const k: Float = disc * (if (inHer) 0.0 else press.v);
     const e = part("sun");
-    put(e, "sun.", "transform", "translate(" + px(x - disc * 0.5) + "," + px(sunY.v - lift - disc * 0.5) + ") scale(" + (k / disc).toFixed(4) + ")");
+    put(e, "sun.", "transform", lifted(1, "translate(" + px(x - k * 0.5) + "," + px(sunY.v - lift - k * 0.5) + ") scale(" + (k / disc).toFixed(4) + ")", 0.0, 0.0, w, h));
     paint("sun", "width", px(disc));
     paint("sun", "height", px(disc));
     const c = painted(shade(HOURS, SUN, hour));
@@ -236,7 +242,7 @@ fun sun(dt: Float) {
         put(halos[i], id, "opacity", ([0.20, 0.13, 0.09][i] * mix(0.45, 1.0, ease(0.0, 0.5, hour))).toFixed(3));
     }
     put(stage().one("[data-disc]"), "disc", "opacity", (1.0 - ease(0.02, 0.24, hour)).toFixed(3));
-    put(stage().one("[data-pull]"), "pull", "opacity", if (pulled) "0" else "1");
+    put(stage().one("[data-pull]"), "pull", "opacity", if (pulled || sceneNow() != DAY) "0" else "1");
     const beads = stage().many("[data-pull] i");
     for (i in 0..beads.length) { const q: Float = time * 1.1 - Float(i) * 0.16; put(beads[i], "bead" + str(i), "opacity", (0.18 + 0.82 * held(1.0 - size((q - Float(below(q))) * 2.4 - 0.5) * 2.0, 0.0, 1.0)).toFixed(3)); }
     // what the water gives back of it
@@ -304,7 +310,7 @@ fun reeds(dt: Float) {
     const k: Float = held(min(w / 1280.0, h / 800.0), 0.55, 1.5) * 1.12;
     const x: Float = w * 0.80 - way.v * w * 1.12;
     const y: Float = horizon + (h - horizon) * 0.30;
-    put(e, "reeds.", "transform", "translate(" + px(x) + "," + px(y - 270.0 * k) + ") scale(" + k.toFixed(3) + ")");
+    put(e, "reeds.", "transform", lifted(5, "translate(" + px(x) + "," + px(y - 270.0 * k) + ") scale(" + k.toFixed(3) + ")", 0.0, 0.0, w, h));
     paint("reeds", "color", painted(shade(HOURS, REED, hour)));
     const g = stage();
     const near: Bool = g.here && g.y > y - 290.0 * k && g.y < y + 10.0;
@@ -338,7 +344,8 @@ fun her(dt: Float) {
     const e = part("frog");
     put(e, "frog.", "width", px(1040.0 * k));
     put(e, "frog.", "height", px(890.0 * k));
-    put(e, "frog.", "transform", "translate(" + px(seatX()) + "," + px(seatY() + 3.0 * sine(time * 1.3)) + ") rotate(" + (held(way.d * -3.2, -7.0, 7.0) + 0.7 * sine(time * 0.9)).toFixed(3) + "deg)");
+    // (she leans about her foot: 40 and 92 hundredths of her drawing)
+    put(e, "frog.", "transform", lifted(8, "translate(" + px(seatX() + 416.0 * k) + "," + px(seatY() + 819.0 * k + 3.0 * sine(time * 1.3)) + ") rotate(" + (held(way.d * -3.2, -7.0, 7.0) + 0.7 * sine(time * 0.9)).toFixed(3) + "deg) translate(" + px(-416.0 * k) + "," + px(-819.0 * k) + ")", 0.0, 0.0, w, h));
     f.lit(mix(0.34, 1.0, ease(0.0, 0.62, hour)) + 0.14 * glow);
     f.put("leaf", "fill", painted(shade(HOURS, LEAF, hour)));
     const q: Pose = f.to;
@@ -363,30 +370,61 @@ fun her(dt: Float) {
     const my: Float = mouthY();
     if (ate == 0 && sceneNow() == DAY && hour > 0.05) { const dx: Float = sx - mx; const dy: Float = sunY.v - my; if (math.sqrt(dx * dx + dy * dy) < 230.0 * held(k / 0.33, 0.6, 1.4) + disc * 0.5) { ate = 1; ateFor = 0.0; ateX = sx; ateY = sunY.v; grabbed = false; press.to = 1.0; sfx("tongue"); } }
     if (ate > 0) { eats(f, q, dt, mx, my); }
+    if (sceneNow() == NAME) { dots(q, dt, mx, my); }
     f.step(dt);
 }
+/// The dot of an i: when the hand rests, it is too much for her.
+var dotFor: Float = -1.0;
+var dotOf: Int = -1;
+fun dots(q: Pose, dt: Float, mx: Float, my: Float) {
+    const i: Int = tempting();
+    if (dotFor < 0.0) {
+        if (i < 0 || idle < 3.4 || dotOf == i) { if (i < 0) { dotOf = -1; }; return; }
+        const e = stage().one("[data-tittle='" + str(i) + "']");
+        if (e == null) { return; }
+        const r = e.getBoundingClientRect();
+        ateX = Float(r.left) + Float(r.width) * 0.5;
+        ateY = Float(r.top) + Float(r.height) * 0.5;
+        dotOf = i;
+        dotFor = 0.0;
+        sfx("tongue");
+    }
+    dotFor = dotFor + dt;
+    const t = dotFor;
+    if (t < 0.62) { q.mouth = if (t > 0.10) 1.0 else 0.0; q.rise = if (t < 0.12) -0.42 else 0.62; tongue(t, mx, my, "#07161B"); if (t > 0.27) { nowEaten(dotOf); }; return; }
+    if (t < 1.1) { tongue(9.0, mx, my, "#07161B"); q.gulp = sine(3.14159 * held((t - 0.62) / 0.42, 0.0, 1.0)); if (lineNow() != "ate") { sfx("gulp"); say("ate"); } }
+    if (t > 5.2) { nowEaten(-1); say("sorry"); sfx("pop"); dotFor = -1.0; idle = 0.0; }
+}
+/// The tongue, t after it began to aim: out, a moment, and back with what it met. How far it is out.
+fun tongue(t: Float, mx: Float, my: Float, tone: String): Float {
+    const lash = stage().one("[data-world] [data-tongue]");
+    const tip = stage().one("[data-world] [data-tip]");
+    const out: Float = held((t - 0.12) / 0.14, 0.0, 1.0);
+    const back: Float = held((t - 0.32) / 0.26, 0.0, 1.0);
+    const far: Float = (1.0 - (1.0 - out) * (1.0 - out)) * (1.0 - back * back);
+    const x: Float = mix(mx, ateX, far);
+    const y: Float = mix(my, ateY, far);
+    const seen: String = if (t > 0.12 && back < 1.0) "1" else "0";
+    set(lash, "opacity", seen);
+    set(tip, "opacity", seen);
+    set(tip, "fill", if (out >= 1.0) tone else "#FF6F61");
+    set(lash, "d", "M" + mx.toFixed(1) + "," + my.toFixed(1) + "Q" + (mix(mx, x, 0.5) + 14.0 * sine(t * 50.0) * far).toFixed(1) + "," + (mix(my, y, 0.5) - 20.0 * far).toFixed(1) + " " + x.toFixed(1) + "," + y.toFixed(1));
+    set(tip, "cx", x.toFixed(1));
+    set(tip, "cy", y.toFixed(1));
+    return if (back > 0.0) back else 0.0;
+}
 fun eats(f: Frog, q: Pose, dt: Float, mx: Float, my: Float) {
-    const b = box;
-    if (b == null) { return; }
     ateFor = ateFor + dt;
     const t = ateFor;
-    const tongue = stage().one("[data-world] [data-tongue]");
-    const tip = stage().one("[data-world] [data-tip]");
     if (ate == 1) {
         q.mouth = if (t > 0.10) 1.0 else 0.0;
         q.rise = if (t < 0.12) -0.42 else 0.62;
-        const out: Float = held((t - 0.12) / 0.14, 0.0, 1.0);
-        const back: Float = held((t - 0.32) / 0.26, 0.0, 1.0);
-        const far: Float = (1.0 - (1.0 - out) * (1.0 - out)) * (1.0 - back * back);
+        const back: Float = tongue(t, mx, my, "#FF6F61");
+        const far: Float = 1.0 - back * back;
         const x: Float = mix(mx, ateX, far);
         const y: Float = mix(my, ateY, far);
-        set(tongue, "opacity", if (t > 0.12) "1" else "0");
-        set(tip, "opacity", if (t > 0.12) "1" else "0");
-        set(tongue, "d", "M" + mx.toFixed(1) + "," + my.toFixed(1) + "Q" + (mix(mx, x, 0.5) + 14.0 * sine(t * 50.0) * far).toFixed(1) + "," + (mix(my, y, 0.5) - 20.0 * far).toFixed(1) + " " + x.toFixed(1) + "," + y.toFixed(1));
-        set(tip, "cx", x.toFixed(1));
-        set(tip, "cy", y.toFixed(1));
         if (back > 0.0) { sunX.put(x + way.v * w * 0.10); sunY.put(y); press.v = mix(1.0, 0.24, back); press.to = press.v; press.d = 0.0; }
-        if (back >= 1.0) { ate = 2; ateFor = 0.0; set(tongue, "opacity", "0"); set(tip, "opacity", "0"); sfx("gulp"); say("atesun"); }
+        if (back >= 1.0) { ate = 2; ateFor = 0.0; sfx("gulp"); say("atesun"); }
         return;
     }
     if (ate == 2) {
@@ -415,6 +453,11 @@ export fun worldLive(dt: Float) {
     time = time + dt;
     idle = if (stage().here && (stage().u != 0.0 || stage().v != 0.0) || stage().down) 0.0 else idle + dt;
     way.step(dt);
+    underOpens(sceneNow() == UNDER);
+    underLive(dt, w, h);
+    for (i in [0, 2, 3, 6, 7]) { put(part(named(i)), named(i) + ".", "transform", lifted(i, "none", 0.0, 0.0, w, h)); }
+    put(part("water"), "water.", "transform", lifted(4, "none", 0.0, horizon, w, h));
+    if (isUnder() && Int(time * 4.0) != Int((time - dt) * 4.0)) { for (i in 0..9) { sized(i, part(named(i))); } }
     sun(dt);
     land();
     reeds(dt);

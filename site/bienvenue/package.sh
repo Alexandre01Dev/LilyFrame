@@ -31,7 +31,7 @@ if [ "$js" = native ]; then mkdir -p "$page/.lily/froglet"; cp "$site/.lily/frog
 cp -R "$site/fonts" "$page"/; for d in "$here/built" "$site"; do cp "$d"/sounds/*.m4a "$d"/sounds/*.wav "$page/sounds"/ 2>/dev/null || true; done
 # (as native code the window is borderless, and the page draws its buttons: data-window tells it so)
 if [ "$js" = native ]; then
-    sed -e 's|</head>|<link rel="manifest" href="app.webmanifest"></head>|' -e 's|^<html[^>]*>|<html data-window="" lang="en">|' "$site/$html" > "$page/$html"; sed -i '' 's|window-controls-overlay|borderless|' "$page/app.webmanifest"
+    sed -e 's|</head>|<link rel="manifest" href="app.webmanifest"></head>|' -e 's|^<html[^>]*>|<html data-window="" data-mac="" lang="en">|' "$site/$html" > "$page/$html"; sed -i '' 's|window-controls-overlay|borderless|' "$page/app.webmanifest"
     grep -q 'data-window=""' "$page/$html" || die "no <html …> in $html"
 else sed 's|</head>|<link rel="stylesheet" href="window.css"><link rel="manifest" href="app.webmanifest"></head>|' "$site/$html" > "$page/$html"; fi
 grep -q 'app.webmanifest' "$page/$html" || die "no </head> in $html"

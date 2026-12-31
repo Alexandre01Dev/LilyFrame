@@ -27,7 +27,7 @@ export fun onGithub(): Bool { return GITHUB != ""; }
 export fun begin(few: Bool) {
     const hn = fresh(1, "Hacker News", "https://news.ycombinator.com/", "#F47230");
     const ours = fresh(5, "LilyFrame", tr(fr: "https://lilyframe.dev/home/?lang=fr", en: "https://lilyframe.dev/home/"), "#35C2AE");
-    const frogs = fresh(6, "Froglet", "https://froglet.run/", "#86C440");
+    const frogs = fresh(6, "Froglet", tr(fr: "https://froglet.run/fr/", en: "https://froglet.run/"), "#86C440");
     setPages(if (few) [hn, ours, frogs] else [
         hn,
         fresh(2, "Wikipedia", tr(fr: "https://fr.wikipedia.org/wiki/Grenouille", en: "https://en.wikipedia.org/wiki/Frog"), "#173D2B"),
