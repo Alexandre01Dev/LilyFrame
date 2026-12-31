@@ -17,7 +17,8 @@ const LACKING = {
   'scripts, nodes moved in': FILLED,
   'scripts, write': ["a sheet's onload", "an svg's onload"],
   'scripts, srcdoc': ["an svg's onload"],
-  'scripts, a page': ["an svg's onload"],
+  // (There a form of a `javascript:` address is told to who sends the forms of a page of the web, and to nobody else.)
+  'scripts, a page': ['a javascript: form', "an svg's onload"],
   'scripts, by hand': ["a body's handler", 'a file made there', 'a module made there', 'a script made in the page', 'a script made there', "a script's onload", 'in its own iframe, a click',
     "in its own iframe, a listener of the page's", 'in its own iframe, a script', 'its location, a javascript: address', 'its src, a javascript: address'],
 };
