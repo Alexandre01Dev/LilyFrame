@@ -3611,8 +3611,11 @@ fn window_forms_keep_the_preload_on_hosts_that_did_not_opt_in() {
          document.querySelector('button').click();"#,
     );
     assert_eq!(w.eval("told.join()"), "true,ok");
+    // (One of a script's address runs in its page, and nobody is asked to open it.)
+    w.eval("document.querySelector('form').action = 'javascript:void told.push(\"ran\")'; document.querySelector('button').click();");
+    assert_eq!(w.eval("told.flat().join()"), "true,ok,true,ok,ran");
     assert!(w.host.navigated.is_empty());
-    assert_eq!(w.host.ops.iter().filter(|op| *op == "submit").count(), 1);
+    assert_eq!(w.host.ops.iter().filter(|op| *op == "submit").count(), 2);
 }
 
 /// A form that goes is told to the host's own script (a browser's preload, which sends it): once, after a `submit` the page
