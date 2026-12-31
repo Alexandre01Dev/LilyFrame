@@ -11,10 +11,13 @@ use std::ops::Range;
 
 use super::{bands, blend, conditions_hold, get, ids, is_container, is_unrendered, load, number, placed, properties, round_even, rules, shape, solid, v2, Context, Element, Paint, M, SAMPLES, V2};
 
-/// The pixels of a square's side.
+/// The pixels of a square's side, and of a small one's.
 pub const SIDE: usize = 64;
-/// The squares side by side in `Parts::pixels`.
-const ACROSS: usize = 16;
+const SMALL: usize = 16;
+/// The pixels side by side in `Parts::pixels`.
+const WIDTH: usize = 1024;
+/// The pixels to be drawn one by one from which small squares are tried.
+const WORTH: usize = 64 * SIDE * SIDE;
 /// The least pixels of a picture worth parting.
 const LEAST: u64 = 512 * 512;
 /// The most shapes, points of their outlines, and shapes' samples of a row.
@@ -148,9 +151,9 @@ fn edges(shape: &Plain) -> impl Iterator<Item = (V2, V2)> + '_ {
 }
 
 /// Where a shape's edges cross the line `y`, left to right, with their direction (`Raster::rows`).
-fn cross(near: &[(usize, V2, V2)], y: f32, crossings: &mut Vec<(f32, i32)>) {
+fn cross(near: &[(V2, V2)], y: f32, crossings: &mut Vec<(f32, i32)>) {
     crossings.clear();
-    for (_, a, c) in near {
+    for (a, c) in near {
         let direction = if a.y <= y && c.y > y {
             1
         } else if c.y <= y && a.y > y {
@@ -174,75 +177,122 @@ fn inside(crossings: &[(f32, i32)], even_odd: bool) -> impl Iterator<Item = (f32
     })
 }
 
-fn parted(shapes: &[Plain], width: usize, height: usize) -> Option<Parts> {
-    let (across, down) = (width.div_ceil(SIDE), height.div_ceil(SIDE));
-    let mut squares = vec![Square::default(); across * down];
-    // The squares each shape's edges come within a pixel of.
-    let mut touched = vec![vec![false; across * down]; shapes.len()];
-    let (mut near, mut crossings) = (Vec::new(), Vec::new());
-    for (s, shape) in shapes.iter().enumerate() {
-        let touched = &mut touched[s];
-        for (a, c) in sides(shape) {
-            let (top, bottom) = (a.y.min(c.y) - 1.0, a.y.max(c.y) + 1.0);
-            if bottom < 0.0 || top >= height as f32 {
-                continue;
-            }
-            let rows = top.max(0.0) as usize / SIDE..=(bottom as usize).min(height - 1) / SIDE;
-            for row in rows {
-                // The part of the edge beside this row of squares.
-                let (y0, y1) = ((row * SIDE) as f32 - 1.0, ((row + 1) * SIDE) as f32 + 1.0);
-                let at = |y: f32| a.x + (c.x - a.x) * ((y - a.y) / (c.y - a.y)).clamp(0.0, 1.0);
-                let (p, q) = if a.y == c.y { (a.x, c.x) } else { (at(y0), at(y1)) };
-                let (left, right) = (p.min(q) - 1.0, p.max(q) + 1.0);
-                if right < 0.0 || left >= width as f32 {
+/// The squares of a picture, `side` pixels a side.
+struct Grid {
+    side: usize,
+    across: usize,
+    down: usize,
+    squares: Vec<Square>,
+    /// Those each shape's edges come within a pixel of.
+    touched: Vec<Vec<bool>>,
+    crossed: usize,
+}
+
+impl Grid {
+    fn new(shapes: &[Plain], width: usize, height: usize, side: usize) -> Grid {
+        let (across, down) = (width.div_ceil(side), height.div_ceil(side));
+        let mut squares = vec![Square::default(); across * down];
+        let mut touched = vec![vec![false; across * down]; shapes.len()];
+        let (mut near, mut crossings, mut spans) = (Vec::new(), Vec::new(), Vec::new());
+        for (s, shape) in shapes.iter().enumerate() {
+            let touched = &mut touched[s];
+            for (a, c) in sides(shape) {
+                let (top, bottom) = (a.y.min(c.y) - 1.0, a.y.max(c.y) + 1.0);
+                if bottom < 0.0 || top >= height as f32 {
                     continue;
                 }
-                let columns = left.max(0.0) as usize / SIDE..=(right as usize).min(width - 1) / SIDE;
-                columns.for_each(|column| touched[row * across + column] = true);
+                let rows = top.max(0.0) as usize / side..=(bottom as usize).min(height - 1) / side;
+                for row in rows {
+                    // The part of the edge beside this row of squares.
+                    let (y0, y1) = ((row * side) as f32 - 1.0, ((row + 1) * side) as f32 + 1.0);
+                    let at = |y: f32| a.x + (c.x - a.x) * ((y - a.y) / (c.y - a.y)).clamp(0.0, 1.0);
+                    let (p, q) = if a.y == c.y { (a.x, c.x) } else { (at(y0), at(y1)) };
+                    let (left, right) = (p.min(q) - 1.0, p.max(q) + 1.0);
+                    if right < 0.0 || left >= width as f32 {
+                        continue;
+                    }
+                    let columns = left.max(0.0) as usize / side..=(right as usize).min(width - 1) / side;
+                    touched[row * across + columns.start()..=row * across + columns.end()].fill(true);
+                }
+            }
+            for row in 0..down {
+                // (Any line across the row tells of the squares no edge comes near.)
+                let y = ((row * side + (side / 2).min((height - row * side) / 2)) as f32) + 0.5;
+                near.clear();
+                near.extend(edges(shape).filter(|(a, c)| a.y.min(c.y) <= y && a.y.max(c.y) > y));
+                cross(&near, y, &mut crossings);
+                spans.clear();
+                spans.extend(inside(&crossings, shape.even_odd));
+                let mut span = 0;
+                for column in 0..across {
+                    let at = row * across + column;
+                    if touched[at] {
+                        squares[at].crossed = true;
+                        continue;
+                    }
+                    let x = (column * side + (side / 2).min((width - column * side) / 2)) as f32 + 0.5;
+                    while spans.get(span).is_some_and(|&(_, x1)| x1 <= x) {
+                        span += 1;
+                    }
+                    if spans.get(span).is_some_and(|&(x0, _)| x0 <= x) {
+                        squares[at] = Square { under: Some(shape.rgba), from: s + 1, crossed: false };
+                    }
+                }
             }
         }
-        for row in 0..down {
-            // (Any line across the row tells of the squares no edge comes near.)
-            let y = ((row * SIDE + (SIDE / 2).min((height - row * SIDE) / 2)) as f32) + 0.5;
-            near.clear();
-            near.extend(edges(shape).filter(|(a, c)| a.y.min(c.y) <= y && a.y.max(c.y) > y).map(|(a, c)| (0, a, c)));
-            cross(&near, y, &mut crossings);
-            for column in 0..across {
-                let at = row * across + column;
-                if touched[at] {
-                    squares[at].crossed = true;
-                    continue;
-                }
-                let x = (column * SIDE + (SIDE / 2).min((width - column * SIDE) / 2)) as f32 + 0.5;
-                if inside(&crossings, shape.even_odd).any(|(x0, x1)| x0 <= x && x < x1) {
-                    squares[at] = Square { under: Some(shape.rgba), from: s + 1, crossed: false };
-                }
-            }
+        let crossed = squares.iter().filter(|square| square.crossed).count();
+        Grid { side, across, down, squares, touched, crossed }
+    }
+
+    /// The pixels to be drawn one by one.
+    fn drawn(&self) -> usize {
+        self.crossed * self.side * self.side
+    }
+}
+
+fn parted(shapes: &[Plain], width: usize, height: usize) -> Option<Parts> {
+    let mut grid = Grid::new(shapes, width, height, SIDE);
+    // (An outline as long as many squares: the same in small ones is a quarter of the pixels.)
+    if grid.drawn() > WORTH {
+        let small = Grid::new(shapes, width, height, SMALL);
+        if small.drawn() * 2 < grid.drawn() {
+            grid = small;
         }
     }
-    let crossed: Vec<usize> = (0..squares.len()).filter(|&i| squares[i].crossed).collect();
+    let Grid { side, across, down, ref squares, ref touched, .. } = grid;
     // (Mostly outline: a texture as large as the picture would be made of it.)
-    if crossed.len() * 2 > squares.len() {
+    if grid.crossed * 2 > squares.len() {
         return None;
     }
+    let crossed: Vec<usize> = (0..squares.len()).filter(|&i| squares[i].crossed).collect();
     let place = |i: usize| {
-        let (x, y) = (i % across * SIDE, i / across * SIDE);
-        [x, y, SIDE.min(width - x), SIDE.min(height - y)].map(|v| v as u32)
+        let (x, y) = (i % across * side, i / across * side);
+        [x, y, side.min(width - x), side.min(height - y)].map(|v| v as u32)
     };
-    let rows = crossed.len().div_ceil(ACROSS);
-    let mut pixels = vec![0u8; ACROSS * SIDE * rows * SIDE * 4];
-    // Where a square's pixels are, by its place; those of a row of squares follow one another.
+    let abreast = WIDTH / side;
+    let rows = crossed.len().div_ceil(abreast);
+    let mut pixels = vec![0u8; WIDTH * rows * side * 4];
+    // The pixels of a row of the `n`th crossed square.
+    let line = |n: usize, y: usize, w: usize| {
+        let start = (n / abreast * side + y) * WIDTH + n % abreast * side;
+        start..start + w
+    };
+    // Where a square's pixels are, by its place.
     let mut cell = vec![usize::MAX; squares.len()];
     for (n, &i) in crossed.iter().enumerate() {
         cell[i] = n;
         if let Some(rgba) = squares[i].under {
+            let [r, g, b, _] = rgba.to_be_bytes();
             let [_, _, w, h] = place(i);
             for y in 0..h as usize {
-                line(&mut pixels, n, y, 0..w as usize).fill([(rgba >> 24) as u8, (rgba >> 16) as u8, (rgba >> 8) as u8, 255]);
+                pixels.as_chunks_mut::<4>().0[line(n, y, w as usize)].fill([r, g, b, 255]);
             }
         }
     }
-    let mut covered = [0u8; SIDE];
+    let (mut near, mut crossings) = (Vec::new(), Vec::new());
+    // The samples of a row's pixels the shape covers, in the squares it is drawn in.
+    let mut covered = vec![0u8; width];
+    let mut here = vec![false; across];
     for (s, shape) in shapes.iter().enumerate() {
         let all: Vec<(V2, V2)> = edges(shape).collect();
         for row in 0..down {
@@ -251,42 +301,49 @@ fn parted(shapes: &[Plain], width: usize, height: usize) -> Option<Parts> {
             if mine.is_empty() {
                 continue;
             }
-            let (top, bottom) = (row * SIDE, ((row + 1) * SIDE).min(height));
+            here.fill(false);
+            mine.iter().for_each(|&i| here[i % across] = true);
+            let (top, bottom) = (row * side, ((row + 1) * side).min(height));
             let reaches = |(a, c): &(V2, V2)| a.y.max(c.y).floor() >= top as f32 && a.y.min(c.y).floor().max(0.0) < bottom as f32;
-            let beside: Vec<(usize, V2, V2)> = all.iter().filter(|e| reaches(e)).map(|&(a, c)| (0, a, c)).collect();
+            let beside: Vec<(V2, V2)> = all.iter().filter(|e| reaches(e)).copied().collect();
             for y in top..bottom {
                 near.clear();
-                near.extend(beside.iter().filter(|(_, a, c)| a.y.min(c.y).floor() <= y as f32 && a.y.max(c.y).floor() >= y as f32));
-                let spans: [Vec<Range<usize>>; SAMPLES.len()] = std::array::from_fn(|k| {
-                    cross(&near, y as f32 + 0.5 + SAMPLES[k].1, &mut crossings);
-                    let offset = 0.5 + SAMPLES[k].0;
+                near.extend(beside.iter().filter(|(a, c)| a.y.min(c.y).floor() <= y as f32 && a.y.max(c.y).floor() >= y as f32));
+                for sample in &SAMPLES {
+                    cross(&near, y as f32 + 0.5 + sample.1, &mut crossings);
+                    let offset = 0.5 + sample.0;
                     let pixel = |x: f32| ((x - offset).ceil() as i64).clamp(0, width as i64) as usize;
-                    inside(&crossings, shape.even_odd).map(|(x0, x1)| pixel(x0)..pixel(x1)).filter(|r| r.start < r.end).collect()
-                });
-                for &i in &mine {
-                    let [left, _, w, _] = place(i).map(|v| v as usize);
-                    let covered = &mut covered[..w];
-                    covered.fill(0);
-                    for span in spans.iter().flatten() {
-                        let (from, to) = (span.start.max(left), span.end.min(left + w));
-                        if from < to {
-                            covered[from - left..to - left].iter_mut().for_each(|c| *c += 1);
+                    for (x0, x1) in inside(&crossings, shape.even_odd) {
+                        let (from, to) = (pixel(x0), pixel(x1));
+                        if from >= to {
+                            continue;
+                        }
+                        for column in (from / side..=(to - 1) / side).filter(|&c| here[c]) {
+                            let within = from.max(column * side)..to.min((column + 1) * side);
+                            covered[within].iter_mut().for_each(|c| *c += 1);
                         }
                     }
-                    paint(line(&mut pixels, cell[i], y - top, 0..w), covered, shape.rgba);
+                }
+                for &i in &mine {
+                    let [left, _, w, _] = place(i).map(|v| v as usize);
+                    let covered = &mut covered[left..left + w];
+                    paint(&mut pixels.as_chunks_mut::<4>().0[line(cell[i], y - top, w)], covered, shape.rgba);
+                    covered.fill(0);
                 }
             }
         }
     }
-    let flat = flats(&squares, across, &place);
-    let crossed = crossed.iter().enumerate().map(|(n, &i)| (place(i), [(n % ACROSS * SIDE) as u32, (n / ACROSS * SIDE) as u32])).collect();
-    Some(Parts { flat, crossed, pixels, width: (ACROSS * SIDE) as u32, height: (rows * SIDE) as u32 })
-}
-
-/// The pixels `columns` of the row `y` of the `n`th crossed square.
-fn line(pixels: &mut [u8], n: usize, y: usize, columns: Range<usize>) -> &mut [[u8; 4]] {
-    let start = ((n / ACROSS * SIDE + y) * ACROSS + n % ACROSS) * SIDE;
-    &mut pixels.as_chunks_mut::<4>().0[start + columns.start..start + columns.end]
+    let flat = flats(squares, across, &place);
+    // (Neighbours in the picture that are neighbours in the texture are one.)
+    let mut joined: Vec<([u32; 4], [u32; 2])> = Vec::with_capacity(crossed.len());
+    for (n, &i) in crossed.iter().enumerate() {
+        let ([x, y, w, h], from) = (place(i), [(n % abreast * side) as u32, (n / abreast * side) as u32]);
+        match joined.last_mut() {
+            Some((last, start)) if last[1] == y && last[0] + last[2] == x && start[1] == from[1] => last[2] += w,
+            _ => joined.push(([x, y, w, h], from)),
+        }
+    }
+    Some(Parts { flat, crossed: joined, pixels, width: WIDTH as u32, height: (rows * side) as u32 })
 }
 
 /// A colour over a row's pixels, each covered by so many of the four samples (`Canvas::paint`).
@@ -402,7 +459,13 @@ mod tests {
                     format!("M0,{top:.1}{edge}L{w:.1},{:.1}L0,{:.1}Z", h * 1.2, h * 1.2)
                 };
                 let blinds: String = (0..6).map(|j| format!("M{:.1},{:.1}h{:.1}v{:.1}h{:.1}Z", w * f64::from(j) / 6.0 - 1.0, h * k * 0.4 - 1.0, w / 6.0 + 2.0, h * k * 0.5 + 2.0, -(w / 6.0 + 2.0))).collect();
+                let tile = w / 14.0;
+                let blocks: String = (0..14 * (h / tile) as u32 + 14)
+                    .filter(|n| f64::from(n * 31 % 17) < 17.5 * k)
+                    .map(|n| format!("M{:.1},{:.1}h{:.1}v{:.1}h{:.1}Z", f64::from(n % 14) * tile - 0.5, f64::from(n / 14) * tile - 0.5, tile + 1.0, tile + 1.0, -tile - 1.0))
+                    .collect();
                 for inner in [
+                    format!(r##"<path d="{blocks}" fill="#86C440"/><path d="{disc}" fill="#0E2618"/>"##),
                     format!(r##"<path d="{disc}" fill="#FFCF5C"/><path d="" fill="#07161B"/>"##),
                     format!(r##"<path d="{}" fill="#F78BB6"/><path d="{}" fill="rgb(43, 179, 160)"/>"##, sheet(0.0), sheet(60.0)),
                     format!(r##"<g transform="translate(3.3 -2.7) rotate(4)"><path d="{blinds}" fill="#FF7A6B"/></g><path d="{disc}" fill="#07161B"/>"##),
@@ -412,7 +475,7 @@ mod tests {
                 }
             }
         }
-        assert!(parted > 60, "{parted} of 84 in parts");
+        assert!(parted > 90, "{parted} of 105 in parts");
     }
 
     #[test]
