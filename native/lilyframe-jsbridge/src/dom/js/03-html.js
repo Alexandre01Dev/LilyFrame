@@ -1202,23 +1202,31 @@
     try { const states = new CustomStateSet(); customStates.set(states, [id, new Set()]); return states; } finally { makingStates = false; }
   }
   const internals = new WeakMap(); // element's wrapper -> its ElementInternals
-  // (What it says of its role and state by default: kept there, no attribute of the element's is written.)
-  let internalsAria = null;
-  const ariaOfInternals = () => {
-    const said = new WeakMap(); // an ElementInternals -> a Map of its own
-    return ariaProperties({}, (i, name) => said.get(i)?.get(name) ?? null, (i, name, v) => { if (!said.has(i)) said.set(i, new Map()); said.get(i).set(name, v); });
-  };
+  const internalsOf = new WeakMap(); // ElementInternals -> [its element, its states, what it says of its role and state (a Map)]
+  let makingInternals = false;
+  // (Its part in a form is not done: what it is told of a value or a validity goes nowhere.)
+  class ElementInternals {
+    constructor() { if (!makingInternals) throw new TypeError("Failed to construct 'ElementInternals': Illegal constructor"); }
+    get form() { return wrap(formOwner(internalsOf.get(this)[0])); }
+    get willValidate() { return false; }
+    get validity() { return validityOf(internalsOf.get(this)[0]); }
+    get validationMessage() { return ''; }
+    get labels() { return staticList([]); }
+    get states() { return internalsOf.get(this)[1]; }
+    get shadowRoot() { const sr = shadowOf.get(internalsOf.get(this)[0]); return sr ? wrap(sr) : null; }
+    checkValidity() { return true; }
+    reportValidity() { return true; }
+    setFormValue(value) {}
+    setValidity(flags) {}
+  }
+  // (Kept there: no attribute of its element's is written.)
+  ariaProperties(ElementInternals.prototype, (i, name) => internalsOf.get(i)[2].get(name) ?? null, (i, name, v) => internalsOf.get(i)[2].set(name, v));
   function attachInternals(id) {
     if (internals.has(wrap(id))) throw fail('NotSupportedError', 'ElementInternals were already attached.');
-    const i = {
-      __proto__: internalsAria ??= ariaOfInternals(),
-      get shadowRoot() { const sr = shadowOf.get(id); return sr ? wrap(sr) : null; },
-      get form() { return wrap(formOwner(id)); },
-      setFormValue() {}, setValidity() {}, checkValidity: () => true, reportValidity: () => true,
-      get validity() { return validityOf(id); }, validationMessage: '', willValidate: false,
-      get labels() { return staticList([]); },
-      states: statesFor(id),
-    };
+    makingInternals = true;
+    let i;
+    try { i = new ElementInternals(); } finally { makingInternals = false; }
+    internalsOf.set(i, [id, statesFor(id), new Map()]);
     perNode(internals, id, () => i);
     return i;
   }

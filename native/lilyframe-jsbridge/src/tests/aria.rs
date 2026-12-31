@@ -35,3 +35,20 @@ fn each_aria_property_mirrors_its_attribute_as_in_chrome() {
     // (Not here yet: those whose value is an element.)
     assert_eq!(w.eval("aria.elements.filter((n) => n in document.body).join()"), "");
 }
+
+/// The class of a custom element's internals is in the window, where a page looks for it before it counts on them; nobody makes one
+/// but an element (Chrome 152's answers).
+#[test]
+fn the_internals_of_an_element_are_a_class_of_the_window() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let said = w.eval(
+        "class Its extends HTMLElement { constructor() { super(); this.its = this.attachInternals(); } } customElements.define('its-own', Its);
+         const i = document.createElement('its-own').its, P = ElementInternals.prototype, error = (f) => { try { f(); return 'none'; } catch (e) { return e.name + ': ' + e.message; } };
+         [error(() => new ElementInternals()), String(i), Object.keys(i).length, i instanceof ElementInternals, String(i.states), i.shadowRoot,
+          ['form', 'willValidate', 'validity', 'validationMessage', 'labels', 'states', 'shadowRoot', 'checkValidity', 'reportValidity', 'setFormValue', 'setValidity', 'role', 'ariaChecked'].filter((n) => !(n in P)).length,
+          P.setFormValue.length, P.setValidity.length, i.checkValidity()].map(String).join(' | ')",
+    );
+    assert_eq!(said, "TypeError: Failed to construct 'ElementInternals': Illegal constructor | [object ElementInternals] | 0 | true | [object CustomStateSet] | null | 0 | 1 | 1 | true");
+}
