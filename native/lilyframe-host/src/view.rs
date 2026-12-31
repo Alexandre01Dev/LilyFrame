@@ -1189,6 +1189,8 @@ pub struct View {
     /// most (a scroll that moves its snapped edges: both kept); whether one was being made this frame.
     shown_rasters: NodeRasters,
     twin_rasters: NodeRasters,
+    /// The nodes that showed a picture they did not have before, and in which frame (`let_go_of_older`).
+    new_rasters: HashMap<usize, u64>,
     /// The bands made of each node's large gradients: their picture's key, and which (`paint_gradient_bands`).
     gradient_bands: HashMap<usize, Vec<(String, Vec<u32>)>>,
     rasters_pending: bool,
@@ -1664,7 +1666,7 @@ impl View {
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
             sticky_for: _, sticky_at: _, sticky_boxes: _, sticky_of: _, sticky_offsets: _, iframes: _, iframe_nodes: _, own_fonts: _, fonts_changed: _,
             animations_started: _, clocks_set: _, late_moments: _, motion_stale: _, motion_stale_lays: _, motion_core_transformed: _, frame_step: _,
-            text_corrected: _, shown_rasters: _, twin_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
+            text_corrected: _, shown_rasters: _, twin_rasters: _, new_rasters: _, gradient_bands: _, rasters_pending: _, painted: _, late_svgs: _,
             images_decoding: _, previous: _, adoption: _, window_border: _, apart: _,
         } = old;
         (self.transition, self.rasters_let_go) = (transition, rasters_let_go);
@@ -2427,6 +2429,7 @@ impl View {
             text_corrected: None,
             shown_rasters: NodeRasters::default(),
             twin_rasters: NodeRasters::default(),
+            new_rasters: HashMap::new(),
             gradient_bands: HashMap::new(),
             rasters_pending: false,
             painted: painted::PaintedPictures::default(),
@@ -4552,6 +4555,7 @@ impl View {
         });
         remap_in_place(&mut self.shown_rasters.0, &place);
         remap_in_place(&mut self.twin_rasters.0, &place);
+        remap_in_place(&mut self.new_rasters, &place);
         remap_in_place(&mut self.gradient_bands, &place);
         remap_in_place(&mut self.late_svgs, &place);
         remap_in_place(self.svg_reaches.get_mut(), &place);
@@ -5556,6 +5560,7 @@ impl View {
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;
         self.images_decoding = false;
+        self.let_go_of_older(host);
         self.painted.begin_frame(self.frames);
         self.wake = None;
         self.fit_states(bounds.w, bounds.h);
@@ -8555,10 +8560,9 @@ impl View {
         let late = host.svg_late(&format!("{address}{size}"), flying.as_deref(), &before.raster)?;
         if let Some(raster) = late.drawn {
             let of = raster[..raster.len() - size.len()].to_owned();
-            let gone = self.shown_rasters.show(n, &of, &raster).1;
+            self.shown_rasters.show(n, &of, &raster, self.frames);
             // (The ones it was are let go: a texture, not eight, for a picture that changes at each frame.)
-            let old = self.shown_rasters.take_older(n, |a| svg_root(a) == svg_root(&of));
-            for (a, r) in gone.into_iter().chain(old) {
+            for (a, r) in self.shown_rasters.take_older(n, self.frames, |a| svg_root(a) == svg_root(&of)) {
                 let twin = self.twin_rasters.remove(n, &a);
                 for raster in std::iter::once(r).chain(twin) {
                     self.drop_raster(host, &raster);
@@ -8578,20 +8582,16 @@ impl View {
     /// rasters up. A size a pixel away is kept beside it instead: a scroll by a fraction of a pixel moves the snapped edges
     /// of a picture (403×373, then 403×372), and dropping the other size made it again at each move.
     fn show_raster(&mut self, host: &mut dyn Host, n: usize, address: &str, key: &str) {
-        let (before, gone) = self.shown_rasters.show(n, address, key);
-        if let Some((gone, raster)) = gone {
-            // (A picture a script changes at each frame, an animated icon: the ones it was are let go.)
-            let twin = self.twin_rasters.remove(n, &gone);
-            for raster in std::iter::once(raster).chain(twin) {
-                self.drop_raster(host, &raster);
-            }
+        let before = self.shown_rasters.show(n, address, key, self.frames);
+        if before.is_none() {
+            self.new_rasters.insert(n, self.frames);
         }
         // (A large one, changed by a script again: the ones it was go at once. Eight of a window's size were 125 MB.)
         if before.is_none()
             && raster_pixels(address, key) > LARGE_RASTER
             && let Some(root) = svg_root(address)
         {
-            for (a, r) in self.shown_rasters.take_older(n, |a| svg_root(a) == Some(root)) {
+            for (a, r) in self.shown_rasters.take_older(n, self.frames, |a| svg_root(a) == Some(root)) {
                 let twin = self.twin_rasters.remove(n, &a);
                 for raster in std::iter::once(r).chain(twin) {
                     self.drop_raster(host, &raster);
@@ -8601,7 +8601,7 @@ impl View {
         let Some(before) = before.filter(|b| b != key) else { return };
         let twin = self.twin_rasters.get(n, address).cloned();
         if pixel_apart(&before, key, address) {
-            self.twin_rasters.show(n, address, &before);
+            self.twin_rasters.show(n, address, &before, self.frames);
             if let Some(t) = twin.filter(|t| t != key && *t != before) {
                 self.drop_raster(host, &t);
             }
@@ -8611,6 +8611,21 @@ impl View {
         self.drop_raster(host, &before);
         if let Some(t) = twin.filter(|t| t != key) {
             self.drop_raster(host, &t);
+        }
+    }
+
+    /// The pictures the nodes that showed another in the last frame had before it (one a script changes at each frame, an
+    /// animated icon): the last `NodeRasters::KEPT` stay, and all those that frame drew, however many. (Let go of as each new
+    /// one was shown, a box of 26 gradients gave back the first 18 of the frame being made: they were drawn white, or as what
+    /// their textures had become, and made again at each frame.)
+    fn let_go_of_older(&mut self, host: &mut dyn Host) {
+        for (n, frame) in std::mem::take(&mut self.new_rasters) {
+            for (address, raster) in self.shown_rasters.take_past(n, frame) {
+                let twin = self.twin_rasters.remove(n, &address);
+                for raster in std::iter::once(raster).chain(twin) {
+                    self.drop_raster(host, &raster);
+                }
+            }
         }
     }
 
@@ -10418,55 +10433,66 @@ fn gradient_of(address: &str) -> Option<std::rc::Rc<lilyframe_compiler::gradient
 }
 
 /// The raster each node shows each picture at, by the node then the picture's address: the last `KEPT` a node showed, the
-/// latest last. (By node first: a change of the page's tree moves the nodes, and hashing the addresses again then, an
+/// latest last, each with the last frame that did. (By node first: a change of the page's tree moves the nodes, and hashing the addresses again then, an
 /// inline svg's whole text each, took 8 ms of each frame of an animated page.)
 #[derive(Default)]
-struct NodeRasters(HashMap<usize, Vec<(String, String)>>);
+struct NodeRasters(HashMap<usize, Vec<ShownRaster>>);
+
+struct ShownRaster {
+    address: String,
+    raster: String,
+    frame: u64,
+}
 
 impl NodeRasters {
-    /// How many pictures of a node are kept: a box's backgrounds, a picture it shows when hovered.
+    /// How many pictures of a node are kept: a box's backgrounds, a picture it shows when hovered. (Those of one frame are,
+    /// however many: `take_past`.)
     const KEPT: usize = 8;
 
     fn get(&self, n: usize, address: &str) -> Option<&String> {
-        self.0.get(&n)?.iter().find(|(a, _)| a == address).map(|(_, raster)| raster)
+        self.0.get(&n)?.iter().find(|s| s.address == address).map(|s| &s.raster)
     }
 
-    /// Notes that `n` shows `address` at `raster`: the raster it showed it at, and the address and raster let go for it.
-    fn show(&mut self, n: usize, address: &str, raster: &str) -> (Option<String>, Option<(String, String)>) {
+    /// Notes that `n` shows `address` at `raster` in the frame `frame`: the raster it showed it at.
+    fn show(&mut self, n: usize, address: &str, raster: &str, frame: u64) -> Option<String> {
         let of = self.0.entry(n).or_default();
-        if let Some(at) = of.iter().position(|(a, _)| a == address) {
-            let before = if of[at].1 == raster { of[at].1.clone() } else { std::mem::replace(&mut of[at].1, raster.to_owned()) };
+        if let Some(at) = of.iter().position(|s| s.address == address) {
+            of[at].frame = frame;
+            let before = if of[at].raster == raster { raster.to_owned() } else { std::mem::replace(&mut of[at].raster, raster.to_owned()) };
             of[at..].rotate_left(1);
-            return (Some(before), None);
+            return Some(before);
         }
-        let gone = (of.len() >= Self::KEPT).then(|| of.remove(0));
-        of.push((address.to_owned(), raster.to_owned()));
-        (None, gone)
+        of.push(ShownRaster { address: address.to_owned(), raster: raster.to_owned(), frame });
+        None
     }
 
     /// The picture `n` showed last, and at what.
-    fn last(&self, n: usize) -> Option<&(String, String)> {
-        self.0.get(&n)?.last()
+    fn last(&self, n: usize) -> Option<(&String, &String)> {
+        self.0.get(&n)?.last().map(|s| (&s.address, &s.raster))
     }
 
-    /// Those `n` showed before its last whose address `like` tells, let go.
-    fn take_older(&mut self, n: usize, like: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    /// Those `n` showed before its last whose address `like` tells, but those of the frame `now`, let go.
+    fn take_older(&mut self, n: usize, now: u64, like: impl Fn(&str) -> bool) -> Vec<(String, String)> {
         let Some(of) = self.0.get_mut(&n) else { return Vec::new() };
-        let last = of.pop();
-        let (old, kept) = std::mem::take(of).into_iter().partition(|(a, _)| like(a));
-        *of = kept;
-        of.extend(last);
-        old
+        of.extract_if(.., |s| s.frame < now && like(&s.address)).map(|s| (s.address, s.raster)).collect()
+    }
+
+    /// The oldest of those `n` showed past the last `KEPT`, but those of the frame `drawn`, let go.
+    fn take_past(&mut self, n: usize, drawn: u64) -> Vec<(String, String)> {
+        let Some(of) = self.0.get_mut(&n) else { return Vec::new() };
+        let past = of.len().saturating_sub(Self::KEPT);
+        let old = of.iter().take(past).take_while(|s| s.frame < drawn).count();
+        of.drain(..old).map(|s| (s.address, s.raster)).collect()
     }
 
     fn remove(&mut self, n: usize, address: &str) -> Option<String> {
         let of = self.0.get_mut(&n)?;
-        let at = of.iter().position(|(a, _)| a == address)?;
-        Some(of.remove(at).1)
+        let at = of.iter().position(|s| s.address == address)?;
+        Some(of.remove(at).raster)
     }
 
     fn shows(&self, raster: &str) -> bool {
-        self.0.values().flatten().any(|(_, r)| r == raster)
+        self.0.values().flatten().any(|s| s.raster == raster)
     }
 }
 
@@ -10506,34 +10532,48 @@ mod node_rasters_tests {
         }
     }
 
-    /// The pictures an animated svg was are let go of but the last; another picture of the node stays.
+    /// The pictures an animated svg was are let go of but the last; another picture of the node stays, and those of its frame.
     #[test]
     fn a_nodes_older_pictures_of_one_svg_are_taken() {
         let mut rasters = NodeRasters::default();
-        for (a, r) in [("back.png", "b"), ("svg1", "1"), ("svg2", "2"), ("svg3", "3")] {
-            rasters.show(5, a, r);
+        for (a, r, frame) in [("back.png", "b", 1), ("svg1", "1", 1), ("svg2", "2", 2), ("svg-beside", "4", 3), ("svg3", "3", 3)] {
+            rasters.show(5, a, r, frame);
         }
-        let old = rasters.take_older(5, |a| a.starts_with("svg"));
+        let old = rasters.take_older(5, 3, |a| a.starts_with("svg"));
         assert_eq!(old, [("svg1".to_owned(), "1".to_owned()), ("svg2".into(), "2".into())]);
         assert_eq!(rasters.last(5).map(|(a, _)| a.as_str()), Some("svg3"));
-        assert!(rasters.shows("b") && !rasters.shows("1"));
-        assert!(rasters.take_older(6, |_| true).is_empty() && rasters.last(6).is_none());
+        assert!(rasters.shows("b") && rasters.shows("4") && !rasters.shows("1"));
+        assert!(rasters.take_older(6, 3, |_| true).is_empty() && rasters.last(6).is_none());
     }
 
     /// A node whose picture a script changes at each frame keeps the last ones only; one it shows again stays.
     #[test]
     fn a_node_keeps_the_last_pictures_it_showed() {
         let mut rasters = NodeRasters::default();
-        assert_eq!(rasters.show(3, "a", "a|1x1"), (None, None));
-        assert_eq!(rasters.show(3, "a", "a|2x2"), (Some("a|1x1".into()), None));
+        assert_eq!(rasters.show(3, "a", "a|1x1", 1), None);
+        assert_eq!(rasters.show(3, "a", "a|2x2", 2).as_deref(), Some("a|1x1"));
         for i in 1..NodeRasters::KEPT {
-            assert_eq!(rasters.show(3, &format!("p{i}"), "r"), (None, None));
+            assert_eq!(rasters.show(3, &format!("p{i}"), "r", 2), None);
         }
-        assert_eq!(rasters.show(3, "a", "a|2x2").0.as_deref(), Some("a|2x2"));
-        assert_eq!(rasters.show(3, "new", "n"), (None, Some(("p1".into(), "r".into()))));
+        assert_eq!(rasters.show(3, "a", "a|2x2", 3).as_deref(), Some("a|2x2"));
+        assert!(rasters.take_past(3, 3).is_empty());
+        assert_eq!(rasters.show(3, "new", "n", 3), None);
+        assert_eq!(rasters.take_past(3, 3), [("p1".to_owned(), "r".to_owned())]);
         assert_eq!(rasters.get(3, "a").map(String::as_str), Some("a|2x2"));
         assert!(rasters.shows("n") && !rasters.shows("a|1x1"));
         assert_eq!((rasters.remove(3, "new").as_deref(), rasters.remove(4, "new")), (Some("n"), None));
+    }
+
+    /// All the pictures of one frame are kept, whatever their number; the one a layer was, not.
+    #[test]
+    fn a_box_of_many_layers_keeps_those_of_its_last_frame() {
+        let mut rasters = NodeRasters::default();
+        (0..26).for_each(|i| assert_eq!(rasters.show(7, &format!("l{i}"), &format!("r{i}"), 4), None));
+        assert!(rasters.take_past(7, 4).is_empty());
+        assert_eq!(rasters.show(7, "changed", "c", 5), None);
+        (1..26).for_each(|i| assert!(rasters.show(7, &format!("l{i}"), &format!("r{i}"), 5).is_some()));
+        assert_eq!(rasters.take_past(7, 5), [("l0".to_owned(), "r0".to_owned())]);
+        assert!((1..26).all(|i| rasters.shows(&format!("r{i}"))) && rasters.shows("c"));
     }
 }
 
