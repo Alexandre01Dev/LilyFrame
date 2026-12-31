@@ -29,6 +29,8 @@ median, the 95th percentile (from 20 values up) and the least and greatest. A fa
 
 ## What it does not say
 
+- Lantern's twelve pictures and a few of its words changed on 1 January 2027: a pond in place of boats. The pictures keep their
+  size, 1600 by 1067, and their weight within 3 %. Figures published before were taken with the first ones.
 - **Response and spikes are read inside the page**, by a script added in the same way for every engine. They leave out the
   way of a real key from the keyboard to the page, and of a finished image to the screen. The gesture is made by script. So a
   page in **pure Froglet has none**: it runs no JavaScript.
