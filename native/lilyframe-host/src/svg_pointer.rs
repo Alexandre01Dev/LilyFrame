@@ -68,7 +68,7 @@ impl View {
         let (px, py) = self.laid_at(n, (f64::from(at.0), f64::from(at.1)), &self.moved_boxes());
         let b = self.doc.box_of(n)?;
         let whole = crate::draw::Rect::new(b.x as f32, b.y as f32, b.width as f32, b.height as f32);
-        let inside = self.content_box(whole, n);
+        let inside = self.content_box_in(whole, n, (1.0, 1.0));
         let (px, py) = (px as f32 - inside.x, py as f32 - inside.y);
         let within = px >= 0.0 && py >= 0.0 && px < inside.w && py < inside.h;
         if !px.is_finite() || !py.is_finite() || !within && !address[INLINE.len()..].starts_with(OVERFLOWS) {

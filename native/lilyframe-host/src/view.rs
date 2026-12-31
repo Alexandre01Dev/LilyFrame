@@ -946,6 +946,8 @@ pub struct View {
     clip_textures: std::collections::VecDeque<(String, u64)>,
     /// The pictures of borders' sides cut aslant (`cut_side`), by name, with the last frame that drew each.
     cut_sides: std::cell::RefCell<std::collections::VecDeque<(String, u64)>>,
+    /// Whether each node scaled more one way than the other holds a text (`squashes_a_text`), in which frame.
+    squashed: std::cell::RefCell<(u64, HashMap<usize, bool>)>,
     /// The last large shapes drawn in parts (`paint_shape_parts`).
     shape_parts: Vec<ShapeParts>,
     pub(crate) strokes: crate::text_stroke::Strokes,
@@ -1662,7 +1664,7 @@ impl View {
             least_height: _,
             states_ratio: _, states_less_motion: _, states_height: _, recompile_wanted: _, restyled_at_rest: _, refusal_said: _,
             refocus: _, focus_watch: _, caret_shown: _, reveal_caret: _, hold: _, scrollports: _, clip_commands: _, planes: _, turned: _, plane_places: _, lately_found: _, dark_bars: _,
-            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, cut_sides: _, shape_parts: _, strokes: _, line_ends: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
+            box_looks: _, page_bar: _, box_geometry: _, clip_textures: _, cut_sides: _, squashed: _, shape_parts: _, strokes: _, line_ends: _, clip_texts: _, media_nodes: _, ellipsis_lines: _, ellipsis_clips: _,
             native_gutter: _, rest_look: _, cursor_key: _, cursor_generation: _,
             frames_listed: _, wake: _, snapping: _, fonts_for_faces: _, height_for: _,
             subtrees_version: _, anchored: _, anchor_nodes: _, view_anchored: _, anchor_written: _, core_anchors: _, on_paths: _,
@@ -2313,6 +2315,7 @@ impl View {
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
             cut_sides: Default::default(),
+            squashed: Default::default(),
             shape_parts: Vec::new(),
             strokes: Default::default(),
             line_ends: ([true; 2], 0.0),
@@ -7278,8 +7281,9 @@ impl View {
         let b = node.style.border();
         let px = |l: crate::style::Length| if let crate::style::Length::Points(p) = l { p } else { 0.0 };
         let p = node.style.padding();
-        let (left, top) = ((b[0] + px(p[0])) as f32, (b[1] + px(p[1])) as f32);
-        let (right, bottom) = ((b[2] + px(p[2])) as f32, (b[3] + px(p[3])) as f32);
+        let (kx, ky) = self.painted_scale(n);
+        let (left, top) = (((b[0] + px(p[0])) * kx) as f32, ((b[1] + px(p[1])) * ky) as f32);
+        let (right, bottom) = (((b[2] + px(p[2])) * kx) as f32, ((b[3] + px(p[3])) * ky) as f32);
         let content = Rect::new(rect.x + left, rect.y + top, (rect.w - left - right).max(0.0), (rect.h - top - bottom).max(0.0));
         if node.tag.as_deref() == Some("audio") {
             if media.controls && !content.is_empty() {
@@ -7322,19 +7326,27 @@ impl View {
             let p = node.style.padding();
             (left, top, right, bottom) = (left + px(p[0]), top + px(p[1]), right + px(p[2]), bottom + px(p[3]));
         }
+        let (kx, ky) = self.painted_scale(n);
+        (left, top, right, bottom) = (left * kx, top * ky, right * kx, bottom * ky);
         let (w, h) = ((rect.w - (left + right) as f32).max(0.0), (rect.h - (top + bottom) as f32).max(0.0));
         (Rect::new(rect.x + left as f32, rect.y + top as f32, w, h), [left as f32, top as f32, right as f32, bottom as f32])
     }
 
+    /// The content box of `n` in its border box `rect` as it is painted.
     pub(crate) fn content_box(&self, rect: Rect, n: usize) -> Rect {
+        self.content_box_in(rect, n, self.painted_scale(n))
+    }
+
+    /// The same in a border box its size as laid out times `kx` and `ky`.
+    pub(crate) fn content_box_in(&self, rect: Rect, n: usize, (kx, ky): (f64, f64)) -> Rect {
         let node = &self.page.nodes[n];
         let b = node.style.border();
         let p: [f64; 4] = [0, 1, 2, 3].map(|i| node.style.f64_at(216 + 16 * i + 8));
         Rect::new(
-            rect.x + (b[0] + p[0]) as f32,
-            rect.y + (b[1] + p[1]) as f32,
-            rect.w - (b[0] + b[2] + p[0] + p[2]) as f32,
-            rect.h - (b[1] + b[3] + p[1] + p[3]) as f32,
+            rect.x + ((b[0] + p[0]) * kx) as f32,
+            rect.y + ((b[1] + p[1]) * ky) as f32,
+            rect.w - ((b[0] + b[2] + p[0] + p[2]) * kx) as f32,
+            rect.h - ((b[1] + b[3] + p[1] + p[3]) * ky) as f32,
         )
     }
 
@@ -7622,7 +7634,8 @@ impl View {
     fn paint_canvas(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, id: i32, border: Rect) {
         let parent = self.page.nodes[n].parent.unwrap_or(n);
         let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
-        let area = paint::inset(border, &self.page.nodes[n].style, width, true);
+        let (laid, painted) = laid_and_painted(border, self.painted_scale(n));
+        let area = painted(paint::inset(laid, &self.page.nodes[n].style, width, true));
         let Some(picture) = self.canvases.get_mut(&id) else { return };
         if area.w <= 0.0 || area.h <= 0.0 || picture.width == 0 || picture.height == 0 {
             return;
@@ -7691,24 +7704,53 @@ impl View {
     /// 1/1000th, the key's text stable. (Not from the laid-out box against the painted one: a box of 1×1 px is snapped
     /// to a pixel either way.)
     fn laid_out_size(&self, n: usize, w: f32, h: f32) -> (f32, f32) {
+        let (sx, sy) = self.painted_scale(n);
+        if (sx - 1.0).abs() < 1e-6 && (sy - 1.0).abs() < 1e-6 {
+            return (w, h);
+        }
+        let less = |v: f32, s: f64| ((f64::from(v) / s * 1000.0).round() / 1000.0) as f32;
+        (less(w, sx), less(h, sy))
+    }
+
+    /// Whether `p`, scaled by `x` and `y`, is drawn through a matrix all the same, a text in it being scaled more one way than the
+    /// other (the core's `UiDocument::is_mapped`): the rectangles in it are as laid out. Looked for once a frame.
+    fn squashes_a_text(&self, p: usize, (x, y): (f64, f64)) -> bool {
+        if (x - y).abs() <= 1e-4 * x.max(y) {
+            return false;
+        }
+        let mut known = self.squashed.borrow_mut();
+        if known.0 != self.frames {
+            *known = (self.frames, HashMap::new());
+        }
+        *known.1.entry(p).or_insert_with(|| {
+            let mut left = self.page.nodes[p].children.clone();
+            while let Some(at) = left.pop() {
+                if self.page.nodes[at].text.is_some() {
+                    return true;
+                }
+                left.extend(&self.page.nodes[at].children);
+            }
+            false
+        })
+    }
+
+    /// How many times larger than it is laid out node `n` is painted, along x and y (`laid_out_size`): what the lengths its
+    /// style gives in pixels are multiplied by in the rectangles it is painted in.
+    pub(crate) fn painted_scale(&self, n: usize) -> (f64, f64) {
         let (mut sx, mut sy) = (1.0f64, 1.0f64);
         let mut at = Some(n);
         while let Some(p) = at.filter(|&p| !self.planes.is_plane(p)) {
             let style = &self.page.nodes[p].style;
             if style.transformed() {
                 let t = style.transform();
-                if t[1] != 0.0 || t[2] != 0.0 || t[0] <= 0.0 || t[3] <= 0.0 {
+                if t[1] != 0.0 || t[2] != 0.0 || t[0] <= 0.0 || t[3] <= 0.0 || self.squashes_a_text(p, (t[0], t[3])) {
                     break;
                 }
                 (sx, sy) = (sx * t[0], sy * t[3]);
             }
             at = self.page.nodes[p].parent;
         }
-        if (sx - 1.0).abs() < 1e-6 && (sy - 1.0).abs() < 1e-6 {
-            return (w, h);
-        }
-        let less = |v: f32, s: f64| ((f64::from(v) / s * 1000.0).round() / 1000.0) as f32;
-        (less(w, sx), less(h, sy))
+        if (sx - 1.0).abs() < 1e-6 && (sy - 1.0).abs() < 1e-6 { (1.0, 1.0) } else { (sx, sy) }
     }
 
     /// A node's mask in its border box `rect`, white where the element shows: each layer's picture in its clip box, put
@@ -7971,6 +8013,7 @@ impl View {
     ) -> Option<Vec<painted::DrawnPicture>> {
         let mut drawn_as = Vec::new();
         let mut stays = true;
+        let unit = self.painted_scale(n);
         for (layer, image) in images.iter().enumerate() {
             // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
             let gradient = lilyframe_compiler::gradient::is_gradient(&image.address)
@@ -7992,11 +8035,15 @@ impl View {
             }
             let parent = self.page.nodes[n].parent.unwrap_or(n);
             let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
-            let area = match (image.is_background, image.origin) {
-                (true, 0) => border,
-                (true, 2) => paint::inset(border, &self.page.nodes[n].style, width, true),
-                (background, _) => paint::inset(border, &self.page.nodes[n].style, width, !background),
+            // Its borders, its size and its place are lengths of the page: measured in its box as it is laid out, then put where
+            // the box is painted. (Under a scaled parent they kept their full size, a mask too.)
+            let (laid, painted) = laid_and_painted(border, unit);
+            let own = match (image.is_background, image.origin) {
+                (true, 0) => laid,
+                (true, 2) => paint::inset(laid, &self.page.nodes[n].style, width, true),
+                (background, _) => paint::inset(laid, &self.page.nodes[n].style, width, !background),
             };
+            let area = painted(own);
             let mut clip = if image.is_background { canvas.unwrap_or(border) } else { area };
             let alpha = round(255.0 * image.alpha.clamp(0.0, 1.0) as f32) as u32;
             if area.w <= 0.0 || area.h <= 0.0 {
@@ -8006,7 +8053,7 @@ impl View {
                 continue;
             }
             let natural = match &before {
-                _ if gradient.is_some() => Some((area.w, area.h)),
+                _ if gradient.is_some() => Some((own.w, own.h)),
                 Some(b) => Some((b.natural.0 as f32, b.natural.1 as f32)),
                 None => host.image_size(&image.address).map(|(w, h)| (w as f32, h as f32)),
             };
@@ -8020,19 +8067,19 @@ impl View {
             };
             let (nw, nh) = natural;
             let (nw, nh) = if image.is_background && gradient.is_none() {
-                host.image_size_in(&image.address, area.w, area.h).unwrap_or((nw, nh))
+                host.image_size_in(&image.address, own.w, own.h).unwrap_or((nw, nh))
             } else {
                 (nw, nh)
             };
             if nw <= 0.0 || nh <= 0.0 {
                 continue;
             }
-            let (sw, sh) = paint::image_size(&image.size, area, nw, nh);
+            let (sw, sh) = paint::image_size(&image.size, own, nw, nh);
             if sw <= 0.0 || sh <= 0.0 {
                 continue;
             }
-            let (mut x, mut y) = paint::image_position(&image.position, area, sw, sh);
-            let (mut w, mut h) = (sw, sh);
+            let (x, y) = paint::image_position(&image.position, own, sw, sh);
+            let Rect { mut x, mut y, mut w, mut h } = painted(Rect::new(x, y, sw, sh));
             let repeat: Vec<&str> = image.repeat.split(' ').filter(|s| !s.is_empty()).collect();
             let rx = |s: &str| matches!(s, "repeat" | "repeat-x" | "space" | "round");
             let ry = |s: &str| matches!(s, "repeat" | "repeat-y" | "space" | "round");
@@ -8107,6 +8154,8 @@ impl View {
                 // (Shown below, at its box.)
             } else if let Some(gradient) = &gradient {
                 sized = true;
+                // (Its stops may be lengths of the page: worked out in its size as it is laid out.)
+                let css = (w / unit.0 as f32, h / unit.1 as f32);
                 // At the screen's density, a pixel for a pixel; along an axis, a strip one pixel thick stretched across.
                 let (mut pw, mut ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
                 let strip = if copies.is_some() { None } else { gradient.axis_aligned() };
@@ -8164,7 +8213,7 @@ impl View {
                 }
                 if strip.is_none()
                     && copies.is_none()
-                    && let Some((small_w, small_h)) = gradient.coarse_size(w.into(), h.into(), pw, ph)
+                    && let Some((small_w, small_h)) = gradient.coarse_size(css.0.into(), css.1.into(), pw, ph)
                 {
                     if u64::from(pw) * u64::from(ph) > MOST_GRADIENT_PIXELS {
                         // Small for good: one of 5120 by 5120 pixels (a rounded wave across a page) took 104 MB and a
@@ -8173,7 +8222,7 @@ impl View {
                         phase.clear();
                         dither = None;
                     } else {
-                        meanwhile = Some(format!("{}|{small_w}x{small_h}|{w}x{h}", image.address));
+                        meanwhile = Some(format!("{}|{small_w}x{small_h}|{}x{}", image.address, css.0, css.1));
                     }
                 }
                 // (Repeated, its box holding one tile of it, as a background is unless told otherwise.)
@@ -8198,12 +8247,12 @@ impl View {
                     }
                 }
                 pw = pw.min(LONGEST_RASTER);
-                key = format!("{}|{pw}x{ph}|{w}x{h}{phase}", image.address);
+                key = format!("{}|{pw}x{ph}|{}x{}{phase}", image.address, css.0, css.1);
                 if by_bands {
                     stays = false;
                     list.push_clip(clip);
                     let across = placement.filter(|_| band > 0).map(|place| (band, place));
-                    self.paint_gradient_bands(host, list, n, &image.address, &key, (pw, ph), across, Rect::new(start_x, start_y, w, h), clip, alpha, density);
+                    self.paint_gradient_bands(host, list, n, &image.address, &key, (pw, ph), css, across, Rect::new(start_x, start_y, w, h), clip, alpha, density);
                     list.pop_clip();
                     continue;
                 }
@@ -8437,6 +8486,7 @@ impl View {
         address: &str,
         key: &str,
         (pw, ph): (u32, u32),
+        css: (f32, f32),
         across: Option<(i32, Placement)>,
         at: Rect,
         clip: Rect,
@@ -8485,7 +8535,7 @@ impl View {
         if !late.is_empty() {
             let less = (f64::from(pw) * f64::from(ph) / 16_000.0).sqrt();
             let small = |pixels: u32| ((f64::from(pixels) / less) as u32).clamp(1, LONGEST_RASTER);
-            let small = format!("{address}|{}x{}|{}x{}", small(pw), small(ph), at.w, at.h);
+            let small = format!("{address}|{}x{}|{}x{}", small(pw), small(ph), css.0, css.1);
             if let Some(t) = host.image(&small, None, (at.w * density, at.h * density)).filter(|t| t.texture != 0) {
                 for (place, first, rows) in late {
                     let part = Rect::new(0.0, first as f32 / ph as f32, 1.0, rows as f32 / ph as f32);
@@ -10450,6 +10500,18 @@ fn gradient_of(address: &str) -> Option<std::rc::Rc<lilyframe_compiler::gradient
         read.insert(address.to_owned(), gradient.clone());
         gradient
     })
+}
+
+/// The border box `border` of a box painted `unit` times larger than it is laid out, at its size as laid out; and what puts a
+/// rectangle measured in that one where it is painted.
+fn laid_and_painted(border: Rect, unit: (f64, f64)) -> (Rect, impl Fn(Rect) -> Rect) {
+    let (kx, ky) = (unit.0 as f32, unit.1 as f32);
+    let as_is = unit == (1.0, 1.0);
+    let laid = if as_is { border } else { Rect::new(border.x, border.y, border.w / kx, border.h / ky) };
+    let painted = move |r: Rect| {
+        if as_is { r } else { Rect::new(border.x + (r.x - border.x) * kx, border.y + (r.y - border.y) * ky, r.w * kx, r.h * ky) }
+    };
+    (laid, painted)
 }
 
 /// The raster each node shows each picture at, by the node then the picture's address: the last `KEPT` a node showed, the
