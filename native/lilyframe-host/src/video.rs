@@ -545,7 +545,7 @@ impl Video {
             self.close();
             return false;
         }
-        self.texture = host.picture_texture(&self.key, &*picture);
+        self.texture = host.picture_texture(&self.key, &picture);
         (self.width, self.height, self.drawn) = (w, h, serial);
         playing
     }

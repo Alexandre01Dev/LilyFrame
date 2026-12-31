@@ -8,12 +8,14 @@ use lilyframe_host::scrollbar::ScrollbarStyle;
 use lilyframe_host::view::{View, ViewOptions};
 use lilyframe_host::{Pointer, PointerKind};
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/glyphless_host.rs"]
 mod glyphless_host;
 use glyphless_host::FakeHost;
 
 fn fonts() -> bool {
-    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() || std::path::Path::new("/System/Library/Fonts").exists()
+    arial::there() || std::path::Path::new("/System/Library/Fonts").exists()
 }
 
 /// A page whose box `#list` scrolls over `background`, a positioned green row in it (and an in-flow red one).

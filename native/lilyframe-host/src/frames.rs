@@ -787,7 +787,10 @@ impl View {
         let world = if !runs {
             None
         } else if starting.froglet {
-            self.froglet_worlds.as_ref().filter(|_| f.web.is_none()).and_then(|make| make(&starting.dom, starting.live.root()))
+            // (None for a page of an opaque origin, a `sandbox`'s or a data: URL's: what a site shows apart from itself does
+            // not name the site's libraries, native code, and have them run on a document of its own.)
+            let own = f.web.is_none() && !is_opaque(f.opaque) && !f.sandboxed.opaque;
+            self.froglet_worlds.as_ref().filter(|_| own).and_then(|make| make(&starting.dom, starting.live.root()))
         } else if starting.dom.has_scripts() {
             let page = starting.key.as_deref().filter(|_| shares).and_then(|key| families.page(key, 0));
             page.or_else(|| self.worlds.as_ref().and_then(|make| make()))

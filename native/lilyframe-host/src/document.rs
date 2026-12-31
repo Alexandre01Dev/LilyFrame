@@ -617,6 +617,8 @@ impl Document {
         }
         // SAFETY: the document made above. (Told so, it writes no scene commands: `apply_batch_moving` gives no buffer.)
         unsafe { core::lf_ui_document_want_scene(doc, 0) };
+        // SAFETY: as above. (A page is shown whatever lengths it has: one box too far left it blank.)
+        unsafe { core::lf_ui_document_bound_boxes(doc, 1) };
         Ok(Document {
             doc,
             fonts,

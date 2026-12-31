@@ -6,6 +6,8 @@
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::view::{View, ViewOptions};
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -41,7 +43,7 @@ fn named(view: &View, x: f32, y: f32) -> String {
 
 #[test]
 fn a_fixed_box_of_negative_z_index_is_found_under_the_content_of_its_stacking_context() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-fixed-behind-{}", std::process::id()));

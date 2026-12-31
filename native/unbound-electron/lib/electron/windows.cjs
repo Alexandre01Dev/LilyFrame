@@ -1131,6 +1131,7 @@ class BrowserWindow extends EventEmitter {
     }
     wc._url = url;
     wc._referrerPolicy = wc._pagePolicy = '';
+    wc._policies = null;
     this._ownSite = resolved.empty ? null : resolved.site;
     // (The page before it is gone, its iframes with it.)
     wc._dropSubframes();
@@ -2013,7 +2014,7 @@ class BrowserWindow extends EventEmitter {
         referrerPolicy: asked ? asked.referrerPolicy : network().policyFor(parent === wc.mainFrame ? wc : parent, msg.policy),
         ancestors: originsAround(frame),
         // (Whose policy says what is shown in it: the document it is in.)
-        heldBy: { policies: (parent === wc.mainFrame ? wc : parent)._policies, url: parent.url, opaque: !!parent._opaque },
+        heldBy: { policies: (parent === wc.mainFrame ? wc : parent)._policies, url: parent.url },
         onRedirect: (to) => {
           if (gone()) return false;
           const e = Object.assign(cancelable(), details(to));

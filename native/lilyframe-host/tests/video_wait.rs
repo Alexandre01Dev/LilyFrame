@@ -5,6 +5,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+#[path = "support/arial.rs"]
+mod arial;
+
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::video::VideoPlayer;
@@ -88,7 +91,7 @@ impl Host for FakeHost {
 fn a_player_that_never_answers_is_let_go() {
     // SAFETY: set before any thread of this test binary reads it (its only test).
     unsafe { std::env::set_var("LILYFRAME_VIDEO_WAIT", "0.1") };
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-video-wait-{}", std::process::id()));

@@ -4,6 +4,8 @@
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::view::{View, ViewOptions};
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -94,7 +96,7 @@ fn canvas_colour(list: &DrawList) -> Option<u32> {
 /// node, place 0), the page never compiled again, and drawn as the same DOM compiled again.
 #[test]
 fn the_bodys_background_a_script_gives_and_takes_back_recolours_the_canvas_in_place() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-script-canvas-{}", std::process::id()));

@@ -48,6 +48,7 @@ linked! {
     engine_debug_post_magnify
     engine_debug_post_scroll
     engine_destroy_render_target_ex
+    engine_frame_progress
     engine_get_builtin_shader
     engine_graphics_back
     engine_guest_enter

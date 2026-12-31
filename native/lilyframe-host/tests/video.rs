@@ -8,6 +8,9 @@ use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::video::VideoPlayer;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
 
+#[path = "support/arial.rs"]
+mod arial;
+
 /// A player of a 640 by 360 video (or `size`) of 12.5 s, paused at its start, whose picture comes at the second frame.
 struct FakePlayer {
     asked: u32,
@@ -106,7 +109,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn fonts() -> bool {
-    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists()
+    arial::there()
 }
 
 fn site(name: &str, page: &str) -> std::path::PathBuf {
@@ -140,7 +143,7 @@ fn texture_of(host: &FakeHost, key: impl Fn(&str) -> bool) -> Option<u32> {
 #[test]
 fn a_video_is_sized_by_its_metadata_and_drawn_with_its_controls() {
     let _serial = serial();
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-video-{}", std::process::id()));

@@ -3365,7 +3365,9 @@
       }
       // The host's CSS animations and transitions (animationstart…, transitionend…): AnimationEvent, TransitionEvent,
       // not composed (CSS Animations 1 §4.2, CSS Transitions 1 §6).
-      if (m.class === 'animation' || m.class === 'transition') init.composed = false;
+      const ofCss = m.class === 'animation' || m.class === 'transition';
+      if (ofCss) init.composed = false;
+      if (ofCss && m.others && m.others.length) lookForHandlers(m.others);
       const C = m.class === 'mouse' ? (/^(pointer|click|auxclick|contextmenu)/.test(m.type) ? PointerEvent : MouseEvent)
         : m.class === 'keyboard' ? KeyboardEvent : m.class === 'wheel' ? G.WheelEvent : m.class === 'focus' ? FocusEvent
         : m.class === 'animation' ? G.AnimationEvent : m.class === 'transition' ? G.TransitionEvent : Event;
@@ -3391,6 +3393,7 @@
       // (229: the input method's, which has its say after it.)
       const handled = ok && m.class === 'keyboard' && m.type === 'keydown' && (init.keyCode === 229 || keyDefault(m, id || 0));
       checkpoint();
+      if (ofCss) return 'heard:' + shared.cssHeard;
       return ok && !handled ? '' : 'prevented';
       } finally { userClipboardKey = clipboardKeyBefore; }
     },

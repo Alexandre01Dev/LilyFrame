@@ -5,6 +5,8 @@ use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scrollbar::ScrollbarStyle;
 use lilyframe_host::view::ViewOptions;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/glyphless_host.rs"]
 mod glyphless_host;
 use glyphless_host::FakeHost;
@@ -32,7 +34,7 @@ fn walked(folder: &str, widths: &[f64]) -> Vec<(f32, u32, u32)> {
 
 #[test]
 fn a_resize_that_changes_the_roots_overflow_changes_the_viewports() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-viewport-resize-{}", std::process::id()));

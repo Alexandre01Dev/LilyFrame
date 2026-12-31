@@ -1882,10 +1882,16 @@ fn parse() -> Result<Args, String> {
     }
     if a.bundle.is_none() && a.site.is_none() && !a.launch.prepare {
         a.bundle = package::default_bundle();
+        if a.bundle.is_some() {
+            lilyframe_host::app_window::may_be_borderless();
+        }
         // (A shipped application takes no argument: its maker's own says what its page may do.)
         if let Some(words) = a.bundle.as_ref().and_then(|_| package::granted_by_its_maker()) {
             a.grant.merge(&lilyframe_host::grants::Grants::parse_option(&words)?);
         }
+    }
+    if a.app && a.site.is_some() && a.bundle.is_none() {
+        lilyframe_host::app_window::may_be_borderless();
     }
     let _ = SCRIPTED_ARGUMENTS.set(scripted);
     // An Electron window's page is an Electron renderer: the network as Chromium gives it (`--net` says otherwise).
@@ -2949,7 +2955,9 @@ impl Ready {
             world.trim();
         }
         trim_gpu(e, self.window);
-        if let Some(trim_ws) = e.optional.engine_trim_working_set {
+        if screen_room::may_give_back()
+            && let Some(trim_ws) = e.optional.engine_trim_working_set
+        {
             // SAFETY: the engine's export, on the loop's thread.
             unsafe { trim_ws() };
         }
@@ -4868,7 +4876,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 }
                 renderer.release(e);
                 list = DrawList::new();
-                if let Some(trim_ws) = e.optional.engine_trim_working_set {
+                if screen_room::may_give_back()
+                    && let Some(trim_ws) = e.optional.engine_trim_working_set
+                {
                     unsafe { trim_ws() };
                 }
                 sys::trim();
@@ -5830,8 +5840,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // drawables of the layer's pool but the one on screen; the next frame asks for one more, and at this pace no
             // third. The trim below waits for two seconds without a frame, which a blinking caret never leaves.)
             let startup_release = startup_spares.then(|| slow_presents.startup_release()).flatten();
-            if startup_release.is_some_and(|t| now >= t)
-                || (spares_due && args.trim && slow_presents.since_last(now) >= SlowPresents::GAP)
+            if (startup_release.is_some_and(|t| now >= t)
+                || (spares_due && args.trim && slow_presents.since_last(now) >= SlowPresents::GAP))
+                && screen_room::may_give_back()
             {
                 startup_spares = false;
                 spares_due = false;
@@ -5850,7 +5861,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             // (Out of sight for a while, whatever its timers do: YouTube's and Reddit's go every second for good.)
             let unseen_for = |time: Duration| unseen_since.is_some_and(|t| now.duration_since(t) >= time);
-            if args.trim && !trimmed && (now.duration_since(quiet_since) >= Duration::from_secs(2) || unseen_for(GRAPHICS_REST)) {
+            // (Not between two pictures of a page its script moves: what is given back here is made again by the next one, a
+            // picture lost each time. That page has `moving_rest`.)
+            let still = slow_presents.since_last(now) >= SlowPresents::GAP;
+            if args.trim && !trimmed && (still && now.duration_since(quiet_since) >= Duration::from_secs(2) || unseen_for(GRAPHICS_REST)) {
                 startup_spares = false;
                 trimmed = true;
                 built_since_trim = false;
@@ -5859,6 +5873,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 // Metal spare drawables/retired resources, and malloc free pages.
                 view.trim_idle(&mut host);
                 host.trim_spares();
+                host.trim_faces();
                 if let Some(s) = scripts.as_mut() {
                     s.trim_idle();
                 }
@@ -5885,7 +5900,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 host.release_undrawn_images(u64::MAX);
                 // (The layer targets just released, and the textures a gesture made: the driver's memory for them.)
                 trim_gpu(e, window);
-                if let Some(trim_ws) = e.optional.engine_trim_working_set {
+                if screen_room::may_give_back()
+                    && let Some(trim_ws) = e.optional.engine_trim_working_set
+                {
                     unsafe { trim_ws() };
                 }
                 sys::trim();
@@ -5912,7 +5929,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 if let Some(vo) = view_out.as_mut() {
                     vo.trim();
                 }
-                if let Some(trim_ws) = e.optional.engine_trim_working_set {
+                if screen_room::may_give_back()
+                    && let Some(trim_ws) = e.optional.engine_trim_working_set
+                {
                     unsafe { trim_ws() };
                 }
                 sys::trim();
@@ -6479,6 +6498,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         list.clear();
         let frame_started = Instant::now();
+        host.scripts_draw();
         // The inspector's window: what its FrogLight said handed to its UI, what the UI asks sent there; and when that
         // FrogLight closed the link (it docked the inspector again, closed it or ended), this window closes.
         if let Some(r) = remote_ui.as_mut() {
@@ -7905,7 +7925,7 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
             eat(&op.rgba.to_le_bytes());
         }
     }
-    eat(&[list.round_shapes as u8, list.cut_shapes as u8, list.round_clips as u8]);
+    eat(&[list.round_shapes as u8, list.cut_shapes as u8, list.fine_shapes as u8, list.round_clips as u8]);
     eat(&width.to_le_bytes());
     eat(&height.to_le_bytes());
     eat(&scale.to_bits().to_le_bytes());

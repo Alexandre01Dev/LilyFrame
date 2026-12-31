@@ -7,6 +7,8 @@ use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::json::{self, Json};
 use lilyframe_host::view::ViewOptions;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -38,7 +40,7 @@ fn draw(view: &mut lilyframe_host::view::View) -> Vec<lilyframe_host::draw::Item
 
 #[test]
 fn scripts_insert_remove_and_restyle_nodes_compiled_in_place() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-structure-{}", std::process::id()));
@@ -87,7 +89,7 @@ fn scripts_insert_remove_and_restyle_nodes_compiled_in_place() {
 /// drawn as before.
 #[test]
 fn a_list_built_again_as_it_was_compiles_nothing() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-same-list-{}", std::process::id()));
@@ -121,6 +123,8 @@ struct EventWorld {
     batches: Vec<String>,
     events: Vec<String>,
     on_first_event: Option<String>,
+    /// What it answers an event (a bridge that says what the page hears: `heard:` and the kinds' bits).
+    says: &'static str,
 }
 
 impl lilyframe_host::scripts::JsWorld for EventWorld {
@@ -130,6 +134,7 @@ impl lilyframe_host::scripts::JsWorld for EventWorld {
             if let Some(batch) = self.on_first_event.take() {
                 self.batches.push(batch);
             }
+            return Ok(self.says.into());
         }
         Ok(if name == "__lily_mutations" { self.batches.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
     }
@@ -143,7 +148,7 @@ impl lilyframe_host::scripts::JsWorld for EventWorld {
 
 #[test]
 fn css_events_of_a_frame_reach_their_elements_when_a_handler_changes_the_page() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-css-events-{}", std::process::id()));
@@ -161,6 +166,7 @@ fn css_events_of_a_frame_reach_their_elements_when_a_handler_changes_the_page() 
         batches: vec!["[]".into()],
         events: Vec::new(),
         on_first_event: Some(format!(r#"[{{"o":"remove","p":{u},"i":{a}}},{{"o":"remove","p":{u},"i":{b}}}]"#)),
+        says: "",
     };
     let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
     let event = |target: usize| lilyframe_host::motion::CssEvent::of(target, "transitionend", "opacity", 0.2);
@@ -188,7 +194,7 @@ fn an_event_of_a_generated_box_says_which() {
     let a = js_id(&json::parse(&dom.document).unwrap(), "a");
     let node = |name: &str| opened.view.page.nodes.iter().position(|n| n.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no {name}"));
     let boxes = [node("::before"), node("::after"), node("::before") - 1];
-    let mut world = EventWorld { batches: vec!["[]".into()], events: Vec::new(), on_first_event: None };
+    let mut world = EventWorld { batches: vec!["[]".into()], events: Vec::new(), on_first_event: None, says: "" };
     let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
     let events = boxes.map(|target| lilyframe_host::motion::CssEvent::of(target, "animationend", "spin", 0.2));
     scripts.css_events(&mut world, &mut opened.view, &events);
@@ -206,13 +212,45 @@ fn an_event_of_a_generated_box_says_which() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A bridge that says which CSS events its page hears is sent those alone, after the first, which tells it the elements of all;
+/// one that says nothing is sent them all.
+#[test]
+fn a_page_is_sent_the_css_events_it_hears() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-heard-events-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), "<!DOCTYPE html><div id=\"a\">one</div><div id=\"b\">two</div>").unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    // (transitionend's bit is 64, transitionrun's 16.)
+    for (says, sent) in [("", 6), ("heard:0", 1), ("heard:64", 3), ("heard:80", 4)] {
+        let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+        let dom = opened.dom.take().unwrap();
+        let tree = json::parse(&dom.document).unwrap();
+        let ids = [js_id(&tree, "a"), js_id(&tree, "b")];
+        let leaf = |text: &str| opened.view.page.nodes.iter().position(|n| n.text.as_deref() == Some(text)).unwrap();
+        let nodes = [leaf("one"), leaf("two")];
+        let mut world = EventWorld { batches: vec!["[]".into()], events: Vec::new(), on_first_event: None, says };
+        let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+        let events: Vec<_> = ["transitionrun", "transitionstart", "transitionend"]
+            .into_iter()
+            .flat_map(|kind| nodes.map(|n| lilyframe_host::motion::CssEvent::of(n, kind, "opacity", 0.2)))
+            .collect();
+        scripts.css_events(&mut world, &mut opened.view, &events);
+        assert_eq!(world.events.len(), sent, "{says:?}: {:?}", world.events);
+        let others = |event: &str| format!("{:?}", json::parse(event).unwrap().get("others").unwrap());
+        let both = format!("{:?}", json::parse(&format!("[{},{}]", ids[0].min(ids[1]), ids[0].max(ids[1]))).unwrap());
+        assert_eq!(others(&world.events[0]), both, "told with the first");
+        assert!(world.events[1..].iter().all(|e| others(e) != both), "and with no other");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A page compiled in the process whose media queries give elements other boxes at another width (a menu shown at
 /// 600 px and more, a placeholder taken out): the resize restructures its tree in place (`LiveStates::resize`,
 /// `View::rebase`), never compiling it again; the page then the same, node for node, as the page compiled at that width
 /// (the C# host's restyle exact).
 #[test]
 fn a_resize_that_gives_elements_other_boxes_restructures_the_tree_in_place() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     const RESPONSIVE: &str = "<!doctype html><html><head><style>
@@ -259,7 +297,7 @@ body { font: 16px Arial; margin: 8px }
 /// another place).
 #[test]
 fn a_field_shown_by_a_resize_shows_its_placeholder() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     for (i, wide_only) in ["", "<p class=wide>menu</p>"].into_iter().enumerate() {
@@ -305,7 +343,7 @@ body {{ font: 16px Arial; margin: 8px }}
 #[test]
 fn a_hover_that_gives_elements_other_boxes_restructures_the_tree_in_place() {
     use lilyframe_host::{Pointer, PointerKind};
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     const MENU: &str = "<!doctype html><html><head><style>
@@ -343,7 +381,7 @@ body { font: 16px Arial; margin: 0 }
 
 #[test]
 fn a_page_written_as_a_bundle_reads_back_and_draws_the_same() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-write-page-{}", std::process::id()));
@@ -384,10 +422,10 @@ fn deep_page(css: &str) -> String {
 /// what flattening put beside it hidden too (only #x's record was checked to go). X6: a script giving it a class of
 /// opacity: 0 must leave the page shown no more (no test made a script's change refused).
 /// The stack of a thread that takes a page as deep as may be: `release` bytes, what it is to fit in (in release on Windows
-/// both tests below pass on 1 MiB, measured). A Windows debug build, whose frames are not optimized, took more than 2 MiB
-/// and ended the whole test program: 4 MiB there.
+/// both tests below pass on 1 MiB, measured). A debug build, whose frames are not optimized, took more than 2 MiB on Windows and
+/// more than 1 on macOS, and ended the whole test program: 4 MiB there.
 fn deep_stack(release: usize) -> usize {
-    if cfg!(all(windows, debug_assertions)) { 4 << 20 } else { release }
+    if cfg!(debug_assertions) { 4 << 20 } else { release }
 }
 
 #[test]
@@ -397,7 +435,7 @@ fn past_the_cores_depth_a_hidden_element_hides_what_flattening_put_beside_and_a_
 }
 
 fn past_the_cores_depth() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     use lilyframe_host::live::{LiveStates, Restyled};
@@ -458,7 +496,7 @@ fn a_script_nesting_thousands_deep_is_capped_and_never_overflows() {
     // thread of 1 MiB). Now: the reader refuses past json::MAX_DEPTH (512 levels: a subtree of some 250 elements), and
     // subtrees inserted one under another are put no deeper than the parser nests, beside the deepest
     // (html::insert_capped), and drawn.
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     assert_eq!(json::MAX_DEPTH, 512);

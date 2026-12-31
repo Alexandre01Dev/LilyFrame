@@ -188,6 +188,10 @@ pub trait Host: Textures {
     fn cut_shapes(&self) -> bool {
         false
     }
+    /// Whether its renderer draws the pixels a shape's edges cover in part (`draw::BETWEEN_PIXELS`).
+    fn fine_shapes(&self) -> bool {
+        false
+    }
     /// Whether the renderer cuts a clip's rounded corners off what it draws through it (`DrawList::clip_rounds`; the
     /// engine's `engine_ui_shader_rounded_clip`): `overflow: hidden` on a box with rounded corners then needs no mask layer
     /// and no target of its own. None by default: masked.
@@ -226,6 +230,10 @@ pub trait Host: Textures {
     /// The svg `want` of a node that shows `before`, drawn while the node goes on showing that (`ImageStore::svg_late`);
     /// None: draw it at once.
     fn svg_late(&mut self, _want: &str, _flying: Option<&str>, _before: &str) -> Option<LateSvg> {
+        None
+    }
+    /// The large svg of plain shapes a node shows, in parts (`ImageStore::svg_parts`); None: draw it whole.
+    fn svg_parts(&mut self, _node: usize, _key: &str) -> Option<std::rc::Rc<crate::images::SvgParts>> {
         None
     }
     /// Lets go of a raster drawn at a size (a sized SVG's or gradient's key), here and on the GPU.
@@ -286,7 +294,8 @@ pub trait Host: Textures {
         true
     }
     /// A decoded picture under `key`, in place of the one there: a host whose GPU reads its surface copies nothing.
-    fn picture_texture(&mut self, key: &str, picture: &dyn crate::media::player::Picture) -> u32 {
+    /// (Shared: one its GPU still reads is kept.)
+    fn picture_texture(&mut self, key: &str, picture: &std::sync::Arc<dyn crate::media::player::Picture>) -> u32 {
         let (w, h) = picture.size();
         picture.rgba().map_or(0, |rgba| self.replace_texture(key, w, h, &rgba))
     }
@@ -300,6 +309,11 @@ pub trait Host: Textures {
     /// and not only what is in the window, each time it changes: a host may give back the faces it loaded for others
     /// (a window resized through font sizes in vw makes new sizes at each width).
     fn fonts_in_use(&mut self, _fonts: &[(String, f32)]) {}
+    /// Whether a texture this host made (`replace_texture`) stays until it is forgotten by its key: the pixels it was
+    /// made of are let go of.
+    fn keeps_textures(&self) -> bool {
+        false
+    }
     /// The texture another graphics device of this process shares (`View::set_canvas_texture`), under `key`, in place of the
     /// one there; `changed`: drawn into since it was last asked for. 0 for a host that opens none.
     fn shared_texture(&mut self, _key: &str, _width: u32, _height: u32, _texture: &SharedTexture, _changed: bool) -> u32 {
@@ -5490,6 +5504,7 @@ impl View {
         }
         list.round_shapes = host.round_shapes();
         list.cut_shapes = list.round_shapes && host.cut_shapes();
+        list.fine_shapes = list.round_shapes && host.fine_shapes();
         list.round_clips = host.round_clips();
         list.pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 { pixel_scale } else { 1.0 };
         self.pixel_ratio = list.pixel_scale;
@@ -6365,6 +6380,17 @@ impl View {
             let at = on_page(edges);
             if at.w > 0.0 && at.h > 0.0 {
                 list.rect_corners_xy(at, 0xFFFF_FFFF, rx.map(|r| r as f32 * kx), ry.map(|r| r as f32 * ky), scale);
+            }
+            return;
+        }
+        // (A circle and an ellipse as one shape too: one that grows had its image made again for each picture.)
+        if !list.has_matrix()
+            && list.fine_shapes
+            && let Some(around) = shape.oval(width, height)
+        {
+            let at = on_page(around);
+            if at.w > 0.0 && at.h > 0.0 {
+                list.oval(at, 0xFFFF_FFFF);
             }
             return;
         }
@@ -7446,7 +7472,11 @@ impl View {
             host.shared_texture(&picture.key, picture.width, picture.height, texture, changed)
         } else if picture.uploaded != picture.version {
             picture.uploaded = picture.version;
-            host.replace_texture(&picture.key, picture.width, picture.height, &picture.rgba)
+            let texture = host.replace_texture(&picture.key, picture.width, picture.height, &picture.rgba);
+            if texture != 0 && host.keeps_textures() {
+                picture.rgba = Vec::new();
+            }
+            texture
         } else {
             host.texture(&picture.key, picture.width, picture.height, &mut || picture.rgba.clone())
         };
@@ -7891,6 +7921,12 @@ impl View {
             };
             // A dithered gradient's strip: a band of whole dither-table periods across (its width), drawn in runs.
             let (mut band, mut band_vertical, mut local) = (0i32, false, false);
+            if !repeat_x && !repeat_y && gradient.is_none() && !mask && !image.is_background && alpha == 255 && radius <= 0.5
+                && self.paint_svg_parts(host, list, n, &image.address, Rect::new(x, y, w, h), clip, scale)
+            {
+                stays = false;
+                continue;
+            }
             let mut dither = None;
             let mut late = None;
             if let Some(b) = before.take().filter(|_| !repeat_x && !repeat_y) {
@@ -8299,6 +8335,36 @@ impl View {
         for raster in gone {
             self.let_go_of_raster(host, &raster);
         }
+    }
+
+    /// An inline svg as large as a window and made of plain shapes, drawn in `at` by its parts, pixel for pixel: the squares of
+    /// one colour as rectangles, the others from their texture. Whether it was.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_svg_parts(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, address: &str, at: Rect, clip: Rect, scale: f32) -> bool {
+        const LEAST: f32 = 512.0 * 512.0;
+        let pixels = [at.x * scale, at.y * scale, at.w * scale, at.h * scale];
+        // (Turned, zoomed out under a pixel a unit, or between two pixels: its squares would show.)
+        if scale < 1.0 || pixels[2] * pixels[3] < LEAST || list.has_matrix() || svg_root(address).is_none_or(|root| root.contains("overflow")) || pixels.iter().any(|v| (v - v.round()).abs() > 0.002) {
+            return false;
+        }
+        let (cw, ch) = self.laid_out_size(n, at.w, at.h);
+        let key = format!("{address}|{}x{}|{cw}x{ch}", pixels[2].round() as u32, pixels[3].round() as u32);
+        if !host.has_image(&key) {
+            return false;
+        }
+        let Some(parts) = host.svg_parts(n, &key) else { return false };
+        let place = |[x, y, w, h]: [u32; 4]| Rect::new(at.x + x as f32 / scale, at.y + y as f32 / scale, w as f32 / scale, h as f32 / scale);
+        list.push_clip(clip);
+        for &(r, rgba) in &parts.flat {
+            list.rect(place(r), rgba, 0.0, None);
+        }
+        let (tw, th) = (parts.size.0 as f32, parts.size.1 as f32);
+        for &(r, [left, top]) in &parts.crossed {
+            let uv = Rect::new(left as f32 / tw, top as f32 / th, r[2] as f32 / tw, r[3] as f32 / th);
+            list.image(parts.texture, place(r), uv, 0xFFFF_FFFF);
+        }
+        list.pop_clip();
+        true
     }
 
     /// The picture an inline svg's node showed last, when `address` is that svg changed by a script (the same root
@@ -11032,7 +11098,7 @@ mod anchor_tests {
     /// nodejs.org's buttons were a pixel high, their lines set on the page's font).
     #[test]
     fn a_line_is_on_the_made_face_of_its_box() {
-        if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        if !crate::test_arial::there() {
             return;
         }
         let page = "<!doctype html><html><head><style>@font-face { font-family: F; src: local(Arial); ascent-override: 150% } body { margin: 0 }\

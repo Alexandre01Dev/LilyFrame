@@ -1408,6 +1408,20 @@ struct Marks {
     style_at: u32,
 }
 
+/// Whether a box lies within the coordinates, whole.
+fn inside(rect: Rect) -> bool {
+    let within = |edge: f64| edge.is_finite() && edge.abs() <= MAX_COORDINATE;
+    within(rect.x) && within(rect.y) && within(rect.x + rect.width) && within(rect.y + rect.height)
+}
+
+/// A box as far as the coordinates go: each of its edges stops at their bound. None for one that is no number.
+fn bounded(rect: Rect) -> Option<Rect> {
+    let stop = |edge: f64| (!edge.is_nan()).then(|| edge.clamp(-MAX_COORDINATE, MAX_COORDINATE));
+    let (x, y) = (stop(rect.x)?, stop(rect.y)?);
+    let (right, bottom) = (stop(rect.x + rect.width)?, stop(rect.y + rect.height)?);
+    Some(Rect { x, y, width: right - x, height: bottom - y })
+}
+
 /// The staged arena as the layout pass sees it.
 struct StagedTree<'a> {
     slots: &'a [Slot],
@@ -1500,6 +1514,8 @@ impl UiDocument {
                 vec(&self.inserted_by_op) + vec(&self.inserted) + vec(&self.commands),
             ),
             ("lines", self.kept_lines.borrow().heap_bytes()),
+            ("changes", self.changes.heap_bytes() + vec(&self.text_weights)),
+            ("stretches", self.stretches.borrow().heap_bytes()),
         ];
         report.extend(self.engine.heap_report());
         report
@@ -1795,6 +1811,12 @@ pub struct UiDocument {
     pub(crate) settling: usize,
     /// How far down and up each slot's subtree reaches, for the scene and document revisions it was found at.
     pub(crate) extents: std::cell::RefCell<paint::Extents>,
+    /// When each slot last changed, and the bytes of its text (`command_budget`), with the document's.
+    pub(crate) changes: changes::Changes,
+    text_weights: Vec<u32>,
+    pub(crate) text_weight: usize,
+    /// The parts of the display list the last paints gave alike (`paint::Stretches`).
+    pub(crate) stretches: std::cell::RefCell<paint::Stretches>,
     /// How far the boxes asked about scroll (`scroll`), by slot, for one scene and document revision: a host asks at
     /// each frame, and each answer walks all the box holds.
     scroll_rooms: std::cell::RefCell<(u64, u64, Vec<(u32, scroll::Range)>)>,
@@ -1869,6 +1891,8 @@ pub struct UiDocument {
     held: bool,
     /// The host reads boxes and paint, not the scene's updates: batches write none (`Self::want_scene`).
     sceneless: bool,
+    /// A box past the coordinates stops at their bound, and its batch is kept (`Self::bound_boxes`).
+    bounds_boxes: bool,
     /// Committed batches were held: nodes have no box yet, or an older one.
     layout_owed: bool,
     placement: Vec<Placement>,
@@ -1959,6 +1983,10 @@ impl UiDocument {
             paint_scale: std::cell::Cell::new(1.0),
             settling: 0,
             extents: std::cell::RefCell::default(),
+            changes: changes::Changes::default(),
+            text_weights: Vec::new(),
+            text_weight: 0,
+            stretches: std::cell::RefCell::default(),
             scroll_rooms: std::cell::RefCell::new((u64::MAX, u64::MAX, Vec::new())),
             run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             kept_lines: std::cell::RefCell::default(),
@@ -1997,6 +2025,7 @@ impl UiDocument {
             layout_needed: false,
             held: false,
             sceneless: false,
+            bounds_boxes: false,
             layout_owed: false,
             placement: Vec::new(),
             walk: Vec::new(),
@@ -2756,6 +2785,9 @@ impl UiDocument {
         self.reserved = 0;
         give_back(&mut self.slots);
         give_back(&mut self.marks);
+        give_back(&mut self.text_weights);
+        self.changes.give_back();
+        *self.stretches.get_mut() = paint::Stretches::default();
         self.styles.trim_idle();
         self.texts.trim();
         self.labels.trim();
@@ -3630,13 +3662,12 @@ impl UiDocument {
         if self.contains_fixed(slot) {
             stuck = (0.0, 0.0);
         }
-        let within = |value: f64| value.is_finite() && value.abs() <= MAX_COORDINATE;
-        if !(within(rect.x)
-            && within(rect.y)
-            && within(rect.x + rect.width)
-            && within(rect.y + rect.height))
-        {
-            return Err(self.failure_at(slot, RetainedError::GeometryLimit));
+        if !inside(rect) {
+            // (One that is no number is still refused.)
+            match bounded(rect).filter(|_| self.bounds_boxes) {
+                Some(kept) => rect = kept,
+                None => return Err(self.failure_at(slot, RetainedError::GeometryLimit)),
+            }
         }
         let identity = LayoutIdentity {
             era: self.engine.era(),
@@ -3862,6 +3893,7 @@ impl UiDocument {
             self.document_revision = pending.document_revision;
             self.scene_revision = pending.scene_revision;
             self.staging = false;
+            self.note_changes();
             // Offsets past how far their nodes scroll now come back; removed nodes' go.
             self.clamp_scrolls();
             self.touched.clear();
@@ -3886,6 +3918,13 @@ impl UiDocument {
     /// document's boxes are not to be read: its new nodes have none.
     pub fn hold_layout(&mut self, held: bool) {
         self.held = held;
+    }
+
+    /// Whether a box that lies past the coordinates (`MAX_COORDINATE`) stops at their bound, as a browser's lengths stop at
+    /// their longest, or refuses its batch, as in a new document. A page of the web is laid out whatever its author wrote: one
+    /// box too far (a `<textarea cols="2147483647">`, forty blocks as high as a length can be) left it blank.
+    pub fn bound_boxes(&mut self, bounded: bool) {
+        self.bounds_boxes = bounded;
     }
 
     /// Whether a batch gives its scene commands (`Self::commands`); at first it does. A host that reads the boxes and the
@@ -4706,6 +4745,9 @@ impl UiDocument {
                 held = (held.0 + dx, held.1 + dy);
             }
             stuck[slot as usize] = if self.contains_fixed(slot) { (0.0, 0.0) } else { held };
+            if self.bounds_boxes && !inside(expected) {
+                expected = bounded(expected).unwrap();
+            }
             assert!(
                 node.rect.is_some_and(|rect| rect.same_bits(expected)),
                 "slot {slot}: committed {:?}, stateless layout {expected:?}",
@@ -5233,7 +5275,10 @@ struct Placement {
     stuck: (f64, f64),
 }
 
+mod changes;
 mod paint;
+#[cfg(test)]
+pub(crate) use paint::AsInAProgram;
 mod parts;
 #[cfg(test)]
 mod perf_tests;

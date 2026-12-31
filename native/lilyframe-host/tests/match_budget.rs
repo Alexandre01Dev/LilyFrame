@@ -4,12 +4,14 @@
 
 use lilyframe_host::draw::{DrawList, Rect};
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/glyphless_host.rs"]
 mod glyphless_host;
 use glyphless_host::FakeHost;
 
 fn site(name: &str, pages: &[(&str, String)]) -> Option<(std::path::PathBuf, String)> {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return None;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-match-budget-{name}-{}", std::process::id()));

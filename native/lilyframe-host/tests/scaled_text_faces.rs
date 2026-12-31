@@ -7,6 +7,9 @@
 
 use std::collections::BTreeSet;
 
+#[path = "support/arial.rs"]
+mod arial;
+
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
@@ -60,7 +63,7 @@ impl Host for SizesHost {
 
 /// The page in a window of 800 by 600, on the view's virtual clock (a 60th of a second a frame).
 fn open(page: &str) -> Option<View> {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return None;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-scaled-text-faces-{}", std::process::id()));

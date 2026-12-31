@@ -1212,48 +1212,78 @@ fn blur_boxes(values: &mut [f32], w: usize, h: usize, sigma: f32, clamp: bool) {
     }
 }
 
+/// The coverage of a rounded shape `width` by `height` at the pixels `from`, `from + 1`... of its row `y`
+/// (`corner_coverage_xy` at each): only what its corners reach is worked out, the rest is covered whole or not at all.
+fn coverage_row(out: &mut [f32], from: i32, y: i32, width: i32, height: i32, radii: [i32; 4], radii_y: [i32; 4]) {
+    if width <= 0 || !(0..height).contains(&y) {
+        return out.fill(0.0);
+    }
+    let widest = |r: [i32; 4]| r.into_iter().max().unwrap_or(0).max(0);
+    let (across, down) = (widest(radii), widest(radii_y));
+    let between = y >= down && y < height - down;
+    for (v, x) in out.iter_mut().zip(from..) {
+        *v = if x < 0 || x >= width {
+            0.0
+        } else if between || x >= across && x < width - across {
+            1.0
+        } else {
+            corner_coverage_xy(x, y, width, height, radii, radii_y)
+        };
+    }
+}
+
+/// A picture of `w` values a row blurred along x into `out`, each row between `margin` values before it and as many after
+/// it (`values`: rows of `w + 2 * margin`). A row like the one before it is that one's again: most of a box's are.
+fn blur_across(values: &[f32], w: usize, kernel: &[f32]) -> Vec<f32> {
+    let wide = w + kernel.len() - 1;
+    let starts: Vec<usize> = (0..kernel.len()).collect();
+    let mut out = vec![0f32; values.len() / wide * w];
+    for (y, row) in values.chunks_exact(wide).enumerate() {
+        if y > 0 && row == &values[(y - 1) * wide..y * wide] {
+            out.copy_within((y - 1) * w..y * w, y * w);
+        } else {
+            crate::taps::weighted(&mut out[y * w..(y + 1) * w], row, &starts, kernel);
+        }
+    }
+    out
+}
+
 /// The blurred shape: a rounded rectangle of width by height device pixels in a margin of three deviations, its coverage
 /// blurred along x then y (the C# `Make`; three boxes when the Gaussian would cost too much).
 fn make_outer(width: i32, height: i32, radii: [i32; 4], radii_y: [i32; 4], sigma: f32, margin: i32) -> Vec<u8> {
     let (w, h) = ((width + 2 * margin) as usize, (height + 2 * margin) as usize);
     let m = margin as usize;
-    let mut coverage = vec![0f32; w * h];
-    for y in 0..height {
-        for x in 0..width {
-            // Distance into a corner's circle (only near the corners), else fully inside.
-            coverage[(y as usize + m) * w + x as usize + m] = corner_coverage_xy(x, y, width, height, radii, radii_y);
-        }
+    if w == 0 || h == 0 {
+        return Vec::new();
     }
     if !exact((w * h) as i64, margin) {
+        let mut coverage = vec![0f32; w * h];
+        for (y, row) in coverage[m * w..(h - m) * w].chunks_exact_mut(w).enumerate() {
+            coverage_row(&mut row[m..w - m], 0, y as i32, width, height, radii, radii_y);
+        }
         blur_boxes(&mut coverage, w, h, sigma, false);
         return coverage.iter().flat_map(|&c| [255, 255, 255, alpha(c)]).collect();
     }
     let k = kernel(sigma, margin);
-    let mut across = vec![0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut sum = 0f32;
-            for j in -margin..=margin {
-                let sx = x as i32 + j;
-                if sx >= 0 && (sx as usize) < w {
-                    sum += coverage[y * w + sx as usize] * k[(j + margin) as usize];
-                }
-            }
-            across[y * w + x] = sum;
-        }
+    // The shape's own rows (what is over and under it is empty: its sums are not worked out), a margin more on each side.
+    let (wide, rows) = (w + 2 * m, height.max(0) as usize);
+    let mut coverage = vec![0f32; wide * rows];
+    for (y, row) in coverage.chunks_exact_mut(wide).enumerate() {
+        coverage_row(&mut row[2 * m..wide - 2 * m], 0, y as i32, width, height, radii, radii_y);
     }
-    let mut rgba = vec![0u8; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let mut sum = 0f32;
-            for j in -margin..=margin {
-                let sy = y as i32 + j;
-                if sy >= 0 && (sy as usize) < h {
-                    sum += across[sy as usize * w + x] * k[(j + margin) as usize];
-                }
-            }
-            let i = (y * w + x) * 4;
-            rgba[i..i + 4].copy_from_slice(&[255, 255, 255, alpha(sum)]);
+    let across = blur_across(&coverage, w, &k);
+    let mut rgba = vec![255u8; w * h * 4];
+    let (mut line, mut starts) = (vec![0f32; w], Vec::with_capacity(k.len()));
+    for (y, out) in rgba.chunks_exact_mut(w * 4).enumerate() {
+        // The rows of the shape within the kernel's reach of this one: from its row `first` on, at the kernel's `from`.
+        let first = y.saturating_sub(2 * m);
+        let last = (y + 1).min(rows);
+        let from = 2 * m + first - y;
+        starts.clear();
+        starts.extend((first..last).map(|r| r * w));
+        crate::taps::weighted(&mut line, &across, &starts, &k[from..from + starts.len()]);
+        for (pixel, &sum) in out.chunks_exact_mut(4).zip(&line) {
+            pixel[3] = alpha(sum);
         }
     }
     rgba
@@ -1262,47 +1292,46 @@ fn make_outer(width: i32, height: i32, radii: [i32; 4], radii_y: [i32; 4], sigma
 /// An inset shadow over a padding box of the key's size: 1 outside the hole (also beyond the box), blurred, inside the
 /// box's rounded shape only (the C# `MakeInset`).
 fn make_inset(k: &InsetKey, sigma: f32, margin: i32) -> Vec<u8> {
-    let (bw, bh) = (k.width + 2 * margin, k.height + 2 * margin);
-    let mut value = vec![0f32; (bw * bh) as usize];
-    for y in 0..bh {
-        for x in 0..bw {
-            value[(y * bw + x) as usize] =
-                1.0 - corner_coverage_xy(x - margin - k.hole_x, y - margin - k.hole_y, k.hole_width, k.hole_height, k.hole_radius, k.hole_radius_y);
-        }
+    let (w, h, m) = (k.width.max(0) as usize, k.height.max(0) as usize, margin as usize);
+    if w == 0 || h == 0 {
+        return Vec::new();
     }
-    if !exact(i64::from(bw) * i64::from(bh), margin) {
-        blur_boxes(&mut value, bw as usize, bh as usize, sigma, true);
-        let mut rgba = vec![0u8; (k.width * k.height * 4) as usize];
-        for y in 0..k.height {
-            for x in 0..k.width {
-                let a = value[((y + margin) * bw + x + margin) as usize] * corner_coverage_xy(x, y, k.width, k.height, k.radius, k.radius_y);
-                let i = ((y * k.width + x) * 4) as usize;
-                rgba[i..i + 4].copy_from_slice(&[255, 255, 255, alpha(a)]);
-            }
-        }
-        return rgba;
+    let (bw, bh) = (w + 2 * m, h + 2 * m);
+    let boxes = !exact(bw as i64 * bh as i64, margin);
+    // The values around the box, `side` more on each side of a row: its ends again, as far as the kernel reaches.
+    let side = if boxes { 0 } else { m };
+    let wide = bw + 2 * side;
+    let mut value = vec![0f32; wide * bh];
+    for (y, row) in value.chunks_exact_mut(wide).enumerate() {
+        let own = &mut row[side..side + bw];
+        coverage_row(own, -margin - k.hole_x, y as i32 - margin - k.hole_y, k.hole_width, k.hole_height, k.hole_radius, k.hole_radius_y);
+        own.iter_mut().for_each(|v| *v = 1.0 - *v);
+        let (first, last) = (own[0], own[bw - 1]);
+        row[..side].fill(first);
+        row[side + bw..].fill(last);
     }
-    let kn = kernel(sigma.max(0.01), margin);
-    let mut across = vec![0f32; (bw * bh) as usize];
-    for y in 0..bh {
-        for x in 0..bw {
-            let mut sum = 0f32;
-            for j in -margin..=margin {
-                sum += value[(y * bw + (x + j).clamp(0, bw - 1)) as usize] * kn[(j + margin) as usize];
-            }
-            across[(y * bw + x) as usize] = sum;
-        }
+    let across;
+    let kn;
+    if boxes {
+        blur_boxes(&mut value, bw, bh, sigma, true);
+        (across, kn) = (value, Vec::new());
+    } else {
+        kn = kernel(sigma.max(0.01), margin);
+        across = blur_across(&value, bw, &kn);
     }
-    let mut rgba = vec![0u8; (k.width * k.height * 4) as usize];
-    for y in 0..k.height {
-        for x in 0..k.width {
-            let mut sum = 0f32;
-            for j in -margin..=margin {
-                sum += across[((y + margin + j).clamp(0, bh - 1) * bw + x + margin) as usize] * kn[(j + margin) as usize];
-            }
-            let a = sum * corner_coverage_xy(x, y, k.width, k.height, k.radius, k.radius_y);
-            let i = ((y * k.width + x) * 4) as usize;
-            rgba[i..i + 4].copy_from_slice(&[255, 255, 255, alpha(a)]);
+    let mut rgba = vec![255u8; w * h * 4];
+    let (mut line, mut shape, mut starts) = (vec![0f32; w], vec![0f32; w], Vec::with_capacity(kn.len()));
+    for (y, out) in rgba.chunks_exact_mut(w * 4).enumerate() {
+        if boxes {
+            line.copy_from_slice(&across[(y + m) * bw + m..][..w]);
+        } else {
+            starts.clear();
+            starts.extend((0..kn.len()).map(|j| (y + j).min(bh - 1) * bw + m));
+            crate::taps::weighted(&mut line, &across, &starts, &kn);
+        }
+        coverage_row(&mut shape, 0, y as i32, k.width, k.height, k.radius, k.radius_y);
+        for ((pixel, &sum), &shape) in out.chunks_exact_mut(4).zip(&line).zip(&shape) {
+            pixel[3] = alpha(sum * shape);
         }
     }
     rgba
@@ -1890,5 +1919,132 @@ mod tests {
         list.round_shapes = true;
         outside_curve(&mut list, hole, (8.0, 8.0, 0));
         assert!(list.shapes.is_empty() && list.items.iter().any(|i| i.kind == crate::draw::ItemKind::Ring));
+    }
+
+    // ---- The makers as the C# wrote them, a pixel at a time: what `make_outer` and `make_inset` are held to. ----
+
+    fn plain_outer(width: i32, height: i32, radii: [i32; 4], radii_y: [i32; 4], sigma: f32, margin: i32) -> Vec<u8> {
+        let (w, h) = ((width + 2 * margin) as usize, (height + 2 * margin) as usize);
+        let m = margin as usize;
+        let mut coverage = vec![0f32; w * h];
+        for y in 0..height {
+            for x in 0..width {
+                // Distance into a corner's circle (only near the corners), else fully inside.
+                coverage[(y as usize + m) * w + x as usize + m] = corner_coverage_xy(x, y, width, height, radii, radii_y);
+            }
+        }
+        if !exact((w * h) as i64, margin) {
+            blur_boxes(&mut coverage, w, h, sigma, false);
+            return coverage.iter().flat_map(|&c| [255, 255, 255, alpha(c)]).collect();
+        }
+        let k = kernel(sigma, margin);
+        let mut across = vec![0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = 0f32;
+                for j in -margin..=margin {
+                    let sx = x as i32 + j;
+                    if sx >= 0 && (sx as usize) < w {
+                        sum += coverage[y * w + sx as usize] * k[(j + margin) as usize];
+                    }
+                }
+                across[y * w + x] = sum;
+            }
+        }
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = 0f32;
+                for j in -margin..=margin {
+                    let sy = y as i32 + j;
+                    if sy >= 0 && (sy as usize) < h {
+                        sum += across[sy as usize * w + x] * k[(j + margin) as usize];
+                    }
+                }
+                let i = (y * w + x) * 4;
+                rgba[i..i + 4].copy_from_slice(&[255, 255, 255, alpha(sum)]);
+            }
+        }
+        rgba
+    }
+
+    fn plain_inset(k: &InsetKey, sigma: f32, margin: i32) -> Vec<u8> {
+        let (bw, bh) = (k.width + 2 * margin, k.height + 2 * margin);
+        let mut value = vec![0f32; (bw * bh) as usize];
+        for y in 0..bh {
+            for x in 0..bw {
+                value[(y * bw + x) as usize] =
+                    1.0 - corner_coverage_xy(x - margin - k.hole_x, y - margin - k.hole_y, k.hole_width, k.hole_height, k.hole_radius, k.hole_radius_y);
+            }
+        }
+        if !exact(i64::from(bw) * i64::from(bh), margin) {
+            blur_boxes(&mut value, bw as usize, bh as usize, sigma, true);
+            let mut rgba = vec![0u8; (k.width * k.height * 4) as usize];
+            for y in 0..k.height {
+                for x in 0..k.width {
+                    let a = value[((y + margin) * bw + x + margin) as usize] * corner_coverage_xy(x, y, k.width, k.height, k.radius, k.radius_y);
+                    let i = ((y * k.width + x) * 4) as usize;
+                    rgba[i..i + 4].copy_from_slice(&[255, 255, 255, alpha(a)]);
+                }
+            }
+            return rgba;
+        }
+        let kn = kernel(sigma.max(0.01), margin);
+        let mut across = vec![0f32; (bw * bh) as usize];
+        for y in 0..bh {
+            for x in 0..bw {
+                let mut sum = 0f32;
+                for j in -margin..=margin {
+                    sum += value[(y * bw + (x + j).clamp(0, bw - 1)) as usize] * kn[(j + margin) as usize];
+                }
+                across[(y * bw + x) as usize] = sum;
+            }
+        }
+        let mut rgba = vec![0u8; (k.width * k.height * 4) as usize];
+        for y in 0..k.height {
+            for x in 0..k.width {
+                let mut sum = 0f32;
+                for j in -margin..=margin {
+                    sum += across[((y + margin + j).clamp(0, bh - 1) * bw + x + margin) as usize] * kn[(j + margin) as usize];
+                }
+                let a = sum * corner_coverage_xy(x, y, k.width, k.height, k.radius, k.radius_y);
+                let i = ((y * k.width + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[255, 255, 255, alpha(a)]);
+            }
+        }
+        rgba
+    }
+
+    /// Shapes of every kind: square, round, elliptic and unlike corners, narrow ones, sharp and wide blurs, holes moved, gone
+    /// or past their box.
+    #[test]
+    fn the_shadows_are_the_plain_loops_byte_for_byte() {
+        let corners = [([0; 4], [0; 4]), ([9; 4], [9; 4]), ([30, 0, 12, 5], [30, 0, 12, 5]), ([20; 4], [8; 4]), ([14, 3, 0, 9], [5, 11, 0, 2])];
+        for (radii, radii_y) in corners {
+            for (w, h) in [(1, 1), (3, 40), (60, 61), (97, 33)] {
+                for (sigma, margin) in [(0.1, 1), (1.5, 5), (7.3, 22), (16.0, 48)] {
+                    assert!(make_outer(w, h, radii, radii_y, sigma, margin) == plain_outer(w, h, radii, radii_y, sigma, margin), "outer {w}x{h} {radii:?} {sigma}");
+                    for (dx, dy, spread) in [(0, 0, 0), (5, -7, 3), (-200, 0, 0), (0, 4, 80), (2, 2, -6)] {
+                        let k = InsetKey {
+                            width: w,
+                            height: h,
+                            radius: radii,
+                            radius_y: radii_y,
+                            hole_x: dx + spread,
+                            hole_y: dy + spread,
+                            hole_width: w - 2 * spread,
+                            hole_height: h - 2 * spread,
+                            hole_radius: radii.map(|r| (r - spread).max(0)),
+                            hole_radius_y: radii_y.map(|r| (r - spread).max(0)),
+                            sigma: f32::to_bits(sigma),
+                            margin,
+                        };
+                        assert!(make_inset(&k, sigma, margin) == plain_inset(&k, sigma, margin), "inset {w}x{h} {radii:?} {sigma} {dx} {dy} {spread}");
+                    }
+                }
+            }
+        }
+        // Past the exact blur's cost: three boxes.
+        assert!(make_outer(200, 150, [40; 4], [40; 4], 260.0, 780) == plain_outer(200, 150, [40; 4], [40; 4], 260.0, 780));
     }
 }

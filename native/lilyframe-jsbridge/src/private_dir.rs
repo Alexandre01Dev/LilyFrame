@@ -11,7 +11,9 @@
 //!
 //! Anything else (made by another, with rights for others, a link) is moved aside under a name of its own and removed
 //! as far as it can be, and a new folder made in its place: what was in it is never read. When it cannot be moved,
-//! the folder is not used. A file in it is read only when it is a plain file with one link, of this user's, granting
+//! the folder is not used; nor when it is outside LilyFrame's own cache and holds anything but the files kept in such
+//! folders (`only_ours`): it is a folder of somebody's, named to a cache by mistake (`LFJS_CODE_CACHE=~/project`), and
+//! stays as it is. A file in it is read only when it is a plain file with one link, of this user's, granting
 //! nobody else (`read`).
 
 use std::path::{Path, PathBuf};
@@ -59,6 +61,10 @@ pub fn claim(dir: &Path) -> bool {
             // (Moved away meanwhile: made again.)
             Inspect::Missing => continue,
             Inspect::NotOurs => {
+                if !in_own_cache(dir, |name| std::env::var_os(name)) && !only_ours(dir) {
+                    eprintln!("lilyframe: {} holds files that are no cache's: it is left as it is, and nothing is kept in it", dir.display());
+                    return false;
+                }
                 if !move_aside(dir) {
                     return false;
                 }
@@ -74,6 +80,29 @@ pub fn release(dir: &Path) {
     if let Ok(mut held) = HELD.lock() {
         held.retain(|h| h.dir != dir);
     }
+}
+
+/// Whether a folder is inside LilyFrame's own cache, where no setting puts it (`~/.cache/lilyframe`, `LilyFrame` in Windows'
+/// local application data): whatever it holds, folders of native sites or the inspector's page, is a cache's.
+fn in_own_cache(dir: &Path, variable: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let inside = |name: &str, below: &str| {
+        variable(name).filter(|root| !root.is_empty()).is_some_and(|root| dir.strip_prefix(Path::new(&root).join(below)).is_ok_and(|rest| rest.components().next().is_some()))
+    };
+    let plain = dir.components().all(|part| !matches!(part, std::path::Component::ParentDir));
+    plain && (inside("LOCALAPPDATA", "LilyFrame") || inside("HOME", ".cache/lilyframe"))
+}
+
+/// Whether a folder holds nothing but the files its callers make: the code cache's key and its sources' (`-m.bin`, `-s.bin`),
+/// the snapshots', the compiled pages' and parts', one half written. (A link, or a file in the folder's place, holds none: it
+/// alone is taken away.) What could not be read is not known to be ours.
+fn only_ours(dir: &Path) -> bool {
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) {
+        return true;
+    }
+    const ENDS: [&str; 6] = ["-m.bin", "-s.bin", ".lfb", ".lfc", ".lfk", ".tmp"];
+    let ours = |name: &str| matches!(name, "key" | ".DS_Store") || ENDS.iter().any(|end| name.ends_with(end));
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.into_iter().all(|e| e.is_ok_and(|e| ours(&e.file_name().to_string_lossy()) && e.file_type().is_ok_and(|t| !t.is_dir())))
 }
 
 /// Moves a folder that is not to be trusted out of the way (`<name>.untrusted-<pid>-<time>` beside it), then removes
@@ -654,6 +683,48 @@ pub fn is_own_file_sddl(sddl: &str, sid: &str) -> bool {
 mod comparison_tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn a_folder_is_the_caches_own_by_its_place_alone() {
+        let own = |dir: &str| in_own_cache(Path::new(dir), |name| (name == "HOME").then(|| "/Users/a".into()));
+        assert!(own("/Users/a/.cache/lilyframe/inspector") && own("/Users/a/.cache/lilyframe/native-sites-v1/0-1-2/.lily"));
+        for other in ["/Users/a/.cache/lilyframe", "/Users/a/.cache/lilyframe-notes", "/Users/a/project", "/Users/a/.cache/lilyframe/../../project", "inspector"] {
+            assert!(!own(other), "{other}");
+        }
+        assert!(!in_own_cache(Path::new(".cache/lilyframe/x"), |_| Some("".into())), "no home");
+    }
+
+    /// A folder of the user's own given as a cache's by mistake keeps all it holds, whatever its rights; one that holds a
+    /// cache's files alone, or a link, is set aside as before, and what the link names is not touched.
+    #[test]
+    fn a_folder_that_holds_something_else_is_left_as_it_is() {
+        let top = std::env::temp_dir().join(temporary_name("lf-not-a-cache"));
+        for (mode, held) in [(0o755, "thesis.txt"), (0o777, "thesis.txt"), (0o755, "photos/one.jpg"), (0o755, "data.bin")] {
+            let dir = top.join(format!("{mode:o}-{}", held.replace('/', "-")));
+            let file = dir.join(held);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "mine").unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(!claim(&dir), "{mode:o} {held}: used");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, mode);
+            let link = top.join(format!("link-{mode:o}-{}", held.replace('/', "-")));
+            symlink(&dir, &link).unwrap();
+            assert!(claim(&link) && !link.is_symlink(), "{held}: a link's place");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+            release(&link);
+        }
+        let cache = top.join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for name in ["key", "v8-0123-4096-s.bin", "1.lfb"] {
+            std::fs::write(cache.join(name), "planted").unwrap();
+        }
+        assert!(claim(&cache));
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+        release(&cache);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
 
     #[test]
     fn compare_checks_every_chunk_and_the_end_and_refuses_unsafe_files() {

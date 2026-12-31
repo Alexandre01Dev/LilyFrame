@@ -607,7 +607,7 @@ struct BlockDescriptor {
 
 /// A block that holds nothing (Apple's block ABI: a global one).
 #[repr(C)]
-struct Block {
+pub(crate) struct Block {
     isa: *const c_void,
     flags: i32,
     reserved: i32,
@@ -623,8 +623,12 @@ unsafe extern "C" {
 }
 
 static DESCRIPTOR: BlockDescriptor = BlockDescriptor { reserved: 0, size: std::mem::size_of::<Block>() };
-static ON_FOUND: Block =
-    Block { isa: (&raw const _NSConcreteGlobalBlock).cast(), flags: 1 << 28, reserved: 0, invoke: found as *const c_void, descriptor: &DESCRIPTOR };
+static ON_FOUND: Block = block(found as *const c_void);
+
+/// One that calls `invoke`, a function that takes the block first, then the block's own arguments.
+pub(crate) const fn block(invoke: *const c_void) -> Block {
+    Block { isa: (&raw const _NSConcreteGlobalBlock).cast(), flags: 1 << 28, reserved: 0, invoke, descriptor: &DESCRIPTOR }
+}
 
 /// On a thread of the system's.
 unsafe extern "C" fn found(_: *const Block, number: isize, results: Id, _: Id, _: isize) {

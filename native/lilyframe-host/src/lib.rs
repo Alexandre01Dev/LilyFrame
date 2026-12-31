@@ -99,11 +99,15 @@ mod spelling;
 mod slider;
 pub mod style;
 pub mod svg;
+mod taps;
 pub mod svg_motion;
 mod svg_pointer;
 mod text_stroke;
 #[cfg(test)]
 mod test_host;
+#[cfg(test)]
+#[path = "../tests/support/arial.rs"]
+mod test_arial;
 mod text_at;
 pub mod text_lines;
 pub mod trace;

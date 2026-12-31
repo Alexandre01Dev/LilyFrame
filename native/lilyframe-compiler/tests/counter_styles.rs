@@ -288,3 +288,28 @@ fn counters_are_scoped_to_their_parents_children() {
     let text = text_under(&page, page.root.unwrap());
     assert_eq!(text.split_whitespace().collect::<String>(), "[5]a[0]b5");
 }
+
+/// A representation longer than Blink writes (120 UTF-16 units) is the fallback's: a page that asks for two thousand
+/// million characters is not given them, nor the machine's memory.
+#[test]
+fn a_representation_without_end_is_left_to_the_fallback() {
+    let of = |rule: &str, start: i32| {
+        let page = compile(
+            &format!("<!DOCTYPE html><style>@counter-style s {{ {rule} }} ol {{ list-style: s }}</style><ol start={start}><li>x</ol>"),
+            options(),
+        );
+        markers(&page).join("|")
+    };
+    let stars = |n: usize| "*".repeat(n) + ". ";
+    assert_eq!(of("system: symbolic; symbols: '*'", 120), stars(120));
+    assert_eq!(of("system: symbolic; symbols: '*'", 121), "121. ");
+    assert_eq!(of("system: symbolic; symbols: '*' '+'", 2_000_000_000), "2000000000. ");
+    assert_eq!(of("system: additive; additive-symbols: 1 '*'", 120), stars(120));
+    assert_eq!(of("system: additive; additive-symbols: 1 '*'", 121), "121. ");
+    assert_eq!(of("system: additive; additive-symbols: 100 'aaaaaaaaaa', 1 '*'", 1150), "1150. ");
+    assert_eq!(of("system: extends decimal; pad: 120 '*'", 7), "*".repeat(119) + "7. ");
+    for symbol in ["*", "ab", "漢字"] {
+        assert_eq!(of(&format!("system: extends decimal; pad: 2000000000 '{symbol}'"), 7), "7. ");
+        assert_eq!(of(&format!("system: numeric; symbols: '0' '1'; pad: 2147483647 '{symbol}'"), -2), "-2. ");
+    }
+}

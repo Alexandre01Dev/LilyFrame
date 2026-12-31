@@ -38,7 +38,7 @@ const PIXELS: u64 = 160 * 160;
 /// The threads that draw a picture, the caller's among them.
 const MOST: usize = 4;
 /// The rows drawn past each end of a band, which `bleed` reads.
-const MARGIN: usize = 2;
+pub(crate) const MARGIN: usize = 2;
 
 type Pictures = Arc<HashMap<String, Picture>>;
 /// A band's pixels, and what it spent of the instances' budgets; None when nothing is drawn.
@@ -128,14 +128,14 @@ fn work(jobs: &Mutex<Receiver<Job>>) {
 fn band(drawing: &Drawing, rows: Range<usize>, pictures: Pictures) -> Band {
     let (width, height) = (drawing.width as usize, drawing.height as usize);
     let around = rows.start.saturating_sub(MARGIN)..(rows.end + MARGIN).min(height);
-    let (mut rgba, spent) = with_images(Box::new(move |href| pictures.get(href).cloned()), || render_rows(drawing, around.clone()))?;
+    let (mut rgba, spent) = with_images(Box::new(move |href| pictures.get(href).cloned()), || render_rows(drawing, around.clone(), None))?;
     let stride = width * 4;
     bleed(width, around.len(), &mut rgba[around.start * stride..around.end * stride]);
     Some((rgba, spent))
 }
 
 /// Whether what a pixel of `svg` is depends on pixels far from it.
-fn reaches(svg: &str) -> bool {
+pub(crate) fn reaches(svg: &str) -> bool {
     ["filter", "mask", "pattern"].iter().any(|word| svg.contains(word))
 }
 
@@ -211,7 +211,7 @@ mod tests {
             let drawing = Drawing { root: crate::load(&svg).unwrap(), width, height, viewport_width: 200.0, viewport_height: 200.0, area: None, serial: 0 };
             let picture = picture.clone();
             let (mut whole, spent) =
-                with_images(Box::new(move |href| (href == "p").then(|| picture.clone())), || render_rows(&drawing, 0..height as usize)).unwrap();
+                with_images(Box::new(move |href| (href == "p").then(|| picture.clone())), || render_rows(&drawing, 0..height as usize, None)).unwrap();
             bleed(width as usize, height as usize, &mut whole);
             let pictures: Pictures = Arc::new(images("p").map(|p| ("p".to_string(), p)).into_iter().collect());
             let stride = width as usize * 4;

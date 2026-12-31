@@ -94,7 +94,7 @@ impl Compilation {
         }
         let node = self.node_of.get(&e)?;
         let drawn = &self.tree[node];
-        if drawn.motion.is_some() || drawn.depth.is_some() || drawn.transitions || drawn.filter.is_some() {
+        if drawn.motion.is_some() || drawn.transitions || drawn.filter.is_some() {
             return None;
         }
         // (The style it was given at the last frame is known; what its node draws is asked all the same.)
@@ -134,7 +134,7 @@ impl Compilation {
                         }
                     };
                     let source = drawn.transform_source.as_deref()?;
-                    if source.list.as_ref() != Some(was) || !source.is_flat() {
+                    if source.list.as_ref() != Some(was) {
                         return None;
                     }
                     // (One in shares of its box is of the box `transform-box` names: as the one before says, both in it.)
@@ -198,15 +198,16 @@ impl Compilation {
     }
 }
 
-/// A `transform`'s functions, all in the plane of the page, and its value as it is computed; None for one that is not of
-/// functions alone, their lengths in pixels or percentages.
+/// A `transform`'s functions, in the plane of the page or out of it, and its value as it is computed; None for one that is
+/// not of functions alone, their lengths in pixels or percentages. (What the element says of depth, `Node::depth`, is its
+/// style's other values': cards a script turned in depth were each built again at each frame, three quarters of it.)
 fn functions(d: &Declaration) -> Option<(Vec<Primitive>, String)> {
     let value = d.value.trim().to_ascii_lowercase();
     if value == "none" || value.contains("var(") || value.contains("url(") {
         return None;
     }
     let list = primitives(&value, &compiled_length)?;
-    (!list.is_empty() && list.iter().all(Primitive::is_flat)).then_some((list, value))
+    (!list.is_empty()).then_some((list, value))
 }
 
 /// An `opacity` under 1.

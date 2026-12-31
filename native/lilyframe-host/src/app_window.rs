@@ -448,6 +448,15 @@ pub const CLOSE: u8 = 4;
 static BORDERLESS_WINDOW: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicU8 = AtomicU8::new(0);
 
+/// Whether this program was started as the application it shows (its own archive beside it, or a site's folder given with
+/// `--app`), not to open an archive somebody sent.
+static MAY_BE_BORDERLESS: AtomicBool = AtomicBool::new(false);
+
+/// The user started this application itself: its window may be its page's whole. Said before its page is opened.
+pub fn may_be_borderless() {
+    MAY_BE_BORDERLESS.store(true, Ordering::Relaxed);
+}
+
 /// The host has made its window borderless: its page may ask from now on.
 pub fn hears_its_page(on: bool) {
     BORDERLESS_WINDOW.store(on, Ordering::Relaxed);
@@ -533,8 +542,12 @@ pub const LIGHT_FRAME: u32 = 0xFFFF_FFFF;
 pub const DARK_FRAME: u32 = 0x2020_20FF;
 
 impl AppWindow {
-    /// The window an app's manifest asks for on this platform.
-    pub fn new(manifest: AppManifest) -> AppWindow {
+    /// The window an app's manifest asks for on this platform. (`borderless` only where the user started this very application
+    /// ([`may_be_borderless`]): a window that shows nothing of the system's can pass for another's.)
+    pub fn new(mut manifest: AppManifest) -> AppWindow {
+        if !MAY_BE_BORDERLESS.load(Ordering::Relaxed) {
+            manifest.display_override.retain(|mode| mode != BORDERLESS);
+        }
         let borderless = manifest.display_mode() == BORDERLESS;
         let controls = match manifest.display_mode() {
             "window-controls-overlay" => Some(Controls::platform()),
@@ -788,6 +801,10 @@ mod tests {
         assert_eq!((m.display_mode(), m.has_its_window()), (BORDERLESS, true));
         // (Only among the overrides, as the overlay.)
         assert_eq!(AppManifest::parse(r#"{"display":"borderless"}"#).unwrap().display_mode(), "standalone");
+        // An archive somebody sent keeps what the system shows of its window: the next mode it asks for.
+        let sent = AppWindow::new(m.clone());
+        assert_eq!((sent.borderless(), sent.display_mode()), (false, "window-controls-overlay"));
+        may_be_borderless();
         let w = AppWindow::new(m);
         assert!(w.borderless() && !w.options.unwrap().system_buttons && !w.controls.unwrap().drawn);
         assert_eq!((w.display_mode(), w.titlebar_area().is_none()), (BORDERLESS, true));

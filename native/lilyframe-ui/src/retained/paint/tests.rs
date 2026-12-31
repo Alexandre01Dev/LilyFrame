@@ -1625,6 +1625,9 @@ fn painting_allocates_nothing() {
         operations.push(insert(Some(parent), leaf));
     }
     apply(&mut document, &operations, &text);
+    // (The second paint keeps what the first gave.)
+    let _once = super::AsInAProgram::begin();
+    document.paint(&mut DisplayList::default());
     let counts = document.paint(&mut DisplayList::default());
     let mut bounded = Bounded {
         commands: Vec::with_capacity(counts.commands),
@@ -1756,6 +1759,7 @@ fn boxes_are_painted_in_stacking_order() {
 #[test]
 fn a_paint_visits_each_stacking_context_a_bounded_number_of_times() {
     use crate::flex::Position;
+    let _once = super::AsInAProgram::begin();
     for count in [10_000usize, 40_000] {
         let (mut document, _) = document();
         let mut root = sized(400.0, 400.0);
@@ -2323,6 +2327,7 @@ fn inline_content_lays_out_and_paints_without_allocating() {
     }
     let root = apply(&mut document, &operations, &text)[0];
     let widths = [300.0, 50.0, 25.0];
+    let _once = super::AsInAProgram::begin();
     let mut bounded = Bounded {
         commands: Vec::with_capacity(4096),
         glyphs: Vec::with_capacity(8192),
@@ -26666,6 +26671,7 @@ fn glyphs_past_the_budget_reach_no_sink() {
         rules: 0,
         fragments: 0,
         tape: None,
+        stretch: None,
         part: None,
         passes: 0,
         parts_room: 0,

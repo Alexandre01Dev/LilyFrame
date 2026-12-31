@@ -12,6 +12,8 @@ use lilyframe_host::video::VideoPlayer;
 mod apple;
 #[cfg(target_os = "macos")]
 pub mod gl;
+#[cfg(target_os = "macos")]
+pub mod metal;
 #[cfg(windows)]
 mod foundation;
 #[cfg(windows)]

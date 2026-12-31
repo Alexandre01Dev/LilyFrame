@@ -175,3 +175,14 @@ fn a_pseudo_element_drops_what_it_does_not_take() {
         }
     }
 }
+
+/// A list's item that starts with a break or a picture has no text on its first line to take the spaces of, before which its
+/// marker goes: the page did not compile (found by altering style sheets at random).
+#[test]
+fn an_item_without_a_text_on_its_first_line_takes_its_marker() {
+    for body in ["<li id=i><h1><br><svg width=20 height=20></svg></h1>", "<ul><li id=i><p><br><img src=a.png width=9 height=9>text</ul>", "<ul><li id=i><p> <br> x</ul>"] {
+        let p = page(&format!("{BASE} ::first-line {{ color: red }}"), body);
+        let item = p.tree.nodes.iter().position(|n| n.name.as_deref() == Some("i")).expect("an item");
+        assert!(p.tree.descendants_and_self(item).iter().any(|&n| p.tree.nodes[n].name.as_deref() == Some("::marker")), "{body}: {}", shown(&p, item));
+    }
+}

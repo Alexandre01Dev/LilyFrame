@@ -1933,6 +1933,25 @@ fn an_overflowing_word_of_several_texts_breaks_where_the_line_ends() {
     assert_eq!(lines_of(&[("aaaa", STYLE), ("bbbb", STYLE)], 32.0), ["aaaabbbb"]);
 }
 
+/// A word is measured once, not to its end at each line it is cut at: 50,000 letters of base64 in a column took 6.8 s. Held to
+/// what is measured, not to a clock.
+#[test]
+fn a_word_of_many_lines_is_not_measured_again_at_each() {
+    let breaks = TextStyle { wrap: crate::text::TextWrap { overflow: crate::text::OverflowWrap::BreakWord, ..crate::text::TextWrap::NORMAL }, ..STYLE };
+    let measured = |letters: usize| {
+        let word: &'static str = "abcdefgh".repeat(letters / 8).leak();
+        crate::text::MEASURED.set(0);
+        let lines = lines_of(&[(word, breaks)], 80.0);
+        assert_eq!((lines.concat() == word, lines.len()), (true, letters.div_ceil(10)));
+        let [width, height] = [(crate::flex::MeasureMode::AtMost, 80.0), (crate::flex::MeasureMode::Undefined, 0.0)].map(|(mode, size)| crate::flex::MeasureAxis::new(mode, size));
+        let request = crate::flex::MeasureRequest { width, height };
+        assert!(crate::text::measure(font(), word, &breaks, request).unwrap().height > 0.0);
+        crate::text::MEASURED.get()
+    };
+    let (few, many) = (measured(800), measured(8000));
+    assert!(many <= few * 11, "{few} letters measured for a word of 800, {many} for one of 8,000");
+}
+
 /// A line that breaks at a soft hyphen has room for the hyphen (WPT css-text `hyphens-manual-*`): the font below has a
 /// hyphen of 8, and a syllable goes to the next line when its hyphen does not fit.
 #[test]

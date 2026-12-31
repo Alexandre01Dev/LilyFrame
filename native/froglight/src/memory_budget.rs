@@ -151,6 +151,7 @@ impl Hold<'_, '_> {
                 // (Only when targets went: trimming the working set at every pass paged the window's memory back in at
                 // every frame.)
                 if gone > 0
+                    && crate::screen_room::may_give_back()
                     && let Some(trim_ws) = self.e.optional.engine_trim_working_set
                 {
                     // SAFETY: the engine's export, called between frames on its thread, as the idle trim does.

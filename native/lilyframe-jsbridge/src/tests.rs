@@ -3345,6 +3345,32 @@ fn a_fetch_that_outlives_its_page_says_so_and_shares_the_beacons_room() {
     );
 }
 
+/// The host's CSS events: the answer says which kinds the page hears, by a listener added anywhere (under the old names too)
+/// or by an attribute of one of the frame's elements or of what is around it. The host sends no other.
+#[test]
+fn the_host_is_told_which_css_events_a_page_hears() {
+    let load = r##"{"href":"http://site.test/index.html","document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[{"i":10,"t":"p","a":{}}]}]}]}}"##;
+    let mut w = World::new();
+    w.call("__lily_load", load);
+    w.call("__lily_run", "");
+    let ends = |target: &str, others: &str| {
+        format!(r#"{{"target":{target},"type":"transitionend","class":"transition","cancelable":false,"others":[{others}],"init":{{"propertyName":"opacity"}}}}"#)
+    };
+    assert_eq!(w.call("__lily_event", &ends("10", "10")), "heard:0", "nobody listens");
+    // (Its handler is not made before something asks for the element.)
+    w.eval("globalThis.log = []; document.body.insertAdjacentHTML('beforeend', `<div ontransitionend=\"log.push('attribute')\"><b></b></div>`)");
+    let made = w.call("__lily_mutations", "");
+    let inner: String = made.split(r#","t":"b""#).next().unwrap().rsplit(r#""i":"#).next().unwrap().into();
+    assert!(inner.parse::<i32>().is_ok(), "{made}");
+    assert_eq!(w.call("__lily_event", &ends("10", "10")), "heard:0", "it is not one of the frame's elements");
+    assert_eq!(w.call("__lily_event", &ends("10", &format!("10,{inner},999"))), "heard:64", "an attribute around one of them");
+    w.call("__lily_event", &ends(&inner, ""));
+    assert_eq!(w.eval("log.join()"), "attribute");
+    w.eval("document.addEventListener('webkitAnimationStart', () => {}, true); addEventListener('click', () => {})");
+    assert_eq!(w.call("__lily_event", &ends("10", "")), "heard:65", "an old name is its event's");
+    assert_eq!(w.call("__lily_event", r#"{"target":10,"type":"click","class":"mouse","init":{}}"#), "", "another event answers as it did");
+}
+
 /// A page that is left has its last events once, each document before its iframes (Chromium 152's order), the promises of
 /// one before the next event; the host is told of the first listener of one of them, and of none for a page without.
 #[test]
