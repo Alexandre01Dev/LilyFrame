@@ -401,6 +401,8 @@ pub struct Renderer {
     mirror_composite: bool,
     blend_composite: bool,
     sheet: Sheet,
+    /// How many of the next frame's last rows have nothing behind them: the pieces that stay of a page its window moves.
+    pub nothing_below: i32,
     frame: u64,
 }
 
@@ -471,6 +473,7 @@ impl Renderer {
                 mirror_composite: shader_modes >= 10,
                 blend_composite: shader_modes >= 11,
                 sheet: Sheet::default(),
+                nothing_below: 0,
                 frame: 0,
             };
             r.ensure(e, INITIAL_QUADS);
@@ -1113,6 +1116,7 @@ impl Renderer {
         if sheet == 0 {
             places.clear();
         }
+        let nothing = std::mem::take(&mut self.nothing_below);
         let below = if places.is_empty() { 0 } else { self.sheet.rows };
         if below > 0 {
             // (A surface with a sheet is not the page's size: backdrops read a target of their own, not the surface.)
@@ -1122,9 +1126,9 @@ impl Renderer {
             let ch = |shift: u32| ((clear >> shift) & 0xFF) as f32 / 255.0;
             (e.set_clear_color_rt)(ch(24), ch(16), ch(8), ch(0));
             (e.clear_rt)();
-            if below > 0 {
-                // (Nothing behind what is given apart.)
-                (e.engine_set_scissor_rt)(0, 0, fb_w, below);
+            if below + nothing > 0 {
+                // (Nothing behind what is given apart, nor behind what stays of a page that is moved.)
+                (e.engine_set_scissor_rt)(0, 0, fb_w, below + nothing);
                 (e.engine_scissor_enable_rt)(true);
                 (e.set_clear_color_rt)(0.0, 0.0, 0.0, 0.0);
                 (e.clear_rt)();

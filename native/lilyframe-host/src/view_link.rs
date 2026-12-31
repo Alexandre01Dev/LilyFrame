@@ -275,6 +275,8 @@ pub struct Frame {
     pub page: i32,
     pub scale: f32,
     pub apart: Vec<Apart>,
+    /// While the page is scrolled: how its window may move its picture (`lead`), `page` the view's rows.
+    pub moves: Option<crate::lead::Moves>,
 }
 
 impl Frame {
@@ -287,6 +289,7 @@ impl Frame {
             let all: Vec<String> = self.apart.iter().map(|a| format!("[{},{},{},{},{},{},{}]", a.number, a.x, a.y, a.w, a.h, a.u, a.v)).collect();
             format!(",\"page\":{},\"scale\":{},\"apart\":[{}]", self.page, self.scale, all.join(","))
         };
+        let apart = self.moves.as_ref().map_or(apart, |m| format!(",\"page\":{},\"scale\":{},\"moves\":{}", self.page, self.scale, m.to_json()));
         format!(
             "{{\"surface\":{},\"width\":{},\"height\":{},\"seq\":{},\"input\":{},\"dropped\":[{}]{apart}}}",
             self.surface,
@@ -316,6 +319,8 @@ impl Frame {
                     .then_some(Apart { number: number as u32, x, y, w, h, u, v })
             })
             .collect();
+        let page = n("page").unwrap_or(0.0) as i32;
+        let moves = j.get("moves").and_then(|m| crate::lead::Moves::parse(m, (width, height), page)).filter(|_| n("scale").is_some_and(|s| s > 0.0));
         Some(Frame {
             surface: n("surface")? as u32,
             width,
@@ -323,9 +328,10 @@ impl Frame {
             seq: n("seq").unwrap_or(0.0) as u64,
             input: n("input").unwrap_or(0.0) as u64,
             dropped: j.get("dropped").map_or(&[][..], Json::array).iter().filter_map(Json::num).map(|v| v as u32).collect(),
-            page: n("page").unwrap_or(0.0) as i32,
+            page,
             scale: n("scale").unwrap_or(0.0) as f32,
             apart,
+            moves,
         })
     }
 }
@@ -567,11 +573,11 @@ impl Channel {
         taken.into_iter().map(|f| f.1).collect()
     }
 
-    /// The input received and not taken yet, in order, which stays for `take`.
-    pub fn input_waiting(&self) -> Vec<Input> {
+    /// The input received and not taken yet, in order, with when each was sent, which stays for `take`.
+    pub fn input_waiting(&self) -> Vec<(Input, u64)> {
         let inbox = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
         let inputs = inbox.frames.iter().filter(|f| f.0 == kind::INPUT);
-        inputs.filter_map(|f| Input::parse(&String::from_utf8_lossy(&f.1)).map(|(input, _)| input)).collect()
+        inputs.filter_map(|f| Input::parse(&String::from_utf8_lossy(&f.1))).collect()
     }
 
     /// Whether the connection ended (the other end gone, or a frame it sent was not one).

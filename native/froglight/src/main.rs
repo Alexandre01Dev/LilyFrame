@@ -75,6 +75,8 @@ mod performance;
 mod no_window;
 #[cfg(target_os = "macos")]
 mod meanwhile;
+#[cfg(any(target_os = "macos", windows))]
+mod tall;
 #[cfg(target_os = "macos")]
 mod page_wait;
 mod webview;
@@ -4066,6 +4068,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // The scroll as it went on while the page's scripts ran, shown ahead of the events that wait, and where the page is
     // (`held_page`).
     let mut led: Option<(lilyframe_host::held::Scroll, lilyframe_host::held::ScrollBase)> = None;
+    // The page's picture while it is scrolled, for its window to move (`tall`); whether the last frame was to be such a one.
+    #[cfg(any(target_os = "macos", windows))]
+    let (leads, mut tall, mut was_tall) = (tall::wanted(view_out.as_ref()), tall::Tall::default(), false);
+    // Scrolled, it could not be given to its window to move: its next frame is drawn ahead, by the events that wait; when the
+    // last of those was sent.
+    #[cfg(any(target_os = "macos", windows))]
+    let (mut behind_window, mut heard_ahead) = (false, None::<u64>);
     // (FROGLIGHT_HELD=0: the page stands still while its scripts run, to compare.)
     #[cfg(any(target_os = "macos", windows))]
     let holds_scroll = std::env::var_os("FROGLIGHT_HELD").is_none_or(|v| v != "0");
@@ -5429,6 +5438,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     }
                     let cancelled = (dx != 0.0 || dy != 0.0)
                         && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(inspector.page_point(pointer), (dx, dy), held_mods));
+                    // (A gesture that scrolls the page scrolls it to its end, as in Chromium: its window has moved it already.)
+                    #[cfg(any(target_os = "macos", windows))]
+                    let cancelled = cancelled && !(leads && held_mods == 0 && view.latched_to_window());
                     if cancelled {
                         view.scroll_was_taken();
                     }
@@ -6703,12 +6715,16 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     #[cfg(any(target_os = "macos", windows))]
                     let held = view_out
                         .as_mut()
-                        .filter(|vo| holds_scroll && held_worth.it() && lilyframe_host::held::scrolling() && vo.showing().is_some() && view_pages.as_ref().is_none_or(|v| v.is_empty()) && !inspector.attends())
+                        .filter(|vo| holds_scroll && (held_worth.it() || tall.held.is_some()) && lilyframe_host::held::scrolling() && vo.showing().is_some() && view_pages.as_ref().is_none_or(|v| v.is_empty()) && !inspector.attends())
                         .and_then(|vo| view.scroll_going_on().map(|scroll| (vo, scroll)));
                     #[cfg(any(target_os = "macos", windows))]
                     if let Some((vo, scroll)) = held {
                         let step = vo.step();
                         let mut page = held_page::HeldPage::new(e, window, &mut host, &mut renderer, vo, scroll, (fb_w, fb_h), scale);
+                        let moved_by_window = tall.shown_at.is_some();
+                        if moved_by_window {
+                            page.moved_by_window(&mut tall);
+                        }
                         let asker = lilyframe_host::scripts::JsWorld::asker(&*w);
                         let turn = Instant::now();
                         lilyframe_host::held::with_keeper(&mut page, asker, step, || {
@@ -6719,7 +6735,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                         });
                         page.trace();
                         held_worth.took(turn.elapsed().saturating_sub(page.made.map_or(Duration::ZERO, |(_, took)| took)));
-                        if page.drawn > 0 {
+                        if page.drawn > 0 && !moved_by_window {
                             // (The frame that ends this turn is drawn where the last of those was.)
                             let mut went = page.scroll;
                             let base = view.lead_scroll(&mut went);
@@ -6789,6 +6805,25 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         });
         if turn.is_none() {
             continue;
+        }
+        // Scrolled by its window, or not its window's to move: drawn where the fingers are by now, its scripts having taken their
+        // time, or it would be seen to step back.
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            heard_ahead = None;
+            if (behind_window || tall.shown_at.is_some()) && led.is_none() && lilyframe_host::held::scrolling()
+                && let Some(vo) = view_out.as_ref()
+                && let Some(mut went) = view.scroll_going_on()
+            {
+                let (waiting, times): (Vec<_>, Vec<u64>) = vo.input_waiting().into_iter().unzip();
+                went.take(&waiting);
+                heard_ahead = went.taken().checked_sub(1).and_then(|last| times.get(last)).copied();
+                if heard_ahead.is_some() {
+                    let base = view.lead_scroll(&mut went);
+                    led = Some((went, base));
+                    shown = None;
+                }
+            }
         }
         // A page compiled again (its scripts added, re-pointed or removed an iframe): the web views follow it.
         if let Some(frames) = follow.as_mut().and_then(|f| f.frames(&view, &mut host.webviews)) {
@@ -7105,7 +7140,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 let _ = std::fs::remove_file(ask);
             }
         }
-        if target.is_none() && !drawn_anyway && shown == Some(picture) {
+        // (A page host's, scrolled: its next picture is one its window can move, the first at rest one of the view's size.)
+        #[cfg(any(target_os = "macos", windows))]
+        let is_tall = leads && lilyframe_host::held::scrolling() && !inspector.attends() && view_pages.as_ref().is_none_or(|v| v.is_empty());
+        #[cfg(any(target_os = "macos", windows))]
+        let as_shown = is_tall == was_tall;
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let as_shown = true;
+        if target.is_none() && !drawn_anyway && shown == Some(picture) && as_shown {
             undrawn = false;
             last_frame = Instant::now();
             skipped += 1;
@@ -7165,12 +7207,58 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // or on its way: drawn when one is given back).
         #[cfg(any(target_os = "macos", windows))]
         // (The things of the page given apart have their sheet under it, in the same surface.)
-        let tall = fb_h + if view_out.is_some() { renderer.plan_sheet(&list, fb_w, fb_h, draw_scale) } else { 0 };
+        let rows = fb_h + if view_out.is_some() { renderer.plan_sheet(&list, fb_w, fb_h, draw_scale) } else { 0 };
         #[cfg(not(any(target_os = "macos", windows)))]
-        let tall = fb_h;
+        let rows = fb_h;
+        #[cfg(any(target_os = "macos", windows))]
+        let mut moving = None;
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            was_tall = is_tall;
+            if is_tall && rows == fb_h && (scripts.is_some() || world.is_none()) {
+                // (Held before its scripts are asked anything: they may change it.)
+                let down = view.goes_down();
+                let (above, below) = tall::around(fb_h as f32 / draw_scale, down);
+                match view.hold_picture(&mut host, above, below) {
+                    None => tall.refused(view.why_not_held(), view.scroll_y()),
+                    Some(picture) => {
+                        // (A world that does not say where its page may refuse a wheel: the page is asked wherever a gesture
+                        // begins, and moved by its window once it has let it scroll.)
+                        let refusers = match (world.as_mut(), scripts.as_mut()) {
+                            (Some(w), Some(s)) => s.wheel_refusers(w).unwrap_or(lilyframe_host::scripts::Refusers::Everywhere),
+                            _ => lilyframe_host::scripts::Refusers::On(Vec::new()),
+                        };
+                        tall.ask(&mut view, &refusers, (fb_w, fb_h), draw_scale);
+                        let behind = view_out.as_ref().and_then(|vo| vo.layout).map_or(0xFFFF_FFFF, |l| l.background);
+                        let heard = heard_ahead.or(view_out.as_ref().map(|vo| vo.heard())).unwrap_or(0);
+                        moving = tall.draw(&picture, down, (fb_w, fb_h), draw_scale, behind, heard, view.latched_to_window());
+                        tall.held = Some(picture);
+                    }
+                }
+                // (Drawn at its view's size again once the scroll is over.)
+                let over = Instant::now() + Duration::from_millis(520);
+                owed = Some(owed.map_or(over, |t| t.min(over)));
+            }
+            behind_window = is_tall && moving.is_none();
+            let was_moved = tall.shown_at.is_some();
+            if moving.is_none() {
+                tall.over();
+            }
+            if behind_window && was_moved {
+                // The window has moved the page past where this frame has it, and cannot move this one: it would be seen to jump
+                // back. The next is drawn where the fingers are by then (`behind_window`).
+                (owed, shown) = (Some(Instant::now()), None);
+                last_frame = Instant::now();
+                skipped += 1;
+                frame_done(&mut times, (&mut window_stats, &mut watch), trace_times, view.frames, started, input_started, None);
+                continue;
+            }
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        let rows = moving.as_ref().map_or(rows, |m| m.height);
         #[cfg(any(target_os = "macos", windows))]
         let (out_fbo, clear) = match view_out.as_mut() {
-            Some(vo) => match vo.begin(fb_w, tall) {
+            Some(vo) => match vo.begin(fb_w, rows) {
                 Some(fbo) => (Some(fbo), view_out::premultiplied(vo.layout.map_or(0xFFFF_FFFF, |l| l.background))),
                 None => {
                     last_frame = Instant::now();
@@ -7187,7 +7275,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let (out_fbo, clear): (Option<u32>, u32) = (None, if transparent { 0 } else { 0xFFFF_FFFF });
         unsafe {
             match out_fbo.or(target) {
-                Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, tall),
+                Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, rows),
                 None => {
                     // The window's frame started: its swap chain follows the window's size (see the live resize).
                     (e.window_clear)(window);
@@ -7198,7 +7286,15 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         let draw_started = Instant::now();
         // (Read by its backdrops as it is on macOS alone.)
         renderer.output = out_fbo.filter(|_| cfg!(target_os = "macos"));
-        renderer.sheet_in(out_fbo.unwrap_or(0));
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(m) = moving.as_ref() {
+            renderer.nothing_below = m.nothing_below;
+            renderer.draw(e, &m.list, fb_w, m.height, draw_scale, clear);
+        } else {
+            renderer.sheet_in(out_fbo.unwrap_or(0));
+            renderer.draw(e, &list, fb_w, fb_h, draw_scale, clear);
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         renderer.draw(e, &list, fb_w, fb_h, draw_scale, clear);
         renderer.output = None;
         #[cfg(target_os = "macos")]
@@ -7220,7 +7316,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 .map(|t| lilyframe_host::view_link::Region { x: t.rect.x * z, y: t.rect.y * z, w: t.rect.w * z, h: t.rect.h * z, kind: t.kind })
                 .collect();
             vo.regions(regions);
-            out_sent = vo.end(fb_h, draw_scale, renderer.apart());
+            out_sent = match moving.take() {
+                Some(m) => vo.end_moving(fb_h, draw_scale, &[], Some(m.moves)),
+                None => vo.end(fb_h, draw_scale, renderer.apart()),
+            };
             // (On its way to the graphics card, as a window's by its swap: the canvases' surfaces of the frames before are
             // free. Without it each canvas went on to six of them, then was read back.)
             host.frame_sent();

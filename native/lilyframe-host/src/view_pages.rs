@@ -352,6 +352,8 @@ pub struct RemotePage {
     waits: bool,
     refused: u32,
     seen_at: Instant,
+    /// How far its user has scrolled it since its last picture.
+    lead: crate::lead::Lead,
 }
 
 /// The picture of a page that is gone, shown until its view's next page has one (`viewPageDrop` then `viewRemote`, as a
@@ -378,8 +380,23 @@ impl RemotePage {
         self.link.peer_pid()
     }
 
-    fn send(&self, input: Input) {
-        self.link.send(view_link::kind::INPUT, &input.to_json(view_link::now_us()));
+    /// (When it was sent.)
+    fn send(&self, input: Input) -> u64 {
+        let now = view_link::now_us();
+        self.link.send(view_link::kind::INPUT, &input.to_json(now));
+        now
+    }
+
+    /// Of `f`, a picture of its page, what is shown now: the page's rows, moved by what its process has not heard of yet
+    /// (`lead`).
+    fn part_shown(&self, f: &Frame) -> Part {
+        let whole = page_part(f);
+        f.moves.as_ref().map_or(whole, |m| (0, self.lead.row(m, self.pixels(f)), whole.2, whole.3))
+    }
+
+    /// The pixels of its picture `f` in a point of the window.
+    fn pixels(&self, f: &Frame) -> f32 {
+        if self.place.bounds.w > 0.0 { f.width as f32 / self.place.bounds.w } else { 1.0 }
     }
 
     /// The pointer at `at` (window coordinates) told the page, in its points, when it moved.
@@ -414,11 +431,13 @@ pub struct Layer {
     /// What of that surface is shown: the page's rows (what is under them is the sheet of the things given apart), or one of
     /// those things.
     pub part: Part,
+    /// How far from the view's corner it is shown, in pixels (a piece of the page that stays while the rest is moved).
+    pub inset: (i32, i32),
 }
 
 /// The page's part of a frame.
 fn page_part(f: &Frame) -> Part {
-    (0, 0, f.width, if f.page > 0 { f.page.min(f.height) } else { f.height })
+    (0, f.moves.as_ref().map_or(0, |m| m.at), f.width, if f.page > 0 { f.page.min(f.height) } else { f.height })
 }
 
 /// A part of a frame's surface: where it starts, from the top left, and its size, in pixels.
@@ -1012,6 +1031,7 @@ impl ViewPages {
             waits: false,
             refused: 0,
             seen_at: Instant::now(),
+            lead: Default::default(),
         });
         self.reorder_remotes();
         self.send_layouts();
@@ -1102,6 +1122,15 @@ impl ViewPages {
                 match k {
                     view_link::kind::FRAME => {
                         if let Some(frame) = Frame::parse(&text) {
+                            // (One that would be seen to step back: the next comes in a moment.)
+                            let scale = r.pixels(&frame);
+                            if let (Some(old), Some(next)) = (r.frame.as_ref().and_then(|f| f.moves.as_ref()), frame.moves.as_ref())
+                                && r.lead.keeps(old, next, scale, view_link::now_us())
+                            {
+                                r.link.send(view_link::kind::RELEASE, &format!("{{\"surface\":{}}}", frame.surface));
+                                news.dropped.extend(frame.dropped.iter().map(|s| (r.id, *s)));
+                                continue;
+                            }
                             r.frame = Some(frame.clone());
                             news.frames.push((r.id, frame));
                         }
@@ -1186,20 +1215,30 @@ impl ViewPages {
                         let transform = place.transform.map(|t| turned_about(t, (all.0 - own.0, all.1 - own.1)));
                         // (Flat, it stays within what is around the view; turned, it goes where it is sent.)
                         let clip = if transform.is_some() { bounds } else { place.clip };
-                        out.push(Layer { id: 0, bounds, clip, radius: 0.0, transform, opacity: place.opacity, background: 0, of, light, surface: Some((f.surface, f.width, f.height)), part: (a.u, a.v, a.w, a.h) });
+                        out.push(Layer { id: 0, bounds, clip, radius: 0.0, transform, opacity: place.opacity, background: 0, of, light, surface: Some((f.surface, f.width, f.height)), part: (a.u, a.v, a.w, a.h), inset: (0, 0) });
                     }
                     return;
                 }
                 let surface = self.frame_of(of).map(|f| (f.surface, f.width, f.height));
                 // (Darkened: what is under a frame less than whole.)
                 let background = if surface.is_some() { 0x0000_00FF } else { place.background };
-                let part = self.frame_of(of).map_or((0, 0, 0, 0), page_part);
-                out.push(Layer { id: 0, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background, of, light, surface, part });
+                let part = self.remote(of).zip(self.frame_of(of)).map_or((0, 0, 0, 0), |(r, f)| r.part_shown(f));
+                out.push(Layer { id: 0, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background, of, light, surface, part, inset: (0, 0) });
+                self.pieces_of(out);
             } else if self.remote(place.id).is_some() {
                 let frame = self.frame_of(place.id);
                 let surface = frame.map(|f| (f.surface, f.width, f.height));
-                out.push(Layer { id: place.id, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background: place.background, of: place.id, light: 1.0, surface, part: frame.map_or((0, 0, 0, 0), page_part) });
+                let part = self.remote(place.id).zip(frame).map_or((0, 0, 0, 0), |(r, f)| r.part_shown(f));
+                out.push(Layer { id: place.id, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background: place.background, of: place.id, light: 1.0, surface, part, inset: (0, 0) });
+                self.pieces_of(out);
             }
+    }
+
+    /// Over the layer just laid, a page's picture that its window may move, what of the page stays where it is.
+    fn pieces_of(&self, out: &mut Vec<Layer>) {
+        let Some(page) = out.last().cloned() else { return };
+        let Some(m) = self.frame_of(page.of).and_then(|f| f.moves.as_ref()) else { return };
+        out.extend(m.still.iter().map(|p| Layer { id: 0, background: 0, part: (p.u, p.v, p.w, p.h), inset: (p.x, p.y), ..page.clone() }));
     }
 
     /// Draws a layer in the window's own frame, there being no compositor for it, from the window's copy of its page's last
@@ -1219,7 +1258,7 @@ impl ViewPages {
             // (Its rows go up, from the bottom one.)
             let uv = Rect::new(u as f32 / w, 1.0 - v as f32 / h, pw as f32 / w, -(ph as f32) / h);
             let scale = crate::view_link::density(l.bounds.w, l.bounds.h, scale);
-            (Rect::new(l.bounds.x, l.bounds.y, pw as f32 / scale, ph as f32 / scale), uv)
+            (Rect::new(l.bounds.x + l.inset.0 as f32 / scale, l.bounds.y + l.inset.1 as f32 / scale, pw as f32 / scale, ph as f32 / scale), uv)
         });
         let whole = picture.is_some_and(|(r, _)| r.w + 0.01 >= l.bounds.w && r.h + 0.01 >= l.bounds.h);
         if !whole && l.background & 0xFF != 0 {
@@ -1245,7 +1284,7 @@ impl ViewPages {
             && let Some(left) = self.left.iter().find(|l| l.id == place.id)
         {
             let f = &left.frame;
-            let layer = Layer { id: 0, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background: place.background, of: 0, light: 1.0, surface: Some((f.surface, f.width, f.height)), part: page_part(f) };
+            let layer = Layer { id: 0, bounds: place.bounds, clip: place.clip, radius: place.radius, transform: place.transform, opacity: place.opacity, background: place.background, of: 0, light: 1.0, surface: Some((f.surface, f.width, f.height)), part: page_part(f), inset: (0, 0) };
             self.draw_layer(list, &layer, left.texture, scale);
         }
         for layer in &layers {
@@ -2067,7 +2106,9 @@ impl ViewPages {
                         let action = if p.kind == PointerKind::Down { 1 } else { 0 };
                         r.send(Input::Button { button: p.button as i32, action, mods });
                     }
-                    PointerKind::Scroll => r.send(Input::Scroll { dx: 0.0, dy: -p.notches as f64, mods }),
+                    PointerKind::Scroll => {
+                        r.send(Input::Scroll { dx: 0.0, dy: -p.notches as f64, mods });
+                    }
                     PointerKind::Pixels => {
                         let (phase, momentum) = (crate::input::scroll_phase::NONE, crate::input::scroll_phase::NONE);
                         r.send(Input::Precise { dx: 0.0, dy: p.notches as f64, phase, momentum, mods });
@@ -2108,7 +2149,10 @@ impl ViewPages {
         }
         let Some(r) = self.remote_mut(id) else { return false };
         r.point(at);
-        r.send(Input::Precise { dx: delta.0, dy: delta.1, phase, momentum, mods });
+        let sent = r.send(Input::Precise { dx: delta.0, dy: delta.1, phase, momentum, mods });
+        let scale = r.frame.as_ref().map_or(1.0, |f| r.pixels(f));
+        let picture = r.frame.as_ref().and_then(|f| f.moves.as_ref()).map(|m| (m, scale));
+        r.lead.precise(picture, (at.0 - r.place.bounds.x, at.1 - r.place.bounds.y), delta, phase, momentum, mods, sent);
         true
     }
 

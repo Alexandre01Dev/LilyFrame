@@ -6243,7 +6243,11 @@ impl View {
         self.mark_held(list, None);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
         list.clip_for(&aside.around, true);
+        if let Some(h) = self.hold.as_mut() {
+            h.mark(list, crate::held::Part::Bar);
+        }
         self.paint_scrollbar(host, list, scale);
+        self.mark_held(list, None);
         list.clip_for(&aside.around, false);
         let (bar_items_end, bar_clips_end) = (list.items.len(), list.clips.len());
         if let Some(h) = self.hold.as_mut() {

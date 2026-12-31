@@ -22,7 +22,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::draw::{ClipRound, DrawList, ItemKind, Rect};
+use std::collections::HashMap;
+
+use crate::draw::{ClipRound, DrawList, Item, ItemKind, Rect};
+use crate::lead::{Moves, Piece};
 use crate::scroll::{ScrollAnimation, ScrollBehavior};
 use crate::view::{Host, View};
 use crate::view_link::{Input, now_us};
@@ -30,8 +33,10 @@ use crate::view_link::{Input, now_us};
 /// What an item of a held picture moves with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Part {
-    /// The window: what is fixed in it, its bars.
+    /// The window: what is fixed in it.
     Still,
+    /// Its scroll bar.
+    Bar,
     /// The page's scroll.
     Page,
     /// A sticky box (its place in the picture's `sticky`), which follows the page's scroll until its edge holds it.
@@ -116,6 +121,7 @@ impl StickyBox {
 }
 
 /// The page's picture, longer than its window, to be drawn at another scroll than the one it was made at.
+#[derive(Clone)]
 pub struct HeldPicture {
     pub list: DrawList,
     marks: Vec<Mark>,
@@ -142,26 +148,19 @@ impl HeldPicture {
         self.at
     }
 
-    /// Moved to a scroll of `y` (the nearest it can show); whether it moved.
-    pub fn move_to(&mut self, y: f32) -> bool {
-        let y = y.clamp(self.first, self.last);
-        if y == self.at {
-            return false;
-        }
-        let device = |v: f32| (v * self.pixels).round() / self.pixels;
-        let (at, height) = (self.at, self.window_height);
-        let [from, to] = [at, y].map(|scroll| StickyBox::offsets(&self.sticky, scroll, height));
-        let by = |part: Part| match part {
-            Part::Still => 0.0,
-            Part::Page => device(at) - device(y),
-            Part::Sticky(i) => device(to[i as usize] - y) - device(from[i as usize] - at),
-        };
-        let (page, moved) = (y - at, self.marks.iter().map(|m| by(m.part)).collect::<Vec<f32>>());
+    /// What each mark's part covers of the list: from it to the next one that says anything.
+    fn ends(&self) -> Vec<Mark> {
+        let (list, raw) = (&self.list, self.list.raw_clips.as_ref().map_or(0, Vec::len));
+        let end = Mark { items: list.items.len(), clips: raw, matrices: list.matrices.len(), shapes: list.shapes.len(), part: Part::Still };
+        self.marks.iter().skip(1).copied().chain([end]).collect()
+    }
+
+    /// Each mark's part moved down by that much; the clips as they were pushed, not yet cut by one another.
+    fn shift(&mut self, moved: &[f32]) {
+        let ends = self.ends();
         let list = &mut self.list;
         let raw = list.raw_clips.as_mut().expect("a held picture keeps its clips as they were pushed");
-        let end = Mark { items: list.items.len(), clips: raw.len(), matrices: list.matrices.len(), shapes: list.shapes.len(), part: Part::Still };
-        for (k, (m, &d)) in self.marks.iter().zip(&moved).enumerate().filter(|(_, (_, d))| **d != 0.0) {
-            let to = self.marks.get(k + 1).unwrap_or(&end);
+        for ((m, to), &d) in self.marks.iter().zip(&ends).zip(moved).filter(|(_, d)| **d != 0.0) {
             // (What is drawn through a matrix is moved by it; a layer's bounds without a place have none.)
             for item in list.items[m.items..to.items].iter_mut().filter(|i| i.matrix == 0 && (i.rect.w, i.rect.h) != (0.0, 0.0)) {
                 item.rect.y += d;
@@ -185,6 +184,26 @@ impl HeldPicture {
                 }
             }
         }
+    }
+
+    /// Moved to a scroll of `y` (the nearest it can show); whether it moved.
+    pub fn move_to(&mut self, y: f32) -> bool {
+        let y = y.clamp(self.first, self.last);
+        if y == self.at {
+            return false;
+        }
+        let device = |v: f32| (v * self.pixels).round() / self.pixels;
+        let (at, height) = (self.at, self.window_height);
+        let [from, to] = [at, y].map(|scroll| StickyBox::offsets(&self.sticky, scroll, height));
+        let by = |part: Part| match part {
+            Part::Still | Part::Bar => 0.0,
+            Part::Page => device(at) - device(y),
+            Part::Sticky(i) => device(to[i as usize] - y) - device(from[i as usize] - at),
+        };
+        let (page, moved) = (y - at, self.marks.iter().map(|m| by(m.part)).collect::<Vec<f32>>());
+        self.shift(&moved);
+        let list = &mut self.list;
+        let raw = list.raw_clips.as_ref().expect("a held picture keeps its clips as they were pushed");
         // The clips cut again by those around them, which may not have moved as they did.
         for (i, &(rect, around)) in raw.iter().enumerate() {
             let around = usize::try_from(around).ok();
@@ -201,6 +220,339 @@ impl HeldPicture {
     }
 }
 
+/// A held picture as one surface holds it for a window that moves it (`lead`): what goes with the page first, further than
+/// the window shows, then the pieces that stay where they are, on nothing.
+pub struct Tall {
+    pub list: DrawList,
+    /// (What the page has heard, and where it is asked first, are its host's to say.)
+    pub moves: Moves,
+    /// The surface's rows, the pieces' under the picture's.
+    pub height: i32,
+}
+
+/// What a mark's items do while the window moves the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Goes {
+    Along,
+    Stays,
+    Bar,
+}
+
+impl HeldPicture {
+    /// The picture with `above` and `below` its window, for one `width` pixels wide to move, the scroll going `down` or up;
+    /// `behind`: the colour behind the page.
+    /// Why not, where what stays and what moves cannot be parted: the page then moves when it is drawn again, as ever.
+    pub fn tall(&self, above: f32, below: f32, down: bool, width: i32, behind: u32) -> Result<Tall, &'static str> {
+        let (px, at, height) = (self.pixels, self.at, self.window_height);
+        let (wide, view) = (width as f32 / px, (height * px).round() as i32);
+        let (mut first, mut last) = ((at - above).clamp(self.first.min(at), at), (at + below).clamp(at, self.last.max(at)));
+        let (list, ends, raw) = (&self.list, self.ends(), self.list.raw_clips.as_ref().ok_or("no clips as they were pushed")?);
+        // (What was drawn before anything was noted.)
+        if self.marks.first().is_none_or(|m| m.items > 0 || m.clips > 0) {
+            return Err("something is drawn before anything is noted");
+        }
+        let mut goes: Vec<Goes> = Vec::with_capacity(self.marks.len());
+        for (m, to) in self.marks.iter().zip(&ends) {
+            goes.push(match m.part {
+                Part::Still => Goes::Stays,
+                Part::Bar => Goes::Bar,
+                Part::Page => Goes::Along,
+                Part::Sticky(_) if to.items == m.items && to.clips == m.clips => Goes::Along,
+                Part::Sticky(i) => self.sticky_goes(i as usize, down, (&mut first, &mut last)),
+            });
+        }
+        let rows_to = |scroll: f32| ((scroll - at).abs() * px + 0.01).floor() as i32;
+        let (up, below) = (rows_to(first), rows_to(last));
+        let rows = up + view + below;
+        let (up_by, down_by) = (up as f32 / px, below as f32 / px);
+        let window = Rect::new(0.0, 0.0, wide, height);
+        let covers = |r: &Rect| r.x <= 0.5 && r.y <= 0.5 && r.right() >= wide - 0.5 && r.bottom() >= height - 0.5;
+        // Where an item is drawn in the window, as it is seen there.
+        let shown = |i: &Item| -> Option<Rect> {
+            if matches!(i.kind, ItemKind::LayerBegin | ItemKind::LayerEnd | ItemKind::LayerMask) {
+                return None;
+            }
+            let r = match (i.matrix as usize).checked_sub(1).and_then(|m| list.matrices.get(m)) {
+                None => i.rect,
+                Some(m) => {
+                    let corners = [(i.rect.x, i.rect.y), (i.rect.right(), i.rect.y), (i.rect.x, i.rect.bottom()), (i.rect.right(), i.rect.bottom())];
+                    let corners = corners.map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
+                    let least = |of: fn(&(f32, f32)) -> f32| corners.iter().map(of).fold(f32::MAX, f32::min);
+                    let most = |of: fn(&(f32, f32)) -> f32| corners.iter().map(of).fold(f32::MIN, f32::max);
+                    let (x, y) = (least(|c| c.0), least(|c| c.1));
+                    Rect::new(x, y, most(|c| c.0) - x, most(|c| c.1) - y)
+                }
+            };
+            let r = usize::try_from(i.clip).ok().map_or(r, |c| r.intersect(&list.clips[c]));
+            (!r.is_empty()).then_some(r)
+        };
+        let of = |k: usize| self.marks[k].items..ends[k].items;
+        // What is behind the whole page and stays, one colour: as well under the picture that moves, all along it.
+        let begins = (0..goes.len()).find(|&k| goes[k] == Goes::Along && !of(k).is_empty()).unwrap_or(goes.len());
+        let mut grounds: Vec<usize> = Vec::new();
+        for k in 0..begins {
+            if goes[k] != Goes::Stays || of(k).is_empty() {
+                continue;
+            }
+            let plain = |i: &Item| {
+                i.kind == ItemKind::Rect && (i.radius, i.bottom_radius, i.matrix) == (0.0, 0.0, 0) && covers(&i.rect) && usize::try_from(i.clip).map_or(true, |c| covers(&list.clips[c]))
+            };
+            // (Its colour alone: a clip of the window's, noted with it, stays.)
+            if list.items[of(k)].iter().all(plain) {
+                grounds.push(k);
+            }
+        }
+        let goes_of = |k: usize| if grounds.contains(&k) { Goes::Along } else { goes[k] };
+        // A layer is one picture: it goes, or it stays.
+        let mut open = 0i32;
+        let mut before: Option<Goes> = None;
+        for k in (0..goes.len()).filter(|&k| !of(k).is_empty()) {
+            if open != 0 && before.is_some_and(|b| b != goes_of(k)) {
+                return Err("a layer both goes and stays");
+            }
+            before = Some(goes_of(k));
+            for i in &list.items[of(k)] {
+                open += match i.kind {
+                    ItemKind::LayerBegin => 1,
+                    ItemKind::LayerEnd => -1,
+                    _ => 0,
+                };
+            }
+        }
+        // How far a blur or a shadow goes past what it is of.
+        let reach = list.filters.iter().map(|f| f.reach(1.0) as f32).fold(0.0, f32::max);
+        // The box of each piece that stays; under nothing that moves and is painted over it.
+        let mut boxes: HashMap<Goes, Rect> = HashMap::new();
+        for k in (0..goes.len()).filter(|&k| goes_of(k) != Goes::Along) {
+            let items = &list.items[of(k)];
+            let grown = if items.iter().any(|i| i.kind == ItemKind::LayerBegin && i.texture != 0) { reach } else { 0.0 };
+            let around = |a: Rect, b: Rect| {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                Rect::new(x, y, a.right().max(b.right()) - x, a.bottom().max(b.bottom()) - y)
+            };
+            let Some(own) = items.iter().filter_map(shown).reduce(around) else { continue };
+            let own = Rect::new(own.x - grown, own.y - grown, own.w + 2.0 * grown, own.h + 2.0 * grown).intersect(&window);
+            if own.is_empty() {
+                continue;
+            }
+            let over = (k + 1..goes.len()).filter(|&j| goes[j] == Goes::Along).flat_map(of).filter_map(|i| shown(&list.items[i]));
+            for r in over {
+                let swept = Rect::new(r.x - reach, r.y - down_by - reach, r.w + 2.0 * reach, r.h + up_by + down_by + 2.0 * reach);
+                if !swept.intersect(&own).is_empty() {
+                    return Err("something that goes is painted over what stays");
+                }
+            }
+            boxes.entry(goes[k]).and_modify(|b| *b = around(*b, own)).or_insert(own);
+        }
+        // Each piece's place under the picture.
+        let mut still = Vec::new();
+        let mut tall = rows;
+        let mut shift: HashMap<Goes, f32> = HashMap::from([(Goes::Along, up_by)]);
+        let mut room: HashMap<Goes, Rect> = HashMap::from([(Goes::Along, Rect::new(0.0, 0.0, wide, rows as f32 / px))]);
+        for piece in [Goes::Stays, Goes::Bar] {
+            let Some(b) = boxes.get(&piece) else {
+                // (Nothing of it is seen: out of every row.)
+                shift.insert(piece, 0.0);
+                room.insert(piece, Rect::default());
+                continue;
+            };
+            let (x, y) = ((b.x * px).floor().max(0.0) as i32, (b.y * px).floor().max(0.0) as i32);
+            let (w, h) = (((b.right() * px).ceil() as i32).min(width) - x, ((b.bottom() * px).ceil() as i32).min(view) - y);
+            if w <= 0 || h <= 0 {
+                return Err("a piece without a size");
+            }
+            still.push(Piece { x, y, w, h, u: x, v: tall });
+            shift.insert(piece, (tall - y) as f32 / px);
+            room.insert(piece, Rect::new(x as f32 / px, tall as f32 / px, w as f32 / px, h as f32 / px));
+            tall += h;
+        }
+        if tall > crate::view_link::MOST_PIXELS {
+            return Err("too tall for a surface");
+        }
+        let mut moved = self.clone();
+        moved.shift(&goes.iter().map(|g| shift[g]).collect::<Vec<f32>>());
+        // The clips, each as what it cuts goes: one that stays about what moves cuts it at its sides alone, where it is as
+        // high as the window, and so does one that moves about what stays, where it is never less high than it.
+        let clip_goes: Vec<Goes> = {
+            let mut out = Vec::with_capacity(raw.len());
+            for (k, g) in goes.iter().enumerate() {
+                out.resize(ends[k].clips.max(out.len()), *g);
+            }
+            out
+        };
+        let put = moved.list.raw_clips.take().unwrap_or_default();
+        let cut = |clip: i32, with: Goes| -> Option<(Rect, ClipRound)> {
+            let (mut rect, mut round) = (room[&with], None);
+            let mut c = usize::try_from(clip).ok();
+            while let Some(i) = c {
+                let (own, around) = (raw[i].0, raw[i].1);
+                if clip_goes[i] == with {
+                    rect = rect.intersect(&put[i].0);
+                    if self.own_round[i] {
+                        round.get_or_insert(moved.list.clip_rounds[i]);
+                    }
+                } else {
+                    let holds = match (with, clip_goes[i]) {
+                        (Goes::Along, _) => own.y <= 0.5 && own.bottom() >= height - 0.5,
+                        (_, Goes::Along) => boxes.get(&with).is_none_or(|b| own.y + up_by <= b.y + 0.5 && own.bottom() - down_by >= b.bottom() - 0.5),
+                        _ => own.y <= 0.5 && own.bottom() >= height - 0.5,
+                    };
+                    if !holds || self.own_round[i] {
+                        return None;
+                    }
+                    rect = rect.intersect(&Rect::new(own.x, rect.y, own.w, rect.h));
+                }
+                c = usize::try_from(around).ok();
+            }
+            Some((rect, round.unwrap_or_default()))
+        };
+        let (mut clips, mut rounds, mut known) = (Vec::new(), Vec::new(), HashMap::new());
+        let mut of_item = Vec::with_capacity(list.items.len());
+        for k in 0..goes.len() {
+            let with = goes_of(k);
+            for i in of(k) {
+                let clip = if grounds.contains(&k) { -1 } else { list.items[i].clip };
+                let place = match known.get(&(clip, with)) {
+                    Some(&place) => place,
+                    None => {
+                        let (rect, round) = cut(clip, with).ok_or("a clip goes otherwise than what it cuts")?;
+                        clips.push(rect);
+                        rounds.push(round);
+                        known.insert((clip, with), clips.len() as i32 - 1);
+                        clips.len() as i32 - 1
+                    }
+                };
+                of_item.push(place);
+            }
+        }
+        let mut list = moved.list;
+        for (item, clip) in list.items.iter_mut().zip(of_item) {
+            item.clip = clip;
+        }
+        for i in grounds.iter().flat_map(|&k| of(k)) {
+            list.items[i].rect = Rect::new(0.0, 0.0, wide, rows as f32 / px);
+        }
+        (list.clips, list.clip_rounds) = (clips, rounds);
+        let along: Vec<bool> = (0..goes.len()).flat_map(|k| of(k).map(move |_| k)).map(|k| goes_of(k) == Goes::Along).collect();
+        self.draw_under_backdrops(&mut list, &along, shift[&Goes::Stays], behind);
+        Ok(Tall { list, moves: Moves { rows, at: up, up, down: below, scroll: (at * px).round() as i32, still, ..Moves::default() }, height: tall })
+    }
+
+    /// A backdrop of a piece that stays shows what the page has behind it, blurred: the page as it is there now is drawn again
+    /// under the piece, `by` further down in `list` (while its window moves the page, what the bar shows of it is as late as
+    /// the page is). `along`: the items that go with the page.
+    fn draw_under_backdrops(&self, list: &mut DrawList, along: &[bool], by: f32, behind: u32) {
+        let page = &self.list;
+        let cut = |i: &Item, r: Rect| usize::try_from(i.clip).map_or(r, |c| r.intersect(&page.clips[c]));
+        let read = page.items.iter().enumerate().filter(|(i, item)| !along[*i] && item.kind == ItemKind::Backdrop && item.matrix == 0);
+        let read: Vec<Rect> = read.map(|(_, item)| cut(item, item.rect)).filter(|r| !r.is_empty()).collect();
+        let Some(first) = along.iter().position(|goes| !goes).filter(|_| !read.is_empty()) else { return };
+        let reach = page.filters.iter().map(|f| f.reach(1.0) as f32).fold(0.0, f32::max);
+        let mut under: Vec<Item> = Vec::new();
+        for b in read {
+            let (mut clips, mut matrices) = (HashMap::new(), HashMap::new());
+            let mut clip_of = |list: &mut DrawList, clip: i32| {
+                *clips.entry(clip).or_insert_with(|| {
+                    let (rect, mut round) = usize::try_from(clip).map_or((b, ClipRound::default()), |c| (page.clips[c].intersect(&b), page.clip_rounds[c]));
+                    round.rect.y += by;
+                    list.clips.push(Rect::new(rect.x, rect.y + by, rect.w, rect.h));
+                    list.clip_rounds.push(round);
+                    list.clips.len() as i32 - 1
+                })
+            };
+            let whole = Rect::new(b.x, b.y + by, b.w, b.h);
+            under.push(Item { kind: ItemKind::Rect, rgba: behind, rect: whole, uv: Rect::new(0.0, 0.0, 1.0, 1.0), radius: 0.0, bottom_radius: 0.0, thickness: 0.0, texture: 0, clip: clip_of(list, -1), matrix: 0 });
+            let near = |item: &Item| {
+                let r = match (item.matrix as usize).checked_sub(1).and_then(|m| page.matrices.get(m)) {
+                    // (Its box through a matrix: around its middle, as far as its corners go.)
+                    Some(m) => {
+                        let (x, y) = (item.rect.x + item.rect.w / 2.0, item.rect.y + item.rect.h / 2.0);
+                        let (w, h) = (m[0].abs() * item.rect.w + m[2].abs() * item.rect.h, m[1].abs() * item.rect.w + m[3].abs() * item.rect.h);
+                        Rect::new(m[0] * x + m[2] * y + m[4] - w / 2.0, m[1] * x + m[3] * y + m[5] - h / 2.0, w, h)
+                    }
+                    None => item.rect,
+                };
+                !Rect::new(r.x - reach, r.y - reach, r.w + 2.0 * reach, r.h + 2.0 * reach).intersect(&b).is_empty()
+            };
+            // Whole layers, or a thing by itself; those that are seen there.
+            let mut i = 0;
+            while i < first {
+                let (from, mut open) = (i, 0);
+                loop {
+                    open += match page.items[i].kind {
+                        ItemKind::LayerBegin => 1,
+                        ItemKind::LayerEnd => -1,
+                        _ => 0,
+                    };
+                    i += 1;
+                    if open <= 0 || i >= first {
+                        break;
+                    }
+                }
+                let quad = |item: &&Item| !matches!(item.kind, ItemKind::LayerBegin | ItemKind::LayerEnd | ItemKind::LayerMask);
+                if !page.items[from..i].iter().filter(quad).any(near) {
+                    continue;
+                }
+                for item in &page.items[from..i] {
+                    let mut item = *item;
+                    item.clip = clip_of(list, item.clip);
+                    if item.kind == ItemKind::Shape
+                        && let Some(shape) = (item.texture as usize).checked_sub(1).and_then(|s| page.shapes.get(s))
+                    {
+                        let mut shape = *shape;
+                        if item.matrix == 0 {
+                            shape.cut[1] += if shape.cut != [0.0; 4] { by } else { 0.0 };
+                            shape.image_rect.y += if shape.image_rect.is_empty() { 0.0 } else { by };
+                            shape.part.y += if shape.part.is_empty() { 0.0 } else { by };
+                        }
+                        list.shapes.push(shape);
+                        item.texture = list.shapes.len() as u32;
+                    }
+                    if item.matrix == 0 {
+                        item.rect.y += if (item.rect.w, item.rect.h) != (0.0, 0.0) { by } else { 0.0 };
+                    } else {
+                        item.matrix = *matrices.entry(item.matrix).or_insert_with(|| {
+                            let own = item.matrix as usize - 1;
+                            list.matrices.push(page.matrices[own]);
+                            let n = list.matrices.len();
+                            list.tilts.extend(page.tilts.iter().find(|t| t.0 as usize == own + 1).map(|t| (n as u32, t.1)));
+                            crate::draw::move_matrices(&mut list.matrices, &mut list.tilts, n - 1..n, (0.0, by));
+                            n as u32
+                        });
+                    }
+                    under.push(item);
+                }
+            }
+        }
+        list.items.splice(first..first, under);
+    }
+
+    /// What sticky box `i` does as the page is scrolled from where it is, and how far it goes on doing it.
+    fn sticky_goes(&self, i: usize, down: bool, (first, last): (&mut f32, &mut f32)) -> Goes {
+        let on_screen = |y: f32| StickyBox::offsets(&self.sticky, y, self.window_height)[i] - y;
+        let (at, here) = (self.at, on_screen(self.at));
+        // (Within a tenth of a point: its places are rounded as it is drawn.)
+        let as_said = |y: f32, stays: bool| (on_screen(y) - here - if stays { 0.0 } else { at - y }).abs() < 0.1;
+        let does = |y: f32| [true, false].into_iter().find(|&stays| as_said(y, stays));
+        let (over, under) = (does((at - 1.0).max(*first)).filter(|_| *first < at), does((at + 1.0).min(*last)).filter(|_| *last > at));
+        let stays = if down { under.or(over) } else { over.or(under) }.unwrap_or(true);
+        // The furthest scroll, towards `end`, up to which it does the same.
+        let furthest = |end: f32| {
+            if as_said(end, stays) {
+                return end;
+            }
+            let (mut good, mut bad) = (at, end);
+            while (good - bad).abs() > 0.25 {
+                let middle = (good + bad) / 2.0;
+                if as_said(middle, stays) { good = middle } else { bad = middle }
+            }
+            good
+        };
+        (*first, *last) = (furthest(*first), furthest(*last));
+        if stays { Goes::Stays } else { Goes::Along }
+    }
+}
+
 impl View {
     /// What moves `n` when the page scrolls (`shift`).
     pub(crate) fn part_of(&self, n: Option<usize>) -> Part {
@@ -212,6 +564,21 @@ impl View {
                 .map_or(Part::Page, |i| Part::Sticky(i as u32)),
             _ => Part::Still,
         }
+    }
+
+    /// Why `hold_picture` holds nothing now, for a trace.
+    pub fn why_not_held(&self) -> &'static str {
+        let moves = [
+            (self.nested || !self.scrolls(), "it does not scroll"),
+            (self.pinch.magnified(), "it is magnified"),
+            (self.scroll_x != 0.0, "it is scrolled sideways"),
+            (self.stretch != 0.0 || self.bounce.is_some(), "it is past an end"),
+            (self.page_goes_back()[1], "it goes up from its first line"),
+            (self.selecting || self.date_picker.is_some(), "something of it is being chosen"),
+            (self.fixed.get().is_none() || self.frames == 0, "it was not drawn since it was built"),
+            (!self.doc.paint_is_current(), "it has changed since its last frame"),
+        ];
+        moves.iter().find(|(so, _)| *so).map_or("its drawing's order is another one", |(_, why)| why)
     }
 
     /// The page as its last frame drew it, `above` and `below` its window too, to be moved while its thread is busy.
@@ -283,6 +650,42 @@ impl View {
             last: (at + below).min(bottom - self.bounds.h).min(max).max(at),
             list,
         })
+    }
+
+    /// Whether the window's scroll went down last.
+    pub fn goes_down(&self) -> bool {
+        self.scrolled_down
+    }
+
+    /// Whether the gesture under way scrolls the window's page, momentum included (`precise_scroll`).
+    pub fn latched_to_window(&self) -> bool {
+        self.scroll_latch == Some(crate::input::ScrollLatch::Window)
+    }
+
+    /// The boxes of the window over which a wheel is not at once the page's own scroll (`lead`), in its page's units: `refusers`,
+    /// whose listeners may refuse it, the boxes that scroll up and down, the frames; and whether each goes with the page.
+    pub fn wheel_boxes(&mut self, refusers: &[usize]) -> Vec<([f64; 4], bool)> {
+        let scrolls = |v: &View, n: usize| {
+            v.user_scrolls(n)
+                && matches!(v.page.nodes[n].style.overflow_y(), crate::style::OVERFLOW_AUTO | crate::style::OVERFLOW_SCROLL)
+                && v.doc.scroll_state(n).is_some_and(|s| s.moves(false))
+        };
+        let mut nodes: Vec<usize> = refusers.iter().copied().filter(|&n| n < self.page.nodes.len()).collect();
+        nodes.extend(self.scrollports.keys().copied().filter(|&n| n < self.page.nodes.len() && scrolls(self, n)));
+        nodes.extend(self.iframes.keys().copied().filter(|&n| n < self.page.nodes.len()));
+        nodes.sort_unstable();
+        nodes.dedup();
+        let mut out = Vec::new();
+        for n in nodes {
+            let Some(b) = self.box_shown(n) else { continue };
+            // (A sticky one: where it is now, and where the page would take it.)
+            match self.part_of(Some(n)) {
+                Part::Page => out.push((b, true)),
+                Part::Still | Part::Bar => out.push((b, false)),
+                Part::Sticky(_) => out.extend([(b, true), (b, false)]),
+            }
+        }
+        out
     }
 
     /// The window's scroll as it goes on without the page (`Scroll`); None when the last scroll was not the window's
@@ -420,6 +823,11 @@ impl Scroll {
 
     pub fn goes_down(&self) -> bool {
         self.down
+    }
+
+    /// How many of the events waiting it has taken in.
+    pub fn taken(&self) -> usize {
+        self.taken
     }
 
     /// Where the scroll is now.
