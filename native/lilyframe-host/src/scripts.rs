@@ -3897,6 +3897,9 @@ impl Running {
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         let _bb = crate::blackbox::span_named(crate::blackbox::scripts(), || format!("handler: {}", k.kind));
         view.dom_slides = world.runs_host_scripts();
+        if !view.dom_slides {
+            self.tell_focus(world, view);
+        }
         if k.kind == "keydown" && k.key != "Escape" {
             self.data.borrow_mut().activate();
             // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert; V by its place too (KeyV), for a layout whose key
@@ -4080,6 +4083,10 @@ impl Running {
     ) -> bool {
         let _bb = crate::blackbox::span_named(crate::blackbox::scripts(), || format!("handler: {kind}"));
         self.sync_view_rebase(view);
+        // (What the press before did to the focus, before the release's click.)
+        if !world.runs_host_scripts() && kind != "move" {
+            self.tell_focus(world, view);
+        }
         view.dom_slides = world.runs_host_scripts();
         let target = {
             let data = self.data.borrow();

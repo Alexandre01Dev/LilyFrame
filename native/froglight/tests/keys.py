@@ -44,6 +44,11 @@ def main():
     # The pointer: nothing clicks a disabled button, nor what is around it.
     got = said(froglight, page, ['--click', '25,60', '--wait', '80', '--click', '300,60'])
     assert got == ['click around'], got
+    # A field: left by the logic's blur(), then by a press on a button; nothing has the focus while it hears so.
+    field, one = ['--click', '375,165', '--wait', '120'], ['--click', '20,98', '--wait', '120']
+    got = said(froglight, page, [*field, '--type-text', 'x', '--key', 'Escape', '--wait', '120', *field, *one, *field])
+    left = 'blur field, nothing has it'
+    assert got == ['focus field', left, 'focus field', left, 'focus one', 'click one', 'blur one', 'focus field'], got
     print('keys: ok')
 
 

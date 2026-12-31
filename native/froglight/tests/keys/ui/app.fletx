@@ -13,6 +13,9 @@ export fun App(): Node {
         <span onKeyDown={fun(e: Event) { if (e.key != "Tab") { e.preventDefault(); } }}><Press name="kept"/></span>
         <fieldset disabled=""><legend><Press name="legend"/></legend><Press name="in a set"/></fieldset>
         <Press name="last"/>
+        <input type="text" id="field" tabindex="-1" style={{"position": "absolute", "left": "300px", "top": "150px", "width": "150px", "height": "30px"}}
+            onFocus={fun(e: Event) { say("focus field"); }} onBlur={fun(e: Event) { say("blur field, " + (if (document.activeElement == null) "nothing has it" else "another has it")); }}
+            onKeyDown={fun(e: Event) { if (e.key == "Escape") { document.getElementById("field")?.blur(); } }}/>
         <p id="low" style={{"margin-top": "1500px"}}>{"low"}</p>
     </main>;
 }

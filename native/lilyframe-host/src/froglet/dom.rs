@@ -1501,9 +1501,7 @@ impl FrogletWorld {
                 Answer::Nothing
             }
             18 => Answer::Node(
-                crate::scripts::host_op("active", "")
-                    .and_then(|a| a.trim().parse::<i32>().ok())
-                    .and_then(|h| self.world_id(h))
+                self.active()
                     .filter(|&e| self.is_element(e) && self.in_page(e) && self.tag_of(e) != Some("body"))
                     .map(handle),
             ),
@@ -1777,11 +1775,14 @@ impl FrogletWorld {
             }
             82 => {
                 let e = self.element_handle(c.node)?;
-                let active = crate::scripts::host_op("active", "").and_then(|a| a.trim().parse::<i32>().ok()).and_then(|h| self.world_id(h));
-                if active == Some(e)
-                    && let Some(body) = self.body()
-                {
-                    self.later.push(Later::Focus(body));
+                // (Or it asked for it just before, in the same turn.)
+                let asked = self.later.iter().rev().find_map(|l| match l {
+                    Later::Focus(f) => Some(Some(*f)),
+                    Later::Blur => Some(None),
+                    _ => None,
+                });
+                if asked.unwrap_or_else(|| self.active()) == Some(e) {
+                    self.later.push(Later::Blur);
                 }
                 Answer::Nothing
             }
@@ -2508,10 +2509,12 @@ impl FrogletWorld {
                 self.held_by_space = None;
                 for (name, kinds) in [("from", ["blur", "focusout"]), ("to", ["focus", "focusin"])] {
                     let Some(e) = m.get(name).and_then(Json::int).and_then(|e| self.world_id(e as i32)) else { continue };
+                    self.focus_leaves = name == "from";
                     for (kind, bubbles) in kinds.into_iter().zip([false, true]) {
                         self.fire(Some(e), Ev { kind: kind.into(), ..Ev::default() }, bubbles);
                     }
                 }
+                self.focus_leaves = false;
                 return Ok(String::new());
             }
             // The host's own Back (a phone's back gesture, a window's toolbar): history.back(), as a browser's button.

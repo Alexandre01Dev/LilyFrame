@@ -98,6 +98,8 @@ def main(program, page):
         last = {k: v for h in heard for k, v in h.items()}
         assert last['title'] == 'Theirs' and last['url'] == server.at('/a') and last['busy'] is False and last['back'] is False, heard
         assert any(h.get('focus') for h in heard) and 'froglet: message pressed' not in text, text
+        # What had the focus in our page has it no more once a page of the web is pressed.
+        assert text.count('froglet: message left mine') == 1, text
         assert '/said?pressed=20%2C20' in server.seen, server.seen
         # It has nothing of ours, and the command line, which every account reads, nothing of its address.
         server = Server()

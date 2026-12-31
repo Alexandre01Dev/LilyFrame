@@ -6961,6 +6961,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // The pages of the web where the page's logic, which has just had its turn, says they stand.
         if let Some(s) = sites.as_mut() {
             s.window(scale, unsafe { (e.window_is_focused)(window) } != 0, lilyframe_host::platform_dark(), 1.0 / screen_step(e, window).as_secs_f32());
+            if s.took_keys() {
+                view.blur_for_script();
+            }
             if s.asked(&mut host) {
                 // (The key by its letter: at the place of a US keyboard's A, an AZERTY one has its Q.)
                 scripted_key(&mut world, &mut scripts, &mut view, &mut host, keys::A, keys::MOD_SUPER, None);

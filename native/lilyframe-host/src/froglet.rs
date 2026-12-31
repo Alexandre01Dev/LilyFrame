@@ -1039,6 +1039,8 @@ enum KeyDoes {
 /// the host has applied them.
 #[derive(Clone, Debug, PartialEq)]
 enum Later {
+    /// What has the focus loses it (`element.blur()`).
+    Blur,
     Focus(i32),
     Reveal(i32),
     Scroll(i32, i64, i64),
@@ -1092,6 +1094,8 @@ pub struct FrogletWorld {
     last_click: Option<(i32, f64)>,
     /// The button Space is held on: its release there clicks it.
     held_by_space: Option<i32>,
+    /// While what lost the focus hears of it (`blur`, `focusout`): nothing has it yet, as in a browser.
+    focus_leaves: bool,
     /// Whether the event being handled was cancelled (`prevent`).
     prevented: bool,
     /// Whether the logic's `start` ran, and the viewport's size the host gave before it did (sent to it once it has).
@@ -1245,6 +1249,7 @@ impl FrogletWorld {
             pressed: None,
             last_click: None,
             held_by_space: None,
+            focus_leaves: false,
             prevented: false,
             started: false,
             viewport: None,
@@ -1705,12 +1710,18 @@ impl FrogletWorld {
             })
     }
 
+    /// The node that has the window's focus.
+    fn active(&self) -> Option<i32> {
+        if self.focus_leaves {
+            return None;
+        }
+        crate::scripts::host_op("active", "").and_then(|a| a.trim().parse::<i32>().ok()).and_then(|h| self.world_id(h))
+    }
+
     /// What has the focus in the page, or its body when nothing has (a browser's `document.activeElement`), so that a
     /// key reaches a `data-on-keydown` on the body.
     fn focused(&self) -> Option<i32> {
-        crate::scripts::host_op("active", "")
-            .and_then(|a| a.trim().parse::<i32>().ok())
-            .and_then(|h| self.world_id(h))
+        self.active()
             .filter(|e| self.nodes.get(e).is_some_and(|n| n.tag.as_deref().is_some_and(|t| t != "html" && !t.starts_with('#'))))
             .or_else(|| self.body())
     }
@@ -2107,6 +2118,9 @@ impl FrogletWorld {
             match op {
                 Later::Focus(e) => {
                     crate::scripts::host_op("focus", &self.host_id(e).to_string());
+                }
+                Later::Blur => {
+                    crate::scripts::host_op("blur", "");
                 }
                 Later::Scroll(e, x, y) => {
                     crate::scripts::host_op("scroll", &format!("[{},{x},{y}]", self.host_id(e)));
