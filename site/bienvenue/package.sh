@@ -54,6 +54,8 @@ find "$c/MacOS" -type f -exec chmod 755 {} +; chmod 644 "$c/Resources/app.lfb"
 code() { find "$c/MacOS" "$c/Frameworks" -type f; }
 links() { otool -L "$1" | tail -n +2 | sed -E 's/^[[:space:]]+//; s/ \(compatibility version.*//'; }
 own() { otool -D "$1" | tail -n +2; }
+# (the page's own library is in Resources, signed already and with nothing to rewrite: only what is checked looks at it too)
+shipped() { code; if [ -d "$c/Resources/.lily" ]; then find "$c/Resources/.lily" -type f; fi; }
 for f in Engine.dylib liblilyframe_jsbridge.dylib; do [ -f "$c/MacOS/$f" ] || continue; install_name_tool -id "@loader_path/$f" "$c/MacOS/$f" 2>/dev/null; done
 again=1
 while [ $again = 1 ]; do again=0; code > "$stage/code"
@@ -87,7 +89,7 @@ echo "LilyFrame $(cat "$kit/lilyframe-commit" 2>/dev/null || echo '(commit not k
 icons="$stage/app.iconset"; mkdir "$icons"
 for s in 16:16x16 32:16x16@2x 32:32x32 64:32x32@2x 128:128x128 256:128x128@2x 256:256x256 512:256x256@2x 512:512x512 1024:512x512@2x; do git -C "$here" show "$rev:examples/AppIdentity/icons/lily-${s%%:*}.png" > "$icons/icon_${s#*:}.png"; done
 iconutil -c icns -o "$c/Resources/app.icns" "$icons"
-oldest=$(code | while IFS= read -r f; do otool -l "$f" | awk '/minos/{print $2}'; done | sort -t. -k1,1n -k2,2n | tail -1)
+oldest=$(shipped | while IFS= read -r f; do otool -l "$f" | awk '/minos/{print $2}'; done | sort -t. -k1,1n -k2,2n | tail -1)
 if [ "$js" = native ]; then more="<key>FrogLightGrant</key><string>froglet-native</string>"; else more="<key>LSEnvironment</key><dict><key>LFJS_BUDGET_MS</key><string>2000</string></dict>"; fi
 cat > "$c/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
@@ -117,7 +119,7 @@ if [ "$sign" = - ]; then codesign --force -s - $hard "$app" 2>/dev/null; elif [ 
 
 # 6. What would stop it elsewhere, or show where it was made, stops the script.
 codesign --verify --deep --strict "$app" || die "the signature is not valid"
-code | while IFS= read -r f; do links "$f" | grep -v -E '^(/usr/lib/|/System/|@loader_path/)' && die "$(basename "$f") needs a file from outside" || true; done
+shipped | while IFS= read -r f; do links "$f" | grep -v -E '^(/usr/lib/|/System/|@loader_path/)' && die "$(basename "$f") needs a file from outside" || true; done
 if LC_ALL=C grep -r -a -l -e '/Users/' "$app" "$page"; then die "a folder of this machine is named in the files above"; fi
 bytes=$(find "$app" -type f -exec stat -f %z {} + | awk '{n+=$1} END{print n}'); [ "$bytes" -le $((max * 1000000)) ] || die "$bytes bytes: more than $max MB"
 zip="$out/welcome-to-lilyframe-macos-arm64.zip"; rm -f "$zip"; ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$zip"
