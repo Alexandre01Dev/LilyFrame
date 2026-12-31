@@ -37,12 +37,7 @@ pub fn lighter(source: &str) -> String {
         match c {
             b' ' | b'\t' | b'\r' if starts => i += 1,
             b'\n' => {
-                while matches!(out.last(), Some(b' ' | b'\t' | b'\r')) {
-                    out.pop();
-                }
-                if !matches!(out.last(), None | Some(b'\n')) {
-                    out.push(b'\n');
-                }
+                ends_line(&mut out);
                 i += 1;
             }
             b'/' if b.get(i + 1) == Some(&b'/') => {
@@ -52,8 +47,12 @@ pub fn lighter(source: &str) -> String {
             }
             b'/' if b.get(i + 1) == Some(&b'*') => {
                 let end = source[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
-                // (One that goes over lines ends a line, as the parser has it.)
-                out.push(if b[i..end].contains(&b'\n') { b'\n' } else { b' ' });
+                // (One that goes over lines ends a line, as the parser has it: read again as that end.)
+                if b[i..end].contains(&b'\n') {
+                    ends_line(&mut out);
+                } else if !starts {
+                    out.push(b' ');
+                }
                 i = end;
             }
             b'/' if starts_regex(&out) => {
@@ -124,10 +123,22 @@ pub fn lighter(source: &str) -> String {
             }
         }
     }
+    drop_spaces(&mut out);
+    String::from_utf8(out).expect("cut between characters alone")
+}
+
+fn drop_spaces(out: &mut Vec<u8>) {
     while matches!(out.last(), Some(b' ' | b'\t' | b'\r')) {
         out.pop();
     }
-    String::from_utf8(out).expect("cut between characters alone")
+}
+
+/// The end of a line of code; none after another, nor at the start.
+fn ends_line(out: &mut Vec<u8>) {
+    drop_spaces(out);
+    if !matches!(out.last(), None | Some(b'\n')) {
+        out.push(b'\n');
+    }
 }
 
 /// Whether a `/` after `before` begins a regular expression: not after a value (a name, a number, a closing bracket), which it

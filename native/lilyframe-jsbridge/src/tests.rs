@@ -3671,7 +3671,8 @@ fn a_lighter_script_is_the_same_program() {
     for (source, light) in [
         ("a = 1 // one\n  b = 2", "a = 1\nb = 2"),
         ("a /* b */ c", "a   c"),
-        ("return /* over\n lines */ x", "return \nx"),
+        ("return /* over\n lines */ x", "return\nx"),
+        ("/* a */ b\n/* c\n */\n\n d", "b\nd"),
         ("s = '// no'; t = \"/* no\"; u = '\\'// no'", "s = '// no'; t = \"/* no\"; u = '\\'// no'"),
         ("x = `  // ${ a /* b */ + `\n  // ${c}` } //\n  }`", "x = `  // ${ a   + `\n  // ${c}` } //\n  }`"),
         ("r = /[/*]'/.test(s) // r", "r = /[/*]'/.test(s)"),
