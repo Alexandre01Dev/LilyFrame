@@ -117,6 +117,20 @@ func namesIn(base *os.Root, folder string) []string {
 	return names
 }
 
+// What a person sends, and why it stopped before its end: a slow line, a sender who left. The disk's troubles are the server's own.
+type sent struct {
+	io.Reader
+	stopped error
+}
+
+func (s *sent) Read(into []byte) (int, error) {
+	n, err := s.Reader.Read(into)
+	if err != nil && err != io.EOF {
+		s.stopped = err
+	}
+	return n, err
+}
+
 type kept struct {
 	ID    string `json:"id"`
 	Bytes int64  `json:"bytes"`
@@ -198,7 +212,7 @@ func init() {
 						http.Error(w, "storage", 500)
 						return
 					} else if !taken {
-						http.Error(w, fmt.Sprintf("too many files: %d at most, remove one first", most), http.StatusInsufficientStorage)
+						http.Error(w, fmt.Sprintf("too many files: %d at most, remove one or wait for the one under way", most), http.StatusInsufficientStorage)
 						return
 					}
 					id = nonce(16)
@@ -209,7 +223,8 @@ func init() {
 						http.Error(w, "storage", 500)
 						return
 					}
-					count, err := io.Copy(f, http.MaxBytesReader(w, r.Body, size))
+					body := &sent{Reader: http.MaxBytesReader(w, r.Body, size)}
+					count, err := io.Copy(f, body)
 					err = errors.Join(err, f.Close())
 					if err == nil {
 						err = room.leave(prefix, func() error { return base.Rename(name+underWay, name) })
@@ -220,6 +235,8 @@ func init() {
 						base.Remove(name + underWay)
 						if large := (*http.MaxBytesError)(nil); errors.As(err, &large) {
 							http.Error(w, "upload rejected", 413)
+						} else if body.stopped != nil {
+							http.Error(w, "the upload stopped before its end", http.StatusRequestTimeout)
 						} else {
 							http.Error(w, "storage", 500)
 						}

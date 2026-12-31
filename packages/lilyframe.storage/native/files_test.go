@@ -148,7 +148,7 @@ func TestAFileUnderWayHasAPlaceUntilItFails(t *testing.T) {
 		t.Errorf("it is listed before it is whole: %s", said)
 	}
 	to.CloseWithError(io.ErrUnexpectedEOF)
-	if code := <-ended; code != 500 {
+	if code := <-ended; code != 408 {
 		t.Errorf("it stopped: %d", code)
 	}
 	if there, _ := os.ReadDir(d.of("ada")); len(there) != 0 {
