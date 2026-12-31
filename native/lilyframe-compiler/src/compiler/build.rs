@@ -4030,6 +4030,7 @@ impl Compilation {
             for (offset, declarations) in by_offset.iter_mut() {
                 let Some(d) = declarations.iter().rev().find(|d| d.property == name) else { continue };
                 let value = if super::apply::has_substitution(&d.value) { self.substitute_static(&d.value, &base.custom, 0) } else { Some(d.value.clone()) };
+                let value = value.map(|v| self.in_scheme(&r.syntax, v, base));
                 let value = value.map(|v| crate::values::resolve_math(&self.resolve_units(v.trim(), base.font_size, self.root_font_size, base)));
                 let value = value.and_then(|v| r.syntax.compute(&v));
                 keys.push((*offset, keyframe_easing(declarations, easing.clone()), value.map(|v| format!("{REGISTERED}{}", crate::registered::moving(&r.syntax, &v))).or_else(|| own.clone())));
@@ -4205,7 +4206,8 @@ impl Compilation {
             let mut keys: Vec<(f64, String, crate::motion::Easing)> = Vec::new();
             for (offset, ds) in by_offset {
                 let Some(d) = ds.iter().rev().find(|d| &d.property == name) else { continue };
-                let resolved = crate::values::resolve_math(&self.resolve_units(d.value.trim(), before.font_size, self.root_font_size, before));
+                let told = self.in_scheme(&r.syntax, d.value.clone(), before);
+                let resolved = crate::values::resolve_math(&self.resolve_units(told.trim(), before.font_size, self.root_font_size, before));
                 let value = r.syntax.compute(&resolved)?;
                 let e = ds
                     .iter()
@@ -4316,7 +4318,8 @@ impl Compilation {
             if !r.syntax.interpolates() {
                 continue;
             }
-            let resolved = crate::values::resolve_math(&self.resolve_units(d.value.trim(), k.font_size, self.root_font_size, &k));
+            let told = self.in_scheme(&r.syntax, d.value.clone(), &k);
+            let resolved = crate::values::resolve_math(&self.resolve_units(told.trim(), k.font_size, self.root_font_size, &k));
             if let Some(v) = r.syntax.compute(&resolved) {
                 let taint = k.custom.value(&d.property).map(|v| v.taint).unwrap_or_default();
                 own.insert(d.property.as_str().into(), Some(crate::computed::CustomValue { text: v.into(), taint }));
@@ -4481,7 +4484,7 @@ impl Compilation {
                 if let Some(r) = self.cascade.registered.get(p).filter(|r| r.syntax.0.is_some()).cloned() {
                     let own = before.custom.get(p).map(str::to_string).or_else(|| r.initial.clone());
                     for key in &mut keys {
-                        let value = key.2.take().filter(|v| !super::apply::has_substitution(v));
+                        let value = key.2.take().filter(|v| !super::apply::has_substitution(v)).map(|v| self.in_scheme(&r.syntax, v, &before));
                         let value = value.map(|v| crate::values::resolve_math(&self.resolve_units(v.trim(), before.font_size, self.root_font_size, &before)));
                         key.2 = value.and_then(|v| r.syntax.compute(&v)).or_else(|| own.clone()).map(|v| format!("{}{}", crate::motion::REGISTERED, crate::registered::moving(&r.syntax, &v)));
                     }

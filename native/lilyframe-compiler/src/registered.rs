@@ -80,6 +80,11 @@ impl Syntax {
         (!components.is_empty()).then_some(Syntax(Some(components)))
     }
 
+    /// Whether a value of this syntax may be a colour, or hold some.
+    pub fn has_colours(&self) -> bool {
+        self.0.as_ref().is_some_and(|all| all.iter().any(|c| c.kind == Kind::Color))
+    }
+
     /// Whether a value of this syntax interpolates (§6.2: a single number, length, percentage, angle, time or colour).
     pub fn interpolates(&self) -> bool {
         matches!(&self.0, Some(c) if c.len() == 1 && c[0].list.is_none()
@@ -97,7 +102,7 @@ impl Syntax {
         components.iter().find_map(|c| match c.list {
             None => compute_one(&c.kind, value),
             Some(sep) => {
-                let items: Vec<String> = if sep == ',' { value.split(',').map(|v| v.trim().to_string()).collect() } else { value.split_whitespace().map(str::to_string).collect() };
+                let items = if sep == ',' { between_commas(value) } else { crate::motion::top_level(value, ' ') };
                 let done: Option<Vec<String>> = items.iter().map(|v| compute_one(&c.kind, v)).collect();
                 done.map(|d| d.join(if sep == ',' { ", " } else { " " }))
             }
@@ -120,6 +125,24 @@ pub(crate) fn moving(syntax: &Syntax, value: &str) -> String {
 }
 
 /// One value of one type, computed; None when it is not of it.
+/// The items of a list with commas, those of a function (`rgb(1, 2, 3)`) being its own; an empty one is an item, of no type.
+fn between_commas(value: &str) -> Vec<&str> {
+    let (mut depth, mut start, mut items) = (0i32, 0, Vec::new());
+    for (i, b) in value.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b',' if depth == 0 => {
+                items.push(value[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(value[start..].trim());
+    items
+}
+
 fn compute_one(kind: &Kind, value: &str) -> Option<String> {
     let lower = value.to_ascii_lowercase();
     let value = lower.as_str();
@@ -287,6 +310,9 @@ mod tests {
         assert_eq!(Syntax::parse("<angle>").unwrap().compute("0.5turn"), Some("180deg".into()));
         assert_eq!(Syntax::parse("<length>+").unwrap().compute("1px 2px"), Some("1px 2px".into()));
         assert_eq!(Syntax::parse("<number>#").unwrap().compute("1, 2.5"), Some("1, 2.5".into()));
+        assert_eq!(Syntax::parse("<number>#").unwrap().compute("1, , 2.5"), None);
+        assert_eq!(Syntax::parse("<color>#").unwrap().compute("rgb(1, 2, 3), red"), Some("rgb(1, 2, 3), rgb(255, 0, 0)".into()));
+        assert_eq!(Syntax::parse("<color>+").unwrap().compute("rgb(1, 2, 3) red"), Some("rgb(1, 2, 3) rgb(255, 0, 0)".into()));
         assert!(Syntax::parse("<nonsense>").is_none());
         assert!(Syntax::parse("<angle>").unwrap().interpolates());
         assert!(!Syntax::parse("<angle>+").unwrap().interpolates());

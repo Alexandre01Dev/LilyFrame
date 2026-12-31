@@ -3603,6 +3603,18 @@ pub(crate) fn pick_light_dark(value: &str, dark: bool) -> Option<String> {
 }
 
 impl Compilation {
+    /// A value of a registered property with the colours of its element's scheme, where its syntax has some: the side its
+    /// `light-dark()` picks, the system colours of a dark element. A colour is computed where it is declared (CSS Properties
+    /// and Values API 1 §2.4): what inherits it has that one, whatever its own scheme.
+    pub(crate) fn in_scheme(&self, syntax: &crate::registered::Syntax, value: String, c: &Computed) -> String {
+        if !syntax.has_colours() {
+            return value;
+        }
+        let dark = self.used_dark(c);
+        let value = if value.contains('(') { pick_light_dark(&value, dark).unwrap_or(value) } else { value };
+        dark.then(|| dark_system_colors(&value)).flatten().unwrap_or(value)
+    }
+
     /// The registered custom properties the element declares, computed (CSS Properties and Values API 1 §2.4): their
     /// var() substituted, their lengths made pixels at the element's font size, checked against their syntax; one that
     /// does not match is invalid at computed-value time (its parent's value where it inherits, else its initial one).
@@ -3640,7 +3652,7 @@ impl Compilation {
             } else {
                 &*c
             };
-            let value = value.map(|v| (v.contains('('), resolve_math(&self.resolve_units(&v, base.font_size, rem, base))));
+            let value = value.map(|v| (v.contains('('), resolve_math(&self.resolve_units(&self.in_scheme(&r.syntax, v, base), base.font_size, rem, base))));
             let computed_of = |(calculated, v): (bool, String)| r.syntax.compute(&v).or_else(|| crate::registered::whole(&r.syntax, &v).filter(|_| calculated));
             let now = match value.and_then(computed_of) {
                 Some(v) => Some(CustomValue { text: v.into(), taint }),
