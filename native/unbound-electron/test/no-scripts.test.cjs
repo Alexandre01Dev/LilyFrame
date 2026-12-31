@@ -8,8 +8,6 @@ const CHROMIUM = require('./fixtures/no-scripts/chromium.json');
 
 /** What runs in Chromium and not here: never more there than here. */
 const FILLED = ["a sheet's onload", "an iframe's onload"];
-// (A page of no script of its own but these: its host gives it a window without scripts.)
-const ADDRESSES = ['a javascript: form', 'a javascript: link', 'a javascript: link of an area', 'an iframe of a javascript: address', "an svg's onload"];
 const LACKING = {
   // (The page here reaches no iframe within such an iframe.)
   'no scripts, by hand': ["in its own iframe, a listener of the page's"],
@@ -18,8 +16,8 @@ const LACKING = {
   'scripts, nodes brought in': FILLED,
   'scripts, nodes moved in': FILLED,
   'scripts, write': ["a sheet's onload", "an svg's onload"],
-  'scripts, srcdoc': ADDRESSES,
-  'scripts, a page': ADDRESSES,
+  'scripts, srcdoc': ["an svg's onload"],
+  'scripts, a page': ["an svg's onload"],
   'scripts, by hand': ["a body's handler", 'a file made there', 'a module made there', 'a script made in the page', 'a script made there', "a script's onload", 'in its own iframe, a click',
     "in its own iframe, a listener of the page's", 'in its own iframe, a script', 'its location, a javascript: address', 'its src, a javascript: address'],
 };
