@@ -54,6 +54,6 @@ export function kiosks(stage, { lang, calm }) {
       { dev: badge, el: pass, yaw: -.06, at: (W, H) => { const b = box(W, H); return { ...b, foot: b.foot - BOX * b.c } }, glow: () => '#DDE2FF' },
       { dev: hand(), el: ring, yaw: -.2, at: (W, H) => narrow(W) ? { x: W * .8, foot: H - 30, c: min(W * .32 / 262, .52) } : { x: W / 2 + 400 * k(W, H), foot: H - 34, c: k(W, H) * .76 }, glow: () => '#A9B4F0' },
     ],
-    resume() { last = performance.now() }, pause() {},
+    resume() { last = performance.now() }, pause() {}, /** The person is told, and the badge is out; or the question waits for a visitor. */ get fine() { return stateOf === 2 ? rise === 1 && clock > .4 && clock < 4.4 : mine && !stateOf && !rise },
   }
 }

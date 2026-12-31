@@ -11,7 +11,7 @@ export function play(root, { lang, calm, t }) {
   const w = WORDS[lang], R = RESULTS[lang], code = root.querySelector('.code'), stage = table(root.querySelector('.table'), { calm }), tags = root.querySelector('.tags'), aloud = root.querySelector('.aloud'), rule = document.createElement('style')
   rule.textContent = css('@container shop '); document.head.append(rule)
   root.querySelector('.table').append(tags)
-  let kind = 'flet', bug = false, mine = false, line = -1, over = false, timer = 0, live = false
+  let kind = 'flet', bug = false, mine = false, line = -1, over = false, timer = 0, live = false, told = 0
   const screens = Object.keys(KINDS).map(id => {
     const el = document.createElement('section'), tag = document.createElement('p'); el.className = 'holds'; el.inert = true; el.setAttribute('aria-hidden', 'true'); tag.innerHTML = '<b></b>'; tags.append(tag)
     const g = gadget(KINDS[id], BOX[id]), s = { id, el, tag, dev: { ...g, page: PAGE[id] } }
@@ -25,7 +25,7 @@ export function play(root, { lang, calm, t }) {
   const DO = [() => {}, () => hit('header input', type, 1), () => { every(s => s.shop.classList.remove('typing')); hit('li:not(.gone) button', (s, e) => e.click()) }, () => hit('.more', (s, e) => e.click()), () => every(s => { s.touch.classList.remove('on') })]
   const mark = () => { [...code.children].forEach((e, i) => { e.classList.toggle('now', i === line && !over); e.classList.toggle('past', i > 0 && i < 5 && (i < line || over) && !(over && bug && i === 4)); e.classList.toggle('miss', over && bug && i === 4) }); root.classList.toggle('over', over); root.classList.toggle('bug', bug) }
   const write = () => { code.innerHTML = test(lang, kind).map((x, i) => `<code>${x.trimStart().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/(["'])(.*?)\1/g, '<q>$1$2$1</q>').replace(/\b(await|async|test|expect)\b/g, '<em>$1</em>')}${i === 4 ? `<small>${t.miss}</small>` : ''}</code>`).join(''); mark() }
-  const end = () => { over = true; every(s => { s.el.classList.toggle('good', !bug); s.el.classList.toggle('bad', bug); s.tag.firstChild.textContent = bug ? t.got : t.done(R[kind][s.id]) }); mark(); if (mine) aloud.textContent = t.said[+bug]; stage.wake(3) }
+  const end = () => { over = true; told++; every(s => { s.el.classList.toggle('good', !bug); s.el.classList.toggle('bad', bug); s.tag.firstChild.textContent = bug ? t.got : t.done(R[kind][s.id]) }); mark(); if (mine) aloud.textContent = t.said[+bug]; stage.wake(3) }
   const again = () => { over = false; line = -1; every(s => { s.el.classList.remove('good', 'bad'); s.fresh() }); mark(); stage.wake(3); if (calm) { for (const f of DO.slice(1, 4)) f(); wait(120, end) } else if (live) wait(700, next) }
   const next = () => { if (!live) return; if (over) { if (!mine) { bug = !bug; choice(states, change, bug ? 'bug' : 'good') } return again() } line++; if (line > 4) line = 4; mark(); DO[line](); stage.wake(3); if (line === 4) wait(900, () => { end(); wait(mine ? 6500 : 5200, next) }); else wait(LINES[line], next) }
   const states = root.querySelector('.states'), change = v => { mine = true; bug = v === 'bug'; clearTimeout(timer); again() }
@@ -35,5 +35,5 @@ export function play(root, { lang, calm, t }) {
   const put = { laptop: (W, H) => ({ x: mid(W), foot: H - (narrow(W) ? 268 * c(W, H) + 40 : 112), c: c(W, H) * (narrow(W) ? 1 : .92) }), tablet: (W, H) => ({ x: mid(W) - (narrow(W) ? 172 : 347) * c(W, H), foot: H - (narrow(W) ? 50 : 72), c: c(W, H) * (narrow(W) ? 1 : .81) }), phone: (W, H) => ({ x: mid(W) + (narrow(W) ? 196 : 388) * c(W, H), foot: H - (narrow(W) ? 46 : 62), c: c(W, H) * (narrow(W) ? .86 : .78) }) }, YAW = { laptop: -.05, tablet: .3, phone: -.26 }
   stage.set(screens.map(s => ({ dev: s.dev, el: s.el, yaw: YAW[s.id], swing: s.id === 'laptop' ? .5 : .8, at: put[s.id], glow: () => over ? bug ? '#FF8F78' : '#5FD08A' : '#A9D6D2', placed: (spot, k) => { const [x] = spot(0, 0, 0), T = root.querySelector('.table'), small = narrow(T.clientWidth), y = small && s.id === 'laptop' ? spot(0, 440, 0)[1] - 34 : put[s.id](T.clientWidth, T.clientHeight).foot + (s.id === 'laptop' ? 24 : 12) * Math.min(1, k * 1.4); s.tag.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)` } })))
   write(); if (calm) again()
-  seen(root.querySelector('.table'), v => { if (calm) return stage.resume(); live = v; stage[v ? 'resume' : 'pause'](); if (v) wait(over ? 2500 : 500, next); else clearTimeout(timer) }, '-15% 0px')
+  seen(root.querySelector('.table'), v => { if (calm) return stage.resume(); live = v; stage[v ? 'resume' : 'pause'](); if (v) wait(over ? 2500 : 500, next); else clearTimeout(timer) }, '-15% 0px', () => over && (mine || told > 1))
 }

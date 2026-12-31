@@ -48,6 +48,6 @@ export function album(stage, { lang, calm }) {
           const low = APP * TALL, top = low + max(1, count()) * THICK, [x, y] = spot(128, (low + top) / 2, 50), [X, Y] = spot(128, low / 2, 50), at = min(y, Y - 78), put = (e, v) => { e.style.transform = `translate(${X.toFixed(1)}px,${v.toFixed(1)}px)` }; put(more, at); put(own, Y); put(free, at - (innerWidth < 760 ? 70 : 88))
         } },
     ],
-    resume() { last = performance.now(); paint() }, pause() {},
+    resume() { last = performance.now(); paint() }, pause() {}, get fine() { return !slabs.some(s => s.t < 1.4 || s.gone > 0) },
   }
 }

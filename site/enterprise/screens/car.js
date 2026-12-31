@@ -53,5 +53,5 @@ export function car(stage, { lang, calm }) {
       if (shown && now > till) { shown = null; el.classList.remove('setting') } if (!mine && !calm && (next -= h) < 0) { const [id, v] = PLAN[turn++ % PLAN.length], k = KNOBS.find(k => k.id === id); next = 3.4; put(k, v, true); k.raw = k.v }
     },
   }
-  return { things: [thing], over: knobs, high: 440, resume() { last = performance.now(); page.resume() }, pause() { page.pause() }, calm() { page.resume() } , hand }
+  return { things: [thing], over: knobs, high: 440, get fine() { return !shown }, resume() { last = performance.now(); page.resume() }, pause() { page.pause() }, calm() { page.resume() } , hand }
 }

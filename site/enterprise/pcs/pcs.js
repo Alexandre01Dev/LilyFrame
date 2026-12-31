@@ -42,7 +42,7 @@ export function pcs(root, { lang, calm, t }) {
   root.insertAdjacentHTML('beforeend', `<div class="pcs-room" aria-hidden="true"><i></i></div>${icons(t.cases.map(c => [c.id, c.name]), t.cases[0].id, t.which)}<div class="pcs-things"></div><p class="pcs-note">${t.drawn}</p><p class="pcs-said" aria-live="polite"></p>`)
   const $ = q => root.querySelector(q), all = q => [...root.querySelectorAll(q)], small = () => root.clientWidth < 760, under = () => root.clientWidth < 1200, stage = table($('.pcs-things'), { calm }), pick = $('.cases'), write = $('.ways .first')
   // mine: a hand is on the computers, the story waits; chosen: this case plays once and stays; reading: someone is on the words; seen: the computers are in view
-  let mine = false, chosen = false, reading = false, inView = false, clock = 1.4, age = 0, begun = false, now = -1, rest = false, mix = 1, from = ['#BFD8CE', '#A9C9D2']
+  const told = new Set; let line = -1, mine = false, chosen = false, reading = false, inView = false, clock = 1.4, age = 0, begun = false, now = -1, rest = false, mix = 1, from = ['#BFD8CE', '#A9C9D2']
   const say = text => { if (mine) $('.pcs-said').textContent = text }, shops = [orders, chat, till].map(f => f(lang, { tell: say })), desks = [0, 1].map(i => { const d = document.createElement('div'); d.className = 'desk'; d.append(...shops.map(s => s.els[i])); d.insertAdjacentHTML('beforeend', '<i class="dark" aria-hidden="true"></i>'); return d })
   const pc = { ...desktop(), light: 0, on: false, late: .5 }, old = { ...portable(), light: 0, on: false, late: 1.5 }, both = [pc, old], power = document.createElement('button')
   power.type = 'button'; power.className = 'pcs-power'; power.setAttribute('aria-label', t.power)
@@ -51,7 +51,7 @@ export function pcs(root, { lang, calm, t }) {
   const set = (m, on) => { m.on = on; if (calm) { m.light = +on; lit(); stage.draw() } }
   /** Another case: the same computers, another program on them, and the words that go with it. */
   const show = i => {
-    if (now >= 0) { from = tint(); mix = 0 } for (const s of shops) s.stop?.(); now = i; rest = false; clock = 2.2; age = 0; shops[i].reset(calm); choice(pick, choose, t.cases[i].id); write.href = mail(t.cases[i].subject)
+    if (now >= 0) { from = tint(); mix = 0 } for (const s of shops) s.stop?.(); now = i; rest = false; clock = 2.2; age = 0; told.add(i); shops[i].reset(calm); choice(pick, choose, t.cases[i].id); write.href = mail(t.cases[i].subject)
     shops.forEach((s, j) => s.els.forEach(e => { e.classList.toggle('here', j === i); e.inert = j !== i })); for (const q of ['.turns b', '.leads p']) all(q).forEach((e, j) => { e.classList.toggle('here', j === i); e.setAttribute('aria-hidden', j !== i) })
     if (calm) { mix = 1; stage.draw() }
   }
@@ -63,7 +63,7 @@ export function pcs(root, { lang, calm, t }) {
   const tick = h => {
     for (const m of both) { if (!m.on && m.late > 0 && (m.late -= h) <= 0) m.on = true; if (Math.abs(m.light - m.on) > .002) m.light = near(m.light, +m.on, m.on ? 2.6 : 9, h); else m.light = +m.on }
     if (pc.down > 0) pc.down -= h; pc.knob.at = pc.down > 0 ? mul(pc.rest, move(0, 0, -5)) : pc.rest; if (moving() || !begun) { begun = true; lit() } mix = min(1, mix + h / .8)
-    pick.style.setProperty('--gone', mine || chosen ? 1 : min(1, age / STAY).toFixed(3)); if (mine || old.light < .9 || !inView) return; age += h; if ((clock -= h) > 0) return; const wait = shops[now].next()
+    { /* (told by half pixels: more often, one sees nothing of it) */ const gone = mine || chosen ? 1 : Math.round(min(1, age / STAY) * 400) / 400; if (gone !== line) pick.style.setProperty('--gone', line = gone) } if (mine || old.light < .9 || !inView) return; age += h; if ((clock -= h) > 0) return; const wait = shops[now].next()
     if (wait) clock = wait; else if (!rest) { rest = true; clock = 3.2 } else if (chosen || reading || age < STAY) clock = .4; else show((now + 1) % shops.length)
   }
   // the first real gesture stops the story: a key that arrives here, the mouse that presses, a finger that taps
@@ -85,5 +85,5 @@ export function pcs(root, { lang, calm, t }) {
   $('.pcs-things').append(power); if (calm) { for (const m of both) { m.on = true; m.light = 1 } } lit(); stage.draw()
   // on a small screen the words are read first: the story waits until the computers are in view
   new IntersectionObserver(l => { inView = l.at(-1).intersectionRatio >= .3 }, { threshold: [0, .3, .6] }).observe($('.pcs-things'))
-  seen(root, v => { if (v) stage.resume(); else stage.pause() })
+  seen(root, v => { if (v) stage.resume(); else stage.pause() }, '0px', () => !moving() && (!inView || mine || rest && (chosen || told.size === shops.length)))
 }

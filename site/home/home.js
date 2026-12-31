@@ -4,6 +4,7 @@ import { perf } from '../computer/perf/perf.js'
 import { HEIGHTS } from './heights.js'
 import { keys } from './key.js'
 import './depth/depth.js'
+import '../design/rest/rest.js' // (with nobody there, what turns without end on the page stands still, as the first screen does)
 import { names } from '../nav/names.js'
 const $ = s => document.querySelector(s), lang = document.documentElement.lang
 const t = {

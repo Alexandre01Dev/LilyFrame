@@ -46,9 +46,12 @@ export function figure(svg, scarf = '#FF6F61') {
   const knot = part(scarf), band = part(scarf), fold = el('path', all, { fill: 'none', stroke: '#0B2A22', 'stroke-opacity': .22, 'stroke-width': 7, 'stroke-linecap': 'round' })
   const shinSeam = seam('body', 0, .01), shin = part(G), footSeam = seam('shin', 0, .01), foot = part(G), thighSeamLow = seam('shin', 0, .3), thighSeam = seam('body', .16, .62), thigh = part(G), armSeam = seam('body', .1, .42), arm = part(G)
   const P = { rise: 0, dx: 0, tilt: -10, mouth: 0, px: 6, py: 0, iris: 1, shut: 0, breath: 0, gulp: 0 }; let blink = 2, mouthAt = [530, 160], N = [0, 0], turn = 0
+  // the mouth: the chin turns around its hinge
+  const jaw = () => { const a = 25 * P.mouth * PI / 180, q = (x, y) => [HINGE[0] + (x - HINGE[0]) * C(a) - (y - HINGE[1]) * S(a), HINGE[1] + (x - HINGE[0]) * S(a) + (y - HINGE[1]) * C(a)], e = q(540, 158); return { q, e, l: [(526 + e[0]) / 2 - 14, (150 + e[1]) / 2 + 8] } }
+  /** Where the neck and the mouth are, and how the head leans: what `point` and `mouth` answer from. The lines follow in draw(). */
+  const stand = () => { N = [214 + 40 * P.rise + P.dx, 548 - 34 * P.rise - 4 * P.breath]; turn = P.tilt; mouthAt = jaw().l }
   function draw() {
-    const r = P.rise, b = P.breath, H = [-28 + 26 * r, 702 - 34 * r], K = [138 + 18 * r, 648 - 40 * r]
-    N = [214 + 40 * r + P.dx, 548 - 34 * r - 4 * b]
+    stand(); const r = P.rise, b = P.breath, H = [-28 + 26 * r, 702 - 34 * r], K = [138 + 18 * r, 648 - 40 * r]
     { const n = (x, y) => [N[0] + x, N[1] + y], w = 6 * S(b * 1.3 + r * 5); set(knot, 'd', tube([n(70, 22), n(92 + w, 62), n(88 + 2 * w, 118)], [30, 40, 48], 7)); set(band, 'd', tube([n(-58, -4), n(-6, 22), n(46, 28), n(92, 4)], [40, 46, 46, 36], 7)); set(fold, 'd', `M${n(60, 12)}Q${n(70, 28)} ${n(62, 46)}`) }
     const at = (t, x, y) => [mix(N[0], H[0], t) + x, mix(N[1], H[1], t) + y]
     const dBody = tube([[N[0] + 34, N[1] - 92], [N[0] + 18, N[1] - 16], at(.40, 6, 6), at(.76, 2, 0), [H[0] - 16, H[1] + 10]], [88, 134, 170 + 7 * b, 178 + 5 * b, 138], 14); set(body, 'd', dBody); set(clips.body, 'd', dBody)
@@ -61,16 +64,15 @@ export function figure(svg, scarf = '#FF6F61') {
     const sh = [N[0] - 2, N[1] + 58], hand = [252, GROUND - 18], shF = [N[0] + 44, N[1] + 44], handF = [356, GROUND - 20]
     const dArm = limb(sh, hand, .15 + .05 * r, [80, 52, 38]) + paw(hand[0], GROUND - 9, .96, 78); set(arm, 'd', dArm); armSeam(dArm, sh, hand)
     set(armF, 'd', limb(shF, handF, .12 + .05 * r, [66, 46, 34]) + paw(handF[0], GROUND - 12, .9, 72))
-    turn = P.tilt; set(head, 'transform', `translate(${(N[0] - 128).toFixed(1)} ${(N[1] - 298).toFixed(1)}) rotate(${turn.toFixed(2)} 135 285)`)
+    set(head, 'transform', `translate(${(N[0] - 128).toFixed(1)} ${(N[1] - 298).toFixed(1)}) rotate(${turn.toFixed(2)} 135 285)`)
     const shut = P.shut > .5 || blink < 0; set(eye, 'opacity', shut ? 0 : 1); set(lid, 'opacity', shut ? 1 : 0); set(eyeF, 'opacity', shut ? 0 : 1); set(lidF, 'opacity', shut ? 1 : 0); set(iris, 'r', (62 * P.iris).toFixed(1)); set(pup, 'transform', `translate(${(274 + P.px).toFixed(1)} ${(143 + P.py).toFixed(1)})`); set(pupF, 'transform', `translate(${(350 + P.px * .8).toFixed(1)} ${(116 + P.py * .7).toFixed(1)})`)
-    // the mouth: the chin turns around its hinge
-    const m = P.mouth, a = 25 * m * PI / 180, q = (x, y) => [HINGE[0] + (x - HINGE[0]) * C(a) - (y - HINGE[1]) * S(a), HINGE[1] + (x - HINGE[0]) * S(a) + (y - HINGE[1]) * C(a)], e = q(540, 158), f = q(330, 246), l = [(526 + e[0]) / 2 - 14, (150 + e[1]) / 2 + 8]
-    set(chin, 'transform', `rotate(${(25 * m).toFixed(2)} ${HINGE})`); set(palate, 'd', `M200,300L540,136Q${mix(536, 330, .55)},${mix(134, 240, .55) + 20 * m} ${e}L${f}Z`); set(root, 'd', `M262,272Q${(262 + l[0]) / 2},${(272 + l[1]) / 2 - 6} ${l}`); set(root, 'opacity', m > .12 ? 1 : 0); mouthAt = l
+    const m = P.mouth, { q, e, l } = jaw(), f = q(330, 246)
+    set(chin, 'transform', `rotate(${(25 * m).toFixed(2)} ${HINGE})`); set(palate, 'd', `M200,300L540,136Q${mix(536, 330, .55)},${mix(134, 240, .55) + 20 * m} ${e}L${f}Z`); set(root, 'd', `M262,272Q${(262 + l[0]) / 2},${(272 + l[1]) / 2 - 6} ${l}`); set(root, 'opacity', m > .12 ? 1 : 0)
     // the throat swells as she breathes, and when she swallows
     const g = 14 + 9 * b + 34 * P.gulp; set(throat, 'd', `M96,300C120,${330 + g} 190,${342 + g} 262,300C300,284 240,250 180,262Z`)
   }
   const point = (x, y) => { const a = turn * PI / 180, dx = x - 135, dy = y - 285; return [135 + dx * C(a) - dy * S(a) + N[0] - 128, 285 + dx * S(a) + dy * C(a) + N[1] - 298] }
   draw()
-  return { P, draw, all, shadow, point, get mouth() { return point(...mouthAt) }, step(dt) { blink -= dt; if (blink < -.12) blink = Math.random() < .25 ? .16 : 1.6 + 2.8 * Math.random(); draw() }, to(t, dt, k = 12) { for (const c in t) P[c] = near(P[c], t[c], dt, typeof k === 'number' ? k : k[c] ?? k._) } }
+  return { P, draw, all, shadow, point, get mouth() { return point(...mouthAt) }, /** A moment later. `later`: its lines are not wanted yet; whoever looks at them calls draw() first. */ step(dt, later) { blink -= dt; if (blink < -.12) blink = Math.random() < .25 ? .16 : 1.6 + 2.8 * Math.random(); later ? stand() : draw() }, to(t, dt, k = 12) { for (const c in t) P[c] = near(P[c], t[c], dt, typeof k === 'number' ? k : k[c] ?? k._) } }
 }
 

@@ -24,5 +24,5 @@ export function memory(root, { t, lang, calm }) {
     at: (W, H) => small(W) ? { x: W / 2, foot: H * (i ? 1 : .5) - 34, c: k(W, H) } : { x: W / 2 + (i ? 1 : -1) * 345 * k(W, H), foot: H - 48, c: k(W, H) }, placed: (spot, c) => { const [x, y] = spot(-WIDE / 2, HIGH + 8, 0); s.tag.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translateY(-100%)` } })))
   if (calm) for (const s of sides) s.v = s.value; put(); stage.draw()
   // the chips light when one sees them, and again each time one comes back
-  seen(show, v => { if (!v) { stage.pause(); go = false; return } if (!calm) { for (const s of sides) s.v = 0; put(); go = true } stage.resume() }, '-90px')
+  seen(show, (v, rests) => { if (rests) return v ? stage.resume() : stage.pause(); if (!v) { stage.pause(); go = false; return } if (!calm) { for (const s of sides) s.v = 0; put(); go = true } stage.resume() }, '-90px', () => sides.every(s => s.v === s.value))
 }
