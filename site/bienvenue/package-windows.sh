@@ -4,6 +4,7 @@
 #   CRT=<folder>    Microsoft's own libraries: …/VC/Redist/MSVC/<version>/x64/Microsoft.VC143.CRT            (to be given)
 #   OUT=<folder>    where the folder « Welcome to LilyFrame » and its .zip go                                 (to be given)
 #   SITE=<folder>   the page as native code, build.sh <folder> native's                                       (site/bienvenue/built/native/dist)
+#   FROG=<path>     the frog that compiles the small program that starts FrogLight, in Froglet too             (frog)
 #   MAX=<MB>        the most the folder may weigh, a MB being 1 000 000 bytes                                 (60)
 # The live sites are of FrogLight on a Mac for now (docs/froglight.md, --grant web-views): here the visit ends by its last page. It is signed by no one.
 # Nothing is downloaded; what is compiled is the small program that starts FrogLight. It replaces only a folder it made itself.
@@ -31,7 +32,8 @@ FROG_ENGINE=$(w "$kit/Engine.dll") "$kit/froglight.exe" --site "$(w "$page")" --
 [ -s "$c/app.lfb" ] || die "no app.lfb"
 cp "$kit/froglight.exe" "$c/FrogLightApp.exe"; cp "$kit/Engine.dll" "$kit/libEGL.dll" "$kit/libGLESv2.dll" "$crt/msvcp140.dll" "$crt/vcruntime140.dll" "$crt/vcruntime140_1.dll" "$c"/
 says "$c/FrogLightApp.exe" "FrogLight, LilyFrame's page engine"; says "$c/Engine.dll" "FrogEngine, the graphics engine"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$(w "$win/make-launcher.ps1")" -Out "$(w "$d")\\$name.exe" -Icons "$(w "$here/../../examples/AppIdentity/icons")" -Ico "$(w "$stage")\\app.ico" -Version "$version"
+cp -R "$win/launcher" "$stage/launcher"; (cd "$stage/launcher" && "${FROG:-frog}" build launcher.flet -o launcher.exe); mv "$stage/launcher/launcher.exe" "$d/$name.exe"
+python3 -I "$(w "$win/window.py")" "$(w "$d/$name.exe")" "$(w "$here/../../examples/AppIdentity/icons")" "$(w "$win/app.manifest")"; says "$d/$name.exe" "$name"
 
 # 3. The licences.
 cp "$here/../../LICENSE" "$d/Licences"/; for f in AGPL-3.0-only.txt Community.md Enterprise.md EXCLUSIONS.md; do cp "$here/../../LICENSES/$f" "$d/Licences/LICENSES"/; done

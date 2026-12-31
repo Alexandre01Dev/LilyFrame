@@ -1,0 +1,77 @@
+// Starts the visit: FrogLight, in the folder "app" beside this program, on the page beside it, which it lets run its own native code. (Windows has no Info.plist to say so.)
+// It writes nothing, unpacks nothing, and asks for no right.
+
+extern "kernel32" {
+    fun GetModuleFileNameW(module: Pointer?, ref name: List<UInt16>, size: UInt32): UInt32
+    fun GetShortPathNameW(ref long: List<UInt16>, ref short: List<UInt16>, size: UInt32): UInt32
+    fun GetFileAttributesW(ref name: List<UInt16>): UInt32
+    fun SetEnvironmentVariableA(name: String, value: String?): Int32
+    fun CreateProcessW(ref program: List<UInt16>, ref line: List<UInt16>, a: Pointer?, b: Pointer?, inherit: Int32, flags: UInt32, environment: Pointer?, ref folder: List<UInt16>, ref start: List<Int>, ref made: List<Int>): Int32
+    fun CreatePipe(ref read: Int, ref write: Int, ref shared: List<Int>, size: UInt32): Int32
+    fun SetHandleInformation(handle: Int, mask: UInt32, flags: UInt32): Int32
+    fun ReadFile(handle: Int, ref into: List<UInt8>, size: UInt32, ref read: UInt32, overlapped: Pointer?): Int32
+    fun CloseHandle(handle: Int): Int32
+    fun WaitForSingleObject(handle: Int, milliseconds: UInt32): UInt32
+    fun GetExitCodeProcess(handle: Int, ref code: UInt32): Int32
+    fun GetLastError(): UInt32
+}
+extern "user32" fun MessageBoxW(owner: Pointer?, ref text: List<UInt16>, ref title: List<UInt16>, kind: UInt32): Int32
+
+const NAME = "Welcome to LilyFrame";
+/// The longest path Windows takes, and the longest that a program is given with \\?\ before it.
+const MOST = 259;
+const ROOM = 32768;
+
+fun zeros(n: Int): List<UInt16> { const all: List<UInt16> = []; for (i in 0..n) { all.add(0); }; return all; }
+/// (what is added is in plain letters, one byte each; another is shown as a question mark)
+fun ends(path: List<UInt16>, more: String): List<UInt16> { const all: List<UInt16> = []; for (c in path) { all.add(c); }; for (c in toUtf8(more)) { all.add(if (Int(c) < 128) Int(c) else 63); }; return all; }
+fun wide(text: String): List<UInt16> { return ended(ends([], text)); }
+fun ended(path: List<UInt16>): List<UInt16> { const all = ends(path, ""); all.add(0); return all; }
+fun first(path: List<UInt16>, n: Int): List<UInt16> { const all: List<UInt16> = []; for (i in 0..n) { all.add(path[i]); }; return all; }
+fun says(what: String) { var text = wide(what); var title = wide(NAME); MessageBoxW(null, ref text, ref title, 48); }
+
+/// The folder this program is in; by its short name (CLAUDE~1) when it is so deep that the files under it would be out of Windows' reach.
+fun own(): List<UInt16> {
+    var name = zeros(ROOM);
+    var n: Int = GetModuleFileNameW(null, ref name, ROOM as UInt32);
+    while (n > 0 && name[n - 1] != 92) { n = n - 1; }
+    const folder = first(name, max(n - 1, 0));
+    if (folder.length < 200) { return folder; }
+    var long = ended(folder);
+    var short = zeros(ROOM);
+    const m: Int = GetShortPathNameW(ref long, ref short, ROOM as UInt32);
+    return if (m > 0 && m < folder.length) first(short, m) else folder;
+}
+fun starts() {
+    var folder = ended(ends(own(), "\\app"));
+    var program = ended(ends(first(folder, folder.length - 1), "\\FrogLightApp.exe"));
+    if (program.length - 1 > MOST) { says("The path of this folder is too long for Windows.\n\nMove the folder \"${NAME}\" somewhere nearer, your Downloads or your desktop, then start it again."); return; }
+    if (GetFileAttributesW(ref program) == 4294967295) { says("The folder \"app\" is not beside this program.\n\nIf you opened it from the .zip, extract the whole folder first, then start it again."); return; }
+    // What this PC may have set for a development FrogLight stays out of it; no picture of the last visit before the film, and no report of the engine's on the disk when a picture is late.
+    for (n in ["FROG_ENGINE", "FROG_JSBRIDGE", "FROGLIGHT_SWITCHES", "GRAPHIC_ANGLE", "LILYFRAME_CRONET", "LILYFRAME_CACHE"]) { SetEnvironmentVariableA(n, null); }
+    SetEnvironmentVariableA("FROGLIGHT_STARTUP_SNAPSHOT", "0");
+    SetEnvironmentVariableA("FROG_TRACE", "0");
+    // What it says is kept, to be shown if it stops: a pipe whose end for writing alone is given to it. (SECURITY_ATTRIBUTES: its size, nothing, and yes to that.)
+    var reads: Int = 0; var writes: Int = 0;
+    var shared: List<Int> = [24, 0, 1];
+    if (CreatePipe(ref reads, ref writes, ref shared, 0) == 0) { says("The visit could not start (Windows says ${GetLastError()})."); return; }
+    SetHandleInformation(reads, 1, 0);
+    // STARTUPINFOW, 13 numbers of 8 bytes: its size first; at 7, what is given (0x100: where it reads, writes and says); at 10 to 12, those. PROCESS_INFORMATION: two handles and two numbers.
+    var start: List<Int> = [104, 0, 0, 0, 0, 0, 0, 1099511627776, 0, 0, 0, writes, writes];
+    var made: List<Int> = [0, 0, 0];
+    var line = wide("FrogLightApp.exe --app --grant froglet-native");
+    // 0x08000000: no console.
+    const started = CreateProcessW(ref program, ref line, null, null, 1, 134217728, null, ref folder, ref start, ref made);
+    const why = GetLastError();
+    CloseHandle(writes);
+    if (started == 0) { says("The visit could not start (Windows says ${why})."); return; }
+    var said = "";
+    var some: List<UInt8> = []; for (i in 0..4096) { some.add(0); }
+    var n: UInt32 = 0;
+    while (ReadFile(reads, ref some, 4096, ref n, null) != 0 && n > 0) { const part: List<UInt8> = []; for (i in 0..n) { part.add(some[i]); }; said = said + fromUtf8(part); if (said.length > 1200) { said = said.substring(said.length - 1200); } }
+    WaitForSingleObject(made[0], 4294967295);
+    var code: UInt32 = 0;
+    GetExitCodeProcess(made[0], ref code);
+    if (code != 0) { says("The visit stopped (code ${code}).\n\n" + said); }
+}
+starts();
