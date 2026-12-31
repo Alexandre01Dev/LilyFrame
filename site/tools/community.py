@@ -1,4 +1,5 @@
-"""Run on the generated LilyFrame site after tools/publish.mjs."""
+"""Run on the generated LilyFrame site after tools/publish.mjs, and before tools/social.mjs, which puts GitHub and Discord in the documentation's bars.
+The bars of the other pages have both by themselves (nav/social.js)."""
 from pathlib import Path
 import re,sys,shutil
 base=Path(__file__).resolve().parent
@@ -39,11 +40,10 @@ def patch(path,fn):
 def docs(f,product):
     s=f.read_text()
     if '<header class="site-bar">' not in s:return 0
-    if 'class="community-icon"' in s:return 1
+    if 'class="community-text"' in s:return 1
     lang=re.search(r'<html[^>]+lang="([^"]+)"',s)[1]
     icon,words=anchors(product,lang)
     s=replace1(s,'</head>','<link rel="stylesheet" href="/community.css"></head>')
-    s=replace1(s,'</header>',icon+'</header>')
     s=replace1(s,'<p class="by">','<p>'+words+'</p><p class="by">')
     f.write_text(s)
     return 1
@@ -58,19 +58,10 @@ for f in (folder/'shared').glob('froglet-*/frog.js'):
 
 def dynamic(idx):
     return "${lang === 'fr' ? '"+anchors('LilyFrame','fr')[idx]+"' : '"+anchors('LilyFrame','en')[idx]+"'}"
-def navjs(s):
-    if 'community-icon' in s:return s
-    s=replace1(s,'  <div class="nav-sheet"', '  '+dynamic(0)+'\n  <div class="nav-sheet"')
-    return replace1(s,'<p>${t.say}</p>','<p>${t.say}</p><p>'+dynamic(1)+'</p>')
 def homejs(s):
     if 'community-text' in s:return s
     return replace1(s,'<p class="by">','<p>'+dynamic(1)+'</p><p class="by">')
-def topjs(s):
-    if 'community-icon' in s:return s
-    return s+'\nconst lang = document.documentElement.lang\n'+'document.querySelector("header[data-nav]")?.insertAdjacentHTML("beforeend", `'+dynamic(0)+'`)\n'
-patch(lily/'nav/nav.js',navjs)
 patch(lily/'home/home.js',homejs)
-patch(lily/'home/top/top.js',topjs)
 for f in lily.rglob('*.html'):
     if 'docs' in f.relative_to(lily).parts:continue
     s=f.read_text()

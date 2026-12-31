@@ -21,7 +21,7 @@ const PAGES: List<Page> = [
     Page(id: "licence", url: "licence/", group: "", near: "", beside: false, ask: "", of: ""),
     Page(id: "docs", url: "docs/{lang}/learn/index.html", group: "", near: "make", beside: false, ask: "", of: ""),
     Page(id: "unbound", url: "computer/page/", group: "", near: "", beside: true, ask: "", of: ""),
-    Page(id: "scalpel", url: "scalpel/", group: "", near: "", beside: true, ask: "", of: ""),
+    Page(id: "scalpel", url: "scalpel/", group: "", near: "", beside: false, ask: "", of: ""),
     Page(id: "invisible", url: "invisible/", group: "", near: "", beside: false, ask: "", of: "unbound"),
     Page(id: "guide", url: "computer/page/docs.html", group: "", near: "", beside: false, ask: "&topic=scalpel", of: "scalpel")
 ];
@@ -41,11 +41,11 @@ export fun pageName(id: String): String {
     if (id == "compare") { return tr(fr: "Comparer", en: "Compare"); }
     if (id == "enterprise") { return tr(fr: "Entreprises", en: "Enterprise"); }
     if (id == "licence") { return tr(fr: "Licences", en: "Licences"); }
-    if (id == "docs") { return tr(fr: "Documentation", en: "Documentation"); }
+    if (id == "docs") { return tr(fr: "Docs", en: "Docs"); }
     if (id == "unbound") { return tr(fr: "Unbound", en: "Unbound"); }
     if (id == "scalpel") { return tr(fr: "Scalpel", en: "Scalpel"); }
     if (id == "invisible") { return tr(fr: "Navigateur invisible", en: "Invisible browser"); }
-    if (id == "guide") { return tr(fr: "Documentation", en: "Documentation"); }
+    if (id == "guide") { return tr(fr: "Docs", en: "Docs"); }
     return "";
 }
 /// Its name aloud, when it is not the one that is written.

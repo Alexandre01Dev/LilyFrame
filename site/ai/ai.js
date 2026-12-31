@@ -1,6 +1,7 @@
 // The page about AI. The bar and the first screen are a Froglet app (app/, made by build.sh); the two sections under it are the home page's own,
 // as they are there: an assistant that writes an app, and LilyFrame Studio.
 import { nav } from '../nav/nav.js'
+import { dress } from '../nav/social.js'
 import { host } from '../home/host.js'
 
 const lang = document.documentElement.lang
@@ -8,6 +9,7 @@ nav({ lang, here: 'ai' })
 const markup = await fetch(new URL('app/markup.html', import.meta.url)), templates = document.createElement('div')
 templates.hidden = true; templates.innerHTML = await markup.text(); document.body.append(templates)
 await import('./app/main.js').catch(e => console.warn('the first screen: not shown,', e)) // (the still words of the page stay, and the sections come all the same)
+dress(document.querySelector('header[data-nav]'), { lang })
 
 const SECTIONS = { ai: './sections/ai/ai', studio: './sections/studio/studio' }
 const come = id => { const root = document.getElementById(id); return root.come ??= host(root, SECTIONS[id], id, { lang }).then(() => root.classList.add('there')).catch(e => { root.hidden = true; console.warn(`${id}: not shown,`, e) }) }

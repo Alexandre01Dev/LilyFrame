@@ -1,5 +1,6 @@
 // Unbound has its own section navigation. The footer leads back to the LilyFrame project.
 import { names } from '../../nav/names.js'
+import { dress } from '../../nav/social.js'
 const LANGUAGES = { en: 'English', fr: 'Français' }
 const LOGO = '<svg viewBox="0 0 20 20" width="30" height="30" aria-hidden="true"><path fill="#4FB36B" d="M10 1.5a8.5 8.5 0 1 0 8.5 8.5H10z"/><circle fill="#F78BB6" cx="14.4" cy="5.6" r="2.9"/></svg>'
 const strings = {
@@ -56,7 +57,7 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
       link('scalpel', say('Repérer une fuite de mémoire', 'Find a memory leak')),
       link('measure', say('Mesurer un processus', 'Measure a process'), guide('scalpel')),
     ]),
-    link('docs', 'Documentation'),
+    link('docs', 'Docs'),
     link('begin', labels[sections.indexOf('begin')])
   ]
   top.classList.add('unbound-bar')
@@ -64,6 +65,7 @@ export function bar(top, foot, { lang = 'en', home = '../home/' } = {}) {
 <button class="menu" type="button" aria-expanded="false" aria-controls="menu">${t.menu}</button>
 <div class="panel" id="menu"><nav aria-label="Unbound">${tools.join('')}</nav>
 <a class="return-home" href="${start}" aria-label="${t.home}">LilyFrame</a><label class="language"><span>${t.language}</span><select>${Object.entries(LANGUAGES).map(([key, name]) => `<option value="${key}" lang="${key}"${key === lang ? ' selected' : ''}>${name}</option>`).join('')}</select></label></div>`
+  dress(top, { lang, sheet: '#menu' })
   top.querySelector('select').addEventListener('change', (e) => { const to = new URL(location.href); to.searchParams.set('lang', e.target.value); location.href = to.href })
   // The same disclosures work with a mouse, touch and the keyboard.
   const compact = matchMedia('(max-width:1160px)')
