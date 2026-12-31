@@ -7,6 +7,8 @@
 use lilyframe_host::draw::{DrawList, ItemKind, Rect};
 use lilyframe_host::view::View;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -28,7 +30,7 @@ fn baselines(name: &str, page: &str) -> Vec<f32> {
 
 #[test]
 fn a_baseline_on_half_a_pixel_is_a_pixel_lower() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     // Lines 22.5 px apart from a whole pixel: every other baseline on a half. Halves up, they are 23 and 22 px apart in

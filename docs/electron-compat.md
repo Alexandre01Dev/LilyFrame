@@ -1029,12 +1029,12 @@ not sent again, and what a `javascript:` address writes, which is not shown).
   each of its requests, and each iframe's by its own document's: scripts, sheets, pictures, fonts, films, workers, iframes,
   its `fetch`es and its beacons, again at every address a redirect leads to. One that is refused is not made, fails with
   `ERR_BLOCKED_BY_CSP`, and the console says so in Chromium 159's words. A scheme registered `bypassCSP` is out of its
-  reach. Not yet:
+  reach. What the bridge asks over its own network (another site's `fetch` without credentials, every WebSocket) is held to
+  the same policies there, natively, at each redirect. Not yet:
   - what only the page knows: an inline script, an `on…` attribute, a `javascript:` address and `eval` run whatever the
     policy says, and a script, sheet or worker whose list has a nonce, a hash or `'strict-dynamic'` is let through;
   - a policy in a `<meta http-equiv>`, `form-action`, `base-uri`, `sandbox`, reports, and the page's
-    `securitypolicyviolation`;
-  - what the bridge asks over its own network: another site's `fetch` without credentials, and every WebSocket.
+    `securitypolicyviolation`.
 - **The document it leaves** is shown and runs until the next one is there; then it has its last events, its world is
   freed, and the iframe's element has one `load`. An answer with nothing to show (204, 205, a file to keep) leaves it there.
   The iframe keeps its `name` and its `contentWindow`.
@@ -1336,8 +1336,13 @@ window's INIT carries the schemes registered `standard` and `secure`; the host p
   Fluxer's router replaces `/channels/@me` by `/login` with `history.replaceState`, which threw a `SecurityError`
   while every custom scheme had an opaque origin. Another host of the same scheme is another origin.
 - A page of a **secure** scheme is a secure context (`isSecureContext`, `crypto.subtle`).
-- The other privileges (`supportFetchAPI`, `corsEnabled`, `stream`, `codeCache`; `bypassCSP` but for a policy of a header) are not read: a page's
-  fetch of its app's scheme reaches the handler whatever they say.
+- `supportFetchAPI` and `corsEnabled` say what a page that is not the app's own may fetch of its scheme (a page of the web, a sandboxed
+  one or a `data:` one whoever made it), which is another origin's to it: nothing without the first, nothing it reads without both and an `Access-Control-Allow-Origin` in the handler's answer
+  (a `no-cors` fetch is opaque), nothing its own server redirects there. Before, it read all the handler answered. Electron's
+  documentation gives the privileges and that each is false unless said; that CORS holds for the answer is Chromium's rule for
+  any such scheme, not recorded from Electron. `webSecurity: false` turns it off.
+- The app's own pages fetch their app's scheme whatever its privileges say. The others (`stream`, `codeCache`; `bypassCSP` but
+  for a policy of a header) are not read.
 
 ### Menus, dialogs, zoom, the title bar
 
@@ -1401,8 +1406,10 @@ The process stays alive until `app.quit()` or `app.exit()`, even with no window,
 - The first `SIGTERM`, `SIGINT` or `SIGHUP` quits the app as `app.quit()` does (`before-quit` can still cancel it), as
   Electron's shutdown detector does on POSIX; the same signal again ends the process. So a stop from scalpel or from
   the terminal runs the app's cleanup and removes the scheme spool, which a bare Node left behind.
-- `app.requestSingleInstanceLock()` answers `true`: there is no lock between processes yet, and `second-instance`,
-  `open-file` and `open-url` are never emitted. VS Code does not need them: it keeps a single instance with its own
+- `app.requestSingleInstanceLock()` is a lock between the processes of an app on one profile (lib/electron/single-instance.cjs): a
+  file of `userData` that only the first start makes, taken over when its process is gone (its number checked with the moment it
+  started). The others are told `false` at once; their arguments, folder and `additionalData` come to the first as
+  `second-instance`. `open-file` and `open-url` are never emitted. VS Code needs none of it: it keeps a single instance with its own
   socket in the user data folder.
 
 A page that fails (a panic in LilyFrame, [A page that fails](froglight.md#a-page-that-fails)) leaves its window open, as a

@@ -7,6 +7,9 @@ use lilyframe_host::draw::{DrawList, Item, ItemKind, Rect, Shape};
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
 
+#[path = "support/arial.rs"]
+mod arial;
+
 struct FakeHost;
 
 /// A host whose renderer draws shapes (the engine's UI shader mode 11).
@@ -74,7 +77,7 @@ impl Host for FakeHost {
 }
 
 fn fonts() -> bool {
-    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists()
+    arial::there()
 }
 
 /// The page's first frame at 680 by 230.

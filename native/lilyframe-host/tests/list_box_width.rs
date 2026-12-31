@@ -7,6 +7,8 @@ use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scrollbar::ScrollbarStyle;
 use lilyframe_host::view::ViewOptions;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/glyphless_host.rs"]
 mod glyphless_host;
 use glyphless_host::FakeHost;
@@ -23,7 +25,7 @@ fn list_size(folder: &str, bar: ScrollbarStyle) -> (f32, f32) {
 
 #[test]
 fn a_list_box_counts_its_scrollbar_once() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-list-box-{}", std::process::id()));

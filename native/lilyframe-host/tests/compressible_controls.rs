@@ -12,12 +12,14 @@
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::view::{View, ViewOptions};
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
 
 fn fonts() -> bool {
-    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() || std::path::Path::new("/System/Library/Fonts/Supplemental/Arial.ttf").exists()
+    arial::there() || std::path::Path::new("/System/Library/Fonts/Supplemental/Arial.ttf").exists()
 }
 
 /// The page opened `width` wide and laid out (one frame drawn); None without the system's fonts.

@@ -918,11 +918,19 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
         let dom = unsafe { lilyjs_dom(js) } as *mut dom::ffi::DomWorld;
         if !dom.is_null() {
             let text = if arg.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, length) } };
-            let idb::LoadSaid { href, network, no_web_security, opaque } = std::str::from_utf8(text).map(idb::load_said).unwrap_or_default();
+            let idb::LoadSaid { href, network, no_web_security, opaque, policies, policies_of } = std::str::from_utf8(text).map(idb::load_said).unwrap_or_default();
             let first = world::World::of(js).and_then(world::World::beside);
             // (An opaque origin's page, as the host says it: no origin's storage, whatever its address, as if opaque.)
             if first.is_none() {
                 unsafe { (*dom).idb.host_loaded(if opaque { None } else { href.as_deref() }) };
+            }
+            // Its own policies, else (a page without an answer of its own) those of the page it is in.
+            if let Some(w) = world::World::of(js) {
+                *w.connects.borrow_mut() = match (&policies, first) {
+                    (Some(said), _) => net::csp::Connects::of(said, policies_of.as_deref().or(href.as_deref()).unwrap_or_default()),
+                    (None, Some(first)) => first.connects.borrow().clone(),
+                    (None, None) => Default::default(),
+                };
             }
             // A page from the web whose network is its app's: as the host says it (trust.rs's `navigate`).
             if let (Some(w), Some(first)) = (world::World::of(js), first) {

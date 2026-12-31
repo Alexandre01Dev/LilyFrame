@@ -4911,7 +4911,7 @@ mod tests {
         let elements: HashMap<usize, i32> = opened.dom.unwrap().map.iter().map(|&(e, n)| (n as usize, e)).collect();
         let iframe = view.page.nodes.iter().position(|n| n.iframe.is_some()).unwrap();
         (view.parent_origin, view.frame_withheld) = (Some("https://around.test".into()), true);
-        let frame = crate::electron::WebFrame { id: 7, url: "https://page.test/a".into(), root: String::new(), policy: 0 };
+        let frame = crate::electron::WebFrame { id: 7, url: "https://page.test/a".into(), root: String::new(), policy: 0, policies: String::new() };
         let asker = crate::electron::Asker { frame: Some(frame), apart: true, says: None };
         let sandboxed = crate::frames::Sandboxed { opaque: true, scriptless: true, kept: 3 };
         (view.asker, view.sandboxed) = (asker.clone(), sandboxed);

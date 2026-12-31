@@ -2953,7 +2953,7 @@ mod tests {
             // (Changed again meanwhile: the one under way is shown, then the last.)
             late = store.svg_late(&svg(7), late.flying.as_deref(), &before, &mut |w, h, p, tiles| {
                 assert_eq!((w, h), (40, 40));
-                assert!(!cfg!(windows) || tiles == super::tiles::hashes(w, h, p));
+                assert!(!super::tiles::wanted() || tiles == super::tiles::hashes(w, h, p));
                 put(p)
             }).unwrap();
             before = late.drawn.clone().unwrap_or(before);

@@ -5,6 +5,8 @@
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::view::View;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -36,7 +38,7 @@ fn open(name: &str, body: &str) -> lilyframe_host::Opened {
 
 #[test]
 fn a_code_line_s_indent_is_underlined_with_its_tokens() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let mut opened = open("indent", r#"<pre><span><span class="e">    </span><span class="e">ab</span></span></pre>"#);
@@ -49,7 +51,7 @@ fn a_code_line_s_indent_is_underlined_with_its_tokens() {
 
 #[test]
 fn text_underline_offset_moves_the_underline_down_from_the_baseline() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let mut opened = open("offset", r#"<pre><span class="e">abc</span><span class="e b o">abc</span></pre>"#);
@@ -66,7 +68,7 @@ fn text_underline_offset_moves_the_underline_down_from_the_baseline() {
 /// the baseline, a 6px one three pixels under it and six pixels thick, a 1px one a pixel under it and one thick (Edge).
 #[test]
 fn text_decoration_thickness_sets_the_line_s_thickness_and_its_gap() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let mut opened = open(

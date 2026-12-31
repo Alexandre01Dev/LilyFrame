@@ -2545,16 +2545,20 @@ impl View {
                 })
             });
         }
-        let mut moved = Vec::new();
+        // (Each kept by its node as it comes, `hold_motion`: what follows may give the page another tree, where nodes go by
+        // other numbers.)
+        let mut any = false;
         if self.animations.active() || self.animations.due(now) {
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // What the animations drive, no transition draws (CSS Transitions 1 §3).
         if self.transitions.masked != self.animations.driven {
             self.transitions.masked.clone_from(&self.animations.driven);
         }
         if self.transitions.active() || self.transitions.due(now) {
-            moved.extend(self.transitions.advance(now, &mut self.page));
+            let moved = self.transitions.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // What draws nothing asks for no frame: the page is woken for its next event.
         if let Some(at) = [self.animations.next_report(), self.transitions.next_report()].into_iter().flatten().min_by(f64::total_cmp) {
@@ -2566,27 +2570,45 @@ impl View {
         // A transition an animation drives ended under it: its end is the animations' own value, written over again.
         if std::mem::take(&mut self.transitions.ended_under_animation) {
             self.animations.rewrite();
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // An element drawn with another visibility is compiled again: the animations' values of this moment written
         // over what that restyled (its own values, under them), not drawn for a frame without them.
         let shown = self.draw_visibility_wanted();
         if shown {
             self.animations.rewrite();
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // An element given other declarations by an animation (its discrete properties) is compiled again: the same, the
         // animations' values written over what that restyled.
         let declared = self.draw_declarations_wanted();
         if declared {
             self.animations.rewrite();
-            moved.extend(self.animations.advance(now, &mut self.page));
+            let moved = self.animations.advance(now, &mut self.page);
+            any |= self.hold_motion(moved);
         }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
         if std::mem::take(&mut self.animations.layers_changed) | std::mem::take(&mut self.transitions.layers_changed) {
             self.layers_changed();
         }
-        let any = shown || declared || !moved.is_empty();
+        any |= shown || declared;
+        if self.motion_stale.is_empty() {
+            return any;
+        }
+        // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
+        let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
+        for (n, fields) in near {
+            self.send_motion(n, fields);
+        }
+        any
+    }
+
+    /// What an animation or a transition gave nodes another value of, to be sent to the core (`motion_stale`), which follows a
+    /// node wherever a change of the page puts it. Whether there was any.
+    fn hold_motion(&mut self, moved: Vec<(usize, u32, bool)>) -> bool {
+        let any = !moved.is_empty();
         for (n, fields, toggled) in moved {
             *self.motion_stale.entry(n).or_default() |= fields;
             self.motion_stale_lays |= fields & !MOVES_ALONE != 0;
@@ -2604,14 +2626,6 @@ impl View {
                     }
                 }
             }
-        }
-        if self.motion_stale.is_empty() {
-            return any;
-        }
-        // Sent now what is in or near the window; the rest waits until it comes near it (nothing of it is seen meanwhile).
-        let near: Vec<(usize, u32)> = self.motion_stale.iter().filter(|(n, _)| self.near_window(**n)).map(|(&n, &f)| (n, f)).collect();
-        for (n, fields) in near {
-            self.send_motion(n, fields);
         }
         any
     }
@@ -4504,6 +4518,7 @@ impl View {
         remap_in_place(&mut self.sticky_offsets, &place);
         remap_in_place(&mut self.rest_look, &place);
         remap_in_place(&mut self.motion_stale, &place);
+        remap_in_place(&mut self.motion_core_transformed, &place);
         remap_in_place(&mut self.canvas_at, &place);
         remap_in_place(&mut self.media.at, &place);
         // The scripts' elements follow their nodes at their next call (`Scripts::sync_view_rebase`); several changes by
@@ -8423,6 +8438,18 @@ impl View {
                 self.drop_raster(host, &raster);
             }
         }
+        // (A large one, changed by a script again: the ones it was go at once. Eight of a window's size were 125 MB.)
+        if before.is_none()
+            && raster_pixels(address, key) > LARGE_RASTER
+            && let Some(root) = svg_root(address)
+        {
+            for (a, r) in self.shown_rasters.take_older(n, |a| svg_root(a) == Some(root)) {
+                let twin = self.twin_rasters.remove(n, &a);
+                for raster in std::iter::once(r).chain(twin) {
+                    self.drop_raster(host, &raster);
+                }
+            }
+        }
         let Some(before) = before.filter(|b| b != key) else { return };
         let twin = self.twin_rasters.get(n, address).cloned();
         if pixel_apart(&before, key, address) {
@@ -10246,6 +10273,15 @@ struct SvgBefore {
     natural: (u32, u32),
 }
 
+/// A drawing of more pixels than this is made again when a script changes it back, rather than kept.
+const LARGE_RASTER: u64 = 256 * 256;
+
+/// The pixels of a picture's raster by its key (`address|WxH|…`); 0 for one that has no size in it.
+fn raster_pixels(address: &str, key: &str) -> u64 {
+    let size = key.get(address.len()..).and_then(|k| k.strip_prefix('|')).and_then(|k| k.split('|').next()?.split_once('x'));
+    size.and_then(|(w, h)| Some(w.parse::<u64>().ok()? * h.parse::<u64>().ok()?)).unwrap_or(0)
+}
+
 /// The root element's tag of an inline svg's address (the compiler's `data:` URL, every `>` of it escaped): what an
 /// image of it is sized by. None for another image.
 fn svg_root(address: &str) -> Option<&str> {
@@ -10256,6 +10292,14 @@ fn svg_root(address: &str) -> Option<&str> {
 #[cfg(test)]
 mod node_rasters_tests {
     use super::NodeRasters;
+
+    #[test]
+    fn a_raster_s_key_says_its_pixels() {
+        assert_eq!(super::raster_pixels("data:image/svg+xml,%3Csvg%3E", "data:image/svg+xml,%3Csvg%3E|2560x1600|1280x800"), 2560 * 1600);
+        for (address, key) in [("a.png", "a.png"), ("a.png", "a.png|"), ("a.png", "a.png|12"), ("a.png", "b"), ("a.png", "a.png|-4x9")] {
+            assert_eq!(super::raster_pixels(address, key), 0, "{key}");
+        }
+    }
 
     /// The pictures an animated svg was are let go of but the last; another picture of the node stays.
     #[test]
@@ -11205,7 +11249,7 @@ mod anchor_tests {
     /// nodejs.org's buttons were a pixel high, their lines set on the page's font).
     #[test]
     fn a_line_is_on_the_made_face_of_its_box() {
-        if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        if !crate::test_arial::there() {
             return;
         }
         let page = "<!doctype html><html><head><style>@font-face { font-family: F; src: local(Arial); ascent-override: 150% } body { margin: 0 }\
