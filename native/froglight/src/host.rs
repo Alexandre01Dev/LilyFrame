@@ -70,6 +70,8 @@ pub struct EngineHost<'a> {
     font_reports: HashMap<FontReporter, std::collections::HashSet<(String, u32)>>,
     /// The faces loaded that the last frames did not draw, since when (`fonts_in_use`).
     unused_since: HashMap<(String, u32), std::time::Instant>,
+    /// When they were last looked at (`give_back_faces`).
+    faces_looked: Option<std::time::Instant>,
     /// The faces the engine did not load, each said once (`font`).
     not_loaded: std::collections::HashSet<String>,
     /// Whether a picture that changes at each frame (a gauge's svg) is written into the texture of the one it was, in place
@@ -107,6 +109,28 @@ struct Spare {
     of: Written,
     since: std::time::Instant,
     frame: u64,
+}
+
+/// A face is given back only after this long without being drawn: one a tooltip or a hover draws now and then was made again
+/// each time, its glyphs rasterized again and its atlas page made again.
+const FACE_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+/// Past so many texels of glyphs in the faces drawn no more, the ones left longest ago go after `PASSING_FACE_FOR`. A text
+/// under an animated scale is another face at each frame: a film of ours held sixty atlas pages so, 120 MB.
+const UNUSED_TEXELS: u64 = 2 * 1024 * 1024;
+const PASSING_FACE_FOR: std::time::Duration = std::time::Duration::from_millis(50);
+const FACES_LOOKED_EVERY: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// Which of the faces drawn no more are given back: each with how long it has not been drawn, and its glyphs' texels.
+fn stale_faces<K>(mut unused: Vec<(K, std::time::Duration, u64)>) -> Vec<K> {
+    unused.sort_by_key(|&(_, age, _)| age);
+    let mut held = 0;
+    unused
+        .into_iter()
+        .filter_map(|(face, age, texels)| {
+            held += texels;
+            (age >= FACE_FOR || held > UNUSED_TEXELS && age >= PASSING_FACE_FOR).then_some(face)
+        })
+        .collect()
 }
 
 /// How many spares are kept, of how many pixels in all, and for how long.
@@ -357,6 +381,7 @@ impl<'a> EngineHost<'a> {
             font_reporter: FontReporter::Page,
             font_reports: HashMap::new(),
             unused_since: HashMap::new(),
+            faces_looked: None,
             not_loaded: std::collections::HashSet::new(),
             reuses_textures: false,
             rewrites: 0,
@@ -407,6 +432,9 @@ impl<'a> EngineHost<'a> {
         self.frame += 1;
         if !self.spares.is_empty() {
             self.drop_spares(Some(SPARE_FOR));
+        }
+        if let Some(unload) = self.e.optional.font_unload {
+            self.give_back_faces(std::time::Instant::now(), unload);
         }
     }
 
@@ -990,6 +1018,37 @@ impl EngineHost<'_> {
         self.font_reports.retain(|r, _| drawn.contains(r));
     }
 
+    /// The faces not drawn for a while given back (`stale_faces`), looked at a few times a second.
+    fn give_back_faces(&mut self, now: std::time::Instant, unload: unsafe extern "C" fn(i32, i32)) {
+        if self.unused_since.is_empty() || self.faces_looked.is_some_and(|t| now.duration_since(t) < FACES_LOOKED_EVERY) {
+            return;
+        }
+        self.faces_looked = Some(now);
+        let mut texels: HashMap<i32, u64> = self.unused_since.keys().filter_map(|k| Some((*self.fonts.get(k)?, 0))).collect();
+        let s = f64::from(self.scale.max(1.0));
+        let all = self.glyphs.iter().map(|((f, _), g)| (f, g)).chain(self.offset_glyphs.iter().map(|((f, ..), g)| (f, g)));
+        for (font, g) in all.chain(self.gray_glyphs.iter().map(|((f, ..), g)| (f, g))) {
+            if let (Some(sum), Some(g)) = (texels.get_mut(font), g) {
+                *sum += ((f64::from(g.width) * s).ceil() * (f64::from(g.height) * s).ceil()) as u64;
+            }
+        }
+        let unused: Vec<_> = self
+            .unused_since
+            .iter()
+            .map(|(k, &since)| (k.clone(), now.duration_since(since), self.fonts.get(k).and_then(|f| texels.get(f)).copied().unwrap_or(0)))
+            .collect();
+        self.unload_faces(stale_faces(unused), unload);
+    }
+
+    /// The page at rest: the faces drawn no more go without waiting for another frame to look at them (a text that grew
+    /// left one for each of its sizes, and no frame after its last).
+    pub fn trim_faces(&mut self) {
+        if let Some(unload) = self.e.optional.font_unload {
+            self.faces_looked = None;
+            self.give_back_faces(std::time::Instant::now(), unload);
+        }
+    }
+
     /// The memory budget's releaser: the faces the last frames did not draw given back now, without the ten seconds
     /// `fonts_in_use` waits (they are loaded and rasterized again when drawn). Returns the glyph bytes given back.
     pub fn release_unused_faces(&mut self) -> u64 {
@@ -1138,20 +1197,12 @@ impl Host for EngineHost<'_> {
         let reported: std::collections::HashSet<(String, u32)> =
             fonts.iter().map(|(file, size)| (file.clone(), (size * self.scale).max(1.0).to_bits())).collect();
         let keep = self.faces_kept(reported);
-        // A face given back only after ten seconds without being drawn: one a tooltip or a hover draws now and then was
-        // made again each time, its glyphs rasterized again and its atlas page made again.
         let now = std::time::Instant::now();
         self.unused_since.retain(|k, _| !keep.contains(k));
         for k in self.fonts.keys().filter(|k| !keep.contains(*k)) {
             self.unused_since.entry(k.clone()).or_insert(now);
         }
-        let gone: Vec<(String, u32)> = self
-            .unused_since
-            .iter()
-            .filter(|(_, since)| now.duration_since(**since) >= std::time::Duration::from_secs(10))
-            .map(|(k, _)| k.clone())
-            .collect();
-        self.unload_faces(gone, unload);
+        self.give_back_faces(now, unload);
     }
 
     fn snap(&self, v: f32) -> f32 {
@@ -1740,7 +1791,7 @@ mod collection_face_tests {
 
 #[cfg(test)]
 mod spare_tests {
-    use super::{BAND_BYTES, Spare, Written, bands, spare_for, within_texture_limit};
+    use super::{BAND_BYTES, Spare, Written, bands, spare_for, stale_faces, within_texture_limit};
 
     /// A picture takes the texture of one of its size, let go of before this frame: the one the last frame shows is not
     /// written over in the frame that lets it go.
@@ -1767,6 +1818,19 @@ mod spare_tests {
             }
             assert_eq!(next, height, "{width}x{height}");
         }
+    }
+
+    #[test]
+    fn the_faces_of_a_growing_text_go_before_those_of_a_tooltip() {
+        let ms = std::time::Duration::from_millis;
+        let small = 40_000;
+        assert_eq!(stale_faces(vec![("a", ms(9_000), small), ("b", ms(10_000), small)]), ["b"], "a few small ones: ten seconds");
+        // A face at each frame, of 200 px letters.
+        let growing: Vec<_> = (0..120).map(|i| (i, ms(8 * i), 300_000)).collect();
+        let gone = stale_faces(growing);
+        assert_eq!(gone, (7..120).collect::<Vec<_>>(), "all but the last ones, 2 M texels of them, once they are 50 ms old");
+        let tooltip = vec![("tooltip", ms(20), small), ("grew", ms(400), 1_000_000), ("grew before", ms(500), 1_500_000)];
+        assert_eq!(stale_faces(tooltip), ["grew before"]);
     }
 
     #[test]

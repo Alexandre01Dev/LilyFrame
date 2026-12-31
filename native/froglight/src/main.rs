@@ -5873,6 +5873,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 // Metal spare drawables/retired resources, and malloc free pages.
                 view.trim_idle(&mut host);
                 host.trim_spares();
+                host.trim_faces();
                 if let Some(s) = scripts.as_mut() {
                     s.trim_idle();
                 }
