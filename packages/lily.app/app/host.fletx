@@ -1,6 +1,6 @@
 /// lily.app.host — draws the windows of a [`Stack`] above the workspace, and gives them their keyboard.
 ///
-/// The generated code (`frog x lily gen`) hands the host a [`Views`]: the app's styles by name, and how to draw a
+/// The generated code (`lily gen`) hands the host a [`Views`]: the app's styles by name, and how to draw a
 /// section, a dialog or a drawer. The host does what every window does the same way:
 ///
 /// - Escape, the close button and a click on the scrim close the window on top; focus goes back where it was.

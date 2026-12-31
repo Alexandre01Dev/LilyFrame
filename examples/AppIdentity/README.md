@@ -6,10 +6,10 @@ each platform is in [docs/froglight.md](../../docs/froglight.md#the-apps-name-id
 
 ## Run
 
-Build FrogLight once (`cd native/froglight && cargo build --release`), then, from the repository's root:
+With [FrogLight 0.0.1](https://lilyframe.dev/froglight/) on your PATH, from the repository's root:
 
 ```bash
-native/froglight/target/release/froglight --site examples/AppIdentity --app --size 720x420
+froglight --site examples/AppIdentity --app --size 720x420
 ```
 
 FrogLight prints what the platform took:
@@ -26,7 +26,7 @@ On macOS:
 The command-line options win over the manifest:
 
 ```bash
-native/froglight/target/release/froglight --site examples/AppIdentity --app \
+froglight --site examples/AppIdentity --app \
   --app-name "Lily Sample" --app-id dev.lily.Sample --icon my-icon-32.png --icon my-icon-256.png
 ```
 

@@ -17,11 +17,11 @@ the scripts' requests are not offered.
 
 ## Run
 
-Build FrogLight once (`cd native/froglight && cargo build --release`), then, from the repository's root (`--inspect`
+With [FrogLight 0.0.1](https://lilyframe.dev/froglight/) on your PATH, from the repository's root (`--inspect`
 opens the inspector with the page, so the requests `app.js` makes at start are listed too):
 
 ```bash
-native/froglight/target/release/froglight --site examples/Inspector/site --size 1280x760 --inspect
+froglight --site examples/Inspector/site --size 1280x760 --inspect
 ```
 
 The inspector opens docked at the right. It needs the JS bridge, as the page's scripts do (`FROG_JSBRIDGE`, or the
@@ -59,7 +59,7 @@ Things to try:
 The inspector without scripts:
 
 ```bash
-native/froglight/target/release/froglight --site examples/Inspector/static --size 1280x760 --inspect
+froglight --site examples/Inspector/static --size 1280x760 --inspect
 ```
 
 ## Agents
@@ -68,7 +68,7 @@ FrogLight serves the inspector to agents with `--inspect-port` (0: any free port
 one, then sees what you pick and can try a fix on the page while you watch:
 
 ```bash
-native/froglight/target/release/froglight --site examples/Inspector/site --size 1280x760 --inspect-port 0
+froglight --site examples/Inspector/site --size 1280x760 --inspect-port 0
 ```
 
 ```bash

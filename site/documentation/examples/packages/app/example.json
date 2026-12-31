@@ -8,6 +8,7 @@
         "src/main.fletx",
         "src/app.css",
         "src/notes.css",
+        "tools/lily.flet",
         "project.pad"
     ],
     "window": {
@@ -17,6 +18,6 @@
         "under": true
     },
     "run": {
-        "froglet": "cd notes\nfrog install --allow-capability fs\nfrog x lily gen\nfrog build --target web src/main.fletx -o out\nfroglight --site out --page main.html --size 900x560"
+        "froglet": "cd notes\nfrog install --allow-capability fs\nfrog run tools/lily.flet -- gen\nfrog build --target web src/main.fletx -o out\nfroglight --site out --page main.html --size 900x560"
     }
 }

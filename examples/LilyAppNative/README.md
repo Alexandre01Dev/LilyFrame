@@ -7,6 +7,7 @@ module holds what `lily gen` writes into `model.fletx` — the roles, the window
 The project allows it in so many words, and nothing else does:
 
 ```
+extensions = ["package:lily.app"]
 features {
     lily.app = [lowering-code]
 }
@@ -20,7 +21,7 @@ amendment to Froglet's `FROGLET_PLUGIN_HANDOFFS/04-json-language-modding.md`.
 frog install --allow-capability fs     (lily.app's generator writes files: the grant frog.lock keeps for it)
 frog check src/app.flet
 frog run src/main.flet --entry main     (what the app answers, without a page)
-py tools/parity.py                      (the same program against `lily gen`'s model.fletx: the same lines)
+python3 tools/parity.py                 (the same program against `lily gen`'s model.fletx: the same lines)
 ```
 
 What still comes from `lily gen`: plugins, texts (`locales/`), the theme and the view. This example has none of them,
