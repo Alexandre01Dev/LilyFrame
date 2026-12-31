@@ -7,10 +7,12 @@ stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 cp "$here"/source/*.fletx "$here"/source/*.flet "$here"/source/*.moss "$here"/source/index.html "$here"/source/voir.html "$here"/source/fonts.css "$stage"/
 for f in light.fletx sums.fletx colour.fletx tool.fletx; do cp "$pond/$f" "$stage"/; done
 mkdir -p "$stage/fonts"; cp "$here"/../home/fonts/FiraSans-Regular.woff2 "$here"/../home/fonts/FiraSans-Medium.woff2 "$here"/../polices/FiraSans-LICENSE.txt "$stage/fonts"/
-sh "$here/race/listing.sh" > "$stage/listing.flet"
+sh "$here/race/listing.sh" | tr -d '\r' > "$stage/listing.flet"
+# (Windows, in Git's sh: the race's harness is written for macOS, and the race is out of the visit for now (words.fletx). The page is told there is none, as in a browser.)
+race=1; case $(uname) in MINGW*|MSYS*) race=; mv "$stage/racer.web.flet" "$stage/racer.flet";; esac
 if [ "${2:-web}" = native ]; then
   # the race's programs, in the page's own library
-  sh "$here/race/build.sh" "$out/race"; mkdir -p "$out/ui"; for n in race.h librace.a; do cmp -s "$out/race/$n" "$out/ui/$n" || cp "$out/race/$n" "$out/ui/$n"; done
+  if [ -n "$race" ]; then sh "$here/race/build.sh" "$out/race"; mkdir -p "$out/ui"; for n in race.h librace.a; do cmp -s "$out/race/$n" "$out/ui/$n" || cp "$out/race/$n" "$out/ui/$n"; done; fi
   # (kept from one time to the next: only what changed is compiled again)
   mkdir -p "$out/ui" "$out/public/fonts"; mv "$stage/main.fletx" "$stage/app.fletx"
   for f in "$stage"/*.fletx "$stage"/*.flet "$stage"/*.moss; do n=$(basename "$f"); cmp -s "$f" "$out/ui/$n" || cp "$f" "$out/ui/$n"; done
