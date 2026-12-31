@@ -121,6 +121,8 @@ struct EventWorld {
     batches: Vec<String>,
     events: Vec<String>,
     on_first_event: Option<String>,
+    /// What it answers an event (a bridge that says what the page hears: `heard:` and the kinds' bits).
+    says: &'static str,
 }
 
 impl lilyframe_host::scripts::JsWorld for EventWorld {
@@ -130,6 +132,7 @@ impl lilyframe_host::scripts::JsWorld for EventWorld {
             if let Some(batch) = self.on_first_event.take() {
                 self.batches.push(batch);
             }
+            return Ok(self.says.into());
         }
         Ok(if name == "__lily_mutations" { self.batches.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
     }
@@ -161,6 +164,7 @@ fn css_events_of_a_frame_reach_their_elements_when_a_handler_changes_the_page() 
         batches: vec!["[]".into()],
         events: Vec::new(),
         on_first_event: Some(format!(r#"[{{"o":"remove","p":{u},"i":{a}}},{{"o":"remove","p":{u},"i":{b}}}]"#)),
+        says: "",
     };
     let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
     let event = |target: usize| lilyframe_host::motion::CssEvent::of(target, "transitionend", "opacity", 0.2);
@@ -188,7 +192,7 @@ fn an_event_of_a_generated_box_says_which() {
     let a = js_id(&json::parse(&dom.document).unwrap(), "a");
     let node = |name: &str| opened.view.page.nodes.iter().position(|n| n.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no {name}"));
     let boxes = [node("::before"), node("::after"), node("::before") - 1];
-    let mut world = EventWorld { batches: vec!["[]".into()], events: Vec::new(), on_first_event: None };
+    let mut world = EventWorld { batches: vec!["[]".into()], events: Vec::new(), on_first_event: None, says: "" };
     let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
     let events = boxes.map(|target| lilyframe_host::motion::CssEvent::of(target, "animationend", "spin", 0.2));
     scripts.css_events(&mut world, &mut opened.view, &events);
@@ -203,6 +207,38 @@ fn an_event_of_a_generated_box_says_which() {
         .collect();
     let a = a as i64;
     assert_eq!(told, [(a, "::before".to_owned()), (a, "::after".to_owned()), (a, String::new())]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A bridge that says which CSS events its page hears is sent those alone, after the first, which tells it the elements of all;
+/// one that says nothing is sent them all.
+#[test]
+fn a_page_is_sent_the_css_events_it_hears() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-heard-events-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), "<!DOCTYPE html><div id=\"a\">one</div><div id=\"b\">two</div>").unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    // (transitionend's bit is 64, transitionrun's 16.)
+    for (says, sent) in [("", 6), ("heard:0", 1), ("heard:64", 3), ("heard:80", 4)] {
+        let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+        let dom = opened.dom.take().unwrap();
+        let tree = json::parse(&dom.document).unwrap();
+        let ids = [js_id(&tree, "a"), js_id(&tree, "b")];
+        let leaf = |text: &str| opened.view.page.nodes.iter().position(|n| n.text.as_deref() == Some(text)).unwrap();
+        let nodes = [leaf("one"), leaf("two")];
+        let mut world = EventWorld { batches: vec!["[]".into()], events: Vec::new(), on_first_event: None, says };
+        let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+        let events: Vec<_> = ["transitionrun", "transitionstart", "transitionend"]
+            .into_iter()
+            .flat_map(|kind| nodes.map(|n| lilyframe_host::motion::CssEvent::of(n, kind, "opacity", 0.2)))
+            .collect();
+        scripts.css_events(&mut world, &mut opened.view, &events);
+        assert_eq!(world.events.len(), sent, "{says:?}: {:?}", world.events);
+        let others = |event: &str| format!("{:?}", json::parse(event).unwrap().get("others").unwrap());
+        let both = format!("{:?}", json::parse(&format!("[{},{}]", ids[0].min(ids[1]), ids[0].max(ids[1]))).unwrap());
+        assert_eq!(others(&world.events[0]), both, "told with the first");
+        assert!(world.events[1..].iter().all(|e| others(e) != both), "and with no other");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
