@@ -134,8 +134,12 @@ impl M {
     fn skew(radians_x: f32, radians_y: f32) -> M {
         M { m12: radians_y.tan(), m21: radians_x.tan(), ..IDENTITY }
     }
-    /// Matrix3x2.CreateRotation(radians, centre): exact for the quarter turns, as .NET makes them.
+    /// Matrix3x2.CreateRotation(radians, centre): exact for the quarter turns, as .NET makes them, once the angle is brought
+    /// within half a turn, as .NET does first. (Left out, any angle past 180 degrees was 180: of a snowflake's six arms, the two
+    /// at 240 and 300 were drawn over the third.)
     fn rotation(radians: f32, centre: V2) -> M {
+        let turns = (f64::from(radians) / std::f64::consts::TAU).round_ties_even();
+        let radians = if turns == 0.0 || !radians.is_finite() { radians } else { (f64::from(radians) - turns * std::f64::consts::TAU) as f32 };
         let epsilon = 0.001f32 * std::f32::consts::PI / 180.0;
         let half = std::f32::consts::FRAC_PI_2;
         let pi = std::f32::consts::PI;
@@ -4075,6 +4079,30 @@ mod tests {
         }
         for (css, read) in [("a/* x */b", "ab"), ("/**/a/*/*/b", "ab"), ("a/* é", "a/* é"), ("a/*1*/b/*", "ab/*"), ("a", "a")] {
             assert_eq!(super::without_comments(css), read, "{css}");
+        }
+    }
+
+    /// A shape turned by any angle is where that angle puts it: as by the same angle less a whole turn, and as its matrix says.
+    #[test]
+    fn a_shape_turned_past_half_a_turn_is_where_its_angle_says() {
+        let drawn = |transform: &str| {
+            let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'><path transform='{transform}' d='M15 15V2M11 4.5l4 4 4-4' fill='none' stroke='#000' stroke-width='3'/></svg>");
+            render(&svg, 60, 60).expect("a picture")
+        };
+        for degrees in [0, 60, 90, 120, 179, 180, 181, 240, 270, 300, 360, 420, 630, -60, -180, -240, -300, -720] {
+            let picture = drawn(&format!("rotate({degrees} 15 15)"));
+            let (sin, cos) = f64::from(degrees).to_radians().sin_cos();
+            // (Its end, 10 units up from the middle, then turned.)
+            let (x, y) = (30.0 + 20.0 * sin, 30.0 - 20.0 * cos);
+            assert!(picture[(y as usize * 60 + x as usize) * 4 + 3] > 200, "{degrees}: nothing at {x:.0}, {y:.0}");
+            let (e, f) = (15.0 - 15.0 * cos + 15.0 * sin, 15.0 - 15.0 * sin - 15.0 * cos);
+            let same = drawn(&format!("matrix({cos} {sin} {} {cos} {e} {f})", -sin));
+            let apart = picture.iter().zip(&same).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+            assert!(apart <= 16, "{degrees}: {apart} levels from its matrix");
+        }
+        // (No angle: drawn as it was.)
+        for odd in ["rotate(1e400 15 15)", "rotate(-1e400)", "rotate(1e30 15 15)"] {
+            drawn(odd);
         }
     }
 
