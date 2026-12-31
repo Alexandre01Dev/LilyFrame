@@ -1029,12 +1029,12 @@ not sent again, and what a `javascript:` address writes, which is not shown).
   each of its requests, and each iframe's by its own document's: scripts, sheets, pictures, fonts, films, workers, iframes,
   its `fetch`es and its beacons, again at every address a redirect leads to. One that is refused is not made, fails with
   `ERR_BLOCKED_BY_CSP`, and the console says so in Chromium 159's words. A scheme registered `bypassCSP` is out of its
-  reach. Not yet:
+  reach. What the bridge asks over its own network (another site's `fetch` without credentials, every WebSocket) is held to
+  the same policies there, natively, at each redirect. Not yet:
   - what only the page knows: an inline script, an `on…` attribute, a `javascript:` address and `eval` run whatever the
     policy says, and a script, sheet or worker whose list has a nonce, a hash or `'strict-dynamic'` is let through;
   - a policy in a `<meta http-equiv>`, `form-action`, `base-uri`, `sandbox`, reports, and the page's
-    `securitypolicyviolation`;
-  - what the bridge asks over its own network: another site's `fetch` without credentials, and every WebSocket.
+    `securitypolicyviolation`.
 - **The document it leaves** is shown and runs until the next one is there; then it has its last events, its world is
   freed, and the iframe's element has one `load`. An answer with nothing to show (204, 205, a file to keep) leaves it there.
   The iframe keeps its `name` and its `contentWindow`.

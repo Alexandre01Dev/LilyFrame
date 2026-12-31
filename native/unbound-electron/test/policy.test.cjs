@@ -9,7 +9,7 @@ const { FOR, policiesOf, refusal } = require('../lib/electron/csp.cjs');
 const CHROMIUM = require('./fixtures/policy/chromium.json');
 
 /** Asked by the bridge's own network (net/mod.rs: another site's answer, without credentials), which the main process never
- *  sees: a policy's connect-src is to be judged there too. */
+ *  sees: refused there (net/csp.rs), in no trace. */
 const THE_BRIDGES = ['connect-src 24', 'connect-src 26'];
 
 test('each request is judged by the directive of what it is for, at every address it is sent on to', { skip: !built && 'FrogLight, the engine or the JS bridge is not built' }, async () => {
@@ -23,7 +23,7 @@ test('each request is judged by the directive of what it is for, at every addres
 test('a request its page\'s policy refuses is not made, and every other one is', { skip: !built && 'FrogLight, the engine or the JS bridge is not built' }, async () => {
   const found = await appReport('policy', 'POLICY', { UNBOUND_ELECTRON_TRACE_POLICY: '0' }, 160000);
   for (const [name, told] of Object.entries(CHROMIUM)) {
-    const refused = told.filter((what) => !THE_BRIDGES.includes(what)).map((what) => what.split(' ')[1]);
+    const refused = told.map((what) => what.split(' ')[1]);
     // (An iframe's address of another site is not told: 29, and 30 sent on there.)
     const files = [...new Set(refused.flatMap((n) => (n === 'elsewhere' ? ['29', '30'] : [n])))];
     assert.deepEqual(found[name].missing.sort(), files.sort(), name);

@@ -1561,8 +1561,12 @@ function policiesHeld(headers, url) {
   return policies;
 }
 
+/** Their text, for the page's own bridge, which holds what it asks over its own network to them; '' while they are only traced. */
+const policyText = (headers) => (TRACES_POLICIES ? '' : require('./csp.cjs').valueOf(headers, 'content-security-policy') || '');
+
 module.exports = {
   policiesHeld,
+  policyText,
   protocol,
   session,
   Protocol,

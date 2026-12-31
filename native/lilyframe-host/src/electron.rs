@@ -104,6 +104,8 @@ pub struct Init {
     /// How much of its address that page lets go by its answer's Referrer-Policy (`node::REFERRER_POLICIES`, from 1; 0: it says
     /// none).
     pub policy: u8,
+    /// Its answer's Content-Security-Policy, as its header says it; '' for none (`page_policies`).
+    pub policies: String,
     /// The app's locale (`app.getLocale()`), navigator's language in the page; none from an older main process.
     pub locale: Option<String>,
     /// The page's site's folder, as the compiler names it: what it may leave on the disk is known by it (keep.rs).
@@ -231,6 +233,8 @@ pub struct WebFrame {
     pub root: String,
     /// What its answer's Referrer-Policy says (`Init::policy`).
     pub policy: u8,
+    /// Its answer's Content-Security-Policy (`Init::policies`).
+    pub policies: String,
 }
 
 /// Who a page asks the main process as: the iframe it is the document of (`frame`; None: the window's page, its main
@@ -354,6 +358,12 @@ pub fn policy_said(own: Option<u8>) -> &'static str {
 /// What the main process says a page's answer did (`referrerPolicy`: the word its network.cjs read from its headers).
 fn answers_policy(json: &crate::json::Json) -> u8 {
     json.get("referrerPolicy").and_then(|p| p.str()).map_or(0, lilyframe_compiler::node::referrer_policy)
+}
+
+/// The Content-Security-Policy the main process says a page's answer came with (`policies`; not said while policies are only
+/// traced there).
+fn answers_policies(json: &crate::json::Json) -> String {
+    json.get("policies").and_then(|p| p.str()).unwrap_or_default().to_owned()
 }
 
 /// The policy a request of this thread's page goes by, by its own word (`own`) or its page's (`policy_of`): a name of
@@ -582,7 +592,7 @@ fn loaded_frame(answer: &str) -> Result<LoadedFrame, String> {
     if let Some(files) = json.get("files").and_then(|v| v.str()) {
         lilyframe_compiler::site::set_scheme_site(files, &text("base")?);
     }
-    let frame = WebFrame { id, url: text("url")?, root: page_on_disk(json.get("disk"), true), policy: answers_policy(&json) };
+    let frame = WebFrame { id, url: text("url")?, root: page_on_disk(json.get("disk"), true), policy: answers_policy(&json), policies: answers_policies(&json) };
     Ok(LoadedFrame { frame, file: text("file")?, root: text("root")?, base: text("base")?, status, referrer: json.get("referrer").and_then(|v| v.str()).unwrap_or_default().to_owned(), posted: json.get("posted").and_then(|v| v.boolean()) == Some(true) })
 }
 
@@ -820,13 +830,14 @@ fn handshake(reader: &mut dyn Read, mut writer: Box<dyn Write + Send>, token: &s
                 let no_web_security = json.get("noWebSecurity").and_then(|n| n.boolean()).unwrap_or(false);
                 let referrer = json.get("referrer").and_then(|r| r.str()).unwrap_or_default().to_owned();
                 let policy = answers_policy(&json);
+                let policies = answers_policies(&json);
                 let user_agent = json.get("userAgent").and_then(|u| u.str()).filter(|u| !u.trim().is_empty()).map(str::to_owned);
                 let locale = json.get("locale").and_then(|l| l.str()).and_then(crate::language::tag);
                 // (The app's `nativeTheme.themeSource`, when it is not the system's.)
                 if let Some(dark) = json.get("colorScheme").and_then(|s| s.str()).and_then(color_scheme) {
                     crate::set_color_scheme(dark);
                 }
-                break Init { text, preload, url, standard_schemes, secure_schemes, zoom, network, no_web_security, user_agent, referrer, policy, locale, root };
+                break Init { text, preload, url, standard_schemes, secure_schemes, zoom, network, no_web_security, user_agent, referrer, policy, policies, locale, root };
             }
             Some((FILE, body)) => file_came(body),
             Some((kind, _)) => return Err(format!("electron: frame of kind {kind} before INIT")),
@@ -875,7 +886,24 @@ const WEB_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "file", "data", "bl
 /// (Fluxer's `fluxer-app:` is both: its React router replaces `/channels/@me` by `/login`, and it uses crypto.subtle).
 pub fn page_schemes(href: &str) -> String {
     let Some(link) = link() else { return String::new() };
-    page_schemes_of(&link.init, href)
+    page_schemes_of(&link.init, href) + &page_policies(&link.init, current_frame().as_ref(), href)
+}
+
+/// The Content-Security-Policy a page from the web is held to as it loads at `href`, for what its bridge asks over its own network
+/// (part of `__lily_load`'s JSON, as `page_schemes`): its answer's, said when there is none too; a srcdoc's or a data: URL's
+/// page, which has no answer, is held to that of the page it is in, whose address 'self' is.
+fn page_policies(init: &Init, frame: Option<&WebFrame>, href: &str) -> String {
+    let web = web_address(href);
+    let within = ["about:", "data:"].iter().any(|s| href.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s)));
+    if !init.network || !(web || within) {
+        return String::new();
+    }
+    let (policies, of) = frame.map_or((&init.policies, init.url.as_deref()), |f| (&f.policies, Some(f.url.as_str())));
+    let mut out = format!(",\"policies\":{}", crate::json::quote(policies));
+    if let Some(of) = of.filter(|_| within) {
+        out.push_str(&format!(",\"policiesOf\":{}", crate::json::quote(of)));
+    }
+    out
 }
 
 /// The theme an app names (`nativeTheme.themeSource`): dark or not, `Some(None)` the system's; None for another word.
@@ -1991,7 +2019,7 @@ mod tests {
     /// that iframe, from no origin; what the main process answered it is kept for it alone.
     #[test]
     fn a_page_asks_as_itself_and_its_answers_are_its_own() {
-        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into(), root: String::new(), policy: 0 });
+        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into(), root: String::new(), policy: 0, policies: String::new() });
         let told = || (frame_member(), kept_as("https://a.example/x.js").into_owned());
         let plain = (String::new(), "https://a.example/x.js".to_owned());
         assert_eq!(told(), plain);
@@ -2079,6 +2107,21 @@ mod tests {
         assert_eq!(page_schemes_of(&init, "https://claude.ai/new"), r#","network":true,"noWebSecurity":true"#);
         assert_eq!(page_schemes_of(&init, "app-x://h/"), "");
         assert!(web_address(" https://x/") && web_address("http:x") && !web_address("app://x") && !web_address("/a.js") && !web_address("httpx://y"));
+    }
+
+    /// A page from the web is told what it is held to: its answer's policies, an iframe's its own answer's; a page with no answer
+    /// the policies of the page it is in, and whose they are.
+    #[test]
+    fn a_page_is_told_the_policies_of_its_answer() {
+        let init = Init { network: true, url: Some("https://a.test/x".into()), policies: "img-src 'self'".into(), ..Init::default() };
+        let frame = WebFrame { id: 7, url: "https://b.test/y".into(), root: String::new(), policy: 0, policies: String::new() };
+        assert_eq!(page_policies(&init, None, "https://a.test/x"), r##","policies":"img-src 'self'""##);
+        assert_eq!(page_policies(&init, None, "about:srcdoc"), r##","policies":"img-src 'self'","policiesOf":"https://a.test/x""##);
+        assert_eq!(page_policies(&init, Some(&frame), "https://b.test/y"), r##","policies":"""##);
+        assert_eq!(page_policies(&init, Some(&frame), "data:text/html,x"), r##","policies":"","policiesOf":"https://b.test/y""##);
+        assert_eq!(page_policies(&init, None, "app-x://h/"), "");
+        assert_eq!(page_policies(&Init::default(), None, "https://a.test/x"), "");
+        assert_eq!(answers_policies(&crate::json::parse(r##"{"policies":"connect-src 'self'"}"##).unwrap()), "connect-src 'self'");
     }
 
     /// The addresses a page from the web names its files by: a path from its origin's root, a scheme-relative address;
@@ -2985,7 +3028,7 @@ mod tests {
     #[test]
     fn each_page_says_it_of_itself() {
         use lilyframe_compiler::node::referrer_policy;
-        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into(), root: String::new(), policy: 0 });
+        let frame = |id| Some(WebFrame { id, url: "https://other.example/".into(), root: String::new(), policy: 0, policies: String::new() });
         let says = || REFERRER_POLICIES.get(usize::from(policy_of(None)).wrapping_sub(1)).copied().unwrap_or("nothing");
         let outer = Asker { frame: frame(7), apart: false, says: Some(Default::default()) };
         asked_by(&outer, || {

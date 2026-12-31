@@ -346,6 +346,11 @@ pub struct LoadSaid {
     /// page; lilyframe-host's scripts.rs), whatever its address says. Its world then has no storage
     /// (`IdbWorld::host_loaded` given no address).
     pub opaque: bool,
+    /// `"policies"`: the Content-Security-Policies the page is held to, as its answer's header says them (net/csp.rs), and
+    /// `"policiesOf"`: the address of the document they came with, where it is not the page's own (a srcdoc's). None: the host
+    /// says nothing of them. Said twice, all of them hold.
+    pub policies: Option<String>,
+    pub policies_of: Option<String>,
 }
 
 /// What a `__lily_load` message says, read in one pass that decodes no string but the first level's: the message has the
@@ -370,6 +375,7 @@ fn read_said(json: &str) -> Option<LoadSaid> {
     p += 1;
     // (Each time a field is said: once, or it says nothing.)
     let (mut hrefs, mut flags) = (Vec::new(), [(0, false); 3]);
+    let (mut policies, mut policies_of) = (Vec::new(), None);
     loop {
         ws(&mut p);
         if b.get(p) == Some(&b'}') {
@@ -385,6 +391,9 @@ fn read_said(json: &str) -> Option<LoadSaid> {
         if k == "href" {
             let mut at = p;
             hrefs.push(json_string(b, &mut at));
+        } else if k == "policies" || k == "policiesOf" {
+            let said = json_string(b, &mut p.clone())?;
+            if k == "policies" { policies.push(said) } else { policies_of = Some(said) }
         } else if let Some(i) = ["network", "noWebSecurity", "opaque"].iter().position(|f| *f == k) {
             flags[i] = (flags[i].0 + 1, b[p..].starts_with(b"true"));
         }
@@ -397,7 +406,7 @@ fn read_said(json: &str) -> Option<LoadSaid> {
         }
     }
     let [network, no_web_security, opaque] = flags.map(|(times, said)| times == 1 && said);
-    Some(LoadSaid { href: hrefs.pop().filter(|_| hrefs.is_empty()).flatten(), network, no_web_security, opaque })
+    Some(LoadSaid { href: hrefs.pop().filter(|_| hrefs.is_empty()).flatten(), network, no_web_security, opaque, policies: (!policies.is_empty()).then(|| policies.join(", ")), policies_of })
 }
 
 /// Skips a JSON string, as strict as `json_string` on what it escapes, decoding nothing.

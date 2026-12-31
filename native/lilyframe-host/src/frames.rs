@@ -2913,7 +2913,7 @@ mod data_tests {
         view.frame(&mut crate::test_host::FakeHost, &mut crate::draw::DrawList::new(), crate::draw::Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
         let n = *view.iframes.keys().next().unwrap();
         let address = "https://page.test/child.html";
-        let frame = crate::electron::WebFrame { id: 7, url: address.into(), root: folder.clone(), policy: 0 };
+        let frame = crate::electron::WebFrame { id: 7, url: address.into(), root: folder.clone(), policy: 0, policies: String::new() };
         let shown = crate::electron::LoadedFrame { frame, file: "child.html".into(), root: folder.clone(), base: folder.clone(), status: 200, referrer: String::new(), posted: false };
         for (record, once) in [(None, true), (Some(false), true), (Some(true), false)] {
             let f = view.iframes.get_mut(&n).unwrap();
