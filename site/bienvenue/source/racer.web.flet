@@ -1,0 +1,9 @@
+// In a browser no program of the machine can run: the race is in the application (racer.flet).
+
+export fun raceThere(): Bool { return false; }
+export fun begins(lane: Int, work: Int, size: Int): Bool { return false; }
+export fun placeOf(lane: Int): Float { return 0.0; }
+export fun tookOf(lane: Int): Float { return -1.0; }
+export fun failedOf(lane: Int): Bool { return false; }
+export fun sumOf(lane: Int): Int { return 0; }
+export fun machineName(): String { return ""; }

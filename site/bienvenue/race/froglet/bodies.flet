@@ -4,6 +4,7 @@ import pace.{race_at}
 include std.math as math;
 
 // The sun and four planets pull on one another.
+// The types are written: where they are not, Froglet asks each value what it is as it runs, and this takes twenty times as long.
 
 class Body {
     var x: Float

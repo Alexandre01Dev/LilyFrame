@@ -1,0 +1,302 @@
+include std.dom;
+include "bench.moss" as s;
+import sums.{mix, held, sine, px, size, Spring};
+import stage.{stage, Stage, style, set};
+import words.{tr, say};
+import sound.{sfx};
+import frog.{Seated, Frog, Pose};
+import tadpole.{Tadpole, Swimmer};
+import racer.{raceThere, begins, placeOf, tookOf, failedOf, sumOf, machineName};
+import listing.{code, asked};
+
+// Three programs that do the same work, in C, in Rust and in Froglet, compiled before the application was made and run here, when one asks. First the three together,
+// to be seen: each tadpole is where its program is. Then one at a time, to be measured: five runs each, in turn, and the one in the middle is the figure.
+// Nothing is written in advance: no figure is in this file.
+
+const NAMES: List<String> = ["C", "Rust", "Froglet"];
+/// Which works one can choose, and how much of each (see race/pace.h) makes a run of a third of a second or so.
+const SHOWN: List<Int> = [0, 1, 2, 3];
+const MUCH: List<Int> = [60, 6000000, 200, 5000000, 1500];
+/// The race one sees is so many times longer than a run that is measured.
+const LONG = 5;
+const RUNS = 5;
+
+// phase: 0 waits, 1 the three together, 2 one at a time, 3 the figures are there. bet: who the visitor thinks will win. took: the median, in ms (-1: none). low, high: the
+// smallest and the largest. sum: what the three found. wrong: why there is no figure. opened: the sources are there; read: which one, in a narrow window.
+store { work: Int = 0; phase: Int = 0; bet: Int = -1; took: List<Float> = [-1.0, -1.0, -1.0]; low: List<Float> = [0.0, 0.0, 0.0]; high: List<Float> = [0.0, 0.0, 0.0]; sum: String = ""; wrong: String = ""; opened: Bool = false; read: Int = 2; first: Int = -1 }
+
+export fun works(): List<String> { return [tr(fr: "Trier", en: "Sorting"), tr(fr: "Planètes", en: "Planets"), tr(fr: "Arbres", en: "Trees"), tr(fr: "Mots", en: "Words"), tr(fr: "Fractale", en: "Fractal")]; }
+fun about(): String {
+    const w = work();
+    if (w == 0) { return tr(fr: "Ranger 100 000 nombres, encore et encore.", en: "Sort 100,000 numbers, over and over."); }
+    if (w == 1) { return tr(fr: "Un soleil et quatre planètes qui s’attirent.", en: "A sun and four planets, pulling on each other."); }
+    if (w == 2) { return tr(fr: "Construire un arbre de 65 535 nœuds, le compter, le rendre.", en: "Grow a tree of 65,535 nodes, count it, free it."); }
+    if (w == 3) { return tr(fr: "Compter 5 000 mots différents dans des millions.", en: "Count 5,000 different words among millions."); }
+    return tr(fr: "L’ensemble de Mandelbrot, point par point.", en: "The Mandelbrot set, point by point.");
+}
+
+class Lane {
+    var tadpole: Tadpole
+    var frog: Frog
+    var at: Spring
+    /// The frog on her leaf, and the jump she makes there.
+    var up: Spring
+    var hop: Spring
+    var there: Bool = false
+    init(tadpole: Tadpole, frog: Frog) { this.tadpole = tadpole; this.frog = frog; this.at = Spring(v: 0.0, stiff: 260.0, slow: 30.0); this.up = Spring(v: 0.0, stiff: 280.0, slow: 15.0); this.hop = Spring(v: 0.0, stiff: 240.0, slow: 12.0); }
+}
+var box: Element? = null;
+var lanes: List<Lane> = [];
+var time: Float = 0.0;
+/// Since the phase began; whose turn it is to be measured, and since when.
+var since: Float = 0.0;
+var turn: Int = 0;
+fun noRuns(): List<List<Float>> { const all: List<List<Float>> = []; for (i in 0..3) { const one: List<Float> = []; all.add(one); }; return all; }
+var runs: List<List<Float>> = noRuns();
+var found: List<Int> = [0, 0, 0];
+var asks: Bool = false;
+var rests: Float = 0.0;
+
+fun Dot(): Node { return <i class={s.mark} data-run=""></i>; }
+fun Row(i: Int): Node {
+    return <div class={s.lane} data-lane={str(i)}>
+        <button type="button" class={s.who} aria-pressed={bet() == i} aria-label={tr(fr: "Parier sur ", en: "Bet on ") + NAMES[i]} onClick={fun(e: Event) { bets(i); }}><i class={s.dot(here: bet() == i)}></i>{NAMES[i]}</button>
+        <div class={s.middle}><div class={s.track} data-track=""><i class={s.wake} data-wake=""></i>
+            <div class={s.pad}><Seated/></div>
+            <svg class={s.swim} aria-hidden="true"><Swimmer/></svg></div>
+            <div class={s.scale} aria-hidden="true"><i class={s.bar} data-bar=""></i>{for (k in 0..RUNS) <Dot/>}</div></div>
+        <div class={s.result(there: took()[i] > 0.0)} role="status"><b class={s.figure}>{if (took()[i] > 0.0) shown(took()[i]) else ""}</b><span class={s.spread}>{if (took()[i] > 0.0) low()[i].toFixed(0) + "–" + high()[i].toFixed(0) else ""}</span></div>
+    </div>;
+}
+fun shown(ms: Float): String { return ms.toFixed(0) + " ms"; }
+export fun Bench(): Node {
+    return <section class={s.bench}>
+        <header class={s.head}>
+            <h2 class={s.title}>{tr(fr: "Même travail, trois langages.", en: "Same job, three languages.")}</h2>
+            <div class={s.works} role="group" aria-label={tr(fr: "Le travail", en: "The job")}>{for (w in SHOWN) <button type="button" class={s.work(here: work() == w)} aria-pressed={work() == w} disabled={phase() == 1 || phase() == 2} onClick={fun(e: Event) { picks(w); }}>{works()[w]}</button>}</div>
+        </header>
+        <div class={s.lanes}>{for (i in 0..3) <Row i={i}/>}</div>
+        <div class={s.foot}>
+            <button type="button" class={s.go(waits: phase() == 1 || phase() == 2)} data-go="" disabled={phase() == 1 || phase() == 2 || !raceThere()} onClick={fun(e: Event) { goes(); }}>{if (phase() == 1) tr(fr: "Ça nage…", en: "Swimming…") else if (phase() == 2) tr(fr: "On chronomètre…", en: "Timing…") else if (phase() == 3) tr(fr: "Encore", en: "Again") else tr(fr: "Partez !", en: "Go!")}</button>
+            <button type="button" class={s.reads} onClick={fun(e: Event) { sfx("press"); setOpened(true); }}>{tr(fr: "Lire le code", en: "Read the code")}</button>
+            <p class={s.note}>{note()}</p>
+        </div>
+        <Sources/>
+    </section>;
+}
+fun note(): String {
+    if (!raceThere()) { return tr(fr: "Un navigateur ne lance pas de programmes : la course se court dans l’application.", en: "A browser can’t run native programs: the race takes place in the app."); }
+    if (wrong() != "") { return wrong(); }
+    if (phase() == 3) { return tr(fr: "Mesuré à l’instant sur " + machineName() + ", un par un, 5 fois chacun : la médiane, le plus petit et le plus grand. Même résultat pour les trois : " + sum() + ".", en: "Measured just now on " + machineName() + ", one at a time, 5 runs each: the median, the lowest and the highest. All three found the same answer: " + sum() + "."); }
+    if (phase() == 2) { return tr(fr: "Maintenant un par un, à tour de rôle, pour mesurer.", en: "Now one at a time, taking turns, to measure."); }
+    if (phase() == 1) { return tr(fr: "Chaque têtard est là où en est son programme.", en: "Each tadpole is exactly as far as its program."); }
+    return about();
+}
+
+// ---- the sources
+const KEYS: List<String> = ["static", "const", "return", "for", "while", "if", "else", "typedef", "struct", "int64_t", "uint64_t", "int", "double", "char", "void", "size_t", "unsigned", "let", "mut", "fn", "pub", "use", "match", "i64", "i32", "f64", "in", "fun", "var", "import", "include", "using", "export", "class", "init", "this", "Int", "Float", "String", "List", "Map", "null", "as"];
+record Piece { t: String, k: Int }
+fun letter(c: String): Bool { return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789".contains(c); }
+/// A line in pieces: what is a comment (1), a word of the language (2), the rest (0).
+fun pieces(l: String): List<Piece> {
+    if (l.trim().startsWith("//")) { return [Piece(t: l, k: 1)]; }
+    const out: List<Piece> = [];
+    var plain = "";
+    var i = 0;
+    while (i < l.length) {
+        var j = i;
+        while (j < l.length && letter(l.substring(j, 1))) { j = j + 1; }
+        if (j == i) { plain = plain + l.substring(i, 1); i = i + 1; continue; }
+        const w: String = l.substring(i, j - i);
+        if (KEYS.contains(w)) { if (plain != "") { out.add(Piece(t: plain, k: 0)); plain = ""; }; out.add(Piece(t: w, k: 2)); } else { plain = plain + w; }
+        i = j;
+    }
+    if (plain != "") { out.add(Piece(t: plain, k: 0)); }
+    return out;
+}
+fun lines(t: String): List<String> { const all: List<String> = []; var from = 0; for (i in 0..t.length) { if (t.substring(i, 1) == "\n") { all.add(t.substring(from, i - from)); from = i + 1; } }; return all; }
+fun Source(l: Int): Node {
+    return <article class={s.source(here: read() == l)}>
+        <h3 class={s.lang}>{NAMES[l]}</h3>
+        <code class={s.asked}>{"$ " + asked(l)}</code>
+        <pre class={s.text} tabindex="0">{for (line in lines(code(work(), l))) <span class={s.row}>{for (p in pieces(line)) <span class={s.piece(quiet: p.k == 1, strong: p.k == 2)}>{p.t}</span>}</span>}</pre>
+    </article>;
+}
+/// (none is written before one asks to read)
+fun columns(): List<Int> { const all: List<Int> = []; if (opened()) { for (l in 0..3) { all.add(l); } }; return all; }
+fun Sources(): Node {
+    return <div class={s.sources(open: opened())} data-panel="" role="dialog" aria-label={tr(fr: "Le code", en: "The code")} aria-hidden={if (opened()) "false" else "true"}>
+        <div class={s.top}>
+            <p class={s.how}>{tr(fr: "Compilés avant d’arriver ici, rangés dans la même application, lancés par votre machine. Froglet est compilé comme un programme, avec frog build ; -ffp-contract=off, pour que les trois arrondissent pareil.", en: "Compiled before they got here, kept in one app, run by your machine. Froglet is compiled as a program, the way frog build does it; -ffp-contract=off, so that all three round alike.")}</p>
+            <button type="button" class={s.shut} aria-label={tr(fr: "Fermer", en: "Close")} onClick={fun(e: Event) { sfx("press"); setOpened(false); }}><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6L18 18M18 6L6 18"/></svg></button>
+        </div>
+        <div class={s.tabs} role="group">{for (l in 0..3) <button type="button" class={s.tab(here: read() == l)} aria-pressed={read() == l} onClick={fun(e: Event) { setRead(l); }}>{NAMES[l]}</button>}</div>
+        <div class={s.three}>{for (l in columns()) <Source l={l}/>}</div>
+    </div>;
+}
+
+// ---- what it does
+fun bets(i: Int) { if (phase() == 1 || phase() == 2) { return; }; sfx("pick"); setBet(if (bet() == i) -1 else i); }
+fun picks(w: Int) { if (w == work()) { return; }; sfx("tick0"); setWork(w); clears(); setPhase(0); say("bench"); }
+fun clears() {
+    setTook([-1.0, -1.0, -1.0]);
+    setWrong("");
+    setSum("");
+    setFirst(-1);
+    runs = noRuns();
+    for (l in lanes) { l.at.to = 0.0; l.up.to = 0.0; l.there = false; }
+    marks();
+}
+fun goes() {
+    if (phase() == 1 || phase() == 2 || !raceThere()) { return; }
+    clears();
+    sfx("gust");
+    setPhase(1);
+    since = 0.0;
+    asks = false;
+    say("racing");
+}
+/// This time something went wrong: no figure is shown, and why.
+fun stops(why: String) { setWrong(why); setTook([-1.0, -1.0, -1.0]); setPhase(3); say("nofigure"); }
+fun agree(): Bool {
+    if (found[0] == found[1] && found[1] == found[2]) { return true; }
+    stops(tr(fr: "Les résultats diffèrent : pas de chiffre pour cette course.", en: "The answers differ, so this race has no figures."));
+    return false;
+}
+fun failing(): Bool { for (i in 0..3) { if (failedOf(i)) { stops(NAMES[i] + tr(fr: " s’est arrêté en route : pas de chiffre.", en: " stopped on the way: no figures.")); return true; } }; return false; }
+/// The three at once.
+fun together() {
+    if (!asks) { if (since < 0.35) { return; }; asks = true; for (i in 0..3) { begins(i, work(), MUCH[work()] * LONG); }; return; }
+    if (failing()) { return; }
+    var all = true;
+    for (i in 0..3) {
+        const done = tookOf(i) >= 0.0;
+        lanes[i].at.to = if (done) 1.0 else placeOf(i) * 0.985;
+        if (!done) { all = false; } else if (!lanes[i].there) { found[i] = sumOf(i); arrives(i); }
+    }
+    if (all) { if (!agree()) { return; }; rests = rests + 1.0; if (rests > 100.0) { rests = 0.0; asks = false; turn = 0; for (l in lanes) { l.at.to = 0.0; l.up.to = 0.0; l.there = false; }; setPhase(2); since = 0.0; say("timing"); } }
+}
+fun arrives(i: Int) {
+    const l = lanes[i];
+    l.there = true;
+    l.up.to = 1.0;
+    if (first() < 0) { setFirst(i); sfx("croak"); l.hop.d = 9.0; } else { sfx("pop"); l.hop.d = 4.0; }
+}
+/// Whose turn: each run begins with another one, and every other run goes backwards.
+fun whose(n: Int): Int { const r: Int = n / 3; const k: Int = n % 3; return (if (r % 2 == 0) k + r else 2 - k + r) % 3; }
+/// One at a time.
+fun alone(dt: Float) {
+    const i = whose(turn);
+    if (!asks) { rests = rests + dt; if (rests < 0.12 || since < 0.7) { return; }; rests = 0.0; asks = true; begins(i, work(), MUCH[work()]); return; }
+    if (failing()) { return; }
+    lanes[i].at.to = placeOf(i);
+    if (tookOf(i) < 0.0) { return; }
+    lanes[i].at.to = 0.0;
+    asks = false;
+    const mine: List<Float> = runs[i];
+    mine.add(tookOf(i));
+    if (sumOf(i) != found[i]) { if (mine.length == 1) { found[i] = sumOf(i); } else { stops(NAMES[i] + tr(fr: " n’a pas trouvé deux fois la même chose : pas de chiffre.", en: " did not find the same answer twice: no figures.")); return; } }
+    sfx("tick0");
+    marks();
+    turn = turn + 1;
+    if (turn < 3 * RUNS) { return; }
+    if (!agree()) { return; }
+    const mid: List<Float> = [];
+    const small: List<Float> = [];
+    const large: List<Float> = [];
+    for (r in runs) { const o = ordered(r); mid.add(o[RUNS / 2]); small.add(o[0]); large.add(o[RUNS - 1]); }
+    setLow(small);
+    setHigh(large);
+    setSum(hexed(found[0]));
+    setTook(mid);
+    setPhase(3);
+    marks();
+    var best = 0;
+    for (k in 0..3) { if (mid[k] < mid[best]) { best = k; } }
+    for (k in 0..3) { lanes[k].at.to = 1.0; lanes[k].up.to = 1.0; lanes[k].there = true; }
+    lanes[best].hop.d = 9.0;
+    sfx("done");
+    say(if (bet() < 0) "raced" else if (bet() == best) "won" else "lost");
+}
+fun ordered(r: List<Float>): List<Float> { const o: List<Float> = []; for (v in r) { o.add(v); var i: Int = o.length - 1; while (i > 0 && o[i - 1] > v) { o[i] = o[i - 1]; i = i - 1; }; o[i] = v; }; return o; }
+fun hexed(v: Int): String { var n: Int = v; var t = ""; for (i in 0..16) { var d: Int = n % 16; if (d < 0) { d = d + 16; }; t = "0123456789abcdef".substring(d, 1) + t; n = (n - d) / 16; if (n == 0 && i > 6) { break; } }; return t; }
+/// Each run is a dot, on one scale that begins at nothing: how long it took, for the three alike.
+fun marks() {
+    const b = box;
+    if (b == null) { return; }
+    var most: Float = 1.0;
+    for (r in runs) { for (v in r) { if (v > most) { most = v; } } }
+    for (i in 0..3) {
+        const lane = b.querySelector("[data-lane='" + str(i) + "']");
+        if (lane == null) { continue; }
+        const dots = lane.querySelectorAll("[data-run]");
+        for (k in 0..dots.length) { const there = k < runs[i].length; style(dots[k], "opacity", if (there) "1" else "0"); if (there) { style(dots[k], "left", (runs[i][k] / most * 100.0).toFixed(2) + "%"); } }
+        style(lane.querySelector("[data-bar]"), "width", (if (runs[i].length == RUNS) ordered(runs[i])[RUNS / 2] / most * 100.0 else 0.0).toFixed(2) + "%");
+    }
+}
+
+export fun benchMade(root: Element) {
+    box = root;
+    for (i in 0..3) {
+        const lane = root.querySelector("[data-lane='" + str(i) + "']");
+        const swimmer = lane?.querySelector("[data-swimmer]");
+        if (lane == null || swimmer == null) { return; }
+        const f = Frog(lane);
+        f.lit(1.0);
+        lanes.add(Lane(Tadpole(swimmer, Float(i) * 0.7), f));
+    }
+}
+export fun benchEnter() { time = 0.0; for (l in lanes) { l.at.put(l.at.to); }; say(if (raceThere()) (if (phase() == 3) "raced" else "bench") else "norace"); }
+/// In the sources, Escape is theirs.
+export fun benchKey(e: Event): Bool { if (opened()) { if (e.key == "Escape") { setOpened(false); }; return true; }; return false; }
+export fun benchLive(dt: Float) {
+    const b = box;
+    if (b == null || lanes.length < 3) { return; }
+    time = time + dt;
+    since = since + dt;
+    closed = if (opened()) 0.0 else closed + dt;
+    const hidden = closed > 0.45;
+    if (hidden != wasHidden) { wasHidden = hidden; style(b.querySelector("[data-panel]"), "visibility", if (hidden) "hidden" else "visible"); }
+    if (phase() == 1) { together(); } else if (phase() == 2) { alone(dt); }
+    for (i in 0..3) {
+        const l = lanes[i];
+        const lane = b.querySelector("[data-lane='" + str(i) + "']");
+        const track = lane?.querySelector("[data-track]");
+        if (lane == null || track == null) { continue; }
+        const w = Float(track.clientWidth);
+        const h = Float(track.clientHeight);
+        const was = l.at.v;
+        l.at.step(dt);
+        l.up.step(dt);
+        l.hop.step(dt);
+        // from the left end to the leaf, and there the tadpole becomes a frog
+        const k: Float = h / 44.0;
+        const from: Float = h * 0.95;
+        const to: Float = w - h * 0.95;
+        const swims: Float = size(l.at.v - was) / dt;
+        const t = l.tadpole;
+        t.x = mix(from, to, held(l.at.v, 0.0, 1.0)) + 2.0 * k * sine(time * 1.3 + Float(i) * 2.0) * (1.0 - held(swims * 4.0, 0.0, 1.0));
+        t.y = h * 0.5 + 1.6 * k * sine(time * 2.1 + Float(i) * 1.7);
+        t.a = if (l.at.v - was < -0.0004) 3.14159 else 0.10 * sine(time * 2.0 + Float(i));
+        t.beat = 0.35 + held(swims * 3.0, 0.0, 1.6);
+        t.large = k * (1.0 - held(l.up.v, 0.0, 1.0));
+        t.draw(dt);
+        style(lane.querySelector("[data-wake]"), "width", px(if (l.at.v > 0.01) t.x + 6.0 * k else 0.0));
+        const pose: Pose = l.frog.to;
+        l.frog.put("leaf", "opacity", "1");
+        pose.tilt = -10.0 + 3.0 * sine(time * 0.9 + Float(i));
+        pose.mouth = if (l.hop.v > 0.16) 1.0 else 0.0;
+        pose.breath = sine(time * 1.9 + Float(i));
+        const her: Float = held(l.up.v, 0.0, 1.3);
+        if (her > 0.004 || hers[i] > 0.004) {
+            l.frog.step(dt);
+            const drawn = lane.querySelector("[data-frog]");
+            style(drawn, "opacity", if (her > 0.02) "1" else "0");
+            style(drawn, "transform", "translate(0px," + px(-26.0 * k * held(l.hop.v, 0.0, 1.0)) + ") scale(" + (0.4 + 0.6 * her).toFixed(3) + ")");
+        }
+        hers[i] = her;
+    }
+}
+var closed: Float = 1.0;
+var wasHidden: Bool = false;
+var hers: List<Float> = [1.0, 1.0, 1.0];

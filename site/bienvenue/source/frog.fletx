@@ -14,7 +14,7 @@ const EDGE: List<Float> = [91.0, 154.0, 40.0];
 const NIGHT: List<Float> = [9.0, 32.0, 36.0];
 
 /// A point, and how wide the line is there.
-class Dot {
+export class Dot {
     var x: Float = 0.0
     var y: Float = 0.0
     var w: Float = 0.0
@@ -44,7 +44,7 @@ fun outline(all: List<Dot>): String {
 }
 fun through(a: Float, b: Float, c: Float, d: Float, t: Float): Float { return 0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t); }
 /// A smooth line through these points.
-fun tube(q: List<Dot>, step: Int): String {
+export fun tube(q: List<Dot>, step: Int): String {
     const n = q.length - 1;
     const all: List<Dot> = [];
     for (i in 0..n) {
@@ -223,7 +223,7 @@ export fun Seated(): Node {
     const feet = tube([Dot(-46.0, heel, 46.0), Dot(22.0, GROUND - 17.0, 34.0), Dot(96.0, GROUND - 12.0, 34.0)], 7) + paw(96.0, GROUND - 9.0, 1.0, 92.0);
     const far = tube([Dot(16.0, GROUND - 28.0, 42.0), Dot(92.0, GROUND - 20.0, 34.0), Dot(158.0, GROUND - 16.0, 32.0)], 5) + paw(158.0, GROUND - 13.0, 0.94, 88.0);
     return <svg viewBox="-270 0 1040 890" width="100%" height="100%" style={{"overflow": "visible"}} aria-hidden="true">
-        <path data-f="under" d="M-250,806A370,66 0 0 0 490,806L170,822L474,772A370,66 0 1 0 -250,806Z" transform="translate(0 16)"/><path data-f="leaf" d="M490,800A370,66 0 1 1 420,762L130,800Z"/><path data-f="footF" d={far}/><path data-f="legF"/>
+        <path data-f="under" d="M-250,806A370,66 0 0 0 490,806L170,822L474,772A370,66 0 1 0 -250,806Z" transform="translate(0 16)"/><path data-f="leaf" d="M490,800A370,66 0 1 1 420,762L130,800Z"/><g data-frog="" style={{"transform-origin": "38% 92%", "transform-box": "view-box"}}><path data-f="footF" d={far}/><path data-f="legF"/>
         <path data-f="armF"/><path data-f="handF" d={paw(356.0, GROUND - 12.0, 0.9, 72.0)}/>
         <path data-f="body"/>
         <path data-f="seam1" fill="none" stroke-width="7"/><path data-f="shin"/>
@@ -238,6 +238,6 @@ export fun Seated(): Node {
             <circle data-f="glow" cx="186" cy="318" r="30" fill="#FFCF5C" opacity="0"/>
             <g data-f="eye"><circle data-f="iris" cx="258" cy="142" r="62"/><g data-f="pup"><rect x="-27" y="-27" width="54" height="54" rx="8" fill="#173D2B"/><circle cx="13" cy="-13" r="8.5" fill="#fff"/></g></g>
             <g data-f="lids" opacity="0"><circle data-f="lid" cx="258" cy="142" r="61"/><path d="M224,140C238,166 278,166 292,140" fill="none" stroke="#173D2B" stroke-width="11" stroke-linecap="round"/></g>
-        </g>
+        </g></g>
     </svg>;
 }

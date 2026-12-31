@@ -3,7 +3,7 @@ include "unbound.moss" as u;
 import stage.{stage, Stage};
 import words.{tr};
 import sound.{sfx};
-import pages.{Page, all, one, fresh, adds, drops, tells, quoted, litNow, nowLit, phaseNow, litPage};
+import pages.{Page, all, one, fresh, adds, drops, tells, quoted, litNow, nowLit, phaseNow, nowPhase, litPage};
 
 // The window of Unbound Browser, as it builds itself around the pages that floated. Its drawings and its measures are the browser's own; every button there is here works.
 
@@ -19,7 +19,7 @@ export fun Drawn(name: String): Node { return <svg class={u.icon} viewBox="0 0 2
 
 /// How far it is built, and how much of the address is written.
 store { built: Bool = false; letters: Int = 0; writing: Bool = false; again: Bool = false }
-var last: Int = 5;
+var last: Int = 6;
 var was: Int = -1;
 /// The address was not touched yet: a press takes all of it.
 var fresh_: Bool = true;
@@ -30,9 +30,11 @@ export fun shownAddress(): String { const a: String = litPage().url; return if (
 export fun types(on: Bool, since: Float) {
     if (phaseNow() != was) {
         was = phaseNow();
-        if (was < 2) { setBuilt(false); setLetters(0); setAgain(false); last = 5; }
+        if (was < 2) { setBuilt(false); setLetters(0); setAgain(false); last = 6; }
         if (was == 2) { setTimeout(fun() { setBuilt(true); }, 30); }
         if (was > 2) { follows(); }
+        // (the card is closed by the visitor, with the keyboard too)
+        if (was == 3) { setTimeout(fun() { stage().one("[data-got]")?.focus(); }, 60); }
     }
     if (on) { const n: Int = Int((since - 1.0) * 70.0); if (n > letters()) { setLetters(n); follows(); } }
 }
@@ -108,11 +110,12 @@ fun Guide(over: fun(): Void): Node {
     </aside>;
 }
 fun Card(over: fun(): Void): Node {
-    return <section class={u.card(set: phaseNow() == 3)} role="dialog" aria-label="Unbound Browser">
-        <h2 class={u.title}>{tr(fr: "Unbound Browser, en démonstration", en: "Unbound Browser, a demo")}</h2>
-        <p class={u.words}>{tr(fr: "C’est une preuve de concept, pas un navigateur pour tous les jours. Des sites s’afficheront mal.", en: "This is a proof of concept, not an everyday browser. Some sites will look wrong.")}</p>
-        <p class={u.words}>{tr(fr: "N’y entrez pas vos mots de passe. Ce qu’il garde est effacé quand vous fermez l’application.", en: "Don’t type your passwords here. Whatever it keeps is erased when you close the app.")}</p>
-        <button type="button" class={u.push} onClick={fun(e: Event) { over(); }}>{tr(fr: "J’ai compris", en: "Got it")}</button>
+    return <section class={u.card(set: phaseNow() == 3)} role="alertdialog" aria-modal="true" aria-label={tr(fr: "Avant de naviguer", en: "Before you browse")}>
+        <h2 class={u.title}>{tr(fr: "Avant de naviguer", en: "Before you browse")}</h2>
+        <p class={u.words}>{tr(fr: "Ce navigateur est expérimental : nous l’avons fait pour cette démonstration, et des sites s’afficheront mal.", en: "This browser is experimental. We made it for this demo, and some sites will look wrong.")}</p>
+        <p class={u.words(strong: true)}>{tr(fr: "N’y entrez ni mot de passe, ni coordonnées bancaires, ni rien qui puisse compromettre votre sécurité.", en: "Don’t enter passwords, payment details or anything else that could put your security at risk.")}</p>
+        <p class={u.words}>{tr(fr: "Tout ce qu’il garde est effacé quand vous fermez l’application.", en: "Everything it keeps is erased when you close the app.")}</p>
+        <button type="button" class={u.push} data-got="" onClick={fun(e: Event) { over(); }}>{tr(fr: "J’ai compris", en: "Got it")}</button>
     </section>;
 }
 export fun Unbound(over: fun(): Void): Node {
@@ -134,7 +137,7 @@ export fun Unbound(over: fun(): Void): Node {
                     onBlur={fun(e: Event) { setWriting(false); fresh_ = true; }}
                     onKeyDown={fun(e: Event) { if (e.key == "Enter") { e.preventDefault(); setWriting(false); goes(e.currentTarget.value); } else if (e.key == "Escape") { setWriting(false); follows(); } }}/>
             </div>
-            <span class={u.engine(set: built())} style={late(1500)}>LilyFrame</span>
+            <button type="button" class={u.engine(set: built())} style={late(1500)} title={tr(fr: "Ce qu’il faut savoir", en: "What to know")} onClick={fun(e: Event) { sfx("press"); nowPhase(3); }}>{tr(fr: "Expérimental", en: "Experimental")}</button>
             {if (litPage().busy) <i class={u.progress}></i>}
         </div>
         <div class={u.place}>{if (litPage().url == "") <p class={u.none}>{tr(fr: "Où va-t-on ?", en: "Where to?")}</p>}</div>

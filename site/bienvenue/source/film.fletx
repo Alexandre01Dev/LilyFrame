@@ -4,7 +4,7 @@ include std.webgl;
 include std.webgl.names as GL;
 include std.math as math;
 import tool.{Tool, sheet, texture};
-import sums.{mix, held, sine, cosine, grown, ease, px};
+import sums.{mix, held, sine, cosine, grown, ease, px, size};
 import stage.{stage, Stage, set, style, chance};
 import sound.{playMusic, stopMusic, musicTime, musicWaits, musicIs, sfx};
 import words.{tr, clipNow};
@@ -181,16 +181,32 @@ export fun filmLive(dt: Float) {
     time = own;
     if (time >= ENDS) { state_ = 3; return; }
     acts(time, dt);
+    turnsBy(dt);
     paints(time);
 }
 
 // ---- drawing
+/// How far the hand turns the scene, from -1 to 1: none until it moves over the film.
+var handX: Float = 0.0;
+var handY: Float = 0.0;
+var handFrom: Float = -1.0;
+fun turnsBy(dt: Float) {
+    const s = stage();
+    if (!s.here) { handFrom = -1.0; } else if (handFrom < 0.0) { handFrom = s.x + s.y; }
+    if (handFrom >= 0.0 && size(s.x + s.y - handFrom) > 2.0) { handFrom = 1000000.0; }
+    const moves_: Float = if (handFrom > 999999.0) 1.0 else 0.0;
+    const k: Float = held(dt * 3.2, 0.0, 1.0);
+    handX = handX + (moves_ * held(s.x / s.w * 2.0 - 1.0, -1.0, 1.0) - handX) * k;
+    handY = handY + (moves_ * held(s.y / s.h * 2.0 - 1.0, -1.0, 1.0) - handY) * k;
+}
 fun black() { const gl = stage().gl; if (gl == null) { return; }; gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.clearColor(0.027, 0.086, 0.106, 1.0); gl.clear(GL.COLOR_BUFFER_BIT); cardsAway(); }
 fun look(to: V, side: Float, high: Float, far: Float, lean: Float, l: Float) {
     const wide: Float = boxW / boxH;
     // (in a window that is higher than wide one steps back)
     lens = l * (if (wide < 1.45) 1.45 / wide else 1.0);
-    eye.look(to, side, high, far, lean, lens, wide);
+    // (the hand turns the scene a little, for it is made as one looks. Never as far as her face; and not when she is seen from the side: she is a drawing then)
+    const free: Float = held(size(side) / 14.0, 0.0, 1.0);
+    eye.look(to, side + 9.0 * handX * free, high + 5.0 * handY * free, far, lean, lens, wide);
 }
 fun sheets(t: Tool) { const gl = stage().gl; if (gl == null) { return; }; gl.bindVertexArray(wall); gl.drawArrays(GL.TRIANGLES, 0, 6); gl.bindVertexArray(null); }
 fun sky(place: Int, high: Float, flash: Float, t: Float) {

@@ -1,0 +1,9 @@
+include std.dom;
+include "world.moss" as s;
+import sums.{mix, held, sine, cosine, ease, px, size, Spring};
+
+// The name one writes, a letter a leaf. (Being made.)
+export fun Leaves(): Node { return <div class={s.garden} data-part="name"></div>; }
+export class Letters { init() { }
+    fun live(b: Element, dt: Float, w: Float, h: Float, horizon: Float, from: Float, hour: Float, here: Bool) { }
+}

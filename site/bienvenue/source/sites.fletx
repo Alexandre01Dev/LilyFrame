@@ -2,9 +2,9 @@ include std.dom;
 include "sites.moss" as s;
 import sums.{mix, held, sine, cosine, px, size, Spring};
 import stage.{stage, Stage, style, set};
-import words.{tr, say, hush, isThin, nowThin};
+import words.{tr, inFrench, say, hush, isThin, nowThin};
 import sound.{sfx};
-import pages.{Page, all, one, puts, begin, heard, tells, quoted, litNow, nowLit, phaseNow, nowPhase, isAsked, nowAsked, litPage};
+import pages.{Page, all, one, puts, begin, stars, onGithub, heard, tells, quoted, litNow, nowLit, phaseNow, nowPhase, isAsked, nowAsked, litPage};
 import unbound.{Unbound, Drawn, types, follows, onVisit, STRIP, GUIDE};
 
 // Real pages of the web, live, each in a window that floats in a room: one moves them, one steps into one and it works. Then a question, and the same pages
@@ -13,9 +13,10 @@ import unbound.{Unbound, Drawn, types, follows, onVisit, STRIP, GUIDE};
 
 /// How far the eye is from the glass.
 const EYE: Float = 1500.0;
-/// While they float: where, of the window, how deep, how they are turned, how large.
-const AT: List<List<Float>> = [[-0.262, -0.165, 40.0, 0.36, 0.05], [0.268, -0.215, -90.0, -0.40, 0.04], [-0.215, 0.245, -120.0, 0.30, -0.06], [0.235, 0.215, 60.0, -0.30, -0.05]];
-const SMALL: Float = 0.46;
+/// While they float: where, of the window, how deep, how they are turned, how large. Four stand around, ours are nearer; a narrow window has three.
+const AT: List<List<Float>> = [[-0.372, -0.190, -60.0, 0.56, 0.05, 0.37], [-0.128, -0.262, -230.0, 0.17, 0.07, 0.38], [0.128, -0.250, -230.0, -0.17, 0.07, 0.38], [0.372, -0.178, -60.0, -0.56, 0.05, 0.37], [-0.212, 0.180, 50.0, 0.24, -0.05, 0.45], [0.212, 0.168, 50.0, -0.24, -0.05, 0.45]];
+const TALL: List<List<Float>> = [[-0.030, -0.262, -60.0, 0.24, 0.05, 0.74], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.040, 0.015, 0.0, -0.20, 0.0, 0.78], [-0.030, 0.290, 30.0, 0.20, -0.05, 0.78]];
+fun few(): Bool { return stage().w < 640.0; }
 
 class Pane {
     var id: Int = 0
@@ -32,6 +33,7 @@ class Pane {
     var homeZ: Float = 0.0
     var homeTurn: Float = 0.0
     var homeLean: Float = 0.0
+    var small: Float = 0.46
     var flat: Bool = false
     init(id: Int) {
         this.id = id;
@@ -68,7 +70,15 @@ fun paneOf(id: Int): Pane? { for (p in panes) { if (p.id == id) { return p; } };
 export fun sitesThere(): Bool { return location.search.contains("sites"); }
 
 fun Word(what: String, n: Int): Node { return <span class={s.word(there: isAsked())} style={{"transition-delay": str(if (isAsked()) n * 55 else n * 16) + "ms"}}>{what}</span>; }
-fun words_(): List<String> { return if (tr(fr: "f", en: "e") == "f") ["Et", "si", "cette", "app", "était,", "en", "fait,", "un", "navigateur ?"] else ["What", "if", "this", "app", "was", "a", "browser", "all", "along?"]; }
+fun words_(): List<String> { return if (inFrench()) ["Et", "si", "cette", "app", "était", "en", "fait", "un", "navigateur ?"] else ["What", "if", "this", "app", "was", "actually", "a", "browser?"]; }
+/// What is said beside some of them.
+fun aside(id: Int): String {
+    if (id == 1) { return tr(fr: "Vous nous voyez dessus ?", en: "See us on there?"); }
+    if (id == 4 && onGithub()) { return tr(fr: "Une petite étoile ? 🥺", en: "A little star? 🥺"); }
+    if (id == 5) { return tr(fr: "Celui-ci est à nous.", en: "This one is ours."); }
+    if (id == 6) { return tr(fr: "Celui-là aussi.", en: "So is this one."); }
+    return "";
+}
 fun Frame(id: Int): Node {
     return <div class={s.frame} data-pane={str(id)}>
         <div class={s.head}>
@@ -77,15 +87,18 @@ fun Frame(id: Int): Node {
             <button type="button" class={s.step} data-step="" disabled={!one(id).back} aria-label={tr(fr: "Page précédente", en: "Back")} onClick={fun(e: Event) { sfx("press"); tells("back", id, ""); }}><Drawn name="back"/></button>
             <button type="button" class={s.step} data-step="" aria-label={tr(fr: "Laisser flotter", en: "Let it float")} onClick={fun(e: Event) { lets(); }}><Drawn name="minus"/></button>
         </div>
+        {if (aside(id) != "") <div class={s.beside(ours: id > 4)} data-beside="">
+            <span>{aside(id)}</span>{if (id == 4) <button type="button" class={s.star} data-step="" onClick={fun(e: Event) { sfx("pop"); stars(); }}>{tr(fr: "Ouvrir GitHub", en: "Open GitHub")}</button>}
+        </div>}
         <span class={s.waits}>{if (one(id).failed != "") tr(fr: "Pas de réseau ?", en: "No network?") else one(id).name}</span>
     </div>;
 }
 export fun Sites(): Node {
-    begin();
+    begin(false);
     return <div class={s.room} data-room="">
         <svg class={s.floor} aria-hidden="true"><path data-floor="" fill="none" stroke="#2F8F8A" stroke-width="1.5" opacity="0.34"/></svg>
         <p class={s.asks} aria-hidden={if (isAsked()) "false" else "true"}>{for (i in 0..words_().length) <Word what={words_()[i]} n={i}/>}</p>
-        <div data-frames="">{for (i in 1..5) <Frame id={i}/>}</div>
+        <div data-frames="">{for (i in 1..7) <Frame id={i}/>}</div>
         <Unbound over={closes}/>
     </div>;
 }
@@ -111,7 +124,7 @@ fun news(payload: String) {
     if (phaseNow() == 0 && !known && payload.contains("\"focus\":true")) { known = true; say("sitesgo"); }
 }
 export fun sitesEnter() {
-    begin();
+    begin(few());
     nowPhase(0);
     nowAsked(false);
     nowThin(false);
@@ -121,13 +134,18 @@ export fun sitesEnter() {
     since = 0.0;
     told = "";
     known = false;
-    for (i in 0..4) {
+    read_ = false;
+    for (i in 0..6) {
+        style(stage().one("[data-pane='" + str(i + 1) + "']"), "display", if (one(i + 1).id == 0) "none" else "block");
+        if (one(i + 1).id == 0) { continue; }
         const p = Pane(i + 1);
-        p.homeX = AT[i][0] * stage().w;
-        p.homeY = AT[i][1] * stage().h;
-        p.homeZ = AT[i][2];
-        p.homeTurn = AT[i][3];
-        p.homeLean = AT[i][4];
+        const at: List<Float> = if (few()) TALL[i] else AT[i];
+        p.homeX = at[0] * stage().w;
+        p.homeY = at[1] * stage().h;
+        p.homeZ = at[2];
+        p.homeTurn = at[3];
+        p.homeLean = at[4];
+        p.small = at[5];
         p.x.put(p.homeX * 0.3);
         p.y.put(p.homeY * 0.3 + stage().h * 0.5);
         p.turn.put(p.homeTurn * 4.0);
@@ -188,8 +206,9 @@ fun composes() {
     // (their pages take the room they will have; they are far away, and one does not see it)
     sfx("throw");
 }
-/// The card is read; then the guide is over.
-fun closes() { if (phaseNow() == 3) { nowPhase(4); } else { nowPhase(5); }; since = 0.0; sfx("pop"); }
+/// The card is read; then the guide is over. (The mark in the browser's bar shows the card again: the guide does not come back with it.)
+var read_: Bool = false;
+fun closes() { if (phaseNow() == 3) { nowPhase(if (read_) 5 else 4); read_ = true; } else { nowPhase(5); }; since = 0.0; sfx("pop"); }
 /// In the browser the keys are the browser's.
 export fun sitesKey(e: Event): Bool {
     if (phaseNow() == 0) { if (e.key == "Escape" && front > 0) { lets(); return true; }; return false; }
@@ -213,6 +232,7 @@ fun under(x: Float, y: Float): Pane? {
 }
 /// The hand is on the room: it takes the window there is, or lets the one in front float again.
 export fun sitesPress(what: Element, x: Float, y: Float) {
+    if (phaseNow() == 1 && since > 1.2) { composes(); return; }
     if (phaseNow() != 0 || what.closest("button") != null || what.closest("[data-aside]") != null) { return; }
     const p = under(x, y);
     if (p == null) { lets(); return; }
@@ -265,7 +285,7 @@ fun aims() {
                 p.z.to = if (front == p.id) 0.0 else 170.0;
                 p.turn.to = held(stage().pastU / 2600.0, -0.6, 0.6);
                 p.lean.to = held(-stage().pastV / 3200.0, -0.45, 0.45);
-                p.large.to = if (front == p.id) 1.0 else SMALL;
+                p.large.to = if (front == p.id) 1.0 else p.small;
             } else if (p.id == front) {
                 p.x.to = held(p.homeX * (if (size(p.homeX) > w * 0.19) 0.35 else 1.0), -(w - wide()) * 0.5, (w - wide()) * 0.5);
                 p.y.to = held(p.homeY * 0.3, -h * 0.05, h * 0.02);
@@ -279,11 +299,11 @@ fun aims() {
                 p.z.to = p.homeZ + (if (front > 0) -260.0 else 0.0);
                 p.turn.to = p.homeTurn + 0.03 * sine(t * 0.6) + eyeX * 0.16;
                 p.lean.to = p.homeLean + 0.02 * sine(t * 0.8) - eyeY * 0.12;
-                p.large.to = SMALL;
+                p.large.to = p.small;
                 // the others make room for the one in hand: none covers its bar
                 if (hot != null && hot.id != p.id) {
-                    const needX: Float = wide() * 0.5 * (hot.large.to + SMALL * 0.9) + 14.0;
-                    const needY: Float = high() * 0.5 * (hot.large.to + SMALL) + 40.0;
+                    const needX: Float = wide() * 0.5 * (hot.large.to + p.small * 0.9) + 14.0;
+                    const needY: Float = high() * 0.5 * (hot.large.to + p.small) + 40.0;
                     const dx: Float = p.x.to - hot.x.v;
                     const dy: Float = p.y.to - hot.y.v;
                     if (size(dx) < needX && size(dy) < needY) { p.x.to = hot.x.v + (if (dx == 0.0 && p.homeX < 0.0 || dx < 0.0) -needX else needX); }
@@ -298,7 +318,7 @@ fun aims() {
             p.z.to = -640.0;
             p.turn.to = if (p.homeX < 0.0) 0.7 else -0.7;
             p.lean.to = 0.0;
-            p.large.to = SMALL * 1.25;
+            p.large.to = p.small * 1.25;
             p.seen.to = 0.55;
         } else {
             const mine: Bool = p.id == litNow();
@@ -356,7 +376,7 @@ export fun sitesLive(dt: Float) {
     time = time + dt;
     since = since + dt;
     if (phaseNow() == 0) { hand(dt); }
-    if (phaseNow() == 1 && since > 3.1) { composes(); }
+    if (phaseNow() == 1 && since > 5.4) { composes(); }
     if (phaseNow() == 2 && since > 2.3) { nowPhase(3); since = 0.0; }
     types(phaseNow() == 2, since);
     aims();
@@ -405,4 +425,7 @@ fun frame(p: Pane, left: Float, top: Float, w: Float, h: Float, turn: String, se
     style(e, "z-index", if (first) "9" else str(Int(held(p.z.v / 200.0 + 5.0, 1.0, 8.0))));
     style(e, "transform", if (turn == "") "none" else "matrix3d(" + turn + ")");
     style(e, "opacity", if (phaseNow() == 1) "0.55" else "1");
+    // (what is said beside it is for when it floats)
+    const said = e.querySelector("[data-beside]");
+    if (said != null) { style(said, "opacity", if (phaseNow() == 0) held((1.0 - p.large.v) / (1.0 - p.small) * 3.0 - 2.0, 0.0, 1.0).toFixed(2) else "0"); }
 }

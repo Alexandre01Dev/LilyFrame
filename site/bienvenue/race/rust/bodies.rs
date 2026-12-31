@@ -1,6 +1,7 @@
 use crate::race_at;
 
 // The sun and four planets pull on one another.
+// split_at_mut says that a is none of the others, and the compiler takes two square roots at a time. With all[i] and all[j], as in C, this takes as long as C.
 
 struct Body { x: f64, y: f64, z: f64, u: f64, v: f64, w: f64, mass: f64 }
 

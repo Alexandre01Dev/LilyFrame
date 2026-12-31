@@ -14,7 +14,7 @@
 typedef struct {
     _Atomic int64_t place; _Atomic int busy;
     pthread_mutex_t lock; pthread_cond_t wakes; int made, asked;
-    int32_t work, failed; int64_t size, sum; uint64_t from; double took;
+    int32_t work, failed; int64_t size, sum; size_t core; uint64_t from; double took;
 } Lane;
 static Lane lanes[3] = { [0 ... 2] = { .lock = PTHREAD_MUTEX_INITIALIZER, .wakes = PTHREAD_COND_INITIALIZER } };
 static _Thread_local Lane *mine;
@@ -35,7 +35,7 @@ int32_t race_next(void) {
 }
 static void ends(int64_t sum, int32_t failed) {
     Lane *l = mine;
-    l->took = (double)(now() - l->from) / 1e6; l->sum = sum; l->failed = failed;
+    l->took = (double)(now() - l->from) / 1e6; l->sum = sum; l->failed = failed; pthread_cpu_number_np(&l->core);
     atomic_store_explicit(&l->busy, 0, memory_order_release);
 }
 void race_done(int64_t sum) { ends(sum, 0); }
@@ -67,13 +67,13 @@ static void *in_froglet(void *l) {
     return NULL;
 }
 
-int32_t race_begin(int32_t lane, int32_t work, int64_t size) {
+int64_t race_begin(int64_t lane, int64_t work, int64_t size) {
     static void *(*const does[3])(void *) = { in_c, in_rust, in_froglet };
     if (lane < 0 || lane > 2 || work < 0 || work > 4 || size < 1) return 0;
     Lane *l = &lanes[lane];
     if (atomic_exchange(&l->busy, 1)) return 0;
     pthread_mutex_lock(&l->lock);
-    l->work = work; l->size = size; l->sum = 0; l->failed = 0; l->took = -1;
+    l->work = (int32_t)work; l->size = size; l->sum = 0; l->failed = 0; l->took = -1;
     atomic_store(&l->place, 0);
     if (!l->made) {
         pthread_attr_t with; pthread_t thread;
@@ -90,15 +90,16 @@ int32_t race_begin(int32_t lane, int32_t work, int64_t size) {
     pthread_mutex_unlock(&l->lock);
     return l->asked;
 }
-double race_place(int32_t lane) {
+double race_place(int64_t lane) {
     Lane *l = &lanes[lane];
     if (!atomic_load_explicit(&l->busy, memory_order_acquire)) return l->took < 0 ? 0 : 1;
     double at = (double)atomic_load_explicit(&l->place, memory_order_relaxed) / (double)l->size;
     return at > 1 ? 1 : at;
 }
-double race_took(int32_t lane) { return atomic_load_explicit(&lanes[lane].busy, memory_order_acquire) || lanes[lane].failed ? -1 : lanes[lane].took; }
-int32_t race_failed(int32_t lane) { return !atomic_load_explicit(&lanes[lane].busy, memory_order_acquire) && lanes[lane].failed; }
-int64_t race_sum(int32_t lane) { return lanes[lane].sum; }
+double race_took(int64_t lane) { return atomic_load_explicit(&lanes[lane].busy, memory_order_acquire) || lanes[lane].failed ? -1 : lanes[lane].took; }
+int64_t race_failed(int64_t lane) { return !atomic_load_explicit(&lanes[lane].busy, memory_order_acquire) && lanes[lane].failed; }
+int64_t race_core(int64_t lane) { return (int64_t)lanes[lane].core; }
+int64_t race_sum(int64_t lane) { return lanes[lane].sum; }
 
 static const char *asked(const char *name, char *into, size_t room) { size_t n = room - 1; if (sysctlbyname(name, into, &n, NULL, 0) != 0) into[0] = 0; return into; }
 const char *race_machine(void) { static char name[128]; return asked("machdep.cpu.brand_string", name, sizeof name); }

@@ -20,16 +20,25 @@ export fun nowAsked(so: Bool) { setAsked(so); }
 
 fun none(): Made { return Made(total: 0, again: 0, ms: 0); }
 export fun fresh(id: Int, name: String, url: String, tone: String): Page { return Page(id: id, name: name, url: url, title: name, tone: tone, busy: url != "", back: false, ahead: false, failed: "", first: none(), last: none(), loads: 0, of: ""); }
-/// Those one begins with.
-export fun begin() {
-    setPages([
-        fresh(1, "Hacker News", "https://news.ycombinator.com/", "#F47230"),
+/// Our page on GitHub, once it is public: https://github.com/…  Empty: neither its window nor its star is there, and the Rust site keeps its place.
+const GITHUB = "";
+export fun onGithub(): Bool { return GITHUB != ""; }
+/// Those one begins with; few: a narrow window has room for three.
+export fun begin(few: Bool) {
+    const hn = fresh(1, "Hacker News", "https://news.ycombinator.com/", "#F47230");
+    const ours = fresh(5, "LilyFrame", tr(fr: "https://lilyframe.dev/home/?lang=fr", en: "https://lilyframe.dev/home/"), "#35C2AE");
+    const frogs = fresh(6, "Froglet", "https://froglet.run/", "#86C440");
+    setPages(if (few) [hn, ours, frogs] else [
+        hn,
         fresh(2, "Wikipedia", tr(fr: "https://fr.wikipedia.org/wiki/Grenouille", en: "https://en.wikipedia.org/wiki/Frog"), "#173D2B"),
         fresh(3, "Lobsters", "https://lobste.rs/", "#AC130D"),
-        fresh(4, "Rust", tr(fr: "https://rust-lang.org/fr/", en: "https://rust-lang.org/"), "#B04A2F")
+        if (onGithub()) fresh(4, "GitHub", GITHUB, "#24292F") else fresh(4, "Rust", tr(fr: "https://rust-lang.org/fr/", en: "https://rust-lang.org/"), "#B04A2F"),
+        ours, frogs
     ]);
     setLit(1);
 }
+/// Our page on GitHub, in the visitor's own browser, where they have their account: the host knows its address by itself (window/sites.cjs).
+export fun stars() { send("sites", "{\"do\":\"star\",\"url\":" + quoted(GITHUB) + "}"); }
 export fun one(id: Int): Page { for (p in pages()) { if (p.id == id) { return p; } }; return fresh(0, "", "", "#4F6675"); }
 export fun litPage(): Page { return one(lit()); }
 export fun adds(p: Page) { const out: List<Page> = []; for (o in pages()) { out.add(o); }; out.add(p); setPages(out); }
