@@ -649,7 +649,7 @@ mod tests {
                 assert_eq!(fallback_border(plain, active, true, maximized), None);
             }
         }
-        let mut list = DrawList::default();
+        let mut list = DrawList::new();
         draw_fallback_border(&mut list, 800.0, 600.0, 1.0, plain, true, false);
         assert!(list.items.is_empty(), "nothing is drawn around a plain window");
     }
@@ -696,7 +696,7 @@ mod tests {
         assert_eq!(fallback_border(border, false, true, false), Some((GRAY, 10.0)));
         assert_eq!(fallback_border(border, true, true, true), None);
         assert_eq!(fallback_border(border, true, false, false), None);
-        let mut list = DrawList::default();
+        let mut list = DrawList::new();
         draw_fallback_border(&mut list, 800.0, 600.0, 1.0, border, true, false);
         // (the ring is drawn on Windows 10 only: is_win10_fallback)
         assert_eq!(list.items.is_empty(), !is_win10_fallback());
