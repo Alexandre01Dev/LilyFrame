@@ -1,8 +1,7 @@
 include std.dom;
-include std.webgl;
 
 // The page of tests/web_views.py: it stands one page of the web, whose address is after the `?` of its own, and writes what it hears of it.
-// `turned,` before the address: the page is turned, and takes no pointer. `six,`: six pages that float and turn at each picture, two of
+// `turned,` before the address: the page is turned, and takes no pointer. `six,`: six pages that float and turn every 8 ms, two of
 // which move (their addresses end in `moves`), for tests/web_views_measure.py.
 
 var six: Bool = false;
@@ -19,14 +18,15 @@ fun leans(t: Float, i: Int): String {
     const c: Float = 1.0 - 0.5 * s * s;
     return ",\"turn\":[" + c.toFixed(4) + ",0," + (-s).toFixed(4) + "," + (s / 1500.0).toFixed(7) + ",0,1,0,0," + s.toFixed(4) + ",0," + c.toFixed(4) + ",0,0,0,0,1]";
 }
-fun floats(t: Float) {
+var now: Float = 0.0;
+fun floats() {
+    now = now + 8.0;
     var said = "";
     for (i in 0..6) {
         const moves: String = if (i == 1 || i == 4) "moves" else "still";
-        said = said + (if (i == 0) "" else ",") + stands(i + 1, url + moves + str(i), 20 + (i % 3) * 420, 20 + (i / 3) * 390, 400, 370, leans(t, i));
+        said = said + (if (i == 0) "" else ",") + stands(i + 1, url + moves + str(i), 20 + (i % 3) * 420, 20 + (i / 3) * 390, 400, 370, leans(now, i));
     }
     send("sites", "{\"do\":\"stand\",\"list\":[" + said + "]}");
-    window.requestAnimationFrame(floats);
 }
 
 export fun App(): Node {
@@ -37,7 +37,7 @@ export fun App(): Node {
     onMessage(fun(channel: String, payload: String) { if (channel == "sites") { send("heard", payload); } });
     const root = <main style={{"height": "300px", "background": "rgb(0, 0, 255)"}} onClick={fun(e: Event) { send("pressed", "our page"); }}></main>;
     effect {
-        if (six) { window.requestAnimationFrame(floats); }
+        if (six) { setInterval(floats, 8); }
         else { send("sites", "{\"do\":\"stand\",\"list\":[" + stands(1, url, 40, 60, 320, 200, if (turned) ",\"turn\":[0.8,0,-0.6,0,0,1,0,0,0.6,0,0.8,0,0,0,0,1]" else "") + "]}"); }
     }
     return root;
