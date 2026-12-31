@@ -6838,8 +6838,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
         }
         // The screen the window is on, every window's (screen.rs): the page's at its zoom, its views' pages' unzoomed.
-        // (A page host's window is never shown: asked as seldom as its place, `electron::PLACE_EVERY`.)
-        if args.view_out.is_none() || screen_asked.is_none_or(|t| t.elapsed() >= electron::PLACE_EVERY) {
+        // (A page host's window is never shown: asked as seldom as its place, `electron::PLACE_EVERY`. So is any window's but on
+        // Windows, where the answer follows the window: elsewhere it is the first screen's, and macOS asks its window server for
+        // it, which this thread waited for at each picture.)
+        if args.view_out.is_none() && cfg!(windows) || screen_asked.is_none_or(|t| t.elapsed() >= electron::PLACE_EVERY) {
             (screen_asked, on_screen) = (Some(Instant::now()), screen::Screen::of(e, window));
         }
         let screen_changed = screen::give(&mut view, on_screen, pixels_per_unit, scale);
