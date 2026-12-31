@@ -83,4 +83,4 @@ For example, a shop that modifies a LilyFrame server its customers use online ca
 
 The revenue limit applies only to Community. Earlier grants remain in effect for the versions they cover. [LilyFrame Studio](studio/README.md#license) follows the same three options. Nano, third-party material and other exceptions have separate terms.
 
-The code does not take outside changes for now; reports, ideas and what you build around LilyFrame are welcome. See [how to help](CONTRIBUTING.md), [CLA 2.1](CLA.md), the [corporate schedule](LICENSES/Corporate-CLA.md) and the [release checklist](LICENSES/Review.md).
+The code does not take outside changes for now; reports, ideas and what you build around LilyFrame are welcome. See [how to help](CONTRIBUTING.md), [CLA 2.2](CLA.md), the [corporate schedule](LICENSES/Corporate-CLA.md) and the [release checklist](LICENSES/Review.md).

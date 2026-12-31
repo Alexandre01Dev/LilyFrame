@@ -1,4 +1,4 @@
-// from: 7fde261f
+// from: aa871b2f
 include std.dom;
 import site.{Page, Lead, Xref};
 
@@ -31,7 +31,7 @@ export fun App(): Node {
         <h2>Quels fichiers sont couverts ?</h2>
         <p>Les projets LilyFrame, dont Studio, FrogLight, Embed, Unbound Web et Unbound Browser, suivent ces règles pour les versions qui les adoptent. Consultez la <a href="site:scope">licence de la version</a> et la <a href="site:exclusions">liste des exceptions</a>. Froglet et les composants tiers gardent leurs propres licences. Nano reste privé. Les versions antérieures conservent leurs conditions d’origine.</p>
         <h2>Faut-il signer un accord pour contribuer ?</h2>
-        <p>Le code de LilyFrame et d’Unbound ne reçoit pas de changements de l’extérieur pour l’instant. Les problèmes signalés, les idées et ce que vous créez autour sont les bienvenus, sans aucun accord. Quand le code s’ouvrira, vous garderez vos droits d’auteur : consultez <a href="site:contributor">l’accord de contribution 2.1</a> et, si une organisation détient les droits, <a href="site:corporate-contributor">son annexe pour les entreprises</a>. Aucune signature n’est nécessaire pour utiliser l’AGPLv3, signaler un problème ou créer votre propre copie.</p>
+        <p>Le code de LilyFrame et d’Unbound ne reçoit pas de changements de l’extérieur pour l’instant. Les problèmes signalés, les idées et ce que vous créez autour sont les bienvenus, sans aucun accord. Quand le code s’ouvrira, vous garderez vos droits d’auteur : consultez <a href="site:contributor">l’accord de contribution 2.2</a> et, si une organisation détient les droits, <a href="site:corporate-contributor">son annexe pour les entreprises</a>. Aucune signature n’est nécessaire pour utiliser l’AGPLv3, signaler un problème ou créer votre propre copie.</p>
         <p>Pour une question de distribution, de maintenance ou de support, <Xref page="enterprise">demandez un devis</Xref>. Le contrat signé précise les engagements.</p>
     </Page>;
 }
