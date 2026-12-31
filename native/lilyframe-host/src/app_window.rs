@@ -462,9 +462,31 @@ pub fn hears_its_page(on: bool) {
     BORDERLESS_WINDOW.store(on, Ordering::Relaxed);
 }
 
-/// What the page's own logic sends on the channel `window`: `minimize`, `maximize` (and back), `close`. False where the window
-/// is not borderless (it has its buttons), and for any other word: the message goes where the others go.
+/// Whether the page's own logic may open the inspector, and whether it asked to since the last time.
+static OPENS_INSPECTOR: AtomicBool = AtomicBool::new(false);
+static INSPECTOR_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// `on`: this is an application whose manifest says `"inspector": true` (docs/inspector.md, "An optional module"): its page may
+/// give the user a button beside F12. (Only an application's own native logic sends on `window`: a page of the web that is shown
+/// in it, or in a view of its own, runs in another process, whose words go elsewhere.)
+pub fn may_open_inspector(on: bool) {
+    OPENS_INSPECTOR.store(on, Ordering::Relaxed);
+}
+
+/// Whether the inspector is to be opened, or closed when it is open: asked by the page since the last time.
+pub fn inspector_asked() -> bool {
+    INSPECTOR_ASKED.swap(false, Ordering::Relaxed)
+}
+
+/// What the page's own logic sends on the channel `window`: `minimize`, `maximize` (and back), `close`, and `inspector`
+/// (`may_open_inspector`). False where the window is not borderless (it has its buttons), and for any other word: the message goes
+/// where the others go.
 pub fn ask(what: &str) -> bool {
+    if what == "inspector" {
+        let may = OPENS_INSPECTOR.load(Ordering::Relaxed);
+        INSPECTOR_ASKED.fetch_or(may, Ordering::Relaxed);
+        return may;
+    }
     let kind = match what {
         "minimize" => MINIMIZE,
         "maximize" => MAXIMIZE,
@@ -794,6 +816,16 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_application_that_says_so_opens_the_inspector_from_its_page() {
+        assert!(!ask("inspector") && !inspector_asked(), "no application says so by default");
+        may_open_inspector(true);
+        assert!(ask("inspector") && ask("inspector"));
+        assert!(inspector_asked() && !inspector_asked(), "asked once, whatever the number of presses in a frame");
+        may_open_inspector(false);
+        assert!(!ask("inspector") && !inspector_asked());
+    }
 
     #[test]
     fn a_borderless_window_has_no_button_and_hears_its_page() {

@@ -4194,6 +4194,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         None if packaged => inspector::Access::Off,
         None => inspector::Access::Keys,
     });
+    // (A button of the application's own page opens it too, where its manifest says `true`, and nothing else does.)
+    let by_its_manifest = view.app_window.as_ref().and_then(|a| a.manifest.inspector.as_ref()).and_then(inspector::Access::read);
+    lilyframe_host::app_window::may_open_inspector(
+        (packaged || args.app) && electron_start.is_none() && args.view_out.is_none() && by_its_manifest == Some(inspector::Access::Keys),
+    );
     // Agents (--inspect-port): the endpoint's address printed with its token, which only who started FrogLight sees,
     // and written to agent.json, where the MCP bridge (scripts/inspector-mcp.py) finds it.
     if let Some(port) = args.inspect_port {
@@ -6811,6 +6816,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // An app's title bar and the window's: regions, buttons' states, title.
         let told = app_chrome.sync(e, window, &mut view, scale);
+        if lilyframe_host::app_window::inspector_asked() {
+            inspector.command("{\"op\":\"toggleDevTools\"}");
+            settle = settle.max(1);
+        }
         if app_chrome.does_what_is_asked(e, window) {
             if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
                 s.asked_to_go(w, &mut view, true);

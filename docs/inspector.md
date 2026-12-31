@@ -349,7 +349,13 @@ that draws its own document (below) needs the feature.
   outright, also gives the window its keys.
 
 An inspector that is `off` or closed costs a frame one test and holds no page: its UI is loaded the first time it opens.
-A page cannot open, close or point the inspector: these commands are taken from the program's link alone.
+A page cannot open, close or point the inspector: these commands are taken from the program's link alone. One exception: an
+application whose manifest says `"inspector": true`, for its own page's Froglet logic. `send("window", "inspector")` opens the
+inspector, or closes it: a button beside F12. A page of the web that the application shows has no such channel, and is not what
+the inspector looks at.
+
+Its panel is a page with scripts: an application that opens it carries the scripts' library, whether its own page has scripts or
+not (`--modular` sees to it).
 
 ## Several pages
 
