@@ -74,6 +74,8 @@ mod performance;
 #[cfg(target_os = "macos")]
 mod no_window;
 #[cfg(target_os = "macos")]
+mod meanwhile;
+#[cfg(target_os = "macos")]
 mod page_wait;
 mod webview;
 mod renderer;
@@ -4037,6 +4039,14 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     } else {
         None
     };
+    // The window's size as the compositor last had it, and its pixels a point; a page's picture is shown when it comes, the
+    // loop asleep or not (meanwhile.rs). (FROGLIGHT_MEANWHILE=0: at the loop's next turn, to compare.)
+    #[cfg(target_os = "macos")]
+    let mut views_in = ((0.0f32, 0.0f32), 1.0f32);
+    #[cfg(target_os = "macos")]
+    if compositor.is_some() && std::env::var_os("FROGLIGHT_MEANWHILE").is_none_or(|v| v != "0") {
+        lilyframe_host::view_link::on_picture(meanwhile::came);
+    }
     // A frame drawn anyway every half second at rest, for anything that changes without saying so; presented only if
     // it changed the picture (`shown`).
     let heartbeat_every = Duration::from_millis(500);
@@ -5445,6 +5455,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             let news = v.poll_remotes();
             c.update(v, news, (ww as f32, wh as f32), px);
+            views_in = ((ww as f32, wh as f32), px);
             // (A view moved off what the strip at rest does not show: the window's page drawn whole again.)
             if window_rest.as_mut().is_some_and(|r| r.turn(c.uncovered_top(), Instant::now())) {
                 shown = None;
@@ -6013,8 +6024,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             // (A picture waits for the screen: drawn as soon as it has room.)
             #[cfg(windows)]
             let waited = undrawn && screen_room.wait_with_input(until.as_millis().max(1) as u32);
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             let waited = false;
+            #[cfg(target_os = "macos")]
+            meanwhile::sleep(&mut || show_pages(&mut compositor, &mut view_pages, views_in), || wait_for_input_for(e, until));
+            #[cfg(not(target_os = "macos"))]
             if !waited {
                 wait_for_input_for(e, until);
             }
@@ -6056,7 +6070,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             owed = Some(owed.map_or(now + wait, |t| t.min(now + wait)));
             let wait = script_wake.map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
             let waiting = Instant::now();
-            wait_for_input_for(e, wait.max(Duration::from_micros(300)));
+            meanwhile::sleep(&mut || show_pages(&mut compositor, &mut view_pages, views_in), || wait_for_input_for(e, wait.max(Duration::from_micros(300))));
             times.waited += ms_since(waiting, Instant::now());
             continue;
         }
@@ -7793,6 +7807,18 @@ fn screen_step(_e: &Engine, _window: i32) -> Duration {
         return Duration::from_secs_f32(1.0 / hz);
     }
     FRAME_STEP
+}
+
+/// The pictures the views' page hosts have sent, shown now, in a window as large as it last was. (What else they said is
+/// kept for the loop's turn, which their link wakes.)
+#[cfg(target_os = "macos")]
+fn show_pages(compositor: &mut Option<view_surface::Compositor>, pages: &mut Option<lilyframe_host::view_pages::ViewPages>, (size, px): ((f32, f32), f32)) {
+    if let (Some(c), Some(v)) = (compositor.as_mut(), pages.as_mut())
+        && size.0 > 0.0
+    {
+        let news = v.poll_remotes();
+        c.update(v, news, size, px);
+    }
 }
 
 /// `wait_for_input` for a time finer than a millisecond where the system's wait takes one (a beat of 8.3 ms).
