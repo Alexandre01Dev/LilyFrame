@@ -4,6 +4,7 @@ include std.math as math;
 import sums.{mix, held, sine, cosine, px, Spring};
 import stage.{stage, Stage, style};
 import words.{tr, say};
+import bar.{framed};
 import sound.{sfx};
 import frog.{Seated, Frog, Pose};
 
@@ -19,9 +20,13 @@ var comes: List<Spring> = [];
 var hop: Spring = Spring(v: 0.0, stiff: 230.0, slow: 9.0);
 
 fun says(i: Int): String { return if (i == 0) tr(fr: "Le moteur", en: "The engine") else if (i == 1) tr(fr: "Le langage de cette visite", en: "The language of this tour") else tr(fr: "Le site", en: "The site"); }
-fun Place(i: Int): Node { return <a class={s.place} data-line="" href={"https://" + PLACES[i]} target="_blank" rel="noopener"><span class={s.what}>{says(i)}</span><b class={s.address}>{PLACES[i]}</b></a>; }
+/// (The application cannot open the visitor's own browser yet: there the addresses are only read, and copied.)
+fun Place(i: Int): Node {
+    if (framed()) { return <div class={s.place(read: true)} data-press="" data-line=""><span class={s.what}>{says(i)}</span><b class={s.address}>{PLACES[i]}</b></div>; }
+    return <a class={s.place} data-line="" href={"https://" + PLACES[i]} target="_blank" rel="noopener"><span class={s.what}>{says(i)}</span><b class={s.address}>{PLACES[i]}</b></a>;
+}
 export fun End(): Node {
-    return <section class={s.end}>
+    return <section class={s.end} data-hold="">
         <div class={s.her} data-end-frog="" id="lily-frog-end"><Seated/></div>
         <div class={s.words}>
             <h2 class={s.title} data-line="">{tr(fr: "C’était LilyFrame.", en: "That was LilyFrame.")}</h2>
