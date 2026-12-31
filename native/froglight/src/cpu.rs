@@ -2232,7 +2232,7 @@ pub fn run(args: Args, bundle: &str) -> Result<(), String> {
                         loaded_sent = true;
                         lilyframe_host::electron::send_event("{\"ev\":\"did-finish-load\"}");
                     }
-                    w.set_budget(250);
+                    w.set_budget(lilyframe_host::scripts::ENTRY_MS);
                     println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
                     crate::trace("scripts started");
                     (dom, bytecode) = (None, Vec::new());

@@ -163,6 +163,8 @@ lfjs *lfjs_new_in_port_hub(lfjs_host host, void *user, size_t memory_limit, size
 int lfjs_new_page(lfjs *js, lfjs_host host, void *user, int realm);
 int lfjs_enter_page(lfjs *js, int page);
 void lfjs_free_page(lfjs *js, int page);
+/* How long an entry point's script may run, in milliseconds of a processor given to its thread (0: for ever). What it waits, for
+ * the user, for the host or for a processor on a machine at work, is not counted. */
 void lfjs_set_budget(lfjs *js, uint32_t milliseconds);
 int lfjs_eval(lfjs *js, const char *code, size_t length, const char *filename, int module);
 int lfjs_call(lfjs *js, const char *name, const char *arg, size_t length);

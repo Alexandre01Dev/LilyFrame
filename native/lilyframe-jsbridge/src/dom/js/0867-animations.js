@@ -1415,21 +1415,25 @@
     drives ??= hostCall('anim.driven', '') === '1';
     if (!drives) return;
     forceLayout();
-    const list = hostJson('anim.list', '{}');
+    // (Those that go along one, or may, alone: `al`, the timeline and its range, as the page's compiler has them. A host of before
+    // gives every animation of the page and says none of it: the style of those that last a second is asked for then, and at each
+    // scroll, three times a frame, that was a computed style of each.)
+    const list = hostJson('anim.list', '{"driven":1}');
+    drivenStyles.clear();
     if (!Array.isArray(list)) return;
     const seen = new Set();
     for (const l of list) {
-      const owner = l && l.k === 'a' ? N.byHostId(+l.i) : 0;
+      const owner = l && l.k === 'a' && (l.al || +l.t.d === 1000) ? N.byHostId(+l.i) : 0;
       if (!owner) continue;
-      const element = wrap(owner), style = getComputedStyle(element, l.p || undefined);
+      const style = l.al ? null : getComputedStyle(wrap(owner), l.p || undefined);
       const nth = (name, initial) => { const all = splitValue(style.getPropertyValue(name) || initial, ','); return all[(+l.x || 0) % all.length].trim(); };
-      const timeline = nth('animation-timeline', 'auto');
+      const [timeline, from, to] = l.al || [nth('animation-timeline', 'auto'), nth('animation-range-start', 'normal'), nth('animation-range-end', 'normal')];
       if (timeline === 'auto' || timeline === 'none') continue;
       seen.add(l.u);
       const wrapper = cssWrappers.get(l.u);
       if (wrapper && anims.get(wrapper).css.controlled) continue;
       const total = (+l.t.d || 0) * (l.t.n === null ? 1 : +l.t.n);
-      const part = partOfTimeline(owner, timeline, nth('animation-range-start', 'normal'), nth('animation-range-end', 'normal'));
+      const part = partOfTimeline(owner, timeline, from, to);
       // (A timeline without a scroll gives no time: before the start, where only a fill backwards shows.)
       const time = part === null ? -1 : Math.max(-1, Math.min(2, part)) * total;
       if (drivenTimes.get(l.u) === time) continue;
@@ -1438,7 +1442,16 @@
     }
     for (const uid of [...drivenTimes.keys()]) if (!seen.has(uid)) drivenTimes.delete(uid);
   }
-  const scrollsAlong = (id, down) => /auto|scroll|hidden/.test(getComputedStyle(wrap(id)).getPropertyValue(down ? 'overflow-y' : 'overflow-x'));
+  // A property of an element, asked once while the animations are told where they are: no script runs meanwhile, and those of a
+  // page go along the same few boxes.
+  const drivenStyles = new Map();
+  function drivenStyle(id, name) {
+    const key = id + ' ' + name;
+    let value = drivenStyles.get(key);
+    if (value === undefined) drivenStyles.set(key, value = getComputedStyle(wrap(id)).getPropertyValue(name));
+    return value;
+  }
+  const scrollsAlong = (id, down) => /auto|scroll|hidden/.test(drivenStyle(id, down ? 'overflow-y' : 'overflow-x'));
   const pageRoot = () => idOf(documentObject.documentElement);
   // The nearest box around an element that scrolls, the page's when none does.
   function scrollerOf(id, down) {
@@ -1446,8 +1459,8 @@
     return pageRoot();
   }
   const goesDown = (axis, id) => {
-    const across = getComputedStyle(wrap(id)).writingMode.startsWith('horizontal');
-    return axis === 'y' || (axis !== 'x' && (axis === 'inline') !== across);
+    if (axis === 'x' || axis === 'y') return axis === 'y';
+    return (axis === 'inline') !== drivenStyle(id, 'writing-mode').startsWith('horizontal');
   };
   // How far a box is scrolled, how far it can be, and how much of it shows.
   function scrollOf(id, down) {

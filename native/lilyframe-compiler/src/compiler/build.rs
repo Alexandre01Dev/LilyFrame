@@ -3848,12 +3848,14 @@ impl Compilation {
             // (One of no duration has its start until its delay is over and its end from then on, as its fill keeps them:
             // `animation-duration: 0s` under reduced motion leaves what fades in shown.)
             let mut timing = lists.timing(i);
+            let mut along = None;
             // (Along a timeline that is not the clock's, or along none: at rest, `Animation::DRIVEN` from its start to its
             // end, until its page's side says where it is, 0867-animations.js.)
             if let Some(timeline) = timelines.get(i % timelines.len().max(1)).filter(|timeline| *timeline != "auto") {
                 if timeline == "none" {
                     continue;
                 }
+                along = Some(Box::new(self.along(&of, before, parent, i)));
                 timing.duration = crate::motion::DRIVEN;
                 timing.iterations = if timing.iterations.is_finite() { timing.iterations } else { 1.0 };
                 (timing.delay, timing.paused) = (0.0, true);
@@ -3944,6 +3946,7 @@ impl Compilation {
                 easing: Easing::linear(),
                 discrete,
                 gaps: crate::motion::gaps_of(&keys),
+                along,
             });
         }
         self.keep_animations(&of, result.as_ref());
@@ -3958,6 +3961,17 @@ impl Compilation {
             Some((0, value)) => crate::motion::list(&super::lower_invariant(&value)),
             _ => Vec::new(),
         }
+    }
+
+    /// What the animation of that place in the list goes along, as a script would be told: its page's side asks at each scroll and
+    /// each change of the layout, and each answer computed the element again.
+    fn along(&mut self, of: &Animated, c: &Computed, parent: &Computed, place: usize) -> crate::motion::Along {
+        let mut nth = |name: &str, initial: &str| {
+            let told = self.resolved_one(of.element, of.pseudo, c, parent, name);
+            let all = crate::motion::top_level(if told.is_empty() { initial } else { &told }, ',');
+            all[place % all.len()].trim().to_string()
+        };
+        crate::motion::Along { timeline: nth("animation-timeline", "auto"), from: nth("animation-range-start", "normal"), to: nth("animation-range-end", "normal") }
     }
 
     /// The registered custom properties of these keyframes that something reads its host does not move by itself (a
@@ -4149,6 +4163,7 @@ impl Compilation {
                 easing: Easing::linear(),
                 discrete: Vec::new(),
                 gaps: Vec::new(),
+                along: None,
             });
         }
         (!out.is_empty()).then_some(out)
@@ -4539,6 +4554,7 @@ impl Compilation {
                 easing: timing.easing.clone(),
                 discrete: Vec::new(),
                 gaps: crate::motion::gaps_of(&keys),
+                along: None,
             });
         }
         Ok(effect)
