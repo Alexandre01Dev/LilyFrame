@@ -148,13 +148,15 @@
     return true;
   };
   // A form of an application's own page: what it holds goes in its address, and that page opens. A file takes no body: what
-  // a `post` holds is dropped there, as in Chromium.
+  // a `post` holds is dropped there, as in Chromium. (A page of the web's: a script's address alone, which runs in the page. The
+  // others are its browser's to send.)
   followForm = (form, submitter) => {
-    if (networkPage || !isConnected(form)) return;
+    if (!isConnected(form)) return;
     const of = saidOf(form, submitter), method = asciiLower(of('method', 'get'));
     if (method === 'dialog') return;
     let url;
     try { url = new URL(of('action', '') || currentURL(), documentBaseURL(N.owner(form))); } catch { return; }
+    if (networkPage && !isScriptAddress(url.href)) return;
     if (method === 'post') {
       if (isWebAddress(url.href)) { hostCall('console', ['warn', `A form was not sent to ${url.origin}: a page of an application posts with fetch().`]); return; }
     } else if (!isScriptAddress(url.href)) {
