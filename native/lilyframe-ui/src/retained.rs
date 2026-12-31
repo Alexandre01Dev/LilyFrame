@@ -1514,6 +1514,8 @@ impl UiDocument {
                 vec(&self.inserted_by_op) + vec(&self.inserted) + vec(&self.commands),
             ),
             ("lines", self.kept_lines.borrow().heap_bytes()),
+            ("changes", self.changes.heap_bytes() + vec(&self.text_weights)),
+            ("stretches", self.stretches.borrow().heap_bytes()),
         ];
         report.extend(self.engine.heap_report());
         report
@@ -1809,6 +1811,12 @@ pub struct UiDocument {
     pub(crate) settling: usize,
     /// How far down and up each slot's subtree reaches, for the scene and document revisions it was found at.
     pub(crate) extents: std::cell::RefCell<paint::Extents>,
+    /// When each slot last changed, and the bytes of its text (`command_budget`), with the document's.
+    pub(crate) changes: changes::Changes,
+    text_weights: Vec<u32>,
+    pub(crate) text_weight: usize,
+    /// The parts of the display list the last paints gave alike (`paint::Stretches`).
+    pub(crate) stretches: std::cell::RefCell<paint::Stretches>,
     /// How far the boxes asked about scroll (`scroll`), by slot, for one scene and document revision: a host asks at
     /// each frame, and each answer walks all the box holds.
     scroll_rooms: std::cell::RefCell<(u64, u64, Vec<(u32, scroll::Range)>)>,
@@ -1975,6 +1983,10 @@ impl UiDocument {
             paint_scale: std::cell::Cell::new(1.0),
             settling: 0,
             extents: std::cell::RefCell::default(),
+            changes: changes::Changes::default(),
+            text_weights: Vec::new(),
+            text_weight: 0,
+            stretches: std::cell::RefCell::default(),
             scroll_rooms: std::cell::RefCell::new((u64::MAX, u64::MAX, Vec::new())),
             run_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             kept_lines: std::cell::RefCell::default(),
@@ -2773,6 +2785,9 @@ impl UiDocument {
         self.reserved = 0;
         give_back(&mut self.slots);
         give_back(&mut self.marks);
+        give_back(&mut self.text_weights);
+        self.changes.give_back();
+        *self.stretches.get_mut() = paint::Stretches::default();
         self.styles.trim_idle();
         self.texts.trim();
         self.labels.trim();
@@ -3878,6 +3893,7 @@ impl UiDocument {
             self.document_revision = pending.document_revision;
             self.scene_revision = pending.scene_revision;
             self.staging = false;
+            self.note_changes();
             // Offsets past how far their nodes scroll now come back; removed nodes' go.
             self.clamp_scrolls();
             self.touched.clear();
@@ -5259,7 +5275,10 @@ struct Placement {
     stuck: (f64, f64),
 }
 
+mod changes;
 mod paint;
+#[cfg(test)]
+pub(crate) use paint::AsInAProgram;
 mod parts;
 #[cfg(test)]
 mod perf_tests;
