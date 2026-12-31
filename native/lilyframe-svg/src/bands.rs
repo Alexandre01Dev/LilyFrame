@@ -98,6 +98,14 @@ fn workers() -> Option<&'static (Sender<Job>, usize)> {
         .as_ref()
 }
 
+/// How many threads a long step of a picture that no other thread draws may take (a wide blur), the caller's among them.
+pub(crate) fn threads() -> usize {
+    if IN_BAND.get() || cfg!(target_family = "wasm") || std::env::var("LF_SVG_BANDS").is_ok_and(|v| v == "0") {
+        return 1;
+    }
+    (std::thread::available_parallelism().map_or(1, |n| n.get()) / 2).clamp(1, MOST)
+}
+
 /// `f`, whose pictures this thread draws by itself, whatever their size.
 pub(crate) fn alone<R>(f: impl FnOnce() -> R) -> R {
     let before = IN_BAND.replace(true);

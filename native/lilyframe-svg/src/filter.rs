@@ -125,50 +125,92 @@ fn offset(img: &Image, r: &Region, dx: f32, dy: f32) -> Image {
 /// for a kernel of 3e12 taps (and 24 TB), 2e5 blocked 13 s on 64 by 64 pixels.
 const MAX_SIGMA: f32 = 532.0;
 
-/// A separable Gaussian of σ pixels along x and y (σ at most `MAX_SIGMA`); only the taps inside the region are summed,
-/// in the kernel's order (those outside add nothing).
+/// The taps of a Gaussian of σ pixels (σ at most `MAX_SIGMA`), from -3 σ to 3 σ.
+fn kernel(sigma: f32) -> Vec<f32> {
+    let sigma = if sigma.is_finite() { sigma.min(MAX_SIGMA) } else { 0.0 };
+    if sigma < 0.05 {
+        return vec![1.0];
+    }
+    let radius = (sigma * 3.0).ceil() as i64;
+    let mut k: Vec<f32> = (-radius..=radius).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let sum: f32 = k.iter().sum();
+    k.iter_mut().for_each(|v| *v /= sum);
+    k
+}
+
+/// `out` and `tap` times `from`, pixel by pixel.
+fn add_tap(out: &mut [[f32; 4]], from: &[[f32; 4]], tap: f32) {
+    out.as_flattened_mut().iter_mut().zip(from.as_flattened()).for_each(|(o, p)| *o += p * tap);
+}
+
+/// A separable Gaussian of σ pixels along x and y; only the taps inside the region are summed, in the kernel's order (those
+/// outside, and those where nothing is drawn, add nothing). A tap is added to a whole run of pixels before the next one: the
+/// sums of each pixel are the same, in the same order. (Pixel after pixel, a σ of 76 pixels over 1760 by 1600 read 457 taps
+/// twice for each of them, the second time down columns no cache holds: 19 s for one circle.)
 fn blur(img: &Image, r: &Region, sx: f32, sy: f32) -> Image {
-    let kernel = |sigma: f32| -> Vec<f32> {
-        let sigma = if sigma.is_finite() { sigma.min(MAX_SIGMA) } else { 0.0 };
-        if sigma < 0.05 {
-            return vec![1.0];
-        }
-        let radius = (sigma * 3.0).ceil() as i64;
-        let mut k: Vec<f32> = (-radius..=radius).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
-        let sum: f32 = k.iter().sum();
-        k.iter_mut().for_each(|v| *v /= sum);
-        k
-    };
+    /// The columns summed together: what 1,000 rows have of them stays in the cache.
+    const COLUMNS: usize = 128;
     let (w, h) = (r.w, r.h);
-    let pass = |src: &[[f32; 4]], k: &[f32], horizontal: bool| -> Vec<[f32; 4]> {
-        let radius = (k.len() / 2) as i64;
-        let mut out = vec![[0.0f32; 4]; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                let mut acc = [0.0f32; 4];
-                // The taps that land in the region: o from -radius to radius, at x + o (or y + o) in [0, w) (or [0, h)).
-                let at = if horizontal { x as i64 } else { y as i64 };
-                let size = if horizontal { w as i64 } else { h as i64 };
-                let first = (radius - at).max(0) as usize;
-                let last = ((radius + size - at).min(k.len() as i64)).max(0) as usize;
-                for (j, &kv) in k.iter().enumerate().take(last).skip(first) {
-                    let o = j as i64 - radius;
-                    let (xx, yy) = if horizontal { (x as i64 + o, y as i64) } else { (x as i64, y as i64 + o) };
-                    if xx < 0 || yy < 0 || xx >= w as i64 || yy >= h as i64 {
-                        continue;
-                    }
-                    let p = src[yy as usize * w + xx as usize];
-                    for c in 0..4 {
-                        acc[c] += p[c] * kv;
-                    }
+    let (across, down) = (kernel(sx), kernel(sy));
+    let drawn = |p: &[f32; 4]| *p != [0.0; 4];
+    // Where each row has something, then where the picture has once it is spread across.
+    let runs: Vec<_> = img.px.chunks_exact(w).map(|row| row.iter().position(drawn).map_or(0..0, |from| from..row.iter().rposition(drawn).map_or(w, |last| last + 1))).collect();
+    let told = runs.iter().filter(|run| !run.is_empty());
+    let (Some(left), Some(right)) = (told.clone().map(|run| run.start).min(), told.map(|run| run.end).max()) else { return r.blank() };
+    let reach = across.len() / 2;
+    let columns = left.saturating_sub(reach)..(right + reach).min(w);
+    let spread = by_rows(w, h, across.len(), |rows, out| {
+        for (y, out) in rows.zip(out.chunks_exact_mut(w)) {
+            let (row, run) = (&img.px[y * w..][..w], &runs[y]);
+            for (j, &tap) in across.iter().enumerate() {
+                let (first, last) = ((run.start + reach).saturating_sub(j), (run.end + reach).saturating_sub(j).min(w));
+                if first < last {
+                    add_tap(&mut out[first..last], &row[first + j - reach..last + j - reach], tap);
                 }
-                out[y * w + x] = acc;
             }
         }
-        out
-    };
-    let horizontal = pass(&img.px, &kernel(sx), true);
-    Image { px: pass(&horizontal, &kernel(sy), false) }
+    });
+    let reach = down.len() / 2;
+    let px = by_rows(w, h, down.len(), |rows, out| {
+        for from in columns.clone().step_by(COLUMNS) {
+            let these = from..(from + COLUMNS).min(columns.end);
+            for (y, out) in rows.clone().zip(out.chunks_exact_mut(w)) {
+                for (j, &tap) in down.iter().enumerate() {
+                    if let Some(at) = (y + j).checked_sub(reach).filter(|&at| at < h && !runs[at].is_empty()) {
+                        add_tap(&mut out[these.clone()], &spread[at * w..][these.clone()], tap);
+                    }
+                }
+            }
+        }
+    });
+    Image { px }
+}
+
+/// A picture of `w`×`h` pixels, blank, whose rows `draw` fills some at a time: by several threads when there are enough pixels
+/// and taps for them.
+fn by_rows(w: usize, h: usize, taps: usize, draw: impl Fn(std::ops::Range<usize>, &mut [[f32; 4]]) + Sync) -> Vec<[f32; 4]> {
+    const WORTH_THREADS: usize = 4_000_000;
+    let mut px = vec![[0.0f32; 4]; w * h];
+    let threads = if w * h * taps < WORTH_THREADS { 1 } else { bands::threads().min(h) };
+    if threads < 2 {
+        draw(0..h, &mut px);
+        return px;
+    }
+    // (A few more parts than threads: some have more to add than others.)
+    let rows = h.div_ceil(threads * 4);
+    {
+        let parts = std::sync::Mutex::new(px.chunks_mut(rows * w).enumerate());
+        let work = || loop {
+            let next = parts.lock().unwrap_or_else(|e| e.into_inner()).next();
+            let Some((i, part)) = next else { return };
+            draw(i * rows..((i + 1) * rows).min(h), part);
+        };
+        std::thread::scope(|scope| {
+            (1..threads).for_each(|_| drop(scope.spawn(work)));
+            work();
+        });
+    }
+    px
 }
 
 fn color_matrix(img: &Image, kind: &str, values: &[f64]) -> Image {
@@ -423,5 +465,83 @@ impl Context<'_> {
         }
         region.composite(&last, canvas, opacity, clip);
         true
+    }
+}
+
+#[cfg(test)]
+mod blur_tests {
+    use super::*;
+
+    /// The Gaussian as it is written, one pixel after the other: what `blur` was until 31 December 2026.
+    fn summed_pixel_by_pixel(img: &Image, r: &Region, sx: f32, sy: f32) -> Image {
+        let (w, h) = (r.w, r.h);
+        let pass = |src: &[[f32; 4]], k: &[f32], horizontal: bool| -> Vec<[f32; 4]> {
+            let radius = (k.len() / 2) as i64;
+            let mut out = vec![[0.0f32; 4]; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let mut acc = [0.0f32; 4];
+                    // The taps that land in the region: o from -radius to radius, at x + o (or y + o) in [0, w) (or [0, h)).
+                    let at = if horizontal { x as i64 } else { y as i64 };
+                    let size = if horizontal { w as i64 } else { h as i64 };
+                    let first = (radius - at).max(0) as usize;
+                    let last = ((radius + size - at).min(k.len() as i64)).max(0) as usize;
+                    for (j, &kv) in k.iter().enumerate().take(last).skip(first) {
+                        let o = j as i64 - radius;
+                        let (xx, yy) = if horizontal { (x as i64 + o, y as i64) } else { (x as i64, y as i64 + o) };
+                        if xx < 0 || yy < 0 || xx >= w as i64 || yy >= h as i64 {
+                            continue;
+                        }
+                        let p = src[yy as usize * w + xx as usize];
+                        for c in 0..4 {
+                            acc[c] += p[c] * kv;
+                        }
+                    }
+                    out[y * w + x] = acc;
+                }
+            }
+            out
+        };
+        let horizontal = pass(&img.px, &kernel(sx), true);
+        Image { px: pass(&horizontal, &kernel(sy), false) }
+    }
+
+    /// Whatever is drawn, whatever its region and however wide the blur, the same picture to the bit.
+    #[test]
+    fn a_blur_summed_by_runs_is_the_gaussian_to_the_bit() {
+        let mut seed = 7_u32;
+        let mut next = |most: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % most
+        };
+        for n in 0..60 {
+            let (w, h) = (1 + next(90), 1 + next(70));
+            let region = Region { x0: 0, y0: 0, w, h, local: IDENTITY, linear: false };
+            let mut img = region.blank();
+            // (Nothing, some pixels, a rectangle.)
+            for _ in 0..next(5) {
+                img.px[next(w * h)] = std::array::from_fn(|_| next(1000) as f32 / 1000.0);
+            }
+            if n % 3 == 0 {
+                let (left, top) = (next(w), next(h));
+                let (right, bottom) = (left + 1 + next(w - left), top + 1 + next(h - top));
+                (top..bottom).for_each(|y| img.px[y * w + left..y * w + right].fill([0.3, 0.11, 0.7, 0.9]));
+            }
+            let sigma = |n: usize| [0.0, 0.04, 0.5, 2.3, 11.0, 40.0, f32::INFINITY, 1e12][n];
+            let (sx, sy) = (sigma(next(8)), sigma(next(8)));
+            let (now, was) = (blur(&img, &region, sx, sy), summed_pixel_by_pixel(&img, &region, sx, sy));
+            assert!(now.px.iter().zip(&was.px).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)), "{w}x{h}, {sx} by {sy}");
+        }
+    }
+
+    /// One large enough for several threads.
+    #[test]
+    fn a_blur_by_several_threads_is_the_same() {
+        let region = Region { x0: 0, y0: 0, w: 260, h: 210, local: IDENTITY, linear: false };
+        let mut img = region.blank();
+        (50..160).for_each(|y| img.px[y * 260 + 70..y * 260 + 70 + y].fill([0.3, y as f32 / 300.0, 0.7, 0.9]));
+        assert!(260 * 210 * kernel(17.0).len() > 4_000_000);
+        let (now, was) = (blur(&img, &region, 17.0, 12.0), summed_pixel_by_pixel(&img, &region, 17.0, 12.0));
+        assert!(now.px.iter().zip(&was.px).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
     }
 }
