@@ -116,12 +116,14 @@ def main(program, page):
             assert ('/last' in server.seen) is comes, (host, server.seen, text)
             assert (heard[-1]['url'] == there) is comes and heard[-1]['back'] is comes, heard
 
-        # A page that draws nothing has a white picture under its address, never the one of the page before it.
+        # A page that never answers has a white picture under its address, or its own first one, never that of the page before it.
         server = Server()
         PAGES.update(leaves=f'<style>html{{background:rgb(255,0,0)}}</style><script>setTimeout(() => location.href = "{server.at("/never")}", 1500)</script>',
-                     never='<style>html{background:rgb(255,0,0)}</style><script>for (;;);</script>')
+                     never='<style>html{background:rgb(0,128,0)}</style><script>for (;;);</script>')
         text, heard = run(server.at('/leaves'), '--web-views-near', '--wait', '1200', '--shot', shot.with_name('before.bmp'), '--wait', '8500')
-        assert heard[-1]['url'] == server.at('/never') and near(pixel(shot, 200, 160), (255, 255, 255)), (heard, pixel(shot, 200, 160))
+        assert heard[-1]['url'] == server.at('/never') and not near(pixel(shot, 200, 160), RED), (heard, pixel(shot, 200, 160))
+        # What each was compiled in comes with its own address.
+        assert [h['url'] for h in heard if 'compiled' in h] == [server.at('/leaves'), server.at('/never')], heard
         PAGES.clear()
 
         # Turned, it takes no pointer: our page does.

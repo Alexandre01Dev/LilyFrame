@@ -51,6 +51,11 @@ pub enum News {
 pub struct Page {
     site: crate::web::Site,
     address: String,
+    /// The document there is not shown yet, nor its address said; how it was compiled waits for that.
+    unsaid: bool,
+    compiled: Option<Compiled>,
+    /// It is not all there: on its way, or its scripts have not run.
+    loading: bool,
     busy: bool,
 }
 
@@ -70,7 +75,7 @@ impl Page {
     /// this machine, may be reached; never for what a user is given.
     pub fn new(shower: &Shower, window: Window, wake: Arc<dyn Fn() + Send + Sync>, near: bool) -> Result<Page, String> {
         let site = crate::web::Site::apart(shower.0.clone(), FOLDERS, window, wake, near)?;
-        Ok(Page { site, address: String::new(), busy: false })
+        Ok(Page { site, address: String::new(), unsaid: false, compiled: None, loading: false, busy: false })
     }
 
     /// Goes to an address of the web, and to nothing else.
@@ -107,15 +112,26 @@ impl Page {
         for said in turned.said {
             match said {
                 Said::Address(address) => {
+                    self.unsaid = false;
                     if address != self.address {
                         self.address.clone_from(&address);
                         news.push(News::Address(address));
                     }
+                    news.extend(self.compiled.take().map(News::Compiled));
                 }
                 // (The first one comes with the page.)
-                Said::Title(title) | Said::Loaded(title) => news.push(News::Title(title)),
+                Said::Title(title) => news.push(News::Title(title)),
+                Said::Loaded(title) => {
+                    self.loading = false;
+                    news.push(News::Title(title));
+                }
+                Said::Compiled(compiled) if self.unsaid => self.compiled = Some(compiled),
                 Said::Compiled(compiled) => news.push(News::Compiled(compiled)),
-                Said::LoadFailed(why) => news.push(News::Failed(why)),
+                Said::LoadFailed(why) => {
+                    self.loading = false;
+                    news.push(News::Failed(why));
+                }
+                Said::Document(_) => (self.unsaid, self.compiled, self.loading) = (true, None, true),
                 Said::Cursor(cursor) => news.push(News::Cursor(cursor)),
                 // (A link for another window, after a press of the user's: this one goes there. Mail and the like open nothing.)
                 Said::Open(address) => {
@@ -123,14 +139,15 @@ impl Page {
                         self.site.follows(&address);
                     }
                 }
-                Said::Document(_) | Said::Navigate(_) | Said::Caret(_) | Said::Clipboard(_) | Said::Console(..) => {}
+                Said::Navigate(_) | Said::Caret(_) | Said::Clipboard(_) | Said::Console(..) => {}
             }
         }
         if let Some(why) = turned.ended {
+            self.loading = false;
             news.push(News::Failed(why));
         }
         // (`stop`: a document is on its way, whoever asked for it.)
-        let busy = self.site.ways().stop;
+        let busy = self.site.ways().stop || self.loading;
         if std::mem::replace(&mut self.busy, busy) != busy {
             news.push(News::Busy(busy));
         }
