@@ -24,7 +24,7 @@ This example has been verified only on 64-bit macOS (Apple Silicon). The script
 also supports Linux host builds, but that path is unverified. From this checkout:
 
 ```sh
-cd /Users/alexandre/RiderProjects/lf-wt/lilly-rust-paint-demo &&
+cd "$(git rev-parse --show-toplevel)" &&
 temp_base=${TMPDIR:-/tmp} &&
 temp_base=${temp_base%/} &&
 scene_dir=$(mktemp -d "$temp_base/lily-paint.XXXXXXXX") &&
@@ -32,7 +32,6 @@ scripts/run-rust-paint-scene.sh --offline-nuget "$scene_dir/scene.json" &&
 cat "$scene_dir/scene.json"
 ```
 
-Keep the same shell for the host commands below so `$scene_dir` remains set.
 `--offline-nuget` uses only the existing NuGet cache (no network); Rust is always
 built locked and offline. Without that option, .NET restore may use configured
 NuGet sources. The script compiles for the `rustc` host triple, uses the exact
@@ -77,25 +76,8 @@ coordinates in `[-16384,16384]`, positive dimensions up to 16384, and uppercase
 
 ## Optional separate viewer
 
-In the same shell, with the separate experimental host checkout at the path below
-and its existing compatible FrogEngine native library and desktop OpenGL setup:
-
-```sh
-cd /Users/alexandre/RiderProjects/lf-wt/native-paint-host &&
-dotnet build Tools/LillyFramePaintDemo/LillyFramePaintDemo.csproj -p:SkipNativeEngineBuild=true -p:UseAppHost=false &&
-dotnet Tools/LillyFramePaintDemo/bin/Debug/net10.0/LillyFramePaintDemo.dll "$scene_dir/scene.json"
-```
-
-The host reads the file only, validates it and opens a desktop window on its main
-thread; close it normally. It does not recompute the layout. `SkipNativeEngineBuild`
-requires an already-built, ABI-compatible `Core/runtimes/<rid>/native` engine and
-its dependencies; see the host's own README for prerequisites. This producer was
-not visually verified in that window. No cross-project reference is needed.
-
-The host keeps its pre-rename names (FrogEngine branch `lf/native-paint-host`, project
-`Tools/LillyFramePaintDemo`, on the Mac only, not pushed). Since the LilyFrame rename
-the producer writes the format id `lily-paint-rects`; that host was written for the
-old id `lilly-paint-rects` and needs the new one if it validates the id.
+The program that draws this file in a window is an experiment of its own, not published. It reads the file only and does not
+recompute the layout; this producer was not visually verified in it.
 The renderer-facing successor of this file is the display list
 ([docs/rust-ui-paint.md](../../docs/rust-ui-paint.md)).
 
@@ -107,7 +89,7 @@ it is neither an automated test nor a graphical validation.
 ## Tests
 
 ```sh
-cd /Users/alexandre/RiderProjects/lf-wt/lilly-rust-paint-demo &&
+cd "$(git rev-parse --show-toplevel)" &&
 scripts/test-rust-paint-scene-launcher.sh &&
 scripts/test-rust-ui.sh --offline-nuget &&
 dotnet test LilyFrame.sln -p:UseAppHost=false -p:NuGetAudit=false -p:RestoreSources="$PWD/native/lilyframe-ui"

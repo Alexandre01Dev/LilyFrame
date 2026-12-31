@@ -24,7 +24,7 @@ frog build --lib examples/FrogletPageLogic/site/logic.flet -o examples/FrogletPa
 ## Run it
 
 The library is native code, so FrogLight runs it only when the user grants `froglet-native`. Without the grant, the
-page shows its HTML with no logic and says why on stderr.
+page shows its HTML with no logic and says why on stderr. `froglight` is [FrogLight 0.0.1](https://lilyframe.dev/froglight/), on your PATH.
 
 ```bash
 froglight --site examples/FrogletPageLogic/site --grant froglet-native

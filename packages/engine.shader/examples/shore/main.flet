@@ -1,3 +1,4 @@
+// (Needs FrogEngine's library, which is not published by itself yet: see project.pad.)
 // A small game with no page, no tag and no LilyFrame: a boat's light around an island. The arrows move it.
 import engine.shader.{EngineShader};
 import graphic.shader.{Vec2};

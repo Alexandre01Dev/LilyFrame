@@ -52,9 +52,8 @@ FrogEngine, FrogUI or Froglet.
 
 LilyFrame never references a FrogEngine project: no `Core`, no `FrogUI`, no `FrogEngine.*`, no
 `FrogStudio.*`, no C++/native engine code. Under `src/`, Froglet is consumed **only** as `Froglet.*` NuGet
-packages; `nuget.config` declares their local feed at the absolute macOS path
-`/Users/alexandre/RiderProjects/.nuget-local`, absent from the Windows PC, so no such package resolves
-there. `studio/tools/froglet-eval` sits outside `src/` and the solution: it references the DLLs of a
+packages. No project references one today, and `nuget.config` names nuget.org alone: whoever adds the first names its feed
+outside the repository. `studio/tools/froglet-eval` sits outside `src/` and the solution: it references the DLLs of a
 published `frog` through its `FrogletBin` property.
 
 ## Locked decisions that shape code here

@@ -1,6 +1,6 @@
 // lily.app: the app model of LilyFrame — one workspace, windows stacked above it (sheet, dialog, drawer, palette),
 // addresses, permissions, themes, texts, UX rules — and `lily`, the command that turns an app file
-// (`use lily.app;`) into typed Froglet: `frog x lily gen` in an app that depends on this package.
+// (`use lily.app;`) into typed Froglet: `frog run tools/lily.flet -- gen` in an app that depends on this package (README.md).
 project lily.app {
     version     = "0.0.1"
     froglet     = "0.1"

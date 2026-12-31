@@ -15,7 +15,9 @@ border-start-start-radius…) en ltr, en rtl et en vertical-rl, une carte qui en
 flip-block` parce qu’en dessous elle sortait du cadre. `capture-d3d11-bas.png` : la page défilée de
 800 px (`--scroll 800`), pour ses dernières sections.
 
-    FROG_ENGINE=<Engine.dll> native/froglight/target/release/froglight --site examples/ModernCss/site --size 900x1200 --capture shot.bmp
+Avec [FrogLight 0.0.1](https://lilyframe.dev/froglight/) dans le PATH, à la racine du dépôt :
+
+    froglight --site examples/ModernCss/site --size 900x1200 --capture shot.bmp
 
 `capture-d3d11.png` : le rendu du 2026-12-10 (moteur Direct3D 11). `capture-cpu.png` : le même avec
 `FROGLIGHT_RENDERER=cpu`, qui compose désormais les calques masqués (clip-path, border-shape, mask). Seul le glyphe

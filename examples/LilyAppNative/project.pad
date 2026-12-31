@@ -7,6 +7,7 @@ project {
     dependencies {
         lily.app { path = "../../packages/lily.app" }
     }
+    extensions = ["package:lily.app"]
     features {
         lily.app = [lowering-code]
     }

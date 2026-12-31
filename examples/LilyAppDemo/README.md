@@ -7,8 +7,8 @@ prédicat Froglet `estProprietaire(projet)`) et la palette **Commandes** (Ctrl+K
 
 ```
 frog install --allow-capability fs        # lily.app, par chemin
-frog x lily gen                            # app.flet + locales/*.json + src/ -> src/gen (vérifié d'abord)
-frog build --target web .. -o <dossier>    # le site : src/demo.html
+frog run tools/lily.flet -- gen            # app.flet + locales/*.json + src/ -> src/gen (vérifié d'abord)
+frog build --target web src/demo.fletx -o <dossier>    # le site : demo.html
 ```
 
 `src/gen` est généré (ne pas l'éditer) mais versionné, pour que la démo se construise sans lancer `lily`.
@@ -20,9 +20,8 @@ ou aux arguments différents, thème sous le contraste AA, plus de 7 sections (l
 Dans les composants, tout est typé : `open(Parametres.Facturation)` (une section inconnue ne compile pas),
 `open(Confirmer(message: "…"), fun(oui: Bool): Void { … })`, `signIn("ada", [Role.Membre])`, `t.workspaceFiles(3)`.
 
-`frog x lily check` vérifie sans écrire. `frog x` trouve la commande `lily` dans le dossier de lily.app (dépendance par
-chemin) depuis Froglet main 68c04379 ; avec un frog plus ancien, `frog run` sur un fichier qui appelle
-`lily.app.main(cli.args())` fait la même chose.
+`frog run tools/lily.flet -- check` vérifie sans écrire. (`frog x lily` ferait de même sans ce fichier, mais le frog public
+refuse la commande d'un paquet local qui écrit des fichiers.)
 
 Dans le navigateur, l'adresse de la pile est le fragment de la page : ouvrir Paramètres mène à
 `demo.html#/parametres/compte`, le bouton Retour du navigateur ferme la fenêtre du dessus, et un lien (ou un
