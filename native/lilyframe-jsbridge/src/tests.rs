@@ -5378,6 +5378,7 @@ fn a_page_says_where_a_wheel_may_be_refused() {
     w.call("__lily_load", r##"{"href":"http://site.test/index.html","frameScripts":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[{"i":3,"t":"div","a":{"id":"a"},"c":[]},{"i":4,"t":"div","a":{"id":"b"},"c":[]}]}]}]}}"##);
     let asked = || w.call("__lily_wheel_refusers", "");
     assert_eq!(asked(), "on");
+    w.call("__lily_run", "");
     w.eval("a.addEventListener('wheel', () => {}, { passive: true }); b.addEventListener('scroll', () => {}); addEventListener('wheel', () => {}); document.addEventListener('wheel', () => {}); document.body.onwheel = () => {}");
     assert_eq!(asked(), "on");
     w.eval("b.addEventListener('wheel', () => {}); b.addEventListener('wheel', () => {}, { capture: true })");
