@@ -3639,6 +3639,50 @@ fn a_form_that_goes_is_told_once_to_the_hosts_script() {
     assert_eq!(w.eval("told.join('; ')"), "true f b; true f null; true f null; false f null");
 }
 
+/// What the library carries of its scripts (lighter.rs) is the program that is written: QuickJS makes the same bytecode of both,
+/// but for the places of its lines.
+#[cfg(lfjs_quickjs)]
+#[test]
+fn a_lighter_script_is_the_same_program() {
+    let w = World::new();
+    // (From byte 48: before it, the envelope says the source's own sum.)
+    let compiled = |source: &str| {
+        let source = format!("{}\0", source.trim_end_matches('\0'));
+        // SAFETY: the test's world, a text that ends by a zero, and its length without it.
+        let status = unsafe { lilyjs_compile(w.js, source.as_ptr().cast(), source.len() - 1, c"a.js".as_ptr(), LFJS_BYTECODE_STRIP) };
+        let mut length = 0;
+        // SAFETY: what the call before left, copied before the next.
+        let bytes = unsafe { std::slice::from_raw_parts(lilyjs_text(w.js, &mut length).cast::<u8>(), length) }.to_vec();
+        assert_eq!(status, LFJS_OK, "{}", String::from_utf8_lossy(&bytes));
+        bytes[48..].to_vec()
+    };
+    let dom = dom_source!(cfg!(target_os = "macos"), "");
+    for (name, source) in [("the DOM", dom), ("webgl.js", include_str!("webgl.js")), ("media.js", include_str!("media.js"))] {
+        let light = lighter::lighter(source);
+        assert!(light.len() < source.len() * 9 / 10, "{name}: {} of {} left", light.len(), source.len());
+        assert!(!light.lines().any(|l| l.is_empty() || l.starts_with([' ', '\t'])) || source.contains('`'), "{name}");
+        assert!(compiled(source) == compiled(&light), "{name} is another program");
+        assert_eq!(lighter::lighter(&light), light, "{name}, made lighter twice");
+    }
+    // Where a comment may hide, or something that looks like one.
+    for (source, light) in [
+        ("a = 1 // one\n  b = 2", "a = 1\nb = 2"),
+        ("a /* b */ c", "a   c"),
+        ("return /* over\n lines */ x", "return \nx"),
+        ("s = '// no'; t = \"/* no\"; u = '\\'// no'", "s = '// no'; t = \"/* no\"; u = '\\'// no'"),
+        ("x = `  // ${ a /* b */ + `\n  // ${c}` } //\n  }`", "x = `  // ${ a   + `\n  // ${c}` } //\n  }`"),
+        ("r = /[/*]'/.test(s) // r", "r = /[/*]'/.test(s)"),
+        ("n = a / b // c / d", "n = a / b"),
+        ("n = f(x) / 2 /* half */ / y", "n = f(x) / 2   / y"),
+        ("if (a) return /\\/\\//g", "if (a) return /\\/\\//g"),
+        ("o.return / 2 // '", "o.return / 2"),
+        ("${}", "${}"),
+        ("({ a: `${{ b: 1 }.b}` }) // }", "({ a: `${{ b: 1 }.b}` })"),
+    ] {
+        assert_eq!(lighter::lighter(source), light, "{source}");
+    }
+}
+
 /// Space clicks a button, a check box, a radio button as it comes up, where it went down; each cancelled, not at all.
 #[test]
 fn space_clicks_as_it_comes_up() {

@@ -17,6 +17,10 @@
 //   git), a checkout without git, or a commit the checkout does not have is a note of one line. A package, which is no
 //   checkout, compares nothing.
 //
+// The bridge carries its sources without their comments and their indents (lilyframe-jsbridge's lighter.rs): a line named here is
+// of code, on one line. (« A missing image is asked for once », 1d8d0951, moved lines and had only a comment of its own: a bridge
+// without it lacks 99e73ace too, which came after.)
+//
 // test/bridge-check.test.cjs checks each line is in the bridge's sources still, so that a change to one of them changes
 // it here too, and that it came with the commit named, so that a bridge built before that commit is refused. A change
 // of the bridge that an app's windows need brings its line here: a bridge without it passes otherwise, and the app
@@ -53,7 +57,6 @@ const BRIDGE_FEATURES = [
   { what: "drawImage, createPattern and createImageBitmap of an img, its pixels decoded natively and kept within a budget", since: '26ea6b76', file: '0864-canvas.js', text: 'function imagePixelsOf(rec) {' },
   { what: 'createImageBitmap(Blob) in windows and workers', since: '26ea6b76', file: '0864-canvas.js', text: 'function blobImageSource(blob, what) {' },
   { what: 'fillRect with an image pattern', since: '26ea6b76', file: '0864-canvas.js', text: 'function fillPattern(s, x, y, w, h, p) {' },
-  { what: 'a missing image not fetched when the host says it has no such file', since: '1d8d0951', file: '03-html.js', text: 'image is not asked of the handler a second time; then its bytes, read natively and let go.' },
   { what: "a canvas's pixels given to the host as they are, not in base64", since: '99e73ace', file: '09-host.js', text: "if (hostCallBytes('canvas.rgba', `${h} ${w} ${height}" },
   { what: "a page from the web's fetch and XMLHttpRequest answered later, the window running meanwhile", since: '6806ad57', file: '07-window.js', text: "const r = hostJson('fetch.later', request);" },
   { what: "an img of another origin answered later, its picture kept by the host as it came", since: '644d9c49', file: '03-html.js', text: 'return hostRequestLater(request, (r, body, kept) => done(otherOriginRecord(href, raw, crossOrigin, imageAnswer(r, body), kept))) > 0;' },

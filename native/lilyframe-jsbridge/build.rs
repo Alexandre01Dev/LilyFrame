@@ -25,8 +25,7 @@ fn main() {
     if !(v8 || jsc || hermes) {
         println!("cargo:rustc-cfg=lfjs_quickjs");
     }
-    #[cfg(feature = "compact-dom")]
-    pack_dom();
+    write_dom();
     let mut build = cc::Build::new();
     fingerprint(&build, bellard, v8 || jsc || hermes);
     if jsc {
@@ -227,12 +226,16 @@ fn fingerprint(build: &cc::Build, bellard: bool, v8: bool) {
     println!("cargo:rustc-env=LFJS_BUILD_FINGERPRINT={h:016x}");
 }
 
-#[cfg(feature = "compact-dom")]
+
+mod lighter {
+    include!("src/lighter.rs");
+}
 include!("src/dom_source.rs");
 
-#[cfg(feature = "compact-dom")]
-fn pack_dom() {
+/// The DOM's script as the library carries it: lighter, and packed for `compact-dom`.
+fn write_dom() {
     println!("cargo:rerun-if-changed=src/dom_source.rs");
+    println!("cargo:rerun-if-changed=src/lighter.rs");
     println!("cargo:rerun-if-changed=src/dom/js");
     println!("cargo:rerun-if-changed=../lilyframe-compiler/src/old_names.txt");
     let source = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
@@ -240,8 +243,23 @@ fn pack_dom() {
     } else {
         dom_source!(false, "")
     };
-    let packed = miniz_oxide::deflate::compress_to_vec(source.as_bytes(), 10);
+    // (Those of WebGL and of the media elements too: webgl.rs, media.rs.)
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    for file in ["webgl.js", "media.js"] {
+        println!("cargo:rerun-if-changed=src/{file}");
+        std::fs::write(out.join(file), lighter::lighter(&std::fs::read_to_string(format!("src/{file}")).expect(file))).expect(file);
+    }
+    let source = lighter::lighter(source);
+    // (Its zero at the end: the engines in C read up to it.)
+    assert!(source.ends_with('\0'));
+    std::fs::write(out.join("dom.js"), &source).expect("write the DOM's script");
+    #[cfg(feature = "compact-dom")]
+    pack_dom(&source, &out);
+}
+
+#[cfg(feature = "compact-dom")]
+fn pack_dom(source: &str, out: &std::path::Path) {
+    let packed = miniz_oxide::deflate::compress_to_vec(source.as_bytes(), 10);
     std::fs::write(out.join("dom.len"), source.len().to_string()).expect("write DOM length");
     // unbound-electron/lib/bridge-check.cjs reads the actual script without loading the library.
     assert!(packed.len() <= 8 << 20 && source.len() <= 8 << 20, "DOM exceeds the bridge check's limit");

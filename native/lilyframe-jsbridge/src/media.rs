@@ -3,7 +3,7 @@
 //! nothing of it is read by a page without media.
 
 /// media.js, NUL-terminated (QuickJS's JS_Eval reads one past its length).
-const SOURCE: &str = concat!(include_str!("media.js"), "\0");
+const SOURCE: &str = concat!(include_str!(concat!(env!("OUT_DIR"), "/media.js")), "\0");
 
 /// The script, without its NUL.
 pub fn source() -> &'static str {
