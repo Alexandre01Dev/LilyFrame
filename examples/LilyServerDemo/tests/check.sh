@@ -6,6 +6,8 @@ frog=${FROG:-frog}
 bash build.sh dev
 "$frog" build --role server --variant dev tests/fixture.flet -o build/fixture
 node tests/http.mjs
+"$frog" build --role server --variant dev tests/names.flet -o build/names
+node tests/names.mjs
 node --test tests/browser.test.mjs tests/rest.test.mjs
 "$frog" build --role server --variant prod tests/rest.flet -o build/rest
 node tests/rest.mjs
