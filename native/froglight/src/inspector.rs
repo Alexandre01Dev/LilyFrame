@@ -196,6 +196,9 @@ impl Access {
     }
 }
 
+/// The longest selector its program may give.
+const MOST_SELECTOR: usize = 1024;
+
 pub struct Panel {
     /// What opens it.
     access: Access,
@@ -209,6 +212,8 @@ pub struct Panel {
     news: Vec<String>,
     /// The panel its program opens it on (`openDevTools {view}`), until its settings are read.
     opens_on: Option<String>,
+    /// What its program has it show in Elements, looked up at the next frame; whether the panel was up already.
+    selects: Option<(String, bool)>,
     /// Whether it is shown (asked: the UI is opened at the next frame).
     open: bool,
     pages: Option<ViewPages>,
@@ -357,6 +362,7 @@ impl Panel {
             told: (false, "", 0, 0),
             news: Vec::new(),
             opens_on: None,
+            selects: None,
             open,
             pages: None,
             inspector: {
@@ -682,7 +688,8 @@ impl Panel {
     /// One of the program's commands for the inspector (`names`), as its JSON text; what it is to be answered, if
     /// anything (an event).
     ///
-    /// - `openDevTools {side, view}`, `closeDevTools`, `toggleDevTools`.
+    /// - `openDevTools {side, view, select}`, `closeDevTools`, `toggleDevTools`. `select`: a CSS selector, whose first match in
+    ///   the window's own page is what Elements shows, once the panel is up; nothing is said when it matches none.
     /// - `inspectorFigures {figures}`: the whole program's, for the Performance panel (asked for by `inspector-watch {on}`).
     /// - `inspectorAccess {access}`: what opens it (`Access::read`).
     /// - `inspectorPages {pages: [{id, title, url}], current}`: the pages the panel offers, and the one it shows.
@@ -702,6 +709,12 @@ impl Panel {
                     match self.open {
                         true => self.tabs.show(view),
                         false => self.opens_on = Some(view.to_string()),
+                    }
+                }
+                if let Some(selector) = cmd.get("select").and_then(Json::str).filter(|s| self.access != Access::Off && s.len() <= MOST_SELECTOR) {
+                    self.selects = Some((selector.to_string(), self.open));
+                    if !self.open {
+                        self.opens_on = Some("elements".to_string());
                     }
                 }
                 self.set_open(true);
@@ -1371,6 +1384,10 @@ impl Panel {
         {
             let page_scripts = scripts.as_mut().map(|(s, w)| (&mut **s, &mut **w as &mut dyn JsWorld));
             let mut target = Target { view: &mut *view, scripts: page_scripts, live: self.site.as_mut(), list: Some(&*list), info };
+            // (Before the panel's page has its turn: it is greeted with what is selected.)
+            if let Some((selector, up)) = self.selects.take().filter(|_| !self.tabs.away()) {
+                self.inspector.select_first(&mut target, &selector, up);
+            }
             // The events of this frame, for the endpoint's connections too.
             let mut events = Vec::new();
             // The panel's page: its scripts' turn (its timers, the pointer's last move), then its requests, answered
@@ -2179,6 +2196,16 @@ pub(crate) mod tests {
             assert_eq!(p.is_open(), access == Access::Program, "{access:?}: opened by its program");
             assert_eq!(p.key(host, KEY_F12, keys::PRESS, 0, None), None, "{access:?}: open, F12 is still the page's");
         }
+        // On an element: Elements shown as it opens, whatever panel it was left on; looked up once it is up.
+        for (access, selects) in [(Access::Off, None), (Access::Program, Some(("#frog".to_string(), false)))] {
+            let mut p = panel(false);
+            p.set_access(access);
+            p.command(r##"{"op":"openDevTools","select":"#frog"}"##);
+            assert_eq!((p.selects.clone(), p.opens_on.is_some()), (selects.clone(), selects.is_some()), "{access:?}");
+        }
+        let mut p = panel(true);
+        p.command(r##"{"op":"openDevTools","select":"#frog"}"##);
+        assert!(p.is_open() && p.opens_on.is_none() && p.selects == Some(("#frog".to_string(), true)));
         // Taken back while it is open: it closes, and nothing opens it again.
         let mut p = panel(true);
         p.command(r#"{"op":"inspectorAccess","access":false}"#);

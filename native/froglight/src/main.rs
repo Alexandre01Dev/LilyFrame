@@ -6816,8 +6816,12 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         // An app's title bar and the window's: regions, buttons' states, title.
         let told = app_chrome.sync(e, window, &mut view, scale);
-        if lilyframe_host::app_window::inspector_asked() {
-            inspector.command("{\"op\":\"toggleDevTools\"}");
+        if let Some(asked) = lilyframe_host::app_window::inspector_asked() {
+            use lilyframe_host::app_window::InspectorAsked::{On, Toggle};
+            inspector.command(&match asked {
+                Toggle => "{\"op\":\"toggleDevTools\"}".to_owned(),
+                On(selector) => format!("{{\"op\":\"openDevTools\",\"select\":{}}}", lilyframe_host::json::quote(&selector)),
+            });
             settle = settle.max(1);
         }
         if app_chrome.does_what_is_asked(e, window) {
