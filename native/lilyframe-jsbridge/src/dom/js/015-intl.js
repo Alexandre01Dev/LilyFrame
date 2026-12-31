@@ -2098,7 +2098,7 @@
       else breaks.length = 0;
       return breaks;
     }
-    const WORD_CHAR = /^[\p{L}\p{N}\p{M}\p{Pc}‍]$/u;
+    const WORD_CHAR = /^[\p{L}\p{Nd}\p{Nl}\p{M}\p{Pc}‍]$/u;
     function wordBreaks(str) {
       const g = graphemeBreaks(str);
       const breaks = [], wordLike = [];
@@ -2108,21 +2108,25 @@
       for (let k = 0; k < g.length - 1;) {
         const start = k;
         if (isWord(k)) {
-          const digits = /^\p{N}/u.test(charAt(k));
           k++;
           if (!ideograph(start)) {
             while (k < g.length - 1) {
               if (isWord(k) && !ideograph(k)) { k++; continue; }
               const c = charAt(k);
-              // A point or an apostrophe between two letters (can't, e.g), a point or comma between two digits (3.14).
-              if (isWord(k + 1) && !ideograph(k + 1) && (/^['’.:·]$/.test(c) && !digits && /^\p{L}/u.test(charAt(k + 1)) || /^[.,']$/.test(c) && /^\p{N}/u.test(charAt(k - 1)) && /^\p{N}/u.test(charAt(k + 1)))) { k += 2; continue; }
+              // (A mark that shows nothing, a soft hyphen for one, goes with what it follows.)
+              if (/^\p{Cf}$/u.test(c) && c !== '\u200B') { k++; continue; }
+              // An apostrophe or a middle dot between two letters (can't; not a point nor a colon, in Chromium's rules),
+              // a point, a comma or an apostrophe between two digits (3.14).
+              const before = charAt(k - 1), after = charAt(k + 1);
+              if (isWord(k + 1) && !ideograph(k + 1) && (/^['\u2018\u2019\xB7\u0387\u2024\u2027\uFE52]$/.test(c) && /^\p{L}/u.test(before) && /^\p{L}/u.test(after)
+                || /^[.,;'\u2018\u2019\u2024\uFE52\u066C]$/.test(c) && /^\p{Nd}/u.test(before) && /^\p{Nd}/u.test(after))) { k += 2; continue; }
               break;
             }
           }
           breaks.push(g[start]);
-          wordLike.push(true);
+          wordLike.push(/[\p{L}\p{N}\p{M}]/u.test(str.slice(g[start], g[k])));
         } else {
-          const space = /^\s/u.test(charAt(k));
+          const space = /^[^\S\r\n]/u.test(charAt(k));
           k++;
           if (space) while (k < g.length - 1 && /^\s/u.test(charAt(k)) && !/^[\r\n]/.test(charAt(k))) k++;
           breaks.push(g[start]);

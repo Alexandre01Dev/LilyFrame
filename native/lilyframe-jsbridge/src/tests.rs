@@ -6377,14 +6377,19 @@ fn settle(w: &World, body: &str) -> String {
     w.eval(&format!(
         "globalThis.__done = undefined; (async () => {{ {body} \n}})().then((r) => {{ globalThis.__done = JSON.stringify(r); }}, (e) => {{ globalThis.__done = 'ERR ' + e; }});"
     ));
-    for t in 1..20_000 {
+    let from = std::time::Instant::now();
+    for t in 1u32.. {
         let done = w.eval("globalThis.__done === undefined ? '' : 'x' + globalThis.__done");
         if !done.is_empty() {
             return done[1..].to_string();
         }
-        w.call("__lily_pump", &t.to_string());
-        // (A worker runs on a thread of its own: real time passes now and then.)
-        if t % 16 == 0 {
+        w.call("__lily_pump", &t.min(20_000).to_string());
+        // (A worker and a picture's decoding are on threads of their own: real time passes now and then, and past the page's
+        // twenty seconds until it has come to thirty, on a machine whose processors all have work.)
+        if t >= 20_000 && from.elapsed().as_secs() >= 30 {
+            break;
+        }
+        if t % 16 == 0 || t > 20_000 {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
@@ -8270,26 +8275,26 @@ fn unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed() {
     assert!(bytes200 < bytes + (16 << 20), "200 unused iframes: {} -> {} bytes", bytes, bytes200);
     w.eval("for (const f of many) f.remove(); many = null;");
     let (_, bytes_none) = realms_and_bytes(&w);
-    // One used, then removed and let go.
-    w.eval("globalThis.one = document.createElement('iframe'); document.body.appendChild(one); globalThis.ctor = one.contentWindow.Function; void ctor('return 1')();");
-    let (contexts1, bytes1) = realms_and_bytes(&w);
-    if cfg!(feature = "v8") {
-        assert_eq!(contexts1, contexts + 1.0, "its realm made");
-    }
-    w.eval("one.remove(); one = null; ctor = null;");
-    let (mut contexts_after, mut bytes_after) = realms_and_bytes(&w);
-    // (V8's threads, which all the worlds of the process share, hold it as long as a function of its is to be compiled:
-    // under the whole suite, some time.)
-    for _ in 0..100 {
-        if contexts_after == contexts {
-            break;
+    // One used, then removed and let go, three times: each gives its realm back.
+    // (V8's threads, which all the worlds of the process share, hold it as long as a function of its is to be compiled: under
+    // the whole suite, some time; and its bytes a little longer than its context.)
+    for round in 1..=3 {
+        w.eval("globalThis.one = document.createElement('iframe'); document.body.appendChild(one); globalThis.ctor = one.contentWindow.Function; void ctor('return 1')();");
+        let (contexts1, bytes1) = realms_and_bytes(&w);
+        if cfg!(feature = "v8") {
+            assert_eq!(contexts1, contexts + 1.0, "its realm made");
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        (contexts_after, bytes_after) = realms_and_bytes(&w);
+        w.eval("one.remove(); one = null; ctor = null;");
+        let most = bytes_none + (bytes1 - bytes_none) / 4;
+        let (mut contexts_after, mut bytes_after) = realms_and_bytes(&w);
+        for _ in 0..100 {
+            if contexts_after == contexts && bytes_after < most {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            (contexts_after, bytes_after) = realms_and_bytes(&w);
+        }
+        assert_eq!(contexts_after, contexts, "its realm freed ({round})");
+        assert!(bytes_after < most, "its realm freed ({round}): {bytes_none} bytes, {bytes1} with it, {bytes_after} after");
     }
-    assert_eq!(contexts_after, contexts, "its realm freed");
-    assert!(
-        bytes_after < bytes_none + (bytes1 - bytes_none) / 2,
-        "its realm freed: {bytes_none} bytes, {bytes1} with it, {bytes_after} after"
-    );
 }

@@ -396,17 +396,17 @@
     while (i > 0 && invisible(text[i - 1])) i--;
     return i === 0 ? -1 : i - characterBefore(text, i);
   }
-  const wordsOf = (text) => (TextSegmenter ? segmentsOf(text, 'word') : [...text.matchAll(/[\p{L}\p{N}_]+|[^\p{L}\p{N}_]+/gu)].map((m) => ({ segment: m[0], index: m.index, isWordLike: WORD.test(m[0][0]) })));
-  // A word away (macOS: to its end, or its start; elsewhere forward goes to the next one's start, and a run of signs is a
-  // word: `wordOrSigns`).
+  const wordsOf = (text) => (TextSegmenter ? segmentsOf(text, 'word') : [...text.matchAll(/[\p{L}\p{N}_]+|[^\p{L}\p{N}_]+/gu)].map((m) => ({ segment: m[0], index: m.index })));
+  // A word away, as Chromium: on macOS here, elsewhere `wordOrSigns`.
+  // (macOS: forward to the end of a word or of a run of signs, back to its start, white space passed on the way. Cut in
+  // the whole text: the caret within `it's` is in one word. A sign after a mark or a sign goes on the run, as there.)
+  const isLetter = (c) => /[\p{L}\p{Nd}]/u.test(c), isSign = (c) => /[\p{P}\p{S}\p{Cs}]/u.test(c), isBlank = (c) => /[^\S\n\u3000]/.test(c);
   function wordFrom(text, i, step) {
     if (!lilyMacintosh) return wordOrSigns(text, i, step);
-    if (step > 0) {
-      const word = wordsOf(text.slice(i)).find((s) => s.isWordLike);
-      return word ? i + word.index + word.segment.length : text.length === i ? -1 : text.length;
-    }
-    const word = wordsOf(text.slice(0, i)).reverse().find((s) => s.isWordLike);
-    return word ? word.index : i === 0 ? -1 : 0;
+    if (i === (step > 0 ? text.length : 0)) return -1;
+    const cuts = wordsOf(text).map((s) => s.index);
+    if (step > 0) return cuts.find((p) => p > i && (isSign(text[p]) ? isLetter(text[p - 1]) : !isBlank(text[p - 1]))) ?? text.length;
+    return cuts.findLast((p) => p > 0 && p < i && !isBlank(text[p]) && !(isSign(text[p]) && isSign(text[p - 1]))) ?? 0;
   }
   // As Chromium on Windows and Linux: forward past the word or the signs there and the white space after, back past the
   // white space and to the start of the word or the signs before.
