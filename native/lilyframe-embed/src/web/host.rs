@@ -41,7 +41,11 @@ const WALL: &str = include_str!("page-host.sb");
 /// froglight and its engine, and the scripts' library: checked, absolute, every link followed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kit {
-    pub folder: PathBuf,
+    /// What the page host may read of it: froglight's folder, or its file alone (`Kit::of`).
+    pub read: PathBuf,
+    pub program: PathBuf,
+    /// None: it is linked into froglight.
+    pub engine: Option<PathBuf>,
     pub bridge: PathBuf,
 }
 
@@ -65,7 +69,18 @@ impl Kit {
         if let Some(file) = [&engine, &bridge].into_iter().find(|file| !loads(file)) {
             return Err(format!("{} is not a library this system loads", file.display()));
         }
-        Ok(Kit { folder, bridge })
+        Ok(Kit { read: folder, program, engine: Some(engine), bridge })
+    }
+
+    /// A program that is a froglight itself, wherever its files are: the page host reads them and nothing beside them.
+    pub fn of(program: &Path, engine: Option<&Path>, bridge: &Path) -> Result<Kit, String> {
+        let real = |path: &Path| path.canonicalize().map_err(|e| format!("pages of the web need {}: {e}", path.display()));
+        let (program, bridge) = (real(program)?, real(bridge)?);
+        let engine = engine.map(real).transpose()?;
+        if let Some(file) = engine.iter().chain([&bridge]).find(|file| !loads(file)) {
+            return Err(format!("{} is not a library this system loads", file.display()));
+        }
+        Ok(Kit { read: program.clone(), program, engine, bridge })
     }
 }
 
@@ -468,7 +483,9 @@ fn walled(kit: &Kit, place: &Place, service: &str) -> Vec<Vec<u8>> {
         args.push(b"-D".to_vec());
         args.push([name.as_bytes(), b"=", value].concat());
     };
-    define("KIT", &bytes(&kit.folder));
+    define("KIT", &bytes(&kit.read));
+    define("PROGRAM", &bytes(&kit.program));
+    define("ENGINE", &bytes(kit.engine.as_ref().unwrap_or(&kit.program)));
     define("BRIDGE", &bytes(&kit.bridge));
     define("READ", &bytes(&place.given()));
     define("OWN", &bytes(&place.own()));
@@ -476,7 +493,7 @@ fn walled(kit: &Kit, place: &Place, service: &str) -> Vec<Vec<u8>> {
     define("MAIN", &bytes(&real.join("m")));
     define("OPENED", &bytes(&real.join("p")));
     define("SERVICE", service.as_bytes());
-    args.extend([b"-p".to_vec(), WALL.into(), bytes(&kit.folder.join("froglight"))]);
+    args.extend([b"-p".to_vec(), WALL.into(), bytes(&kit.program)]);
     args
 }
 
@@ -503,7 +520,6 @@ fn spawn(
     let set = |name: &str, value: &[u8]| [name.as_bytes(), b"=", value].concat();
     let mut env = vec![
         set("UNBOUND_ELECTRON_TOKEN", secret.as_bytes()),
-        set("FROG_ENGINE", &bytes(&kit.folder.join("Engine.dylib"))),
         set("FROG_JSBRIDGE", &bytes(&kit.bridge)),
         // (Without it froglight opens the user's browser by itself.)
         set("FROGLIGHT_OPEN_SOCKET", &bytes(&place.opened_socket())),
@@ -520,6 +536,9 @@ fn spawn(
         set("LFJS_BUDGET_MS", b"30000"),
         set("FROGLIGHT_STARTUP_SNAPSHOT", b"0"),
     ];
+    if let Some(engine) = &kit.engine {
+        env.push(set("FROG_ENGINE", &bytes(engine)));
+    }
     if window.transparent {
         env.push(set("FROG_WINDOW_EFFECT", b"transparent"));
     }
@@ -782,15 +801,16 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("lilyframe-{name}-{}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
         let place = Place::new(&folder, Box::new(Gone(folder.clone()))).unwrap();
-        let kit = Kit { folder: place.real().join("kit"), bridge: place.real().join("bridge") };
-        std::fs::create_dir(&kit.folder).unwrap();
+        let read = place.real().join("kit");
+        std::fs::create_dir(&read).unwrap();
+        let kit = Kit { program: read.join("froglight"), read, engine: None, bridge: place.real().join("bridge") };
         (place, kit)
     }
 
     #[test]
     fn the_wall_lets_the_engine_make_fonts_and_nothing_else() {
         let (place, kit) = a_place_and_a_kit("wall");
-        std::fs::copy(std::env::current_exe().unwrap(), kit.folder.join("froglight")).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &kit.program).unwrap();
         std::fs::write(place.given().join("page"), "given").unwrap();
         std::fs::write(place.real().join("private"), "").unwrap();
         let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

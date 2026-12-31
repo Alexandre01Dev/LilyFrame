@@ -201,6 +201,12 @@ pub fn choose(modules: &lilyframe_host::project::ProjectModules) -> bool {
     }
 }
 
+/// The bridge this program loads, or would.
+#[cfg_attr(not(feature = "web-views"), allow(dead_code))]
+pub fn file() -> Option<std::path::PathBuf> {
+    find()
+}
+
 fn find() -> Option<std::path::PathBuf> {
     match SOURCE.get() {
         Some(Source::File(file)) => Some(file.clone()),

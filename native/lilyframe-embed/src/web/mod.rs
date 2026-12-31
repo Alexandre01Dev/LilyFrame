@@ -46,6 +46,11 @@ mod view;
 pub use none::{Site, Window, there};
 #[cfg(target_os = "macos")]
 pub use site::{Site, Window, there};
+/// What shows a page, for `crate::sites`.
+#[cfg(target_os = "macos")]
+pub mod kit {
+    pub use super::host::Kit;
+}
 
 /// Whether a text is an address of the web, and not a path: begins with http:// or https://, whatever the case.
 pub fn is_address(text: &str) -> bool {

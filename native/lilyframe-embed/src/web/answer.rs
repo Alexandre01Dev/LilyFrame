@@ -499,6 +499,11 @@ impl Web {
         self.visit(number, visit, false);
     }
 
+    /// The same, where nothing of this machine nor of the local network is reached.
+    pub fn go_away(self: &Arc<Web>, number: u64, visit: Visit) {
+        self.visit(number, visit, true);
+    }
+
     /// The same, for a document the view showed before: the application asks for it, by its address alone. `home`: as it was
     /// (`steps::Step`); else nothing of this machine nor of the local network is reached by it, whatever its name says now.
     pub fn again(self: &Arc<Web>, number: u64, address: String, home: bool) {

@@ -10,13 +10,15 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use super::answer::{Heard, Places, Visit, Web, Word};
+use super::answer::{Allows, Heard, Places, Visit, Web, Word};
 use super::hands::Hands;
 pub use super::host::Window;
 use super::host::{Host, Kit, SANDBOX, Seen};
 use super::meet::{Place, Wake};
 use super::steps::{Into, Step, Steps};
 use super::{Came, Said, Shown, Turned, Ways};
+use lilyframe_host::view_link::Input;
+
 use crate::library::{self, Folder};
 use crate::page::{self, Next};
 use crate::picture::{Pixels, Rect};
@@ -49,6 +51,15 @@ fn kit() -> Result<Kit, String> {
     if let Some(kit) = KIT.get() {
         return Ok(kit.clone());
     }
+    walled_in()?;
+    let (told, own, bridge) = (library::page_host(), library::own_file(), library::bridge_file()?);
+    let kit = Kit::find(told.as_deref(), own.as_deref(), &bridge)?;
+    // (Asked before `lfe_init`, it settles nothing.)
+    Ok(if library::settled() { KIT.get_or_init(|| kit).clone() } else { kit })
+}
+
+/// Whether this machine closes a page host in.
+fn walled_in() -> Result<(), String> {
     if !cfg!(target_arch = "aarch64") {
         // (Its graphics drivers have names the wall does not know: a page host ends there without a picture.)
         return Err("pages of the web are shown on Macs with Apple's own processors only so far".to_owned());
@@ -56,10 +67,7 @@ fn kit() -> Result<Kit, String> {
     if !Path::new(SANDBOX).is_file() {
         return Err(format!("pages of the web need {SANDBOX}, which closes them in: this system does not have it"));
     }
-    let (told, own, bridge) = (library::page_host(), library::own_file(), library::bridge_file()?);
-    let kit = Kit::find(told.as_deref(), own.as_deref(), &bridge)?;
-    // (Asked before `lfe_init`, it settles nothing.)
-    Ok(if library::settled() { KIT.get_or_init(|| kit).clone() } else { kit })
+    Ok(())
 }
 
 pub struct Site {
@@ -103,6 +111,8 @@ pub struct Site {
     /// The documents before this one that nobody had the time to see.
     hurried: u32,
     hands: Hands,
+    /// Nothing of this machine nor of the local network is reached, whoever names it (`Site::apart`).
+    far: bool,
     /// When something last happened to it, and its last picture.
     busy: Instant,
     pictured: Option<Instant>,
@@ -127,14 +137,25 @@ impl Site {
                 v.news();
             }
         });
+        let allows = move |origin: &str| crate::view::find(view).is_ok_and(|v| v.state().bound.allowed.of(origin).is_some());
+        Site::made(kit, view, window, wake, Box::new(allows))
+    }
+
+    /// One of a program that has no view of the library's (`crate::sites`): it is given nothing of the program's, and reaches
+    /// nothing of this machine nor of the local network, unless `near` (a test's own server). `folders`: whose its folders are.
+    pub fn apart(kit: Kit, folders: u64, window: Window, wake: Wake, near: bool) -> Result<Site, String> {
+        walled_in()?;
+        Ok(Site { far: !near, ..Site::made(kit, folders, window, wake, Box::new(|_| false)) })
+    }
+
+    fn made(kit: Kit, view: u64, window: Window, wake: Wake, allows: Allows) -> Site {
         let places: Places = Box::new(move || {
             let folder = Folder::new(view).map_err(|e| format!("a folder for a page of the web could not be made: {e}"))?;
             let path = folder.path().to_owned();
             Place::new(&path, Box::new(folder))
         });
         let (now, web) = (Instant::now(), Web::new(places, wake.clone()));
-        let allows = move |origin: &str| crate::view::find(view).is_ok_and(|v| v.state().bound.allowed.of(origin).is_some());
-        let _ = web.allows.set(Box::new(allows));
+        let _ = web.allows.set(allows);
         Site {
             kit,
             web,
@@ -163,6 +184,7 @@ impl Site {
             waited: false,
             hurried: 0,
             hands: Hands::default(),
+            far: false,
             busy: now,
             pictured: None,
             moving: false,
@@ -171,7 +193,7 @@ impl Site {
 
     /// The application opens an address. The document there stays until that one has come.
     pub fn open(&mut self, address: &str) {
-        self.wants(Into::Next, Step { address: address.to_owned(), home: true });
+        self.wants(Into::Next, Step { address: address.to_owned(), home: !self.far });
         self.go(Visit { address: address.to_owned(), from: None, form: None });
     }
 
@@ -242,7 +264,7 @@ impl Site {
     fn go(&mut self, visit: Visit) {
         self.asked += 1;
         (self.coming, self.stopped) = (true, false);
-        self.web.go(self.asked, visit);
+        if self.far && visit.from.is_none() { self.web.go_away(self.asked, visit) } else { self.web.go(self.asked, visit) }
     }
 
     fn goes_again(&mut self, step: Step) {
@@ -268,6 +290,14 @@ impl Site {
         for input in self.hands.of(command, now, paste) {
             host.input(input);
             self.busy = now;
+        }
+    }
+
+    /// What the user does, as froglight itself takes it.
+    pub fn input(&mut self, input: Input) {
+        if let Some(host) = self.host.as_ref().filter(|_| self.open) {
+            host.input(input);
+            self.busy = Instant::now();
         }
     }
 
@@ -560,7 +590,7 @@ impl Site {
     pub fn of_nobody(view: u64) -> Site {
         let window =
             Window { width: 10, height: 10, scale: 1.0, visible: true, focused: true, dark: false, transparent: false, hz: 60.0 };
-        let mut site = Site::with(Kit { folder: "".into(), bridge: "".into() }, view, window);
+        let mut site = Site::with(Kit { read: "".into(), program: "".into(), engine: None, bridge: "".into() }, view, window);
         (site.host, site.open) = (Some(Host::of_nobody(window)), true);
         site
     }

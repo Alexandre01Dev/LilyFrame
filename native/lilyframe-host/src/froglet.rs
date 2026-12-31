@@ -2168,6 +2168,7 @@ impl FrogletWorld {
             let message = format!("{{\"t\":\"send\",\"ch\":{},\"a\":[{}]}}", json::quote(&channel), json::quote(&payload));
             crate::electron::send_from_page(&message);
         } else if channel == "window" && crate::app_window::ask(&payload) {
+        } else if channel == "sites" && crate::web_sites::ask(&payload) {
         } else {
             println!("froglet: message {} {}", channel, payload.replace('\n', "\\n"));
         }
