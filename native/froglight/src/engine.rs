@@ -785,7 +785,13 @@ fn stale(path: &std::path::Path) -> String {
     )
 }
 
-/// Where the engine is: `FROG_ENGINE`, beside the executable, then the C# host's runtimes folders. An engine found there
+/// Whether the developers' own builds, in their home folder, are looked for: by a debug build, or when `LILYFRAME_DEVELOPER=1`
+/// says so. A release build found an engine there that its package lacked, and passed its maker's trial.
+pub fn developers_too() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("LILYFRAME_DEVELOPER").is_some_and(|v| v == "1")
+}
+
+/// Where the engine is: `FROG_ENGINE`, beside the executable, then the developers' builds (`developers_too`). An engine found there
 /// that is older than the fonts' faces (`CURRENT_EXPORT`) is refused, said on stderr, and the next one taken: a default
 /// run never takes a stale engine. `FROG_ENGINE` is taken whatever it is (the caller named it), with the same warning.
 #[cfg_attr(feature = "static-engine", allow(unreachable_code))]
@@ -810,6 +816,9 @@ pub fn find() -> Option<std::path::PathBuf> {
         && let Some(dir) = exe.parent()
     {
         candidates.push(dir.join(LIBRARY));
+    }
+    if !developers_too() {
+        return first_current(candidates);
     }
     #[cfg(target_os = "macos")]
     if let Ok(home) = std::env::var("HOME") {

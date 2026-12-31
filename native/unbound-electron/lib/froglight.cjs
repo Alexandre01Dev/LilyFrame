@@ -79,12 +79,15 @@ function executable(file) {
   return file;
 }
 
+/** A build in a developer's home folder, looked for when LILYFRAME_DEVELOPER=1 says so: found by itself, it hid what a package lacked. */
+const developers = (...where) => (process.env.LILYFRAME_DEVELOPER === '1' ? path.join(os.homedir(), ...where) : null);
+
 function froglightPath() {
   const found = first([
     process.env.UNBOUND_ELECTRON_FROGLIGHT,
     packaged('froglight'),
     path.join(REPO, 'native', 'froglight', 'target', 'release', `froglight${EXE}`),
-    path.join(os.homedir(), 'RiderProjects', 'LilyFrame', 'native', 'froglight', 'target', 'release', `froglight${EXE}`),
+    developers('RiderProjects', 'LilyFrame', 'native', 'froglight', 'target', 'release', `froglight${EXE}`),
   ]);
   return executable(found);
 }
@@ -94,7 +97,7 @@ function enginePath() {
   const own = first([packaged('engine')]);
   if (own) return own;
   if (process.platform === 'darwin') {
-    return first([path.join(os.homedir(), 'CLionProjects', 'FrogEngine-CPP', 'cmake-build-release', 'Engine.dylib')]);
+    return first([developers('CLionProjects', 'FrogEngine-CPP', 'cmake-build-release', 'Engine.dylib')]);
   }
   return null;
 }
@@ -106,15 +109,15 @@ function bridgePath() {
   const v8 = `${LIB[0]}lilyframe_jsbridge_v8${LIB[1]}`;
   const plain = `${LIB[0]}lilyframe_jsbridge${LIB[1]}`;
   const here = path.join(REPO, 'native', 'lilyframe-jsbridge', 'target');
-  const main = path.join(os.homedir(), 'RiderProjects', 'LilyFrame', 'native', 'lilyframe-jsbridge', 'target', 'release');
+  const main = developers('RiderProjects', 'LilyFrame', 'native', 'lilyframe-jsbridge', 'target', 'release');
   return first([
     // V8's first: this repository's (built with `--features v8 --target-dir target/v8`, or copied as `…_v8`), then the
     // main checkout's; QuickJS's after them.
     path.join(here, 'v8', 'release', plain),
     path.join(here, 'release', v8),
-    path.join(main, v8),
+    main && path.join(main, v8),
     path.join(here, 'release', plain),
-    path.join(main, plain),
+    main && path.join(main, plain),
   ]);
 }
 

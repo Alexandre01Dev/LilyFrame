@@ -792,8 +792,8 @@ fn keep(file: &Path, bytes: &[u8]) -> std::result::Result<(), String> {
     std::fs::write(file, bytes).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// FrogLight: UNBOUND_TAURI_FROGLIGHT, else beside the app's executable, else this checkout's release build, else the
-/// main LilyFrame checkout's.
+/// FrogLight: UNBOUND_TAURI_FROGLIGHT, else beside the app's executable, else this checkout's release build, else, in a debug build
+/// or with LILYFRAME_DEVELOPER=1, the main LilyFrame checkout's.
 fn froglight_path() -> Option<PathBuf> {
     let exe = if cfg!(windows) { "froglight.exe" } else { "froglight" };
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -804,7 +804,8 @@ fn froglight_path() -> Option<PathBuf> {
         candidates.push(dir.join(exe));
     }
     candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("froglight").join("target").join("release").join(exe));
-    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
+    let developers = cfg!(debug_assertions) || std::env::var_os("LILYFRAME_DEVELOPER").is_some_and(|v| v == "1");
+    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|_| developers) {
         candidates.push(PathBuf::from(home).join("RiderProjects").join("LilyFrame").join("native").join("froglight").join("target").join("release").join(exe));
     }
     candidates.into_iter().find(|p| p.is_file())

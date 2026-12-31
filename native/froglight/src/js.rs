@@ -217,7 +217,7 @@ fn find() -> Option<std::path::PathBuf> {
 
 /// Where the bridge is without a project: `FROG_JSBRIDGE`, then beside the executable. A debug build also looks in the
 /// developers' own builds (the bridge's in the same repository, the lf-wt worktrees), with a warning; a release build
-/// never does: a forgotten old bridge there ran a page's scripts without their events (the Studio's driver, 11/12: no
+/// does when it is told to (`engine::developers_too`): a forgotten old bridge there ran a page's scripts without their events (the Studio's driver, 11/12: no
 /// click reached the page, so nothing changed on screen).
 fn search() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
@@ -237,12 +237,12 @@ fn search() -> Option<std::path::PathBuf> {
     if let Some(found) = beside.into_iter().find(|p| p.exists()) {
         return Some(found);
     }
-    if !cfg!(debug_assertions) {
+    if !crate::engine::developers_too() {
         return None;
     }
     let found = developer_builds().into_iter().find(|p| p.exists())?;
     eprintln!(
-        "scripts: WARNING: no JS bridge in FROG_JSBRIDGE nor beside froglight: this debug build takes a developer's build, {}, which may be older than froglight",
+        "scripts: WARNING: no JS bridge in FROG_JSBRIDGE nor beside froglight: a developer's build is taken, {}, which may be older than froglight",
         found.display()
     );
     Some(found)
