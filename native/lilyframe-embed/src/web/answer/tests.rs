@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 
-use super::super::net::{PUBLIC, under_way};
+use super::super::net::{FAR, PUBLIC, under_way};
 use super::*;
 
 struct Asked {
@@ -1731,6 +1731,12 @@ fn what_the_application_may_bind() {
             _ => html(out, "<p>page</p>"),
         }
     });
+    let own_page = server.at("/");
+    let far = Server::public(move |asked, out| match asked.path() {
+        "/on" => goes(out, 302, &own_page),
+        _ => html(out, "<p>page</p>"),
+    });
+    FAR.lock().unwrap().push(far.port);
     let view = View::new();
     let own = format!("http://127.0.0.1:{}", server.port);
     assert!(view.web.allows.set(Box::new(move |origin: &str| origin == own)).is_ok());
@@ -1754,11 +1760,10 @@ fn what_the_application_may_bind() {
         assert_eq!(may(&server.elsewhere(path)), (sound, false), "{path} of another origin");
     }
     // By http, from what is not this machine by its name: itself, or on the way.
-    let plain = format!("http://0.0.0.0:{}/on", server.port);
-    assert_eq!(may(&plain.replace("/on", "/")), (false, false));
+    assert_eq!(may(&far.at("/")), (false, false));
     *to.lock().unwrap() = server.at("/");
-    assert_eq!(view.open(&plain).document.address, server.at("/"));
-    assert_eq!(may(&plain), (false, false));
+    assert_eq!(view.open(&far.at("/on")).document.address, server.at("/"));
+    assert_eq!(may(&far.at("/on")), (false, false));
     assert_eq!(may(&server.elsewhere("/on")), (true, true), "the last address counts, over this machine");
 }
 
