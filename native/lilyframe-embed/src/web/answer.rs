@@ -51,6 +51,9 @@ const MOST_WORKERS: usize = 32;
 const MOST_AT_A_HOST: usize = 6;
 const MOST_WAITING: usize = 4096;
 const MOST_BYTES_WAITING: usize = 128 << 20;
+/// Of the requests at their servers, what they send included: one that would be over waits for another to end.
+const MOST_BYTES_ASKED: usize = if cfg!(test) { 48 << 20 } else { 128 << 20 };
+const LARGE: usize = 1 << 20;
 const IDLE: Duration = Duration::from_secs(5);
 const STACK: usize = 512 << 10;
 
@@ -140,6 +143,7 @@ struct State {
     going: Option<Arc<AtomicBool>>,
     waiting: VecDeque<Job>,
     bytes_waiting: usize,
+    bytes_asked: usize,
     /// By host, how many requests are at it.
     hosts: HashMap<String, usize>,
     workers: usize,
@@ -301,11 +305,8 @@ impl Stored {
         }
     }
 
-    /// `{"items":[[k,v],...]}`, as froglight reads it: letter by letter.
-    fn items(&self, origin: &str, kind: usize) -> String {
-        let all = self.by_origin.get(origin).map(|o| &o.kinds[kind]);
-        let items: Vec<_> = all.into_iter().flatten().map(|(k, v)| format!("[{},{}]", quote(k), quote(v))).collect();
-        format!("{{\"items\":[{}]}}", items.join(","))
+    fn all(&self, origin: &str, kind: usize) -> BTreeMap<String, String> {
+        self.by_origin.get(origin).map(|o| o.kinds[kind].clone()).unwrap_or_default()
     }
 }
 
@@ -652,9 +653,10 @@ impl Web {
         loop {
             if let Some(job) = state.next() {
                 state.working += 1;
+                state.bytes_asked += job.size;
                 *state.hosts.entry(job.host.clone()).or_default() += 1;
                 drop(state);
-                let Job { host, given_up, run, .. } = job;
+                let Job { host, size, given_up, run, .. } = job;
                 // (What was to be answered is refused when its guard goes: here, without the lock.)
                 if given_up.load(Ordering::Relaxed) {
                     drop(run);
@@ -663,6 +665,11 @@ impl Web {
                 }
                 state = self.state();
                 state.working -= 1;
+                state.bytes_asked -= size;
+                if size > LARGE && !state.waiting.is_empty() {
+                    // (More than the one this thread takes may have room now.)
+                    self.work.notify_all();
+                }
                 if let Some(at) = state.hosts.get_mut(&host) {
                     *at -= 1;
                     if *at == 0 {
@@ -995,12 +1002,18 @@ impl Web {
     }
 
     fn storage_get(&self, number: u64, message: &Json) -> String {
-        let state = self.state();
-        let origin = state.records.get(&number).map(|r| (who(r, message), r)).filter(|(who, _)| !matches!(who, Who::Nobody(_)));
-        match (origin, storage_kind(message)) {
-            (Some((who, record)), Some(kind)) => state.stored.items(&record.asker(&who).origin, kind),
-            _ => r#"{"error":"no storage"}"#.into(),
-        }
+        let all = {
+            let state = self.state();
+            let origin = state.records.get(&number).map(|r| (who(r, message), r)).filter(|(who, _)| !matches!(who, Who::Nobody(_)));
+            match (origin, storage_kind(message)) {
+                (Some((who, record)), Some(kind)) => state.stored.all(&record.asker(&who).origin, kind),
+                _ => return r#"{"error":"no storage"}"#.into(),
+            }
+        };
+        // `{"items":[[k,v],...]}`, as froglight reads it: letter by letter. (Without the lock, which the application's thread
+        // takes at each frame: 5 MB of it are written.)
+        let items: Vec<_> = all.iter().map(|(k, v)| format!("[{},{}]", quote(k), quote(v))).collect();
+        format!("{{\"items\":[{}]}}", items.join(","))
     }
 
     fn storage_set(&self, number: u64, message: &Json) {
@@ -1090,10 +1103,14 @@ impl Web {
 }
 
 impl State {
-    /// The first job whose host has room.
+    /// The first job there is room for, at its host and among all.
     fn next(&mut self) -> Option<Job> {
-        let hosts = &self.hosts;
-        let at = self.waiting.iter().position(|job| job.first || hosts.get(&job.host).is_none_or(|n| *n < MOST_AT_A_HOST))?;
+        let (hosts, asked) = (&self.hosts, self.bytes_asked);
+        let at = self.waiting.iter().position(|job| {
+            job.first
+                || (asked == 0 || asked + job.size <= MOST_BYTES_ASKED)
+                    && hosts.get(&job.host).is_none_or(|n| *n < MOST_AT_A_HOST)
+        })?;
         let job = self.waiting.remove(at)?;
         self.bytes_waiting = self.bytes_waiting.saturating_sub(job.size);
         Some(job)

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::meet::Place;
@@ -82,6 +82,10 @@ impl Files {
         };
         let root = self.place.given().join(format!("d{number}"));
         let file = root.join(&name);
+        // (A name with a drive in it would take the folder's place: Windows' `C:`. None is one, by `fits`.)
+        if !file.strip_prefix(&root).is_ok_and(|n| n.components().all(|c| matches!(c, Component::Normal(_)))) {
+            return Err("a page whose address has no name on this disk".to_owned());
+        }
         self.write(&file, bytes)?;
         Ok(Written { root, file, name })
     }
@@ -175,6 +179,29 @@ fn fits(name: &str) -> bool {
     name.len() <= LONGEST_NAME
         && !matches!(name, "." | ".." | ".other")
         && !name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | '%' | '?' | '#'))
+        && on_this_disk(name)
+}
+
+#[cfg(not(windows))]
+fn on_this_disk(_: &str) -> bool {
+    true
+}
+#[cfg(windows)]
+use self::fits_windows as on_this_disk;
+
+/// Windows reads more in a name than a name: a drive or a second stream (`:`), a device whatever its extension (`nul.html`),
+/// a short name for another (`INDEX~1.HTM`), and it drops the dots and spaces at the end.
+#[cfg(any(windows, test))]
+fn fits_windows(name: &str) -> bool {
+    const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    let first = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let port = first.strip_prefix("COM").or(first.strip_prefix("LPT"));
+    let numbered = port.is_some_and(|n| matches!(n, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    !name.contains([':', '*', '"', '<', '>', '|', '~'])
+        && !name.ends_with(['.', ' '])
+        && !name.starts_with(' ')
+        && !DEVICES.contains(&&*first)
+        && !numbered
 }
 
 fn unescaped(name: &str) -> Option<String> {
@@ -302,6 +329,29 @@ pub mod tests {
         assert!(!place.given().join("../../etc").exists());
         let unknown = format!("https://a.test/{}9999/x", files.mark);
         assert_eq!(files.real(&unknown), unknown);
+    }
+
+    /// Asked on every system, for one of them reads more in a name.
+    #[test]
+    fn a_name_windows_reads_otherwise_is_marked_there() {
+        for name in ["C:", "c:x", "a.html:b", "nul", "NUL.html", "con .x", "com1", "Lpt9.txt", "COM²", "INDEX~1.HTM", "a.", "a ", " a", "a*", "\"", "<", "|"] {
+            assert!(!fits_windows(name), "{name}");
+        }
+        for name in ["index.html", ".well-known", "a b", "console", "com", "com10", "nully.html", "é", "a.b.c"] {
+            assert!(fits_windows(name), "{name}");
+        }
+    }
+
+    /// Whatever the system: under its own folder, and nothing else in its name.
+    #[test]
+    fn a_drive_in_an_address_leads_nowhere_else() {
+        let place = place("");
+        let files = Files::new(place.clone());
+        for address in ["https://a.test/C:/Users/x.html", "https://a.test/C%3A/x", "https://a.test/a/D:y", "https://a.test//b.test/x", "https://a.test/%5C%5Cb.test%5Cx"] {
+            let written = files.document(&url(address), b"x").unwrap();
+            let inside = written.file.strip_prefix(place.given()).unwrap();
+            assert!(inside.components().all(|c| matches!(c, Component::Normal(_))), "{address}: {inside:?}");
+        }
     }
 
     #[test]
