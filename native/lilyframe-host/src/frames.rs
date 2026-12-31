@@ -735,7 +735,7 @@ impl View {
         let Some(b) = self.doc.box_of(n) else { return Rect::new(self.bounds.x, self.bounds.y, 0.0, 0.0) };
         let (w, h) = (b.width.max(0.0) as f32, b.height.max(0.0) as f32);
         let border = Rect::new(self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(n)), w, h);
-        let c = snap(self.content_box(border, n), scale);
+        let c = snap(self.content_box_in(border, n, (1.0, 1.0)), scale);
         Rect::new(c.x, c.y, c.w.max(0.0), c.h.max(0.0))
     }
 

@@ -36,10 +36,122 @@ fn seen_columns(edge: f32, thickness: f32, forward: bool, seen: Option<(f32, f32
     (first..first + drawn, (drawn as u64).div_ceil(MOST_COLUMNS as u64).max(1) as usize)
 }
 
+/// A border's side cut aslant at its ends, in the screen's pixels: a triangle made of borders is one, or a corner where two
+/// colours meet. Its coverage is a picture (`CutSide::pixels`): drawn in strips a pixel of the page thick, their ends on whole
+/// pixels, its edge was a stair, of two pixels a step on a dense screen, and each strip had edges of its own once turned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CutSide {
+    /// 0 top, 1 right, 2 bottom, 3 left.
+    pub side: usize,
+    /// Along the box's edge, and inwards.
+    pub long: u32,
+    pub thick: u32,
+    /// How much shorter its inner edge is, at its left or top end and at the other.
+    pub cut: [u32; 2],
+}
+
+impl CutSide {
+    /// The largest side of a picture, and the most pixels one has.
+    const LARGEST: u32 = 2048;
+    const MOST_PIXELS: u64 = 1 << 20;
+
+    fn fits(&self) -> bool {
+        self.long.max(self.thick) <= Self::LARGEST && u64::from(self.long) * u64::from(self.thick) <= Self::MOST_PIXELS
+    }
+
+    pub fn key(&self) -> String {
+        format!("border-side:{}:{}x{}:{}:{}", self.side, self.long, self.thick, self.cut[0], self.cut[1])
+    }
+
+    /// Its picture's width and height.
+    pub fn size(&self) -> (u32, u32) {
+        if self.side.is_multiple_of(2) { (self.long, self.thick) } else { (self.thick, self.long) }
+    }
+
+    /// Its picture: white, as opaque as each pixel is covered.
+    pub fn pixels(&self) -> Vec<u8> {
+        /// The lines a pixel is measured along, each exactly.
+        const LINES: usize = 16;
+        let (long, thick, (wide, high)) = (self.long as usize, self.thick as usize, self.size());
+        let mut rgba = [255, 255, 255, 0].repeat(wide as usize * high as usize);
+        for inwards in 0..thick {
+            let ends: [(f32, f32); LINES] = std::array::from_fn(|line| {
+                let depth = (inwards as f32 + (line as f32 + 0.5) / LINES as f32) / thick as f32;
+                (self.cut[0] as f32 * depth, long as f32 - self.cut[1] as f32 * depth)
+            });
+            for along in 0..long {
+                let covered: f32 = ends.iter().map(|&(from, to)| (to.min(along as f32 + 1.0) - from.max(along as f32)).max(0.0)).sum();
+                let (x, y) = match self.side {
+                    0 => (along, inwards),
+                    1 => (thick - 1 - inwards, along),
+                    2 => (along, thick - 1 - inwards),
+                    _ => (inwards, along),
+                };
+                rgba[(y * wide as usize + x) * 4 + 3] = (covered * 255.0 / LINES as f32).round() as u8;
+            }
+        }
+        rgba
+    }
+}
+
+/// The side `side` of a border, in the band `band`, its ends cut on the diagonals to bands `cut` wide: a rectangle and its two
+/// corners' pictures, or inside a transformation one picture of it all, without a seam. `picture` gives a texture (0: none).
+/// Whether it was drawn: not one of a hair, nor one larger than a picture.
+fn cut_side(list: &mut DrawList, side: usize, band: Rect, cut: [f32; 2], color: u32, picture: &mut dyn FnMut(CutSide) -> u32) -> bool {
+    if color & 0xFF == 0 {
+        return true;
+    }
+    let scale = list.pixel_scale;
+    let whole = list.has_matrix();
+    let level = side.is_multiple_of(2);
+    // On whole pixels, but inside a transformation, which has its own.
+    let at = |v: f32| if whole { v * scale } else { round(v * scale) };
+    let (x0, y0, x1, y1) = (at(band.x), at(band.y), at(band.right()), at(band.bottom()));
+    let (long, thick) = if level { (x1 - x0, y1 - y0) } else { (y1 - y0, x1 - x0) };
+    let (long_px, thick_px, before) = (round(long), round(thick), round(cut[0] * scale));
+    // (The two ends of a triangle meet on one pixel, however each is rounded.)
+    let after = round(cut[1] * scale).min(long_px - before);
+    if !(thick_px >= 2.0 && before.max(after) >= 2.0 && after >= 0.0 && long_px <= u32::MAX as f32 && thick_px <= u32::MAX as f32) {
+        return false;
+    }
+    // A part of it, from so far along to so far, in pixels.
+    let part = |from: f32, to: f32| {
+        let (from, to) = (from / long_px * long, to / long_px * long);
+        let r = if level { [x0 + from, y0, x0 + to, y1] } else { [x0, y0 + from, x1, y0 + to] }.map(|v| v / scale);
+        Rect::new(r[0], r[1], r[2] - r[0], r[3] - r[1])
+    };
+    let piece = |from: f32, to: f32, cut: [f32; 2]| CutSide { side, long: (to - from) as u32, thick: thick_px as u32, cut: cut.map(|c| c as u32) };
+    let pieces: Vec<(f32, f32, CutSide)> = if whole {
+        vec![(0.0, long_px, piece(0.0, long_px, [before, after]))]
+    } else {
+        let ends = [(0.0, before, [before, 0.0]), (long_px - after, long_px, [0.0, after])];
+        ends.into_iter().filter(|(from, to, _)| to > from).map(|(from, to, cut)| (from, to, piece(from, to, cut))).collect()
+    };
+    if !pieces.iter().all(|(.., side)| side.fits()) {
+        return false;
+    }
+    let textures: Vec<u32> = pieces.iter().map(|&(.., side)| picture(side)).collect();
+    if textures.contains(&0) {
+        return false;
+    }
+    for ((from, to, _), texture) in pieces.iter().zip(textures) {
+        list.image(texture, part(*from, *to), Rect::new(0.0, 0.0, 1.0, 1.0), color);
+    }
+    if !whole && long_px - after > before {
+        list.rect(part(before, long_px - after), color, 0.0, None);
+    }
+    true
+}
+
 /// A border of `sides` on the border box `rect`, widths top, right, bottom, left; sides meet on the corners' diagonals.
 /// Dashes and dots, and the rows of a corner's diagonal, are drawn where they reach `view` (the window and its margin, in the list's coordinates), all of
 /// them when it is None (inside a transformation), at most [`MAX_DASHES_PER_SIDE`] a side.
 pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &BorderSides, view: Option<Rect>) {
+    border_sides_cut(list, rect, widths, sides, view, &mut |_| 0);
+}
+
+/// `border_sides`, its sides cut aslant drawn with the textures of their pictures that `picture` gives (`CutSide`; 0: none).
+pub fn border_sides_cut(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &BorderSides, view: Option<Rect>, picture: &mut dyn FnMut(CutSide) -> u32) {
     let mut outer = [0f32; 4];
     let mut inner_from = [0f32; 4];
     let mut outer_color = [0u32; 4];
@@ -56,12 +168,12 @@ pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &B
         };
     }
     let outer_widths = [0, 1, 2, 3].map(|i| if banded[i] { outer[i] } else { 0.0 });
-    ring(list, rect, outer_widths, outer_color, view);
+    ring_cut(list, rect, outer_widths, outer_color, view, picture);
     let inner = [0, 1, 2, 3].map(|i| if banded[i] { widths[i] - inner_from[i] } else { 0.0 });
     if inner.iter().any(|&w| w > 0.0) {
         let b = |i: usize| if banded[i] { inner_from[i] } else { 0.0 };
         let inside = Rect::new(rect.x + b(3), rect.y + b(0), rect.w - b(3) - b(1), rect.h - b(0) - b(2));
-        ring(list, inside, inner, inner_color, view);
+        ring_cut(list, inside, inner, inner_color, view, picture);
     }
     for i in 0..4 {
         if widths[i] <= 0.0 || !matches!(sides[i].line, BorderLine::Dashed | BorderLine::Dotted) {
@@ -84,16 +196,35 @@ pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &B
 /// Chromium cuts every side.
 /// Those of its rows that reach `view` are drawn (all with None, as `border_sides`).
 pub fn ring(list: &mut DrawList, rect: Rect, w: [f32; 4], colors: [u32; 4], view: Option<Rect>) {
+    ring_cut(list, rect, w, colors, view, &mut |_| 0);
+}
+
+fn ring_cut(list: &mut DrawList, rect: Rect, w: [f32; 4], colors: [u32; 4], view: Option<Rect>, picture: &mut dyn FnMut(CutSide) -> u32) {
     let (right, bottom) = (rect.x + rect.w, rect.y + rect.h);
     let seen_through = |side: usize, beside: usize| {
         if colors[beside] != colors[side] && colors[beside] & 0xFF != 0xFF { w[beside] } else { 0.0 }
     };
     let (across, down) = (view.map(|v| (v.x, v.right())), view.map(|v| (v.y, v.bottom())));
-    columns(list, rect.y, bottom, rect.x, w[3], seen_through(3, 0), seen_through(3, 2), true, colors[3], across);
-    columns(list, rect.y, bottom, right, w[1], seen_through(1, 0), seen_through(1, 2), false, colors[1], across);
+    let mut smooth = |list: &mut DrawList, side: usize, band: Rect, cut: [f32; 2]| {
+        w[side] > 0.0 && cut != [0.0; 2] && cut_side(list, side, band, cut, colors[side], picture)
+    };
+    let cut = [seen_through(3, 0), seen_through(3, 2)];
+    if !smooth(list, 3, Rect::new(rect.x, rect.y, w[3], rect.h), cut) {
+        columns(list, rect.y, bottom, rect.x, w[3], cut[0], cut[1], true, colors[3], across);
+    }
+    let cut = [seen_through(1, 0), seen_through(1, 2)];
+    if !smooth(list, 1, Rect::new(right - w[1], rect.y, w[1], rect.h), cut) {
+        columns(list, rect.y, bottom, right, w[1], cut[0], cut[1], false, colors[1], across);
+    }
     let join = |side: usize, beside: usize| if colors[beside] == colors[side] { 0.0 } else { w[beside] };
-    rows(list, rect.x, right, rect.y, w[0], join(0, 3), join(0, 1), true, colors[0], down);
-    rows(list, rect.x, right, bottom, w[2], join(2, 3), join(2, 1), false, colors[2], down);
+    let cut = [join(0, 3), join(0, 1)];
+    if !smooth(list, 0, Rect::new(rect.x, rect.y, rect.w, w[0]), cut) {
+        rows(list, rect.x, right, rect.y, w[0], cut[0], cut[1], true, colors[0], down);
+    }
+    let cut = [join(2, 3), join(2, 1)];
+    if !smooth(list, 2, Rect::new(rect.x, bottom - w[2], rect.w, w[2]), cut) {
+        rows(list, rect.x, right, bottom, w[2], cut[0], cut[1], false, colors[2], down);
+    }
 }
 
 /// A left (`rightward`: from its outer edge at `edge` inwards) or right band `thickness` wide from `top` to `bottom`:
