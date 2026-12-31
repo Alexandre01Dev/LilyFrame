@@ -15,6 +15,7 @@
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { systemCommand } = require('../system-command.cjs');
+const { runWindows } = require('../windows-shell.cjs');
 
 const lazy = {
   get windows() {
@@ -181,8 +182,7 @@ function messageBoxSync(options) {
   }
   if (process.platform === 'win32') {
     const kind = buttons.length >= 3 ? 'YesNoCancel' : buttons.length === 2 ? 'OKCancel' : 'OK';
-    const ps = `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show(${JSON.stringify(detail)}, ${JSON.stringify(message)}, '${kind}')`;
-    const r = command('powershell.exe', ['-NoProfile', '-Command', ps]);
+    const r = runWindows('messageBox', { text: detail, title: message, buttons: kind }, { windowsHide: false }); // (Hidden, its first window would be too: the box.)
     const answer = (r.stdout || '').trim();
     const order = { OK: 0, Yes: 0, Cancel: buttons.length - 1, No: 1 };
     return { response: order[answer] ?? 0, checkboxChecked: !!options.checkboxChecked };

@@ -149,7 +149,7 @@ const WINDOWS_CALLS = [
   ["clipboard.writeText('x')", 'powershell.exe'],
   ['nativeTheme.shouldUseDarkColors', 'reg.exe'],
   ['await shell.trashItem(TARGET).catch(() => {})', 'powershell.exe'],
-  ["if (await shell.openPath(TARGET) !== 'cmd.exe not found') process.exitCode = 3", 'cmd.exe'],
+  ["if (await shell.openPath(TARGET) !== 'powershell.exe not found') process.exitCode = 3", 'powershell.exe'],
   ['shell.showItemInFolder(TARGET)', 'explorer.exe'],
 ];
 
