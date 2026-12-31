@@ -3104,6 +3104,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // The black box (the engine's): a panic writes a report; the report names this build and the page.
     {
         use lilyframe_host::blackbox as bb;
+        // An application somebody was given writes no report on their disk, unless its maker asks: FROG_TRACE=1, which wins
+        // here, in its launcher or in its Info.plist's LSEnvironment.
+        if packaged && args.project.is_none() {
+            bb::configure(Some(false), 0.0);
+        }
         bb::install_panic_hook();
         bb::set_meta(c"lilyframe.commit", option_env!("LILYFRAME_COMMIT").unwrap_or("unknown"));
         bb::set_meta(c"page", bundle);

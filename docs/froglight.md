@@ -502,6 +502,15 @@ browser-managed page. In that mode the browser also receives location changes as
 must validate every request, restrict remote resources and bound redirect chains.
 This channel grants neither filesystem access nor direct network access to page scripts.
 
+### What a packaged application leaves on a disk
+
+No report of the black box: a packaged application turns it off (`FrogEngine/traces` in the user's logs had one, with the
+application's path, each time a picture took over 50 ms). Its maker asks for them with `FROG_TRACE=1` in its launcher, or in
+its Info.plist under `LSEnvironment`. The processes of the pages of the web it shows write none either.
+
+It keeps the fonts it made in `~/.cache/lilyframe/fonts` (`LILYFRAME_CACHE`), and macOS keeps the compiled shaders of any
+application that draws with Metal.
+
 ### Choosing a desktop package
 
 The output name follows `--build`. Use a separate output directory outside the site.

@@ -545,6 +545,7 @@ fn spawn(
         // time is the clock's, and a site that starts in five seconds takes more on a Mac that works at something else.)
         set("LFJS_BUDGET_MS", b"30000"),
         set("FROGLIGHT_STARTUP_SNAPSHOT", b"0"),
+        set("FROG_TRACE", b"0"),
     ];
     if let Some(engine) = &kit.engine {
         env.push(set("FROG_ENGINE", &bytes(engine)));
