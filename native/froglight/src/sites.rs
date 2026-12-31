@@ -241,6 +241,15 @@ impl Sites {
         self.woken.store(false, Ordering::Release);
         for site in &mut self.all {
             let turn = site.page.turn();
+            // (Else a site could show a false page, then send the view to a slow one of another site: its picture stayed, under
+            // that site's address.)
+            if turn.blank {
+                site.before.extend(site.given.take());
+                if site.picture.take().is_some() || !site.before.is_empty() {
+                    host.forget_texture(&site.key);
+                }
+                self.changed = true;
+            }
             if let Some(given) = turn.given {
                 site.before.extend(site.given.replace(given));
                 (site.changed, self.changed) = (true, true);
@@ -313,7 +322,7 @@ impl Sites {
                     let (whole, raw) = (given.whole, given.surface.raw() as u64);
                     // (Complete when its page host said it: there is nothing to wait for.)
                     let shared = SharedTexture { handle: raw, name: raw, ready: (0, 0), kept: Some(given.surface.clone()) };
-                    let texture = host.shared_texture(&site.key, whole.0, whole.1, &shared, std::mem::take(&mut site.changed));
+                    let texture = host.foreign_texture(&site.key, whole.0, whole.1, &shared, std::mem::take(&mut site.changed));
                     // (Its rows are the last first.)
                     let part = |n: u32, of: u32| n as f32 / of as f32;
                     let uv = Rect::new(0.0, 1.0, part(given.size.0, whole.0), -part(given.size.1, whole.1));

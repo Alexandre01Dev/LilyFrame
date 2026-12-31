@@ -60,6 +60,8 @@ pub struct Turn {
     pub picture: Option<Shown>,
     /// In place of it, where `Window::surfaces` says so.
     pub given: Option<Given>,
+    /// It has no picture yet, and the one shown is another page's: it is to go.
+    pub blank: bool,
     pub news: Vec<News>,
 }
 
@@ -132,7 +134,7 @@ impl Page {
         if std::mem::replace(&mut self.busy, busy) != busy {
             news.push(News::Busy(busy));
         }
-        Turn { picture: turned.picture, given: turned.given, news }
+        Turn { picture: turned.picture, given: turned.given, blank: turned.blank, news }
     }
 
     /// When it wants a turn that `wake` does not ask for.

@@ -1165,6 +1165,11 @@ impl Host for EngineHost<'_> {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    fn foreign_texture(&mut self, key: &str, width: u32, height: u32, given: &SharedTexture, changed: bool) -> u32 {
+        self.show_surface(key, (width, height), given, changed).unwrap_or(0)
+    }
+
     #[cfg(not(target_os = "macos"))]
     fn shared_texture(&mut self, key: &str, width: u32, height: u32, given: &SharedTexture, changed: bool) -> u32 {
         let handle = given.handle;

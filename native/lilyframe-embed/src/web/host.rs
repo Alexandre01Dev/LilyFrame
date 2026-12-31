@@ -515,6 +515,9 @@ fn spawn(
     service: &str,
 ) -> Result<(std::io::PipeReader, i32), String> {
     let own = place.own();
+    // (Its file alone: the command line is anybody's to read, on this Mac, and an address may hold a code to sign in with. The
+    // whole of it is in INIT.)
+    let page = page.split(['?', '#']).next().unwrap_or_default();
     let mut args = walled(kit, place, service);
     args.extend([b"--site".to_vec(), bytes(root), b"--page".to_vec(), page.into()]);
     args.extend([b"--electron".to_vec(), [b"unix:", &bytes(&place.main_socket())[..]].concat()]);
@@ -550,6 +553,8 @@ fn spawn(
     if window.transparent {
         env.push(set("FROG_WINDOW_EFFECT", b"transparent"));
     }
+    // (Its own look at its memory, closer than ours, which does not count on it: `Weight`.)
+    env.push(set("FROGLIGHT_PAGE_MEMORY_MB", (Weight::MOST >> 20).to_string().as_bytes()));
     let texts = |all: Vec<Vec<u8>>| all.into_iter().map(CString::new).collect::<Result<Vec<CString>, _>>();
     let zero = |_| "a page of the web could not be started: a zero in a name".to_owned();
     let (args, env) = (texts(args).map_err(zero)?, texts(env).map_err(zero)?);
@@ -702,6 +707,9 @@ struct Weight {
 impl Weight {
     /// (froglet.run, a page of ours, reaches 1.3 GB.)
     const MOST: u64 = if cfg!(test) { 64 << 20 } else { 2 << 30 };
+    /// (Its fonts and its kept compilation: `Fonts` counts those that are there, and not one whose name is taken away while it
+    /// is written.)
+    const MOST_WRITTEN: u64 = 1 << 30;
     const SOON: Duration = Duration::from_millis(50);
     const LATE: Duration = Duration::from_millis(500);
 
@@ -709,13 +717,13 @@ impl Weight {
         Weight { pid, worked: 0, at: Instant::now(), next: Weight::SOON }
     }
 
-    /// Its processor time (in the clock's own ticks) and the memory it holds, as the system counts them.
-    fn read(pid: i32) -> Option<(u64, u64)> {
-        // (rusage_info_v0: a name of 16 bytes, then ten numbers, of which its user and system times are the first two and
-        // its footprint the eighth.)
-        let mut said = [0u64; 12];
-        // SAFETY: room for the 96 bytes of that kind, 0.
-        (unsafe { proc_pid_rusage(pid, 0, said.as_mut_ptr().cast()) } == 0).then(|| (said[2] + said[3], said[9]))
+    /// Its processor time (in the clock's own ticks), the memory it holds and the bytes it has written, as the system counts them.
+    fn read(pid: i32) -> Option<(u64, u64, u64)> {
+        // (rusage_info_v2: a name of 16 bytes, then eighteen numbers, of which its user and system times are the first two, its
+        // footprint the eighth, and what it wrote on the disk the last.)
+        let mut said = [0u64; 20];
+        // SAFETY: room for the 160 bytes of that kind, 2.
+        (unsafe { proc_pid_rusage(pid, 2, said.as_mut_ptr().cast()) } == 0).then(|| (said[2] + said[3], said[9], said[19]))
     }
 
     /// Why the process is to be ended, if it holds too much.
@@ -723,11 +731,14 @@ impl Weight {
         if self.at.elapsed() < self.next {
             return None;
         }
-        let (worked, held) = Weight::read(self.pid)?;
+        let (worked, held, written) = Weight::read(self.pid)?;
         // (Any work at all: a page that takes memory works for it.)
         self.next = if worked > self.worked { Self::SOON } else { (self.next * 2).min(Self::LATE) };
         (self.worked, self.at) = (worked, Instant::now());
-        (held > Self::MOST).then(|| format!("the page took more memory than it may have: {} MB", held >> 20))
+        if held > Self::MOST {
+            return Some(format!("the page took more memory than it may have: {} MB", held >> 20));
+        }
+        (written > Self::MOST_WRITTEN).then(|| format!("the page wrote more than it may: {} MB", written >> 20))
     }
 }
 
@@ -922,7 +933,7 @@ mod tests {
     #[test]
     fn a_process_that_takes_too_much_memory_is_seen() {
         let me = std::process::id() as i32;
-        let (worked, held) = Weight::read(me).unwrap();
+        let (worked, held, _) = Weight::read(me).unwrap();
         assert!(worked > 0 && held > 1 << 20, "{worked} {held}");
         let mut weight = Weight { next: Duration::ZERO, ..Weight::of(me) };
         let more = vec![1u8; Weight::MOST as usize + (16 << 20)];

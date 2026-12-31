@@ -525,6 +525,7 @@ impl Site {
     /// The view is the document's from now on.
     fn opens(&mut self, t: &mut Turned) {
         if !std::mem::replace(&mut self.open, true) {
+            t.blank = t.picture.is_none() && t.given.is_none();
             t.said.push(Said::Address(self.address.clone()));
         }
     }

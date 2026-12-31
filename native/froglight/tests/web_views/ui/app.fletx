@@ -26,7 +26,7 @@ fun floats(t: Float) {
         said = said + (if (i == 0) "" else ",") + stands(i + 1, url + moves + str(i), 20 + (i % 3) * 420, 20 + (i / 3) * 390, 400, 370, leans(t, i));
     }
     send("sites", "{\"do\":\"stand\",\"list\":[" + said + "]}");
-    requestAnimationFrame(floats);
+    window.requestAnimationFrame(floats);
 }
 
 export fun App(): Node {
@@ -37,7 +37,7 @@ export fun App(): Node {
     onMessage(fun(channel: String, payload: String) { if (channel == "sites") { send("heard", payload); } });
     const root = <main style={{"height": "300px", "background": "rgb(0, 0, 255)"}} onClick={fun(e: Event) { send("pressed", "our page"); }}></main>;
     effect {
-        if (six) { requestAnimationFrame(floats); }
+        if (six) { window.requestAnimationFrame(floats); }
         else { send("sites", "{\"do\":\"stand\",\"list\":[" + stands(1, url, 40, 60, 320, 200, if (turned) ",\"turn\":[0.8,0,-0.6,0,0,1,0,0,0.6,0,0.8,0,0,0,0,1]" else "") + "]}"); }
     }
     return root;

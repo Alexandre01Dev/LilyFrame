@@ -155,6 +155,8 @@ pub struct Turned {
     /// In place of it, where `Window::surfaces` says so.
     #[cfg(target_os = "macos")]
     pub given: Option<Given>,
+    /// The page there has no picture yet: the one of the page before is to go, its address is another's.
+    pub blank: bool,
     pub said: Vec<Said>,
     /// The load the application waits for is answered.
     pub answered: Option<Result<(), String>>,

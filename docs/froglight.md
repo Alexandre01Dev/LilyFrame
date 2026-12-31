@@ -1130,6 +1130,9 @@ Refused, whatever the page asks: this machine and the local network, the clipboa
 programs. Links that would open a window open in place. `--web-views-near` lets a test reach its own server, with `--site`
 only.
 
+An iframe of another site is in the process of the page around it: a page that takes its process over can speak as that frame,
+with its cookies.
+
 Not judged: a policy written in the document (`<meta http-equiv>`), a nonce or a hash, a form sent with GET. Test:
 `froglight/tests/web_views.py`, against a server on this machine.
 

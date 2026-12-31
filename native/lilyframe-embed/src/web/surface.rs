@@ -43,6 +43,8 @@ const LOCK_READ_ONLY: u32 = 1;
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 /// The most bytes in a surface.
 const MOST_BYTES: usize = 256 << 20;
+/// The longest side of a texture, on every Mac.
+const MOST_SIDE: usize = 16_384;
 /// The surfaces kept of a page host: its pool has four, twice while it is resized.
 const KEPT: usize = 8;
 
@@ -126,7 +128,12 @@ impl Surface {
             if !plain || IOSurfaceGetPixelFormat(self.0) != BGRA {
                 return Err("a surface of another kind".to_owned());
             }
+            // (Metal does not refuse these three, it ends the process that makes a texture of them: ours.)
             let (stride, bytes) = (IOSurfaceGetBytesPerRow(self.0), IOSurfaceGetAllocSize(self.0));
+            let drawn = width.max(height) <= MOST_SIDE && stride % 16 == 0 && IOSurfaceGetBaseAddress(self.0) as usize % 16 == 0;
+            if !drawn {
+                return Err(format!("a surface no graphics card takes: {width} by {height}, {stride} bytes a row"));
+            }
             let fits = stride >= width * 4 && stride.checked_mul(height).is_some_and(|all| all <= bytes);
             if !fits || bytes > MOST_BYTES {
                 return Err(format!("a surface of {bytes} bytes, {stride} a row"));

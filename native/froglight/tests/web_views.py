@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import quote
 
 RED, BLUE, GREEN = (255, 0, 0), (0, 0, 255), (0, 128, 0)
@@ -19,6 +20,7 @@ PAGE = '''<!doctype html><title>Theirs</title><style>html,body{margin:0;height:1
 <body><script>
 const say = (what, value) => fetch('/said?' + what + '=' + encodeURIComponent(value));
 say('has', Object.keys(globalThis).filter((k) => /lily|frog|electron|require|process/i.test(k)).join());
+say('at', location.search + location.hash);
 say('send', typeof globalThis.send + ' ' + typeof globalThis.lilyframe);
 document.cookie = 'strict=1; SameSite=Strict';
 const asked = new URLSearchParams(location.search).get('opens');
@@ -95,7 +97,16 @@ def main(program, page):
         assert last['title'] == 'Theirs' and last['url'] == server.at('/a') and last['busy'] is False and last['back'] is False, heard
         assert any(h.get('focus') for h in heard) and 'froglet: message pressed' not in text, text
         assert '/said?pressed=20%2C20' in server.seen, server.seen
-        # It has nothing of ours.
+        # It has nothing of ours, and the command line, which every account reads, nothing of its address.
+        server = Server()
+        ours = subprocess.Popen([program, '--site', page, '--page', f"app.html?{server.at('/a?code=secret#part')}", '--grant', 'froglet-native,web-views', '--web-views-near', '--app',
+                                 '--hidden', '--exit-after', '5'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(3)
+        child = subprocess.run(['pgrep', '-P', str(ours.pid)], capture_output=True, text=True).stdout.split()
+        said = subprocess.run(['ps', '-o', 'command=', '-p', ','.join(child) or '0'], capture_output=True, text=True).stdout
+        ours.wait(timeout=30)
+        assert len(child) == 1 and '--page' in said and 'secret' not in said and '/a?code=secret' in server.seen, (said, server.seen)
+        assert '/said?at=%3Fcode%3Dsecret%23part' in server.seen, server.seen
         assert '/said?has=' in server.seen and '/said?send=undefined%20undefined' in server.seen, server.seen
 
         # What it opens in a window comes in its place, asked for by the page: the other site's strict cookie does not go with it.
@@ -108,6 +119,14 @@ def main(program, page):
         assert len(sent) == 1 and 'strict' not in sent[0], (sent, text)
         assert any('strict' in cookie for path, cookie in server.cookies if path.startswith('/said')), server.cookies
         assert heard[-1]['url'] == there and heard[-1]['back'] is True, heard
+
+        # A page that draws nothing has a white picture under its address, never the one of the page before it.
+        server = Server()
+        PAGES.update(leaves=f'<style>html{{background:rgb(255,0,0)}}</style><script>setTimeout(() => location.href = "{server.at("/never")}", 1500)</script>',
+                     never='<style>html{background:rgb(255,0,0)}</style><script>for (;;);</script>')
+        text, heard = run(server.at('/leaves'), '--web-views-near', '--wait', '1200', '--shot', shot.with_name('before.bmp'), '--wait', '8500')
+        assert heard[-1]['url'] == server.at('/never') and near(pixel(shot, 200, 160), (255, 255, 255)), (heard, pixel(shot, 200, 160))
+        PAGES.clear()
 
         # Turned, it takes no pointer: our page does.
         server = Server()
