@@ -499,15 +499,9 @@ impl ClipPath {
     }
 
     /// The rectangle an inset() shape is in a `width` × `height` box (left, top, right, bottom), with its corners' radii
-    /// across, then down, from the top left clockwise: drawn as one, without an image of it. A circle() and an ellipse()
-    /// too, the rectangle around them rounded by half its sides: one that moves had its image made again for each picture.
-    /// None for any other shape.
+    /// across, then down, from the top left clockwise: drawn as one, without an image of it. None for any other shape.
     pub fn rectangle(&self, width: f64, height: f64) -> Option<([f64; 4], [f64; 4], [f64; 4])> {
         let v = &self.values;
-        if matches!(self.kind, CIRCLE | ELLIPSE) && v.len() >= 3 {
-            let edges = self.reach(width, height)?;
-            return Some((edges, [(edges[2] - edges[0]) / 2.0; 4], [(edges[3] - edges[1]) / 2.0; 4]));
-        }
         if self.kind != INSET || v.len() < 12 {
             return None;
         }
