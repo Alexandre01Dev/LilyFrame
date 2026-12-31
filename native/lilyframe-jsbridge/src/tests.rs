@@ -3116,6 +3116,23 @@ fn the_host_is_told_which_custom_elements_are_defined() {
     assert_eq!(told(), 1);
 }
 
+/// `float` is a name of a style as every property's, beside `cssFloat` (it was left out, and `style.float = 'right'` did nothing).
+#[test]
+fn float_is_a_name_of_a_style_too() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // (Chrome 152's answers.)
+    assert_eq!(
+        w.eval(
+            "const st = document.createElement('p').style; const said = ['float' in st, JSON.stringify(st.float)];
+             st.float = 'right'; said.push(st.cssText, st.cssFloat, st.float); st.float = null; said.push(JSON.stringify(st.cssText)); st.cssFloat = 'left'; said.push(st.float);
+             const sheet = new CSSStyleSheet(); sheet.replaceSync('p { float: left }'); const rule = sheet.cssRules[0].style; said.push(rule.float); rule.float = 'none'; said.push(rule.cssText); said.join(' | ')"
+        ),
+        "true | \"\" | float: right; | right | right | \"\" | left | left | float: none;"
+    );
+}
+
 /// `getComputedStyle` over the host's resolved values: longhands as it says them, shorthands made of them as Chromium 152
 /// writes them, logical names and aliases theirs, a pseudo-element's its own, custom properties; an older host's
 /// declarations when it resolves none.
