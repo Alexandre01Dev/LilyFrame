@@ -1508,6 +1508,12 @@ impl ImageStore {
         if web_image_raster_size(address).is_some() {
             return Some(as_in_file(address).0.to_owned());
         }
+        // (Known by the address alone, and not kept: an inline svg a script changes is another at each frame, 15 KB each for a
+        // frog, 180 MB after two minutes.)
+        let plain = as_in_file(address).0;
+        if plain.contains('|') || plain.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
+            return self.find_raster_address(address);
+        }
         if let Some(known) = self.addresses.borrow().get(address) {
             return known.clone();
         }
@@ -2401,6 +2407,15 @@ impl ImageStore {
         self.rendering.retain(|k, _| k != key && !k.starts_with(&prefix));
         self.settling.retain(|k, _| k != key && !k.starts_with(&prefix));
         let gone: Vec<String> = self.uploaded.keys().filter(|k| *k == key || k.starts_with(&prefix)).cloned().collect();
+        // (An inline svg's last picture: what was read of it goes too, a script changing it is at another address.)
+        let address = svg_key(key).0;
+        if address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+            && !self.uploaded.keys().any(|k| k.starts_with(address) && *k != key && !k.starts_with(&prefix))
+        {
+            self.svg_texts.borrow_mut().remove(address);
+            self.svg_overflows.borrow_mut().remove(address);
+            self.sized_svgs.borrow_mut().remove(address);
+        }
         let mut textures = Vec::new();
         for k in gone {
             if let Some(t) = self.uploaded.remove(&k)
@@ -3119,6 +3134,39 @@ mod tests {
         assert!(store.pending(&moving));
         store.begin_frame();
         assert!(!store.pending(&moving));
+    }
+
+    /// An inline svg a script changes for hours is a new address each time: nothing is kept of those it was once their
+    /// pictures are let go of. One shown at two sizes keeps what is read of it until both are.
+    #[test]
+    fn what_a_changing_svg_was_is_not_kept() {
+        let mut store = super::ImageStore::new(std::collections::HashMap::new());
+        store.set_site(Some(std::env::temp_dir().to_string_lossy().into_owned()));
+        let mut next = 0u32;
+        let mut upload = |_: &str, _: u32, _: u32, _: &[u8]| {
+            next += 1;
+            next
+        };
+        let address = |i: u32| format!("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' overflow='visible'><path d='M{i} 0 L20 20' stroke='red'/></svg>");
+        let held = |store: &super::ImageStore| (store.addresses.borrow().len(), store.svg_texts.borrow().len(), store.svg_overflows.borrow().len(), store.sized_svgs.borrow().len());
+        for i in 0..200 {
+            store.begin_frame();
+            let key = format!("{}|20x20|20x20", address(i));
+            store.svg_overflow(&address(i), 20.0, 20.0);
+            store.size_in(&address(i), 20.0, 20.0);
+            assert!(store.size(&address(i)).is_some());
+            assert!(store.image(&key, None, (20.0, 20.0), &mut upload).is_some());
+            if i > 0 {
+                assert_eq!(store.forget(&format!("{}|20x20|20x20", address(i - 1))).len(), 1);
+            }
+            assert_eq!(held(&store), (0, 1, 1, 1), "after {i} changes");
+        }
+        let (small, large) = (format!("{}|20x20|20x20", address(199)), format!("{}|40x40|40x40", address(199)));
+        assert!(store.image(&large, None, (40.0, 40.0), &mut upload).is_some());
+        assert_eq!(store.forget(&small).len(), 1);
+        assert_eq!(held(&store), (0, 1, 1, 1), "still shown larger");
+        assert_eq!(store.forget(&large).len(), 1);
+        assert_eq!(held(&store), (0, 0, 0, 0));
     }
 
     /// The bands of a large gradient: made beside one another, each its own rows of the picture, at once for a size that is
