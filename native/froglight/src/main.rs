@@ -3693,9 +3693,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         return Err(format!("the project in {root}: {}", modules.errors.join("; ")));
     }
     // The project's `blackbox on|off [hitch <ms>]` line: before the page records anything of its own.
-    if let Some(b) = modules.blackbox {
-        lilyframe_host::blackbox::configure(Some(b.enabled), b.hitch_ms.unwrap_or(0.0));
-    }
+    // (Nothing where it is off already: a packaged application's, above.)
+    let asked = modules.blackbox.map(|b| (Some(b.enabled), b.hitch_ms.unwrap_or(0.0)));
+    let (on, hitch_ms) = asked.unwrap_or_else(|| lilyframe_host::blackbox::by_default(args.electron.is_some()));
+    lilyframe_host::blackbox::configure(on, hitch_ms);
     let bridge_listed = js::choose(&modules);
     // What the page's scripts may do beyond the DOM (the capabilities, lilyframe-host's grants.rs): the command line's
     // --grant, and what the project's manifest asks for once the user approved it at its first start (asked then; a run

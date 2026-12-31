@@ -88,6 +88,17 @@ pub fn configure(enabled: Option<bool>, hitch_ms: f64) -> bool {
     on
 }
 
+/// The slow frame's threshold where nobody asked for one (`by_default`): the engine's longest, ten minutes.
+const NO_SLOW_FRAME_MS: f64 = 600_000.0;
+
+/// What `configure` is asked for a page whose project has no `blackbox` line. For one of an Electron application (`electron`), no
+/// frame is a slow one: its report is its maker's to read, and stayed on the user's disk, a few MB every ten seconds of a page that
+/// moves, with the lines of the last thirty seconds. A crash and a panic have theirs still, and whoever sets
+/// FROG_TRACE_HITCH_MS. (A packaged application of FrogLight's has none at all: froglight's main.rs.)
+pub fn by_default(electron: bool) -> (Option<bool>, f64) {
+    (None, if electron { NO_SLOW_FRAME_MS } else { 0.0 })
+}
+
 /// Whether the black box records.
 #[inline]
 pub fn enabled() -> bool {
@@ -265,11 +276,32 @@ pub fn log(level: i32, text: &str) {
     }
 }
 
+/// A line without what follows the path of its addresses of the web, nor a name and a password in them: a report stays on the
+/// disk, and these may be the user's (what they looked for, a code to sign in with).
+fn without_queries(text: &str) -> std::borrow::Cow<'_, str> {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = ["https://", "http://"].iter().filter_map(|scheme| Some(rest.find(scheme)? + scheme.len())).min() {
+        let (before, address) = rest.split_at(at);
+        let end = address.find(|c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>')).unwrap_or(address.len());
+        let path = address[..end].split(['?', '#']).next().unwrap_or_default();
+        let host = path.split('/').next().unwrap_or_default();
+        out.push_str(before);
+        out.push_str(&path[host.rfind('@').map_or(0, |name| name + 1)..]);
+        rest = &address[end..];
+    }
+    if out.is_empty() {
+        return text.into();
+    }
+    out.push_str(rest);
+    out.into()
+}
+
 /// A line printed by the crate's `eprintln!`/`println!`, kept: its level guessed from its words.
 pub fn printed(text: &str) {
     if api().is_none() {
         return;
     }
+    let text = &*without_queries(text);
     let lower = text.get(..text.len().min(160)).unwrap_or(text).to_ascii_lowercase();
     let level = if ["error", "erreur", "panic", "failed", "échec", "cannot", "could not"].iter().any(|w| lower.contains(w)) {
         3
@@ -410,6 +442,24 @@ mod tests {
         let mut kept = Vec::new();
         write_line(&mut kept, "one line");
         assert_eq!(kept, b"one line\n");
+    }
+
+    #[test]
+    fn a_line_is_kept_without_what_its_addresses_ask() {
+        for (line, kept) in [
+            ("froglight: 3 nodes, opened in 12 ms", "froglight: 3 nodes, opened in 12 ms"),
+            ("navigate: https://a.test/dir/x?q=mine#there: not a page", "navigate: https://a.test/dir/x not a page"),
+            ("console.log: \"http://me:secret@a.test/?code=1\" then https://b.test#c", "console.log: \"http://a.test/\" then https://b.test"),
+            ("https://a.test/x@y/z?u=me@b.test", "https://a.test/x@y/z"),
+            ("https:// ?mine é https://é.test/?é", "https:// ?mine é https://é.test/"),
+        ] {
+            assert_eq!(without_queries(line), kept);
+        }
+    }
+
+    #[test]
+    fn an_electron_applications_page_writes_no_report_of_a_slow_frame() {
+        assert_eq!((by_default(false), by_default(true)), ((None, 0.0), (None, *crate::project::BLACKBOX_HITCH_MS.end())));
     }
 
     #[test]
