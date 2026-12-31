@@ -7565,6 +7565,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
                     cpuprof::report();
                     heapprof::report();
+                    drop(sites.take());
                     unsafe { (e.window_destroy)(window) };
                     drop(application);
                     std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });

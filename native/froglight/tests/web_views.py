@@ -73,17 +73,20 @@ def near(a, b):
 
 
 def main(program, page):
-    left = lambda: {p.name for p in Path(tempfile.gettempdir()).glob('lilyframe-*')}
-    before = left()
-    with tempfile.TemporaryDirectory() as tmp:
+    # (A short name: the sockets of the pages' processes are in it.)
+    with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
         shot = Path(tmp) / 'shot.bmp'
+        # (A temporary folder of its own: another program's are not looked at.)
+        (own := Path(tmp) / 'T').mkdir()
+        os.environ['TMPDIR'] = f'{own}/'
+        left = lambda: [p.name for p in own.iterdir()]
 
         def run(url, *more, grant='froglet-native,web-views'):
             shot.unlink(missing_ok=True)
             out = subprocess.run([program, '--site', page, '--page', f'app.html?{url}', '--grant', grant, '--size', '480x300', '--app', *more, '--capture', shot],
                                  capture_output=True, text=True, timeout=60)
             text = out.stdout + out.stderr
-            assert left() <= before, f'left behind: {left() - before}'
+            assert not left(), f'left behind: {left()}'
             assert out.returncode == 0 and shot.is_file(), text
             return text, [json.loads(line) for line in re.findall(r'froglet: message heard (\{.*\})', text)]
 
@@ -104,6 +107,8 @@ def main(program, page):
         child = subprocess.run(['pgrep', '-P', str(ours.pid)], capture_output=True, text=True).stdout.split()
         said = subprocess.run(['ps', '-o', 'command=', '-p', ','.join(child) or '0'], capture_output=True, text=True).stdout
         ours.wait(timeout=30)
+        # (A window that closes, as a user's does.)
+        assert not left(), f'left behind: {left()}'
         assert len(child) == 1 and '--view-out' in said and 'secret' not in said and 'reset' not in said and '/reset/a?code=secret' in server.seen, (said, server.seen)
         assert '/said?at=%3Fcode%3Dsecret' in server.seen, server.seen
         assert '/said?has=' in server.seen and '/said?send=undefined%20undefined' in server.seen, server.seen
