@@ -1431,13 +1431,14 @@ async function respondOnce(url, init = {}, redirects = 0) {
   return answer;
 }
 
-/** What the console of a browser says of a page's request that failed: CORS's refusal, or the network's error. */
+/** What the console of a browser says of a page's request that failed: CORS's refusal, or the network's error; on stderr
+ * with the address, which `console-message` has as its source. */
 function toldFailed(url, { failed, console: why }, context) {
   const said = why || `Failed to load resource: net::${failed.code}`;
   const wc = context && context.webContents;
   const left = context && context.page && context.page.left;
   if (wc && !wc._destroyed && typeof wc._event === 'function') wc.emit('console-message', wc._event({ level: 'error', message: said, lineNumber: 0, sourceId: String(url) }, left && { frame: left }), 3, said, 0, String(url));
-  process.stderr.write(`unbound-electron: ${said}\n`);
+  process.stderr.write(`unbound-electron: ${said}${said.includes(url) ? '' : ` (${url})`}\n`);
 }
 
 /** Whether the document an iframe asked for says it is not to be shown within pages of the origins `ancestors` (framing.cjs),
@@ -1463,8 +1464,12 @@ async function resolveToFile(url, context = null, told = {}) {
     process.stderr.write(`unbound-electron: the handler of ${url} threw: ${e && e.stack ? e.stack : e}\n`);
     return null;
   }
-  if (answer && answer.failed && context && (context.picture || answer.byPolicy)) toldFailed(url, answer, context);
+  // (Any file of the web a page names, as Chromium says it: a module that did not come, and the page's script with it, was
+  // lost without a word. Nothing of a request the page let go of, but a picture's.)
+  const web = !!context && /^https?:/i.test(url);
+  if (answer && answer.failed && context && (context.picture || answer.byPolicy || (web && answer.failed.code !== 'ERR_ABORTED'))) toldFailed(url, answer, context);
   if (!answer || answer.blocked || answer.failed) return null;
+  if (web && answer.status >= 400) toldFailed(answer.url || url, { console: `Failed to load resource: the server responded with a status of ${answer.status} (${answer.statusText || ''})` }, context);
   if (context && refusedIn(context.ancestors, answer.url || url, answer)) return null;
   told.keep = sessionOf(context)._keeps && !answer.noStore && mayKeep(answer.headers);
   // (What its window goes by for the scripts of the page: `readable`, theirs to read; `passing`, not to be stored.)
@@ -1479,7 +1484,7 @@ async function resolveToFile(url, context = null, told = {}) {
   // (A module of the web is one by its type alone, a page's error in its place none: "Expected a JavaScript-or-Wasm
   // module script but the server responded with a MIME type of…".)
   if (context && context.module && /^https?:/i.test(answer.url || url) && !MODULE_TYPE.test(type)) {
-    process.stderr.write(`unbound-electron: ${answer.url || url} is no module script: its type is "${type}"\n`);
+    toldFailed(answer.url || url, { console: `Failed to load module script: Expected a JavaScript-or-Wasm module script but the server responded with a MIME type of "${type}". Strict MIME type checking is enforced for module scripts per HTML spec.` }, context);
     return null;
   }
   // (Its page gone meanwhile: written, it would stay.)
