@@ -1,6 +1,9 @@
 # LilyFrame for Godot
 
 An HTML and CSS page as a node of a scene. For a Mac with Apple silicon, macOS 13 or later, Godot 4.8 in its .NET edition, .NET 10.
+Tried on 31 December 2026 on an M1 Pro with macOS 27, in Godot 4.8 (.NET) without a window: the game heard the button. Not tried: the picture
+on a screen, an exported game, an older macOS or Godot.
+
 In this folder:
 
     dotnet build && godot --path .

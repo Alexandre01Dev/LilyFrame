@@ -1,7 +1,10 @@
 # LilyFrame for C#
 
 An HTML and CSS page inside your program, as pixels in memory or in a texture of your engine. For a Mac with Apple silicon, macOS 13
-or later, .NET 10. In this folder:
+or later, .NET 10.
+Tried on 31 December 2026 on an M1 Pro with macOS 27, with .NET 10. Not tried: an older macOS, netstandard2.0, a program in one file, native AOT.
+
+In this folder:
 
     dotnet run
 

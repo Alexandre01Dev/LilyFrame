@@ -1,7 +1,11 @@
 # LilyFrame for Python
 
 An HTML and CSS page inside your program. For a Mac with Apple silicon, macOS 13 or later, Python 3.9 or later; it needs no other
-package and no network. In this folder:
+package and no network.
+Tried on 31 December 2026 on an M1 Pro with macOS 27, with Python 3.9 (macOS's) and 3.14 (Homebrew's). Not tried: an older macOS, conda,
+this example's own window.
+
+In this folder:
 
     python3 -m venv .venv && .venv/bin/pip install lilyframe-*.whl && .venv/bin/python counter.py
 

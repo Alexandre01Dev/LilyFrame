@@ -1,7 +1,10 @@
 # LilyFrame for Java
 
 An HTML and CSS page as a Swing component, or as pixels in memory. For a Mac with Apple silicon, macOS 13 or later, Java 22 or
-later; no JNI, no other jar. In this folder:
+later; no JNI, no other jar.
+Tried on 31 December 2026 on an M1 Pro with macOS 27, with Java 25 (Temurin). Not tried: an older macOS, Java 22 to 24, Kotlin, Maven or Gradle.
+
+In this folder:
 
     java --enable-native-access=ALL-UNNAMED -cp lib/lilyframe.jar Counter.java
 

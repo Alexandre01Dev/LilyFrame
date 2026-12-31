@@ -1,6 +1,10 @@
 # LilyFrame for Swift
 
-An HTML and CSS page as a view of SwiftUI or AppKit. For a Mac with Apple silicon, macOS 13 or later. In this folder:
+An HTML and CSS page as a view of SwiftUI or AppKit. For a Mac with Apple silicon, macOS 13 or later.
+Tried on 31 December 2026 on an M1 Pro with macOS 27, with Swift 6.4 from the terminal. Not tried: an older macOS, a project in Xcode, an
+application that is shipped.
+
+In this folder:
 
     swift run Counter
 

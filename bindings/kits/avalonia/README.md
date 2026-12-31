@@ -1,6 +1,10 @@
 # LilyFrame for Avalonia
 
-An HTML and CSS page as a control of Avalonia. For a Mac with Apple silicon, macOS 13 or later, .NET 10. In this folder:
+An HTML and CSS page as a control of Avalonia. For a Mac with Apple silicon, macOS 13 or later, .NET 10.
+Tried on 31 December 2026 on an M1 Pro with macOS 27, with .NET 10 and Avalonia 11.2.8. Not tried: an older macOS, Avalonia 12, XAML in this
+example.
+
+In this folder:
 
     dotnet run
 

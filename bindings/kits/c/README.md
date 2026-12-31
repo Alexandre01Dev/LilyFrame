@@ -1,6 +1,9 @@
 # LilyFrame for C and C++
 
-An HTML and CSS page inside your program. For a Mac with Apple silicon, macOS 13 or later. In this folder:
+An HTML and CSS page inside your program. For a Mac with Apple silicon, macOS 13 or later.
+Tried on 31 December 2026 on an M1 Pro with macOS 27, in C and C++17 with Apple's clang. Not tried: an older macOS, gcc, CMake, a window.
+
+In this folder:
 
     cc counter.c -Iinclude -Llib -llilyframe_embed -Wl,-rpath,@executable_path/lib -o counter && ./counter
 

@@ -1,7 +1,10 @@
 # LilyFrame for Node
 
 An HTML and CSS page inside your program, as pixels in memory. For a Mac with Apple silicon, macOS 13 or later, Node 26 or later;
-it needs no other package and no network. In this folder:
+it needs no other package and no network.
+Tried on 31 December 2026 on an M1 Pro with macOS 27, with Node 26.5, whose `node:ffi` is experimental. Not tried: an older macOS, Deno, a bundler.
+
+In this folder:
 
     npm install ./lilyframe && node --experimental-ffi counter.mjs
 

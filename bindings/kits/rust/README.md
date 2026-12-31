@@ -1,7 +1,10 @@
 # LilyFrame for Rust
 
 An HTML and CSS page inside your program, as pixels in memory or in a texture of your engine. For a Mac with Apple silicon, macOS 13
-or later, Rust 1.88 or later; no other crate and no network. In this folder:
+or later, Rust 1.88 or later; no other crate and no network.
+Tried on 31 December 2026 on an M1 Pro with macOS 27, with Rust 1.98, in a debug build. Not tried: an older macOS or Rust, a release build.
+
+In this folder:
 
     cargo run
 
