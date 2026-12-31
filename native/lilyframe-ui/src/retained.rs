@@ -178,8 +178,8 @@ impl Transform {
         (self.a, self.b, self.c, self.d) == (1.0, 0.0, 0.0, 1.0) && (self.ew, self.fw, self.eh, self.fh) == (0.0, 0.0, 0.0, 0.0)
     }
 
-    /// It only moves the box and scales it along the axes, without flipping it: what the display list carries in its
-    /// rectangles (`Map`); any other is not drawn transformed yet.
+    /// It only moves the box and scales it along the axes, without flipping it: what the display list may carry in its
+    /// rectangles (`UiDocument::is_mapped`).
     pub fn axis_aligned(&self) -> bool {
         self.b == 0.0 && self.c == 0.0 && self.a > 0.0 && self.d > 0.0
     }

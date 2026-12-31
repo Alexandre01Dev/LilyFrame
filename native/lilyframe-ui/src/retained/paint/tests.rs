@@ -13,6 +13,7 @@ use crate::test_alloc::allocations;
 use crate::text::{Font, FontMetrics, TextStyle};
 
 mod nesting;
+mod squashed_text;
 mod turned_parts;
 mod wrapped_boxes;
 

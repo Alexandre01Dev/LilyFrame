@@ -988,7 +988,7 @@ impl UiDocument {
         }
         match style.transform {
             Some(transform) => match node.rect {
-                Some(rect) if transform.axis_aligned() && style.layout.display != Display::Table && self.parts_of(slot).is_empty() => {
+                Some(rect) if self.is_mapped(slot, transform) && style.layout.display != Display::Table && self.parts_of(slot).is_empty() => {
                     let (_, sy, _, ty) = transform.axis_map(rect.x, rect.y, rect.width, rect.height);
                     whole = (sy * whole.0 + ty, sy * whole.1 + ty);
                 }
@@ -1368,10 +1368,10 @@ impl UiDocument {
         });
         let mut outer = if placed { Map::IDENTITY } else { self.transformed(slot, caller, about) };
         let mut pushed = placed;
-        // Rotated, skewed or flipped: the whole map so far pushed as a matrix, the box and what is inside it drawn as
-        // laid out within it (document ABI 37).
+        // Rotated, skewed or flipped, or a text squashed: the whole map so far pushed as a matrix, the box and what is
+        // inside it drawn as laid out within it (document ABI 37).
         if let (Some(transform), Some(b)) = (style.transform, about)
-            && !transform.axis_aligned()
+            && !self.is_mapped(slot, transform)
             && !placed
         {
             let [a, bb, c, d, e, f] = transform.absolute(b.x, b.y, b.width, b.height);
@@ -1677,11 +1677,34 @@ impl UiDocument {
         }
     }
 
-    /// `map` with a box's transformation applied first, when it has one the display list can carry (axis-aligned),
+    /// Whether the display list carries a box's transformation in the rectangles of what is drawn in it (`Map`): one along
+    /// the axes, but not one that scales a text more one way than the other. A text comes with one size, its letters'
+    /// height: under `scale(1.14, 0.5)` they were made smaller, and set as far apart as if they were wide. Through a
+    /// matrix, they are squashed.
+    pub(super) fn is_mapped(&self, slot: u32, transform: super::Transform) -> bool {
+        transform.axis_aligned() && ((transform.a - transform.d).abs() <= 1e-4 * transform.a.max(transform.d) || !self.holds_text(slot))
+    }
+
+    /// Whether there is a text in a box, at any depth.
+    fn holds_text(&self, slot: u32) -> bool {
+        let node_of = |slot: u32| self.slots[slot as usize].node.as_ref();
+        let mut left: Vec<u32> = node_of(slot).and_then(|node| node.first_child).into_iter().collect();
+        while let Some(at) = left.pop() {
+            if self.styles[at as usize].text.is_some() {
+                return true;
+            }
+            let Some(node) = node_of(at) else { continue };
+            left.extend(node.next_sibling);
+            left.extend(node.first_child);
+        }
+        false
+    }
+
+    /// `map` with a box's transformation applied first, when it has one the display list can carry (`is_mapped`),
     /// about its border box `rect` as laid out.
     fn transformed(&self, slot: u32, map: Map, rect: Option<PaintRect>) -> Map {
         match (self.styles[slot as usize].transform, rect) {
-            (Some(transform), Some(rect)) if transform.axis_aligned() => {
+            (Some(transform), Some(rect)) if self.is_mapped(slot, transform) => {
                 map.then(transform.axis_map(rect.x, rect.y, rect.width, rect.height))
             }
             _ => map,
