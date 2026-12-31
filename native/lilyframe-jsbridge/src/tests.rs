@@ -7840,10 +7840,15 @@ fn space_activates_a_mixed_checkbox_once_and_cancellation_restores_it() {
     w.eval("const cb = document.createElement('input'); cb.type = 'checkbox'; cb.indeterminate = true;
         document.body.appendChild(cb); cb.focus(); let events = 0; cb.onchange = () => events++;
         cb.addEventListener('click', e => e.preventDefault(), { once:true })");
-    assert_eq!(select_key(&w, " "), "prevented");
-    assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), "false,true,0");
-    assert_eq!(select_key(&w, " "), "prevented");
-    assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), "true,false,1");
+    // (As the key comes up.)
+    let up = || w.call("__lily_event", r#"{"class":"keyboard","target":"active","type":"keyup","init":{"key":" "}}"#);
+    for then in ["false,true,0", "true,false,1"] {
+        let before = w.eval("[cb.checked,cb.indeterminate,events].join()");
+        assert_eq!(select_key(&w, " "), "prevented");
+        assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), before);
+        up();
+        assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), then);
+    }
 }
 
 /// A control's state set before it is in the page is given to the host once it is inserted: a radio checked, a field
