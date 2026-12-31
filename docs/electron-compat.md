@@ -1022,6 +1022,10 @@ not sent again, and what a `javascript:` address writes, which is not shown).
   it; the one at the top, by a page of its own site, or by a click or a key in the page that asks; no other page around
   it. In a sandbox, its flags first: `allow-top-navigation`, `allow-top-navigation-by-user-activation`, `allow-forms`. One
   that may not is told so where Chromium says it (a `SecurityError`, or a line in the console).
+  A page and an iframe of its origin share their objects: the `location` an iframe takes of `parent` is that page's own, which
+  does not know who writes it. So one with `allow-scripts allow-same-origin` and no `allow-top-navigation` sends the page around it
+  elsewhere, where Chromium throws a `SecurityError` (test `window-location`, « from a sandboxed one of our origin »). Such an iframe
+  may take its own sandbox away, as HTML warns: nothing is protected by it. Any other sandbox refuses it.
 - **What is sent**: the request is the asking document's, not the page around's: its address is the referrer, by its own
   policy or the link's, its site what `SameSite` is judged by, at each address the request is sent on to; `null` for a page
   with no origin. The answer is judged (`X-Frame-Options`, `frame-ancestors`) before a byte of it is read by the page.

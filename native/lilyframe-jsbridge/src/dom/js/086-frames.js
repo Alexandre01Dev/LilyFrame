@@ -172,6 +172,12 @@
     };
     own.eventTarget = new EventTarget();
     for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent']) own[k] = (...args) => own.eventTarget[k](...args);
+    // (What it is asked to run later is not run where nothing runs, a text nor a function: Blink's ScheduledAction. It had this page's.)
+    if (scriptless(doc)) {
+      let last = 0;
+      own.setTimeout = own.setInterval = () => ++last;
+      own.clearTimeout = own.clearInterval = () => {};
+    }
     let realm = null, refused = lazyUrl === null || !newRealm;
     // Its realm, made now when `k` is not one of the cheap globals (undefined: any key, as listing them is); null while
     // it has none.
@@ -346,6 +352,13 @@
     }
     return { text: hostCall('script.load', (shared.network ? 'document\n' : '') + sitePath(url)), at: url };
   }
+  // The words of an iframe's sandbox (null: it has none), and whether they let scripts run in a document of this world it shows. (Nor
+  // does anything run in what a document without scripts holds.)
+  function sandboxOf(iframe) {
+    const sandbox = N.getAttr(iframe, 'sandbox');
+    return sandbox === null ? null : new Set(sandbox.toLowerCase().split(/[\t\n\f\r ]+/).filter(Boolean));
+  }
+  const mayRunIn = (iframe, flags = sandboxOf(iframe)) => !scriptless(N.owner(iframe)) && (flags === null || (flags.has('allow-scripts') && flags.has('allow-same-origin')));
   // `here`: what it went to is there (0863-goes.js's frameWent), whatever its attributes say: its address when that page is
   // of this origin, null when it is not.
   // `near`: the host has its document (loadOnceCome).
@@ -365,9 +378,7 @@
     // another site, a sandbox without allow-same-origin, which makes its origin opaque) never gets one here (below), and
     // a sandbox without allow-scripts is loaded without its scripts (HTML §4.8.5). (E5 of the IndexedDB audit and M1 of
     // the security audit, 2026-11-25.)
-    const sandbox = N.getAttr(iframe, 'sandbox');
-    const flags = sandbox === null ? null : new Set(sandbox.toLowerCase().split(/[\t\n\f\r ]+/).filter(Boolean));
-    const scriptsAllowed = flags === null || (flags.has('allow-scripts') && flags.has('allow-same-origin'));
+    const flags = sandboxOf(iframe), scriptsAllowed = mayRunIn(iframe, flags);
     const sameOrigin = (url) => {
       try {
         const o = new URL(url).origin;
@@ -440,6 +451,8 @@
       // frameScripts says.
       if (!(sameOrigin(url) && sameOriginRealm(url, owner))) scriptlessDocuments.add(doc);
     }
+    // This page may reach it and put in it what it likes, a mail reader the letter it does not trust: nothing of that is a script.
+    if (!scriptsAllowed) scriptlessDocuments.add(doc);
     for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
     retire(frames.get(iframe));
     const entry = { doc, window: null, proxy: null };
@@ -466,6 +479,7 @@
     let entry = frames.get(iframe);
     if (!entry) {
       const doc = blankDocument('about:blank');
+      if (!scriptsAllowed) scriptlessDocuments.add(doc);
       entry = { doc, window: null, proxy: null };
       holdNode(iframe);
       frames.set(iframe, entry);

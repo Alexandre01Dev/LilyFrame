@@ -1265,6 +1265,9 @@
     const old = N.owner(id);
     if (N.kind(id) === 9) return;
     if (old === doc) return;
+    // (An on… attribute that came where nothing runs is no handler, there nor where its element goes: Blink makes a handler, or
+    // none, as the attribute comes.)
+    if (scriptless(old)) for (const d of inclusiveDescendantsShadowIncluding(id)) materializeHandlersOf(d);
     const brings = N.adopt(id, doc);
     if (worldPages.count > 1) pageCrossed(id, old, doc);
     rangesAdopted(old);
