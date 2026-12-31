@@ -578,6 +578,29 @@ fn svg_of_its_size(text: &str, spend: &dyn Fn(u64) -> Option<()>) -> Option<(u32
     Some((w, h, crate::svg::render(text, w, h)?))
 }
 
+/// An svg this thread drew (`ImageStore::redrawn`).
+struct Redrawn {
+    /// The drawing it is one state of (`drawing_of`), and its pixels' size.
+    of: (u64, u32, u32),
+    /// Its picture, when it had been drawn at one of the frames before too.
+    picture: Option<crate::svg::Drawn>,
+    frame: u64,
+}
+
+/// How many frames an svg not drawn again is remembered for, and the fewest pixels it is worth it for.
+const REDRAWN_WITHIN: u64 = 12;
+const REDRAWN_LEAST: u64 = 64 * 64;
+/// How many are remembered at once.
+const REDRAWN_MOST: usize = 128;
+
+/// What an svg's key says of the drawing it is one state of: its root element's tag for one of the page's (what a script
+/// changes is in it), its address for another.
+fn drawing_of(key: &str) -> u64 {
+    let address = svg_key(key).0;
+    let own = address.strip_prefix("data:image/svg+xml,").and_then(|markup| markup.find("%3E").map(|end| &markup[..end]));
+    std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(), own.unwrap_or(address))
+}
+
 /// A large svg of plain shapes, in what a graphics card draws at once (`ImageStore::svg_parts`): in its own pixels.
 pub struct SvgParts {
     /// The texture of `crossed` and its size; 0 when there is none.
@@ -674,6 +697,8 @@ pub struct ImageStore {
     /// The svgs drawn before all the pictures their `image`s name were here (`svg_pictures`): drawn again at their next
     /// draw in another frame, their texture let go.
     incomplete: AddressSet,
+    /// The svgs this thread drew at the last frames, in their order: one drawn again is drawn from its picture before.
+    redrawn: Vec<Redrawn>,
     /// The svgs being drawn on other threads (`svg_late`) and the last frame each was asked for in; the pictures the
     /// `image`s of the last inline svgs name, by their hrefs.
     late: Vec<(Arc<late::Job>, u64)>,
@@ -951,6 +976,7 @@ impl ImageStore {
             frame: 0,
             dropped: Vec::new(),
             incomplete: AddressSet::default(),
+            redrawn: Vec::new(),
             late: Vec::new(),
             parted: HashMap::new(),
             whole: Default::default(),
@@ -1275,6 +1301,7 @@ impl ImageStore {
         self.frame += 1;
         let frame = self.frame;
         self.late.retain(|(_, asked)| asked + 2 >= frame);
+        self.redrawn.retain(|r| r.frame + REDRAWN_WITHIN >= frame);
         let gone: Vec<usize> = self.parted.iter().filter(|(_, p)| p.frame + 2 < frame).map(|(&n, _)| n).collect();
         for n in gone {
             if let Some(texture) = self.parted.remove(&n).map(|p| p.parts.texture).filter(|&t| t != 0) {
@@ -2234,24 +2261,52 @@ impl ImageStore {
                 self.inner_hrefs.push(href.clone());
             }
         }
-        let rendered = crate::svg::with_images(Box::new(move |href| pictures.get(href).cloned()), || match svg_area(key).1 {
-            Some(area) => crate::svg::render_area(&text, w, h, vw, vh, area),
-            None => crate::svg::render_in(&text, w, h, vw, vh),
-        });
-        let mut rgba = rendered?;
-        if let Some((rw, rh, r)) = rounded {
-            crate::paint::round_corners(&mut rgba, w as usize, h as usize, rw, rh, r);
-        }
-        let texture = upload(&upload_key, w, h, &rgba);
+        let area = svg_area(key).1;
+        let again = rounded.is_none() && area.is_none() && u64::from(w) * u64::from(h) >= REDRAWN_LEAST;
+        let (texture, bytes) = if again {
+            let of = (drawing_of(key), w, h);
+            let before = self.drawn_before(of);
+            let lately = before.is_some();
+            let picture = crate::svg::with_images(Box::new(move |href| pictures.get(href).cloned()), || crate::svg::render_from(&text, w, h, vw, vh, before.flatten()))?;
+            let (texture, bytes) = (upload(&upload_key, w, h, picture.pixels()), picture.pixels().len());
+            // (Its pixels are kept once it changes: not those of the many drawn once.)
+            if self.redrawn.len() < REDRAWN_MOST {
+                self.redrawn.push(Redrawn { of, picture: lately.then_some(picture), frame: self.frame });
+            }
+            (texture, bytes)
+        } else {
+            let mut rgba = crate::svg::with_images(Box::new(move |href| pictures.get(href).cloned()), || match area {
+                Some(area) => crate::svg::render_area(&text, w, h, vw, vh, area),
+                None => crate::svg::render_in(&text, w, h, vw, vh),
+            })?;
+            if let Some((rw, rh, r)) = rounded {
+                crate::paint::round_corners(&mut rgba, w as usize, h as usize, rw, rh, r);
+            }
+            (upload(&upload_key, w, h, &rgba), rgba.len())
+        };
         let t = ImageTexture { texture, width: natural.0, height: natural.1 };
         if texture != 0 {
-            self.count_upload(texture, rgba.len());
+            self.count_upload(texture, bytes);
         }
         if !all_here {
             self.incomplete.insert(cache_key.clone());
         }
         self.uploaded.insert(cache_key, t);
         Some(t)
+    }
+
+    /// What was drawn of a drawing (`Redrawn::of`) at its last frame before this one, once: Some when it was, with its
+    /// picture when that was kept. (Of two alike in all this, each finds its own: they are drawn in one order.)
+    fn drawn_before(&mut self, of: (u64, u32, u32)) -> Option<Option<crate::svg::Drawn>> {
+        let own = |r: &Redrawn| r.of == of && r.frame < self.frame;
+        let last = self.redrawn.iter().filter(|r| own(r)).map(|r| r.frame).max()?;
+        let at = self.redrawn.iter().position(|r| own(r) && r.frame == last)?;
+        Some(self.redrawn.remove(at).picture)
+    }
+
+    /// The pictures kept to draw the next ones from let go: the page is at rest.
+    pub fn forget_redrawn(&mut self) {
+        self.redrawn = Vec::new();
     }
 
     /// A gradient drawn at the size its key gives (`address|PWxPH|WxH`: its pixels, and the CSS size it is drawn in; then
@@ -2925,6 +2980,44 @@ mod tests {
         let [left, right] = drawn(&file);
         assert_eq!((left, right[3]), ([255, 0, 0, 255], 0));
         std::fs::remove_dir_all(&folder).ok();
+    }
+
+    /// A drawing a script changes, and one its CSS moves, are drawn from their pictures before, each its own: the same pixels as
+    /// drawn whole. One drawn once leaves nothing behind, nor does one that stopped.
+    #[test]
+    fn an_svg_drawn_again_is_drawn_from_its_picture_before() {
+        use super::{HashMap, ImageStore, REDRAWN_WITHIN};
+        let svg = |x: u32, colour: &str| format!("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 90 90'%3E%3Ccircle cx='{x}' cy='40' r='9' fill='{colour}'/%3E%3Crect y='60' width='90' height='20' fill='navy'/%3E%3C/svg%3E|90x90|90x90");
+        let motion = "[{&quot;d&quot;:1000,&quot;l&quot;:0,&quot;n&quot;:-1,&quot;r&quot;:0,&quot;f&quot;:0,&quot;p&quot;:0,&quot;e&quot;:&quot;linear&quot;,\
+            &quot;k&quot;:[[1,&quot;linear&quot;,[[&quot;transform&quot;,&quot;translate(60px)&quot;]]]],&quot;b&quot;:[[&quot;transform&quot;,&quot;none&quot;]]}]";
+        let moving = format!("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 91 91'%3E%3Crect width='20' height='60' fill='red' style=\"fill-rule:nonzero\" data-lily-motion=\"{motion}\"/%3E%3Crect y='70' width='20' height='9' fill='blue'/%3E%3C/svg%3E|91x91|91x91");
+        let mut store = ImageStore::new(HashMap::new());
+        let mut textures = 0;
+        let mut drawn = |store: &mut ImageStore, key: &str| {
+            let mut pixels = Vec::new();
+            store.image(key, None, (90.0, 90.0), &mut |_, _, _, p| {
+                pixels = p.to_vec();
+                textures += 1;
+                textures
+            }).unwrap();
+            pixels
+        };
+        let kept = |store: &ImageStore| store.redrawn.iter().filter(|r| r.picture.is_some()).count();
+        for frame in 0..12 {
+            store.begin_frame();
+            store.set_motion_time(f64::from(frame) * 70.0);
+            for key in [svg(10 + frame, "red"), svg(70 - frame, "green"), moving.clone()] {
+                let mut whole = ImageStore::new(HashMap::new());
+                whole.set_motion_time(f64::from(frame) * 70.0);
+                let (again, at_once) = (drawn(&mut store, &key), drawn(&mut whole, &key));
+                assert!(!again.is_empty() && again == at_once, "frame {frame}: {key}");
+            }
+            assert_eq!(kept(&store), if frame == 0 { 0 } else { 3 }, "frame {frame}");
+        }
+        for _ in 0..REDRAWN_WITHIN + 1 {
+            store.begin_frame();
+        }
+        assert_eq!(store.redrawn.len(), 0);
     }
 
     /// An svg a script changes at each frame: its picture before is shown until another thread has drawn the new one,

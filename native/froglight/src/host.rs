@@ -479,8 +479,9 @@ impl<'a> EngineHost<'a> {
         }
     }
 
-    /// The page at rest: no picture comes to take the spare textures.
+    /// The page at rest: no picture comes to take the spare textures, nor to be drawn from the one before.
     pub fn trim_spares(&mut self) {
+        self.images.forget_redrawn();
         self.drop_spares(None);
     }
 
