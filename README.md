@@ -94,6 +94,9 @@ silicon. FrogLight and the library that puts a page in your program wait for the
 needs the FrogEngine graphics library, which is not in this repository. Unbound's adapters are each at their own stage:
 [its page](docs/unbound.md) says which.
 
+**Open only pages and apps you trust.** Pages do not run in a sandbox of the system yet, and Unbound's Electron adapter does not
+keep a page apart from its preload script. [What is not protected](docs/electron-compat.md) is written down.
+
 On the CSS part of the web platform tests, LilyFrame puts every box within half a pixel of Chromium's on 97.2% of
 30,822 pages. [How it is measured, and what it does not say](docs/browser-tests.md#web-platform-tests).
 
