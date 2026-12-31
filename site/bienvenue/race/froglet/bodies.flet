@@ -1,0 +1,68 @@
+using interop.c;
+
+import pace.{race_at}
+include std.math as math;
+
+// The sun and four planets pull on one another.
+// The types are written: where they are not, Froglet asks each value what it is as it runs, and this takes twenty times as long.
+
+class Body {
+    var x: Float
+    var y: Float
+    var z: Float
+    var u: Float
+    var v: Float
+    var w: Float
+    var mass: Float
+    init(x: Float, y: Float, z: Float, u: Float, v: Float, w: Float, mass: Float) {
+        this.x = x; this.y = y; this.z = z; this.u = u; this.v = v; this.w = w; this.mass = mass;
+    }
+}
+
+fun step(all: List<Body>, dt: Float) {
+    for (i in 0..5) {
+        const a: Body = all[i];
+        for (j in (i + 1)..5) {
+            const b: Body = all[j];
+            const x: Float = a.x - b.x;
+            const y: Float = a.y - b.y;
+            const z: Float = a.z - b.z;
+            const far: Float = x * x + y * y + z * z;
+            const pull: Float = dt / (far * math.sqrt(far));
+            a.u -= x * b.mass * pull; a.v -= y * b.mass * pull; a.w -= z * b.mass * pull;
+            b.u += x * a.mass * pull; b.v += y * a.mass * pull; b.w += z * a.mass * pull;
+        }
+    }
+    for (a in all) { a.x += dt * a.u; a.y += dt * a.v; a.z += dt * a.w; }
+}
+
+fun energy(all: List<Body>): Float {
+    var sum: Float = 0.0;
+    for (i in 0..5) {
+        const a: Body = all[i];
+        sum += 0.5 * a.mass * (a.u * a.u + a.v * a.v + a.w * a.w);
+        for (j in (i + 1)..5) {
+            const b: Body = all[j];
+            const x: Float = a.x - b.x;
+            const y: Float = a.y - b.y;
+            const z: Float = a.z - b.z;
+            sum -= a.mass * b.mass / math.sqrt(x * x + y * y + z * z);
+        }
+    }
+    return sum;
+}
+
+export fun work(steps: Int): Float {
+    const all: List<Body> = [
+        Body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 40.0),
+        Body(5.0, -1.0, 0.0, 0.5, 2.75, 0.0, 0.04),
+        Body(8.0, 4.0, 0.5, -1.0, 1.75, 0.0, 0.01),
+        Body(12.0, -15.0, 0.25, 1.0, 0.75, 0.0, 0.002),
+        Body(15.0, -25.0, 0.125, 1.0, 0.5, 0.0, 0.002)
+    ];
+    for (i in 0..steps) {
+        step(all, 0.01);
+        if (i % 4096 == 0) { race_at(i); }
+    }
+    return energy(all);
+}

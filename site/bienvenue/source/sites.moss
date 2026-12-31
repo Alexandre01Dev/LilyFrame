@@ -1,13 +1,19 @@
 // Live sites that float: a room with a floor, their frames, and the question that turns it all into a browser.
+breakpoints { wide: 1000px }
 @keyframes breathes { from { opacity: 0.25 } to { opacity: 0.9 } }
 style room { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; background: linear-gradient(180deg, #07161B 0%, #0B2A33 56%, #0F3B42 57%, #07161B 100%); color: #EFF7F2; font-family: Fira, sans-serif }
 style floor { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none }
-style frame { position: absolute; left: 0; top: 0; radius: 12px; background: #12303A; shadow: 0 30px 80px rgba(0, 0, 0, 0.45); cursor: grab; variant held { cursor: grabbing } }
+style frame { position: absolute; left: 0; top: 0; radius: 12px; background: #12303A; shadow: 0 30px 80px rgba(0, 0, 0, 0.45); cursor: grab; :focus { outline: 5px solid #FFCF5C; outline-offset: 6px } variant held { cursor: grabbing } }
 style head { position: absolute; left: 0; right: 0; top: -46px; height: 40px; display: flex; align: center; gap: 10px; padding: 0 8px 0 16px; radius: 20px; background: #EFF7F2; color: #07161B; font-size: 17px; font-weight: 500 }
 style chip { flex: none; width: 12px; height: 12px; radius: 6px; variant busy { animation: breathes 0.5s ease-in-out infinite alternate } }
 style said { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 style step { flex: none; width: 30px; height: 30px; padding: 5px; border: 0; radius: 15px; background: #FFFFFF00; color: #07161B; cursor: pointer; transition: transform 260ms cubic-bezier(0.3, 1.9, 0.5, 1); :hover { background: #D5E6DF; transform: scale(1.1) } :active { transform: scale(0.86) } :disabled { opacity: 0.25 } :focus { outline: 2px solid #1767B3 } }
 style line { display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7px }
 style waits { position: absolute; left: 0; right: 0; top: 46%; text-align: center; font-size: 26px; opacity: 0.55 }
-style asks { position: absolute; left: 0; right: 0; top: 50%; margin: 0 auto; padding: 0 5vw; max-width: 1100px; transform: translate(0, -56%); text-align: center; font-weight: 500; font-size: clamp(34px, 5.6vw, 82px); line-height: 1.08; letter-spacing: -0.03em; pointer-events: none }
+// (as large as the window allows: its longest line, « What if this app », is a little less than eight letters high)
+style asks { position: absolute; left: 0; right: 0; top: 50%; margin: 0 auto; padding: 0 4vw; transform: translate(0, -50%); text-align: center; font-weight: 500; font-size: clamp(44px, min(12.2vw, 25vh), 260px); line-height: 0.98; letter-spacing: -0.045em; pointer-events: none }
+// (they are read while the window leans and is small: so they are written large)
+style beside { position: absolute; left: 0; right: 0; bottom: -78px; display: flex; align: center; justify: center; gap: 22px; height: 60px; font-size: 42px; line-height: 60px; font-weight: 500; letter-spacing: -0.02em; white-space: nowrap; color: #EFF7F2; variant ours { color: #FFCF5C } }
+style star { height: 60px; padding: 0 30px; border: 0; radius: 30px; background: #FFCF5C; color: #07161B; font: 500 34px 1 Fira, sans-serif; cursor: pointer; transition: transform 260ms cubic-bezier(0.3, 1.6, 0.5, 1); :hover { transform: scale(1.05) } :active { transform: scale(0.95) } :focus { outline: 4px solid #EFF7F2 } }
+style soon { position: absolute; left: max(16px, 3vw); bottom: max(26px, 4.6vh); display: none; width: min(34vw, 420px); margin: 0; font-size: 16px; line-height: 1.4; color: #A9C4BB; opacity: 0; transition: opacity 400ms; variant there { opacity: 1 } @wide { display: block } }
 style word { display: inline-block; margin: 0 0.12em; opacity: 0; transform: translate(0, 60px) rotate(4deg); transition: opacity 260ms, transform 300ms ease-in; variant there { opacity: 1; transform: translate(0, 0) rotate(0deg); transition: opacity 300ms, transform 620ms cubic-bezier(0.2, 1.5, 0.4, 1) } }

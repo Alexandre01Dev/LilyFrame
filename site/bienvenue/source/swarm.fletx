@@ -1,0 +1,118 @@
+include std.dom;
+include "swarm.moss" as s;
+import sums.{mix, held, sine, cosine, px, root};
+import stage.{stage, Stage, style, chance};
+import words.{tr, say, lineNow};
+import sound.{sfx};
+
+// How many can it carry? Each firefly here is an element of the page, moved by its style at every picture: not a drawing in a canvas. The figure is counted, not promised:
+// how many pictures the page was asked for in the last second. When it slows down, it says so.
+
+const FEW = 500;
+const MOST = 20000;
+/// How many are made or taken away in one picture, so that the hand never waits.
+const BY = 400;
+
+store { many: Int = 2000; fast: Int = 0; slow: Bool = false }
+var field: Element? = null;
+var all: List<Element> = [];
+var xs: List<Float> = [];
+var ys: List<Float> = [];
+var us: List<Float> = [];
+var vs: List<Float> = [];
+var time: Float = 0.0;
+var stamps: List<Float> = [];
+var told: Float = 0.0;
+
+fun counted(n: Int): String { const t = str(n); return if (t.length > 3) t.substring(0, t.length - 3) + tr(fr: " ", en: ",") + t.substring(t.length - 3, 3) else t; }
+/// The slider goes faster and faster: half of its way is some three thousand.
+fun at(k: Float): Int { const v: Float = Float(FEW) + Float(MOST - FEW) * k * k * k; return Int(v / 100.0 + 0.5) * 100; }
+fun place(n: Int): Float { var a: Float = 0.0; var b: Float = 1.0; for (i in 0..16) { const m: Float = (a + b) * 0.5; if (at(m) < n) { a = m; } else { b = m; } }; return b; }
+
+export fun Swarm(): Node {
+    const track: Element = <div class={s.track} role="slider" tabindex="0" aria-valuemin={str(FEW)} aria-valuemax={str(MOST)} aria-valuenow={str(many())} aria-label={tr(fr: "Combien de lucioles", en: "How many fireflies")}><i class={s.rail}></i><i class={s.knob} data-knob=""></i></div>;
+    const to = fun(x: Float) { const r = track.getBoundingClientRect(); const was = many(); setMany(at(held((x - Float(r.left)) / max(1.0, Float(r.width)), 0.0, 1.0))); if (many() != was) { sfx("tick1"); } };
+    var holds = false;
+    track.addEventListener("pointerdown", fun(e: Event) { holds = true; to(Float(e.clientX)); });
+    window.addEventListener("pointermove", fun(e: Event) { if (holds) { to(Float(e.clientX)); } });
+    window.addEventListener("pointerup", fun(e: Event) { holds = false; });
+    track.addEventListener("keydown", fun(e: Event) { const by: Float = if (e.key == "ArrowRight" || e.key == "ArrowUp") 0.05 else if (e.key == "ArrowLeft" || e.key == "ArrowDown") -0.05 else 0.0; if (by != 0.0) { e.preventDefault(); e.stopPropagation(); setMany(at(held(place(many()) + by, 0.0, 1.0))); sfx("tick1"); } });
+    effect { style(track.querySelector("[data-knob]"), "left", (place(many()) * 100.0).toFixed(1) + "%"); }
+    return <div class={s.swarm} data-swarm="">
+        <div class={s.field} data-field-of="">
+            <div class={s.told}><b class={s.figure(slow: slow())}>{if (fast() > 0) str(fast()) else "…"}</b><span class={s.about}>{tr(fr: "images par seconde", en: "frames per second")}</span></div>
+        </div>
+        <div class={s.line}><b class={s.many}>{counted(many())}</b><span class={s.what}>{tr(fr: "éléments HTML", en: "HTML elements")}</span>{track}</div>
+    </div>;
+}
+/// ?count=5000 begins with so many, and says what it counts on the console: for whoever wants the curve on their own machine.
+export fun askedCount(): Int {
+    const from: Int = location.search.indexOf("count=");
+    if (from < 0) { return 0; }
+    var n: Int = 0;
+    for (i in (from + 6)..location.search.length) { const d: Int = "0123456789".indexOf(location.search.substring(i, 1)); if (d < 0) { break; }; n = n * 10 + d; }
+    return n;
+}
+export fun swarmBegins(n: Int) { setMany(Int(held(Float(n), Float(FEW), Float(MOST)))); }
+export fun swarmLeave() { for (e in all) { e.remove(); }; all = List<Element>(); xs = List<Float>(); ys = List<Float>(); us = List<Float>(); vs = List<Float>(); stamps = List<Float>(); setFast(0); setSlow(false); }
+export fun swarmLive(dt: Float) {
+    const f = field ?? stage().one("[data-field-of]");
+    if (f == null) { return; }
+    field = f;
+    time = time + dt;
+    const w = Float(f.clientWidth);
+    const h = Float(f.clientHeight);
+    if (w < 10.0) { return; }
+    // as many as one asks for, a few hundred at a time
+    const goal = many();
+    var n = 0;
+    while (all.length < goal && n < BY) {
+        const i = all.length;
+        const e: Element = <i class={s.fly(warm: i % 3 == 0, pale: i % 7 == 0)}></i>;
+        f.append(e);
+        all.add(e);
+        xs.add(chance(Float(i) + 0.5) * w);
+        ys.add(chance(Float(i) * 1.7 + 0.9) * h);
+        us.add(0.0);
+        vs.add(0.0);
+        n = n + 1;
+    }
+    while (all.length > goal && n < BY) { const i = all.length - 1; all[i].remove(); all.removeAt(i); xs.removeAt(i); ys.removeAt(i); us.removeAt(i); vs.removeAt(i); n = n + 1; }
+    const r = f.getBoundingClientRect();
+    const hx: Float = if (stage().here) stage().x - Float(r.left) else -9999.0;
+    const hy: Float = if (stage().here) stage().y - Float(r.top) else -9999.0;
+    const slowly: Float = 1.0 - held(dt * 1.6, 0.0, 1.0);
+    for (i in 0..all.length) {
+        const s_: Float = Float(i) * 0.37;
+        const x: Float = xs[i];
+        const y: Float = ys[i];
+        // it wanders on currents of the air, and goes away from the hand
+        const a: Float = 3.1 * (sine(x * 0.0061 + time * 0.31 + s_) + cosine(y * 0.0083 - time * 0.27 + s_ * 1.7));
+        var u: Float = us[i] * slowly + cosine(a) * 74.0 * dt;
+        var v: Float = vs[i] * slowly + sine(a) * 60.0 * dt;
+        const dx: Float = x - hx;
+        const dy: Float = y - hy;
+        const d: Float = dx * dx + dy * dy;
+        if (d < 14400.0) { const l: Float = root(d) + 0.01; const k: Float = (1.0 - l / 120.0) * 2600.0 * dt; u = u + dx / l * k; v = v + dy / l * k; }
+        var nx: Float = x + u * dt;
+        var ny: Float = y + v * dt;
+        if (nx < 6.0) { nx = 6.0; u = -u; } else if (nx > w - 6.0) { nx = w - 6.0; u = -u; }
+        if (ny < 6.0) { ny = 6.0; v = -v; } else if (ny > h - 6.0) { ny = h - 6.0; v = -v; }
+        us[i] = u;
+        vs[i] = v;
+        xs[i] = nx;
+        ys[i] = ny;
+        all[i].style.setProperty("transform", "translate(" + nx.toFixed(1) + "px," + ny.toFixed(1) + "px)");
+    }
+    // counted on the clock of the pictures: how many in the last second
+    const now: Float = stage().at;
+    stamps.add(now);
+    while (stamps.length > 2 && now - stamps[0] > 1000.0) { stamps.removeAt(0); }
+    if (now - told > 250.0 && stamps.length > 4) {
+        told = now;
+        const many_: Int = Int(Float(stamps.length - 1) * 1000.0 / max(1.0, now - stamps[0]) + 0.5);
+        setFast(many_);
+        if (askedCount() > 0) { console.log(str(all.length) + " elements, " + str(many_) + " frames in the last second"); }
+        if (all.length == goal) { setSlow(many_ < 50); if (many_ < 50 && lineNow() == "swarm") { say("heavy"); } }
+    }
+}

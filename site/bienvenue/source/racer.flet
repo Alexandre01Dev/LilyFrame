@@ -1,0 +1,13 @@
+using interop.c;
+
+import race.{race_begin, race_place, race_took, race_failed, race_sum, race_machine, race_system}
+
+// The race's programs (race/), as the page calls them: 0 C, 1 Rust, 2 Froglet. In a browser: racer.web.flet.
+
+export fun raceThere(): Bool { return true; }
+export fun begins(lane: Int, work: Int, size: Int): Bool { return race_begin(lane, work, size) != 0; }
+export fun placeOf(lane: Int): Float { return race_place(lane); }
+export fun tookOf(lane: Int): Float { return race_took(lane); }
+export fun failedOf(lane: Int): Bool { return race_failed(lane) != 0; }
+export fun sumOf(lane: Int): Int { return race_sum(lane); }
+export fun machineName(): String { return "${race_machine() ?? ""}, ${race_system() ?? ""}"; }

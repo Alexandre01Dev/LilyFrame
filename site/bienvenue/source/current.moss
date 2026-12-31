@@ -1,0 +1,9 @@
+// The current (current.fletx): over the inks, stones, five tadpoles and her leaf.
+page { * { box-sizing: border-box } }
+style all { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none }
+style stone { position: absolute; left: 0; top: 0; display: block; background: #33505F; overflow: hidden }
+style light { position: absolute; left: 9%; top: 6%; display: block; width: 74%; height: 62%; radius: 50%; background: #4F6675 }
+style seat { position: absolute; left: 0; top: 0 }
+style swim { position: absolute; left: 0; top: 0; width: 100%; height: 100% }
+style count { position: absolute; left: 0; top: 0; width: 110px; display: flex; justify: center; gap: 8px; transition: opacity 300ms }
+style dot { display: block; width: 12px; height: 12px; radius: 6px; transition: background 200ms }

@@ -10,7 +10,7 @@ import sound.{isLoud, loudly};
 
 /// In a window of its own the page has buttons for it; in a browser the browser has them.
 fun framed(): Bool { return location.search.contains("window") || document.documentElement.hasAttribute("data-window"); }
-fun asks(what: String) {
+export fun asks(what: String) {
     if (!location.search.contains("title")) { send("window", what); return; }
     const title = document.title;
     if (title.startsWith("window:")) { return; }
@@ -49,7 +49,7 @@ export fun barLive(dt: Float) {
     // (closed, the menu is not there for the keyboard either)
     shut = if (isOpen()) 0.0 else shut + dt;
     const hidden = shut > 0.22;
-    if (hidden != wasHidden) { wasHidden = hidden; style(stage().one("[data-panel]"), "visibility", if (hidden) "hidden" else "visible"); }
+    if (hidden != wasHidden) { wasHidden = hidden; style(stage().one("[data-bar] [data-panel]"), "visibility", if (hidden) "hidden" else "visible"); }
     const x: Float = held((stage().x - 39.0) / 300.0, -1.0, 1.0) * 7.0;
     const y: Float = held((stage().y - 37.0) / 300.0, -1.0, 1.0) * 7.0;
     const k: Float = held(dt * 14.0, 0.0, 1.0);

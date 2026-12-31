@@ -1,0 +1,198 @@
+include std.dom;
+include "world.moss" as s;
+import sums.{mix, held, sine, cosine, ease, px, size, pi, root, Spring};
+import colour.{painted, between};
+import stage.{stage, Stage, style, set, chance};
+import words.{tr, say, lineNow};
+import sound.{sfx};
+
+// LilyFrame's water lily, as its home page draws it (site/home/flora.js): each petal is placed in space, then drawn flat. Here each opens on its own, under the hand.
+
+const VIEW: Float = 0.36;
+const MOST = 34;
+/// The four rings: how many of thirty-two, how long, how far they lean once open, how wide, where they begin.
+const RINGS: List<List<Float>> = [[11.0, 1.0, 0.30, 0.36, 0.0], [9.0, 0.86, 0.72, 0.33, 0.3], [7.0, 0.66, 1.08, 0.28, 0.1], [5.0, 0.42, 1.32, 0.20, 0.5]];
+
+class Petal {
+    var ring: Int
+    var turn: Float
+    var open: Spring
+    /// How much of it there is: it grows when one asks for more of them.
+    var large: Spring
+    /// Where its tip is, on the window; how near us.
+    var x: Float = 0.0
+    var y: Float = 0.0
+    var near: Float = 0.0
+    var d: String = ""
+    var tone: List<Float>
+    init(ring: Int, turn: Float) { this.ring = ring; this.turn = turn; this.open = Spring(v: 0.0, stiff: 90.0, slow: 9.0); this.large = Spring(v: 0.0, stiff: 120.0, slow: 12.0); this.tone = [0.0, 0.0, 0.0]; }
+}
+store { many: Int = 18 }
+export fun petals(): Int { return many(); }
+var asksX: Float = 0.0;
+var asksY: Float = 0.0;
+var pressed: Bool = false;
+export fun flowerPress(x: Float, y: Float) { asksX = x; asksY = y; pressed = true; }
+
+export fun Blooms(): Node {
+    const track: Element = <div class={s.track} role="slider" tabindex="0" aria-valuemin="5" aria-valuemax={str(MOST)} aria-valuenow={str(many())} aria-label={tr(fr: "Nombre de pétales", en: "Number of petals")}><i class={s.rail}></i><i class={s.knob} data-knob=""></i></div>;
+    const to = fun(x: Float) { const r = track.getBoundingClientRect(); const was = many(); setMany(5 + Int(held((x - Float(r.left)) / max(1.0, Float(r.width)), 0.0, 1.0) * Float(MOST - 5) + 0.5)); if (many() != was) { sfx("tick1"); } };
+    var holds = false;
+    track.addEventListener("pointerdown", fun(e: Event) { holds = true; to(Float(e.clientX)); });
+    window.addEventListener("pointermove", fun(e: Event) { if (holds) { to(Float(e.clientX)); } });
+    window.addEventListener("pointerup", fun(e: Event) { holds = false; });
+    track.addEventListener("keydown", fun(e: Event) { const by: Int = if (e.key == "ArrowRight" || e.key == "ArrowUp") 1 else if (e.key == "ArrowLeft" || e.key == "ArrowDown") -1 else 0; if (by != 0) { e.preventDefault(); e.stopPropagation(); setMany(Int(held(Float(many() + by), 5.0, Float(MOST)))); sfx("tick1"); } });
+    effect { style(track.querySelector("[data-knob]"), "left", (Float(many() - 5) / Float(MOST - 5) * 100.0).toFixed(1) + "%"); }
+    return <div class={s.garden} id="pond-lily" data-part="lily">
+        <i class={s.shadow} data-shadow=""></i><i class={s.pad} data-pad=""></i><i class={s.shadow} data-foot=""></i>
+        <svg class={s.flower} data-flower="" aria-hidden="true">{for (i in 0..MOST) <path data-petal="" stroke-width="1.2" stroke-linejoin="round"/>}<g data-gold="" fill="none" stroke="#FFCF5C" stroke-width="4.5" stroke-linecap="round">{for (i in 0..9) <path/>}</g>{for (i in 0..12) <circle data-spark="" data-mote="" r="5" fill="#FFCF5C" opacity="0"/>}</svg>
+        <div class={s.count} data-panel="" data-count=""><span class={s.many}>{str(many())}</span>{track}</div>
+    </div>;
+}
+
+export class Flower {
+    var all: List<Petal> = []
+    var spin: Float = 0.0
+    var speed: Float = 0.25
+    var held_: Bool = false
+    var time: Float = 0.0
+    var burst: Float
+    var note: Int = 0
+    var last: Float
+    init() { this.burst = -9.0; this.last = -9.0; }
+    /// The petals there should be: the rings keep their share of them, whatever their number.
+    fun plant(n: Int) {
+        const all: List<Petal> = [];
+        var left: Int = n;
+        for (j in 0..4) {
+            const k: Int = if (j == 3) left else Int(Float(n) * RINGS[j][0] / 32.0 + 0.5);
+            left = left - k;
+            for (i in 0..k) { all.add(Petal(j, (Float(i) + RINGS[j][4]) / Float(k) * 2.0 * pi())); }
+        }
+        // (those there were stay as open as they were)
+        for (i in 0..all.length) { if (i < this.all.length) { const o = this.all[i]; all[i].open = o.open; all[i].large = o.large; } else { all[i].open.put(if (this.open()) 1.0 else 0.0); all[i].open.v = 0.0; }; all[i].large.to = 1.0; }
+        this.all = all;
+    }
+    fun open(): Bool { if (this.all.length == 0) { return false; }; for (p in this.all) { if (p.open.to < 0.5) { return false; } }; return true; }
+    fun live(b: Element, dt: Float, w: Float, h: Float, horizon: Float, from: Float, hour: Float, here: Bool) {
+        const e = stage().one("[data-part='lily']");
+        if (e == null) { return; }
+        const seen: Bool = from > -w * 0.9 && from < w * 0.98;
+        style(e, "visibility", if (seen) "visible" else "hidden");
+        if (!seen) { return; }
+        this.time = this.time + dt;
+        if (many() != this.all.length) { this.plant(many()); }
+        const g = stage();
+        const r: Float = min(w * 0.30, h * 0.34);
+        const cx: Float = from + w * (if (w < 640.0) 0.5 else 0.52);
+        const cy: Float = horizon + (h - horizon) * 0.42 + 4.0 * sine(this.time * 1.1);
+        // the hand: a press on it, then to the side, turns it; and it goes on by itself
+        if (pressed) { pressed = false; if (here && size(asksX - cx) < r * 1.1 && asksY < cy + r * 0.45 && asksY > cy - r * 1.2) { this.held_ = true; } }
+        if (!g.down) { this.held_ = false; }
+        if (this.held_) { this.speed = mix(this.speed, held(g.u / r * 1.1, -14.0, 14.0), held(dt * 16.0, 0.0, 1.0)); }
+        else { this.speed = mix(this.speed, if (this.speed < 0.0) -0.16 else 0.16, held(dt * 0.9, 0.0, 1.0)); }
+        this.spin = this.spin + this.speed * dt;
+        // the petal under the hand opens
+        if (here && g.here && !this.held_) {
+            var best: Petal? = null;
+            var near: Float = r * 0.42;
+            for (p in this.all) { if (p.open.to > 0.5) { continue; }; const d: Float = root((p.x - g.x) * (p.x - g.x) + (p.y - g.y) * (p.y - g.y)); if (d < near) { near = d; best = p; } }
+            if (best != null && this.time - this.last > 0.045) { this.last = this.time; best.open.to = 1.0; best.open.d = 3.0; sfx("letter" + str(this.note % 9)); this.note = this.note + 1; if (lineNow() == "lily") { say("petals"); }; if (this.open()) { this.burst = this.time; sfx("done"); say("bloom"); } }
+        }
+        const sv: Float = sine(VIEW);
+        const cv: Float = cosine(VIEW);
+        const lit: Float = ease(0.0, 0.6, hour);
+        var most: Float = 0.0;
+        for (p in this.all) {
+            p.open.step(dt);
+            p.large.step(dt);
+            const q = RINGS[p.ring];
+            const o: Float = p.open.v;
+            const a: Float = p.turn + this.spin;
+            const lean: Float = mix(1.46 + 0.02 * Float(p.ring), q[2], o);
+            const l: Float = r * q[1] * mix(0.80, 1.0, o) * p.large.v;
+            const wide: Float = q[3] * r * 0.5 * mix(0.74, 1.0, o) * p.large.v * 1.32;
+            const ux: Float = cosine(a);
+            const uy: Float = sine(a);
+            const cl: Float = cosine(lean);
+            const sl: Float = sine(lean);
+            // a point of its middle line, t from its foot to its tip, moved aside by v
+            const at = fun(t: Float, side: Float): List<Float> {
+                const m: Float = r * 0.07 + l * cl * t;
+                const x: Float = ux * m - uy * side;
+                const y: Float = uy * m + ux * side;
+                const z: Float = l * sl * t - sine(t * pi()) * l * 0.07 + (if (side == 0.0) 0.0 else wide * 0.166);
+                return [cx + x, cy + y * sv - z * cv];
+            };
+            const foot = at(0.0, 0.0);
+            const tip = at(1.0, 0.0);
+            const g1 = at(0.46, wide);
+            const g2 = at(0.80, wide);
+            const d1 = at(0.46, -wide);
+            const d2 = at(0.80, -wide);
+            p.x = tip[0];
+            p.y = tip[1];
+            p.near = uy * cl * l + Float(p.ring) * 0.1 + (if (o < 0.5) -0.4 * Float(p.ring) else 0.0);
+            p.d = "M" + pt(foot[0], foot[1]) + "C" + pt(g1[0], g1[1]) + " " + pt(mix(g2[0], tip[0], 0.45), mix(g2[1], tip[1], 0.45)) + " " + pt(tip[0], tip[1]) + "C" + pt(mix(d2[0], tip[0], 0.45), mix(d2[1], tip[1], 0.45)) + " " + pt(d1[0], d1[1]) + " " + pt(foot[0], foot[1]) + "Z";
+            const c: Float = Float(p.ring) / 3.0;
+            var tone = between([226.0, 104.0, 156.0], [255.0, 227.0, 238.0], c * 0.85 + 0.10 * o);
+            // (those behind are in the shade; closed, one sees their backs)
+            if (uy < 0.0) { tone = between(tone, [122.0, 42.0, 88.0], 0.24 * -uy); }
+            tone = between(tone, [142.0, 42.0, 92.0], 0.30 * (1.0 - held(o, 0.0, 1.0)));
+            p.tone = between([44.0, 22.0, 52.0], tone, mix(0.42, 1.0, lit));
+            if (p.large.v > most) { most = p.large.v; }
+        }
+        const order: List<Petal> = [];
+        for (p in this.all) { order.add(p); var i: Int = order.length - 1; while (i > 0 && order[i - 1].near > p.near) { order[i] = order[i - 1]; i = i - 1; }; order[i] = p; }
+        const paths = stage().many("[data-petal]");
+        const edge = painted(between([30.0, 14.0, 40.0], [122.0, 31.0, 76.0], lit));
+        for (i in 0..paths.length) {
+            if (i >= order.length) { set(paths[i], "d", ""); continue; }
+            set(paths[i], "d", order[i].d);
+            set(paths[i], "fill", painted(order[i].tone));
+            set(paths[i], "stroke", edge);
+            set(paths[i], "stroke-opacity", "0.42");
+        }
+        // its heart, once the inner ones are open
+        var heart: Float = 0.0;
+        for (p in this.all) { if (p.ring == 3) { heart = heart + held(p.open.v, 0.0, 1.0); } }
+        const gold: Float = held(heart / max(1.0, Float(this.all.length) * 5.0 / 32.0) - 0.4, 0.0, 1.0);
+        const lines = stage().many("[data-gold] path");
+        for (k in 0..lines.length) { const a: Float = Float(k) / 9.0 * 2.0 * pi() + this.spin; set(lines[k], "opacity", if (gold > 0.02) "1" else "0"); set(lines[k], "d", "M" + pt(cx + cosine(a) * r * 0.10, cy + sine(a) * r * 0.10 * sv - r * 0.16 * cv) + "L" + pt(cx + cosine(a) * r * 0.17 * gold, cy + sine(a) * r * 0.17 * sv - r * mix(0.16, 0.40, gold) * cv)); }
+        // and what slept in it goes away
+        const motes = stage().many("[data-mote]");
+        const age: Float = this.time - this.burst;
+        for (k in 0..motes.length) {
+            const u: Float = age - Float(k) * 0.05;
+            const flies: Bool = u > 0.0 && u < 3.4;
+            set(motes[k], "opacity", if (flies) (ease(0.0, 0.2, u) * (1.0 - ease(2.2, 3.4, u))).toFixed(3) else "0");
+            if (!flies) { continue; }
+            const a: Float = chance(Float(k) + 3.0) * 6.283;
+            const far: Float = r * (0.5 + 0.7 * chance(Float(k) + 9.0)) * (1.0 - 1.0 / (1.0 + u * 2.4));
+            set(motes[k], "cx", (cx + cosine(a) * far + 16.0 * sine(u * 3.0 + Float(k))).toFixed(1));
+            set(motes[k], "cy", (cy - r * 0.35 - 0.55 * far - 70.0 * u + 12.0 * cosine(u * 4.0 + Float(k))).toFixed(1));
+        }
+        const pad = stage().one("[data-pad]");
+        const pw: Float = r * 2.5;
+        style(pad, "width", px(pw));
+        style(pad, "height", px(pw * 0.30));
+        style(pad, "transform", "translate(" + px(cx - pw * 0.5) + "," + px(cy - pw * 0.14) + ")");
+        style(pad, "background", painted(between([13.0, 58.0, 56.0], [44.0, 138.0, 92.0], lit)));
+        const cast = stage().one("[data-shadow]");
+        style(cast, "width", px(pw));
+        style(cast, "height", px(pw * 0.30));
+        style(cast, "transform", "translate(" + px(cx - pw * 0.5) + "," + px(cy - pw * 0.14 + 13.0) + ")");
+        // (it rests on its leaf: a shadow at its foot, wider as it opens)
+        const foot_ = stage().one("[data-foot]");
+        var opened: Float = 0.0;
+        for (p in this.all) { opened = opened + held(p.open.v, 0.0, 1.0) / Float(this.all.length); }
+        const fw: Float = r * mix(0.46, 1.7, opened);
+        style(foot_, "width", px(fw));
+        style(foot_, "height", px(fw * 0.32));
+        style(foot_, "transform", "translate(" + px(cx - fw * 0.5) + "," + px(cy - fw * 0.13) + ")");
+        const count = stage().one("[data-count]");
+        style(count, "transform", "translate(" + px(cx - 150.0) + "," + px(min(cy + pw * 0.27, h - 156.0)) + ")");
+        style(count, "opacity", held(1.0 - size(from) / w * 3.0, 0.0, 1.0).toFixed(3));
+    }
+}
+fun pt(x: Float, y: Float): String { return x.toFixed(1) + " " + y.toFixed(1); }

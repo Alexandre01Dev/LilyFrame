@@ -1,9 +1,9 @@
 include std.dom;
 include "unbound.moss" as u;
 import stage.{stage, Stage};
-import words.{tr};
+import words.{soon, tr};
 import sound.{sfx};
-import pages.{Page, all, one, fresh, adds, drops, tells, quoted, litNow, nowLit, phaseNow, litPage};
+import pages.{stays, Page, all, one, fresh, adds, drops, tells, quoted, litNow, nowLit, phaseNow, nowPhase, litPage};
 
 // The window of Unbound Browser, as it builds itself around the pages that floated. Its drawings and its measures are the browser's own; every button there is here works.
 
@@ -19,7 +19,7 @@ export fun Drawn(name: String): Node { return <svg class={u.icon} viewBox="0 0 2
 
 /// How far it is built, and how much of the address is written.
 store { built: Bool = false; letters: Int = 0; writing: Bool = false; again: Bool = false }
-var last: Int = 5;
+var last: Int = 6;
 var was: Int = -1;
 /// The address was not touched yet: a press takes all of it.
 var fresh_: Bool = true;
@@ -30,19 +30,22 @@ export fun shownAddress(): String { const a: String = litPage().url; return if (
 export fun types(on: Bool, since: Float) {
     if (phaseNow() != was) {
         was = phaseNow();
-        if (was < 2) { setBuilt(false); setLetters(0); setAgain(false); last = 5; }
+        if (was < 2) { setBuilt(false); setLetters(0); setAgain(false); last = 6; }
         if (was == 2) { setTimeout(fun() { setBuilt(true); }, 30); }
         if (was > 2) { follows(); }
+        // (the card is closed by the visitor, with the keyboard too)
+        if (was == 3) { setTimeout(fun() { stage().one("[data-got]")?.focus(); }, 60); }
     }
     if (on) { const n: Int = Int((since - 1.0) * 70.0); if (n > letters()) { setLetters(n); follows(); } }
 }
 fun field(): Element? { return stage().one("[data-address]"); }
 export fun follows() { if (!writing()) { const f = field(); if (f != null) { f.value = shownAddress(); } } }
 
-fun first(p: Page): String { return if (p.name == "") "·" else p.name.substring(0, 1).toUpper(); }
+fun first(p: Page): String { const t: String = p.title.trim(); return if (t == "") "·" else t.substring(0, 1).toUpper(); }
 fun picks(id: Int) { if (id != litNow()) { sfx("tick0"); nowLit(id); }; follows(); setTimeout(follows, 0); }
 fun shuts(id: Int) {
-    if (all().length < 2) { return; }
+    // (the last one leaves an empty one: a window without a tab would be nothing at all)
+    if (all().length < 2) { opens(); }
     sfx("tick1");
     if (id == litNow()) { var next: Int = 0; for (p in all()) { if (p.id != id) { next = p.id; } }; nowLit(next); }
     tells("shut", id, "");
@@ -80,10 +83,28 @@ fun ids(): List<Int> { const out: List<Int> = []; for (p in all()) { out.add(p.i
 fun Tool(name: String, n: Int, says: String, off: Bool, does: fun(): Void): Node {
     return <button type="button" class={u.tool(set: built(), off: off)} style={late(420 + n * 110)} aria-label={says} title={says} disabled={off} onClick={fun(e: Event) { sfx("press"); does(); }}><Drawn name={name}/></button>;
 }
+fun isLost(): Bool { return litPage().failed != "" && litPage().url != ""; }
+/// Why the page in front did not come, in words; and what one can do.
+fun lost(): String {
+    // (a code, as Chromium names them, or a sentence in English: it depends on the host)
+    const w: String = litPage().failed.toUpper().replace(" ", "_");
+    if (w.contains("NAME_NOT_RESOLVED") || w.contains("RESOLVE") || w.contains("LOOKUP") || w.contains("NODENAME")) { return tr(fr: "Il n’y a pas de site à cette adresse.", en: "There’s no site at this address."); }
+    if (w.contains("REFUSED") || w.contains("RESET")) { return tr(fr: "Ce site a refusé la connexion.", en: "This site refused the connection."); }
+    if (w.contains("TIMED_OUT") || w.contains("TIMEOUT")) { return tr(fr: "Ce site met trop longtemps à répondre.", en: "This site took too long to answer."); }
+    if (w.contains("DISCONNECTED") || w.contains("NETWORK")) { return tr(fr: "Pas de réseau.", en: "No network."); }
+    if (w.contains("CERT") || w.contains("SSL")) { return tr(fr: "Le certificat de ce site n’est pas valable : la page n’a pas été ouverte.", en: "This site’s certificate isn’t valid, so the page was not opened."); }
+    return tr(fr: "Cette page ne s’est pas chargée.", en: "This page didn’t load.");
+}
+fun Lost(): Node {
+    return <div class={u.lost(there: isLost(), beside: phaseNow() == 4)} role="alert">
+        <p class={u.none_}>{lost()}</p><p class={u.code}>{litPage().url + "  " + litPage().failed}</p>
+        <button type="button" class={u.push} onClick={fun(e: Event) { sfx("press"); visits(litPage().url); }}>{tr(fr: "Réessayer", en: "Try again")}</button>
+    </div>;
+}
 fun isWeb(): Bool { return litPage().url.startsWith("https://"); }
 
 /// (The figures are what the engine measured, as it said it; none while it said nothing.)
-fun Figure(big: String, about: String): Node { return <p class={u.small}><b class={u.figure}>{big}</b><span class={u.about}>{about}</span></p>; }
+fun Figure(there: Bool, big: String, about: String): Node { return <p class={u.small} style={{"display": if (there) "block" else "none"}}><b class={u.figure}>{big}</b><span class={u.about}>{about}</span></p>; }
 fun reloads() { sfx("press"); setAgain(true); tells("again", litNow(), ""); }
 fun isBack(): Bool { return again() && !litPage().busy && litPage().loads > 1; }
 
@@ -92,12 +113,12 @@ fun Guide(over: fun(): Void): Node {
         <div class={u.part(lit: true)}>
             <h2 class={u.head}>{tr(fr: "Compilée pendant qu’elle chargeait", en: "Compiled while it loaded")}</h2>
             <p class={u.small}>{tr(fr: "LilyFrame a lu le HTML et le CSS de cette page, puis cherché quelles règles vont à chaque élément.", en: "LilyFrame read this page’s HTML and CSS, then worked out which rules apply to each element.")}</p>
-            {if (litPage().first.total > 0) <Figure big={str(litPage().first.ms) + " ms"} about={tr(fr: "de compilation, pour " + str(litPage().first.total) + " éléments", en: "to compile " + str(litPage().first.total) + " elements")}/>}
+            <Figure there={litPage().first.total > 0} big={str(litPage().first.ms) + " ms"} about={tr(fr: "de compilation, pour " + str(litPage().first.total) + " éléments", en: "to compile " + str(litPage().first.total) + " elements")}/>
         </div>
         <div class={u.part(lit: true)}>
             <h2 class={u.head}>{tr(fr: "Gardée pour la prochaine fois", en: "Kept for next time")}</h2>
             <p class={u.small}>{tr(fr: "Ce travail est enregistré. Rechargez la page : ce qui n’a pas changé est repris.", en: "That work is saved. Load the page again and whatever hasn’t changed is reused.")}</p>
-            {if (isBack() && litPage().last.total > 0) <Figure big={str(litPage().last.again) + tr(fr: " sur ", en: " of ") + str(litPage().last.total)} about={tr(fr: "éléments repris. La page est compilée en " + str(litPage().last.ms) + " ms cette fois.", en: "elements reused. The page compiled in " + str(litPage().last.ms) + " ms this time.")}/>}
+            <Figure there={isBack() && litPage().last.total > 0} big={str(litPage().last.again) + tr(fr: " sur ", en: " of ") + str(litPage().last.total)} about={tr(fr: "éléments repris. La page est compilée en " + str(litPage().last.ms) + " ms cette fois.", en: "elements reused. The page compiled in " + str(litPage().last.ms) + " ms this time.")}/>
             <button type="button" class={u.push(quiet: isBack())} onClick={fun(e: Event) { reloads(); }}>{tr(fr: "Recharger la page", en: "Reload the page")}</button>
         </div>
         <div class={u.part(lit: isBack())}>
@@ -108,22 +129,25 @@ fun Guide(over: fun(): Void): Node {
     </aside>;
 }
 fun Card(over: fun(): Void): Node {
-    return <section class={u.card(set: phaseNow() == 3)} role="dialog" aria-label="Unbound Browser">
-        <h2 class={u.title}>{tr(fr: "Unbound Browser, en démonstration", en: "Unbound Browser, a demo")}</h2>
-        <p class={u.words}>{tr(fr: "C’est une preuve de concept, pas un navigateur pour tous les jours. Des sites s’afficheront mal.", en: "This is a proof of concept, not an everyday browser. Some sites will look wrong.")}</p>
-        <p class={u.words}>{tr(fr: "N’y entrez pas vos mots de passe. Ce qu’il garde est effacé quand vous fermez l’application.", en: "Don’t type your passwords here. Whatever it keeps is erased when you close the app.")}</p>
-        <button type="button" class={u.push} onClick={fun(e: Event) { over(); }}>{tr(fr: "J’ai compris", en: "Got it")}</button>
+    return <section class={u.card(set: phaseNow() == 3)} role="alertdialog" aria-modal="true" aria-label={tr(fr: "Avant de naviguer", en: "Before you browse")}>
+        <h2 class={u.title}>{tr(fr: "Avant de naviguer", en: "Before you browse")}</h2>
+        <p class={u.words}>{tr(fr: "Ce navigateur est expérimental : nous l’avons fait pour cette démonstration, et des sites s’afficheront mal.", en: "This browser is experimental. We made it for this demo, and some sites will look wrong.")}</p>
+        <p class={u.words(strong: true)}>{tr(fr: "N’y entrez ni mot de passe, ni coordonnées bancaires, ni rien qui puisse compromettre votre sécurité.", en: "Don’t enter passwords, payment details or anything else that could put your security at risk.")}</p>
+        <p class={u.words}>{tr(fr: "Tout ce qu’il garde est effacé quand vous fermez l’application.", en: "Everything it keeps is erased when you close the app.")}</p>
+        <p class={u.words(small: true)}>{soon()}</p>
+        <button type="button" class={u.push} data-got="" onClick={fun(e: Event) { over(); }}>{tr(fr: "J’ai compris", en: "Got it")}</button>
     </section>;
 }
 export fun Unbound(over: fun(): Void): Node {
     return <div class={u.window(there: phaseNow() >= 2)}>
         <div class={u.sheet(set: built())}></div>
+        <div class={u.under} data-under="" aria-hidden="true"></div>
         <div class={u.strip(set: built())} role="tablist">
             <div class={u.tabs}>{for (id in ids()) key(str(id)) <Tab id={id} n={ids().indexOf(id)}/>}</div>
             <button type="button" class={u.plus(set: built())} style={late(1150)} aria-label={tr(fr: "Nouvel onglet", en: "New tab")} onClick={fun(e: Event) { opens(); }}><Drawn name="plus"/></button>
         </div>
         <div class={u.bar(set: built())} role="toolbar">
-            <Tool name="back" n={0} says={tr(fr: "Page précédente", en: "Back")} off={!litPage().back} does={fun() { tells("back", litNow(), ""); }}/>
+            <Tool name="back" n={0} says={tr(fr: "Page précédente", en: "Back")} off={!litPage().back && litPage().failed == ""} does={fun() { if (litPage().failed != "") { stays(litNow()); follows(); } else { tells("back", litNow(), ""); } }}/>
             <Tool name="ahead" n={1} says={tr(fr: "Page suivante", en: "Forward")} off={!litPage().ahead} does={fun() { tells("ahead", litNow(), ""); }}/>
             <Tool name="again" n={2} says={tr(fr: "Recharger", en: "Reload")} off={false} does={fun() { reloads(); }}/>
             <div class={u.field(set: built())} style={late(700)}>
@@ -132,12 +156,13 @@ export fun Unbound(over: fun(): Void): Node {
                     onFocus={fun(e: Event) { setWriting(true); }}
                     onPointerUp={fun(e: Event) { if (fresh_) { fresh_ = false; tells("whole", 0, ""); } }}
                     onBlur={fun(e: Event) { setWriting(false); fresh_ = true; }}
-                    onKeyDown={fun(e: Event) { if (e.key == "Enter") { e.preventDefault(); setWriting(false); goes(e.currentTarget.value); } else if (e.key == "Escape") { setWriting(false); follows(); } }}/>
+                    onKeyDown={fun(e: Event) { if (e.key == "Enter") { e.preventDefault(); const asked_: String = e.currentTarget.value; setWriting(false); fresh_ = true; field()?.blur(); goes(asked_); } else if (e.key == "Escape") { setWriting(false); follows(); } }}/>
             </div>
-            <span class={u.engine(set: built())} style={late(1500)}>LilyFrame</span>
+            <button type="button" class={u.engine(set: built())} style={late(1500)} title={tr(fr: "Ce qu’il faut savoir", en: "What to know")} onClick={fun(e: Event) { sfx("press"); nowPhase(3); }}>{tr(fr: "Expérimental", en: "Experimental")}</button>
             {if (litPage().busy) <i class={u.progress}></i>}
         </div>
         <div class={u.place}>{if (litPage().url == "") <p class={u.none}>{tr(fr: "Où va-t-on ?", en: "Where to?")}</p>}</div>
+        <Lost/>
         {if (phaseNow() < 4) <div class={u.scrim}></div>}
         <Guide over={over}/>
         <Card over={over}/>

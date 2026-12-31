@@ -16,8 +16,8 @@ const PAINT = "#version 300 es\nprecision highp float; flat in int tone; out vec
     "const vec3 INK[6] = vec3[6](vec3(.055, .149, .094), vec3(.545, .776, .290), vec3(.153, .420, .243), vec3(1., .812, .361), vec3(.835, .941, .627), vec3(1., .435, .380));\n" +
     "void main() { o = vec4(mix(INK[0], INK[tone], dim), 1.); }";
 const WALL = "#version 300 es\nin vec3 p; void main() { gl_Position = vec4(p.xy, 0., 1.); }";
-const GLASS = "#version 300 es\nprecision highp float; out vec4 o; uniform sampler2D cells; uniform vec2 size; uniform float cell, high; void main() {\n" +
-    "  vec2 q = vec2(gl_FragCoord.x, high - gl_FragCoord.y) / cell; vec3 c = texelFetch(cells, ivec2(clamp(q, vec2(0.), size - 1.)), 0).rgb; vec2 f = fract(q) * cell;\n" +
+const GLASS = "#version 300 es\nprecision highp float; out vec4 o; uniform sampler2D cells; uniform vec2 size; uniform float cell, high; uniform vec2 shake; void main() {\n" +
+    "  vec2 q = vec2(gl_FragCoord.x, high - gl_FragCoord.y) / cell + shake; vec3 c = texelFetch(cells, ivec2(clamp(q, vec2(0.), size - 1.)), 0).rgb; vec2 f = fract(q) * cell;\n" +
     "  float line = step(1., f.x) * step(1., f.y); o = vec4(mix(vec3(.040, .115, .072), c, line), 1.);\n}";
 
 /// The figures from 0 to 9, three cells by five.
@@ -58,6 +58,26 @@ var shot: Float = -9.0;
 var aimX: Float = 0.0;
 var aimY: Float = 0.0;
 var bite: Int = -1;
+var ground: Float = 0.0;
+/// The hunt. It begins by itself with the first firefly she eats, and lasts twenty seconds; who does not play sees a line that goes away, and nothing is lost.
+/// 0: none, 1: on, 2: over, the score is there.
+var hunt: Int = 0;
+var leaves: Float = 0.0;
+var points: Int = 0;
+var chain: Int = 0;
+var chainAt: Float = -9.0;
+var most: Int = 0;
+var over: Float = 0.0;
+/// The scene's own time stops for an instant when she bites, and is slow for the last one.
+var stop: Float = 0.0;
+var lastOne: Bool = false;
+var shook: Float = 0.0;
+/// What is written where she has just eaten: how much, where, since when.
+var worth: Int = 0;
+var worthX: Float = 0.0;
+var worthY: Float = 0.0;
+var worthAt: Float = -9.0;
+const LASTS = 20.0;
 var frogX: Float = 0.0;
 var flips: Bool = false;
 var pose: Int = 1;
@@ -114,6 +134,8 @@ export fun pixelsSize() {
     gl.bindFramebuffer(GL.FRAMEBUFFER, plate);
     gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, small, 0);
     gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    // (in a narrow window she stands above the bar of the visit)
+    ground = if (stage().w < 640.0) Float(Int(88.0 / cell)) else 0.0;
     frogX = Float(Int(cols * 0.10));
     for (f in flies) { place(f); }
 }
@@ -122,13 +144,15 @@ fun place(f: Fly) {
     f.y = rows * (0.36 + 0.34 * chance(f.seed * 3.1 + time));
     f.a = 6.283 * chance(f.seed * 5.7 + time);
 }
-export fun pixelsEnter() { time = 0.0; score = 0; shot = -9.0; bite = -1; for (f in flies) { place(f); f.gone = 0.0; }; say("pixels"); }
+export fun pixelsEnter() { time = 0.0; score = 0; hunt = 0; points = 0; chain = 0; stop = 0.0; lastOne = false; shook = 0.0; worthAt = -9.0; chainAt = -9.0; shot = -9.0; bite = -1; for (f in flies) { place(f); f.gone = 0.0; }; say("pixels"); }
 export fun pixelsKnock(x: Float, y: Float) {
-    if (time - shot < 0.42) { return; }
+    if (time - shot < 0.42 || (hunt == 2 && over < 0.9)) { return; }
+    // (the hunt is nearly over: this one is the last, and one sees it go)
+    if (hunt == 1 && leaves < 1.4) { lastOne = true; }
     shot = time;
     sfx("shoot");
     aimX = x / cell;
-    aimY = min(y / cell, rows - 30.0);
+    aimY = min(y / cell, rows - ground - 30.0);
     bite = -1;
 }
 /// Space shoots at the nearest one.
@@ -139,7 +163,7 @@ export fun pixelsAim() {
     pixelsKnock(flies[best].x * cell, flies[best].y * cell);
 }
 fun mouthX(): Float { return frogX + (if (flips) 60.0 - [44.0, 49.0, 51.0][pose] else [44.0, 49.0, 51.0][pose]); }
-fun mouthY(): Float { return rows - 60.0 + [12.0, 20.0, 30.0][pose]; }
+fun mouthY(): Float { return rows - ground - 60.0 + [12.0, 20.0, 30.0][pose]; }
 
 fun shape(gl: WebGL2RenderingContext, t: Tool, s: Shape, x: Float, y: Float, back: Bool, dim: Float) {
     t.two("at", x, y);
@@ -148,11 +172,69 @@ fun shape(gl: WebGL2RenderingContext, t: Tool, s: Shape, x: Float, y: Float, bac
     gl.bindVertexArray(s.way);
     gl.drawArrays(GL.TRIANGLES, 0, s.count);
 }
-fun number(n: Int, x: Float, y: Float) {
+/// Figures as large as one wants, in cells.
+fun figures(n: Int, x: Float, y: Float, k: Float, tone: Float) {
     const says = str(n);
-    for (i in 0..says.length) {
-        const f = FIGURES["0123456789".indexOf(says.substring(i, 1))];
-        for (j in 0..15) { if (f.substring(j, 1) == "1") { quad(loose, x + Float(i) * 8.0 + Float(left(j, 3)) * 2.0, y + Float(j / 3) * 2.0, 2.0, 2.0, 3.0); } }
+    for (i in 0..says.length) { const f = FIGURES["0123456789".indexOf(says.substring(i, 1))]; for (j in 0..15) { if (f.substring(j, 1) == "1") { quad(loose, x + Float(i) * 4.0 * k + Float(left(j, 3)) * k, y + Float(j / 3) * k, k, k, tone); } } }
+}
+const CROSS: List<Float> = [0.0, 1.0, 2.0, 1.0, 1.0, 2.0, 0.0, 3.0, 2.0, 3.0];
+fun cross(x: Float, y: Float, tone: Float) { for (j in 0..5) { quad(loose, x + CROSS[j * 2], y + CROSS[j * 2 + 1], 1.0, 1.0, tone); } }
+/// How much this one counts: more when they come one after the other, more for the red one, that goes fast.
+fun eaten(i: Int) {
+    if (hunt == 2) { return; }
+    if (hunt == 0) { hunt = 1; leaves = LASTS; points = 0; chain = 0; lastOne = false; }
+    chain = if (time - chainAt < 1.7) (if (chain < 5) chain + 1 else 5) else 1;
+    chainAt = time;
+    worth = chain * (if (i == 0) 3 else 1);
+    points = points + worth;
+    worthX = mouthX() + (if (flips) -16.0 else 5.0);
+    worthY = mouthY() - 8.0;
+    worthAt = time;
+    stop = if (lastOne) 0.0 else 0.045 + 0.012 * Float(chain);
+    shook = 0.5 + 0.25 * Float(chain);
+}
+fun ends() {
+    hunt = 2;
+    over = 0.0;
+    lastOne = false;
+    if (points > most) { most = points; }
+    sfx("done");
+    say("hunted");
+}
+fun plays(real: Float) {
+    shook = max(0.0, shook - real * 5.0);
+    if (hunt == 1) {
+        leaves = leaves - real * (if (lastOne) 0.0 else 1.0);
+        // (the last tongue comes home before anything is over)
+        if (bite < 0 && (leaves <= 0.0 && time - shot > 0.42 || lastOne && time - shot > 0.44)) { ends(); }
+    }
+    if (hunt == 2) { over = over + real; if (over > 7.0) { hunt = 0; points = 0; score = 0; say("pixels"); } }
+}
+/// What the hunt writes on the screen: the time left, a block a second; the points; and at the end, how many there were.
+fun tells() {
+    const high: Float = Float(Int(rows * 0.07));
+    if (hunt == 1) {
+        const from: Float = Float(Int((cols - 119.0) / 2.0));
+        const y: Float = Float(Int(rows * 0.16)) + 34.0;
+        for (i in 0..20) {
+            const there = Float(i) < leaves;
+            const goes = there && Float(i + 1) >= leaves;
+            quad(loose, from + Float(i) * 6.0, y, 5.0, 2.0, if (!there) 1.0 else if (leaves < 5.0) 5.0 else if (goes && left(Int(time * 12.0), 4) < 2) 4.0 else 3.0);
+        }
+        figures(points, frogX, high, 2.0, 3.0);
+        if (chain > 1 && time - chainAt < 1.7) { const x: Float = frogX + Float(str(points).length) * 8.0 + 4.0; cross(x, high, 5.0); figures(chain, x + 5.0, high, 1.0, 5.0); }
+    }
+    const age: Float = time - worthAt;
+    if (age < 0.7 && hunt == 1) { figures(worth, Float(Int(worthX)), Float(Int(worthY - age * 16.0)), if (worth > 4) 2.0 else 1.0, if (worth > 2) 5.0 else 4.0); }
+    if (hunt == 2) {
+        // it is counted, one by one
+        const n: Int = Int(held(over / 0.9, 0.0, 1.0) * Float(points) + 0.5);
+        const wide: Float = Float(str(n).length) * 16.0 - 4.0;
+        const mid: Float = Float(Int(cols * 0.62));
+        const y: Float = Float(Int(rows * 0.50));
+        figures(n, mid - Float(Int(wide * 0.5)), y, 4.0, 3.0);
+        if (over > 1.1 && points >= most) { for (j in 0..3) { quad(loose, mid - 8.0 + Float(j) * 7.0, y - 7.0 + (if (left(Int(time * 6.0) + j, 3) == 0) -1.0 else 0.0), 3.0, 3.0, 4.0); } }
+        else if (over > 1.1) { figures(most, mid - Float(str(most).length) * 4.0 + 1.0, y + 25.0, 2.0, 2.0); }
     }
 }
 export fun pixelsLive(dt: Float) {
@@ -160,14 +242,18 @@ export fun pixelsLive(dt: Float) {
     const t = ink;
     const g = glass;
     if (gl == null || t == null || g == null || shapes.length < 7) { return; }
-    time = time + dt;
+    // (an instant without time when she bites; the last one goes four times slower)
+    var pace: Float = 1.0;
+    if (stop > 0.0) { stop = stop - dt; pace = 0.0; } else if (lastOne && time - shot < 0.44) { pace = 0.24; }
+    time = time + dt * pace;
     loose = List<Float>();
+    plays(dt);
     // a console thinks twelve times a second: what moves goes by whole cells
     const beat: Float = Float(Int(time * 12.0)) / 12.0;
     const lookX: Float = if (time - shot < 0.42) aimX else if (stage().here) stage().x / cell else cols * 0.7;
     const lookY: Float = if (time - shot < 0.42) aimY else if (stage().here) stage().y / cell else rows * 0.4;
     flips = lookX < frogX + 24.0;
-    const rise: Float = (rows - 34.0 - lookY) / max(8.0, (if (flips) frogX - lookX else lookX - frogX - 30.0) + 8.0);
+    const rise: Float = (rows - ground - 34.0 - lookY) / max(8.0, (if (flips) frogX - lookX else lookX - frogX - 30.0) + 8.0);
     pose = if (rise > 0.75) 0 else if (rise > 0.18) 1 else 2;
     const since: Float = time - shot;
     // the tongue: out, then back with what it met
@@ -187,28 +273,29 @@ export fun pixelsLive(dt: Float) {
         }
     } else if (bite >= 0) {
         const f = flies[bite];
-        f.gone = time + 0.9;
+        eaten(bite);
+        f.gone = time + (if (hunt == 1) 0.35 else 0.9);
         place(f);
         bite = -1;
         score = score + 1;
         sfx("bite");
         if (score == 1) { say("first"); }
-        if (score == 10) { say("ten"); }
     }
     for (i in 0..flies.length) {
         const f = flies[i];
         if (f.gone > time) { continue; }
         if (bite != i) {
             f.a = f.a + dt * 2.6 * sine(time * 1.3 + f.seed * 4.0);
-            f.x = f.x + cosine(f.a) * 11.0 * dt;
-            f.y = f.y + sine(f.a) * 8.0 * dt;
+            const haste: Float = (if (hunt == 1) (if (i == 0) 3.4 else 1.5) else 1.0) * pace;
+            f.x = f.x + cosine(f.a) * 11.0 * dt * haste;
+            f.y = f.y + sine(f.a) * 8.0 * dt * haste;
             if (f.x < 6.0 || f.x > cols - 6.0) { f.a = 3.1416 - f.a; f.x = held(f.x, 6.0, cols - 6.0); }
             if (f.y < rows * 0.34 || f.y > rows * 0.72) { f.a = -f.a; f.y = held(f.y, rows * 0.34, rows * 0.72); }
         }
         const x: Float = Float(Int(f.x));
         const y: Float = Float(Int(f.y));
         const lit = chance(f.seed + beat) > 0.25 || bite == i;
-        quad(loose, x - 1.0, y - 1.0, 3.0, 3.0, if (lit) 3.0 else 2.0);
+        quad(loose, x - 1.0, y - 1.0, 3.0, 3.0, if (hunt == 1 && i == 0) 5.0 else if (lit) 3.0 else 2.0);
         // two wings that beat
         const wing: Float = if (left(Int(time * 12.0) + i, 2) == 0) -2.0 else -1.0;
         quad(loose, x - 3.0, y + wing, 2.0, 1.0, 4.0);
@@ -216,7 +303,7 @@ export fun pixelsLive(dt: Float) {
     }
     // the water's edge, in strokes, and the score
     for (i in 0..14) { quad(loose, Float(left(Int(chance(Float(i)) * cols + beat * (2.0 + 3.0 * chance(Float(i) * 2.0))), Int(cols))), rows - 4.0 - Float(Int(chance(Float(i) * 3.3) * 24.0)), 5.0 + Float(Int(chance(Float(i) * 1.7) * 9.0)), 1.0, 2.0); }
-    if (score > 0) { number(score, frogX, Float(Int(rows * 0.07))); }
+    tells();
     gl.bindBuffer(GL.ARRAY_BUFFER, free);
     gl.bufferData(GL.ARRAY_BUFFER, Float32Array(loose), GL.DYNAMIC_DRAW);
     gl.bindBuffer(GL.ARRAY_BUFFER, null);
@@ -232,7 +319,8 @@ export fun pixelsLive(dt: Float) {
     const down: Float = Float(Int(held(time / 0.7, 0.0, 1.0) * rows * 0.16)) - 6.0;
     const wide = cols > 150.0;
     if (wide) { shape(gl, t, shapes[6], Float(Int((cols - 144.0) / 2.0)), down, false, 1.0); }
-    shape(gl, t, shapes[(if (since < 0.38) 3 else 0) + pose], frogX, rows - 60.0, flips, 1.0);
+    // (she hops when it is over)
+    shape(gl, t, shapes[(if (since < 0.38) 3 else 0) + pose], frogX, rows - ground - 60.0 - (if (hunt == 2 && over < 3.0 && left(Int(over * 5.0), 2) == 0) 3.0 else 0.0), flips, 1.0);
     shape(gl, t, Shape(freeWay, loose.length / 3), 0.0, 0.0, false, 1.0);
     gl.bindFramebuffer(GL.FRAMEBUFFER, null);
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
@@ -241,6 +329,7 @@ export fun pixelsLive(dt: Float) {
     g.whole("cells", 0);
     g.two("size", cols, rows);
     g.one("cell", cell);
+    g.two("shake", Float(Int(shook * 2.2 * sine(shook * 70.0))), Float(Int(shook * 1.8 * cosine(shook * 53.0))));
     g.one("high", stage().h);
     gl.bindVertexArray(wall);
     gl.drawArrays(GL.TRIANGLES, 0, 3);

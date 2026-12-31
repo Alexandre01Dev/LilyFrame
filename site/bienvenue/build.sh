@@ -4,18 +4,23 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); out=${1:?the folder to write}; pond="$here/../design/ecrans/froglet"
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
-cp "$here"/source/*.fletx "$here"/source/*.moss "$here"/source/index.html "$here"/source/voir.html "$here"/source/fonts.css "$stage"/
+cp "$here"/source/*.fletx "$here"/source/*.flet "$here"/source/*.moss "$here"/source/index.html "$here"/source/voir.html "$here"/source/fonts.css "$stage"/
 for f in light.fletx sums.fletx colour.fletx tool.fletx; do cp "$pond/$f" "$stage"/; done
 mkdir -p "$stage/fonts"; cp "$here"/../home/fonts/FiraSans-Regular.woff2 "$here"/../home/fonts/FiraSans-Medium.woff2 "$here"/../polices/FiraSans-LICENSE.txt "$stage/fonts"/
+sh "$here/race/listing.sh" > "$stage/listing.flet"
 if [ "${2:-web}" = native ]; then
+  # the race's programs, in the page's own library
+  sh "$here/race/build.sh" "$out/race"; mkdir -p "$out/ui"; for n in race.h librace.a; do cmp -s "$out/race/$n" "$out/ui/$n" || cp "$out/race/$n" "$out/ui/$n"; done
   # (kept from one time to the next: only what changed is compiled again)
   mkdir -p "$out/ui" "$out/public/fonts"; mv "$stage/main.fletx" "$stage/app.fletx"
-  for f in "$stage"/*.fletx "$stage"/*.moss; do n=$(basename "$f"); cmp -s "$f" "$out/ui/$n" || cp "$f" "$out/ui/$n"; done
+  for f in "$stage"/*.fletx "$stage"/*.flet "$stage"/*.moss; do n=$(basename "$f"); cmp -s "$f" "$out/ui/$n" || cp "$f" "$out/ui/$n"; done
   cp "$stage/fonts.css" "$out/public"/; cp "$stage"/fonts/* "$out/public/fonts"/
-  printf 'project visit {\n    include std\n    sources = "ui"\n    site    = "dist"\n    public  = "public"\n    app { title = "LilyFrame" }\n}\n' > "$out/project.pad"
-  (cd "$out" && "${FROG:-frog}" build --lib ui/app.fletx --shared); out="$out/dist"
+  printf 'project visit {\n    include std\n    sources = "ui"\n    site    = "dist"\n    public  = "public"\n    app { title = "Welcome to LilyFrame" }\n}\n' > "$out/project.pad"
+  # (the sheets are written anew each time: tools/first-only.py must see them whole)
+  for f in "$out"/ui/*.moss; do rm -f "$out/dist/$(basename "$f" .moss).css"; done
+  (cd "$out" && "${FROG:-frog}" build --lib ui/app.fletx --shared ${DEV:+--dev}); out="$out/dist"; python3 "$here/tools/first-only.py" "$out/app.html"
 else
-  (cd "$stage" && "${FROG:-frog}" build --target web . -o "$out")
+  (cd "$stage" && "${FROG:-frog}" build --target web . -o "$out"); python3 "$here/tools/first-only.py" "$out/index.html"
 fi
 # the music when it is given, MUSIC=<file>, and the small sounds there are in sounds/ (none for now). Someone may be watching: a file that did not change is left alone, and one that did is replaced at once
 # (written over while it is played, a music stops there).

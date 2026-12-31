@@ -1,28 +1,52 @@
 include std.dom;
 include "main.moss" as s;
-import words.{tr, listen, inFrench, sentence, lineSeen, isWritten, steps, sceneNow, order};
+import words.{isLast, tr, listen, inFrench, sentence, lineSeen, isWritten, steps, sceneNow, order};
 import frog.{Seated};
 import board.{Board};
 import gestures.{Gestures};
 import film.{Film};
-import bar.{Bar};
+import bar.{Bar, asks};
+import sound.{sfx};
 import sites.{Sites, sitesThere};
+import bench.{Bench};
+import under.{Under, isUnder};
+import flat.{flatLooks};
+import world.{World};
+import end.{End};
 import visit.{awaken, onward, go, skips, plays};
 
 // Welcome to LilyFrame: a frog, a word, and one style after the other over the whole window. visit.fletx leads from one to the next; each has its own file.
 
 /// The tongue, and the dot it carries.
 fun Lash(): Node {
-    return <svg class={s.lash} aria-hidden="true"><path data-tongue="" fill="none" stroke="#FF6F61" stroke-width="10" stroke-linecap="round" opacity="0"/><circle data-tip="" r="10" fill="#FF6F61" opacity="0"/><circle data-spark="" data-spot="" r="9" fill="#FFCF5C" opacity="0"/></svg>;
+    return <svg class={s.lash} data-lash="" aria-hidden="true"><path data-tongue="" fill="none" stroke="#FF6F61" stroke-width="10" stroke-linecap="round" opacity="0"/><circle data-tip="" r="10" fill="#FF6F61" opacity="0"/><circle data-spark="" data-spot="" r="9" fill="#FFCF5C" opacity="0"/></svg>;
 }
+/// The key that opens the inspector, LilyFrame's own, on her: it sinks under the finger, and a press on it does what the key does.
+fun Proof(): Node {
+    return <div class={s.proof} data-proof="" id="proof" style={{"display": if (showsHow()) "flex" else "none"}}>
+        <h2 class={s.claim(away: isUnder())} data-claim=""><span class={s.all}>{tr(fr: "TOUT", en: "ALL")}</span>{tr(fr: " est en HTML", en: " of this is")}<br data-break=""/>{" "}{tr(fr: "et en CSS.", en: "HTML and CSS.")}</h2>
+        <div class={s.how}>
+            <button type="button" class={s.cap(away: isUnder())} data-cap="" tabindex={if (isUnder()) "-1" else "0"} id="key-f12" aria-label={tr(fr: "Ouvrir l’inspecteur", en: "Open the inspector")} onClick={fun(e: Event) { sfx("press"); asks("{\"do\":\"inspector\",\"select\":\"#lily-frog\"}"); }}>{"F12"}</button>
+            <p class={s.dare(away: isUnder())}>{tr(fr: "Ne nous croyez pas sur parole.", en: "Don’t take our word for it.")}{if (onMac()) <span class={s.other}>{tr(fr: "ou ⌥⌘I", en: "or ⌥⌘I")}</span>}</p>
+            <button type="button" class={s.look(away: isUnder())} data-look="" tabindex={if (isUnder()) "-1" else "0"} onClick={fun(e: Event) { flatLooks(true); }}>{tr(fr: "Voir en dessous", en: "Look underneath")}</button>
+        </div>
+    </div>;
+}
+/// (in the canvas version what one would find with F12 is a canvas: there it is not said)
+fun showsHow(): Bool { return !location.search.contains("canvas"); }
+fun onMac(): Bool { return location.search.contains("mac") || document.documentElement.hasAttribute("data-mac"); }
 fun Flat(): Node {
     const name = "LılyFrame";
-    return <div class={s.scene} data-scene="1">
-        <div class={s.water} data-water="">{for (i in 0..5) <i class={s.streak} data-streak=""></i>}<i class={s.ring} data-ring=""></i></div>
-        <div class={s.title} data-title="">{for (i in 0..name.length) <span class={s.letter} data-letter="">{name.substring(i, 1)}</span>}<i class={s.footLine} data-base=""></i></div>
-        <span class={s.welcome} data-welcome="">{tr(fr: "Bienvenue dans", en: "Welcome to")}</span>
-        <div class={s.seat} data-seat=""><Seated/></div>
+    return <div class={s.scene} data-scene="1" id="word">
+        <div class={s.back} data-back="" id="back"></div>
+        <div class={s.water} data-water="" id="water"><i class={s.ring} data-ring=""></i></div>
+        <div class={s.water(clear: true)} data-waves="" id="waves">{for (i in 0..5) <i class={s.streak} data-streak=""></i>}</div>
+        <div class={s.title} data-title="" id="big-word">{for (i in 0..name.length) <span class={s.letter} data-letter="" id={"letter-" + (if (i == 1) "i" else name.substring(i, 1))}>{name.substring(i, 1)}</span>}<i class={s.footLine} data-base=""></i></div>
+        <span class={s.welcome} data-welcome="" id="welcome">{tr(fr: "Bienvenue dans", en: "Welcome to")}</span>
+        <div class={s.seat} data-seat="" id="lily-frog"><Seated/></div>
         <Lash/>
+        <Under/>
+        <Proof/>
     </div>;
 }
 
@@ -30,21 +54,24 @@ export fun App(): Node {
     listen();
     const root = <main class={s.visit} aria-label={tr(fr: "Bienvenue dans LilyFrame", en: "Welcome to LilyFrame")}>
         <canvas class={s.lake} data-lake="" aria-hidden="true"></canvas>
-        <div class={s.scene} data-scene="0"><div class={s.seat} data-seat="" style={{"opacity": "0"}}><Seated/></div><Lash/></div>
+        <div class={s.scene} data-scene="0" id="night"><div class={s.seat} data-seat="" style={{"opacity": "0"}}><Seated/></div><Lash/></div>
         <Flat/>
-        <div class={s.scene} data-scene="2"></div>
-        <div class={s.scene} data-scene="3"><p class={s.big}>{"LilyFrame"}</p></div>
-        <div class={s.scene} data-scene="4"><Board/></div>
-        <div class={s.scene} data-scene="5"><Gestures/></div>
-        <div class={s.scene} data-scene="6"><Film over={skips}/></div>
-        <div class={s.scene} data-scene="7">{if (sitesThere()) <Sites/>}</div>
+        <div class={s.scene} data-scene="2" id="hunt"></div>
+        <div class={s.scene} data-scene="3" id="current"><p class={s.big}>{"LilyFrame"}</p></div>
+        <div class={s.scene} data-scene="4" id="her-card"><Board/></div>
+        <div class={s.scene} data-scene="5" id="small-gestures"><Gestures/></div>
+        <div class={s.scene} data-scene="6" id="film"><Film over={skips}/></div>
+        <div class={s.scene} data-scene="7" id="sites">{if (sitesThere()) <Sites/>}</div>
+        <div class={s.scene} data-scene="8" id="race"><Bench/></div>
+        <div class={s.scene} data-scene="9" id="pond"><World/></div>
+        <div class={s.scene} data-scene="13" id="the-end"><End/></div>
         <div class={s.quiet} data-sounds=""></div>
         <svg class={s.veil} data-cover="" aria-hidden="true"><path data-veil="0"/><path data-veil="1"/></svg>
         <Bar plays={plays}/>
         <div data-aside="" class={s.aside(here: isWritten())}>
             <p class={s.says(seen: lineSeen())} role="status">{sentence()}</p>
-            <div class={s.dots} role="group" aria-label={tr(fr: "Les styles", en: "The styles")}>{for (i in order()) <button type="button" class={s.dot(here: sceneNow() == i)} aria-label={steps()[i]} aria-current={if (sceneNow() == i) "step" else "false"} title={steps()[i]} onClick={fun(e: Event) { go(i); }}><i class={s.mark(here: sceneNow() == i)}></i></button>}</div>
-            <button type="button" class={s.go} onClick={fun(e: Event) { onward(); }}>{tr(fr: "Continuer", en: "Continue")}</button>
+            <div class={s.dots} data-dots="" role="group" aria-label={tr(fr: "Les styles", en: "The styles")}>{for (i in order()) <button type="button" class={s.dot(here: sceneNow() == i)} aria-label={steps()[i]} aria-current={if (sceneNow() == i) "step" else "false"} title={steps()[i]} onClick={fun(e: Event) { go(i); }}><i class={s.mark(here: sceneNow() == i)}></i></button>}</div>
+            <button type="button" class={s.go} onClick={fun(e: Event) { onward(); }}>{if (isLast()) tr(fr: "Encore", en: "Again") else tr(fr: "Continuer", en: "Continue")}</button>
         </div>
     </main>;
     effect { awaken(root, inFrench()); }

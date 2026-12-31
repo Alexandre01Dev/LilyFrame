@@ -13,6 +13,8 @@ export fun veilInk(to: Int, sheet: Int, page: String): String {
     if (to == 2) { return if (sheet == 0) "#86C440" else "#0E2618"; }
     if (to == 3) { return if (sheet == 0) "#F78BB6" else "#2BB3A0"; }
     if (to == 4) { return page; }
+    if (to == 8) { return "#5CC9A7"; }
+    if (to == 13) { return "#BFE7EB"; }
     if (to > 5) { return "#07161B"; }
     return "#FFCF5C";
 }

@@ -1,0 +1,30 @@
+using interop.c;
+
+import pace.{race_at}
+
+// A tree of 65,535 leaves and forks, made, counted, and given back to the system, a round.
+
+class Tree {
+    var left: Tree?
+    var right: Tree?
+    init(left: Tree?, right: Tree?) { this.left = left; this.right = right; }
+}
+
+fun grow(depth: Int): Tree {
+    if (depth == 0) { return Tree(null, null); }
+    return Tree(grow(depth - 1), grow(depth - 1));
+}
+
+fun count(tree: Tree?): Int {
+    if (tree == null) { return 0; }
+    return 1 + count(tree.left) + count(tree.right);
+}
+
+export fun work(rounds: Int): Int {
+    var sum: Int = 0;
+    for (round in 0..rounds) {
+        sum += count(grow(15));
+        race_at(round);
+    }
+    return sum;
+}

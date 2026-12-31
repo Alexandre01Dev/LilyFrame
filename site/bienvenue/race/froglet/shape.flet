@@ -1,0 +1,27 @@
+using interop.c;
+
+import pace.{race_at}
+
+// The Mandelbrot set, 1,000 points a row: how many turns each point takes to go away.
+
+export fun work(rows: Int): Int {
+    var sum: Int = 0;
+    for (row in 0..rows) {
+        const y: Float = -1.25 + 2.5 * Float(row) / Float(rows);
+        for (column in 0..1000) {
+            const x: Float = -2.0 + 2.5 * Float(column) / 1000.0;
+            var a: Float = 0.0;
+            var b: Float = 0.0;
+            var turns: Int = 0;
+            while (turns < 200 && a * a + b * b < 4.0) {
+                const next: Float = a * a - b * b + x;
+                b = 2.0 * a * b + y;
+                a = next;
+                turns += 1;
+            }
+            sum += turns;
+        }
+        race_at(row);
+    }
+    return sum;
+}

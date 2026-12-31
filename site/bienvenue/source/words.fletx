@@ -6,6 +6,9 @@ include std.dom;
 store { french: Bool = false; line: String = ""; seen: Bool = false; written: Bool = false; scene: Int = 0; clip: Int = 0; open: Bool = false; thin: Bool = false }
 
 export fun tr(fr: String, en: String): String { return if (french()) fr else en; }
+/// What is said of the sites' scrolling, in French and in English. Empty both the day it is no longer true: the line then goes from the scene and from the card.
+const SOON: List<String> = ["Le défilement va encore gagner en fluidité. La fidélité des pages est passée d’abord.", "Scrolling will get smoother. Getting the pages right came first."];
+export fun soon(): String { return tr(fr: SOON[0], en: SOON[1]); }
 export fun inFrench(): Bool { return french(); }
 export fun speak(fr: Bool) {
     setFrench(fr);
@@ -28,9 +31,13 @@ export fun lineSeen(): Bool { return seen(); }
 export fun isWritten(): Bool { return written(); }
 export fun nowWritten() { setWritten(true); }
 
+/// Can this window show live pages of the web? Its host says so: ?sites (window/main.js), or data-sites on the page (package.sh).
+export fun withSites(): Bool { return location.search.contains("sites") || document.documentElement.hasAttribute("data-sites"); }
 /// The order in which one sees them.
-/// (the live pages are for a window that can show them)
-export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 0, 5, 4, 2, 3, 7] else [6, 0, 5, 4, 2, 3]; }
+/// (the live pages are for a window that can show them; without them it ends by a page that says where to find all of it, 13)
+export fun order(): List<Int> { return if (withSites()) [6, 1, 0, 2, 3, 4, 5, 8, 7] else [6, 1, 0, 2, 3, 4, 5, 8, 13]; }
+/// Is this the last page?
+export fun isLast(): Bool { return scene() == 13; }
 export fun sceneNow(): Int { return scene(); }
 export fun nowScene(i: Int) { setScene(i); }
 export fun hush() { turn = turn + 1; setSeen(false); }
@@ -54,17 +61,41 @@ export fun sentence(): String {
     if (k == "touch-all") { return tr(fr: "Touchez à tout.", en: "Touch everything."); }
     if (k == "again") { return tr(fr: "Et les autres ?", en: "Now the others."); }
     if (k == "springs") { return tr(fr: "Ça détend, non ?", en: "Oddly calming, isn’t it?"); }
+    if (k == "opened") { return tr(fr: "La voilà. Changez sa couleur.", en: "There she is. Change her colour."); }
     if (k == "flat") { return tr(fr: "Essayez d’attraper le point.", en: "Try to catch the dot."); }
     if (k == "jump") { return tr(fr: "Raté. Cliquez, pour voir.", en: "Nope. Now click somewhere."); }
     if (k == "pixels") { return tr(fr: "Elle a faim. Cliquez sur une luciole.", en: "She’s hungry. Click a firefly."); }
     if (k == "first") { return tr(fr: "Encore.", en: "More."); }
-    if (k == "ten") { return tr(fr: "Dix. Elle en veut toujours.", en: "Ten. Still hungry."); }
+    if (k == "hunted") { return tr(fr: "Elle n’a plus faim. Encore ?", en: "She’s full. Again?"); }
     if (k == "fluid") { return tr(fr: "Passez la main dedans.", en: "Run your hand through it."); }
+    if (k == "onehome") { return tr(fr: "Et de un. Poussez les autres vers elle.", en: "One home. Push the others to her."); }
+    if (k == "home") { return tr(fr: "Tout le monde est rentré.", en: "Everyone made it home."); }
     if (k == "splash") { return tr(fr: "Un clic change d’encre.", en: "Each click changes the ink."); }
     if (k == "board") { return tr(fr: "Changez sa carte.", en: "Change her card."); }
     if (k == "same") { return tr(fr: "Du HTML et du CSS, sans navigateur caché.", en: "Plain HTML and CSS, no hidden browser."); }
     if (k == "sites") { return tr(fr: "De vrais sites, en direct. Attrapez-en un.", en: "Real sites, live. Grab one."); }
     if (k == "sitesgo") { return tr(fr: "Il marche vraiment. Suivez un lien.", en: "It really works. Follow a link."); }
+    if (k == "moon") { return tr(fr: "Tirez la lune vers le haut.", en: "Pull the moon up."); }
+    if (k == "day") { return tr(fr: "Pas trop près d’elle.", en: "Careful. Not too close to her."); }
+    if (k == "atesun") { return tr(fr: "Elle a mangé le soleil.", en: "She ate the sun."); }
+    if (k == "sorrysun") { return tr(fr: "Il était trop chaud.", en: "Too hot."); }
+    if (k == "lily") { return tr(fr: "Passez la main sur les pétales.", en: "Brush the petals open."); }
+    if (k == "petals") { return tr(fr: "Un par un.", en: "One by one."); }
+    if (k == "bloom") { return tr(fr: "Faites tourner la fleur.", en: "Now give it a spin."); }
+    if (k == "name") { return tr(fr: "Écrivez, puis poussez les feuilles.", en: "Type it, then push the leaves around."); }
+    if (k == "under") { return tr(fr: "C’est la page. Changez une ligne.", en: "This is the page. Change a line."); }
+    if (k == "hey") { return tr(fr: "Elle n’a pas apprécié.", en: "She did not like that."); }
+    if (k == "bench") { return tr(fr: "Pariez sur un têtard.", en: "Bet on a tadpole."); }
+    if (k == "swarm") { return tr(fr: "Poussez le curseur jusqu’au bout.", en: "Push it all the way."); }
+    if (k == "heavy") { return tr(fr: "Voilà où ça ralentit.", en: "That’s where it slows down."); }
+    if (k == "racing") { return tr(fr: "Les trois tournent vraiment, ici.", en: "All three are really running, right here."); }
+    if (k == "timing") { return tr(fr: "On les reprend un par un.", en: "Now each one alone."); }
+    if (k == "won") { return tr(fr: "Bien vu.", en: "Good call."); }
+    if (k == "lost") { return tr(fr: "Raté. Une autre course ?", en: "Not this time. Another race?"); }
+    if (k == "raced") { return tr(fr: "Essayez un autre travail.", en: "Try another job."); }
+    if (k == "nofigure") { return tr(fr: "Celle-là ne compte pas.", en: "That one doesn’t count."); }
+    if (k == "norace") { return tr(fr: "Le code est là. La course est dans l’application.", en: "Here’s the code. The race is in the app."); }
+    if (k == "bye") { return tr(fr: "À bientôt.", en: "See you around."); }
     if (k == "replay") { return tr(fr: "Fin. On le revoit ?", en: "The end. Again?"); }
     if (k == "next") { return tr(fr: "La suite reste à dessiner.", en: "The rest is still being drawn."); }
     if (k == "none") { return tr(fr: "Cet écran a besoin de WebGL 2, absent ici.", en: "This one needs WebGL 2, missing here."); }
@@ -72,5 +103,5 @@ export fun sentence(): String {
 }
 /// The names of the scenes, by their number.
 export fun steps(): List<String> {
-    return if (french()) ["La nuit", "À plat", "Pixels", "Fluide", "Sa carte", "Petits gestes", "Le film", "Sites en direct"] else ["Night", "Flat", "Pixels", "Fluid", "Her card", "Small gestures", "The film", "Live sites"];
+    return if (french()) ["La nuit", "À plat", "Pixels", "Fluide", "Sa carte", "Petits gestes", "Le film", "Sites en direct", "La course", "Le jour", "Le nénuphar", "Votre prénom", "Sous la surface", "La fin"] else ["Night", "Flat", "Pixels", "Fluid", "Her card", "Small gestures", "The film", "Live sites", "The race", "Daybreak", "The lily", "Your name", "Under the surface", "The end"];
 }

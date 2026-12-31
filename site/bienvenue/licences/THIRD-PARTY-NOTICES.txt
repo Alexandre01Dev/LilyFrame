@@ -1,5 +1,5 @@
 THIRD-PARTY NOTICES
-Bienvenue dans LilyFrame, for macOS (Apple silicon)
+Welcome to LilyFrame, for macOS (Apple silicon)
 
 LilyFrame, FrogLight, FrogEngine and Froglet are by Alexandre Taillet. This application also holds software, data and a font made
 by others. They are listed here with the notices and the licences that go with them. LilyFrame's own terms are in LICENSE and LICENSES.

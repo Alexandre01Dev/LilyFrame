@@ -1,9 +1,9 @@
 {
-  "name": "Bienvenue dans LilyFrame",
-  "short_name": "LilyFrame",
+  "name": "Welcome to LilyFrame",
+  "short_name": "Welcome to LilyFrame",
   "display": "standalone",
   "display_override": ["window-controls-overlay"],
   "background_color": "#07161B",
   "theme_color": "#07161B",
-  "inspector": false
+  "inspector": true
 }

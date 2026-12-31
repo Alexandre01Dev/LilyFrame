@@ -1,7 +1,8 @@
 // The pages of the web that float in the scene « sites » (source/sites.fletx): each is a real one, in a view of its own. The page says where each stands, on the
 // channel « sites », and this puts it there; what the views learn goes back the same way. The profile is a folder of this run alone, removed at the end, or at the next start after a crash;
 // nothing a site asks for is granted.
-const { app, ipcMain, View, WebContentsView, session } = require('electron')
+// The page asks (channel « sites », JSON): stand, go, back, ahead, again, whole, shut, away; and star, { do: 'star', url }: opens our page on GitHub, https://github.com/<name>[/<project>] and nothing else, in the visitor's own browser.
+const { app, ipcMain, shell, View, WebContentsView, session } = require('electron')
 const { mkdtempSync, readdirSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
@@ -13,6 +14,8 @@ const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { r
 for (const name of readdirSync(tmpdir())) if (name.startsWith(MINE) && !alive(+name.slice(MINE.length).split('-')[0])) away(join(tmpdir(), name))
 
 const isWeb = (url) => /^https?:\/\//i.test(url)
+// Our page on GitHub opens in the visitor's own browser. Only an address of this form does, and only our own page can ask (below): no page of the web is heard on this channel.
+const isOurs = (url) => /^https:\/\/github\.com\/[\w.-]+(\/[\w.-]+)?\/?$/.test(url)
 
 exports.sites = (win) => {
   const views = new Map(), folder = mkdtempSync(join(tmpdir(), `${MINE}${process.pid}-`))
@@ -45,7 +48,7 @@ exports.sites = (win) => {
     page.on('did-start-navigation', (event, next, same, main) => { if (main && !same) says({ busy: true }) })
     page.on('compiled', ({ from, reused, total, ms }) => says({ compiled: { from, reused, total, ms } }))
     page.on('did-finish-load', () => says({ busy: false }))
-    page.on('did-fail-load', (event, code, why, address, main) => { if (main && code !== -3) says({ busy: false, failed: String(why || code) }) })
+    page.on('did-fail-load', (event, code, why, address, main) => { if (main && code !== -3) says({ busy: false, failed: String(why || code), url: address || page.getURL() }) })
     page.on('page-title-updated', () => says({}))
     page.on('focus', () => says({ focus: true }))
     win.contentView.addChildView(view)
@@ -71,12 +74,13 @@ exports.sites = (win) => {
         view.setVisible(seen > 0.01)
       }
     },
-    go: ({ id, url }) => { const it = views.get(id); if (it && isWeb(url)) { it.steps = false; it.view.webContents.loadURL(url).catch(() => {}) } },
+    go: ({ id, url }) => { const it = views.get(id); if (it && isWeb(url)) { it.steps = false; it.view.webContents.loadURL(url).catch(() => {}); it.view.webContents.focus() } }, // (the keys are the page's from then on)
     back: ({ id }) => step(id, -1),
     ahead: ({ id }) => step(id, 1),
     again: ({ id }) => views.get(id)?.view.webContents.reload(),
     // (all of the address, as a press in it asks)
     whole: () => { for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'A', modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] }) },
+    star: ({ url }) => { if (isOurs(url)) shell.openExternal(url).catch(() => {}) },
     shut: ({ id }) => shut(id),
     away: () => { for (const id of [...views.keys()]) shut(id); order = '' },
   }

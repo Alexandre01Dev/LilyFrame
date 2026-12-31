@@ -5,19 +5,23 @@ import stage.{stage, Stage, set, style, moved, fit};
 import words.{say, hush, nowWritten, isWritten, sceneNow, nowScene, order, nowClip, isOpen, opens_};
 import bar.{barLive};
 import night.{nightMade, nightSize, nightEnter, nightLive, nightKnock, nightSkip, nightSpeaks};
-import flat.{flatMade, flatSize, flatEnter, flatLive, flatKnock, flatSkip};
+import under.{isUnder};
+import flat.{flatLooks, flatMade, flatSize, flatEnter, flatLive, flatKnock, flatSkip};
 import pixels.{pixelsMade, pixelsSize, pixelsEnter, pixelsLive, pixelsKnock, pixelsAim};
 import fluid.{fluidMade, fluidSize, fluidEnter, fluidLive, fluidKnock};
 import board.{boardMade, boardEnter, boardLive, boardPage};
 import gestures.{gesturesMade, gesturesSize, gesturesEnter, gesturesLive, gesturesRect, gesturesKey};
 import film.{filmMade, filmSize, filmEnter, filmLeave, filmSkip, filmPlay, filmLive, filmOver};
 import sites.{sitesThere, sitesMade, sitesEnter, sitesLeave, sitesSize, sitesLive, sitesNext, sitesKey, sitesPress, sitesRest};
+import bench.{benchLeave, benchMade, benchEnter, benchLive, benchKey};
+import world.{inPond, worldMade, worldSize, worldEnter, worldLive, worldPress, worldSpace, LILY};
+import end.{endMade, endEnter, endSize, endLive};
 import sound.{sfx, prime, soundMade, soundLive};
 import veil.{veil, veilStays};
 
 // Leads from one style to the next: the veil (veil.fletx) covers the window, the scene changes behind it, the veil goes. Only the scene one sees is alive.
 
-const LAST = 7;
+const LAST = 13;
 const COVERS = 0.62;
 const UNCOVERS = 0.66;
 
@@ -43,7 +47,9 @@ var from: List<Float> = [0.0, 0.0, 0.0, 0.0];
 var fromX: Float = 0.0;
 var fromY: Float = 0.0;
 
-fun box(i: Int): Element? { return stage().one("[data-scene='" + str(i) + "']"); }
+/// (the stations of the pond are one scene)
+fun home(i: Int): Int { return if (inPond(i)) 9 else i; }
+fun box(i: Int): Element? { return stage().one("[data-scene='" + str(home(i)) + "']"); }
 fun drawn(i: Int): Bool { return i == 0 || i == 2 || i == 3 || i == 6; }
 
 export fun awaken(root: Element, french: Bool) {
@@ -81,6 +87,13 @@ fun begins(root: Element) {
         if (stage().calm) { still(); }
     }
 }
+/// Who opens the inspector finds the page first: the pieces that Froglet copies its elements from are put away together, at the end.
+fun tidies() {
+    const bag: Element = <div id="froglet-templates" hidden></div>;
+    var n = 0;
+    for (t in document.body.querySelectorAll("template")) { if (t.id.startsWith("fx-")) { bag.append(t); n = n + 1; } }
+    if (n > 0) { document.body.append(bag); }
+}
 fun measure(root: Element): Bool {
     const w = Float(root.clientWidth);
     const h = Float(root.clientHeight);
@@ -98,6 +111,8 @@ fun resized(root: Element) {
     if (made > 2) { fluidSize(); }
     if (sceneNow() == 1) { flatSize(); }
     if (sceneNow() == 5) { gesturesSize(); }
+    if (sceneNow() == 13) { endSize(); }
+    if (inPond(sceneNow())) { worldSize(); }
     if (sceneNow() == 7) { sitesSize(); }
     filmSize();
     if (stage().calm) { still(); }
@@ -111,6 +126,12 @@ fun opens(root: Element) {
     if (four != null) { boardMade(four); }
     const seven = box(7);
     if (seven != null && sitesThere()) { sitesMade(seven); }
+    const eight = box(8);
+    if (eight != null) { benchMade(eight); }
+    const thirteen = box(13);
+    if (thirteen != null) { endMade(thirteen); }
+    const nine = box(9);
+    if (nine != null) { worldMade(nine); }
     onPixels(root, fun(a: Int, b: Int) { resized(root); });
     onScreen(root, fun(here: Bool) { seen = here; if (here) { goes(); } });
     const sounds = root.querySelector("[data-sounds]");
@@ -131,6 +152,7 @@ fun opens(root: Element) {
         if (what.closest("[data-panel]") != null) { return; }
         if (isOpen() && what.closest("[data-ball]") == null) { opens_(false); return; }
         if (sceneNow() == 7) { if (to < 0) { sitesPress(what, stage().x, stage().y); }; return; }
+        if (inPond(sceneNow())) { if (to < 0) { worldPress(what, stage().x, stage().y); }; return; }
         if (to < 0 && what.closest("button") == null) { knock(stage().x, stage().y); }
     });
     window.addEventListener("pointerup", fun(e: Event) { stage().down = false; });
@@ -138,6 +160,7 @@ fun opens(root: Element) {
     window.addEventListener("keydown", keyed);
     window.addEventListener("keyup", fun(e: Event) { if (sceneNow() == 5) { gesturesKey(e, false); } });
     
+    setTimeout(tidies, 1200);
     goes();
 }
 /// Something was touched: a window at rest moves again.
@@ -146,16 +169,19 @@ fun keyed(e: Event) {
     stirs();
     if (sceneNow() == 7 && sitesKey(e)) { return; }
     if (sceneNow() == 5 && gesturesKey(e, true)) { return; }
+    if (sceneNow() == 8 && benchKey(e)) { return; }
     const held_ = document.activeElement;
+    // (one writes: the keys are letters. Enter and Escape give them back)
+    if (held_ != null && (held_.hasAttribute("data-name") || held_.hasAttribute("data-css"))) { if (e.key == "Escape" || e.key == "Enter" && held_.hasAttribute("data-name")) { held_.blur(); }; return; }
     const free = held_ == null || held_.closest("button") == null;
     if (e.key == "Escape" && isOpen()) { opens_(false); return; }
-    if (e.key == "Escape") { if (sceneNow() == 0) { nightSkip(); }; if (sceneNow() == 1) { flatSkip(); }; if (sceneNow() == 6) { filmSkip(); } }
+    if (e.key == "Escape") { if (sceneNow() == 0) { nightSkip(); }; if (sceneNow() == 1) { if (isUnder()) { flatLooks(false); } else { flatSkip(); } }; if (sceneNow() == 6) { filmSkip(); } }
     if (e.key == "ArrowRight" || e.key == "ArrowDown") { onward(); }
     if (e.key == "ArrowLeft" || e.key == "ArrowUp") { go(near(-1)); }
     if (e.key == "Enter" && free && sceneNow() == 6) { filmPlay(); }
     if (e.key == " " && free) {
         e.preventDefault();
-        if (sceneNow() == 2) { pixelsAim(); } else if (sceneNow() == 6) { filmPlay(); } else { knock(if (stage().here) stage().x else stage().w * 0.5, if (stage().here) stage().y else stage().h * 0.4); }
+        if (sceneNow() == 2) { pixelsAim(); } else if (inPond(sceneNow())) { worldSpace(); } else if (sceneNow() == 6) { filmPlay(); } else { knock(if (stage().here) stage().x else stage().w * 0.5, if (stage().here) stage().y else stage().h * 0.4); }
     }
 }
 fun knock(x: Float, y: Float) {
@@ -169,14 +195,16 @@ fun knock(x: Float, y: Float) {
 fun near(by: Int): Int { const all = order(); const i: Int = all.indexOf(sceneNow()) + by; return if (i < 0 || i >= all.length) -1 else all[i]; }
 /// A cut of the film is asked for: it begins again, or one goes to it.
 export fun plays(i: Int) { nowClip(i); opens_(false); if (sceneNow() == 6) { filmLeave(); show(6); } else { go(6); } }
-/// Past the film: the pond, and its fireflies.
+/// Past the film: the word, and the key that shows what it is made of.
 export fun skips() { filmSkip(); }
-export fun onward() { if (sceneNow() == 6) { skips(); return; }; if (sceneNow() == 7 && sitesNext()) { return; }; if (!isWritten()) { nightSkip(); return; }; const next = near(1); if (next < 0) { say("next"); } else { go(next); } }
+export fun onward() { if (sceneNow() == 6) { skips(); return; }; if (sceneNow() == 7 && sitesNext()) { return; }; if (!isWritten()) { if (sceneNow() == 1) { flatSkip(); } else { nightSkip(); }; return; }; const next = near(1); go(if (next < 0) 6 else next); }
 export fun go(i: Int) {
     if (i < 0 || i > LAST || i == sceneNow() || to >= 0) { return; }
     if (drawn(i) && (stage().gl == null || made < (if (i == 0) 1 else if (i == 6) 4 else i))) { say("none"); return; }
+    // (along the pond one travels: no veil)
+    if (inPond(i) && inPond(sceneNow())) { hush(); nowScene(i); worldEnter(i, true); prime(needs(i)); return; }
     hush();
-    if (i != 6 && i != 0) { sfx("veil" + str(if (i == 0) 5 else i)); }
+    if (i != 6 && i != 0) { sfx("veil" + str(if (i == 0) 5 else i % 6)); }
     if (i != 6 && i != 0) { nowWritten(); }
     if (stage().calm) { show(i); still(); return; }
     to = i;
@@ -193,19 +221,24 @@ fun needs(i: Int): List<String> {
     if (i == 0) { return ["veil5", "gust", "tongue", "gulp", "pop"]; }
     if (i == 5) { return ["veil4", "press", "hold", "done", "day", "moon", "boing", "throw", "pick", "tick0", "tick1", "letter4", "string3"]; }
     if (i == 4) { return ["veil2", "croak", "tick0", "tick1", "day", "moon", "pop"]; }
-    if (i == 2) { return ["veil3", "shoot", "bite"]; }
+    if (i == 2) { return ["veil3", "shoot", "bite", "done"]; }
+    if (i == 1) { return ["veil1", "letter0", "letter1", "letter2", "letter3", "letter4", "letter5", "letter6", "letter7", "letter8", "press", "gust", "splash", "tick0", "boing"]; }
     if (i == 3) { return ["veil5", "splash", "plop"]; }
     if (i == 6) { return ["pop", "boing", "press", "plop", "shoot", "gust", "splash"]; }
+    if (inPond(i)) { return ["pick", "throw", "day", "moon", "tongue", "gulp", "pop", "tick0", "tick1", "gust", "splash", "croak", "plop", "done", "letter0", "letter1", "letter2", "letter3", "letter4", "letter5", "letter6", "letter7", "letter8"]; }
+    if (i == 13) { return ["veil5", "croak", "pop"]; }
+    if (i == 8) { return ["veil0", "gust", "tick0", "pick", "press", "pop", "croak", "done"]; }
     if (i == 7) { return ["veil5", "pick", "throw", "pop", "press", "gust", "tick0", "tick1"]; }
     return ["veil5"];
 }
 /// The scene i is there, and the others are not.
 fun show(i: Int) {
-    for (j in 0..(LAST + 1)) { style(box(j), "display", if (j == i) "block" else "none"); }
+    for (j in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13]) { style(box(j), "display", if (j == home(i)) "block" else "none"); }
     style(stage().canvas, "display", if (drawn(i)) "block" else "none");
     if (made < 1) { return; }
     if (sceneNow() == 6) { filmLeave(); }
     if (sceneNow() == 7) { sitesLeave(); }
+    if (sceneNow() == 8) { benchLeave(); }
     nowScene(i);
     if (i == 0) { nightEnter(); }
     if (i == 1) { flatSize(); flatEnter(); }
@@ -214,6 +247,9 @@ fun show(i: Int) {
     if (i == 4) { boardEnter(); }
     if (i == 5) { gesturesEnter(); }
     if (i == 7) { sitesEnter(); }
+    if (i == 8) { benchEnter(); }
+    if (i == 13) { endEnter(); }
+    if (inPond(i)) { worldEnter(i, false); }
     if (i == 6) { fine(1.5); filmSize(); filmEnter(); } else { fine(1.0); }
     prime(needs(i));
 }
@@ -228,6 +264,9 @@ fun live(dt: Float) {
     if (k == 5) { gesturesLive(dt); }
     if (k == 6) { filmLive(dt); }
     if (k == 7) { sitesLive(dt); }
+    if (k == 8) { benchLive(dt); }
+    if (k == 13) { endLive(dt); }
+    if (inPond(k)) { worldLive(dt); }
 }
 /// How fine the picture is: the film is drawn with half as many points again each way, for its edges are clean ones; the rest is soft.
 /// (twice as many took 150 MB more on a screen of 2560 by 1600, and one does not see it.)
@@ -242,6 +281,7 @@ fun tick(at: Float) {
     if (sceneNow() == 7 && to < 0 && idle > 0.9 && sitesRest()) { loops = false; last = -1.0; return; }
     // (asked for first: a picture that is cut short does not stop those after it)
     requestAnimationFrame(tick);
+    stage().at = at;
     const now: Float = at / 1000.0;
     soundLive(now);
     if (last < 0.0) { last = now; }
@@ -258,7 +298,7 @@ fun tick(at: Float) {
     // (behind the dot nothing needs to move)
     live(dt);
     barLive(dt);
-    if (sceneNow() == 6 && !waits && to < 0 && filmOver()) { show(0); }
+    if (sceneNow() == 6 && !waits && to < 0 && filmOver()) { show(1); }
     if (to >= 0) { turns(dt); }
 }
 fun turns(dt: Float) {

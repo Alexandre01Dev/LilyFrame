@@ -1,0 +1,42 @@
+include std.dom;
+include std.math as math;
+import sums.{mix, held, sine, cosine, size, pi};
+import frog.{Dot, tube};
+
+// The tadpole of froglet.run, as its own site draws it (Site/home/tadpole.js there): a round head, one eye, and a tail that beats behind.
+
+export class Tadpole {
+    var e: Element
+    var tail: Element?
+    var head: Element?
+    var x: Float = 0.0
+    var y: Float = 0.0
+    /// Where it looks, in radians; how large it is; how fast its tail beats (1: at ease).
+    var a: Float = 0.0
+    var large: Float = 1.0
+    var beat: Float = 1.0
+    var t: Float
+    init(e: Element, seed: Float) { this.e = e; this.tail = e.querySelector("[data-tail]"); this.head = e.querySelector("[data-head]"); this.t = seed; }
+    /// It turns towards this direction, by the short way.
+    fun turns(to: Float, k: Float) { var w: Float = to - this.a; while (w > pi()) { w = w - 2.0 * pi(); }; while (w < -pi()) { w = w + 2.0 * pi(); }; this.a = this.a + w * k; }
+    fun draw(dt: Float) {
+        this.t = this.t + dt * this.beat;
+        const c: Float = cosine(this.a);
+        const s: Float = sine(this.a);
+        const all: List<Dot> = [];
+        const wide: List<Float> = [15.0, 13.0, 10.5, 8.0, 5.8, 3.8, 2.0];
+        for (i in 0..7) {
+            const o: Float = sine(this.t * 15.0 - Float(i) * 0.95) * Float(i) * 1.15 * mix(0.55, 1.0, held(this.beat, 0.0, 1.0));
+            const l: Float = -6.0 - Float(i) * 5.4;
+            all.add(Dot(c * l - s * o, s * l + c * o, wide[i]));
+        }
+        this.tail?.setAttribute("d", tube(all, 4));
+        // (upside down it would swim on its back: the head is turned over)
+        this.head?.setAttribute("transform", "rotate(" + (this.a * 180.0 / pi()).toFixed(1) + ")" + (if (c < 0.0) " scale(1 -1)" else ""));
+        this.e.setAttribute("transform", "translate(" + this.x.toFixed(2) + " " + this.y.toFixed(2) + ") scale(" + max(0.001, this.large).toFixed(3) + ")");
+    }
+}
+/// Its drawing, inside an <svg>.
+export fun Swimmer(): Node {
+    return <g data-swimmer=""><path data-tail="" fill="#6FAE33"/><g data-head=""><ellipse rx="13" ry="10.5" fill="#86C440"/><circle cx="4" cy="-7" r="5.6" fill="#FFD25A"/><rect x="3.4" y="-9.4" width="5" height="5" rx="1" fill="#173D2B"/></g></g>;
+}
