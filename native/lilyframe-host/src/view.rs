@@ -8420,6 +8420,18 @@ impl View {
                 self.drop_raster(host, &raster);
             }
         }
+        // (A large one, changed by a script again: the ones it was go at once. Eight of a window's size were 125 MB.)
+        if before.is_none()
+            && raster_pixels(address, key) > LARGE_RASTER
+            && let Some(root) = svg_root(address)
+        {
+            for (a, r) in self.shown_rasters.take_older(n, |a| svg_root(a) == Some(root)) {
+                let twin = self.twin_rasters.remove(n, &a);
+                for raster in std::iter::once(r).chain(twin) {
+                    self.drop_raster(host, &raster);
+                }
+            }
+        }
         let Some(before) = before.filter(|b| b != key) else { return };
         let twin = self.twin_rasters.get(n, address).cloned();
         if pixel_apart(&before, key, address) {
@@ -10139,6 +10151,15 @@ struct SvgBefore {
     natural: (u32, u32),
 }
 
+/// A drawing of more pixels than this is made again when a script changes it back, rather than kept.
+const LARGE_RASTER: u64 = 256 * 256;
+
+/// The pixels of a picture's raster by its key (`address|WxH|…`); 0 for one that has no size in it.
+fn raster_pixels(address: &str, key: &str) -> u64 {
+    let size = key.get(address.len()..).and_then(|k| k.strip_prefix('|')).and_then(|k| k.split('|').next()?.split_once('x'));
+    size.and_then(|(w, h)| Some(w.parse::<u64>().ok()? * h.parse::<u64>().ok()?)).unwrap_or(0)
+}
+
 /// The root element's tag of an inline svg's address (the compiler's `data:` URL, every `>` of it escaped): what an
 /// image of it is sized by. None for another image.
 fn svg_root(address: &str) -> Option<&str> {
@@ -10149,6 +10170,14 @@ fn svg_root(address: &str) -> Option<&str> {
 #[cfg(test)]
 mod node_rasters_tests {
     use super::NodeRasters;
+
+    #[test]
+    fn a_raster_s_key_says_its_pixels() {
+        assert_eq!(super::raster_pixels("data:image/svg+xml,%3Csvg%3E", "data:image/svg+xml,%3Csvg%3E|2560x1600|1280x800"), 2560 * 1600);
+        for (address, key) in [("a.png", "a.png"), ("a.png", "a.png|"), ("a.png", "a.png|12"), ("a.png", "b"), ("a.png", "a.png|-4x9")] {
+            assert_eq!(super::raster_pixels(address, key), 0, "{key}");
+        }
+    }
 
     /// The pictures an animated svg was are let go of but the last; another picture of the node stays.
     #[test]
