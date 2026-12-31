@@ -12,7 +12,9 @@ $address = '@ADDRESS@'
 $sha256 = '@SHA256@'
 $folder = Join-Path $env:LOCALAPPDATA 'Welcome to LilyFrame'
 
-$work = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+# (beside the folder it becomes, so on the same disk: it is moved there in one go. An antivirus may hold it for a moment.)
+$work = "$folder " + [IO.Path]::GetRandomFileName()
+function Move-Folder($from, $to) { for ($i = 0; ; $i++) { try { [IO.Directory]::Move($from, $to); return } catch { if ($i -ge 9) { throw }; Start-Sleep -Milliseconds 300 } } }
 New-Item -ItemType Directory $work | Out-Null
 try {
     $file = Join-Path $work 'app.zip'
@@ -28,13 +30,14 @@ try {
     $program = Get-ChildItem -LiteralPath $new -Recurse -Filter 'Welcome to LilyFrame.exe' | Select-Object -First 1
     if (-not $program) { throw 'The application is not in the zip.' }
     if (Test-Path -LiteralPath $folder) {
-        # Only a folder this script made is replaced, and only when the application is closed.
+        # Only a folder this script made is replaced, and only when the application is closed: Windows moves the folder whole, or refuses and nothing has changed.
         if (-not (Test-Path -LiteralPath (Join-Path $folder 'app\app.lfb'))) { throw "$folder is something else: nothing was changed." }
-        Remove-Item -LiteralPath $folder -Recurse -Force
+        try { Move-Folder $folder (Join-Path $work 'before') } catch { throw 'Welcome to LilyFrame is open. Close it, then start this script again: nothing was changed.' }
     }
     # (a zip taken by a browser carries Windows's "from the Internet" mark: it is taken off these files, and off them alone)
     Get-ChildItem -LiteralPath $program.Directory.FullName -Recurse -File | Unblock-File
-    Move-Item -LiteralPath $program.Directory.FullName $folder
+    try { Move-Folder $program.Directory.FullName $folder }
+    catch { if (Test-Path -LiteralPath (Join-Path $work 'before')) { Move-Folder (Join-Path $work 'before') $folder }; throw }
     Write-Host "In $folder. Opening it."
     Start-Process -FilePath (Join-Path $folder 'Welcome to LilyFrame.exe') -WorkingDirectory $folder
 } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
