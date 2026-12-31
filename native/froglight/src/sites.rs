@@ -64,6 +64,8 @@ pub struct Sites {
     over: Option<String>,
     held: Option<(String, u32)>,
     keys: Option<String>,
+    /// One was given the keys since the window's page was last told (`took_keys`).
+    keys_taken: bool,
     /// The window's: how many pixels to a point of its page, whether it has the keys, whether its colours are dark, and its
     /// pictures a second.
     scale: f32,
@@ -106,6 +108,7 @@ impl Sites {
             over: None,
             held: None,
             keys: None,
+            keys_taken: false,
             scale: 1.0,
             focused: true,
             dark: false,
@@ -374,9 +377,16 @@ impl Sites {
             && let Some(site) = self.site(&id)
         {
             site.news.insert("focus", "true".to_owned());
+            self.keys_taken = true;
             self.woken.store(true, Ordering::Release);
         }
         self.say_windows();
+    }
+
+    /// Whether a press gave one of them the keys, once: what had the focus in the window's own page has it no more, as when
+    /// one presses in an iframe.
+    pub fn took_keys(&mut self) -> bool {
+        std::mem::take(&mut self.keys_taken)
     }
 
     /// `at` in the page's points, for all that follow.

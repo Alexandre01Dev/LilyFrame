@@ -20,6 +20,9 @@ impl Sites {
     pub fn window(&mut self, _: f32, _: bool, _: bool, _: f32) {
         match *self {}
     }
+    pub fn took_keys(&mut self) -> bool {
+        match *self {}
+    }
     pub fn asked(&mut self, _: &mut dyn Host) -> bool {
         match *self {}
     }

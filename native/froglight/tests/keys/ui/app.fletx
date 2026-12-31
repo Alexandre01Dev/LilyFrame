@@ -1,0 +1,21 @@
+include std.dom;
+// What the keyboard does in a page of native code, each event said (tests/keys.py).
+fun say(what: String) { send("said", what); }
+fun Press(name: String): Node {
+    return <button type="button" onFocus={fun(e: Event) { say("focus " + name); }} onBlur={fun(e: Event) { say("blur " + name); }} onClick={fun(e: Event) { say("click " + name); }}>{name}</button>;
+}
+export fun App(): Node {
+    return <main style={{"display": "block", "height": "3000px"}}>
+        <div style={{"visibility": "hidden", "height": "40px"}}><Press name="hidden"/><Press name="hidden too"/></div>
+        <div style={{"height": "40px"}} onClick={fun(e: Event) { say("click around"); }}><button type="button" disabled="" onClick={fun(e: Event) { say("click off"); }} onFocus={fun(e: Event) { say("focus off"); }}>{"off"}</button></div>
+        <Press name="one"/>
+        <a href="#low" onFocus={fun(e: Event) { say("focus link"); }} onClick={fun(e: Event) { say("click link"); }}>{"link"}</a>
+        <span onKeyDown={fun(e: Event) { if (e.key != "Tab") { e.preventDefault(); } }}><Press name="kept"/></span>
+        <fieldset disabled=""><legend><Press name="legend"/></legend><Press name="in a set"/></fieldset>
+        <Press name="last"/>
+        <input type="text" id="field" tabindex="-1" style={{"position": "absolute", "left": "300px", "top": "150px", "width": "150px", "height": "30px"}}
+            onFocus={fun(e: Event) { say("focus field"); }} onBlur={fun(e: Event) { say("blur field, " + (if (document.activeElement == null) "nothing has it" else "another has it")); }}
+            onKeyDown={fun(e: Event) { if (e.key == "Escape") { document.getElementById("field")?.blur(); } }}/>
+        <p id="low" style={{"margin-top": "1500px"}}>{"low"}</p>
+    </main>;
+}

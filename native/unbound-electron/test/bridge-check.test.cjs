@@ -18,6 +18,9 @@ test("each feature's line is in the bridge's sources (a change to that line chan
   for (const f of BRIDGE_FEATURES) {
     const source = fs.readFileSync(path.join(DOM_JS, f.file), 'utf8');
     assert.ok(source.includes(f.text), `${f.file} no longer has the line of "${f.what}": ${f.text}`);
+    // (In code: the bridge carries no comment.)
+    const lines = source.split('\n').filter((l) => l.includes(f.text));
+    assert.ok(lines.some((l) => !l.trimStart().startsWith('//')), `the line of "${f.what}" is in a comment, or on several`);
   }
 });
 

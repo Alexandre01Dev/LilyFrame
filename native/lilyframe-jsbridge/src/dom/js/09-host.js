@@ -2895,6 +2895,10 @@
   }
   // The inputs a key clicks, as it does a button.
   const BUTTON_INPUTS = new Set(['submit', 'image', 'reset', 'button', 'color', 'file']);
+  // What Space clicks: as it comes up, where it went down (Blink's HTMLElement::HandleKeyboardActivation).
+  const spaceClicks = (id) => isElementId(id) && !isDisabledControl(id) && (isHtml(id, 'button')
+    || (isHtml(id, 'input') && (BUTTON_INPUTS.has(inputType(id)) || ['checkbox', 'radio'].includes(inputType(id)))));
+  let spaceHeld = 0;
   // A key's default action (the page did not cancel its keydown): true when it did something.
   function keyDefault(m, id) {
     const i = m.init || {};
@@ -3016,13 +3020,9 @@
     if (!ctrl && !i.altKey && isElementId(id) && isHtml(id, 'select') && !canPick(id) && rowKey(id, key, i)) return true;
     if (!ctrl && selectPopup && isElementId(id) && isHtml(id, 'option') && inPicker(id) && selectKey(selectPopup.id, key, i.altKey)) return true;
     if (isElementId(id) && isSlider(id) && !isDisabledControl(id) && slideKey(id, key)) return true;
-    if (key === ' ' && !ctrl && !i.altKey && isElementId(id) && isHtml(id, 'input') &&
-        ['checkbox', 'radio'].includes(inputType(id))) {
-      if (!isDisabledControl(id) && !i.repeat) wrap(id).click();
-      return true;
-    }
+    if (key === ' ' && !i.metaKey && spaceClicks(id)) { spaceHeld = id; return true; }
     if (key === 'Tab' && !ctrl && !i.altKey) { focusNext(shift); return true; }
-    if ((key === 'Enter' || key === ' ') && isElementId(id) && (isHtml(id, 'button') || (key === 'Enter' && isHtml(id, 'a') && getA(id, 'href') !== null))) {
+    if (key === 'Enter' && isElementId(id) && (isHtml(id, 'button') || (isHtml(id, 'a') && getA(id, 'href') !== null))) {
       clickElement(wrap(id), true);
       return true;
     }
@@ -3405,6 +3405,11 @@
       // A key the page did not cancel: its default action (in a text control, Tab, Enter on a button…).
       // (229: the input method's, which has its say after it.)
       const handled = ok && m.class === 'keyboard' && m.type === 'keydown' && (init.keyCode === 229 || keyDefault(m, id || 0));
+      if (m.class === 'keyboard' && m.type === 'keyup' && init.key === ' ') {
+        const held = spaceHeld;
+        spaceHeld = 0;
+        if (ok && held && held === focused && spaceClicks(held)) clickElement(wrap(held), true);
+      }
       checkpoint();
       if (ofCss) return 'heard:' + shared.cssHeard;
       return ok && !handled ? '' : 'prevented';

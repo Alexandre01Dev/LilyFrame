@@ -32,7 +32,7 @@ mod webgl;
 #[cfg(feature = "webgl")]
 pub(crate) use webgl::page_file;
 
-use super::{FrogletWorld, IdMap, IdSet, Later, MAX_MARKUP_DEPTH, MIN_INTERVAL_MS, Node, Timer, short};
+use super::{FrogletWorld, IdMap, IdSet, KeyDoes, Later, MAX_MARKUP_DEPTH, MIN_INTERVAL_MS, Node, Timer, short};
 use crate::json::{self, Json};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -1501,9 +1501,7 @@ impl FrogletWorld {
                 Answer::Nothing
             }
             18 => Answer::Node(
-                crate::scripts::host_op("active", "")
-                    .and_then(|a| a.trim().parse::<i32>().ok())
-                    .and_then(|h| self.world_id(h))
+                self.active()
                     .filter(|&e| self.is_element(e) && self.in_page(e) && self.tag_of(e) != Some("body"))
                     .map(handle),
             ),
@@ -1777,11 +1775,14 @@ impl FrogletWorld {
             }
             82 => {
                 let e = self.element_handle(c.node)?;
-                let active = crate::scripts::host_op("active", "").and_then(|a| a.trim().parse::<i32>().ok()).and_then(|h| self.world_id(h));
-                if active == Some(e)
-                    && let Some(body) = self.body()
-                {
-                    self.later.push(Later::Focus(body));
+                // (Or it asked for it just before, in the same turn.)
+                let asked = self.later.iter().rev().find_map(|l| match l {
+                    Later::Focus(f) => Some(Some(*f)),
+                    Later::Blur => Some(None),
+                    _ => None,
+                });
+                if asked.unwrap_or_else(|| self.active()) == Some(e) {
+                    self.later.push(Later::Blur);
                 }
                 Answer::Nothing
             }
@@ -2445,7 +2446,7 @@ impl FrogletWorld {
                         && let Some(p) = pressed
                     {
                         let from = self.ancestors(p);
-                        if let Some(&shared) = self.ancestors(t).iter().find(|e| from.contains(e)) {
+                        if let Some(&shared) = self.ancestors(t).iter().find(|e| from.contains(e)).filter(|&&e| !self.is_disabled(e)) {
                             let now = self.now();
                             let second = matches!(self.last_click, Some((e, when)) if e == shared && now - when <= super::DOUBLE_CLICK_MS);
                             self.fire(Some(shared), with("click", Some(if second { 2 } else { 1 })), true);
@@ -2480,7 +2481,8 @@ impl FrogletWorld {
                 _ => {}
             },
             "keyboard" => {
-                let cancelled = match self.focused() {
+                let on = self.focused();
+                let cancelled = match on {
                     Some(t) => self.fire(Some(t), with(&kind, None), true),
                     None => false,
                 };
@@ -2488,6 +2490,32 @@ impl FrogletWorld {
                 if !cancelled && kind == "keydown" && ((base.mods[2] && base.key == "ArrowLeft") || base.key == "BrowserBack") {
                     self.history_back();
                 }
+                if !cancelled
+                    && let Some(t) = on
+                {
+                    match self.key_does(t, &kind, &base.key, base.repeat, base.mods[3]) {
+                        // (A button's is all the key does; the view follows a link, unless its click was cancelled.)
+                        KeyDoes::Click { alone } => {
+                            self.fire(Some(t), Ev { kind: "click".into(), mods: base.mods, ..Ev::default() }, true);
+                            self.prevented |= alone;
+                        }
+                        KeyDoes::Hold => self.prevented = true,
+                        KeyDoes::Nothing => {}
+                    }
+                }
+            }
+            // The focus moved, by whom ever: `blur` and `focusout` on what lost it, `focus` and `focusin` on what has it.
+            "focus" => {
+                self.held_by_space = None;
+                for (name, kinds) in [("from", ["blur", "focusout"]), ("to", ["focus", "focusin"])] {
+                    let Some(e) = m.get(name).and_then(Json::int).and_then(|e| self.world_id(e as i32)) else { continue };
+                    self.focus_leaves = name == "from";
+                    for (kind, bubbles) in kinds.into_iter().zip([false, true]) {
+                        self.fire(Some(e), Ev { kind: kind.into(), ..Ev::default() }, bubbles);
+                    }
+                }
+                self.focus_leaves = false;
+                return Ok(String::new());
             }
             // The host's own Back (a phone's back gesture, a window's toolbar): history.back(), as a browser's button.
             "history" => {
@@ -3976,6 +4004,41 @@ mod tests {
         w.fire(Some(7), Ev { kind: "click".into(), ..Ev::default() }, true);
         assert_eq!(DISPATCHED.with(|d| d.borrow().clone()), [1], "the removed listener was called");
         assert_eq!(forgotten(), [2]);
+    }
+
+    /// Enter and Space on what has the focus, as a browser: a button on Enter down (each repeat too) and on Space up where it
+    /// went down, a link on Enter alone, once; nothing disabled, nothing with Command.
+    #[test]
+    fn a_key_clicks_a_button_or_a_link_as_a_browser_does() {
+        use super::super::KeyDoes;
+        let node = |i: i32, tag: &str, attrs: &str, held: &str| format!(r#"{{"i":{i},"t":"{tag}","a":{{{attrs}}},"c":[{held}]}}"#);
+        let held = [
+            node(3, "button", "", ""),
+            node(4, "button", r#""disabled":"""#, &node(5, "span", "", "")),
+            node(6, "a", r##""href":"#x""##, ""),
+            node(7, "a", "", ""),
+            node(8, "input", r#""type":"Submit""#, ""),
+            node(9, "input", r#""type":"text""#, ""),
+            node(10, "fieldset", r#""disabled":"""#, &format!("{},{}", node(11, "legend", "", &node(12, "button", "", "")), node(13, "button", "", ""))),
+        ];
+        let mut w = world(&format!(r##"{{"document":{{"i":0,"t":"#document","a":{{}},"c":[{}]}}}}"##, node(1, "html", "", &node(2, "body", "", &held.join(",")))));
+        let mut does = |t: i32, kind: &str, key: &str, repeat: bool, command: bool| match w.key_does(t, kind, key, repeat, command) {
+            KeyDoes::Nothing => "",
+            KeyDoes::Click { alone: true } => "click",
+            KeyDoes::Click { alone: false } => "click, and the view",
+            KeyDoes::Hold => "hold",
+        };
+        for (t, enter, again, space) in [(3, "click", "click", "hold"), (4, "", "", ""), (6, "click, and the view", "", ""), (7, "", "", ""), (8, "click", "click", "hold"), (9, "", "", ""), (12, "click", "click", "hold"), (13, "", "", ""), (2, "", "", "")] {
+            assert_eq!([does(t, "keydown", "Enter", false, false), does(t, "keydown", "Enter", true, false), does(t, "keydown", " ", false, false)], [enter, again, space], "{t}");
+            assert_eq!(does(t, "keyup", " ", false, false), if space == "hold" { "click" } else { "" }, "{t}");
+            assert_eq!([does(t, "keyup", " ", false, false), does(t, "keyup", "Enter", false, false), does(t, "keydown", "Enter", false, true)], [""; 3], "{t}");
+        }
+        // Space down on one, up on another; and down before the focus went.
+        assert_eq!([does(3, "keydown", " ", false, false), does(8, "keyup", " ", false, false), does(3, "keyup", " ", false, false)], ["hold", "", ""]);
+        does(3, "keydown", " ", false, false);
+        w.call("__lily_event", r#"{"class":"focus","from":3,"to":8}"#).unwrap();
+        assert!(matches!(w.key_does(3, "keyup", " ", false, false), KeyDoes::Nothing));
+        assert_eq!([4, 5, 12, 13, 10, 2].map(|e| w.is_disabled(e)), [true, true, false, true, false, false]);
     }
 
     /// A selector query does not see into a `<template>` below where it starts (its content is a fragment of its own in

@@ -502,6 +502,15 @@ browser-managed page. In that mode the browser also receives location changes as
 must validate every request, restrict remote resources and bound redirect chains.
 This channel grants neither filesystem access nor direct network access to page scripts.
 
+### What a packaged application leaves on a disk
+
+No report of the black box: a packaged application turns it off (`FrogEngine/traces` in the user's logs had one, with the
+application's path, each time a picture took over 50 ms). Its maker asks for them with `FROG_TRACE=1` in its launcher, or in
+its Info.plist under `LSEnvironment`. The processes of the pages of the web it shows write none either.
+
+It keeps the fonts it made in `~/.cache/lilyframe/fonts` (`LILYFRAME_CACHE`), and macOS keeps the compiled shaders of any
+application that draws with Metal.
+
 ### Choosing a desktop package
 
 The output name follows `--build`. Use a separate output directory outside the site.
@@ -636,6 +645,10 @@ FROG_ENGINE_STATIC=<folder of libfrogengine.a> sh native/release.sh froglight --
 The last one is `froglight-app`: no inspector, and FrogEngine linked in with only the
 functions FrogLight calls. `libfrogengine.a` is FrogEngine-CPP's target `frogengine-static`,
 configured with `-DFROG_UI_ONLY=ON`.
+
+The engine must be FrogEngine-CPP 3ae1d7e or later: with it the process of each page shown in a window draws with Metal. With an
+older one linked in, the build stops and names what is missing; with an older one beside FrogLight, those pages are drawn with
+OpenGL, and FrogLight says so when it starts.
 
 Keep Lite and full runtimes in separately versioned directories. A full application
 uses the original LFA1 archive. A Lite file contains a zlib-compressed LFB picture,
@@ -1101,6 +1114,13 @@ Checked: a page with a `srcdoc` and a site-file web view iframe, 100.0000 % of t
 one (its page turns blue), 100.0000 %; a page whose script, on a click, puts a node before its iframes, repoints one,
 removes one and adds one, after a click in the first (kept blue, unreloaded), 100.0000 % (48.6 % against the page before
 the script); the real `frog add lilyframe.webview` / `frog remove` turn it on and off.
+
+## An address opened in the user's browser, by a native page
+
+A native page's links go to its logic alone. `send("window", "{\"do\":\"open\",\"url\":\"https://example.com/\"}")` opens an
+address in the user's own browser: `http` and `https` alone, no user name in it, 2,048 characters at most, within the 5 seconds
+after a press or a key, one address for each. Anything else is dropped. (`{"do":"star","url":…}` on `sites` is the same.) A
+page of the web shown by `web-views` has no such channel. Test: `froglight/tests/opens.py`, which opens no browser.
 
 ## Pages of the web in a native page's window (`--grant web-views`)
 

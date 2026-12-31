@@ -38,7 +38,7 @@ pub fn rest(w: &mut DomWorld) {
 
 /// webgl.js, NUL-terminated (QuickJS's JS_Eval reads one past its length).
 #[cfg(feature = "webgl")]
-const SOURCE: &str = concat!(include_str!("webgl.js"), "\0");
+const SOURCE: &str = concat!(include_str!(concat!(env!("OUT_DIR"), "/webgl.js")), "\0");
 
 /// The Web IDL surface's script (without its NUL), or nothing without the feature.
 pub fn source() -> &'static str {

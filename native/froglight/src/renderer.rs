@@ -3316,7 +3316,7 @@ mod tests {
     #[test]
     fn what_a_layer_is_added_to_is_known_in_a_layer_of_added_ones() {
         let onto = |isolated: bool, thing: bool, alphas: [f32; 2]| {
-            let mut list = DrawList::default();
+            let mut list = DrawList::new();
             if isolated {
                 list.push_isolated_layer(1.0, None);
             }

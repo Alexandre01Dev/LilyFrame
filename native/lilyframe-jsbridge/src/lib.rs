@@ -63,14 +63,16 @@ pub const LFJS_INTERRUPTED: c_int = 2;
 pub const LFJS_NO_FUNCTION: c_int = 3;
 pub const LFJS_DOM: u32 = 1;
 
-#[cfg(any(test, not(feature = "compact-dom")))]
+#[cfg(test)]
 include!("dom_source.rs");
+#[cfg(test)]
+mod lighter;
 
 /// The emulated DOM, run first in a world created with `LFJS_DOM`. Only the crate's tests install extra hooks.
 #[cfg(test)]
 pub static DOM_SOURCE: &str = dom_source!(cfg!(target_os = "macos"), include_str!("tests/hooks.js"));
 #[cfg(all(not(test), not(feature = "compact-dom")))]
-pub static DOM_SOURCE: &str = dom_source!(cfg!(target_os = "macos"), "");
+pub static DOM_SOURCE: &str = include_str!(concat!(env!("OUT_DIR"), "/dom.js"));
 
 /// The C ABI and V8 borrow this NUL-terminated source for the lifetime of the process.
 #[cfg(all(not(test), feature = "compact-dom"))]
@@ -91,7 +93,7 @@ fn unpack_dom() -> String {
 #[cfg(all(test, feature = "compact-dom"))]
 #[test]
 fn compact_dom_matches_the_production_script_byte_for_byte() {
-    assert!(unpack_dom() == dom_source!(cfg!(target_os = "macos"), ""));
+    assert!(unpack_dom() == lighter::lighter(dom_source!(cfg!(target_os = "macos"), "")));
 }
 
 // The engine's side: lilyjs.c (QuickJS) or v8world.rs (V8), the same functions.

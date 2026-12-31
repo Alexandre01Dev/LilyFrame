@@ -3105,6 +3105,11 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // The black box (the engine's): a panic writes a report; the report names this build and the page.
     {
         use lilyframe_host::blackbox as bb;
+        // An application somebody was given writes no report on their disk, unless its maker asks: FROG_TRACE=1, which wins
+        // here, in its launcher or in its Info.plist's LSEnvironment.
+        if packaged && args.project.is_none() {
+            bb::configure(Some(false), 0.0);
+        }
         bb::install_panic_hook();
         bb::set_meta(c"lilyframe.commit", option_env!("LILYFRAME_COMMIT").unwrap_or("unknown"));
         bb::set_meta(c"page", bundle);
@@ -4146,6 +4151,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         None
     };
+    // The pages shown in the window are drawn in their own processes, with this engine: with Metal, or else more slowly.
+    #[cfg(target_os = "macos")]
+    if (sites.is_some() || electron_start.is_some()) && !view_surface::Metal::has(e) {
+        eprintln!(
+            "froglight: this engine draws the pages shown in the window with OpenGL, not Metal: it lacks engine_init_headless_metal or what goes with it (FrogEngine 3ae1d7e has them)"
+        );
+    }
     // An Electron window's WebContentsViews' pages (lilyframe-host's view_pages.rs): each a page of its own drawn over
     // the window's at its view's bounds, as the main process lays them out, with its own link to it; its world made as
     // the window's page's (granted the same), its iframes' worlds sharing its ports.
@@ -6957,6 +6969,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         // The pages of the web where the page's logic, which has just had its turn, says they stand.
         if let Some(s) = sites.as_mut() {
             s.window(scale, unsafe { (e.window_is_focused)(window) } != 0, lilyframe_host::platform_dark(), 1.0 / screen_step(e, window).as_secs_f32());
+            if s.took_keys() {
+                view.blur_for_script();
+            }
             if s.asked(&mut host) {
                 // (The key by its letter: at the place of a US keyboard's A, an AZERTY one has its Q.)
                 scripted_key(&mut world, &mut scripts, &mut view, &mut host, keys::A, keys::MOD_SUPER, None);
@@ -7566,6 +7581,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
                     cpuprof::report();
                     heapprof::report();
+                    drop(sites.take());
                     unsafe { (e.window_destroy)(window) };
                     drop(application);
                     std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });

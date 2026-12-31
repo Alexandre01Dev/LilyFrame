@@ -36,7 +36,8 @@ export fun App(): Node {
     six = asked.contains("six,");
     url = asked.replace("turned,", "").replace("six,", "");
     onMessage(fun(channel: String, payload: String) { if (channel == "sites") { send("heard", payload); } });
-    const root = <main style={{"height": "300px", "background": "rgb(0, 0, 255)"}} onClick={fun(e: Event) { send("pressed", "our page"); if (asked == "inspects") { send("window", "{\"do\":\"inspector\",\"select\":\"#here\"}"); } }}><section><p id="here" style={{"margin": "20px", "height": "40px", "background": "rgb(255, 255, 0)"}}></p></section></main>;
+    const root = <main style={{"height": "300px", "background": "rgb(0, 0, 255)"}} onClick={fun(e: Event) { send("pressed", "our page"); if (asked == "inspects") { send("window", "{\"do\":\"inspector\",\"select\":\"#here\"}"); } }}><section><p id="here" style={{"margin": "20px", "height": "40px", "background": "rgb(255, 255, 0)"}}></p><input id="mine" type="text" onBlur={fun(e: Event) { send("left", "mine"); }} style={{"position": "absolute", "left": "200px", "top": "266px", "width": "60px"}}/></section></main>;
+    setTimeout(fun() { document.getElementById("mine")?.focus(); }, 300);
     effect {
         if (six) { setInterval(floats, 8); }
         else if (asked != "inspects") { send("sites", "{\"do\":\"stand\",\"list\":[" + stands(1, url, 40, 60, 320, 200, if (turned) ",\"turn\":[0.8,0,-0.6,0,0,1,0,0,0.6,0,0.8,0,0,0,0,1]" else "") + "]}"); }

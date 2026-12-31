@@ -54,7 +54,7 @@
 //! The events: `click`, `dblclick` (two clicks on one element within 500 ms), `pointerdown`, `pointerup`,
 //! `pointermove`, `wheel`, `pointerleave` (detail `x\ty\tbutton\tmods`, the wheel's with `\tdx\tdy` after; mods the
 //! letters `s`, `c`, `a`, `m` held), `keydown` and `keyup` (on what has the focus, else the body, as a browser's
-//! `document.activeElement`; detail `key\tmods`), `text` (typed text, on what has the focus; `prevent` keeps the view
+//! `document.activeElement`; detail `key\tmods`; Enter or Space on a button, Enter on a link are then a `click` there), `text` (typed text, on what has the focus; `prevent` keeps the view
 //! from typing it), `change` (a control's value) and `resize` (on the body, so the body's handler or the html
 //! element's hears it; detail `width\theight` in CSS pixels, given once after `start` and at each resize). A release
 //! off the page goes to the body, so that a drag the logic follows ends.
@@ -145,6 +145,21 @@ pub fn frame_message(kind: &str, channel: &str, payload: &str) -> String {
         json::quote(channel),
         json::quote(payload)
     )
+}
+
+/// The address a page's native logic asks to be opened outside, in the user's own browser: `{"do":"open","url":"https://…"}`
+/// on the channel `window`, `{"do":"star",…}` on `sites`. A native page has no other way: a press on its links goes to its
+/// logic alone. Of the web alone (a mail, a file, another program's address: None).
+fn opens_outside(channel: &str, payload: &str) -> Option<String> {
+    let asks = match channel {
+        "window" => "open",
+        "sites" => "star",
+        _ => return None,
+    };
+    let said = payload.starts_with('{').then(|| json::parse(payload))??;
+    let url = said.get("url")?.str()?;
+    let web = ["https://", "http://"].iter().any(|scheme| url.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme)));
+    (web && said.get("do")?.str()? == asks).then(|| url.to_owned())
 }
 
 /// The channel and payload of a message of `kind` that `frame_message` wrote (or a JS page posted as
@@ -1011,10 +1026,21 @@ enum Alias {
 
 pub(crate) use crate::number_map::{IdMap, IdSet};
 
+/// What a key does to what has the focus (`FrogletWorld::key_does`).
+enum KeyDoes {
+    Nothing,
+    /// Clicks it; `alone`: and the view does nothing with the key.
+    Click { alone: bool },
+    /// Holds the button down: the page does not scroll.
+    Hold,
+}
+
 /// What the logic asked of the page that needs the page laid out with its last changes: done at the next pump, once
 /// the host has applied them.
 #[derive(Clone, Debug, PartialEq)]
 enum Later {
+    /// What has the focus loses it (`element.blur()`).
+    Blur,
     Focus(i32),
     Reveal(i32),
     Scroll(i32, i64, i64),
@@ -1066,6 +1092,10 @@ pub struct FrogletWorld {
     pressed: Option<i32>,
     /// The last click's element and time (a second one there soon after is a double click).
     last_click: Option<(i32, f64)>,
+    /// The button Space is held on: its release there clicks it.
+    held_by_space: Option<i32>,
+    /// While what lost the focus hears of it (`blur`, `focusout`): nothing has it yet, as in a browser.
+    focus_leaves: bool,
     /// Whether the event being handled was cancelled (`prevent`).
     prevented: bool,
     /// Whether the logic's `start` ran, and the viewport's size the host gave before it did (sent to it once it has).
@@ -1218,6 +1248,8 @@ impl FrogletWorld {
             rests: (0, None),
             pressed: None,
             last_click: None,
+            held_by_space: None,
+            focus_leaves: false,
             prevented: false,
             started: false,
             viewport: None,
@@ -1637,12 +1669,59 @@ impl FrogletWorld {
         Ok(true)
     }
 
+    /// What a key the logic left does to `t`, which has the focus, as a browser: Enter clicks a button as it goes down (again
+    /// as it repeats) and a link (once), Space a button as it comes up where it went down; Command makes it another key.
+    fn key_does(&mut self, t: i32, kind: &str, key: &str, repeat: bool, command: bool) -> KeyDoes {
+        let held = if kind == "keyup" { self.held_by_space.take() } else { None };
+        let Some(node) = self.nodes.get(&t) else { return KeyDoes::Nothing };
+        let attr = |name: &str| node.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        let (button, link) = match node.tag.as_deref() {
+            Some("button") => (true, false),
+            Some("input") => (["button", "submit", "reset", "image"].iter().any(|b| attr("type").is_some_and(|t| t.eq_ignore_ascii_case(b))), false),
+            Some("a" | "area") => (false, attr("href").is_some()),
+            _ => (false, false),
+        };
+        if !(button || link) || command || self.is_disabled(t) {
+            return KeyDoes::Nothing;
+        }
+        match (kind, key) {
+            ("keydown", "Enter") if button => KeyDoes::Click { alone: true },
+            ("keydown", "Enter") if !repeat => KeyDoes::Click { alone: false },
+            ("keydown", " ") if button => {
+                self.held_by_space = Some(t);
+                KeyDoes::Hold
+            }
+            ("keyup", " ") if button && held == Some(t) => KeyDoes::Click { alone: true },
+            _ => KeyDoes::Nothing,
+        }
+    }
+
+    /// Whether `e` is a disabled form control, or in one: by its own attribute, or a fieldset's around it (not in its legend).
+    /// Nothing clicks it.
+    fn is_disabled(&self, e: i32) -> bool {
+        let tag = |e: i32| self.nodes.get(&e).and_then(|n| n.tag.as_deref()).unwrap_or("");
+        let off = |e: i32| self.nodes.get(&e).is_some_and(|n| n.attrs.iter().any(|(k, _)| k == "disabled"));
+        let path = self.ancestors(e);
+        let Some(at) = path.iter().position(|&e| matches!(tag(e), "button" | "input" | "select" | "textarea")) else { return false };
+        off(path[at])
+            || (at + 1..path.len()).any(|i| {
+                let first_legend = || self.nodes[&path[i]].children.iter().copied().find(|&c| tag(c) == "legend");
+                tag(path[i]) == "fieldset" && off(path[i]) && first_legend() != Some(path[i - 1])
+            })
+    }
+
+    /// The node that has the window's focus.
+    fn active(&self) -> Option<i32> {
+        if self.focus_leaves {
+            return None;
+        }
+        crate::scripts::host_op("active", "").and_then(|a| a.trim().parse::<i32>().ok()).and_then(|h| self.world_id(h))
+    }
+
     /// What has the focus in the page, or its body when nothing has (a browser's `document.activeElement`), so that a
     /// key reaches a `data-on-keydown` on the body.
     fn focused(&self) -> Option<i32> {
-        crate::scripts::host_op("active", "")
-            .and_then(|a| a.trim().parse::<i32>().ok())
-            .and_then(|h| self.world_id(h))
+        self.active()
             .filter(|e| self.nodes.get(e).is_some_and(|n| n.tag.as_deref().is_some_and(|t| t != "html" && !t.starts_with('#'))))
             .or_else(|| self.body())
     }
@@ -1686,7 +1765,7 @@ impl FrogletWorld {
                             && let Some(p) = pressed
                         {
                             let from = self.ancestors(p);
-                            if let Some(&shared) = self.ancestors(t).iter().find(|e| from.contains(e)) {
+                            if let Some(&shared) = self.ancestors(t).iter().find(|e| from.contains(e)).filter(|&&e| !self.is_disabled(e)) {
                                 self.dispatch(shared, "click", &at)?;
                                 let now = self.now();
                                 match self.last_click {
@@ -1726,6 +1805,16 @@ impl FrogletWorld {
                 if let Some(t) = self.focused() {
                     let key = init.and_then(|i| i.get("key")).and_then(Json::str).unwrap_or("");
                     self.dispatch(t, kind, &format!("{key}\t{mods}"))?;
+                    if !self.prevented {
+                        match self.key_does(t, kind, key, flag("repeat"), flag("metaKey")) {
+                            KeyDoes::Click { alone } => {
+                                self.dispatch(t, "click", &format!("0\t0\t0\t{mods}"))?;
+                                self.prevented |= alone;
+                            }
+                            KeyDoes::Hold => self.prevented = true,
+                            KeyDoes::Nothing => {}
+                        }
+                    }
                 }
                 return Ok(if self.prevented { "prevented".into() } else { String::new() });
             }
@@ -1736,6 +1825,11 @@ impl FrogletWorld {
                     self.dispatch(t, "text", data)?;
                 }
                 return Ok(if self.prevented { "handled".into() } else { String::new() });
+            }
+            // The focus moved (`Scripts::tell_focus`): these events have none for it.
+            Some("focus") => {
+                self.held_by_space = None;
+                return Ok(String::new());
             }
             _ => {}
         }
@@ -2025,6 +2119,9 @@ impl FrogletWorld {
                 Later::Focus(e) => {
                     crate::scripts::host_op("focus", &self.host_id(e).to_string());
                 }
+                Later::Blur => {
+                    crate::scripts::host_op("blur", "");
+                }
                 Later::Scroll(e, x, y) => {
                     crate::scripts::host_op("scroll", &format!("[{},{x},{y}]", self.host_id(e)));
                 }
@@ -2167,6 +2264,9 @@ impl FrogletWorld {
         } else if crate::electron::active() {
             let message = format!("{{\"t\":\"send\",\"ch\":{},\"a\":[{}]}}", json::quote(&channel), json::quote(&payload));
             crate::electron::send_from_page(&message);
+        } else if let Some(url) = opens_outside(&channel, &payload) {
+            // (As a script's window.open: on the user's press, one for each: scripts.rs's `open`.)
+            crate::scripts::host_op("open", &format!("{{\"url\":{}}}", json::quote(&url)));
         } else if channel == "window" && crate::app_window::ask(&payload) {
         } else if channel == "sites" && crate::web_sites::ask(&payload) {
         } else {

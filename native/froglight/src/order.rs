@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn rows_of_a_chat_are_drawn_together() {
-        let mut list = DrawList::default();
+        let mut list = DrawList::new();
         list.clips.push(Rect { x: 0.0, y: 10.0, w: 500.0, h: 1150.0 });
         for row in 0..30 {
             let y = row as f32 * 40.0;
@@ -255,7 +255,7 @@ mod tests {
         let mut order = Order::default();
         let (mut before, mut after) = (0, 0);
         for round in 0..300 {
-            let mut list = DrawList::default();
+            let mut list = DrawList::new();
             for c in 0..3 {
                 list.clips.push(Rect { x: 0.0, y: c as f32 * 60.0, w: 300.0, h: 120.0 });
             }

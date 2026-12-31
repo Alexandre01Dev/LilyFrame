@@ -1,0 +1,6 @@
+project opens {
+    include std
+    sources = "ui"
+    site    = "dist"
+    app { title = "Ours" }
+}

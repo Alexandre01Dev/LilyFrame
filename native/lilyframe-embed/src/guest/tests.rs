@@ -148,7 +148,7 @@ fn what_is_taken_back_is_heard_no_more() {
     assert_eq!(page.events(), stays);
     assert!(page.shared.get("v", |_| Ok(())).is_err() && page.shared.get("w", |v| Ok(v == "2")).is_ok_and(|same| same));
     // At the last moment: whoever asks, the function is looked for as things are then.
-    let ran = std::cell::Cell::new(0);
+    let ran = std::cell::Cell::new(0usize);
     defines(&page, "g", counts, &ran);
     assert_eq!(page.shared.called(Caller::Site, "g", "[]", Some(3)), Called::Answered(Ok("1".into())));
     page.says("lf:app [\"g\",[],4]");
@@ -225,7 +225,7 @@ fn a_value_goes_to_the_page_there() {
 #[test]
 fn a_page_that_takes_nothing_holds_nobody() {
     let mut page = Page::new(true);
-    let ran = std::cell::Cell::new(0);
+    let ran = std::cell::Cell::new(0usize);
     defines(&page, "f", counts, &ran);
     page.allows(Some("f"), "");
     let mut asked = 0;
@@ -262,7 +262,7 @@ fn a_page_that_takes_nothing_holds_nobody() {
 #[test]
 fn what_a_page_takes_makes_room_whatever_it_said_before() {
     let mut page = Page::new(true);
-    let ran = std::cell::Cell::new(0);
+    let ran = std::cell::Cell::new(0usize);
     defines(&page, "f", counts, &ran);
     page.allows(Some("f"), "");
     let (mut asked, mut answered, mut words) = (0, Vec::new(), Vec::new());
@@ -289,7 +289,7 @@ fn what_a_page_takes_makes_room_whatever_it_said_before() {
 #[test]
 fn a_call_refused_waits_for_room() {
     let mut page = Page::new(true);
-    let ran = std::cell::Cell::new(0);
+    let ran = std::cell::Cell::new(0usize);
     defines(&page, "f", counts, &ran);
     page.allows(Some("f"), "");
     let mut words = Vec::new();

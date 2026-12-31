@@ -3642,6 +3642,86 @@ fn a_form_that_goes_is_told_once_to_the_hosts_script() {
     assert_eq!(w.eval("told.join('; ')"), "true f b; true f null; true f null; false f null");
 }
 
+/// What the library carries of its scripts (lighter.rs) is the program that is written: QuickJS makes the same bytecode of both,
+/// but for the places of its lines.
+#[cfg(lfjs_quickjs)]
+#[test]
+fn a_lighter_script_is_the_same_program() {
+    let w = World::new();
+    // (From byte 48: before it, the envelope says the source's own sum.)
+    let compiled = |source: &str| {
+        let source = format!("{}\0", source.trim_end_matches('\0'));
+        // SAFETY: the test's world, a text that ends by a zero, and its length without it.
+        let status = unsafe { lilyjs_compile(w.js, source.as_ptr().cast(), source.len() - 1, c"a.js".as_ptr(), LFJS_BYTECODE_STRIP) };
+        let mut length = 0;
+        // SAFETY: what the call before left, copied before the next.
+        let bytes = unsafe { std::slice::from_raw_parts(lilyjs_text(w.js, &mut length).cast::<u8>(), length) }.to_vec();
+        assert_eq!(status, LFJS_OK, "{}", String::from_utf8_lossy(&bytes));
+        bytes[48..].to_vec()
+    };
+    let dom = dom_source!(cfg!(target_os = "macos"), "");
+    for (name, source) in [("the DOM", dom), ("webgl.js", include_str!("webgl.js")), ("media.js", include_str!("media.js"))] {
+        let light = lighter::lighter(source);
+        assert!(light.len() < source.len() * 9 / 10, "{name}: {} of {} left", light.len(), source.len());
+        assert!(!light.lines().any(|l| l.is_empty() || l.starts_with([' ', '\t'])) || source.contains('`'), "{name}");
+        assert!(compiled(source) == compiled(&light), "{name} is another program");
+        assert_eq!(lighter::lighter(&light), light, "{name}, made lighter twice");
+    }
+    // Where a comment may hide, or something that looks like one.
+    for (source, light) in [
+        ("a = 1 // one\n  b = 2", "a = 1\nb = 2"),
+        ("a /* b */ c", "a   c"),
+        ("return /* over\n lines */ x", "return \nx"),
+        ("s = '// no'; t = \"/* no\"; u = '\\'// no'", "s = '// no'; t = \"/* no\"; u = '\\'// no'"),
+        ("x = `  // ${ a /* b */ + `\n  // ${c}` } //\n  }`", "x = `  // ${ a   + `\n  // ${c}` } //\n  }`"),
+        ("r = /[/*]'/.test(s) // r", "r = /[/*]'/.test(s)"),
+        ("n = a / b // c / d", "n = a / b"),
+        ("n = f(x) / 2 /* half */ / y", "n = f(x) / 2   / y"),
+        ("if (a) return /\\/\\//g", "if (a) return /\\/\\//g"),
+        ("o.return / 2 // '", "o.return / 2"),
+        ("${}", "${}"),
+        ("({ a: `${{ b: 1 }.b}` }) // }", "({ a: `${{ b: 1 }.b}` })"),
+    ] {
+        assert_eq!(lighter::lighter(source), light, "{source}");
+    }
+}
+
+/// Space clicks a button, a check box, a radio button as it comes up, where it went down; each cancelled, not at all.
+#[test]
+fn space_clicks_as_it_comes_up() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.seen = []; const host = document.body.appendChild(document.createElement('div'));
+         host.innerHTML = '<button id=a>a</button><input type=checkbox id=b><input type=submit id=c><a href=x id=d>d</a><input id=e>';
+         for (const t of ['keydown', 'click', 'change']) host.addEventListener(t, (e) => seen.push(t + (e.isTrusted ? '' : ' untrusted') + ' ' + e.target.id));",
+    );
+    let key = |kind: &str| w.call("__lily_event", &format!(r#"{{"target":"active","type":"{kind}","class":"keyboard","init":{{"key":" ","code":"Space","keyCode":32}}}}"#));
+    let log = || w.eval("seen.splice(0).join('; ')");
+    for (id, then) in [("a", "click a"), ("b", "click b; change b"), ("c", "click c"), ("d", ""), ("e", "")] {
+        w.eval(&format!("document.getElementById('{id}').focus()"));
+        key("keydown");
+        key("keydown");
+        assert_eq!(log(), format!("keydown {id}; keydown {id}"));
+        key("keyup");
+        assert_eq!(log(), then);
+        key("keyup");
+        assert_eq!(log(), "");
+    }
+    // Up elsewhere than it went down; cancelled as it goes down, then as it comes up.
+    w.eval("a.focus()");
+    key("keydown");
+    w.eval("b.focus(); seen.length = 0");
+    key("keyup");
+    for kind in ["keydown", "keyup"] {
+        w.eval(&format!("a.focus(); a.addEventListener('{kind}', (e) => e.preventDefault(), {{ once: true }})"));
+        key("keydown");
+        key("keyup");
+    }
+    assert_eq!(log(), "keydown a; keydown a");
+}
+
 /// Enter in a control, as Chromium 152 has it: its keypress after its keydown, then the change event of what was typed,
 /// then the form's submission by its first submit button (HTML's implicit submission), each trusted.
 #[test]
@@ -7812,10 +7892,15 @@ fn space_activates_a_mixed_checkbox_once_and_cancellation_restores_it() {
     w.eval("const cb = document.createElement('input'); cb.type = 'checkbox'; cb.indeterminate = true;
         document.body.appendChild(cb); cb.focus(); let events = 0; cb.onchange = () => events++;
         cb.addEventListener('click', e => e.preventDefault(), { once:true })");
-    assert_eq!(select_key(&w, " "), "prevented");
-    assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), "false,true,0");
-    assert_eq!(select_key(&w, " "), "prevented");
-    assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), "true,false,1");
+    // (As the key comes up.)
+    let up = || w.call("__lily_event", r#"{"class":"keyboard","target":"active","type":"keyup","init":{"key":" "}}"#);
+    for then in ["false,true,0", "true,false,1"] {
+        let before = w.eval("[cb.checked,cb.indeterminate,events].join()");
+        assert_eq!(select_key(&w, " "), "prevented");
+        assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), before);
+        up();
+        assert_eq!(w.eval("[cb.checked,cb.indeterminate,events].join()"), then);
+    }
 }
 
 /// A control's state set before it is in the page is given to the host once it is inserted: a radio checked, a field
