@@ -1010,6 +1010,43 @@ impl UiDocument {
         Extent { flow, whole, layered, outlined, fixed, moved, loose, raised, columns, nodes }
     }
 
+    /// The top and the bottom, in the page's space, of all that is drawn of `node` and of what is in it, however many boxes that
+    /// is: the scrolls and the transformations around it counted, but not what the host draws past a box (a shadow, a filter).
+    /// None, never what was found before, when the document changed since the last list painted; and where a place does not say
+    /// it: something turned, stuck, fixed, outlined, in columns or in depth, of it or around it (`Extent::everywhere`).
+    pub(crate) fn reach_of(&self, node: NodeId) -> Option<(f64, f64)> {
+        super::committed_node(&self.slots, self.epoch, node)?;
+        let extents = self.extents.try_borrow().ok()?;
+        if extents.found_at != Some((self.scene_revision, self.document_revision)) || self.space().is_some() {
+            return None;
+        }
+        let extent = extents.of.get(node.slot as usize).filter(|extent| !extent.everywhere() && !extent.outlined && !extent.columns)?;
+        let (mut top, mut bottom) = extent.whole;
+        let (mut current, mut out) = (node.slot, false);
+        for _ in 0..crate::layout::MAX_DEPTH {
+            let Some(parent) = self.slots[current as usize].node.as_ref()?.parent else {
+                return (top.is_finite() && bottom.is_finite()).then_some((top, bottom));
+            };
+            let style = &self.styles[parent as usize];
+            if matches!(style.layout.position, Position::Fixed | Position::Sticky) || super::multicol_container(style) {
+                return None;
+            }
+            // (An absolute box goes past those that do not hold it, their scrolls with them.)
+            out = self.passes_by(current, parent, out);
+            if !out {
+                let scrolled = self.scroll_of(parent).1;
+                (top, bottom) = (top - scrolled, bottom - scrolled);
+                if let Some(transform) = style.transform {
+                    let laid = self.slots[parent as usize].node.as_ref()?.rect.filter(|_| transform.axis_aligned())?;
+                    let (_, sy, _, ty) = transform.axis_map(laid.x, laid.y, laid.width, laid.height);
+                    (top, bottom) = (sy * top + ty, sy * bottom + ty);
+                }
+            }
+            current = parent;
+        }
+        None
+    }
+
     pub fn paint(&self, sink: &mut impl PaintSink) -> PaintCounts {
         let counts = self.paint_from(sink, Stretches::taken(self));
         #[cfg(test)]

@@ -2485,6 +2485,19 @@ impl Document {
         }
     }
 
+    /// The top and the bottom, in the page's space, of all that the core draws of a node and of what is in it, however many boxes
+    /// that is; None, never what they were, when a change waits or came since the display list was read (colours aside, which
+    /// move nothing), and where a box's place does not say it (`UiDocument::reach_of`). What this host draws past a box is not
+    /// counted: its shadows, its filters.
+    pub fn reach_of(&mut self, n: usize) -> Option<(f64, f64)> {
+        if !self.pending.is_empty() {
+            return None;
+        }
+        let id = *self.ids.get(n)?;
+        // SAFETY: this is our own live handle, held exclusively, outside apply or measure.
+        unsafe { &mut *self.doc.cast::<lilyframe_ui::UiDocumentHandle>() }.reach_of((id.document, id.slot, id.generation))
+    }
+
     pub fn box_of(&self, n: usize) -> Option<core::SceneItem> {
         let id = self.ids.get(n)?;
         self.scene_index.get(id).map(|i| self.scene[i])
