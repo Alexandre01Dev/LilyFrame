@@ -46,6 +46,8 @@ pub struct World {
     /// own network are from, and CORS's to let through (net/cors.rs). None for any other page, and for a
     /// window whose app turned web security off.
     pub web_origin: RefCell<Option<String>>,
+    /// What its Content-Security-Policy lets it connect to, as the host said it with the page (`policies`; net/csp.rs).
+    pub connects: RefCell<crate::net::csp::Connects>,
     /// A worker's world (workers.rs): what links it to the world that made it, on another thread; None for a page's.
     /// Its realm is a worker's (`crate::calling_realm`): trust.rs checks it as one, and it is granted nothing.
     pub link: RefCell<Option<std::sync::Arc<crate::workers::Link>>>,
@@ -92,6 +94,7 @@ impl World {
             copy: Cell::new(false),
             network_page: Cell::new(false),
             web_origin: RefCell::new(None),
+            connects: Default::default(),
             link: RefCell::new(None),
             serving: Cell::new(None),
             serving_apart: Cell::new(false),

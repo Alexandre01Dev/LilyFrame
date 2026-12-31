@@ -128,12 +128,34 @@ pub struct Films {
     names: u64,
 }
 
+// SAFETY: Metal's devices, queues, pipelines and events are used from any thread; made by one, then the window's alone.
+unsafe impl Send for Films {}
+
+static MADE: std::sync::OnceLock<std::sync::Mutex<Option<Option<Films>>>> = std::sync::OnceLock::new();
+
 fn string(text: &str) -> Id {
     let text = CString::new(text).unwrap_or_default();
     msg![Id; crate::view_surface::objc::class(c"NSString"), "stringWithUTF8String:", text.as_ptr() => *const std::ffi::c_char]
 }
 
 impl Films {
+    /// Those made ahead, by a thread of their own, from the first call on (`start`); None while they are not there, for the
+    /// caller to copy the pixels meanwhile, and where Metal gives none. (The system compiles the shader the first time ever
+    /// this program asks for it: 0.29 s of a window that stood still.)
+    pub fn take() -> Option<Option<Films>> {
+        MADE.get()?.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Makes them ahead: as a film is opened, before its first picture.
+    pub fn start() {
+        static ASKED: std::sync::Once = std::sync::Once::new();
+        ASKED.call_once(|| {
+            let make = || drop(MADE.set(std::sync::Mutex::new(Some(Films::new()))));
+            // (No thread: its pictures are copied.)
+            let _ = std::thread::Builder::new().name("lilyframe-films".into()).spawn(make);
+        });
+    }
+
     /// None where Metal gives none of it.
     pub fn new() -> Option<Films> {
         autoreleased(|| {

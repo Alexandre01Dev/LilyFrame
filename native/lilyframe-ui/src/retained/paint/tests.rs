@@ -26724,6 +26724,8 @@ mod shared_kerning;
 
 /// Lines whose text grows or shrinks to their room.
 mod text_fit;
+/// One child of many that changes, and a box that only turns.
+mod one_of_many;
 /// Boxes painted from a whole device pixel.
 mod settled;
 

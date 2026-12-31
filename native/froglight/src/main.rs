@@ -34,6 +34,8 @@ mod parts;
 mod page_deflate;
 // (The attribute below is cpuprof's: a module added above it must not take it, or FrogLight stops building elsewhere.)
 mod batch;
+#[cfg(target_os = "macos")]
+mod beats;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod cpuprof;
 /// FROGLIGHT_RENDERER=cpu: a window drawn on the CPU, without the engine or a graphics device.
@@ -4070,7 +4072,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
     // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
-    host.reuses_textures = args.view_out.is_some() || cfg!(windows);
+    host.draws_late = args.view_out.is_some() || cfg!(windows);
+    host.reuses_textures = host.draws_late;
+    #[cfg(target_os = "macos")]
+    if args.view_out.is_none() && host::rewrites_textures(e) {
+        host.reuses_textures = true;
+        lilyframe_host::images::tiles::want();
+    }
     host::share_canvases(e, window);
     host::lend_graphics(e);
     // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
@@ -4316,6 +4324,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     // The screen's room for another picture, and whether the last one made is still to be drawn for want of it.
     #[cfg_attr(windows, allow(unused_mut))]
     let mut screen_room = screen_room::ScreenRoom::default();
+    #[cfg(target_os = "macos")]
+    let mut beats = beats::Beats::default();
     let mut undrawn = false;
     let mut quiet_since = Instant::now();
     let mut trimmed = false;
@@ -4396,6 +4406,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut texts_whole = false;
     let (mut screen_asked, mut on_screen) = (None::<Instant>, None);
     let trace_changes = std::env::var_os("FROGLIGHT_TRACE_CHANGES").is_some();
+    #[cfg(target_os = "macos")]
+    let unpaced = std::env::var_os("FROGLIGHT_UNPACED").is_some();
     let mut presented_list: Option<DrawList> = None;
     // Frames become rare (a caret blinking, nothing else): the layer's spare drawables are given back once, between two
     // frames (SlowPresents).
@@ -6034,6 +6046,20 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             }
             vo.beaten(now);
         }
+        // This beat of the screen has its picture: the next is begun at the next one, whatever asks for it.
+        // (FROGLIGHT_UNPACED=1, or the frame limit put off: at once.)
+        #[cfg(target_os = "macos")]
+        if view_out.is_none() && capture.is_none() && bench.is_none() && tester.is_none() && !args.self_test && !args.redraw_always
+            && splash.is_none() && !step_due && !hidden_window && !unseen && !unpaced && switches::on(switches::FRAME_LIMIT)
+            && let Some(wait) = beats.wait(now, frame_step, |at| scripts.as_ref().and_then(|s| s.beat_after(at)))
+        {
+            owed = Some(owed.map_or(now + wait, |t| t.min(now + wait)));
+            let wait = script_wake.map_or(wait, |t| wait.min(t.saturating_duration_since(now)));
+            let waiting = Instant::now();
+            wait_for_input_for(e, wait.max(Duration::from_micros(300)));
+            times.waited += ms_since(waiting, Instant::now());
+            continue;
+        }
         // (Its graphics device made again, with what every frame draws with; its textures and its faces as they are drawn.)
         #[cfg(windows)]
         if graphics_away && !blind {
@@ -6988,7 +7014,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 let now = Instant::now();
                 let until = frame_step.saturating_sub(now.duration_since(frame_started));
                 let until = wake.map_or(until, |t| until.min(t.saturating_duration_since(now)));
-                if until >= Duration::from_millis(1) {
+                // (Less than a millisecond is waited for too where the system's wait takes less, not gone round for: a page with
+                // an animation frame due on the beat went round up to 460 times a second for what was left before it.)
+                let least = if cfg!(windows) { Duration::from_millis(1) } else { Duration::from_micros(50) };
+                if until >= least {
                     wait_for_input_for(e, until);
                     times.waited += ms_since(now, Instant::now());
                 }
@@ -7434,6 +7463,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             unsafe { (e.render_swap_buffers)(window) };
             host.frame_sent();
             #[cfg(target_os = "macos")]
+            beats.sent(frame_begun);
+            #[cfg(target_os = "macos")]
             if let Some(r) = window_rest.as_mut() {
                 r.drawn(Instant::now());
             }
@@ -7601,9 +7632,10 @@ impl FrameTimes {
         let (cycles, unit) = if cfg!(target_os = "macos") { (crate::sys::cpu_ms().1, "ms of CPU") } else { (crate::sys::thread_megacycles(), "Mcycles") };
         let before = f64::from_bits(CYCLES_BEFORE.swap(cycles.to_bits(), std::sync::atomic::Ordering::Relaxed));
         let line = format!(
-            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms; main thread {:.1} {unit}\n",
+            "times: frame {frame} at {:.3}s: waited {:.1} ({:.2} late), input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms; main thread {:.1} {unit}\n",
             started.elapsed().as_secs_f64(),
             self.waited,
+            WOKEN_LATE.take(),
             self.input,
             self.events,
             self.steps,
@@ -7770,10 +7802,18 @@ fn wait_for_input_for(e: &Engine, time: Duration) {
     if page_wait::wait(time) {
         return;
     }
+    let asked = Instant::now();
     match e.optional.window_wait_events_timeout {
         Some(wait) if !cfg!(windows) => unsafe { wait(time.as_secs_f64()) },
         _ => sys::wait_for_input(time.as_millis().max(1) as u32),
     }
+    WOKEN_LATE.with(|late| late.set(late.get().max(ms_since(asked + time, Instant::now()))));
+}
+
+thread_local! {
+    /// How long after the time it asked for the loop was woken at worst, in ms, since the last frame told
+    /// (FROGLIGHT_TRACE_TIMES).
+    static WOKEN_LATE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
 /// Sleeps until input, a wake from another thread or `ms` pass. Windows: a wait on the thread's messages (and the

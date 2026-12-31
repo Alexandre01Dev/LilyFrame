@@ -96,6 +96,8 @@ pub struct Policy {
     pub max_requests: usize,
     /// Bytes waiting for the page in a world (its inbox; a request's thread waits beyond), and in a socket's send queue.
     pub max_buffered_bytes: usize,
+    /// What the page's own Content-Security-Policy lets it connect to (csp.rs), asked at each hop: `op`'s to give.
+    pub connects: super::csp::Connects,
     /// `localNetwork: true`: the user's machine and local network for every allowed origin, not only those named.
     pub local_network: bool,
     /// `loopbackPorts`: this machine's loopback (127.0.0.1, ::1, `localhost` when it resolves and connects to the
@@ -139,6 +141,7 @@ impl Policy {
         Some(Policy {
             caps: caps.clone(),
             narrow,
+            connects: Default::default(),
             connect_timeout_ms: n("connectTimeoutMs", DEFAULT_CONNECT_TIMEOUT_MS as f64, 600_000.0) as u32,
             idle_timeout_ms: n("idleTimeoutMs", DEFAULT_IDLE_TIMEOUT_MS as f64, 3_600_000.0) as u32,
             max_response_bytes: n("maxResponseBytes", DEFAULT_MAX_RESPONSE_BYTES as f64, (16u64 << 30) as f64) as u64,

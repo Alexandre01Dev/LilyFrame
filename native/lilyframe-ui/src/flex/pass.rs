@@ -35,6 +35,7 @@ mod grid;
 pub(crate) mod inline_run;
 mod math;
 pub(crate) mod multicol;
+mod patched;
 mod shape;
 mod table;
 pub(crate) mod told;
@@ -97,6 +98,10 @@ pub(crate) trait LayoutSource {
     fn next_sibling(&self, node: u32) -> Option<u32>;
     fn parent(&self, node: u32) -> Option<u32>;
     fn is_measured(&self, node: u32) -> bool;
+    /// Where a node's box was among those of the box it is in, as last placed: looked at, not relied on.
+    fn place_among(&self, _node: u32) -> Option<u32> {
+        None
+    }
     /// Whether a node is replaced content (an image, a canvas), not text or a container.
     fn is_replaced(&self, _node: u32) -> bool {
         false
@@ -1026,6 +1031,8 @@ pub(crate) struct Workspace {
     band_stamps: u32,
     /// What the last compaction moved where (`compact`), and what it worked in.
     compaction: compact::Compaction,
+    /// The layouts the batch forgot, to be taken up but for what changed in them.
+    patches: patched::Patches,
     /// How many nodes the tree laid out next holds alive (`set_live_nodes`; 0: not said): an era whose opening layout
     /// had many times more boxes ends, its pools trimmed to the tree as it is (`prepare`).
     live_nodes: usize,
@@ -1074,6 +1081,7 @@ impl Workspace {
 
     /// Forget what is cached for `node`: its results, its base-size variants and its measurer's answers.
     pub(crate) fn invalidate(&mut self, node: u32) {
+        self.note_changed(node);
         if let Some(slots) = self.sources.get_mut(node as usize) {
             *slots = SourceSlots::EMPTY;
         }
@@ -1082,6 +1090,7 @@ impl Workspace {
     /// End the era: drop every record and cached result. The next layout computes everything, but asks the
     /// measurer nothing it already answered: measurements depend only on a leaf's content, not on the era.
     pub(crate) fn clear(&mut self) {
+        self.patches.forget();
         self.records.clear();
         self.record_children.clear();
         self.variants.clear();
@@ -1532,6 +1541,7 @@ impl Workspace {
             self.annotated = source.annotated();
         }
         self.prepare(source.capacity())?;
+        self.begin_patches();
         let result = Pass {
             source,
             ws: &mut *self,
@@ -3149,6 +3159,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             self.measuring_blocks.1 = true;
             return Ok(self.ws.layout_entries[cached as usize].record);
+        }
+        if !around && present & HELD == 0 && band == 0 && let Some(record) = self.patched(node, depth, bits, present)? {
+            return Ok(record);
         }
         let measured = std::mem::replace(&mut self.measuring_blocks.1, false);
         let fallbacks = self.fallbacks;
@@ -11977,6 +11990,7 @@ impl Workspace {
             ("last_baselines", self.last_baselines.heap_bytes()),
             ("line_rooms", vec(&self.line_rooms)),
             ("held_layouts", vec(&self.held_layouts)),
+            ("patches", self.patches.heap_bytes()),
             ("measures", vec(&self.measures) + vec(&self.spare_measures)),
             // The painter's tables of columns and floats, this era's and the one before's (the pre-audit of the nested
             // spanners, S3).

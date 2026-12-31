@@ -351,6 +351,26 @@ fn boxes_that_differ_by_one_thing_are_built_without_walking_a_chain() {
     over.none();
 }
 
+/// An animation that takes boxes out of the page (`display: none`) and moves them in the same frame, the window then resized
+/// across a media query: each node's new value follows it to its place in the new tree. It was sent by the place the node had
+/// before, past the end of a tree with fewer (the page was lost; found by altering pages at random).
+#[test]
+fn an_animation_that_takes_boxes_out_moves_those_left() {
+    let css = "@keyframes k { to { width: 50px; display: none } } :not(p) { animation: k 1s infinite } @media (max-width: 500px) { * { display: block } }";
+    for body in ["<video width=20 height=10></video>", "<ul><li>a</li><li><b>b</b></li></ul><video width=20 height=10></video>"] {
+        let Some(mut view) = open(&format!("<style>{css}</style>{body}"), "taken-out") else { return };
+        let mut drawn = 0;
+        for (width, scale) in [(800.0, 1.0), (300.0, 1.0), (1.0, 2.0), (800.0, 1.5)] {
+            for _ in 0..70 {
+                let mut list = DrawList::new();
+                view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, width, 600.0), scale).expect("a frame");
+                drawn += 1;
+            }
+        }
+        assert_eq!((drawn, view.page.refusal()), (280, None), "{body}");
+    }
+}
+
 /// The audit's table, for whoever measures again (`--ignored --nocapture`): the frames of 300 to 5,000 boxes animated
 /// on their radius, their border widths and their padding.
 #[test]

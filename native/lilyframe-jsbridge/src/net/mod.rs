@@ -68,6 +68,7 @@
 
 mod body;
 mod cors;
+pub(crate) mod csp;
 mod policy;
 mod url;
 
@@ -703,7 +704,8 @@ pub fn op(world: &World, op: &str, arg: &str, body: Body) -> Result<String, Stri
         _ => {}
     }
     // Opening something: the capability first.
-    let policy = Policy::of(&world.caps()).ok_or_else(|| crate::caps::refusal("net", op))?;
+    let mut policy = Policy::of(&world.caps()).ok_or_else(|| crate::caps::refusal("net", op))?;
+    policy.connects.clone_from(&world.connects.borrow());
     // (The origin of a page from the web, as the host gave its address: its requests are under CORS.)
     let web = world.web_origin.borrow().clone();
     net.shared.budget.store(policy.max_buffered_bytes, Ordering::SeqCst);
@@ -871,6 +873,11 @@ fn error_fields(e: &NetError) -> String {
 
 /// The address a response came from, checked as its name's would be (audit E3): what the system really connected to,
 /// after its own resolution. On Windows the transport always says it; elsewhere a transport that cannot is not used.
+/// An `error` whose request the page's own Content-Security-Policy refuses (csp.rs): the console says why.
+fn refused_by_page(why: &str) -> String {
+    format!(",\"message\":\"NetworkError: refused by the page's Content Security Policy\",\"timeout\":false,\"console\":{}", quote(why))
+}
+
 fn check_remote(policy: &Policy, url: &Url, remote: Option<std::net::IpAddr>) -> Result<(), String> {
     match remote {
         Some(ip) => policy.check_connected(url, ip),
@@ -902,9 +909,13 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
     let refused_hop = || NetError::new(Kind::Network, "NetworkError: a redirection to an address the 'net' capability does not reach".to_string());
     // (CORS's refusal: what the page is told says nothing of the answer, the console says why.)
     let forbidden = |why: String| emit("error", format!(",\"message\":\"NetworkError: refused by CORS\",\"timeout\":false,\"console\":{}", quote(&why)), Payload::None);
+    let unasked = |why: &str| emit("error", refused_by_page(why), Payload::None);
     let mut crossing = web;
     let mut redirected = false;
     for hop in 0..=MAX_REDIRECTS {
+        if let Some(why) = policy.connects.refusal(&req.url, hop > 0) {
+            return unasked(&why);
+        }
         if hop > 0
             && policy.check(&req.url, secure_page).is_err()
         {
@@ -1133,6 +1144,10 @@ fn run_socket(
                 shared.push(&c, realm, id, "close", ",\"code\":1006,\"reason\":\"\",\"clean\":false".into(), Payload::None);
             }
         }));
+    }
+    if let Some(why) = policy.connects.refusal(&url, false) {
+        shared.push(cancel, realm, id, "error", refused_by_page(&why), Payload::None);
+        return closed(1006, "", false);
     }
     if let Err(e) = policy.check_resolved(&url) {
         return failed(&NetError::new(Kind::Network, e));

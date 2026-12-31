@@ -718,6 +718,42 @@ fn referers_seen(s: &Server) -> Vec<String> {
 
 // ---- What works. ----
 
+/// A page's Content-Security-Policy, as its host says it, holds for what it asks for over the bridge's own network: a fetch, an
+/// XMLHttpRequest, where a redirection leads, a WebSocket. What it refuses reaches no server; the console says why in
+/// Chromium's words (unbound-electron's test/fixtures/policy-text/chromium.json).
+#[test]
+fn security_a_page_from_the_web_connects_where_its_policy_lets_it() {
+    let (s, other) = (server(), server());
+    let (at, there) = (format!("http://127.0.0.1:{}", s.port), format!("http://127.0.0.1:{}", other.port));
+    let ask = |policies: &str, script: &str| {
+        let more = if policies.is_empty() { String::new() } else { format!(",\"policies\":{}", crate::json::quote(policies)) };
+        let p = Page::web_with("http://page.test/a/index.html", &more);
+        let said = p.run(&format!("const read = (a) => fetch(a).then((r) => r.status, () => 'refused'); return await Promise.all([{script}]);"));
+        p.assert_no_leak();
+        let console = p.log.lock().unwrap().console.join("\n");
+        (said, cors_seen(&s).len(), cors_seen(&other).len(), console)
+    };
+    let fetches = format!("read('{at}/cors?allow=*'), read('{there}/cors?allow=*')");
+    let (said, here, elsewhere, console) = ask("", &fetches);
+    assert_eq!((said.as_str(), console.contains("Content Security Policy")), ("[200,200]", false));
+    assert!(here > 0 && elsewhere > 0);
+    for policies in [format!("connect-src {at}"), format!("default-src {at}"), format!("connect-src {at}; default-src *"), format!("connect-src *, connect-src {at}")] {
+        let (said, here, elsewhere, console) = ask(&policies, &fetches);
+        assert_eq!((said.as_str(), here > 0, elsewhere), ("[200,\"refused\"]", true, 0), "{policies}");
+        assert!(console.contains(&format!("Connecting to '{there}/cors?allow=*' violates the following Content Security Policy directive: ")), "{policies}: {console}");
+    }
+    // Sent on: refused where it may not go, let through where it may, whatever the path the policy says.
+    let sent_on = format!("read('{at}/cors?allow=*&to={}')", format!("{there}/cors?allow=*").replace(':', "%3A").replace('/', "%2F").replace('?', "%3F").replace('*', "%2A"));
+    for (policies, came) in [(String::new(), ("[200]", 1)), (format!("connect-src {at}"), ("[\"refused\"]", 0)), (format!("connect-src {at} {there}/elsewhere"), ("[200]", 1))] {
+        let (said, _, elsewhere, _) = ask(&policies, &sent_on);
+        assert_eq!((said.as_str(), elsewhere), came, "{policies}");
+    }
+    let xhr = format!("new Promise((d) => {{ const x = new XMLHttpRequest(); x.open('GET', '{there}/cors?allow=*'); x.onload = () => d('read'); x.onerror = () => d('refused'); x.send(); }})");
+    assert_eq!(ask("connect-src 'self'", &xhr).0, "[\"refused\"]");
+    let socket = |policies: &str| ask(policies, &format!("new Promise((d) => {{ const w = new WebSocket('ws://127.0.0.1:{}/ws'); const e = []; w.onopen = () => d('open'); w.onerror = () => e.push('error'); w.onclose = (c) => d(e + ' ' + c.code); }})", s.port)).0;
+    assert_eq!([socket(""), socket(&format!("connect-src {at}")), socket(&format!("connect-src ws://127.0.0.1:{}", s.port))], ["[\"open\"]", "[\"error 1006\"]", "[\"open\"]"]);
+}
+
 /// What a page's fetch and XMLHttpRequest say of its address to another origin, over the bridge's own network: what their
 /// policy lets, the request's own, else the page's as its script asks, else its answer's. (Chromium 152's lines, as
 /// unbound-electron's test/fixtures/referrer-policies/chromium.txt has them. It was the page's origin, whatever the policy.)
