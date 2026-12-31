@@ -2917,9 +2917,11 @@ mod tests {
         // A file is still asked for once.
         assert_eq!((store.raster_address("//share/a.png"), store.raster_address("//share/a.png")), (None, None));
         assert_eq!((store.address_checks.get(), store.addresses.borrow().len()), (1, 1));
-        // The text is not kept twice.
-        let last = store.sized_svgs.borrow().iter().next().cloned().expect("some are known");
-        assert!(store.svg_texts.borrow().get_key_value(&*last).is_none_or(|(text, _)| std::rc::Rc::ptr_eq(text, &last)));
+        // The text of one still drawn is not kept twice. (What was read of the others went with them.)
+        assert!(store.sized_svgs.borrow().is_empty() && store.svg_texts.borrow().is_empty());
+        assert_eq!(store.size_in("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>", 4.0, 4.0), None);
+        let last = store.sized_svgs.borrow().iter().next().cloned().expect("it is known");
+        assert!(store.svg_texts.borrow().get_key_value(&*last).is_some_and(|(text, _)| std::rc::Rc::ptr_eq(text, &last)));
     }
 
     /// An inline svg whose overflow is visible (Tadpole's wires, in an svg of 1×1 px): the store says what it draws past

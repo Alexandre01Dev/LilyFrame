@@ -159,7 +159,7 @@ const OTHERWISE = new Set(['private.png?cors', 'private.classic?worker', 'privat
 async function read(kinds) {
   const seen = await appReport('apart', 'APART', { APART_ONLY: kinds.join('|') });
   for (const kind of kinds) {
-    const ours = kind in OURS && OURS[kind] === NOT_RUN ? NOT_RUN : (READ[kind] || OURS[kind]) && { ...READ[kind], ...OURS[kind] };
+    const ours = OURS[kind] === NOT_RUN || !(READ[kind] || OURS[kind]) ? NOT_RUN : { ...READ[kind], ...OURS[kind] };
     const steps = Object.keys(seen[kind].read);
     if (ours === NOT_RUN) assert.deepEqual(steps, [], `${kind}: its script ran`);
     else assert.deepEqual(seen[kind].read, Object.fromEntries(steps.concat(Object.keys(ours)).map((k) => [k, ours[k] || 'refused'])), kind);
