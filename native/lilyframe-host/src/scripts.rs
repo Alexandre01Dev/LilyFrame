@@ -1142,7 +1142,12 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         "console" => {
             let a = json::parse(arg)?;
             let (level, text) = (a.array().first()?.str().unwrap_or("log"), a.array().get(1)?.str().unwrap_or(""));
-            eprintln!("console.{level}: {text}");
+            // (The words of a page of the web are on the output alone: a report of the black box stays on its reader's disk.)
+            if crate::electron::network_page() {
+                crate::blackbox::write_line(std::io::stderr(), &format!("console.{level}: {text}"));
+            } else {
+                eprintln!("console.{level}: {text}");
+            }
             data.messages.push((level.to_owned(), text.to_owned()));
             None
         }

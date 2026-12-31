@@ -508,6 +508,10 @@ No report of the black box: a packaged application turns it off (`FrogEngine/tra
 application's path, each time a picture took over 50 ms). Its maker asks for them with `FROG_TRACE=1` in its launcher, or in
 its Info.plist under `LSEnvironment`. The processes of the pages of the web it shows write none either.
 
+A page of an Electron application (unbound-electron) has a report for a crash or a panic alone, never for a slow picture, unless
+`FROG_TRACE_HITCH_MS` or the project's `blackbox` line says from how many milliseconds. What a page of the web writes in its
+console is in no report, and an address in one has no query; the name of the site is there.
+
 It keeps the fonts it made in `~/.cache/lilyframe/fonts` (`LILYFRAME_CACHE`), and macOS keeps the compiled shaders of any
 application that draws with Metal.
 
