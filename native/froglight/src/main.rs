@@ -3084,16 +3084,20 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut e = Engine::load(&path)?;
-    // (A page host's: no window at all, `no_window`. FROGLIGHT_PAGE_WINDOW=1: the hidden one it had.)
+    // (A page host's: no window at all, `no_window`, on Metal. FROGLIGHT_PAGE_RENDERER=opengl: on OpenGL, its window going on
+    // with Metal; FROG_RENDERER=opengl: both. FROGLIGHT_PAGE_WINDOW=1: the hidden window it had, on OpenGL too.)
     #[cfg(target_os = "macos")]
     if args.view_out.is_some()
         && args.electron.is_some()
         && args.capture.is_none()
-        && args.renderer.is_none_or(|r| r == 0)
-        && std::env::var_os("FROG_RENDERER").is_none_or(|r| r == "opengl" || r == "gl")
+        && args.renderer.is_none_or(|r| r == 0 || r == 2)
+        && std::env::var_os("FROG_RENDERER").is_none_or(|r| r == "opengl" || r == "gl" || r == "metal")
         && std::env::var_os("FROGLIGHT_PAGE_WINDOW").is_none_or(|v| v != "1")
     {
-        let without = no_window::take_over(&mut e, args.memory_profile);
+        let metal = std::env::var_os("FROGLIGHT_PAGE_RENDERER")
+            .or_else(|| std::env::var_os("FROG_RENDERER"))
+            .map_or(args.renderer != Some(0), |r| r == "metal");
+        let without = no_window::take_over(&mut e, args.memory_profile, metal);
         trace(if without { "engine started without a window" } else { "no engine without a window" });
     }
     let e: &'static Engine = Box::leak(Box::new(e));
@@ -3495,7 +3499,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             #[cfg(any(target_os = "macos", windows))]
             let opened = match (view_out.as_mut(), ready_renderer.as_mut(), ready_window) {
                 (Some(out), Some(renderer), Some(window))
-                    if view_surface::gl_current()
+                    if view_surface::can_draw()
                         && !args.page.contains('#')
                         && args.scroll.is_none()
                         && std::env::var_os("FROGLIGHT_SERIAL_START").is_none() =>
@@ -4013,18 +4017,18 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         None => renderer::Renderer::new(e, window)?,
     };
     trace("renderer created");
-    // A page host draws into surfaces with OpenGL: without it (another renderer asked by FROG_RENDERER), its socket is
-    // given up (a window that connected meanwhile sees its link close, view_link's Listener) and its main process told,
-    // which has the view's window draw the page itself.
+    // A page host draws into surfaces with Metal or OpenGL: without them (another renderer asked by FROG_RENDERER, or Metal
+    // with a window of its own), its socket is given up (a window that connected meanwhile sees its link close, view_link's
+    // Listener) and its main process told, which has the view's window draw the page itself.
     #[cfg(target_os = "macos")]
-    if view_out.is_some() && !view_surface::gl_current() {
-        eprintln!("froglight: --view-out: the renderer is not OpenGL: the view's page is left to its window");
+    if view_out.is_some() && !view_surface::can_draw() {
+        eprintln!("froglight: --view-out: the renderer draws into no surface: the view's page is left to its window");
         view_out = None;
         // (Its window is shown after all.)
         if unlisted && !args.hidden {
             window_motion::mac::finish_app_init();
         }
-        lilyframe_host::electron::send_event("{\"ev\":\"view-out-failed\",\"why\":\"the renderer is not OpenGL\"}");
+        lilyframe_host::electron::send_event("{\"ev\":\"view-out-failed\",\"why\":\"the renderer draws into no surface\"}");
     }
     // (Windows: Direct3D 11, whose textures one process gives another.)
     #[cfg(windows)]
@@ -7217,6 +7221,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 .collect();
             vo.regions(regions);
             out_sent = vo.end(fb_h, draw_scale, renderer.apart());
+            // (On its way to the graphics card, as a window's by its swap: the canvases' surfaces of the frames before are
+            // free. Without it each canvas went on to six of them, then was read back.)
+            host.frame_sent();
             // (Its first frame, before any of its scripts ran: what its next visit is shown at once. Not one whose texts wait
             // for their font, not seen or in another: the next visit has its fonts from this one, and keeps its own.)
             #[cfg(any(target_os = "macos", windows))]

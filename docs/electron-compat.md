@@ -688,7 +688,7 @@ A was chosen, on this evidence:
 How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-host`'s `view_link.rs`):
 - **The page host.** unbound-electron starts a view's webContents' FrogLight with `--view-out <socket>` (a socket
   beside the main link's, in its private folder) and without the arguments meant for the app's windows. It is never
-  shown, and draws with OpenGL. When its view is put in a window, the window is told `viewRemote {id, socket,
+  shown, and draws with Metal, or with OpenGL where Metal cannot be had (`no_window.rs`). When its view is put in a window, the window is told `viewRemote {id, socket,
   session}` (`session`: a number, the same for the pages of one session; again whenever either is started anew), and
   connects: a `HELLO` with the main process's token, its window id and its rendezvous's name. The window that connects last takes the view (its move to another window); the link of the
   one before is closed. Through it all the page goes on: its scripts, timers, state and connections.
@@ -697,8 +697,11 @@ How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-h
   out at the view's size and takes the input as its own window's. It sends `FRAME`, `CURSOR` (the pointer's look over
   it) and `REGIONS` (its draggable regions in the view's points) back.
 - **Surfaces.** The page host draws each frame into a framebuffer whose colour is an IOSurface (up to three, on the
-  view's colour). It finishes the frame (`glFinish`), sends the surface's mach port to the window's rendezvous the
-  first time that window is to show it, then says `FRAME`. A surface is drawn into again only once the window has
+  view's colour). A view with a side over 16,384 pixels, the most a surface has, is drawn with fewer pixels a point
+  (`view_link::density`, reckoned alike by the page and its window). A thread of its own waits for the graphics card to have drawn the frame (`GpuWaiter`), then says
+  `FRAME`; the surface's mach port went to the window's rendezvous the first time that window is to show it. The window
+  waits for nothing a page controls: a frame the card did not finish within a second is never told of, the window keeps
+  the one it shows. A surface is drawn into again only once the window has
   given it back (`RELEASE`) and nothing reads it any more (`IOSurfaceIsInUse`). With none free, the page host draws
   when one comes back, or tries again soon (16 ms, then twice as long each time, up to the heartbeat's 500 ms): a
   surface the last window showed frees without a word from the new one. A page host whose view no window shows lays
@@ -708,7 +711,7 @@ How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-h
   its window lets it go or hides it with the pointer over it, its page hears the pointer leave.
 - **The window's compositor.** Over its content view's layer, a container layer holds, for each view in the paint
   order, a clip layer (the view's colour; a plain `View`'s colour alone) and in it a layer whose contents are the
-  view's latest surface (flipped: OpenGL's rows go up). Each turn the window takes the surfaces that came, shows each
+  view's latest surface (flipped: its rows go up, with Metal as with OpenGL). Each turn the window takes the surfaces that came, shows each
   view's newest frame and places every layer in one Core Animation transaction, then gives back the surfaces it no
   longer shows. A capture blends the same frames into the window's picture, where the screen shows them.
 - **Nobody looks.** A window's pages are told they are hidden when the window is covered, and when nothing of it was
@@ -734,7 +737,7 @@ How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-h
 - **The fallback.** A window whose FrogLight cannot show page hosts (no layer to put them on: it says
   `view-remote-failed` with `window: true`) draws its views' pages itself, as below, and so does every window with
   `UNBOUND_ELECTRON_VIEWS=inprocess` and every window off macOS. A page host its window could not reach
-  (`view-remote-failed` with `window: false`), or one that cannot draw for a window (another renderer than OpenGL: it
+  (`view-remote-failed` with `window: false`), or one that cannot draw for a window (another renderer than Metal or OpenGL: it
   says `view-out-failed`, gives up its socket, and the windows that connected see their link close), has its view's
   page alone drawn by its window, from then on; the window's other views keep their page hosts.
 
@@ -770,8 +773,8 @@ app's own (a menu, a new tab) stays in its window: it is small, and a process is
 - WebGL's pictures reach the page by the GPU: ANGLE draws a context into a keyed-mutex texture (`graphic-angle`'s
   `shared_win.rs`) that the engine opens (`engine_open_shared_texture`), where every frame was read back and sent again:
   animejs.com's page took 18 ms a frame, 7 now. `FROGLIGHT_WEBGL_COPIES=1` reads them back as before. A window on
-  macOS does the same with IOSurfaces (`canvas_surfaces.rs`), its Metal queue waiting for ANGLE's; a page host, which
-  draws with OpenGL there, reads them back.
+  macOS does the same with IOSurfaces (`canvas_surfaces.rs`), its Metal queue waiting for ANGLE's, and so does a page
+  host; one on OpenGL reads them back.
 - A page computes no frame while its window has not taken the last one (`ViewOut::room_in`): they share one surface.
 - `processus off` (`FROGLIGHT_SWITCHES`) and `UNBOUND_ELECTRON_VIEWS=inprocess` draw the pages in the window.
 
@@ -812,8 +815,6 @@ messages, and sleeps otherwise. There:
 **What is left** (the differences are also in [Not as in Electron](#not-as-in-electron)):
 - Off macOS, a view's page is drawn in its window's process, with the fallback's limits above. Sharing frames there
   needs that platform's shared surfaces (a DXGI shared handle, a dma-buf).
-- The page host draws with OpenGL (Apple's, deprecated but present). Drawing with the engine's Metal backend needs
-  it to draw into an IOSurface-backed texture it is given (an engine export).
 - The window's page and its views are presented separately (Metal, then the Core Animation commit), and a resized
   view shows its previous frame for about a frame ("Frame sync" above).
 - Each page host is a FrogLight process of its own, with its own V8 and renderer.
@@ -1610,6 +1611,8 @@ Run `node --test test/file-drag.test.cjs` from `native/unbound-electron` and `ca
 | `UNBOUND_ELECTRON_NODE` | The launcher's Node: the path of a Node 22.15 or later, or `bundled` for the package's own. Default: the `node` on `PATH` when it is recent enough, else the package's own |
 | `UNBOUND_ELECTRON_TRACE_NODE=1` | The launcher prints the Node it chose, on stderr |
 | `FROGLIGHT_SWITCHES=<file>` | Fixes put off and on again while the window runs, a line each (`redimensionnement off`), to compare with and without (lilyframe-host's `switches.rs` names them); all on without it |
+| `FROGLIGHT_PAGE_RENDERER=opengl` | macOS: the pages of views drawn with OpenGL, their window going on with Metal, to compare |
+| `FROGLIGHT_VIEW_SHOTS=<prefix>` | macOS: each frame of a view's page as it is in its surface when its window is told of it, in `<prefix>-<frame>.bmp` (12 MB each for a view of 1280 by 800 on a Retina screen) |
 | `UNBOUND_ELECTRON_TRACE_VIEWS=1` | Each window's views, each time their layout changes, on stderr: each view's page, whether it is shown or hidden (by itself or by a parent), its box and its clip in the window ([Windows](#windows)) |
 | `UNBOUND_ELECTRON_TRACE_SCHEMES=1` | Each request of the app's scheme, and of the web for a page from the web, and its outcome, on stderr: method, address, kind, status, size (`streamed` for a main-process request, whose body comes after its answer), each redirect's hop ([Custom schemes](#custom-schemes)) |
 | `UNBOUND_ELECTRON_TRACE_POLICY=1` | What each page's Content-Security-Policy would refuse of its requests, on stderr, at each address a redirect leads to. Nothing is refused then: also the way back for an app whose own policy is wrong |

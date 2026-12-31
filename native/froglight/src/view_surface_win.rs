@@ -67,7 +67,7 @@ impl SurfaceSender {
     }
 }
 
-type Done = Box<dyn FnOnce() + Send>;
+type Done = Box<dyn FnOnce(bool) + Send>;
 
 /// Nothing is waited for: the keyed mutex has the window's copy made after the frame's, whatever the GPU still has to do.
 pub struct GpuWaiter;
@@ -78,7 +78,7 @@ impl GpuWaiter {
     }
 
     pub fn after(&self, done: Done) {
-        done();
+        done(true);
     }
 }
 

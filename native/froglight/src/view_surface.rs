@@ -2,10 +2,11 @@
 //! shown there (docs/electron-compat.md, "Windows").
 //!
 //! Each view's page runs in a FrogLight page host for its webContents' whole life (`--view-out`, view_out.rs), as
-//! Chromium keeps a renderer per webContents: it draws with OpenGL into an `IOSurface` (a GL texture bound to it with
-//! `CGLTexImageIOSurface2D`, the framebuffer FrogLight's renderer draws into), and the window shows that surface as the
-//! contents of a Core Animation layer over its own page, at the view's bounds within its clip, in the views' paint
-//! order (`Compositor`). Nothing is copied: both processes see the same memory.
+//! Chromium keeps a renderer per webContents: it draws into an `IOSurface` with Metal (`Metal`: a target of the engine's
+//! whose colour is the surface), or with OpenGL (a GL texture bound to it with `CGLTexImageIOSurface2D`), the framebuffer
+//! FrogLight's renderer draws into, and the window shows that surface as the contents of a Core Animation layer over its
+//! own page, at the view's bounds within its clip, in the views' paint order (`Compositor`). Nothing is copied: both
+//! processes see the same memory.
 //!
 //! How a surface crosses: the window's process checks in a bootstrap service of its own (`Rendezvous`,
 //! `org.lilyframe.views.<pid>`, Chromium's MachPortRendezvousServer's way); a page host looks it up and sends each
@@ -15,7 +16,8 @@
 //! deprecated: it is not used.
 //!
 //! How frames are kept whole: a page host has up to four surfaces (`Pool`). It draws into one the window does not
-//! show and the system does not use (`IOSurfaceIsInUse`), waits for the GPU (`glFinish`), then says FRAME on the link.
+//! show and the system does not use (`IOSurfaceIsInUse`), a thread waits for the GPU to have drawn it (`GpuWaiter`), then
+//! says FRAME on the link.
 //! The window shows the latest FRAME of each view, and gives back (RELEASE) the one it showed before and any it skipped:
 //! a surface is never drawn into while it is on screen, and what is on screen is always a finished frame.
 
@@ -445,7 +447,84 @@ impl Drop for SurfaceSender {
     }
 }
 
-// ---- OpenGL: a page host draws into its surfaces ----
+// ---- Metal: a page host draws into its surfaces ----
+
+/// The engine's exports by which a page is drawn on Metal without a window (engine.h says what each does).
+#[derive(Clone, Copy)]
+pub struct Metal {
+    target: unsafe extern "C" fn(*mut c_void, i32, i32, *mut u32, *mut u32) -> i32,
+    destroy: unsafe extern "C" fn(u32, u32, u32),
+    copy: unsafe extern "C" fn(u32, i32, i32, u32, i32, i32, i32, i32) -> i32,
+    submit: unsafe extern "C" fn(*mut u64) -> i32,
+    wait: unsafe extern "C" fn(u64, u32) -> i32,
+}
+
+static METAL: std::sync::OnceLock<Metal> = std::sync::OnceLock::new();
+
+/// How long a frame is waited for: a GPU stuck longer is not.
+const STUCK_MS: u32 = 1000;
+
+impl Metal {
+    fn of(e: &crate::engine::Engine) -> Option<Metal> {
+        use crate::engine::symbol;
+        let destroy = e.optional.engine_destroy_render_target_ex?;
+        let (target, copy) = (symbol(b"engine_create_surface_target\0")?, symbol(b"engine_copy_target_part\0")?);
+        let (submit, wait) = (symbol(b"engine_submit_frame\0")?, symbol(b"engine_wait_frame\0")?);
+        // SAFETY: the engine's exports by their names, of these signatures (engine.h); the engine is never unloaded.
+        unsafe {
+            Some(Metal {
+                target: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, i32, i32, *mut u32, *mut u32) -> i32>(target),
+                destroy,
+                copy: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, u32, i32, i32, i32, i32) -> i32>(copy),
+                submit: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut u64) -> i32>(submit),
+                wait: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u64, u32) -> i32>(wait),
+            })
+        }
+    }
+
+    /// Whether this engine draws into surfaces so.
+    pub fn has(e: &crate::engine::Engine) -> bool {
+        Metal::of(e).is_some()
+    }
+
+    /// The engine draws on Metal, without a window: its surfaces' frames are drawn and waited for by it from now on.
+    pub fn take(e: &crate::engine::Engine) {
+        if let Some(metal) = Metal::of(e) {
+            let _ = METAL.set(metal);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn here() -> Option<Metal> {
+        METAL.get().copied()
+    }
+
+    /// (A test's thread that took it: the others go on with OpenGL.)
+    #[cfg(test)]
+    fn here() -> Option<Metal> {
+        tests::ON_METAL.with(|on| on.get()).then(|| METAL.get().copied()).flatten()
+    }
+
+    /// What was drawn so far sent to the GPU: the number `drawn` waits for.
+    fn send(&self) -> Option<u64> {
+        let mut value = 0;
+        // SAFETY: the engine's export on the thread that draws; an out value.
+        (unsafe { (self.submit)(&mut value) } == 0).then_some(value)
+    }
+
+    /// Waits until the GPU has drawn that much (`STUCK_MS` at most), on any thread: whether it has.
+    fn drawn(&self, value: u64) -> bool {
+        // SAFETY: the engine's export, made to be called beside the thread that draws.
+        unsafe { (self.wait)(value, STUCK_MS) == 0 }
+    }
+}
+
+/// Whether this process draws into surfaces its window shows.
+pub fn can_draw() -> bool {
+    Metal::here().is_some() || gl_current()
+}
+
+// ---- OpenGL: the same, where Metal cannot be had or is not wanted ----
 
 #[link(name = "OpenGL", kind = "framework")]
 unsafe extern "C" {
@@ -500,7 +579,7 @@ const GL_NEAREST: u32 = 0x2600;
 const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
 const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 
-/// Whether this thread draws with OpenGL (a page host draws its surfaces so; Metal would want a texture of its own).
+/// Whether this thread draws with OpenGL.
 pub fn gl_current() -> bool {
     // SAFETY: no argument.
     unsafe { !CGLGetCurrentContext().is_null() }
@@ -508,24 +587,41 @@ pub fn gl_current() -> bool {
 
 const GL_SYNC_GPU_COMMANDS_COMPLETE: u32 = 0x9117;
 const GL_TIMEOUT_EXPIRED: u32 = 0x911B;
+const GL_WAIT_FAILED: u32 = 0x911D;
 
 /// A GL object given to the waiting thread: a fence, or the context it waits in.
 struct Handle(*mut c_void);
 
+/// What the waiting thread waits for: a fence of OpenGL's, or a number of the engine's on Metal.
+enum Fence {
+    Gl(Handle),
+    Metal(u64),
+}
+
 // SAFETY: a fence is the share group's, waited for in any of its contexts; the context given is current nowhere else.
 unsafe impl Send for Handle {}
 
-type Done = Box<dyn FnOnce() + Send>;
+/// Told whether the GPU has drawn it: false when it is stuck, or gone, and the picture not whole.
+type Done = Box<dyn FnOnce(bool) + Send>;
 
 /// Waits for the GPU on a thread of its own: the page's next frame is prepared meanwhile. (Waited for by the loop itself,
 /// `glFinish`, a page that moves lost the GPU's share of each of its frames, 5 ms of 20.)
 pub struct GpuWaiter {
-    frames: std::sync::mpsc::Sender<(Handle, Done)>,
+    frames: std::sync::mpsc::Sender<(Fence, Done)>,
 }
 
 impl GpuWaiter {
     /// For what the calling thread's context draws; None when that context cannot be shared with a thread.
     pub fn start() -> Option<GpuWaiter> {
+        let (frames, given) = std::sync::mpsc::channel::<(Fence, Done)>();
+        if let Some(metal) = Metal::here() {
+            let started = std::thread::Builder::new().name("view gpu".into()).spawn(move || {
+                for (fence, done) in given {
+                    done(matches!(fence, Fence::Metal(value) if metal.drawn(value)));
+                }
+            });
+            return started.ok().map(|_| GpuWaiter { frames });
+        }
         let mut own = std::ptr::null_mut();
         // SAFETY: the current context and its pixel format; an out pointer.
         let made = unsafe {
@@ -536,23 +632,26 @@ impl GpuWaiter {
             return None;
         }
         let own = Handle(own);
-        let (frames, given) = std::sync::mpsc::channel::<(Handle, Done)>();
         let started = std::thread::Builder::new().name("view gpu".into()).spawn(move || {
             let own = own;
             // SAFETY: the context made for this thread, released when the last frame was waited for.
             unsafe { CGLSetCurrentContext(own.0) };
             for (fence, done) in given {
+                let Fence::Gl(fence) = fence else { continue };
                 // Asked, then slept a little: given a time to wait, macOS's OpenGL spins until the fence is passed (3 ms a
                 // frame: 8 % of a core for a film of 30 pictures a second).
                 let since = Instant::now();
-                // SAFETY: a fence of the share group, deleted once. (A second at most: a GPU stuck longer is not waited for.)
-                unsafe {
-                    while glClientWaitSync(fence.0, 0, 0) == GL_TIMEOUT_EXPIRED && since.elapsed() < Duration::from_secs(1) {
+                // SAFETY: a fence of the share group, deleted once.
+                let drawn = unsafe {
+                    let mut said = glClientWaitSync(fence.0, 0, 0);
+                    while said == GL_TIMEOUT_EXPIRED && since.elapsed() < Duration::from_millis(STUCK_MS.into()) {
                         std::thread::sleep(Duration::from_micros(300));
+                        said = glClientWaitSync(fence.0, 0, 0);
                     }
                     glDeleteSync(fence.0);
-                }
-                done();
+                    said != GL_TIMEOUT_EXPIRED && said != GL_WAIT_FAILED
+                };
+                done(drawn);
             }
             // SAFETY: the same.
             unsafe {
@@ -566,6 +665,13 @@ impl GpuWaiter {
     /// Calls `done` on the waiting thread once the GPU has drawn what the current context asked of it so far; the calls in
     /// the order they were asked for.
     pub fn after(&self, done: Done) {
+        if let Some(metal) = Metal::here() {
+            let Some(value) = metal.send() else { return done(false) };
+            if let Err(back) = self.frames.send((Fence::Metal(value), done)) {
+                (back.0.1)(metal.drawn(value));
+            }
+            return;
+        }
         // SAFETY: the current context's fence; flushed, or a thread waiting for it could wait for ever.
         let fence = unsafe {
             let fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -574,13 +680,13 @@ impl GpuWaiter {
         };
         if fence.is_null() {
             finish();
-            return done();
+            return done(true);
         }
-        if let Err(back) = self.frames.send((Handle(fence), done)) {
+        if let Err(back) = self.frames.send((Fence::Gl(Handle(fence)), done)) {
             finish();
             // SAFETY: the fence never given.
-            unsafe { glDeleteSync(back.0.0.0) };
-            (back.0.1)();
+            unsafe { glDeleteSync(fence) };
+            (back.0.1)(true);
         }
     }
 }
@@ -588,6 +694,11 @@ impl GpuWaiter {
 /// A box of a framebuffer's colour copied into another, texel for texel: each framebuffer with the box's left and bottom
 /// edges in it, then its size. The framebuffers bound stay bound.
 pub fn copy_colour((from, x, y): (u32, i32, i32), (into, to_x, to_y): (u32, i32, i32), (w, h): (i32, i32)) {
+    if let Some(metal) = Metal::here() {
+        // SAFETY: the engine's export on the thread that draws, two of its targets.
+        unsafe { (metal.copy)(from, x, y, into, to_x, to_y, w, h) };
+        return;
+    }
     let (mut read, mut draw) = (0i32, 0i32);
     // SAFETY: the current context's framebuffers; the bindings put back as they were.
     unsafe {
@@ -603,6 +714,12 @@ pub fn copy_colour((from, x, y): (u32, i32, i32), (into, to_x, to_y): (u32, i32,
 
 /// Waits for the GPU to finish what was asked of it: the frame drawn is whole in its surface.
 pub fn finish() {
+    if let Some(metal) = Metal::here() {
+        if let Some(value) = metal.send() {
+            metal.drawn(value);
+        }
+        return;
+    }
     // SAFETY: the current context's.
     unsafe { glFinish() };
 }
@@ -631,6 +748,13 @@ impl Slot {
     fn make(id: u32, w: i32, h: i32) -> Result<Slot, String> {
         let io = Surface::new(w, h).ok_or("IOSurfaceCreate failed")?;
         let (mut tex, mut fbo) = (0u32, 0u32);
+        if let Some(metal) = Metal::here() {
+            // SAFETY: the engine's export on the thread that draws; a live surface of that size, which the target keeps.
+            if unsafe { (metal.target)(io.raw(), w, h, &mut fbo, &mut tex) } != 0 {
+                return Err("no Metal target on the surface".into());
+            }
+            return Ok(Slot { id, io, tex, fbo, w, h, out: false, announced: false, used: Instant::now(), read: Arc::default() });
+        }
         let (mut was_fbo, mut was_tex) = (0i32, 0i32);
         // SAFETY: the current context's objects, made and bound here; the bindings put back as they were.
         unsafe {
@@ -665,6 +789,10 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
+        if let Some(metal) = Metal::here() {
+            // SAFETY: the target made above, let go of once, on the loop's thread. (The engine keeps it while the GPU draws.)
+            return unsafe { (metal.destroy)(self.fbo, self.tex, 0) };
+        }
         // SAFETY: our objects, deleted once; the context is current on the loop's thread.
         unsafe {
             glDeleteFramebuffers(1, &self.fbo);
@@ -676,6 +804,9 @@ impl Drop for Slot {
 /// A pixel of its own cleared: macOS's OpenGL keeps the last framebuffer drawn into, with its surface, deleted or not,
 /// until something is drawn into another.
 fn draw_elsewhere() {
+    if Metal::here().is_some() {
+        return;
+    }
     let (mut was_fbo, mut was_buffer) = (0i32, 0i32);
     let (mut buffer, mut fbo) = (0u32, 0u32);
     // SAFETY: the current context's objects, made and deleted here; its bindings and its scissor put back as they were.
@@ -1357,6 +1488,7 @@ impl Compositor {
             msg![(); ca, "setDisableActions:", true => bool];
             match s.surface.and_then(|(key, _, _)| self.surfaces.get(&(s.of, key))) {
                 Some(io) => {
+                    let scale = lilyframe_host::view_link::density(s.bounds.w, s.bounds.h, scale);
                     let (w, h) = (io.width() as f64 / scale as f64, io.height() as f64 / scale as f64);
                     // (What of the frame is not the part shown, the sheet under a page or the rest of it, is cut.)
                     let points = |pixels: i32| pixels as f64 / scale as f64;
@@ -1558,6 +1690,9 @@ pub fn composite_into_bmp(path: &str, scale: f32, layers: &[OnScreen<'_>]) -> Re
         let pre = |shift: u32| (((background >> shift) & 0xFF) * a / 255) as u8;
         let ground = [pre(8), pre(16), pre(24), a as u8];
         let (ox, oy) = ((bounds.x * scale).round() as i32, (bounds.y * scale).round() as i32);
+        // (A view longer than a surface has fewer pixels than the window: `density`.)
+        let finer = lilyframe_host::view_link::density(bounds.w, bounds.h, scale) / scale;
+        let its = |v: i32| if finer == 1.0 { v } else { ((v as f32 + 0.5) * finer).floor() as i32 };
         // Where each pixel of the window falls in the view as it is flat, and the window's pixels it may reach.
         let turn = transform.map(|t| Plane::of(&t, scale, ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0)));
         let (fx0, fy0, fx1, fy1) = match &turn {
@@ -1572,7 +1707,7 @@ pub fn composite_into_bmp(path: &str, scale: f32, layers: &[OnScreen<'_>]) -> Re
                 }
                 let mut p = if a != 0 { ground } else { [0; 4] };
                 if let Some((all, s_stride, sw, sh)) = pixels {
-                    let (sx, sy) = (px - ox + part.0, py - oy + part.1);
+                    let (sx, sy) = (its(px - ox) + part.0, its(py - oy) + part.1);
                     if sx >= part.0 && sy >= part.1 && sx < sw.min(part.0 + part.2) && sy < sh.min(part.1 + part.3) {
                         let src_row = if ROWS_GO_UP { sh - 1 - sy } else { sy } as usize;
                         let at = src_row * s_stride + sx as usize * 4;
@@ -1718,6 +1853,124 @@ mod tests {
             }
             (CGLCreateContext(format, std::ptr::null_mut(), &mut made) == 0 && CGLSetCurrentContext(made) == 0).then_some(made)
         }
+    }
+
+    thread_local! {
+        /// This thread's surfaces are drawn into with Metal (`Metal::here`).
+        pub(super) static ON_METAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The engine of FROG_ENGINE on Metal without a window, on this thread alone; None when it names none, or it cannot.
+    fn on_metal() -> Option<crate::engine::Engine> {
+        let e = crate::engine::Engine::load(std::path::Path::new(&std::env::var_os("FROG_ENGINE")?)).ok()?;
+        // SAFETY: the engine's exports, on the one thread that draws with it.
+        let started = unsafe {
+            (e.engine_set_threading_mode)(1);
+            Metal::has(&e) && crate::no_window::start(b"engine_init_headless_metal\0")
+        };
+        started.then(|| {
+            Metal::take(&e);
+            ON_METAL.with(|on| on.set(true));
+            e
+        })
+    }
+
+    /// The same three on Metal (the engine is one a process: in one test): two surfaces at rest, none once nobody sees the
+    /// page, its memory given back, and each frame whole in its surface when the waiting thread says so.
+    #[test]
+    fn a_page_s_surfaces_on_metal() {
+        unsafe extern "C" {
+            fn IOSurfaceGetID(surface: IOSurfaceRef) -> u32;
+            fn IOSurfaceLookup(id: u32) -> IOSurfaceRef;
+        }
+        let Some(e) = on_metal() else {
+            eprintln!("no Metal engine named by FROG_ENGINE: not tested");
+            return;
+        };
+        let clear = |fbo: u32, (w, h): (i32, i32), [r, g, b]: [u8; 3]| {
+            let of = |c: u8| f32::from(c) / 255.0;
+            // SAFETY: the engine's exports on the thread that draws, a target of that size.
+            unsafe {
+                (e.engine_bind_render_target)(fbo, w, h);
+                (e.set_clear_color_rt)(of(r), of(g), of(b), 1.0);
+                (e.clear_rt)();
+            }
+        };
+        let mut pool = Pool::default();
+        for n in 1..=4 {
+            assert!(pool.acquire(4, 4).unwrap().is_some(), "surface {n}");
+            assert_eq!(pool.finish().unwrap().0, n);
+        }
+        assert_eq!(pool.acquire(4, 4), Ok(None), "all four on their way");
+        (1..=3).for_each(|given_back| pool.release(given_back));
+        assert_eq!(pool.rest(Instant::now() + Duration::from_secs(2)), vec![1, 2]);
+
+        const SIZE: (i32, i32) = (71, 73);
+        let lives = |id: u32| {
+            // SAFETY: a surface's number; the reference taken is given back.
+            let io = unsafe { IOSurfaceLookup(id) };
+            (!io.is_null()).then(|| Surface(io)).is_some_and(|io| (io.width(), io.height()) == SIZE)
+        };
+        for hidden in [true, false] {
+            let mut pool = Pool::default();
+            let fbo = pool.acquire(SIZE.0, SIZE.1).unwrap().unwrap();
+            clear(fbo, SIZE, [9, 9, 9]);
+            // SAFETY: a live surface.
+            let id = unsafe { IOSurfaceGetID(pool.slots[0].io.raw()) };
+            finish();
+            assert!(lives(id));
+            if hidden {
+                pool.finish();
+                assert_eq!(pool.trim(true), vec![1]);
+            } else {
+                drop(pool);
+            }
+            // (What the loop asks of the engine as the page rests.)
+            // SAFETY: the engine's export between two frames.
+            unsafe { (e.optional.engine_trim_working_set.unwrap())() };
+            // (A finished command buffer is let go of on a thread of the system's, a moment later.)
+            let asked = Instant::now();
+            while lives(id) {
+                assert!(asked.elapsed() < Duration::from_secs(1), "hidden {hidden}");
+                std::thread::yield_now();
+            }
+        }
+
+        let (gpu, mut pool) = (GpuWaiter::start().unwrap(), Pool::default());
+        let (told, frames) = std::sync::mpsc::channel::<(u32, bool)>();
+        let size = (1600, 1000);
+        for n in 0..240u32 {
+            let since = Instant::now();
+            let fbo = loop {
+                while let Ok((id, whole)) = frames.try_recv() {
+                    assert!(whole, "surface {id} before frame {n}");
+                    pool.release(id);
+                }
+                if let Some(fbo) = pool.acquire(size.0, size.1).unwrap() {
+                    break fbo;
+                }
+                assert!(since.elapsed() < Duration::from_secs(5), "no surface is given back");
+                std::thread::yield_now();
+            };
+            let colour = [(n * 7 % 251) as u8, (n * 13 % 251) as u8, (n * 29 % 251) as u8];
+            clear(fbo, size, colour);
+            // SAFETY: a live surface, looked up by its number on the thread that waits, as another process does.
+            let number = unsafe { IOSurfaceGetID(pool.last().unwrap().io.raw()) };
+            let id = pool.finish().unwrap().0;
+            let told = told.clone();
+            gpu.after(Box::new(move |drawn| {
+                // SAFETY: the number of a surface its pool keeps; the reference taken is given back.
+                let io = Surface(unsafe { IOSurfaceLookup(number) });
+                let whole = io.read(|pixels, stride| {
+                    let is = |x: usize, y: usize| pixels[y * stride + x * 4..][..4] == [colour[2], colour[1], colour[0], 255];
+                    is(0, 0) && is(1599, 0) && is(800, 500) && is(0, 999) && is(1599, 999)
+                });
+                let _ = told.send((id, drawn && whole == Some(true)));
+            }));
+        }
+        assert!(pool.slots.len() <= MAX_SURFACES);
+        drop((gpu, told));
+        assert!(frames.iter().all(|(_, whole)| whole));
     }
 
     /// A page that moves has a fourth surface when the three others are taken, no fifth; a second after the last frame
@@ -1928,6 +2181,66 @@ mod tests {
         c.colors.insert(8, 0x1020_30FF);
         assert_eq!(turn(&mut c, 6, 200), (6, true, true, None));
         assert_eq!(turn(&mut c, 8, 210), (8, false, false, None));
+    }
+
+    /// A view longer than a surface can be: its frame has fewer pixels, and still fills its bounds, in the window as in a
+    /// capture. (Before, it had no surface, and showed nothing new.)
+    #[test]
+    fn a_view_longer_than_a_surface_fills_its_bounds() {
+        const LONG: f32 = 20_000.0;
+        let layout = lilyframe_host::view_link::Layout {
+            width: 8.0,
+            height: LONG,
+            scale: lilyframe_host::view_link::density(8.0, LONG, 1.0),
+            visible: true,
+            focused: true,
+            background: 0xFFFF_FFFF,
+            hz: 60.0,
+            origin: (0.0, 0.0),
+        };
+        let (w, h) = layout.pixels();
+        assert_eq!((w, h), (7, 16384));
+        // Its lower half blue, its upper half red (its rows go up).
+        let io = Surface::new(w, h).unwrap();
+        io.write(|p, stride| {
+            for (row, line) in p.chunks_mut(stride).enumerate() {
+                line.chunks_mut(4).for_each(|px| px.copy_from_slice(if row < h as usize / 2 { &[255, 0, 0, 255] } else { &[0, 0, 255, 255] }));
+            }
+        });
+        let all = Rect::new(0.0, 0.0, 8.0, LONG);
+        let dir = std::env::temp_dir().join(format!("froglight-long-view-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.bmp");
+        let (wide, stride) = (8usize, 32usize);
+        let mut bmp = vec![0u8; 54 + stride * LONG as usize];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[10] = 54;
+        bmp[14] = 40;
+        bmp[18..22].copy_from_slice(&(wide as i32).to_le_bytes());
+        bmp[22..26].copy_from_slice(&(LONG as i32).to_le_bytes());
+        (bmp[26], bmp[28]) = (1, 32);
+        std::fs::write(&path, &bmp).unwrap();
+        let shown = OnScreen { bounds: all, clip: all, radius: 0.0, transform: None, opacity: 1.0, background: 0x00FF_00FF, light: 1.0, surface: Some(&io), part: (0, 0, w, h) };
+        composite_into_bmp(&path.to_string_lossy(), 1.0, &[shown]).unwrap();
+        let out = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let pixel = |x: usize, y: usize| <[u8; 3]>::try_from(&out[54 + (LONG as usize - 1 - y) * stride + x * 4..][..3]).unwrap();
+        for x in [0, 4, 7] {
+            assert_eq!([0, 9_990, 10_010, 19_999].map(|y| pixel(x, y)), [[0, 0, 255], [0, 0, 255], [255, 0, 0], [255, 0, 0]], "at {x}");
+        }
+        // (Another processor answers a rectangle by another call.)
+        #[cfg(target_arch = "aarch64")]
+        {
+            let mut c = compositor(line!());
+            let me = std::process::id() as i32;
+            c.take(&[], vec![Arrived { pid: me, view: 5, surface: 1, io }], |_| Some(me));
+            c.show(5, 1);
+            let layer = Layer { id: 5, bounds: all, clip: Rect::new(0.0, 0.0, 8.0, 600.0), radius: 0.0, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: 5, light: 1.0, surface: None, part: (0, 0, w, h) };
+            let want = c.wanted(vec![layer], Instant::now(), |_, _| false).0;
+            c.apply(&want, (8.0, 600.0), 1.0, 0.0);
+            let laid = msg![CGRect; c.entries[0].content, "bounds"];
+            assert!((laid.h - LONG as f64).abs() < 1.0 && laid.w >= 8.0 && laid.w < 9.0, "{} by {}", laid.w, laid.h);
+        }
     }
 
     /// A capture shows each view's frame at its bounds within its clip, on its colour, over the window's page, its
