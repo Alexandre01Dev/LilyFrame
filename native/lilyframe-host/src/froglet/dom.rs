@@ -833,25 +833,6 @@ impl FrogletWorld {
         Ok(out)
     }
 
-    /// The nodes under `e` a selector query sees, in the tree's order: not the content of a `<template>` below `e` (a
-    /// browser keeps it in a fragment of its own, out of the tree; `e` itself may be one, its `content` queried). Tadpole's
-    /// `querySelector("[data-code-scroll]")` found the template's copy before the shown one, and its scroll listener went
-    /// there.
-    fn under_queried(&self, e: i32) -> Result<Vec<i32>, Fail> {
-        let mut out = Vec::new();
-        let mut stack: Vec<i32> = self.nodes.get(&e).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
-        while let Some(n) = stack.pop() {
-            out.push(n);
-            if self.tag_of(n) != Some("template")
-                && let Some(node) = self.nodes.get(&n)
-            {
-                stack.extend(node.children.iter().rev().copied());
-            }
-        }
-        self.spend(out.len() as u64)?;
-        Ok(out)
-    }
-
     /// How many levels a node's subtree has (1 for a leaf), and how many nodes.
     fn extent(&self, e: i32) -> (usize, usize) {
         let mut deepest = 0;
@@ -1427,14 +1408,32 @@ impl FrogletWorld {
     fn query(&self, scope: i32, selector: &str, all: bool) -> Result<Vec<i32>, Fail> {
         let selector = selectors::parse(selector).map_err(|m| (1, m))?;
         let mut out = Vec::new();
-        for n in self.under_queried(scope)? {
-            if self.is_element(n) && self.matches(&selector, n)? {
+        // (Looked at as the tree is walked, and no further than the first where one is asked for: listing all the page's nodes
+        // before was most of what a page's logic that looks for its elements at each frame took.)
+        let document = self.doc_node();
+        let steps = Cell::new(0u64);
+        let mut stack: Vec<i32> = self.nodes.get(&scope).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
+        while let Some(n) = stack.pop() {
+            steps.set(steps.get() + 1);
+            if steps.get() > 4096 {
+                self.spend(steps.replace(0))?;
+            }
+            let Some(node) = self.nodes.get(&n) else { continue };
+            let tag = node.tag.as_deref();
+            if tag.is_some_and(|t| !t.starts_with('#')) && Some(n) != document && selectors::matches(self, &selector, n, &steps) {
                 out.push(n);
                 if !all {
                     break;
                 }
             }
+            // (Not what a template holds: a browser keeps it in a fragment of its own, out of the tree; the scope itself may be
+            // one, its `content` queried. Tadpole's `querySelector("[data-code-scroll]")` found the template's copy before the
+            // shown one, and its scroll listener went there.)
+            if tag != Some("template") {
+                stack.extend(node.children.iter().rev().copied());
+            }
         }
+        self.spend(steps.get())?;
         Ok(out)
     }
 
@@ -2796,8 +2795,8 @@ impl FrogletWorld {
 /// combinators; lists (`,`). Anything else is refused (FLET3305), where a browser would match more.
 mod selectors {
     use super::{FrogletWorld, MAX_DOM_WORK, MAX_SELECTOR, is_space};
+    use std::borrow::Cow;
     use std::cell::Cell;
-
     pub struct Selector(Vec<Complex>);
 
     struct Complex(Vec<(Compound, char)>);
@@ -3037,31 +3036,35 @@ mod selectors {
     }
 
     fn compound_matches(world: &FrogletWorld, c: &Compound, e: i32) -> bool {
+        // (The node found once: a page that asks for its elements at each picture has each of its nodes asked here.)
+        let Some(node) = world.nodes.get(&e) else { return false };
+        let attr = |name: &str| node.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
         if let Some(tag) = &c.tag
-            && !world.tag_of(e).is_some_and(|t| t.eq_ignore_ascii_case(tag))
+            && !node.tag.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(tag))
         {
             return false;
         }
-        if c.ids.iter().any(|id| world.attr(e, "id") != Some(id.as_str())) {
+        if c.ids.iter().any(|id| attr("id") != Some(id.as_str())) {
             return false;
         }
         if !c.classes.is_empty() {
-            let class = world.attr(e, "class").unwrap_or("");
+            let class = attr("class").unwrap_or("");
             if !c.classes.iter().all(|k| class.split(is_space).any(|t| t == k)) {
                 return false;
             }
         }
         for (name, test) in &c.attrs {
-            let Some(v) = world.attr(e, name) else { return false };
+            let Some(v) = attr(name) else { return false };
             let Some((op, want, ci)) = test else { continue };
-            let (v, want) = if *ci { (v.to_lowercase(), want.to_lowercase()) } else { (v.to_string(), want.clone()) };
+            let (v, want) = if *ci { (Cow::Owned(v.to_lowercase()), Cow::Owned(want.to_lowercase())) } else { (Cow::Borrowed(v), Cow::Borrowed(want.as_str())) };
+            let (v, want) = (&*v, &*want);
             let ok = match op.as_str() {
                 "=" => v == want,
                 "~=" => !want.is_empty() && v.split(is_space).any(|t| t == want),
-                "|=" => v == want || v.starts_with(&format!("{want}-")),
-                "^=" => !want.is_empty() && v.starts_with(&want),
-                "$=" => !want.is_empty() && v.ends_with(&want),
-                _ => !want.is_empty() && v.contains(&want),
+                "|=" => v.strip_prefix(want).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')),
+                "^=" => !want.is_empty() && v.starts_with(want),
+                "$=" => !want.is_empty() && v.ends_with(want),
+                _ => !want.is_empty() && v.contains(want),
             };
             if !ok {
                 return false;
