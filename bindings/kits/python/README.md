@@ -15,5 +15,11 @@ In this folder:
 The guide: https://github.com/Alexandre01Dev/LilyFrame/tree/main/bindings/python. Licences: `LICENSE` (LilyFrame) and
 `THIRD-PARTY-NOTICES.txt` (what the libraries hold of others), also inside the wheel.
 
-Downloaded with a browser, macOS may refuse the libraries: they are not signed with an Apple certificate yet. In this folder, before the
-line above: `xattr -dr com.apple.quarantine .` takes off the mark the browser put on them. `LILYFRAME_LOG=1` says which libraries are used.
+**A page in Froglet**, instead of HTML: `frog embed hud.fletx --for python` puts this kit in place, and the page ready in its folder `page`: a
+native library, which needs clang (`xcode-select --install`) on the machine that makes it and nothing on the one that runs it. Open
+`lilyframe.Page.open("page/hud.html", 320, 220)`. Its `extern "app" fun` are what your program defines.
+
+**Where to take the kit.** `frog embed --for python` brings these same files and checks them. Downloaded with a browser, macOS may refuse
+the libraries: they are not signed with an Apple certificate yet. Compare the archive's SHA-256 with the one its page gives
+(`shasum -a 256 <the .zip>`), then `xattr -dr com.apple.quarantine .` in this folder takes off the browser's mark.
+`LILYFRAME_LOG=1` says which libraries a program took.
