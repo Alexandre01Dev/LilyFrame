@@ -150,9 +150,18 @@ impl Layout {
 
     /// The surface a frame of this view is drawn into, in pixels (never empty).
     pub fn pixels(&self) -> (i32, i32) {
-        let px = |v: f32| ((v * self.scale).ceil() as i32).max(1);
+        let px = |v: f32| ((v * self.scale).ceil() as i32).clamp(1, MOST_PIXELS);
         (px(self.width), px(self.height))
     }
+}
+
+/// The most pixels a side of a surface has, on every graphics card this draws with.
+pub const MOST_PIXELS: i32 = 16384;
+
+/// The pixels a point of a view `width` by `height` points is drawn with in a window of `scale`: fewer when its longer side
+/// would have more than a surface has (a long page shown whole). The view's page and its window reckon it alike.
+pub fn density(width: f32, height: f32, scale: f32) -> f32 {
+    scale.min(MOST_PIXELS as f32 / width.max(height).max(1.0))
 }
 
 /// What the user did over a view, as the window's GLFW gave it, the pointer in the view's points (its top left 0, 0):
@@ -783,6 +792,9 @@ mod tests {
         assert_eq!(layout.pixels(), (800, 601));
         let empty = Layout { width: 0.0, height: 0.0, ..layout };
         assert_eq!(empty.pixels(), (1, 1), "a surface is never empty");
+        assert_eq!((density(1280.0, 800.0, 2.0), density(1280.0, 8192.0, 2.0)), (2.0, 2.0));
+        let long = Layout { width: 1280.0, height: 20_000.0, scale: density(1280.0, 20_000.0, 2.0), ..layout };
+        assert_eq!(long.pixels(), (1049, 16384), "a long page shown whole");
         let frame = Frame { surface: 77, width: 800, height: 601, seq: 9, input: 123, dropped: vec![70, 71], ..Frame::default() };
         assert!(!frame.to_json().contains("apart"));
         assert_eq!(Frame::parse(&frame.to_json()), Some(frame.clone()));

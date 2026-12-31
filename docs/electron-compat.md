@@ -697,7 +697,8 @@ How A works (`native/froglight/src/view_out.rs`, `view_surface.rs`; `lilyframe-h
   out at the view's size and takes the input as its own window's. It sends `FRAME`, `CURSOR` (the pointer's look over
   it) and `REGIONS` (its draggable regions in the view's points) back.
 - **Surfaces.** The page host draws each frame into a framebuffer whose colour is an IOSurface (up to three, on the
-  view's colour). A thread of its own waits for the graphics card to have drawn the frame (`GpuWaiter`), then says
+  view's colour). A view with a side over 16,384 pixels, the most a surface has, is drawn with fewer pixels a point
+  (`view_link::density`, reckoned alike by the page and its window). A thread of its own waits for the graphics card to have drawn the frame (`GpuWaiter`), then says
   `FRAME`; the surface's mach port went to the window's rendezvous the first time that window is to show it. The window
   waits for nothing a page controls: a frame the card did not finish within a second is never told of, the window keeps
   the one it shows. A surface is drawn into again only once the window has

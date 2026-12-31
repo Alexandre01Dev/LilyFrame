@@ -277,7 +277,7 @@ impl ViewOut {
             let text = String::from_utf8_lossy(&body);
             match k {
                 kind::LAYOUT => {
-                    if let Some(layout) = Layout::parse(&text)
+                    if let Some(layout) = Layout::parse(&text).map(|l| Layout { scale: view_link::density(l.width, l.height, l.scale), ..l })
                         && self.layout != Some(layout)
                     {
                         // (Hidden with the pointer over it: the pointer has left it.)

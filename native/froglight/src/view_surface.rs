@@ -1488,6 +1488,7 @@ impl Compositor {
             msg![(); ca, "setDisableActions:", true => bool];
             match s.surface.and_then(|(key, _, _)| self.surfaces.get(&(s.of, key))) {
                 Some(io) => {
+                    let scale = lilyframe_host::view_link::density(s.bounds.w, s.bounds.h, scale);
                     let (w, h) = (io.width() as f64 / scale as f64, io.height() as f64 / scale as f64);
                     // (What of the frame is not the part shown, the sheet under a page or the rest of it, is cut.)
                     let points = |pixels: i32| pixels as f64 / scale as f64;
@@ -1689,6 +1690,9 @@ pub fn composite_into_bmp(path: &str, scale: f32, layers: &[OnScreen<'_>]) -> Re
         let pre = |shift: u32| (((background >> shift) & 0xFF) * a / 255) as u8;
         let ground = [pre(8), pre(16), pre(24), a as u8];
         let (ox, oy) = ((bounds.x * scale).round() as i32, (bounds.y * scale).round() as i32);
+        // (A view longer than a surface has fewer pixels than the window: `density`.)
+        let finer = lilyframe_host::view_link::density(bounds.w, bounds.h, scale) / scale;
+        let its = |v: i32| if finer == 1.0 { v } else { ((v as f32 + 0.5) * finer).floor() as i32 };
         // Where each pixel of the window falls in the view as it is flat, and the window's pixels it may reach.
         let turn = transform.map(|t| Plane::of(&t, scale, ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0)));
         let (fx0, fy0, fx1, fy1) = match &turn {
@@ -1703,7 +1707,7 @@ pub fn composite_into_bmp(path: &str, scale: f32, layers: &[OnScreen<'_>]) -> Re
                 }
                 let mut p = if a != 0 { ground } else { [0; 4] };
                 if let Some((all, s_stride, sw, sh)) = pixels {
-                    let (sx, sy) = (px - ox + part.0, py - oy + part.1);
+                    let (sx, sy) = (its(px - ox) + part.0, its(py - oy) + part.1);
                     if sx >= part.0 && sy >= part.1 && sx < sw.min(part.0 + part.2) && sy < sh.min(part.1 + part.3) {
                         let src_row = if ROWS_GO_UP { sh - 1 - sy } else { sy } as usize;
                         let at = src_row * s_stride + sx as usize * 4;
@@ -2177,6 +2181,66 @@ mod tests {
         c.colors.insert(8, 0x1020_30FF);
         assert_eq!(turn(&mut c, 6, 200), (6, true, true, None));
         assert_eq!(turn(&mut c, 8, 210), (8, false, false, None));
+    }
+
+    /// A view longer than a surface can be: its frame has fewer pixels, and still fills its bounds, in the window as in a
+    /// capture. (Before, it had no surface, and showed nothing new.)
+    #[test]
+    fn a_view_longer_than_a_surface_fills_its_bounds() {
+        const LONG: f32 = 20_000.0;
+        let layout = lilyframe_host::view_link::Layout {
+            width: 8.0,
+            height: LONG,
+            scale: lilyframe_host::view_link::density(8.0, LONG, 1.0),
+            visible: true,
+            focused: true,
+            background: 0xFFFF_FFFF,
+            hz: 60.0,
+            origin: (0.0, 0.0),
+        };
+        let (w, h) = layout.pixels();
+        assert_eq!((w, h), (7, 16384));
+        // Its lower half blue, its upper half red (its rows go up).
+        let io = Surface::new(w, h).unwrap();
+        io.write(|p, stride| {
+            for (row, line) in p.chunks_mut(stride).enumerate() {
+                line.chunks_mut(4).for_each(|px| px.copy_from_slice(if row < h as usize / 2 { &[255, 0, 0, 255] } else { &[0, 0, 255, 255] }));
+            }
+        });
+        let all = Rect::new(0.0, 0.0, 8.0, LONG);
+        let dir = std::env::temp_dir().join(format!("froglight-long-view-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.bmp");
+        let (wide, stride) = (8usize, 32usize);
+        let mut bmp = vec![0u8; 54 + stride * LONG as usize];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[10] = 54;
+        bmp[14] = 40;
+        bmp[18..22].copy_from_slice(&(wide as i32).to_le_bytes());
+        bmp[22..26].copy_from_slice(&(LONG as i32).to_le_bytes());
+        (bmp[26], bmp[28]) = (1, 32);
+        std::fs::write(&path, &bmp).unwrap();
+        let shown = OnScreen { bounds: all, clip: all, radius: 0.0, transform: None, opacity: 1.0, background: 0x00FF_00FF, light: 1.0, surface: Some(&io), part: (0, 0, w, h) };
+        composite_into_bmp(&path.to_string_lossy(), 1.0, &[shown]).unwrap();
+        let out = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let pixel = |x: usize, y: usize| <[u8; 3]>::try_from(&out[54 + (LONG as usize - 1 - y) * stride + x * 4..][..3]).unwrap();
+        for x in [0, 4, 7] {
+            assert_eq!([0, 9_990, 10_010, 19_999].map(|y| pixel(x, y)), [[0, 0, 255], [0, 0, 255], [255, 0, 0], [255, 0, 0]], "at {x}");
+        }
+        // (Another processor answers a rectangle by another call.)
+        #[cfg(target_arch = "aarch64")]
+        {
+            let mut c = compositor(line!());
+            let me = std::process::id() as i32;
+            c.take(&[], vec![Arrived { pid: me, view: 5, surface: 1, io }], |_| Some(me));
+            c.show(5, 1);
+            let layer = Layer { id: 5, bounds: all, clip: Rect::new(0.0, 0.0, 8.0, 600.0), radius: 0.0, transform: None, opacity: 1.0, background: 0xFFFF_FFFF, of: 5, light: 1.0, surface: None, part: (0, 0, w, h) };
+            let want = c.wanted(vec![layer], Instant::now(), |_, _| false).0;
+            c.apply(&want, (8.0, 600.0), 1.0, 0.0);
+            let laid = msg![CGRect; c.entries[0].content, "bounds"];
+            assert!((laid.h - LONG as f64).abs() < 1.0 && laid.w >= 8.0 && laid.w < 9.0, "{} by {}", laid.w, laid.h);
+        }
     }
 
     /// A capture shows each view's frame at its bounds within its clip, on its colour, over the window's page, its

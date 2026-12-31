@@ -1194,6 +1194,7 @@ impl ViewPages {
             let (w, h) = (w as f32, h as f32);
             // (Its rows go up, from the bottom one.)
             let uv = Rect::new(u as f32 / w, 1.0 - v as f32 / h, pw as f32 / w, -(ph as f32) / h);
+            let scale = crate::view_link::density(l.bounds.w, l.bounds.h, scale);
             (Rect::new(l.bounds.x, l.bounds.y, pw as f32 / scale, ph as f32 / scale), uv)
         });
         let whole = picture.is_some_and(|(r, _)| r.w + 0.01 >= l.bounds.w && r.h + 0.01 >= l.bounds.h);
