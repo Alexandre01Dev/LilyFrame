@@ -399,6 +399,31 @@ fn enter_makes_a_paragraph_and_shift_enter_a_line() {
     assert_eq!(w.eval("take().replaceAll('\\n', '\\\\n').replace(/^.*keydown/, 'keydown')"), "keydown keypress beforeinput:insertLineBreak textInput=\\n input:insertLineBreak");
 }
 
+/// Texts, how Chrome 152 on macOS cuts them into words (`~`: not a word) and where its caret stops, a word at a time from
+/// the start and from the end. (Not there: what a dictionary cuts, and Hebrew's quotes, which QuickJS's own cuts do not know.)
+#[test]
+fn words_are_cut_and_the_caret_stops_as_in_chrome() {
+    let w = page();
+    w.eval(&format!("globalThis.words = {}; e.style.whiteSpace = 'pre-wrap';", include_str!("tests/word_stops.json")));
+    assert_eq!(
+        w.eval("const cuts = new Intl.Segmenter('en', { granularity: 'word' }); words.map(([text, cut]) => [cut.join('|'), [...cuts.segment(text)].map((s) => s.segment + (s.isWordLike ? '' : '~')).join('|')]).filter(([a, b]) => a !== b).join(' ; ')"),
+        ""
+    );
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    // (A line's end within a text, and an underscore before a sign: a stop of one more or one less than there.)
+    assert_eq!(
+        w.eval(
+            "const stops = (text, way) => { e.textContent = text; const at = e.firstChild, out = []; sel.collapse(at, way === 'forward' ? 0 : text.length);
+               for (let was = -1; (was = sel.focusOffset, sel.modify('move', way, 'word'), sel.focusNode === at && sel.focusOffset !== was);) out.push(sel.focusOffset);
+               return out.join(); };
+             JSON.stringify(words.filter(([text, , forward, back]) => stops(text, 'forward') !== forward.join() || stops(text, 'backward') !== back.join()).map(([text]) => text))"
+        ),
+        r#"["a \n b","a_.b"]"#
+    );
+}
+
 #[test]
 fn the_arrows_move_the_caret_and_shift_selects() {
     let w = page();
@@ -414,11 +439,11 @@ fn the_arrows_move_the_caret_and_shift_selects() {
         ("a[bc]d", "ArrowLeft", "", "a|bcd"),
         ("one| two", "ArrowRight", WORD, if cfg!(target_os = "macos") { "one two|" } else { "one |two" }),
         ("one two|", "ArrowLeft", WORD, "one |two"),
-        // (Signs: a word of their own but on macOS, as Edge on Windows goes.)
+        // (Signs: a word of their own, as Edge on Windows and Chrome on macOS go.)
         ("|one, two", "ArrowRight", WORD, "one|, two"),
-        ("one|, two", "ArrowRight", WORD, if cfg!(target_os = "macos") { "one, two|" } else { "one, |two" }),
-        ("one, |two", "ArrowLeft", WORD, if cfg!(target_os = "macos") { "|one, two" } else { "one|, two" }),
-        ("|a.b", "ArrowRight", WORD, if cfg!(target_os = "macos") { "a.b|" } else { "a|.b" }),
+        ("one|, two", "ArrowRight", WORD, if cfg!(target_os = "macos") { "one,| two" } else { "one, |two" }),
+        ("one, |two", "ArrowLeft", WORD, "one|, two"),
+        ("|a.b", "ArrowRight", WORD, "a|.b"),
         ("a|<span contenteditable=\"false\">@x</span>b", "ArrowRight", "", "a<span contenteditable=\"false\">@x</span>|b"),
         ("a|bc", "ArrowRight", SHIFT, "a[b]c"),
         ("  a|  \n b", "ArrowRight", "", "  a | \n b"),
