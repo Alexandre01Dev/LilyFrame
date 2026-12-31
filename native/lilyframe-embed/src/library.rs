@@ -59,7 +59,9 @@ pub fn settled() -> bool {
 }
 
 fn find_bridge() -> Result<&'static Api, String> {
-    jsbridge::load(&bridge_file()?)
+    let file = bridge_file()?;
+    // (Which one a program took: said when it is asked for, LILYFRAME_LOG=1.)
+    if std::env::var_os("LILYFRAME_LOG").is_some() { jsbridge::load(&file) } else { jsbridge::load_quietly(&file) }
 }
 
 /// Where the JavaScript library is, or should be: nothing is loaded.

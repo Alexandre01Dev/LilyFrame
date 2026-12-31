@@ -93,7 +93,7 @@ starts one. In each folder, "What was run" and "Limits" say the rest.
 | Input | Pointer, wheel and trackpad, keys, typed text, an input method's text being composed. The page tells its cursor, its caret's place, what was copied, which address the user asked to open. |
 | Messages | JSON both ways: `lilyframe.postMessage` and `lilyframe.onmessage` in the page, `LFE_EVENT_MESSAGE` and `lfe_view_post` in the application. |
 | Threads | The application runs the page (`lfe_view_update`), or a thread of the library's does (`LFE_VIEW_THREADED`). |
-| Scripts | JavaScript, with `liblilyframe_jsbridge` beside the library. Without it a page is shown, its scripts do not run. A page's logic may be Froglet instead ([below](#a-page-whose-logic-is-froglet)). |
+| Scripts | JavaScript, with `liblilyframe_jsbridge` beside the library (`LILYFRAME_LOG=1` in the environment: which file it is, on the standard error). Without it a page is shown, its scripts do not run. A page's logic may be Froglet instead ([below](#a-page-whose-logic-is-froglet)). |
 
 ### What a page may do
 

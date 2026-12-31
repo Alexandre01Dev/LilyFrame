@@ -10,3 +10,6 @@ it needs no other package and no network. In this folder:
 
 The guide: https://github.com/Alexandre01Dev/LilyFrame/tree/main/bindings/node. Licences: `LICENSE` (LilyFrame) and
 `THIRD-PARTY-NOTICES.txt` (what the libraries hold of others).
+
+Downloaded with a browser, macOS may refuse the libraries: they are not signed with an Apple certificate yet. In this folder, before the
+line above: `xattr -dr com.apple.quarantine .` takes off the mark the browser put on them. `LILYFRAME_LOG=1` says which libraries are used.

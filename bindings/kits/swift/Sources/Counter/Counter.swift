@@ -9,7 +9,7 @@ struct Counter: View {
         LilyFramePage(file: Bundle.module.url(forResource: "counter", withExtension: "html")!) { page in
             try page.set("count", count)
         } bind: { page in
-            try page.define("add") { @MainActor in count += 1 } // what <button data-call="add"> calls
+            try page.define("add") { await MainActor.run { count += 1 } } // what <button data-call="add"> calls
         }
     }
 }

@@ -38,3 +38,5 @@ else:
     view.refresh()
     view.picture.save("counter.png")
     print("counter.png")
+    if not tkinter:
+        print("(This Python has no tkinter, so no window: python.org's has it, and Homebrew's with brew install python-tk.)")
