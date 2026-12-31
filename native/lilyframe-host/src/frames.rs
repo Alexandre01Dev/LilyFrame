@@ -661,8 +661,15 @@ impl View {
     }
 
     /// The turn of the page's iframes, those in them with them: where they are to go, their pages started, their messages,
-    /// their scripts. After this page's own turn, before anything is drawn: a script of an iframe's may change this page.
+    /// their scripts. After this page's own turn, before anything is drawn: a script of an iframe's may change this page. What
+    /// they ask for, the documents of those started, this page asks for, whoever gives it the turn: asked for as the window's
+    /// page, a document was shown in another site's that forbids it, with its cookies that stay on its own site.
     pub(crate) fn frames_turn(&mut self) {
+        let asker = self.asker.clone();
+        crate::electron::asked_by(&asker, || self.each_frames_turn());
+    }
+
+    fn each_frames_turn(&mut self) {
         // (In a window whose page has no scripts, nobody gives it a turn: its iframes have theirs as they are drawn.)
         if self.serial() == 0 {
             self.framed.0.apart.set(true);
