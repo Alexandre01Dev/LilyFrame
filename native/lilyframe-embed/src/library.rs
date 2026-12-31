@@ -163,8 +163,25 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        FOLDERS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(_, p)| *p != self.0);
+        // (Named until it is gone: the program may end meanwhile, on another thread, and `remove_folders` finishes this.)
         let _ = std::fs::remove_dir_all(&self.0);
+        FOLDERS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(_, p)| *p != self.0);
+    }
+}
+
+/// The folders of a view, as the program ends: none is left, but for what a process that is being ended writes for a second more.
+#[cfg(target_os = "macos")]
+pub fn remove_folders_at_last(view: u64) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let all: Vec<PathBuf> = {
+        let folders = FOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
+        folders.iter().filter(|(v, _)| *v == view).map(|(_, path)| path.clone()).collect()
+    };
+    for path in all {
+        // (Another thread may be at it too: each takes away what the other has not.)
+        while std::fs::remove_dir_all(&path).is_err() && path.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 
@@ -338,6 +355,29 @@ pub fn own_file() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    /// As a program ends: its folders are being taken away on another thread, and one is still written in.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_folder_is_left_at_the_end() {
+        const VIEW: u64 = u64::MAX - 7;
+        let (one, two) = (super::Folder::new(VIEW).unwrap(), super::Folder::new(VIEW).unwrap());
+        let paths = [one.path().to_owned(), two.path().to_owned()];
+        for n in 0..400 {
+            std::fs::create_dir_all(paths[0].join(format!("{n}/a/b"))).unwrap();
+        }
+        let gone = std::thread::spawn(move || drop(one));
+        let written = paths[1].clone();
+        let writes = std::thread::spawn(move || (0..40).for_each(|n| {
+            let _ = std::fs::write(written.join(n.to_string()), "x");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }));
+        super::remove_folders_at_last(VIEW);
+        assert!(paths.iter().all(|path| !path.exists()));
+        gone.join().unwrap();
+        writes.join().unwrap();
+        drop(two);
+    }
+
     #[test]
     fn the_library_finds_its_own_file() {
         let own = super::own_file().expect("a file");

@@ -165,5 +165,5 @@ impl Page {
 
 /// Every folder of these pages goes, now: as the program ends, its pages dropped, where their own threads may not have the time.
 pub fn forget() {
-    library::remove_folders(FOLDERS);
+    library::remove_folders_at_last(FOLDERS);
 }

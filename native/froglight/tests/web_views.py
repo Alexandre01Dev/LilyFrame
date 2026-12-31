@@ -83,6 +83,7 @@ def main(program, page):
             out = subprocess.run([program, '--site', page, '--page', f'app.html?{url}', '--grant', grant, '--size', '480x300', '--app', *more, '--capture', shot],
                                  capture_output=True, text=True, timeout=60)
             text = out.stdout + out.stderr
+            assert left() <= before, f'left behind: {left() - before}'
             assert out.returncode == 0 and shot.is_file(), text
             return text, [json.loads(line) for line in re.findall(r'froglet: message heard (\{.*\})', text)]
 
@@ -140,7 +141,6 @@ def main(program, page):
         # Without the grant nobody hears the page.
         text, heard = run(server.at(), '--web-views-near', '--wait', '1500', grant='froglet-native')
         assert not server.seen and not heard and 'froglet: message sites' in text, text
-    assert left() <= before, f'left behind: {left() - before}'
     print('web views: ok')
 
 
