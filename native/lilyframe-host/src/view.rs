@@ -7087,7 +7087,9 @@ impl View {
         if let Some(n) = owner
             && self.page.nodes[n].media.is_some()
         {
+            let cut = self.push_content_corners(list, n, rect, radii, oval, scale);
             self.paint_video(host, list, n, rect, scale);
+            list.pop_rounded_clip(cut);
         }
         // A box of a view transition: the picture of what it shows.
         if self.transition.is_some() && owner.is_some_and(|n| self.paint_transition_picture(list, n, rect, radii, scale)) {
@@ -7097,13 +7099,17 @@ impl View {
         if let Some(n) = owner
             && let Some(&id) = self.canvas_at.get(&n)
         {
+            let cut = self.push_content_corners(list, n, rect, radii, oval, scale);
             self.paint_canvas(host, list, n, id, rect);
+            list.pop_rounded_clip(cut);
         }
         // An iframe showing a page of ours: its page in the content box, where the page paints the iframe.
         if let Some(n) = owner
             && self.native_frame(n)
         {
+            let cut = self.push_content_corners(list, n, rect, radii, oval, scale);
             self.paint_iframe(host, list, n, rect, scale);
+            list.pop_rounded_clip(cut);
             return;
         }
         // An iframe the host shows itself: its picture in the content box, where the page paints the iframe.
@@ -7115,9 +7121,23 @@ impl View {
                 && content.h > 0.0
                 && let Some(picture) = host.frame_texture(n, content, scale)
             {
+                let cut = self.push_content_corners(list, n, rect, radii, oval, scale);
                 list.image(picture.texture, content, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+                list.pop_rounded_clip(cut);
             }
         }
+    }
+
+    /// Clips to `n`'s content box in its border box `rect`, its corners round as its border's less the insets beside them (CSS
+    /// Backgrounds 3 §5.2): what an iframe, a canvas or a film shows is cut there, whatever its `overflow`. (An iframe's page had
+    /// square corners over its own round ones.) `DrawList::pop_rounded_clip` takes what it gives.
+    fn push_content_corners(&self, list: &mut DrawList, n: usize, rect: Rect, radii: Corners, oval: Option<(Corners, Corners)>, scale: f32) -> bool {
+        let (content, [left, top, right, bottom]) = self.background_box(n, rect, 2);
+        let content = if list.has_matrix() { content } else { snap(content, scale) };
+        let (rx, ry) = oval.unwrap_or((radii, radii));
+        let (beside, above) = ([left, right, right, left], [top, top, bottom, bottom]);
+        let less = |r: Corners, inset: Corners| std::array::from_fn(|c| (r[c] - inset[c]).max(0.0));
+        list.push_rounded_clip_xy(content, less(rx, beside), less(ry, above), scale)
     }
 
     /// Opens what is to play, takes each video's new picture, sizes a video by its metadata; before the page is laid out
