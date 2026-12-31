@@ -22,8 +22,8 @@ if [ "${2:-web}" = native ]; then
 else
   (cd "$stage" && "${FROG:-frog}" build --target web . -o "$out"); python3 "$here/tools/first-only.py" "$out/index.html"
 fi
-# the music when it is given, MUSIC=<file>, and the small sounds there are in sounds/ (none for now). Someone may be watching: a file that did not change is left alone, and one that did is replaced at once
+# the film's music and the small sounds, from sounds/ (MUSIC=<file>: another music). Someone may be watching: a file that did not change is left alone, and one that did is replaced at once
 # (written over while it is played, a music stops there).
-made="$stage/sounds"; mkdir -p "$made" "$out/sounds"; cp "$here"/sounds/*.wav "$made"/ 2>/dev/null || true
+made="$stage/sounds"; mkdir -p "$made" "$out/sounds"; cp "$here"/sounds/*.wav "$here"/sounds/*.m4a "$made"/ 2>/dev/null || true
 if [ -n "${MUSIC:-}" ] && [ ! "$out/sounds/music.m4a" -nt "$MUSIC" ]; then ffmpeg -v error -y -i "$MUSIC" -c:a aac -b:a 160k -movflags +faststart "$made/music.m4a"; fi
 for f in "$made"/*; do [ -e "$f" ] || continue; n=$(basename "$f"); cmp -s "$f" "$out/sounds/$n" || { cp "$f" "$out/sounds/.$n" && mv "$out/sounds/.$n" "$out/sounds/$n"; }; done
