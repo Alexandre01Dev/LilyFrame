@@ -54,6 +54,10 @@ fun number(from: Json, k: String): Int { return from.get(k)?.int ?? 0; }
 fun yes(from: Json, k: String): Bool { return from.get(k)?.bool ?? false; }
 /// An address without the place in the page.
 fun bare(url: String): String { const i: Int = url.indexOf("#"); return if (i < 0) url else url.substring(0, i); }
+/// The last address of each page that did come: the page is still there under the words that say another one did not.
+var came: Map<String, String> = {};
+/// Back from a page that did not come: nothing is loaded again.
+export fun stays(id: Int) { const p = one(id); const was: String = came.get(str(id)) ?? ""; if (was == "") { return; }; puts(p with { failed: "", url: was, busy: false }); }
 /// What the host learned of a page.
 export fun heard(payload: String) {
     const from = json.tryParse(payload);
@@ -74,6 +78,7 @@ export fun heard(payload: String) {
         loads = loads + 1;
     }
     const failed: String = if (yes(from, "busy")) "" else if (text(from, "failed") != "") text(from, "failed") else p.failed;
+    if (failed == "" && !yes(from, "busy") && url != "" && url != "about:blank") { came.set(str(p.id), url); }
     puts(Page(id: p.id, name: p.name, url: if (url == "" || url == "about:blank") p.url else url, title: if (title == "") p.title else title, tone: p.tone, busy: if (from.get("busy") != null) yes(from, "busy") else p.busy,
         back: yes(from, "back"), ahead: yes(from, "ahead"), failed: failed, first: first, last: last, loads: loads, of: if (made != null) bare(url) else p.of));
 }

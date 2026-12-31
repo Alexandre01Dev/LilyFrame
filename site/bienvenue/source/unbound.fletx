@@ -3,7 +3,7 @@ include "unbound.moss" as u;
 import stage.{stage, Stage};
 import words.{soon, tr};
 import sound.{sfx};
-import pages.{Page, all, one, fresh, adds, drops, tells, quoted, litNow, nowLit, phaseNow, nowPhase, litPage};
+import pages.{stays, Page, all, one, fresh, adds, drops, tells, quoted, litNow, nowLit, phaseNow, nowPhase, litPage};
 
 // The window of Unbound Browser, as it builds itself around the pages that floated. Its drawings and its measures are the browser's own; every button there is here works.
 
@@ -41,7 +41,7 @@ export fun types(on: Bool, since: Float) {
 fun field(): Element? { return stage().one("[data-address]"); }
 export fun follows() { if (!writing()) { const f = field(); if (f != null) { f.value = shownAddress(); } } }
 
-fun first(p: Page): String { return if (p.name == "") "·" else p.name.substring(0, 1).toUpper(); }
+fun first(p: Page): String { const t: String = p.title.trim(); return if (t == "") "·" else t.substring(0, 1).toUpper(); }
 fun picks(id: Int) { if (id != litNow()) { sfx("tick0"); nowLit(id); }; follows(); setTimeout(follows, 0); }
 fun shuts(id: Int) {
     // (the last one leaves an empty one: a window without a tab would be nothing at all)
@@ -95,7 +95,7 @@ fun lost(): String {
     return tr(fr: "Cette page ne s’est pas chargée.", en: "This page didn’t load.");
 }
 fun Lost(): Node {
-    return <div class={u.lost(there: isLost())} role="alert">
+    return <div class={u.lost(there: isLost(), beside: phaseNow() == 4)} role="alert">
         <p class={u.none_}>{lost()}</p><p class={u.code}>{litPage().url + "  " + litPage().failed}</p>
         <button type="button" class={u.push} onClick={fun(e: Event) { sfx("press"); visits(litPage().url); }}>{tr(fr: "Réessayer", en: "Try again")}</button>
     </div>;
@@ -103,7 +103,7 @@ fun Lost(): Node {
 fun isWeb(): Bool { return litPage().url.startsWith("https://"); }
 
 /// (The figures are what the engine measured, as it said it; none while it said nothing.)
-fun Figure(big: String, about: String): Node { return <p class={u.small}><b class={u.figure}>{big}</b><span class={u.about}>{about}</span></p>; }
+fun Figure(there: Bool, big: String, about: String): Node { return <p class={u.small} style={{"display": if (there) "block" else "none"}}><b class={u.figure}>{big}</b><span class={u.about}>{about}</span></p>; }
 fun reloads() { sfx("press"); setAgain(true); tells("again", litNow(), ""); }
 fun isBack(): Bool { return again() && !litPage().busy && litPage().loads > 1; }
 
@@ -112,12 +112,12 @@ fun Guide(over: fun(): Void): Node {
         <div class={u.part(lit: true)}>
             <h2 class={u.head}>{tr(fr: "Compilée pendant qu’elle chargeait", en: "Compiled while it loaded")}</h2>
             <p class={u.small}>{tr(fr: "LilyFrame a lu le HTML et le CSS de cette page, puis cherché quelles règles vont à chaque élément.", en: "LilyFrame read this page’s HTML and CSS, then worked out which rules apply to each element.")}</p>
-            {if (litPage().first.total > 0) <Figure big={str(litPage().first.ms) + " ms"} about={tr(fr: "de compilation, pour " + str(litPage().first.total) + " éléments", en: "to compile " + str(litPage().first.total) + " elements")}/>}
+            <Figure there={litPage().first.total > 0} big={str(litPage().first.ms) + " ms"} about={tr(fr: "de compilation, pour " + str(litPage().first.total) + " éléments", en: "to compile " + str(litPage().first.total) + " elements")}/>
         </div>
         <div class={u.part(lit: true)}>
             <h2 class={u.head}>{tr(fr: "Gardée pour la prochaine fois", en: "Kept for next time")}</h2>
             <p class={u.small}>{tr(fr: "Ce travail est enregistré. Rechargez la page : ce qui n’a pas changé est repris.", en: "That work is saved. Load the page again and whatever hasn’t changed is reused.")}</p>
-            {if (isBack() && litPage().last.total > 0) <Figure big={str(litPage().last.again) + tr(fr: " sur ", en: " of ") + str(litPage().last.total)} about={tr(fr: "éléments repris. La page est compilée en " + str(litPage().last.ms) + " ms cette fois.", en: "elements reused. The page compiled in " + str(litPage().last.ms) + " ms this time.")}/>}
+            <Figure there={isBack() && litPage().last.total > 0} big={str(litPage().last.again) + tr(fr: " sur ", en: " of ") + str(litPage().last.total)} about={tr(fr: "éléments repris. La page est compilée en " + str(litPage().last.ms) + " ms cette fois.", en: "elements reused. The page compiled in " + str(litPage().last.ms) + " ms this time.")}/>
             <button type="button" class={u.push(quiet: isBack())} onClick={fun(e: Event) { reloads(); }}>{tr(fr: "Recharger la page", en: "Reload the page")}</button>
         </div>
         <div class={u.part(lit: isBack())}>
@@ -146,7 +146,7 @@ export fun Unbound(over: fun(): Void): Node {
             <button type="button" class={u.plus(set: built())} style={late(1150)} aria-label={tr(fr: "Nouvel onglet", en: "New tab")} onClick={fun(e: Event) { opens(); }}><Drawn name="plus"/></button>
         </div>
         <div class={u.bar(set: built())} role="toolbar">
-            <Tool name="back" n={0} says={tr(fr: "Page précédente", en: "Back")} off={!litPage().back && litPage().failed == ""} does={fun() { if (litPage().failed != "") { tells("again", litNow(), ""); } else { tells("back", litNow(), ""); } }}/>
+            <Tool name="back" n={0} says={tr(fr: "Page précédente", en: "Back")} off={!litPage().back && litPage().failed == ""} does={fun() { if (litPage().failed != "") { stays(litNow()); follows(); } else { tells("back", litNow(), ""); } }}/>
             <Tool name="ahead" n={1} says={tr(fr: "Page suivante", en: "Forward")} off={!litPage().ahead} does={fun() { tells("ahead", litNow(), ""); }}/>
             <Tool name="again" n={2} says={tr(fr: "Recharger", en: "Reload")} off={false} does={fun() { reloads(); }}/>
             <div class={u.field(set: built())} style={late(700)}>
