@@ -825,10 +825,18 @@ impl View {
     /// as Chromium's draggable regions.
     pub fn app_regions(&self) -> Vec<TitleRegion> {
         let mut regions = Vec::new();
-        for (n, node) in self.page.nodes.iter().enumerate() {
-            if node.app_region == 0 {
-                continue;
-            }
+        // (Asked at each picture of a page host: an article of some thousands of nodes, which has none, was gone through each time.)
+        let at = (self.subtrees_version, self.page_serial, self.page.nodes.len());
+        let mut kept = self.region_nodes.borrow_mut();
+        if kept.as_ref().is_none_or(|(found_at, _)| *found_at != at) {
+            *kept = Some((at, (0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].app_region != 0).collect()));
+        }
+        debug_assert!(
+            kept.iter().all(|(_, nodes)| (0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].app_region != 0).eq(nodes.iter().copied())),
+            "the regions kept are the page's"
+        );
+        for &n in kept.iter().flat_map(|(_, nodes)| nodes) {
+            let node = &self.page.nodes[n];
             let Some(b) = self.doc.box_of(n) else { continue };
             let dy = self.shift(Some(n));
             let rect = Rect::new(b.x as f32 - self.across(n), b.y as f32 + dy, b.width as f32, b.height as f32);
