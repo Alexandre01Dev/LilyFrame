@@ -3636,6 +3636,42 @@ fn a_form_that_goes_is_told_once_to_the_hosts_script() {
     assert_eq!(w.eval("told.join('; ')"), "true f b; true f null; true f null; false f null");
 }
 
+/// Space clicks a button, a check box, a radio button as it comes up, where it went down; each cancelled, not at all.
+#[test]
+fn space_clicks_as_it_comes_up() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.seen = []; const host = document.body.appendChild(document.createElement('div'));
+         host.innerHTML = '<button id=a>a</button><input type=checkbox id=b><input type=submit id=c><a href=x id=d>d</a><input id=e>';
+         for (const t of ['keydown', 'click', 'change']) host.addEventListener(t, (e) => seen.push(t + (e.isTrusted ? '' : ' untrusted') + ' ' + e.target.id));",
+    );
+    let key = |kind: &str| w.call("__lily_event", &format!(r#"{{"target":"active","type":"{kind}","class":"keyboard","init":{{"key":" ","code":"Space","keyCode":32}}}}"#));
+    let log = || w.eval("seen.splice(0).join('; ')");
+    for (id, then) in [("a", "click a"), ("b", "click b; change b"), ("c", "click c"), ("d", ""), ("e", "")] {
+        w.eval(&format!("document.getElementById('{id}').focus()"));
+        key("keydown");
+        key("keydown");
+        assert_eq!(log(), format!("keydown {id}; keydown {id}"));
+        key("keyup");
+        assert_eq!(log(), then);
+        key("keyup");
+        assert_eq!(log(), "");
+    }
+    // Up elsewhere than it went down; cancelled as it goes down, then as it comes up.
+    w.eval("a.focus()");
+    key("keydown");
+    w.eval("b.focus(); seen.length = 0");
+    key("keyup");
+    for kind in ["keydown", "keyup"] {
+        w.eval(&format!("a.focus(); a.addEventListener('{kind}', (e) => e.preventDefault(), {{ once: true }})"));
+        key("keydown");
+        key("keyup");
+    }
+    assert_eq!(log(), "keydown a; keydown a");
+}
+
 /// Enter in a control, as Chromium 152 has it: its keypress after its keydown, then the change event of what was typed,
 /// then the form's submission by its first submit button (HTML's implicit submission), each trusted.
 #[test]
