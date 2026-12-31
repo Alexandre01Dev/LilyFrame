@@ -16,7 +16,7 @@ const IDLE: Duration = Duration::from_secs(5);
 const LARGE: u64 = 1 << 20;
 
 /// What came of a picture asked for: its pixels, its natural size and its tiles' hashes (none where a texture is always
-/// written whole, off Windows); None for one these threads do not draw (no svg,
+/// written whole: `tiles::wanted`); None for one these threads do not draw (no svg,
 /// one that moves by itself, one naming a picture not given): drawn by the page's thread, as any other.
 pub(super) type Drawn = Option<(Vec<u8>, (u32, u32), Vec<u64>)>;
 
@@ -138,6 +138,6 @@ fn draw(key: &str, pictures: &HashMap<String, Picture>) -> Drawn {
     let given = pictures.clone();
     let render = || svg::with_images(Box::new(move |href| given.get(href).cloned()), || svg::render_in(&text, w, h, vw, vh));
     let rgba = if u64::from(w) * u64::from(h) > LARGE { render() } else { svg::on_this_thread(render) }?;
-    let tiles = if cfg!(windows) { super::tiles::hashes(w, h, &rgba) } else { Vec::new() };
+    let tiles = if super::tiles::wanted() { super::tiles::hashes(w, h, &rgba) } else { Vec::new() };
     Some((rgba, natural, tiles))
 }

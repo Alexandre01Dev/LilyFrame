@@ -4072,7 +4072,13 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
     // (A window of its own too where the engine writes over a texture: what was drawn from it before keeps its pixels.)
-    host.reuses_textures = args.view_out.is_some() || cfg!(windows);
+    host.draws_late = args.view_out.is_some() || cfg!(windows);
+    host.reuses_textures = host.draws_late;
+    #[cfg(target_os = "macos")]
+    if args.view_out.is_none() && host::rewrites_textures(e) {
+        host.reuses_textures = true;
+        lilyframe_host::images::tiles::want();
+    }
     host::share_canvases(e, window);
     host::lend_graphics(e);
     // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
