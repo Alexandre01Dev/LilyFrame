@@ -3,6 +3,7 @@
 #   KIT=<folder>    the engine: froglight, Engine.dylib, quickjs/ and v8/lilyframe_jsbridge.dylib (~/build/lf-kit-release)
 #   OUT=<folder>    where the application and its .zip go                                 (to be given)
 #   ENGINE=<file>   another Engine.dylib than the kit's                                   ($KIT/Engine.dylib)
+#                   ENGINE=linked: the engine is inside LIGHT (FrogLight's cargo feature static-engine), no Engine.dylib is copied
 #   JS=native|quickjs|v8   the visit as native code, with no JavaScript engine (build.sh <folder> native), or a build for the web and the
 #                   engine of the kit that runs it: QuickJS weighs 5 MB, V8 48 MB          (native)
 #   LIGHT=<file>    another FrogLight than the kit's: native pages have WebGL and sounds in one of 31 December 2026 or later   ($KIT/froglight)
@@ -16,7 +17,8 @@ here=$(cd "$(dirname "$0")" && pwd); kit=${KIT:-$HOME/build/lf-kit-release}; out
 name="Bienvenue dans LilyFrame"; id=dev.froglight.bienvenue-dans-lilyframe; app="$out/$name.app"; c="$app/Contents"
 die() { echo "package.sh: $*" >&2; exit 1; }
 if [ "$js" = native ]; then set -- "$site/.lily/froglet/libapp.dylib" "$here/../../scripts/stage-macos-logic.py"; else set -- "$kit/$js/lilyframe_jsbridge.dylib" "$site/main.js"; fi
-for f in "$light" "$engine" "$site/$html" "$@"; do [ -f "$f" ] || die "missing $f"; done
+if [ "$engine" = linked ]; then case " $("$light" --parts 2>/dev/null) " in *" engine "*) ;; *) die "ENGINE=linked, but $light has no engine inside";; esac; else set -- "$engine" "$@"; fi
+for f in "$light" "$site/$html" "$@"; do [ -f "$f" ] || die "missing $f"; done
 if [ "$js" = quickjs ] && [ -f "$site/froglet-vm.js" ]; then die "$site is bytecode run by froglet-vm.js: QuickJS shows 5 pictures of it in 11 seconds. Build the page as plain JavaScript with a frog of 30 December 2026 or later: FROG=\$HOME/.frog/native/bin/frog sh site/bienvenue/build.sh <folder>, then SITE=<folder>"; fi
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 mkdir -p "$out"
@@ -45,8 +47,8 @@ if [ "$js" = native ]; then
 else mkdir -p "$c/Resources"; FROG_ENGINE="$engine" FROG_JSBRIDGE="$kit/$js/lilyframe_jsbridge.dylib" "$light" --site "$page" --page "$html" --app --size 1280x800 --build "$c/Resources/app.lfb"; fi
 mkdir -p "$c/Resources/Licences/LICENSES"
 ln -s ../Resources/app.lfb "$c/MacOS/app.lfb"
-cp "$light" "$c/MacOS/FrogLightApp"; cp "$engine" "$c/MacOS/Engine.dylib"; if [ "$js" != native ]; then cp "$kit/$js/lilyframe_jsbridge.dylib" "$c/MacOS/liblilyframe_jsbridge.dylib"; fi
-chmod 755 "$c"/MacOS/FrogLightApp "$c"/MacOS/*.dylib; chmod 644 "$c/Resources/app.lfb"
+cp "$light" "$c/MacOS/FrogLightApp"; if [ "$engine" != linked ]; then cp "$engine" "$c/MacOS/Engine.dylib"; fi; if [ "$js" != native ]; then cp "$kit/$js/lilyframe_jsbridge.dylib" "$c/MacOS/liblilyframe_jsbridge.dylib"; fi
+find "$c/MacOS" -type f -exec chmod 755 {} +; chmod 644 "$c/Resources/app.lfb"
 
 # 3. The libraries that are not the system's (Homebrew's libpng and Brotli) come along; each one is then looked for beside the others.
 code() { find "$c/MacOS" "$c/Frameworks" -type f; }
