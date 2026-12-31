@@ -17,6 +17,9 @@ use crate::text::{LineHeight, TextIndent, TextStyle, TextWrap};
 
 const NONE: u32 = u32::MAX;
 
+/// The key of a style in no chain (`StyleTable::set`): no slot but its own finds it.
+const LOOSE: u64 = 0;
+
 /// The fewest distinct styles a table holds before `compact` renumbers them.
 const COMPACT_MIN: usize = 1024;
 
@@ -31,6 +34,8 @@ pub(crate) struct StyleTable {
     next: Vec<u32>,
     /// The first distinct style of each key (a fingerprint; equal keys are told apart by `==`).
     heads: Keys,
+    /// Each distinct style's key, as its chain has it, or `LOOSE`.
+    keys: Vec<u64>,
     /// Styles no slot uses, out of their chains, to be made again.
     free: Vec<u32>,
     /// Styles whose last slot left during this batch: still findable until `settle`. Each id once, however often it is
@@ -76,7 +81,7 @@ pub fn chain_steps() -> u64 {
 fn key(style: &Style) -> u64 {
     let mut print = Fingerprint::new();
     print.style(style);
-    print.finish()
+    print.finish().max(LOOSE + 1)
 }
 
 /// A style's fields as words, two of them mixed at a time by one multiplication, its two halves folded together (as
@@ -561,6 +566,7 @@ impl StyleTable {
         super::give_back(&mut self.unique);
         super::give_back(&mut self.counts);
         super::give_back(&mut self.next);
+        super::give_back(&mut self.keys);
         super::give_back(&mut self.queued);
         let room = self.unique.capacity();
         self.free.shrink_to(room);
@@ -574,11 +580,23 @@ impl StyleTable {
         Ok(())
     }
 
-    /// The slot's style replaced (a restyle).
+    /// The slot's style replaced (a restyle). One no other slot has that changes its transformation alone (an animated
+    /// box's, at each frame) is written over, and is in no chain from then on: finding it a place among the others each time,
+    /// and taking it out again, was a quarter of the frame of a hundred boxes that turn.
     pub(crate) fn set(&mut self, index: usize, style: Style) -> Result<(), RetainedError> {
         let old = self.ids[index];
-        if self.unique[old as usize] == style {
+        let at = old as usize;
+        if self.unique[at] == style {
             return Ok(());
+        }
+        if self.counts[at] == 1 && !self.queued[at] && style.transform.is_some() && self.unique[at].transform.is_some() {
+            let before = self.unique[at];
+            if (Style { transform: before.transform, ..style }) == before {
+                self.unlink(old);
+                self.keys[at] = LOOSE;
+                self.unique[at] = style;
+                return Ok(());
+            }
         }
         let id = self.intern(style)?;
         self.ids[index] = id;
@@ -649,11 +667,14 @@ impl StyleTable {
         let kept = unique.len();
         let mut next = vec![NONE; kept];
         let mut heads = Keys::with_capacity_and_hasher(kept, Default::default());
+        let mut keys = Vec::with_capacity(kept);
         for id in 0..kept {
             let k = key(&unique[id]);
             next[id] = heads.get(&k).copied().unwrap_or(NONE);
             heads.insert(k, id as u32);
+            keys.push(k);
         }
+        self.keys = keys;
         (self.unique, self.counts, self.next, self.heads) = (unique, counts, next, heads);
         self.queued = vec![false; kept];
         // (Room for every id in the release and free lists, as `intern` keeps: releasing allocates nothing.)
@@ -693,6 +714,7 @@ impl StyleTable {
             + vec(&self.unique)
             + vec(&self.counts)
             + vec(&self.next)
+            + vec(&self.keys)
             + vec(&self.free)
             + vec(&self.released)
             + vec(&self.queued)
@@ -728,6 +750,7 @@ impl StyleTable {
             Some(id) => {
                 self.unique[id as usize] = style;
                 self.counts[id as usize] = 1;
+                self.keys[id as usize] = k;
                 id
             }
             None => {
@@ -735,6 +758,7 @@ impl StyleTable {
                 self.unique.try_reserve(1).map_err(failed)?;
                 self.counts.try_reserve(1).map_err(failed)?;
                 self.next.try_reserve(1).map_err(failed)?;
+                self.keys.try_reserve(1).map_err(failed)?;
                 self.queued.try_reserve(1).map_err(failed)?;
                 self.released
                     .try_reserve(self.unique.len() + 1 - self.released.len())
@@ -746,6 +770,7 @@ impl StyleTable {
                 self.unique.push(style);
                 self.counts.push(1);
                 self.next.push(NONE);
+                self.keys.push(k);
                 self.queued.push(false);
                 id
             }
@@ -788,7 +813,11 @@ impl StyleTable {
             let found = self.find(style, key(style));
             if free[id] {
                 assert_ne!(found, Some(id as u32), "free style {id} still in its chain");
+            } else if self.keys[id] == LOOSE {
+                assert_eq!(self.counts[id], 1, "loose style {id} shared");
+                assert_ne!(found, Some(id as u32), "loose style {id} in a chain");
             } else if self.counts[id] > 0 {
+                assert_eq!(self.keys[id], key(style), "the key of style {id}");
                 assert_eq!(found, Some(id as u32), "live style {id} not found by its key");
             }
         }
@@ -796,7 +825,10 @@ impl StyleTable {
 
     /// Takes a distinct style out of its key's chain.
     fn unlink(&mut self, id: u32) {
-        let k = key(&self.unique[id as usize]);
+        let k = self.keys[id as usize];
+        if k == LOOSE {
+            return;
+        }
         let Some(&head) = self.heads.get(&k) else {
             return;
         };
@@ -868,6 +900,44 @@ mod tests {
         table.settle();
         table.verify();
         assert_eq!((rgba(&table, 1), rgba(&table, 3), rgba(&table, 4)), (Some(1), Some(5), Some(6)));
+    }
+
+    /// A style of one slot whose transformation alone changes stays where it is, found by no other; any other change of it, a
+    /// rollback, and a second slot that comes to the same style, share and free as ever.
+    #[test]
+    fn a_moving_box_s_style_is_written_over() {
+        let moved = |rgba: u32, x: f64| Style { transform: Some(Transform { e: x, ..Transform::IDENTITY }), ..colored(rgba) };
+        let mut table = StyleTable::default();
+        table.push(moved(1, 1.0)).unwrap();
+        table.push(moved(1, 1.0)).unwrap();
+        table.settle();
+        // Shared: found a place of its own first.
+        table.set(0, moved(1, 2.0)).unwrap();
+        table.settle();
+        table.verify();
+        assert_eq!(table.distinct(), 2);
+        for step in 3..9 {
+            table.set(0, moved(1, step.into())).unwrap();
+            table.settle();
+            table.verify();
+        }
+        assert_eq!((table.distinct(), table.get(0).unwrap().transform.unwrap().e), (2, 8.0));
+        // The other comes to the same style: not shared with the loose one, both read right.
+        table.set(1, moved(1, 8.0)).unwrap();
+        table.settle();
+        table.verify();
+        assert_eq!(table.get(0), table.get(1));
+        // Put back as before the batch, then restyled otherwise, then let go.
+        table.restore(0, moved(1, 7.0));
+        table.settle();
+        table.verify();
+        table.set(0, moved(2, 7.0)).unwrap();
+        table.settle();
+        table.verify();
+        assert!(table.release_slot(0, Style::default()).is_some());
+        table.settle();
+        table.verify();
+        assert_eq!(table.distinct(), 2);
     }
 
     /// The slots taken out let their styles go (`release_slot`); once most distinct styles are free, `compact` numbers
