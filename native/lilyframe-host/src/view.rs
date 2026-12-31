@@ -290,7 +290,8 @@ pub trait Host: Textures {
         true
     }
     /// A decoded picture under `key`, in place of the one there: a host whose GPU reads its surface copies nothing.
-    fn picture_texture(&mut self, key: &str, picture: &dyn crate::media::player::Picture) -> u32 {
+    /// (Shared: one its GPU still reads is kept.)
+    fn picture_texture(&mut self, key: &str, picture: &std::sync::Arc<dyn crate::media::player::Picture>) -> u32 {
         let (w, h) = picture.size();
         picture.rgba().map_or(0, |rgba| self.replace_texture(key, w, h, &rgba))
     }

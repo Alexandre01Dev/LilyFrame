@@ -90,6 +90,9 @@ pub struct EngineHost<'a> {
     films: HashMap<String, (u32, (u32, u32))>,
     #[cfg(target_os = "macos")]
     planes: Option<Option<crate::media::gl::Planes>>,
+    /// The same pass on Metal, made at the first one; None inside where the engine shows no surface.
+    #[cfg(target_os = "macos")]
+    films_on_metal: Option<Option<crate::media::metal::Films>>,
 }
 
 /// What was written in an image's texture: its size, and the hashes of its tiles where they were given (`images::tiles`).
@@ -364,6 +367,8 @@ impl<'a> EngineHost<'a> {
             films: HashMap::new(),
             #[cfg(target_os = "macos")]
             planes: None,
+            #[cfg(target_os = "macos")]
+            films_on_metal: None,
         }
     }
 
@@ -872,6 +877,10 @@ impl Textures for EngineHost<'_> {
             crate::media::gl::delete(texture);
         }
         #[cfg(target_os = "macos")]
+        if let Some(films) = self.films_on_metal.as_mut().and_then(Option::as_mut) {
+            films.forget(key);
+        }
+        #[cfg(target_os = "macos")]
         self.surfaces.leave(key, true);
         if let Some(old) = self.textures.remove(key)
             && old != 0
@@ -1016,30 +1025,39 @@ impl EngineHost<'_> {
     }
 }
 
-impl Host for EngineHost<'_> {
-    #[cfg(target_os = "macos")]
-    fn shared_texture(&mut self, key: &str, width: u32, height: u32, given: &SharedTexture, changed: bool) -> u32 {
+#[cfg(target_os = "macos")]
+impl EngineHost<'_> {
+    /// The texture of a surface of this process, the picture under `key` from now on; `changed`: drawn again since it was
+    /// last shown. None where the engine opens none.
+    fn show_surface(&mut self, key: &str, size: (u32, u32), given: &SharedTexture, changed: bool) -> Option<u32> {
         // (Its pixels, when it was shown by them before.)
         if let Some(old) = self.textures.remove(key) {
             // SAFETY: a texture this host made; the draw list being made no longer uses it.
             unsafe { (self.e.texture_delete)(old, self.window) };
         }
-        let (e, size) = (self.e, (width, height));
-        let Some(texture) = self.surfaces.show(key, size, given, || crate::canvas_surfaces::open(e, given.handle, size)) else {
-            // (Its pixels from the next one on.)
-            no_shared_canvases();
-            return 0;
-        };
+        let e = self.e;
+        let texture = self.surfaces.show(key, size, given, || crate::canvas_surfaces::open(e, given.handle, size))?;
         if changed {
             // (The same texture, another picture: the frame is drawn, as `upload` says.)
             self.rewrites += 1;
             if let Some(wait) = self.e.optional.engine_wait_shared_event {
                 // SAFETY: the engine's export on its thread; an event that lives as long as the process, and that reaches
-                // the value whatever happens (graphic-angle's `event.rs`).
+                // the value whatever happens (graphic-angle's `event.rs`, media/metal.rs).
                 unsafe { wait(given.ready.0 as *mut std::ffi::c_void, given.ready.1) };
             }
         }
-        texture
+        Some(texture)
+    }
+}
+
+impl Host for EngineHost<'_> {
+    #[cfg(target_os = "macos")]
+    fn shared_texture(&mut self, key: &str, width: u32, height: u32, given: &SharedTexture, changed: bool) -> u32 {
+        self.show_surface(key, (width, height), given, changed).unwrap_or_else(|| {
+            // (Its pixels from the next one on.)
+            no_shared_canvases();
+            0
+        })
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1436,13 +1454,24 @@ impl Host for EngineHost<'_> {
     }
 
     #[cfg(target_os = "macos")]
-    fn picture_texture(&mut self, key: &str, picture: &dyn lilyframe_host::media::player::Picture) -> u32 {
+    fn picture_texture(&mut self, key: &str, picture: &std::sync::Arc<dyn lilyframe_host::media::player::Picture>) -> u32 {
         let size = picture.size();
         let (texture, was) = self.films.get(key).copied().unwrap_or_default();
-        if let Some(texture) = self.planes.get_or_insert_with(crate::media::gl::Planes::new).as_ref().and_then(|p| p.draw(picture, texture, was == size)) {
+        if let Some(texture) = self.planes.get_or_insert_with(crate::media::gl::Planes::new).as_ref().and_then(|p| p.draw(&**picture, texture, was == size)) {
             self.films.insert(key.to_owned(), (texture, size));
             self.rewrites += 1;
             return texture;
+        }
+        // (FROGLIGHT_VIDEO_CPU=1: its pixels copied, to compare.)
+        let shows = self.e.optional.engine_wait_shared_event.is_some() && std::env::var_os("FROGLIGHT_VIDEO_CPU").is_none();
+        if let Some(films) = self.films_on_metal.get_or_insert_with(|| shows.then(crate::media::metal::Films::new).flatten())
+            && let Some(given) = films.draw(key, picture)
+        {
+            if let Some(texture) = self.show_surface(key, size, &given, true) {
+                return texture;
+            }
+            // (An engine that opens no surface: none from now on.)
+            self.films_on_metal = Some(None);
         }
         picture.rgba().map_or(0, |rgba| self.replace_texture(key, size.0, size.1, &rgba))
     }
