@@ -82,6 +82,21 @@ fn a_pages_module_scripts_that_fail_leave_the_next_ones_running() {
     assert_eq!(imports(&w, &["b", "c"]), format!("\"{FAILED} | came c | c,inline c\""), "{:?}", w.host.console);
 }
 
+/// The console says which module did not come and which script does not run for it, once for each script; nothing of an
+/// import() that fails, which its caller is told, nor of a script whose modules all came.
+#[test]
+fn a_module_that_does_not_come_is_said_with_the_script_it_stops() {
+    let w = page_with(&[module("a", &["b"]), module("b", &["missing"]), module("c", &[])]);
+    w.eval(
+        "for (const n of ['a', 'c']) { const s = document.createElement('script'); s.type = 'module'; s.src = './' + n + '.js'; document.body.append(s); } \
+         const s = document.createElement('script'); s.type = 'module'; s.textContent = `import './b.js'; log.push('inline')`; document.body.append(s); ''",
+    );
+    assert_eq!(imports(&w, &["c", "b"]), format!("\"came c | {FAILED} | c\""), "{:?}", w.host.console);
+    let said: Vec<&String> = w.host.console.iter().filter(|l| l.contains("missing.js")).collect();
+    let of = |script: &str| said.iter().filter(|l| l.contains("Failed to load the module https://net.test/app/missing.js") && l.contains(script)).count();
+    assert_eq!((said.len(), of("script ./a.js that imports it"), of("inline script that imports it")), (2, 1, 1), "{said:?}");
+}
+
 /// A module of the failed graph that needs nothing missing is imported by itself, and runs once.
 #[test]
 fn a_module_that_came_for_a_failed_import_runs_when_it_is_asked_for() {
