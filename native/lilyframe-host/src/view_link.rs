@@ -458,6 +458,13 @@ struct Inbox {
     closed: bool,
 }
 
+static ON_PICTURE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// `came` is called from now on, on the link's thread, when a page's picture is there to be taken, before the loop is woken.
+pub fn on_picture(came: fn()) {
+    let _ = ON_PICTURE.set(came);
+}
+
 /// One end of a view link: what it sends is queued for its writing thread (never waited on), what it receives is
 /// read by its reading thread, which wakes the host's loop (`plugins::wake`, or the loop alone: `kind::only_taken`); the
 /// loop takes it (`take`).
@@ -494,6 +501,7 @@ impl Channel {
             loop {
                 let frame = read_limited(&mut reader);
                 let taken = matches!(&frame, Ok(Some((k, _))) if kind::only_taken(*k));
+                let picture = matches!(&frame, Ok(Some((kind::FRAME, _))));
                 let mut inbox = read.lock().unwrap_or_else(|e| e.into_inner());
                 match frame {
                     Ok(Some(f)) => {
@@ -511,6 +519,9 @@ impl Channel {
                     }
                 }
                 drop(inbox);
+                if picture && let Some(shown) = ON_PICTURE.get() {
+                    shown();
+                }
                 if taken {
                     crate::pty::wake_host_loop();
                 } else {

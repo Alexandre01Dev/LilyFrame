@@ -290,6 +290,8 @@ pub struct Parts {
     /// Whether anything in it may name an element (`url(#…)`, `href`).
     names: bool,
     reach: Vec<(Reach, u32)>,
+    /// All of it.
+    whole: Reach,
 }
 
 impl Parts {
@@ -299,12 +301,18 @@ impl Parts {
         let (fit, viewport) = super::box_fit(&root, width, height)?;
         let rules = super::rules(&root);
         let mut reach = Vec::new();
+        let whole;
         {
             let ids = super::ids(&root);
             let context = Context::new(&root, &rules, &ids, (0, 0), 0..0, 0);
-            context.reaches(&root, &Paint::initial(), &fit, viewport, 0, &mut reach);
+            whole = context.reaches(&root, &Paint::initial(), &fit, viewport, 0, &mut reach);
         }
-        Some(Parts { rules, fit, viewport, names: svg.contains("url(") || svg.contains("href"), reach, root })
+        Some(Parts { rules, fit, viewport, names: svg.contains("url(") || svg.contains("href"), reach, whole, root })
+    }
+
+    /// The least and the most of where it may take the pointer, in CSS pixels from its box's corner: `at` has nothing out of it.
+    pub fn whole(&self) -> [f32; 4] {
+        self.whole
     }
 
     /// The element at a point of the box: its place among the drawing's elements, in their order in the text (the svg's own is

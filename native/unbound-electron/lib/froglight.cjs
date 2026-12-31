@@ -165,7 +165,9 @@ function windowEnv(base, { token, engine, bridge, jsFlags = '' }, host = process
   if (bridge) env.FROG_JSBRIDGE = bridge;
   // The page's scripts run unbounded (no memory budget, no slice limit), as an Electron renderer's.
   if (env.LFJS_MEMORY_MB === undefined) env.LFJS_MEMORY_MB = '0';
-  if (env.LFJS_BUDGET_MS === undefined) env.LFJS_BUDGET_MS = '0';
+  // (Whatever limit the environment says: it is of the window that starts this one, a packaged application's for its own page,
+  // and would cut the longer scripts of every site shown from it. UNBOUND_ELECTRON_BUDGET_MS is for this one.)
+  env.LFJS_BUDGET_MS = env.UNBOUND_ELECTRON_BUDGET_MS || '0';
   // The app's V8 flags (Electron's --js-flags) for the page's V8, after any the environment already gives the bridge.
   const flags = [env.LFJS_V8_FLAGS, jsFlags].filter(Boolean).join(' ').trim();
   if (flags) env.LFJS_V8_FLAGS = flags;
