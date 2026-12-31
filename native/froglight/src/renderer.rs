@@ -2825,17 +2825,20 @@ fn write_blur_pass_at(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32,
 }
 
 /// A turned image as a 3 by 3 grid: its inside as it is, and a ring `half` physical pixels (before the matrix) each side
-/// of its edges whose alpha goes from its own to none outwards, sampling its edge texels (its UVs clamped to its own).
+/// of its edges whose alpha goes from its own to none outwards, sampling its edge texels alone: from half a pixel inside, their
+/// middle for a picture drawn a pixel to a pixel. (A texture is repeated: at its very edge a texel is mixed with the opposite
+/// one. A triangle's shape, empty at its top and full at its bottom, had a line along its top.)
 fn write_feathered(v: &mut Vec<f32>, item: &Item, scale: f32, half: f32) {
     let (x0, y0) = (item.rect.x * scale, item.rect.y * scale);
     let (x1, y1) = ((item.rect.x + item.rect.w) * scale, (item.rect.y + item.rect.h) * scale);
     let (w, h) = (x1 - x0, y1 - y0);
     let (hx, hy) = (half.min(w / 4.0), half.min(h / 4.0));
-    let xs = [x0 - hx, x0 + hx, x1 - hx, x1 + hx];
-    let ys = [y0 - hy, y0 + hy, y1 - hy, y1 + hy];
+    let (inside_x, inside_y) = (half.max(0.5).min(w / 4.0), half.max(0.5).min(h / 4.0));
+    let xs = [x0 - hx, x0 + inside_x, x1 - inside_x, x1 + hx];
+    let ys = [y0 - hy, y0 + inside_y, y1 - inside_y, y1 + hy];
     let (ua, va, ub, vb) = (item.uv.x, item.uv.y, item.uv.x + item.uv.w, item.uv.y + item.uv.h);
-    let fx = |a: usize| if w > 0.0 { ((xs[a] - x0) / w).clamp(0.0, 1.0) } else { 0.0 };
-    let fy = |b: usize| if h > 0.0 { ((ys[b] - y0) / h).clamp(0.0, 1.0) } else { 0.0 };
+    let fx = |a: usize| if w > 0.0 { (xs[a.clamp(1, 2)] - x0) / w } else { 0.0 };
+    let fy = |b: usize| if h > 0.0 { (ys[b.clamp(1, 2)] - y0) / h } else { 0.0 };
     // The quad's colour where the corner falls (inside it), its alpha none on the outer ring.
     let at = |a: usize, b: usize| {
         let outside = a == 0 || a == 3 || b == 0 || b == 3;
@@ -3054,6 +3057,36 @@ mod sheet_tests {
 
     fn thing(begin: usize, w: i32, h: i32) -> (usize, Apart) {
         (begin, Apart { number: begin as u32 + 1, x: 0, y: 0, w, h, u: 0, v: 0 })
+    }
+
+    /// A turned picture's edge is mixed with nothing of its opposite one, whatever it is stretched by: none of its corners is
+    /// nearer than half a texel to its texture's edge (which repeats). Its size on the page is what it was.
+    #[test]
+    fn a_turned_pictures_edges_take_nothing_from_the_opposite_ones() {
+        let item = Item {
+            kind: ItemKind::Image,
+            rgba: 0xFFFF_FFFF,
+            rect: Rect::new(10.0, 20.0, 40.0, 30.0),
+            uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+            radius: 0.0,
+            bottom_radius: 0.0,
+            thickness: 0.0,
+            texture: 1,
+            clip: -1,
+            matrix: 1,
+        };
+        for stretch in [0.3f32, 1.0, 1.4, 6.0] {
+            let mut v = Vec::new();
+            super::write_feathered(&mut v, &item, 2.0, 0.5 / stretch);
+            assert_eq!(v.len(), super::FEATHER_QUADS * 32);
+            for quad in v.chunks_exact(32) {
+                for (at, size) in [(quad[4], 80.0f32), (quad[6], 80.0), (quad[5], 60.0), (quad[7], 60.0)] {
+                    assert!(at * size >= 0.499 && at * size <= size - 0.499, "stretched {stretch}: a corner {} texels in", at * size);
+                }
+            }
+            let (left, right) = (v.chunks_exact(32).map(|q| q[0]).fold(f32::MAX, f32::min), v.chunks_exact(32).map(|q| q[2]).fold(f32::MIN, f32::max));
+            assert!((left - (20.0 - 0.5 / stretch)).abs() < 1e-3 && (right - (100.0 + 0.5 / stretch)).abs() < 1e-3, "stretched {stretch}: {left} to {right}");
+        }
     }
 
     #[test]
