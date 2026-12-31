@@ -440,6 +440,7 @@ unsafe extern "C" {
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     fn waitid(kind: u32, id: u32, info: *mut SigInfo, options: i32) -> i32;
     fn kqueue() -> i32;
+    fn proc_pid_rusage(pid: i32, kind: i32, said: *mut c_void) -> i32;
     fn kevent(queue: i32, changes: *const KEvent, n: i32, events: *mut KEvent, room: i32, timeout: *const c_void) -> i32;
     fn fcntl(fd: i32, command: i32, ...) -> i32;
     fn posix_spawn(
@@ -681,9 +682,51 @@ impl Fonts {
     }
 }
 
+/// How much memory the process of a page takes, looked at from outside: the system holds a process to no limit of ours, and
+/// what a page makes its own process count is a page's word. Often while it works, twice a second while it rests.
+struct Weight {
+    pid: i32,
+    /// The processor's time it had taken at the last look, and when that was.
+    worked: u64,
+    at: Instant,
+    next: Duration,
+}
+
+impl Weight {
+    /// (A heavy site, a player of films with its page, held 490 MB.)
+    const MOST: u64 = if cfg!(test) { 64 << 20 } else { 1 << 30 };
+    const SOON: Duration = Duration::from_millis(50);
+    const LATE: Duration = Duration::from_millis(500);
+
+    fn of(pid: i32) -> Weight {
+        Weight { pid, worked: 0, at: Instant::now(), next: Weight::SOON }
+    }
+
+    /// Its processor time (in the clock's own ticks) and the memory it holds, as the system counts them.
+    fn read(pid: i32) -> Option<(u64, u64)> {
+        // (rusage_info_v0: a name of 16 bytes, then ten numbers, of which its user and system times are the first two and
+        // its footprint the eighth.)
+        let mut said = [0u64; 12];
+        // SAFETY: room for the 96 bytes of that kind, 0.
+        (unsafe { proc_pid_rusage(pid, 0, said.as_mut_ptr().cast()) } == 0).then(|| (said[2] + said[3], said[9]))
+    }
+
+    /// Why the process is to be ended, if it holds too much.
+    fn look(&mut self) -> Option<String> {
+        if self.at.elapsed() < self.next {
+            return None;
+        }
+        let (worked, held) = Weight::read(self.pid)?;
+        // (Any work at all: a page that takes memory works for it.)
+        self.next = if worked > self.worked { Self::SOON } else { (self.next * 2).min(Self::LATE) };
+        (self.worked, self.at) = (worked, Instant::now());
+        (held > Self::MOST).then(|| format!("the page took more memory than it may have: {} MB", held >> 20))
+    }
+}
+
 /// Reads the error pipe until the process ends: its last bytes. Not until the pipe is closed: a program the application
 /// starts on another thread at the wrong moment may have it open for as long as it lives. Meanwhile it has an eye on the
-/// fonts, and gives `end` the reason to end the process.
+/// fonts and on the memory, and gives `end` the reason to end the process.
 fn last_words(pid: i32, errors: &mut std::io::PipeReader, fonts: &mut Fonts, end: impl Fn(String)) -> Vec<u8> {
     const KEPT: usize = 4 << 10;
     const F_SETFL: i32 = 4;
@@ -732,11 +775,13 @@ fn last_words(pid: i32, errors: &mut std::io::PipeReader, fonts: &mut Fonts, end
         if let Some(folder) = &fonts.open {
             change(folder.as_raw_fd() as usize, VNODE, ADD | CLEAR, WRITTEN);
         }
+        let mut weight = Weight::of(pid);
         loop {
             let mut event = KEvent { ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: std::ptr::null_mut() };
             // (A timespec: seconds and nanoseconds.)
-            let limit = fonts.next.map(|next| [next.as_secs() as i64, i64::from(next.subsec_nanos())]);
-            let limit = limit.as_ref().map_or(std::ptr::null(), |limit| limit.as_ptr().cast());
+            let next = fonts.next.map_or(weight.next, |next| next.min(weight.next));
+            let limit = [next.as_secs() as i64, i64::from(next.subsec_nanos())];
+            let limit = limit.as_ptr().cast();
             // SAFETY: room for one event; the limit lives until the end of the call.
             let got = unsafe { kevent(queue, std::ptr::null(), 0, &mut event, 1, limit) };
             if got < 0 && std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
@@ -745,7 +790,10 @@ fn last_words(pid: i32, errors: &mut std::io::PipeReader, fonts: &mut Fonts, end
             if got < 0 || event.filter == PROCESS {
                 break;
             }
-            if got == 0 || event.filter == VNODE {
+            if let Some(why) = weight.look() {
+                end(why);
+            }
+            if event.filter == VNODE || got == 0 && fonts.next.is_some() {
                 if let Some(why) = fonts.look() {
                     end(why);
                 }
@@ -862,6 +910,19 @@ mod tests {
         refused("this machine", std::net::TcpStream::connect(("127.0.0.1", port)).map(|_| ()));
         refused("a server", std::net::TcpListener::bind("127.0.0.1:0").map(|_| ()));
         println!("as the wall says");
+    }
+
+    #[test]
+    fn a_process_that_takes_too_much_memory_is_seen() {
+        let me = std::process::id() as i32;
+        let (worked, held) = Weight::read(me).unwrap();
+        assert!(worked > 0 && held > 1 << 20, "{worked} {held}");
+        let mut weight = Weight { next: Duration::ZERO, ..Weight::of(me) };
+        let more = vec![1u8; Weight::MOST as usize + (16 << 20)];
+        assert!(weight.look().is_some_and(|why| why.contains("more memory")), "{}", more.len());
+        // Not looked at again at once; and nothing is said of a process that is over.
+        assert!(weight.look().is_none() && weight.next == Weight::SOON);
+        assert!(Weight { next: Duration::ZERO, ..Weight::of(i32::MAX) }.look().is_none());
     }
 
     #[test]

@@ -299,6 +299,13 @@ impl Site {
         }
     }
 
+    /// An address the page there wanted in a window of its own (`Said::Open`), in its place: the page asks for it, not the
+    /// application, whose word would have another site's strictest cookies sent.
+    pub fn follows(&mut self, address: &str) {
+        (self.ours, self.meant, self.hurried, self.into) = (false, true, 0, Into::Next);
+        self.go(Visit { address: address.to_owned(), from: Some(self.here), form: None });
+    }
+
     /// What the user does, as froglight itself takes it.
     pub fn input(&mut self, input: Input) {
         if let Some(host) = self.host.as_ref().filter(|_| self.open) {

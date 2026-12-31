@@ -5521,7 +5521,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     let message = format!("froglight\n{}", lilyframe_host::froglet::frame_message("message", "sites", &word));
                     let _ = of_page!(scripts.post_message(w, &mut view, &message));
                 }
-                dirty = true;
+                settle = settle.max(1);
             }
         }
         #[cfg(windows)]

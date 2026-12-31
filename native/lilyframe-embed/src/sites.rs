@@ -112,9 +112,11 @@ impl Page {
                 Said::Compiled(compiled) => news.push(News::Compiled(compiled)),
                 Said::LoadFailed(why) => news.push(News::Failed(why)),
                 Said::Cursor(cursor) => news.push(News::Cursor(cursor)),
-                // (A link for another window: this one goes there, by its own rules.)
+                // (A link for another window, after a press of the user's: this one goes there. Mail and the like open nothing.)
                 Said::Open(address) => {
-                    self.open(&address);
+                    if crate::web::is_address(&address) {
+                        self.site.follows(&address);
+                    }
                 }
                 Said::Document(_) | Said::Navigate(_) | Said::Loaded(_) | Said::Caret(_) | Said::Clipboard(_) | Said::Console(..) => {}
             }

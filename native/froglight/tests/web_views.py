@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from urllib.parse import quote
 
 RED, BLUE, GREEN = (255, 0, 0), (0, 0, 255), (0, 128, 0)
 PAGE = '''<!doctype html><title>Theirs</title><style>html,body{margin:0;height:100%;background:rgb(255,0,0)}</style>
@@ -19,7 +20,9 @@ PAGE = '''<!doctype html><title>Theirs</title><style>html,body{margin:0;height:1
 const say = (what, value) => fetch('/said?' + what + '=' + encodeURIComponent(value));
 say('has', Object.keys(globalThis).filter((k) => /lily|frog|electron|require|process/i.test(k)).join());
 say('send', typeof globalThis.send + ' ' + typeof globalThis.lilyframe);
-document.cookie = 'a=1';
+document.cookie = 'strict=1; SameSite=Strict';
+const asked = new URLSearchParams(location.search).get('opens');
+addEventListener('click', () => { if (asked) window.open(asked, '_blank'); });
 addEventListener('mousedown', (e) => { document.body.style.background = 'rgb(0,128,0)'; say('pressed', e.clientX + ',' + e.clientY); });
 </script>'''
 
@@ -28,11 +31,12 @@ class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self):
-        self.seen, server = [], self
+        self.seen, self.cookies, server = [], [], self
 
         class Answers(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 server.seen.append(self.path)
+                server.cookies.append((self.path, self.headers.get('Cookie', '')))
                 body = b'' if self.path.startswith('/said') else PAGE.encode()
                 self.send_response(200)
                 for name, value in (('Content-Type', 'text/html'), ('Content-Length', len(body))):
@@ -45,8 +49,8 @@ class Server(http.server.ThreadingHTTPServer):
         super().__init__(('127.0.0.1', 0), Answers)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
-    def at(self, path='/'):
-        return f'http://127.0.0.1:{self.server_port}{path}'
+    def at(self, path='/', host='127.0.0.1'):
+        return f'http://{host}:{self.server_port}{path}'
 
 
 def pixel(path, x, y):
@@ -90,6 +94,17 @@ def main(program, page):
         assert '/said?pressed=20%2C20' in server.seen, server.seen
         # It has nothing of ours.
         assert '/said?has=' in server.seen and '/said?send=undefined%20undefined' in server.seen, server.seen
+
+        # What it opens in a window comes in its place, asked for by the page: the other site's strict cookie does not go with it.
+        server = Server()
+        there = server.at('/last', 'localhost')
+        other = server.at('/other?opens=' + quote(there, safe=''))
+        first = server.at('/first?opens=' + quote(other, safe=''), 'localhost')
+        text, heard = run(first, '--web-views-near', '--wait', '2500', '--click', '60,80', '--wait', '2500', '--click', '60,80', '--wait', '2500')
+        sent = [cookie for path, cookie in server.cookies if path == '/last']
+        assert len(sent) == 1 and 'strict' not in sent[0], (sent, text)
+        assert any('strict' in cookie for path, cookie in server.cookies if path.startswith('/said')), server.cookies
+        assert heard[-1]['url'] == there and heard[-1]['back'] is True, heard
 
         # Turned, it takes no pointer: our page does.
         server = Server()
