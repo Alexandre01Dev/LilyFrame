@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes « Bienvenue dans LilyFrame.app », an application for a Mac (arm64) that has nothing installed, its .zip, and checks both: sh site/bienvenue/package.sh
+# Makes « Welcome to LilyFrame.app », an application for a Mac (arm64) that has nothing installed, its .zip, and checks both: sh site/bienvenue/package.sh
 #   KIT=<folder>    the engine: froglight, Engine.dylib, quickjs/ and v8/lilyframe_jsbridge.dylib (~/build/lf-kit-release)
 #   OUT=<folder>    where the application and its .zip go                                 (to be given)
 #   ENGINE=<file>   another Engine.dylib than the kit's                                   ($KIT/Engine.dylib)
@@ -14,7 +14,7 @@
 # Nothing is compiled and nothing is downloaded. It replaces only an application it made itself.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); kit=${KIT:-$HOME/build/lf-kit-release}; out=${OUT:?the folder to write}; engine=${ENGINE:-$kit/Engine.dylib}; js=${JS:-native}; light=${LIGHT:-$kit/froglight}; max=${MAX:-30}; built=$here/built; html=index.html; if [ "$js" = native ]; then built=$here/built/native/dist; html=app.html; fi; site=${SITE:-$built}; sign=${SIGN:--}; rev=${REV:-main}
-name="Bienvenue dans LilyFrame"; id=dev.froglight.bienvenue-dans-lilyframe; app="$out/$name.app"; c="$app/Contents"
+name="Welcome to LilyFrame"; id=dev.froglight.welcome-to-lilyframe; app="$out/$name.app"; c="$app/Contents"
 die() { echo "package.sh: $*" >&2; exit 1; }
 if [ "$js" = native ]; then set -- "$site/.lily/froglet/libapp.dylib" "$here/../../scripts/stage-macos-logic.py"; else set -- "$kit/$js/lilyframe_jsbridge.dylib" "$site/main.js"; fi
 if [ "$engine" = linked ]; then case " $("$light" --parts 2>/dev/null) " in *" engine "*) ;; *) die "ENGINE=linked, but $light has no engine inside";; esac; else set -- "$engine" "$@"; fi
@@ -120,6 +120,6 @@ codesign --verify --deep --strict "$app" || die "the signature is not valid"
 code | while IFS= read -r f; do links "$f" | grep -v -E '^(/usr/lib/|/System/|@loader_path/)' && die "$(basename "$f") needs a file from outside" || true; done
 if LC_ALL=C grep -r -a -l -e '/Users/' "$app" "$page"; then die "a folder of this machine is named in the files above"; fi
 bytes=$(find "$app" -type f -exec stat -f %z {} + | awk '{n+=$1} END{print n}'); [ "$bytes" -le $((max * 1000000)) ] || die "$bytes bytes: more than $max MB"
-zip="$out/bienvenue-lilyframe-macos-arm64.zip"; rm -f "$zip"; ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$zip"
+zip="$out/welcome-to-lilyframe-macos-arm64.zip"; rm -f "$zip"; ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$zip"
 echo "$app: $bytes bytes ($(stat -f %z "$zip") zipped), macOS $oldest or later, signed by: $sign"
 shasum -a 256 "$zip" "$c/MacOS/FrogLightApp" | sed "s|$out/||"
