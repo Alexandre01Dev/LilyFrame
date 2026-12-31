@@ -5,12 +5,12 @@ import lilyframe.backend.{adapter};
 ///
 /// **Failure behavior**
 ///
-/// Invalid bounds or an empty directory raise LILY_INVALID_INPUT. File setup can raise LILY_BACKEND. Uploads can return 401, 413 or 415. Inaccessible files return 404.
+/// Invalid bounds or an empty directory raise LILY_INVALID_INPUT. File setup can raise LILY_BACKEND. Uploads can return 401, 413 or 415, and 507 to a person who has maxFiles already. Inaccessible files return 404.
 ///
 /// @example
 /// ```froglet
-/// attachments("data/files", 8388608);
+/// attachments("data/files", 8388608, 1000);
 /// ```
-export fun attachments(directory: String, maxBytes: Int = 8388608) {
-    adapter("files", directory, str(maxBytes));
+export fun attachments(directory: String, maxBytes: Int = 8388608, maxFiles: Int = 1000) {
+    adapter("files", directory, str(maxBytes) + " " + str(maxFiles));
 }

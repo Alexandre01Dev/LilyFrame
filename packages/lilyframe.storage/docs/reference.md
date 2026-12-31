@@ -15,7 +15,7 @@ Mount owner-scoped POST /files/ and GET, HEAD and DELETE /files/{id} before star
 **Signature**
 
 ```froglet
-fun attachments(directory: String, maxBytes: Int = 8388608)
+fun attachments(directory: String, maxBytes: Int = 8388608, maxFiles: Int = 1000)
 ```
 
 **Example**
@@ -26,6 +26,6 @@ attachments("data/files", 8388608);
 
 **Failure behavior**
 
-Invalid bounds or an empty directory raise LILY_INVALID_INPUT. File setup can raise LILY_BACKEND. Uploads can return 401, 413 or 415. Inaccessible files return 404.
+Invalid bounds or an empty directory raise LILY_INVALID_INPUT. File setup can raise LILY_BACKEND. Uploads can return 401, 413 or 415, and 507 to a person who has maxFiles already. Inaccessible files return 404.
 
 [Advanced tutorial](advanced.md) · [Return to the guide](index.md)
