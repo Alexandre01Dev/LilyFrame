@@ -2626,7 +2626,7 @@ mod tests {
     /// A panic caught in a call poisons the view: it takes nothing more but destroy, which frees it.
     #[test]
     fn a_panic_poisons_the_view_and_only_destroy_is_taken() {
-        if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        if !crate::test_arial::there() {
             return;
         }
         let dir = std::env::temp_dir().join(format!("lfh-poison-{}", std::process::id()));

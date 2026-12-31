@@ -9,6 +9,9 @@ use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
 use std::collections::HashMap;
 
+#[path = "support/arial.rs"]
+mod arial;
+
 #[derive(Default)]
 struct Tracking {
     by_name: HashMap<String, u32>,
@@ -72,7 +75,7 @@ impl Host for Tracking {
 }
 
 fn open(page: &str, name: &str) -> Option<View> {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return None;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-shadow-cache-{name}-{}", std::process::id()));

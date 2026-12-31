@@ -6,6 +6,8 @@ use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::json;
 use lilyframe_host::view::ViewOptions;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -35,7 +37,7 @@ fn page() -> String {
 /// extension's page opened), or on other nodes than its own.
 #[test]
 fn a_page_compiled_again_then_changed_in_place_before_its_frame_carries_on_on_its_nodes() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-adoption-rebase-{}", std::process::id()));

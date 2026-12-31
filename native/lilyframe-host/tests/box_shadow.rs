@@ -6,6 +6,9 @@ use lilyframe_host::draw::{DrawList, ItemKind, Rect};
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
 
+#[path = "support/arial.rs"]
+mod arial;
+
 /// Gives each texture key a number and keeps what it was made of.
 #[derive(Default)]
 struct FakeHost {
@@ -80,7 +83,7 @@ fn frame(host: &mut FakeHost) -> Vec<lilyframe_host::draw::Item> {
 
 #[test]
 fn outer_shadows_are_drawn_under_the_background_and_inset_ones_over_it() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let mut host = FakeHost::default();
@@ -121,7 +124,7 @@ fn outer_shadows_are_drawn_under_the_background_and_inset_ones_over_it() {
 /// out of the border box; drawn around it.
 #[test]
 fn a_shadow_is_left_out_of_a_transparent_box() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let mut host = FakeHost::default();
@@ -142,7 +145,7 @@ fn a_shadow_is_left_out_of_a_transparent_box() {
 /// while the other drew it).
 #[test]
 fn the_same_shadow_twice_makes_one_texture() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let mut host = FakeHost::default();
@@ -171,7 +174,7 @@ fn the_same_shadow_twice_makes_one_texture() {
 /// steady state).
 #[test]
 fn a_second_frame_asks_the_host_for_no_shadow_texture() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = site_folder("box-shadow-again");

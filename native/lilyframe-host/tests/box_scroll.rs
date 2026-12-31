@@ -8,6 +8,8 @@ use lilyframe_host::{keys, Pointer, PointerKind};
 use lilyframe_host::scroll::ScrollBehavior;
 use lilyframe_host::view::{FramePlace, View, ViewOptions};
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -39,7 +41,7 @@ fn at(kind: PointerKind, x: f32, y: f32, notches: f32) -> Pointer {
 
 #[test]
 fn boxes_scroll_with_the_wheel_their_bars_and_the_page_after_them() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-box-scroll-{}", std::process::id()));
@@ -155,7 +157,7 @@ impl lilyframe_host::scripts::JsWorld for ScrollWorld {
 
 #[test]
 fn the_users_scrolling_reaches_the_scripts_once_a_frame_and_theirs_goes_as_far_as_the_page() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-script-scroll-{}", std::process::id()));
@@ -217,7 +219,7 @@ fn the_users_scrolling_reaches_the_scripts_once_a_frame_and_theirs_goes_as_far_a
 
 #[test]
 fn the_scripts_boxes_are_where_they_show_the_boxes_scroll_counted_as_the_windows() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-script-boxes-{}", std::process::id()));
@@ -293,7 +295,7 @@ fn the_scripts_boxes_are_where_they_show_the_boxes_scroll_counted_as_the_windows
 /// between them; `layout` its box as laid out (offsetWidth) and, last, the drawn one.
 #[test]
 fn the_scripts_read_transformed_boxes_where_they_are_drawn_and_their_size_as_laid_out() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     const TRANSFORMED: &str = r#"<!doctype html><html><head></head><body style="margin: 0">
@@ -363,7 +365,7 @@ body { margin: 0 }
 /// (Tadpole's code pane: a transparent text area over the code, kept at its top by the page).
 #[test]
 fn the_wheel_passes_a_text_area_whose_overflow_is_hidden() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let text: String = (0..40).map(|i| format!("line {i}
@@ -391,7 +393,7 @@ fn the_wheel_passes_a_text_area_whose_overflow_is_hidden() {
 /// its content overflows it downwards: the box around it scrolls, as in Chromium (Tadpole's code block in its pane).
 #[test]
 fn the_wheel_scrolls_a_box_only_along_an_axis_it_scrolls() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let page = r#"<!doctype html><html><head></head><body style="margin: 0">
@@ -435,7 +437,7 @@ fn the_hover_in_a_scrolled_box_is_the_row_drawn_under_the_pointer() {
     // is over took no hover, another one did (the row laid out there before the scroll), while a click, which the page's
     // scripts hear through the core's hit test, went to the right one. The core draws a scrolled box's content moved up
     // by its offset (ABI 18); the host's own hit test (`hit_test_page`, the scene's boxes as laid out) did not move it.
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let (dir, mut opened) = rows_page("scrolled");
@@ -466,7 +468,7 @@ fn the_hover_follows_a_box_scrolled_under_a_pointer_that_rests() {
     // The pointer still, the box scrolled under it (the wheel, a script's scrollTop, a list kept in view): once the
     // scroll has rested (100 ms, as for the window's), the hover is the row now under the pointer, as Chromium updates
     // it after a scroll without a move.
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let (dir, mut opened) = rows_page("rests");

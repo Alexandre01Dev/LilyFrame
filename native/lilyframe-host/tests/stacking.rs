@@ -5,6 +5,8 @@
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::view::View;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -14,7 +16,7 @@ const RED: u32 = 0xFF0000FF;
 const GREY: u32 = 0xEEEEEEFF;
 
 fn open(page: &str, name: &str) -> Option<View> {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return None;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-stacking-{name}-{}", std::process::id()));

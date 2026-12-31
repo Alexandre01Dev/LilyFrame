@@ -5,12 +5,14 @@
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::view::View;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
 
 fn open(page: &str, name: &str) -> Option<View> {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return None;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-paint-budget-{name}-{}", std::process::id()));

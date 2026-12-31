@@ -4,6 +4,8 @@
 
 use lilyframe_host::draw::{DrawList, Rect};
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -13,7 +15,7 @@ use fake_host::FakeHost;
 /// fits does not scroll.
 #[test]
 fn a_page_scrolls_to_its_content_s_height_snapped_to_pixels() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     for (height, limit) in [("1241.984375px", 242.0), ("1241.25px", 241.0), ("1241.5px", 242.0), ("1242px", 242.0), ("999.6px", 0.0)] {

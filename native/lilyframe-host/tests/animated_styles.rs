@@ -21,6 +21,8 @@ use lilyframe_host::view::View;
 use lilyframe_host::{Pointer, PointerKind};
 use lilyframe_ui::retained::style_chain_steps;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -33,7 +35,7 @@ fn boxes(release: usize) -> usize {
 
 /// The page in a window of 800 by 600, on the virtual clock.
 fn open(page: &str, name: &str) -> Option<View> {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return None;
     }
     let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();

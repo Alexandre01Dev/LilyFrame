@@ -6,6 +6,9 @@
 
 use std::collections::BTreeSet;
 
+#[path = "support/arial.rs"]
+mod arial;
+
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
@@ -54,7 +57,7 @@ impl Host for CharsHost {
 }
 
 fn open(page: &str, name: &str) -> Option<View> {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return None;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-scaled-ellipsis-{name}-{}", std::process::id()));

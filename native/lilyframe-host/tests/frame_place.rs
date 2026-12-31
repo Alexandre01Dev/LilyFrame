@@ -10,6 +10,8 @@ use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::scripts::JsWorld;
 use lilyframe_host::view::{FramePlace, View};
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -56,7 +58,7 @@ fn place(view: &View, f: usize) -> (f32, f32, Option<(f32, f32, f32, f32)>) {
 
 #[test]
 fn an_iframes_page_is_placed_where_the_top_page_shows_it() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("lilyframe-host-frame-place-{}", std::process::id()));
@@ -202,7 +204,7 @@ fn a_frame_just_out_of_the_window_goes_on_and_hears_it_is_out_of_sight() {
     // The paint reaches what is within its margin of the window (128 px) without drawing it: a frame scrolled just above
     // the window is neither drawn nor undrawn, and its scripts still run, told its place changed (Edge 158 tells its
     // observers it went out of sight).
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     const EDGE: &str = r#"<!doctype html><html><body style="margin: 0"><div style="height: 3000px"></div>
@@ -271,7 +273,7 @@ fn a_sandboxed_iframe_stays_told_nothing_when_the_pages_tree_changes() {
     // wherever it goes. The page's scripts insert a sandboxed iframe before a plain one (taking its old place), then a node before a kept
     // sandboxed one, then set `sandbox` and a new `src` on a plain one (a new navigation, sandboxed), then remove `sandbox`
     // from a kept one (Chromium keeps a frame's sandbox until it navigates); a lazy sandboxed one is reached last.
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+    if !arial::there() {
         return;
     }
     const S: &str = "display: block; width: 300px; height: 40px; border: 0";

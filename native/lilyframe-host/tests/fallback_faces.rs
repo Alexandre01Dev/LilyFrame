@@ -6,6 +6,8 @@ use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::json;
 use lilyframe_host::view::ViewOptions;
 
+#[path = "support/arial.rs"]
+mod arial;
 #[path = "support/fake_host.rs"]
 mod fake_host;
 use fake_host::FakeHost;
@@ -74,7 +76,7 @@ const PAGE: &str = "<!doctype html><html><head><style>body { font: 16px Arial; m
 /// after every menu step).
 #[test]
 fn a_fallback_face_first_needed_by_a_scripts_text_is_laid_out_as_when_compiled() {
-    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() || !std::path::Path::new("C:/Windows/Fonts/msgothic.ttc").exists() {
+    if !arial::there() || !std::path::Path::new("C:/Windows/Fonts/msgothic.ttc").exists() {
         return;
     }
     lilyframe_host::font_fallback::install(Some(fake_runs));

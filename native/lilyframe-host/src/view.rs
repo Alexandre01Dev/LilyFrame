@@ -11098,7 +11098,7 @@ mod anchor_tests {
     /// nodejs.org's buttons were a pixel high, their lines set on the page's font).
     #[test]
     fn a_line_is_on_the_made_face_of_its_box() {
-        if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        if !crate::test_arial::there() {
             return;
         }
         let page = "<!doctype html><html><head><style>@font-face { font-family: F; src: local(Arial); ascent-override: 150% } body { margin: 0 }\

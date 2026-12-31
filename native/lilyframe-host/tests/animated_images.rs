@@ -7,13 +7,12 @@ use lilyframe_host::images::ImageStore;
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
 
+#[path = "support/arial.rs"]
+mod arial;
+
 /// An 8 by 8 animated WebP (make-animated-webp.py): a red 2 px square at (0,0), (2,2), (4,4) for 50, 5 (Blink's 100)
 /// and 120 ms, then all blue at half alpha for 70 ms; played three times.
 const WEBP: &[u8] = include_bytes!("images/animated-lossless.webp");
-
-fn windows() -> bool {
-    cfg!(windows) && std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists()
-}
 
 fn folder(name: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
     let base = std::env::temp_dir().join(format!("lilyframe-animated-{name}-{}", std::process::id()));
@@ -37,7 +36,7 @@ fn which(rgba: &[u8]) -> usize {
 
 #[test]
 fn the_stores_texture_follows_the_frames_and_rests_after_the_last_play() {
-    if !windows() {
+    if !arial::there() {
         return;
     }
     let base = folder("store", &[("a.webp", WEBP)]);
@@ -157,7 +156,7 @@ fn frame(view: &mut View, host: &mut Frames) {
 
 #[test]
 fn an_animated_img_wakes_the_view_when_its_next_frame_is_due_and_a_still_one_does_not() {
-    if !windows() {
+    if !arial::there() {
         return;
     }
     let (base, mut view, mut host) = page("view", "a.webp", WEBP);
