@@ -2853,16 +2853,39 @@ impl View {
         seen(x, y, w, h) || seen(tx, ty, tw, th)
     }
 
+    /// What the animations a restyle has just ended drove, by node, which its transitions may move from now on.
+    fn freed_by_animations(&mut self) -> HashMap<usize, u64> {
+        if self.transitions.masked == self.animations.driven {
+            return HashMap::new();
+        }
+        let before = std::mem::replace(&mut self.transitions.masked, self.animations.driven.clone());
+        let left = |n: &usize| self.animations.driven.get(n).copied().unwrap_or(0);
+        before.into_iter().map(|(n, driven)| (n, driven & !left(&n))).filter(|&(_, freed)| freed != 0).collect()
+    }
+
+    /// Where a transition of `rotate`, `translate` or `scale` alone starts from, on a node whose animation of `transform` has
+    /// just ended: from the node's own functions. What the animation made of `transform` is gone at once, as in a browser,
+    /// where they are properties of their own; one that names `transform` starts from what is drawn.
+    fn without_ended_animation(&self, freed: &HashMap<usize, u64>, n: usize, before: &mut crate::motion::Values, source: Option<&lilyframe_compiler::compiler::transform::TransformSource>) {
+        let Some(source) = source.filter(|_| freed.get(&n).is_some_and(|&driven| crate::motion::moved_it(driven))) else { return };
+        let named = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.as_deref()).is_some_and(|specs| specs.iter().any(|s| s.covers("transform")));
+        if !named {
+            before.transform = crate::motion::drawn_by(source);
+        }
+    }
+
     /// What a change of state (or a resize) gives the nodes it restyles, where their transitions name what changed: the
     /// values of this moment, moving to the new ones over time (CSS Transitions 1 §3, the C# Patch's interception).
     fn intercept_transitions(&mut self, changes: &[crate::page::Changed]) {
         let now = self.motion_now();
+        let freed = self.freed_by_animations();
         for c in changes {
             let n = c.node;
             if self.restyled_at_rest && !self.transitions.moves(n) {
                 continue;
             }
             let mut before = c.before;
+            self.without_ended_animation(&freed, n, &mut before, c.before_source.as_deref());
             let adopts = self.adopts(n);
             if !adopts {
                 self.intercept_visibility(now, n, &mut before, c.before_visibility);
@@ -4660,6 +4683,7 @@ impl View {
     // Nodes a change restyled (`drawn`: how each was drawn before): each one's colours, transformation, lengths, font and
     // group opacity moved over its transitions from there, the document told.
     fn restyled_over_transitions(&mut self, now: f64, drawn: HashMap<usize, Drawn>) {
+        let freed = self.freed_by_animations();
         let mut nodes: Vec<usize> = drawn.keys().copied().collect();
         nodes.sort_unstable();
         for n in nodes {
@@ -4669,6 +4693,7 @@ impl View {
                 continue;
             }
             let mut values = *values;
+            self.without_ended_animation(&freed, n, &mut values, source.as_deref());
             self.intercept_visibility(now, n, &mut values, *visibility);
             let values = &values;
             if self.page.nodes[n].text.is_some() {
@@ -4711,6 +4736,7 @@ impl View {
             for c in changes.iter().filter(|c| c.animations) {
                 let list = self.page.nodes[c.node].motion.as_ref().and_then(|m| m.animations.clone());
                 self.animations.restyle(now, c.node, list.as_deref());
+                self.animations.free(c.node, &self.page);
             }
         }
         // A script animation's neutral keyframes are its element's own values: compiled again over the restyle.

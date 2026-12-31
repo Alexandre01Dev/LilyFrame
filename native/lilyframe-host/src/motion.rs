@@ -633,6 +633,16 @@ fn source_of(given: Option<&TransformSource>, v: &Values) -> Option<TransformSou
     }
 }
 
+/// Where these functions of a transformation put its element (`Values::transform`).
+pub fn drawn_by(source: &TransformSource) -> [f64; 10] {
+    canonical(raw(&source.matrix().map(|m| m.to_ui()).unwrap_or_default()))
+}
+
+/// Whether what animations drove of a node (`Animations::driven`) holds its transformation.
+pub fn moved_it(driven: u64) -> bool {
+    driven & mask_bit(TRANSFORM) != 0
+}
+
 /// The transitions of a page while they run (CSS Transitions 1 §3).
 #[derive(Default)]
 pub struct Transitions {
@@ -709,6 +719,7 @@ impl Transitions {
             None => false,
         });
         self.given = std::mem::take(&mut self.given).into_iter().filter_map(|(n, list)| Some((place(n)?, list))).collect();
+        self.masked = std::mem::take(&mut self.masked).into_iter().filter_map(|(n, driven)| Some((place(n)?, driven))).collect();
     }
 
     /// What a change gave a property the host does not move by itself (`Page::take_changes`): its values before (as
@@ -1961,6 +1972,27 @@ fn declare(declared: &mut HashMap<usize, Vec<(String, String)>>, node: usize, di
     }
 }
 
+/// What an animation drives while it has an effect (bits of `mask_bit`): of its node, and of its text leaves.
+fn drives(a: &Animation) -> (u64, u64) {
+    let mut own = 0;
+    for (f, k) in [(afield::RGBA, RGBA), (afield::BORDER_RGBA, BORDER), (afield::TRANSFORM, TRANSFORM), (afield::OPACITY, OPACITY), (afield::VISIBILITY, VISIBILITY), (afield::SHADOW, SHADOW)] {
+        if a.fields & f != 0 {
+            own |= mask_bit(k);
+        }
+    }
+    for &k in a.lengths.iter().flatten() {
+        own |= mask_bit(k);
+    }
+    let mut leaf = 0;
+    if a.fields & afield::TEXT_RGBA != 0 {
+        leaf |= mask_bit(TEXT);
+    }
+    if a.fields & afield::TEXT != 0 {
+        leaf |= mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT);
+    }
+    (own, leaf)
+}
+
 /// What the animations before one made of its node this frame, as a keyframe of it.
 fn beneath(h: &Held) -> Keyframe {
     let functions = || h.transformed.as_ref().and_then(|(a, progress, before)| a.transform_over(*progress, *before, None));
@@ -2076,16 +2108,7 @@ fn write_at(held: &mut HashMap<usize, Held>, frame: &mut Frame, page: &Page, p: 
     }
     // What it drives while it has an effect (`Animations::driven`): no transition of it is drawn.
     if at.is_some() {
-        let mut bits = 0;
-        for (f, k) in [(afield::RGBA, RGBA), (afield::BORDER_RGBA, BORDER), (afield::TRANSFORM, TRANSFORM), (afield::OPACITY, OPACITY), (afield::VISIBILITY, VISIBILITY), (afield::SHADOW, SHADOW)] {
-            if a.fields & f != 0 {
-                bits |= mask_bit(k);
-            }
-        }
-        for &k in a.lengths.iter().flatten() {
-            bits |= mask_bit(k);
-        }
-        *frame.driven.entry(p.node).or_default() |= bits;
+        *frame.driven.entry(p.node).or_default() |= drives(a).0;
         for (field, font, leaf) in [
             (afield::TEXT_RGBA, false, mask_bit(TEXT)),
             (afield::TEXT, true, mask_bit(FONT_SIZE) | mask_bit(LETTER_SPACING) | mask_bit(LINE_HEIGHT)),
@@ -2433,11 +2456,33 @@ impl Animations {
         self.held = std::mem::take(&mut self.held).into_iter().filter_map(|(n, h)| place(n).filter(|m| !fresh.contains(m)).map(|m| (m, h))).collect();
         self.visibility = std::mem::take(&mut self.visibility).into_iter().filter_map(|(n, v)| place(n).map(|m| (m, v))).collect();
         self.declared = std::mem::take(&mut self.declared).into_iter().filter_map(|(n, d)| place(n).map(|m| (m, d))).collect();
+        self.driven = std::mem::take(&mut self.driven).into_iter().filter_map(|(n, d)| place(n).map(|m| (m, d))).collect();
         let mut fresh: Vec<usize> = fresh.iter().copied().collect();
         fresh.sort_unstable();
         for n in fresh {
             let animations = page.nodes.get(n).and_then(|node| node.motion.as_ref()).and_then(|m| m.animations.as_deref());
             self.restyle(now, n, animations);
+            self.free(n, page);
+        }
+    }
+
+    /// What a node just restyled (`restyle`) no longer has an animation for is driven no more, from now on and not from the
+    /// next frame: a transition the same change starts of it begins (CSS Transitions 1 §3), its text leaves' too.
+    pub fn free(&mut self, node: usize, page: &Page) {
+        if self.driven.is_empty() || node >= page.nodes.len() {
+            return;
+        }
+        let scripted = self.scripted.iter().filter(|s| s.node == node).flat_map(|s| s.parts.iter());
+        let left = self.playing.iter().chain(&self.filled).filter(|p| p.node == node).chain(scripted);
+        let (own, leaf) = left.map(|p| drives(&p.animation)).fold((0, 0), |a, b| (a.0 | b.0, a.1 | b.1));
+        let leaves = children_after(page, node).map(|(_, c)| c).filter(|&c| page.nodes[c].text.is_some()).map(|c| (c, leaf));
+        for (n, left) in std::iter::once((node, own)).chain(leaves) {
+            if let std::collections::hash_map::Entry::Occupied(mut driven) = self.driven.entry(n) {
+                *driven.get_mut() &= left;
+                if *driven.get() == 0 {
+                    driven.remove();
+                }
+            }
         }
     }
 
@@ -3444,9 +3489,13 @@ mod tests {
         a.advance(600.0, &mut page);
         assert_eq!(width(&page), UiLength::Points(200.0));
         a.restyle(700.0, 0, Some(&[widening()]));
+        a.free(0, &page);
+        assert!(a.driven[&0] != 0, "still listed: its width is still the animation's");
         a.advance(800.0, &mut page);
         assert_eq!(width(&page), UiLength::Points(240.0), "still listed: it goes on");
         a.restyle(900.0, 0, None);
+        a.free(0, &page);
+        assert!(a.driven.is_empty(), "taken away: a transition of its width may start in the same change");
         a.advance(900.0, &mut page);
         assert_eq!(width(&page), UiLength::Points(100.0), "taken away: the box's own width again");
         assert_eq!(kinds(a.events.take()), vec![("animationstart", "w".into(), 0.0), ("animationcancel", "w".into(), 0.8)]);
