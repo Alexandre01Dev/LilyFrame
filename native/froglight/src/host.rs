@@ -413,9 +413,19 @@ impl<'a> EngineHost<'a> {
     /// A frame was given to the graphics card (`render_swap_buffers`).
     pub fn frame_sent(&mut self) {
         #[cfg(target_os = "macos")]
-        for texture in self.surfaces.frame_sent() {
+        for texture in self.surfaces.frame_sent(crate::canvas_surfaces::Progress::now(self.e)) {
             // SAFETY: a texture this host made, that no frame draws.
             unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
+    }
+
+    /// Before the page's scripts draw: the canvases' surfaces that no frame draws any more are theirs again.
+    pub fn scripts_draw(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.surfaces.waiting()
+            && let Some(now) = crate::canvas_surfaces::Progress::now(self.e)
+        {
+            self.surfaces.finished(now);
         }
     }
 

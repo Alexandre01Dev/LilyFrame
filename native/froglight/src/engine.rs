@@ -228,6 +228,8 @@ pub struct Optional {
     /// What is drawn from now on, the frame begun included, waits on the graphics card for an event (Metal: an
     /// `id<MTLSharedEvent>`) to reach a value: 0 asked.
     pub engine_wait_shared_event: Option<unsafe extern "C" fn(*mut c_void, u64) -> i32>,
+    /// How far the graphics card is: the number of the last work sent, and of the last it is done with. 0 said (Metal).
+    pub engine_frame_progress: Option<unsafe extern "C" fn(*mut u64, *mut u64) -> i32>,
     /// Other pixels (RGBA) in a texture made of that size: 0 written, -1 where the backend cannot (all but Direct3D 11).
     pub engine_rewrite_texture: Option<unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>,
     /// As `engine_rewrite_texture`, a part of it alone: its left, top, width and height, its first pixel, and the bytes from
@@ -402,6 +404,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u64, i32, i32, *mut u32) -> i32>(p)),
                         engine_wait_shared_event: find(b"engine_wait_shared_event\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, u64) -> i32>(p)),
+                        engine_frame_progress: find(b"engine_frame_progress\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut u64, *mut u64) -> i32>(p)),
                         engine_rewrite_texture: find(b"engine_rewrite_texture\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, i32, i32, *const u8) -> i32>(p)),
                         engine_rewrite_texture_part: find(b"engine_rewrite_texture_part\0")

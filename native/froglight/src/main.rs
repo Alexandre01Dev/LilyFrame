@@ -6478,6 +6478,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         }
         list.clear();
         let frame_started = Instant::now();
+        host.scripts_draw();
         // The inspector's window: what its FrogLight said handed to its UI, what the UI asks sent there; and when that
         // FrogLight closed the link (it docked the inspector again, closed it or ended), this window closes.
         if let Some(r) = remote_ui.as_mut() {
