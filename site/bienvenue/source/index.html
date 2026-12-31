@@ -21,6 +21,33 @@
 <link rel="stylesheet" href="main.css">
 </head>
 <body>
+<script>
+// For a browser only. The visit makes a small sound ready, then asks for it by `autoplay` (source/sound.fletx): LilyFrame plays it at that moment, a browser
+// does not once the sound is loaded. So here each .wav is decoded as soon as it is made ready, and played when it is asked for.
+{
+    const files = new Map();
+    let audio = null;
+    const wake = () => { audio ??= new AudioContext(); if (audio.state !== "running") audio.resume(); };
+    for (const kind of ["pointerdown", "pointerup", "keydown"]) addEventListener(kind, wake, true);
+    const load = (address) => { if (!files.has(address)) files.set(address, fetch(address).then((answer) => answer.arrayBuffer())); return files.get(address); };
+    const small = (node) => node.nodeName === "AUDIO" && (node.getAttribute("src") ?? "").endsWith(".wav");
+    const play = async (address) => {
+        const late = performance.now() + 250, bytes = await load(address);
+        if (!audio) return;
+        if (bytes instanceof ArrayBuffer) files.set(address, audio.decodeAudioData(bytes.slice(0)));
+        const buffer = await files.get(address);
+        if (performance.now() > late) return;
+        const source = audio.createBufferSource();
+        source.buffer = buffer; source.connect(audio.destination); source.start();
+    };
+    new MutationObserver((changes) => {
+        for (const change of changes) {
+            for (const node of change.addedNodes) if (small(node)) { node.muted = true; load(node.getAttribute("src")).catch(() => {}); }
+            if (change.type === "attributes" && small(change.target) && change.target.hasAttribute("autoplay")) play(change.target.getAttribute("src")).catch(() => {});
+        }
+    }).observe(document.documentElement, { subtree: true, childList: true, attributeFilter: ["autoplay"] });
+}
+</script>
 <script type="application/froglet" src="main.fletx"></script>
 </body>
 </html>
