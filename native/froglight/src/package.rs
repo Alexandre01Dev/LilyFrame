@@ -59,8 +59,16 @@ pub fn granted_by_its_maker() -> Option<String> {
 /// The text of a key of an XML property list; None when it is not there once, or is no text.
 #[cfg(any(target_os = "macos", test))]
 fn plist_text(plist: &str, key: &str) -> Option<String> {
+    // (What is in a comment is not said.)
+    let mut said = String::with_capacity(plist.len());
+    let mut rest = plist;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        said.push_str(before);
+        rest = comment.split_once("-->")?.1;
+    }
+    said.push_str(rest);
     let name = format!("<key>{key}</key>");
-    let mut found = plist.split(&name);
+    let mut found = said.split(&name);
     let (_, after, more) = (found.next()?, found.next()?, found.next());
     let text = after.trim_start().strip_prefix("<string>")?.split_once("</string>")?.0;
     (more.is_none() && !text.contains(['<', '&'])).then(|| text.trim().to_owned())
@@ -568,7 +576,7 @@ mod tests {
         assert_eq!(plist_text(plist, "FrogLightGrant").as_deref(), Some("froglet-native"));
         assert_eq!(plist_text(plist, "FrogLight"), None);
         // Another kind of value, a key said twice, one with nothing after it: nothing is granted.
-        for wrong in ["<key>FrogLightGrant</key><true/>", "<key>FrogLightGrant</key><string>pty</string><key>FrogLightGrant</key><string>pty</string>", "<key>FrogLightGrant</key>"] {
+        for wrong in ["<key>FrogLightGrant</key><true/>", "<key>FrogLightGrant</key><string>pty</string><key>FrogLightGrant</key><string>pty</string>", "<key>FrogLightGrant</key>", "<!-- <key>FrogLightGrant</key><string>pty</string> -->", "<!-- <key>FrogLightGrant</key><string>pty</string>"] {
             assert_eq!(plist_text(wrong, "FrogLightGrant"), None, "{wrong}");
         }
     }

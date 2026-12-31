@@ -1868,10 +1868,16 @@ fn parse() -> Result<Args, String> {
     }
     if a.bundle.is_none() && a.site.is_none() && !a.launch.prepare {
         a.bundle = package::default_bundle();
+        if a.bundle.is_some() {
+            lilyframe_host::app_window::may_be_borderless();
+        }
         // (A shipped application takes no argument: its maker's own says what its page may do.)
         if let Some(words) = a.bundle.as_ref().and_then(|_| package::granted_by_its_maker()) {
             a.grant.merge(&lilyframe_host::grants::Grants::parse_option(&words)?);
         }
+    }
+    if a.app && a.site.is_some() && a.bundle.is_none() {
+        lilyframe_host::app_window::may_be_borderless();
     }
     let _ = SCRIPTED_ARGUMENTS.set(scripted);
     // An Electron window's page is an Electron renderer: the network as Chromium gives it (`--net` says otherwise).
