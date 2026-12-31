@@ -23,7 +23,7 @@ say('has', Object.keys(globalThis).filter((k) => /lily|frog|electron|require|pro
 say('at', location.search + location.hash);
 say('send', typeof globalThis.send + ' ' + typeof globalThis.lilyframe);
 document.cookie = 'strict=1; SameSite=Strict';
-const asked = new URLSearchParams(location.search).get('opens');
+const asked = decodeURIComponent(location.pathname.split('/opens/')[1] || '');
 addEventListener('click', () => { if (asked) window.open(asked, '_blank'); });
 addEventListener('mousedown', (e) => { document.body.style.background = 'rgb(0,128,0)'; say('pressed', e.clientX + ',' + e.clientY); });
 </script>'''
@@ -112,8 +112,8 @@ def main(program, page):
         # What it opens in a window comes in its place, asked for by the page: the other site's strict cookie does not go with it.
         server = Server()
         there = server.at('/last', 'localhost')
-        other = server.at('/other?opens=' + quote(there, safe=''))
-        first = server.at('/first?opens=' + quote(other, safe=''), 'localhost')
+        other = server.at('/other/opens/' + quote(there, safe=''))
+        first = server.at('/first/opens/' + quote(other, safe=''), 'localhost')
         text, heard = run(first, '--web-views-near', '--wait', '2500', '--click', '60,80', '--wait', '2500', '--click', '60,80', '--wait', '2500')
         sent = [cookie for path, cookie in server.cookies if path == '/last']
         assert len(sent) == 1 and 'strict' not in sent[0], (sent, text)
