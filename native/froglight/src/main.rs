@@ -7008,7 +7008,10 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                 let now = Instant::now();
                 let until = frame_step.saturating_sub(now.duration_since(frame_started));
                 let until = wake.map_or(until, |t| until.min(t.saturating_duration_since(now)));
-                if until >= Duration::from_millis(1) {
+                // (Less than a millisecond is waited for too where the system's wait takes less, not gone round for: a page with
+                // an animation frame due on the beat went round up to 460 times a second for what was left before it.)
+                let least = if cfg!(windows) { Duration::from_millis(1) } else { Duration::from_micros(50) };
+                if until >= least {
                     wait_for_input_for(e, until);
                     times.waited += ms_since(now, Instant::now());
                 }
