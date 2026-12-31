@@ -8156,15 +8156,15 @@ fn a_world_is_trimmed_again_when_it_is_worth_it() {
 /// What the world's heap holds once it is at rest: V8's native contexts (none under QuickJS), and the bytes the world
 /// uses. (Six rests in a row: V8 keeps compiled code, which holds its realm, in caches it ages over several collections.)
 fn realms_and_bytes(w: &World) -> (f64, usize) {
-    let contexts = |w: &World| {
-        let stats = heap_stats(w);
-        stats.get("worlds").and_then(|ws| ws.array().first().cloned()).and_then(|p| p.get("heap").and_then(|h| h.get("contexts")).and_then(|c| c.num())).unwrap_or(0.0)
-    };
     for _ in 0..6 {
         w.call("__lily_mutations", "");
         unsafe { lfjs_trim(w.js) };
     }
-    (contexts(w), unsafe { lfjs_memory_used(w.js) })
+    // (V8's heap alone: the text of the DOM's script, a mapping of one file for every realm, is counted with what lies outside it,
+    // once a realm, for as long as V8 likes to keep the string.)
+    let stats = heap_stats(w);
+    let of_the_heap = |what: &str| stats.get("worlds").and_then(|ws| ws.array().first().cloned()).and_then(|p| p.get("heap").and_then(|h| h.get(what)).and_then(|c| c.num()));
+    (of_the_heap("contexts").unwrap_or(0.0), of_the_heap("used").map_or_else(|| unsafe { lfjs_memory_used(w.js) }, |used| used as usize))
 }
 
 /// A window's Map, Set, WeakMap and WeakSet methods on another window's collections find what is there: quickjs-ng hashed
@@ -8363,7 +8363,7 @@ fn unused_iframes_make_no_realm_and_a_removed_ones_realm_is_freed() {
     let (_, bytes_none) = realms_and_bytes(&w);
     // One used, then removed and let go, three times: each gives its realm back.
     // (V8's threads, which all the worlds of the process share, hold it as long as a function of its is to be compiled: under
-    // the whole suite, some time; and its bytes a little longer than its context.)
+    // the whole suite, some time.)
     for round in 1..=3 {
         w.eval("globalThis.one = document.createElement('iframe'); document.body.appendChild(one); globalThis.ctor = one.contentWindow.Function; void ctor('return 1')();");
         let (contexts1, bytes1) = realms_and_bytes(&w);
