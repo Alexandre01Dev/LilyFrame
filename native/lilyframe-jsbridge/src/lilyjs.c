@@ -31,18 +31,6 @@
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
-#if defined(_WIN32)
-static uint64_t now_ms(void) { return GetTickCount64(); }
-#else
-#  include <time.h>
-static uint64_t now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-}
-#endif
-
 #if !defined(_WIN32)
 #  include <pthread.h>
 #endif
@@ -817,12 +805,11 @@ static void give_turn(lilyjs *js)
 #else
 #  define LILYJS_THREAD _Thread_local
 #endif
-/* The clock of the scripts' deadlines: it stands still while a script waits for the user (dom/mod.rs, scripts_now). */
-static LILYJS_THREAD uint64_t put_off_ms;
+/* The clock of the scripts' deadlines: this thread's time on a processor, which stands still while a script waits for the user
+   (dom/mod.rs, scripts_now). */
+extern uint64_t lfdom_scripts_ms(void);
 
-static uint64_t scripts_ms(void) { return now_ms() - put_off_ms; }
-
-LILYJS_API void lilyjs_put_off(uint64_t milliseconds) { put_off_ms += milliseconds; }
+static uint64_t scripts_ms(void) { return lfdom_scripts_ms(); }
 
 static int interrupt_handler(JSContext *ctx, void *opaque)
 {

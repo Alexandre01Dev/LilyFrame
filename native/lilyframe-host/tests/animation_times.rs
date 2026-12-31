@@ -235,3 +235,19 @@ fn a_sum_of_pixels_and_a_percentage_moves_whole() {
         ("animation:x 10s linear -3s paused both", 170.0),
     ]);
 }
+
+/// What an animation goes along that is not the clock comes to the window with it; one
+/// of the clock's says nothing, a second long as it may be.
+#[test]
+fn an_animation_says_what_it_goes_along() {
+    let view = open("along", "<style>#s{animation-timeline:scroll(root);animation-range:10px 40%}#c{animation:a 1s}</style><i id=s></i><i id=c></i>");
+    let of = |view: &View, id: &str| {
+        let node = named(view, id);
+        let all = view.css_animation_list();
+        let one = all.iter().find(|l| l.node == node).unwrap();
+        (one.along.as_deref().map(|a| [a.timeline.clone(), a.from.clone(), a.to.clone()].join(" | ")), one.untold)
+    };
+    assert_eq!(view.css_animation_list().len(), 2);
+    assert_eq!(of(&view, "s"), (Some("scroll(root) | 10px | 40%".to_string()), false));
+    assert_eq!(of(&view, "c"), (None, false));
+}

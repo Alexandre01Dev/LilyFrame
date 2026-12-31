@@ -202,13 +202,21 @@ impl Compilation {
         self.with_resolved(element, None, |it, c, parent| {
             let unzoomed = (c.zoom != 1.0).then(|| c.unzoomed());
             let c = unzoomed.as_ref().unwrap_or(c);
-            let one = |name: &&str| {
-                let mut told = it.resolved_table(element, None, c, parent, None, Some(name));
-                write_last(&mut told);
-                told.pop().map(|(_, value)| value).unwrap_or_default()
-            };
-            names.iter().map(one).collect()
+            names.iter().map(|name| it.told_one(element, None, c, parent, name)).collect()
         })?
+    }
+
+    /// One property of an element (or of its pseudo-element) whose computed values are `c`, being built: as `resolved_style`
+    /// gives it once it is.
+    pub(super) fn resolved_one(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed, parent: &Computed, name: &str) -> String {
+        let unzoomed = (c.zoom != 1.0).then(|| c.unzoomed());
+        self.told_one(element, pseudo, unzoomed.as_ref().unwrap_or(c), parent, name)
+    }
+
+    fn told_one(&mut self, element: ElementId, pseudo: Option<&str>, c: &Computed, parent: &Computed, name: &str) -> String {
+        let mut told = self.resolved_table(element, pseudo, c, parent, None, Some(name));
+        write_last(&mut told);
+        told.pop().map(|(_, value)| value).unwrap_or_default()
     }
 
     /// A custom property's computed value as the element (or its pseudo-element) has it, its `var()` replaced; None when
@@ -2350,6 +2358,43 @@ mod tests {
             true => page.resolved_custom(e, pseudo, name).unwrap_or_default(),
             false => page.resolved_style(e, pseudo, used, Some(name)).expect("in the document").pop().map_or(String::new(), |(_, v)| v),
         }
+    }
+
+    /// What an animation goes along that is not the clock is kept with it, as a script is told it of its element: that of its place
+    /// in the lists, its element's zoom out of its lengths, a name in its own letters; and none for one of the clock's.
+    #[test]
+    fn an_animation_says_what_it_goes_along() {
+        let mut p = page(
+            "<style>@keyframes a { to { opacity: 0 } } @keyframes b { to { width: 9px } } i { display: block; animation: a 1s, b 2s }
+               #one { animation-timeline: scroll(root); animation-range: 10px 40% }
+               #two { --t: --MyLine; animation-timeline: var(--t), auto; animation-range: entry 25% cover 50%, normal }
+               #three { zoom: 2; animation-timeline: auto, view(inline 10px 2em); animation-range-start: 3em }
+               #four { animation-timeline: auto } #six { animation-timeline: none }
+               #seven::before { content: ''; animation: a 1s; animation-timeline: scroll(self x) }</style>
+             <i id=one>x</i><i id=two>x</i><i id=three>x</i><i id=four>x</i><i id=five>x</i><i id=six>x</i><p id=seven>x</p>",
+        );
+        let node = |p: &CompiledPage, id: &str| {
+            let n = p.built.get(&by_id(p, id))?;
+            p.tree[n].motion.as_ref().is_some_and(|m| m.animations.is_some()).then_some(n)
+        };
+        let mut told = Vec::new();
+        for id in ["one", "two", "three", "four", "five", "six"] {
+            let names = ["animation-timeline", "animation-range-start", "animation-range-end"];
+            let lists = names.map(|name| crate::motion::top_level(&value(&mut p, id, None, None, name), ',').iter().map(|v| v.trim().to_string()).collect::<Vec<_>>());
+            let Some(n) = node(&p, id) else { continue };
+            for a in p.tree[n].motion.as_ref().unwrap().animations.as_ref().unwrap() {
+                let place = usize::from(a.name == "b");
+                let [timeline, from, to] = [0, 1, 2].map(|k| lists[k].get(place % lists[k].len().max(1)).cloned().filter(|v| !v.is_empty()));
+                match &a.along {
+                    Some(along) => {
+                        assert_eq!((Some(&along.timeline), &along.from, &along.to), (timeline.as_ref(), &from.unwrap_or("normal".into()), &to.unwrap_or("normal".into())), "#{id} {}", a.name);
+                        told.push(format!("{id} {} {}", a.name, along.timeline));
+                    }
+                    None => assert_eq!(timeline.unwrap_or("auto".into()), "auto", "#{id} {}", a.name),
+                }
+            }
+        }
+        assert_eq!(told, ["one a scroll(root)", "one b scroll(root)", "two a --MyLine", "three b view(inline 10px 32px)"]);
     }
 
     /// A custom property inherits as computed (CSS Variables 1 §3): its `var()` are those of the element that declares

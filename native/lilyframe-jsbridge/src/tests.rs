@@ -476,7 +476,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 // The native operations' budget spent, the script's own not (its deadline is the world's): what a
                 // native walk then does with it is seen alone.
                 dom::set_native_budget(1);
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                crate::cputime::tests::work(std::time::Duration::from_millis(5));
+            } else if arg.contains("wait-without-a-processor") {
+                // What a machine at work beside it, or asleep, does to a script: the wall's time goes by, not its thread's.
+                std::thread::sleep(std::time::Duration::from_millis(400));
             } else if arg.contains("visit-the-other-world") {
                 // Another world of this thread entered from this host call, and back at once: the native operations'
                 // deadline the thread has then noted (that of the world around it), and the time past this world's
@@ -486,7 +489,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 unsafe { lfjs_eval(other, code.as_ptr().cast(), code.len(), c"other.js".as_ptr(), 0) };
                 OTHER_LEFT.with(|d| d.set(Some(dom::native_deadline())));
                 if arg.contains("then-wait-past-the-budget") {
-                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    crate::cputime::tests::work(std::time::Duration::from_millis(400));
                 }
             } else if arg.contains("enter-the-other-world") {
                 // Another world of this thread entered from this host call, as a host may.
@@ -7079,10 +7082,11 @@ fn a_long_native_query_stops_at_the_scripts_budget() {
     w.call("__lily_run", "");
     w.eval("for (let i = 0; i < 3000; i++) document.body.appendChild(document.createElement('div')); 1");
     let code = "const list = []; for (let i = 0; i < 100000; i++) list.push('section.c' + i + ' div'); document.querySelectorAll(list.join(',')).length";
-    let t = std::time::Instant::now();
+    let t = crate::cputime::now();
     let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"long.js".as_ptr(), 0) };
     assert_ne!(status, LFJS_OK, "{}", w.text());
-    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    let had = crate::cputime::now() - t;
+    assert!(had < std::time::Duration::from_secs(10), "{had:?}");
     // The world goes on.
     assert_eq!(w.eval("document.querySelectorAll('div').length > 3000"), "true");
 }
@@ -7105,9 +7109,9 @@ fn nested_pseudo_classes_stop_at_the_scripts_budget_too() {
         w.eval("document.body.textContent = ''; 1");
         w.eval(setup);
         let code = format!("document.querySelectorAll('{selector}').length");
-        let t = std::time::Instant::now();
+        let t = crate::cputime::now();
         let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"nested.js".as_ptr(), 0) };
-        let elapsed = t.elapsed();
+        let elapsed = crate::cputime::now() - t;
         assert!(elapsed < std::time::Duration::from_secs(6), "{selector}: {elapsed:?}");
         // Stopped (it throws), or done within the budget.
         assert!(status != LFJS_OK || elapsed < std::time::Duration::from_secs(2), "{selector}: {status}, {elapsed:?}");
@@ -7302,9 +7306,9 @@ fn a_long_native_walk_stops_at_the_scripts_budget() {
         unsafe { lfjs_set_budget(w.js, AMPLE) };
         w.eval("big.append(document.createElement('i')); ''");
         unsafe { lfjs_set_budget(w.js, budget) };
-        let t = std::time::Instant::now();
+        let t = crate::cputime::now();
         let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"walk.js".as_ptr(), 0) };
-        (status, t.elapsed())
+        (status, crate::cputime::now() - t)
     };
     for code in [
         "big.textContent.length",
@@ -7346,7 +7350,7 @@ thread_local! {
     static OTHER_WORLD: std::cell::Cell<*mut Lfjs> = const { std::cell::Cell::new(std::ptr::null_mut()) };
     static OTHER_RAN: std::cell::Cell<Option<(c_int, std::time::Duration)>> = const { std::cell::Cell::new(None) };
     /// The native operations' deadline the thread had once the other world was left (`visit-the-other-world`).
-    static OTHER_LEFT: std::cell::Cell<Option<Option<std::time::Instant>>> = const { std::cell::Cell::new(None) };
+    static OTHER_LEFT: std::cell::Cell<Option<Option<std::time::Duration>>> = const { std::cell::Cell::new(None) };
 }
 
 /// A host that answers nothing (a world without a page).
@@ -7398,13 +7402,30 @@ fn each_long_native_walk_stops_at_the_budget_itself() {
     let whole = walks();
     assert!(whole[0] == n && whole[1] > 8 * n && whole[2] >= 2 * n && whole[3] >= n && whole[4..] == [0, 3], "{whole:?}");
     dom::set_native_budget(1);
-    std::thread::sleep(std::time::Duration::from_millis(5));
+    crate::cputime::tests::work(std::time::Duration::from_millis(5));
     let stopped = walks();
     for (i, what) in ["the text", "the serialisation", "the copy", "the elements"].iter().enumerate() {
         assert!(stopped[i] < whole[i] / 2, "{what} went on past the budget: {stopped:?}, {whole:?}");
     }
     assert_eq!(stopped[4..], [4, 4], "the stream stopped at the budget");
     unsafe { lfdom_free(w) };
+}
+
+/// The budget is of a processor's time, not of the wall's: a script whose thread was given nothing for longer than it goes on, one
+/// that loops is stopped once it has had its budget, and the next runs.
+#[test]
+fn a_script_given_no_processor_is_not_stopped() {
+    let w = World::new();
+    unsafe { lfjs_set_budget(w.js, 200) };
+    for _ in 0..2 {
+        assert_eq!(w.eval("console.log('wait-without-a-processor'); var n = 0; for (let i = 0; i < 100000; i++) n += i; 'went on ' + n"), "went on 4999950000");
+        let code = "for (;;) {}";
+        let (began, had) = (std::time::Instant::now(), crate::cputime::now());
+        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"loop.js".as_ptr(), 0) };
+        let had = crate::cputime::now() - had;
+        assert_eq!(status, LFJS_INTERRUPTED);
+        assert!(had >= std::time::Duration::from_millis(190) && had < std::time::Duration::from_millis(1500), "{had:?} of a processor, {:?} on the wall", began.elapsed());
+    }
 }
 
 #[test]
@@ -7469,7 +7490,7 @@ fn a_world_left_puts_back_the_deadline_of_the_world_around_it() {
     unsafe { lfjs_set_budget(outer.js, 300) };
     OTHER_WORLD.with(|o| o.set(inner.js));
     OTHER_LEFT.with(|d| d.set(None));
-    let started = std::time::Instant::now();
+    let started = dom::scripts_now();
     let code = "console.log('visit-the-other-world then-wait-past-the-budget'); let r; try { r = 'answered ' + big.querySelectorAll('p').length } catch (e) { r = 'stopped' } r";
     let status = unsafe { lfjs_eval(outer.js, code.as_ptr().cast(), code.len(), c"outer.js".as_ptr(), 0) };
     let left = OTHER_LEFT.with(|d| d.get()).expect("the other world was entered");

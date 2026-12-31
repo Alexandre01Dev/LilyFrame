@@ -106,6 +106,10 @@ pub mod prop {
     /// keyframe two u64, what it skips and what it leaves neutral (`motion::Gap`) (format 14 too: an older reader skips it,
     /// the element's own values then where a keyframe gives none). 71 is SCROLL_SNAP.
     pub const ANIMATION_GAPS: u16 = 72;
+    /// After ANIMATIONS, when one of them goes along something else than the clock (`motion::Animation::along`): an i32, the
+    /// animations' count, then for each a byte, 1 when it does, and then its timeline and its range's start and end (an older
+    /// reader skips it, and its page's scripts ask for them).
+    pub const ANIMATION_ALONG: u16 = 79;
     /// How a box snaps what it scrolls, or is snapped to (`node::ScrollSnap`, CSS Scroll Snap 1): a byte (1 along x, 2
     /// along y, 4 mandatory, 8 scroll-snap-stop: always), its alignments along the block and the inline axis (a byte
     /// each: 0 none, 1 start, 2 end, 3 center), its scroll-padding (pixels and a percentage a side: left, top,
@@ -678,6 +682,9 @@ pub fn record<P: Places + ?Sized>(tree: &Tree, id: NodeId, index: &P) -> Vec<u8>
         if animations.iter().any(|a| !a.gaps.is_empty()) {
             add(prop::ANIMATION_GAPS, &|b| write_animation_gaps(b, animations));
         }
+        if animations.iter().any(|a| a.along.is_some()) {
+            add(prop::ANIMATION_ALONG, &|b| write_animation_along(b, animations));
+        }
     }
     // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
     if let Some(date) = n.date_input.as_deref() {
@@ -1054,6 +1061,17 @@ fn write_animation_gaps(b: &mut Writer, animations: &[crate::motion::Animation])
             // (A u64, its low half first.)
             b.u32(bits as u32);
             b.u32((bits >> 32) as u32);
+        }
+    }
+}
+
+/// ANIMATION_ALONG's body: what each animation goes along that is not the clock.
+fn write_animation_along(b: &mut Writer, animations: &[crate::motion::Animation]) {
+    b.i32(animations.len() as i32);
+    for a in animations {
+        b.u8(a.along.is_some() as u8);
+        for text in a.along.iter().flat_map(|along| [&along.timeline, &along.from, &along.to]) {
+            b.str(Some(text));
         }
     }
 }

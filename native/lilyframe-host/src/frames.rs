@@ -811,7 +811,7 @@ impl View {
             None if shares && !starting.froglet && self.place().is_some_and(|(key, _)| starting.key == Some(key)) => {
                 let holds = starting.dom.document.contains(r#""t":"iframe""#);
                 match starting.key.as_deref().filter(|_| holds).and_then(|key| self.framed.families().page(key, 0)) {
-                    Some(world) => self.start_scripts(n, f, starting, world, true),
+                    Some(world) => self.start_scripts(n, f, starting, world, !runs),
                     None => f.quiet = Some(starting),
                 }
             }
@@ -853,7 +853,9 @@ impl View {
         if let Some(quiet) = f.quiet.take()
             && let Some(world) = quiet.key.as_deref().and_then(|key| self.framed.families().page(key, 0))
         {
-            self.start_scripts(n, &mut f, quiet, world, true);
+            // (One that has none may be given some, or hold a `javascript:` link: only what its sandbox says is said of it.)
+            let scriptless = !f.iframe.scripts || f.sandboxed.scriptless;
+            self.start_scripts(n, &mut f, quiet, world, scriptless);
         }
         self.iframes.insert(n, f);
     }

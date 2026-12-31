@@ -154,6 +154,20 @@ fn an_empty_iframe_filled_by_its_page_is_shown() {
     shows("frame-filled", &[("index.html", &top)], "36 200 on true true true");
 }
 
+/// So does a mail reader: an iframe whose sandbox gives no scripts, with a letter in it. It is shown, and nothing of it runs.
+#[test]
+fn a_letter_in_an_iframe_without_scripts_is_shown_and_runs_nothing() {
+    let top = page(
+        "",
+        "window.ran = []; const f = document.createElement('iframe'); f.sandbox = 'allow-same-origin'; f.style.cssText = 'width:200px;height:80px;border:0'; document.body.append(f);
+         const d = f.contentDocument; d.body.innerHTML = '<u id=u style=\"display:block;width:36px\" onclick=\"parent.ran.push(1)\">letter</u><img src=none.png onerror=\"parent.ran.push(2)\">';
+         f.contentWindow.setTimeout('parent.ran.push(3)', 0); f.contentWindow.setTimeout(() => ran.push(4), 0); let heard = 0; d.addEventListener('click', () => heard++); let turns = 0;
+         const t = setInterval(() => { const u = d.getElementById('u'); if (!u.offsetWidth || turns++ < 20) return; clearInterval(t); u.click();
+           document.title = [u.offsetWidth, f.contentWindow.innerWidth, 'ran ' + ran.length, 'heard ' + heard].join(' '); }, 10);",
+    );
+    shows("frame-letter", &[("index.html", &top)], "36 200 ran 0 heard 1");
+}
+
 /// What is written in an empty iframe is laid out as soon as a script asks where it is, in the task that made the iframe.
 #[test]
 fn what_is_written_in_an_iframe_is_measured_at_once() {

@@ -459,8 +459,9 @@
     // (Its page and realm are kept by its id: never freed.)
     holdNode(iframe);
     frames.set(iframe, entry);
-    // An about:blank or srcdoc page of this origin that may run script: a realm of its own once its window is used.
-    const lazyUrl = scriptsAllowed && (srcdoc !== null || blank || scripted) ? (srcdoc !== null ? 'about:srcdoc' : 'about:blank') : null;
+    // An about:blank or srcdoc page of this origin that may run script: a realm of its own once its window is used. (An empty one that
+    // may run none too: its host shows what this page puts in it by its realm, `tellBlankFrame`.)
+    const lazyUrl = blank || scriptsAllowed && (srcdoc !== null || scripted) ? (srcdoc !== null ? 'about:srcdoc' : 'about:blank') : null;
     entry.window = entry.proxy = frameWindow(iframe, doc, lazyUrl);
     documents.get(doc).readyState = 'complete';
     if (atOnce) {
@@ -468,7 +469,7 @@
       return;
     }
     // (One that does nothing but keep the page empty is not worth a window: `void(0)`, `''`, `false`.)
-    if (scripted && lazyUrl !== null && !/^javascript:\s*(?:void\s*\(?\s*0\s*\)?|''|""|false|;|\s)*$/i.test(src)) queueTask(() => { if (frames.get(iframe) === entry) writerOf(doc)?.script(src); });
+    if (scripted && scriptsAllowed && !/^javascript:\s*(?:void\s*\(?\s*0\s*\)?|''|""|false|;|\s)*$/i.test(src)) queueTask(() => { if (frames.get(iframe) === entry) writerOf(doc)?.script(src); });
     whenFrameLoads(iframe, entry, !blank && !scripted, () => {
       fireEvent(frameEventTargets.get(entry.proxy), new Event('DOMContentLoaded'));
       fireLoadOrError(iframe, 'load');

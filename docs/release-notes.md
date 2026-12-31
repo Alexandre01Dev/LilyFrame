@@ -42,6 +42,7 @@ that ask nothing of anybody are in the commits. Newest first.
   it (`contentDocument.body.innerHTML`), as a mail reader does with a letter: the letter's `on…` attributes ran, with all the page may
   do. They run no more, nor once they are moved out of it. The page's own listeners there are heard as before.
   *Do:* nothing, unless a page of yours counted on them: give the iframe `allow-scripts`, or listen from the page.
+- **What a page puts in such an iframe is drawn.** An empty one filled that way stayed white.
 - **Native page logic asks for a grant.** A page's Froglet library runs only in a window started with `--grant froglet-native`,
   or in a macOS application whose Info.plist grants it (`FrogLightGrant`); a grant inside an XML comment is none.
   *Do:* say it in your package. A page without it stays as its markup is, with nothing moving.

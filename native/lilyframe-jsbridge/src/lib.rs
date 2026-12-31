@@ -16,6 +16,7 @@ macro_rules! eprintln {
 
 pub mod caps;
 pub mod code_cache;
+pub(crate) mod cputime;
 pub mod private_dir;
 pub mod dom;
 pub mod idb;
@@ -124,7 +125,6 @@ unsafe extern "C" {
     fn lilyjs_set_memory_limit(js: *mut Lfjs, memory_limit: usize);
     fn lilyjs_free(js: *mut Lfjs);
     fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32);
-    fn lilyjs_put_off(milliseconds: u64);
     fn lilyjs_eval(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int;
     fn lilyjs_call(js: *mut Lfjs, name: *const c_char, arg: *const c_char, length: usize) -> c_int;
     fn lilyjs_run_jobs(js: *mut Lfjs) -> c_int;
@@ -159,17 +159,12 @@ unsafe extern "C" {
 pub(crate) fn waiting<T>(f: impl FnOnce() -> T) -> T {
     #[cfg(feature = "v8")]
     v8world::stand_by(true);
-    let begun = std::time::Instant::now();
+    // (What the host does meanwhile, its windows drawn: this thread's time, not the script's.)
+    let begun = cputime::now();
     let answer = f();
-    let waited = begun.elapsed();
-    dom::put_off_by(waited);
+    dom::put_off_by(cputime::now().saturating_sub(begun));
     #[cfg(feature = "v8")]
     v8world::stand_by(false);
-    #[cfg(lfjs_quickjs)]
-    // SAFETY: a count of this thread's.
-    unsafe {
-        lilyjs_put_off(waited.as_millis() as u64)
-    };
     answer
 }
 
