@@ -44,7 +44,7 @@ This example defines functions for the host to call. Type checking validates the
 
 ## Expected behavior and recovery
 
-With an active session, POST raw bytes as application/octet-stream to /files/ and expect 201 with id and bytes. Use the id in GET /files/{id}. A different owner receives 404. A wrong media type returns 415 and an oversized upload returns 413.
+With an active session, POST raw bytes as application/octet-stream to /files/ and expect 201 with id and bytes. Use the id in GET /files/{id}. A different owner receives 404. A wrong media type returns 415 and an oversized upload returns 413. When the answer to an upload is lost, GET /files/ tells the id: a person can always find a file they have, and remove it.
 
 ## Extend the exercise
 
