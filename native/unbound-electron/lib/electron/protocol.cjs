@@ -864,6 +864,18 @@ function refusedByPolicy(url, init, sent) {
   return why && policySays(why, name, url);
 }
 
+/** Why a script of a page of the web, of `origin`, does not fetch `url` of an app's scheme, as the console says it; null when it
+ *  is asked for (CORS judges the answer then). By the scheme's privileges, each false unless the app says it
+ *  (`registerSchemesAsPrivileged`), and never where a server sent the request on (Fetch, « HTTP-redirect fetch »). */
+function notFetched(url, scheme, origin, mode, sentOn) {
+  const [, { supportFetchAPI, corsEnabled } = {}] = [...privileged].find(([name]) => name.toLowerCase() === scheme) || [];
+  if (sentOn) return `Fetch API cannot load ${url}. Redirect to a scheme that is not HTTP(S).`;
+  if (supportFetchAPI !== true) return `Fetch API cannot load ${url}. URL scheme "${scheme}" is not supported.`;
+  if (corsEnabled === true || mode === 'no-cors') return null;
+  const enabled = ['http', 'https', 'data', ...[...privileged].filter(([, p]) => p.corsEnabled === true).map(([s]) => s)];
+  return `Access to fetch at '${url}' from origin '${origin}' has been blocked by CORS policy: Cross origin requests are only supported for protocol schemes: ${enabled.join(', ')}.`;
+}
+
 /** The schemes the network answers when the requester's session does not intercept them. */
 const WEB = new Set(['http', 'https']);
 
@@ -1082,8 +1094,15 @@ async function respondOnce(url, init = {}, redirects = 0) {
   // (CORS: a page's own request to another origin, and a font of another origin, unless the window's webSecurity is
   // off.)
   const webSecurity = !(wc && wc._prefs && wc._prefs.webSecurity === false);
-  const cors = isWeb && (fromPage || !!subresource) && crossOrigin && webSecurity && mode === 'cors';
-  if (isWeb && fromPage && crossOrigin && webSecurity && mode === 'same-origin') {
+  // (An app's scheme too, asked by the script of a page of the web: another origin's to it, as Chromium has it of any scheme
+  // `corsEnabled`; its privileges say what may be fetched at all. The app's own pages read theirs whatever they say.)
+  const foreign = !isWeb && fromPage && crossOrigin && webSecurity && !browser && /^https?:/i.test(initiator);
+  if (foreign) {
+    const why = notFetched(url, scheme, pageOrigin, mode, redirects > 0);
+    if (why) return { failed: network.failure('FAILED'), console: why };
+  }
+  const cors = (isWeb || foreign) && (fromPage || !!subresource) && crossOrigin && webSecurity && mode === 'cors';
+  if ((isWeb || foreign) && fromPage && crossOrigin && webSecurity && mode === 'same-origin') {
     return { failed: network.failure('FAILED'), console: `Fetch API cannot load ${url}. Request mode is "same-origin" but the URL's origin is not same as the request origin ${pageOrigin}.` };
   }
 
@@ -1212,6 +1231,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     const pageHeaders = {};
     for (const [k, v] of Object.entries(headerValues(headers, false))) if (!network.forbiddenRequestHeader(k)) pageHeaders[k] = v;
     const { needed, names } = network.preflightNeeds(upper, pageHeaders);
+    // (An app's handler is asked no OPTIONS of the browser's own: what needs one is refused.)
+    if (needed && foreign) return { failed: network.failure('FAILED'), console: `Access to fetch at '${url}' from origin '${pageOrigin}' has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present on the requested resource.` };
     if (needed) {
       const preflightHeaders = { Accept: '*/*', Origin: pageOrigin, 'Access-Control-Request-Method': upper, 'User-Agent': headerOf(requestHeaders, 'user-agent') || ses.getUserAgent() };
       if (names.length) preflightHeaders['Access-Control-Request-Headers'] = names.join(',');
@@ -1370,6 +1391,8 @@ async function respondOnce(url, init = {}, redirects = 0) {
     answer.headers = network.exposedHeaders(answer.headers || {}, credentials);
     answer.cors = true;
     Object.assign(answer, behind);
+  } else if (foreign && mode === 'no-cors' && destination === 'empty') {
+    answer = { status: 0, statusText: '', headers: {}, bytes: Buffer.alloc(0), opaque: true };
   } else if (isWeb && fromPage && crossOrigin && webSecurity && mode === 'no-cors') {
     // (Another origin's answer to a no-cors request: opaque, nothing of it the page's to read. An image's (destination
     // image: only the JS bridge's img asks so, never a page's fetch) keeps its bytes for the bridge's decoder, as Blink's
