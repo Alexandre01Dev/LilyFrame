@@ -1777,13 +1777,15 @@ impl Node {
         self.tag.as_deref() == Some("video") && self.media.as_deref().is_some_and(|m| m.controls)
     }
 
+    /// (A disabled control is not, whatever it is.)
     pub fn is_focusable(&self) -> bool {
-        self.is_clickable()
-            || self.audio_controls()
-            || self.video_controls()
-            || self.field.as_ref().is_some_and(|f| !f.disabled)
-            || self.control == Control::Button
-            || self.tab_index.is_some()
+        !self.disabled
+            && (self.is_clickable()
+                || self.audio_controls()
+                || self.video_controls()
+                || self.field.as_ref().is_some_and(|f| !f.disabled)
+                || self.control == Control::Button
+                || self.tab_index.is_some())
     }
 
     pub fn is_interactive(&self) -> bool {

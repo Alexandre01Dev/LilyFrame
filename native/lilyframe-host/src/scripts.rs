@@ -2901,6 +2901,8 @@ pub struct Running {
     /// Whether the world had news for the page at its last frame (`JsWorld::pending`: a fetch transport's answers
     /// waiting in it): not idle then, whatever its timers say.
     world_pending: bool,
+    /// The element a page of native code was last told has the focus.
+    focus_told: Option<i32>,
     /// The records its scripts have made (`records`).
     records: u64,
     /// The page's selection as the bridge last gave it, or as the user made it (`tell_selection`).
@@ -3156,6 +3158,7 @@ impl Scripts {
             compiles: 0,
             viewport: (viewport.0, viewport.1, view.device_pixel_ratio()),
             world_pending: false,
+            focus_told: None,
             records: 0,
             less_motion: lilyframe_compiler::motion_preference::reduced_motion(),
             selection: None,
@@ -3963,12 +3966,12 @@ impl Running {
     /// the end of a rendering (disabled is the page's to see). Never a layout for the question: a change not laid out yet
     /// is asked about after it is. What is typed next went on into the field hidden.
     fn report_focus(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        if !world.runs_host_scripts() {
+            return self.tell_focus(world, view);
+        }
         let hidden = {
             let data = self.data.borrow();
             let Some(id) = data.focus.filter(|_| !data.focus_asked && data.focus_due.is_none()) else { return };
-            if !world.runs_host_scripts() {
-                return;
-            }
             let node = data.element_node.get(&id).copied();
             // (Asked again by the frame about to be drawn, once it has laid the page out: no other may follow it.)
             view.focus_watch = Some(node);
@@ -3982,6 +3985,26 @@ impl Running {
             self.data.borrow_mut().focus_asked = true;
             view.focus_watch = None;
             self.call(world, view, "__lily_event", "{\"type\":\"unshown\"}");
+        }
+    }
+
+    /// A page of native code: the focus is the window's, which moves it (a press, Tab, the logic's own `focus`); the page
+    /// hears where it went. What shows no more loses it, as above.
+    fn tell_focus(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        if view.frames == 0 || !view.doc.is_laid_out() || view.refocus.is_some() {
+            return;
+        }
+        self.sync_view_rebase(view);
+        let mut on = view.doc.focused().0;
+        if on.is_some_and(|n| !view.shows(n)) {
+            view.blur_for_script();
+            on = None;
+        }
+        let to = on.and_then(|n| element_of(&view.page, &self.data.borrow().node_element, n));
+        let from = std::mem::replace(&mut self.focus_told, to);
+        if from != to {
+            let id = |e: Option<i32>| e.map_or("null".into(), |e| e.to_string());
+            self.call(world, view, "__lily_event", &format!("{{\"class\":\"focus\",\"from\":{},\"to\":{}}}", id(from), id(to)));
         }
     }
 

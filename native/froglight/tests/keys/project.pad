@@ -1,0 +1,6 @@
+project keys {
+    include std
+    sources = "ui"
+    site    = "dist"
+    app { title = "Ours" }
+}

@@ -2292,10 +2292,10 @@ impl View {
     /// one, an iframe's, past its last thing to stop at. (The core goes round, as a window's own page does here.)
     pub(crate) fn tab_step(&mut self, back: bool) {
         let from = self.doc.focused().0;
-        let to = self.doc.move_focus(back);
+        let to = self.next_stop(back);
         if self.focus_here.is_some() && from.is_some() {
             self.doc.focus(&self.page, None, false);
-            if self.doc.move_focus(back) == to {
+            if self.next_stop(back) == to {
                 self.doc.focus(&self.page, None, false);
                 self.tab_left = Some(back);
                 return;
@@ -2308,6 +2308,25 @@ impl View {
         if let Some(n) = to.filter(|n| self.iframes.contains_key(n)) {
             self.tab_into(n, back);
         }
+    }
+
+    /// The next thing Tab stops at, given the focus: past what does not show (`visibility: hidden`, which the core knows
+    /// nothing of) and past a disabled control, as a browser. None when there is none: the focus stays where it was.
+    fn next_stop(&mut self, back: bool) -> Option<usize> {
+        let (from, visible) = self.doc.focused();
+        let mut first = None;
+        while let Some(to) = self.doc.move_focus(back) {
+            if self.shows(to) && !self.page.nodes[to].disabled {
+                return Some(to);
+            }
+            // (All the way round.)
+            if first == Some(to) {
+                break;
+            }
+            first.get_or_insert(to);
+        }
+        self.doc.focus(&self.page, from, visible);
+        None
     }
 
     /// Tab came to the iframe of node `n`: on in its page, from its first thing to stop at (backwards: its last). One that
