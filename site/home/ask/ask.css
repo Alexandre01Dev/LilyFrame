@@ -1,0 +1,9 @@
+/* The small card low on the home page (ask.js). On a wide window it stands under the two buttons of the first screen, whose words keep it a place from the start. */
+.demo-ask{position:fixed;z-index:12;right:var(--marge);bottom:calc((clamp(26px,5.2vh,56px) + 30px - 52px)/2);display:flex;align-items:center;gap:14px;height:52px;padding:0 5px 0 18px;border-radius:15px;background:#12333C;box-shadow:0 0 0 1px #CFE9E433,0 14px 44px #0009;color:#EFF7F2;font:400 16.5px/1.25 Fira,sans-serif;opacity:0;visibility:hidden;transform:translateY(26px);transition:opacity .35s,transform .5s cubic-bezier(.3,0,.6,1),visibility 0s .5s}
+.demo-ask.here{opacity:1;visibility:visible;transform:none;transition:opacity .6s,transform .9s cubic-bezier(.2,.9,.25,1)}
+.demo-ask a{display:grid;place-items:center;height:42px;padding:0 16px;border-radius:11px;background:#EFF7F2;color:#07161B;font-weight:500;white-space:nowrap;transition:background-color .16s}.demo-ask a:hover{background:#fff}
+.demo-ask button{display:grid;place-items:center;width:42px;height:42px;margin-left:-8px;border-radius:11px;color:#A9C6C3}.demo-ask button:hover{background:#CFE9E424;color:#EFF7F2}.demo-ask svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round}
+.demo-ask :is(a,button):focus-visible{outline:3px solid #FFCF5C;outline-offset:2px}
+@media(min-width:860px){.demo-asks [data-words],.demo-asks .top-words{translate:0 -30px}}
+@media(max-width:859px){.demo-ask{left:12px;right:12px;bottom:12px;justify-content:space-between;height:60px;padding-left:16px;gap:10px;font-size:16px;line-height:1.2}.demo-ask p{max-width:11.5em;text-wrap:balance}.demo-ask :is(a,button){height:46px}}
+@media(prefers-reduced-motion:reduce){.demo-ask,.demo-ask.here{transform:none;transition:opacity .3s,visibility 0s}}

@@ -20,7 +20,8 @@ export const FACE = `.social{display:flex;align-items:center;gap:4px;margin-left
 @media(max-width:1160px){.social-rows{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0 8px}.social-rows a{display:flex!important;align-items:center;justify-content:center;gap:10px;min-height:52px;padding:0 12px!important;border-radius:12px;background:#17414A;color:#EFF7F2;font:500 18px/1.2 Fira,sans-serif;text-decoration:none}.social-rows a:hover{background:#1F525D}.social-rows .mark,.social-rows .chat{width:22px;height:22px;aspect-ratio:auto;border-radius:0}.social-rows .star{width:16px;height:16px;aspect-ratio:auto;border-radius:0;margin-left:2px;color:#FFD27A}.social-rows .count{font-weight:400;font-size:16px;color:#CFE3E0}}
 @media(max-width:360px){.social-rows .count{display:none}}
 @media(max-width:1120px){.social{display:none}}@media(max-width:1160px){.site-bar .social{display:none}.site-bar .social-rows{grid-column:1/-1}}
-.site-bar .social a{color:var(--lf-lead,#CFE3E0)}.site-bar .social a:hover{color:var(--lf-ink,#fff);background:var(--lf-veil,#CFE9E424)}.site-bar .social-rows a{color:var(--lf-ink,#EFF7F2);background:var(--lf-veilMore,#17414A)}`
+.site-bar .social a{color:var(--lf-lead,#CFE3E0)}.site-bar .social a:hover{color:var(--lf-ink,#fff);background:var(--lf-veil,#CFE9E424)}.site-bar .social-rows a{color:var(--lf-ink,#EFF7F2);background:var(--lf-veilMore,#17414A)}
+@media(max-width:1500px){.site-bar .search :is(span,kbd){display:none}.site-bar .search{flex:none;justify-content:center;width:42px;padding:0}}@media(min-width:1161px) and (max-width:1340px){.site-bar .places .version-badge{display:none}}`
 
 const short = (n, lang) => n < 1000 ? String(n) : new Intl.NumberFormat(lang, { maximumFractionDigits: 1 }).format(Math.floor(n / 100) / 10) + (lang === 'fr' ? '\u00a0k' : 'k')
 let known = 0
