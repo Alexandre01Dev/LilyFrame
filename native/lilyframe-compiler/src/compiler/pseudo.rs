@@ -318,7 +318,7 @@ impl Compilation {
         let sides = self.sides_of(p, &style, not_drawn);
         let mut node = Node::new(style);
         node.name = Some(shared_name(&name));
-        node.motion = super::build::node_motion(p, animations, animated_opacity);
+        node.motion = super::build::node_motion(p, animations, animated_opacity, !self.wide_page);
         // Its sides' own colours, as an element's: a triangle made of borders (a tooltip's arrow, a menu's caret) was a
         // square of its one opaque side's.
         node.border_sides = sides.map(Box::new);

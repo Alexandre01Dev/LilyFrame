@@ -94,7 +94,9 @@ impl Compilation {
         }
         let node = self.node_of.get(&e)?;
         let drawn = &self.tree[node];
-        if drawn.motion.is_some() || drawn.transitions || drawn.filter.is_some() {
+        // (Neither its place nor its opacity is what moves with its parent's colour.)
+        let moves = drawn.motion.as_ref().is_some_and(|m| m.animations.is_some() || m.transitions.iter().flatten().any(|s| !s.is_of_a_colour_inherited()));
+        if moves || drawn.transitions || drawn.filter.is_some() {
             return None;
         }
         // (The style it was given at the last frame is known; what its node draws is asked all the same.)

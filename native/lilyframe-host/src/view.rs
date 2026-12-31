@@ -2580,8 +2580,8 @@ impl View {
         // (Each kept by its node as it comes, `hold_motion`: what follows may give the page another tree, where nodes go by
         // other numbers.)
         let mut any = false;
-        if self.animations.active() || self.animations.due(now) {
-            let moved = self.animations.advance(now, &mut self.page);
+        if self.animations.active() || self.animations.due(now) || self.animations.held_back {
+            let moved = self.advance_animations(now);
             any |= self.hold_motion(moved);
         }
         // What the animations drive, no transition draws (CSS Transitions 1 §3).
@@ -2602,7 +2602,7 @@ impl View {
         // A transition an animation drives ended under it: its end is the animations' own value, written over again.
         if std::mem::take(&mut self.transitions.ended_under_animation) {
             self.animations.rewrite();
-            let moved = self.animations.advance(now, &mut self.page);
+            let moved = self.advance_animations(now);
             any |= self.hold_motion(moved);
         }
         // An element drawn with another visibility is compiled again: the animations' values of this moment written
@@ -2610,7 +2610,7 @@ impl View {
         let shown = self.draw_visibility_wanted();
         if shown {
             self.animations.rewrite();
-            let moved = self.animations.advance(now, &mut self.page);
+            let moved = self.advance_animations(now);
             any |= self.hold_motion(moved);
         }
         // An element given other declarations by an animation (its discrete properties) is compiled again: the same, the
@@ -2618,7 +2618,7 @@ impl View {
         let declared = self.draw_declarations_wanted();
         if declared {
             self.animations.rewrite();
-            let moved = self.animations.advance(now, &mut self.page);
+            let moved = self.advance_animations(now);
             any |= self.hold_motion(moved);
         }
         // A box that gained or lost a group opacity: a stacking context more or less, the paint order planned again.
@@ -2799,6 +2799,21 @@ impl View {
         for (n, fields) in held {
             self.send_motion(n, fields);
         }
+    }
+
+    /// The animations at this moment (`Animations::advance`), those that give what is in an element its colour held while none of
+    /// it is near the window: each of their moments computes all of it again. Asked now and not at the last frame: the colour is
+    /// right in the first picture that shows it.
+    fn advance_animations(&mut self, now: f64) -> Vec<(usize, u32, bool)> {
+        let givers = self.animations.colour_givers();
+        self.animations.out_of_sight = givers.into_iter().filter(|&n| n < self.page.nodes.len() && !self.any_near_window(n)).collect();
+        self.animations.advance(now, &mut self.page)
+    }
+
+    /// Whether the box of a node, or one of those in it, is within a screen of the window (true while none has a box).
+    fn any_near_window(&self, n: usize) -> bool {
+        let mut boxed = (n..=self.page.subtree_end(n)).filter(|&at| self.doc.box_of(at).is_some()).peekable();
+        boxed.peek().is_none() || boxed.any(|at| self.near_window(at))
     }
 
     /// Whether a node's box, where it is laid out or where its transformation draws it, is within a screen of the window

@@ -69,9 +69,11 @@ impl Compilation {
         self.wide_page |= c.wide != 0;
         match property {
             "color" => {
+                let kept = std::mem::take(&mut c.color_moves);
                 if matches!(value, "inherit" | "unset" | "currentcolor" | "revert" | "revert-layer") {
                     c.color = parent.color;
                     c.color_canvas_text = parent.color_canvas_text;
+                    c.color_moves = parent.color_moved_by();
                 } else if value == crate::quirks::BODY_COLOR && self.quirks {
                     self.body_color_taken = true;
                     (c.color, c.color_canvas_text) = self.body_color.unwrap_or((parent.color, parent.color_canvas_text));
@@ -83,6 +85,7 @@ impl Compilation {
                     c.color = color.unwrap_or(parent.color);
                     c.color_canvas_text = color.is_none() && parent.color_canvas_text;
                 } else {
+                    c.color_moves = kept;
                     self.invalid(property, value);
                 }
             }

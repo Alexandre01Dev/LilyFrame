@@ -721,7 +721,7 @@ impl Compilation {
             node.href = if !inside && tag == "a" { e.attr("href").map(str::to_string) } else { None };
             node.fixed = c.is_fixed;
             node.z_index = c.z_index;
-            node.motion = node_motion(&c, animations, animated_opacity);
+            node.motion = node_motion(&c, animations, animated_opacity, !self.wide_page && self.draws_text_colour(element, &c));
             node.transform_source = transform_source_of(&c, &node.style);
             node.snap = super::snap::snap_of(&c);
             node.depth = if inside { None } else { super::finish::depth_of(&c, &node.style, group_opacity.is_some()) };
@@ -3230,8 +3230,10 @@ pub(super) struct Animated<'a> {
 }
 
 /// A node's transitions and animations (None when it has neither); the opacity an animation moves only with animations.
-pub(super) fn node_motion(c: &Computed, animations: Option<Vec<crate::motion::Animation>>, animated_opacity: Option<f64>) -> Option<Box<crate::node::NodeMotion>> {
-    use crate::motion::{BORDER_OF_TEXT, FILL_OF_TEXT, TransitionSpec};
+/// `with_parent`: the colour it inherits moves with its parent's here, its texts one by one. (Not on a page whose colours go by
+/// declarations, `goes_by_declarations`: what is under an element is computed again with it there.)
+pub(super) fn node_motion(c: &Computed, animations: Option<Vec<crate::motion::Animation>>, animated_opacity: Option<f64>, with_parent: bool) -> Option<Box<crate::node::NodeMotion>> {
+    use crate::motion::{BORDER_OF_TEXT, FILL_OF_TEXT, TEXT_OF_PARENT, TransitionSpec};
     let m = c.motion.as_deref();
     let mut transitions = TransitionSpec::of(
         m.and_then(|m| m.transition_properties.as_deref()),
@@ -3240,6 +3242,9 @@ pub(super) fn node_motion(c: &Computed, animations: Option<Vec<crate::motion::An
         m.and_then(|m| m.transition_delays.as_deref()),
     )
     .map(|specs| super::changes::by_what_moves(specs, c));
+    if let Some(moves) = c.color_moves.as_deref().filter(|_| with_parent && !transitions.iter().flatten().any(|s| s.covers("color"))) {
+        transitions.get_or_insert_default().push(TransitionSpec { property: TEXT_OF_PARENT.into(), ..moves.clone() });
+    }
     if let Some(specs) = &mut transitions {
         // (One of no width moves nothing that shows: at once, and no transition for each element whose text's colour changes.)
         match super::paint::border_drawn(c) {
@@ -3803,6 +3808,17 @@ pub(super) fn shadows_of(c: &Computed) -> Option<Vec<crate::node::Shadow>> {
 }
 
 impl Compilation {
+    /// Whether an element's own box shows its text's colour: a text of its own, a marker, a border or a background of it.
+    /// (An element that only holds others has nothing to move: a page has thousands, and its `body` may have a transition.)
+    fn draws_text_colour(&self, element: ElementId, c: &Computed) -> bool {
+        c.color_moves.is_some()
+            && (c.background.is_none()
+                || c.display.contains("list-item")
+                || matches!(super::paint::border_drawn(c), (None, true))
+                || self.redraws_text_colour(element, c)
+                || self.dom[element].children.iter().any(|&ch| self.dom[ch].text.as_deref().is_some_and(|t| !t.trim_ascii().is_empty())))
+    }
+
     /// Whether one of the page's @keyframes these animations name gives an opacity.
     pub(super) fn animates_opacity(&self, lists: &crate::motion::AnimationLists) -> bool {
         lists.names.iter().any(|name| {
@@ -3878,7 +3894,7 @@ impl Compilation {
             if self.options.states {
                 let keys = super::moments::keys_of(&by_offset, &timing.easing);
                 let corners = self.uneven_radii(of, before, parent, is_root, &keys);
-                apart = self.colours_apart(before, parent, is_root, &keys);
+                apart = self.colours_apart(before, parent, is_root, &keys) | self.colour_handed_down(&of, &keys);
                 let sizes = self.keyword_sizes(of, before, parent, is_root, &keys);
                 moving = self.moving_values(of, before, parent, is_root, &keys, &timing.easing, corners, apart, &sizes);
                 if !sizes.is_empty() {
@@ -4461,7 +4477,7 @@ impl Compilation {
             })
             .collect();
         let corners = self.uneven_radii(of, &before, &parent, is_root, &keys);
-        let apart = self.colours_apart(&before, &parent, is_root, &keys);
+        let apart = self.colours_apart(&before, &parent, is_root, &keys) | self.colour_handed_down(&of, &keys);
         let sizes = self.keyword_sizes(of, &before, &parent, is_root, &keys);
         effect.discrete = self.moving_values(of, &before, &parent, is_root, &keys, &Easing::linear(), corners, apart, &sizes);
         let colours = field::RGBA | field::BORDER_RGBA | field::TEXT_RGBA | field::SHADOW;

@@ -12,7 +12,7 @@ use std::rc::Rc;
 use lilyframe_compiler::motion::{
     field as afield, interpolable, interpolate_transform, kind, length, length_field, length_property, lengths_of, mix, mix_font_size,
     mix_length, mix_tracks, Animation, Direction, Discrete, Easing, Fill, Keyframe, KeyframeFont, ScriptEffect, ScriptKeyframe, ScriptTiming,
-    TransitionSpec, BORDER_OF_TEXT, FILL_OF_TEXT, FLIPS, TOLD,
+    TransitionSpec, BORDER_OF_TEXT, FILL_OF_TEXT, FLIPS, TEXT_OF_PARENT, TOLD,
 };
 use lilyframe_compiler::compiler::transform::{Factors, TransformSource};
 use lilyframe_compiler::compiler::{between, covers};
@@ -359,6 +359,12 @@ fn spec(specs: &[TransitionSpec], kind: u8, text_leaf: bool) -> Option<&Transiti
     if let Some(of_text) = specs.iter().find(|s| s.property == follows) {
         return Some(of_text).filter(|s| s.duration + s.delay > 0.0).or_else(|| specs.iter().rev().find(|s| s.property == "opacity"));
     }
+    // (A colour inherited, with the parent's: none of the element's own is of it then, `node_motion`.)
+    if kind == TEXT
+        && let Some(of_parent) = specs.iter().find(|s| s.property == TEXT_OF_PARENT)
+    {
+        return Some(of_parent);
+    }
     let names: &[&str] = match kind {
         FONT_SIZE if text_leaf => &["font-size", "font"],
         LETTER_SPACING if text_leaf => &["letter-spacing"],
@@ -378,6 +384,16 @@ fn spec(specs: &[TransitionSpec], kind: u8, text_leaf: bool) -> Option<&Transiti
 /// Whether a transition is of a border or a background of the text's colour, with the text's.
 fn follows(spec: &TransitionSpec) -> bool {
     spec.property == BORDER_OF_TEXT || spec.property == FILL_OF_TEXT
+}
+
+/// Whether a transition moves this property by declarations: one of its name, or its parent's of the colour it inherits.
+fn declares(spec: &TransitionSpec, property: &str) -> bool {
+    covers(spec, property) || property == "color" && spec.property == TEXT_OF_PARENT
+}
+
+/// Whether a transition, one of `specs`, is of the colour its element inherits, or of what is drawn in it.
+fn moves_with_parent(spec: &TransitionSpec, specs: &[TransitionSpec]) -> bool {
+    spec.is_of_a_colour_inherited() && specs.iter().any(|s| s.property == TEXT_OF_PARENT)
 }
 
 fn is_side_colour(property: &str) -> bool {
@@ -510,6 +526,8 @@ struct Running {
     dirty: bool,
     // Scripts alone are told of it (`motion::TOLD`): nothing drawn reads it.
     told: bool,
+    // Nor are they told of it: the colour its element inherits, moved with its parent's (`TEXT_OF_PARENT`).
+    silent: bool,
 }
 
 impl Running {
@@ -643,6 +661,8 @@ pub struct Transitions {
     pub still: bool,
     /// The declarations the page's compilation has of each node's transitions (`declarations_wanted`).
     given: HashMap<usize, Vec<(String, String)>>,
+    /// The transition being begun is its parent's for the scripts (`Running::silent`).
+    silent: bool,
 }
 
 impl Transitions {
@@ -706,7 +726,7 @@ impl Transitions {
         if old.is_some_and(|i| self.running[i].texts.as_ref().is_some_and(|t| t[1] == after)) {
             return;
         }
-        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| flips.map_or_else(|| covers(s, part_of(property).map_or(property, |(_, name)| name)), |named| s.property == named));
+        let spec = specs.unwrap_or(&[]).iter().rev().find(|s| flips.map_or_else(|| declares(s, part_of(property).map_or(property, |(_, name)| name)), |named| s.property == named));
         // (Where the running one is now, not where the frame before drew it.)
         let from = match old {
             Some(i) => self.running[i].text_at(self.running[i].progress(now)).unwrap_or_else(|| before.to_string()),
@@ -732,8 +752,11 @@ impl Transitions {
             let own: Vec<usize> = self.running.of(node).rev().filter(|(_, r)| r.node == node && lengths_of(property).contains(&r.kind)).map(|(at, _)| at).collect();
             own.into_iter().for_each(|at| drop(self.running.remove(at)));
         }
+        let silent = spec.property == TEXT_OF_PARENT;
         let spec = TransitionSpec { property: property.to_string(), ..spec.clone() };
+        self.silent = silent;
         self.begin(now, node, DECLARED, NONE, NONE, (duration, delay, shortening, NONE), &spec, node);
+        self.silent = false;
         if let Some(r) = self.running.last_mut() {
             (r.texts, r.told, r.flips) = (Some(Box::new([from, after.to_string(), reversing_start])), told, flips.map(Box::from));
         }
@@ -861,6 +884,9 @@ impl Transitions {
     // A transition's event for each of its properties (§6.1): its elapsed time how far a negative delay put it in at its
     // run and its start, its duration at its end, the time it ran when cancelled.
     fn emit(events: &mut Events, r: &Running, kind: &'static str, now: f64) {
+        if r.silent {
+            return;
+        }
         let elapsed = match kind {
             "transitionend" => r.duration,
             "transitioncancel" => r.active_time(now).clamp(0.0, r.duration),
@@ -959,7 +985,7 @@ impl Transitions {
         };
         // (Those the after-change style no longer names end, §3.)
         self.remove_where(now, node, |r| {
-            r.kind == DECLARED && !r.is_of_a_part() && !specs.iter().any(|s| r.flips.as_deref().map_or_else(|| covers(s, &r.properties[0]), |named| s.property == named))
+            r.kind == DECLARED && !r.is_of_a_part() && !specs.iter().any(|s| r.flips.as_deref().map_or_else(|| declares(s, &r.properties[0]), |named| s.property == named))
         });
         let corners = self.declares_corners(node);
         let colours = self.declares_colours(event_target);
@@ -1017,7 +1043,12 @@ impl Transitions {
             if same && old.is_none() {
                 continue;
             }
-            let Some(spec) = spec(specs, kind, leaf_kinds) else {
+            let mut found = spec(specs, kind, leaf_kinds);
+            // (The opacity folded in a colour its element inherits is the element's own, not its parent's to move.)
+            if from.rgba >> 8 == to.rgba >> 8 && found.is_some_and(|s| moves_with_parent(s, specs)) {
+                found = specs.iter().rev().find(|s| s.property == "opacity");
+            }
+            let Some(spec) = found else {
                 self.remove(now, node, kind);
                 continue;
             };
@@ -1052,6 +1083,8 @@ impl Transitions {
                 let named = parts.iter().filter(|(name, other)| *other && specs.iter().any(|s| s.covers(name))).map(|(name, _)| name.to_string());
                 named.collect::<Vec<_>>()
             });
+            // (What moves with the parent's colour is a transition of the parent alone, for the scripts.)
+            let names = names.or_else(|| moves_with_parent(spec, specs).then(Vec::new));
             self.begin_named(now, node, kind, from, to, (duration, delay, shortening, reversing_start), spec, event_target, names);
             if let Some(r) = self.running.last_mut() {
                 r.sources = sources;
@@ -1135,6 +1168,7 @@ impl Transitions {
             cancelled: false,
             dirty: false,
             told: false,
+            silent: self.silent,
         };
         Self::emit(&mut self.events, &started, "transitionrun", now);
         self.running.push(started);
@@ -1517,7 +1551,7 @@ impl Transitions {
     pub fn list(&self) -> Vec<CssListed> {
         let mut out: Vec<CssListed> = Vec::new();
         let mut seen: HashSet<u32> = HashSet::new();
-        for r in self.running.iter().filter(|r| !r.cancelled) {
+        for r in self.running.iter().filter(|r| !r.cancelled && !r.silent) {
             if !seen.insert(r.uid) {
                 continue;
             }
@@ -1752,6 +1786,11 @@ pub struct Animations {
     /// The elements whose declarations those give otherwise than they last did (none: none any more): drawn so by their
     /// page's compilation (`Page::animate_declarations`, the cascade's animations origin).
     pub declarations_wanted: Vec<(usize, Vec<(String, String)>)>,
+    /// The elements out of sight whose animations give them a colour that others inherit (`colour_givers`): they keep the last
+    /// they were given until they come near the window, as each moment of it computes all that is in them again.
+    pub out_of_sight: HashSet<usize>,
+    /// Whether one of them has not its colour of now: the next advance, once in sight, gives it, its animation over or not.
+    pub held_back: bool,
     /// A script animation that may give declarations was taken away: the next advance says what remains.
     declarations_due: bool,
     /// When they were last advanced, on the motion clock and on the machine's (`told_value`).
@@ -2325,6 +2364,18 @@ impl Animations {
     }
 
     /// The declarations the animations give a node now.
+    /// The elements whose animations give them their colour by declarations, for what inherits it, and nothing else so.
+    pub fn colour_givers(&self) -> HashSet<usize> {
+        let mut givers = HashSet::new();
+        let lists = self.playing.iter().chain(&self.filled).map(|p| (p.node, &p.animation.discrete));
+        let all: Vec<(usize, &Vec<lilyframe_compiler::motion::Discrete>)> = lists.chain(self.scripted.iter().map(|s| (s.node, &s.discrete))).filter(|(_, list)| !list.is_empty()).collect();
+        givers.extend(all.iter().filter(|(_, list)| list.iter().any(|d| d.property == "color")).map(|(n, _)| *n));
+        for (n, _) in all.iter().filter(|(_, list)| list.iter().any(|d| d.property != "color")) {
+            givers.remove(n);
+        }
+        givers
+    }
+
     pub fn declarations_of(&self, node: usize) -> Vec<(String, String)> {
         self.declared.get(&node).into_iter().flatten().filter(|(property, _)| !property.is_empty()).cloned().collect()
     }
@@ -2643,7 +2694,7 @@ impl Animations {
         let mut changed = Vec::new();
         BEGUN.with(|begun| begun.set(false));
         self.clock = Some((now, std::time::Instant::now()));
-        if !self.active() && !self.due(now) {
+        if !self.active() && !self.due(now) && !self.held_back {
             return changed;
         }
         let mut frame = Frame::default();
@@ -2702,6 +2753,17 @@ impl Animations {
             let Some(local) = s.clock.local(now) else { continue };
             let Some(progress) = s.sampler.sample(local, s.clock.rate >= 0.0).progress else { continue };
             declare(&mut declared, s.node, &s.discrete, progress);
+        }
+        self.held_back = false;
+        for n in &self.out_of_sight {
+            if !declared.contains_key(n) || declared.get(n) == self.declared.get(n) {
+                continue;
+            }
+            self.held_back = true;
+            match self.declared.get(n) {
+                Some(last) => drop(declared.insert(*n, last.clone())),
+                None => drop(declared.remove(n)),
+            }
         }
         for (&n, list) in &declared {
             if self.declared.get(&n) != Some(list) {

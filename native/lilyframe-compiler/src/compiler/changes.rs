@@ -770,6 +770,7 @@ impl Compilation {
         if !shown || self.placed_anew.contains(&of.0) || !self.holds_visibility || self.momentary || self.pass.is_none() || self.changes.len() >= MOST_CHANGES {
             return;
         }
+        self.colour_redrawn(of, c, parent);
         let Some(m) = moves else { return };
         let Some(specs) = specs_of(m, c) else { return };
         // (All that an element declares is kept where a transition flips something, for `flipped`: the others move some of it alone.)
@@ -821,6 +822,48 @@ impl Compilation {
         }
         if was_kept {
             self.pass.as_mut().expect("a change").before.insert(element, own_before);
+        }
+    }
+
+    /// Whether an element draws its text's colour in what its host moves by no transition: an svg's picture, an outline, a
+    /// shadow. (One that holds other elements would have them computed again with it: not those.)
+    pub(super) fn redraws_text_colour(&self, element: ElementId, c: &Computed) -> bool {
+        let named = |value: &str| value.to_ascii_lowercase().contains("currentcolor");
+        if self.dom[element].tag == "svg" {
+            let gives = |e: ElementId| ["fill", "stroke", "color", "stop-color", "flood-color", "lighting-color", "style"].iter().any(|name| self.dom[e].attr(name).is_some_and(named));
+            return ["fill", "stroke"].iter().any(|name| c.text_other.get(*name).is_some_and(|value| named(value))) || self.dom.descendants_and_self(element).into_iter().any(gives);
+        }
+        let shadow = |all: Option<&[crate::node::Shadow]>| all.is_some_and(|all| all.iter().any(|s| s.rgba.is_none()));
+        let outline = c.outline_color.is_none() && !matches!(c.outline_style.as_str(), "none" | "hidden") && (c.outline_width > 0.0 || c.outline_style == "auto");
+        (outline || shadow(c.box_shadows.as_deref()) || shadow(c.text_shadows.as_deref().map(Vec::as_slice))) && self.dom.elements(element).next().is_none()
+    }
+
+    /// The colour of such an element, its own or its parent's, changed where a transition moves it: told as one of those that go
+    /// by declarations, the element alone computed again at each moment. (On a page of wide colours they all do; many at once
+    /// change at once, as `compare_values` has it.)
+    fn colour_redrawn(&mut self, of: Moved, c: &Computed, parent: &Computed) {
+        if of.1 != 0 || self.wide_page || self.colours_declared >= MOST_COLOURS || c.color_moved_by().is_none() || !self.redraws_text_colour(of.0, c) {
+            return;
+        }
+        let was = self.pass.as_ref().and_then(|pass| pass.before.get(&of.0)).map(|before| crate::motion::css_color(before.color)).or_else(|| self.drawn_colour(of, "color"));
+        let Some(was) = was else { return };
+        // The after-change style has no transition's value of the moment (§3).
+        let moving = self.moving_over.remove(&of);
+        let runs = moving.as_ref().is_some_and(|list| list.iter().any(|d| d.property == "color"));
+        let now = if runs {
+            let tag = self.dom[of.0].tag.clone();
+            let animated = super::build::Animated { element: of.0, pseudo: None, tag: &tag };
+            self.computed_unmoved(&animated, c, parent, Some(of.0) == self.root_element).color
+        } else {
+            c.color
+        };
+        if let Some(moving) = moving {
+            self.moving_over.insert(of, moving);
+        }
+        let now = crate::motion::css_color(now);
+        if was != now || runs {
+            self.colours_declared += 1;
+            self.changes.push((of, "color".into(), was, now));
         }
     }
 
