@@ -124,7 +124,7 @@ fun pieces(l: String): List<Piece> {
 }
 fun lines(t: String): List<String> { const all: List<String> = []; var from = 0; for (i in 0..t.length) { if (t.substring(i, 1) == "\n") { all.add(t.substring(from, i - from)); from = i + 1; } }; return all; }
 fun Source(l: Int): Node {
-    return <article class={s.source} style={{"display": if (read() == l || !narrow()) "flex" else "none"}}>
+    return <article class={s.source} data-source={str(l)}>
         <h3 class={s.lang}>{NAMES[l]}</h3>
         <code class={s.asked}>{"$ " + asked(l)}</code>
         <pre class={s.text} tabindex="0" data-code={str(l)}></pre>
@@ -292,6 +292,9 @@ export fun benchLive(dt: Float) {
     const b = box;
     if (b == null || lanes.length < 3) { return; }
     if (narrow() != (stage().w < 860.0)) { setNarrow(stage().w < 860.0); }
+    // (one column at a time where three would be too thin)
+    const which: Int = if (narrow()) read() else -1;
+    if (which != shownOne) { shownOne = which; for (l in 0..3) { style(stage().one("[data-source='" + str(l) + "']"), "display", if (which < 0 || which == l) "flex" else "none"); } }
     if (work() == SWARM) { swarmLive(dt); return; }
     time = time + dt;
     since = since + dt;
@@ -339,5 +342,6 @@ export fun benchLive(dt: Float) {
     }
 }
 var closed: Float = 1.0;
+var shownOne: Int = -2;
 var wasHidden: Bool = false;
 var hers: List<Float> = [1.0, 1.0, 1.0];

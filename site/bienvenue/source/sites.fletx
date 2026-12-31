@@ -80,7 +80,7 @@ fun aside(id: Int): String {
     return "";
 }
 fun Frame(id: Int): Node {
-    return <div class={s.frame} data-pane={str(id)}>
+    return <div class={s.frame} data-pane={str(id)} role="group" tabindex="0" aria-label={one(id).name} onKeyDown={fun(e: Event) { if (e.key == "Enter" && phaseNow() == 0 && (e.target as Element).hasAttribute("data-pane")) { e.preventDefault(); e.stopPropagation(); enters(id); } }}>
         <div class={s.head}>
             <i class={s.chip(busy: one(id).busy)} style={{"background": one(id).tone}}></i>
             <span class={s.said}>{one(id).title}</span>
@@ -178,6 +178,8 @@ export fun sitesSize() {
     set(stage().one("[data-floor]"), "d", d);
     told = "";
 }
+/// One steps into this one: it comes in front, faces us and works.
+fun enters(id: Int) { if (front == id) { return; }; front = id; sfx("pop"); if (!known) { known = true; say("sitesgo"); } }
 /// Nobody holds one any more: it floats again.
 fun lets() { if (front > 0) { sfx("throw"); }; front = 0; }
 
@@ -252,7 +254,7 @@ fun hand(dt: Float) {
     moved = moved + (size(stage().u) + size(stage().v)) * dt;
     if (stage().down) { return; }
     // it is let go: a press steps into it, a throw goes on a little
-    if (moved < 7.0) { if (front != p.id) { front = p.id; sfx("pop"); if (!known) { known = true; say("sitesgo"); } } }
+    if (moved < 7.0) { enters(p.id); }
     else if (front != p.id) {
         p.homeX = held(p.x.v + stage().pastU * 0.16, -stage().w * 0.42, stage().w * 0.42);
         p.homeY = held(p.y.v + stage().pastV * 0.16, -stage().h * 0.34, stage().h * 0.30);

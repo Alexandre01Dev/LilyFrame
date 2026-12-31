@@ -3,7 +3,7 @@ include std.webgl;
 include std.math as math;
 import sums.{mix, held, sine, cosine, grown, logged, ease, px, below};
 import letters.{letter, Letter};
-import words.{say, lineNow, nowWritten, isWritten};
+import words.{say, lineNow, nowWritten};
 import sound.{sfx};
 import pond.{Pond, waterTool};
 import tool.{Tool};
@@ -49,6 +49,8 @@ var oldX: Float = -999.0;
 var oldY: Float = -999.0;
 var moved: Float = -99.0;
 var touched: Bool = false;
+/// The name is there and one can read it: from then on she may be tempted.
+var told: Bool = false;
 /// The catch: when it began, what comes next, and when the frog was last disturbed.
 var caught: Float = -1.0;
 var holds: Bool = false;
@@ -141,7 +143,8 @@ export fun nightSize(afresh: Bool) {
     compose(afresh || stage().calm);
     sit = held(min(w / 1280.0, h / 800.0), 0.4, 1.6) * 0.33;
     sitX = max(20.0, w * 0.06) - 10.0 * sit;
-    sitY = h - 60.0 * sit - 890.0 * sit;
+    // (in a narrow window the bar of the visit goes from one side to the other: she sits above it)
+    sitY = h - 60.0 * sit - 890.0 * sit - (if (w < 640.0) 88.0 else 0.0);
     const seat = one("[data-seat]");
     style(seat, "width", px(1040.0 * sit));
     style(seat, "height", px(890.0 * sit));
@@ -277,7 +280,7 @@ fun live(p: Pond, dt: Float) {
     f.here = if (stage().here) 1.0 else 0.0;
     f.handX = stage().x;
     f.handY = stage().y;
-    if (isWritten() && !touched && stage().here && f.handY < p.horizon) { touched = true; setTimeout(fun() { if (lineNow() == "touch") { say("gust"); } }, 3500); }
+    if (told && !touched && stage().here && f.handY < p.horizon) { touched = true; setTimeout(fun() { if (lineNow() == "touch") { say("gust"); } }, 3500); }
     if (f.here > 0.0 && oldX > -900.0) {
         const u: Float = held((f.handX - oldX) / dt, -1600.0, 1600.0);
         const v: Float = held((f.handY - oldY) / dt, -1600.0, 1600.0);
@@ -290,9 +293,9 @@ fun live(p: Pond, dt: Float) {
     f.step(t, dt);
     act(dt);
     film(p, t);
-    if (!isWritten() && t > (if (stage().calm) 2.0 else READ)) { nowWritten(); if (lineNow() == "" && !stage().calm) { say("touch"); }; idle = t; }
+    if (!told && t > (if (stage().calm) 2.0 else READ)) { told = true; nowWritten(); say("touch"); idle = t; }
     // left alone, she cannot resist
-    if (!stage().calm && !fed && isWritten() && caught < 0.0 && t - idle > 9.0) { fed = true; caught = t; sfx("tongue"); }
+    if (!stage().calm && !fed && told && caught < 0.0 && t - idle > 9.0) { fed = true; caught = t; sfx("tongue"); }
 }
 /// The night comes up, and one light goes through the name, once.
 fun film(p: Pond, t: Float) {
@@ -331,7 +334,7 @@ export fun nightSkip() {
 export fun nightSpeaks(french: Bool) { if (fr != french) { fr = french; compose(stage().calm); } }
 
 /// One comes back to the night: it is written already.
-export fun nightEnter() { idle = time; }
+export fun nightEnter() { idle = time; if (told) { say("touch"); } }
 
 /// What the first picture needs is made piece by piece: LilyFrame ends a script that holds the page for 250 ms, and the graphics card may take that long
 /// to compile. True once all is there; asked again until then.

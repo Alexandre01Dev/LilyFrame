@@ -2,7 +2,7 @@
 @keyframes breathes { from { opacity: 0.25 } to { opacity: 0.9 } }
 style room { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; background: linear-gradient(180deg, #07161B 0%, #0B2A33 56%, #0F3B42 57%, #07161B 100%); color: #EFF7F2; font-family: Fira, sans-serif }
 style floor { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none }
-style frame { position: absolute; left: 0; top: 0; radius: 12px; background: #12303A; shadow: 0 30px 80px rgba(0, 0, 0, 0.45); cursor: grab; variant held { cursor: grabbing } }
+style frame { position: absolute; left: 0; top: 0; radius: 12px; background: #12303A; shadow: 0 30px 80px rgba(0, 0, 0, 0.45); cursor: grab; :focus { outline: 5px solid #FFCF5C; outline-offset: 6px } variant held { cursor: grabbing } }
 style head { position: absolute; left: 0; right: 0; top: -46px; height: 40px; display: flex; align: center; gap: 10px; padding: 0 8px 0 16px; radius: 20px; background: #EFF7F2; color: #07161B; font-size: 17px; font-weight: 500 }
 style chip { flex: none; width: 12px; height: 12px; radius: 6px; variant busy { animation: breathes 0.5s ease-in-out infinite alternate } }
 style said { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }

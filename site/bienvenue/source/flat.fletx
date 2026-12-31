@@ -2,10 +2,10 @@ include std.dom;
 include std.math as math;
 import sums.{mix, held, sine, cosine, grown, ease, px, Spring};
 import colour.{painted, between};
-import words.{say, lineNow};
+import words.{nowWritten, say, lineNow};
 import stage.{stage, Stage, set, style, moved};
 import sound.{sfx};
-import under.{underOpens, underLive, lifted, onGiven, isUnder};
+import under.{onShut, underTakes, underOpens, underLive, lifted, onGiven, isUnder};
 import frog.{Frog, Pose};
 
 // Flat colours and one large word. The yellow dot hops, faster and faster; each hop throws up a letter and lights the scene a little more. Then it comes back and sits
@@ -138,6 +138,10 @@ export fun flatSize() {
         style(l.e, "transform-origin", "50% " + (100.0 * down / max(1.0, Float(own.height))).toFixed(1) + "%");
     }
     // (each letter carries the word's own place: so it can stand on a plane of its own)
+    // (what each takes, for the outlines one sees when it opens)
+    underTakes(1, 0.0, horizon, w, h - horizon);
+    underTakes(2, 0.0, horizon, w, h - horizon);
+    underTakes(4, side - 14.0, base - size * 0.86, w - side * 2.0 + 28.0, size * 1.16);
     style(title, "transform", "none");
     wordX = left;
     wordY = base - down;
@@ -149,6 +153,7 @@ export fun flatSize() {
     const welcome = one("[data-welcome]");
     style(welcome, "font-size", px(small));
     welcomeAt = moved(side, base - size * 0.80 - small * 1.6);
+    underTakes(3, side - 12.0, base - size * 0.80 - small * 1.7, small * 5.9, small * 1.3);
     set(one("[data-spot]"), "r", (size * 0.078).toFixed(1));
     style(one("[data-water]"), "top", px(horizon));
     style(one("[data-waves]"), "top", px(horizon));
@@ -162,6 +167,7 @@ export fun flatSize() {
     sitY = h - 26.0 * sit / 0.36 - 890.0 * sit;
     // (a narrow window has no room for her beside the words: she sits on the letters)
     if (w < 640.0) { sit = w / 1040.0 * 0.46; sitX = w - side - 1040.0 * sit; sitY = base - size * 0.71 - 824.0 * sit; }
+    underTakes(5, sitX + 10.0 * sit, sitY + 90.0 * sit, 900.0 * sit, 760.0 * sit);
     const seat = one("[data-seat]");
     style(seat, "width", px(1040.0 * sit));
     style(seat, "height", px(890.0 * sit));
@@ -207,6 +213,7 @@ fun travel(t: Float) {
 fun meet(i: Int) {
     const l = letters[i];
     l.met = true;
+    sfx("letter" + str(i));
     style(l.e, "opacity", "1");
     l.up.v = if (stage().calm) 1.0 else 0.35;
     l.up.to = 1.0;
@@ -264,7 +271,7 @@ fun lash(f: Frog, q: Float) {
         for (e in [tongue, tip]) { set(e, "opacity", "0"); }
         there = false;
         f.put("glow", "opacity", ease(all + 0.1, all + 0.3, q).toFixed(3));
-        if (!holds) { holds = true; say("ate"); }
+        if (!holds) { holds = true; sfx("gulp"); say("ate"); }
         if (q > all + 3.4) { caught = -1.0; gives = time; }
         return;
     }
@@ -295,7 +302,7 @@ fun giveBack(f: Frog, q: Float) {
     const s: Float = held((q - 0.4) / 0.8, 0.0, 1.0);
     dotX.put(mix(pageX(f.pointX(f.mouthX, f.mouthY)), homeX, s));
     dotY.put(mix(pageY(f.pointY(f.mouthX, f.mouthY)), homeY, s) - 4.0 * size * 0.5 * s * (1.0 - s));
-    if (s >= 1.0) { gives = -1.0; holds = false; idle = time; letters[1].up.d = -5.0; dotY.d = 500.0; say("sorry"); }
+    if (s >= 1.0) { gives = -1.0; holds = false; idle = time; letters[1].up.d = -5.0; dotY.d = 500.0; sfx("pop"); say("sorry"); }
 }
 
 export fun flatLive(dt: Float) {
@@ -361,11 +368,11 @@ export fun flatLive(dt: Float) {
         style(ring, "opacity", (1.0 - ease(0.4, 1.2, age)).toFixed(3));
         style(ring, "transform", moved(ringX - 100.0, ringY - horizon - 30.0) + " scale(" + (0.1 + 1.5 * (1.0 - grown(-age * 3.2))).toFixed(3) + ")");
     }
-    if (!written && (stage().calm || t > READ)) { written = true; proves(true); if (!stage().calm) { say("flat"); }; idle = t; }
+    if (!written && (stage().calm || t > READ)) { written = true; nowWritten(); proves(true); if (!stage().calm) { say("flat"); }; idle = t; }
     stage().dotX = if (t < FALLS + 0.02) letters[0].x else homeX;
     stage().dotY = if (t < FALLS + 0.02) 0.0 else homeY;
     // left alone, she cannot resist
-    if (!stage().calm && !fed && written && caught < 0.0 && t - idle > 8.0) { fed = true; dotX.put(homeX); dotY.put(homeY); caught = t; }
+    if (!stage().calm && !fed && written && caught < 0.0 && t - idle > 14.0) { fed = true; dotX.put(homeX); dotY.put(homeY); caught = t; sfx("tongue"); }
 }
 /// A click: the letters jump, the nearest first; the water makes a ring; the frog starts.
 export fun flatKnock(x: Float, y: Float) {
@@ -377,6 +384,7 @@ export fun flatKnock(x: Float, y: Float) {
         setTimeout(fun() { l.hop.d = size * 7.0 * (1.0 - 0.6 * far); }, Int(far * 420.0));
     }
     dotY.d = -size * 16.0;
+    sfx(if (y > horizon) "plop" else "boing");
     if (y > horizon) { ringX = x; ringY = y; ringAt = time; }
     fright = time;
     idle = time;
@@ -408,6 +416,7 @@ export fun flatEnter() {
 }
 export fun flatMade(root: Element) {
     onGiven(given);
+    onShut(fun() { flatLooks(false); });
     box = root;
     frog = Frog(root);
     for (e in root.querySelectorAll("[data-letter]")) { letters.add(Letter(e)); }

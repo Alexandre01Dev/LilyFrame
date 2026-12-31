@@ -79,7 +79,7 @@ while [ $again = 1 ]; do again=0; code > "$stage/code"
 done
 code | while IFS= read -r f; do otool -l "$f" | awk '/LC_RPATH/{r=1} r&&/ path /{print $2; r=0}' | while IFS= read -r r; do install_name_tool -delete_rpath "$r" "$f" 2>/dev/null; done; done
 
-# 4. The licences, the icon, what the system is told. The oldest macOS is the newest of those its files were made for. FrogLightGrant: the page's own native code may run. LFJS_BUDGET_MS: LilyFrame cuts a script that holds the page for 250 ms, and
+# 4. The licences, the icon, what the system is told. The oldest macOS is the newest of those its files were made for. FrogLightGrant: the page's own native code may run. FROGLIGHT_STARTUP_SNAPSHOT: no picture of the last visit before the film. LFJS_BUDGET_MS: LilyFrame cuts a script that holds the page for 250 ms, and
 #    QuickJS takes 290 ms for one picture of the film (at 0:28, a new world is made): it was cut there and the film stood still for 5 seconds.
 git -C "$here" show "$rev:LICENSE" > "$c/Resources/Licences/LICENSE"
 for f in AGPL-3.0-only.txt Community.md Enterprise.md EXCLUSIONS.md; do git -C "$here" show "$rev:LICENSES/$f" > "$c/Resources/Licences/LICENSES/$f"; done
@@ -90,7 +90,7 @@ icons="$stage/app.iconset"; mkdir "$icons"
 for s in 16:16x16 32:16x16@2x 32:32x32 64:32x32@2x 128:128x128 256:128x128@2x 256:256x256 512:256x256@2x 512:512x512 1024:512x512@2x; do git -C "$here" show "$rev:examples/AppIdentity/icons/lily-${s%%:*}.png" > "$icons/icon_${s#*:}.png"; done
 iconutil -c icns -o "$c/Resources/app.icns" "$icons"
 oldest=$(shipped | while IFS= read -r f; do otool -l "$f" | awk '/minos/{print $2}'; done | sort -t. -k1,1n -k2,2n | tail -1)
-if [ "$js" = native ]; then more="<key>FrogLightGrant</key><string>froglet-native</string>"; else more="<key>LSEnvironment</key><dict><key>LFJS_BUDGET_MS</key><string>2000</string></dict>"; fi
+if [ "$js" = native ]; then more="<key>FrogLightGrant</key><string>froglet-native</string><key>LSEnvironment</key><dict><key>FROGLIGHT_STARTUP_SNAPSHOT</key><string>0</string></dict>"; else more="<key>LSEnvironment</key><dict><key>LFJS_BUDGET_MS</key><string>2000</string></dict>"; fi
 cat > "$c/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

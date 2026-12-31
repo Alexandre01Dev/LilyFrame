@@ -58,6 +58,7 @@ var shot: Float = -9.0;
 var aimX: Float = 0.0;
 var aimY: Float = 0.0;
 var bite: Int = -1;
+var ground: Float = 0.0;
 /// The hunt. It begins by itself with the first firefly she eats, and lasts twenty seconds; who does not play sees a line that goes away, and nothing is lost.
 /// 0: none, 1: on, 2: over, the score is there.
 var hunt: Int = 0;
@@ -133,6 +134,8 @@ export fun pixelsSize() {
     gl.bindFramebuffer(GL.FRAMEBUFFER, plate);
     gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, small, 0);
     gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+    // (in a narrow window she stands above the bar of the visit)
+    ground = if (stage().w < 640.0) Float(Int(88.0 / cell)) else 0.0;
     frogX = Float(Int(cols * 0.10));
     for (f in flies) { place(f); }
 }
@@ -149,7 +152,7 @@ export fun pixelsKnock(x: Float, y: Float) {
     shot = time;
     sfx("shoot");
     aimX = x / cell;
-    aimY = min(y / cell, rows - 30.0);
+    aimY = min(y / cell, rows - ground - 30.0);
     bite = -1;
 }
 /// Space shoots at the nearest one.
@@ -160,7 +163,7 @@ export fun pixelsAim() {
     pixelsKnock(flies[best].x * cell, flies[best].y * cell);
 }
 fun mouthX(): Float { return frogX + (if (flips) 60.0 - [44.0, 49.0, 51.0][pose] else [44.0, 49.0, 51.0][pose]); }
-fun mouthY(): Float { return rows - 60.0 + [12.0, 20.0, 30.0][pose]; }
+fun mouthY(): Float { return rows - ground - 60.0 + [12.0, 20.0, 30.0][pose]; }
 
 fun shape(gl: WebGL2RenderingContext, t: Tool, s: Shape, x: Float, y: Float, back: Bool, dim: Float) {
     t.two("at", x, y);
@@ -250,7 +253,7 @@ export fun pixelsLive(dt: Float) {
     const lookX: Float = if (time - shot < 0.42) aimX else if (stage().here) stage().x / cell else cols * 0.7;
     const lookY: Float = if (time - shot < 0.42) aimY else if (stage().here) stage().y / cell else rows * 0.4;
     flips = lookX < frogX + 24.0;
-    const rise: Float = (rows - 34.0 - lookY) / max(8.0, (if (flips) frogX - lookX else lookX - frogX - 30.0) + 8.0);
+    const rise: Float = (rows - ground - 34.0 - lookY) / max(8.0, (if (flips) frogX - lookX else lookX - frogX - 30.0) + 8.0);
     pose = if (rise > 0.75) 0 else if (rise > 0.18) 1 else 2;
     const since: Float = time - shot;
     // the tongue: out, then back with what it met
@@ -317,7 +320,7 @@ export fun pixelsLive(dt: Float) {
     const wide = cols > 150.0;
     if (wide) { shape(gl, t, shapes[6], Float(Int((cols - 144.0) / 2.0)), down, false, 1.0); }
     // (she hops when it is over)
-    shape(gl, t, shapes[(if (since < 0.38) 3 else 0) + pose], frogX, rows - 60.0 - (if (hunt == 2 && over < 3.0 && left(Int(over * 5.0), 2) == 0) 3.0 else 0.0), flips, 1.0);
+    shape(gl, t, shapes[(if (since < 0.38) 3 else 0) + pose], frogX, rows - ground - 60.0 - (if (hunt == 2 && over < 3.0 && left(Int(over * 5.0), 2) == 0) 3.0 else 0.0), flips, 1.0);
     shape(gl, t, Shape(freeWay, loose.length / 3), 0.0, 0.0, false, 1.0);
     gl.bindFramebuffer(GL.FRAMEBUFFER, null);
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);

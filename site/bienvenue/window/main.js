@@ -5,6 +5,8 @@ const { existsSync } = require('node:fs')
 const { join } = require('node:path')
 
 const visit = process.env.VISIT ?? join(__dirname, '../built'), native = existsSync(join(visit, 'app.html'))
+// (FrogLight shows a page as it last was while it opens: the visit always begins with its film, and leaves no picture of itself behind)
+process.env.FROGLIGHT_STARTUP_SNAPSHOT ??= '0'
 app.whenReady().then(() => {
   // (for this window alone, which shows our own page: never for a page of the web)
   if (native) process.env.UNBOUND_ELECTRON_FROGLIGHT_ARGS = JSON.stringify(['--grant', 'froglet-native'])

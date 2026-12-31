@@ -196,7 +196,7 @@ fun near(by: Int): Int { const all = order(); const i: Int = all.indexOf(sceneNo
 export fun plays(i: Int) { nowClip(i); opens_(false); if (sceneNow() == 6) { filmLeave(); show(6); } else { go(6); } }
 /// Past the film: the word, and the key that shows what it is made of.
 export fun skips() { filmSkip(); }
-export fun onward() { if (sceneNow() == 6) { skips(); return; }; if (sceneNow() == 7 && sitesNext()) { return; }; if (!isWritten()) { nightSkip(); return; }; const next = near(1); if (next < 0) { say("next"); } else { go(next); } }
+export fun onward() { if (sceneNow() == 6) { skips(); return; }; if (sceneNow() == 7 && sitesNext()) { return; }; if (!isWritten()) { if (sceneNow() == 1) { flatSkip(); } else { nightSkip(); }; return; }; const next = near(1); if (next < 0) { say("next"); } else { go(next); } }
 export fun go(i: Int) {
     if (i < 0 || i > LAST || i == sceneNow() || to >= 0) { return; }
     if (drawn(i) && (stage().gl == null || made < (if (i == 0) 1 else if (i == 6) 4 else i))) { say("none"); return; }
@@ -220,7 +220,8 @@ fun needs(i: Int): List<String> {
     if (i == 0) { return ["veil5", "gust", "tongue", "gulp", "pop"]; }
     if (i == 5) { return ["veil4", "press", "hold", "done", "day", "moon", "boing", "throw", "pick", "tick0", "tick1", "letter4", "string3"]; }
     if (i == 4) { return ["veil2", "croak", "tick0", "tick1", "day", "moon", "pop"]; }
-    if (i == 2) { return ["veil3", "shoot", "bite"]; }
+    if (i == 2) { return ["veil3", "shoot", "bite", "done"]; }
+    if (i == 1) { return ["veil1", "letter0", "letter1", "letter2", "letter3", "letter4", "letter5", "letter6", "letter7", "letter8", "press", "gust", "splash", "tick0", "boing"]; }
     if (i == 3) { return ["veil5", "splash", "plop"]; }
     if (i == 6) { return ["pop", "boing", "press", "plop", "shoot", "gust", "splash"]; }
     if (inPond(i)) { return ["pick", "throw", "day", "moon", "tongue", "gulp", "pop", "tick0", "tick1", "gust", "splash", "croak", "plop", "done", "letter0", "letter1", "letter2", "letter3", "letter4", "letter5", "letter6", "letter7", "letter8"]; }

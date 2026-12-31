@@ -19,7 +19,12 @@ export fun isUnder(): Bool { return opened(); }
 var apart: Spring = Spring(v: 0.0, stiff: 34.0, slow: 9.4);
 var texts: List<String> = [];
 var given: fun(String, List<String>): Void = fun(name: String, all: List<String>) { };
+var shuts_: fun(): Void = fun() { };
+export fun onShut(does: fun(): Void) { shuts_ = does; }
 export fun onGiven(does: fun(String, List<String>): Void) { given = does; }
+/// What each plane takes of the window: left, top, wide, high. None said: all of it.
+var takes: Map<String, List<Float>> = {};
+export fun underTakes(i: Int, x: Float, y: Float, w: Float, h: Float) { takes.set(str(i), [x, y, w, h]); }
 var turnX: Float = 0.0;
 var turnY: Float = 0.0;
 var time: Float = 0.0;
@@ -52,7 +57,7 @@ fun writes(t: String) {
 fun Plane(i: Int): Node { return <div class={s.plane(lit: part() == i)} data-plane={str(i)}><span class={s.tag(lit: part() == i)}>{"#" + PARTS[i]}</span></div>; }
 export fun Under(): Node {
     for (t in FIRST) { texts.add(t); }
-    const area: Element = <textarea class={s.text} data-css="" rows="5" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label={tr(fr: "Le CSS de cette couche", en: "This layer’s CSS")} onInput={fun(e: Event) { writes((e.currentTarget as Element).value); }}></textarea>;
+    const area: Element = <textarea class={s.text} data-css="" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label={tr(fr: "Le CSS de cette couche", en: "This layer’s CSS")} onInput={fun(e: Event) { writes((e.currentTarget as Element).value); }}></textarea>;
     area.value = FIRST[HER];
     return <div class={s.under} data-under-all="">
         <div class={s.planes} aria-hidden="true">{for (i in 0..6) <Plane i={i}/>}</div>
@@ -61,6 +66,7 @@ export fun Under(): Node {
             <code class={s.brace}>{"#" + PARTS[part()] + " {"}</code>
             {area}
             <code class={s.brace}>{"}"}</code>
+            <button type="button" class={s.shuts} tabindex={if (opened()) "0" else "-1"} onClick={fun(e: Event) { shuts_(); }}>{tr(fr: "Refermer", en: "Put it back")}</button>
         </div>
     </div>;
 }
@@ -85,14 +91,21 @@ export fun underLive(dt: Float, w: Float, h: Float) {
     turnY = turnY + ((if (g.here) g.y / h - 0.5 else 0.1 * cosine(time * 0.4)) - turnY) * k;
     const a: Float = o * (-0.72 + turnX * 0.42);
     const b: Float = o * (0.24 - turnY * 0.30);
-    const z: Float = mix(1.0, 0.57, o);
+    // (beside the editor there is less room in a smaller window)
+    const tight: Bool = w < 1100.0 && !narrow;
+    const z: Float = mix(1.0, if (tight) 0.47 else 0.57, o);
     const lens: List<Float> = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0 / 2100.0, 0.0, 0.0, 0.0, 1.0];
     const aboutX: List<Float> = [1.0, 0.0, 0.0, 0.0, 0.0, cosine(b), sine(b), 0.0, 0.0, -sine(b), cosine(b), 0.0, 0.0, 0.0, 0.0, 1.0];
     const aboutY: List<Float> = [cosine(a) * z, 0.0, -sine(a) * z, 0.0, 0.0, z, 0.0, 0.0, sine(a) * z, 0.0, cosine(a) * z, 0.0, 0.0, 0.0, 0.0, 1.0];
-    base = times(times(times(moves(w * 0.5 - (if (narrow) 0.0 else w * 0.158) * o, h * 0.5 - (if (narrow) h * 0.20 else h * 0.03) * o, 0.0), lens), aboutX), aboutY);
+    base = times(times(times(moves(w * 0.5 - (if (narrow) 0.0 else (if (tight) w * 0.215 else w * 0.158)) * o, h * 0.5 - (if (narrow) h * 0.20 else h * 0.03) * o, 0.0), lens), aboutX), aboutY);
     for (i in 0..6) {
         const e = stage().one("[data-plane='" + str(i) + "']");
-        style(e, "transform", "matrix3d(" + listed(times(times(base, moves(0.0, 0.0, deep(HEIGHTS[i], w) * o)), moves(-w * 0.5, -h * 0.5, 0.0))) + ")");
+        const r: List<Float> = takes.get(str(i)) ?? [0.0, 0.0, w, h];
+        style(e, "left", px(r[0]));
+        style(e, "top", px(r[1]));
+        style(e, "width", px(r[2]));
+        style(e, "height", px(r[3]));
+        style(e, "transform", lifted(HEIGHTS[i], "none", r[0], r[1], w, h));
         style(e, "opacity", held(o * 1.6 - 0.6, 0.0, 1.0).toFixed(3));
     }
     if (missing >= 0.0) { missing = missing + dt; if (missing > 1.9) { missing = -1.0; texts[HER] = FIRST[HER]; given(PARTS[HER], lines(FIRST[HER])); if (part() == HER) { const f = field(); if (f != null) { f.value = FIRST[HER]; } }; sfx("croak"); say("hey"); } }

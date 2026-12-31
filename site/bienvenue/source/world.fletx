@@ -196,7 +196,7 @@ export fun worldSpace() { if (sceneNow() != DAY || ate > 0) { return; }; pulled 
 /// Her mouth, on the window.
 fun sit(): Float { return held(min(w / 1280.0, h / 800.0), 0.4, 1.6) * 0.33; }
 fun seatX(): Float { return max(20.0, w * 0.06) - 10.0 * sit(); }
-fun seatY(): Float { return h - 60.0 * sit() - 890.0 * sit(); }
+fun seatY(): Float { return h - 60.0 * sit() - 890.0 * sit() - (if (w < 640.0) 88.0 else 0.0); }
 export fun mouthX(): Float { const f = frog; return if (f == null) 0.0 else seatX() + (f.pointX(f.mouthX, f.mouthY) + 270.0) * sit(); }
 export fun mouthY(): Float { const f = frog; return if (f == null) 0.0 else seatY() + f.pointY(f.mouthX, f.mouthY) * sit(); }
 

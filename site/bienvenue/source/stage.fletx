@@ -55,8 +55,8 @@ export class Stage {
 var only: Stage = Stage();
 export fun stage(): Stage { return only; }
 
-export fun set(e: Element?, k: String, v: String) { e?.setAttribute(k, v); }
-export fun style(e: Element?, k: String, v: String) { e?.style.setProperty(k, v); }
+export fun set(e: Element?, k: String, v: String) { if (e != null) { e.setAttribute(k, v); } }
+export fun style(e: Element?, k: String, v: String) { if (e != null) { e.style.setProperty(k, v); } }
 export fun moved(x: Float, y: Float): String { return "translate(" + px(x) + "," + px(y) + ")"; }
 /// Numbers that look like chance: always the same one for the same seed.
 export fun chance(seed: Float): Float { const v: Float = sine(seed * 127.1 + 311.7) * 43758.5453; return v - Float(below(v)); }
