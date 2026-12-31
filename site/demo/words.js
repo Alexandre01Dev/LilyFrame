@@ -1,15 +1,15 @@
-// The words of the technical demo's page, in English and in French. What depends on a file (address, size, SHA-256, script) is in builds.json.
+// The words of the tech demo's page, in English and in French. What depends on a file (address, size, SHA-256, script) is in builds.json.
 export const words = {
   en: {
     title: 'Welcome to LilyFrame, the tech demo',
     h1: 'The tech demo, <i>on your computer.</i>',
-    lead: '<b>Welcome to LilyFrame</b> is an app that you visit. A frog swims through a film computed as you watch, the page comes apart in 3D, and C, Rust and Froglet race on your own machine.',
+    lead: '<b>Welcome to LilyFrame</b> is an app that you visit. A frog swims through a film computed as you watch, and the page opens in 3D: press F12 and look underneath.',
     end: 'And the end is better seen than told.',
     drawn: 'LilyFrame draws all of it.',
     go: 'Install it', source: 'Read LilyFrame’s source',
-    play: 'Play it in your browser', light: 'In your browser there is nothing to install, but your browser does the drawing; in the app, LilyFrame does. The race and the last scenes are in the app only.',
+    play: 'Play it in your browser', light: 'In your browser there is nothing to install, but your browser does the drawing; in the app, LilyFrame does. The last scenes are in the app only.',
     scenes: 'The scenes', shown: 'Screenshots of the app, on a Mac.',
-    pictures: { frog: ['The frog', 'The letters and the water are HTML and CSS, the frog is an SVG.'], layers: ['The layers', 'The page opens in layers. Change a line of its CSS, the pond follows.'], race: ['The race', 'Three languages do the same job, and your machine times them.'] },
+    pictures: { frog: ['The frog', 'The letters and the water are HTML and CSS, the frog is an SVG.'], layers: ['The layers', 'The page opens in layers. Change a line of its CSS, the pond follows.'], pixels: ['The game', 'A game in big pixels: catch the fireflies.'] },
     install: 'Choose your system.', system: 'Your system', soon: 'soon',
     phone: 'You are on a phone: open <b>lilyframe.dev/demo</b> on your computer.',
     care: 'This is an experimental demo.',
@@ -36,13 +36,13 @@ export const words = {
   fr: {
     title: 'Welcome to LilyFrame, la démo technique',
     h1: 'La démo technique, <i>chez vous.</i>',
-    lead: '<b>Welcome to LilyFrame</b> est une app qui se visite. Une grenouille nage dans un film calculé sous vos yeux, la page se déplie en 3D, et C, Rust et Froglet font la course sur votre machine.',
+    lead: '<b>Welcome to LilyFrame</b> est une app qui se visite. Une grenouille nage dans un film calculé sous vos yeux, et la page s’ouvre en 3D : appuyez sur F12 et regardez en dessous.',
     end: 'Et la fin, mieux vaut la voir que la lire.',
     drawn: 'LilyFrame dessine tout.',
     go: 'L’installer', source: 'Lire le code de LilyFrame',
-    play: 'Voir la démo dans le navigateur', light: 'Dans le navigateur, rien à installer, mais c’est lui qui dessine ; dans l’app, c’est LilyFrame. La course et les dernières scènes sont seulement dans l’app.',
+    play: 'Voir la démo dans le navigateur', light: 'Dans le navigateur, rien à installer, mais c’est lui qui dessine ; dans l’app, c’est LilyFrame. Les dernières scènes sont seulement dans l’app.',
     scenes: 'Les scènes', shown: 'Captures de l’app, sur un Mac. Elle est en anglais.',
-    pictures: { frog: ['La grenouille', 'Les lettres et l’eau : du HTML et du CSS. La grenouille : un SVG.'], layers: ['Les couches', 'La page s’ouvre en couches. Changez une ligne de son CSS, l’étang suit.'], race: ['La course', 'Trois langages font le même travail, et votre machine les chronomètre.'] },
+    pictures: { frog: ['La grenouille', 'Les lettres et l’eau : du HTML et du CSS. La grenouille : un SVG.'], layers: ['Les couches', 'La page s’ouvre en couches. Changez une ligne de son CSS, l’étang suit.'], pixels: ['Le jeu', 'Un jeu en gros pixels : attrapez les lucioles.'] },
     install: 'Choisissez votre système.', system: 'Votre système', soon: 'bientôt',
     phone: 'Vous êtes sur un téléphone : ouvrez <b>lilyframe.dev/demo</b> sur votre ordinateur.',
     care: 'C’est une démonstration expérimentale.',
