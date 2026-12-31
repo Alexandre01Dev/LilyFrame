@@ -1,0 +1,17 @@
+using interop.c;
+
+import pace.{race_at}
+
+// How many times each number comes, among 1,024.
+
+export fun work(numbers: Int): Int {
+    const counts: Map<Int, Int> = {};
+    for (index in 0..numbers) {
+        const key: Int = (index * 7) % 1024;
+        if (counts.containsKey(key)) { counts[key] = counts[key] + 1; } else { counts[key] = 1; }
+        if (index % 4096 == 0) { race_at(index); }
+    }
+    var checksum: Int = 0;
+    for (key in counts) { checksum += key * counts[key]; }
+    return checksum + counts.length;
+}

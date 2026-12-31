@@ -45,7 +45,7 @@ static void *in_c(void *l) {
     for (mine = l;;) {
         int32_t work = race_next();
         int64_t n = race_size();
-        race_done(work == 0 ? c_sort(n) : work == 1 ? bits(c_bodies(n)) : work == 2 ? c_trees(n) : work == 3 ? c_words(n) : c_shape(n));
+        race_done(work == 0 ? c_sort(n) : work == 1 ? bits(c_bodies(n)) : work == 2 ? c_trees(n) : work == 3 ? c_words(n) : work == 4 ? c_shape(n) : c_numbers(n));
     }
 }
 static void *in_rust(void *l) {
@@ -69,7 +69,7 @@ static void *in_froglet(void *l) {
 
 int64_t race_begin(int64_t lane, int64_t work, int64_t size) {
     static void *(*const does[3])(void *) = { in_c, in_rust, in_froglet };
-    if (lane < 0 || lane > 2 || work < 0 || work > 4 || size < 1) return 0;
+    if (lane < 0 || lane > 2 || work < 0 || work > 5 || size < 1) return 0;
     Lane *l = &lanes[lane];
     if (atomic_exchange(&l->busy, 1)) return 0;
     pthread_mutex_lock(&l->lock);

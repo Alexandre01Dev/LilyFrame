@@ -1,7 +1,7 @@
-// The last page (end.fletx): the yellow of the dot, her, and three addresses.
+// The last page (end.fletx): the blue of the day, for her eyes are yellow; and three addresses.
 breakpoints { wide: 700px }
 page { * { box-sizing: border-box } }
-style end { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; direction: column; align: center; justify: center; gap: 14px; padding: 76px 20px 104px; background: #FFCF5C; color: #07161B; font-family: Fira, sans-serif; @wide { direction: row; gap: clamp(20px, 4vw, 70px); padding: 64px max(24px, 6vw) 96px } }
+style end { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: flex; direction: column; align: center; justify: center; gap: 14px; padding: 76px 20px 104px; background: #BFE7EB; color: #07161B; font-family: Fira, sans-serif; @wide { direction: row; gap: clamp(20px, 4vw, 70px); padding: 64px max(24px, 6vw) 96px } }
 style her { display: block; flex: none; pointer-events: none }
 style words { display: flex; direction: column; align: flex-start; gap: clamp(10px, 2.4vh, 22px); min-width: 0 }
 style title { margin: 0; font-weight: 500; font-size: clamp(34px, min(6vw, 11vh), 92px); line-height: 0.98; letter-spacing: -0.04em }

@@ -2,7 +2,7 @@ include std.dom;
 include "sites.moss" as s;
 import sums.{mix, held, sine, cosine, px, size, Spring};
 import stage.{stage, Stage, style, set};
-import words.{tr, soon, inFrench, say, hush, isThin, nowThin};
+import words.{withSites, tr, soon, inFrench, say, hush, isThin, nowThin};
 import sound.{sfx};
 import pages.{Page, all, one, puts, begin, stars, onGithub, heard, tells, quoted, litNow, nowLit, phaseNow, nowPhase, isAsked, nowAsked, litPage};
 import unbound.{Unbound, Drawn, types, follows, onVisit, STRIP, GUIDE};
@@ -67,14 +67,14 @@ fun wide(): Float { return if (phaseNow() >= 2) stage().w - (if (phaseNow() == 5
 fun high(): Float { return if (phaseNow() >= 2) stage().h - STRIP else held(stage().h * 0.66, 260.0, 660.0); }
 fun paneOf(id: Int): Pane? { for (p in panes) { if (p.id == id) { return p; } }; return null; }
 
-export fun sitesThere(): Bool { return location.search.contains("sites"); }
+export fun sitesThere(): Bool { return withSites(); }
 
 fun Word(what: String, n: Int): Node { return <span class={s.word(there: isAsked())} style={{"transition-delay": str(if (isAsked()) n * 55 else n * 16) + "ms"}}>{what}</span>; }
 fun words_(): List<String> { return if (inFrench()) ["Et", "si", "cette", "app", "était", "en", "fait", "un navigateur ?"] else ["What", "if", "this", "app", "was", "actually", "a browser?"]; }
 /// What is said beside some of them.
 fun aside(id: Int): String {
-    if (id == 1) { return tr(fr: "Vous nous voyez dessus ?", en: "See us on there?"); }
-    if (id == 4 && onGithub()) { return tr(fr: "Une petite étoile ? 🥺", en: "A little star? 🥺"); }
+    if (id == 1) { return tr(fr: "Vous nous voyez dessus ?", en: "See us on there?"); }
+    if (id == 4 && onGithub()) { return tr(fr: "Une petite étoile ? 🥺", en: "A little star? 🥺"); }
     if (id == 5) { return tr(fr: "Celui-ci est à nous.", en: "This one is ours."); }
     if (id == 6) { return tr(fr: "Celui-là aussi.", en: "So is this one."); }
     return "";

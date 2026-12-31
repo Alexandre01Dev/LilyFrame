@@ -3,7 +3,7 @@ include "end.moss" as s;
 include std.math as math;
 import sums.{mix, held, sine, cosine, px, Spring};
 import stage.{stage, Stage, style};
-import words.{tr, hush};
+import words.{tr, say};
 import sound.{sfx};
 import frog.{Seated, Frog, Pose};
 
@@ -25,7 +25,7 @@ export fun End(): Node {
         <div class={s.her} data-end-frog="" id="lily-frog-end"><Seated/></div>
         <div class={s.words}>
             <h2 class={s.title} data-line="">{tr(fr: "C’était LilyFrame.", en: "That was LilyFrame.")}</h2>
-            <p class={s.line} data-line="">{tr(fr: "Tout le code est sur GitHub. Une petite étoile ? 🥺", en: "All the code is on GitHub. A little star? 🥺")}</p>
+            <p class={s.line} data-line="">{tr(fr: "LilyFrame et Froglet sont sur GitHub. Une petite étoile ? 🥺", en: "LilyFrame and Froglet are on GitHub. A little star? 🥺")}</p>
             <div class={s.places}><Place i={0}/><Place i={1}/><Place i={2}/></div>
         </div>
     </section>;
@@ -36,7 +36,7 @@ export fun endMade(root: Element) {
     frog?.lit(1.0);
     for (e in root.querySelectorAll("[data-line]")) { lines.add(e); comes.add(Spring(v: 0.0, stiff: 150.0, slow: 14.0)); }
 }
-export fun endEnter() { time = 0.0; hop.put(0.0); hush(); for (i in 0..lines.length) { comes[i].put(0.0); comes[i].to = 1.0; style(lines[i], "opacity", "0"); }; endSize(); }
+export fun endEnter() { time = 0.0; hop.put(0.0); say("bye"); for (i in 0..lines.length) { comes[i].put(0.0); comes[i].to = 1.0; style(lines[i], "opacity", "0"); }; endSize(); }
 export fun endSize() {
     const w = stage().w;
     const h = stage().h;

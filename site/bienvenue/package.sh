@@ -4,6 +4,8 @@
 #   OUT=<folder>    where the application and its .zip go                                 (to be given)
 #   ENGINE=<file>   another Engine.dylib than the kit's                                   ($KIT/Engine.dylib)
 #                   ENGINE=linked: the engine is inside LIGHT (FrogLight's cargo feature static-engine), no Engine.dylib is copied
+#   BRIDGE=<file>   with JS=native: QuickJS's library. The application then has the live sites and the browser (the grant web-views; LIGHT must have them, each site in a process
+#                   of its own) and its inspector. None: neither, and the visit ends by its last page
 #   JS=native|quickjs|v8   the visit as native code, with no JavaScript engine (build.sh <folder> native), or a build for the web and the
 #                   engine of the kit that runs it: QuickJS weighs 5 MB, V8 48 MB          (native)
 #   LIGHT=<file>    another FrogLight than the kit's: native pages have WebGL and sounds in one of 31 December 2026 or later   ($KIT/froglight)
@@ -13,7 +15,7 @@
 #   REV=<revision>  where LilyFrame's licence and the icon are read in git                (main)
 # Nothing is compiled and nothing is downloaded. It replaces only an application it made itself.
 set -eu
-here=$(cd "$(dirname "$0")" && pwd); kit=${KIT:-$HOME/build/lf-kit-release}; out=${OUT:?the folder to write}; engine=${ENGINE:-$kit/Engine.dylib}; js=${JS:-native}; light=${LIGHT:-$kit/froglight}; max=${MAX:-30}; built=$here/built; html=index.html; if [ "$js" = native ]; then built=$here/built/native/dist; html=app.html; fi; site=${SITE:-$built}; sign=${SIGN:--}; rev=${REV:-main}
+here=$(cd "$(dirname "$0")" && pwd); kit=${KIT:-$HOME/build/lf-kit-release}; out=${OUT:?the folder to write}; engine=${ENGINE:-$kit/Engine.dylib}; js=${JS:-native}; light=${LIGHT:-$kit/froglight}; max=${MAX:-30}; built=$here/built; html=index.html; if [ "$js" = native ]; then built=$here/built/native/dist; html=app.html; fi; site=${SITE:-$built}; sign=${SIGN:--}; rev=${REV:-main}; bridge=${BRIDGE:-}; grant=froglet-native; hosts=""; if [ "$js" = native ] && [ -n "$bridge" ]; then [ -f "$bridge" ] || { echo "package.sh: missing $bridge" >&2; exit 1; }; grant=froglet-native,web-views; hosts=' data-sites=""'; fi
 name="Welcome to LilyFrame"; id=dev.froglight.welcome-to-lilyframe; app="$out/$name.app"; c="$app/Contents"
 die() { echo "package.sh: $*" >&2; exit 1; }
 if [ "$js" = native ]; then set -- "$site/.lily/froglet/libapp.dylib" "$here/../../scripts/stage-macos-logic.py"; else set -- "$kit/$js/lilyframe_jsbridge.dylib" "$site/main.js"; fi
@@ -31,7 +33,7 @@ if [ "$js" = native ]; then mkdir -p "$page/.lily/froglet"; cp "$site/.lily/frog
 cp -R "$site/fonts" "$page"/; for d in "$here/built" "$site"; do cp "$d"/sounds/*.m4a "$d"/sounds/*.wav "$page/sounds"/ 2>/dev/null || true; done
 # (as native code the window is borderless, and the page draws its buttons: data-window tells it so)
 if [ "$js" = native ]; then
-    sed -e 's|</head>|<link rel="manifest" href="app.webmanifest"></head>|' -e 's|^<html[^>]*>|<html data-window="" data-mac="" lang="en">|' "$site/$html" > "$page/$html"; sed -i '' 's|window-controls-overlay|borderless|' "$page/app.webmanifest"
+    sed -e 's|</head>|<link rel="manifest" href="app.webmanifest"></head>|' -e 's|^<html[^>]*>|<html data-window="" data-mac=""'"$hosts"' lang="en">|' "$site/$html" > "$page/$html"; sed -i '' 's|window-controls-overlay|borderless|' "$page/app.webmanifest"
     grep -q 'data-window=""' "$page/$html" || die "no <html …> in $html"
 else sed 's|</head>|<link rel="stylesheet" href="window.css"><link rel="manifest" href="app.webmanifest"></head>|' "$site/$html" > "$page/$html"; fi
 grep -q 'app.webmanifest' "$page/$html" || die "no </head> in $html"
@@ -42,12 +44,12 @@ if [ "$js" = native ]; then
     # Its logic is a library: outside the archive, where macOS can check its signature.
     lib="$page/.lily/froglet/libapp.dylib"; install_name_tool -id "@loader_path/libapp.dylib" "$lib" 2>/dev/null; strip -x "$lib" 2>/dev/null; xattr -c "$lib"
     if [ "$sign" = - ]; then codesign --force -s - --timestamp=none "$lib" 2>/dev/null; else codesign --force -s "$sign" --timestamp --options runtime "$lib"; fi
-    FROG_ENGINE="$engine" "$light" --site "$page" --page "$html" --app --grant froglet-native --size 1280x800 --build "$stage/app.lfb"
+    FROG_ENGINE="$engine" "$light" --site "$page" --page "$html" --app --grant "$grant" --size 1280x800 --build "$stage/app.lfb"
     python3 -I "$here/../../scripts/stage-macos-logic.py" "$stage/app.lfb" "$c/Resources"
 else mkdir -p "$c/Resources"; FROG_ENGINE="$engine" FROG_JSBRIDGE="$kit/$js/lilyframe_jsbridge.dylib" "$light" --site "$page" --page "$html" --app --size 1280x800 --build "$c/Resources/app.lfb"; fi
 mkdir -p "$c/Resources/Licences/LICENSES"
 ln -s ../Resources/app.lfb "$c/MacOS/app.lfb"
-cp "$light" "$c/MacOS/FrogLightApp"; if [ "$engine" != linked ]; then cp "$engine" "$c/MacOS/Engine.dylib"; fi; if [ "$js" != native ]; then cp "$kit/$js/lilyframe_jsbridge.dylib" "$c/MacOS/liblilyframe_jsbridge.dylib"; fi
+cp "$light" "$c/MacOS/FrogLightApp"; if [ "$engine" != linked ]; then cp "$engine" "$c/MacOS/Engine.dylib"; fi; if [ "$js" != native ]; then cp "$kit/$js/lilyframe_jsbridge.dylib" "$c/MacOS/liblilyframe_jsbridge.dylib"; elif [ -n "$bridge" ]; then cp "$bridge" "$c/MacOS/liblilyframe_jsbridge.dylib"; fi
 find "$c/MacOS" -type f -exec chmod 755 {} +; chmod 644 "$c/Resources/app.lfb"
 
 # 3. The libraries that are not the system's (Homebrew's libpng and Brotli) come along; each one is then looked for beside the others.
@@ -90,7 +92,7 @@ icons="$stage/app.iconset"; mkdir "$icons"
 for s in 16:16x16 32:16x16@2x 32:32x32 64:32x32@2x 128:128x128 256:128x128@2x 256:256x256 512:256x256@2x 512:512x512 1024:512x512@2x; do git -C "$here" show "$rev:examples/AppIdentity/icons/lily-${s%%:*}.png" > "$icons/icon_${s#*:}.png"; done
 iconutil -c icns -o "$c/Resources/app.icns" "$icons"
 oldest=$(shipped | while IFS= read -r f; do otool -l "$f" | awk '/minos/{print $2}'; done | sort -t. -k1,1n -k2,2n | tail -1)
-if [ "$js" = native ]; then more="<key>FrogLightGrant</key><string>froglet-native</string><key>LSEnvironment</key><dict><key>FROGLIGHT_STARTUP_SNAPSHOT</key><string>0</string></dict>"; else more="<key>LSEnvironment</key><dict><key>LFJS_BUDGET_MS</key><string>2000</string></dict>"; fi
+if [ "$js" = native ]; then more="<key>FrogLightGrant</key><string>$grant</string><key>LSEnvironment</key><dict><key>FROGLIGHT_STARTUP_SNAPSHOT</key><string>0</string></dict>"; else more="<key>LSEnvironment</key><dict><key>LFJS_BUDGET_MS</key><string>2000</string></dict>"; fi
 cat > "$c/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

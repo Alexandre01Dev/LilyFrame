@@ -31,9 +31,11 @@ export fun lineSeen(): Bool { return seen(); }
 export fun isWritten(): Bool { return written(); }
 export fun nowWritten() { setWritten(true); }
 
+/// Can this window show live pages of the web? Its host says so: ?sites (window/main.js), or data-sites on the page (package.sh).
+export fun withSites(): Bool { return location.search.contains("sites") || document.documentElement.hasAttribute("data-sites"); }
 /// The order in which one sees them.
 /// (the live pages are for a window that can show them; without them it ends by a page that says where to find all of it, 13)
-export fun order(): List<Int> { return if (location.search.contains("sites")) [6, 1, 0, 2, 3, 4, 5, 8, 7] else [6, 1, 0, 2, 3, 4, 5, 8, 13]; }
+export fun order(): List<Int> { return if (withSites()) [6, 1, 0, 2, 3, 4, 5, 8, 7] else [6, 1, 0, 2, 3, 4, 5, 8, 13]; }
 /// Is this the last page?
 export fun isLast(): Bool { return scene() == 13; }
 export fun sceneNow(): Int { return scene(); }
@@ -93,6 +95,7 @@ export fun sentence(): String {
     if (k == "raced") { return tr(fr: "Essayez un autre travail.", en: "Try another job."); }
     if (k == "nofigure") { return tr(fr: "Celle-là ne compte pas.", en: "That one doesn’t count."); }
     if (k == "norace") { return tr(fr: "Le code est là. La course est dans l’application.", en: "Here’s the code. The race is in the app."); }
+    if (k == "bye") { return tr(fr: "À bientôt.", en: "See you around."); }
     if (k == "replay") { return tr(fr: "Fin. On le revoit ?", en: "The end. Again?"); }
     if (k == "next") { return tr(fr: "La suite reste à dessiner.", en: "The rest is still being drawn."); }
     if (k == "none") { return tr(fr: "Cet écran a besoin de WebGL 2, absent ici.", en: "This one needs WebGL 2, missing here."); }

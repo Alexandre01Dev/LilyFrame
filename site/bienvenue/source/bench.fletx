@@ -16,10 +16,10 @@ import swarm.{Swarm, swarmLive, swarmLeave, swarmBegins, askedCount};
 
 const NAMES: List<String> = ["C", "Rust", "Froglet"];
 /// Which works one can choose, and how much of each (see race/pace.h) makes a run of a third of a second or so.
-/// (0 sorting, 1 planets, 2 trees, 3 words, 4 fractal: any three to five of them, in the order one wants. The planets and the trees are written, compiled and checked too, in race/:
+/// (0 sorting, 1 planets, 2 trees, 3 words, 4 fractal, 5 numbers: any three to five of them, in the order one wants. The planets and the trees are written, compiled and checked too, in race/:
 /// there Froglet took 1.4 times as long as C, on an M1 Pro, 31 December 2026.)
-const SHOWN: List<Int> = [3, 0, 4];
-const MUCH: List<Int> = [60, 6000000, 200, 5000000, 1500];
+const SHOWN: List<Int> = [5, 3, 0, 4];
+const MUCH: List<Int> = [60, 6000000, 200, 5000000, 1500, 40000000];
 /// The race one sees is so many times longer than a run that is measured.
 const LONG = 5;
 const RUNS = 5;
@@ -30,15 +30,16 @@ const CROWD = false;
 
 // phase: 0 waits, 1 the three together, 2 one at a time, 3 the figures are there. bet: who the visitor thinks will win. took: the median, in ms (-1: none). low, high: the
 // smallest and the largest. sum: what the three found. wrong: why there is no figure. opened: the sources are there; read: which one, in a narrow window.
-store { work: Int = 3; phase: Int = 0; bet: Int = -1; took: List<Float> = [-1.0, -1.0, -1.0]; low: List<Float> = [0.0, 0.0, 0.0]; high: List<Float> = [0.0, 0.0, 0.0]; sum: String = ""; wrong: String = ""; opened: Bool = false; read: Int = 2; first: Int = -1; narrow: Bool = false }
+store { work: Int = 5; phase: Int = 0; bet: Int = -1; took: List<Float> = [-1.0, -1.0, -1.0]; low: List<Float> = [0.0, 0.0, 0.0]; high: List<Float> = [0.0, 0.0, 0.0]; sum: String = ""; wrong: String = ""; opened: Bool = false; read: Int = 2; first: Int = -1; narrow: Bool = false }
 
-export fun works(): List<String> { return [tr(fr: "Trier", en: "Sorting"), tr(fr: "Planètes", en: "Planets"), tr(fr: "Arbres", en: "Trees"), tr(fr: "Mots", en: "Words"), tr(fr: "Fractale", en: "Fractal")]; }
+export fun works(): List<String> { return [tr(fr: "Trier", en: "Sorting"), tr(fr: "Planètes", en: "Planets"), tr(fr: "Arbres", en: "Trees"), tr(fr: "Mots", en: "Words"), tr(fr: "Fractale", en: "Fractal"), tr(fr: "Nombres", en: "Numbers")]; }
 fun about(): String {
     const w = work();
     if (w == 0) { return tr(fr: "Ranger 100 000 nombres, encore et encore.", en: "Sort 100,000 numbers, over and over."); }
     if (w == 1) { return tr(fr: "Un soleil et quatre planètes qui s’attirent.", en: "A sun and four planets, pulling on each other."); }
     if (w == 2) { return tr(fr: "Construire un arbre de 65 535 nœuds, le compter, le rendre.", en: "Grow a tree of 65,535 nodes, count it, free it."); }
     if (w == 3) { return tr(fr: "Compter 5 000 mots différents dans des millions.", en: "Count 5,000 different words among millions."); }
+    if (w == 5) { return tr(fr: "Compter 1 024 nombres différents dans des dizaines de millions.", en: "Count 1,024 different numbers among tens of millions."); }
     return tr(fr: "L’ensemble de Mandelbrot, point par point.", en: "The Mandelbrot set, point by point.");
 }
 
@@ -71,7 +72,7 @@ fun Row(i: Int): Node {
         <div class={s.middle}><div class={s.track} data-track=""><i class={s.wake} data-wake=""></i>
             <div class={s.pad}><Seated/></div>
             <svg class={s.swim} aria-hidden="true"><Swimmer/></svg></div>
-            <div class={s.scale} aria-hidden="true"><i class={s.bar} data-bar=""></i>{for (k in 0..RUNS) <Dot/>}{if (i == 2) <span class={s.none}>{"0"}</span>}{if (i == 2) <span class={s.end} data-end=""></span>}</div></div>
+            <div class={s.scale} aria-hidden="true"><i class={s.bar} data-bar=""></i>{for (k in 0..RUNS) <Dot/>}{if (i == 2) <span class={s.none} data-none="">{"0"}</span>}{if (i == 2) <span class={s.end} data-end=""></span>}</div></div>
         <div class={s.result(there: took()[i] > 0.0)} role="status"><b class={s.figure}>{if (took()[i] > 0.0) shown(took()[i]) else ""}</b><span class={s.spread}>{if (took()[i] > 0.0) low()[i].toFixed(0) + "–" + high()[i].toFixed(0) else ""}</span></div>
     </div>;
 }
@@ -85,17 +86,22 @@ export fun Bench(): Node {
         <div class={s.lanes} data-lanes="">{for (i in 0..3) <Row i={i}/>}</div>
         <Swarm/>
         <div class={s.foot} data-race-foot="">
-            <button type="button" class={s.go(waits: phase() == 1 || phase() == 2)} data-go="" disabled={phase() == 1 || phase() == 2 || !raceThere()} onClick={fun(e: Event) { goes(); }}>{if (phase() == 1) tr(fr: "Ça nage…", en: "Swimming…") else if (phase() == 2) tr(fr: "On chronomètre…", en: "Timing…") else if (phase() == 3) tr(fr: "Encore", en: "Again") else tr(fr: "Partez !", en: "Go!")}</button>
+            <button type="button" class={s.go(waits: phase() == 1 || phase() == 2)} data-go="" style={{"display": if (raceThere()) "block" else "none"}} disabled={phase() == 1 || phase() == 2 || !raceThere()} onClick={fun(e: Event) { goes(); }}>{if (phase() == 1) tr(fr: "Ça nage…", en: "Swimming…") else if (phase() == 2) tr(fr: "On chronomètre…", en: "Timing…") else if (phase() == 3) tr(fr: "Encore", en: "Again") else tr(fr: "Partez !", en: "Go!")}</button>
             <button type="button" class={s.reads} onClick={fun(e: Event) { sfx("press"); reads(); setOpened(true); }}>{tr(fr: "Lire le code", en: "Read the code")}</button>
             <p class={s.note}>{note()}</p>
         </div>
         <Sources/>
     </section>;
 }
+/// What one must know to compare the three tables of numbers fairly.
+fun tables(): String {
+    if (work() != 5) { return ""; }
+    return tr(fr: " Le dictionnaire standard de Rust protège aussi contre des clés choisies pour le ralentir, et cela lui coûte du temps ; celui du C est écrit à la main.", en: " Rust’s standard map also guards against keys chosen to slow it down, and that costs it time; the C one is written by hand.");
+}
 fun note(): String {
     if (!raceThere()) { return tr(fr: "Un navigateur ne lance pas de programmes : la course se court dans l’application.", en: "A browser can’t run native programs: the race takes place in the app."); }
     if (wrong() != "") { return wrong(); }
-    if (phase() == 3) { return tr(fr: "Mesuré à l’instant sur " + machineName() + ", un par un, 5 fois chacun : la médiane, le plus petit et le plus grand. Même résultat pour les trois : " + sum() + ".", en: "Measured just now on " + machineName() + ", one at a time, 5 runs each: the median, the lowest and the highest. All three found the same answer: " + sum() + "."); }
+    if (phase() == 3) { return tr(fr: "Mesuré à l’instant sur " + machineName() + ", un par un, 5 fois chacun : la médiane, le plus petit et le plus grand. Même résultat pour les trois : " + sum() + "." + tables(), en: "Measured just now on " + machineName() + ", one at a time, 5 runs each: the median, the lowest and the highest. All three found the same answer: " + sum() + "." + tables()); }
     if (phase() == 2) { return tr(fr: "Maintenant un par un, à tour de rôle, pour mesurer.", en: "Now one at a time, taking turns, to measure."); }
     if (phase() == 1) { return tr(fr: "Chaque têtard est là où en est son programme.", en: "Each tadpole is exactly as far as its program."); }
     return about();
@@ -265,6 +271,7 @@ fun marks() {
     // (one scale for the three, from nothing to the longest run: it is said at its two ends)
     const end = b.querySelector("[data-end]");
     if (end != null) { end.textContent = if (most > 1.0) shown(most) else ""; }
+    style(b.querySelector("[data-none]"), "opacity", if (most > 1.0) "1" else "0");
     for (i in 0..3) {
         const lane = b.querySelector("[data-lane='" + str(i) + "']");
         if (lane == null) { continue; }
