@@ -244,7 +244,9 @@ fn full_parts(args: &Args, archive: &aot::Build, dom: &lilyframe_host::scripts::
     let (needed, why) = match args.js {
         Some(engine) => (engine, "--js".to_owned()),
         None if args.with_js && !scripts => (Some(parts::Engine::QuickJs), "--with-js".to_owned()),
-        None => match (parts::engine(scripts || other.is_some(), code, parts::far_script(&dom.document).as_deref()), other) {
+        // (A page of Froglet runs without a bridge, but not the pages it may show in a frame, which can be any.)
+        None if native && archive.froglet_holds("iframe") => (Some(parts::Engine::V8), "the page's Froglet names a frame, whose page may have scripts".to_owned()),
+        None => match (parts::engine(scripts || other.is_some(), code, parts::far(&dom.document).as_deref()), other) {
             ((engine, why), Some((name, _))) if !scripts => (engine, format!("{name} holds a script; {why}")),
             (found, _) => found,
         },

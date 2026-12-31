@@ -124,6 +124,7 @@ def verify_parts(sdk, root, run):
         ({'index.html': script + '<script src="a.js"></script>', 'a.js': 'new Intl.Collator("fr")'}, [], 'v8', b'a.js may use Intl'),
         ({'index.html': script + '<script src="https://example.org/a.js"></script>'}, [], 'v8', b'from the network'),
         ({'index.html': '<h1>Hi</h1>', 'two.html': script}, [], 'quickjs', b'two.html holds a script'),
+        ({'index.html': '<iframe src="https://example.org/"></iframe>'}, [], 'v8', b'from the network'),
     ):
         said, folder, taken = export(files, *options)
         assert taken == engine and reason in said, (files, options, taken, said)
@@ -135,7 +136,7 @@ def verify_parts(sdk, root, run):
     for files, options in ((manifest, []), ({'index.html': '<h1>Hi</h1>'}, ['--with-inspector'])):
         said, folder, _ = export(files, *options)
         assert b'kept     the inspector' in said and size(folder / app) == size(compiler), said
-    print('Parts: eight pages took the engine they need, or none, and ran; the inspector goes only where it is opened', flush=True)
+    print('Parts: nine pages took the engine they need, or none, and ran; the inspector goes only where it is opened', flush=True)
 
 
 def verify_maker(sdk, root, environment):

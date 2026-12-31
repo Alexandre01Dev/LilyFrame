@@ -31,14 +31,14 @@ const V8_ALONE: &[(&str, &str)] = &[
 ];
 
 /// Which engine the application's scripts need, of those the SDK has, and why. `scripts`: whether the page has any, or a
-/// frame that may. `code`: its files that hold scripts, by name. `far`: a script the page takes from the network, whose
-/// text is not known here.
+/// frame that may. `code`: its files that hold scripts, by name. `far`: a script or a frame the page takes from the
+/// network, whose text is not known here.
 pub fn engine<'a>(scripts: bool, code: impl IntoIterator<Item = (&'a str, &'a str)>, far: Option<&str>) -> (Option<Engine>, String) {
     if !scripts {
         return (None, "the page has no script for it".into());
     }
     if let Some(address) = far {
-        return (Some(Engine::V8), format!("the page takes a script from the network ({address})"));
+        return (Some(Engine::V8), format!("the page takes a script or a frame from the network ({address})"));
     }
     for (name, text) in code {
         if let Some((_, what)) = V8_ALONE.iter().find(|(sign, _)| text.contains(sign)) {
@@ -48,13 +48,13 @@ pub fn engine<'a>(scripts: bool, code: impl IntoIterator<Item = (&'a str, &'a st
     (Some(Engine::QuickJs), "nothing in the scripts asks for V8; QuickJS does not compile them, heavy ones are slower (--js v8)".into())
 }
 
-/// The first script of the page's (or of its frames' text) that comes from the network.
-pub fn far_script(document: &str) -> Option<String> {
+/// The first script or frame of the page's that comes from the network.
+pub fn far(document: &str) -> Option<String> {
     let document = json::parse(document)?;
     let mut nodes = vec![&document];
     while let Some(node) = nodes.pop() {
-        if node.get("t").and_then(Json::str) == Some("script")
-            && let Some(src) = node.get("a").and_then(|a| a.get("src")).and_then(Json::str)
+        if matches!(node.get("t").and_then(Json::str), Some("script" | "iframe" | "frame" | "embed" | "object"))
+            && let Some(src) = node.get("a").and_then(|a| a.get("src").or_else(|| a.get("data"))).and_then(Json::str)
             && (src.starts_with("//") || src.contains("://"))
         {
             return Some(src.to_owned());
@@ -118,10 +118,13 @@ mod tests {
     }
 
     #[test]
-    fn a_script_of_the_network_is_seen_wherever_it_is() {
-        let page = |src: &str| format!(r#"{{"t":"html","c":[{{"t":"body","c":[{{"t":"script","a":{{"src":"{src}"}}}}]}}]}}"#);
-        assert_eq!(far_script(&page("https://cdn.example/a.js")).as_deref(), Some("https://cdn.example/a.js"));
-        assert_eq!(far_script(&page("//cdn.example/a.js")).as_deref(), Some("//cdn.example/a.js"));
-        assert_eq!(far_script(&page("app.js")), None);
+    fn what_comes_from_the_network_is_seen_wherever_it_is() {
+        let page = |tag: &str, src: &str| format!(r#"{{"t":"html","c":[{{"t":"body","c":[{{"t":"{tag}","a":{{"src":"{src}"}}}}]}}]}}"#);
+        for tag in ["script", "iframe"] {
+            assert_eq!(far(&page(tag, "https://cdn.example/a")).as_deref(), Some("https://cdn.example/a"));
+            assert_eq!(far(&page(tag, "//cdn.example/a")).as_deref(), Some("//cdn.example/a"));
+            assert_eq!(far(&page(tag, "a")), None);
+        }
+        assert_eq!(far(&page("img", "https://cdn.example/a")), None);
     }
 }

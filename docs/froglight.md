@@ -617,7 +617,7 @@ out, why, and its size:
 |---|---|---|
 | The runtime without the inspector | `froglight-app` | Nothing opens the inspector: the manifest's `inspector` is absent or `false`. `--with-inspector` keeps FrogLight whole. |
 | The engine | the target's Engine library | Always, unless the runtime has it linked in. |
-| The script engine | the JS bridge (QuickJS), and `lilyframe_jsbridge_v8` with the same prefix and suffix | The page, a frame or another page of the site has a script. V8 when a script names WebAssembly, `Intl`, a `toLocale…` method or `localeCompare`, or comes from the network. QuickJS otherwise: it is smaller, and slower with heavy scripts. `--js none`, `--js quickjs` or `--js v8` decides. |
+| The script engine | the JS bridge (QuickJS), and `lilyframe_jsbridge_v8` with the same prefix and suffix | The page, a frame or another page of the site has a script. V8 when a script names WebAssembly, `Intl`, a `toLocale…` method or `localeCompare`, or comes from the network, as a frame may, and when a page of native Froglet names a frame. QuickJS otherwise: it is smaller, and slower with heavy scripts. `--js none`, `--js quickjs` or `--js v8` decides. |
 | ANGLE | the target's EGL and GLES libraries | `--with-angle`. |
 
 An SDK without `froglight-app` or without a second bridge copies what it has, as before.
