@@ -7680,6 +7680,9 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
     }
     #[cfg(windows)]
     drop(transfers);
+    // (Before the window, which nobody sees any more: the engine may end the process with its last one, and what the pages of the
+    // web left on the disk stayed there until the next start.)
+    drop(sites);
     unsafe { (e.window_destroy)(window) };
     Ok(())
 }

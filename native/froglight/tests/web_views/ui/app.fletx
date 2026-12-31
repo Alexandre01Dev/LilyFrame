@@ -1,6 +1,7 @@
 include std.dom;
 
 // The page of tests/web_views.py: it stands one page of the web, whose address is after the `?` of its own, and writes what it hears of it.
+// `inspects` alone: no page of the web; a press on ours opens the inspector on `#here`, where the manifest lets it.
 // `turned,` before the address: the page is turned, and takes no pointer. `six,`: six pages that float and turn every 8 ms, two of
 // which move (their addresses end in `moves`), for tests/web_views_measure.py.
 
@@ -30,15 +31,15 @@ fun floats() {
 }
 
 export fun App(): Node {
-    const asked: String = location.search.substring(1, location.search.length);
+    const asked: String = location.search.substring(1, location.search.length - 1);
     const turned: Bool = asked.contains("turned,");
     six = asked.contains("six,");
     url = asked.replace("turned,", "").replace("six,", "");
     onMessage(fun(channel: String, payload: String) { if (channel == "sites") { send("heard", payload); } });
-    const root = <main style={{"height": "300px", "background": "rgb(0, 0, 255)"}} onClick={fun(e: Event) { send("pressed", "our page"); }}></main>;
+    const root = <main style={{"height": "300px", "background": "rgb(0, 0, 255)"}} onClick={fun(e: Event) { send("pressed", "our page"); if (asked == "inspects") { send("window", "{\"do\":\"inspector\",\"select\":\"#here\"}"); } }}><section><p id="here" style={{"margin": "20px", "height": "40px", "background": "rgb(255, 255, 0)"}}></p></section></main>;
     effect {
         if (six) { setInterval(floats, 8); }
-        else { send("sites", "{\"do\":\"stand\",\"list\":[" + stands(1, url, 40, 60, 320, 200, if (turned) ",\"turn\":[0.8,0,-0.6,0,0,1,0,0,0.6,0,0.8,0,0,0,0,1]" else "") + "]}"); }
+        else if (asked != "inspects") { send("sites", "{\"do\":\"stand\",\"list\":[" + stands(1, url, 40, 60, 320, 200, if (turned) ",\"turn\":[0.8,0,-0.6,0,0,1,0,0,0.6,0,0.8,0,0,0,0,1]" else "") + "]}"); }
     }
     return root;
 }
