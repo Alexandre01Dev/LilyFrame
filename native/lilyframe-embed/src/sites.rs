@@ -110,7 +110,8 @@ impl Page {
                         news.push(News::Address(address));
                     }
                 }
-                Said::Title(title) => news.push(News::Title(title)),
+                // (The first one comes with the page.)
+                Said::Title(title) | Said::Loaded(title) => news.push(News::Title(title)),
                 Said::Compiled(compiled) => news.push(News::Compiled(compiled)),
                 Said::LoadFailed(why) => news.push(News::Failed(why)),
                 Said::Cursor(cursor) => news.push(News::Cursor(cursor)),
@@ -120,7 +121,7 @@ impl Page {
                         self.site.follows(&address);
                     }
                 }
-                Said::Document(_) | Said::Navigate(_) | Said::Loaded(_) | Said::Caret(_) | Said::Clipboard(_) | Said::Console(..) => {}
+                Said::Document(_) | Said::Navigate(_) | Said::Caret(_) | Said::Clipboard(_) | Said::Console(..) => {}
             }
         }
         if let Some(why) = turned.ended {
