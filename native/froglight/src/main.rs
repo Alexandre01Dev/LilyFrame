@@ -46,6 +46,8 @@ mod electron;
 #[cfg(windows)]
 mod file_drag;
 mod engine;
+#[cfg(any(test, feature = "static-engine"))]
+mod engine_linked;
 mod frame_shots;
 #[cfg(windows)]
 mod heapprof;

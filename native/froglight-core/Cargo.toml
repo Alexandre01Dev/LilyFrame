@@ -21,6 +21,9 @@ webgl = ["lilyframe_host/webgl"]
 # Built as the DLL `froglight --hot` loads: exports froglight_hot_main (hot.rs).
 hot-core = []
 
+# FrogLight's own, never this DLL's: it runs in a FrogLight that has its engine.
+static-engine = []
+
 [dependencies]
 lilyframe_host = { path = "../lilyframe-host", default-features = false }
 lilyframe_ui = { path = "../lilyframe-ui" }
