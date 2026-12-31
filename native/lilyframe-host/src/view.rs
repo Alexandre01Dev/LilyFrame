@@ -8753,6 +8753,22 @@ impl View {
         self.selection.measure(&self.page, &mut self.doc, origin, &|n| shifts[n]);
     }
 
+    /// The lines a key typed in the field `n` needs: that field's own, where no text of the page is selected; the whole
+    /// page's otherwise. (Each key read every line of the page: 9 000 words, 90 ms.)
+    pub(crate) fn measure_edited(&mut self, n: Option<usize>) {
+        let leaf = n.filter(|_| self.selection.is_empty() && !self.selecting).and_then(|n| self.fields.get(&n)).and_then(|f| f.spec.leaf);
+        if let Some(leaf) = leaf {
+            let origin = (self.bounds.x, self.bounds.y);
+            let dy = self.shift(Some(leaf));
+            self.selection.measure_leaf(&self.page, &mut self.doc, origin, leaf, dy);
+            // (None: an empty field, or one out of the band painted around the window.)
+            if !self.selection.lines_of(leaf).is_empty() {
+                return;
+            }
+        }
+        self.measure_lines();
+    }
+
     /// background-clip: text: the glyphs of an element's text and of its descendants', as the mask of its background
     /// (`DrawList::push_mask_layer`), placed as they are drawn. Chromium paints the background into a layer, then the text
     /// with all its colours black into a layer over it, with destination-in: a grayscale mask through opaque black's

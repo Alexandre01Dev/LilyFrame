@@ -1619,7 +1619,7 @@ impl View {
         if self.iframe_text(host, codepoint) {
             return;
         }
-        self.measure_lines();
+        self.measure_edited(self.editing);
         if std::mem::take(&mut self.swallow_text) {
             return;
         }
@@ -1665,7 +1665,7 @@ impl View {
         // An editing host of the page has the focus: the keys are its editor's, which had them first.
         let edits = self.edit_host.is_some() && self.editing.is_none();
         if !edits {
-            self.measure_lines();
+            self.measure_edited(self.editing);
         }
         // Ctrl held or not (GLFW's left and right control keys), for a list box's Ctrl+click.
         self.ctrl = if matches!(key, 341 | 345) { action != RELEASE } else { mods & MOD_CONTROL != 0 };
@@ -1749,6 +1749,7 @@ impl View {
             }
             ESCAPE => self.doc.focus(&self.page, None, false),
             A if command && self.options.selection.enabled => {
+                self.measure_lines();
                 self.selection.select_all(&self.page);
                 self.swallow_text = true;
             }
@@ -1845,6 +1846,8 @@ impl View {
 
     fn move_line(&mut self, n: usize, direction: i32, extend: bool) {
         let Some(leaf) = self.fields.get(&n).and_then(|f| f.spec.leaf) else { return };
+        // (The field edited may be another one since the key: `sync_typing`.)
+        self.measure_edited(Some(n));
         let Some(caret) = self.caret_place(n) else { return };
         let lines: Vec<Line> = self.selection.lines_of(leaf).into_iter().cloned().collect();
         let f = self.fields.get_mut(&n).unwrap();
@@ -1889,7 +1892,7 @@ impl View {
 
     /// Types into the field being edited (for captures).
     pub fn type_text(&mut self, text: &str) {
-        self.measure_lines();
+        self.measure_edited(self.editing);
         if self.editing.is_none() {
             self.sync_date_focus(false);
             for c in text.chars() {
