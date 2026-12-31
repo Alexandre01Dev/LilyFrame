@@ -6953,10 +6953,8 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
         if let Some(s) = sites.as_mut() {
             s.window(scale, unsafe { (e.window_is_focused)(window) } != 0, lilyframe_host::platform_dark(), 1.0 / screen_step(e, window).as_secs_f32());
             if s.asked(&mut host) {
-                let all = (keys::A, keys::MOD_SUPER);
-                if !script_input(&mut world, &mut scripts, &mut view, Input::Key(all.0, keys::PRESS, all.1, Some('a'), true)) {
-                    view.key(&mut host, all.0, keys::PRESS, all.1);
-                }
+                // (The key by its letter: at the place of a US keyboard's A, an AZERTY one has its Q.)
+                scripted_key(&mut world, &mut scripts, &mut view, &mut host, keys::A, keys::MOD_SUPER, None);
                 settle = settle.max(1);
             }
             s.draw(&mut host, &mut list);
