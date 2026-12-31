@@ -199,7 +199,9 @@ test("a window's FrogLight: the main process's link, the engine and bridge, unbo
   assert.equal(windowEnv({ UNBOUND_ELECTRON_HEAP_STATS: '/stats', FROGLIGHT_STATS: '/mine' }, { token: 't' }).FROGLIGHT_STATS, '/mine');
   const given = windowEnv({ LFJS_MEMORY_MB: '512', LFJS_BUDGET_MS: '50' }, { token: 't' });
   assert.equal(given.LFJS_MEMORY_MB, '512');
-  assert.equal(given.LFJS_BUDGET_MS, '50');
+  // (The limit of the window it was started from is not its own.)
+  assert.equal(given.LFJS_BUDGET_MS, '0');
+  assert.equal(windowEnv({ LFJS_BUDGET_MS: '2000', UNBOUND_ELECTRON_BUDGET_MS: '50' }, { token: 't' }).LFJS_BUDGET_MS, '50');
   assert.equal(given.FROG_ENGINE, undefined);
   assert.equal(given.LFJS_V8_FLAGS, undefined);
 });
