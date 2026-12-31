@@ -12,7 +12,8 @@ use lilyframe_embed::sites::{News, Page, Shower, Window};
 use lilyframe_host::composing::Composing;
 use lilyframe_host::draw::{DrawList, Rect};
 use lilyframe_host::json;
-use lilyframe_host::view::{CursorShape, Host, PointerKind};
+use lilyframe_host::PointerKind;
+use lilyframe_host::view::{CursorShape, Host};
 use lilyframe_host::view_link::Input;
 use lilyframe_host::view_pages::{DEFAULT_BACKGROUND, Placement, draw_picture};
 use lilyframe_host::web_sites::{self, Asked, Stand};
@@ -236,6 +237,10 @@ impl Sites {
                 match news {
                     News::Address(url) => site.url = url,
                     News::Title(title) => site.title = title,
+                    News::Compiled(c) => {
+                        let said = format!("{{\"from\":\"{}\",\"reused\":{},\"total\":{},\"ms\":{:.1}}}", c.from, c.reused, c.total, c.ms);
+                        site.news.insert("compiled", said);
+                    }
                     News::Busy(busy) => {
                         site.news.insert("busy", busy.to_string());
                     }
@@ -268,8 +273,9 @@ impl Sites {
         std::mem::take(&mut self.told)
     }
 
-    pub fn is_woken(&self) -> bool {
-        self.woken.load(Ordering::Acquire)
+    /// The page's logic asked for something, perhaps without changing anything of its own page.
+    pub fn wants_frame(&self) -> bool {
+        web_sites::pending()
     }
 
     pub fn wake_at(&self) -> Option<Instant> {
@@ -348,6 +354,12 @@ impl Sites {
             _ => {}
         }
         Route { taken: true, main_left }
+    }
+
+    /// A press and its release (`--click`). False: over none of them.
+    pub fn click(&mut self, at: (f32, f32)) -> bool {
+        self.pointer(PointerKind::Move, at, 0, 0);
+        self.pointer(PointerKind::Down, at, 0, 0).taken && self.pointer(PointerKind::Up, at, 0, 0).taken
     }
 
     /// The pointer has left the window. True: it was over one of them.

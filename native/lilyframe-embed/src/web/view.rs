@@ -14,6 +14,7 @@ use lilyframe_host::electron::{COMMAND, TO_PAGE};
 use lilyframe_host::json::{self, Json};
 use lilyframe_host::view_link::{self, Frame, Input, Layout, kind};
 
+use super::Compiled;
 use super::host::{End, Shared, WINDOW, lock};
 use super::link::{NO_KIND, Room, Socket, read};
 use super::surface::{Arrivals, Canvases, Picture};
@@ -44,6 +45,8 @@ pub enum Seen {
     Caret(Option<[f32; 4]>),
     /// The page's scripts ran, `did-finish-load`.
     Loaded,
+    /// How the document was compiled.
+    Compiled(Compiled),
     /// An address froglight would open in the user's browser, as it came.
     Opens(String),
     /// The page host is ended, by itself or by a rule: why. The last one.
@@ -53,6 +56,7 @@ pub enum Seen {
 /// What the application has not taken yet.
 #[derive(Default)]
 pub struct News {
+    pub compiled: Option<Compiled>,
     pub picture: Option<Picture>,
     pub title: Option<String>,
     pub cursor: Option<u8>,
@@ -67,7 +71,7 @@ pub struct News {
 impl News {
     pub fn is_empty(&self) -> bool {
         let little = self.title.is_none() && self.cursor.is_none() && self.caret.is_none() && !self.loaded;
-        little && self.picture.is_none() && self.opens.is_empty() && self.ended.is_none()
+        little && self.compiled.is_none() && self.picture.is_none() && self.opens.is_empty() && self.ended.is_none()
     }
 
     pub fn open(&mut self, address: &str) {
@@ -100,6 +104,7 @@ impl News {
         out.extend(self.title.take().map(Seen::Title));
         out.extend(self.cursor.take().map(Seen::Cursor));
         out.extend(self.caret.take().map(Seen::Caret));
+        out.extend(self.compiled.take().map(Seen::Compiled));
         out.extend(std::mem::take(&mut self.loaded).then_some(Seen::Loaded));
         out.extend(self.opens.drain(..).map(Seen::Opens));
         out.extend(self.ended.take().map(Seen::Ended));

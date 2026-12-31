@@ -79,6 +79,10 @@ pub fn asked() -> Vec<Asked> {
     std::mem::take(&mut *ASKED.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+pub fn pending() -> bool {
+    HEARS.load(Ordering::Relaxed) && !ASKED.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
 fn read(message: &str) -> Option<Asked> {
     if message.len() > LONGEST {
         return None;
@@ -106,11 +110,14 @@ fn read(message: &str) -> Option<Asked> {
     })
 }
 
-/// A page's name: a text, or a number as the page writes it.
+/// A page's name, a text or a number, as it is written in JSON: said back to the page's logic as it said it.
 fn name(said: &Json) -> Option<String> {
-    let id = said.get("id")?;
-    let text = id.str().map(str::to_owned).or_else(|| id.num().map(|n| n.to_string()))?;
-    (!text.is_empty() && text.len() <= LONGEST_NAME).then_some(text)
+    let text = match said.get("id")? {
+        Json::String(text) if !text.is_empty() => json::quote(text),
+        Json::Number(number) if number.is_finite() => number.to_string(),
+        _ => return None,
+    };
+    (text.len() <= LONGEST_NAME).then_some(text)
 }
 
 fn stand(one: &Json) -> Option<Stand> {
@@ -127,9 +134,9 @@ fn stand(one: &Json) -> Option<Stand> {
     Some(Stand { id: name(one)?, url: one.get("url")?.str()?.to_owned(), bounds, turn, seen, round })
 }
 
-/// What a page of the web says, for the page's logic: its members in JSON, `id` first, as they are given.
+/// What a page of the web says, for the page's logic: its name (`Stand::id`), then its members, all in JSON as they are given.
 pub fn told(id: &str, members: &BTreeMap<&str, String>) -> String {
-    let mut text = format!("{{\"id\":{}", json::quote(id));
+    let mut text = format!("{{\"id\":{id}");
     for (name, value) in members {
         text.push_str(&format!(",{}:{value}", json::quote(name)));
     }
@@ -159,12 +166,13 @@ mod tests {
         let many: Vec<String> = (0..40).map(|n| one.replace("\"a\"", &format!("\"{n}\""))).collect();
         let Some(Asked::Stand(all)) = read(&format!(r#"{{"do":"stand","list":[{}]}}"#, many.join(","))) else { panic!() };
         assert_eq!(all.len(), MOST);
-        assert_eq!(read(r#"{"do":"back","id":"a"}"#), Some(Asked::Step("a".into(), -1)));
-        assert_eq!(read(r#"{"do":"go","id":"a","url":"x"}"#), Some(Asked::Go("a".into(), "x".into())));
+        assert_eq!(read(r#"{"do":"back","id":"a"}"#), Some(Asked::Step("\"a\"".into(), -1)));
+        assert_eq!(read(r#"{"do":"go","id":"a","url":"x"}"#), Some(Asked::Go("\"a\"".into(), "x".into())));
         for nothing in ["", "7", "{}", r#"{"do":"open"}"#, r#"{"do":"shut"}"#, r#"{"do":"shut","id":""}"#] {
             assert_eq!(read(nothing), None, "{nothing}");
         }
-        assert_eq!(told("a\"", &BTreeMap::from([("busy", "true".to_owned())])), r#"{"id":"a\"","busy":true}"#);
+        let busy = BTreeMap::from([("busy", "true".to_owned())]);
+        assert_eq!([told(&turn.id, &busy), told(&all[0].id, &busy)], [r#"{"id":3,"busy":true}"#, r#"{"id":"0","busy":true}"#]);
     }
 
     #[test]

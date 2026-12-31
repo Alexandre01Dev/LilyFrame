@@ -1563,6 +1563,7 @@ impl Runner {
             Said::Open(address) => Event::text(EventKind::Open, address),
             Said::Clipboard(text) => Event::text(EventKind::Clipboard, text),
             Said::Console(value, text) => Event { value: value.into(), ..Event::text(EventKind::Console, text) },
+            Said::Compiled(_) => return,
             Said::Loaded(title) => {
                 self.title = title;
                 let load = shared.state().bound.there.as_ref().map_or(0, |there| there.load);

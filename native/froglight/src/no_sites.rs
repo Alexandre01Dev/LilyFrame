@@ -5,7 +5,8 @@ use std::time::Instant;
 
 use lilyframe_host::composing::Composing;
 use lilyframe_host::draw::DrawList;
-use lilyframe_host::view::{CursorShape, Host, PointerKind};
+use lilyframe_host::PointerKind;
+use lilyframe_host::view::{CursorShape, Host};
 use lilyframe_host::view_link::Input;
 
 pub enum Sites {}
@@ -28,7 +29,7 @@ impl Sites {
     pub fn told(&mut self) -> Vec<String> {
         match *self {}
     }
-    pub fn is_woken(&self) -> bool {
+    pub fn wants_frame(&self) -> bool {
         match *self {}
     }
     pub fn wake_at(&self) -> Option<Instant> {
@@ -38,6 +39,9 @@ impl Sites {
         match *self {}
     }
     pub fn pointer(&mut self, _: PointerKind, _: (f32, f32), _: u32, _: i32) -> Route {
+        match *self {}
+    }
+    pub fn click(&mut self, _: (f32, f32)) -> bool {
         match *self {}
     }
     pub fn leave(&mut self) -> bool {

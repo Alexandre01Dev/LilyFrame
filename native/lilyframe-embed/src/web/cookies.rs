@@ -4,6 +4,8 @@
 //! There is no list of public suffixes here, so a cookie for a whole domain (`Domain=example.com`) is kept for the host that
 //! set it alone: else `a.github.io` could set one for `b.github.io`.
 
+use std::collections::HashMap;
+
 use super::net::{self, Host, Url};
 
 const MOST_BYTES: usize = 4096;
@@ -148,8 +150,12 @@ impl Jar {
         if self.cookies.iter().filter(|c| c.host == host).count() > MOST_OF_A_HOST {
             self.drop_oldest(|c| c.host == host);
         }
+        // (Of the site that has the most: one that sets thousands, a name before its own each time, empties itself alone.)
         if self.cookies.len() > MOST {
-            self.drop_oldest(|_| true);
+            let mut sites: HashMap<String, usize> = HashMap::new();
+            self.cookies.iter().for_each(|c| *sites.entry(site(&c.host)).or_default() += 1);
+            let most = sites.into_iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0))).map(|(site, _)| site);
+            self.drop_oldest(|c| most.as_ref().is_some_and(|most| site(&c.host) == *most));
         }
     }
 
@@ -158,6 +164,18 @@ impl Jar {
         if let Some(i) = oldest.map(|(i, _)| i) {
             self.cookies.remove(i);
         }
+    }
+}
+
+/// The site of a host, for counting: the last two parts of its name. (`co.uk`'s are one so, without a list of public suffixes:
+/// they make room among themselves, sooner than others.)
+fn site(host: &Host) -> String {
+    match host {
+        Host::Domain(name) => {
+            let dots: Vec<usize> = name.match_indices('.').map(|(i, _)| i).collect();
+            name[dots.len().checked_sub(2).map_or(0, |i| dots[i] + 1)..].to_owned()
+        }
+        address => address.text(),
     }
 }
 
@@ -447,6 +465,15 @@ mod tests {
         assert!(jar.cookies.iter().any(|c| c.name == "c399") && !jar.cookies.iter().any(|c| c.name == "c0"));
         (0..40).for_each(|h| (0..100).for_each(|i| jar.set(&host(h), Near::Strict, &format!("c{i}=1"), false, NOW)));
         assert_eq!(jar.cookies.len(), MOST);
+        // A site with a name for each of its cookies makes room by itself: another one's, older than all of them, stay.
+        let mut jar = Jar::default();
+        jar.set(&host(0), Near::Strict, "mine=1", false, NOW);
+        let many = |n: usize| url(&format!("https://n{n}.evil.example/"));
+        (0..MOST + 50).for_each(|n| jar.set(&many(n), Near::Strict, "a=1", false, NOW));
+        assert_eq!((jar.cookies.len(), jar.header(&host(0), Near::Strict, false, NOW).as_str()), (MOST, "mine=1"));
+        assert_eq!(jar.header(&many(0), Near::Strict, false, NOW), "");
+        assert_eq!(["a.b.c.d", "c.d", "d", "a.co.uk"].map(|name| site(&Host::Domain(name.into()))), ["c.d", "c.d", "d", "co.uk"]);
+        let mut jar = Jar::default();
         let big = format!("big={}", "x".repeat(MOST_BYTES));
         jar.set(&host(50), Near::Strict, &big, false, NOW);
         jar.set(&host(50), Near::Strict, "bad=a\r\nX: y", false, NOW);

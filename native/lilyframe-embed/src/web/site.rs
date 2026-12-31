@@ -14,6 +14,7 @@ use super::answer::{Allows, Heard, Places, Visit, Web, Word};
 use super::hands::Hands;
 pub use super::host::Window;
 use super::host::{Host, Kit, SANDBOX, Seen};
+use super::kept::Kept;
 use super::meet::{Place, Wake};
 use super::steps::{Into, Step, Steps};
 use super::{Came, Said, Shown, Turned, Ways};
@@ -113,6 +114,8 @@ pub struct Site {
     hands: Hands,
     /// Nothing of this machine nor of the local network is reached, whoever names it (`Site::apart`).
     far: bool,
+    /// What its pages' compilations leave for their next load; None: nothing is kept.
+    kept: Option<Kept>,
     /// When something last happened to it, and its last picture.
     busy: Instant,
     pictured: Option<Instant>,
@@ -145,7 +148,9 @@ impl Site {
     /// nothing of this machine nor of the local network, unless `near` (a test's own server). `folders`: whose its folders are.
     pub fn apart(kit: Kit, folders: u64, window: Window, wake: Wake, near: bool) -> Result<Site, String> {
         walled_in()?;
-        Ok(Site { far: !near, ..Site::made(kit, folders, window, wake, Box::new(|_| false)) })
+        let mut site = Site::made(kit, folders, window, wake, Box::new(|_| false));
+        (site.far, site.kept) = (!near, Some(Kept::default()));
+        Ok(site)
     }
 
     fn made(kit: Kit, view: u64, window: Window, wake: Wake, allows: Allows) -> Site {
@@ -185,6 +190,7 @@ impl Site {
             hurried: 0,
             hands: Hands::default(),
             far: false,
+            kept: None,
             busy: now,
             pictured: None,
             moving: false,
@@ -383,6 +389,7 @@ impl Site {
                 Seen::Cursor(cursor) => t.said.push(Said::Cursor(cursor)),
                 Seen::Caret(caret) => t.said.push(Said::Caret(caret)),
                 Seen::Loaded => self.loaded = true,
+                Seen::Compiled(compiled) => t.said.push(Said::Compiled(compiled)),
                 Seen::Opens(address) => {
                     if self.gesture() && self.web.may_open(self.here, &address) {
                         t.said.push(Said::Open(address));
@@ -438,6 +445,11 @@ impl Site {
                 t.said.extend([Said::Cursor(ARROW), Said::Caret(None)]);
                 // (The one before is ended first: one process a view.)
                 self.host = None;
+                let mut document = document;
+                if let Some(kept) = &mut self.kept {
+                    kept.take();
+                    document.kept = document.may_keep.then(|| kept.give(&document.address, &document.place));
+                }
                 match Host::start(&self.kit, document, self.window, self.wake.clone()) {
                     Ok(host) => self.host = Some(host),
                     Err(why) => self.fail(t, why),

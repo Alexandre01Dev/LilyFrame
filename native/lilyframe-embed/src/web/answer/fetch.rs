@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::super::cookies::Near;
 use super::super::net::cors::{self, Crossing, Passed};
+use super::csp::Policies;
 use super::super::net::{self, Ask, Body, Got, Head, Host, Reach, Url};
 use super::Web;
 
@@ -60,6 +61,8 @@ pub struct Asker {
     /// None: it says nothing of itself.
     pub address: Option<Url>,
     pub policy: Policy,
+    /// What its document's Content-Security-Policy lets it ask for.
+    pub policies: Arc<Policies>,
     /// The page, and the frames down to the one that asks.
     pub chain: Vec<Url>,
     /// One of them has no origin: of no site.
@@ -101,6 +104,7 @@ pub enum Destination {
     Document,
     Frame,
     Script,
+    Worker,
     Style,
     Image,
     Font,
@@ -128,6 +132,7 @@ impl Destination {
             Destination::Document => "document",
             Destination::Frame => "iframe",
             Destination::Script => "script",
+            Destination::Worker => "worker",
             Destination::Style => "style",
             Destination::Image => "image",
             Destination::Font => "font",
@@ -229,6 +234,11 @@ pub fn fetch(web: &Web, mut r: Request, given_up: &AtomicBool) -> Result<Answer,
         }
         if r.destination != Destination::Document && !url.secure() && r.asker.as_ref().is_some_and(|a| a.secure) {
             return Err(format!("{}: a page that came by https gets nothing by http", url.origin()));
+        }
+        // (A form alone sends a page with a body.)
+        let form = r.destination == Destination::Document && r.method == "POST";
+        if let Some(why) = r.asker.as_ref().and_then(|a| a.policies.refusal(r.destination, form, &url, redirected)) {
+            return Err(why);
         }
         crossing.hop(&url);
         plain |= !url.secure() && !net::is_loopback(&url);
@@ -564,7 +574,7 @@ mod tests {
         let chain: Vec<Url> = chain.iter().map(|at| url(at)).collect();
         let last = chain.last().cloned().unwrap();
         let origin = if apart { "null".into() } else { last.origin() };
-        Asker { origin, address: Some(last), policy: Policy::Usual, chain, apart, secure: true, home: None }
+        Asker { origin, address: Some(last), policy: Policy::Usual, policies: Arc::default(), chain, apart, secure: true, home: None }
     }
 
     #[test]

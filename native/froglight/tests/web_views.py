@@ -1,0 +1,113 @@
+"""Pages of the web that a native Froglet page stands in its window (src/sites.rs), against a server on this machine.
+
+web_views.py <froglight with the feature web-views, its engine and its QuickJS bridge beside it or in it> <the page, built>
+The page: `frog build --lib ui/app.fletx --shared` in tests/web_views (its folder `dist`). macOS arm64. No window is shown."""
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+
+RED, BLUE, GREEN = (255, 0, 0), (0, 0, 255), (0, 128, 0)
+PAGE = '''<!doctype html><title>Theirs</title><style>html,body{margin:0;height:100%;background:rgb(255,0,0)}</style>
+<body><script>
+const say = (what, value) => fetch('/said?' + what + '=' + encodeURIComponent(value));
+say('has', Object.keys(globalThis).filter((k) => /lily|frog|electron|require|process/i.test(k)).join());
+say('send', typeof globalThis.send + ' ' + typeof globalThis.lilyframe);
+document.cookie = 'a=1';
+addEventListener('mousedown', (e) => { document.body.style.background = 'rgb(0,128,0)'; say('pressed', e.clientX + ',' + e.clientY); });
+</script>'''
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        self.seen, server = [], self
+
+        class Answers(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                server.seen.append(self.path)
+                body = b'' if self.path.startswith('/said') else PAGE.encode()
+                self.send_response(200)
+                for name, value in (('Content-Type', 'text/html'), ('Content-Length', len(body))):
+                    self.send_header(name, str(value))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+        super().__init__(('127.0.0.1', 0), Answers)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def at(self, path='/'):
+        return f'http://127.0.0.1:{self.server_port}{path}'
+
+
+def pixel(path, x, y):
+    """The colour at a point of a picture of 480 by 300 points."""
+    bmp = path.read_bytes()
+    at, = struct.unpack_from('<I', bmp, 10)
+    w, h = struct.unpack_from('<ii', bmp, 18)
+    size = struct.unpack_from('<H', bmp, 28)[0] // 8
+    x, y = round(x * w / 480), round(y * abs(h) / 300)
+    start = at + (y if h < 0 else h - 1 - y) * ((w * size + 3) // 4 * 4) + x * size
+    b, g, r = bmp[start:start + 3]
+    return r, g, b
+
+
+def near(a, b):
+    return all(abs(x - y) <= 6 for x, y in zip(a, b))
+
+
+def main(program, page):
+    left = lambda: {p.name for p in Path(tempfile.gettempdir()).glob('lilyframe-*')}
+    before = left()
+    with tempfile.TemporaryDirectory() as tmp:
+        shot = Path(tmp) / 'shot.bmp'
+
+        def run(url, *more, grant='froglet-native,web-views'):
+            shot.unlink(missing_ok=True)
+            out = subprocess.run([program, '--site', page, '--page', f'index.html?{url}', '--grant', grant, '--size', '480x300', '--app', *more, '--capture', shot],
+                                 capture_output=True, text=True, timeout=60)
+            text = out.stdout + out.stderr
+            assert out.returncode == 0 and shot.is_file(), text
+            return text, [json.loads(line) for line in re.findall(r'heard (\{.*\})', text)]
+
+        # Shown flat, where our page says, with what it has to say, and a press in it is its own.
+        server = Server()
+        text, heard = run(server.at('/a'), '--web-views-near', '--wait', '3000', '--click', '60,80', '--wait', '1000')
+        assert near(pixel(shot, 200, 160), GREEN) and near(pixel(shot, 20, 160), BLUE) and near(pixel(shot, 200, 30), BLUE), (text, pixel(shot, 200, 160))
+        assert heard and all(h['id'] == 1 for h in heard), text
+        last = {k: v for h in heard for k, v in h.items()}
+        assert last['title'] == 'Theirs' and last['url'] == server.at('/a') and last['busy'] is False and last['back'] is False, heard
+        assert any(h.get('focus') for h in heard) and 'our page was pressed' not in text, text
+        assert '/said?pressed=20%2C20' in server.seen, server.seen
+        # It has nothing of ours.
+        assert '/said?has=' in server.seen and '/said?send=undefined%20undefined' in server.seen, server.seen
+
+        # Turned, it takes no pointer: our page does.
+        server = Server()
+        text, _ = run('turned,' + server.at(), '--web-views-near', '--wait', '3000', '--click', '200,160', '--wait', '500')
+        assert near(pixel(shot, 200, 160), RED) and 'our page was pressed' in text, (text, pixel(shot, 200, 160))
+        assert not any('pressed' in path for path in server.seen), server.seen
+
+        # Nothing of this machine is reached but by a test's word, and it is said.
+        server = Server()
+        text, heard = run(server.at(), '--wait', '2000')
+        assert not server.seen and any(h.get('failed') for h in heard), (server.seen, text)
+
+        # Without the grant nobody hears the page.
+        text, heard = run(server.at(), '--web-views-near', '--wait', '1500', grant='froglet-native')
+        assert not server.seen and not heard and 'froglet: message sites' in text, text
+    assert left() <= before, f'left behind: {left() - before}'
+    print('web views: ok')
+
+
+if __name__ == '__main__':
+    main(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]))

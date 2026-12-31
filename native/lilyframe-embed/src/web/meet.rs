@@ -27,6 +27,10 @@ pub struct Document {
     pub bound: bool,
     /// `steps::Step::home`.
     pub home: bool,
+    /// Its server lets it be kept, and nothing was posted for it.
+    pub may_keep: bool,
+    /// froglight's `--keep-compiled` (`kept::Kept::give`).
+    pub kept: Option<String>,
 }
 
 /// Who answers a document: one for each, which knows whose it is. Called on the thread that reads the main link, one call at

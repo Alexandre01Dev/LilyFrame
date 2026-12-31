@@ -17,7 +17,7 @@ use crate::page::Next;
 pub use crate::picture::{Pixels, Rect};
 use crate::web::Said;
 use crate::web::kit::Kit;
-pub use crate::web::{Shown, Ways, Window};
+pub use crate::web::{Compiled, Shown, Ways, Window};
 
 /// Whose folders those of these pages are (`library::Folder`): no view has this number.
 const FOLDERS: u64 = u64::MAX;
@@ -39,6 +39,7 @@ pub enum News {
     /// The address of the page in the picture.
     Address(String),
     Title(String),
+    Compiled(Compiled),
     /// It is on its way to another page (true), or there (false).
     Busy(bool),
     /// Another page did not come, or this one ended, and why.
@@ -101,20 +102,21 @@ impl Page {
         let mut news = Vec::new();
         for said in turned.said {
             match said {
-                Said::Address(address) | Said::Loaded(address) => {
+                Said::Address(address) => {
                     if address != self.address {
                         self.address.clone_from(&address);
                         news.push(News::Address(address));
                     }
                 }
                 Said::Title(title) => news.push(News::Title(title)),
+                Said::Compiled(compiled) => news.push(News::Compiled(compiled)),
                 Said::LoadFailed(why) => news.push(News::Failed(why)),
                 Said::Cursor(cursor) => news.push(News::Cursor(cursor)),
                 // (A link for another window: this one goes there, by its own rules.)
                 Said::Open(address) => {
                     self.open(&address);
                 }
-                Said::Document(_) | Said::Navigate(_) | Said::Caret(_) | Said::Clipboard(_) | Said::Console(..) => {}
+                Said::Document(_) | Said::Navigate(_) | Said::Loaded(_) | Said::Caret(_) | Said::Clipboard(_) | Said::Console(..) => {}
             }
         }
         if let Some(why) = turned.ended {

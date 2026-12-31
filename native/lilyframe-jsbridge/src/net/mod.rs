@@ -69,6 +69,8 @@
 mod body;
 mod cors;
 pub(crate) mod csp;
+#[cfg(test)]
+mod csp_table;
 mod policy;
 mod url;
 

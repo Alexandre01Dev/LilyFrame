@@ -350,7 +350,7 @@ impl Drop for Host {
 }
 
 fn begin(kit: &Kit, document: Document, window: Window, wake: Wake) -> Result<Host, String> {
-    let Document { place, root, page, init, answers, .. } = document;
+    let Document { place, root, page, init, answers, kept, .. } = document;
     let failed = |what: &'static str| move |e: std::io::Error| format!("a page of the web could not be started: {what}: {e}");
     let service = Service::the()?;
     let secret = secret::<32>();
@@ -359,7 +359,7 @@ fn begin(kit: &Kit, document: Document, window: Window, wake: Wake) -> Result<Ho
     listener.set_nonblocking(true).map_err(failed("its socket"))?;
     let opened = UnixDatagram::bind(place.opened_socket()).map_err(failed("its socket"))?;
     opened.set_nonblocking(true).map_err(failed("its socket"))?;
-    let (errors, pid) = spawn(kit, &place, &root, &page, &window, &secret, service.name())?;
+    let (errors, pid) = spawn(kit, &place, (&root, &page, kept.as_deref()), &window, &secret, service.name())?;
     // Before anything is said to it: its number is its own until `watch` has waited for it.
     let arrivals = Arc::new(service.listen(pid));
     let shared = Arc::new(Shared {
@@ -501,8 +501,7 @@ fn walled(kit: &Kit, place: &Place, service: &str) -> Vec<Vec<u8>> {
 fn spawn(
     kit: &Kit,
     place: &Place,
-    root: &Path,
-    page: &str,
+    (root, page, kept): (&Path, &str, Option<&str>),
     window: &Window,
     secret: &str,
     service: &str,
@@ -515,6 +514,7 @@ fn spawn(
     args.extend([b"--size".to_vec(), format!("{}x{}", window.width.max(1), window.height.max(1)).into()]);
     // (Its requests are asked of us: with the network in its own hands, they would go past the cookies and the rules.)
     args.extend([b"--view-out".to_vec(), bytes(&place.view_socket()), b"--net".to_vec(), b"site".to_vec()]);
+    args.extend(kept.into_iter().flat_map(|kept| [b"--keep-compiled".to_vec(), kept.into()]));
 
     // Written from nothing: what the application has in its own is none of a site's business.
     let set = |name: &str, value: &[u8]| [name.as_bytes(), b"=", value].concat();

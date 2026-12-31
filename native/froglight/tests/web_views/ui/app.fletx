@@ -1,0 +1,14 @@
+include std.dom;
+
+// The page of tests/web_views.py: it stands one page of the web, whose address is after the `?` of its own, and writes what it hears of it.
+// `turned` in it: the page is turned, and takes no pointer.
+
+export fun App(): Node {
+    const asked: String = location.search.replace("?", "");
+    const url: String = asked.replace("turned,", "");
+    const turn: String = if (asked.contains("turned,")) ",\"turn\":[0.8,0,-0.6,0,0,1,0,0,0.6,0,0.8,0,0,0,0,1]" else "";
+    onMessage(fun(channel: String, payload: String) { if (channel == "sites") { console.log("heard " + payload); } });
+    const root = <main style={{"height": "300px", "background": "rgb(0, 0, 255)"}} onClick={fun(e: Event) { console.log("our page was pressed"); }}></main>;
+    effect { send("sites", "{\"do\":\"stand\",\"list\":[{\"id\":1,\"url\":\"" + url + "\",\"x\":40,\"y\":60,\"w\":320,\"h\":200,\"seen\":1,\"round\":0" + turn + "}]}"); }
+    return root;
+}

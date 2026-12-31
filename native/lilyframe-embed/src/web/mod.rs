@@ -21,6 +21,8 @@ mod hands;
 #[cfg(target_os = "macos")]
 mod host;
 #[cfg(target_os = "macos")]
+mod kept;
+#[cfg(target_os = "macos")]
 mod link;
 #[cfg(target_os = "macos")]
 mod meet;
@@ -97,6 +99,8 @@ pub enum Said {
     Navigate(String),
     /// The address of the page in the picture.
     Address(String),
+    /// How the one that is there was compiled.
+    Compiled(Compiled),
     /// Its title.
     Loaded(String),
     LoadFailed(String),
@@ -110,6 +114,17 @@ pub enum Said {
     Clipboard(String),
     /// 0 log, 1 warning, 2 error.
     Console(u8, String),
+}
+
+/// What a document's compilation took up of the one before (froglight's kept_pages.rs), of how many elements, and how long it
+/// was. A page host's word.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Compiled {
+    /// `cache`: all of it; `partial`; `all`: nothing, all of it was compiled.
+    pub from: &'static str,
+    pub reused: u32,
+    pub total: u32,
+    pub ms: f32,
 }
 
 /// A document that came.

@@ -66,8 +66,8 @@ fn path_of(path: &str) -> &str {
 
 impl Source<'_> {
     /// Whether it stands for `url`, asked for by the document at `own`. `sent`: sent on there, where a path does not count
-    /// (it would tell the page where to).
-    fn stands(&self, url: &Url, own: Option<&Url>, sent: bool) -> bool {
+    /// (it would tell the page where to). `strict`: as Chromium's own process reads it, not its page's (`lets`).
+    fn stands(&self, url: &Url, own: Option<&Url>, sent: bool, strict: bool) -> bool {
         let scheme = if self.scheme.is_empty() { own.map_or("", |o| o.scheme.as_str()) } else { &self.scheme };
         let safer = matches!((scheme, url.scheme.as_str()), ("http", "https") | ("ws", "wss"));
         if scheme != url.scheme && !safer {
@@ -81,9 +81,13 @@ impl Source<'_> {
             "*" => true,
             "" if usual => true,
             port if port == url.port.to_string() && !usual => !safer,
-            port if url.port == 443 && (port == "80" || (matches!(port, "" | "443") && scheme == "http") || (port.is_empty() && scheme == "ws")) => safer,
+            port if url.port == 443
+                && (port == "80" || (port.is_empty() && matches!(scheme, "http" | "ws")) || (port == "443" && scheme == "http" && !strict)) =>
+            {
+                safer
+            }
             "" => false,
-            port => port == url.port.to_string(),
+            port => port == url.port.to_string() && !(strict && safer),
         };
         let host = url.host.text();
         ports && (if self.any { host.ends_with(&self.host) } else { host == self.host }) && (sent || self.leads_to(&url.path))
@@ -97,13 +101,29 @@ impl Source<'_> {
 }
 
 /// Whether `url` is the document's own origin's, or a safer way to it.
-fn is_own(url: &Url, own: Option<&Url>) -> bool {
+fn is_own(url: &Url, own: Option<&Url>, strict: bool) -> bool {
     let Some(own) = own.filter(|own| own.host == url.host) else { return false };
     let usual = |u: &Url| u.port == default_port(&u.scheme);
+    if strict {
+        let port = if usual(own) { String::new() } else { own.port.to_string() };
+        let source = Source { scheme: own.scheme.clone(), any: false, host: own.host.text(), port, path: "", whole: false };
+        return source.stands(url, Some(own), true, true);
+    }
     if own.scheme == url.scheme {
         return own.port == url.port;
     }
     (own.port == url.port || (usual(own) && usual(url))) && (matches!(url.scheme.as_str(), "https" | "wss") || own.scheme == "http")
+}
+
+/// Whether one word of a list lets the document at `own` ask for `url`. `strict`: what Chromium's own process judges and not the
+/// page's (where an iframe and a form go), whose matcher lets two things less through: a source of http on 443 does not stand for
+/// https, nor 'self' for https on http's own port.
+pub fn lets(word: &str, url: &Url, own: Option<&Url>, sent: bool, strict: bool) -> bool {
+    match word {
+        "*" => true,
+        w if w.eq_ignore_ascii_case("'self'") => is_own(url, own, strict),
+        w => source_of(w).is_some_and(|source| source.stands(url, own, sent, strict)),
+    }
 }
 
 /// The lists that judge a page's connections, one for each of its policies that has one.
@@ -133,66 +153,9 @@ impl Connects {
     /// Why the page may not connect to `url` (`sent`: sent on there), as Chromium 159's console says it; None when it may.
     pub fn refusal(&self, url: &Url, sent: bool) -> Option<String> {
         let own = self.own.as_ref();
-        let lets = |word: &String| match word.as_str() {
-            "*" => true,
-            w if w.eq_ignore_ascii_case("'self'") => is_own(url, own),
-            w => source_of(w).is_some_and(|source| source.stands(url, own, sent)),
-        };
-        let (name, words) = self.lists.iter().find(|(_, words)| !words.iter().any(lets))?;
+        let (name, words) = self.lists.iter().find(|(_, words)| !words.iter().any(|word| lets(word, url, own, sent, false)))?;
         let said: String = words.iter().map(|w| format!(" {w}")).collect();
         let instead = if *name == "connect-src" { "" } else { " Note that 'connect-src' was not explicitly set, so 'default-src' is used as a fallback." };
         Some(format!("Connecting to '{}' violates the following Content Security Policy directive: \"{name}{said}\".{instead} The action has been blocked.", url.href()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::json::Json;
-
-    /// Each list on each address as Chromium 152 has it, by the table that holds the main process's reader too: its rows of
-    /// `connect-src`, those of a page of another origin (`selves`) and of a header's reading (`read`).
-    #[test]
-    fn each_list_lets_through_what_it_does_in_chromium() {
-        let table = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../unbound-electron/test/fixtures/csp/chromium.json")).unwrap();
-        let table = Json::parse(&table).unwrap();
-        let urls: Vec<&str> = table.get("urls").unwrap().array().iter().filter_map(|u| u.str()).collect();
-        let (mut wrong, mut judged) = (Vec::new(), 0);
-        let mut row = |header: &str, own: &str, bits: &str| {
-            let connects = Connects::of(header, &format!("{own}/dir/page"));
-            // (A host with a dot at its end is the same without it here, the one connected to (url.rs): not Chromium's reading.)
-            for (url, bit) in urls.iter().zip(bits.chars()).filter(|(url, bit)| *bit != '-' && !url.contains(".test./")) {
-                // (An address `a/to?b` is sent on from a to b.)
-                let (first, then) = url.split_once("/to?").map_or((url.to_string(), None), |(first, then)| (format!("{first}/to"), Some(then)));
-                let (Ok(first), then) = (Url::parse(&first), then.map(Url::parse)) else { continue };
-                if matches!(then, Some(Err(_))) {
-                    continue;
-                }
-                judged += 1;
-                let lets = connects.refusal(&first, false).is_none() && then.is_none_or(|then| connects.refusal(&then.unwrap(), true).is_none());
-                if lets != (bit == '1') {
-                    wrong.push(format!("{own} {header} | {url}: Chromium {bit}"));
-                }
-            }
-        };
-        let each = |name: &str| match table.get(name) {
-            Some(Json::Obj(rows)) => rows.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<Vec<_>>(),
-            _ => panic!("no table {name}"),
-        };
-        for (list, bits) in each("connect-src") {
-            row(&format!("connect-src {list}"), "http://page.test", bits.str().unwrap());
-        }
-        for (key, bits) in each("selves") {
-            let (own, list) = key.split_once(' ').unwrap();
-            row(&format!("connect-src {list}"), own, bits.str().unwrap());
-        }
-        let headers = each("headers");
-        for (key, bits) in each("read") {
-            let lines = &headers.iter().find(|(k, _)| *k == key).unwrap().1;
-            let said: Vec<&str> = lines.array().iter().filter_map(|l| l.str()).collect();
-            row(&said.join(", "), "http://page.test", bits.str().unwrap());
-        }
-        assert!(judged > 5000, "only {judged} judged");
-        assert_eq!(wrong, Vec::<String>::new());
     }
 }

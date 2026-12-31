@@ -5767,6 +5767,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
             || owed.is_some_and(|t| now >= t)
             || undrawn && screen_room.free_within(Duration::ZERO)
             || view_pages.as_ref().is_some_and(|v| v.wants_frame(now))
+            || sites.as_ref().is_some_and(|s| s.wants_frame())
             || out_retry.is_some_and(|t| now >= t)
             || inspector.wants_frame(now)
             || remote_ui.as_ref().is_some_and(|r| r.pending())
@@ -6345,6 +6346,7 @@ fn run(mut args: Args, bundle: &str, mut remote_ui: Option<inspector::RemoteUi>)
                     Step::Click(x, y) if view_pages.as_mut().is_some_and(|v| v.click(&mut host, (x, y), 0)) => {
                         println!("click: the page of view {}", view_pages.as_ref().and_then(|v| v.focused()).unwrap_or(0));
                     }
+                    Step::Click(x, y) if sites.as_mut().is_some_and(|s| s.click(inspector.page_point((x, y)))) => println!("click: a page of the web"),
                     Step::Click(x, y) => {
                         let (x, y) = inspector.page_point((x, y));
                         scripted_click(&mut world, &mut scripts, &mut view, &mut host, (x, y), 0);
