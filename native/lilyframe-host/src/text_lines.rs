@@ -84,7 +84,7 @@ pub fn paint(list: &mut DrawList, line: &Line, y: f32, outward: i32, inks: Optio
             pieces(list, line, second, &open(line, second, second + line.thickness, inks));
         }
         DOTTED | DASHED => dashes(list, line, y, &open(line, y, y + line.thickness, inks)),
-        WAVY => wavy(list, line, y, outward, inks),
+        WAVY if line.exact <= THICKEST => wavy(list, line, y, outward, inks),
         _ => pieces(list, line, y, &open(line, y, y + line.thickness, inks)),
     }
 }
@@ -168,11 +168,19 @@ fn dashes(list: &mut DrawList, line: &Line, y: f32, parts: &[(f32, f32)]) {
     } else if round && length > 2.0 * unit {
         period = unit + open_gap(length, unit, unit);
     }
+    let (seen_from, seen_to) = list.seen.map_or((f32::NEG_INFINITY, f32::INFINITY), |s| (s.x - period, s.right()));
     for &(from, to) in parts {
-        let first = ((from - line.x) / period).floor() as i32;
-        let mut k = first.max(0);
-        loop {
-            let a = line.x + k as f32 * period;
+        // (Those that can show; too many still, or past the frame's budget: one band.)
+        let first = ((from.max(seen_from) - line.x) / period).floor().max(0.0);
+        let last = ((to.min(seen_to) - line.x) / period).ceil() + 1.0;
+        let drawn = (last - first).max(0.0) as i64;
+        if drawn > crate::paint::MAX_DASHES_PER_SIDE.min(list.dash_budget.into()) {
+            pieces(list, line, y, &[(from, to)]);
+            continue;
+        }
+        list.dash_budget -= drawn as u32;
+        for k in 0..drawn {
+            let a = line.x + (first + k as f32) * period;
             let b = (a + dash).min(line.x + line.width);
             if a >= to {
                 break;
@@ -183,7 +191,6 @@ fn dashes(list: &mut DrawList, line: &Line, y: f32, parts: &[(f32, f32)]) {
             } else if right > left {
                 block(list, (left, right), rows, line.style == DASHED, line.rgba);
             }
-            k += 1;
         }
     }
 }
@@ -217,6 +224,9 @@ thread_local! {
 
 const SAMPLES: i32 = 8;
 const PER_WAVE: usize = 32;
+/// How long a wavy line is drawn at most, and how thick: past it, a band.
+const MOST_LONG: f32 = 16384.0;
+const THICKEST: f32 = 512.0;
 
 fn wavy(list: &mut DrawList, line: &Line, y: f32, outward: i32, inks: Option<&[Rect]>) {
     let thickness = line.exact.max(1.0);
@@ -226,7 +236,18 @@ fn wavy(list: &mut DrawList, line: &Line, y: f32, outward: i32, inks: Option<&[R
     let x0 = line.origin.round_ties_even();
     // (Those before where it starts are drawn from a whole wave earlier.)
     let x0 = x0 + ((line.x - x0) / period).floor() * period;
-    let waves = ((line.x + line.width - x0) / period).ceil() as i32;
+    let waves = ((line.x + line.width - x0) / period).ceil();
+    // A line longer than a wide window: its waves that can show, from the start of a lot of them (the same picture whatever
+    // the scroll), or its first ones where that is not known.
+    let most = (MOST_LONG / period).ceil();
+    let (x0, waves) = if waves > most {
+        let lot = (most / 16.0).ceil();
+        let (first, last) = list.seen.map_or((0.0, waves), |s| (((s.x - x0) / (period * lot)).floor().max(0.0) * lot, ((s.right() - x0) / (period * lot)).ceil() * lot));
+        (x0 + first * period, (waves.min(last) - first).min(most))
+    } else {
+        (x0, waves)
+    };
+    let waves = waves as i32;
     if waves < 1 {
         return;
     }
@@ -291,7 +312,18 @@ fn rasterize_wave(waves: i32, period: f32, control: f32, thickness: f32, frac_y:
             if x < columns {
                 let lo = (((x as f32 - half - 1.0) / period * PER_WAVE as f32) as i32 - 2).max(0) as usize;
                 let hi = (((x as f32 + 1.0 + half + 1.0) / period * PER_WAVE as f32) as i32 + 2).min(count as i32 - 1) as usize;
-                for sy in 0..SAMPLES {
+                // (Its samples are all within a pixel's half diagonal of its middle: far from the line's edges they are all in,
+                // or all out.)
+                let (middle_x, middle_y) = (x as f32 + 0.5, y as f32 + 0.5);
+                let sampled = if !near(&px, &py, lo, hi, middle_x, middle_y, half + 0.72) {
+                    0
+                } else if half > 0.72 && near(&px, &py, lo, hi, middle_x, middle_y, half - 0.72) {
+                    inside = SAMPLES * SAMPLES;
+                    0
+                } else {
+                    SAMPLES
+                };
+                for sy in 0..sampled {
                     let sample_y = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
                     for sx in 0..SAMPLES {
                         let sample_x = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;

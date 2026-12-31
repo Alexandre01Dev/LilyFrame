@@ -87,6 +87,14 @@
       hostCalls.now--;
     }
   };
+  // Whether the page's Content-Security-Policy keeps `text`, a script of its markup, from being run (net/csp.rs), the console
+  // told why: `kind` `script`, `attribute` or `address`; `nonce`: its element's; `putIn`: a script put that element in.
+  const textRefused = (kind, text, nonce, putIn) => {
+    const why = hostCall('lily.text', kind + '\n' + (putIn ? '1' : '0') + '\n' + hostStringify(nonce ?? '') + '\n' + text);
+    if (typeof why !== 'string' || why === '') return false;
+    hostCall('console', ['error', why]);
+    return true;
+  };
   // An operation whose argument is `head`, then a typed array's bytes as they are, never made text (`__lily_host`'s third
   // argument: a canvas's pixels, 09-host.js).
   const hostCallBytes = (op, head, bytes) => {

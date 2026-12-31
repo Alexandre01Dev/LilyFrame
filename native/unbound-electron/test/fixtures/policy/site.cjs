@@ -56,7 +56,9 @@ async function site(header) {
     const head = { 'cache-control': 'no-store', 'access-control-allow-origin': '*' };
     if (url.pathname === '/page') {
       asked.clear();
-      const policy = POLICIES[url.searchParams.get('c')].replaceAll('OTHER', `http://localhost:${port}`);
+      // (The page asks for much by an inline script: a policy that holds is to let it run, which judges no address.)
+      const policy = POLICIES[url.searchParams.get('c')].replaceAll('OTHER', `http://localhost:${port}`)
+        .replace(/(?:default|script)-src[^;,]*/g, (list) => (header === 'content-security-policy' ? `${list} 'unsafe-inline'` : list));
       res.writeHead(200, { ...head, 'content-type': 'text/html', [header]: policy }).end(`<script>const told = []; document.addEventListener('securitypolicyviolation', (e) => told.push(e.effectiveDirective + ' ' + (new URL(e.blockedURI).pathname.split('/').pop() || 'elsewhere')));</script>${page()}`);
       return;
     }

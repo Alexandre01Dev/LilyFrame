@@ -49,7 +49,7 @@ const page = (meta) => `<!doctype html><html><head><title>page</title>${meta ===
 <script src="/js/own.js"></script><script src="/js/own-nonce.js" nonce="good"></script></head><body>
 <button id="a" onclick="${ran('attribute')}">a</button><button id="b" onclick="${ATTRIBUTE}">b</button>
 <a id="c" href="javascript:void ${ran('javascript:')}">c</a><a id="d" href="javascript:${URL_HASHED}">d</a>
-<iframe srcdoc="<script>parent.ran.push('srcdoc')</script><script nonce=good>parent.ran.push('srcdoc, nonce')</script>"></iframe></body></html>`;
+<iframe srcdoc="<script>(parent.ran = parent.ran || []).push('srcdoc')</script><script nonce=good>(parent.ran = parent.ran || []).push('srcdoc, nonce')</script>"></iframe></body></html>`;
 /** Run in the page once it is loaded: the elements whose words are scripts pressed. */
 const PRESS = "for (const id of ['a', 'b', 'c', 'd']) document.getElementById(id).click();";
 

@@ -183,3 +183,112 @@ fn a_program_links_again_after_its_shaders_were_deleted() {
     g.n("deleteObject", &[5.0, prog]);
     assert_eq!(g.err(), 0);
 }
+
+/// The drawing buffer's depth and stencil do what WebGL says whenever a page comes to them, though macOS's are made only
+/// then, and go when the page has not used them for some pictures (angle.rs, `deepen`): their bits before any use, a first
+/// use in the middle of a picture, one after many pictures without, a clear to another depth before the test is on.
+#[test]
+fn a_depth_and_a_stencil_are_there_whenever_they_are_used() {
+    let (color_bit, depth_bit, stencil_bit) = (16384.0, 256.0, 1024.0);
+    let (depth_test, stencil_test) = (0x0B71 as f64, 0x0B90 as f64);
+    let (red, green, blue) = ([1.0f32, 0.0, 0.0], [0.0f32, 1.0, 0.0], [0.0f32, 0.0, 1.0]);
+    for version in [1.0, 2.0] {
+        for antialias in [0.0, 1.0] {
+            let mut p = Pages::default();
+            // create(width, height, version, alpha, depth, stencil, antialias, premultiplied, preserve)
+            let args = [8.0, 8.0, version, 1.0, 1.0, 1.0, antialias, 1.0, 0.0];
+            let Ret::Nums(v) = call(&mut p, 0.0, "create", args.iter().map(|x| A::N(*x)).collect()) else {
+                eprintln!("skipped: no executor on this system");
+                return;
+            };
+            let mut g = G { p: &mut p, id: v[0] };
+            assert_eq!((g.n("getParameter", &[0x0D56 as f64]), g.n("getParameter", &[0x0D57 as f64])), (Ret::Nums(vec![24.0]), Ret::Nums(vec![8.0])));
+            let b = g.object(1.0);
+            g.n("bindBuffer", &[0x8892 as f64, b]);
+            let mut data: Vec<u8> = [-1.0f32, -1.0, 3.0, -1.0, -1.0, 3.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+            g.c("bufferData", vec![A::N(0x8892 as f64), A::N(0.0), A::N(0x88E4 as f64), A::B(&mut data, 7), A::N(4.0), A::N(0.0), A::N(0.0)]);
+            let (vs, fs) = (g.object(6.0), g.object(7.0));
+            g.c("shaderSource", vec![A::N(vs), A::S("attribute vec2 p; uniform highp vec4 c; void main(){ gl_Position = vec4(p, c.w, 1.0); }")]);
+            g.c("shaderSource", vec![A::N(fs), A::S("precision highp float; uniform highp vec4 c; void main(){ gl_FragColor = vec4(c.xyz, 1.0); }")]);
+            g.n("compileShader", &[vs]);
+            g.n("compileShader", &[fs]);
+            let prog = g.object(5.0);
+            g.n("attachShader", &[prog, vs]);
+            g.n("attachShader", &[prog, fs]);
+            g.n("linkProgram", &[prog]);
+            assert_eq!(g.n("getProgramParameter", &[prog, 0x8B82 as f64]), Ret::Bool(true), "{:?}", g.n("getProgramInfoLog", &[prog]));
+            g.n("useProgram", &[prog]);
+            let Ret::Num(loc) = g.c("getAttribLocation", vec![A::N(prog), A::S("p")]) else { panic!() };
+            g.n("attribArray", &[loc, 1.0]);
+            g.n("vertexAttribPointer", &[loc, 2.0, 0x1406 as f64, 0.0, 0.0, 0.0, 0.0]);
+            let Ret::Nums(u) = g.c("getUniformLocation", vec![A::N(prog), A::S("c")]) else { panic!() };
+            // The whole canvas in a colour, at a depth from -1 (near) to 1.
+            let fill = |g: &mut G, c: [f32; 3], z: f32| {
+                let mut c: Vec<u8> = [c[0], c[1], c[2], z].iter().flat_map(|f| f.to_le_bytes()).collect();
+                g.c("uniform", vec![A::N(prog), A::N(u[0]), A::N(u[1]), A::N(0x8B52 as f64), A::N(0.0), A::B(&mut c, 7), A::N(0.0), A::N(0.0)]);
+                g.n("drawArrays", &[4.0, 0.0, 3.0, -1.0]);
+            };
+            let shows = |g: &mut G, c: [f32; 3], when: &str| {
+                assert_eq!(g.err(), 0, "{when}");
+                let mut px = vec![0u8; 8 * 8 * 4];
+                assert_eq!(g.c("present", vec![A::B(&mut px, 1), A::N(2.0)]), Ret::Bool(true));
+                let want = [c[0], c[1], c[2], 1.0].map(|v| (v * 255.0) as u8);
+                assert!(px.chunks_exact(4).all(|p| p == want), "{when} (WebGL {version}, antialias {antialias}): {:?} in place of {want:?}", &px[..4]);
+            };
+            let near_hides_far = |g: &mut G, when: &str| {
+                g.n("disable", &[depth_test]);
+                fill(g, blue, 0.0); // Without the test: no trace in the depth.
+                g.n("enable", &[depth_test]);
+                fill(g, red, 0.5);
+                fill(g, green, 0.8);
+                shows(g, red, when);
+            };
+            near_hides_far(&mut g, "first used in the middle of a picture");
+            near_hides_far(&mut g, "again, cleared with the picture");
+            g.n("disable", &[depth_test]);
+            for _ in 0..300 {
+                fill(&mut g, green, 0.0);
+                shows(&mut g, green, "without it");
+            }
+            assert_eq!((g.n("getParameter", &[0x0D56 as f64]), g.n("getParameter", &[0x0D57 as f64])), (Ret::Nums(vec![24.0]), Ret::Nums(vec![8.0])));
+            near_hides_far(&mut g, "used again after 300 pictures without");
+            g.n("disable", &[depth_test]);
+            for _ in 0..300 {
+                fill(&mut g, green, 0.0);
+                shows(&mut g, green, "without it");
+            }
+            // Cleared to a depth of its own before the test is on: what is further than that is hidden.
+            g.n("clearDepth", &[0.5]);
+            g.n("clearColor", &[0.0, 0.0, 1.0, 1.0]);
+            g.n("clear", &[color_bit + depth_bit]);
+            g.n("enable", &[depth_test]);
+            fill(&mut g, green, 0.4);
+            shows(&mut g, blue, "behind the depth it was cleared to");
+            g.n("clear", &[color_bit + depth_bit]);
+            fill(&mut g, green, -0.4);
+            shows(&mut g, green, "in front of it");
+            g.n("disable", &[depth_test]);
+            for _ in 0..300 {
+                fill(&mut g, green, 0.0);
+                shows(&mut g, green, "without it");
+            }
+            // The stencil the same.
+            g.n("clearStencil", &[1.0]);
+            g.n("clear", &[color_bit + stencil_bit]);
+            g.n("enable", &[stencil_test]);
+            g.n("stencilFuncSeparate", &[0x0408 as f64, 0x0202 as f64, 0.0, 255.0]); // EQUAL
+            fill(&mut g, green, 0.0);
+            shows(&mut g, blue, "where the stencil is not 0");
+            g.n("clear", &[color_bit + stencil_bit]);
+            g.n("stencilFuncSeparate", &[0x0408 as f64, 0x0202 as f64, 1.0, 255.0]);
+            fill(&mut g, red, 0.0);
+            shows(&mut g, red, "where it is 1");
+            // At rest, and back.
+            p.rest();
+            let mut g = G { p: &mut p, id: v[0] };
+            g.n("clear", &[color_bit + stencil_bit]);
+            fill(&mut g, red, 0.0);
+            shows(&mut g, red, "after a rest, the test still on");
+        }
+    }
+}

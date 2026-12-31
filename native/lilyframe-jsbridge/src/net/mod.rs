@@ -705,7 +705,7 @@ pub fn op(world: &World, op: &str, arg: &str, body: Body) -> Result<String, Stri
     }
     // Opening something: the capability first.
     let mut policy = Policy::of(&world.caps()).ok_or_else(|| crate::caps::refusal("net", op))?;
-    policy.connects.clone_from(&world.connects.borrow());
+    policy.connects.clone_from(&world.policies.borrow());
     // (The origin of a page from the web, as the host gave its address: its requests are under CORS.)
     let web = world.web_origin.borrow().clone();
     net.shared.budget.store(policy.max_buffered_bytes, Ordering::SeqCst);
@@ -913,7 +913,7 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
     let mut crossing = web;
     let mut redirected = false;
     for hop in 0..=MAX_REDIRECTS {
-        if let Some(why) = policy.connects.refusal(&req.url, hop > 0) {
+        if let Some(why) = policy.connects.refuses_to_connect(&req.url, hop > 0) {
             return unasked(&why);
         }
         if hop > 0
@@ -1145,7 +1145,7 @@ fn run_socket(
             }
         }));
     }
-    if let Some(why) = policy.connects.refusal(&url, false) {
+    if let Some(why) = policy.connects.refuses_to_connect(&url, false) {
         shared.push(cancel, realm, id, "error", refused_by_page(&why), Payload::None);
         return closed(1006, "", false);
     }

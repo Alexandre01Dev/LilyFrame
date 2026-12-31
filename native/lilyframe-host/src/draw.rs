@@ -173,6 +173,10 @@ impl ClipRound {
     }
 }
 
+/// The most items a frame draws, whatever its page asks: 128 MB of them. (A window of 3840 by 2160 full of a text of 12 px
+/// has 80,000.) Past them, the rest of the page is not drawn, and its console says so once (`DrawList::item_budget`).
+pub const MOST_ITEMS: u32 = 2_000_000;
+
 /// The draw list of one frame.
 #[derive(Debug, Default, Clone)]
 pub struct DrawList {
@@ -207,6 +211,13 @@ pub struct DrawList {
     /// renderer then draws the page into a target of its own, to read what is under them.
     pub has_backdrops: bool,
     pub has_blends: bool,
+    /// The items the frame may still draw (`MOST_ITEMS` when cleared): at none, `push` draws nothing more. An iframe's page
+    /// is lent half of what is left, as `dash_budget`.
+    pub item_budget: u32,
+    /// What of the space drawn in now can show: the window and its margin, above and below it too for a page held to be
+    /// scrolled. A long run of like items (a gradient's bands, a line's dashes, a wide border's columns) is drawn where it
+    /// is in it. None where that is not known (inside a transformation): such a run is then drawn coarser past a length.
+    pub seen: Option<Rect>,
     /// The dashes and dots the frame may still draw (`paint::DASHES_PER_FRAME` when cleared).
     pub dash_budget: u32,
     /// The chords the frame may still measure for dashed and dotted shapes' corners (`rounded::CORNER_WORK_PER_FRAME`
@@ -391,6 +402,8 @@ impl DrawList {
             filtered_layers: 0,
             has_backdrops: false,
             has_blends: false,
+            item_budget: MOST_ITEMS,
+            seen: None,
             dash_budget: crate::paint::DASHES_PER_FRAME,
             corner_budget: crate::rounded::CORNER_WORK_PER_FRAME,
             rounded: Vec::new(),
@@ -436,6 +449,8 @@ impl DrawList {
         self.filtered_layers = 0;
         self.has_backdrops = false;
         self.has_blends = false;
+        self.item_budget = MOST_ITEMS;
+        self.seen = None;
         self.dash_budget = crate::paint::DASHES_PER_FRAME;
         self.corner_budget = crate::rounded::CORNER_WORK_PER_FRAME;
         self.rounded.clear();
@@ -1006,6 +1021,7 @@ impl DrawList {
         self.has_layers |= page.has_layers;
         self.has_backdrops |= page.has_backdrops;
         self.has_blends |= page.has_blends;
+        self.item_budget = page.item_budget;
         (self.dash_budget, self.corner_budget, self.mask_budget) = (page.dash_budget, page.corner_budget, page.mask_budget);
         (self.small_mask_budget, self.blur_budget, self.stand_ins) = (page.small_mask_budget, page.blur_budget, page.stand_ins);
     }
@@ -1017,6 +1033,7 @@ impl DrawList {
 
     /// What is left of the frame's budgets after a list drawn out of them (`for_zoomed`).
     pub(crate) fn takes_budgets(&mut self, page: &DrawList) {
+        self.item_budget = page.item_budget;
         (self.dash_budget, self.corner_budget, self.mask_budget) = (page.dash_budget, page.corner_budget, page.mask_budget);
         (self.small_mask_budget, self.blur_budget, self.stand_ins) = (page.small_mask_budget, page.blur_budget, page.stand_ins);
     }
@@ -1091,6 +1108,7 @@ impl DrawList {
         let mut page = DrawList::new();
         (page.round_shapes, page.cut_shapes, page.fine_shapes, page.round_clips, page.track_owners) =
             (self.round_shapes, self.cut_shapes, self.fine_shapes, self.round_clips, self.track_owners);
+        page.item_budget = self.item_budget;
         (page.dash_budget, page.corner_budget, page.mask_budget) = (self.dash_budget, self.corner_budget, self.mask_budget);
         (page.small_mask_budget, page.blur_budget, page.stand_ins) = (self.small_mask_budget, self.blur_budget, self.stand_ins);
         page
@@ -1130,9 +1148,12 @@ impl DrawList {
     }
 
     fn push(&mut self, kind: ItemKind, rect: Rect, rgba: u32) -> Option<&mut Item> {
-        if rect.is_empty() || rgba & 0xFF == 0 {
+        // (Nor one put past any number: `background-position: 1e38px`.)
+        let placed = (rect.x + rect.y + rect.w + rect.h).is_finite();
+        if rect.is_empty() || !placed || rgba & 0xFF == 0 || self.item_budget == 0 {
             return None;
         }
+        self.item_budget -= 1;
         if !self.rounded.is_empty() || self.masks_open > 0 {
             self.reach(Some((self.on_screen(rect), rect)));
         }
