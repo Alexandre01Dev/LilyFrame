@@ -1,4 +1,4 @@
-// The page of the technical demo: what one sees in it, then how to install it. builds.json says what exists: for each system, the zip (address, size, SHA-256),
+// The page of the tech demo: what one sees in it, then how to install it. builds.json says what exists: for each system, the zip (address, size, SHA-256),
 // the command, the script it runs and what each of its lines does. `ready: false` shows « soon »: a new build is a change in that file alone.
 import { nav } from '../nav/nav.js'
 import { words } from './words.js'
@@ -10,7 +10,7 @@ document.title = t.title
 nav({ lang, here: 'demo' })
 
 const { source, systems, play } = await (await fetch(new URL('builds.json', import.meta.url))).json(), NAMES = { macos: 'macOS', windows: 'Windows', linux: 'Linux' }, KINDS = Object.keys(NAMES)
-const shots = ['frog', 'layers', 'race'], file = k => `pictures/${k}.webp`
+const shots = ['frog', 'layers', 'pixels'], file = k => `pictures/${k}.webp`
 const agent = navigator.userAgent, phone = /iPhone|iPad|Android/.test(agent) || (/Mac/.test(agent) && navigator.maxTouchPoints > 1), asked = new URLSearchParams(location.search).get('system')
 const mine = KINDS.includes(asked) ? asked : /Windows/.test(agent) ? 'windows' : /Linux|X11/.test(agent) && !phone ? 'linux' : 'macos', order = [mine, ...KINDS.filter(k => k !== mine)], first = play?.ready && (phone || mine === 'linux')
 

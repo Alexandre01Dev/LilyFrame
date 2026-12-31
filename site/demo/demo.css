@@ -1,4 +1,4 @@
-/* The page of the technical demo. At the top the app stands on the pond; under it, one system at a time: the plain words, the command, the script. */
+/* The page of the tech demo. At the top the app stands on the pond; under it, one system at a time: the plain words, the command, the script. */
 main>section{padding-inline:var(--marge)}main :is(h1,h2,h3,h4){font-weight:500;text-wrap:balance}main p{text-wrap:pretty}main h4{margin:0}main b{font-weight:500;color:var(--ink)}main code{font-family:JB,ui-monospace,monospace}
 main:empty{min-height:200vh}.doors{display:flex;flex-wrap:wrap;gap:12px}
 
