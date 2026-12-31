@@ -1503,6 +1503,11 @@ impl Host for EngineHost<'_> {
         // The view gives a file it checked against its page's folder (`video::playable`); its form, its share and its
         // container checked again here, the last step before the platform's player (the video audit's E2, M3).
         #[cfg(target_os = "macos")]
+        if self.films_on_metal.is_none() && self.e.optional.engine_wait_shared_event.is_some() {
+            // (What draws its pictures, before the first of them.)
+            crate::media::metal::Films::start();
+        }
+        #[cfg(target_os = "macos")]
         return crate::media::open(&lilyframe_host::video::local_readable(address).ok()?.to_string_lossy(), muted, looping, autoplay);
         #[cfg(not(target_os = "macos"))]
         open_checked(address, |file| crate::media::open(file, muted, looping, autoplay))
@@ -1527,9 +1532,16 @@ impl Host for EngineHost<'_> {
             self.rewrites += 1;
             return texture;
         }
-        // (FROGLIGHT_VIDEO_CPU=1: its pixels copied, to compare.)
-        let shows = self.e.optional.engine_wait_shared_event.is_some() && std::env::var_os("FROGLIGHT_VIDEO_CPU").is_none();
-        if let Some(films) = self.films_on_metal.get_or_insert_with(|| shows.then(crate::media::metal::Films::new).flatten())
+        if self.films_on_metal.is_none() {
+            // (FROGLIGHT_VIDEO_CPU=1: its pixels copied, to compare.)
+            if self.e.optional.engine_wait_shared_event.is_none() || std::env::var_os("FROGLIGHT_VIDEO_CPU").is_some() {
+                self.films_on_metal = Some(None);
+            } else {
+                crate::media::metal::Films::start();
+                self.films_on_metal = crate::media::metal::Films::take();
+            }
+        }
+        if let Some(Some(films)) = self.films_on_metal.as_mut()
             && let Some(given) = films.draw(key, picture)
         {
             if let Some(texture) = self.show_surface(key, size, &given, true) {
