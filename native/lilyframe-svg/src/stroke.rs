@@ -42,6 +42,7 @@ pub(crate) fn outline(shape: &Shape, style: &Style) -> Vec<Vec<V2>> {
     if half <= 0.0 || half.is_nan() {
         return out;
     }
+    let mut dashes = 0;
     for (points, closed) in shape {
         // Repeated points taken out: they have no direction.
         let mut p: Vec<V2> = Vec::with_capacity(points.len());
@@ -79,7 +80,8 @@ pub(crate) fn outline(shape: &Shape, style: &Style) -> Vec<Vec<V2>> {
             if closed {
                 ring.push(p[0]);
             }
-            let mut pieces = dash(&ring, style.dashes, style.dash_offset);
+            let mut pieces = dash(&ring, style.dashes, style.dash_offset, MOST_DASHES - dashes);
+            dashes += pieces.len().min(MOST_DASHES - dashes);
             if closed {
                 // A dash on through the subpath's start is one there, as Skia's is: no seam between its two ends.
                 let end = ring[ring.len() - 1];
@@ -172,12 +174,18 @@ fn turns_as_a_curve(before: V2, at: V2, after: V2) -> bool {
     n0.x * n1.x + n0.y * n1.y > 0.9
 }
 
-/// A polyline cut into its dashes (lengths along it, the pattern repeated from `offset`); two dashes with no gap between
-/// them are one.
-fn dash(points: &[V2], pattern: &[f32], offset: f32) -> Vec<Vec<V2>> {
+/// The most dashes a shape is cut in, all its subpaths together: a text's outlines, each cut in as many, took 900 MB.
+const MOST_DASHES: usize = 100_000;
+
+/// A polyline cut into its dashes, `most` at most (lengths along it, the pattern repeated from `offset`); two dashes with no gap
+/// between them are one, and a pattern with no gap at all is the whole line.
+fn dash(points: &[V2], pattern: &[f32], offset: f32, most: usize) -> Vec<Vec<V2>> {
     let total: f32 = pattern.iter().sum();
     let mut out: Vec<Vec<V2>> = Vec::new();
-    if total <= 0.0 || total.is_nan() {
+    if most == 0 {
+        return out;
+    }
+    if total <= 0.0 || total.is_nan() || pattern.iter().skip(1).step_by(2).all(|gap| *gap <= 0.0) {
         return vec![points.to_vec()];
     }
     // Where in the pattern the path starts.
@@ -213,7 +221,7 @@ fn dash(points: &[V2], pattern: &[f32], offset: f32) -> Vec<Vec<V2>> {
             on = !on;
             index = (index + 1) % pattern.len();
             left = pattern[index];
-            if out.len() > 100_000 {
+            if out.len() >= most {
                 return out;
             }
         }
@@ -376,13 +384,25 @@ mod tests {
 
     #[test]
     fn dashes_cut_the_path() {
-        let d = dash(&[v2(0.0, 0.0), v2(10.0, 0.0)], &[2.0, 3.0], 0.0);
+        let d = dash(&[v2(0.0, 0.0), v2(10.0, 0.0)], &[2.0, 3.0], 0.0, MOST_DASHES);
         assert_eq!(d.len(), 2);
         assert_eq!(d[0], vec![v2(0.0, 0.0), v2(2.0, 0.0)]);
         assert_eq!(d[1], vec![v2(5.0, 0.0), v2(7.0, 0.0)]);
         // An offset starts inside the pattern.
-        let d = dash(&[v2(0.0, 0.0), v2(10.0, 0.0)], &[2.0, 3.0], 1.0);
+        let d = dash(&[v2(0.0, 0.0), v2(10.0, 0.0)], &[2.0, 3.0], 1.0, MOST_DASHES);
         assert_eq!(d[0], vec![v2(0.0, 0.0), v2(1.0, 0.0)]);
+    }
+
+    /// A pattern with no gap is the line, however long (its place on a line of 16 million was where it had been, for ever), and a
+    /// shape of many subpaths is cut in no more dashes than one of one.
+    #[test]
+    fn dashes_have_an_end() {
+        let long = [v2(0.0, 0.0), v2(1e8, 0.0)];
+        assert_eq!(dash(&long, &[1.0, 0.0], 0.0, MOST_DASHES), vec![long.to_vec()]);
+        assert_eq!(dash(&long, &[0.001, 0.0, 2.0, 0.0], 0.5, MOST_DASHES), vec![long.to_vec()]);
+        let style = Style { width: 1.0, cap: Cap::Butt, join: Join::Miter, miter_limit: 4.0, dashes: &[0.001, 0.001], dash_offset: 0.0, pixel: 1.0 };
+        let shape = vec![(vec![v2(0.0, 0.0), v2(1000.0, 0.0)], false); 8];
+        assert_eq!(outline(&shape, &style).len(), MOST_DASHES);
     }
 
     /// A stroke as it was first drawn: a piece for each segment and for each corner.
@@ -477,7 +497,7 @@ mod tests {
     /// Dots (`0 5` with round caps) start with one at the path's start.
     #[test]
     fn a_dash_of_no_length_is_at_the_start_too() {
-        let d = dash(&[v2(0.0, 0.0), v2(12.0, 0.0)], &[0.0, 5.0], 0.0);
+        let d = dash(&[v2(0.0, 0.0), v2(12.0, 0.0)], &[0.0, 5.0], 0.0, MOST_DASHES);
         assert_eq!(d.iter().map(|d| d[0].x).collect::<Vec<_>>(), [0.0, 5.0, 10.0]);
     }
 
