@@ -26,6 +26,7 @@
 //! closure a script ever gave stayed alive until the runtime ended, and the table's 65,536 slots ran out (scalpel v3's
 //! moves, eight timers each, after some 8,000).
 
+mod media;
 #[cfg_attr(not(feature = "webgl"), path = "dom/no_webgl.rs")]
 mod webgl;
 #[cfg(feature = "webgl")]
@@ -250,6 +251,8 @@ pub struct DomState {
     pub(super) history: History,
     /// std.webgl (ops 220 to 227): the page's contexts, what it watches, what it loads.
     web: webgl::Web,
+    /// Its `<audio>` and `<video>`, and their players.
+    media: media::Media,
 }
 
 /// A page's session history, as a browser keeps it: one step per pushState (the steps after the current one dropped),
@@ -296,6 +299,15 @@ impl History {
         }
         self.at -= 1;
         Some(self.steps[self.at].0.clone())
+    }
+
+    /// The page's own address: the query and the fragment it was opened with, on an address that says nothing of where its
+    /// files are. (One that no page could give itself, too long or with a control character, is left out.)
+    fn opened(&mut self, href: &str) {
+        let given = href.find(['?', '#']).map_or("", |at| &href[at..]);
+        if let Ok(address) = resolve_address(PAGE_ADDRESS, given) {
+            self.steps[0].1 = address;
+        }
     }
 
     /// (path, query with its '?', fragment with its '#') of the current address.
@@ -890,11 +902,27 @@ impl FrogletWorld {
         }
         self.next_node += 1;
         let html_id = node.attrs.iter().find(|(k, _)| k == "id").map(|(_, v)| v.clone());
+        self.dom().media.made(id, node.tag.as_deref());
         self.nodes.insert(id, Box::new(node));
         if let Some(v) = html_id {
             self.note_id(id, &v);
         }
         Ok(id)
+    }
+
+    /// The page opened at `href` (`__lily_load`): what `location` says of it, and where its files are.
+    pub(super) fn page_opened(&mut self, href: &str) {
+        if let Some(dom) = self.dom.as_mut() {
+            dom.history.opened(href);
+            dom.media.page_is(href);
+        }
+    }
+
+    /// An element of the page as it was written.
+    pub(super) fn media_made(&mut self, node: i32, tag: Option<&str>) {
+        if let Some(dom) = self.dom.as_mut() {
+            dom.media.made(node, tag);
+        }
     }
 
     /// `e` out of the page now: noted, for `collect`.
@@ -3477,6 +3505,7 @@ mod tests {
         Some(text.as_bytes())
     }
 
+    mod media;
     #[cfg(feature = "webgl")]
     mod webgl;
 
