@@ -74,6 +74,8 @@ pub struct Sites {
     woken: Arc<AtomicBool>,
     made: u64,
     changed: bool,
+    /// When a page last gave a surface.
+    given_at: Option<Instant>,
     near: bool,
     /// Whether the engine draws from another process's surface.
     surfaces: bool,
@@ -111,6 +113,7 @@ impl Sites {
             woken: Arc::default(),
             made: 0,
             changed: false,
+            given_at: None,
             near,
             surfaces,
             told: Vec::new(),
@@ -253,6 +256,7 @@ impl Sites {
             if let Some(given) = turn.given {
                 site.before.extend(site.given.replace(given));
                 (site.changed, self.changed) = (true, true);
+                self.given_at = Some(Instant::now());
             }
             site.before.retain(Given::in_use);
             if let Some(shown) = turn.picture {
@@ -308,8 +312,10 @@ impl Sites {
     }
 
     pub fn wake_at(&self) -> Option<Instant> {
-        // (A surface to give back: as soon as the graphics card is done with it.)
-        let back = self.all.iter().any(|s| !s.before.is_empty()).then(|| Instant::now() + Duration::from_millis(8));
+        // (A surface to give back: as soon as the graphics card is done with it. A window that nobody sees draws no frame, and is
+        // done with nothing: not looked at 125 times a second for as long as that lasts.)
+        let every = Duration::from_millis(if self.given_at.is_some_and(|at| at.elapsed() < Duration::from_millis(200)) { 8 } else { 500 });
+        let back = self.all.iter().any(|s| !s.before.is_empty()).then(|| Instant::now() + every);
         self.all.iter().filter_map(|s| s.page.next()).chain(back).min()
     }
 
@@ -328,7 +334,13 @@ impl Sites {
                     let uv = Rect::new(0.0, 1.0, part(given.size.0, whole.0), -part(given.size.1, whole.1));
                     Some((texture, given.size, uv))
                 }
-                Some(_) => None,
+                Some(_) => {
+                    // (Out of sight, the window shows none of its surfaces: those that wait go back.)
+                    if !site.before.is_empty() {
+                        host.forget_texture(&site.key);
+                    }
+                    None
+                }
                 None => site.picture.map(|(texture, w, h)| (texture, (w, h), Rect::new(0.0, 0.0, 1.0, 1.0))),
             };
             draw_picture(list, &place, picture, self.scale);
