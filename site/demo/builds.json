@@ -1,0 +1,20 @@
+{
+  "source": "https://github.com/Alexandre01Dev/LilyFrame",
+  "froglight": { "en": "/froglight/", "fr": "/froglight/fr/" },
+  "play": { "ready": false, "address": "play/" },
+  "systems": {
+    "macos": {
+      "ready": true, "browser": true, "websites": true, "least": { "en": "macOS 26 or later", "fr": "macOS 26 ou plus récent" },
+      "zip": "https://github.com/Alexandre01Dev/LilyFrame/releases/download/demo-1/welcome-to-lilyframe-macos-arm64.zip",
+      "bytes": 14915514, "sha256": "ae79cc990661e8051ecca36cf76824f2192823c0710f208d6aaea5009e8a3210",
+      "command": "curl -fLO https://github.com/Alexandre01Dev/LilyFrame/releases/download/demo-1/try-macos.sh && sh try-macos.sh",
+      "scriptAddress": "https://github.com/Alexandre01Dev/LilyFrame/releases/download/demo-1/try-macos.sh",
+      "script": [["(waiting for the final text)", "The final text of the script goes here.", "Le texte définitif du script vient ici."]],
+      "unmark": "xattr -dr com.apple.quarantine ~/Applications/\"Welcome to LilyFrame.app\"",
+      "open": "open ~/Applications/\"Welcome to LilyFrame.app\"",
+      "remove": "rm -r ~/Applications/\"Welcome to LilyFrame.app\""
+    },
+    "windows": { "ready": false, "browser": true, "websites": false },
+    "linux": { "ready": false }
+  }
+}
